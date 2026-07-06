@@ -16,6 +16,14 @@ namespace WPVIP\SimpleSaml;
 const VERSION    = '0.1.0';
 const PLUGIN_DIR = __DIR__;
 
+// Detection constant for the Integrations Center: the platform-side
+// integration class (platform/class-vip-simple-saml-integration.php) uses
+// this in is_loaded() to avoid double-loading when the package is already
+// present in customer code. Mirrors the SAFE_PUBLISH_LOADED pattern.
+if ( ! defined( 'VIP_SIMPLE_SAML_LOADED' ) ) {
+	define( 'VIP_SIMPLE_SAML_LOADED', true );
+}
+
 if ( file_exists( __DIR__ . '/vendor/autoload.php' ) ) {
 	require_once __DIR__ . '/vendor/autoload.php';
 }
@@ -34,6 +42,8 @@ require_once __DIR__ . '/src/config.php';
 require_once __DIR__ . '/src/security.php';
 require_once __DIR__ . '/src/users.php';
 require_once __DIR__ . '/src/admin.php';
+require_once __DIR__ . '/src/telemetry.php';
+require_once __DIR__ . '/src/abilities.php';
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	require_once __DIR__ . '/src/class-cli.php';
@@ -42,3 +52,5 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 
 bootstrap();
 Admin\admin_bootstrap();
+Telemetry\bootstrap();
+Abilities\bootstrap();

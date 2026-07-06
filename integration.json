@@ -1,0 +1,66 @@
+{
+    "$comment": "Handoff manifest per the Integration Authoring Specification PRD (Feature 3, v1 spec in progress at vipproductp2 2026-06-23). Field names track the PRD's intent and will be aligned to the final schema when Patisserie publishes it; the validate checker does not exist yet.",
+    "manifest_version": "0.1",
+    "slug": "vip-simple-saml",
+    "name": "VIP Simple SAML",
+    "description": "SAML 2.0 single sign-on for wp-admin. Wraps humanmade/wp-simple-saml with point-and-click configuration, role mapping, and platform-managed config.",
+    "version": "0.1.0",
+    "tier": "first-party",
+    "entry_file": "vip-simple-saml.php",
+    "detection_constant": "VIP_SIMPLE_SAML_LOADED",
+    "platform_class": "platform/class-vip-simple-saml-integration.php",
+    "upstream": {
+        "package": "humanmade/wp-simple-saml",
+        "pinned_version": "0.5.5",
+        "license": "GPL-3.0-or-later",
+        "coupling": "public filters only; contract enforced by bin/check-upstream-contract.php"
+    },
+    "config": {
+        "declared_source": "PHP constants (VIP_SAML_*). Precedence inside the plugin: kill switch > constants (IC-defined via configure()) > environment variables > settings screens > defaults.",
+        "scopes": [ "environment", "network_site" ],
+        "keys": [
+            { "key": "idp_metadata_xml_path", "constant": "VIP_SAML_IDP_METADATA_XML_PATH", "type": "string", "secret": false, "description": "Path to IdP metadata XML" },
+            { "key": "idp_entity_id", "constant": "VIP_SAML_IDP_ENTITY_ID", "type": "string", "secret": false, "description": "IdP entity ID (alternative to metadata XML)" },
+            { "key": "idp_sso_url", "constant": "VIP_SAML_IDP_SSO_URL", "type": "string", "secret": false, "description": "IdP single sign-on URL" },
+            { "key": "idp_cert", "constant": "VIP_SAML_IDP_CERT", "type": "string", "secret": false, "description": "IdP public signing certificate (PEM)" },
+            { "key": "idp_cert_new", "constant": "VIP_SAML_IDP_CERT_NEW", "type": "string", "secret": false, "description": "Second IdP certificate during rotation" },
+            { "key": "sp_entity_id", "constant": "VIP_SAML_SP_ENTITY_ID", "type": "string", "secret": false, "description": "SP entity ID override" },
+            { "key": "sp_cert", "constant": "VIP_SAML_SP_CERT", "type": "string", "secret": false, "description": "SP certificate (PEM); enables signed requests" },
+            { "key": "sp_key", "constant": "VIP_SAML_SP_KEY", "type": "string", "secret": true, "description": "SP private key (PEM); delivered via the credentials endpoint, never persisted" },
+            { "key": "nameid_format", "constant": "VIP_SAML_NAMEID_FORMAT", "type": "string", "secret": false, "description": "SAML NameID format" },
+            { "key": "force", "constant": "VIP_SAML_FORCE", "type": "boolean", "secret": false, "description": "Force SSO; wp-login.php redirects to the IdP" },
+            { "key": "hide_login_link", "constant": "VIP_SAML_HIDE_LOGIN_LINK", "type": "boolean", "secret": false, "description": "Hide the SSO Login link on the login screen" },
+            { "key": "role_attribute", "constant": "VIP_SAML_ROLE_ATTRIBUTE", "type": "string", "secret": false, "description": "SAML attribute carrying IdP group names" },
+            { "key": "role_map", "constant": "VIP_SAML_ROLE_MAP", "type": "string", "secret": false, "description": "JSON object: IdP group to WP role(s)" },
+            { "key": "default_role", "constant": "VIP_SAML_DEFAULT_ROLE", "type": "string", "secret": false, "description": "Role when no group matches" },
+            { "key": "manage_roles", "constant": "VIP_SAML_MANAGE_ROLES", "type": "boolean", "secret": false, "description": "Explicit role-management toggle" },
+            { "key": "add_users_to_site", "constant": "VIP_SAML_ADD_USERS_TO_SITE", "type": "boolean", "secret": false, "description": "Multisite: auto-add SSO users to visited sites" },
+            { "key": "allowed_hosts", "constant": "VIP_SAML_ALLOWED_HOSTS", "type": "string", "secret": false, "description": "CSV of extra cross-site delegation hosts" },
+            { "key": "network_mode", "constant": "VIP_SAML_NETWORK_MODE", "type": "boolean", "secret": false, "description": "Network-level vs per-site config on multisite" },
+            { "key": "version", "constant": null, "type": "string", "secret": false, "description": "Integration version pin, consumed by the platform class, not the plugin" }
+        ],
+        "not_mapped": [
+            { "key": "kill_switch", "constant": "VIP_SAML_KILL_SWITCH", "reason": "Operational control, environment variable only. Must remain flippable when GOOP-delivered config is itself the failure." }
+        ]
+    },
+    "telemetry": {
+        "library": "Automattic\\VIP\\Telemetry\\Telemetry",
+        "event_prefix": "vip_simple_saml_",
+        "events": [
+            { "name": "login", "properties": [ "forced_sso", "kill_switch", "plugin_version" ] },
+            { "name": "user_provisioned", "properties": [ "is_multisite", "plugin_version" ] }
+        ],
+        "pii": "none; no SAML attributes, emails, or identifiers are recorded"
+    },
+    "abilities": [
+        { "name": "vip-simple-saml/status", "access": "read-only", "permission": "manage_options", "secrets": false }
+    ],
+    "endpoints": [
+        { "path": "/sso/login/", "purpose": "initiate SSO" },
+        { "path": "/sso/verify/", "purpose": "assertion consumer service (ACS)" },
+        { "path": "/sso/metadata/", "purpose": "SP metadata XML" }
+    ],
+    "admin_ui": "Settings > General (or Network Settings): upstream SSO Configuration section plus VIP SSO section; IC/env-managed values render locked",
+    "wp_cli": [ "wp vip-saml status" ],
+    "documentation": [ "docs/INSTALL.md", "docs/CONFIGURATION.md", "docs/USER-GUIDE.md", "docs/DESIGN.md" ]
+}

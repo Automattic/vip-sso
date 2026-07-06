@@ -1,0 +1,89 @@
+<?php
+
+use PHPUnit\Framework\TestCase;
+
+use function WPVIP\SimpleSaml\env;
+
+/**
+ * Tests for the Integrations Center contract. The platform-side integration
+ * class delivers GOOP config by defining VIP_SAML_* constants in
+ * configure(); the plugin's declared config surface must therefore treat
+ * constants as authoritative over environment variables, and the handoff
+ * manifest must agree with the code about what those constants are.
+ */
+class IntegrationContractTest extends TestCase {
+
+	protected function tearDown(): void {
+		putenv( 'VIP_SAML_TEST_KEY' );
+		unset( $_ENV['VIP_SAML_TEST_KEY'] );
+	}
+
+	/**
+	 * The IC delivery mechanism: a constant defined by the platform class
+	 * must beat an env var set in the dashboard. (Constants cannot be
+	 * defined per-test-case twice, hence the dedicated test-only name.)
+	 */
+	public function test_constants_beat_environment_variables(): void {
+		putenv( 'VIP_SAML_TEST_KEY=from-env' );
+		$this->assertSame( 'from-env', env( 'VIP_SAML_TEST_KEY' ) );
+
+		define( 'VIP_SAML_TEST_KEY', 'from-integration-center' );
+		$this->assertSame( 'from-integration-center', env( 'VIP_SAML_TEST_KEY' ) );
+	}
+
+	public function test_manifest_is_valid_json_with_required_fields(): void {
+		$manifest = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/integration.json' ), true );
+
+		$this->assertIsArray( $manifest, 'integration.json must be valid JSON' );
+
+		foreach ( [ 'slug', 'name', 'version', 'entry_file', 'detection_constant', 'config', 'telemetry' ] as $field ) {
+			$this->assertArrayHasKey( $field, $manifest );
+		}
+
+		$this->assertSame( 'vip-simple-saml', $manifest['slug'] );
+		$this->assertSame( 'VIP_SIMPLE_SAML_LOADED', $manifest['detection_constant'] );
+	}
+
+	/**
+	 * Every constant the manifest declares must actually be consumed by the
+	 * plugin source, and the platform class must map the same set. A key
+	 * that drifts between the three surfaces becomes config that silently
+	 * does nothing, which in an SSO plugin is a security bug in waiting.
+	 */
+	public function test_manifest_constants_match_code(): void {
+		$manifest  = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/integration.json' ), true );
+		$src       = '';
+		foreach ( glob( dirname( __DIR__ ) . '/src/*.php' ) as $file ) {
+			$src .= file_get_contents( $file );
+		}
+		$platform = (string) file_get_contents( dirname( __DIR__ ) . '/platform/class-vip-simple-saml-integration.php' );
+
+		foreach ( $manifest['config']['keys'] as $entry ) {
+			if ( null === $entry['constant'] ) {
+				continue; // e.g. "version", consumed by the platform class only.
+			}
+
+			$this->assertStringContainsString(
+				"'" . $entry['constant'] . "'",
+				$src,
+				"Manifest constant {$entry['constant']} is not referenced in src/"
+			);
+
+			$this->assertStringContainsString(
+				"'" . $entry['constant'] . "'",
+				$platform,
+				"Manifest constant {$entry['constant']} is not mapped by the platform class"
+			);
+		}
+
+		// And the deliberate exclusion stays excluded. Quoted form only: the
+		// docblock may (should) mention the constant when explaining why.
+		$this->assertStringNotContainsString( "'VIP_SAML_KILL_SWITCH'", $platform, 'Kill switch must never be IC-mapped; it stays env-only' );
+	}
+
+	public function test_entry_file_defines_detection_constant(): void {
+		$entry = (string) file_get_contents( dirname( __DIR__ ) . '/vip-simple-saml.php' );
+
+		$this->assertStringContainsString( "define( 'VIP_SIMPLE_SAML_LOADED', true )", $entry );
+	}
+}

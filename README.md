@@ -28,6 +28,10 @@ Precedence, highest first: **kill switch > env/constants > settings screens > de
 - `bin/check-upstream-contract.php` fails CI if an upstream bump removes any hook this layer uses; a canary job watches upstream `main`.
 - Upstream security fixes land as a one-line version bump gated by CI, not a merge festival.
 
+## Integrations Center ready
+
+The repo conforms to the Integration Authoring Specification (v1 PRD) as published: `integration.json` is the handoff manifest, `platform/class-vip-simple-saml-integration.php` is the ready-to-copy vip-go-mu-plugins class (SafePublishIntegration pattern), VIP Telemetry and an Abilities API status ability (the first-party MCP P0) are wired, and IC-delivered config flows through the same `VIP_SAML_*` constants the standalone deployment already uses. Details and pending spec items in [docs/DESIGN.md](docs/DESIGN.md).
+
 ## What the VIP layer adds
 
 - VIP SSO settings section: point-and-click role mapping (IdP group -> WP role), profile attribute mapping, default role, multisite auto-add, login-link visibility, live env-override status

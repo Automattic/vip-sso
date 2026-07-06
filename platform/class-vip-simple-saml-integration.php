@@ -1,0 +1,176 @@
+<?php
+/**
+ * Platform-side integration class: the handoff artifact for the
+ * vip-go-mu-plugins PR when this integration graduates into the
+ * Integrations Center.
+ *
+ * THIS FILE IS NOT LOADED BY THE PLUGIN. It lives in this repo so the
+ * go-live handoff (Integration Authoring Specification, Feature 2/3) is a
+ * copy, not a design exercise. It follows the SafePublishIntegration
+ * pattern: configure() translates GOOP-delivered config
+ * (vip_integration_vip-simple-saml_config_* metas -> ConfigMap ->
+ * get_env_config()/get_network_site_config()) into the plugin's declared
+ * configuration surface, the VIP_SAML_* constants. The plugin's own config
+ * resolution checks constants first, so IC-delivered config is
+ * authoritative over env vars and the settings UI with no plugin changes.
+ *
+ * Deliberately NOT mapped: VIP_SAML_KILL_SWITCH. The kill switch must stay
+ * an environment variable so operators can flip it even when GOOP-delivered
+ * config is itself the problem. Constants cannot be unset at runtime; a
+ * kill switch you cannot flip during an incident is furniture.
+ *
+ * @package Automattic\VIP\Integrations
+ */
+
+namespace Automattic\VIP\Integrations;
+
+/**
+ * Loads the VIP Simple SAML integration.
+ *
+ * @private
+ */
+class VipSimpleSamlIntegration extends Integration {
+	/**
+	 * The version to load, defaults to the latest available.
+	 *
+	 * @var string
+	 */
+	public string $version = 'latest';
+
+	/**
+	 * Enable Pendo tracking for this integration.
+	 *
+	 * @var bool
+	 */
+	protected bool $enable_pendo_tracking = true;
+
+	/**
+	 * GOOP config key => plugin configuration constant.
+	 *
+	 * Keys marked secret in integration.json (sp_key) arrive via the
+	 * /configure credentials endpoint like any other config value; they are
+	 * defined as constants and never persisted by the plugin.
+	 */
+	private const CONFIG_CONSTANTS = [
+		'idp_metadata_xml_path' => 'VIP_SAML_IDP_METADATA_XML_PATH',
+		'idp_entity_id'         => 'VIP_SAML_IDP_ENTITY_ID',
+		'idp_sso_url'           => 'VIP_SAML_IDP_SSO_URL',
+		'idp_cert'              => 'VIP_SAML_IDP_CERT',
+		'idp_cert_new'          => 'VIP_SAML_IDP_CERT_NEW',
+		'sp_entity_id'          => 'VIP_SAML_SP_ENTITY_ID',
+		'sp_cert'               => 'VIP_SAML_SP_CERT',
+		'sp_key'                => 'VIP_SAML_SP_KEY',
+		'nameid_format'         => 'VIP_SAML_NAMEID_FORMAT',
+		'force'                 => 'VIP_SAML_FORCE',
+		'hide_login_link'       => 'VIP_SAML_HIDE_LOGIN_LINK',
+		'role_attribute'        => 'VIP_SAML_ROLE_ATTRIBUTE',
+		'role_map'              => 'VIP_SAML_ROLE_MAP',
+		'default_role'          => 'VIP_SAML_DEFAULT_ROLE',
+		'manage_roles'          => 'VIP_SAML_MANAGE_ROLES',
+		'add_users_to_site'     => 'VIP_SAML_ADD_USERS_TO_SITE',
+		'allowed_hosts'         => 'VIP_SAML_ALLOWED_HOSTS',
+		'network_mode'          => 'VIP_SAML_NETWORK_MODE',
+	];
+
+	public function is_loaded(): bool {
+		return defined( 'VIP_SIMPLE_SAML_LOADED' );
+	}
+
+	public function configure(): void {
+		$configs = $this->get_merged_config();
+
+		foreach ( self::CONFIG_CONSTANTS as $key => $constant ) {
+			$this->define_config_constant( $constant, $configs[ $key ] ?? null );
+		}
+
+		if ( isset( $configs['version'] ) && is_string( $configs['version'] ) && '' !== $configs['version'] ) {
+			$this->version = $configs['version'];
+		}
+	}
+
+	public function load(): void {
+		add_action( 'plugins_loaded', function () {
+			if ( $this->is_loaded() ) {
+				return;
+			}
+
+			$versions = $this->get_versions();
+
+			if ( empty( $versions ) ) {
+				$this->is_active = false;
+				return;
+			}
+
+			$selected_version_folder = $this->get_selected_version_folder( $versions );
+			$load_path               = WPVIP_MU_PLUGIN_DIR . '/vip-integrations/' . $selected_version_folder . '/vip-simple-saml.php';
+
+			if ( file_exists( $load_path ) ) {
+				require_once $load_path;
+			} else {
+				$this->is_active = false;
+			}
+		}, 1 );
+	}
+
+	/**
+	 * Get the available versions in descending order.
+	 *
+	 * @return array<string,string>
+	 */
+	public function get_versions(): array {
+		return get_available_versions( WPVIP_MU_PLUGIN_DIR . '/vip-integrations/', 'vip-simple-saml', 'vip-simple-saml.php' );
+	}
+
+	/**
+	 * Get the folder name for the selected version of the integration.
+	 *
+	 * @param array<string,string> $versions Available versions.
+	 * @return string The selected folder name.
+	 */
+	public function get_selected_version_folder( array $versions ): string {
+		if ( 'latest' === $this->version ) {
+			return array_key_first( $versions );
+		}
+
+		$desired_version = array_search( $this->version, $versions, true );
+
+		if ( false !== $desired_version ) {
+			return $desired_version;
+		}
+
+		return array_key_first( $versions );
+	}
+
+	/**
+	 * Merge env-level and network-site-level config. SSO on a multisite is
+	 * usually one IdP for the network (env level) with occasional
+	 * per-network-site overrides (e.g. role map), mirroring Safe Publish.
+	 *
+	 * @return array<string,mixed>
+	 */
+	private function get_merged_config(): array {
+		if ( ! is_multisite() ) {
+			return $this->get_env_config();
+		}
+
+		return array_merge( $this->get_env_config(), $this->get_network_site_config() );
+	}
+
+	/**
+	 * Define a configuration constant from GOOP config.
+	 *
+	 * @param string $constant_name Constant name.
+	 * @param mixed  $value         Constant value.
+	 */
+	private function define_config_constant( string $constant_name, mixed $value ): void {
+		if ( defined( $constant_name ) || null === $value || '' === $value ) {
+			return;
+		}
+
+		if ( ! is_string( $value ) && ! is_bool( $value ) ) {
+			return;
+		}
+
+		define( $constant_name, $value );
+	}
+}

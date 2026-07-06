@@ -40,6 +40,22 @@ The VIP layer attaches:
 - `wpsimplesaml_force`, `wpsimplesaml_log_in_link`, `wpsimplesaml_manage_roles`, `wpsimplesaml_map_role`, `wpsimplesaml_attribute_mapping`, `wpsimplesaml_add_users_to_site`, `wpsimplesaml_allowed_hosts` @20: env wins when set, otherwise the UI value passes through untouched.
 - `wpsimplesaml_network_activated` @10: upstream detects network activation via the plugins table, which is always false for mu-plugins; we default multisite to network mode (one IdP, one settings screen, cross-site delegation) with `VIP_SAML_NETWORK_MODE=false` as the escape hatch.
 
+## Integrations Center conformance
+
+Built against the IC Strategy (vipproductp2, 2026-06-23) and the Integration Authoring Specification PRD v1 (smithjw1/pandah3, Patisserie). The v1 spec and its `validate` checker are still being drafted; this repo tracks the PRD's published requirements and the patterns already shipped in vip-go-mu-plugins (SafePublishIntegration is the reference), and will be aligned to the final spec when it lands.
+
+How the IC model maps onto this package:
+
+- **Single declared config source.** The IC contract requires one declared configuration surface. Ours is the `VIP_SAML_*` constants. The platform delivers GOOP config (`vip_integration_vip-simple-saml_config_*` metas -> K8s ConfigMap -> `get_env_config()` / `get_network_site_config()`) by defining those constants in the platform class's `configure()`, exactly like Safe Publish defines `SAFE_PUBLISH_*`. Because the plugin's `env()` helper checks constants before env vars, IC-delivered config is authoritative over dashboard env vars and the settings UI with zero plugin changes. Full precedence: kill switch > constants (IC) > env vars > settings screens > defaults.
+- **Platform class as handoff artifact.** `platform/class-vip-simple-saml-integration.php` is the ready-to-copy vip-go-mu-plugins class: detection via `VIP_SIMPLE_SAML_LOADED`, versioned loading from `vip-integrations/vip-simple-saml-<version>/`, env + network-site config merge, Pendo tracking enabled. It is not loaded by the plugin.
+- **Handoff manifest.** `integration.json` declares slug, entry file, detection constant, the full config schema (key -> constant -> type -> secret flag -> scope), telemetry events, abilities, endpoints, and docs, per PRD Feature 3. A test asserts the manifest, the plugin source, and the platform class agree about every constant.
+- **Version pinning.** Per the PRD discussion, VIP selects the shipped version in MU Plugins; the platform class supports a `version` config key with `latest` fallback, matching existing integrations.
+- **Telemetry (contract requirement).** `src/telemetry.php` uses the mu-plugins `Automattic\VIP\Telemetry\Telemetry` library (prefix `vip_simple_saml_`), guarded by `class_exists` so standalone deployments and unit tests no-op. Two events, both PII-free: `login` (forced vs optional) and `user_provisioned` (count only). No SAML attributes, emails, or identifiers are ever recorded; third parties must not collect customer data (per PRD comments).
+- **Abilities API / MCP (P0 for first-party).** `src/abilities.php` registers `vip-simple-saml/status`: read-only, `manage_options`-gated, secret-free, `show_in_rest`. VIP's MCP layer surfaces it to agents. Deliberately no mutating abilities: an agent that can flip authentication settings is the customer incident with extra steps.
+- **Kill switch is NOT IC-mapped.** `VIP_SAML_KILL_SWITCH` stays env-var-only on purpose. Constants cannot be unset at runtime, and the kill switch must remain flippable when GOOP-delivered config is itself the failure. A test enforces the exclusion.
+- **Open-repo expectation.** IC integrations land in an open (if obscure) repo. Customer references in this DESIGN doc must move to a P2 before that transfer.
+- **Pending spec items** (blocked on Patisserie shipping them): final manifest schema, the `validate` conformance checker in CI, PHPCS-VIP/Psalm alignment with the evolved Starter Kit, and the summary-usage-data question for OEM vendors (not applicable to first-party).
+
 ## The update-safety contract
 
 The base must be updatable without breaking the VIP layer:
