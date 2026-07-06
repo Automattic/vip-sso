@@ -18,7 +18,10 @@
     },
     "config": {
         "allow-plugins": false,
-        "sort-packages": true
+        "sort-packages": true,
+        "platform": {
+            "php": "8.0.30"
+        }
     },
     "scripts": {
         "lint": "find src vip-simple-saml.php bin -name '*.php' -print0 | xargs -0 -n1 php -l",
