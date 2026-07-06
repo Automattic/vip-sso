@@ -1,0 +1,28 @@
+{
+    "name": "wpvip/vip-simple-saml",
+    "description": "WordPress VIP integration layer for humanmade/wp-simple-saml. Upstream is vendored, pinned, and never modified.",
+    "type": "wordpress-muplugin",
+    "license": "GPL-3.0-or-later",
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/humanmade/wp-simple-saml"
+        }
+    ],
+    "require": {
+        "php": ">=8.0",
+        "humanmade/wp-simple-saml": "0.5.5"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^9.6"
+    },
+    "config": {
+        "allow-plugins": false,
+        "sort-packages": true
+    },
+    "scripts": {
+        "lint": "find src vip-simple-saml.php bin -name '*.php' -print0 | xargs -0 -n1 php -l",
+        "contract": "php bin/check-upstream-contract.php",
+        "test": "phpunit"
+    }
+}

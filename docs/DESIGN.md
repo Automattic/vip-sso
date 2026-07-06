@@ -1,0 +1,82 @@
+# Design: VIP Simple SAML
+
+## Problem
+
+Native SAML SSO for wp-admin is a seven-year-old customer ask (P2s from 2019 and 2026). the customer had a security incident rooted in a third-party SAML plugin and then ran a competitor's SSO tooling on our platform as a workaround. The Solutions Engineering "Well-Walked Path" guides prove the demand pre-sale (a customer RFP), but there is no first-party, supported artifact to hand a customer. Public sector treats this as table stakes, and expects to configure it from a settings screen, not a YAML file.
+
+## Approach
+
+Wrap, do not fork. `humanmade/wp-simple-saml` is the de facto standard on VIP already (Capgemini migrated to it; it ships VIP-aware code like the `rri_flush_rules` call), it is GPL, actively maintained (0.5.5, Jan 2026), ships its own point-and-click admin UI, and every behavior we need is exposed through public filters.
+
+```
+vip-simple-saml.php          entry: load vendor autoloader, upstream plugin, VIP layer
+src/namespace.php            bootstrap + env/setting helpers + network mode
+src/config.php               config pipeline (see below)
+src/security.php             force SSO, kill switch, allowed hosts, audit logging
+src/users.php                attribute mapping + role mapping (UI or env driven)
+src/admin.php                VIP SSO settings section (role map table, etc.)
+src/class-cli.php            wp vip-saml status diagnostics
+bin/check-upstream-contract.php   CI gate for upstream bumps
+vendor/humanmade/wp-simple-saml   pinned upstream, NEVER edited
+```
+
+## Configuration model
+
+Two surfaces, strict precedence: **kill switch > env vars / constants > settings screens > defaults.**
+
+- The settings screens are the primary surface. Upstream already provides IdP metadata paste, SSO status (disabled / login link / forced), role management toggle, delegation hosts, and a validation panel. The VIP SSO section adds what upstream has no UI for: the role mapping table, profile attribute fields, default role, multisite auto-add, login-link visibility.
+- Env vars/constants pin any value for config-as-code organizations. Pinned fields render disabled in the UI with a lock note, and an "Environment overrides" row lists everything pinned, so the screen never lies about what the site will do.
+- Secrets (SP private key) have no UI on purpose. Keys do not belong in the database of the system they protect.
+
+## Filter topology (why every priority is what it is)
+
+Upstream's admin layer registers `wpsimplesaml_config`, `wpsimplesaml_force`, and `wpsimplesaml_manage_roles` callbacks at priority 10 that REPLACE the incoming value (they rebuild from the UI options and ignore what earlier filters returned). Any layer that wants to override the UI must therefore run at priority > 10. The v0.1 prototype ran at priority 5 and would have been silently clobbered on every site with the admin UI active; a regression test now pins the correct ordering.
+
+The VIP layer attaches:
+
+- `wpsimplesaml_idp_metadata_xml_path` @10: env metadata file path wins; upstream's UI then shows "Managed via code" in the paste box (upstream's own behavior).
+- `wpsimplesaml_idp_metadata` @10: explicit env IdP values override parsed metadata. Runs inside upstream's builder, so the UI validation panel reflects it.
+- `wpsimplesaml_config` @20 (`Config\finalize`): after upstream's builder. Falls back to a fully env-built config when the UI is empty or its metadata failed to parse; hardens everything (strict mode on, debug off, SP certs merged); applies the kill switch by returning `[]`, which makes every upstream code path no-op.
+- `wpsimplesaml_force`, `wpsimplesaml_log_in_link`, `wpsimplesaml_manage_roles`, `wpsimplesaml_map_role`, `wpsimplesaml_attribute_mapping`, `wpsimplesaml_add_users_to_site`, `wpsimplesaml_allowed_hosts` @20: env wins when set, otherwise the UI value passes through untouched.
+- `wpsimplesaml_network_activated` @10: upstream detects network activation via the plugins table, which is always false for mu-plugins; we default multisite to network mode (one IdP, one settings screen, cross-site delegation) with `VIP_SAML_NETWORK_MODE=false` as the escape hatch.
+
+## The update-safety contract
+
+The base must be updatable without breaking the VIP layer:
+
+1. **Pinning.** Upstream is a composer dependency locked to a tag. No copy-paste vendoring, no drift.
+2. **Hooks-only coupling.** The VIP layer references upstream exclusively through public hooks plus two structural facts (the `sso` rewrite endpoint, the bootstrap/instance functions). No upstream internals, no overrides.
+3. **Contract check.** `bin/check-upstream-contract.php` scans the vendored upstream for the 12 hooks and 4 structural features in use; CI fails if any disappear.
+4. **Canary.** CI runs the contract check against upstream `main` (non-blocking) so breakage is visible before it is ever pinned.
+5. **Escape valve.** Missing behavior becomes an upstream PR, at worst a temporary runtime shim in `src/`. Patching `vendor/` is prohibited.
+
+## Security decisions
+
+- **`strict => true` always**, forced in `harden()` regardless of source. Non-negotiable in php-saml; rejects unsigned/misaddressed responses. Debug likewise forced off.
+- **No in-band break-glass.** No token or query-string bypass around forced SSO. Recovery is flipping `VIP_SAML_KILL_SWITCH` or `VIP_SAML_FORCE` via VIP Dashboard env vars, which authenticate independently of WordPress. This is the lesson of the customer incident: the SSO layer itself must not carry a second, weaker door. A red admin banner shows whenever the kill switch is on.
+- **Kill switch = empty config.** One lever, verifiably total.
+- **Secrets in env only.** SP private key never in repo or DB. IdP metadata XML is public info and may be committed or pasted.
+- **Audit lines** for logins and JIT provisioning, structured, PII-minimal (no SAML attributes logged), landing in VIP Logstash.
+- **SSO endpoints send no-cache headers** before upstream handles them.
+
+## Known limitations (documented, not hidden)
+
+- Role mapping applies at user creation only (upstream behavior). Changed IdP groups do not re-sync on login. Fix is an upstream PR to add a per-login hook; planned.
+- No Single Logout (SLO). Upstream registers an `sls` endpoint URL in SP metadata but logout ends the WP session only.
+- Two Factor interplay: VIP-enforced 2FA may double-challenge SSO users; IdP-side MFA is usually the answer. Needs per-deployment guidance. Phase 2.
+- No e2e IdP round-trip in CI yet (unit + contract only). Phase 2 adds a containerized IdP flow test.
+- The role-map UI stores one role per group; multi-role and network/sites syntax remain env/filter territory (rendered read-only in the table when present).
+
+## Rollout plan
+
+1. **Phase 0 (done):** working layer with UI-first configuration, env override layer, contract-gated upstream pinning, unit tests, docs (INSTALL / CONFIGURATION / USER-GUIDE).
+2. **Phase 1 (next):** ping smithjw1 / IC owners per Integrations Center strategy before positioning as official. Validate in `vip dev-env` against a containerized IdP (Keycloak), then pilot as a `client-mu-plugins` deployment with one design partner. the customer is the obvious candidate (highest-priority 2026 ask, already burned, already migrating to code-based SAML). Okta and Entra ID first.
+3. **Phase 2:** hardening. E2e CI against a real IdP container, 2FA guidance, role re-sync upstream PR, security review (mandatory before PubSec positioning).
+4. **Phase 3:** graduate to a VIP Integration (mu-plugins layer, GOOP-activated, org-level config) per IC strategy, at which point this stops being a per-customer install and becomes a checkbox. The settings screens carry over unchanged; GOOP metas replace the env layer as the code-side override.
+
+## Alternatives rejected
+
+- **Fork wp-simple-saml.** Every upstream security fix becomes a manual merge; the exact failure mode this design exists to avoid.
+- **Custom settings screen replacing upstream's.** Duplicates a working UI, doubles the surface to maintain, and drifts from upstream's validation panel. Extending the same page keeps one screen of truth.
+- **miniOrange / paid plugins.** Mixed track record on VIP (field reports), license-expiry incidents (the customer, Feb 2026), opaque code, per-site fees.
+- **Build from scratch on php-saml.** Months of work to re-derive what upstream already solved (multisite delegation, JIT provisioning, admin UI, WP-CLI tooling), for a component where bugs are security incidents.

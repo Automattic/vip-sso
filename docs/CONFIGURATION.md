@@ -1,0 +1,113 @@
+# Configuration guide
+
+Everything here is point-and-click in wp-admin. Environment variables exist as an optional override layer for organizations that require configuration in code; if you are not that organization, ignore them entirely.
+
+## Where the settings live
+
+- **Single site:** Settings -> General, scroll to the **SSO Configuration** section, with the **VIP SSO** section directly below it.
+- **Multisite:** Network Admin -> Settings, same two sections. One configuration covers the whole network (users log in once and are recognized on every site). Per-site configuration is possible but unusual; it requires the `VIP_SAML_NETWORK_MODE=false` override.
+
+You need the `manage_options` capability (administrator), or `manage_network_options` on multisite.
+
+## Step 1: Exchange details with your IdP administrator
+
+SSO is a two-sided handshake. Give your identity provider administrator (the person who runs Okta, Microsoft Entra ID, AD FS, OneLogin, etc.) these two URLs, shown at the bottom of the VIP SSO section:
+
+| What | Value |
+|---|---|
+| SP metadata | `https://<your-site>/sso/metadata/` |
+| ACS URL (reply URL) | `https://<your-site>/sso/verify/` |
+
+Most IdPs can consume the metadata URL directly and configure themselves. Also tell them:
+
+- NameID format: **email address**
+- Attributes to send: email, first name, last name, and (if you want automatic roles) a group attribute
+
+Ask them for their **IdP metadata XML**. It is a plain XML file or URL; it contains no secrets.
+
+## Step 2: Paste the IdP metadata
+
+In **SSO Configuration**:
+
+1. **SSO IdP Metadata:** paste the metadata XML from your IdP administrator.
+2. **SSO Status:** set to **Display log-in link**. This adds an "SSO Login" link to the normal login screen without changing anything else. Do not use Force Redirect yet.
+3. Save.
+
+The **SSO Config validation** row on the same screen shows whether the metadata parsed and the configuration is valid, and links your SP metadata.
+
+## Step 3: Test a login
+
+Open a private browser window, go to `/wp-admin/`, click **SSO Login**. You should bounce to your IdP, authenticate, and land back in WordPress logged in.
+
+First-time SSO users are created automatically (email, first name, last name from the IdP). If role mapping (below) is not configured, they get the default role.
+
+## Step 4: Map IdP groups to WordPress roles (optional)
+
+In **VIP SSO**:
+
+- **Group attribute:** the SAML attribute carrying group names. `groups` for Okta and Entra ID, `memberOf` for AD FS. Your IdP admin knows.
+- **Role mapping:** add rows pairing an IdP group name with a WordPress role, e.g. `CMS-Editors -> Editor`, `CMS-Admins -> Administrator`. A user matching several rows gets all matched roles.
+- **Default role:** what users get when no row matches. Leave on "Site default" or pick something explicit (Subscriber is the safe choice).
+
+Note: roles are applied when the user is first created. Changing a user's IdP groups later does not currently re-sync their WordPress role; remove the user and let SSO re-create them, or adjust the role manually. (A fix is planned upstream.)
+
+## Step 5: Tune the remaining options
+
+In **VIP SSO**:
+
+- **Profile attributes:** only touch these if your IdP sends nonstandard attribute names (validation errors on login will say so).
+- **Multisite access** (multisite only): whether SSO users are automatically added to network sites they visit. Uncheck on large networks that manage membership explicitly.
+- **Login screen:** hide the SSO link if you want SSO available at `/sso/login/` but unadvertised.
+
+## Step 6: Force SSO (when ready)
+
+Once a pilot group has logged in successfully, set **SSO Status** to **Force Redirect** in SSO Configuration. From then on `/wp-admin/` goes straight to the IdP; the WordPress password form is no longer reachable.
+
+Before forcing, confirm with your VIP contact that the operational break-glass is understood (below). Forcing SSO with a misconfigured IdP locks everyone out of wp-admin until an env var is flipped.
+
+## Emergencies: the kill switch
+
+If the IdP breaks (expired certificate, outage, bad metadata) and logins fail, anyone with access to the VIP Dashboard, which authenticates independently of WordPress, can set the environment variable:
+
+```
+VIP_SAML_KILL_SWITCH=true
+```
+
+This disables all SSO behavior and restores the normal WordPress login immediately. A red banner in wp-admin shows while it is active. There is deliberately no in-WordPress bypass; that is a security feature, not an oversight.
+
+## The override layer (for regulated / config-as-code organizations)
+
+Every setting above, plus a few that never get a UI (private keys do not belong in a database), can be pinned via environment variables in the VIP Dashboard or constants in `vip-config.php`. A pinned value shows as **Locked: managed by environment variable** on the settings screen, and the "Environment overrides" row lists everything currently pinned.
+
+Precedence, highest first: **kill switch > constants / env vars > settings screens > defaults**.
+
+| Variable | Overrides |
+|---|---|
+| `VIP_SAML_KILL_SWITCH` | Everything; disables SSO entirely |
+| `VIP_SAML_FORCE` | SSO Status force toggle (true or false, both win over the UI) |
+| `VIP_SAML_IDP_METADATA_XML_PATH` | IdP metadata paste box (path to XML committed in the repo) |
+| `VIP_SAML_IDP_ENTITY_ID` / `VIP_SAML_IDP_SSO_URL` / `VIP_SAML_IDP_CERT` | IdP metadata, as explicit values |
+| `VIP_SAML_IDP_CERT_NEW` | Second IdP cert during rotation windows |
+| `VIP_SAML_SP_ENTITY_ID` | SP entity ID |
+| `VIP_SAML_SP_CERT` / `VIP_SAML_SP_KEY` | SP cert pair; enables signed AuthnRequests. Key goes in an env var, never the repo, never the database |
+| `VIP_SAML_NAMEID_FORMAT` | NameID format |
+| `VIP_SAML_ROLE_ATTRIBUTE` / `VIP_SAML_ROLE_MAP` / `VIP_SAML_DEFAULT_ROLE` | Role mapping (map is JSON, e.g. `{"CMS-Editors":"editor"}`; supports upstream's multisite network/sites syntax) |
+| `VIP_SAML_ATTRIBUTE_MAP` | Profile attributes (JSON) |
+| `VIP_SAML_MANAGE_ROLES` | Role management on/off regardless of map presence |
+| `VIP_SAML_ADD_USERS_TO_SITE` | Multisite access checkbox |
+| `VIP_SAML_HIDE_LOGIN_LINK` | Login screen checkbox |
+| `VIP_SAML_ALLOWED_HOSTS` | Extra cross-site delegation hosts (CSV), appended to the UI list |
+| `VIP_SAML_NETWORK_MODE` | Network vs per-site configuration on multisite (default: network) |
+| `VIP_SAML_SIGN_REQUESTS` / `VIP_SAML_WANT_ASSERTIONS_SIGNED` / `VIP_SAML_WANT_MESSAGES_SIGNED` | Signature policy when SP certs are configured |
+
+Anything not covered: the `vip_simple_saml_settings` PHP filter adjusts the final php-saml settings array.
+
+## Diagnostics
+
+- Settings screen: **SSO Config validation** row (upstream) and **Environment overrides** row (VIP SSO).
+- CLI: `vip cli @<app>.<env> -- wp vip-saml status` prints the effective state, valid or not, without exposing secrets.
+- Logins and user provisioning emit `vip-simple-saml audit` lines to VIP logs.
+
+## IdP certificate rotation
+
+When your IdP rotates its signing certificate: add the new cert via `VIP_SAML_IDP_CERT_NEW` (or update the pasted metadata, which usually includes both during rotation), let the IdP switch, then remove the old value. Zero-downtime.

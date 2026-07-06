@@ -1,0 +1,5 @@
+# Vendor is ignored on the development branch; composer.lock pins everything.
+# For VIP deploys, either commit vendor on the deploy branch or produce it in
+# the VIP build step (see README, Deployment).
+/vendor/
+.phpunit.result.cache

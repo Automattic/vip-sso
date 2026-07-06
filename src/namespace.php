@@ -1,0 +1,184 @@
+<?php
+/**
+ * VIP layer bootstrap and configuration helpers.
+ *
+ * Every integration point below is a public upstream hook. Upstream's own
+ * admin layer registers callbacks at priority 10 that REPLACE the incoming
+ * value (get_config, filter_forced_sso, filter_role_management), so all VIP
+ * callbacks that must be able to override the point-and-click UI attach at
+ * priority 20. If a behavior cannot be achieved through an upstream hook,
+ * the fix is an upstream PR, never a vendor patch.
+ * bin/check-upstream-contract.php enforces that the hooks used here still
+ * exist after an upstream version bump.
+ *
+ * Precedence everywhere: kill switch > env vars / constants > admin UI.
+ */
+
+namespace WPVIP\SimpleSaml;
+
+const OPTION_NAME = 'vip_simple_saml_settings';
+
+/**
+ * Wire the VIP layer into upstream's public filters.
+ */
+function bootstrap() {
+	// Multisite estates default to network mode: one IdP, one settings screen,
+	// cross-site delegation. Upstream can't detect this itself for mu-plugins
+	// (it checks the active-plugins table), so we drive its filter.
+	add_filter( 'wpsimplesaml_network_activated', __NAMESPACE__ . '\\network_mode', 10 );
+
+	// Config pipeline (see src/config.php header for the flow).
+	add_filter( 'wpsimplesaml_idp_metadata_xml_path', __NAMESPACE__ . '\\Config\\idp_metadata_xml_path', 10 );
+	add_filter( 'wpsimplesaml_idp_metadata', __NAMESPACE__ . '\\Config\\idp_metadata', 10 );
+	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\finalize', 20 );
+
+	// Security posture. Priority 20: env wins over UI, UI wins over defaults.
+	add_filter( 'wpsimplesaml_force', __NAMESPACE__ . '\\Security\\force_sso', 20 );
+	add_filter( 'wpsimplesaml_log_in_link', __NAMESPACE__ . '\\Security\\show_login_link', 20 );
+	add_filter( 'wpsimplesaml_allowed_hosts', __NAMESPACE__ . '\\Security\\allowed_hosts', 20, 3 );
+
+	// User provisioning and role mapping.
+	add_filter( 'wpsimplesaml_attribute_mapping', __NAMESPACE__ . '\\Users\\attribute_mapping', 20 );
+	add_filter( 'wpsimplesaml_manage_roles', __NAMESPACE__ . '\\Users\\manage_roles', 20, 2 );
+	add_filter( 'wpsimplesaml_map_role', __NAMESPACE__ . '\\Users\\map_roles', 20, 4 );
+	add_filter( 'wpsimplesaml_add_users_to_site', __NAMESPACE__ . '\\Users\\add_users_to_site', 20, 2 );
+
+	// VIP platform behavior: the /sso/* endpoints must never be page-cached.
+	add_action( 'template_redirect', __NAMESPACE__ . '\\no_cache_sso_endpoint', 8 );
+
+	// Audit trail (PubSec accountability requirement).
+	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\audit_user_created', 10, 2 );
+	add_action( 'wp_login', __NAMESPACE__ . '\\Security\\audit_login', 10, 2 );
+}
+
+/**
+ * Filter callback for `wpsimplesaml_network_activated`.
+ *
+ * Defaults to network mode on any multisite so upstream reads network-level
+ * options and renders its settings on the Network Settings screen. Override
+ * with VIP_SAML_NETWORK_MODE=false for per-site SSO configs.
+ *
+ * @param bool $network Upstream's own detection result.
+ * @return bool
+ */
+function network_mode( $network ) {
+	if ( ! is_multisite() ) {
+		return $network;
+	}
+
+	return env_bool( 'VIP_SAML_NETWORK_MODE', true );
+}
+
+/**
+ * Send no-cache headers on /sso/* requests before upstream handles them at
+ * template_redirect priority 9. GET sso/login must not be served from the
+ * VIP edge cache or a stale AuthnRequest redirect could be replayed to users.
+ */
+function no_cache_sso_endpoint() {
+	global $wp_query;
+
+	if ( isset( $wp_query->query_vars['sso'] ) ) {
+		nocache_headers();
+	}
+}
+
+/**
+ * Read a config value: constant first (vip-config.php), then environment
+ * variable (VIP dashboard managed), then default.
+ *
+ * @param string $name    Constant / env var name, e.g. VIP_SAML_FORCE.
+ * @param mixed  $default Fallback value.
+ * @return mixed
+ */
+function env( $name, $default = null ) {
+	if ( defined( $name ) ) {
+		return constant( $name );
+	}
+
+	$value = getenv( $name );
+
+	if ( false === $value && isset( $_ENV[ $name ] ) ) {
+		$value = $_ENV[ $name ];
+	}
+
+	return ( false === $value || null === $value ) ? $default : $value;
+}
+
+/**
+ * Boolean config value. Accepts true/1/yes/on (case-insensitive).
+ *
+ * @param string $name    Constant / env var name.
+ * @param bool   $default Fallback value.
+ * @return bool
+ */
+function env_bool( $name, $default = false ) {
+	$value = env( $name );
+
+	if ( null === $value ) {
+		return $default;
+	}
+
+	if ( is_bool( $value ) ) {
+		return $value;
+	}
+
+	return in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+}
+
+/**
+ * JSON config value, decoded to an associative array.
+ *
+ * @param string $name Constant / env var name.
+ * @return array Empty array on missing or invalid JSON (logged).
+ */
+function env_json( $name ) {
+	$raw = env( $name );
+
+	if ( empty( $raw ) ) {
+		return [];
+	}
+
+	if ( is_array( $raw ) ) {
+		return $raw;
+	}
+
+	$decoded = json_decode( (string) $raw, true );
+
+	if ( ! is_array( $decoded ) ) {
+		error_log( sprintf( 'vip-simple-saml: %s is not valid JSON, ignoring.', $name ) );
+		return [];
+	}
+
+	return $decoded;
+}
+
+/**
+ * Read a VIP-layer setting saved by the point-and-click screen, respecting
+ * network mode. Env vars/constants override these; call sites should check
+ * env first via the dedicated helpers.
+ *
+ * @param string $key     Key inside the settings array.
+ * @param mixed  $default Fallback value.
+ * @return mixed
+ */
+function setting( $key, $default = null ) {
+	$options = apply_filters( 'wpsimplesaml_network_activated', false )
+		? get_site_option( OPTION_NAME, [] )
+		: get_option( OPTION_NAME, [] );
+
+	if ( ! is_array( $options ) || ! array_key_exists( $key, $options ) ) {
+		return $default;
+	}
+
+	return $options[ $key ];
+}
+
+/**
+ * PEM values arrive from env vars with literal "\n" sequences. Normalize.
+ *
+ * @param string|null $pem Raw PEM string.
+ * @return string
+ */
+function normalize_pem( $pem ) {
+	return is_string( $pem ) ? str_replace( '\\n', "\n", $pem ) : '';
+}

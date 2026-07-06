@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ['8.0', '8.2', '8.3']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress
+
+      - name: Lint
+        run: composer lint
+
+      - name: Upstream contract check
+        run: composer contract
+
+      - name: Unit tests
+        run: composer test
+
+  # Runs the contract check against upstream's main branch so we hear about
+  # breaking upstream changes before we bump the pin, not after.
+  upstream-canary:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+
+      - name: Clone upstream main
+        run: git clone --depth 1 https://github.com/humanmade/wp-simple-saml.git /tmp/upstream-main
+
+      - name: Contract check against upstream main
+        run: php bin/check-upstream-contract.php /tmp/upstream-main

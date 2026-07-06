@@ -1,0 +1,431 @@
+<?php
+/**
+ * VIP SSO settings section.
+ *
+ * Renders on the same screen as upstream's "SSO Configuration" section:
+ * Settings -> General on single sites, Network Admin -> Settings on
+ * multisite (network mode). Upstream covers IdP metadata, SSO status, role
+ * management on/off, delegation hosts, and config validation; this section
+ * adds what upstream has no UI for: role mapping, attribute mapping, the
+ * default role, auto-add behavior, and the login-link toggle.
+ *
+ * Any value managed by an env var / constant renders as a locked row with a
+ * "managed by environment" note, so what admins see always matches what the
+ * site does.
+ */
+
+namespace WPVIP\SimpleSaml\Admin;
+
+use function WPVIP\SimpleSaml\env;
+use function WPVIP\SimpleSaml\env_bool;
+use function WPVIP\SimpleSaml\setting;
+
+use const WPVIP\SimpleSaml\OPTION_NAME;
+
+/**
+ * Hook the settings UI. Called from the plugin entry file.
+ */
+function admin_bootstrap() {
+	add_action( 'admin_init', __NAMESPACE__ . '\\register_settings' );
+	add_action( 'update_wpmu_options', __NAMESPACE__ . '\\save_network_settings' );
+	add_action( 'admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
+	add_action( 'network_admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
+}
+
+/**
+ * Whether upstream is operating in network mode (see network_mode()).
+ *
+ * @return bool
+ */
+function is_network_mode() {
+	return (bool) apply_filters( 'wpsimplesaml_network_activated', false );
+}
+
+/**
+ * The settings page our section attaches to; mirrors upstream's choice so
+ * both sections appear on one screen.
+ *
+ * @return string
+ */
+function settings_page() {
+	return is_network_mode() ? 'network_sso_settings' : 'general';
+}
+
+/**
+ * Big red banner when the kill switch is on, everywhere in admin, so nobody
+ * spends an afternoon debugging a feature that is deliberately off.
+ */
+function kill_switch_notice() {
+	if ( ! env_bool( 'VIP_SAML_KILL_SWITCH' ) || ! current_user_can( 'manage_options' ) ) {
+		return;
+	}
+
+	printf(
+		'<div class="notice notice-error"><p><strong>%s</strong> %s</p></div>',
+		esc_html__( 'VIP SSO kill switch is ON.', 'vip-simple-saml' ),
+		esc_html__( 'All SAML SSO behavior is disabled and local login is active. Managed via the VIP_SAML_KILL_SWITCH environment variable.', 'vip-simple-saml' )
+	);
+}
+
+/**
+ * Register the VIP SSO section and fields.
+ *
+ * @action admin_init
+ */
+function register_settings() {
+	$page = settings_page();
+
+	add_settings_section(
+		'vip_sso_settings',
+		__( 'VIP SSO', 'vip-simple-saml' ),
+		function () {
+			printf(
+				'<p>%s</p>',
+				esc_html__( 'User provisioning and role mapping for SAML SSO. IdP metadata and SSO status live in the SSO Configuration section above.', 'vip-simple-saml' )
+			);
+		},
+		$page
+	);
+
+	register_setting( $page, OPTION_NAME, [
+		'type'              => 'array',
+		'sanitize_callback' => __NAMESPACE__ . '\\sanitize_settings',
+	] );
+
+	add_settings_field( 'vip_sso_role_attribute', __( 'Group attribute', 'vip-simple-saml' ), __NAMESPACE__ . '\\field_role_attribute', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_role_map', __( 'Role mapping', 'vip-simple-saml' ), __NAMESPACE__ . '\\field_role_map', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_default_role', __( 'Default role', 'vip-simple-saml' ), __NAMESPACE__ . '\\field_default_role', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_attribute_map', __( 'Profile attributes', 'vip-simple-saml' ), __NAMESPACE__ . '\\field_attribute_map', $page, 'vip_sso_settings' );
+
+	if ( is_multisite() ) {
+		add_settings_field( 'vip_sso_add_users', __( 'Multisite access', 'vip-simple-saml' ), __NAMESPACE__ . '\\field_add_users_to_site', $page, 'vip_sso_settings' );
+	}
+
+	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-simple-saml' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_status', __( 'Environment overrides', 'vip-simple-saml' ), __NAMESPACE__ . '\\field_env_status', $page, 'vip_sso_settings' );
+}
+
+/**
+ * Print the "managed by environment" lock note.
+ *
+ * @param string $env_name Env var name controlling the field.
+ */
+function locked_note( $env_name ) {
+	printf(
+		'<p class="description">%s <code>%s</code></p>',
+		esc_html__( 'Locked: managed by environment variable', 'vip-simple-saml' ),
+		esc_html( $env_name )
+	);
+}
+
+/**
+ * Field: SAML attribute carrying IdP group names.
+ */
+function field_role_attribute() {
+	$locked = null !== env( 'VIP_SAML_ROLE_ATTRIBUTE' );
+	$value  = $locked ? env( 'VIP_SAML_ROLE_ATTRIBUTE' ) : setting( 'role_attribute', 'groups' );
+	?>
+	<input type="text" class="regular-text" name="<?php echo esc_attr( OPTION_NAME ); ?>[role_attribute]"
+		value="<?php echo esc_attr( $value ); ?>" placeholder="groups" <?php disabled( $locked ); ?>>
+	<p class="description"><?php esc_html_e( 'Name of the SAML attribute that contains the identity provider group names, e.g. "groups" (Okta, Entra ID) or "memberOf" (AD FS).', 'vip-simple-saml' ); ?></p>
+	<?php
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_ROLE_ATTRIBUTE' );
+	}
+}
+
+/**
+ * Field: IdP group to WP role table with add/remove rows.
+ */
+function field_role_map() {
+	$env_map = \WPVIP\SimpleSaml\env_json( 'VIP_SAML_ROLE_MAP' );
+	$locked  = ! empty( $env_map );
+	$map     = $locked ? $env_map : (array) setting( 'role_map', [] );
+	$roles   = get_editable_roles_safe();
+
+	echo '<table class="widefat striped" style="max-width:640px" id="vip-sso-role-map"><thead><tr>';
+	printf( '<th>%s</th><th>%s</th><th></th>', esc_html__( 'IdP group', 'vip-simple-saml' ), esc_html__( 'WordPress role', 'vip-simple-saml' ) );
+	echo '</tr></thead><tbody>';
+
+	$rows = $map ? $map : [ '' => '' ];
+
+	foreach ( $rows as $group => $role ) {
+		// Multisite-syntax values (arrays) are code-managed; render read-only.
+		$role_value = is_array( $role ) ? wp_json_encode( $role ) : $role;
+		echo '<tr>';
+		printf(
+			'<td><input type="text" name="%s[role_map_groups][]" value="%s" %s></td>',
+			esc_attr( OPTION_NAME ),
+			esc_attr( $group ),
+			disabled( $locked, true, false )
+		);
+
+		if ( is_array( $role ) ) {
+			printf( '<td><code>%s</code></td>', esc_html( $role_value ) );
+		} else {
+			printf( '<td><select name="%s[role_map_roles][]" %s>', esc_attr( OPTION_NAME ), disabled( $locked, true, false ) );
+			foreach ( $roles as $slug => $label ) {
+				printf( '<option value="%s" %s>%s</option>', esc_attr( $slug ), selected( $role_value, $slug, false ), esc_html( $label ) );
+			}
+			echo '</select></td>';
+		}
+
+		printf(
+			'<td><button type="button" class="button-link-delete vip-sso-remove-row" %s>%s</button></td>',
+			disabled( $locked, true, false ),
+			esc_html__( 'Remove', 'vip-simple-saml' )
+		);
+		echo '</tr>';
+	}
+
+	echo '</tbody></table>';
+
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_ROLE_MAP' );
+		return;
+	}
+
+	printf(
+		'<p><button type="button" class="button" id="vip-sso-add-row">%s</button></p>',
+		esc_html__( 'Add mapping', 'vip-simple-saml' )
+	);
+	printf(
+		'<p class="description">%s</p>',
+		esc_html__( 'Users whose IdP groups match a row get that role on their first login. Rows are checked top to bottom; a user matching several rows gets all matched roles.', 'vip-simple-saml' )
+	);
+	?>
+	<script>
+	( function () {
+		var table = document.getElementById( 'vip-sso-role-map' );
+		var add   = document.getElementById( 'vip-sso-add-row' );
+		if ( ! table || ! add ) {
+			return;
+		}
+		add.addEventListener( 'click', function () {
+			var body = table.tBodies[0];
+			var row  = body.rows[ body.rows.length - 1 ].cloneNode( true );
+			row.querySelectorAll( 'input' ).forEach( function ( el ) { el.value = ''; } );
+			row.querySelectorAll( 'select' ).forEach( function ( el ) { el.selectedIndex = 0; } );
+			body.appendChild( row );
+		} );
+		table.addEventListener( 'click', function ( e ) {
+			if ( e.target.classList.contains( 'vip-sso-remove-row' ) && table.tBodies[0].rows.length > 1 ) {
+				e.target.closest( 'tr' ).remove();
+			}
+		} );
+	} )();
+	</script>
+	<?php
+}
+
+/**
+ * Field: role for users matching no mapping row.
+ */
+function field_default_role() {
+	$locked = null !== env( 'VIP_SAML_DEFAULT_ROLE' );
+	$value  = $locked ? env( 'VIP_SAML_DEFAULT_ROLE' ) : setting( 'default_role', '' );
+	$roles  = get_editable_roles_safe();
+	?>
+	<select name="<?php echo esc_attr( OPTION_NAME ); ?>[default_role]" <?php disabled( $locked ); ?>>
+		<option value=""><?php esc_html_e( 'Site default (Settings > General)', 'vip-simple-saml' ); ?></option>
+		<?php foreach ( $roles as $slug => $label ) : ?>
+			<option value="<?php echo esc_attr( $slug ); ?>" <?php selected( $value, $slug ); ?>><?php echo esc_html( $label ); ?></option>
+		<?php endforeach; ?>
+	</select>
+	<p class="description"><?php esc_html_e( 'Role given to SSO users whose IdP groups match no mapping row.', 'vip-simple-saml' ); ?></p>
+	<?php
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_DEFAULT_ROLE' );
+	}
+}
+
+/**
+ * Field: SAML attribute names for user profile fields.
+ */
+function field_attribute_map() {
+	$env_locked = ! empty( \WPVIP\SimpleSaml\env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
+
+	$fields = [
+		'attr_email'      => [ __( 'Email attribute', 'vip-simple-saml' ), 'email' ],
+		'attr_first_name' => [ __( 'First name attribute', 'vip-simple-saml' ), 'firstName' ],
+		'attr_last_name'  => [ __( 'Last name attribute', 'vip-simple-saml' ), 'lastName' ],
+	];
+
+	foreach ( $fields as $key => list( $label, $placeholder ) ) {
+		printf(
+			'<p><label>%s<br><input type="text" class="regular-text" name="%s[%s]" value="%s" placeholder="%s" %s></label></p>',
+			esc_html( $label ),
+			esc_attr( OPTION_NAME ),
+			esc_attr( $key ),
+			esc_attr( setting( $key, '' ) ),
+			esc_attr( $placeholder ),
+			disabled( $env_locked, true, false )
+		);
+	}
+
+	printf(
+		'<p class="description">%s</p>',
+		esc_html__( 'SAML attribute names as sent by your IdP. Leave blank for the defaults shown. Your IdP admin can read these from the SAML assertion.', 'vip-simple-saml' )
+	);
+
+	if ( $env_locked ) {
+		locked_note( 'VIP_SAML_ATTRIBUTE_MAP' );
+	}
+}
+
+/**
+ * Field: multisite auto-add behavior.
+ */
+function field_add_users_to_site() {
+	$locked = null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' );
+	$value  = $locked ? env_bool( 'VIP_SAML_ADD_USERS_TO_SITE' ) : (bool) setting( 'add_users_to_site', true );
+	?>
+	<label>
+		<input type="checkbox" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?>>
+		<?php esc_html_e( 'Automatically add SSO users to network sites they visit, using the default role', 'vip-simple-saml' ); ?>
+	</label>
+	<p class="description"><?php esc_html_e( 'Uncheck on large networks where site membership should be managed explicitly.', 'vip-simple-saml' ); ?></p>
+	<?php
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_ADD_USERS_TO_SITE' );
+	}
+}
+
+/**
+ * Field: login-screen link visibility.
+ */
+function field_login_link() {
+	$locked = null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' );
+	$value  = $locked ? env_bool( 'VIP_SAML_HIDE_LOGIN_LINK' ) : (bool) setting( 'hide_login_link', false );
+	?>
+	<label>
+		<input type="checkbox" name="<?php echo esc_attr( OPTION_NAME ); ?>[hide_login_link]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?>>
+		<?php esc_html_e( 'Hide the "SSO Login" link on the WordPress login screen', 'vip-simple-saml' ); ?>
+	</label>
+	<p class="description"><?php esc_html_e( 'Only relevant while SSO Status is "Display log-in link". Forced SSO never shows the login screen.', 'vip-simple-saml' ); ?></p>
+	<?php
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_HIDE_LOGIN_LINK' );
+	}
+}
+
+/**
+ * Read-only field: which env overrides are active, and the SP endpoints an
+ * IdP admin needs.
+ */
+function field_env_status() {
+	$overrides = array_filter( [
+		'VIP_SAML_KILL_SWITCH',
+		'VIP_SAML_FORCE',
+		'VIP_SAML_IDP_METADATA_XML_PATH',
+		'VIP_SAML_IDP_ENTITY_ID',
+		'VIP_SAML_SP_CERT',
+		'VIP_SAML_ROLE_MAP',
+		'VIP_SAML_ATTRIBUTE_MAP',
+		'VIP_SAML_NETWORK_MODE',
+	], function ( $name ) {
+		return null !== env( $name );
+	} );
+
+	if ( $overrides ) {
+		printf(
+			'<p>%s</p><ul style="list-style:disc;margin-left:1.5em">%s</ul>',
+			esc_html__( 'These values are managed in code or the VIP Dashboard and cannot be changed here:', 'vip-simple-saml' ),
+			implode( '', array_map( function ( $name ) {
+				return '<li><code>' . esc_html( $name ) . '</code></li>';
+			}, $overrides ) )
+		);
+	} else {
+		printf( '<p>%s</p>', esc_html__( 'None. All SSO behavior is controlled from this screen.', 'vip-simple-saml' ) );
+	}
+
+	printf(
+		'<p class="description">%s<br><strong>%s</strong>: <code>%s</code><br><strong>%s</strong>: <code>%s</code></p>',
+		esc_html__( 'Give these to your identity provider administrator:', 'vip-simple-saml' ),
+		esc_html__( 'SP metadata', 'vip-simple-saml' ),
+		esc_url( home_url( '/sso/metadata/' ) ),
+		esc_html__( 'ACS URL', 'vip-simple-saml' ),
+		esc_url( home_url( '/sso/verify/' ) )
+	);
+}
+
+/**
+ * Sanitize the posted settings array, converting the role-map row pairs into
+ * a group => role map.
+ *
+ * @param array $input Raw POST values.
+ * @return array
+ */
+function sanitize_settings( $input ) {
+	$input = is_array( $input ) ? $input : [];
+	$roles = array_keys( get_editable_roles_safe() );
+
+	$clean = [
+		'role_attribute'    => sanitize_text_field( $input['role_attribute'] ?? 'groups' ) ?: 'groups',
+		'default_role'      => in_array( $input['default_role'] ?? '', $roles, true ) ? $input['default_role'] : '',
+		'attr_email'        => sanitize_text_field( $input['attr_email'] ?? '' ),
+		'attr_first_name'   => sanitize_text_field( $input['attr_first_name'] ?? '' ),
+		'attr_last_name'    => sanitize_text_field( $input['attr_last_name'] ?? '' ),
+		'hide_login_link'   => ! empty( $input['hide_login_link'] ),
+		'add_users_to_site' => ! empty( $input['add_users_to_site'] ),
+		'role_map'          => [],
+	];
+
+	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? [] ) );
+	$map_roles = array_map( 'sanitize_text_field', (array) ( $input['role_map_roles'] ?? [] ) );
+
+	foreach ( $groups as $i => $group ) {
+		$role = $map_roles[ $i ] ?? '';
+
+		if ( '' === trim( $group ) || ! in_array( $role, $roles, true ) ) {
+			continue;
+		}
+
+		$clean['role_map'][ $group ] = $role;
+	}
+
+	// Never persist rows the environment currently locks; the env value is
+	// authoritative and stale DB copies would surprise everyone later.
+	if ( ! empty( \WPVIP\SimpleSaml\env_json( 'VIP_SAML_ROLE_MAP' ) ) ) {
+		$clean['role_map'] = (array) \WPVIP\SimpleSaml\setting( 'role_map', [] );
+	}
+
+	return $clean;
+}
+
+/**
+ * Save handler for the Network Settings screen, which does not run
+ * register_setting sanitizers. Mirrors upstream's approach.
+ *
+ * @action update_wpmu_options
+ */
+function save_network_settings() {
+	if ( ! is_network_mode() || ! current_user_can( 'manage_network_options' ) ) {
+		return;
+	}
+
+	// Upstream's nonce for this screen has already been verified by core's
+	// options save flow; check ours is present all the same.
+	check_admin_referer( 'siteoptions' );
+
+	if ( ! isset( $_POST[ OPTION_NAME ] ) ) {
+		return;
+	}
+
+	update_site_option( OPTION_NAME, sanitize_settings( wp_unslash( $_POST[ OPTION_NAME ] ) ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+}
+
+/**
+ * Editable roles without assuming the admin include is loaded.
+ *
+ * @return array role slug => display name.
+ */
+function get_editable_roles_safe() {
+	if ( ! function_exists( 'get_editable_roles' ) ) {
+		require_once ABSPATH . 'wp-admin/includes/user.php';
+	}
+
+	return array_map( function ( $role ) {
+		return translate_user_role( $role['name'] );
+	}, get_editable_roles() );
+}
