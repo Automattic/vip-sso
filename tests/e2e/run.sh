@@ -8,7 +8,8 @@
 #
 # Usage: tests/e2e/run.sh [--keep]  (--keep leaves containers running after)
 set -euo pipefail
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR"
 
 KEEP=0
 [ "${1:-}" = "--keep" ] && KEEP=1
@@ -16,7 +17,12 @@ KEEP=0
 cleanup() {
 	if [ "$KEEP" -eq 0 ]; then
 		echo "--- tearing down ---"
-		docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+		# Absolute path: this trap can fire after the script has since cd'd
+		# elsewhere (it does, to run `composer test:e2e` from the repo root) -
+		# a bare `docker compose down` from the wrong cwd fails to find
+		# docker-compose.yml and no-ops silently under the `|| true` below,
+		# which is exactly what happened the first time this script existed.
+		( cd "$SCRIPT_DIR" && docker compose down -v --remove-orphans >/dev/null 2>&1 ) || true
 	fi
 }
 trap cleanup EXIT
