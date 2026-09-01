@@ -54,9 +54,40 @@ function telemetry() {
  * @param array    $attributes SAML attributes (not sent).
  */
 function track_user_provisioned( $user, array $attributes = [] ) {
-	telemetry()->record_event( 'user_provisioned', [
-		'is_multisite' => is_multisite(),
+	// Not `is_multisite`: the platform's Tracks event DTO declares that as a
+	// typed base property it fills itself, and a custom property of the same
+	// name fatals inside its encoder.
+	record_as_user( $user->ID, 'user_provisioned', [
+		'multisite' => is_multisite(),
 	] );
+}
+
+/**
+ * Record an event in the context of the user it concerns. The platform's
+ * Tracks layer derives its (anonymized) user identity from the current user
+ * and rejects events that have none; both of this file's events fire during
+ * the SAML sign-on request, before the current user is set, so recorded
+ * bare they are silently dropped. The switch is scoped and reverted.
+ *
+ * @param int    $user_id User the event is about.
+ * @param string $event   Event name.
+ * @param array  $props   Event properties.
+ */
+function record_as_user( $user_id, $event, array $props ) {
+	$previous = get_current_user_id();
+	$switch   = (int) $user_id && (int) $user_id !== (int) $previous && function_exists( 'wp_set_current_user' );
+
+	if ( $switch ) {
+		wp_set_current_user( (int) $user_id );
+	}
+
+	try {
+		telemetry()->record_event( $event, $props );
+	} finally {
+		if ( $switch ) {
+			wp_set_current_user( (int) $previous );
+		}
+	}
 }
 
 /**
@@ -79,7 +110,7 @@ function track_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
 		return; // SSO not configured; not our login to count.
 	}
 
-	telemetry()->record_event( 'login', [
+	record_as_user( $user_id, 'login', [
 		'forced_sso'  => (bool) apply_filters( 'wpsimplesaml_force', false ),
 		'kill_switch' => env_bool( 'VIP_SAML_KILL_SWITCH' ),
 	] );

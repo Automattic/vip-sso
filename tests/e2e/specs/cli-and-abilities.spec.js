@@ -18,7 +18,7 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 		expect( out ).toMatch( /config_present\s+yes/ );
 		expect( out ).toMatch( /config_valid\s+yes/ );
 		expect( out ).toMatch( /idp_entity_id\s+http:\/\/localhost:8091\/realms\/vip-e2e/ );
-		expect( out ).toMatch( /role_map_entries\s+2/ );
+		expect( out ).toMatch( /role_map_entries\s+3/ );
 		expect( out ).toContain( 'SAML configuration is structurally valid' );
 	} );
 

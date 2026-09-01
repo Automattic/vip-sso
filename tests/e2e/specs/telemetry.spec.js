@@ -8,28 +8,40 @@ const USER = 'telemetry-user';
 const LOGIN = 'telemetry-user@example.test';
 
 /**
- * src/telemetry.php no-ops unless Automattic\VIP\Telemetry\Telemetry exists,
- * which it never did in any test until fixtures/mu-telemetry-stub.php. This
- * asserts the two events actually fire with the documented, PII-free
- * property set - the same claim integration.json and the CVE playbook make.
+ * The real VIP Telemetry library (vip-go-mu-plugins-built) end to end: the
+ * plugin's record_event() calls go through the platform's Tracks event
+ * validation and batch client, and the HTTP request to Tracks is captured
+ * at pre_http_request by fixtures/client-mu-telemetry-capture.php. Tracks
+ * rejects events with no user identity, which is why record_as_user()
+ * exists: both events fire before the sign-on request has a current user.
  */
-test( 'a first SSO login records user_provisioned and login, both PII-free', async ( { page } ) => {
+test( 'a first SSO login sends user_provisioned and login to Tracks, valid and PII-free', async ( { page } ) => {
 	try { wp( 'cli', `user delete ${ LOGIN } --yes` ); } catch ( e ) { /* first run */ }
 	sh( 'cli', `rm -f ${ LOG }` );
 
 	await loginViaKeycloak( page, BASE, USER );
 
-	const events = sh( 'cli', `cat ${ LOG }` ).trim().split( '\n' ).map( ( l ) => JSON.parse( l ) );
-	const names = events.map( ( e ) => e.event );
+	const raw = sh( 'cli', `cat ${ LOG }` );
+	const requests = raw.trim().split( '\n' ).map( ( l ) => JSON.parse( l ) );
+	const tracks = requests.filter( ( r ) => r.url.includes( 'tracks/record' ) );
+	expect( tracks.length, 'at least one Tracks batch was sent' ).toBeGreaterThan( 0 );
+
+	const events = tracks.flatMap( ( r ) => r.body.events || [] );
+	const names = events.map( ( e ) => e._en );
 	expect( names ).toContain( 'vip_simple_saml_user_provisioned' );
 	expect( names ).toContain( 'vip_simple_saml_login' );
 
-	const login = events.find( ( e ) => e.event === 'vip_simple_saml_login' );
-	expect( login.properties ).toEqual( { plugin_version: '0.1.0', forced_sso: false, kill_switch: false } );
-	const provisioned = events.find( ( e ) => e.event === 'vip_simple_saml_user_provisioned' );
-	expect( provisioned.properties ).toEqual( { plugin_version: '0.1.0', is_multisite: false } );
+	// Tracks encodes every property as a string on the wire, so booleans
+	// arrive as 'true'/'false'.
+	const login = events.find( ( e ) => e._en === 'vip_simple_saml_login' );
+	expect( login ).toMatchObject( { plugin_version: '0.1.0', forced_sso: 'false', kill_switch: 'false' } );
+	expect( login._ut, 'the platform derived a user identity type' ).toBeTruthy();
+	expect( login._ui, 'and an anonymized user id' ).toBeTruthy();
 
-	const raw = sh( 'cli', `cat ${ LOG }` );
+	const provisioned = events.find( ( e ) => e._en === 'vip_simple_saml_user_provisioned' );
+	expect( provisioned ).toMatchObject( { plugin_version: '0.1.0', multisite: 'false' } );
+
 	expect( raw, 'no email, username, or SAML attribute leaks into telemetry' ).not.toContain( 'example.test' );
+	expect( raw ).not.toContain( USER );
 	expect( raw ).not.toContain( 'CMS-Editors' );
 } );

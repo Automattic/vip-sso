@@ -19,6 +19,12 @@ KEEP=0
 [ "${1:-}" = "--keep" ] && KEEP=1
 
 WORK=$(mktemp -d)
+
+# VIP's real mu-plugins, pinned. The built repo resolves upstream's
+# submodules, which is what actually deploys on the platform.
+VIP_MU_PLUGINS_REPO=https://github.com/Automattic/vip-go-mu-plugins-built.git
+VIP_MU_PLUGINS_REF=b40595c94866ca57a043be03b440c41e2524c2f9
+VIP_MU_PLUGINS_DIR="$SCRIPT_DIR/.vip-mu-plugins" # fixed path: docker-compose.yml mounts ./.vip-mu-plugins
 cleanup() {
 	rm -rf "$WORK"
 	if [ "$KEEP" -eq 0 ]; then
@@ -27,6 +33,14 @@ cleanup() {
 	fi
 }
 trap cleanup EXIT
+
+echo "--- fetching VIP mu-plugins @ ${VIP_MU_PLUGINS_REF:0:12} ---"
+if [ "$(git -C "$VIP_MU_PLUGINS_DIR" rev-parse HEAD 2>/dev/null || true)" != "$VIP_MU_PLUGINS_REF" ]; then
+	rm -rf "$VIP_MU_PLUGINS_DIR"
+	git init -q "$VIP_MU_PLUGINS_DIR"
+	git -C "$VIP_MU_PLUGINS_DIR" fetch -q --depth 1 "$VIP_MU_PLUGINS_REPO" "$VIP_MU_PLUGINS_REF"
+	git -C "$VIP_MU_PLUGINS_DIR" checkout -q FETCH_HEAD
+fi
 
 echo "--- starting mysql + keycloak ---"
 docker compose up -d mysql keycloak
@@ -115,6 +129,22 @@ json.dump(client, open(sys.argv[3], 'w'))
 PY
 kc_api -X PUT "$KC/admin/realms/$REALM/clients/$SIGNED_CLIENT_UUID" --data-binary "@$WORK/client-updated.json"
 
+# Platform bootstrap every instance gets. On VIP, wp-config.php loads
+# mu-plugins/000-pre-vip-config/requires.php before vip-config; the helpers
+# it defines (wpvip_get_app_name() etc.) are assumed everywhere else in the
+# mu-plugins, so this fragment does the same. Then a local VIP environment
+# (WP_ENVIRONMENT_TYPE derives from it; forced 2FA stays off until the
+# local-testing filter says otherwise) without Jetpack, which FedRAMP sites
+# skip by default too.
+VIP_CONFIG="
+if ( file_exists( '/var/www/html/wp-content/mu-plugins/000-pre-vip-config/requires.php' ) ) {
+	require_once '/var/www/html/wp-content/mu-plugins/000-pre-vip-config/requires.php';
+}
+define( 'VIP_GO_APP_ENVIRONMENT', 'local' );
+define( 'VIP_GO_ENV', 'local' );
+define( 'VIP_JETPACK_SKIP_LOAD', true );
+"
+
 # Shared config fragment every instance needing IdP settings includes.
 IDP_CONFIG="
 define( 'VIP_SAML_IDP_ENTITY_ID', '${IDP_ENTITY_ID}' );
@@ -126,18 +156,21 @@ define( 'VIP_SAML_IDP_CERT', '${IDP_CERT}' );
 # Keycloak to it and expects this instance to keep working while the forced
 # instance (active cert only) stops validating.
 export WORDPRESS_CONFIG_EXTRA="
+${VIP_CONFIG}
 ${IDP_CONFIG}
 define( 'VIP_SAML_IDP_CERT_NEW', '${IDP_CERT_NEW}' );
-define( 'VIP_SAML_ROLE_MAP', '{\"CMS-Editors\":\"editor\",\"CMS-Reviewers\":\"subscriber\"}' );
+define( 'VIP_SAML_ROLE_MAP', '{\"CMS-Editors\":\"editor\",\"CMS-Reviewers\":\"subscriber\",\"CMS-Admins\":\"administrator\"}' );
 define( 'VIP_SAML_MANAGE_ROLES', true );
 "
 
 export WORDPRESS_CONFIG_EXTRA_FORCED="
+${VIP_CONFIG}
 ${IDP_CONFIG}
 define( 'VIP_SAML_FORCE', true );
 "
 
 export WORDPRESS_CONFIG_EXTRA_KILLSWITCH="
+${VIP_CONFIG}
 ${IDP_CONFIG}
 define( 'VIP_SAML_KILL_SWITCH', true );
 "
@@ -149,6 +182,7 @@ define( 'VIP_SAML_KILL_SWITCH', true );
 # forwarding needs; the delegation spec also proves an unlisted host is
 # refused.
 export WORDPRESS_CONFIG_EXTRA_MULTISITE="
+${VIP_CONFIG}
 define( 'WP_ALLOW_MULTISITE', true );
 define( 'COOKIE_DOMAIN', '' );
 ${IDP_CONFIG}
@@ -157,7 +191,12 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "
 
+export WORDPRESS_CONFIG_EXTRA_UICONFIG="
+${VIP_CONFIG}
+"
+
 export WORDPRESS_CONFIG_EXTRA_SIGNED="
+${VIP_CONFIG}
 ${IDP_CONFIG}
 define( 'VIP_SAML_SP_CERT', '${SP_CERT_BODY}' );
 define( 'VIP_SAML_SP_KEY', '${SP_KEY_BODY}' );
@@ -167,6 +206,8 @@ echo "--- starting all wordpress instances ---"
 docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed
 docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed
 
+# The local administrator is "e2e-admin", not "admin": VIP's security.php
+# refuses logins for the username "admin" outright.
 wait_for_wp() {
 	local port=$1
 	for i in $(seq 1 30); do
@@ -186,7 +227,7 @@ setup_single_site() {
 	local service=$1 port=$2
 	wait_for_wp "$port"
 	wpcli "$service" core install --url="http://localhost:${port}" --title="vip-simple-saml e2e" \
-		--admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
+		--admin_user=e2e-admin --admin_password=e2e-admin-pass --admin_email=e2e-admin@example.test --skip-email
 	wpcli "$service" rewrite structure '/%postname%/'
 	wpcli "$service" rewrite flush --hard
 	wpcli "$service" plugin activate vip-simple-saml
@@ -195,7 +236,7 @@ setup_single_site() {
 setup_multisite() {
 	wait_for_wp 8094
 	wpcli cli-multisite core install --url="http://localhost:8094" --title="vip-simple-saml e2e" \
-		--admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
+		--admin_user=e2e-admin --admin_password=e2e-admin-pass --admin_email=e2e-admin@example.test --skip-email
 	if ! wpcli cli-multisite core is-installed --network 2>/dev/null; then
 		# multisite-convert creates the network tables but cannot patch this
 		# image's wp-config.php (no "stop editing" marker: the official image

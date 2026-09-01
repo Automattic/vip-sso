@@ -50,3 +50,15 @@ If a user was previously granted `superadmin` via an IdP group, and a later logi
 
 **Done, in code:** `Security\reject_replayed_assertion()` on `wpsimplesaml_match_user` at priority 5 (upstream applies that filter only after `processResponse()` succeeded, before any sign-in) records every accepted assertion ID in a site transient until its `NotOnOrAfter` and dies with 403 on a repeat. An empty assertion ID fails closed. Storage caveat: on VIP, transients live in the object cache; an eviction inside the validity window reopens the replay window for that single assertion. Accepted against a minutes-long window; a persistent store is the upgrade if that ever proves insufficient. The e2e test now posts to the captured ACS URL and asserts the plugin's own rejection reason.
 
+### 5. The platform exempts the whole site from forced 2FA once this plugin is configured
+
+**Finding:** VIP's `two-factor.php` treats a truthy `\HumanMade\SimpleSaml\instance()` as "custom SSO in use" and skips forced two-factor for every request on the site, password logins included. Found by running the real mu-plugins in the e2e stack; the earlier fixture had modelled the opposite (a double challenge) from the public docs. `docs/2FA-INTERPLAY.md` was wrong and is rewritten.
+
+**Done, in code:** `Security\custom_sso_for_platform_2fa()` on `wpcom_vip_use_custom_sso` exempts only sessions that authenticated through SAML (flag stored in the session token at sign-on); every other session gets the platform's normal enforcement. An earlier callback's decision passes through. Proven by `2fa-interplay.spec.js` against the real platform code: SAML administrator keeps full access, password administrator on the same site is downgraded, kill switch leaves enforcement to the platform, the documented off-switch still works.
+
+### 6. Telemetry events were never accepted by the real Tracks layer
+
+**Finding:** the platform's Tracks event validation rejects events with no user identity, and it derives identity from the current user. Both of this plugin's events fire during the SAML sign-on request, before a current user exists, so with the real library every event was silently dropped (the stub used until now accepted anything). Not a security finding as such, but the CVE playbook's "login telemetry" instrumentation did not exist in practice.
+
+**Done, in code:** `Telemetry\record_as_user()` records each event under the user it concerns and restores the previous context. Proven by `telemetry.spec.js`, which now captures the real library's HTTP request to Tracks.
+

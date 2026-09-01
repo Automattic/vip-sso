@@ -26,7 +26,8 @@ async function loginViaKeycloak( page, base, username, password = 'editor-pass' 
 	await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
 }
 
-async function loginLocally( page, base, user = 'admin', pass = 'admin' ) {
+/** Password login as the instance's local administrator (VIP refuses the username "admin"). */
+async function loginLocally( page, base, user = 'e2e-admin', pass = 'e2e-admin-pass' ) {
 	await page.goto( `${ base }/wp-login.php` );
 	await page.locator( '#user_login' ).fill( user );
 	await page.locator( '#user_pass' ).fill( pass );

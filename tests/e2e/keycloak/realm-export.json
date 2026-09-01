@@ -75,6 +75,24 @@
       "groups": [
         "/CMS-Editors"
       ]
+    },
+    {
+      "username": "admin-sso-user",
+      "email": "admin-sso-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "AdminSso",
+      "lastName": "Torr",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Admins"
+      ]
     }
   ],
   "clients": [
@@ -300,6 +318,10 @@
     },
     {
       "name": "CMS-Super"
+    },
+    {
+      "name": "CMS-Admins",
+      "path": "/CMS-Admins"
     }
   ]
-}
+}\n

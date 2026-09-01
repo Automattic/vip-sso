@@ -1,7 +1,8 @@
 <?php
 /**
  * Security posture: force-SSO, kill switch semantics, cross-site host
- * allowlist, assertion replay protection, and audit logging.
+ * allowlist, assertion replay protection, platform 2FA interplay, and
+ * audit logging.
  *
  * All filters attach at priority 20, after upstream's admin-UI callbacks, so
  * the semantics are: env var set -> env wins; env var absent -> whatever the
@@ -162,6 +163,88 @@ function is_replayed_assertion( $id, $expires ) {
 	set_site_transient( $key, 1, (int) min( max( $ttl, 60 ), DAY_IN_SECONDS ) );
 
 	return false;
+}
+
+/**
+ * Platform 2FA interplay. VIP's mu-plugins (two-factor.php) exempt a site
+ * from forced two-factor whenever `HumanMade\SimpleSaml\instance()` is
+ * truthy - the whole site, every session, including password logins when
+ * SSO is optional. That silently removes a platform control for exactly the
+ * users the IdP never saw. These callbacks narrow the exemption to sessions
+ * that actually authenticated through SAML:
+ *
+ * - note_saml_authentication() runs on `wpsimplesaml_match_user` (every
+ *   SAML authentication, before sign-on) and flags the request;
+ * - attach_saml_session_flag() stores that flag in the WordPress session
+ *   token created by upstream's wp_set_auth_cookie();
+ * - custom_sso_for_platform_2fa() answers the platform's
+ *   `wpcom_vip_use_custom_sso` question per session: true (exempt) only for
+ *   a SAML session, false (enforce) otherwise. A value an earlier callback
+ *   already decided passes through, so a customer can still override at a
+ *   lower priority.
+ *
+ * With the kill switch on, instance() is false and the platform enforces
+ * 2FA on its own; these callbacks change nothing there.
+ */
+function note_saml_authentication( $user ) {
+	$GLOBALS['vip_simple_saml_authenticating'] = true;
+
+	return $user;
+}
+
+/**
+ * Filter callback for `attach_session_information`.
+ *
+ * @param array $session Session data about to be stored.
+ * @return array
+ */
+function attach_saml_session_flag( $session ) {
+	if ( ! empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
+		$session['vip_saml'] = true;
+	}
+
+	return $session;
+}
+
+/**
+ * Whether the current request runs under a session that authenticated
+ * through SAML (or is the SAML sign-on request itself).
+ *
+ * @return bool
+ */
+function is_saml_session() {
+	if ( ! empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
+		return true;
+	}
+
+	if ( ! function_exists( 'wp_get_session_token' ) || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return false;
+	}
+
+	$user_id = get_current_user_id();
+	$token   = wp_get_session_token();
+
+	if ( ! $user_id || ! $token ) {
+		return false;
+	}
+
+	$session = \WP_Session_Tokens::get_instance( $user_id )->get( $token );
+
+	return ! empty( $session['vip_saml'] );
+}
+
+/**
+ * Filter callback for the platform's `wpcom_vip_use_custom_sso`.
+ *
+ * @param bool|null $use_custom_sso Decision from an earlier callback, or null.
+ * @return bool|null
+ */
+function custom_sso_for_platform_2fa( $use_custom_sso ) {
+	if ( null !== $use_custom_sso ) {
+		return $use_custom_sso;
+	}
+
+	return is_saml_session();
 }
 
 /**

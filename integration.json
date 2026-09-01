@@ -54,7 +54,7 @@
         "event_prefix": "vip_simple_saml_",
         "events": [
             { "name": "login", "properties": [ "forced_sso", "kill_switch", "plugin_version" ] },
-            { "name": "user_provisioned", "properties": [ "is_multisite", "plugin_version" ] }
+            { "name": "user_provisioned", "properties": [ "multisite", "plugin_version" ] }
         ],
         "pii": "none; no SAML attributes, emails, or identifiers are recorded"
     },

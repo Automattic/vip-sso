@@ -8,3 +8,6 @@
 tests/e2e/node_modules/
 tests/e2e/test-results/
 tests/e2e/playwright-report/
+
+# e2e: pinned clone of vip-go-mu-plugins-built, fetched by tests/e2e/run.sh
+tests/e2e/.vip-mu-plugins/

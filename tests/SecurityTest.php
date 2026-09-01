@@ -7,6 +7,10 @@ use function WPVIP\SimpleSaml\Security\force_sso;
 use function WPVIP\SimpleSaml\Security\is_fresh_login;
 use function WPVIP\SimpleSaml\Security\is_replayed_assertion;
 use function WPVIP\SimpleSaml\Security\reject_replayed_assertion;
+use function WPVIP\SimpleSaml\Security\note_saml_authentication;
+use function WPVIP\SimpleSaml\Security\attach_saml_session_flag;
+use function WPVIP\SimpleSaml\Security\is_saml_session;
+use function WPVIP\SimpleSaml\Security\custom_sso_for_platform_2fa;
 
 class SecurityTest extends TestCase {
 
@@ -18,6 +22,45 @@ class SecurityTest extends TestCase {
 		$GLOBALS['__wp_current_user_id'] = 0;
 		$GLOBALS['__wp_site_transients'] = [];
 		$GLOBALS['__saml_instance']      = false;
+		$GLOBALS['__wp_session_token']   = '';
+		$GLOBALS['__wp_sessions']        = [];
+		unset( $GLOBALS['vip_simple_saml_authenticating'] );
+	}
+
+	public function test_platform_2fa_is_enforced_for_a_password_session(): void {
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'login' => time() ];
+
+		$this->assertFalse( is_saml_session() );
+		$this->assertFalse( custom_sso_for_platform_2fa( null ), 'platform keeps enforcing 2FA for non-SAML sessions' );
+	}
+
+	public function test_platform_2fa_is_exempt_for_a_saml_session(): void {
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'login' => time(), 'vip_saml' => true ];
+
+		$this->assertTrue( is_saml_session() );
+		$this->assertTrue( custom_sso_for_platform_2fa( null ) );
+	}
+
+	public function test_the_saml_sign_on_request_itself_is_exempt_and_flags_its_session(): void {
+		$this->assertSame( [ 'login' => 1 ], attach_saml_session_flag( [ 'login' => 1 ] ), 'no flag before SAML authentication' );
+
+		$this->assertNull( note_saml_authentication( null ), 'pass-through' );
+
+		$this->assertSame( [ 'login' => 1, 'vip_saml' => true ], attach_saml_session_flag( [ 'login' => 1 ] ) );
+		$this->assertTrue( custom_sso_for_platform_2fa( null ), 'the sign-on request is treated as SAML before the cookie exists' );
+	}
+
+	public function test_a_customer_decision_at_an_earlier_priority_wins(): void {
+		$this->assertFalse( custom_sso_for_platform_2fa( false ) );
+		$this->assertTrue( custom_sso_for_platform_2fa( true ) );
+	}
+
+	public function test_no_session_means_enforced(): void {
+		$this->assertFalse( is_saml_session(), 'anonymous / application-password requests are not SAML sessions' );
 	}
 
 	private function saml_instance( $id, $expires ) {

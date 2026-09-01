@@ -22,6 +22,8 @@ $GLOBALS['__wp_blog_stack']      = [];
 $GLOBALS['__wp_current_user_id'] = 0;
 $GLOBALS['__wp_site_transients'] = [];
 $GLOBALS['__saml_instance']      = false;
+$GLOBALS['__wp_session_token']   = '';
+$GLOBALS['__wp_sessions']        = [];
 
 if ( ! function_exists( 'home_url' ) ) {
 	function home_url( $path = '' ) {
@@ -219,6 +221,10 @@ if ( ! function_exists( 'get_main_site_id' ) ) {
 	}
 }
 
+if ( ! defined( 'WPVIP\\SimpleSaml\\VERSION' ) ) {
+	define( 'WPVIP\\SimpleSaml\\VERSION', '0.1.0' ); // normally set by vip-simple-saml.php
+}
+
 if ( ! defined( 'DAY_IN_SECONDS' ) ) {
 	define( 'DAY_IN_SECONDS', 86400 );
 }
@@ -252,7 +258,34 @@ if ( ! function_exists( 'wp_die' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_get_session_token' ) ) {
+	function wp_get_session_token() {
+		return $GLOBALS['__wp_session_token'] ?? '';
+	}
+}
+
+if ( ! class_exists( 'WP_Session_Tokens' ) ) {
+	class WP_Session_Tokens {
+		private $user_id;
+		public static function get_instance( $user_id ) {
+			$i          = new self();
+			$i->user_id = $user_id;
+			return $i;
+		}
+		public function get( $token ) {
+			return $GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] ?? null;
+		}
+	}
+}
+
+if ( ! function_exists( 'wp_set_current_user' ) ) {
+	function wp_set_current_user( $id ) {
+		$GLOBALS['__wp_current_user_id'] = (int) $id;
+	}
+}
+
 require_once __DIR__ . '/shims/upstream-instance.php';
+require_once __DIR__ . '/shims/telemetry-recorder.php';
 
 if ( ! function_exists( 'get_current_user_id' ) ) {
 	function get_current_user_id() {

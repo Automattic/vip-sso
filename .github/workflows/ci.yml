@@ -74,6 +74,12 @@ jobs:
         working-directory: tests/e2e
         run: npx playwright install-deps chromium
 
+      - name: Cache VIP mu-plugins checkout
+        uses: actions/cache@v4
+        with:
+          path: tests/e2e/.vip-mu-plugins
+          key: vip-mu-plugins-${{ hashFiles('tests/e2e/run.sh') }}
+
       - name: Run e2e suite (brings up Keycloak + WordPress itself)
         run: bash tests/e2e/run.sh
         env:
