@@ -4,6 +4,7 @@ use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SimpleSaml\Config\finalize;
 use function WPVIP\SimpleSaml\Config\idp_metadata;
+use function WPVIP\SimpleSaml\Config\idp_metadata_xml;
 use function WPVIP\SimpleSaml\Users\map_roles;
 use function WPVIP\SimpleSaml\Users\manage_roles;
 use function WPVIP\SimpleSaml\Security\force_sso;
@@ -25,6 +26,7 @@ class ConfigTest extends TestCase {
 		'VIP_SAML_ROLE_ATTRIBUTE',
 		'VIP_SAML_DEFAULT_ROLE',
 		'VIP_SAML_MANAGE_ROLES',
+		'VIP_SAML_IDP_METADATA_XML_PATH',
 	];
 
 	protected function tearDown(): void {
@@ -204,5 +206,40 @@ class ConfigTest extends TestCase {
 
 		putenv( 'VIP_SAML_MANAGE_ROLES=false' );
 		$this->assertFalse( manage_roles( true ), 'explicit env off beats everything' );
+	}
+	public function test_metadata_xml_is_synthesized_from_env_when_ui_has_none(): void {
+		$this->configure_idp_env();
+
+		$xml = idp_metadata_xml( '' );
+
+		$this->assertStringContainsString( 'EntityDescriptor', $xml );
+		$this->assertStringContainsString( 'https://idp.example.gov/metadata', $xml );
+		$this->assertStringContainsString( 'MIICtestcert', $xml );
+	}
+
+	public function test_metadata_xml_still_synthesized_when_path_is_set_but_file_missing(): void {
+		// Regression: a set-but-absent VIP_SAML_IDP_METADATA_XML_PATH used to
+		// make this bail as "handled by the path filter" - which only forwards
+		// paths that exist - so upstream parsed '' and every verify failed.
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=/definitely/not/here/idp.xml' );
+
+		$this->assertStringContainsString( 'EntityDescriptor', idp_metadata_xml( '' ) );
+	}
+
+	public function test_metadata_xml_defers_to_an_existing_path(): void {
+		$this->configure_idp_env();
+		$file = tempnam( sys_get_temp_dir(), 'idp' );
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $file );
+
+		$this->assertSame( '', idp_metadata_xml( '' ), 'existing file: the path filter owns it' );
+
+		unlink( $file );
+	}
+
+	public function test_metadata_xml_never_overrides_ui_supplied_xml(): void {
+		$this->configure_idp_env();
+
+		$this->assertSame( '<x/>', idp_metadata_xml( '<x/>' ) );
 	}
 }

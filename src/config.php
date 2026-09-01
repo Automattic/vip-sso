@@ -76,8 +76,14 @@ function idp_metadata_xml( $xml ) {
 		return $xml;
 	}
 
-	if ( env( 'VIP_SAML_IDP_METADATA_XML_PATH' ) ) {
-		return $xml; // A file path is already handled by idp_metadata_xml_path().
+	// Same guard as idp_metadata_xml_path(): a path that is set but does not
+	// exist is NOT handled there (it forwards nothing), so it must not be
+	// treated as handled here either, or the empty-XML parse this function
+	// exists to prevent comes straight back for the missing-file case.
+	$path = env( 'VIP_SAML_IDP_METADATA_XML_PATH' );
+
+	if ( $path && file_exists( $path ) ) {
+		return $xml; // The file path branch handles it.
 	}
 
 	$idp = idp_from_env();

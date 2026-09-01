@@ -99,6 +99,8 @@ if ( ! class_exists( 'WP_User' ) ) {
 	class WP_User {
 		public $ID;
 		public $user_email;
+		public $roles  = []; // Roles on the current site, like core.
+		public $writes = 0;  // set_role()/add_role() calls, to assert no-op skips.
 		private $current_site;
 		private $site_roles = [];
 
@@ -114,14 +116,19 @@ if ( ! class_exists( 'WP_User' ) ) {
 			if ( ! isset( $this->site_roles[ $site_id ] ) ) {
 				$this->site_roles[ $site_id ] = [];
 			}
+			$this->roles = $this->site_roles[ $site_id ];
 		}
 
 		public function set_role( $role ) {
+			$this->writes++;
 			$this->site_roles[ $this->current_site ] = [ $role ];
+			$this->roles = $this->site_roles[ $this->current_site ];
 		}
 
 		public function add_role( $role ) {
+			$this->writes++;
 			$this->site_roles[ $this->current_site ][] = $role;
+			$this->roles = $this->site_roles[ $this->current_site ];
 		}
 
 		public function roles_on( $site_id ) {

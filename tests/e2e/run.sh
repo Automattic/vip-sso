@@ -27,12 +27,17 @@ echo "--- starting mysql + keycloak ---"
 docker compose up -d mysql keycloak
 
 echo "--- waiting for keycloak ---"
+# Resolve the container through compose, not a hardcoded "e2e-keycloak-1":
+# the project name is the directory basename unless COMPOSE_PROJECT_NAME or
+# a `name:` key overrides it, and every other docker call here is already
+# name-agnostic.
+KC_CONTAINER=$(docker compose ps -q keycloak)
 for i in $(seq 1 40); do
-	kc_health=$(docker inspect --format='{{.State.Health.Status}}' e2e-keycloak-1 2>/dev/null || echo "")
+	kc_health=$(docker inspect --format='{{.State.Health.Status}}' "$KC_CONTAINER" 2>/dev/null || echo "")
 	[ "$kc_health" = "healthy" ] && break
 	if [ "$i" -eq 40 ]; then
 		echo "keycloak never became healthy" >&2
-		docker logs e2e-keycloak-1 2>&1 | tail -50
+		docker compose logs keycloak 2>&1 | tail -50
 		exit 1
 	fi
 	sleep 3
@@ -205,6 +210,10 @@ if [ ! -d node_modules ]; then
 fi
 npx playwright install --with-deps chromium
 cd ../..
-composer run test:e2e
+# Direct invocation, not `composer run test:e2e`: Composer applies its
+# default 300s process-timeout to shell scripts, and a growing serial suite
+# on a slow runner would be killed mid-run with no test failure in the
+# report. `composer test:e2e` stays for running against an already-up stack.
+tests/e2e/node_modules/.bin/playwright test --config=tests/e2e/playwright.config.js
 
 echo "--- done ---"

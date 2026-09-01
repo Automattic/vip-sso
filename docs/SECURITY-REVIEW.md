@@ -1,4 +1,4 @@
-# Security self-review (2026-09-01)
+# Security self-review (2026-09-01, findings resolved same day)
 
 **This is a code-level self-review, not the "mandatory security review before PubSec positioning" DESIGN.md's rollout plan requires.** That's a formal process this repo hasn't gone through - whoever runs it at VIP should treat this as a starting point (a shorter list to work from), not a substitute. Findings below, most to least concerning. Everything not listed - input escaping in `admin.php`, capability checks on the settings screens, secret handling (SP key never persisted, never logged), CSRF (nonce via `check_admin_referer`/core's Settings API) - was checked and is solid; only writing up what's actually worth a second look.
 
@@ -17,17 +17,17 @@ if ( empty( $roles ) ) {
 
 If a user was previously granted `superadmin` via an IdP group, and a later login resolves to *no* matched group and no `default_role` configured, superadmin is **not** revoked - the function just no-ops. This existed in upstream's logic before this session's work, but it mattered less when role mapping only ran once, at creation. Now that `reapply_roles_on_login()` re-runs this on every login (this session's fix for the creation-only gap), an admin has a reasonable expectation that removing someone from the superadmin-granting IdP group actually revokes it on their next login - and in this specific misconfiguration (no `default_role` set), it silently doesn't.
 
-**Not a code bug to fix reflexively** - always revoking on empty-role-result would be a real behavior change from upstream's semantics, worth its own design decision, not a drive-by patch. **Recommendation:** document it. Anyone using group-based superadmin grants should always set an explicit non-superadmin `default_role`, so "no group matched" resolves to something rather than nothing. Not yet added to `docs/CONFIGURATION.md` - flagging here first since it's a genuine security-relevant gap, not just a docs nit.
+**Not a code bug to fix reflexively** - always revoking on empty-role-result would be a real behavior change from upstream's semantics, worth its own design decision, not a drive-by patch. **Recommendation:** document it. Anyone using group-based superadmin grants should always set an explicit non-superadmin `default_role`, so "no group matched" resolves to something rather than nothing. **Done:** `docs/CONFIGURATION.md`, Step 4, carries the warning.
 
 ### 2. The role-resync shim depends on `wpsimplesaml_match_user`'s *calling contract*, which the upstream-contract check doesn't verify
 
 `bin/check-upstream-contract.php` confirms the hook name `wpsimplesaml_match_user` still exists textually in a new upstream version. It does **not** confirm upstream still calls it unconditionally on every authentication, with the same argument order, before the same set of things - i.e., the actual behavioral contract `Users\reapply_roles_on_login()` depends on. If a future upstream version changes when or how this filter fires (a legitimate thing to do, since as far as upstream's own contract is concerned it's a user-matching filter, not a role-resync hook), the role-resync shim could silently stop firing, or fire at the wrong time, without CI ever going red.
 
-**Recommendation:** add a canary test that isn't just "does the hook exist" but "does calling `get_or_create_wp_user()` against a fixture SAML response for an *existing* user actually invoke `wpsimplesaml_match_user` with attributes, before deciding new-vs-existing." That's real behavioral coverage, not just a string-presence scan. Not built yet - this review is what surfaced the gap.
+**Recommendation:** add a canary test that isn't just "does the hook exist" but "does calling `get_or_create_wp_user()` against a fixture SAML response for an *existing* user actually invoke `wpsimplesaml_match_user` with attributes, before deciding new-vs-existing." That's real behavioral coverage, not just a string-presence scan. **Done, partially:** `bin/check-upstream-contract.php` now requires `wpsimplesaml_match_user` and checks the two dispatch sites keep their order in `inc/namespace.php` (whitespace-tolerant, failing rather than passing when a site cannot be found). Still a static check, not the behavioural fixture test described above.
 
 ### 3. `VIP_SAML_ALLOWED_HOSTS` has no format validation
 
-`Security\allowed_hosts()` splits the env var on commas and merges it straight into the cross-site SSO delegation allowlist, with no `wp_parse_url` normalization or hostname format check. Low severity - this is an ops-controlled env var, not end-user input, and a malformed entry just fails to match anything (a correctness footgun, not a security hole) - but worth a one-line validation pass (strip scheme/path if someone pastes a full URL instead of a bare host) so a misconfiguration fails loud rather than silently not-matching.
+`Security\allowed_hosts()` split the env var on commas and merged it straight into the cross-site SSO delegation allowlist with no normalization, so a full URL pasted instead of a bare host silently never matched. **Done:** each entry is now normalized through `wp_parse_url( $entry, PHP_URL_HOST )`, with `tests/SecurityTest.php` covering it.
 
 ## What's solid (checked, not just assumed)
 

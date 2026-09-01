@@ -19,16 +19,11 @@ namespace WPVIP\SimpleSaml;
 const OPTION_NAME = 'vip_simple_saml_settings';
 
 /**
- * The single constant the Integration Center delivers config through. A
- * plain PHP assoc array, present before this plugin loads when set. Keys
- * mirror integration.json's config.keys list (key => IC's config key).
+ * Map of individual override constants to their key in the single
+ * VIP_SIMPLE_SAML_CONFIG array (a plain PHP assoc array, present before this
+ * plugin loads when set; keys mirror integration.json's config.keys).
  * Deliberately excludes VIP_SAML_KILL_SWITCH: it must stay independently
- * flippable via env var even when IC-delivered config is itself broken.
- */
-const CONFIG_CONSTANT = 'VIP_SIMPLE_SAML_CONFIG';
-
-/**
- * Map of individual override constants to their key in CONFIG_CONSTANT.
+ * flippable via env var even when delivered config is itself broken.
  *
  * @return array Constant name => config array key.
  */
@@ -56,7 +51,7 @@ function config_key_map() {
 }
 
 /**
- * Look up a value from CONFIG_CONSTANT for a given override constant name.
+ * Look up a value from VIP_SIMPLE_SAML_CONFIG for a given override constant name.
  * Missing or malformed config (not defined, not an array, key absent)
  * returns null rather than fataling, so a broken IC config degrades to the
  * next precedence layer instead of breaking the site.
@@ -65,9 +60,6 @@ function config_key_map() {
  * @return mixed|null
  */
 function config_value( $name ) {
-	// Literal name, not the CONFIG_CONSTANT alias: defined()/is_array() guard
-	// conformance checks (VIP IC SDK rule 5) scan for the constant's literal
-	// string near its use, not a dereferenced PHP const.
 	if ( ! defined( 'VIP_SIMPLE_SAML_CONFIG' ) ) {
 		return null;
 	}
@@ -84,7 +76,18 @@ function config_value( $name ) {
 		return null;
 	}
 
-	return $config[ $map[ $name ] ];
+	$value = $config[ $map[ $name ] ];
+
+	// An empty value is "not delivered", not "delivered as empty" - the same
+	// rule the platform class applies before defining per-key constants.
+	// Otherwise a blank key would out-rank a real constant or dashboard env
+	// var, every `null !== env()` "is this managed?" check would report it
+	// as managed, and force_sso()/manage_roles() would resolve to false.
+	if ( null === $value || '' === $value ) {
+		return null;
+	}
+
+	return $value;
 }
 
 /**
@@ -113,11 +116,18 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_map_role', __NAMESPACE__ . '\\Users\\map_roles', 20, 4 );
 	add_filter( 'wpsimplesaml_add_users_to_site', __NAMESPACE__ . '\\Users\\add_users_to_site', 20, 2 );
 
-	// Role re-sync on every login, not just creation. Self-contained: rides
-	// wpsimplesaml_match_user, which already fires on every authentication
-	// with the SAML attributes attached (nothing else hooks it upstream), so
-	// this needs no upstream change. See src/users.php::reapply_roles_on_login().
+	// Role application, one implementation for every login. Existing users:
+	// wpsimplesaml_match_user fires on every authentication with the SAML
+	// attributes attached. New users: wpsimplesaml_user_created, where we
+	// replace upstream's own map_user_roles() binding - otherwise first login
+	// and later logins would run two diverging implementations. The removal
+	// is deferred to plugins_loaded because upstream registers its binding
+	// in its own bootstrap(), which runs after this file is included.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
+	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
+	add_action( 'plugins_loaded', function () {
+		remove_action( 'wpsimplesaml_user_created', 'HumanMade\\SimpleSaml\\map_user_roles', 10 );
+	}, 20 );
 
 	// VIP platform behavior: the /sso/* endpoints must never be page-cached.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\no_cache_sso_endpoint', 8 );
@@ -159,7 +169,7 @@ function no_cache_sso_endpoint() {
 }
 
 /**
- * Read a config value. Precedence: CONFIG_CONSTANT (IC-delivered) > the
+ * Read a config value. Precedence: VIP_SIMPLE_SAML_CONFIG (delivered) > the
  * individual override constant (vip-config.php) > environment variable
  * (VIP dashboard managed) > default. Matches integration.json's documented
  * precedence, now actually implemented rather than aspirational.

@@ -47,9 +47,11 @@ The repo conforms to the Integration Authoring Specification (v1 PRD) as publish
 
 ```bash
 composer install
-composer lint      # php -l over the layer
-composer contract  # upstream hook contract check
-composer test      # phpunit
+composer lint       # php -l over the layer
+composer contract   # upstream hook contract check
+composer test:unit  # phpunit (fast, no infrastructure)
+composer test:e2e   # Playwright against a running stack (see tests/e2e/README.md)
+composer test       # both
 ```
 
-CI runs all three across PHP 8.0/8.2/8.3, plus the upstream-main canary. See [docs/DESIGN.md](docs/DESIGN.md) for the full update-safety story and roadmap.
+CI runs lint, contract, and unit tests across PHP 8.2/8.3/8.4/8.5, the e2e suite on PHP 8.2 against a real Keycloak IdP and real WordPress instances, plus the upstream-main canary. See [docs/DESIGN.md](docs/DESIGN.md) for the full update-safety story and roadmap.

@@ -43,11 +43,5 @@
             "@test:unit",
             "@test:e2e"
         ]
-    },
-    "extra": {
-        "vip": {
-            "compatibility-exception": "approved",
-            "compatibility-exception-reason": "Unit tests run against a hand-shimmed WP function layer (tests/bootstrap.php), not a real WordPress core install, so there is no WP-version-specific behavior to matrix in CI. PHP 8.2-8.5 IS covered (.github/workflows/ci.yml). Reviewer: confirm this reasoning still holds, not just that the flag is present."
-        }
     }
 }

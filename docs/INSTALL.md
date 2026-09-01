@@ -5,11 +5,26 @@ VIP Simple SAML installs once, by a developer, into the site's VIP repository. A
 ## Requirements
 
 - WordPress VIP site (single site or multisite)
-- PHP 8.0+
+- PHP 8.2+ and WordPress 6.9+ (the plugin header declares both)
 - Access to the site's wpcomvip GitHub repository
 - Composer available locally or in your CI build
 
 ## 1. Add the package
+
+This is a standalone WordPress plugin (`composer.json` type `wordpress-plugin`). Either path works; pick one, not both.
+
+**As a regular plugin** (what the e2e suite exercises):
+
+```bash
+cd plugins
+git clone https://github.com/<org>/vip-simple-saml.git vip-simple-saml
+cd vip-simple-saml
+composer install --no-dev
+```
+
+Then activate it (network-activate on multisite) from wp-admin or `wp plugin activate vip-simple-saml`.
+
+**As a client mu-plugin** (always-on, no activation step):
 
 ```bash
 cd client-mu-plugins
@@ -20,7 +35,7 @@ composer install --no-dev
 
 `composer install` vendors the upstream plugin (humanmade/wp-simple-saml, pinned in `composer.lock`) and the php-saml library.
 
-## 2. Create the loader
+## 2. Create the loader (mu-plugin path only)
 
 VIP loads PHP files at the top level of `client-mu-plugins/` only, so add a loader file at `client-mu-plugins/000-vip-simple-saml.php`:
 

@@ -26,4 +26,4 @@ composer run test:e2e
 
 ## Fixtures
 
-`keycloak/realm-export.json` defines two test users (`editor-user`, `reviewer-flow-user`) and two groups (`CMS-Editors` -> `editor`, `CMS-Reviewers` -> `subscriber`, wired via `VIP_SAML_ROLE_MAP` in `run.sh`). Add users/groups here for new test scenarios; keep each test's user distinct from other tests' so runs don't interfere with each other's state.
+`keycloak/realm-export.json` defines three test users (`editor-user`, `reviewer-flow-user`, `network-admin-user`) and three groups (`CMS-Editors` -> `editor`, `CMS-Reviewers` -> `subscriber`, `CMS-Super` -> network `superadmin` on the multisite instance only, wired via the per-instance `VIP_SAML_ROLE_MAP` values in `run.sh`). Add users/groups here for new test scenarios; keep each test's user distinct from other tests' so runs don't interfere with each other's state.

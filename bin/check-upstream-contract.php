@@ -42,6 +42,11 @@ $required_strings = [
 	'function instance('              => 'HumanMade\\SimpleSaml\\instance() factory',
 	'function bootstrap('             => 'HumanMade\\SimpleSaml\\bootstrap() entry',
 	'wpsimplesaml_action_'            => 'dynamic sso action dispatch',
+	// src/namespace.php removes this exact callback from wpsimplesaml_user_created
+	// so role application runs through one implementation; if upstream renames
+	// or moves it, the remove_action() silently no-ops and two implementations
+	// run again.
+	'function map_user_roles('        => 'HumanMade\\SimpleSaml\\map_user_roles() (removed and replaced by the VIP layer)',
 ];
 
 $source = '';
@@ -81,21 +86,24 @@ foreach ( $required_strings as $needle => $label ) {
 }
 
 // Users\reapply_roles_on_login() (src/users.php) depends on
-// wpsimplesaml_match_user firing unconditionally on every authentication,
-// before the new-user-creation branch - not just on the hook existing, but
-// on it running early enough to reach existing users too. A hook-name scan
-// alone can't tell "moved inside the creation branch" from "unchanged"; this
-// approximates it by requiring the actual DISPATCH call sites (apply_filters
-// / do_action - not the add_action() registration in bootstrap(), which
-// always textually precedes both and would make any ordering check here
-// meaningless) to stay in the same relative order they're in today.
-// Heuristic, not proof - same honesty level as the rest of this script -
-// but it catches the specific regression this shim is exposed to that a
-// bare existence check would miss.
-$match_user_call   = strpos( $source, "apply_filters( 'wpsimplesaml_match_user'" );
-$user_created_call = strpos( $source, "do_action( 'wpsimplesaml_user_created'" );
+// wpsimplesaml_match_user dispatching on every authentication, before the
+// new-user-creation branch - not just existing, but reaching existing users.
+// Approximated by requiring the two DISPATCH sites (apply_filters /
+// do_action, not the add_action() registration) to keep their order, scoped
+// to the one file that owns both today so the result cannot depend on
+// directory iteration order. Whitespace-tolerant, and a MISSING dispatch is
+// a failure, not a pass: an earlier version used exact-spacing strpos()
+// needles guarded by `false !==`, so a reformatted call made the check pass
+// vacuously while still printing "1 ordering check".
+$flow_file = rtrim( $upstream, '/' ) . '/inc/namespace.php';
+$flow      = is_file( $flow_file ) ? (string) file_get_contents( $flow_file ) : '';
 
-if ( false !== $match_user_call && false !== $user_created_call && $match_user_call > $user_created_call ) {
+$match_user_call   = preg_match( '/apply_filters\s*\(\s*[\'"]wpsimplesaml_match_user[\'"]/', $flow, $m1, PREG_OFFSET_CAPTURE ) ? $m1[0][1] : false;
+$user_created_call = preg_match( '/do_action\s*\(\s*[\'"]wpsimplesaml_user_created[\'"]/', $flow, $m2, PREG_OFFSET_CAPTURE ) ? $m2[0][1] : false;
+
+if ( false === $match_user_call || false === $user_created_call ) {
+	$missing[] = 'order: could not locate both dispatch sites (apply_filters wpsimplesaml_match_user / do_action wpsimplesaml_user_created) in inc/namespace.php - the ordering the VIP layer depends on can no longer be verified';
+} elseif ( $match_user_call > $user_created_call ) {
 	$missing[] = 'order: wpsimplesaml_match_user now dispatches after wpsimplesaml_user_created - Users\\reapply_roles_on_login() (src/users.php) assumes it fires first, unconditionally, for every login';
 }
 

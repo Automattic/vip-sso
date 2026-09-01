@@ -81,7 +81,6 @@ The base must be updatable without breaking the VIP layer:
 - No Single Logout (SLO). Upstream registers an `sls` endpoint URL in SP metadata but logout ends the WP session only.
 - ~~Two Factor interplay~~ **Documented.** `docs/2FA-INTERPLAY.md`, grounded in VIP's own docs (`wpcom_vip_is_two_factor_forced`), not guessed.
 - ~~No e2e IdP round-trip in CI yet~~ **Fixed.** `tests/e2e/` - a real Keycloak realm and a real WordPress instance, not stubs. Runs in CI (`.github/workflows/ci.yml`, `e2e` job) and locally (`bash tests/e2e/run.sh`, or `composer test:e2e` against an already-running stack). Building this surfaced a real bug this same session, now also fixed: upstream's response-verification path (`process_response()`) calls `Admin\get_config()` directly, bypassing the `wpsimplesaml_config` filter chain our env-based config relies on - an env-only deployment (no UI-pasted metadata) could redirect to the IdP fine and then fail to ever complete login. See `src/config.php`'s `idp_metadata_xml()`.
-- No Single Logout (SLO). Upstream registers an `sls` endpoint URL in SP metadata but logout ends the WP session only.
 - The role-map UI stores one role per group; multi-role and network/sites syntax remain env/filter territory (rendered read-only in the table when present).
 
 ## Rollout plan

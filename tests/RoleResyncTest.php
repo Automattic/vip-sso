@@ -3,6 +3,7 @@
 use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SimpleSaml\Users\reapply_roles_on_login;
+use function WPVIP\SimpleSaml\Users\on_user_created;
 
 /**
  * Tests for the self-contained role re-sync shim (src/users.php). This is
@@ -185,5 +186,129 @@ class RoleResyncTest extends TestCase {
 		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [], $user->roles_on( 1 ) );
+	}
+	public function test_user_resolved_by_an_earlier_callback_is_honoured_over_email(): void {
+		// wpsimplesaml_match_user's documented purpose is matching by something
+		// other than email (NameID, employee ID). If an earlier callback already
+		// resolved the account, the assertion email must not redirect roles to
+		// whichever OTHER account happens to hold that email.
+		$resolved = new WP_User( 5, 'jane.new@example.com' );
+		$bystander = new WP_User( 9, 'jane.old@example.com' );
+		$GLOBALS['__wp_users']['jane.old@example.com'] = $bystander;
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'editor' ] );
+
+		$result = reapply_roles_on_login( $resolved, 'jane.old@example.com', [], 'employee-42' );
+
+		$this->assertSame( $resolved, $result, 'still a pass-through' );
+		$this->assertSame( [ 'editor' ], $resolved->roles_on( 1 ), 'roles went to the resolved account' );
+		$this->assertSame( [], $bystander->roles_on( 1 ), 'the email-owning bystander is untouched' );
+	}
+
+	public function test_on_user_created_runs_the_same_application_path(): void {
+		// First login (creation) and later logins must apply roles through one
+		// implementation; upstream's own binding is removed in bootstrap().
+		$user = new WP_User( 5, 'new@example.com' );
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'editor', 'author' ] );
+
+		on_user_created( $user, [ 'groups' => [ 'CMS-Editors' ] ] );
+
+		$this->assertSame( [ 'editor', 'author' ], $user->roles_on( 1 ) );
+	}
+
+	public function test_on_user_created_respects_manage_roles_gate(): void {
+		$user = new WP_User( 5, 'new@example.com' );
+		$this->map_roles_to( [ 'administrator' ] );
+
+		on_user_created( $user, [] );
+
+		$this->assertSame( [], $user->roles_on( 1 ) );
+	}
+
+	public function test_string_where_a_network_list_was_expected_does_not_fatal(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_sites'] = [ 1 ];
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		// {"CMS-Super":{"network":"editor"}} - a string, not a list. Previously
+		// reached in_array() with a string haystack: TypeError on every login.
+		$this->map_roles_to( [ 'network' => 'editor' ] );
+
+		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+
+		$this->assertSame( [ 'editor' ], $user->roles_on( 1 ), 'coerced to a one-item list' );
+	}
+
+	public function test_scalar_sites_value_is_ignored_not_fatal(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'sites' => '2' ] );
+
+		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+
+		$this->assertSame( [], $user->roles_on( 1 ) );
+		$this->assertSame( [], $user->roles_on( 2 ) );
+	}
+
+	public function test_multisite_syntax_on_a_single_site_uses_the_network_list(): void {
+		// Single site (network mode off) with a network-style map value used to
+		// hand WP_User::set_role() an array: "Illegal offset type" fatal.
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'network' => [ 'editor', 'author' ], 'sites' => [ 2 => [ 'administrator' ] ] ] );
+
+		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+
+		$this->assertSame( [ 'editor', 'author' ], $user->roles_on( 1 ) );
+	}
+
+	public function test_network_and_sites_keys_both_survive_dedup(): void {
+		// array_unique() without SORT_REGULAR string-cast both nested values to
+		// "Array" and dropped one - the 'sites' key vanished silently.
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_sites'] = [ 1, 2 ];
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'network' => [ 'editor' ], 'sites' => [ 2 => [ 'administrator' ] ] ] );
+
+		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+
+		$this->assertSame( [ 'administrator' ], $user->roles_on( 2 ), 'sites branch ran (and wins, as upstream defines)' );
+		$this->assertSame( [], $user->roles_on( 1 ), 'network list not applied when sites is present' );
+	}
+
+	public function test_numeric_list_of_per_site_lists_is_not_collapsed(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		$this->map_roles_to( [ 1 => [ 'editor' ], 2 => [ 'administrator' ] ] );
+
+		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+
+		$this->assertSame( [ 'editor' ], $user->roles_on( 1 ) );
+		$this->assertSame( [ 'administrator' ], $user->roles_on( 2 ) );
+	}
+
+	public function test_unchanged_roles_are_not_rewritten_on_every_login(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_sites'] = [ 1, 2, 3 ];
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'network' => [ 'editor', 'author' ] ] );
+
+		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		$first = $user->writes;
+		$this->assertSame( 6, $first, '3 sites x (set_role + add_role) on the first, changing, login' );
+
+		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		$this->assertSame( $first, $user->writes, 'second login with identical roles writes nothing' );
 	}
 }
