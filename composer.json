@@ -10,7 +10,7 @@
         }
     ],
     "require": {
-        "php": ">=8.0",
+        "php": ">=8.2",
         "humanmade/wp-simple-saml": "0.5.5"
     },
     "require-dev": {
@@ -20,7 +20,7 @@
         "allow-plugins": false,
         "sort-packages": true,
         "platform": {
-            "php": "8.0.30"
+            "php": "8.2.24"
         }
     },
     "scripts": {

@@ -5,6 +5,8 @@
  * Version: 0.1.0
  * Author: WordPress VIP
  * License: GPL-3.0-or-later
+ * Requires PHP: 8.2
+ * Requires at least: 6.9
  *
  * Loads the vendored upstream plugin (humanmade/wp-simple-saml) and then the
  * VIP layer, which drives upstream exclusively through its public filters.
