@@ -17,6 +17,8 @@
     },
     "config": {
         "declared_source": "PHP constants (VIP_SAML_*). Precedence inside the plugin: kill switch > constants (IC-defined via configure()) > environment variables > settings screens > defaults.",
+        "config_constant": "VIP_SIMPLE_SAML_CONFIG",
+        "config_constant_note": "Single-constant delivery per the IC SDK v1 config convention. Additive on top of the per-key constants the platform class already defines via configure() (see platform/class-vip-simple-saml-integration.php) - both work; VIP_SIMPLE_SAML_CONFIG simply takes precedence when present. See docs/CONFIGURATION.md.",
         "scopes": [ "environment", "network_site" ],
         "keys": [
             { "key": "idp_metadata_xml_path", "constant": "VIP_SAML_IDP_METADATA_XML_PATH", "type": "string", "secret": false, "description": "Path to IdP metadata XML" },

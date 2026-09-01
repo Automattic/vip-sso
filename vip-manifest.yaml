@@ -1,0 +1,131 @@
+# VIP Integration Handoff Manifest (schema v1)
+#
+# This is the actual submission artifact the Integration Center registers
+# and loads the integration from - a different document from
+# integration.json, which stays as the internal dev-facing reference for
+# tests/IntegrationContractTest.php and platform/class-vip-simple-saml-integration.php.
+# Keep both in sync when config keys change.
+#
+# Fields still holding REPLACE_ME are not yet ready for submission - see
+# docs/upstream-pr/README.md and the SAML SSO build plan for what's still
+# open before this integration goes through the real IC handoff (Phase 2).
+
+manifest_version: 1
+manifest_kind: vip-integration-handoff
+
+integration:
+  slug: vip-simple-saml
+  display_name: VIP Simple SAML
+  summary: SAML 2.0 single sign-on for wp-admin, wrapping humanmade/wp-simple-saml with point-and-click configuration and IdP group to WP role mapping.
+  partner:
+    name: WordPress VIP
+    support_contact: https://REPLACE_ME
+
+documentation:
+  public_url: https://REPLACE_ME
+
+runtime:
+  wordpress_plugin:
+    folder: vip-simple-saml
+    entry_file: vip-simple-saml.php
+    php_namespace: WPVIP\SimpleSaml
+    scope: site
+
+runtime_config:
+  constant_name: VIP_SIMPLE_SAML_CONFIG
+  fields:
+    - key: idp_metadata_xml_path
+      label: IdP metadata XML path
+      type: string
+      help: Path to a committed IdP metadata XML file, as an alternative to the individual IdP fields below.
+    - key: idp_entity_id
+      label: IdP entity ID
+      type: url
+    - key: idp_sso_url
+      label: IdP single sign-on URL
+      type: url
+    - key: idp_cert
+      label: IdP signing certificate
+      type: text
+      help: PEM-encoded public certificate.
+    - key: idp_cert_new
+      label: IdP signing certificate (rotation)
+      type: text
+      help: Second certificate during an IdP certificate rotation window.
+    - key: sp_entity_id
+      label: SP entity ID override
+      type: string
+    - key: sp_cert
+      label: SP certificate
+      type: text
+      help: PEM-encoded; enables signed AuthnRequests when paired with sp_key.
+    - key: sp_key
+      label: SP private key
+      type: secret
+      help: Never persisted by the plugin; delivered via the credentials endpoint only.
+    - key: nameid_format
+      label: NameID format
+      type: string
+    - key: force
+      label: Force SSO
+      type: boolean
+      default: false
+      help: When enabled, wp-login.php redirects straight to the IdP.
+    - key: hide_login_link
+      label: Hide SSO login link
+      type: boolean
+      default: false
+    - key: role_attribute
+      label: Group attribute
+      type: string
+      default: groups
+      help: SAML attribute carrying IdP group names, e.g. "groups" (Okta, Entra ID) or "memberOf" (AD FS).
+    - key: role_map
+      label: Role mapping
+      type: text
+      help: JSON object mapping IdP group name to WordPress role(s).
+    - key: default_role
+      label: Default role
+      type: string
+      help: Role for users whose IdP groups match no mapping row.
+    - key: manage_roles
+      label: Manage roles
+      type: boolean
+      help: Explicit role-management toggle, independent of whether a role map is set.
+    - key: add_users_to_site
+      label: Auto-add users to visited sites
+      type: boolean
+      default: true
+      help: Multisite only.
+    - key: allowed_hosts
+      label: Allowed cross-site delegation hosts
+      type: string
+      help: Comma-separated list, appended to the settings-screen list.
+    - key: network_mode
+      label: Network mode
+      type: boolean
+      default: true
+      help: Multisite only. Network-level vs per-site SSO configuration.
+
+telemetry:
+  prefix: vip_simple_saml_
+  default_properties:
+    - plugin_version
+  events:
+    - name: vip_simple_saml_user_provisioned
+      type: tracks
+      trigger: A new WordPress user is created via SAML just-in-time provisioning.
+      properties:
+        - is_multisite
+    - name: vip_simple_saml_login
+      type: tracks
+      trigger: A WordPress login occurs while SSO is configured (forced or optional).
+      properties:
+        - forced_sso
+        - kill_switch
+
+release:
+  plugin_version: 0.1.0
+  version_strategy: latest
+  migration_required: false
+  changelog: Initial VIP integration layer for humanmade/wp-simple-saml - point-and-click SAML 2.0 SSO configuration, IdP group to WP role mapping, env/constant override layer, and Integration Center config delivery via VIP_SIMPLE_SAML_CONFIG.

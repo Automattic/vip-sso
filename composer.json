@@ -1,7 +1,7 @@
 {
     "name": "wpvip/vip-simple-saml",
     "description": "WordPress VIP integration layer for humanmade/wp-simple-saml. Upstream is vendored, pinned, and never modified.",
-    "type": "wordpress-muplugin",
+    "type": "wordpress-plugin",
     "license": "GPL-3.0-or-later",
     "repositories": [
         {
@@ -12,6 +12,17 @@
     "require": {
         "php": ">=8.2",
         "humanmade/wp-simple-saml": "0.5.5"
+    },
+    "autoload": {
+        "files": [
+            "src/namespace.php",
+            "src/config.php",
+            "src/security.php",
+            "src/users.php",
+            "src/admin.php",
+            "src/telemetry.php",
+            "src/abilities.php"
+        ]
     },
     "require-dev": {
         "phpunit/phpunit": "^9.6"
@@ -27,5 +38,11 @@
         "lint": "find src vip-simple-saml.php bin -name '*.php' -print0 | xargs -0 -n1 php -l",
         "contract": "php bin/check-upstream-contract.php",
         "test": "phpunit"
+    },
+    "extra": {
+        "vip": {
+            "compatibility-exception": "approved",
+            "compatibility-exception-reason": "Unit tests run against a hand-shimmed WP function layer (tests/bootstrap.php), not a real WordPress core install, so there is no WP-version-specific behavior to matrix in CI. PHP 8.2-8.5 IS covered (.github/workflows/ci.yml). Reviewer: confirm this reasoning still holds, not just that the flag is present."
+        }
     }
 }

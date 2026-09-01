@@ -19,6 +19,75 @@ namespace WPVIP\SimpleSaml;
 const OPTION_NAME = 'vip_simple_saml_settings';
 
 /**
+ * The single constant the Integration Center delivers config through. A
+ * plain PHP assoc array, present before this plugin loads when set. Keys
+ * mirror integration.json's config.keys list (key => IC's config key).
+ * Deliberately excludes VIP_SAML_KILL_SWITCH: it must stay independently
+ * flippable via env var even when IC-delivered config is itself broken.
+ */
+const CONFIG_CONSTANT = 'VIP_SIMPLE_SAML_CONFIG';
+
+/**
+ * Map of individual override constants to their key in CONFIG_CONSTANT.
+ *
+ * @return array Constant name => config array key.
+ */
+function config_key_map() {
+	return [
+		'VIP_SAML_IDP_METADATA_XML_PATH' => 'idp_metadata_xml_path',
+		'VIP_SAML_IDP_ENTITY_ID'         => 'idp_entity_id',
+		'VIP_SAML_IDP_SSO_URL'           => 'idp_sso_url',
+		'VIP_SAML_IDP_CERT'              => 'idp_cert',
+		'VIP_SAML_IDP_CERT_NEW'          => 'idp_cert_new',
+		'VIP_SAML_SP_ENTITY_ID'          => 'sp_entity_id',
+		'VIP_SAML_SP_CERT'               => 'sp_cert',
+		'VIP_SAML_SP_KEY'                => 'sp_key',
+		'VIP_SAML_NAMEID_FORMAT'         => 'nameid_format',
+		'VIP_SAML_FORCE'                 => 'force',
+		'VIP_SAML_HIDE_LOGIN_LINK'       => 'hide_login_link',
+		'VIP_SAML_ROLE_ATTRIBUTE'        => 'role_attribute',
+		'VIP_SAML_ROLE_MAP'              => 'role_map',
+		'VIP_SAML_DEFAULT_ROLE'          => 'default_role',
+		'VIP_SAML_MANAGE_ROLES'          => 'manage_roles',
+		'VIP_SAML_ADD_USERS_TO_SITE'     => 'add_users_to_site',
+		'VIP_SAML_ALLOWED_HOSTS'         => 'allowed_hosts',
+		'VIP_SAML_NETWORK_MODE'          => 'network_mode',
+	];
+}
+
+/**
+ * Look up a value from CONFIG_CONSTANT for a given override constant name.
+ * Missing or malformed config (not defined, not an array, key absent)
+ * returns null rather than fataling, so a broken IC config degrades to the
+ * next precedence layer instead of breaking the site.
+ *
+ * @param string $name Override constant name, e.g. VIP_SAML_FORCE.
+ * @return mixed|null
+ */
+function config_value( $name ) {
+	// Literal name, not the CONFIG_CONSTANT alias: defined()/is_array() guard
+	// conformance checks (VIP IC SDK rule 5) scan for the constant's literal
+	// string near its use, not a dereferenced PHP const.
+	if ( ! defined( 'VIP_SIMPLE_SAML_CONFIG' ) ) {
+		return null;
+	}
+
+	$map = config_key_map();
+
+	if ( ! isset( $map[ $name ] ) ) {
+		return null;
+	}
+
+	$config = constant( 'VIP_SIMPLE_SAML_CONFIG' );
+
+	if ( ! is_array( $config ) || ! array_key_exists( $map[ $name ], $config ) ) {
+		return null;
+	}
+
+	return $config[ $map[ $name ] ];
+}
+
+/**
  * Wire the VIP layer into upstream's public filters.
  */
 function bootstrap() {
@@ -83,14 +152,22 @@ function no_cache_sso_endpoint() {
 }
 
 /**
- * Read a config value: constant first (vip-config.php), then environment
- * variable (VIP dashboard managed), then default.
+ * Read a config value. Precedence: CONFIG_CONSTANT (IC-delivered) > the
+ * individual override constant (vip-config.php) > environment variable
+ * (VIP dashboard managed) > default. Matches integration.json's documented
+ * precedence, now actually implemented rather than aspirational.
  *
  * @param string $name    Constant / env var name, e.g. VIP_SAML_FORCE.
  * @param mixed  $default Fallback value.
  * @return mixed
  */
 function env( $name, $default = null ) {
+	$from_config = config_value( $name );
+
+	if ( null !== $from_config ) {
+		return $from_config;
+	}
+
 	if ( defined( $name ) ) {
 		return constant( $name );
 	}

@@ -49,7 +49,7 @@ In **VIP SSO**:
 - **Role mapping:** add rows pairing an IdP group name with a WordPress role, e.g. `CMS-Editors -> Editor`, `CMS-Admins -> Administrator`. A user matching several rows gets all matched roles.
 - **Default role:** what users get when no row matches. Leave on "Site default" or pick something explicit (Subscriber is the safe choice).
 
-Note: roles are applied when the user is first created. Changing a user's IdP groups later does not currently re-sync their WordPress role; remove the user and let SSO re-create them, or adjust the role manually. (A fix is planned upstream.)
+Note: roles are currently applied when the user is first created. Changing a user's IdP groups later does not yet re-sync their WordPress role; remove the user and let SSO re-create them, or adjust the role manually. (A fix is drafted as an upstream patch to `humanmade/wp-simple-saml`, not yet submitted; see `docs/upstream-pr/`.)
 
 ## Step 5: Tune the remaining options
 
@@ -101,6 +101,41 @@ Precedence, highest first: **kill switch > constants / env vars > settings scree
 | `VIP_SAML_SIGN_REQUESTS` / `VIP_SAML_WANT_ASSERTIONS_SIGNED` / `VIP_SAML_WANT_MESSAGES_SIGNED` | Signature policy when SP certs are configured |
 
 Anything not covered: the `vip_simple_saml_settings` PHP filter adjusts the final php-saml settings array.
+
+## The single config constant (Integration Center delivery)
+
+When this integration is activated through the VIP Integrations Center rather than configured by hand, VIP can deliver every setting above at once as one PHP constant instead of many:
+
+```
+VIP_SIMPLE_SAML_CONFIG
+```
+
+A plain associative array, keyed the same as the table above but lowercased and without the `VIP_SAML_` prefix (`force`, `idp_entity_id`, `role_map`, and so on — the full key list is in `integration.json`'s `config.keys`). It takes precedence over every individual `VIP_SAML_*` constant/env var, which in turn still take precedence over the settings screens. `VIP_SAML_KILL_SWITCH` is never part of it; the kill switch stays an independent env var so it is flippable even when this constant's value is itself the problem.
+
+**Valid, fully-configured example:**
+
+```php
+define( 'VIP_SIMPLE_SAML_CONFIG', [
+	'idp_entity_id' => 'https://idp.example.gov/metadata',
+	'idp_sso_url'   => 'https://idp.example.gov/sso',
+	'idp_cert'      => 'MIICtest...',
+	'force'         => true,
+	'role_attribute' => 'groups',
+	'role_map'      => [ 'CMS-Editors' => 'editor', 'CMS-Admins' => 'administrator' ],
+	'default_role'  => 'subscriber',
+] );
+```
+
+**Incomplete example (missing an IdP value):** the plugin does not fatal — it just falls through per-key to the next precedence layer (individual constant, then env var, then the settings screen), so a partially-delivered config degrades gracefully instead of breaking SSO entirely.
+
+```php
+define( 'VIP_SIMPLE_SAML_CONFIG', [
+	'idp_entity_id' => 'https://idp.example.gov/metadata',
+	// idp_sso_url and idp_cert intentionally absent: this org still manages
+	// them from the settings screen (or hasn't finished handoff yet).
+	'force' => false,
+] );
+```
 
 ## Diagnostics
 
