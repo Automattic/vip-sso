@@ -1,3 +1,18 @@
+x-wp-image: &wp-image wordpress:php8.2-apache
+x-cli-image: &cli-image wordpress:cli-php8.2
+
+x-wp-db-env: &wp-db-env
+  WORDPRESS_DB_HOST: mysql
+  WORDPRESS_DB_USER: wordpress
+  WORDPRESS_DB_PASSWORD: wordpress
+  WORDPRESS_DB_NAME: wordpress
+
+x-wp-depends-on-mysql: &wp-depends-on-mysql
+  mysql:
+    condition: service_healthy
+
+x-plugin-volume: &plugin-volume ../../:/var/www/html/wp-content/plugins/vip-simple-saml:ro
+
 services:
   mysql:
     image: mariadb:lts
@@ -27,36 +42,170 @@ services:
       interval: 3s
       retries: 40
 
+  # --- Default instance: optional SSO, env-configured IdP. Used by
+  # sso-login.spec.js, settings-ui.spec.js, malformed-response.spec.js,
+  # logout.spec.js, cli-and-abilities.spec.js.
   wordpress:
-    image: wordpress:php8.2-apache
-    depends_on:
-      mysql:
-        condition: service_healthy
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
     environment:
-      WORDPRESS_DB_HOST: mysql
-      WORDPRESS_DB_USER: wordpress
-      WORDPRESS_DB_PASSWORD: wordpress
-      WORDPRESS_DB_NAME: wordpress
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_default_
       WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA:-}
     volumes:
       - wordpress_data:/var/www/html
-      - ../../:/var/www/html/wp-content/plugins/vip-simple-saml:ro
+      - *plugin-volume
     ports:
       - "8090:80"
 
   cli:
-    image: wordpress:cli-php8.2
+    image: *cli-image
     depends_on:
       - wordpress
     environment:
-      WORDPRESS_DB_HOST: mysql
-      WORDPRESS_DB_USER: wordpress
-      WORDPRESS_DB_PASSWORD: wordpress
-      WORDPRESS_DB_NAME: wordpress
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_default_
     volumes:
       - wordpress_data:/var/www/html
-      - ../../:/var/www/html/wp-content/plugins/vip-simple-saml:ro
+      - *plugin-volume
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  # --- Force-SSO instance: VIP_SAML_FORCE=true. Used by force-mode.spec.js.
+  wordpress-forced:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_forced_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_FORCED:-}
+    volumes:
+      - wordpress_data_forced:/var/www/html
+      - *plugin-volume
+    ports:
+      - "8092:80"
+
+  cli-forced:
+    image: *cli-image
+    depends_on:
+      - wordpress-forced
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_forced_
+    volumes:
+      - wordpress_data_forced:/var/www/html
+      - *plugin-volume
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  # --- Kill-switch instance: VIP_SAML_KILL_SWITCH=true. Used by kill-switch.spec.js.
+  wordpress-killswitch:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_kill_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_KILLSWITCH:-}
+    volumes:
+      - wordpress_data_killswitch:/var/www/html
+      - *plugin-volume
+    ports:
+      - "8093:80"
+
+  cli-killswitch:
+    image: *cli-image
+    depends_on:
+      - wordpress-killswitch
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_kill_
+    volumes:
+      - wordpress_data_killswitch:/var/www/html
+      - *plugin-volume
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  # --- Multisite instance: real WP network install. Used by multisite.spec.js.
+  wordpress-multisite:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_multi_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_MULTISITE:-}
+    volumes:
+      - wordpress_data_multisite:/var/www/html
+      - *plugin-volume
+    ports:
+      - "8094:80"
+
+  cli-multisite:
+    image: *cli-image
+    depends_on:
+      - wordpress-multisite
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_multi_
+    volumes:
+      - wordpress_data_multisite:/var/www/html
+      - *plugin-volume
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  # --- UI-configured instance: NO env IdP vars at all - IdP metadata pasted
+  # via the actual admin settings screen. Used by ui-configured-idp.spec.js.
+  wordpress-uiconfig:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_ui_
+    volumes:
+      - wordpress_data_uiconfig:/var/www/html
+      - *plugin-volume
+    ports:
+      - "8095:80"
+
+  cli-uiconfig:
+    image: *cli-image
+    depends_on:
+      - wordpress-uiconfig
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_ui_
+    volumes:
+      - wordpress_data_uiconfig:/var/www/html
+      - *plugin-volume
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  # --- SP-signed-requests instance: VIP_SAML_SP_CERT/_SP_KEY set, paired
+  # with a Keycloak client that requires signed AuthnRequests. Used by
+  # sp-signed-requests.spec.js.
+  wordpress-signed:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_signed_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SIGNED:-}
+    volumes:
+      - wordpress_data_signed:/var/www/html
+      - *plugin-volume
+    ports:
+      - "8096:80"
+
+  cli-signed:
+    image: *cli-image
+    depends_on:
+      - wordpress-signed
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_signed_
+    volumes:
+      - wordpress_data_signed:/var/www/html
+      - *plugin-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
 volumes:
   wordpress_data:
+  wordpress_data_forced:
+  wordpress_data_killswitch:
+  wordpress_data_multisite:
+  wordpress_data_uiconfig:
+  wordpress_data_signed:
