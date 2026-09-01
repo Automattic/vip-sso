@@ -28,7 +28,35 @@ jobs:
         run: composer contract
 
       - name: Unit tests
-        run: composer test
+        run: composer test:unit
+
+  e2e:
+    # Real IdP round trip: Keycloak + a live WordPress instance running this
+    # plugin, per DESIGN.md's Phase 2 "no e2e IdP round-trip in CI yet" item.
+    # Runs on one PHP version (8.2, the floor), not the full matrix - the
+    # thing this suite verifies is the SAML exchange and role mapping, which
+    # doesn't vary by PHP version the way lint/unit coverage does.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress
+
+      - name: Run e2e suite (brings up Keycloak + WordPress itself)
+        run: bash tests/e2e/run.sh
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: tests/e2e/playwright-report/
+          retention-days: 7
 
   # Runs the contract check against upstream's main branch so we hear about
   # breaking upstream changes before we bump the pin, not after.

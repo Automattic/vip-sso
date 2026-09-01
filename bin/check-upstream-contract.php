@@ -30,6 +30,7 @@ $required_hooks = [
 	'wpsimplesaml_add_users_to_site',
 	'wpsimplesaml_user_created',
 	'wpsimplesaml_idp_metadata_xml_path',
+	'wpsimplesaml_idp_metadata_xml',
 	'wpsimplesaml_idp_metadata',
 	'wpsimplesaml_network_activated',
 	'wpsimplesaml_match_user',

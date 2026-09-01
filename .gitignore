@@ -3,3 +3,8 @@
 # the VIP build step (see README, Deployment).
 /vendor/
 .phpunit.result.cache
+
+# e2e (tests/e2e/): npm deps, Playwright's own downloaded browsers/output.
+tests/e2e/node_modules/
+tests/e2e/test-results/
+tests/e2e/playwright-report/
