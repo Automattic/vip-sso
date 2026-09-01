@@ -2,8 +2,10 @@
 /**
  * Minimal WP shims so the Config/Users/Security logic can be unit tested
  * without a WordPress install. Only what the code under test touches.
- * src/admin.php is intentionally not loaded; it is exercised in the
- * dev-env / e2e phase, not in unit tests.
+ * src/admin.php is intentionally not loaded here; a hand-shimmed WP layer
+ * can't render or POST to a real Settings API screen meaningfully. It's
+ * exercised for real in tests/e2e/specs/settings-ui.spec.js instead, against
+ * an actual WordPress admin screen - not skipped, just covered elsewhere.
  */
 
 // In-memory option stores, settable from tests.

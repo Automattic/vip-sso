@@ -22,6 +22,7 @@ composer run test:e2e
 
 - `specs/sso-login.spec.js` test 1: a fresh user, JIT-provisioned via SSO, gets the role their IdP group maps to (asserted by checking which admin menu items they actually see, not just that a session exists).
 - test 2: **role re-sync** (this repo's core fix beyond what upstream provides) - the same account, logged in twice, with its Keycloak group membership changed via Keycloak's admin API in between. Asserts the second login reflects the new role, on the same account. This is the one thing a unit test alone can't prove, since it requires a real second authentication against a real IdP session, not a mocked filter call.
+- `specs/settings-ui.spec.js`: the actual point-and-click settings screen (`src/admin.php`), not env-var config. `tests/bootstrap.php` can't load `admin.php` at all - a hand-shimmed WP layer can't render or POST to a real Settings API screen - so this is the only place that code runs under test. Logs in as a normal WP admin (not via SSO), drives the real form: confirms env-locked fields (`role_map`, since `VIP_SAML_ROLE_MAP` is set) render disabled with the correct "managed by environment" note and don't offer an add-row control that has nothing to do; confirms unlocked fields (`role_attribute`, no matching env var) stay editable; saves real values through the real Settings API and reloads the page to confirm they persisted (not just survived in browser form state); confirms `hide_login_link` actually changes what `wp-login.php` renders, not just that a database row changed.
 
 ## Fixtures
 

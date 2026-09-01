@@ -59,17 +59,6 @@ test( 'Role re-sync: changing the IdP group changes WP role on the NEXT login, n
 	// two logins, and asserting the SECOND login reflects the new role, on
 	// the same account (not a re-provisioned one).
 
-	// --- Login 1: establish the account as CMS-Editors -> editor ---
-	await page.goto( '/wp-login.php' );
-	await page.locator( '#login-via-sso' ).click();
-	await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
-	await page.locator( '#username' ).fill( 'reviewer-flow-user' );
-	await page.locator( '#password' ).fill( 'editor-pass' );
-	await page.locator( '#kc-login' ).click();
-	await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
-	await expect( page.locator( '#adminmenu' ), 'First login: editor sees Posts' ).toContainText( 'Posts' );
-
-	// --- Move the user from CMS-Editors to CMS-Reviewers via Keycloak's admin API ---
 	const token = await getKeycloakAdminToken( request );
 	const authHeader = { Authorization: `Bearer ${ token }` };
 
@@ -84,6 +73,27 @@ test( 'Role re-sync: changing the IdP group changes WP role on the NEXT login, n
 	const editors = groups.find( ( g ) => g.name === 'CMS-Editors' );
 	const reviewers = groups.find( ( g ) => g.name === 'CMS-Reviewers' );
 
+	// Force known starting state before login 1. Keycloak's group add/remove
+	// endpoints are themselves idempotent (PUT when already a member, DELETE
+	// when not, are both no-ops), but this test previously assumed the
+	// REALM's starting state was pristine - true on a fresh `run.sh`, false
+	// on a second run against a still-`--keep`-running stack, since a prior
+	// run already moved this same user to CMS-Reviewers. Caught by actually
+	// running this test twice, not by reasoning about it.
+	await request.put( `http://localhost:8091/admin/realms/vip-e2e/users/${ user.id }/groups/${ editors.id }`, { headers: authHeader } );
+	await request.delete( `http://localhost:8091/admin/realms/vip-e2e/users/${ user.id }/groups/${ reviewers.id }`, { headers: authHeader } );
+
+	// --- Login 1: establish the account as CMS-Editors -> editor ---
+	await page.goto( '/wp-login.php' );
+	await page.locator( '#login-via-sso' ).click();
+	await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
+	await page.locator( '#username' ).fill( 'reviewer-flow-user' );
+	await page.locator( '#password' ).fill( 'editor-pass' );
+	await page.locator( '#kc-login' ).click();
+	await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
+	await expect( page.locator( '#adminmenu' ), 'First login: editor sees Posts' ).toContainText( 'Posts' );
+
+	// --- Move the user from CMS-Editors to CMS-Reviewers via Keycloak's admin API ---
 	await request.delete( `http://localhost:8091/admin/realms/vip-e2e/users/${ user.id }/groups/${ editors.id }`, { headers: authHeader } );
 	await request.put( `http://localhost:8091/admin/realms/vip-e2e/users/${ user.id }/groups/${ reviewers.id }`, { headers: authHeader } );
 
