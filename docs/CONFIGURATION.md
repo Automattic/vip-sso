@@ -51,6 +51,8 @@ In **VIP SSO**:
 
 Role mapping re-applies on every login, not just when the user is first created - if you change someone's IdP groups, they get the new WordPress role(s) the next time they sign in.
 
+**If you grant `superadmin` via a multisite group mapping (env/JSON syntax only - not reachable from this table), always set an explicit non-superadmin Default Role too.** If a user's groups stop matching anything *and* no default role is set, nothing is applied on that login - including no revocation. Removing someone from the superadmin-granting group only takes effect on their next login if there's a fallback role for them to land on instead.
+
 ## Step 5: Tune the remaining options
 
 In **VIP SSO**:

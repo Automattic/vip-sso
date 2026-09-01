@@ -1,0 +1,45 @@
+# Security self-review (2026-09-01)
+
+**This is a code-level self-review, not the "mandatory security review before PubSec positioning" DESIGN.md's rollout plan requires.** That's a formal process this repo hasn't gone through - whoever runs it at VIP should treat this as a starting point (a shorter list to work from), not a substitute. Findings below, most to least concerning. Everything not listed - input escaping in `admin.php`, capability checks on the settings screens, secret handling (SP key never persisted, never logged), CSRF (nonce via `check_admin_referer`/core's Settings API) - was checked and is solid; only writing up what's actually worth a second look.
+
+## Findings
+
+### 1. Superadmin is not revoked if role mapping resolves to nothing (real edge case, inherited + now more relevant)
+
+`Users\apply_mapped_roles()` (and upstream's original `map_user_roles()`, which this ports) returns early if the role-mapping filter produces an empty result:
+
+```php
+$roles = array_unique( array_filter( $roles ) );
+if ( empty( $roles ) ) {
+    return; // nothing happens - including no revocation
+}
+```
+
+If a user was previously granted `superadmin` via an IdP group, and a later login resolves to *no* matched group and no `default_role` configured, superadmin is **not** revoked - the function just no-ops. This existed in upstream's logic before this session's work, but it mattered less when role mapping only ran once, at creation. Now that `reapply_roles_on_login()` re-runs this on every login (this session's fix for the creation-only gap), an admin has a reasonable expectation that removing someone from the superadmin-granting IdP group actually revokes it on their next login - and in this specific misconfiguration (no `default_role` set), it silently doesn't.
+
+**Not a code bug to fix reflexively** - always revoking on empty-role-result would be a real behavior change from upstream's semantics, worth its own design decision, not a drive-by patch. **Recommendation:** document it. Anyone using group-based superadmin grants should always set an explicit non-superadmin `default_role`, so "no group matched" resolves to something rather than nothing. Not yet added to `docs/CONFIGURATION.md` - flagging here first since it's a genuine security-relevant gap, not just a docs nit.
+
+### 2. The role-resync shim depends on `wpsimplesaml_match_user`'s *calling contract*, which the upstream-contract check doesn't verify
+
+`bin/check-upstream-contract.php` confirms the hook name `wpsimplesaml_match_user` still exists textually in a new upstream version. It does **not** confirm upstream still calls it unconditionally on every authentication, with the same argument order, before the same set of things - i.e., the actual behavioral contract `Users\reapply_roles_on_login()` depends on. If a future upstream version changes when or how this filter fires (a legitimate thing to do, since as far as upstream's own contract is concerned it's a user-matching filter, not a role-resync hook), the role-resync shim could silently stop firing, or fire at the wrong time, without CI ever going red.
+
+**Recommendation:** add a canary test that isn't just "does the hook exist" but "does calling `get_or_create_wp_user()` against a fixture SAML response for an *existing* user actually invoke `wpsimplesaml_match_user` with attributes, before deciding new-vs-existing." That's real behavioral coverage, not just a string-presence scan. Not built yet - this review is what surfaced the gap.
+
+### 3. `VIP_SAML_ALLOWED_HOSTS` has no format validation
+
+`Security\allowed_hosts()` splits the env var on commas and merges it straight into the cross-site SSO delegation allowlist, with no `wp_parse_url` normalization or hostname format check. Low severity - this is an ops-controlled env var, not end-user input, and a malformed entry just fails to match anything (a correctness footgun, not a security hole) - but worth a one-line validation pass (strip scheme/path if someone pastes a full URL instead of a bare host) so a misconfiguration fails loud rather than silently not-matching.
+
+## What's solid (checked, not just assumed)
+
+- **Secrets:** `VIP_SAML_SP_KEY` never touches the database or logs; `class-cli.php`'s `wp vip-saml status` reports presence (`sp_cert_configured: yes/no`) never values. `src/telemetry.php` sends counts and booleans only, explicitly no SAML attributes.
+- **CSRF:** the non-network settings screen rides core's Settings API nonce; the network screen explicitly calls `check_admin_referer( 'siteoptions' )`.
+- **Role escalation via the UI:** `sanitize_settings()` validates every submitted role against `array_keys( get_editable_roles_safe() )` - `get_editable_roles()` never returns the `superadmin` pseudo-role, so the point-and-click table structurally cannot be used to self-grant superadmin. Only the JSON/env/GOOP-config path can reach the multisite `network`/`sites` syntax that includes it - and that path is ops-controlled, not end-user-writable.
+- **Trust boundary on `$attributes`:** every place `$attributes` (SAML attributes) flows into role/user decisions, it arrives after `process_response()`'s `$saml->isAuthenticated()` check has already passed - i.e., after php-saml's signature verification. Role mapping trusts the configured IdP, which is the correct trust boundary for an SSO plugin, not a gap.
+- **Kill switch cannot be shadowed:** confirmed `VIP_SAML_KILL_SWITCH` is excluded from `config_key_map()`, so the new `VIP_SIMPLE_SAML_CONFIG` single-constant delivery path (added this session) cannot accidentally override it. Traced the full `env()` call path to verify this, not just read the comment claiming it.
+- **XSS:** every admin-screen output uses `esc_html`/`esc_attr`/`esc_url`; the one inline `<script>` block (`field_role_map()`'s add/remove-row JS) interpolates no server data into the script body.
+
+## What this review did not cover
+
+- The vendored `humanmade/wp-simple-saml` / `onelogin/php-saml` code itself - out of scope (never edited, contract-pinned; auditing it is Human Made's and the OSS community's job, not this repo's).
+- Anything requiring a live IdP or running WordPress instance (this was static code review only).
+- Formal threat modeling against the IC handoff / GOOP delivery path, since this repo has never actually run through that pipeline yet.

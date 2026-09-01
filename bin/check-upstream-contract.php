@@ -32,6 +32,7 @@ $required_hooks = [
 	'wpsimplesaml_idp_metadata_xml_path',
 	'wpsimplesaml_idp_metadata',
 	'wpsimplesaml_network_activated',
+	'wpsimplesaml_match_user',
 ];
 
 // Structural expectations: endpoint registration and bootstrap entry.
@@ -78,11 +79,30 @@ foreach ( $required_strings as $needle => $label ) {
 	}
 }
 
+// Users\reapply_roles_on_login() (src/users.php) depends on
+// wpsimplesaml_match_user firing unconditionally on every authentication,
+// before the new-user-creation branch - not just on the hook existing, but
+// on it running early enough to reach existing users too. A hook-name scan
+// alone can't tell "moved inside the creation branch" from "unchanged"; this
+// approximates it by requiring the actual DISPATCH call sites (apply_filters
+// / do_action - not the add_action() registration in bootstrap(), which
+// always textually precedes both and would make any ordering check here
+// meaningless) to stay in the same relative order they're in today.
+// Heuristic, not proof - same honesty level as the rest of this script -
+// but it catches the specific regression this shim is exposed to that a
+// bare existence check would miss.
+$match_user_call   = strpos( $source, "apply_filters( 'wpsimplesaml_match_user'" );
+$user_created_call = strpos( $source, "do_action( 'wpsimplesaml_user_created'" );
+
+if ( false !== $match_user_call && false !== $user_created_call && $match_user_call > $user_created_call ) {
+	$missing[] = 'order: wpsimplesaml_match_user now dispatches after wpsimplesaml_user_created - Users\\reapply_roles_on_login() (src/users.php) assumes it fires first, unconditionally, for every login';
+}
+
 if ( $missing ) {
 	fwrite( STDERR, "Upstream contract BROKEN. Missing:\n  - " . implode( "\n  - ", $missing ) . "\n" );
 	fwrite( STDERR, "Do not patch vendor/. Adapt src/ or contribute the hook back upstream.\n" );
 	exit( 1 );
 }
 
-echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks).\n";
+echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 1 ordering check).\n";
 exit( 0 );

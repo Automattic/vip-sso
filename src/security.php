@@ -82,7 +82,19 @@ function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) {
 		return $allowed_hosts;
 	}
 
-	$extra_hosts = array_filter( array_map( 'trim', explode( ',', (string) $extra ) ) );
+	// Normalize each entry to a bare host: if someone pastes a full URL
+	// instead of a hostname, comparison against $host (already a bare host
+	// from wp_parse_url()) would otherwise never match - fails loud via a
+	// broken redirect rather than silently not-matching what looks like a
+	// correctly configured host.
+	$extra_hosts = array_map( function ( $entry ) {
+		$entry = trim( $entry );
+		$host  = wp_parse_url( $entry, PHP_URL_HOST );
+
+		return $host ? $host : $entry;
+	}, explode( ',', (string) $extra ) );
+
+	$extra_hosts = array_filter( $extra_hosts );
 
 	return array_unique( array_merge( (array) $allowed_hosts, $extra_hosts ) );
 }
