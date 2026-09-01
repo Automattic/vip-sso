@@ -1,0 +1,82 @@
+From aaf9524276809e68d6cf21c5d6fb2454f4a4d7c9 Mon Sep 17 00:00:00 2001
+From: Chris Dixon <chris.dixon@automattic.com>
+Date: Tue, 1 Sep 2026 10:23:07 -0500
+Subject: [PATCH] Add wpsimplesaml_user_login: re-apply role mapping on every
+ login
+
+Role mapping (map_user_roles) previously ran only off
+wpsimplesaml_user_created, which fires once at account creation. A
+user whose IdP group membership changes afterward kept their original
+WordPress role(s) indefinitely, since nothing re-applied
+wpsimplesaml_map_role on later logins.
+
+Add a new wpsimplesaml_user_login action, fired for every successful
+SSO authentication whether the user was just created or matched to an
+existing account, and move the map_user_roles binding onto it.
+wpsimplesaml_user_created keeps firing exactly as before for anything
+else hooked to it (e.g. new-account side effects); it's additive, not
+a behavior change for existing consumers of that hook.
+---
+ inc/namespace.php | 24 ++++++++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/inc/namespace.php b/inc/namespace.php
+index 256eb87..a074a48 100644
+--- a/inc/namespace.php
++++ b/inc/namespace.php
+@@ -53,7 +53,7 @@ function bootstrap() {
+ 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\action_verify' );
+ 	add_action( 'wpsimplesaml_action_metadata', __NAMESPACE__ . '\\action_metadata' );
+ 
+-	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\map_user_roles', 10, 2 );
++	add_action( 'wpsimplesaml_user_login', __NAMESPACE__ . '\\map_user_roles', 10, 2 );
+ 
+ 	// is_plugin_active_for_network can only be used once the plugin.php file is
+ 	// included. More information can be found here:
+@@ -490,7 +490,10 @@ function get_or_create_wp_user( \OneLogin\Saml2\Auth $saml ) {
+ 		$user = get_user_by( 'ID', $user_id );
+ 
+ 		/**
+-		 * Used to handle post-user-creation logic, ie: role mapping
++		 * Fires once, right after a new user is inserted, before role mapping
++		 * runs. Use this for new-account side effects (e.g. a welcome email);
++		 * use `wpsimplesaml_user_login` if you need role mapping to have
++		 * already applied, since it runs on every login, not just creation.
+ 		 *
+ 		 * @param \WP_User $user       User object
+ 		 * @param array    $attributes SAML Attributes passed from IdP
+@@ -502,6 +505,17 @@ function get_or_create_wp_user( \OneLogin\Saml2\Auth $saml ) {
+ 		return new \WP_Error( 'invalid-user', esc_html__( 'Could not create a new user.', 'wp-simple-saml' ) );
+ 	}
+ 
++	/**
++	 * Fires on every successful SSO authentication, for both a newly created
++	 * user and one matched to an existing account. Role mapping is bound
++	 * here (see bootstrap()) so IdP group changes re-apply on every login,
++	 * not only at account creation.
++	 *
++	 * @param \WP_User $user       User object
++	 * @param array    $attributes SAML Attributes passed from IdP
++	 */
++	do_action( 'wpsimplesaml_user_login', $user, $attributes );
++
+ 	return $user;
+ }
+ 
+@@ -529,9 +543,11 @@ function get_attribute_map() {
+ }
+ 
+ /**
+- * Map user roles after creation
++ * Map user roles. Runs on every SSO login (see bootstrap()), so a user
++ * whose IdP groups change gets the update on their next sign-in rather
++ * than only at first-time account creation.
+  *
+- * @action wpsimplesaml_user_created
++ * @action wpsimplesaml_user_login
+  *
+  * @see get_user_roles_from_sso()
+  *
+-- 
+2.50.1 (Apple Git-155)
+

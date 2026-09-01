@@ -77,7 +77,7 @@ The base must be updatable without breaking the VIP layer:
 
 ## Known limitations (documented, not hidden)
 
-- Role mapping applies at user creation only (upstream behavior). Changed IdP groups do not re-sync on login. Fix is an upstream PR to add a per-login hook; planned.
+- Role mapping applies at user creation only (upstream behavior). Changed IdP groups do not re-sync on login. Fix drafted as an upstream patch (new `wpsimplesaml_user_login` action, fired on every SSO authentication; `map_user_roles` moves onto it) — pending fork + PR to `humanmade/wp-simple-saml`, not yet submitted or merged. Until merged and the vendored version bumps past 0.5.5, this limitation stands; `bin/check-upstream-contract.php`'s required-hooks list gets `wpsimplesaml_user_login` added at that point, not before.
 - No Single Logout (SLO). Upstream registers an `sls` endpoint URL in SP metadata but logout ends the WP session only.
 - Two Factor interplay: VIP-enforced 2FA may double-challenge SSO users; IdP-side MFA is usually the answer. Needs per-deployment guidance. Phase 2.
 - No e2e IdP round-trip in CI yet (unit + contract only). Phase 2 adds a containerized IdP flow test.
