@@ -2,7 +2,7 @@
 
 ## Problem
 
-Native SAML SSO for wp-admin is a seven-year-old customer ask (P2s from 2019 and 2026). the customer had a security incident rooted in a third-party SAML plugin and then ran a competitor's SSO tooling on our platform as a workaround. The Solutions Engineering "Well-Walked Path" guides prove the demand pre-sale (a customer RFP), but there is no first-party, supported artifact to hand a customer. Public sector treats this as table stakes, and expects to configure it from a settings screen, not a YAML file.
+Native SAML SSO for wp-admin is a seven-year-old customer ask (P2s from 2019 and 2026). A PubSec customer (identity intentionally not named here; ask the FDE team) had a security incident rooted in a third-party SAML plugin and then ran a competitor's SSO tooling on our platform as a workaround. The Solutions Engineering "Well-Walked Path" guides prove the demand pre-sale (a PubSec RFP), but there is no first-party, supported artifact to hand a customer. Public sector treats this as table stakes, and expects to configure it from a settings screen, not a YAML file.
 
 ## Approach
 
@@ -51,7 +51,7 @@ How the IC model maps onto this package:
 - **Handoff manifest.** `integration.json` declares slug, entry file, detection constant, the full config schema (key -> constant -> type -> secret flag -> scope), telemetry events, abilities, endpoints, and docs, per PRD Feature 3. A test asserts the manifest, the plugin source, and the platform class agree about every constant.
 - **Version pinning.** Per the PRD discussion, VIP selects the shipped version in MU Plugins; the platform class supports a `version` config key with `latest` fallback, matching existing integrations.
 - **Telemetry (contract requirement).** `src/telemetry.php` uses the mu-plugins `Automattic\VIP\Telemetry\Telemetry` library (prefix `vip_simple_saml_`), guarded by `class_exists` so standalone deployments and unit tests no-op. Two events, both PII-free: `login` (forced vs optional) and `user_provisioned` (count only). No SAML attributes, emails, or identifiers are ever recorded; third parties must not collect customer data (per PRD comments).
-- **Abilities API / MCP (P0 for first-party).** `src/abilities.php` registers `vip-simple-saml/status`: read-only, `manage_options`-gated, secret-free, `show_in_rest`. VIP's MCP layer surfaces it to agents. Deliberately no mutating abilities: an agent that can flip authentication settings is the customer incident with extra steps.
+- **Abilities API / MCP (P0 for first-party).** `src/abilities.php` registers `vip-simple-saml/status`: read-only, `manage_options`-gated, secret-free, `show_in_rest`. VIP's MCP layer surfaces it to agents. Deliberately no mutating abilities: an agent that can flip authentication settings is the security incident this repo exists to prevent, with extra steps.
 - **Kill switch is NOT IC-mapped.** `VIP_SAML_KILL_SWITCH` stays env-var-only on purpose. Constants cannot be unset at runtime, and the kill switch must remain flippable when GOOP-delivered config is itself the failure. A test enforces the exclusion.
 - **Open-repo expectation.** IC integrations land in an open (if obscure) repo. Customer references in this DESIGN doc must move to a P2 before that transfer.
 - **Pending spec items** (blocked on Patisserie shipping them): final manifest schema, the `validate` conformance checker in CI, PHPCS-VIP/Psalm alignment with the evolved Starter Kit, and the summary-usage-data question for OEM vendors (not applicable to first-party).
@@ -69,7 +69,7 @@ The base must be updatable without breaking the VIP layer:
 ## Security decisions
 
 - **`strict => true` always**, forced in `harden()` regardless of source. Non-negotiable in php-saml; rejects unsigned/misaddressed responses. Debug likewise forced off.
-- **No in-band break-glass.** No token or query-string bypass around forced SSO. Recovery is flipping `VIP_SAML_KILL_SWITCH` or `VIP_SAML_FORCE` via VIP Dashboard env vars, which authenticate independently of WordPress. This is the lesson of the customer incident: the SSO layer itself must not carry a second, weaker door. A red admin banner shows whenever the kill switch is on.
+- **No in-band break-glass.** No token or query-string bypass around forced SSO. Recovery is flipping `VIP_SAML_KILL_SWITCH` or `VIP_SAML_FORCE` via VIP Dashboard env vars, which authenticate independently of WordPress. This is the lesson of a prior third-party SAML plugin security incident on VIP (customer identity intentionally not named here; ask the FDE team for context): the SSO layer itself must not carry a second, weaker door. A red admin banner shows whenever the kill switch is on.
 - **Kill switch = empty config.** One lever, verifiably total.
 - **Secrets in env only.** SP private key never in repo or DB. IdP metadata XML is public info and may be committed or pasted.
 - **Audit lines** for logins and JIT provisioning, structured, PII-minimal (no SAML attributes logged), landing in VIP Logstash.
@@ -86,7 +86,7 @@ The base must be updatable without breaking the VIP layer:
 ## Rollout plan
 
 1. **Phase 0 (done):** working layer with UI-first configuration, env override layer, contract-gated upstream pinning, unit tests, docs (INSTALL / CONFIGURATION / USER-GUIDE).
-2. **Phase 1 (next):** ping smithjw1 / IC owners per Integrations Center strategy before positioning as official. Validate in `vip dev-env` against a containerized IdP (Keycloak), then pilot as a `client-mu-plugins` deployment with one design partner. the customer is the obvious candidate (highest-priority 2026 ask, already burned, already migrating to code-based SAML). Okta and Entra ID first.
+2. **Phase 1 (next):** ping smithjw1 / IC owners per Integrations Center strategy before positioning as official. Validate in `vip dev-env` against a containerized IdP (Keycloak), then pilot as a `client-mu-plugins` deployment with one design partner. The leading pilot candidate (identity intentionally not named here; ask the FDE team) already migrated off a compromised third-party SAML plugin and is motivated to adopt a VIP-owned one. Okta and Entra ID first.
 3. **Phase 2:** hardening. E2e CI against a real IdP container, 2FA guidance, role re-sync upstream PR, security review (mandatory before PubSec positioning).
 4. **Phase 3:** graduate to a VIP Integration (mu-plugins layer, GOOP-activated, org-level config) per IC strategy, at which point this stops being a per-customer install and becomes a checkbox. The settings screens carry over unchanged; GOOP metas replace the env layer as the code-side override.
 
@@ -94,5 +94,5 @@ The base must be updatable without breaking the VIP layer:
 
 - **Fork wp-simple-saml.** Every upstream security fix becomes a manual merge; the exact failure mode this design exists to avoid.
 - **Custom settings screen replacing upstream's.** Duplicates a working UI, doubles the surface to maintain, and drifts from upstream's validation panel. Extending the same page keeps one screen of truth.
-- **miniOrange / paid plugins.** Mixed track record on VIP (field reports), license-expiry incidents (the customer, Feb 2026), opaque code, per-site fees.
+- **miniOrange / paid plugins.** Mixed track record on VIP (field reports), license-expiry and auth-bypass incidents (Feb 2026 and Aug 2026), opaque code, per-site fees.
 - **Build from scratch on php-saml.** Months of work to re-derive what upstream already solved (multisite delegation, JIT provisioning, admin UI, WP-CLI tooling), for a component where bugs are security incidents.

@@ -9,7 +9,7 @@
  *
  * Deliberately NOT exposed: any mutation (enable/disable/force SSO) and any
  * secret material. An agent that can flip authentication settings is the
- * the customer incident with extra steps.
+ * security incident this repo exists to prevent, with extra steps.
  */
 
 namespace WPVIP\SimpleSaml\Abilities;
