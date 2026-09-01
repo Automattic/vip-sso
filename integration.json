@@ -39,6 +39,10 @@
             { "key": "add_users_to_site", "constant": "VIP_SAML_ADD_USERS_TO_SITE", "type": "boolean", "secret": false, "description": "Multisite: auto-add SSO users to visited sites" },
             { "key": "allowed_hosts", "constant": "VIP_SAML_ALLOWED_HOSTS", "type": "string", "secret": false, "description": "CSV of extra cross-site delegation hosts" },
             { "key": "network_mode", "constant": "VIP_SAML_NETWORK_MODE", "type": "boolean", "secret": false, "description": "Network-level vs per-site config on multisite" },
+            { "key": "attribute_map", "constant": "VIP_SAML_ATTRIBUTE_MAP", "type": "string", "secret": false, "description": "JSON object: profile field to SAML attribute name (email, first name, last name)" },
+            { "key": "sign_requests", "constant": "VIP_SAML_SIGN_REQUESTS", "type": "boolean", "secret": false, "description": "Sign AuthnRequests when SP certs are configured (default true)" },
+            { "key": "want_assertions_signed", "constant": "VIP_SAML_WANT_ASSERTIONS_SIGNED", "type": "boolean", "secret": false, "description": "Require signed assertions when SP certs are configured (default true)" },
+            { "key": "want_messages_signed", "constant": "VIP_SAML_WANT_MESSAGES_SIGNED", "type": "boolean", "secret": false, "description": "Require signed messages when SP certs are configured (default false)" },
             { "key": "version", "constant": null, "type": "string", "secret": false, "description": "Integration version pin, consumed by the platform class, not the plugin" }
         ],
         "not_mapped": [

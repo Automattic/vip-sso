@@ -38,6 +38,7 @@ class ConfigTest extends TestCase {
 		$GLOBALS['__wp_options']      = [];
 		$GLOBALS['__wp_site_options'] = [];
 		$GLOBALS['__wp_is_multisite'] = false;
+		$GLOBALS['__wp_filters']      = [];
 	}
 
 	private function configure_idp_env(): void {
@@ -241,5 +242,17 @@ class ConfigTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertSame( '<x/>', idp_metadata_xml( '<x/>' ) );
+	}
+	public function test_network_mode_advertises_the_main_site_as_sp(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', function () {
+			return true;
+		} );
+
+		$config = finalize( [] );
+
+		$this->assertSame( 'https://main.example.com/', $config['sp']['entityId'] );
+		$this->assertSame( 'https://main.example.com/sso/verify/', $config['sp']['assertionConsumerService']['url'] );
 	}
 }

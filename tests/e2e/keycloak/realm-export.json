@@ -95,7 +95,8 @@
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
         "saml_assertion_consumer_url_post": "http://localhost:8090/sso/verify/",
-        "saml_single_logout_service_url_post": ""
+        "saml_single_logout_service_url_post": "",
+        "saml_idp_initiated_sso_url_name": "vip-e2e-default"
       },
       "protocolMappers": [
         {

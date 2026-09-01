@@ -167,22 +167,20 @@ function add_users_to_site( $add, $user = null ) {
 }
 
 /**
- * Filter callback for `wpsimplesaml_match_user` (priority 20). Upstream
- * calls this on every authentication, before deciding whether to match an
- * existing user or create a new one.
+ * Filter callback for `wpsimplesaml_match_user` (priority 20), which
+ * upstream applies on every authentication before deciding whether to match
+ * an existing user or create one. Used purely for its side effect: role
+ * re-sync on existing accounts. Never resolves or overrides $user.
  *
- * A pass-through: never resolves or overrides $user, so upstream's own
- * matching (this filter's real job) is untouched. Purely a side-effect hook
- * for role re-sync on existing accounts. If an earlier callback already
- * resolved the user (the filter's documented purpose: matching by NameID or
- * another attribute instead of email), that resolution is honoured; the
- * email lookup is only the fallback for the default upstream behaviour.
- * Applying roles to an account the earlier callback did NOT pick would
- * change privileges on an account that never authenticated.
+ * A $user already resolved by an earlier callback (the filter's documented
+ * purpose: matching by NameID or another attribute) is honoured; the email
+ * lookup is only the fallback for upstream's default matching. Applying
+ * roles to any other account would change privileges on an account that did
+ * not authenticate.
  *
- * New users never reach apply_mapped_roles() here (no account yet); they
- * get the identical code path via on_user_created() instead, so first login
- * and every later login apply roles through one implementation.
+ * New users have no account yet at this point; on_user_created() applies
+ * roles for them through the same apply_mapped_roles(), so first login and
+ * every later login share one implementation.
  *
  * @param \WP_User|null|false $user       Upstream's incoming value (untouched).
  * @param string               $email      Email resolved from the SAML response.
@@ -208,13 +206,11 @@ function reapply_roles_on_login( $user, $email, array $attributes, $name_id ) {
 
 /**
  * Action callback for `wpsimplesaml_user_created` (priority 10), replacing
- * upstream's own map_user_roles() binding (removed in bootstrap()). Without
- * this, first login ran upstream's role application and every later login
- * ran ours, and the two diverge: upstream flattens a 'network' role list
- * while stripping 'superadmin' and then skips every per-site branch, so
- * [ 'network' => [ 'superadmin', 'editor' ] ] granted the flag but applied
- * editor to zero sites on first login and to every site on the second.
- * One code path, same result on every login.
+ * upstream's own map_user_roles() binding (removed in bootstrap()) so that
+ * account creation and every later login apply roles through one
+ * implementation. Upstream's version and this one disagree on the
+ * 'network' + 'superadmin' combination; running both would give a user
+ * different privileges depending on whether the account already existed.
  *
  * @param \WP_User $user       Newly created user.
  * @param array    $attributes SAML attributes.
@@ -246,25 +242,22 @@ function on_user_created( $user, array $attributes = [] ) {
  */
 function apply_mapped_roles( \WP_User $user, array $attributes ) {
 	$roles = (array) apply_filters( 'wpsimplesaml_map_role', get_option( 'default_role' ), $attributes, $user->ID, $user );
-	// No array_values(): the multisite branch depends on the 'network'/'sites'
-	// string keys surviving. SORT_REGULAR: the default (SORT_STRING) casts
-	// nested arrays to the string "Array", so a value with both 'network' and
-	// 'sites' keys, or a numeric list of per-site lists, silently collapsed
-	// to one entry with an "Array to string conversion" warning per login.
-	// Upstream has the same line without SORT_REGULAR; this is a deliberate
-	// divergence, not a port.
+	// No array_values(): the multisite branch needs the 'network'/'sites'
+	// string keys. SORT_REGULAR: the default comparison string-casts nested
+	// arrays to "Array" and dedups them together, losing a 'sites' key or
+	// collapsing a list of per-site lists (a deliberate divergence from
+	// upstream's otherwise identical line).
 	$roles = array_unique( array_filter( $roles ), SORT_REGULAR );
 
 	if ( empty( $roles ) ) {
+		revoke_superadmin_on_explicit_empty( $user, $attributes );
 		return;
 	}
 
 	if ( ! apply_filters( 'wpsimplesaml_network_activated', false ) ) {
-		// Single site. Multisite syntax here (an operator pasting a network
-		// map into a single-site install) would reach WP_User::set_role()
-		// with an array and fatal every login; take the 'network' list as
-		// the closest sensible meaning and ignore 'sites', which has no
-		// referent on a single site.
+		// Single site: multisite syntax has no 'sites' referent here, so take
+		// the 'network' list as the closest meaning rather than hand
+		// set_role() an array.
 		if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
 			$roles = role_list( $roles['network'] ?? [] );
 		} else {
@@ -285,6 +278,35 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 	}
 
 	apply_mapped_network_roles( $user, $roles );
+}
+
+/**
+ * An empty role result normally means "leave the account alone" (no
+ * default role configured, nothing matched). The one case that must not
+ * be left alone: the IdP sent a group list, none of it maps, and the user
+ * currently holds superadmin from an earlier login. Leaving that in place
+ * means removing someone from the superadmin-granting group only takes
+ * effect if a fallback role exists for them to land on. When the group
+ * attribute is absent entirely (IdP misconfiguration, attribute not
+ * released) nothing is revoked: stripping every superadmin because one
+ * assertion lacked an attribute would be a lockout, not a correction.
+ *
+ * @param \WP_User $user       User whose mapping resolved to nothing.
+ * @param array    $attributes SAML attributes from this login.
+ */
+function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes ) {
+	if ( ! apply_filters( 'wpsimplesaml_network_activated', false ) || ! is_super_admin( $user->ID ) ) {
+		return;
+	}
+
+	$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+
+	if ( ! array_key_exists( $attribute, $attributes ) ) {
+		return;
+	}
+
+	revoke_super_admin( $user->ID );
+	error_log( sprintf( 'vip-simple-saml audit {"event":"superadmin_revoked","user_id":%d,"reason":"group attribute present, nothing mapped"}', $user->ID ) );
 }
 
 /**
@@ -340,8 +362,7 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 		return; // Associative but neither key present: nothing we recognize.
 	}
 
-	// Shape-coerce before anything is dereferenced: a string where a list was
-	// expected fatals in_array() on PHP 8; see role_list().
+	// Shape-coerce before dereferencing: the env/JSON map has no schema.
 	if ( isset( $network_roles['network'] ) ) {
 		$network_roles['network'] = role_list( $network_roles['network'] );
 	}
@@ -381,16 +402,35 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 	}
 
 	if ( ! empty( $network_roles['network'] ) ) {
-		$site_ids = get_sites( [
-			'network' => get_current_network_id(),
-			'fields'  => 'ids',
-			'number'  => 999,
-		] );
-
-		foreach ( $site_ids as $site_id ) {
+		foreach ( all_network_site_ids() as $site_id ) {
 			apply_roles_on_site( $user, (int) $site_id, $network_roles['network'] );
 		}
 	}
+}
+
+/**
+ * Every site ID in the current network, paged so the result is not
+ * silently capped (a fixed `number` truncates larger networks; `network`
+ * is not a WP_Site_Query argument, `network_id` is).
+ *
+ * @return int[]
+ */
+function all_network_site_ids() {
+	$ids    = [];
+	$offset = 0;
+
+	do {
+		$page = get_sites( [
+			'network_id' => get_current_network_id(),
+			'fields'     => 'ids',
+			'number'     => 500,
+			'offset'     => $offset,
+		] );
+		$ids     = array_merge( $ids, array_map( 'intval', (array) $page ) );
+		$offset += 500;
+	} while ( count( (array) $page ) === 500 );
+
+	return $ids;
 }
 
 /**
@@ -404,10 +444,9 @@ function apply_roles_on_site( \WP_User $user, $site_id, array $roles ) {
 	switch_to_blog( $site_id );
 	$user->for_site( $site_id );
 
-	// Skip when already in the target state. WP_User::set_role() short-
-	// circuits only for a single unchanged role; a multi-role mapping that
-	// already matches would otherwise strip and re-add roles (two meta
-	// writes and two set_user_role dispatches) on every site, every login.
+	// Skip when already in the target state: set_role() only short-circuits
+	// for a single unchanged role, so a matching multi-role mapping would
+	// otherwise be stripped and re-added on every site, every login.
 	$current = array_values( (array) $user->roles );
 
 	if ( $current !== array_values( $roles ) ) {

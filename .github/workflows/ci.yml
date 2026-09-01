@@ -31,11 +31,9 @@ jobs:
         run: composer test:unit
 
   e2e:
-    # Real IdP round trip: Keycloak + a live WordPress instance running this
-    # plugin, per DESIGN.md's Phase 2 "no e2e IdP round-trip in CI yet" item.
-    # Runs on one PHP version (8.2, the floor), not the full matrix - the
-    # thing this suite verifies is the SAML exchange and role mapping, which
-    # doesn't vary by PHP version the way lint/unit coverage does.
+    # Real IdP round trip: Keycloak + live WordPress instances running this
+    # plugin. One PHP version (8.2, the floor): the SAML exchange and role
+    # mapping do not vary by PHP version the way lint/unit coverage does.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,8 +45,39 @@ jobs:
       - name: Install dependencies
         run: composer install --prefer-dist --no-progress
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Install Playwright package
+        working-directory: tests/e2e
+        run: npm ci --no-audit --no-fund
+
+      # Browser binaries are cached by lockfile hash; on a hit only the OS
+      # packages need (re)installing, which is the cheap part.
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('tests/e2e/package-lock.json') }}
+
+      - name: Install Chromium + OS deps (cache miss)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        working-directory: tests/e2e
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Chromium OS deps (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        working-directory: tests/e2e
+        run: npx playwright install-deps chromium
+
       - name: Run e2e suite (brings up Keycloak + WordPress itself)
         run: bash tests/e2e/run.sh
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_INSTALL: '1'
 
       - name: Upload Playwright report on failure
         if: failure()

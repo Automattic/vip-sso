@@ -3,6 +3,7 @@
 use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SimpleSaml\env;
+use function WPVIP\SimpleSaml\config_key_map;
 
 /**
  * Tests for the Integrations Center contract. The platform-side integration
@@ -85,5 +86,39 @@ class IntegrationContractTest extends TestCase {
 		$entry = (string) file_get_contents( dirname( __DIR__ ) . '/vip-simple-saml.php' );
 
 		$this->assertStringContainsString( "define( 'VIP_SIMPLE_SAML_LOADED', true )", $entry );
+	}
+	/**
+	 * config_key_map() is the fourth copy of the key list (manifest, platform
+	 * class, src/ references, and this map). A key added to the manifest but
+	 * not here is silently undeliverable through VIP_SIMPLE_SAML_CONFIG.
+	 */
+	public function test_config_key_map_matches_manifest(): void {
+		$manifest = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/integration.json' ), true );
+		$expected = [];
+
+		foreach ( $manifest['config']['keys'] as $entry ) {
+			if ( null !== $entry['constant'] ) {
+				$expected[ $entry['constant'] ] = $entry['key'];
+			}
+		}
+
+		$this->assertSame( $expected, config_key_map() );
+		$this->assertArrayNotHasKey( 'VIP_SAML_KILL_SWITCH', config_key_map() );
+	}
+
+	/**
+	 * Every VIP_SAML_* name env() reads anywhere in src/ is deliverable
+	 * through the single config constant, except the kill switch and the
+	 * test-only key.
+	 */
+	public function test_every_env_name_read_in_src_is_in_the_map(): void {
+		$src = '';
+		foreach ( glob( dirname( __DIR__ ) . '/src/*.php' ) as $file ) {
+			$src .= file_get_contents( $file );
+		}
+		preg_match_all( "/'(VIP_SAML_[A-Z0-9_]+)'/", $src, $m );
+		$names = array_diff( array_unique( $m[1] ), [ 'VIP_SAML_KILL_SWITCH' ] );
+
+		$this->assertSame( [], array_values( array_diff( $names, array_keys( config_key_map() ) ) ) );
 	}
 }

@@ -42,10 +42,9 @@ $required_strings = [
 	'function instance('              => 'HumanMade\\SimpleSaml\\instance() factory',
 	'function bootstrap('             => 'HumanMade\\SimpleSaml\\bootstrap() entry',
 	'wpsimplesaml_action_'            => 'dynamic sso action dispatch',
-	// src/namespace.php removes this exact callback from wpsimplesaml_user_created
-	// so role application runs through one implementation; if upstream renames
-	// or moves it, the remove_action() silently no-ops and two implementations
-	// run again.
+	// src/namespace.php removes this callback from wpsimplesaml_user_created;
+	// if upstream renames it, the remove_action() silently no-ops and two role
+	// implementations run again.
 	'function map_user_roles('        => 'HumanMade\\SimpleSaml\\map_user_roles() (removed and replaced by the VIP layer)',
 ];
 
@@ -87,14 +86,11 @@ foreach ( $required_strings as $needle => $label ) {
 
 // Users\reapply_roles_on_login() (src/users.php) depends on
 // wpsimplesaml_match_user dispatching on every authentication, before the
-// new-user-creation branch - not just existing, but reaching existing users.
-// Approximated by requiring the two DISPATCH sites (apply_filters /
-// do_action, not the add_action() registration) to keep their order, scoped
-// to the one file that owns both today so the result cannot depend on
-// directory iteration order. Whitespace-tolerant, and a MISSING dispatch is
-// a failure, not a pass: an earlier version used exact-spacing strpos()
-// needles guarded by `false !==`, so a reformatted call made the check pass
-// vacuously while still printing "1 ordering check".
+// new-user-creation branch, so existing users reach it. Approximated by
+// requiring the two dispatch sites (apply_filters / do_action, not the
+// add_action() registration) to keep their order, scoped to the one file
+// that owns both so directory iteration order cannot affect the result.
+// Whitespace-tolerant; a missing dispatch site is a failure, not a pass.
 $flow_file = rtrim( $upstream, '/' ) . '/inc/namespace.php';
 $flow      = is_file( $flow_file ) ? (string) file_get_contents( $flow_file ) : '';
 

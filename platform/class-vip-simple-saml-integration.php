@@ -70,6 +70,10 @@ class VipSimpleSamlIntegration extends Integration {
 		'add_users_to_site'     => 'VIP_SAML_ADD_USERS_TO_SITE',
 		'allowed_hosts'         => 'VIP_SAML_ALLOWED_HOSTS',
 		'network_mode'          => 'VIP_SAML_NETWORK_MODE',
+		'attribute_map'         => 'VIP_SAML_ATTRIBUTE_MAP',
+		'sign_requests'         => 'VIP_SAML_SIGN_REQUESTS',
+		'want_assertions_signed' => 'VIP_SAML_WANT_ASSERTIONS_SIGNED',
+		'want_messages_signed'  => 'VIP_SAML_WANT_MESSAGES_SIGNED',
 	];
 
 	public function is_loaded(): bool {

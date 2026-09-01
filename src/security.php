@@ -1,7 +1,7 @@
 <?php
 /**
  * Security posture: force-SSO, kill switch semantics, cross-site host
- * allowlist, and audit logging.
+ * allowlist, assertion replay protection, and audit logging.
  *
  * All filters attach at priority 20, after upstream's admin-UI callbacks, so
  * the semantics are: env var set -> env wins; env var absent -> whatever the
@@ -100,6 +100,71 @@ function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) {
 }
 
 /**
+ * Replay protection. php-saml validates signature, audience, destination and
+ * time window, but keeps no record of assertions it has already accepted,
+ * and upstream adds none: within the assertion's validity window (minutes)
+ * a captured SAMLResponse posted again opens a second session. Every
+ * accepted assertion ID is recorded until its NotOnOrAfter; a repeat is
+ * refused here, before upstream matches or creates a user and before any
+ * sign-in. Hooked on `wpsimplesaml_match_user` at priority 5, which upstream
+ * applies only after processResponse() succeeded.
+ *
+ * Storage is a site transient (network-wide on multisite, since the network
+ * is one SP). On VIP that is the object cache, so an eviction inside the
+ * validity window reopens the replay window for that one assertion; against
+ * a minutes-long window that is accepted, and noted in docs/SECURITY-REVIEW.md.
+ *
+ * @param \WP_User|null $user       User resolved by an earlier callback, passed through.
+ * @param string        $email      Unused.
+ * @param array         $attributes Unused.
+ * @param string        $name_id    Unused.
+ * @return \WP_User|null
+ */
+function reject_replayed_assertion( $user, $email = '', $attributes = [], $name_id = '' ) {
+	$auth    = function_exists( '\\HumanMade\\SimpleSaml\\instance' ) ? \HumanMade\SimpleSaml\instance() : false;
+	$id      = $auth ? (string) $auth->getLastAssertionId() : '';
+	$expires = $auth ? (int) $auth->getLastAssertionNotOnOrAfter() : 0;
+
+	if ( is_replayed_assertion( $id, $expires ) ) {
+		log_event( 'assertion_replayed', [ 'assertion' => substr( md5( $id ), 0, 12 ) ] );
+		wp_die(
+			esc_html__( 'This sign-in response has already been used. Start the login again.', 'vip-simple-saml' ),
+			'',
+			[ 'response' => 403 ]
+		);
+	}
+
+	return $user;
+}
+
+/**
+ * Record an assertion ID as consumed; report whether it already was. An
+ * empty ID fails closed: a valid SAML 2.0 assertion always carries one, so
+ * its absence means something upstream changed and this check would be
+ * silently blind.
+ *
+ * @param string $id      Assertion ID from php-saml.
+ * @param int    $expires Assertion NotOnOrAfter as a Unix timestamp, 0 if unknown.
+ * @return bool True when the ID was already consumed (or unusable).
+ */
+function is_replayed_assertion( $id, $expires ) {
+	if ( '' === $id ) {
+		return true;
+	}
+
+	$key = 'vip_saml_seen_' . md5( $id );
+
+	if ( get_site_transient( $key ) ) {
+		return true;
+	}
+
+	$ttl = $expires > time() ? $expires - time() : 300;
+	set_site_transient( $key, 1, (int) min( max( $ttl, 60 ), DAY_IN_SECONDS ) );
+
+	return false;
+}
+
+/**
  * Audit log: user provisioned via SSO (JIT creation).
  *
  * Emits a single structured line to PHP error output, which lands in VIP
@@ -116,24 +181,33 @@ function audit_user_created( $user, array $attributes = [] ) {
 }
 
 /**
- * Audit log: any login, SSO or local. Recording all of them gives PubSec
- * customers the accountability trail they keep asking for.
+ * Whether a set_logged_in_cookie dispatch is a fresh sign-in rather than a
+ * cookie refresh for the already-signed-in user (password change, session
+ * extension). Both paths call wp_set_auth_cookie(); only the fresh one has
+ * no current user yet.
  *
- * Hooked on `set_logged_in_cookie`, NOT `wp_login`: upstream's signon()
- * calls wp_set_auth_cookie() directly and never fires wp_login, so a
- * wp_login hook only ever recorded LOCAL password logins - the one kind an
- * SSO plugin's audit trail is not about. Found by asserting the telemetry
- * twin of this line in e2e (user_provisioned fired, login never did).
- * set_logged_in_cookie fires once per login on both paths (before wp_login
- * on the local one). It also fires when a password change refreshes the
- * cookie - an over-count preferable to missing every SSO login.
+ * @param int $user_id User the cookie is being set for.
+ * @return bool
+ */
+function is_fresh_login( $user_id ) {
+	return (int) get_current_user_id() !== (int) $user_id;
+}
+
+/**
+ * Audit log: any login, SSO or local. Hooked on `set_logged_in_cookie`, not
+ * `wp_login`: upstream's SSO sign-on calls wp_set_auth_cookie() directly and
+ * never fires wp_login, so wp_login only ever sees local password logins.
  *
- * @param string $logged_in_cookie Cookie value (unused, never logged).
+ * @param string $logged_in_cookie Cookie value (never logged).
  * @param int    $expire           Unused.
  * @param int    $expiration       Unused.
  * @param int    $user_id          User being signed in.
  */
 function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
+	if ( ! is_fresh_login( $user_id ) ) {
+		return;
+	}
+
 	$user = get_userdata( $user_id );
 
 	log_event( 'login', [

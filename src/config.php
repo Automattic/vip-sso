@@ -46,29 +46,17 @@ function idp_metadata_xml_path( $path ) {
 /**
  * Filter callback for `wpsimplesaml_idp_metadata_xml` (priority 10).
  *
- * Found via this repo's e2e suite (tests/e2e/), not by inspection: upstream's
- * login flow (Auth::login(), used to build the AuthnRequest) resolves config
- * through the full `wpsimplesaml_config` filter chain, which reaches
- * finalize() below and correctly falls back to env vars. But upstream's
- * *response verification* (process_response() in inc/namespace.php) calls
- * Admin\get_config() directly - bypassing that chain entirely. Admin\get_config()
- * tries to parse IdP metadata XML unconditionally; with no XML file and no
- * XML string configured (an env-only deployment, using
- * VIP_SAML_IDP_ENTITY_ID/_SSO_URL/_CERT rather than a metadata blob),
- * IdPMetadataParser::parseXML('') throws, and verification fails with
- * "Unable to get config from SAML plugin" - even though login (the redirect
- * to the IdP) worked fine. An env-only VIP_SAML_SSO deployment would
- * authenticate at the IdP and then fail to ever complete the login.
+ * Upstream builds config on two paths: the AuthnRequest goes through the
+ * full `wpsimplesaml_config` chain (where finalize() falls back to env),
+ * but response verification calls Admin\get_config() directly, which
+ * parses IdP metadata XML unconditionally and throws on an empty string.
+ * An env-only deployment therefore needs XML on this hook or every verify
+ * fails after a successful redirect. The parsed result is immediately
+ * replaced by idp_metadata() with the same env values, so this XML is a
+ * parse-safe carrier, never the source of truth.
  *
- * The fix rides the one remaining hook in that path: `wpsimplesaml_idp_metadata_xml`
- * is applied before the parse attempt, so returning valid synthesized XML
- * here (when the individual env vars are present and nothing else has
- * already supplied XML) gives Admin\get_config() something real to parse,
- * closing the gap without touching vendor/ or upstream.
- *
- * @param string $xml XML string from earlier filters (upstream's own
- *                     get_config_from_db() reads the DB-stored paste-box
- *                     value here; empty if unconfigured).
+ * @param string $xml XML from earlier filters (upstream's paste box; empty
+ *                     if unconfigured).
  * @return string
  */
 function idp_metadata_xml( $xml ) {
@@ -76,10 +64,8 @@ function idp_metadata_xml( $xml ) {
 		return $xml;
 	}
 
-	// Same guard as idp_metadata_xml_path(): a path that is set but does not
-	// exist is NOT handled there (it forwards nothing), so it must not be
-	// treated as handled here either, or the empty-XML parse this function
-	// exists to prevent comes straight back for the missing-file case.
+	// Same guard as idp_metadata_xml_path(): only an existing file is
+	// handled by the path branch.
 	$path = env( 'VIP_SAML_IDP_METADATA_XML_PATH' );
 
 	if ( $path && file_exists( $path ) ) {
@@ -253,11 +239,11 @@ function build_from_env() {
 	}
 
 	return [
-		'baseurl' => home_url( '/sso/' ),
+		'baseurl' => sp_home_url( '/sso/' ),
 		'sp'      => [
-			'entityId'                 => env( 'VIP_SAML_SP_ENTITY_ID', home_url( '/' ) ),
+			'entityId'                 => env( 'VIP_SAML_SP_ENTITY_ID', sp_home_url( '/' ) ),
 			'assertionConsumerService' => [
-				'url'     => home_url( '/sso/verify/' ),
+				'url'     => sp_home_url( '/sso/verify/' ),
 				'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST',
 			],
 			'NameIDFormat'             => env(
@@ -267,6 +253,23 @@ function build_from_env() {
 		],
 		'idp'     => $idp,
 	];
+}
+
+/**
+ * The SP's own base URL. In network mode the main site is the SP for the
+ * whole network (upstream's `sso_sp_base` default), so env-built config on
+ * a subsite must not advertise the subsite as the SP - the IdP only knows
+ * one ACS URL, and cross-site delegation forwards the response from there.
+ *
+ * @param string $path Path appended to the site root.
+ * @return string
+ */
+function sp_home_url( $path = '/' ) {
+	if ( is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+		return get_home_url( get_main_site_id(), $path );
+	}
+
+	return home_url( $path );
 }
 
 /**

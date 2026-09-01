@@ -4,6 +4,9 @@ use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SimpleSaml\Security\allowed_hosts;
 use function WPVIP\SimpleSaml\Security\force_sso;
+use function WPVIP\SimpleSaml\Security\is_fresh_login;
+use function WPVIP\SimpleSaml\Security\is_replayed_assertion;
+use function WPVIP\SimpleSaml\Security\reject_replayed_assertion;
 
 class SecurityTest extends TestCase {
 
@@ -12,6 +15,81 @@ class SecurityTest extends TestCase {
 		unset( $_ENV['VIP_SAML_ALLOWED_HOSTS'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		unset( $_ENV['VIP_SAML_KILL_SWITCH'] );
+		$GLOBALS['__wp_current_user_id'] = 0;
+		$GLOBALS['__wp_site_transients'] = [];
+		$GLOBALS['__saml_instance']      = false;
+	}
+
+	private function saml_instance( $id, $expires ) {
+		$GLOBALS['__saml_instance'] = new class( $id, $expires ) {
+			public function __construct( private $id, private $expires ) {}
+			public function getLastAssertionId() { return $this->id; }
+			public function getLastAssertionNotOnOrAfter() { return $this->expires; }
+		};
+	}
+
+	public function test_an_assertion_is_accepted_once_and_refused_after(): void {
+		$this->assertFalse( is_replayed_assertion( '_abc123', time() + 300 ), 'first sight' );
+		$this->assertTrue( is_replayed_assertion( '_abc123', time() + 300 ), 'replay' );
+		$this->assertFalse( is_replayed_assertion( '_other', time() + 300 ), 'a different assertion is unaffected' );
+	}
+
+	public function test_the_record_lives_as_long_as_the_assertion_is_valid(): void {
+		is_replayed_assertion( '_abc123', time() + 900 );
+		$row = $GLOBALS['__wp_site_transients'][ 'vip_saml_seen_' . md5( '_abc123' ) ];
+		$this->assertEqualsWithDelta( 900, $row['ttl'], 2 );
+
+		is_replayed_assertion( '_past', time() - 10 );
+		$this->assertSame( 300, $GLOBALS['__wp_site_transients'][ 'vip_saml_seen_' . md5( '_past' ) ]['ttl'], 'unknown/past window falls back to 5 minutes' );
+
+		is_replayed_assertion( '_short', time() + 5 );
+		$this->assertSame( 60, $GLOBALS['__wp_site_transients'][ 'vip_saml_seen_' . md5( '_short' ) ]['ttl'], 'never shorter than a minute' );
+
+		is_replayed_assertion( '_long', time() + 10 * DAY_IN_SECONDS );
+		$this->assertSame( DAY_IN_SECONDS, $GLOBALS['__wp_site_transients'][ 'vip_saml_seen_' . md5( '_long' ) ]['ttl'], 'capped at a day' );
+	}
+
+	public function test_an_empty_assertion_id_fails_closed(): void {
+		$this->assertTrue( is_replayed_assertion( '', time() + 300 ) );
+	}
+
+	public function test_the_filter_passes_a_fresh_assertion_through_untouched(): void {
+		$this->saml_instance( '_fresh', time() + 300 );
+		$user = new WP_User( 7, 'x@example.com' );
+
+		$this->assertSame( $user, reject_replayed_assertion( $user, 'x@example.com', [], 'nid' ), 'a resolved user is passed through' );
+
+		$this->saml_instance( '_another', time() + 300 );
+		$this->assertNull( reject_replayed_assertion( null, 'x@example.com', [], 'nid' ), 'null stays null for upstream to match' );
+	}
+
+	public function test_the_filter_dies_with_403_on_a_replayed_assertion(): void {
+		$this->saml_instance( '_used', time() + 300 );
+		reject_replayed_assertion( null, 'x@example.com', [], 'nid' );
+
+		try {
+			reject_replayed_assertion( null, 'x@example.com', [], 'nid' );
+			$this->fail( 'replay must die' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 403, $e->getCode() );
+			$this->assertStringContainsString( 'already been used', $e->getMessage() );
+		}
+	}
+
+	public function test_the_filter_dies_when_no_saml_instance_exists(): void {
+		$GLOBALS['__saml_instance'] = false; // cannot verify: fail closed
+		$this->expectException( RuntimeException::class );
+		reject_replayed_assertion( null, 'x@example.com', [], 'nid' );
+	}
+
+	public function test_a_sign_in_with_no_current_user_is_a_fresh_login(): void {
+		$this->assertTrue( is_fresh_login( 5 ) );
+	}
+
+	public function test_a_cookie_refresh_for_the_signed_in_user_is_not_a_login(): void {
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$this->assertFalse( is_fresh_login( 5 ), 'password change / session extension' );
+		$this->assertTrue( is_fresh_login( 9 ), 'a different user signing in still counts' );
 	}
 
 	public function test_no_extra_hosts_configured_passes_through(): void {

@@ -47,6 +47,10 @@ function config_key_map() {
 		'VIP_SAML_ADD_USERS_TO_SITE'     => 'add_users_to_site',
 		'VIP_SAML_ALLOWED_HOSTS'         => 'allowed_hosts',
 		'VIP_SAML_NETWORK_MODE'          => 'network_mode',
+		'VIP_SAML_ATTRIBUTE_MAP'         => 'attribute_map',
+		'VIP_SAML_SIGN_REQUESTS'         => 'sign_requests',
+		'VIP_SAML_WANT_ASSERTIONS_SIGNED' => 'want_assertions_signed',
+		'VIP_SAML_WANT_MESSAGES_SIGNED'  => 'want_messages_signed',
 	];
 }
 
@@ -79,10 +83,8 @@ function config_value( $name ) {
 	$value = $config[ $map[ $name ] ];
 
 	// An empty value is "not delivered", not "delivered as empty" - the same
-	// rule the platform class applies before defining per-key constants.
-	// Otherwise a blank key would out-rank a real constant or dashboard env
-	// var, every `null !== env()` "is this managed?" check would report it
-	// as managed, and force_sso()/manage_roles() would resolve to false.
+	// rule the platform class applies before defining per-key constants, and
+	// what every `null !== env()` "is this managed?" check relies on.
 	if ( null === $value || '' === $value ) {
 		return null;
 	}
@@ -118,11 +120,12 @@ function bootstrap() {
 
 	// Role application, one implementation for every login. Existing users:
 	// wpsimplesaml_match_user fires on every authentication with the SAML
-	// attributes attached. New users: wpsimplesaml_user_created, where we
-	// replace upstream's own map_user_roles() binding - otherwise first login
-	// and later logins would run two diverging implementations. The removal
-	// is deferred to plugins_loaded because upstream registers its binding
-	// in its own bootstrap(), which runs after this file is included.
+	// attributes attached. New users: wpsimplesaml_user_created, replacing
+	// upstream's own map_user_roles() binding (removed at plugins_loaded,
+	// after upstream's bootstrap() has registered it).
+	// Replay protection first (priority 5): a consumed assertion must be
+	// refused before roles are touched or a user is matched/created.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\reject_replayed_assertion', 5, 4 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	add_action( 'plugins_loaded', function () {
@@ -134,7 +137,7 @@ function bootstrap() {
 
 	// Audit trail (PubSec accountability requirement).
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\audit_user_created', 10, 2 );
-	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\audit_login', 10, 4 ); // not wp_login: SSO never fires it
+	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\audit_login', 10, 4 );
 }
 
 /**

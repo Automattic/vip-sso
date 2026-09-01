@@ -19,6 +19,9 @@ $GLOBALS['__wp_blogs_of_user']   = []; // user_id => [ site_id => true ]
 $GLOBALS['__wp_sites']           = []; // site ids get_sites() returns
 $GLOBALS['__wp_current_blog']    = 1;
 $GLOBALS['__wp_blog_stack']      = [];
+$GLOBALS['__wp_current_user_id'] = 0;
+$GLOBALS['__wp_site_transients'] = [];
+$GLOBALS['__saml_instance']      = false;
 
 if ( ! function_exists( 'home_url' ) ) {
 	function home_url( $path = '' ) {
@@ -198,7 +201,62 @@ if ( ! function_exists( 'restore_current_blog' ) ) {
 
 if ( ! function_exists( 'get_sites' ) ) {
 	function get_sites( $args = [] ) {
-		return $GLOBALS['__wp_sites'];
+		$number = (int) ( $args['number'] ?? 0 );
+		$offset = (int) ( $args['offset'] ?? 0 );
+		return $number ? array_slice( $GLOBALS['__wp_sites'], $offset, $number ) : $GLOBALS['__wp_sites'];
+	}
+}
+
+if ( ! function_exists( 'get_home_url' ) ) {
+	function get_home_url( $blog_id = null, $path = '' ) {
+		return 'https://main.example.com' . $path;
+	}
+}
+
+if ( ! function_exists( 'get_main_site_id' ) ) {
+	function get_main_site_id() {
+		return 1;
+	}
+}
+
+if ( ! defined( 'DAY_IN_SECONDS' ) ) {
+	define( 'DAY_IN_SECONDS', 86400 );
+}
+
+if ( ! function_exists( 'esc_html__' ) ) {
+	function esc_html__( $text, $domain = 'default' ) {
+		return $text;
+	}
+}
+
+if ( ! function_exists( 'get_site_transient' ) ) {
+	function get_site_transient( $key ) {
+		$row = $GLOBALS['__wp_site_transients'][ $key ] ?? null;
+		if ( ! $row || ( $row['expires'] && $row['expires'] < time() ) ) {
+			return false;
+		}
+		return $row['value'];
+	}
+}
+
+if ( ! function_exists( 'set_site_transient' ) ) {
+	function set_site_transient( $key, $value, $expiration = 0 ) {
+		$GLOBALS['__wp_site_transients'][ $key ] = [ 'value' => $value, 'expires' => $expiration ? time() + $expiration : 0, 'ttl' => $expiration ];
+		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_die' ) ) {
+	function wp_die( $message = '', $title = '', $args = [] ) {
+		throw new RuntimeException( (string) $message, (int) ( $args['response'] ?? 500 ) );
+	}
+}
+
+require_once __DIR__ . '/shims/upstream-instance.php';
+
+if ( ! function_exists( 'get_current_user_id' ) ) {
+	function get_current_user_id() {
+		return (int) ( $GLOBALS['__wp_current_user_id'] ?? 0 );
 	}
 }
 

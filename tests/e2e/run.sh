@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
-# End-to-end SAML SSO coverage against a real Keycloak IdP and real
-# WordPress instances (one per config scenario - env config can't be
-# toggled at runtime, so each variant is its own container/volume).
-# Keycloak's SAML signing cert is generated fresh on every realm import (no
-# persistent volume, deliberate), so it's extracted live every run, not
-# baked in. Same for the SP signing keypair used by the signed-AuthnRequest
-# scenario - generated fresh, never committed.
+# End-to-end SAML SSO coverage against a real Keycloak IdP and real WordPress
+# instances, one per config scenario (env config is compile-time PHP
+# constants, so each variant is its own container and volume). Keycloak's
+# realm signing keys and the SP signing keypair are generated fresh every
+# run and never committed.
 #
-# Usage: tests/e2e/run.sh [--keep]  (--keep leaves containers running after)
+# Usage: tests/e2e/run.sh [--keep]   (--keep leaves the stack running)
+#
+# Honoured env: PLAYWRIGHT_SKIP_BROWSER_INSTALL=1 skips `playwright install`
+# (CI restores the browser from cache).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
+KC=http://localhost:8091
+REALM=vip-e2e
 KEEP=0
 [ "${1:-}" = "--keep" ] && KEEP=1
 
+WORK=$(mktemp -d)
 cleanup() {
+	rm -rf "$WORK"
 	if [ "$KEEP" -eq 0 ]; then
 		echo "--- tearing down ---"
 		( cd "$SCRIPT_DIR" && docker compose down -v --remove-orphans >/dev/null 2>&1 ) || true
@@ -27,10 +32,6 @@ echo "--- starting mysql + keycloak ---"
 docker compose up -d mysql keycloak
 
 echo "--- waiting for keycloak ---"
-# Resolve the container through compose, not a hardcoded "e2e-keycloak-1":
-# the project name is the directory basename unless COMPOSE_PROJECT_NAME or
-# a `name:` key overrides it, and every other docker call here is already
-# name-agnostic.
 KC_CONTAINER=$(docker compose ps -q keycloak)
 for i in $(seq 1 40); do
 	kc_health=$(docker inspect --format='{{.State.Health.Status}}' "$KC_CONTAINER" 2>/dev/null || echo "")
@@ -43,55 +44,76 @@ for i in $(seq 1 40); do
 	sleep 3
 done
 
-echo "--- extracting IdP metadata (entity ID, SSO URL, signing cert) ---"
-DESCRIPTOR=$(curl -sf http://localhost:8091/realms/vip-e2e/protocol/saml/descriptor)
-IDP_CERT=$(python3 -c "
-import sys, re
-d = '''$DESCRIPTOR'''
-m = re.search(r'<ds:X509Certificate>(.*?)</ds:X509Certificate>', d)
-print(m.group(1))
-")
-IDP_SSO_URL=$(python3 -c "
-import sys, re
-d = '''$DESCRIPTOR'''
-m = re.search(r'<md:SingleSignOnService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\" Location=\"([^\"]+)\"', d)
-print(m.group(1))
-")
-IDP_ENTITY_ID="http://localhost:8091/realms/vip-e2e"
+echo "--- keycloak admin token ---"
+KC_ADMIN_TOKEN=$(curl -sf -X POST "$KC/realms/master/protocol/openid-connect/token" \
+	-d "grant_type=password" -d "client_id=admin-cli" -d "username=admin" -d "password=admin" \
+	| python3 -c "import json,sys; print(json.load(sys.stdin)['access_token'])")
+kc_api() {
+	curl -sf -H "Authorization: Bearer $KC_ADMIN_TOKEN" -H "Content-Type: application/json" "$@"
+}
 
-if [ -z "$IDP_CERT" ] || [ -z "$IDP_SSO_URL" ]; then
-	echo "failed to extract IdP metadata from descriptor" >&2
+echo "--- staging a second realm signing key (lower priority, so not yet active) for the rotation scenario ---"
+# Idempotent against a --keep stack: create only when absent.
+if ! kc_api "$KC/admin/realms/$REALM/components?type=org.keycloak.keys.KeyProvider" | grep -q '"name":"e2e-rotation"'; then
+	kc_api -X POST "$KC/admin/realms/$REALM/components" --data-binary \
+		'{"name":"e2e-rotation","providerId":"rsa-generated","providerType":"org.keycloak.keys.KeyProvider","config":{"priority":["50"],"enabled":["true"],"active":["true"],"algorithm":["RS256"],"keySize":["2048"]}}'
+fi
+
+echo "--- extracting IdP settings (active + staged signing certs, SSO URL) ---"
+# The realm keys endpoint says which key is active; the descriptor lists
+# every key without saying so. Data goes through files, never shell
+# interpolation into Python source.
+kc_api "$KC/admin/realms/$REALM/keys" > "$WORK/keys.json"
+curl -sf "$KC/realms/$REALM/protocol/saml/descriptor" > "$WORK/descriptor.xml"
+IDP_CERT=$(python3 - "$WORK/keys.json" active << 'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+active = d['active']['RS256']
+sig = [k for k in d['keys'] if k.get('algorithm') == 'RS256' and k.get('use', 'SIG') == 'SIG' and k.get('certificate')]
+if sys.argv[2] == 'active':
+    print(next(k['certificate'] for k in sig if k['kid'] == active))
+else:
+    print(next(k['certificate'] for k in sig if k['kid'] != active))
+PY
+)
+IDP_CERT_NEW=$(python3 - "$WORK/keys.json" staged << 'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+active = d['active']['RS256']
+sig = [k for k in d['keys'] if k.get('algorithm') == 'RS256' and k.get('use', 'SIG') == 'SIG' and k.get('certificate')]
+print(next(k['certificate'] for k in sig if k['kid'] != active))
+PY
+)
+IDP_SSO_URL=$(python3 - "$WORK/descriptor.xml" << 'PY'
+import re, sys
+d = open(sys.argv[1]).read()
+print(re.search(r'<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="([^"]+)"', d).group(1))
+PY
+)
+IDP_ENTITY_ID="$KC/realms/$REALM"
+if [ -z "$IDP_CERT" ] || [ -z "$IDP_CERT_NEW" ] || [ -z "$IDP_SSO_URL" ]; then
+	echo "failed to extract IdP settings" >&2
 	exit 1
 fi
 echo "IdP SSO URL: $IDP_SSO_URL"
 
-echo "--- getting keycloak admin token ---"
-KC_ADMIN_TOKEN=$(curl -sf -X POST http://localhost:8091/realms/master/protocol/openid-connect/token \
-	-d "grant_type=password" -d "client_id=admin-cli" -d "username=admin" -d "password=admin" \
-	| python3 -c "import json,sys; print(json.load(sys.stdin)['access_token'])")
-
-echo "--- generating SP signing keypair for the signed-AuthnRequest scenario ---"
-SP_DIR=$(mktemp -d)
-openssl req -x509 -newkey rsa:2048 -keyout "$SP_DIR/sp.key" -out "$SP_DIR/sp.crt" -days 1 -nodes -subj "/CN=vip-simple-saml-e2e-sp" >/dev/null 2>&1
-SP_CERT_BODY=$(grep -v CERTIFICATE "$SP_DIR/sp.crt" | tr -d '\n')
-SP_KEY_BODY=$(grep -v "PRIVATE KEY" "$SP_DIR/sp.key" | tr -d '\n')
+echo "--- generating the SP signing keypair for the signed-AuthnRequest scenario ---"
+openssl req -x509 -newkey rsa:2048 -keyout "$WORK/sp.key" -out "$WORK/sp.crt" -days 1 -nodes -subj "/CN=vip-simple-saml-e2e-sp" >/dev/null 2>&1
+SP_CERT_BODY=$(grep -v CERTIFICATE "$WORK/sp.crt" | tr -d '\n')
+SP_KEY_BODY=$(grep -v "PRIVATE KEY" "$WORK/sp.key" | tr -d '\n')
 
 echo "--- registering the SP cert with the signed-requests Keycloak client ---"
-SIGNED_CLIENT_UUID=$(curl -sf "http://localhost:8091/admin/realms/vip-e2e/clients?clientId=http%3A%2F%2Flocalhost%3A8096%2F" \
-	-H "Authorization: Bearer $KC_ADMIN_TOKEN" | python3 -c "import json,sys; print(json.load(sys.stdin)[0]['id'])")
-curl -sf "http://localhost:8091/admin/realms/vip-e2e/clients/$SIGNED_CLIENT_UUID" \
-	-H "Authorization: Bearer $KC_ADMIN_TOKEN" > "$SP_DIR/client.json"
-python3 -c "
-import json
-with open('$SP_DIR/client.json') as f:
-    client = json.load(f)
-client['attributes']['saml.signing.certificate'] = '''$SP_CERT_BODY'''
-with open('$SP_DIR/client-updated.json', 'w') as f:
-    json.dump(client, f)
-"
-curl -sf -X PUT "http://localhost:8091/admin/realms/vip-e2e/clients/$SIGNED_CLIENT_UUID" \
-	-H "Authorization: Bearer $KC_ADMIN_TOKEN" -H "Content-Type: application/json" \
-	--data-binary "@$SP_DIR/client-updated.json"
+SIGNED_CLIENT_UUID=$(kc_api "$KC/admin/realms/$REALM/clients?clientId=http%3A%2F%2Flocalhost%3A8096%2F" \
+	| python3 -c "import json,sys; print(json.load(sys.stdin)[0]['id'])")
+kc_api "$KC/admin/realms/$REALM/clients/$SIGNED_CLIENT_UUID" > "$WORK/client.json"
+python3 - "$WORK/client.json" "$WORK/sp.crt" "$WORK/client-updated.json" << 'PY'
+import json, sys
+client = json.load(open(sys.argv[1]))
+cert = ''.join(l for l in open(sys.argv[2]).read().splitlines() if 'CERTIFICATE' not in l)
+client['attributes']['saml.signing.certificate'] = cert
+json.dump(client, open(sys.argv[3], 'w'))
+PY
+kc_api -X PUT "$KC/admin/realms/$REALM/clients/$SIGNED_CLIENT_UUID" --data-binary "@$WORK/client-updated.json"
 
 # Shared config fragment every instance needing IdP settings includes.
 IDP_CONFIG="
@@ -100,8 +122,12 @@ define( 'VIP_SAML_IDP_SSO_URL', '${IDP_SSO_URL}' );
 define( 'VIP_SAML_IDP_CERT', '${IDP_CERT}' );
 "
 
+# Default instance also carries the staged cert: cert-rotation.spec.js flips
+# Keycloak to it and expects this instance to keep working while the forced
+# instance (active cert only) stops validating.
 export WORDPRESS_CONFIG_EXTRA="
 ${IDP_CONFIG}
+define( 'VIP_SAML_IDP_CERT_NEW', '${IDP_CERT_NEW}' );
 define( 'VIP_SAML_ROLE_MAP', '{\"CMS-Editors\":\"editor\",\"CMS-Reviewers\":\"subscriber\"}' );
 define( 'VIP_SAML_MANAGE_ROLES', true );
 "
@@ -116,11 +142,19 @@ ${IDP_CONFIG}
 define( 'VIP_SAML_KILL_SWITCH', true );
 "
 
+# Subdomain multisite: main site localhost:8094, subsite sub.localhost:8094
+# (Chromium resolves *.localhost to loopback natively). COOKIE_DOMAIN: WP
+# would otherwise derive ".localhost:8094", which browsers reject.
+# VIP_SAML_ALLOWED_HOSTS: the cross-site delegation allowlist the subsite
+# forwarding needs; the delegation spec also proves an unlisted host is
+# refused.
 export WORDPRESS_CONFIG_EXTRA_MULTISITE="
 define( 'WP_ALLOW_MULTISITE', true );
+define( 'COOKIE_DOMAIN', '' );
 ${IDP_CONFIG}
 define( 'VIP_SAML_ROLE_MAP', '{\"CMS-Editors\":\"editor\",\"CMS-Super\":{\"network\":[\"superadmin\"]}}' );
 define( 'VIP_SAML_MANAGE_ROLES', true );
+define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "
 
 export WORDPRESS_CONFIG_EXTRA_SIGNED="
@@ -131,6 +165,7 @@ define( 'VIP_SAML_SP_KEY', '${SP_KEY_BODY}' );
 
 echo "--- starting all wordpress instances ---"
 docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed
+docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed
 
 wait_for_wp() {
 	local port=$1
@@ -142,61 +177,69 @@ wait_for_wp() {
 	return 1
 }
 
-echo "--- waiting for wordpress instances ---"
-wait_for_wp 8090
-wait_for_wp 8092
-wait_for_wp 8093
-wait_for_wp 8094
-wait_for_wp 8095
-wait_for_wp 8096
-
-echo "--- installing WordPress core + activating the plugin on each instance ---"
-docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed
+wpcli() {
+	local service=$1; shift
+	docker compose exec -T "$service" wp --path=/var/www/html --allow-root "$@"
+}
 
 setup_single_site() {
 	local service=$1 port=$2
-	local CLI="docker compose exec -T $service wp --path=/var/www/html --allow-root"
-	$CLI core install --url="http://localhost:${port}" --title="vip-simple-saml e2e" \
+	wait_for_wp "$port"
+	wpcli "$service" core install --url="http://localhost:${port}" --title="vip-simple-saml e2e" \
 		--admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
-	$CLI rewrite structure '/%postname%/'
-	$CLI rewrite flush --hard
-	$CLI plugin activate vip-simple-saml
+	wpcli "$service" rewrite structure '/%postname%/'
+	wpcli "$service" rewrite flush --hard
+	wpcli "$service" plugin activate vip-simple-saml
 }
 
-setup_single_site cli 8090
-setup_single_site cli-forced 8092
-setup_single_site cli-killswitch 8093
-setup_single_site cli-uiconfig 8095
-setup_single_site cli-signed 8096
+setup_multisite() {
+	wait_for_wp 8094
+	wpcli cli-multisite core install --url="http://localhost:8094" --title="vip-simple-saml e2e" \
+		--admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
+	if ! wpcli cli-multisite core is-installed --network 2>/dev/null; then
+		# multisite-convert creates the network tables but cannot patch this
+		# image's wp-config.php (no "stop editing" marker: the official image
+		# injects WORDPRESS_CONFIG_EXTRA via eval), so the constants go in by
+		# sed (as root: the cli user cannot write /var/www/html) and Apache
+		# restarts to pick them up.
+		wpcli cli-multisite core multisite-convert --subdomains --title="vip-simple-saml e2e network"
+		docker compose exec -T -u root cli-multisite sed -i \
+			"s|require_once ABSPATH . 'wp-settings.php';|define( 'MULTISITE', true );\ndefine( 'SUBDOMAIN_INSTALL', true );\n\$base = '/';\ndefine( 'DOMAIN_CURRENT_SITE', 'localhost:8094' );\ndefine( 'PATH_CURRENT_SITE', '/' );\ndefine( 'SITE_ID_CURRENT_SITE', 1 );\ndefine( 'BLOG_ID_CURRENT_SITE', 1 );\nrequire_once ABSPATH . 'wp-settings.php';|" \
+			/var/www/html/wp-config.php
+		docker compose restart wordpress-multisite
+		wait_for_wp 8094
+	fi
+	wpcli cli-multisite rewrite flush --hard
+	wpcli cli-multisite plugin activate vip-simple-saml --network
+	if ! wpcli cli-multisite site list --field=domain | grep -q '^sub\.localhost'; then
+		wpcli cli-multisite site create --slug=sub --title="e2e subsite"
+	fi
+	wpcli cli-multisite --url=http://sub.localhost:8094/ rewrite flush --hard
+}
 
-echo "--- multisite install ---"
-CLI_MS="docker compose exec -T cli-multisite wp --path=/var/www/html --allow-root"
-$CLI_MS core install --url="http://localhost:8094" --title="vip-simple-saml e2e" \
-	--admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
-# core multisite-convert can create the network DB tables/rows but can't
-# patch wp-config.php on this image (the official wordpress image's
-# wp-config.php has no literal "stop editing" marker for wp-cli's
-# auto-patcher to find - it injects WORDPRESS_CONFIG_EXTRA via eval()
-# instead), so it always prints "constants could not be written" and
-# leaves MULTISITE etc. undefined at runtime. Patch them in directly,
-# same technique already proven for WP_DEBUG earlier in this file's
-# history, then restart so Apache picks up the change.
-$CLI_MS core multisite-convert --title="vip-simple-saml e2e network"
-# -u root: the cli image's default user lacks write permission on
-# /var/www/html to create sed -i's temp file (found by hitting "Permission
-# denied" the first time this ran, not by assuming root was needed).
-docker compose exec -T -u root cli-multisite sed -i \
-	"s|require_once ABSPATH . 'wp-settings.php';|define( 'MULTISITE', true );\ndefine( 'SUBDOMAIN_INSTALL', false );\n\$base = '/';\ndefine( 'DOMAIN_CURRENT_SITE', 'localhost:8094' );\ndefine( 'PATH_CURRENT_SITE', '/' );\ndefine( 'SITE_ID_CURRENT_SITE', 1 );\ndefine( 'BLOG_ID_CURRENT_SITE', 1 );\nrequire_once ABSPATH . 'wp-settings.php';|" \
-	/var/www/html/wp-config.php
-docker compose restart wordpress-multisite
-wait_for_wp 8094
-$CLI_MS rewrite flush --hard
-$CLI_MS plugin activate vip-simple-saml --network
+echo "--- installing WordPress + activating the plugin on every instance (in parallel) ---"
+pids=()
+names=()
+for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 8095" "cli-signed 8096"; do
+	set -- $pair
+	setup_single_site "$1" "$2" > "$WORK/setup-$1.log" 2>&1 &
+	pids+=($!); names+=("$1")
+done
+setup_multisite > "$WORK/setup-cli-multisite.log" 2>&1 &
+pids+=($!); names+=("cli-multisite")
+failed=0
+for i in "${!pids[@]}"; do
+	if ! wait "${pids[$i]}"; then
+		echo "setup failed for ${names[$i]}:" >&2
+		cat "$WORK/setup-${names[$i]}.log" >&2
+		failed=1
+	fi
+done
+[ "$failed" -eq 0 ] || exit 1
 
 echo "--- verifying SP metadata endpoints respond ---"
-# 8095 (uiconfig) is deliberately excluded: it starts with zero IdP config
-# on purpose (that instance's whole point is testing the UI paste-box path),
-# so /sso/metadata/ 500s until ui-configured-idp.spec.js configures it.
+# 8095 (uiconfig) starts with zero IdP config on purpose; its metadata
+# endpoint only works once ui-configured-idp.spec.js configures it.
 for port in 8090 8092 8094 8096; do
 	curl -sf "http://localhost:${port}/sso/metadata/" | grep -q 'EntityDescriptor' \
 		&& echo "SP metadata OK on ${port}" \
@@ -208,12 +251,12 @@ cd "$SCRIPT_DIR"
 if [ ! -d node_modules ]; then
 	npm install --no-audit --no-fund
 fi
-npx playwright install --with-deps chromium
+if [ -z "${PLAYWRIGHT_SKIP_BROWSER_INSTALL:-}" ]; then
+	npx playwright install --with-deps chromium
+fi
 cd ../..
-# Direct invocation, not `composer run test:e2e`: Composer applies its
-# default 300s process-timeout to shell scripts, and a growing serial suite
-# on a slow runner would be killed mid-run with no test failure in the
-# report. `composer test:e2e` stays for running against an already-up stack.
+# Direct invocation: `composer run` would apply its 300s process-timeout to
+# the whole suite. `composer test:e2e` stays for running against a --keep stack.
 tests/e2e/node_modules/.bin/playwright test --config=tests/e2e/playwright.config.js
 
 echo "--- done ---"

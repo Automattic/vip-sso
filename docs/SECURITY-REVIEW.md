@@ -17,7 +17,7 @@ if ( empty( $roles ) ) {
 
 If a user was previously granted `superadmin` via an IdP group, and a later login resolves to *no* matched group and no `default_role` configured, superadmin is **not** revoked - the function just no-ops. This existed in upstream's logic before this session's work, but it mattered less when role mapping only ran once, at creation. Now that `reapply_roles_on_login()` re-runs this on every login (this session's fix for the creation-only gap), an admin has a reasonable expectation that removing someone from the superadmin-granting IdP group actually revokes it on their next login - and in this specific misconfiguration (no `default_role` set), it silently doesn't.
 
-**Not a code bug to fix reflexively** - always revoking on empty-role-result would be a real behavior change from upstream's semantics, worth its own design decision, not a drive-by patch. **Recommendation:** document it. Anyone using group-based superadmin grants should always set an explicit non-superadmin `default_role`, so "no group matched" resolves to something rather than nothing. **Done:** `docs/CONFIGURATION.md`, Step 4, carries the warning.
+**Not a code bug to fix reflexively** - always revoking on empty-role-result would be a real behavior change from upstream's semantics, worth its own design decision, not a drive-by patch. **Recommendation:** document it. Anyone using group-based superadmin grants should always set an explicit non-superadmin `default_role`, so "no group matched" resolves to something rather than nothing. **Done, and then resolved in code:** the empty-result case now revokes superadmin when the IdP sent the group attribute and nothing mapped (`Users\revoke_superadmin_on_explicit_empty()`); an absent attribute still revokes nothing, deliberately. `docs/CONFIGURATION.md`, Step 4, documents the distinction.
 
 ### 2. The role-resync shim depends on `wpsimplesaml_match_user`'s *calling contract*, which the upstream-contract check doesn't verify
 
@@ -43,3 +43,10 @@ If a user was previously granted `superadmin` via an IdP group, and a later logi
 - The vendored `humanmade/wp-simple-saml` / `onelogin/php-saml` code itself - out of scope (never edited, contract-pinned; auditing it is Human Made's and the OSS community's job, not this repo's).
 - Anything requiring a live IdP or running WordPress instance (this was static code review only).
 - Formal threat modeling against the IC handoff / GOOP delivery path, since this repo has never actually run through that pipeline yet.
+
+### 4. No assertion replay protection (upstream / php-saml)
+
+**Finding:** php-saml checks signature, audience, `Destination` and the `NotBefore`/`NotOnOrAfter` window, but keeps no record of assertions it has already accepted, and upstream adds none. A `SAMLResponse` captured in transit (or from a browser's history/devtools) and posted again to the exact ACS URL within the assertion's validity window (Keycloak's default is minutes) was accepted a second time and opened a second session. The e2e replay test had been passing only because it posted to `/sso/verify/` with a trailing slash, which php-saml refused on the `Destination` check; posted to the real ACS URL the replay succeeded.
+
+**Done, in code:** `Security\reject_replayed_assertion()` on `wpsimplesaml_match_user` at priority 5 (upstream applies that filter only after `processResponse()` succeeded, before any sign-in) records every accepted assertion ID in a site transient until its `NotOnOrAfter` and dies with 403 on a repeat. An empty assertion ID fails closed. Storage caveat: on VIP, transients live in the object cache; an eviction inside the validity window reopens the replay window for that single assertion. Accepted against a minutes-long window; a persistent store is the upgrade if that ever proves insufficient. The e2e test now posts to the captured ACS URL and asserts the plugin's own rejection reason.
+

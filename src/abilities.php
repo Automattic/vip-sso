@@ -22,12 +22,9 @@ use function WPVIP\SimpleSaml\env_bool;
  * Abilities API (WP 6.9+) is unavailable.
  */
 function bootstrap() {
-	// Core's hook names (WP 6.9+), not the feature plugin's. The pre-core
-	// plugin fired `abilities_api_init`; core fires `wp_abilities_api_init`,
-	// refuses wp_register_ability() outside it, and requires a registered
-	// category. Hooking the old name meant this ability was never registered
-	// on real WordPress at all - found by asking wp_get_ability() in the e2e
-	// stack, not by reading.
+	// Core's hook names (WP 6.9+), not the pre-core feature plugin's
+	// `abilities_api_init`: core refuses wp_register_ability() outside
+	// `wp_abilities_api_init` and requires a registered category.
 	add_action( 'wp_abilities_api_categories_init', __NAMESPACE__ . '\\register_category' );
 	add_action( 'wp_abilities_api_init', __NAMESPACE__ . '\\register' );
 }

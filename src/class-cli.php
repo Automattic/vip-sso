@@ -29,9 +29,8 @@ class CLI {
 		$error  = '';
 
 		// Upstream's builder returns WP_Error when the pasted metadata is
-		// missing or unparseable and nothing in env rescues it. Indexing
-		// that as an array fataled this command on exactly the sites it is
-		// meant to diagnose; abilities.php already handled it, this didn't.
+		// missing or unparseable and nothing in env rescues it - the exact
+		// state this command exists to diagnose.
 		if ( is_wp_error( $config ) ) {
 			$error  = $config->get_error_message();
 			$config = [];

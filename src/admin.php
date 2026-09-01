@@ -314,18 +314,14 @@ function field_login_link() {
  * IdP admin needs.
  */
 function field_env_status() {
-	$overrides = array_filter( [
-		'VIP_SAML_KILL_SWITCH',
-		'VIP_SAML_FORCE',
-		'VIP_SAML_IDP_METADATA_XML_PATH',
-		'VIP_SAML_IDP_ENTITY_ID',
-		'VIP_SAML_SP_CERT',
-		'VIP_SAML_ROLE_MAP',
-		'VIP_SAML_ATTRIBUTE_MAP',
-		'VIP_SAML_NETWORK_MODE',
-	], function ( $name ) {
-		return null !== env( $name );
-	} );
+	// Every managed name, from the one map that defines them, plus the kill
+	// switch (deliberately outside that map). Never repeat the list by hand.
+	$overrides = array_filter(
+		array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( \WPVIP\SimpleSaml\config_key_map() ) ),
+		function ( $name ) {
+			return null !== env( $name );
+		}
+	);
 
 	if ( $overrides ) {
 		printf(

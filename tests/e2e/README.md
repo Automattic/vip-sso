@@ -8,7 +8,7 @@ A real SP-initiated SAML login round trip against a real IdP - not stubs. `docke
 bash tests/e2e/run.sh
 ```
 
-From a clean start, this: starts MySQL + Keycloak, waits for Keycloak, extracts its SAML signing cert + SSO URL live (Keycloak regenerates the cert on every realm import - there is no static cert to bake in, by design, so this step isn't optional), starts WordPress with those values wired in as `VIP_SAML_*` constants, installs WP core + activates the plugin via WP-CLI, then runs the Playwright suite. Tears everything down after. Pass `--keep` to leave the containers running (useful for debugging - WordPress is then reachable at `http://localhost:8090`, Keycloak's admin console at `http://localhost:8091` with `admin`/`admin`).
+From a clean start, this: starts MySQL + Keycloak, waits for Keycloak, stages a second realm signing key for the rotation scenario, reads the active and staged signing certs from the admin API and the SSO URL from the descriptor (Keycloak regenerates keys on every realm import, so nothing is baked in), starts all WordPress instances with those values wired in as `VIP_SAML_*` constants, installs WP core + activates the plugin on every instance in parallel via WP-CLI, then runs the Playwright suite. Tears everything down after. Pass `--keep` to leave the containers running (useful for debugging - WordPress is then reachable at `http://localhost:8090`, Keycloak's admin console at `http://localhost:8091` with `admin`/`admin`).
 
 Or, against an already-running stack (e.g. `bash tests/e2e/run.sh --keep` from a prior run):
 
@@ -20,16 +20,19 @@ composer run test:e2e
 
 ## What it actually proves, not just "login works"
 
-Twelve spec files, six WordPress instances (config is compile-time PHP constants, so each mode is its own container), one Keycloak realm.
+Fifteen spec files, six WordPress instances (config is compile-time PHP constants, so each mode is its own container), one Keycloak realm.
 
 | Spec | Instance | Proves |
 |---|---|---|
 | `sso-login` | 8090 default | JIT provisioning with the mapped role; **role re-sync** on a second login after the IdP group changes (same account, not re-provisioned) |
 | `settings-ui` | 8090 | The real `src/admin.php` screen: env-locked vs editable fields, real Settings API save + reload, `hide_login_link` changes `wp-login.php` |
-| `malformed-response` | 8090 | A captured real Keycloak response with a flipped signature byte is rejected; garbage input renders a handled `wp_die()` page; a consumed response cannot be replayed |
+| `malformed-response` | 8090 | A captured real Keycloak response with a flipped signature byte is refused for its signature (asserted on the reason, posted to the exact ACS URL); garbage input renders a handled `wp_die()` page; a consumed response replayed to the exact ACS URL is refused with 403 by the plugin's own assertion-ID tracking (php-saml and upstream have none) |
 | `kill-switch` | 8093 | No SSO link, `/sso/login` does not redirect, local login still works, admin banner renders |
 | `force-mode` | 8092 | `wp-login.php` redirects to the IdP with no local form; a real login completes; a direct credential POST never lands |
 | `multisite` | 8094 network | Real network install: `CMS-Super` grants super admin on first login, `CMS-Editors` gets editor network-wide, leaving the group revokes super admin on the next login on the same account |
+| `cross-site-delegation` | 8094 network + `sub.localhost:8094` | A login started on a subsite is verified at the main-site ACS (the network's only SP) and forwarded to the subsite by upstream's auto-submitting form; the user lands signed in on the subsite; a forwarding target outside `VIP_SAML_ALLOWED_HOSTS` is refused |
+| `idp-initiated` | 8090 | IdP-initiated SSO: an unsolicited response (no `InResponseTo`, no `RelayState`) from Keycloak's IdP-initiated URL signs the user in and lands on wp-admin |
+| `cert-rotation` | 8090 + 8092 | Live IdP key rotation: `run.sh` stages a second realm key and wires its cert in as `VIP_SAML_IDP_CERT_NEW` on 8090 only; the spec promotes it to active at Keycloak, 8090 keeps accepting logins, 8092 (active cert only) rejects the rotated signature, then the realm is restored |
 | `ui-configured-idp` | 8095 (no env) | Pasting IdP metadata into upstream's settings screen makes SSO work end to end - the paste-box path, not env config |
 | `sp-signed-requests` | 8096 | AuthnRequests carry a Signature, and a signed login completes against a Keycloak client that requires one |
 | `logout` | 8090 | Logout ends the WP session and lands on the home page, not the IdP |
@@ -37,14 +40,16 @@ Twelve spec files, six WordPress instances (config is compile-time PHP constants
 | `telemetry` | 8090 | `user_provisioned` and `login` events fire with the documented PII-free properties (via `fixtures/mu-telemetry-stub.php`) |
 | `2fa-interplay` | 8090 | Platform 2FA enforcement still challenges an SSO user; `wpcom_vip_is_two_factor_forced => false` lifts it (via `fixtures/mu-2fa-stub.php`, a model of the documented mechanism, not VIP's real mu-plugin) |
 
-Building these found real plugin bugs, each fixed in the same commit as the spec that caught it: `wp vip-saml status` fataled on a WP_Error config; the ability was registered on the feature plugin's hook name, never core's, so it had never been registered on real WordPress; and neither the login audit line nor the login telemetry event had ever fired for an SSO login, because upstream's sign-on never fires `wp_login` (both now hook `set_logged_in_cookie`).
+Attack specs must post to the exact URL the IdP posted to (captured live), not a hand-written one: php-saml refuses any other `Destination`, so a test posting to `/sso/verify/` with a trailing slash "passes" without exercising the check it claims to. That is how the replay test hid the absence of replay protection until the rejection reason was asserted.
+
+Building these found real plugin bugs, each fixed in the same commit as the spec that caught it: `wp vip-saml status` fataled on a WP_Error config; the ability was registered on the feature plugin's hook name, never core's, so it had never been registered on real WordPress; and neither the login audit line nor the login telemetry event had ever fired for an SSO login, because upstream's sign-on never fires `wp_login` (both now hook `set_logged_in_cookie`); and no replay protection existed at any layer (now `Security\reject_replayed_assertion()`).
 
 Specs are idempotent against an already-running stack (`run.sh --keep`, then `composer test:e2e` repeatedly): each one pins the Keycloak group membership and WordPress state it depends on rather than assuming a pristine realm.
 
-Not covered: cross-site delegation between network sites (needs a second subsite and the SAMLResponse-forwarding form flow), and certificate rotation at the IdP (a unit test covers `x509certMulti` in `build_idp_metadata_xml()`; Keycloak's single active signing key makes a live rotation impractical here).
+Not covered: single logout initiated by the IdP (upstream has no SLO endpoint; `logout` covers the WordPress-side logout only), and encrypted assertions (Keycloak's clients here sign but do not encrypt; upstream supports it via the same SP key).
 
 ## Fixtures
 
 `keycloak/realm-export.json` defines four test users (`editor-user`, `reviewer-flow-user`, `network-admin-user`, `telemetry-user`) and three groups (`CMS-Editors` -> `editor`, `CMS-Reviewers` -> `subscriber`, `CMS-Super` -> network `superadmin` on the multisite instance only, wired via the per-instance `VIP_SAML_ROLE_MAP` values in `run.sh`). Add users/groups here for new test scenarios; keep each test's user distinct from other tests' so runs don't interfere with each other's state.
 
-`fixtures/` holds the mu-plugin stand-ins mounted into specific instances: a Telemetry library stub, a 2FA-enforcement model, and a multisite port shim that works around `localhost:8094` being a port-suffixed site domain (upstream's cross-site check parses the host without the port; real VIP hostnames never carry one). Test fixtures only - never deployed.
+`fixtures/` holds the mu-plugin stand-ins mounted into specific instances: a Telemetry library stub, a 2FA-enforcement model, and a multisite port shim that retries bare-host site lookups with `:8094` appended (upstream's cross-site check parses the redirect host without its port; real VIP hostnames never carry one). The multisite instance is a subdomain install so cross-site delegation has a real second host (`sub.localhost:8094`, created by `run.sh`). Test fixtures only - never deployed.

@@ -311,4 +311,43 @@ class RoleResyncTest extends TestCase {
 		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
 		$this->assertSame( $first, $user->writes, 'second login with identical roles writes nothing' );
 	}
+	public function test_superadmin_is_revoked_when_groups_are_sent_but_none_map(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_super_admins'][5] = true;
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		$this->map_roles_to( [] ); // attribute present, nothing mapped, no default role
+
+		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Some-Other-Group' ] ], 'name-id' );
+
+		$this->assertFalse( is_super_admin( 5 ), 'explicit no-match revokes' );
+	}
+
+	public function test_superadmin_is_kept_when_the_group_attribute_is_absent(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_super_admins'][5] = true;
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		$this->map_roles_to( [] );
+
+		reapply_roles_on_login( null, 'staff@example.com', [ 'email' => [ 'staff@example.com' ] ], 'name-id' );
+
+		$this->assertTrue( is_super_admin( 5 ), 'missing attribute is an IdP problem, not a revocation' );
+	}
+
+	public function test_network_wide_roles_reach_every_site_past_a_single_page(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_sites'] = range( 1, 1203 ); // more than one 500-row page, more than the old 999 cap
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'network' => [ 'editor' ] ] );
+
+		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+
+		$this->assertSame( [ 'editor' ], $user->roles_on( 1203 ) );
+		$this->assertSame( [ 'editor' ], $user->roles_on( 1000 ) );
+	}
 }

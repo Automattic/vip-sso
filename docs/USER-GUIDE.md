@@ -43,5 +43,6 @@ Log out of WordPress from the admin bar as usual. Note: this ends your WordPress
 | Signed in, but as the wrong role / missing permissions | Group/role mapping issue | Site administrator + IT |
 | Normal login form appears where SSO used to be | SSO is temporarily disabled (maintenance or an incident); use the emergency access your admin provides | Site administrator |
 | Two-factor prompt from your organization | Normal; complete it | Nobody, it is working |
+| "This sign-in response has already been used. Start the login again." | The browser re-sent an old sign-in response (back button, a reloaded tab, a bookmarked in-progress page). Go to the login page and start again | Nobody, unless it repeats on a fresh login |
 
 Site administrators: your first diagnostic stop is Settings -> General -> SSO Config validation, and the [configuration guide](CONFIGURATION.md). For emergencies (nobody can log in), the kill switch procedure is in the same guide.
