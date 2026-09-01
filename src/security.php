@@ -116,17 +116,29 @@ function audit_user_created( $user, array $attributes = [] ) {
 }
 
 /**
- * Audit log: any login. SSO logins pass through wp_login like everything
- * else; recording all of them gives PubSec customers the accountability
- * trail they keep asking for.
+ * Audit log: any login, SSO or local. Recording all of them gives PubSec
+ * customers the accountability trail they keep asking for.
  *
- * @param string   $user_login Username.
- * @param \WP_User $user       User object.
+ * Hooked on `set_logged_in_cookie`, NOT `wp_login`: upstream's signon()
+ * calls wp_set_auth_cookie() directly and never fires wp_login, so a
+ * wp_login hook only ever recorded LOCAL password logins - the one kind an
+ * SSO plugin's audit trail is not about. Found by asserting the telemetry
+ * twin of this line in e2e (user_provisioned fired, login never did).
+ * set_logged_in_cookie fires once per login on both paths (before wp_login
+ * on the local one). It also fires when a password change refreshes the
+ * cookie - an over-count preferable to missing every SSO login.
+ *
+ * @param string $logged_in_cookie Cookie value (unused, never logged).
+ * @param int    $expire           Unused.
+ * @param int    $expiration       Unused.
+ * @param int    $user_id          User being signed in.
  */
-function audit_login( $user_login, $user ) {
+function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
+	$user = get_userdata( $user_id );
+
 	log_event( 'login', [
-		'user_id'    => $user->ID,
-		'user_login' => $user_login,
+		'user_id'    => (int) $user_id,
+		'user_login' => $user ? $user->user_login : '',
 		'forced_sso' => (bool) apply_filters( 'wpsimplesaml_force', false ),
 	] );
 }

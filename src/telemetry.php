@@ -27,7 +27,7 @@ function bootstrap() {
 	}
 
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\track_user_provisioned', 20, 2 );
-	add_action( 'wp_login', __NAMESPACE__ . '\\track_login', 20, 2 );
+	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\track_login', 20, 4 ); // not wp_login: SSO never fires it
 }
 
 /**
@@ -61,11 +61,15 @@ function track_user_provisioned( $user, array $attributes = [] ) {
 
 /**
  * Track logins while SSO is active, flagging forced vs optional mode.
+ * On set_logged_in_cookie, not wp_login - see Security\audit_login() for
+ * why (upstream's SSO sign-on never fires wp_login).
  *
- * @param string   $user_login Username (not sent).
- * @param \WP_User $user       User object (not sent).
+ * @param string $logged_in_cookie Unused, never sent.
+ * @param int    $expire           Unused.
+ * @param int    $expiration       Unused.
+ * @param int    $user_id          Unused, never sent.
  */
-function track_login( $user_login, $user ) {
+function track_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
 	$config = apply_filters( 'wpsimplesaml_config', [] );
 
 	if ( empty( $config ) || is_wp_error( $config ) ) {

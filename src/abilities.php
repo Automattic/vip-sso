@@ -22,7 +22,28 @@ use function WPVIP\SimpleSaml\env_bool;
  * Abilities API (WP 6.9+) is unavailable.
  */
 function bootstrap() {
-	add_action( 'abilities_api_init', __NAMESPACE__ . '\\register' );
+	// Core's hook names (WP 6.9+), not the feature plugin's. The pre-core
+	// plugin fired `abilities_api_init`; core fires `wp_abilities_api_init`,
+	// refuses wp_register_ability() outside it, and requires a registered
+	// category. Hooking the old name meant this ability was never registered
+	// on real WordPress at all - found by asking wp_get_ability() in the e2e
+	// stack, not by reading.
+	add_action( 'wp_abilities_api_categories_init', __NAMESPACE__ . '\\register_category' );
+	add_action( 'wp_abilities_api_init', __NAMESPACE__ . '\\register' );
+}
+
+/**
+ * Register the category the status ability belongs to.
+ */
+function register_category() {
+	if ( ! function_exists( 'wp_register_ability_category' ) ) {
+		return;
+	}
+
+	wp_register_ability_category( 'vip-simple-saml', [
+		'label'       => __( 'VIP Simple SAML', 'vip-simple-saml' ),
+		'description' => __( 'SAML single sign-on diagnostics.', 'vip-simple-saml' ),
+	] );
 }
 
 /**
@@ -35,6 +56,7 @@ function register() {
 
 	wp_register_ability( 'vip-simple-saml/status', [
 		'label'               => __( 'SAML SSO status', 'vip-simple-saml' ),
+		'category'            => 'vip-simple-saml',
 		'description'         => __( 'Reports the SAML single sign-on configuration state for this site: whether SSO is configured and valid, whether it is forced, which IdP is connected, and the SP endpoints. Contains no secrets.', 'vip-simple-saml' ),
 		'input_schema'        => [
 			'type'       => 'object',

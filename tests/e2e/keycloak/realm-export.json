@@ -12,9 +12,15 @@
       "firstName": "Edie",
       "lastName": "Torr",
       "credentials": [
-        { "type": "password", "value": "editor-pass", "temporary": false }
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
       ],
-      "groups": [ "/CMS-Editors" ]
+      "groups": [
+        "/CMS-Editors"
+      ]
     },
     {
       "username": "reviewer-flow-user",
@@ -24,9 +30,15 @@
       "firstName": "Rae",
       "lastName": "Flow",
       "credentials": [
-        { "type": "password", "value": "editor-pass", "temporary": false }
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
       ],
-      "groups": [ "/CMS-Editors" ]
+      "groups": [
+        "/CMS-Editors"
+      ]
     },
     {
       "username": "network-admin-user",
@@ -36,9 +48,33 @@
       "firstName": "Nadia",
       "lastName": "Admin",
       "credentials": [
-        { "type": "password", "value": "editor-pass", "temporary": false }
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
       ],
-      "groups": [ "/CMS-Super" ]
+      "groups": [
+        "/CMS-Super"
+      ]
+    },
+    {
+      "username": "telemetry-user",
+      "email": "telemetry-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Tel",
+      "lastName": "Emetry",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
     }
   ],
   "clients": [
@@ -48,7 +84,9 @@
       "enabled": true,
       "publicClient": false,
       "clientAuthenticatorType": "client-secret",
-      "redirectUris": [ "http://localhost:8090/sso/*" ],
+      "redirectUris": [
+        "http://localhost:8090/sso/*"
+      ],
       "attributes": {
         "saml.assertion.signature": "true",
         "saml.server.signature": "true",
@@ -64,13 +102,22 @@
           "name": "groups",
           "protocol": "saml",
           "protocolMapper": "saml-group-membership-mapper",
-          "config": { "attribute.name": "groups", "friendly.name": "groups", "single": "true", "full.path": "false" }
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "single": "true",
+            "full.path": "false"
+          }
         },
         {
           "name": "email",
           "protocol": "saml",
           "protocolMapper": "saml-user-property-mapper",
-          "config": { "attribute.name": "email", "user.attribute": "email", "friendly.name": "email" }
+          "config": {
+            "attribute.name": "email",
+            "user.attribute": "email",
+            "friendly.name": "email"
+          }
         }
       ]
     },
@@ -80,7 +127,9 @@
       "enabled": true,
       "publicClient": false,
       "clientAuthenticatorType": "client-secret",
-      "redirectUris": [ "http://localhost:8092/sso/*" ],
+      "redirectUris": [
+        "http://localhost:8092/sso/*"
+      ],
       "attributes": {
         "saml.assertion.signature": "true",
         "saml.server.signature": "true",
@@ -95,13 +144,22 @@
           "name": "groups",
           "protocol": "saml",
           "protocolMapper": "saml-group-membership-mapper",
-          "config": { "attribute.name": "groups", "friendly.name": "groups", "single": "true", "full.path": "false" }
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "single": "true",
+            "full.path": "false"
+          }
         },
         {
           "name": "email",
           "protocol": "saml",
           "protocolMapper": "saml-user-property-mapper",
-          "config": { "attribute.name": "email", "user.attribute": "email", "friendly.name": "email" }
+          "config": {
+            "attribute.name": "email",
+            "user.attribute": "email",
+            "friendly.name": "email"
+          }
         }
       ]
     },
@@ -111,7 +169,9 @@
       "enabled": true,
       "publicClient": false,
       "clientAuthenticatorType": "client-secret",
-      "redirectUris": [ "http://localhost:8094/sso/*" ],
+      "redirectUris": [
+        "http://localhost:8094/sso/*"
+      ],
       "attributes": {
         "saml.assertion.signature": "true",
         "saml.server.signature": "true",
@@ -126,13 +186,22 @@
           "name": "groups",
           "protocol": "saml",
           "protocolMapper": "saml-group-membership-mapper",
-          "config": { "attribute.name": "groups", "friendly.name": "groups", "single": "true", "full.path": "false" }
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "single": "true",
+            "full.path": "false"
+          }
         },
         {
           "name": "email",
           "protocol": "saml",
           "protocolMapper": "saml-user-property-mapper",
-          "config": { "attribute.name": "email", "user.attribute": "email", "friendly.name": "email" }
+          "config": {
+            "attribute.name": "email",
+            "user.attribute": "email",
+            "friendly.name": "email"
+          }
         }
       ]
     },
@@ -142,7 +211,9 @@
       "enabled": true,
       "publicClient": false,
       "clientAuthenticatorType": "client-secret",
-      "redirectUris": [ "http://localhost:8095/sso/*" ],
+      "redirectUris": [
+        "http://localhost:8095/sso/*"
+      ],
       "attributes": {
         "saml.assertion.signature": "true",
         "saml.server.signature": "true",
@@ -157,13 +228,22 @@
           "name": "groups",
           "protocol": "saml",
           "protocolMapper": "saml-group-membership-mapper",
-          "config": { "attribute.name": "groups", "friendly.name": "groups", "single": "true", "full.path": "false" }
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "single": "true",
+            "full.path": "false"
+          }
         },
         {
           "name": "email",
           "protocol": "saml",
           "protocolMapper": "saml-user-property-mapper",
-          "config": { "attribute.name": "email", "user.attribute": "email", "friendly.name": "email" }
+          "config": {
+            "attribute.name": "email",
+            "user.attribute": "email",
+            "friendly.name": "email"
+          }
         }
       ]
     },
@@ -173,7 +253,9 @@
       "enabled": true,
       "publicClient": false,
       "clientAuthenticatorType": "client-secret",
-      "redirectUris": [ "http://localhost:8096/sso/*" ],
+      "redirectUris": [
+        "http://localhost:8096/sso/*"
+      ],
       "attributes": {
         "saml.assertion.signature": "true",
         "saml.server.signature": "true",
@@ -188,20 +270,35 @@
           "name": "groups",
           "protocol": "saml",
           "protocolMapper": "saml-group-membership-mapper",
-          "config": { "attribute.name": "groups", "friendly.name": "groups", "single": "true", "full.path": "false" }
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "single": "true",
+            "full.path": "false"
+          }
         },
         {
           "name": "email",
           "protocol": "saml",
           "protocolMapper": "saml-user-property-mapper",
-          "config": { "attribute.name": "email", "user.attribute": "email", "friendly.name": "email" }
+          "config": {
+            "attribute.name": "email",
+            "user.attribute": "email",
+            "friendly.name": "email"
+          }
         }
       ]
     }
   ],
   "groups": [
-    { "name": "CMS-Editors" },
-    { "name": "CMS-Reviewers" },
-    { "name": "CMS-Super" }
+    {
+      "name": "CMS-Editors"
+    },
+    {
+      "name": "CMS-Reviewers"
+    },
+    {
+      "name": "CMS-Super"
+    }
   ]
 }

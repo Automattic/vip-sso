@@ -44,7 +44,9 @@ services:
 
   # --- Default instance: optional SSO, env-configured IdP. Used by
   # sso-login.spec.js, settings-ui.spec.js, malformed-response.spec.js,
-  # logout.spec.js, cli-and-abilities.spec.js.
+  # logout.spec.js, cli-and-abilities.spec.js, telemetry.spec.js,
+  # 2fa-interplay.spec.js. The two mu-plugin fixtures stand in for VIP
+  # platform code (Telemetry library; 2FA enforcement) - see fixtures/.
   wordpress:
     image: *wp-image
     depends_on: *wp-depends-on-mysql
@@ -55,9 +57,15 @@ services:
     volumes:
       - wordpress_data:/var/www/html
       - *plugin-volume
+      - ./fixtures/mu-telemetry-stub.php:/var/www/html/wp-content/mu-plugins/e2e-telemetry-stub.php:ro
+      - ./fixtures/mu-2fa-stub.php:/var/www/html/wp-content/mu-plugins/e2e-2fa-stub.php:ro
     ports:
       - "8090:80"
 
+  # cli-* sidecars carry the same WORDPRESS_TABLE_PREFIX and WORDPRESS_CONFIG_EXTRA
+  # as their web container: wp-config.php reads both via getenv_docker() at
+  # runtime, so wp-cli in a container missing either sees a different site
+  # (wrong tables) or a different plugin config (no VIP_SAML_* constants).
   cli:
     image: *cli-image
     depends_on:
@@ -65,9 +73,12 @@ services:
     environment:
       <<: *wp-db-env
       WORDPRESS_TABLE_PREFIX: wp_default_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA:-}
     volumes:
       - wordpress_data:/var/www/html
       - *plugin-volume
+      - ./fixtures/mu-telemetry-stub.php:/var/www/html/wp-content/mu-plugins/e2e-telemetry-stub.php:ro
+      - ./fixtures/mu-2fa-stub.php:/var/www/html/wp-content/mu-plugins/e2e-2fa-stub.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- Force-SSO instance: VIP_SAML_FORCE=true. Used by force-mode.spec.js.
@@ -91,6 +102,7 @@ services:
     environment:
       <<: *wp-db-env
       WORDPRESS_TABLE_PREFIX: wp_forced_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_FORCED:-}
     volumes:
       - wordpress_data_forced:/var/www/html
       - *plugin-volume
@@ -117,12 +129,15 @@ services:
     environment:
       <<: *wp-db-env
       WORDPRESS_TABLE_PREFIX: wp_kill_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_KILLSWITCH:-}
     volumes:
       - wordpress_data_killswitch:/var/www/html
       - *plugin-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- Multisite instance: real WP network install. Used by multisite.spec.js.
+  # fixtures/mu-multisite-port-shim.php works around the port-in-domain
+  # artifact of running multisite on localhost:8094 (see that file).
   wordpress-multisite:
     image: *wp-image
     depends_on: *wp-depends-on-mysql
@@ -133,6 +148,7 @@ services:
     volumes:
       - wordpress_data_multisite:/var/www/html
       - *plugin-volume
+      - ./fixtures/mu-multisite-port-shim.php:/var/www/html/wp-content/mu-plugins/e2e-multisite-port-shim.php:ro
     ports:
       - "8094:80"
 
@@ -143,9 +159,11 @@ services:
     environment:
       <<: *wp-db-env
       WORDPRESS_TABLE_PREFIX: wp_multi_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_MULTISITE:-}
     volumes:
       - wordpress_data_multisite:/var/www/html
       - *plugin-volume
+      - ./fixtures/mu-multisite-port-shim.php:/var/www/html/wp-content/mu-plugins/e2e-multisite-port-shim.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- UI-configured instance: NO env IdP vars at all - IdP metadata pasted
@@ -197,6 +215,7 @@ services:
     environment:
       <<: *wp-db-env
       WORDPRESS_TABLE_PREFIX: wp_signed_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SIGNED:-}
     volumes:
       - wordpress_data_signed:/var/www/html
       - *plugin-volume

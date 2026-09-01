@@ -134,7 +134,7 @@ function bootstrap() {
 
 	// Audit trail (PubSec accountability requirement).
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\audit_user_created', 10, 2 );
-	add_action( 'wp_login', __NAMESPACE__ . '\\Security\\audit_login', 10, 2 );
+	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\audit_login', 10, 4 ); // not wp_login: SSO never fires it
 }
 
 /**
