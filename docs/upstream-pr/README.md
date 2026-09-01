@@ -1,10 +1,12 @@
-# Upstream PR: role re-sync on login
+# Upstream PR: role re-sync on login (optional, not blocking)
 
-Status: **drafted and tested locally, not yet forked/pushed/opened against `humanmade/wp-simple-saml`.**
+Status: **drafted and tested locally, not yet forked/pushed/opened against `humanmade/wp-simple-saml`. Not blocking anything** - see below.
 
-## What this closes
+## This is no longer closing a gap - the gap is already closed
 
-The one functional gap blocking the pilot (per [docs/DESIGN.md](../DESIGN.md) and the [SAML SSO build plan](../../../../Obsidian/SecondBrain/Plans/vip-saml-sso-plugin-build-plan-2026-09-01.md)): role mapping currently only applies at user creation (`wpsimplesaml_user_created`), so a user whose IdP groups change afterward keeps their original WP role(s) until manually removed and re-provisioned.
+The role-resync problem this patch was written for is fixed a different way: `Users\reapply_roles_on_login()` in `../../src/users.php` rides `wpsimplesaml_match_user`, an existing public filter already present in the vendored 0.5.5 that fires on every authentication with the SAML attributes attached. No upstream change was needed after all - see that file's header and `../DESIGN.md`'s "Known limitations" section.
+
+This patch is kept as a genuinely cleaner long-term fix (a purpose-built hook beats reusing a matching filter for a side effect, and it would let `src/users.php` retire the ~90 lines of ported role-application logic in favor of upstream's own). Worth submitting as a good-citizen contribution at some point, but nothing in this repo is waiting on it.
 
 ## The patch
 

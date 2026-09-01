@@ -77,7 +77,7 @@ The base must be updatable without breaking the VIP layer:
 
 ## Known limitations (documented, not hidden)
 
-- Role mapping applies at user creation only (upstream behavior). Changed IdP groups do not re-sync on login. Fix drafted as an upstream patch (new `wpsimplesaml_user_login` action, fired on every SSO authentication; `map_user_roles` moves onto it) — pending fork + PR to `humanmade/wp-simple-saml`, not yet submitted or merged. Until merged and the vendored version bumps past 0.5.5, this limitation stands; `bin/check-upstream-contract.php`'s required-hooks list gets `wpsimplesaml_user_login` added at that point, not before.
+- ~~Role mapping applies at user creation only~~ **Fixed, self-contained.** `Users\reapply_roles_on_login()` rides the existing `wpsimplesaml_match_user` filter (fires on every authentication, already carries the SAML attributes) to re-apply role mapping on every login, not just creation. No upstream change needed - see the file header in `src/users.php`. A separate patch to `humanmade/wp-simple-saml` adding a purpose-built `wpsimplesaml_user_login` hook is still drafted in `docs/upstream-pr/` as a cleaner long-term contribution, but it's optional now, not a blocker: nothing here depends on it merging.
 - No Single Logout (SLO). Upstream registers an `sls` endpoint URL in SP metadata but logout ends the WP session only.
 - Two Factor interplay: VIP-enforced 2FA may double-challenge SSO users; IdP-side MFA is usually the answer. Needs per-deployment guidance. Phase 2.
 - No e2e IdP round-trip in CI yet (unit + contract only). Phase 2 adds a containerized IdP flow test.
@@ -87,7 +87,7 @@ The base must be updatable without breaking the VIP layer:
 
 1. **Phase 0 (done):** working layer with UI-first configuration, env override layer, contract-gated upstream pinning, unit tests, docs (INSTALL / CONFIGURATION / USER-GUIDE).
 2. **Phase 1 (next):** ping smithjw1 / IC owners per Integrations Center strategy before positioning as official. Validate in `vip dev-env` against a containerized IdP (Keycloak), then pilot as a `client-mu-plugins` deployment with one design partner. The leading pilot candidate (identity intentionally not named here; ask the FDE team) already migrated off a compromised third-party SAML plugin and is motivated to adopt a VIP-owned one. Okta and Entra ID first.
-3. **Phase 2:** hardening. E2e CI against a real IdP container, 2FA guidance, role re-sync upstream PR, security review (mandatory before PubSec positioning).
+3. **Phase 2:** hardening. E2e CI against a real IdP container, 2FA guidance, the optional upstream role-resync PR (see `docs/upstream-pr/`, not blocking - the gap itself is closed), security review (mandatory before PubSec positioning).
 4. **Phase 3:** graduate to a VIP Integration (mu-plugins layer, GOOP-activated, org-level config) per IC strategy, at which point this stops being a per-customer install and becomes a checkbox. The settings screens carry over unchanged; GOOP metas replace the env layer as the code-side override.
 
 ## Alternatives rejected

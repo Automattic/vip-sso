@@ -49,7 +49,7 @@ In **VIP SSO**:
 - **Role mapping:** add rows pairing an IdP group name with a WordPress role, e.g. `CMS-Editors -> Editor`, `CMS-Admins -> Administrator`. A user matching several rows gets all matched roles.
 - **Default role:** what users get when no row matches. Leave on "Site default" or pick something explicit (Subscriber is the safe choice).
 
-Note: roles are currently applied when the user is first created. Changing a user's IdP groups later does not yet re-sync their WordPress role; remove the user and let SSO re-create them, or adjust the role manually. (A fix is drafted as an upstream patch to `humanmade/wp-simple-saml`, not yet submitted; see `docs/upstream-pr/`.)
+Role mapping re-applies on every login, not just when the user is first created - if you change someone's IdP groups, they get the new WordPress role(s) the next time they sign in.
 
 ## Step 5: Tune the remaining options
 

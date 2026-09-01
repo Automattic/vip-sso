@@ -112,6 +112,12 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_map_role', __NAMESPACE__ . '\\Users\\map_roles', 20, 4 );
 	add_filter( 'wpsimplesaml_add_users_to_site', __NAMESPACE__ . '\\Users\\add_users_to_site', 20, 2 );
 
+	// Role re-sync on every login, not just creation. Self-contained: rides
+	// wpsimplesaml_match_user, which already fires on every authentication
+	// with the SAML attributes attached (nothing else hooks it upstream), so
+	// this needs no upstream change. See src/users.php::reapply_roles_on_login().
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
+
 	// VIP platform behavior: the /sso/* endpoints must never be page-cached.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\no_cache_sso_endpoint', 8 );
 

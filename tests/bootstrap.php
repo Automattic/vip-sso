@@ -7,10 +7,16 @@
  */
 
 // In-memory option stores, settable from tests.
-$GLOBALS['__wp_options']      = [];
-$GLOBALS['__wp_site_options'] = [];
-$GLOBALS['__wp_is_multisite'] = false;
-$GLOBALS['__wp_filters']      = [];
+$GLOBALS['__wp_options']         = [];
+$GLOBALS['__wp_site_options']    = [];
+$GLOBALS['__wp_is_multisite']    = false;
+$GLOBALS['__wp_filters']         = [];
+$GLOBALS['__wp_users']           = []; // email => WP_User
+$GLOBALS['__wp_super_admins']    = []; // user_id => true
+$GLOBALS['__wp_blogs_of_user']   = []; // user_id => [ site_id => true ]
+$GLOBALS['__wp_sites']           = []; // site ids get_sites() returns
+$GLOBALS['__wp_current_blog']    = 1;
+$GLOBALS['__wp_blog_stack']      = [];
 
 if ( ! function_exists( 'home_url' ) ) {
 	function home_url( $path = '' ) {
@@ -78,6 +84,118 @@ if ( ! function_exists( 'add_filter' ) ) {
 if ( ! function_exists( 'wp_json_encode' ) ) {
 	function wp_json_encode( $data ) {
 		return json_encode( $data );
+	}
+}
+
+if ( ! class_exists( 'WP_User' ) ) {
+	class WP_User {
+		public $ID;
+		public $user_email;
+		private $current_site;
+		private $site_roles = [];
+
+		public function __construct( $id, $email ) {
+			$this->ID            = $id;
+			$this->user_email    = $email;
+			$this->current_site  = $GLOBALS['__wp_current_blog'];
+			$this->site_roles[ $this->current_site ] = [];
+		}
+
+		public function for_site( $site_id ) {
+			$this->current_site = $site_id;
+			if ( ! isset( $this->site_roles[ $site_id ] ) ) {
+				$this->site_roles[ $site_id ] = [];
+			}
+		}
+
+		public function set_role( $role ) {
+			$this->site_roles[ $this->current_site ] = [ $role ];
+		}
+
+		public function add_role( $role ) {
+			$this->site_roles[ $this->current_site ][] = $role;
+		}
+
+		public function roles_on( $site_id ) {
+			return $this->site_roles[ $site_id ] ?? [];
+		}
+	}
+}
+
+if ( ! function_exists( 'get_user_by' ) ) {
+	function get_user_by( $field, $value ) {
+		if ( 'email' === $field ) {
+			return $GLOBALS['__wp_users'][ $value ] ?? false;
+		}
+
+		foreach ( $GLOBALS['__wp_users'] as $user ) {
+			if ( 'ID' === $field && (int) $user->ID === (int) $value ) {
+				return $user;
+			}
+		}
+
+		return false;
+	}
+}
+
+if ( ! function_exists( 'is_super_admin' ) ) {
+	function is_super_admin( $user_id ) {
+		return ! empty( $GLOBALS['__wp_super_admins'][ $user_id ] );
+	}
+}
+
+if ( ! function_exists( 'grant_super_admin' ) ) {
+	function grant_super_admin( $user_id ) {
+		$GLOBALS['__wp_super_admins'][ $user_id ] = true;
+	}
+}
+
+if ( ! function_exists( 'revoke_super_admin' ) ) {
+	function revoke_super_admin( $user_id ) {
+		unset( $GLOBALS['__wp_super_admins'][ $user_id ] );
+	}
+}
+
+if ( ! function_exists( 'get_blogs_of_user' ) ) {
+	function get_blogs_of_user( $user_id ) {
+		return $GLOBALS['__wp_blogs_of_user'][ $user_id ] ?? [];
+	}
+}
+
+if ( ! function_exists( 'remove_user_from_blog' ) ) {
+	function remove_user_from_blog( $user_id, $site_id ) {
+		unset( $GLOBALS['__wp_blogs_of_user'][ $user_id ][ $site_id ] );
+	}
+}
+
+if ( ! function_exists( 'switch_to_blog' ) ) {
+	function switch_to_blog( $site_id ) {
+		$GLOBALS['__wp_blog_stack'][] = $GLOBALS['__wp_current_blog'];
+		$GLOBALS['__wp_current_blog'] = $site_id;
+	}
+}
+
+if ( ! function_exists( 'restore_current_blog' ) ) {
+	function restore_current_blog() {
+		$GLOBALS['__wp_current_blog'] = array_pop( $GLOBALS['__wp_blog_stack'] );
+	}
+}
+
+if ( ! function_exists( 'get_sites' ) ) {
+	function get_sites( $args = [] ) {
+		return $GLOBALS['__wp_sites'];
+	}
+}
+
+if ( ! function_exists( 'get_current_network_id' ) ) {
+	function get_current_network_id() {
+		return 1;
+	}
+}
+
+if ( ! function_exists( 'absint' ) ) {
+	function absint( $value ) {
+		return abs( (int) $value );
 	}
 }
 
