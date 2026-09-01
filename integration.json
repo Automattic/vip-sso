@@ -67,7 +67,7 @@
         { "path": "/sso/login/", "purpose": "initiate SSO" },
         { "path": "/sso/verify/", "purpose": "assertion consumer service (ACS)" },
         { "path": "/sso/metadata/", "purpose": "SP metadata XML" },
-        { "path": "/sso/sls", "purpose": "single logout service (IdP-initiated LogoutRequests, LogoutResponses); HTTP-Redirect binding, signed only" }
+        { "path": "/sso/sls", "purpose": "single logout service (IdP-initiated LogoutRequests, LogoutResponses); HTTP-Redirect (browser front channel) and SOAP (server-to-server back channel), signed only" }
     ],
     "admin_ui": "Settings > General (or Network Settings): upstream SSO Configuration section plus VIP SSO section; IC/env-managed values render locked",
     "wp_cli": [ "wp vip-saml status" ],

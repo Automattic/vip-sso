@@ -25,6 +25,8 @@ $GLOBALS['__saml_instance']      = false;
 $GLOBALS['__wp_session_token']   = '';
 $GLOBALS['__wp_sessions']        = [];
 $GLOBALS['__wp_redirects']       = [];
+$GLOBALS['__wp_user_meta']       = [];
+$GLOBALS['__wp_status_header']   = null;
 $GLOBALS['__wp_destroyed_all']   = [];
 
 if ( ! function_exists( 'home_url' ) ) {
@@ -234,6 +236,61 @@ if ( ! defined( 'DAY_IN_SECONDS' ) ) {
 if ( ! function_exists( 'esc_html__' ) ) {
 	function esc_html__( $text, $domain = 'default' ) {
 		return $text;
+	}
+}
+
+if ( ! function_exists( 'esc_html' ) ) {
+	function esc_html( $text ) {
+		return htmlspecialchars( (string) $text, ENT_QUOTES );
+	}
+}
+
+if ( ! function_exists( '__' ) ) {
+	function __( $text, $domain = 'default' ) {
+		return $text;
+	}
+}
+
+if ( ! function_exists( 'status_header' ) ) {
+	function status_header( $code ) {
+		$GLOBALS['__wp_status_header'] = $code;
+	}
+}
+
+if ( ! function_exists( 'update_user_meta' ) ) {
+	function update_user_meta( $user_id, $key, $value ) {
+		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
+		return true;
+	}
+}
+
+if ( ! function_exists( 'get_user_meta' ) ) {
+	function get_user_meta( $user_id, $key = '', $single = false ) {
+		$value = $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? '';
+		return $single ? $value : [ $value ];
+	}
+}
+
+if ( ! function_exists( 'get_users' ) ) {
+	/**
+	 * Only what find_user_by_name_id() needs: an exact meta_key/meta_value
+	 * match, one result.
+	 */
+	function get_users( array $args ) {
+		$key   = $args['meta_key'] ?? null;
+		$value = $args['meta_value'] ?? null;
+		$found = [];
+
+		foreach ( $GLOBALS['__wp_users'] as $user ) {
+			if ( null !== $key && ( $GLOBALS['__wp_user_meta'][ $user->ID ][ $key ] ?? null ) === $value ) {
+				$found[] = $user;
+				if ( isset( $args['number'] ) && count( $found ) >= (int) $args['number'] ) {
+					break;
+				}
+			}
+		}
+
+		return $found;
 	}
 }
 

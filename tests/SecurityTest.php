@@ -14,6 +14,12 @@ use function WPVIP\SimpleSaml\Security\custom_sso_for_platform_2fa;
 use function WPVIP\SimpleSaml\Security\idp_logout_url;
 use function WPVIP\SimpleSaml\Security\remember_saml_session_for_logout;
 use function WPVIP\SimpleSaml\Security\end_sessions_named_in;
+use function WPVIP\SimpleSaml\Security\index_name_id;
+use function WPVIP\SimpleSaml\Security\find_user_by_name_id;
+use function WPVIP\SimpleSaml\Security\name_id_hash;
+use function WPVIP\SimpleSaml\Security\process_soap_logout;
+use function WPVIP\SimpleSaml\Security\extract_soap_body_xml;
+use function WPVIP\SimpleSaml\Security\soap_envelope;
 
 class SecurityTest extends TestCase {
 
@@ -28,7 +34,9 @@ class SecurityTest extends TestCase {
 		$GLOBALS['__wp_session_token']   = '';
 		$GLOBALS['__wp_sessions']        = [];
 		unset( $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['vip_simple_saml_logout_session'], $GLOBALS['__wp_cookie_cleared'] );
-		$GLOBALS['__wp_users'] = [];
+		$GLOBALS['__wp_users']         = [];
+		$GLOBALS['__wp_user_meta']     = [];
+		$GLOBALS['__wp_status_header'] = null;
 	}
 
 	public function test_platform_2fa_is_enforced_for_a_password_session(): void {
@@ -121,13 +129,13 @@ class SecurityTest extends TestCase {
 		$this->assertFalse( is_saml_session(), 'anonymous / application-password requests are not SAML sessions' );
 	}
 
-	private function saml_instance( $id, $expires, $slo_url = '', $request_xml = '' ) {
-		$GLOBALS['__saml_instance'] = new class( $id, $expires, $slo_url, $request_xml ) {
+	private function saml_instance( $id, $expires, $slo_url = '', $request_xml = '', $name_id = 'jane@example.com' ) {
+		$GLOBALS['__saml_instance'] = new class( $id, $expires, $slo_url, $request_xml, $name_id ) {
 			public $logout_args = null;
-			public function __construct( private $id, private $expires, private $slo_url, private $request_xml ) {}
+			public function __construct( private $id, private $expires, private $slo_url, private $request_xml, private $name_id ) {}
 			public function getLastAssertionId() { return $this->id; }
 			public function getLastAssertionNotOnOrAfter() { return $this->expires; }
-			public function getNameId() { return 'jane@example.com'; }
+			public function getNameId() { return $this->name_id; }
 			public function getNameIdFormat() { return 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'; }
 			public function getSessionIndex() { return 'idx-1'; }
 			public function getSLOurl() { return $this->slo_url; }
@@ -230,5 +238,183 @@ class SecurityTest extends TestCase {
 		putenv( 'VIP_SAML_ALLOWED_HOSTS=site-a.example.com' );
 
 		$this->assertSame( [ 'site-a.example.com' ], array_values( allowed_hosts( [] ) ) );
+	}
+	// --- NameID persistent index ---
+
+	public function test_a_saml_sign_in_indexes_its_nameid(): void {
+		$this->saml_instance( '_x', time() + 300 );
+		$GLOBALS['vip_simple_saml_authenticating'] = true;
+
+		index_name_id( 'cookie', 0, 0, 42 );
+
+		$this->assertSame(
+			name_id_hash( 'jane@example.com', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ),
+			get_user_meta( 42, '_vip_saml_name_id_hash', true )
+		);
+	}
+
+	public function test_a_password_sign_in_indexes_nothing(): void {
+		unset( $GLOBALS['vip_simple_saml_authenticating'] );
+		index_name_id( 'cookie', 0, 0, 42 );
+
+		$this->assertSame( '', get_user_meta( 42, '_vip_saml_name_id_hash', true ) );
+	}
+
+	public function test_a_cookie_refresh_reindexes_nothing(): void {
+		$this->saml_instance( '_x', time() + 300 );
+		$GLOBALS['vip_simple_saml_authenticating'] = true;
+		$GLOBALS['__wp_current_user_id']           = 42;
+
+		index_name_id( 'cookie', 0, 0, 42 );
+
+		$this->assertSame( '', get_user_meta( 42, '_vip_saml_name_id_hash', true ) );
+	}
+
+	public function test_find_user_by_name_id_uses_the_index_first(): void {
+		$jane = new WP_User( 5, 'jane@example.com' );
+		$GLOBALS['__wp_users']['jane@example.com'] = $jane;
+		update_user_meta( 5, '_vip_saml_name_id_hash', name_id_hash( 'opaque-id-1', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ) );
+
+		$found = find_user_by_name_id( 'opaque-id-1' );
+
+		$this->assertSame( 5, $found->ID, 'matched by index even though the NameID is not an email' );
+	}
+
+	public function test_find_user_by_name_id_falls_back_to_email_for_unindexed_accounts(): void {
+		$jane = new WP_User( 5, 'jane@example.com' );
+		$GLOBALS['__wp_users']['jane@example.com'] = $jane;
+
+		$found = find_user_by_name_id( 'jane@example.com' );
+
+		$this->assertSame( 5, $found->ID );
+	}
+
+	public function test_find_user_by_name_id_returns_false_for_an_unknown_identity(): void {
+		$this->assertFalse( find_user_by_name_id( 'nobody@example.com' ) );
+	}
+
+	// --- SOAP back-channel logout ---
+
+	private const SOAP_SP_CERT = '-----BEGIN CERTIFICATE-----ignored-----END CERTIFICATE-----';
+	private const SOAP_SP_KEY  = '-----BEGIN PRIVATE KEY-----ignored-----END PRIVATE KEY-----';
+
+	/** A SOAP-wrapped, embedded-signed LogoutRequest, signed by the given keypair. */
+	private static function signed_soap_logout_request( string $key, string $cert, string $name_id = 'jane@example.com' ): string {
+		$id     = '_req-' . bin2hex( random_bytes( 8 ) );
+		$xml    = '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="' . $id . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">' . $name_id . '</saml:NameID></samlp:LogoutRequest>';
+		$signed = \OneLogin\Saml2\Utils::addSign( $xml, $key, $cert );
+		// Via soap_envelope() itself, not string concatenation: addSign()
+		// returns a full document (its own XML declaration prolog), and a
+		// real client's envelope is one coherent document too, not two
+		// pasted together - this is what a spec-compliant IdP actually sends.
+		return soap_envelope( $signed );
+	}
+
+	/** A throwaway self-signed keypair for signing test SOAP messages. */
+	private static function test_keypair(): array {
+		$pkey = openssl_pkey_new( [ 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA ] );
+		$csr  = openssl_csr_new( [ 'CN' => 'unit-test-idp' ], $pkey );
+		$x509 = openssl_csr_sign( $csr, null, $pkey, 1 );
+		openssl_x509_export( $x509, $cert );
+		openssl_pkey_export( $pkey, $key );
+		return [ $key, $cert ];
+	}
+
+	private function soap_auth( string $idp_cert, ?string $sp_key = null, ?string $sp_cert = null ) {
+		return new class( $idp_cert, $sp_key, $sp_cert ) {
+			public function __construct( private $idp_cert, private $sp_key, private $sp_cert ) {}
+			public function getSettings() {
+				return new \OneLogin\Saml2\Settings( [
+					'strict' => false,
+					'sp'     => [
+						'entityId'                 => 'https://sp.example.com/',
+						'assertionConsumerService' => [ 'url' => 'https://sp.example.com/sso/verify/' ],
+						'singleLogoutService'      => [ 'url' => 'https://sp.example.com/sso/sls' ],
+						'x509cert'                 => $this->sp_cert ?: '',
+						'privateKey'               => $this->sp_key ?: '',
+					],
+					'idp'    => [
+						'entityId'            => 'https://idp.example.com',
+						'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
+						'x509cert'            => $this->idp_cert,
+					],
+				], false );
+			}
+		};
+	}
+
+	public function test_extract_soap_body_xml_finds_the_message_regardless_of_prefix(): void {
+		$this->assertStringContainsString( '<Foo/>', extract_soap_body_xml( '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><Foo/></soap:Body></soap:Envelope>' ) );
+		$this->assertSame( '', extract_soap_body_xml( 'not xml at all' ) );
+		$this->assertSame( '', extract_soap_body_xml( '<Envelope><Body></Body></Envelope>' ), 'a Body with no child message' );
+	}
+
+	public function test_a_validly_signed_soap_logout_request_ends_the_named_users_sessions_and_replies_signed(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$jane = new WP_User( 5, 'jane@example.com' );
+		$GLOBALS['__wp_users']['jane@example.com'] = $jane;
+		$GLOBALS['__wp_sessions'][5] = [ 'tok-a' => [ 'vip_saml' => true ], 'tok-b' => [ 'login' => 1 ] ];
+		$envelope = self::signed_soap_logout_request( $idp_key, $idp_cert );
+		$auth     = $this->soap_auth( $idp_cert );
+
+		[ $status, $body ] = process_soap_logout( $auth, $envelope );
+
+		$this->assertSame( 200, $status );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5], 'every session token ended' );
+		$this->assertStringContainsString( 'LogoutResponse', $body );
+		$this->assertStringContainsString( 'Success', $body );
+	}
+
+	public function test_a_soap_logout_response_is_signed_when_an_sp_keypair_is_configured(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		[ $sp_key, $sp_cert ]   = self::test_keypair();
+		$envelope = self::signed_soap_logout_request( $idp_key, $idp_cert );
+		$auth     = $this->soap_auth( $idp_cert, $sp_key, $sp_cert );
+
+		[ $status, $body ] = process_soap_logout( $auth, $envelope );
+
+		$this->assertSame( 200, $status );
+		$this->assertStringContainsString( 'ds:Signature', $body );
+	}
+
+	public function test_an_unsigned_soap_logout_request_is_refused_with_a_soap_fault_and_ends_nothing(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$jane = new WP_User( 5, 'jane@example.com' );
+		$GLOBALS['__wp_users']['jane@example.com'] = $jane;
+		$GLOBALS['__wp_sessions'][5] = [ 'tok-a' => [ 'vip_saml' => true ] ];
+		$unsigned = '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_x" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:NameID>jane@example.com</saml:NameID></samlp:LogoutRequest></soap:Body></soap:Envelope>';
+		$auth = $this->soap_auth( $idp_cert );
+
+		[ $status, $body ] = process_soap_logout( $auth, $unsigned );
+
+		$this->assertSame( 400, $status );
+		$this->assertStringContainsString( 'soap:Fault', $body );
+		$this->assertSame( [ 'tok-a' => [ 'vip_saml' => true ] ], $GLOBALS['__wp_sessions'][5], 'nothing ended' );
+	}
+
+	public function test_a_soap_logout_request_signed_by_the_wrong_key_is_refused(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		[ $wrong_key, $wrong_cert ] = self::test_keypair();
+		$envelope = self::signed_soap_logout_request( $wrong_key, $wrong_cert );
+		$auth = $this->soap_auth( $idp_cert ); // trusts the OTHER cert
+
+		[ $status, $body ] = process_soap_logout( $auth, $envelope );
+
+		$this->assertSame( 400, $status );
+		$this->assertStringContainsString( 'soap:Fault', $body );
+	}
+
+	public function test_a_soap_logout_request_naming_an_unindexed_email_still_ends_that_account(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$jane = new WP_User( 9, 'jane@example.com' );
+		$GLOBALS['__wp_users']['jane@example.com'] = $jane;
+		$GLOBALS['__wp_sessions'][9] = [ 'tok' => [ 'login' => 1 ] ];
+		$envelope = self::signed_soap_logout_request( $idp_key, $idp_cert, 'jane@example.com' );
+		$auth = $this->soap_auth( $idp_cert );
+
+		[ $status ] = process_soap_logout( $auth, $envelope );
+
+		$this->assertSame( 200, $status );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][9] );
 	}
 }

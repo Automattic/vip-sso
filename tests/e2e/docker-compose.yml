@@ -211,9 +211,12 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
-  # --- SP-signed-requests instance: VIP_SAML_SP_CERT/_SP_KEY set, paired
-  # with a Keycloak client that requires signed AuthnRequests. Used by
-  # sp-signed-requests.spec.js.
+  # --- SP-signed-requests instance: VIP_SAML_SP_CERT/_SP_KEY set. Its
+  # Keycloak client requires signed AuthnRequests, encrypts assertions, and
+  # has front-channel logout off with a SOAP back-channel logout URL - none
+  # of that affects login, so this one instance also covers encrypted
+  # assertions and SOAP back-channel logout. Used by sp-signed-requests.spec.js,
+  # encrypted-assertions.spec.js, slo-backchannel.spec.js.
   wordpress-signed:
     image: *wp-image
     depends_on: *wp-depends-on-mysql

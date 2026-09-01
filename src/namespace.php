@@ -142,6 +142,11 @@ function bootstrap() {
 	add_action( 'wpsimplesaml_action_sls', __NAMESPACE__ . '\\Security\\action_sls' );
 	add_action( 'login_form_logout', __NAMESPACE__ . '\\Security\\remember_saml_session_for_logout' );
 	add_action( 'wp_logout', __NAMESPACE__ . '\\Security\\single_logout_at_idp', 5 );
+	// Persistent NameID -> account index, so a back-channel (SOAP) logout -
+	// no browser, no session to read a NameID from - can still find the
+	// right account. Same hook as audit_login()/track_login(); order among
+	// them does not matter, none depend on each other.
+	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\index_name_id', 10, 4 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	add_action( 'plugins_loaded', function () {

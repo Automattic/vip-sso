@@ -287,7 +287,7 @@
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
         "saml_assertion_consumer_url_post": "http://localhost:8096/sso/verify/",
-        "saml_single_logout_service_url_redirect": "http://localhost:8096/sso/sls"
+        "saml_single_logout_service_url_soap": "http://wordpress-signed/sso/sls"
       },
       "protocolMappers": [
         {
@@ -312,7 +312,7 @@
           }
         }
       ],
-      "frontchannelLogout": true
+      "frontchannelLogout": false
     }
   ],
   "groups": [

@@ -2,7 +2,8 @@
 /**
  * Security posture: force-SSO, kill switch semantics, cross-site host
  * allowlist, assertion replay protection, platform 2FA interplay, single
- * logout, and audit logging.
+ * logout (both the HTTP-Redirect front channel and the SOAP back channel),
+ * and audit logging.
  *
  * All filters attach at priority 20, after upstream's admin-UI callbacks, so
  * the semantics are: env var set -> env wins; env var absent -> whatever the
@@ -369,6 +370,24 @@ function action_sls() {
 		wp_die( esc_html__( 'Single sign-on is not configured.', 'vip-simple-saml' ), '', [ 'response' => 503 ] );
 	}
 
+	$raw_body = file_get_contents( 'php://input' );
+
+	if ( false !== stripos( (string) $raw_body, ':Envelope' ) ) {
+		action_sls_soap( $auth, (string) $raw_body );
+		return;
+	}
+
+	action_sls_redirect( $auth );
+}
+
+/**
+ * SLS over the HTTP-Redirect binding (the browser-facing front channel):
+ * a signed LogoutRequest query-string parameter from the IdP, or the
+ * LogoutResponse closing a logout this site initiated.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ */
+function action_sls_redirect( $auth ) {
 	// phpcs:disable WordPress.Security.NonceVerification.Recommended -- SAML messages are authenticated by their XML signature, not a nonce.
 	if ( isset( $_GET['SAMLRequest'] ) && empty( $_GET['Signature'] ) ) {
 		log_event( 'slo_request_rejected', [ 'reason' => 'unsigned' ] );
@@ -406,6 +425,219 @@ function action_sls() {
 }
 
 /**
+ * SLS over the SOAP binding: a server-to-server call the IdP makes with no
+ * browser involved (back-channel logout - Keycloak's default for a SAML
+ * client, and how an administrator ending a session from the IdP console
+ * reaches the SP). Emits the response and exits; `process_soap_logout()`
+ * holds the actual decision logic and is what's unit tested.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $envelope Raw SOAP request body.
+ */
+function action_sls_soap( $auth, $envelope ) {
+	[ $status, $body ] = process_soap_logout( $auth, $envelope );
+	emit_soap_response( $status, $body );
+}
+
+/**
+ * The SOAP SLS decision logic: validate, end sessions, build the reply.
+ * No I/O beyond `log_event()` - a plain function of its inputs, returning
+ * an [ HTTP status, response body ] tuple, so it can run under PHPUnit.
+ *
+ * php-saml has no SOAP support and, more importantly,
+ * `LogoutRequest::isValid()` / `LogoutResponse::isValid()` only ever check
+ * a signature delivered as the HTTP-Redirect binding's detached
+ * `?Signature=` query parameter - an embedded `<ds:Signature>`, which is
+ * how POST and SOAP-bound messages are signed, is never checked by
+ * upstream's validation. Skipping that here would accept a forged,
+ * unsigned back-channel logout as readily as a genuine one, so the
+ * embedded signature is validated explicitly before anything else runs.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $envelope Raw SOAP request body.
+ * @return array{0: int, 1: string}
+ */
+function process_soap_logout( $auth, $envelope ) {
+	$xml = extract_soap_body_xml( $envelope );
+
+	if ( ! $xml ) {
+		return soap_fault_response( 'Client', 'No SAML message found in the SOAP body.' );
+	}
+
+	$settings = $auth->getSettings();
+	$idp_data = $settings->getIdPData();
+
+	try {
+		// validateSign() returns false, it does not throw, for a well-formed
+		// signature made with the wrong key - checking only for a thrown
+		// exception here would accept a request self-signed with ANY
+		// keypair, not just the IdP's configured one. It throws only for
+		// structural problems (no Signature node, tampered content).
+		$signed_by_idp = \OneLogin\Saml2\Utils::validateSign( $xml, $idp_data['x509cert'] ?? null, null, 'sha1', null, $idp_data['x509certMulti']['signing'] ?? null );
+	} catch ( \Throwable $e ) {
+		$signed_by_idp = false;
+	}
+
+	if ( ! $signed_by_idp ) {
+		log_event( 'slo_request_rejected', [ 'reason' => 'unsigned_or_invalid_soap_signature' ] );
+		return soap_fault_response( 'Client', 'The logout request signature is missing or invalid.' );
+	}
+
+	$request = new \OneLogin\Saml2\LogoutRequest( $settings, base64_encode( $xml ) );
+
+	if ( ! $request->isValid() ) {
+		log_event( 'slo_rejected', [ 'error' => (string) $request->getError() ] );
+		return soap_fault_response( 'Client', $request->getError() ?: 'Invalid logout request.' );
+	}
+
+	end_sessions_named_in_request( $request->getXML() );
+
+	$response = new \OneLogin\Saml2\LogoutResponse( $settings );
+	$response->build( $request->id );
+	$response_xml = $response->getXML();
+
+	$sp_key  = $settings->getSPkey();
+	$sp_cert = $settings->getSPcert();
+
+	if ( $sp_key && $sp_cert ) {
+		$response_xml = \OneLogin\Saml2\Utils::addSign( $response_xml, $sp_key, $sp_cert );
+	}
+
+	log_event( 'slo_sessions_ended_via_soap', [] );
+
+	return [ 200, soap_envelope( $response_xml ) ];
+}
+
+/**
+ * Write the SOAP response and terminate the request. The only I/O in the
+ * SOAP SLS path; kept separate from `process_soap_logout()` so the
+ * decision logic runs under PHPUnit without a process-terminating `exit`.
+ *
+ * @param int    $status HTTP status.
+ * @param string $body   Response body (a full SOAP envelope).
+ */
+function emit_soap_response( $status, $body ) {
+	header( 'Content-Type: text/xml; charset=utf-8' );
+
+	if ( 200 !== $status ) {
+		status_header( $status );
+	}
+
+	echo $body; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- soap_envelope()/soap_fault_response() escape their inputs.
+	exit;
+}
+
+/**
+ * php-saml's SLO callback shares a signature with `action_sls_redirect()`'s
+ * use (works from an active `Auth::processSLO()` call, `getLastRequestXML()`
+ * reads from `$auth`); the SOAP path already has the parsed request in hand
+ * and ends sessions directly from it instead.
+ *
+ * @param string $request_xml The (already signature-validated) LogoutRequest XML.
+ */
+function end_sessions_named_in_request( $request_xml ) {
+	try {
+		$name_id = (string) \OneLogin\Saml2\LogoutRequest::getNameId( $request_xml );
+	} catch ( \Throwable $e ) {
+		$name_id = '';
+	}
+
+	if ( '' === $name_id ) {
+		return;
+	}
+
+	$user = find_user_by_name_id( $name_id );
+
+	if ( $user && $user->ID ) {
+		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
+		log_event( 'slo_sessions_ended', [ 'user_id' => (int) $user->ID ] );
+	}
+}
+
+/**
+ * The first SAML protocol message inside a SOAP envelope's Body, as a raw
+ * XML string suitable for php-saml (which always base64-decodes what it is
+ * given, so the caller re-encodes it). Namespace-agnostic: a `soap:Body`
+ * with any prefix (or none) is accepted, since the prefix is not part of
+ * the wire contract.
+ *
+ * @param string $envelope Raw SOAP request body.
+ * @return string Empty when no message was found.
+ */
+function extract_soap_body_xml( $envelope ) {
+	$dom = new \DOMDocument();
+	$previous = libxml_use_internal_errors( true );
+	$loaded = $dom->loadXML( $envelope, LIBXML_NONET | LIBXML_NOENT );
+	libxml_use_internal_errors( $previous );
+
+	if ( ! $loaded ) {
+		return '';
+	}
+
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'soap', 'http://schemas.xmlsoap.org/soap/envelope/' );
+	$body = $xpath->query( '//soap:Envelope/soap:Body' )->item( 0 );
+
+	if ( ! $body ) {
+		return '';
+	}
+
+	foreach ( $body->childNodes as $node ) {
+		if ( XML_ELEMENT_NODE === $node->nodeType ) {
+			return $dom->saveXML( $node );
+		}
+	}
+
+	return '';
+}
+
+/**
+ * Wrap a SAML protocol message (or a fault fragment) XML string in a SOAP
+ * envelope, for the SLS SOAP binding's synchronous reply. Built via DOM,
+ * not string concatenation: `Utils::addSign()` returns a full document
+ * complete with its own XML declaration prolog, and a second declaration
+ * embedded mid-document is not valid XML - concatenating it straight into
+ * a `<soap:Body>` would hand back a signed reply no SOAP client can parse.
+ *
+ * @param string $message_xml
+ * @return string
+ */
+function soap_envelope( $message_xml ) {
+	$envelope = new \DOMDocument( '1.0', 'UTF-8' );
+	$root     = $envelope->createElementNS( 'http://schemas.xmlsoap.org/soap/envelope/', 'soap:Envelope' );
+	$envelope->appendChild( $root );
+	$body = $envelope->createElementNS( 'http://schemas.xmlsoap.org/soap/envelope/', 'soap:Body' );
+	$root->appendChild( $body );
+
+	$message  = new \DOMDocument();
+	$previous = libxml_use_internal_errors( true );
+	$loaded   = $message->loadXML( $message_xml, LIBXML_NONET | LIBXML_NOENT );
+	libxml_use_internal_errors( $previous );
+
+	if ( $loaded ) {
+		$body->appendChild( $envelope->importNode( $message->documentElement, true ) );
+	}
+
+	return $envelope->saveXML();
+}
+
+/**
+ * A minimal SOAP 1.1 Fault as a [ status, body ] tuple. A SOAP client
+ * parses the reply as XML; `wp_die()`'s HTML page would not be valid here.
+ *
+ * @param string $code    'Client' or 'Server' (SOAP 1.1 fault code).
+ * @param string $message Human-readable reason.
+ * @return array{0: int, 1: string}
+ */
+function soap_fault_response( $code, $message ) {
+	return [ 400, soap_envelope( sprintf(
+		'<soap:Fault><faultcode>soap:%s</faultcode><faultstring>%s</faultstring></soap:Fault>',
+		esc_html( $code ),
+		esc_html( $message )
+	) ) ];
+}
+
+/**
  * php-saml's "delete the local session" callback: end every WordPress
  * session of the user named in the LogoutRequest (all devices, since the
  * IdP is ending the identity's session, not one browser's), and clear this
@@ -429,12 +661,7 @@ function end_sessions_named_in( $auth ) {
 		}
 	}
 
-	$user = false;
-
-	if ( '' !== $name_id ) {
-		$user = get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
-	}
-
+	$user = ( '' !== $name_id ) ? find_user_by_name_id( $name_id ) : false;
 	$current = current_saml_session();
 
 	if ( ! $user && $current && '' !== $name_id && ( $current['vip_saml_name_id'] ?? '' ) === $name_id ) {
@@ -455,6 +682,107 @@ function end_sessions_named_in( $auth ) {
 		wp_clear_auth_cookie();
 		wp_set_current_user( 0 );
 	}
+}
+
+/**
+ * Meta key holding the hash a sign-in's NameID is indexed under
+ * (name_id_hash()). Not the NameID itself: the index only needs to answer
+ * "which account does this exact NameID belong to", and a hash avoids
+ * keeping a second, permanent copy of what can be PII (an email NameID) or
+ * an IdP-internal opaque identifier.
+ */
+const NAME_ID_META_KEY = '_vip_saml_name_id_hash';
+
+/**
+ * A NameID's value together with its Format collapsed to one lookup key.
+ * The Format matters: two different IdPs (or the same IdP before/after a
+ * NameID Format change) could otherwise collide on the same bare string.
+ *
+ * @param string $name_id        NameID value.
+ * @param string $name_id_format NameID Format URI.
+ * @return string
+ */
+function name_id_hash( $name_id, $name_id_format ) {
+	return hash( 'sha256', $name_id_format . '|' . $name_id );
+}
+
+/**
+ * Action callback for `set_logged_in_cookie`. Records which account a
+ * NameID belongs to, keyed by hash, so a back-channel logout - no browser,
+ * no session to read a stored NameID from - can still find the right
+ * account regardless of NameID Format (persistent, transient, unspecified;
+ * not just email). Runs after sign-on, while php-saml's Auth instance for
+ * this request still holds the NameID that was just verified.
+ *
+ * @param string $logged_in_cookie Unused.
+ * @param int    $expire           Unused.
+ * @param int    $expiration       Unused.
+ * @param int    $user_id          User signing in.
+ */
+function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
+	if ( ! is_fresh_login( $user_id ) || ! is_saml_session() ) {
+		return;
+	}
+
+	$auth = saml_auth();
+	$name_id = $auth ? (string) $auth->getNameId() : '';
+
+	if ( '' === $name_id ) {
+		return;
+	}
+
+	update_user_meta( (int) $user_id, NAME_ID_META_KEY, name_id_hash( $name_id, (string) $auth->getNameIdFormat() ) );
+}
+
+/**
+ * The account a NameID belongs to. Tries the persistent index first (any
+ * Format, works for a request with no browser session - e.g. a SOAP
+ * back-channel logout); falls back to matching by email or login, which
+ * covers an email-format NameID for an account that signed in before this
+ * index existed. A NameID naming nobody returns false, deliberately: a
+ * back-channel LogoutRequest for an unknown identity ends no session
+ * rather than guessing.
+ *
+ * The Format used for the index lookup is upstream's default
+ * (`urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`) plus whatever
+ * `VIP_SAML_NAMEID_FORMAT` sets, since a request initiated independently of
+ * an active php-saml Auth instance (a bare SOAP call) has no per-request
+ * Format to read.
+ *
+ * @param string $name_id NameID value from an incoming logout message.
+ * @return \WP_User|false
+ */
+function find_user_by_name_id( $name_id ) {
+	foreach ( name_id_formats_to_try() as $format ) {
+		$users = get_users( [
+			'meta_key'   => NAME_ID_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+			'meta_value' => name_id_hash( $name_id, $format ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+			'number'     => 1,
+			'blog_id'    => 0, // user meta is global; avoid a per-site restriction on multisite.
+		] );
+
+		if ( $users ) {
+			return $users[0];
+		}
+	}
+
+	return get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
+}
+
+/**
+ * NameID Formats worth trying an index lookup under, most specific first.
+ *
+ * @return string[]
+ */
+function name_id_formats_to_try() {
+	$formats = [ 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ];
+	$configured = env( 'VIP_SAML_NAMEID_FORMAT' );
+
+	if ( $configured && ! in_array( $configured, $formats, true ) ) {
+		array_unshift( $formats, $configured );
+	}
+
+	return $formats;
 }
 
 /**
