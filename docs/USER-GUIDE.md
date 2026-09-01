@@ -32,7 +32,7 @@ Sign in once, and you are signed in across the network's sites. Depending on how
 
 ## Logging out
 
-Log out of WordPress from the admin bar as usual. Note: this ends your WordPress session, but you remain signed in to your organization's account. On a shared computer, also sign out of your organization account (or use a private window to begin with).
+Log out from WordPress as usual. If you signed in through your organization's sign-in page, that sign-in is ended too, so the next SSO login asks for your credentials again. Signing out at your organization's portal also ends your WordPress session.
 
 ## When something goes wrong
 

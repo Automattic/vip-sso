@@ -101,6 +101,8 @@ Precedence, highest first: **kill switch > constants / env vars > settings scree
 | `VIP_SAML_ALLOWED_HOSTS` | Extra cross-site delegation hosts (CSV), appended to the UI list |
 | `VIP_SAML_NETWORK_MODE` | Network vs per-site configuration on multisite (default: network) |
 | `VIP_SAML_SIGN_REQUESTS` / `VIP_SAML_WANT_ASSERTIONS_SIGNED` / `VIP_SAML_WANT_MESSAGES_SIGNED` | Signature policy when SP certs are configured |
+| `VIP_SAML_IDP_SLO_URL` | IdP single logout URL (HTTP-Redirect binding). With it, logging out of WordPress also ends the IdP session, and IdP-initiated logouts end the WordPress session at `/sso/sls`. Pasted IdP metadata supplies it automatically. | (none) |
+| `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | Refuse assertions that are not encrypted to the SP certificate. Decryption itself needs no switch: it happens whenever an SP key is configured. | `false` |
 
 Anything not covered: the `vip_simple_saml_settings` PHP filter adjusts the final php-saml settings array.
 

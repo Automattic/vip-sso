@@ -91,4 +91,19 @@ function sh( service, command ) {
 	);
 }
 
-module.exports = { KC, loginViaKeycloak, loginLocally, kcAdminToken, setUserGroups, wp, sh, resetUiConfiguredInstance };
+/** Overwrite attributes on a Keycloak SAML client; returns the previous values for restoring. */
+async function setClientAttributes( request, clientId, attrs ) {
+	const headers = { Authorization: `Bearer ${ await kcAdminToken( request ) }`, 'Content-Type': 'application/json' };
+	const [ client ] = await ( await request.get( `${ KC }/admin/realms/vip-e2e/clients?clientId=${ encodeURIComponent( clientId ) }`, { headers } ) ).json();
+	expect( client, `Keycloak client ${ clientId } exists` ).toBeTruthy();
+	const previous = {};
+	for ( const k of Object.keys( attrs ) ) {
+		previous[ k ] = client.attributes[ k ];
+		client.attributes[ k ] = attrs[ k ];
+	}
+	const r = await request.put( `${ KC }/admin/realms/vip-e2e/clients/${ client.id }`, { headers, data: client } );
+	expect( r.ok(), `update ${ clientId }` ).toBe( true );
+	return previous;
+}
+
+module.exports = { KC, loginViaKeycloak, loginLocally, kcAdminToken, setUserGroups, setClientAttributes, wp, sh, resetUiConfiguredInstance };

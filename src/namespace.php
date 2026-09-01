@@ -51,6 +51,8 @@ function config_key_map() {
 		'VIP_SAML_SIGN_REQUESTS'         => 'sign_requests',
 		'VIP_SAML_WANT_ASSERTIONS_SIGNED' => 'want_assertions_signed',
 		'VIP_SAML_WANT_MESSAGES_SIGNED'  => 'want_messages_signed',
+		'VIP_SAML_IDP_SLO_URL'           => 'idp_slo_url',
+		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
 	];
 }
 
@@ -131,6 +133,15 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\note_saml_authentication', 1 );
 	add_filter( 'attach_session_information', __NAMESPACE__ . '\\Security\\attach_saml_session_flag' );
 	add_filter( 'wpcom_vip_use_custom_sso', __NAMESPACE__ . '\\Security\\custom_sso_for_platform_2fa' );
+	// Single logout. Upstream advertises /sso/sls in SP metadata but registers
+	// no handler for it; this is that handler (IdP-initiated LogoutRequests,
+	// and LogoutResponses closing an SP-initiated logout). login_form_logout
+	// runs before wp_logout() destroys the session, so the SAML session data
+	// is read there and used at wp_logout (priority 5, ahead of upstream's
+	// go_home) to send the IdP a LogoutRequest.
+	add_action( 'wpsimplesaml_action_sls', __NAMESPACE__ . '\\Security\\action_sls' );
+	add_action( 'login_form_logout', __NAMESPACE__ . '\\Security\\remember_saml_session_for_logout' );
+	add_action( 'wp_logout', __NAMESPACE__ . '\\Security\\single_logout_at_idp', 5 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	add_action( 'plugins_loaded', function () {

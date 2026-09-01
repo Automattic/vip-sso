@@ -104,8 +104,14 @@ d = open(sys.argv[1]).read()
 print(re.search(r'<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="([^"]+)"', d).group(1))
 PY
 )
+IDP_SLO_URL=$(python3 - "$WORK/descriptor.xml" << 'PY'
+import re, sys
+d = open(sys.argv[1]).read()
+print(re.search(r'<md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="([^"]+)"', d).group(1))
+PY
+)
 IDP_ENTITY_ID="$KC/realms/$REALM"
-if [ -z "$IDP_CERT" ] || [ -z "$IDP_CERT_NEW" ] || [ -z "$IDP_SSO_URL" ]; then
+if [ -z "$IDP_CERT" ] || [ -z "$IDP_CERT_NEW" ] || [ -z "$IDP_SSO_URL" ] || [ -z "$IDP_SLO_URL" ]; then
 	echo "failed to extract IdP settings" >&2
 	exit 1
 fi
@@ -125,6 +131,9 @@ import json, sys
 client = json.load(open(sys.argv[1]))
 cert = ''.join(l for l in open(sys.argv[2]).read().splitlines() if 'CERTIFICATE' not in l)
 client['attributes']['saml.signing.certificate'] = cert
+# Encrypt assertions to the same SP certificate: encrypted-assertions.spec.js
+client['attributes']['saml.encrypt'] = 'true'
+client['attributes']['saml.encryption.certificate'] = cert
 json.dump(client, open(sys.argv[3], 'w'))
 PY
 kc_api -X PUT "$KC/admin/realms/$REALM/clients/$SIGNED_CLIENT_UUID" --data-binary "@$WORK/client-updated.json"
@@ -150,6 +159,7 @@ IDP_CONFIG="
 define( 'VIP_SAML_IDP_ENTITY_ID', '${IDP_ENTITY_ID}' );
 define( 'VIP_SAML_IDP_SSO_URL', '${IDP_SSO_URL}' );
 define( 'VIP_SAML_IDP_CERT', '${IDP_CERT}' );
+define( 'VIP_SAML_IDP_SLO_URL', '${IDP_SLO_URL}' );
 "
 
 # Default instance also carries the staged cert: cert-rotation.spec.js flips
@@ -200,6 +210,7 @@ ${VIP_CONFIG}
 ${IDP_CONFIG}
 define( 'VIP_SAML_SP_CERT', '${SP_CERT_BODY}' );
 define( 'VIP_SAML_SP_KEY', '${SP_KEY_BODY}' );
+define( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', true );
 "
 
 echo "--- starting all wordpress instances ---"

@@ -11,6 +11,9 @@ use function WPVIP\SimpleSaml\Security\note_saml_authentication;
 use function WPVIP\SimpleSaml\Security\attach_saml_session_flag;
 use function WPVIP\SimpleSaml\Security\is_saml_session;
 use function WPVIP\SimpleSaml\Security\custom_sso_for_platform_2fa;
+use function WPVIP\SimpleSaml\Security\idp_logout_url;
+use function WPVIP\SimpleSaml\Security\remember_saml_session_for_logout;
+use function WPVIP\SimpleSaml\Security\end_sessions_named_in;
 
 class SecurityTest extends TestCase {
 
@@ -24,7 +27,8 @@ class SecurityTest extends TestCase {
 		$GLOBALS['__saml_instance']      = false;
 		$GLOBALS['__wp_session_token']   = '';
 		$GLOBALS['__wp_sessions']        = [];
-		unset( $GLOBALS['vip_simple_saml_authenticating'] );
+		unset( $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['vip_simple_saml_logout_session'], $GLOBALS['__wp_cookie_cleared'] );
+		$GLOBALS['__wp_users'] = [];
 	}
 
 	public function test_platform_2fa_is_enforced_for_a_password_session(): void {
@@ -54,6 +58,60 @@ class SecurityTest extends TestCase {
 		$this->assertTrue( custom_sso_for_platform_2fa( null ), 'the sign-on request is treated as SAML before the cookie exists' );
 	}
 
+	public function test_sign_on_stores_what_a_logout_request_must_name(): void {
+		$this->saml_instance( '_fresh', time() + 300, 'https://idp.example.com/slo' );
+		note_saml_authentication( null );
+
+		$session = attach_saml_session_flag( [ 'login' => 1 ] );
+
+		$this->assertSame( 'jane@example.com', $session['vip_saml_name_id'] );
+		$this->assertSame( 'idx-1', $session['vip_saml_session_index'] );
+		$this->assertStringContainsString( 'emailAddress', $session['vip_saml_name_id_format'] );
+	}
+
+	public function test_sp_initiated_logout_sends_the_idp_a_logout_request_for_a_saml_session(): void {
+		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo' );
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => 'fmt', 'vip_saml_session_index' => 'idx-1' ];
+
+		remember_saml_session_for_logout();
+		$url = idp_logout_url( $GLOBALS['vip_simple_saml_logout_session'] );
+
+		$this->assertSame( 'https://idp.example.com/slo?SAMLRequest=abc', $url );
+		$this->assertSame( 'jane@example.com', $auth->logout_args[2], 'names the IdP session' );
+		$this->assertSame( 'idx-1', $auth->logout_args[3] );
+		$this->assertTrue( $auth->logout_args[4], 'stay: the URL comes back for WordPress to redirect to' );
+	}
+
+	public function test_logout_stays_local_without_a_saml_session_or_an_idp_slo_url(): void {
+		$this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo' );
+		$this->assertNull( idp_logout_url( null ), 'password session' );
+		$this->assertNull( idp_logout_url( [ 'login' => 1 ] ), 'session without the SAML flag' );
+
+		$this->saml_instance( '_x', time() + 300, '' );
+		$this->assertNull( idp_logout_url( [ 'vip_saml' => true, 'vip_saml_name_id' => 'j', 'vip_saml_name_id_format' => '', 'vip_saml_session_index' => '' ] ), 'IdP without single logout' );
+	}
+
+	public function test_an_idp_logout_request_ends_every_session_of_the_named_user_only(): void {
+		$xml = '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r1" Version="2.0" IssueInstant="2026-01-01T00:00:00Z"><saml:Issuer>idp</saml:Issuer><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">jane@example.com</saml:NameID></samlp:LogoutRequest>';
+		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo', $xml );
+		$jane = new WP_User( 5, 'jane@example.com' );
+		$GLOBALS['__wp_users']['jane@example.com'] = $jane;
+		$GLOBALS['__wp_sessions'][5] = [ 'tok-a' => [ 'vip_saml' => true ], 'tok-b' => [ 'login' => 1 ] ];
+		// This browser belongs to someone else.
+		$GLOBALS['__wp_current_user_id'] = 9;
+		$GLOBALS['__wp_session_token']   = 'other';
+		$GLOBALS['__wp_sessions'][9]['other'] = [ 'login' => 1 ];
+		unset( $GLOBALS['__wp_cookie_cleared'] );
+
+		end_sessions_named_in( $auth );
+
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5], 'all of Jane\'s sessions, every device' );
+		$this->assertArrayNotHasKey( '__wp_cookie_cleared', $GLOBALS, 'someone else\'s browser is left alone' );
+		$this->assertSame( [ 'login' => 1 ], $GLOBALS['__wp_sessions'][9]['other'] );
+	}
+
 	public function test_a_customer_decision_at_an_earlier_priority_wins(): void {
 		$this->assertFalse( custom_sso_for_platform_2fa( false ) );
 		$this->assertTrue( custom_sso_for_platform_2fa( true ) );
@@ -63,12 +121,21 @@ class SecurityTest extends TestCase {
 		$this->assertFalse( is_saml_session(), 'anonymous / application-password requests are not SAML sessions' );
 	}
 
-	private function saml_instance( $id, $expires ) {
-		$GLOBALS['__saml_instance'] = new class( $id, $expires ) {
-			public function __construct( private $id, private $expires ) {}
+	private function saml_instance( $id, $expires, $slo_url = '', $request_xml = '' ) {
+		$GLOBALS['__saml_instance'] = new class( $id, $expires, $slo_url, $request_xml ) {
+			public $logout_args = null;
+			public function __construct( private $id, private $expires, private $slo_url, private $request_xml ) {}
 			public function getLastAssertionId() { return $this->id; }
 			public function getLastAssertionNotOnOrAfter() { return $this->expires; }
+			public function getNameId() { return 'jane@example.com'; }
+			public function getNameIdFormat() { return 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'; }
+			public function getSessionIndex() { return 'idx-1'; }
+			public function getSLOurl() { return $this->slo_url; }
+			public function logout( ...$args ) { $this->logout_args = $args; return $this->slo_url . '?SAMLRequest=abc'; }
+			public function getLastRequestXML() { return $this->request_xml; }
+			public function getSettings() { return new class { public function getSPkey() { return null; } }; }
 		};
+		return $GLOBALS['__saml_instance'];
 	}
 
 	public function test_an_assertion_is_accepted_once_and_refused_after(): void {

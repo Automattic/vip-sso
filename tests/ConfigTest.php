@@ -5,6 +5,8 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SimpleSaml\Config\finalize;
 use function WPVIP\SimpleSaml\Config\idp_metadata;
 use function WPVIP\SimpleSaml\Config\idp_metadata_xml;
+use function WPVIP\SimpleSaml\Config\idp_from_env;
+use function WPVIP\SimpleSaml\Config\build_idp_metadata_xml;
 use function WPVIP\SimpleSaml\Users\map_roles;
 use function WPVIP\SimpleSaml\Users\manage_roles;
 use function WPVIP\SimpleSaml\Security\force_sso;
@@ -33,12 +35,27 @@ class ConfigTest extends TestCase {
 		foreach ( $this->env_keys as $key ) {
 			putenv( $key );
 			unset( $_ENV[ $key ] );
+			foreach ( [ 'VIP_SAML_IDP_SLO_URL', 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', 'VIP_SAML_SP_CERT', 'VIP_SAML_SP_KEY' ] as $name ) {
+			putenv( $name );
+			unset( $_ENV[ $name ] );
 		}
+	}
 
 		$GLOBALS['__wp_options']      = [];
 		$GLOBALS['__wp_site_options'] = [];
 		$GLOBALS['__wp_is_multisite'] = false;
 		$GLOBALS['__wp_filters']      = [];
+	}
+
+	/** A throwaway self-signed SP keypair, PEM bodies without armour. */
+	private static function keypair(): array {
+		$pkey = openssl_pkey_new( [ 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA ] );
+		$csr  = openssl_csr_new( [ 'CN' => 'unit-test-sp' ], $pkey );
+		$x509 = openssl_csr_sign( $csr, null, $pkey, 1 );
+		openssl_x509_export( $x509, $cert );
+		openssl_pkey_export( $pkey, $key );
+		$strip = fn( $pem ) => implode( '', array_filter( explode( "\n", $pem ), fn( $l ) => false === strpos( $l, '-----' ) ) );
+		return [ $strip( $cert ), $strip( $key ) ];
 	}
 
 	private function configure_idp_env(): void {
@@ -254,5 +271,42 @@ class ConfigTest extends TestCase {
 
 		$this->assertSame( 'https://main.example.com/', $config['sp']['entityId'] );
 		$this->assertSame( 'https://main.example.com/sso/verify/', $config['sp']['assertionConsumerService']['url'] );
+	}
+	public function test_idp_slo_url_from_env_enables_single_logout_and_is_advertised_in_metadata(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_SLO_URL=https://idp.example.com/slo' );
+
+		$config = finalize( [] );
+
+		$this->assertSame( 'https://idp.example.com/slo', $config['idp']['singleLogoutService']['url'] );
+		$this->assertSame( 'https://example.com/sso/sls', $config['sp']['singleLogoutService']['url'] );
+		$this->assertStringContainsString( 'md:SingleLogoutService', build_idp_metadata_xml( idp_from_env() ) );
+		$this->assertStringContainsString( 'Location="https://idp.example.com/slo"', build_idp_metadata_xml( idp_from_env() ) );
+		putenv( 'VIP_SAML_IDP_SLO_URL' );
+	}
+
+	public function test_without_an_idp_slo_url_nothing_is_advertised(): void {
+		$this->configure_idp_env();
+		$config = finalize( [] );
+
+		$this->assertArrayNotHasKey( 'singleLogoutService', $config['idp'] );
+		$this->assertStringNotContainsString( 'SingleLogoutService', build_idp_metadata_xml( idp_from_env() ) );
+	}
+
+	public function test_encryption_and_logout_signing_follow_the_sp_key(): void {
+		$this->configure_idp_env();
+		[ $cert, $key ] = self::keypair();
+		putenv( 'VIP_SAML_SP_CERT=' . $cert );
+		putenv( 'VIP_SAML_SP_KEY=' . $key );
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+
+		$security = finalize( [] )['security'];
+
+		$this->assertTrue( $security['wantAssertionsEncrypted'] );
+		$this->assertTrue( $security['logoutRequestSigned'] );
+		$this->assertTrue( $security['logoutResponseSigned'] );
+		putenv( 'VIP_SAML_SP_CERT' );
+		putenv( 'VIP_SAML_SP_KEY' );
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' );
 	}
 }

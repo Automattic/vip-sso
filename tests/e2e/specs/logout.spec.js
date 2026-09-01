@@ -1,23 +1,37 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { loginViaKeycloak } = require( './helpers' );
+const { KC, loginViaKeycloak } = require( './helpers' );
 
 const BASE = 'http://localhost:8090';
 
-test( 'logout ends the WordPress session and lands on the home page, not the IdP', async ( { page } ) => {
+/**
+ * SP-initiated single logout. Logging out of WordPress sends the IdP a
+ * LogoutRequest (Security\single_logout_at_idp on wp_logout, ahead of
+ * upstream's go_home), the IdP ends its session and answers at /sso/sls,
+ * and the user lands on the home page. Proof that the IdP session is gone:
+ * starting SSO again shows Keycloak's login form instead of signing in
+ * silently.
+ */
+test( 'logging out of WordPress also ends the IdP session, and lands on the home page', async ( { page } ) => {
 	await loginViaKeycloak( page, BASE, 'editor-user' );
 
-	// Upstream's go_home() on wp_logout: redirect home so the forced/optional
-	// login flow is not immediately re-triggered. Use the real nonce'd link.
+	const visited = [];
+	page.on( 'request', ( r ) => visited.push( r.url() ) );
+
 	const href = await page.locator( '#wp-admin-bar-logout a' ).getAttribute( 'href' );
 	expect( href ).toContain( 'action=logout' );
 	await page.goto( href );
 
 	await expect( page ).toHaveURL( new RegExp( `^${ BASE }/?$` ) );
-	await expect( page ).not.toHaveURL( /localhost:8091/ );
+	expect( visited.some( ( u ) => u.startsWith( `${ KC }/realms/vip-e2e/protocol/saml` ) && u.includes( 'SAMLRequest=' ) ), 'a LogoutRequest went to the IdP' ).toBe( true );
+	expect( visited.some( ( u ) => u.startsWith( `${ BASE }/sso/sls` ) && u.includes( 'SAMLResponse=' ) ), 'the IdP answered at /sso/sls' ).toBe( true );
 
-	// The WP session is really gone: wp-admin bounces to the login screen
-	// instead of rendering the dashboard.
+	// WordPress session gone.
 	await page.goto( `${ BASE }/wp-admin/` );
 	await expect( page ).toHaveURL( /wp-login\.php/ );
+
+	// IdP session gone: SSO asks for credentials again instead of silently signing in.
+	await page.locator( '#login-via-sso' ).click();
+	await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
+	await expect( page.locator( '#username' ), 'Keycloak login form shown' ).toBeVisible();
 } );

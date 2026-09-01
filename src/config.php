@@ -127,6 +127,13 @@ function build_idp_metadata_xml( array $idp ) {
 		$x509_data->appendChild( $x509_certificate );
 	}
 
+	if ( ! empty( $idp['singleLogoutService']['url'] ) ) {
+		$slo_service = $dom->createElementNS( $md, 'md:SingleLogoutService' );
+		$slo_service->setAttribute( 'Binding', 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect' );
+		$slo_service->setAttribute( 'Location', $idp['singleLogoutService']['url'] );
+		$idp_descriptor->appendChild( $slo_service );
+	}
+
 	$sso_service = $dom->createElementNS( $md, 'md:SingleSignOnService' );
 	$sso_service->setAttribute( 'Binding', 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect' );
 	$sso_service->setAttribute( 'Location', $idp['singleSignOnService']['url'] );
@@ -147,6 +154,10 @@ function idp_metadata( $settings ) {
 
 	if ( $idp ) {
 		$settings        = is_array( $settings ) ? $settings : [];
+		if ( empty( $idp['singleLogoutService'] ) && ! empty( $settings['idp']['singleLogoutService'] ) ) {
+			$idp['singleLogoutService'] = $settings['idp']['singleLogoutService']; // from pasted metadata
+		}
+
 		$settings['idp'] = $idp;
 	}
 
@@ -212,9 +223,12 @@ function harden( array $config ) {
 
 		$config['security'] = array_merge(
 			[
-				'authnRequestsSigned'  => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
-				'wantAssertionsSigned' => env_bool( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', true ),
-				'wantMessagesSigned'   => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
+				'authnRequestsSigned'     => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
+				'logoutRequestSigned'     => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
+				'logoutResponseSigned'    => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
+				'wantAssertionsSigned'    => env_bool( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', true ),
+				'wantMessagesSigned'      => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
+				'wantAssertionsEncrypted' => env_bool( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', false ),
 			],
 			$config['security'] ?? []
 		);
@@ -242,6 +256,9 @@ function build_from_env() {
 		'baseurl' => sp_home_url( '/sso/' ),
 		'sp'      => [
 			'entityId'                 => env( 'VIP_SAML_SP_ENTITY_ID', sp_home_url( '/' ) ),
+			'singleLogoutService'      => [
+				'url' => sp_home_url( '/sso/sls' ), // handled by Security\action_sls()
+			],
 			'assertionConsumerService' => [
 				'url'     => sp_home_url( '/sso/verify/' ),
 				'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST',
@@ -294,6 +311,16 @@ function idp_from_env() {
 		],
 		'x509cert'            => $cert,
 	];
+
+	// Single logout: php-saml only speaks the HTTP-Redirect binding for SLO.
+	$slo_url = env( 'VIP_SAML_IDP_SLO_URL' );
+
+	if ( $slo_url ) {
+		$idp['singleLogoutService'] = [
+			'url'     => $slo_url,
+			'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect',
+		];
+	}
 
 	// Second cert during IdP certificate rotation windows.
 	$cert_new = normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) );

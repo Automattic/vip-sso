@@ -114,7 +114,8 @@
         "saml_force_name_id_format": "true",
         "saml_assertion_consumer_url_post": "http://localhost:8090/sso/verify/",
         "saml_single_logout_service_url_post": "",
-        "saml_idp_initiated_sso_url_name": "vip-e2e-default"
+        "saml_idp_initiated_sso_url_name": "vip-e2e-default",
+        "saml_single_logout_service_url_redirect": "http://localhost:8090/sso/sls"
       },
       "protocolMappers": [
         {
@@ -138,7 +139,8 @@
             "friendly.name": "email"
           }
         }
-      ]
+      ],
+      "frontchannelLogout": true
     },
     {
       "clientId": "http://localhost:8092/",
@@ -156,7 +158,8 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8092/sso/verify/"
+        "saml_assertion_consumer_url_post": "http://localhost:8092/sso/verify/",
+        "saml_single_logout_service_url_redirect": "http://localhost:8092/sso/sls"
       },
       "protocolMappers": [
         {
@@ -180,7 +183,8 @@
             "friendly.name": "email"
           }
         }
-      ]
+      ],
+      "frontchannelLogout": true
     },
     {
       "clientId": "http://localhost:8094/",
@@ -282,7 +286,8 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8096/sso/verify/"
+        "saml_assertion_consumer_url_post": "http://localhost:8096/sso/verify/",
+        "saml_single_logout_service_url_redirect": "http://localhost:8096/sso/sls"
       },
       "protocolMappers": [
         {
@@ -306,7 +311,8 @@
             "friendly.name": "email"
           }
         }
-      ]
+      ],
+      "frontchannelLogout": true
     }
   ],
   "groups": [

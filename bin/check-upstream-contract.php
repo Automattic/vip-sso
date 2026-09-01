@@ -46,6 +46,8 @@ $required_strings = [
 	// if upstream renames it, the remove_action() silently no-ops and two role
 	// implementations run again.
 	'function map_user_roles('        => 'HumanMade\\SimpleSaml\\map_user_roles() (removed and replaced by the VIP layer)',
+	"do_action( 'wpsimplesaml_action_' . \$action )" => 'dynamic endpoint dispatch (Security\\action_sls() hooks wpsimplesaml_action_sls)',
+	"'url' => \$sp_base_url . 'sls'"   => 'SP metadata advertises /sso/sls (the endpoint action_sls() serves)',
 ];
 
 $source = '';

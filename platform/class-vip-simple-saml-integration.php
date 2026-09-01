@@ -74,6 +74,8 @@ class VipSimpleSamlIntegration extends Integration {
 		'sign_requests'         => 'VIP_SAML_SIGN_REQUESTS',
 		'want_assertions_signed' => 'VIP_SAML_WANT_ASSERTIONS_SIGNED',
 		'want_messages_signed'  => 'VIP_SAML_WANT_MESSAGES_SIGNED',
+		'idp_slo_url'           => 'VIP_SAML_IDP_SLO_URL',
+		'want_assertions_encrypted' => 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 	];
 
 	public function is_loaded(): bool {

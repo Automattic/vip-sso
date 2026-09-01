@@ -20,7 +20,7 @@ composer run test:e2e
 
 ## What it actually proves, not just "login works"
 
-Fifteen spec files, six WordPress instances (config is compile-time PHP constants, so each mode is its own container), one Keycloak realm.
+Seventeen spec files, six WordPress instances (config is compile-time PHP constants, so each mode is its own container), one Keycloak realm.
 
 | Spec | Instance | Proves |
 |---|---|---|
@@ -35,18 +35,20 @@ Fifteen spec files, six WordPress instances (config is compile-time PHP constant
 | `cert-rotation` | 8090 + 8092 | Live IdP key rotation: `run.sh` stages a second realm key and wires its cert in as `VIP_SAML_IDP_CERT_NEW` on 8090 only; the spec promotes it to active at Keycloak, 8090 keeps accepting logins, 8092 (active cert only) rejects the rotated signature, then the realm is restored |
 | `ui-configured-idp` | 8095 (no env) | Pasting IdP metadata into upstream's settings screen makes SSO work end to end - the paste-box path, not env config |
 | `sp-signed-requests` | 8096 | AuthnRequests carry a Signature, and a signed login completes against a Keycloak client that requires one |
-| `logout` | 8090 | Logout ends the WP session and lands on the home page, not the IdP |
+| `logout` | 8090 | SP-initiated single logout: logging out of WordPress sends the IdP a LogoutRequest, the IdP answers at `/sso/sls`, the user lands on home, and the IdP session is gone (SSO asks for credentials again) |
+| `slo-idp-initiated` | 8090 + 8092 | IdP-initiated single logout: an unsigned LogoutRequest to `/sso/sls` is refused with 400 and ends nothing; a logout at another SP makes Keycloak front-channel a signed LogoutRequest here and the session ends |
+| `encrypted-assertions` | 8096 | The IdP encrypts assertions to the SP certificate: login works, the response carries no plaintext identity; with `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` a plaintext assertion from the same client is refused |
 | `cli-and-abilities` | 8090/8093/8095 | `wp vip-saml status` on a valid, a kill-switched, and a WP_Error config; the `vip-simple-saml/status` ability is registered in core and executes; anonymous REST access is refused |
 | `telemetry` | 8090 | The real VIP Telemetry library accepts both events (Tracks validation, user identity derived) and the captured HTTP batch to Tracks carries the documented PII-free properties (`fixtures/client-mu-telemetry-capture.php` intercepts the request) |
 | `2fa-interplay` | 8090 + 8093 | VIP's real forced-2FA code: a SAML administrator keeps full access, a password administrator on the same site is downgraded with the platform notice, the kill switch leaves enforcement to the platform, and the documented off-switch lifts it (`fixtures/client-mu-2fa-switch.php` only turns the platform's local-testing filter on) |
 
 Attack specs must post to the exact URL the IdP posted to (captured live), not a hand-written one: php-saml refuses any other `Destination`, so a test posting to `/sso/verify/` with a trailing slash "passes" without exercising the check it claims to. That is how the replay test hid the absence of replay protection until the rejection reason was asserted.
 
-Building these found real plugin bugs, each fixed in the same commit as the spec that caught it: `wp vip-saml status` fataled on a WP_Error config; the ability was registered on the feature plugin's hook name, never core's, so it had never been registered on real WordPress; and neither the login audit line nor the login telemetry event had ever fired for an SSO login, because upstream's sign-on never fires `wp_login` (both now hook `set_logged_in_cookie`); and no replay protection existed at any layer (now `Security\reject_replayed_assertion()`). Running the real mu-plugins found two more: the platform exempts the whole site from forced 2FA once upstream has a config (now narrowed to SAML sessions), the real Tracks layer rejected every telemetry event for lack of a user identity (now `Telemetry\record_as_user()`), and a custom `is_multisite` event property fataled inside Tracks' typed event DTO, which reserves that name (renamed `multisite`).
+Building these found real plugin bugs, each fixed in the same commit as the spec that caught it: `wp vip-saml status` fataled on a WP_Error config; the ability was registered on the feature plugin's hook name, never core's, so it had never been registered on real WordPress; and neither the login audit line nor the login telemetry event had ever fired for an SSO login, because upstream's sign-on never fires `wp_login` (both now hook `set_logged_in_cookie`); and no replay protection existed at any layer (now `Security\reject_replayed_assertion()`). Building single logout found that upstream advertises `/sso/sls` in SP metadata with no handler behind it (now `Security\action_sls()`). Running the real mu-plugins found two more: the platform exempts the whole site from forced 2FA once upstream has a config (now narrowed to SAML sessions), the real Tracks layer rejected every telemetry event for lack of a user identity (now `Telemetry\record_as_user()`), and a custom `is_multisite` event property fataled inside Tracks' typed event DTO, which reserves that name (renamed `multisite`).
 
 Specs are idempotent against an already-running stack (`run.sh --keep`, then `composer test:e2e` repeatedly): each one pins the Keycloak group membership and WordPress state it depends on rather than assuming a pristine realm.
 
-Not covered: single logout initiated by the IdP (upstream has no SLO endpoint; `logout` covers the WordPress-side logout only), and encrypted assertions (Keycloak's clients here sign but do not encrypt; upstream supports it via the same SP key).
+Not covered: SAML artifact binding and SOAP back-channel logout (php-saml supports neither; single logout here is the HTTP-Redirect front channel, which is what Okta, Entra and Keycloak use with it).
 
 ## Fixtures
 

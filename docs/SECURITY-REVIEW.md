@@ -62,3 +62,11 @@ If a user was previously granted `superadmin` via an IdP group, and a later logi
 
 **Done, in code:** `Telemetry\record_as_user()` records each event under the user it concerns and restores the previous context. Proven by `telemetry.spec.js`, which now captures the real library's HTTP request to Tracks.
 
+### 7. Single logout advertised, never handled (upstream)
+
+**Finding:** upstream's SP configuration declares a `singleLogoutService` at `/sso/sls`, so every IdP configured from the SP metadata is told to send LogoutRequests there. Upstream registers no handler for the `sls` action; the request fell through to a normal page render. An IdP-side sign-out (the user logging out of Okta, Entra, or Keycloak, or an administrator terminating their session) left the WordPress session alive while the IdP recorded the session as ended.
+
+**Done, in code:** `Security\action_sls()` serves the endpoint over the HTTP-Redirect binding: a LogoutRequest must carry a signature (refused with 400 otherwise, before php-saml parses it; php-saml validates a signature only when one is present), is validated against the IdP certificate, ends every session token of the user it names, and is answered with a LogoutResponse. A LogoutResponse closing an SP-initiated logout lands on the home page. `Security\single_logout_at_idp()` sends the IdP a LogoutRequest when a SAML session logs out of WordPress. With an SP key configured, logout messages are signed. Proven by `logout.spec.js` and `slo-idp-initiated.spec.js` against Keycloak, including a forged unsigned request.
+
+**Residual:** php-saml supports neither SOAP back-channel logout nor the artifact binding; an IdP configured for back-channel-only logout still cannot end sessions here. Session tokens are destroyed for the named user across all devices, which is the semantics the IdP asks for.
+

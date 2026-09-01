@@ -43,6 +43,8 @@
             { "key": "sign_requests", "constant": "VIP_SAML_SIGN_REQUESTS", "type": "boolean", "secret": false, "description": "Sign AuthnRequests when SP certs are configured (default true)" },
             { "key": "want_assertions_signed", "constant": "VIP_SAML_WANT_ASSERTIONS_SIGNED", "type": "boolean", "secret": false, "description": "Require signed assertions when SP certs are configured (default true)" },
             { "key": "want_messages_signed", "constant": "VIP_SAML_WANT_MESSAGES_SIGNED", "type": "boolean", "secret": false, "description": "Require signed messages when SP certs are configured (default false)" },
+            { "key": "idp_slo_url", "constant": "VIP_SAML_IDP_SLO_URL", "type": "string", "secret": false, "description": "IdP single logout URL (HTTP-Redirect binding); enables single logout in both directions" },
+            { "key": "want_assertions_encrypted", "constant": "VIP_SAML_WANT_ASSERTIONS_ENCRYPTED", "type": "boolean", "secret": false, "description": "Require encrypted assertions when SP certs are configured (default false); decryption itself is automatic once an SP key exists" },
             { "key": "version", "constant": null, "type": "string", "secret": false, "description": "Integration version pin, consumed by the platform class, not the plugin" }
         ],
         "not_mapped": [
@@ -64,7 +66,8 @@
     "endpoints": [
         { "path": "/sso/login/", "purpose": "initiate SSO" },
         { "path": "/sso/verify/", "purpose": "assertion consumer service (ACS)" },
-        { "path": "/sso/metadata/", "purpose": "SP metadata XML" }
+        { "path": "/sso/metadata/", "purpose": "SP metadata XML" },
+        { "path": "/sso/sls", "purpose": "single logout service (IdP-initiated LogoutRequests, LogoutResponses); HTTP-Redirect binding, signed only" }
     ],
     "admin_ui": "Settings > General (or Network Settings): upstream SSO Configuration section plus VIP SSO section; IC/env-managed values render locked",
     "wp_cli": [ "wp vip-saml status" ],

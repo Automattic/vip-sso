@@ -24,6 +24,8 @@ $GLOBALS['__wp_site_transients'] = [];
 $GLOBALS['__saml_instance']      = false;
 $GLOBALS['__wp_session_token']   = '';
 $GLOBALS['__wp_sessions']        = [];
+$GLOBALS['__wp_redirects']       = [];
+$GLOBALS['__wp_destroyed_all']   = [];
 
 if ( ! function_exists( 'home_url' ) ) {
 	function home_url( $path = '' ) {
@@ -275,6 +277,52 @@ if ( ! class_exists( 'WP_Session_Tokens' ) ) {
 		public function get( $token ) {
 			return $GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] ?? null;
 		}
+		public function destroy_all() {
+			$GLOBALS['__wp_sessions'][ $this->user_id ] = [];
+			$GLOBALS['__wp_destroyed_all'][]            = $this->user_id;
+		}
+	}
+}
+
+if ( ! function_exists( 'wp_redirect' ) ) {
+	function wp_redirect( $url, $status = 302 ) {
+		$GLOBALS['__wp_redirects'][] = $url;
+		throw new RuntimeException( 'redirect:' . $url );
+	}
+}
+
+if ( ! function_exists( 'wp_safe_redirect' ) ) {
+	function wp_safe_redirect( $url, $status = 302 ) {
+		wp_redirect( $url, $status );
+	}
+}
+
+if ( ! function_exists( 'is_user_logged_in' ) ) {
+	function is_user_logged_in() {
+		return get_current_user_id() > 0;
+	}
+}
+
+if ( ! function_exists( 'wp_get_current_user' ) ) {
+	function wp_get_current_user() {
+		foreach ( $GLOBALS['__wp_users'] as $user ) {
+			if ( $user->ID === get_current_user_id() ) {
+				return $user;
+			}
+		}
+		return new WP_User( get_current_user_id(), '' );
+	}
+}
+
+if ( ! function_exists( 'wp_destroy_current_session' ) ) {
+	function wp_destroy_current_session() {
+		$GLOBALS['__wp_current_session_destroyed'] = true;
+	}
+}
+
+if ( ! function_exists( 'wp_clear_auth_cookie' ) ) {
+	function wp_clear_auth_cookie() {
+		$GLOBALS['__wp_cookie_cleared'] = true;
 	}
 }
 

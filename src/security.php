@@ -1,8 +1,8 @@
 <?php
 /**
  * Security posture: force-SSO, kill switch semantics, cross-site host
- * allowlist, assertion replay protection, platform 2FA interplay, and
- * audit logging.
+ * allowlist, assertion replay protection, platform 2FA interplay, single
+ * logout, and audit logging.
  *
  * All filters attach at priority 20, after upstream's admin-UI callbacks, so
  * the semantics are: env var set -> env wins; env var absent -> whatever the
@@ -101,6 +101,16 @@ function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) {
 }
 
 /**
+ * Upstream's php-saml Auth instance for this request, or false when SSO is
+ * not configured (kill switch, no config).
+ *
+ * @return \OneLogin\Saml2\Auth|false
+ */
+function saml_auth() {
+	return function_exists( '\\HumanMade\\SimpleSaml\\instance' ) ? \HumanMade\SimpleSaml\instance() : false;
+}
+
+/**
  * Replay protection. php-saml validates signature, audience, destination and
  * time window, but keeps no record of assertions it has already accepted,
  * and upstream adds none: within the assertion's validity window (minutes)
@@ -122,7 +132,7 @@ function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) {
  * @return \WP_User|null
  */
 function reject_replayed_assertion( $user, $email = '', $attributes = [], $name_id = '' ) {
-	$auth    = function_exists( '\\HumanMade\\SimpleSaml\\instance' ) ? \HumanMade\SimpleSaml\instance() : false;
+	$auth    = saml_auth();
 	$id      = $auth ? (string) $auth->getLastAssertionId() : '';
 	$expires = $auth ? (int) $auth->getLastAssertionNotOnOrAfter() : 0;
 
@@ -199,11 +209,44 @@ function note_saml_authentication( $user ) {
  * @return array
  */
 function attach_saml_session_flag( $session ) {
-	if ( ! empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
-		$session['vip_saml'] = true;
+	if ( empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
+		return $session;
+	}
+
+	$session['vip_saml'] = true;
+
+	// What a LogoutRequest to the IdP must name later (single_logout_at_idp()).
+	$auth = saml_auth();
+
+	if ( $auth ) {
+		$session['vip_saml_name_id']        = (string) $auth->getNameId();
+		$session['vip_saml_name_id_format'] = (string) $auth->getNameIdFormat();
+		$session['vip_saml_session_index']  = (string) $auth->getSessionIndex();
 	}
 
 	return $session;
+}
+
+/**
+ * The current request's session data when it is a SAML session, else null.
+ *
+ * @return array|null
+ */
+function current_saml_session() {
+	if ( ! function_exists( 'wp_get_session_token' ) || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return null;
+	}
+
+	$user_id = get_current_user_id();
+	$token   = wp_get_session_token();
+
+	if ( ! $user_id || ! $token ) {
+		return null;
+	}
+
+	$session = \WP_Session_Tokens::get_instance( $user_id )->get( $token );
+
+	return ( $session && ! empty( $session['vip_saml'] ) ) ? $session : null;
 }
 
 /**
@@ -213,24 +256,7 @@ function attach_saml_session_flag( $session ) {
  * @return bool
  */
 function is_saml_session() {
-	if ( ! empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
-		return true;
-	}
-
-	if ( ! function_exists( 'wp_get_session_token' ) || ! class_exists( 'WP_Session_Tokens' ) ) {
-		return false;
-	}
-
-	$user_id = get_current_user_id();
-	$token   = wp_get_session_token();
-
-	if ( ! $user_id || ! $token ) {
-		return false;
-	}
-
-	$session = \WP_Session_Tokens::get_instance( $user_id )->get( $token );
-
-	return ! empty( $session['vip_saml'] );
+	return ! empty( $GLOBALS['vip_simple_saml_authenticating'] ) || null !== current_saml_session();
 }
 
 /**
@@ -245,6 +271,190 @@ function custom_sso_for_platform_2fa( $use_custom_sso ) {
 	}
 
 	return is_saml_session();
+}
+
+/**
+ * Single logout, SP-initiated, step 1. wp-login.php fires login_form_logout
+ * before wp_logout() destroys the session, so this is the last moment the
+ * SAML session data (NameID, SessionIndex) can be read.
+ */
+function remember_saml_session_for_logout() {
+	$session = current_saml_session();
+
+	if ( $session ) {
+		$GLOBALS['vip_simple_saml_logout_session'] = $session;
+	}
+}
+
+/**
+ * Single logout, SP-initiated, step 2. Action callback for `wp_logout` at
+ * priority 5, ahead of upstream's go_home(). The local session is already
+ * gone; if it was a SAML session and the IdP advertises a single logout
+ * URL, send it a LogoutRequest so the IdP session ends too. The IdP answers
+ * with a LogoutResponse at /sso/sls (action_sls()), which lands on home.
+ * Anything short of that (no SAML session, IdP without SLO, builder error)
+ * leaves upstream's local logout untouched.
+ *
+ * @param int $user_id User that logged out.
+ */
+function single_logout_at_idp( $user_id = 0 ) {
+	$session = $GLOBALS['vip_simple_saml_logout_session'] ?? null;
+	unset( $GLOBALS['vip_simple_saml_logout_session'] );
+
+	$url = idp_logout_url( $session );
+
+	if ( ! $url ) {
+		return;
+	}
+
+	log_event( 'slo_request_sent', [ 'user_id' => (int) $user_id ] );
+	wp_redirect( $url ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SLO endpoint, built by php-saml, never user input.
+	exit;
+}
+
+/**
+ * The IdP LogoutRequest URL for a remembered SAML session, or null when
+ * single logout does not apply.
+ *
+ * @param array|null $session Session data from remember_saml_session_for_logout().
+ * @return string|null
+ */
+function idp_logout_url( $session ) {
+	if ( empty( $session['vip_saml'] ) ) {
+		return null;
+	}
+
+	$auth = saml_auth();
+
+	if ( ! $auth || ! $auth->getSLOurl() ) {
+		return null;
+	}
+
+	try {
+		return (string) $auth->logout(
+			home_url( '/' ),
+			[],
+			$session['vip_saml_name_id'] ?: null,
+			$session['vip_saml_session_index'] ?: null,
+			true,
+			$session['vip_saml_name_id_format'] ?: null
+		);
+	} catch ( \Throwable $e ) {
+		log_event( 'slo_request_failed', [ 'error' => $e->getMessage() ] );
+		return null;
+	}
+}
+
+/**
+ * Single logout endpoint (/sso/sls). Action callback for
+ * `wpsimplesaml_action_sls`, upstream's dynamic endpoint dispatch. Upstream
+ * advertises this URL in SP metadata and never handled it, so an IdP-side
+ * logout used to leave the WordPress session alive.
+ *
+ * Handles, over the HTTP-Redirect binding only (php-saml supports no
+ * other for SLO):
+ * - a LogoutRequest from the IdP: must carry a Signature (fail closed;
+ *   php-saml validates one only when present), ends every session of the
+ *   user it names, then answers the IdP with a LogoutResponse;
+ * - a LogoutResponse from the IdP closing an SP-initiated logout: lands
+ *   on the home page.
+ *
+ * This is an unauthenticated endpoint that terminates sessions, which is
+ * why an unsigned request is refused before php-saml sees it.
+ */
+function action_sls() {
+	$auth = saml_auth();
+
+	if ( ! $auth ) {
+		wp_die( esc_html__( 'Single sign-on is not configured.', 'vip-simple-saml' ), '', [ 'response' => 503 ] );
+	}
+
+	// phpcs:disable WordPress.Security.NonceVerification.Recommended -- SAML messages are authenticated by their XML signature, not a nonce.
+	if ( isset( $_GET['SAMLRequest'] ) && empty( $_GET['Signature'] ) ) {
+		log_event( 'slo_request_rejected', [ 'reason' => 'unsigned' ] );
+		wp_die( esc_html__( 'Logout requests must be signed.', 'vip-simple-saml' ), '', [ 'response' => 400 ] );
+	}
+
+	if ( ! isset( $_GET['SAMLRequest'] ) && ! isset( $_GET['SAMLResponse'] ) ) {
+		wp_die( esc_html__( 'No logout message received.', 'vip-simple-saml' ), '', [ 'response' => 400 ] );
+	}
+	// phpcs:enable
+
+	try {
+		$response_url = $auth->processSLO( false, null, false, function () use ( $auth ) {
+			end_sessions_named_in( $auth );
+		}, true );
+	} catch ( \Throwable $e ) {
+		log_event( 'slo_rejected', [ 'error' => $e->getMessage() ] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-simple-saml' ), '', [ 'response' => 400 ] );
+	}
+
+	if ( $auth->getErrors() ) {
+		log_event( 'slo_rejected', [ 'errors' => implode( ',', $auth->getErrors() ) ] );
+		wp_die( esc_html( $auth->getLastErrorReason() ?: __( 'Invalid logout message.', 'vip-simple-saml' ) ), '', [ 'response' => 400 ] );
+	}
+
+	if ( $response_url ) {
+		// LogoutRequest handled: hand the LogoutResponse back to the IdP.
+		wp_redirect( $response_url ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SLO endpoint, built by php-saml.
+		exit;
+	}
+
+	// LogoutResponse handled: the SP-initiated logout is complete.
+	wp_safe_redirect( home_url( '/' ) );
+	exit;
+}
+
+/**
+ * php-saml's "delete the local session" callback: end every WordPress
+ * session of the user named in the LogoutRequest (all devices, since the
+ * IdP is ending the identity's session, not one browser's), and clear this
+ * browser's cookie when it belongs to that user. A NameID that maps to no
+ * user by email or login is matched against the current SAML session's
+ * stored NameID, which covers non-email NameID formats for the
+ * front-channel case. A request naming someone else does not log this
+ * browser out.
+ *
+ * @param \OneLogin\Saml2\Auth $auth Auth instance mid processSLO().
+ */
+function end_sessions_named_in( $auth ) {
+	$xml     = $auth->getLastRequestXML();
+	$name_id = '';
+
+	if ( $xml ) {
+		try {
+			$name_id = (string) \OneLogin\Saml2\LogoutRequest::getNameId( $xml, $auth->getSettings()->getSPkey() );
+		} catch ( \Throwable $e ) {
+			$name_id = '';
+		}
+	}
+
+	$user = false;
+
+	if ( '' !== $name_id ) {
+		$user = get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
+	}
+
+	$current = current_saml_session();
+
+	if ( ! $user && $current && '' !== $name_id && ( $current['vip_saml_name_id'] ?? '' ) === $name_id ) {
+		$user = wp_get_current_user();
+	}
+
+	if ( $user && $user->ID ) {
+		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
+		log_event( 'slo_sessions_ended', [ 'user_id' => (int) $user->ID ] );
+	}
+
+	// No request XML means a LogoutResponse (our own logout completing);
+	// end whatever is left of this browser's session in that case too.
+	$named_is_current = $user && (int) $user->ID === (int) get_current_user_id();
+
+	if ( is_user_logged_in() && ( $named_is_current || ! $xml ) ) {
+		wp_destroy_current_session();
+		wp_clear_auth_cookie();
+		wp_set_current_user( 0 );
+	}
 }
 
 /**
