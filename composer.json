@@ -1,6 +1,7 @@
 {
     "name": "wpvip/vip-simple-saml",
     "description": "WordPress VIP integration layer for humanmade/wp-simple-saml. Upstream is vendored, pinned, and never modified.",
+    "version": "0.1.0",
     "type": "wordpress-plugin",
     "license": "GPL-3.0-or-later",
     "repositories": [
@@ -42,6 +43,7 @@
         "test": [
             "@test:unit",
             "@test:e2e"
-        ]
+        ],
+        "build": "bash bin/build.sh"
     }
 }
