@@ -10,6 +10,7 @@ A WordPress VIP integration layer for [WP Simple SAML](https://github.com/humanm
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Site/network administrators: IdP setup, role mapping, forcing SSO, emergencies |
 | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | Editors and authors: logging in, roles, troubleshooting |
 | [docs/DESIGN.md](docs/DESIGN.md) | Engineers: architecture, update-safety contract, security decisions |
+| [CHANGELOG.md](CHANGELOG.md) | Everyone: what shipped in each version |
 
 ## How configuration works
 
