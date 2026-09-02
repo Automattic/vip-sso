@@ -1,0 +1,68 @@
+{
+  "baseURL": "http://localhost:8090",
+  "viewport": { "width": 1440, "height": 900 },
+  "outDir": "out",
+  "leadIn": 0.6,
+  "tailOut": 0.9,
+  "scenes": [
+    {
+      "id": "01-problem",
+      "caption": "Why this exists",
+      "narration": "A real security incident on WordPress VIP started with an unpatched third-party SAML plugin as the entry point for an admin bypass. VIP Simple SAML exists so that doesn't happen again: a hardened, VIP-native layer wrapped around Human Made's actively maintained, vetted upstream SSO plugin, never forked, always current.",
+      "steps": [
+        { "goto": "/wp-login.php" },
+        { "waitFor": "#loginform" },
+        { "pause": 800 }
+      ]
+    },
+    {
+      "id": "02-login-link",
+      "caption": "SP-initiated login, right on wp-login.php",
+      "narration": "Here's the real login screen. There's no separate config step for the end user, just a single SSO login link, pointing straight at the organization's actual identity provider, sitting right next to the local login form.",
+      "steps": [
+        { "waitFor": "#login-via-sso" },
+        { "highlight": "#login-via-sso" },
+        { "pause": 900 }
+      ]
+    },
+    {
+      "id": "03-keycloak",
+      "caption": "A real Keycloak identity provider",
+      "narration": "Clicking through lands on a genuine Keycloak identity provider, this isn't a stub or a mock. Signing in as editor-user, a real account that belongs to the CMS-Editors group inside Keycloak.",
+      "steps": [
+        { "click": "#login-via-sso" },
+        { "waitFor": "#username" },
+        { "fill": "#username", "text": "editor-user" },
+        { "fill": "#password", "text": "editor-pass" },
+        { "highlight": "#kc-login" },
+        { "pause": 500 }
+      ]
+    },
+    {
+      "id": "04-role-mapped",
+      "caption": "Role mapped automatically from the IdP group",
+      "narration": "And that's the whole flow, authenticated straight into wp-admin. Look at the menu: Posts and Media are there, but Plugins and Users are not. That editor role came directly from the IdP group and was applied automatically, on this login, with nobody touching WordPress user management by hand.",
+      "steps": [
+        { "click": "#kc-login" },
+        { "waitFor": "#wpadminbar" },
+        { "highlight": "#adminmenu" },
+        { "pause": 1200 }
+      ]
+    },
+    {
+      "id": "05-kill-switch",
+      "caption": "Designed for the incident-response case too",
+      "narration": "One more design decision worth showing: the kill switch. Flip it, and SSO is disabled everywhere at once, no login link, local passwords only, with a clear red admin banner. There's deliberately no in-band bypass. Recovery only happens through an environment variable ops control from outside WordPress.",
+      "steps": [
+        { "goto": "http://localhost:8093/wp-login.php" },
+        { "waitFor": "#user_login" },
+        { "fill": "#user_login", "text": "e2e-admin" },
+        { "fill": "#user_pass", "text": "e2e-admin-pass" },
+        { "click": "#wp-submit" },
+        { "waitFor": ".notice-error" },
+        { "highlight": ".notice-error" },
+        { "pause": 1200 }
+      ]
+    }
+  ]
+}
