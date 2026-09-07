@@ -293,6 +293,61 @@ class ConfigTest extends TestCase {
 		$this->assertStringNotContainsString( 'SingleLogoutService', build_idp_metadata_xml( idp_from_env() ) );
 	}
 
+	public function test_idp_slo_url_from_settings_screen_when_env_unset(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_options']['vip_simple_saml_settings'] = [
+			'idp_slo_url' => 'https://idp.example.com/slo-from-ui',
+		];
+
+		$config = finalize( [] );
+
+		$this->assertSame( 'https://idp.example.com/slo-from-ui', $config['idp']['singleLogoutService']['url'] );
+	}
+
+	public function test_env_idp_slo_url_wins_over_settings_screen(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_options']['vip_simple_saml_settings'] = [
+			'idp_slo_url' => 'https://idp.example.com/slo-from-ui',
+		];
+		putenv( 'VIP_SAML_IDP_SLO_URL=https://idp.example.com/slo-from-env' );
+
+		$config = finalize( [] );
+
+		$this->assertSame( 'https://idp.example.com/slo-from-env', $config['idp']['singleLogoutService']['url'] );
+		putenv( 'VIP_SAML_IDP_SLO_URL' );
+	}
+
+	public function test_settings_screen_slo_url_fills_in_pasted_metadata_with_no_slo(): void {
+		$GLOBALS['__wp_options']['vip_simple_saml_settings'] = [
+			'idp_slo_url' => 'https://idp.example.com/slo-from-ui',
+		];
+
+		$settings = idp_metadata( [
+			'idp' => [
+				'entityId'            => 'https://ui-idp.example.org/metadata',
+				'singleSignOnService' => [ 'url' => 'https://ui-idp.example.org/sso' ],
+			],
+		] );
+
+		$this->assertSame( 'https://idp.example.com/slo-from-ui', $settings['idp']['singleLogoutService']['url'] );
+	}
+
+	public function test_settings_screen_slo_url_never_overrides_pasted_metadata_slo(): void {
+		$GLOBALS['__wp_options']['vip_simple_saml_settings'] = [
+			'idp_slo_url' => 'https://idp.example.com/slo-from-ui',
+		];
+
+		$settings = idp_metadata( [
+			'idp' => [
+				'entityId'            => 'https://ui-idp.example.org/metadata',
+				'singleSignOnService' => [ 'url' => 'https://ui-idp.example.org/sso' ],
+				'singleLogoutService' => [ 'url' => 'https://ui-idp.example.org/slo-from-metadata' ],
+			],
+		] );
+
+		$this->assertSame( 'https://ui-idp.example.org/slo-from-metadata', $settings['idp']['singleLogoutService']['url'] );
+	}
+
 	public function test_encryption_and_logout_signing_follow_the_sp_key(): void {
 		$this->configure_idp_env();
 		[ $cert, $key ] = self::keypair();

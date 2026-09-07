@@ -26,6 +26,7 @@ namespace WPVIP\SSO\Config;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\normalize_pem;
+use function WPVIP\SSO\setting;
 
 /**
  * Filter callback for `wpsimplesaml_idp_metadata_xml_path` (priority 10).
@@ -159,9 +160,37 @@ function idp_metadata( $settings ) {
 		}
 
 		$settings['idp'] = $idp;
+
+		return $settings;
+	}
+
+	// Not env-configured (pasted-metadata mode): an SLO URL from env or the
+	// settings screen still applies, without requiring the rest of the IdP
+	// to also come from env. Only overrides when the parsed metadata itself
+	// gave no SingleLogoutService - a pasted metadata document's own value
+	// wins, same as every other IdP field here.
+	$slo_url = idp_slo_url_setting();
+
+	if ( $slo_url && is_array( $settings ) && ! empty( $settings['idp'] ) && empty( $settings['idp']['singleLogoutService'] ) ) {
+		$settings['idp']['singleLogoutService'] = [
+			'url'     => $slo_url,
+			'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect',
+		];
 	}
 
 	return $settings;
+}
+
+/**
+ * The configured IdP single logout URL: env var, falling back to the
+ * settings-screen value. Shared by both the fully-env-configured IdP path
+ * and the pasted-metadata path so the settings-screen field works either
+ * way.
+ *
+ * @return string
+ */
+function idp_slo_url_setting() {
+	return (string) env( 'VIP_SAML_IDP_SLO_URL', setting( 'idp_slo_url', '' ) );
 }
 
 /**
@@ -313,7 +342,9 @@ function idp_from_env() {
 	];
 
 	// Single logout: php-saml only speaks the HTTP-Redirect binding for SLO.
-	$slo_url = env( 'VIP_SAML_IDP_SLO_URL' );
+	// Settings-screen value is the fallback, same precedence as every other
+	// UI-backed field (env wins, then the option, per idp_slo_url_setting()).
+	$slo_url = idp_slo_url_setting();
 
 	if ( $slo_url ) {
 		$idp['singleLogoutService'] = [

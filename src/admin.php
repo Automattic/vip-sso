@@ -102,6 +102,7 @@ function register_settings() {
 	}
 
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings' );
 	if ( \WPVIP\SSO\Dashboard\status()['enabled'] ) {
 		add_settings_field( 'vip_sso_dashboard', __( 'VIP Dashboard', 'vip-sso' ), __NAMESPACE__ . '\\field_dashboard', $page, 'vip_sso_settings' );
 	}
@@ -314,6 +315,29 @@ function field_login_link() {
 }
 
 /**
+ * Field: the IdP's single logout URL (HTTP-Redirect binding). With this
+ * set, logging out of WordPress also ends the IdP session (SP-initiated),
+ * and the IdP can end the WordPress session from its own console
+ * (IdP-initiated, front or back channel) - see docs/DESIGN.md.
+ *
+ * Pasted IdP metadata that already includes a SingleLogoutService needs
+ * nothing here; this is for filling in an SLO URL a paste omitted, or for
+ * env-only deployments.
+ */
+function field_idp_slo_url() {
+	$locked = null !== env( 'VIP_SAML_IDP_SLO_URL' );
+	$value  = $locked ? env( 'VIP_SAML_IDP_SLO_URL' ) : setting( 'idp_slo_url', '' );
+	?>
+	<input type="url" class="regular-text" name="<?php echo esc_attr( OPTION_NAME ); ?>[idp_slo_url]"
+		value="<?php echo esc_attr( $value ); ?>" placeholder="https://idp.example.com/slo" <?php disabled( $locked ); ?>>
+	<p class="description"><?php esc_html_e( 'Optional. Only needed if your identity provider\'s metadata does not already include a single logout URL.', 'vip-sso' ); ?></p>
+	<?php
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_IDP_SLO_URL' );
+	}
+}
+
+/**
  * Read-only field: the state of the VIP Dashboard config source. Rendered
  * only when the sync is on, so a site that does not use it sees no mention
  * of a feature it has not enabled.
@@ -420,6 +444,7 @@ function sanitize_settings( $input ) {
 		'attr_last_name'    => sanitize_text_field( $input['attr_last_name'] ?? '' ),
 		'hide_login_link'   => ! empty( $input['hide_login_link'] ),
 		'add_users_to_site' => ! empty( $input['add_users_to_site'] ),
+		'idp_slo_url'       => esc_url_raw( $input['idp_slo_url'] ?? '' ),
 		'role_map'          => [],
 	];
 

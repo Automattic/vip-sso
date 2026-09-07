@@ -60,6 +60,7 @@ In **VIP SSO**:
 - **Profile attributes:** only touch these if your IdP sends nonstandard attribute names (validation errors on login will say so).
 - **Multisite access** (multisite only): whether SSO users are automatically added to network sites they visit. Uncheck on large networks that manage membership explicitly.
 - **Login screen:** hide the SSO link if you want SSO available at `/sso/login/` but unadvertised.
+- **Single logout URL:** only needed if your IdP's pasted metadata does not already include one. Enables the front-channel logout described below without hand-editing metadata.
 
 ## Step 6: Force SSO (when ready)
 
@@ -101,7 +102,7 @@ Precedence, highest first: **kill switch > constants / env vars > VIP Dashboard 
 | `VIP_SAML_ALLOWED_HOSTS` | Extra cross-site delegation hosts (CSV), appended to the UI list |
 | `VIP_SAML_NETWORK_MODE` | Network vs per-site configuration on multisite (default: network) |
 | `VIP_SAML_SIGN_REQUESTS` / `VIP_SAML_WANT_ASSERTIONS_SIGNED` / `VIP_SAML_WANT_MESSAGES_SIGNED` | Signature policy when SP certs are configured |
-| `VIP_SAML_IDP_SLO_URL` | IdP single logout URL (HTTP-Redirect binding, the browser front channel). With it, logging out of WordPress also ends the IdP session, and IdP-initiated front-channel logouts end the WordPress session at `/sso/sls`. Pasted IdP metadata supplies it automatically. `/sso/sls` also accepts SOAP back-channel logout requests (no browser involved) with no configuration needed on the WordPress side - point your IdP's back-channel/SOAP logout URL at the same `/sso/sls` path. | (none) |
+| `VIP_SAML_IDP_SLO_URL` | Single logout URL field on the settings screen. IdP single logout URL (HTTP-Redirect binding, the browser front channel). With it, logging out of WordPress also ends the IdP session, and IdP-initiated front-channel logouts end the WordPress session at `/sso/sls`. Pasted IdP metadata supplies it automatically if present; the settings screen field only fills the gap when metadata does not. `/sso/sls` also accepts SOAP back-channel logout requests (no browser involved) with no configuration needed on the WordPress side - point your IdP's back-channel/SOAP logout URL at the same `/sso/sls` path. | (none) |
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | Refuse assertions that are not encrypted to the SP certificate. Decryption itself needs no switch: it happens whenever an SP key is configured. | `false` |
 
 Anything not covered: the `vip_simple_saml_settings` PHP filter adjusts the final php-saml settings array.
