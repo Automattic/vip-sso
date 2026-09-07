@@ -1,5 +1,5 @@
 {
-  "name": "vip-simple-saml-e2e",
+  "name": "vip-sso-e2e",
   "private": true,
   "scripts": {
     "test": "playwright test"

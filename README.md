@@ -1,4 +1,4 @@
-# VIP Simple SAML
+# VIP SSO
 
 A WordPress VIP integration layer for [WP Simple SAML](https://github.com/humanmade/wp-simple-saml) (Human Made). SAML 2.0 single sign-on for wp-admin, configured point-and-click from the WordPress settings screens, with an optional environment-variable override layer for organizations that require configuration in code. Zero modifications to the upstream plugin.
 
@@ -31,7 +31,7 @@ Precedence, highest first: **kill switch > env/constants > settings screens > de
 
 ## Distribution
 
-This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or the zip from `composer run build` (see Deployment below) — it is not distributed through the Integrations Center. Two artifacts from an earlier IC-bound plan are kept because they still do useful work, and no more than that: `integration.json`, the internal config-key reference that `tests/IntegrationContractTest.php` checks against `src/` and `platform/class-vip-simple-saml-integration.php` so a key can't drift between the three, and the `VIP_SIMPLE_SAML_CONFIG` single-array config constant. Neither implies Integrations Center packaging. Full reasoning in [docs/DESIGN.md](docs/DESIGN.md).
+This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or the zip from `composer run build` (see Deployment below) — it is not distributed through the Integrations Center. Two artifacts from an earlier IC-bound plan are kept because they still do useful work, and no more than that: `integration.json`, the internal config-key reference that `tests/IntegrationContractTest.php` checks against `src/` and `platform/class-vip-sso-integration.php` so a key can't drift between the three, and the `VIP_SSO_CONFIG` single-array config constant. Neither implies Integrations Center packaging. Full reasoning in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What the VIP layer adds
 
@@ -41,7 +41,7 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 - No-cache headers on `/sso/*` ahead of the VIP edge cache
 - Structured audit logging (logins, JIT provisioning) into VIP logs
 - Network-mode default on multisite (one IdP, one settings screen)
-- `wp vip-saml status` diagnostics, secret-free
+- `wp vip-sso status` diagnostics, secret-free
 - Hardened defaults: php-saml strict mode always on, debug always off, signed requests when SP certs exist
 
 ## Deployment
@@ -49,7 +49,7 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 Two ways to get a working copy onto a site:
 
 - **VIP repo, git-deployed (developers).** [docs/INSTALL.md](docs/INSTALL.md) covers the git + Composer path: clone this repo into `plugins/` or `client-mu-plugins/` on the site's VIP repo, then `composer install --no-dev`. `vendor/` is gitignored on this development branch since `composer.lock` pins everything; on the actual deploy branch, either commit the `composer install --no-dev` output to `vendor/` or produce it in the VIP build step.
-- **Shippable zip (no git, no Composer).** `composer run build` (`bin/build.sh`) produces `dist/vip-simple-saml-<version>.zip`, version read from the plugin header: a clean `composer install --no-dev --optimize-autoloader` in a scratch copy (the working tree's own `vendor/` is never touched), with dev/CI-only paths stripped (`tests/`, `.github/`, `demo/`, `bin/`, `phpunit.xml.dist`, `.gitignore`) and `vendor/` already inside. Upload the zip through wp-admin's Plugins -> Add New -> Upload Plugin, or unzip it into `wp-content/plugins/` directly. `dist/` is gitignored; every run produces a fresh zip.
+- **Shippable zip (no git, no Composer).** `composer run build` (`bin/build.sh`) produces `dist/vip-sso-<version>.zip`, version read from the plugin header: a clean `composer install --no-dev --optimize-autoloader` in a scratch copy (the working tree's own `vendor/` is never touched), with dev/CI-only paths stripped (`tests/`, `.github/`, `demo/`, `bin/`, `phpunit.xml.dist`, `.gitignore`) and `vendor/` already inside. Upload the zip through wp-admin's Plugins -> Add New -> Upload Plugin, or unzip it into `wp-content/plugins/` directly. `dist/` is gitignored; every run produces a fresh zip.
 
 ## Development
 
@@ -60,7 +60,7 @@ composer contract   # upstream hook contract check
 composer test:unit  # phpunit (fast, no infrastructure)
 composer test:e2e   # Playwright against a running stack (see tests/e2e/README.md)
 composer test       # both
-composer run build  # dist/vip-simple-saml-<version>.zip, ready to install without git or Composer
+composer run build  # dist/vip-sso-<version>.zip, ready to install without git or Composer
 ```
 
 CI runs lint, contract, and unit tests across PHP 8.2/8.3/8.4/8.5, the e2e suite on PHP 8.2 against a real Keycloak IdP and real WordPress instances, plus the upstream-main canary. See [docs/DESIGN.md](docs/DESIGN.md) for the full update-safety story and roadmap.

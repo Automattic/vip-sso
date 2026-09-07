@@ -31,11 +31,11 @@ If a user was previously granted `superadmin` via an IdP group, and a later logi
 
 ## What's solid (checked, not just assumed)
 
-- **Secrets:** `VIP_SAML_SP_KEY` never touches the database or logs; `class-cli.php`'s `wp vip-saml status` reports presence (`sp_cert_configured: yes/no`) never values. `src/telemetry.php` sends counts and booleans only, explicitly no SAML attributes.
+- **Secrets:** `VIP_SAML_SP_KEY` never touches the database or logs; `class-cli.php`'s `wp vip-sso status` reports presence (`sp_cert_configured: yes/no`) never values. `src/telemetry.php` sends counts and booleans only, explicitly no SAML attributes.
 - **CSRF:** the non-network settings screen rides core's Settings API nonce; the network screen explicitly calls `check_admin_referer( 'siteoptions' )`.
 - **Role escalation via the UI:** `sanitize_settings()` validates every submitted role against `array_keys( get_editable_roles_safe() )` - `get_editable_roles()` never returns the `superadmin` pseudo-role, so the point-and-click table structurally cannot be used to self-grant superadmin. Only the JSON/env/GOOP-config path can reach the multisite `network`/`sites` syntax that includes it - and that path is ops-controlled, not end-user-writable.
 - **Trust boundary on `$attributes`:** every place `$attributes` (SAML attributes) flows into role/user decisions, it arrives after `process_response()`'s `$saml->isAuthenticated()` check has already passed - i.e., after php-saml's signature verification. Role mapping trusts the configured IdP, which is the correct trust boundary for an SSO plugin, not a gap.
-- **Kill switch cannot be shadowed:** confirmed `VIP_SAML_KILL_SWITCH` is excluded from `config_key_map()`, so the new `VIP_SIMPLE_SAML_CONFIG` single-constant delivery path (added this session) cannot accidentally override it. Traced the full `env()` call path to verify this, not just read the comment claiming it.
+- **Kill switch cannot be shadowed:** confirmed `VIP_SAML_KILL_SWITCH` is excluded from `config_key_map()`, so the new `VIP_SSO_CONFIG` single-constant delivery path (added this session) cannot accidentally override it. Traced the full `env()` call path to verify this, not just read the comment claiming it.
 - **XSS:** every admin-screen output uses `esc_html`/`esc_attr`/`esc_url`; the one inline `<script>` block (`field_role_map()`'s add/remove-row JS) interpolates no server data into the script body.
 
 ## What this review did not cover

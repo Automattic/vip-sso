@@ -1,13 +1,13 @@
 <?php
 /**
- * WP-CLI diagnostics: `wp vip-saml status`.
+ * WP-CLI diagnostics: `wp vip-sso status`.
  *
  * Prints configuration state without ever printing secrets. Useful over
  * `vip cli` when a customer says "SSO is broken" and you need to know in
  * thirty seconds whether it is config, certs, or the IdP.
  */
 
-namespace WPVIP\SimpleSaml;
+namespace WPVIP\SSO;
 
 use WP_CLI;
 
@@ -18,7 +18,7 @@ class CLI {
 	 *
 	 * ## EXAMPLES
 	 *
-	 *     wp vip-saml status
+	 *     wp vip-sso status
 	 *
 	 * @subcommand status
 	 */

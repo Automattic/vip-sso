@@ -21,11 +21,11 @@
  * Precedence, highest first: kill switch > env/constants > admin UI.
  */
 
-namespace WPVIP\SimpleSaml\Config;
+namespace WPVIP\SSO\Config;
 
-use function WPVIP\SimpleSaml\env;
-use function WPVIP\SimpleSaml\env_bool;
-use function WPVIP\SimpleSaml\normalize_pem;
+use function WPVIP\SSO\env;
+use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\normalize_pem;
 
 /**
  * Filter callback for `wpsimplesaml_idp_metadata_xml_path` (priority 10).

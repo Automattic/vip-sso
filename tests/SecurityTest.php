@@ -2,24 +2,24 @@
 
 use PHPUnit\Framework\TestCase;
 
-use function WPVIP\SimpleSaml\Security\allowed_hosts;
-use function WPVIP\SimpleSaml\Security\force_sso;
-use function WPVIP\SimpleSaml\Security\is_fresh_login;
-use function WPVIP\SimpleSaml\Security\is_replayed_assertion;
-use function WPVIP\SimpleSaml\Security\reject_replayed_assertion;
-use function WPVIP\SimpleSaml\Security\note_saml_authentication;
-use function WPVIP\SimpleSaml\Security\attach_saml_session_flag;
-use function WPVIP\SimpleSaml\Security\is_saml_session;
-use function WPVIP\SimpleSaml\Security\custom_sso_for_platform_2fa;
-use function WPVIP\SimpleSaml\Security\idp_logout_url;
-use function WPVIP\SimpleSaml\Security\remember_saml_session_for_logout;
-use function WPVIP\SimpleSaml\Security\end_sessions_named_in;
-use function WPVIP\SimpleSaml\Security\index_name_id;
-use function WPVIP\SimpleSaml\Security\find_user_by_name_id;
-use function WPVIP\SimpleSaml\Security\name_id_hash;
-use function WPVIP\SimpleSaml\Security\process_soap_logout;
-use function WPVIP\SimpleSaml\Security\extract_soap_body_xml;
-use function WPVIP\SimpleSaml\Security\soap_envelope;
+use function WPVIP\SSO\Security\allowed_hosts;
+use function WPVIP\SSO\Security\force_sso;
+use function WPVIP\SSO\Security\is_fresh_login;
+use function WPVIP\SSO\Security\is_replayed_assertion;
+use function WPVIP\SSO\Security\reject_replayed_assertion;
+use function WPVIP\SSO\Security\note_saml_authentication;
+use function WPVIP\SSO\Security\attach_saml_session_flag;
+use function WPVIP\SSO\Security\is_saml_session;
+use function WPVIP\SSO\Security\custom_sso_for_platform_2fa;
+use function WPVIP\SSO\Security\idp_logout_url;
+use function WPVIP\SSO\Security\remember_saml_session_for_logout;
+use function WPVIP\SSO\Security\end_sessions_named_in;
+use function WPVIP\SSO\Security\index_name_id;
+use function WPVIP\SSO\Security\find_user_by_name_id;
+use function WPVIP\SSO\Security\name_id_hash;
+use function WPVIP\SSO\Security\process_soap_logout;
+use function WPVIP\SSO\Security\extract_soap_body_xml;
+use function WPVIP\SSO\Security\soap_envelope;
 
 class SecurityTest extends TestCase {
 

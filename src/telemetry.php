@@ -11,9 +11,9 @@
  * healthy", not user surveillance; PubSec customers read these lists.
  */
 
-namespace WPVIP\SimpleSaml\Telemetry;
+namespace WPVIP\SSO\Telemetry;
 
-use function WPVIP\SimpleSaml\env_bool;
+use function WPVIP\SSO\env_bool;
 
 const EVENT_PREFIX = 'vip_simple_saml_';
 
@@ -40,7 +40,7 @@ function telemetry() {
 
 	if ( ! $instance ) {
 		$instance = new \Automattic\VIP\Telemetry\Telemetry( EVENT_PREFIX, [
-			'plugin_version' => \WPVIP\SimpleSaml\VERSION,
+			'plugin_version' => \WPVIP\SSO\VERSION,
 		] );
 	}
 
@@ -100,7 +100,7 @@ function record_as_user( $user_id, $event, array $props ) {
  * @param int    $user_id          Unused, never sent.
  */
 function track_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
-	if ( ! \WPVIP\SimpleSaml\Security\is_fresh_login( $user_id ) ) {
+	if ( ! \WPVIP\SSO\Security\is_fresh_login( $user_id ) ) {
 		return;
 	}
 

@@ -1,5 +1,5 @@
 {
-    "name": "wpvip/vip-simple-saml",
+    "name": "wpvip/vip-sso",
     "description": "WordPress VIP integration layer for humanmade/wp-simple-saml. Upstream is vendored, pinned, and never modified.",
     "version": "0.1.0",
     "type": "wordpress-plugin",
@@ -36,7 +36,7 @@
         }
     },
     "scripts": {
-        "lint": "find src vip-simple-saml.php bin -name '*.php' -print0 | xargs -0 -n1 php -l",
+        "lint": "find src vip-sso.php bin -name '*.php' -print0 | xargs -0 -n1 php -l",
         "contract": "php bin/check-upstream-contract.php",
         "test:unit": "phpunit",
         "test:e2e": "tests/e2e/node_modules/.bin/playwright test --config=tests/e2e/playwright.config.js",

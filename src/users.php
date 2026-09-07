@@ -17,12 +17,12 @@
  * src/ is explicitly sanctioned when an existing hook makes one possible.
  */
 
-namespace WPVIP\SimpleSaml\Users;
+namespace WPVIP\SSO\Users;
 
-use function WPVIP\SimpleSaml\env;
-use function WPVIP\SimpleSaml\env_bool;
-use function WPVIP\SimpleSaml\env_json;
-use function WPVIP\SimpleSaml\setting;
+use function WPVIP\SSO\env;
+use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\env_json;
+use function WPVIP\SSO\setting;
 
 /**
  * Effective role map: env JSON wins, else the settings-screen table.
@@ -306,7 +306,7 @@ function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes 
 	}
 
 	revoke_super_admin( $user->ID );
-	error_log( sprintf( 'vip-simple-saml audit {"event":"superadmin_revoked","user_id":%d,"reason":"group attribute present, nothing mapped"}', $user->ID ) );
+	error_log( sprintf( 'vip-sso audit {"event":"superadmin_revoked","user_id":%d,"reason":"group attribute present, nothing mapped"}', $user->ID ) );
 }
 
 /**
@@ -326,7 +326,7 @@ function role_list( $value ) {
 	}
 
 	if ( ! is_array( $value ) ) {
-		error_log( 'vip-simple-saml: role map value is neither a role slug nor a list of them; ignoring.' );
+		error_log( 'vip-sso: role map value is neither a role slug nor a list of them; ignoring.' );
 		return [];
 	}
 
@@ -336,7 +336,7 @@ function role_list( $value ) {
 		if ( is_string( $role ) && '' !== trim( $role ) ) {
 			$clean[] = trim( $role );
 		} else {
-			error_log( 'vip-simple-saml: non-string entry in role map value; ignoring that entry.' );
+			error_log( 'vip-sso: non-string entry in role map value; ignoring that entry.' );
 		}
 	}
 
@@ -368,7 +368,7 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 	}
 
 	if ( isset( $network_roles['sites'] ) && ! is_array( $network_roles['sites'] ) ) {
-		error_log( 'vip-simple-saml: role map "sites" value is not a site_id => roles map; ignoring.' );
+		error_log( 'vip-sso: role map "sites" value is not a site_id => roles map; ignoring.' );
 		unset( $network_roles['sites'] );
 	}
 

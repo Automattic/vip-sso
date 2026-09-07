@@ -2,8 +2,8 @@
 
 use PHPUnit\Framework\TestCase;
 
-use function WPVIP\SimpleSaml\Telemetry\track_login;
-use function WPVIP\SimpleSaml\Telemetry\track_user_provisioned;
+use function WPVIP\SSO\Telemetry\track_login;
+use function WPVIP\SSO\Telemetry\track_user_provisioned;
 
 class TelemetryTest extends TestCase {
 

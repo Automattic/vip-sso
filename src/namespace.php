@@ -14,13 +14,13 @@
  * Precedence everywhere: kill switch > env vars / constants > admin UI.
  */
 
-namespace WPVIP\SimpleSaml;
+namespace WPVIP\SSO;
 
 const OPTION_NAME = 'vip_simple_saml_settings';
 
 /**
  * Map of individual override constants to their key in the single
- * VIP_SIMPLE_SAML_CONFIG array (a plain PHP assoc array, present before this
+ * VIP_SSO_CONFIG array (a plain PHP assoc array, present before this
  * plugin loads when set; keys mirror integration.json's config.keys).
  * Deliberately excludes VIP_SAML_KILL_SWITCH: it must stay independently
  * flippable via env var even when delivered config is itself broken.
@@ -57,7 +57,7 @@ function config_key_map() {
 }
 
 /**
- * Look up a value from VIP_SIMPLE_SAML_CONFIG for a given override constant name.
+ * Look up a value from VIP_SSO_CONFIG for a given override constant name.
  * Missing or malformed config (not defined, not an array, key absent)
  * returns null rather than fataling, so a broken IC config degrades to the
  * next precedence layer instead of breaking the site.
@@ -66,7 +66,7 @@ function config_key_map() {
  * @return mixed|null
  */
 function config_value( $name ) {
-	if ( ! defined( 'VIP_SIMPLE_SAML_CONFIG' ) ) {
+	if ( ! defined( 'VIP_SSO_CONFIG' ) ) {
 		return null;
 	}
 
@@ -76,7 +76,7 @@ function config_value( $name ) {
 		return null;
 	}
 
-	$config = constant( 'VIP_SIMPLE_SAML_CONFIG' );
+	$config = constant( 'VIP_SSO_CONFIG' );
 
 	if ( ! is_array( $config ) || ! array_key_exists( $map[ $name ], $config ) ) {
 		return null;
@@ -193,7 +193,7 @@ function no_cache_sso_endpoint() {
 }
 
 /**
- * Read a config value. Precedence: VIP_SIMPLE_SAML_CONFIG (delivered) > the
+ * Read a config value. Precedence: VIP_SSO_CONFIG (delivered) > the
  * individual override constant (vip-config.php) > environment variable
  * (VIP dashboard managed) > default. Matches integration.json's documented
  * precedence, now actually implemented rather than aspirational.
@@ -263,7 +263,7 @@ function env_json( $name ) {
 	$decoded = json_decode( (string) $raw, true );
 
 	if ( ! is_array( $decoded ) ) {
-		error_log( sprintf( 'vip-simple-saml: %s is not valid JSON, ignoring.', $name ) );
+		error_log( sprintf( 'vip-sso: %s is not valid JSON, ignoring.', $name ) );
 		return [];
 	}
 

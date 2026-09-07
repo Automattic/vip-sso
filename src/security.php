@@ -16,11 +16,11 @@
  * sector customers does not get a secret side door. See docs/DESIGN.md.
  */
 
-namespace WPVIP\SimpleSaml\Security;
+namespace WPVIP\SSO\Security;
 
-use function WPVIP\SimpleSaml\env;
-use function WPVIP\SimpleSaml\env_bool;
-use function WPVIP\SimpleSaml\setting;
+use function WPVIP\SSO\env;
+use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\setting;
 
 /**
  * Filter callback for `wpsimplesaml_force`. Upstream's UI (SSO Status =
@@ -140,7 +140,7 @@ function reject_replayed_assertion( $user, $email = '', $attributes = [], $name_
 	if ( is_replayed_assertion( $id, $expires ) ) {
 		log_event( 'assertion_replayed', [ 'assertion' => substr( md5( $id ), 0, 12 ) ] );
 		wp_die(
-			esc_html__( 'This sign-in response has already been used. Start the login again.', 'vip-simple-saml' ),
+			esc_html__( 'This sign-in response has already been used. Start the login again.', 'vip-sso' ),
 			'',
 			[ 'response' => 403 ]
 		);
@@ -367,7 +367,7 @@ function action_sls() {
 	$auth = saml_auth();
 
 	if ( ! $auth ) {
-		wp_die( esc_html__( 'Single sign-on is not configured.', 'vip-simple-saml' ), '', [ 'response' => 503 ] );
+		wp_die( esc_html__( 'Single sign-on is not configured.', 'vip-sso' ), '', [ 'response' => 503 ] );
 	}
 
 	$raw_body = file_get_contents( 'php://input' );
@@ -391,11 +391,11 @@ function action_sls_redirect( $auth ) {
 	// phpcs:disable WordPress.Security.NonceVerification.Recommended -- SAML messages are authenticated by their XML signature, not a nonce.
 	if ( isset( $_GET['SAMLRequest'] ) && empty( $_GET['Signature'] ) ) {
 		log_event( 'slo_request_rejected', [ 'reason' => 'unsigned' ] );
-		wp_die( esc_html__( 'Logout requests must be signed.', 'vip-simple-saml' ), '', [ 'response' => 400 ] );
+		wp_die( esc_html__( 'Logout requests must be signed.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
 	if ( ! isset( $_GET['SAMLRequest'] ) && ! isset( $_GET['SAMLResponse'] ) ) {
-		wp_die( esc_html__( 'No logout message received.', 'vip-simple-saml' ), '', [ 'response' => 400 ] );
+		wp_die( esc_html__( 'No logout message received.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 	// phpcs:enable
 
@@ -405,12 +405,12 @@ function action_sls_redirect( $auth ) {
 		}, true );
 	} catch ( \Throwable $e ) {
 		log_event( 'slo_rejected', [ 'error' => $e->getMessage() ] );
-		wp_die( esc_html__( 'Could not process the logout message.', 'vip-simple-saml' ), '', [ 'response' => 400 ] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
 	if ( $auth->getErrors() ) {
 		log_event( 'slo_rejected', [ 'errors' => implode( ',', $auth->getErrors() ) ] );
-		wp_die( esc_html( $auth->getLastErrorReason() ?: __( 'Invalid logout message.', 'vip-simple-saml' ) ), '', [ 'response' => 400 ] );
+		wp_die( esc_html( $auth->getLastErrorReason() ?: __( 'Invalid logout message.', 'vip-sso' ) ), '', [ 'response' => 400 ] );
 	}
 
 	if ( $response_url ) {
@@ -845,5 +845,5 @@ function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
  * @param array  $data  Scalar context values only.
  */
 function log_event( $event, array $data ) {
-	error_log( 'vip-simple-saml audit ' . wp_json_encode( array_merge( [ 'event' => $event ], $data ) ) );
+	error_log( 'vip-sso audit ' . wp_json_encode( array_merge( [ 'event' => $event ], $data ) ) );
 }

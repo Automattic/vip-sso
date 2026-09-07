@@ -8,7 +8,7 @@
     {
       "id": "01-problem",
       "caption": "Why this exists",
-      "narration": "A real security incident on WordPress VIP started with an unpatched third-party SAML plugin as the entry point for an admin bypass. VIP Simple SAML exists so that doesn't happen again: a hardened, VIP-native layer wrapped around Human Made's actively maintained, vetted upstream SSO plugin, never forked, always current.",
+      "narration": "A real security incident on WordPress VIP started with an unpatched third-party SAML plugin as the entry point for an admin bypass. VIP SSO exists so that doesn't happen again: a hardened, VIP-native layer wrapped around Human Made's actively maintained, vetted upstream SSO plugin, never forked, always current.",
       "steps": [
         { "goto": "/wp-login.php" },
         { "waitFor": "#loginform" },

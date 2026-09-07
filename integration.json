@@ -1,14 +1,14 @@
 {
     "$comment": "Handoff manifest per the Integration Authoring Specification PRD (Feature 3, v1 spec in progress at vipproductp2 2026-06-23). Field names track the PRD's intent and will be aligned to the final schema when Patisserie publishes it; the validate checker does not exist yet.",
     "manifest_version": "0.1",
-    "slug": "vip-simple-saml",
-    "name": "VIP Simple SAML",
+    "slug": "vip-sso",
+    "name": "VIP SSO",
     "description": "SAML 2.0 single sign-on for wp-admin. Wraps humanmade/wp-simple-saml with point-and-click configuration, role mapping, and platform-managed config.",
     "version": "0.1.0",
     "tier": "first-party",
-    "entry_file": "vip-simple-saml.php",
-    "detection_constant": "VIP_SIMPLE_SAML_LOADED",
-    "platform_class": "platform/class-vip-simple-saml-integration.php",
+    "entry_file": "vip-sso.php",
+    "detection_constant": "VIP_SSO_LOADED",
+    "platform_class": "platform/class-vip-sso-integration.php",
     "upstream": {
         "package": "humanmade/wp-simple-saml",
         "pinned_version": "0.5.5",
@@ -17,8 +17,8 @@
     },
     "config": {
         "declared_source": "PHP constants (VIP_SAML_*). Precedence inside the plugin: kill switch > constants (IC-defined via configure()) > environment variables > settings screens > defaults.",
-        "config_constant": "VIP_SIMPLE_SAML_CONFIG",
-        "config_constant_note": "Single-constant delivery per the IC SDK v1 config convention. Additive on top of the per-key constants the platform class already defines via configure() (see platform/class-vip-simple-saml-integration.php) - both work; VIP_SIMPLE_SAML_CONFIG simply takes precedence when present. See docs/CONFIGURATION.md.",
+        "config_constant": "VIP_SSO_CONFIG",
+        "config_constant_note": "Single-constant delivery per the IC SDK v1 config convention. Additive on top of the per-key constants the platform class already defines via configure() (see platform/class-vip-sso-integration.php) - both work; VIP_SSO_CONFIG simply takes precedence when present. See docs/CONFIGURATION.md.",
         "scopes": [ "environment", "network_site" ],
         "keys": [
             { "key": "idp_metadata_xml_path", "constant": "VIP_SAML_IDP_METADATA_XML_PATH", "type": "string", "secret": false, "description": "Path to IdP metadata XML" },
@@ -61,7 +61,7 @@
         "pii": "none; no SAML attributes, emails, or identifiers are recorded"
     },
     "abilities": [
-        { "name": "vip-simple-saml/status", "access": "read-only", "permission": "manage_options", "secrets": false }
+        { "name": "vip-sso/status", "access": "read-only", "permission": "manage_options", "secrets": false }
     ],
     "endpoints": [
         { "path": "/sso/login/", "purpose": "initiate SSO" },
@@ -70,6 +70,6 @@
         { "path": "/sso/sls", "purpose": "single logout service (IdP-initiated LogoutRequests, LogoutResponses); HTTP-Redirect (browser front channel) and SOAP (server-to-server back channel), signed only" }
     ],
     "admin_ui": "Settings > General (or Network Settings): upstream SSO Configuration section plus VIP SSO section; IC/env-managed values render locked",
-    "wp_cli": [ "wp vip-saml status" ],
+    "wp_cli": [ "wp vip-sso status" ],
     "documentation": [ "docs/INSTALL.md", "docs/CONFIGURATION.md", "docs/USER-GUIDE.md", "docs/DESIGN.md" ]
 }

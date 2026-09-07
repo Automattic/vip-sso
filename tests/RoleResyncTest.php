@@ -2,8 +2,8 @@
 
 use PHPUnit\Framework\TestCase;
 
-use function WPVIP\SimpleSaml\Users\reapply_roles_on_login;
-use function WPVIP\SimpleSaml\Users\on_user_created;
+use function WPVIP\SSO\Users\reapply_roles_on_login;
+use function WPVIP\SSO\Users\on_user_created;
 
 /**
  * Tests for the self-contained role re-sync shim (src/users.php). This is

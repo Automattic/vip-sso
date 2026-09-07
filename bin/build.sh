@@ -3,7 +3,7 @@
 # doesn't want to touch git or Composer can get a working copy: a clean
 # `composer install --no-dev --optimize-autoloader` into a scratch copy
 # (the working tree's own vendor/ is never touched), dev/CI-only files
-# stripped, zipped as dist/vip-simple-saml-<version>.zip.
+# stripped, zipped as dist/vip-sso-<version>.zip.
 #
 # Run: composer run build   (or: bash bin/build.sh)
 set -euo pipefail
@@ -13,13 +13,13 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT"
 
 echo "--- checking plugin header and composer.json agree on version ---"
-PLUGIN_VERSION=$(sed -n 's/^ \* Version: *//p' vip-simple-saml.php | tr -d '[:space:]')
+PLUGIN_VERSION=$(sed -n 's/^ \* Version: *//p' vip-sso.php | tr -d '[:space:]')
 COMPOSER_VERSION=$(php -r '
 	$c = json_decode( file_get_contents( "composer.json" ), true );
 	echo $c["version"] ?? "";
 ')
 if [ -z "$PLUGIN_VERSION" ]; then
-	echo "could not read a Version: line from vip-simple-saml.php" >&2
+	echo "could not read a Version: line from vip-sso.php" >&2
 	exit 1
 fi
 if [ -z "$COMPOSER_VERSION" ]; then
@@ -27,13 +27,13 @@ if [ -z "$COMPOSER_VERSION" ]; then
 	exit 1
 fi
 if [ "$PLUGIN_VERSION" != "$COMPOSER_VERSION" ]; then
-	echo "version mismatch: vip-simple-saml.php says ${PLUGIN_VERSION}, composer.json says ${COMPOSER_VERSION}" >&2
+	echo "version mismatch: vip-sso.php says ${PLUGIN_VERSION}, composer.json says ${COMPOSER_VERSION}" >&2
 	echo "bump both together before building." >&2
 	exit 1
 fi
 echo "version ${PLUGIN_VERSION} (plugin header and composer.json agree)"
 
-PKG_NAME="vip-simple-saml"
+PKG_NAME="vip-sso"
 DIST_DIR="$ROOT/dist"
 ZIP_NAME="${PKG_NAME}-${PLUGIN_VERSION}.zip"
 SCRATCH=$(mktemp -d)

@@ -2,8 +2,8 @@
 
 use PHPUnit\Framework\TestCase;
 
-use function WPVIP\SimpleSaml\env;
-use function WPVIP\SimpleSaml\config_key_map;
+use function WPVIP\SSO\env;
+use function WPVIP\SSO\config_key_map;
 
 /**
  * Tests for the Integrations Center contract. The platform-side integration
@@ -41,8 +41,8 @@ class IntegrationContractTest extends TestCase {
 			$this->assertArrayHasKey( $field, $manifest );
 		}
 
-		$this->assertSame( 'vip-simple-saml', $manifest['slug'] );
-		$this->assertSame( 'VIP_SIMPLE_SAML_LOADED', $manifest['detection_constant'] );
+		$this->assertSame( 'vip-sso', $manifest['slug'] );
+		$this->assertSame( 'VIP_SSO_LOADED', $manifest['detection_constant'] );
 	}
 
 	/**
@@ -57,7 +57,7 @@ class IntegrationContractTest extends TestCase {
 		foreach ( glob( dirname( __DIR__ ) . '/src/*.php' ) as $file ) {
 			$src .= file_get_contents( $file );
 		}
-		$platform = (string) file_get_contents( dirname( __DIR__ ) . '/platform/class-vip-simple-saml-integration.php' );
+		$platform = (string) file_get_contents( dirname( __DIR__ ) . '/platform/class-vip-sso-integration.php' );
 
 		foreach ( $manifest['config']['keys'] as $entry ) {
 			if ( null === $entry['constant'] ) {
@@ -83,14 +83,14 @@ class IntegrationContractTest extends TestCase {
 	}
 
 	public function test_entry_file_defines_detection_constant(): void {
-		$entry = (string) file_get_contents( dirname( __DIR__ ) . '/vip-simple-saml.php' );
+		$entry = (string) file_get_contents( dirname( __DIR__ ) . '/vip-sso.php' );
 
-		$this->assertStringContainsString( "define( 'VIP_SIMPLE_SAML_LOADED', true )", $entry );
+		$this->assertStringContainsString( "define( 'VIP_SSO_LOADED', true )", $entry );
 	}
 	/**
 	 * config_key_map() is the fourth copy of the key list (manifest, platform
 	 * class, src/ references, and this map). A key added to the manifest but
-	 * not here is silently undeliverable through VIP_SIMPLE_SAML_CONFIG.
+	 * not here is silently undeliverable through VIP_SSO_CONFIG.
 	 */
 	public function test_config_key_map_matches_manifest(): void {
 		$manifest = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/integration.json' ), true );

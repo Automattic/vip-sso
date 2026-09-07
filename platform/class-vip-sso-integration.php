@@ -8,7 +8,7 @@
  * go-live handoff (Integration Authoring Specification, Feature 2/3) is a
  * copy, not a design exercise. It follows the SafePublishIntegration
  * pattern: configure() translates GOOP-delivered config
- * (vip_integration_vip-simple-saml_config_* metas -> ConfigMap ->
+ * (vip_integration_vip-sso_config_* metas -> ConfigMap ->
  * get_env_config()/get_network_site_config()) into the plugin's declared
  * configuration surface, the VIP_SAML_* constants. The plugin's own config
  * resolution checks constants first, so IC-delivered config is
@@ -25,11 +25,11 @@
 namespace Automattic\VIP\Integrations;
 
 /**
- * Loads the VIP Simple SAML integration.
+ * Loads the VIP SSO integration.
  *
  * @private
  */
-class VipSimpleSamlIntegration extends Integration {
+class VipSsoIntegration extends Integration {
 	/**
 	 * The version to load, defaults to the latest available.
 	 *
@@ -79,7 +79,7 @@ class VipSimpleSamlIntegration extends Integration {
 	];
 
 	public function is_loaded(): bool {
-		return defined( 'VIP_SIMPLE_SAML_LOADED' );
+		return defined( 'VIP_SSO_LOADED' );
 	}
 
 	public function configure(): void {
@@ -108,7 +108,7 @@ class VipSimpleSamlIntegration extends Integration {
 			}
 
 			$selected_version_folder = $this->get_selected_version_folder( $versions );
-			$load_path               = WPVIP_MU_PLUGIN_DIR . '/vip-integrations/' . $selected_version_folder . '/vip-simple-saml.php';
+			$load_path               = WPVIP_MU_PLUGIN_DIR . '/vip-integrations/' . $selected_version_folder . '/vip-sso.php';
 
 			if ( file_exists( $load_path ) ) {
 				require_once $load_path;
@@ -124,7 +124,7 @@ class VipSimpleSamlIntegration extends Integration {
 	 * @return array<string,string>
 	 */
 	public function get_versions(): array {
-		return get_available_versions( WPVIP_MU_PLUGIN_DIR . '/vip-integrations/', 'vip-simple-saml', 'vip-simple-saml.php' );
+		return get_available_versions( WPVIP_MU_PLUGIN_DIR . '/vip-integrations/', 'vip-sso', 'vip-sso.php' );
 	}
 
 	/**

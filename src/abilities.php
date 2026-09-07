@@ -5,17 +5,17 @@
  * The IC strategy makes MCP / Abilities API exposure a P0 requirement for
  * first-party integrations; VIP's MCP layer surfaces registered abilities to
  * agents automatically. This registers a single read-only, secret-free
- * status ability, the agent-facing twin of `wp vip-saml status`.
+ * status ability, the agent-facing twin of `wp vip-sso status`.
  *
  * Deliberately NOT exposed: any mutation (enable/disable/force SSO) and any
  * secret material. An agent that can flip authentication settings is the
  * security incident this repo exists to prevent, with extra steps.
  */
 
-namespace WPVIP\SimpleSaml\Abilities;
+namespace WPVIP\SSO\Abilities;
 
-use function WPVIP\SimpleSaml\env;
-use function WPVIP\SimpleSaml\env_bool;
+use function WPVIP\SSO\env;
+use function WPVIP\SSO\env_bool;
 
 /**
  * Hook ability registration. Called from bootstrap; no-ops when the
@@ -37,9 +37,9 @@ function register_category() {
 		return;
 	}
 
-	wp_register_ability_category( 'vip-simple-saml', [
-		'label'       => __( 'VIP Simple SAML', 'vip-simple-saml' ),
-		'description' => __( 'SAML single sign-on diagnostics.', 'vip-simple-saml' ),
+	wp_register_ability_category( 'vip-sso', [
+		'label'       => __( 'VIP SSO', 'vip-sso' ),
+		'description' => __( 'SAML single sign-on diagnostics.', 'vip-sso' ),
 	] );
 }
 
@@ -51,10 +51,10 @@ function register() {
 		return;
 	}
 
-	wp_register_ability( 'vip-simple-saml/status', [
-		'label'               => __( 'SAML SSO status', 'vip-simple-saml' ),
-		'category'            => 'vip-simple-saml',
-		'description'         => __( 'Reports the SAML single sign-on configuration state for this site: whether SSO is configured and valid, whether it is forced, which IdP is connected, and the SP endpoints. Contains no secrets.', 'vip-simple-saml' ),
+	wp_register_ability( 'vip-sso/status', [
+		'label'               => __( 'SAML SSO status', 'vip-sso' ),
+		'category'            => 'vip-sso',
+		'description'         => __( 'Reports the SAML single sign-on configuration state for this site: whether SSO is configured and valid, whether it is forced, which IdP is connected, and the SP endpoints. Contains no secrets.', 'vip-sso' ),
 		'input_schema'        => [
 			'type'       => 'object',
 			'properties' => new \stdClass(),

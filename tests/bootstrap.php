@@ -225,8 +225,8 @@ if ( ! function_exists( 'get_main_site_id' ) ) {
 	}
 }
 
-if ( ! defined( 'WPVIP\\SimpleSaml\\VERSION' ) ) {
-	define( 'WPVIP\\SimpleSaml\\VERSION', '0.1.0' ); // normally set by vip-simple-saml.php
+if ( ! defined( 'WPVIP\\SSO\\VERSION' ) ) {
+	define( 'WPVIP\\SSO\\VERSION', '0.1.0' ); // normally set by vip-sso.php
 }
 
 if ( ! defined( 'DAY_IN_SECONDS' ) ) {

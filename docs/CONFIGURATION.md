@@ -111,7 +111,7 @@ Anything not covered: the `vip_simple_saml_settings` PHP filter adjusts the fina
 When this integration is activated through the VIP Integrations Center rather than configured by hand, VIP can deliver every setting above at once as one PHP constant instead of many:
 
 ```
-VIP_SIMPLE_SAML_CONFIG
+VIP_SSO_CONFIG
 ```
 
 A plain associative array, keyed the same as the table above but lowercased and without the `VIP_SAML_` prefix (`force`, `idp_entity_id`, `role_map`, and so on - the full key list is in `integration.json`'s `config.keys`). It takes precedence over every individual `VIP_SAML_*` constant/env var, which in turn still take precedence over the settings screens. `VIP_SAML_KILL_SWITCH` is never part of it; the kill switch stays an independent env var so it is flippable even when this constant's value is itself the problem.
@@ -119,7 +119,7 @@ A plain associative array, keyed the same as the table above but lowercased and 
 **Valid, fully-configured example:**
 
 ```php
-define( 'VIP_SIMPLE_SAML_CONFIG', [
+define( 'VIP_SSO_CONFIG', [
 	'idp_entity_id' => 'https://idp.example.gov/metadata',
 	'idp_sso_url'   => 'https://idp.example.gov/sso',
 	'idp_cert'      => 'MIICtest...',
@@ -133,7 +133,7 @@ define( 'VIP_SIMPLE_SAML_CONFIG', [
 **Incomplete example (missing an IdP value):** the plugin does not fatal - it just falls through per-key to the next precedence layer (individual constant, then env var, then the settings screen), so a partially-delivered config degrades gracefully instead of breaking SSO entirely.
 
 ```php
-define( 'VIP_SIMPLE_SAML_CONFIG', [
+define( 'VIP_SSO_CONFIG', [
 	'idp_entity_id' => 'https://idp.example.gov/metadata',
 	// idp_sso_url and idp_cert intentionally absent: this org still manages
 	// them from the settings screen (or hasn't finished handoff yet).
@@ -144,8 +144,8 @@ define( 'VIP_SIMPLE_SAML_CONFIG', [
 ## Diagnostics
 
 - Settings screen: **SSO Config validation** row (upstream) and **Environment overrides** row (VIP SSO).
-- CLI: `vip cli @<app>.<env> -- wp vip-saml status` prints the effective state, valid or not, without exposing secrets.
-- Logins and user provisioning emit `vip-simple-saml audit` lines to VIP logs.
+- CLI: `vip cli @<app>.<env> -- wp vip-sso status` prints the effective state, valid or not, without exposing secrets.
+- Logins and user provisioning emit `vip-sso audit` lines to VIP logs.
 
 ## IdP certificate rotation
 

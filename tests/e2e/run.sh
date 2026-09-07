@@ -118,7 +118,7 @@ fi
 echo "IdP SSO URL: $IDP_SSO_URL"
 
 echo "--- generating the SP signing keypair for the signed-AuthnRequest scenario ---"
-openssl req -x509 -newkey rsa:2048 -keyout "$WORK/sp.key" -out "$WORK/sp.crt" -days 1 -nodes -subj "/CN=vip-simple-saml-e2e-sp" >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -keyout "$WORK/sp.key" -out "$WORK/sp.crt" -days 1 -nodes -subj "/CN=vip-sso-e2e-sp" >/dev/null 2>&1
 SP_CERT_BODY=$(grep -v CERTIFICATE "$WORK/sp.crt" | tr -d '\n')
 SP_KEY_BODY=$(grep -v "PRIVATE KEY" "$WORK/sp.key" | tr -d '\n')
 
@@ -237,16 +237,16 @@ wpcli() {
 setup_single_site() {
 	local service=$1 port=$2
 	wait_for_wp "$port"
-	wpcli "$service" core install --url="http://localhost:${port}" --title="vip-simple-saml e2e" \
+	wpcli "$service" core install --url="http://localhost:${port}" --title="vip-sso e2e" \
 		--admin_user=e2e-admin --admin_password=e2e-admin-pass --admin_email=e2e-admin@example.test --skip-email
 	wpcli "$service" rewrite structure '/%postname%/'
 	wpcli "$service" rewrite flush --hard
-	wpcli "$service" plugin activate vip-simple-saml
+	wpcli "$service" plugin activate vip-sso
 }
 
 setup_multisite() {
 	wait_for_wp 8094
-	wpcli cli-multisite core install --url="http://localhost:8094" --title="vip-simple-saml e2e" \
+	wpcli cli-multisite core install --url="http://localhost:8094" --title="vip-sso e2e" \
 		--admin_user=e2e-admin --admin_password=e2e-admin-pass --admin_email=e2e-admin@example.test --skip-email
 	if ! wpcli cli-multisite core is-installed --network 2>/dev/null; then
 		# multisite-convert creates the network tables but cannot patch this
@@ -254,7 +254,7 @@ setup_multisite() {
 		# injects WORDPRESS_CONFIG_EXTRA via eval), so the constants go in by
 		# sed (as root: the cli user cannot write /var/www/html) and Apache
 		# restarts to pick them up.
-		wpcli cli-multisite core multisite-convert --subdomains --title="vip-simple-saml e2e network"
+		wpcli cli-multisite core multisite-convert --subdomains --title="vip-sso e2e network"
 		docker compose exec -T -u root cli-multisite sed -i \
 			"s|require_once ABSPATH . 'wp-settings.php';|define( 'MULTISITE', true );\ndefine( 'SUBDOMAIN_INSTALL', true );\n\$base = '/';\ndefine( 'DOMAIN_CURRENT_SITE', 'localhost:8094' );\ndefine( 'PATH_CURRENT_SITE', '/' );\ndefine( 'SITE_ID_CURRENT_SITE', 1 );\ndefine( 'BLOG_ID_CURRENT_SITE', 1 );\nrequire_once ABSPATH . 'wp-settings.php';|" \
 			/var/www/html/wp-config.php
@@ -262,7 +262,7 @@ setup_multisite() {
 		wait_for_wp 8094
 	fi
 	wpcli cli-multisite rewrite flush --hard
-	wpcli cli-multisite plugin activate vip-simple-saml --network
+	wpcli cli-multisite plugin activate vip-sso --network
 	if ! wpcli cli-multisite site list --field=domain | grep -q '^sub\.localhost'; then
 		wpcli cli-multisite site create --slug=sub --title="e2e subsite"
 	fi

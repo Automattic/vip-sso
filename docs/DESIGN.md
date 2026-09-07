@@ -1,4 +1,4 @@
-# Design: VIP Simple SAML
+# Design: VIP SSO
 
 ## Problem
 
@@ -9,13 +9,13 @@ Native SAML SSO for wp-admin is a seven-year-old customer ask (P2s from 2019 and
 Wrap, do not fork. `humanmade/wp-simple-saml` is the de facto standard on VIP already (Capgemini migrated to it; it ships VIP-aware code like the `rri_flush_rules` call), it is GPL, actively maintained (0.5.5, Jan 2026), ships its own point-and-click admin UI, and every behavior we need is exposed through public filters.
 
 ```
-vip-simple-saml.php          entry: load vendor autoloader, upstream plugin, VIP layer
+vip-sso.php          entry: load vendor autoloader, upstream plugin, VIP layer
 src/namespace.php            bootstrap + env/setting helpers + network mode
 src/config.php               config pipeline (see below)
 src/security.php             force SSO, kill switch, allowed hosts, audit logging
 src/users.php                attribute mapping + role mapping (UI or env driven)
 src/admin.php                VIP SSO settings section (role map table, etc.)
-src/class-cli.php            wp vip-saml status diagnostics
+src/class-cli.php            wp vip-sso status diagnostics
 bin/check-upstream-contract.php   CI gate for upstream bumps
 vendor/humanmade/wp-simple-saml   pinned upstream, NEVER edited
 ```
@@ -52,10 +52,10 @@ The VIP layer attaches:
 
 This ships as a standalone WordPress plugin (`composer.json` type `wordpress-plugin`; install as a regular plugin or a client mu-plugin, per `docs/INSTALL.md`). It is not distributed through the Integrations Center. Two artifacts from an earlier IC-bound plan are kept because they still do useful work, and no more than that:
 
-- `integration.json` is the internal config-key reference (key -> constant -> type -> secret flag); `tests/IntegrationContractTest.php` asserts it, `src/`, and `platform/class-vip-simple-saml-integration.php` agree about every constant, so a key cannot drift between the three.
-- `VIP_SIMPLE_SAML_CONFIG` (`src/namespace.php`, `config_value()`) lets a host deliver every setting as one PHP array constant, ahead of per-key constants and env vars; empty values fall through. Harmless when unset.
+- `integration.json` is the internal config-key reference (key -> constant -> type -> secret flag); `tests/IntegrationContractTest.php` asserts it, `src/`, and `platform/class-vip-sso-integration.php` agree about every constant, so a key cannot drift between the three.
+- `VIP_SSO_CONFIG` (`src/namespace.php`, `config_value()`) lets a host deliver every setting as one PHP array constant, ahead of per-key constants and env vars; empty values fall through. Harmless when unset.
 
-`src/telemetry.php` uses the mu-plugins `Automattic\VIP\Telemetry\Telemetry` library when present (prefix `vip_simple_saml_`), guarded by `class_exists` so standalone deployments and unit tests no-op; two events, both PII-free (`login`, `user_provisioned`). `src/abilities.php` registers `vip-simple-saml/status` on core's `wp_abilities_api_init` (WP 6.9+): read-only, `manage_options`-gated, secret-free; deliberately no mutating abilities. `VIP_SAML_KILL_SWITCH` is never delivered through any config array or constant: it stays env-var-only so it is flippable when delivered config is itself the failure.
+`src/telemetry.php` uses the mu-plugins `Automattic\VIP\Telemetry\Telemetry` library when present (prefix `vip_simple_saml_`), guarded by `class_exists` so standalone deployments and unit tests no-op; two events, both PII-free (`login`, `user_provisioned`). `src/abilities.php` registers `vip-sso/status` on core's `wp_abilities_api_init` (WP 6.9+): read-only, `manage_options`-gated, secret-free; deliberately no mutating abilities. `VIP_SAML_KILL_SWITCH` is never delivered through any config array or constant: it stays env-var-only so it is flippable when delivered config is itself the failure.
 
 ## The update-safety contract
 

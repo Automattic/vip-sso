@@ -2,14 +2,14 @@
 
 use PHPUnit\Framework\TestCase;
 
-use function WPVIP\SimpleSaml\Config\finalize;
-use function WPVIP\SimpleSaml\Config\idp_metadata;
-use function WPVIP\SimpleSaml\Config\idp_metadata_xml;
-use function WPVIP\SimpleSaml\Config\idp_from_env;
-use function WPVIP\SimpleSaml\Config\build_idp_metadata_xml;
-use function WPVIP\SimpleSaml\Users\map_roles;
-use function WPVIP\SimpleSaml\Users\manage_roles;
-use function WPVIP\SimpleSaml\Security\force_sso;
+use function WPVIP\SSO\Config\finalize;
+use function WPVIP\SSO\Config\idp_metadata;
+use function WPVIP\SSO\Config\idp_metadata_xml;
+use function WPVIP\SSO\Config\idp_from_env;
+use function WPVIP\SSO\Config\build_idp_metadata_xml;
+use function WPVIP\SSO\Users\map_roles;
+use function WPVIP\SSO\Users\manage_roles;
+use function WPVIP\SSO\Security\force_sso;
 
 /**
  * Unit tests drive configuration through real environment variables and the
@@ -160,7 +160,7 @@ class ConfigTest extends TestCase {
 		add_filter( 'wpsimplesaml_config', function ( $ignored ) {
 			return new WP_Error( 'invalid-idp-metadata' );
 		}, 10 );
-		add_filter( 'wpsimplesaml_config', 'WPVIP\\SimpleSaml\\Config\\finalize', 20 );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
 
 		$config = apply_filters( 'wpsimplesaml_config', [] );
 

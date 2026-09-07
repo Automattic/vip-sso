@@ -1,6 +1,6 @@
 # Installation
 
-VIP Simple SAML installs once, by a developer, into the site's VIP repository. After that, all day-to-day configuration is point-and-click in wp-admin (see [CONFIGURATION.md](CONFIGURATION.md)).
+VIP SSO installs once, by a developer, into the site's VIP repository. After that, all day-to-day configuration is point-and-click in wp-admin (see [CONFIGURATION.md](CONFIGURATION.md)).
 
 ## Requirements
 
@@ -17,19 +17,19 @@ This is a standalone WordPress plugin (`composer.json` type `wordpress-plugin`).
 
 ```bash
 cd plugins
-git clone https://github.com/<org>/vip-simple-saml.git vip-simple-saml
-cd vip-simple-saml
+git clone https://github.com/<org>/vip-sso.git vip-sso
+cd vip-sso
 composer install --no-dev
 ```
 
-Then activate it (network-activate on multisite) from wp-admin or `wp plugin activate vip-simple-saml`.
+Then activate it (network-activate on multisite) from wp-admin or `wp plugin activate vip-sso`.
 
 **As a client mu-plugin** (always-on, no activation step):
 
 ```bash
 cd client-mu-plugins
-git clone https://github.com/<org>/vip-simple-saml.git vip-simple-saml
-cd vip-simple-saml
+git clone https://github.com/<org>/vip-sso.git vip-sso
+cd vip-sso
 composer install --no-dev
 ```
 
@@ -37,11 +37,11 @@ composer install --no-dev
 
 ## 2. Create the loader (mu-plugin path only)
 
-VIP loads PHP files at the top level of `client-mu-plugins/` only, so add a loader file at `client-mu-plugins/000-vip-simple-saml.php`:
+VIP loads PHP files at the top level of `client-mu-plugins/` only, so add a loader file at `client-mu-plugins/000-vip-sso.php`:
 
 ```php
 <?php
-require_once __DIR__ . '/vip-simple-saml/vip-simple-saml.php';
+require_once __DIR__ . '/vip-sso/vip-sso.php';
 ```
 
 The `000-` prefix loads it early relative to other client mu-plugins. Do not also install wp-simple-saml as a regular plugin; the package vendors its own copy.
@@ -51,18 +51,18 @@ The `000-` prefix loads it early relative to other client mu-plugins. Do not als
 VIP deploys what is committed to the branch. Choose one:
 
 - **Commit vendor (simplest).** On the deploy branch, remove `/vendor/` from this package's `.gitignore` and commit the result of `composer install --no-dev`.
-- **Build step.** If the repo uses a CI build to produce the deployed branch, add `composer install --no-dev --working-dir=client-mu-plugins/vip-simple-saml` to it.
+- **Build step.** If the repo uses a CI build to produce the deployed branch, add `composer install --no-dev --working-dir=client-mu-plugins/vip-sso` to it.
 
 ## 4. Deploy and verify
 
 Deploy to a non-production environment first. Then verify the endpoints respond:
 
 ```bash
-vip cli @<app>.<env> -- wp vip-saml status
+vip cli @<app>.<env> -- wp vip-sso status
 curl -s https://<site>/sso/metadata/ | head -5
 ```
 
-`wp vip-saml status` should show `config_present: no` at this point; that is expected before configuration. The metadata URL returning XML (or a config warning) confirms the SSO endpoint is routed.
+`wp vip-sso status` should show `config_present: no` at this point; that is expected before configuration. The metadata URL returning XML (or a config warning) confirms the SSO endpoint is routed.
 
 If `/sso/metadata/` returns a 404, rewrite rules have not flushed. Run:
 
@@ -80,5 +80,5 @@ Use `vip dev-env`. For a test IdP, run a SimpleSAMLphp or Keycloak container nex
 
 ## Updating
 
-- **This package:** `git pull` in `client-mu-plugins/vip-simple-saml`, redeploy.
+- **This package:** `git pull` in `client-mu-plugins/vip-sso`, redeploy.
 - **The upstream base:** bump the `humanmade/wp-simple-saml` version in `composer.json`, run `composer update humanmade/wp-simple-saml`, and let CI run the contract check and tests. Never edit files under `vendor/`. See docs/DESIGN.md for why this is safe by construction.

@@ -1,6 +1,6 @@
 <?php
 /**
- * Plugin Name: VIP Simple SAML
+ * Plugin Name: VIP SSO
  * Description: WordPress VIP integration layer for Human Made's WP Simple SAML. All configuration via environment variables or constants; zero modifications to the upstream plugin.
  * Version: 0.1.0
  * Author: WordPress VIP
@@ -13,17 +13,17 @@
  * Upstream code under vendor/ must never be edited; see docs/DESIGN.md.
  */
 
-namespace WPVIP\SimpleSaml;
+namespace WPVIP\SSO;
 
 const VERSION    = '0.1.0';
 const PLUGIN_DIR = __DIR__;
 
 // Detection constant for the Integrations Center: the platform-side
-// integration class (platform/class-vip-simple-saml-integration.php) uses
+// integration class (platform/class-vip-sso-integration.php) uses
 // this in is_loaded() to avoid double-loading when the package is already
 // present in customer code. Mirrors the SAFE_PUBLISH_LOADED pattern.
-if ( ! defined( 'VIP_SIMPLE_SAML_LOADED' ) ) {
-	define( 'VIP_SIMPLE_SAML_LOADED', true );
+if ( ! defined( 'VIP_SSO_LOADED' ) ) {
+	define( 'VIP_SSO_LOADED', true );
 }
 
 if ( file_exists( __DIR__ . '/vendor/autoload.php' ) ) {
@@ -33,7 +33,7 @@ if ( file_exists( __DIR__ . '/vendor/autoload.php' ) ) {
 $upstream = __DIR__ . '/vendor/humanmade/wp-simple-saml/plugin.php';
 
 if ( ! file_exists( $upstream ) ) {
-	error_log( 'vip-simple-saml: upstream plugin missing. Run `composer install` in ' . __DIR__ );
+	error_log( 'vip-sso: upstream plugin missing. Run `composer install` in ' . __DIR__ );
 	return;
 }
 
@@ -49,7 +49,7 @@ require_once __DIR__ . '/src/abilities.php';
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	require_once __DIR__ . '/src/class-cli.php';
-	\WP_CLI::add_command( 'vip-saml', __NAMESPACE__ . '\\CLI' );
+	\WP_CLI::add_command( 'vip-sso', __NAMESPACE__ . '\\CLI' );
 }
 
 bootstrap();

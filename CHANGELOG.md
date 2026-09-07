@@ -7,7 +7,7 @@ First release. Standalone WordPress plugin (not Integration Center bound), wrapp
 
 **Core SSO**
 - SP-initiated login via the real `humanmade/wp-simple-saml` flow, config delivered through
-  `VIP_SIMPLE_SAML_CONFIG` (or per-key `VIP_SAML_*` constants), the wp-admin settings screen, or
+  `VIP_SSO_CONFIG` (or per-key `VIP_SAML_*` constants), the wp-admin settings screen, or
   pasted IdP metadata, in that precedence order, kill switch aside.
 - Role mapping from IdP group attributes to WordPress roles, including multisite network/per-site
   syntax and network superadmin grant/revoke.
@@ -34,7 +34,7 @@ First release. Standalone WordPress plugin (not Integration Center bound), wrapp
   be without this plugin.
 
 **Diagnostics**
-- `wp vip-saml status` WP-CLI command and a matching read-only Abilities API ability, both
+- `wp vip-sso status` WP-CLI command and a matching read-only Abilities API ability, both
   secret-free.
 - Structured audit logging (login, provisioning, kill-switch state, replay/SLO rejections) and VIP
   Telemetry events, PII-free.
@@ -48,7 +48,7 @@ First release. Standalone WordPress plugin (not Integration Center bound), wrapp
   in both directions, real forced-2FA interplay, telemetry, and CLI/Abilities diagnostics.
 
 **Packaging**
-- `composer run build` produces a ready-to-install zip (`dist/vip-simple-saml-<version>.zip`) for
+- `composer run build` produces a ready-to-install zip (`dist/vip-sso-<version>.zip`) for
   installing without git or Composer.
 
 **Not covered:** the SAML artifact binding (neither php-saml nor this plugin supports it). A formal

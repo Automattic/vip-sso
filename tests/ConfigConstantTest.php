@@ -2,10 +2,10 @@
 
 use PHPUnit\Framework\TestCase;
 
-use function WPVIP\SimpleSaml\env;
+use function WPVIP\SSO\env;
 
 /**
- * VIP_SIMPLE_SAML_CONFIG precedence. Constants cannot be undefined, so this
+ * VIP_SSO_CONFIG precedence. Constants cannot be undefined, so this
  * runs in its own process rather than leaking a defined config array into
  * every other test.
  */
@@ -16,7 +16,7 @@ class ConfigConstantTest extends TestCase {
 	 * @preserveGlobalState disabled
 	 */
 	public function test_delivered_values_win_but_empty_values_fall_through(): void {
-		define( 'VIP_SIMPLE_SAML_CONFIG', [
+		define( 'VIP_SSO_CONFIG', [
 			'nameid_format' => 'urn:from-config',
 			'sp_entity_id'  => '',
 			'force'         => null,
@@ -35,7 +35,7 @@ class ConfigConstantTest extends TestCase {
 	 * @preserveGlobalState disabled
 	 */
 	public function test_non_array_config_is_ignored(): void {
-		define( 'VIP_SIMPLE_SAML_CONFIG', 'garbage' );
+		define( 'VIP_SSO_CONFIG', 'garbage' );
 		putenv( 'VIP_SAML_NAMEID_FORMAT=urn:from-env' );
 
 		$this->assertSame( 'urn:from-env', env( 'VIP_SAML_NAMEID_FORMAT' ) );
