@@ -53,6 +53,14 @@ function config_key_map() {
 		'VIP_SAML_WANT_MESSAGES_SIGNED'  => 'want_messages_signed',
 		'VIP_SAML_IDP_SLO_URL'           => 'idp_slo_url',
 		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
+		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
+		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
+		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
+		'VIP_SAML_DASHBOARD_ORG_ID'      => 'dashboard_org_id',
+		'VIP_SAML_DASHBOARD_APP_ID'      => 'dashboard_app_id',
+		'VIP_SAML_DASHBOARD_IDP_ID'      => 'dashboard_idp_id',
+		'VIP_SAML_DASHBOARD_ROLE_MAP'    => 'dashboard_role_map',
+		'VIP_SAML_DASHBOARD_ROLE_SOURCE' => 'dashboard_role_source',
 	];
 }
 
@@ -219,7 +227,36 @@ function env( $name, $default = null ) {
 		$value = $_ENV[ $name ];
 	}
 
-	return ( false === $value || null === $value ) ? $default : $value;
+	if ( false !== $value && null !== $value ) {
+		return $value;
+	}
+
+	/**
+	 * Last chance before the caller's default (which is usually the settings
+	 * screen value): a registered config source may supply this value.
+	 *
+	 * src/dashboard.php uses this to contribute the organization's own SAML
+	 * identity provider, which is why the documented precedence reads
+	 * kill switch > env/constants > VIP Dashboard > settings screens >
+	 * defaults - a source sits below everything resolved above this line and
+	 * above everything resolved after it.
+	 *
+	 * VIP_SAML_KILL_SWITCH is never sourced: it has to stay flippable from
+	 * the environment even when delivered config is itself the failure, and
+	 * a remote system that could assert it could also fail to.
+	 *
+	 * @param mixed  $sourced Value from a config source, or null for none.
+	 * @param string $name    Config constant name being resolved.
+	 */
+	if ( 'VIP_SAML_KILL_SWITCH' !== $name && function_exists( 'apply_filters' ) ) {
+		$sourced = apply_filters( 'vip_simple_saml_config_source', null, $name );
+
+		if ( null !== $sourced && '' !== $sourced ) {
+			return $sourced;
+		}
+	}
+
+	return $default;
 }
 
 /**

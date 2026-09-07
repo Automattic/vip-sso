@@ -15,14 +15,15 @@ src/config.php               config pipeline (see below)
 src/security.php             force SSO, kill switch, allowed hosts, audit logging
 src/users.php                attribute mapping + role mapping (UI or env driven)
 src/admin.php                VIP SSO settings section (role map table, etc.)
-src/class-cli.php            wp vip-sso status diagnostics
+src/dashboard.php            VIP Dashboard config source (org IdP + role sync)
+src/class-cli.php            wp vip-sso status / sync diagnostics
 bin/check-upstream-contract.php   CI gate for upstream bumps
 vendor/humanmade/wp-simple-saml   pinned upstream, NEVER edited
 ```
 
 ## Configuration model
 
-Two surfaces, strict precedence: **kill switch > env vars / constants > settings screens > defaults.**
+Three surfaces, strict precedence: **kill switch > env vars / constants > VIP Dashboard > settings screens > defaults.** The Dashboard tier is inert unless `src/dashboard.php` is configured, so a site that does not use it sees the original two surfaces and the original order.
 
 - The settings screens are the primary surface. Upstream already provides IdP metadata paste, SSO status (disabled / login link / forced), role management toggle, delegation hosts, and a validation panel. The VIP SSO section adds what upstream has no UI for: the role mapping table, profile attribute fields, default role, multisite auto-add, login-link visibility.
 - Env vars/constants pin any value for config-as-code organizations. Pinned fields render disabled in the UI with a lock note, and an "Environment overrides" row lists everything pinned, so the screen never lies about what the site will do.
@@ -57,6 +58,24 @@ This ships as a standalone WordPress plugin (`composer.json` type `wordpress-plu
 
 `src/telemetry.php` uses the mu-plugins `Automattic\VIP\Telemetry\Telemetry` library when present (prefix `vip_simple_saml_`), guarded by `class_exists` so standalone deployments and unit tests no-op; two events, both PII-free (`login`, `user_provisioned`). `src/abilities.php` registers `vip-sso/status` on core's `wp_abilities_api_init` (WP 6.9+): read-only, `manage_options`-gated, secret-free; deliberately no mutating abilities. `VIP_SAML_KILL_SWITCH` is never delivered through any config array or constant: it stays env-var-only so it is flippable when delivered config is itself the failure.
 
+## The VIP Dashboard as a config source
+
+`Organization.identityProviders` in the VIP Public API is the same object this plugin configures by hand: `entryPoint`, `issuer`, `certificate`, `secondaryCertificate`, and the `wantAssertionsSigned` / `wantAuthnResponseSigned` / `validateAudience` posture `harden()` already forces. `Organization.enforceSSOAccess` is `VIP_SAML_FORCE`. An organization that has configured SSO for the Dashboard has therefore already told VIP everything this plugin needs, and asking a customer to type it a second time into wp-admin is a source of drift, not a feature.
+
+The Dashboard is a **service provider**, not an identity provider: it consumes SAML from the customer's IdP and issues no assertions, and the schema exposes no relying-party OAuth/OIDC endpoint. So nothing here federates to the Dashboard. WordPress and the Dashboard become two SPs of one trust root, which is ordinary SAML, and this module is the thing that stops the customer configuring that root twice.
+
+`src/dashboard.php` therefore contributes **configuration**, never authentication. Three constraints follow, each with a test that fails if it stops holding:
+
+1. **Authentication must not depend on the Public API.** `config_source()` and `mapped_roles()` are the only functions on a login path and both read a stored snapshot; `refresh()` is the only function that opens a socket, and it runs on cron or from `wp vip-sso sync`. A Dashboard incident degrades authorization to last-known-good and leaves logins untouched. The snapshot is an option rather than a transient on purpose: an expiring cache takes SSO config down the first time a refresh fails.
+2. **Read-only.** The schema offers `setUserOrganizationRole`, `setUserApplicationRoles`, and `saveIdentityProvider`; calling any of them from a site would make WordPress a writer to the organization's identity records and turn a mapping bug into a permissions incident. `graphql()` refuses a mutation document, and `DashboardTest::test_module_contains_no_mutations()` reads the file with comments stripped to prove none appears in executable code.
+3. **Below env, above the UI.** Values arrive through `vip_simple_saml_config_source`, a filter `env()` consults only after constants and environment variables have produced nothing, and before the caller's default (which is usually the settings-screen value). `VIP_SAML_KILL_SWITCH` is excluded at both ends: `env()` refuses to source it, and the module's `sourced_keys()` does not list it. A remote system that could assert a kill switch could also fail to.
+
+Roles are the genuinely new capability, and the deliberate choice there is that **absence is not evidence**. A user with no VIP role assignment contributes nothing and keeps whatever the IdP group mapping gave them. The alternative - treating an empty result as "demote" - would make every stale or truncated sync a lockout, which is the same reasoning that governs `revoke_superadmin_on_explicit_empty()` in `src/users.php`.
+
+Membership is paged and indexed at sync time rather than looked up per login, because a per-login lookup is exactly the thing constraint 1 forbids. Very large organizations are truncated at `USER_PAGE_LIMIT` pages and the snapshot records that, so `wp vip-sso status` reports a partial index instead of silently under-provisioning people.
+
+This is Phase 3 arriving early in a smaller form: the rollout plan below describes graduating to org-level config delivered by GOOP metas, and the `IdentityProvider` record is that org-level config, read directly. When the integration does graduate, this module is what the GOOP path replaces or feeds.
+
 ## The update-safety contract
 
 The base must be updatable without breaking the VIP layer:
@@ -90,7 +109,7 @@ The base must be updatable without breaking the VIP layer:
 1. **Phase 0 (done):** working layer with UI-first configuration, env override layer, contract-gated upstream pinning, unit tests, docs (INSTALL / CONFIGURATION / USER-GUIDE).
 2. **Phase 1 (next):** ping smithjw1 / IC owners per Integrations Center strategy before positioning as official. `tests/e2e/` already validates against a containerized IdP (Keycloak) locally and in CI; pilot as a `client-mu-plugins` deployment with one design partner still needs `vip dev-env` specifically. The leading pilot candidate (identity intentionally not named here; ask the FDE team) already migrated off a compromised third-party SAML plugin and is motivated to adopt a VIP-owned one. Okta and Entra ID first.
 3. **Phase 2:** hardening. ~~E2e CI against a real IdP container~~ done (`tests/e2e/`). ~~2FA guidance~~ done (`docs/2FA-INTERPLAY.md`). A self-review is done (`docs/SECURITY-REVIEW.md`); the formal mandatory-before-PubSec-positioning review it is not a substitute for is still outstanding.
-4. **Phase 3:** graduate to a VIP Integration (mu-plugins layer, GOOP-activated, org-level config) per IC strategy, at which point this stops being a per-customer install and becomes a checkbox. The settings screens carry over unchanged; GOOP metas replace the env layer as the code-side override.
+4. **Phase 3:** graduate to a VIP Integration (mu-plugins layer, GOOP-activated, org-level config) per IC strategy, at which point this stops being a per-customer install and becomes a checkbox. The settings screens carry over unchanged; GOOP-delivered config replaces the env layer as the code-side override. Scoped in [PHASE-3.md](PHASE-3.md), which also records the finding that the `org` config section carries `status` and no `config` payload today - the one thing standing between the rollout line above and the mechanism that would implement it.
 
 ## Alternatives rejected
 

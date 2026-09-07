@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+**VIP Dashboard config source (`src/dashboard.php`)**
+
+An organization that has already configured SAML SSO for the VIP Dashboard has a working
+identity provider on record. This module reads that record from the VIP Public API so a
+WordPress site becomes a second service provider of the same trust root, instead of a
+second, separately configured one. The customer configures Okta once.
+
+- IdP entity ID, SSO URL, and signing certificates (primary and rotation secondary) sourced
+  from the organization's `IdentityProvider`; `Organization.enforceSSOAccess` mirrored onto
+  forced SSO for wp-admin.
+- VIP organization roles (`admin`/`member`/`viewer`) and application roles
+  (`admin`/`write`/`read`) mapped to WordPress roles, scoped to this site's app.
+  `VIP_SAML_DASHBOARD_ROLE_SOURCE` chooses whether they defer to the IdP group map
+  (`fallback`, the default) or replace it (`authoritative`).
+- `wp vip-sso sync` refreshes on demand; an hourly cron event does it unattended. Dashboard
+  state is reported by `wp vip-sso status` and the status ability.
+
+Three constraints the module is built around, each with tests that fail if it stops holding:
+
+- **Authentication never depends on the Public API.** Every read on a login path uses a
+  stored snapshot; the only code that opens a socket runs on cron or from WP-CLI. A Dashboard
+  outage degrades authorization to last-known-good and leaves logins working. The snapshot is
+  an option, not a transient, so it goes stale rather than evaporating.
+- **Read-only.** Queries only, never mutations. WordPress is not a writer to an organization's
+  identity records.
+- **Below env, above the UI.** Precedence is now
+  `kill switch > env/constants > VIP Dashboard > settings screens > defaults`.
+
+A user with no VIP role assignment contributes nothing and keeps whatever the IdP mapping
+gave them: an absent record is not evidence that somebody should be demoted, and a stale sync
+must never be the reason an account loses access.
+
+Requires `VIP_SAML_DASHBOARD_SYNC`, `VIP_SAML_DASHBOARD_TOKEN`, and
+`VIP_SAML_DASHBOARD_ORG_ID`. Entirely inert without them.
+
 ## 0.1.0 — 2026-09-02
 
 First release. Standalone WordPress plugin (not Integration Center bound), wrapping

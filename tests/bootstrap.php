@@ -62,8 +62,16 @@ if ( ! function_exists( 'is_wp_error' ) ) {
 if ( ! class_exists( 'WP_Error' ) ) {
 	class WP_Error {
 		public $code;
+		public $message;
 		public function __construct( $code = '', $message = '' ) {
-			$this->code = $code;
+			$this->code    = $code;
+			$this->message = $message;
+		}
+		public function get_error_code() {
+			return $this->code;
+		}
+		public function get_error_message() {
+			return $this->message;
 		}
 	}
 }
@@ -410,7 +418,86 @@ if ( ! function_exists( 'absint' ) ) {
 	}
 }
 
+if ( ! function_exists( 'update_option' ) ) {
+	function update_option( $name, $value, $autoload = null ) {
+		$GLOBALS['__wp_options'][ $name ] = $value;
+		return true;
+	}
+}
+
+if ( ! function_exists( 'update_site_option' ) ) {
+	function update_site_option( $name, $value ) {
+		$GLOBALS['__wp_site_options'][ $name ] = $value;
+		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_next_scheduled' ) ) {
+	function wp_next_scheduled( $hook ) {
+		return $GLOBALS['__wp_cron'][ $hook ] ?? false;
+	}
+}
+
+if ( ! function_exists( 'wp_schedule_event' ) ) {
+	function wp_schedule_event( $timestamp, $recurrence, $hook ) {
+		$GLOBALS['__wp_cron'][ $hook ] = $timestamp;
+		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_unschedule_event' ) ) {
+	function wp_unschedule_event( $timestamp, $hook ) {
+		unset( $GLOBALS['__wp_cron'][ $hook ] );
+		return true;
+	}
+}
+
+if ( ! function_exists( 'add_action' ) ) {
+	function add_action( $hook, $callback, $priority = 10, $args = 1 ) {
+		return add_filter( $hook, $callback, $priority );
+	}
+}
+
+/**
+ * Queue of canned HTTP responses for the Dashboard module. Each entry is
+ * either a WP_Error or [ 'code' => int, 'body' => string ]. Requests are
+ * recorded in $GLOBALS['__wp_http_requests'] so tests can assert on the
+ * GraphQL document and headers actually sent.
+ */
+$GLOBALS['__wp_http_responses'] = [];
+$GLOBALS['__wp_http_requests']  = [];
+$GLOBALS['__wp_cron']           = [];
+
+if ( ! function_exists( 'wp_remote_post' ) ) {
+	function wp_remote_post( $url, $args = [] ) {
+		$GLOBALS['__wp_http_requests'][] = [ 'url' => $url, 'args' => $args ];
+
+		if ( empty( $GLOBALS['__wp_http_responses'] ) ) {
+			return new WP_Error( 'no_canned_response', 'Test made an unexpected HTTP request.' );
+		}
+
+		return array_shift( $GLOBALS['__wp_http_responses'] );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_response_code' ) ) {
+	function wp_remote_retrieve_response_code( $response ) {
+		return is_array( $response ) ? ( $response['code'] ?? 0 ) : 0;
+	}
+}
+
+if ( ! function_exists( 'wp_remote_retrieve_body' ) ) {
+	function wp_remote_retrieve_body( $response ) {
+		return is_array( $response ) ? ( $response['body'] ?? '' ) : '';
+	}
+}
+
+if ( ! defined( 'HOUR_IN_SECONDS' ) ) {
+	define( 'HOUR_IN_SECONDS', 3600 );
+}
+
 require_once dirname( __DIR__ ) . '/src/namespace.php';
 require_once dirname( __DIR__ ) . '/src/config.php';
 require_once dirname( __DIR__ ) . '/src/users.php';
 require_once dirname( __DIR__ ) . '/src/security.php';
+require_once dirname( __DIR__ ) . '/src/dashboard.php';

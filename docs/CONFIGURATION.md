@@ -81,7 +81,7 @@ This disables all SSO behavior and restores the normal WordPress login immediate
 
 Every setting above, plus a few that never get a UI (private keys do not belong in a database), can be pinned via environment variables in the VIP Dashboard or constants in `vip-config.php`. A pinned value shows as **Locked: managed by environment variable** on the settings screen, and the "Environment overrides" row lists everything currently pinned.
 
-Precedence, highest first: **kill switch > constants / env vars > settings screens > defaults**.
+Precedence, highest first: **kill switch > constants / env vars > VIP Dashboard > settings screens > defaults**. The VIP Dashboard tier only exists when the sync below is switched on; without it the order is the familiar four.
 
 | Variable | Overrides |
 |---|---|
@@ -105,6 +105,68 @@ Precedence, highest first: **kill switch > constants / env vars > settings scree
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | Refuse assertions that are not encrypted to the SP certificate. Decryption itself needs no switch: it happens whenever an SP key is configured. | `false` |
 
 Anything not covered: the `vip_simple_saml_settings` PHP filter adjusts the final php-saml settings array.
+
+## Following the VIP Dashboard's identity provider (optional)
+
+If your organization already signs in to the **VIP Dashboard** with your own identity provider, this site can follow that same configuration instead of being set up separately. You configure Okta (or Entra, or whatever you use) once, in the Dashboard, and wp-admin becomes a second application behind it.
+
+To be clear about what this is: the Dashboard is not an identity provider, and WordPress does not log in "through" it. Both are service providers of *your* IdP. This sync copies the IdP's details and your team's role assignments across so you are not typing them twice.
+
+**Turning it on**
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `VIP_SAML_DASHBOARD_SYNC` | yes | `true` to switch the sync on |
+| `VIP_SAML_DASHBOARD_TOKEN` | yes | VIP Public API token. Read-only use; keep it in an environment variable, never the repo |
+| `VIP_SAML_DASHBOARD_ORG_ID` | yes | Your VIP organization ID |
+| `VIP_SAML_DASHBOARD_APP_ID` | no | This site's VIP application ID. Without it, only organization-level roles are read |
+| `VIP_SAML_DASHBOARD_IDP_ID` | only if ambiguous | Identity provider ID or slug. Needed only when your organization has more than one active provider |
+| `VIP_SAML_DASHBOARD_ROLE_MAP` | no | JSON overriding the VIP role to WP role defaults |
+| `VIP_SAML_DASHBOARD_ROLE_SOURCE` | no | `fallback` (default) or `authoritative` — see below |
+| `VIP_SAML_DASHBOARD_API_URL` | no | Defaults to `https://api.wpvip.com/graphql` |
+
+Then run `wp vip-sso sync` once to populate it. After that an hourly job keeps it current.
+
+**What gets copied**
+
+- The IdP entity ID, SSO URL, and signing certificate (plus the second certificate during a rotation window)
+- Whether your organization enforces SSO access, which becomes forced SSO for wp-admin
+- Every organization member's VIP roles, mapped to WordPress roles
+
+**Default role mapping**
+
+| VIP role | WordPress role |
+|---|---|
+| Organization admin | `administrator` |
+| Organization member | `editor` |
+| Organization viewer | `subscriber` |
+| Application admin | `administrator` |
+| Application write | `editor` |
+| Application read | `subscriber` |
+
+Override any of it with `VIP_SAML_DASHBOARD_ROLE_MAP`, for example `{"org:member":"contributor","app:read":"contributor"}`. Keys are namespaced `org:` and `app:` because both scopes have an `admin` and they do not mean the same thing.
+
+**`fallback` vs `authoritative`**
+
+- `fallback` (the default) uses VIP roles only when your IdP group mapping matched nothing. Existing group mappings keep working exactly as before.
+- `authoritative` lets VIP roles replace the group-mapped result. Choose this if the VIP Dashboard is where you want access decided.
+
+In both modes, someone with no VIP role assignment is left alone. A missing record never demotes an account — that would turn a stale sync into a lockout.
+
+**What this never does**
+
+- **It never blocks a login.** Everything read during sign-in comes from a stored snapshot. If the VIP API is down, unreachable, or your token has expired, logins keep working on the last data that synced successfully. The snapshot does not expire on its own; it goes stale, and `wp vip-sso status` tells you how stale.
+- **It never writes anything back.** Only read queries are issued. WordPress does not change roles, providers, or membership in your VIP organization.
+- **It never overrides your own code.** Anything set as an environment variable or constant still wins. If you have pinned `VIP_SAML_IDP_SSO_URL`, that is the value used, sync or no sync.
+- **It never overrides the kill switch.** `VIP_SAML_KILL_SWITCH` stays environment-only and stops the sync along with everything else.
+
+**Checking on it**
+
+```
+wp vip-sso status
+```
+
+shows the connected identity provider, how many members are indexed, when the last sync ran, and when the next one is due. It warns when the snapshot is over a day old, or when your organization has more members than one sync run will page through.
 
 ## The single config constant (Integration Center delivery)
 

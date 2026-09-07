@@ -59,6 +59,20 @@ class CLI {
 			[ 'key' => 'metadata_url', 'value' => home_url( '/sso/metadata/' ) ],
 		];
 
+		$dashboard = Dashboard\status();
+
+		$rows[] = [ 'key' => 'dashboard_sync', 'value' => $dashboard['enabled'] ? 'on' : 'off' ];
+
+		if ( $dashboard['enabled'] || $dashboard['last_sync'] ) {
+			$rows[] = [ 'key' => 'dashboard_org_id', 'value' => (string) $dashboard['organization_id'] ?: '-' ];
+			$rows[] = [ 'key' => 'dashboard_app_id', 'value' => (string) $dashboard['application_id'] ?: '-' ];
+			$rows[] = [ 'key' => 'dashboard_idp', 'value' => $dashboard['idp_name'] ?: '-' ];
+			$rows[] = [ 'key' => 'dashboard_enforce_sso', 'value' => $dashboard['enforce_sso'] ? 'yes' : 'no' ];
+			$rows[] = [ 'key' => 'dashboard_users_indexed', 'value' => (string) $dashboard['users_indexed'] ];
+			$rows[] = [ 'key' => 'dashboard_last_sync', 'value' => $dashboard['last_sync'] ?: 'never' ];
+			$rows[] = [ 'key' => 'dashboard_next_sync', 'value' => $dashboard['next_sync'] ?: '-' ];
+		}
+
 		WP_CLI\Utils\format_items( 'table', $rows, [ 'key', 'value' ] );
 
 		if ( $kill ) {
@@ -68,5 +82,42 @@ class CLI {
 		} else {
 			WP_CLI::warning( 'SSO is not active on this site.' );
 		}
+
+		if ( $dashboard['roles_truncated'] ) {
+			WP_CLI::warning( 'Dashboard role index is truncated: the organization has more members than the sync will page through. Users beyond the cap fall back to the default role.' );
+		}
+
+		if ( $dashboard['enabled'] && null !== $dashboard['age_seconds'] && $dashboard['age_seconds'] > DAY_IN_SECONDS ) {
+			WP_CLI::warning( sprintf( 'Dashboard snapshot is %d hours old; roles may be stale. Run `wp vip-sso sync`.', (int) floor( $dashboard['age_seconds'] / HOUR_IN_SECONDS ) ) );
+		}
+	}
+
+	/**
+	 * Refresh the VIP Dashboard snapshot: the organization's identity
+	 * provider and its members' role assignments.
+	 *
+	 * Read-only against the VIP Public API. On failure the previous snapshot
+	 * is left in place, so a bad sync never takes SSO down with it.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso sync
+	 *
+	 * @subcommand sync
+	 */
+	public function sync() {
+		$result = Dashboard\refresh();
+
+		if ( is_wp_error( $result ) ) {
+			WP_CLI::error( sprintf( '%s (%s)', $result->get_error_message(), $result->get_error_code() ) );
+		}
+
+		WP_CLI::success( sprintf(
+			'Synced organization %d: identity provider "%s", %d member(s) indexed.%s',
+			(int) $result['organization_id'],
+			$result['idp']['idp_name'] ?? '',
+			count( $result['roles'] ),
+			! empty( $result['roles_truncated'] ) ? ' Membership was truncated at the page cap.' : ''
+		) );
 	}
 }

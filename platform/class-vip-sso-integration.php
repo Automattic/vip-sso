@@ -76,6 +76,14 @@ class VipSsoIntegration extends Integration {
 		'want_messages_signed'  => 'VIP_SAML_WANT_MESSAGES_SIGNED',
 		'idp_slo_url'           => 'VIP_SAML_IDP_SLO_URL',
 		'want_assertions_encrypted' => 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+		'dashboard_sync'        => 'VIP_SAML_DASHBOARD_SYNC',
+		'dashboard_api_url'     => 'VIP_SAML_DASHBOARD_API_URL',
+		'dashboard_token'       => 'VIP_SAML_DASHBOARD_TOKEN',
+		'dashboard_org_id'      => 'VIP_SAML_DASHBOARD_ORG_ID',
+		'dashboard_app_id'      => 'VIP_SAML_DASHBOARD_APP_ID',
+		'dashboard_idp_id'      => 'VIP_SAML_DASHBOARD_IDP_ID',
+		'dashboard_role_map'    => 'VIP_SAML_DASHBOARD_ROLE_MAP',
+		'dashboard_role_source' => 'VIP_SAML_DASHBOARD_ROLE_SOURCE',
 	];
 
 	public function is_loaded(): bool {

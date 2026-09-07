@@ -10,6 +10,7 @@ A WordPress VIP integration layer for [WP Simple SAML](https://github.com/humanm
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Site/network administrators: IdP setup, role mapping, forcing SSO, emergencies |
 | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | Editors and authors: logging in, roles, troubleshooting |
 | [docs/DESIGN.md](docs/DESIGN.md) | Engineers: architecture, update-safety contract, security decisions |
+| [docs/PHASE-3.md](docs/PHASE-3.md) | Engineers: scope for graduating to a VIP Integration (GOOP-delivered, org-level config) |
 | [CHANGELOG.md](CHANGELOG.md) | Everyone: what shipped in each version |
 
 ## How configuration works
@@ -19,7 +20,7 @@ Two surfaces, one precedence rule:
 1. **Settings screens (default).** Upstream's SSO Configuration section (IdP metadata paste, SSO status, validation panel) plus this package's VIP SSO section (role mapping table, profile attributes, multisite behavior) on the same page: Settings -> General, or Network Settings on multisite.
 2. **Environment variables / constants (optional).** Any value can be pinned from the VIP Dashboard or `vip-config.php`. Pinned values render locked in the UI with a "managed by environment" note. Secrets (SP private key) are env-only by design.
 
-Precedence, highest first: **kill switch > env/constants > settings screens > defaults.**
+Precedence, highest first: **kill switch > env/constants > VIP Dashboard > settings screens > defaults.**
 
 `VIP_SAML_KILL_SWITCH=true` (set in the VIP Dashboard, which authenticates independently of WordPress) disables all SSO behavior and restores local login. That is the break-glass path; there is deliberately no in-band bypass token.
 
@@ -41,7 +42,8 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 - No-cache headers on `/sso/*` ahead of the VIP edge cache
 - Structured audit logging (logins, JIT provisioning) into VIP logs
 - Network-mode default on multisite (one IdP, one settings screen)
-- `wp vip-sso status` diagnostics, secret-free
+- Optional VIP Dashboard config source: follow the organization's own SAML identity provider and VIP org/app role assignments instead of configuring the same IdP twice (`docs/CONFIGURATION.md`)
+- `wp vip-sso status` / `wp vip-sso sync` diagnostics, secret-free
 - Hardened defaults: php-saml strict mode always on, debug always off, signed requests when SP certs exist
 
 ## Deployment

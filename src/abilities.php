@@ -71,6 +71,23 @@ function register() {
 				'acs_url'       => [ 'type' => 'string' ],
 				'metadata_url'  => [ 'type' => 'string' ],
 				'error'         => [ 'type' => 'string' ],
+				'dashboard'     => [
+					'type'        => 'object',
+					'description' => 'VIP Dashboard config source state: whether this site follows the organization\'s own identity provider, and how fresh that snapshot is.',
+					'properties'  => [
+						'enabled'         => [ 'type' => 'boolean' ],
+						'organization_id' => [ 'type' => 'integer' ],
+						'application_id'  => [ 'type' => 'integer' ],
+						'idp_name'        => [ 'type' => 'string' ],
+						'idp_entity_id'   => [ 'type' => 'string' ],
+						'enforce_sso'     => [ 'type' => 'boolean' ],
+						'users_indexed'   => [ 'type' => 'integer' ],
+						'roles_truncated' => [ 'type' => 'boolean' ],
+						'last_sync'       => [ 'type' => 'string' ],
+						'age_seconds'     => [ 'type' => [ 'integer', 'null' ] ],
+						'next_sync'       => [ 'type' => 'string' ],
+					],
+				],
 			],
 		],
 		'execute_callback'    => __NAMESPACE__ . '\\status',
@@ -115,5 +132,8 @@ function status() {
 		'acs_url'       => $config['sp']['assertionConsumerService']['url'] ?? '',
 		'metadata_url'  => home_url( '/sso/metadata/' ),
 		'error'         => $error,
+		// Snapshot-only, like everything else here: reporting status must not
+		// be the thing that calls the Public API.
+		'dashboard'     => \WPVIP\SSO\Dashboard\status(),
 	];
 }

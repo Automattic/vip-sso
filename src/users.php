@@ -97,33 +97,58 @@ function manage_roles( $manage, $user = null ) {
  * @return string|array
  */
 function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
-	$map = effective_role_map();
-
-	if ( empty( $map ) ) {
-		return fallback_role( $default );
-	}
-
-	$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
-	$groups    = isset( $attributes[ $attribute ] ) ? (array) $attributes[ $attribute ] : [];
-
+	$map   = effective_role_map();
 	$roles = [];
 
-	foreach ( $groups as $group ) {
-		if ( ! isset( $map[ $group ] ) ) {
-			continue;
+	if ( ! empty( $map ) ) {
+		$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+		$groups    = isset( $attributes[ $attribute ] ) ? (array) $attributes[ $attribute ] : [];
+
+		foreach ( $groups as $group ) {
+			if ( ! isset( $map[ $group ] ) ) {
+				continue;
+			}
+
+			$mapped = $map[ $group ];
+
+			// Multisite syntax (associative array) wins outright; do not
+			// merge, and do not offer it to the filter below: the
+			// network/sites shape is upstream's contract for this one value,
+			// not a list another source can contribute to.
+			if ( is_array( $mapped ) && ! is_numeric( key( $mapped ) ) ) {
+				return $mapped;
+			}
+
+			$roles = array_merge( $roles, (array) $mapped );
 		}
 
-		$mapped = $map[ $group ];
-
-		// Multisite syntax (associative array) wins outright; do not merge.
-		if ( is_array( $mapped ) && ! is_numeric( key( $mapped ) ) ) {
-			return $mapped;
-		}
-
-		$roles = array_merge( $roles, (array) $mapped );
+		$roles = array_values( array_unique( array_filter( $roles ) ) );
 	}
 
-	$roles = array_values( array_unique( array_filter( $roles ) ) );
+	/**
+	 * Additional role sources, consulted after the IdP group map and before
+	 * the default role. src/dashboard.php uses this to contribute the user's
+	 * VIP organization and application roles. An empty result here still
+	 * falls through to fallback_role(), so a source that knows nothing about
+	 * a user changes nothing about them.
+	 *
+	 * Return a flat list of role slugs. A source that returns upstream's
+	 * multisite network/sites shape is passed through untouched rather than
+	 * flattened, since stripping those keys would silently turn a per-site
+	 * mapping into a network-wide one.
+	 *
+	 * @param array    $roles      Roles from the IdP group map (may be empty).
+	 * @param array    $attributes SAML attributes for this login.
+	 * @param int      $user_id    User ID, 0 before the account exists.
+	 * @param \WP_User $user       User object when there is one.
+	 */
+	$roles = (array) apply_filters( 'vip_simple_saml_mapped_roles', $roles, $attributes, $user_id, $user );
+
+	if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
+		return $roles;
+	}
+
+	$roles = array_values( array_filter( $roles ) );
 
 	if ( ! empty( $roles ) ) {
 		return $roles;

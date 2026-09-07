@@ -102,6 +102,10 @@ function register_settings() {
 	}
 
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
+	if ( \WPVIP\SSO\Dashboard\status()['enabled'] ) {
+		add_settings_field( 'vip_sso_dashboard', __( 'VIP Dashboard', 'vip-sso' ), __NAMESPACE__ . '\\field_dashboard', $page, 'vip_sso_settings' );
+	}
+
 	add_settings_field( 'vip_sso_status', __( 'Environment overrides', 'vip-sso' ), __NAMESPACE__ . '\\field_env_status', $page, 'vip_sso_settings' );
 }
 
@@ -307,6 +311,58 @@ function field_login_link() {
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_HIDE_LOGIN_LINK' );
 	}
+}
+
+/**
+ * Read-only field: the state of the VIP Dashboard config source. Rendered
+ * only when the sync is on, so a site that does not use it sees no mention
+ * of a feature it has not enabled.
+ *
+ * Reads the stored snapshot, like every other read path in that module - an
+ * admin screen must not be the thing that calls the Public API either.
+ */
+function field_dashboard() {
+	$dashboard = \WPVIP\SSO\Dashboard\status();
+
+	printf(
+		'<p>%s</p>',
+		esc_html__( "This site follows your VIP organization's identity provider and role assignments. IdP details and role mapping below are read from the VIP Dashboard; values pinned in code or environment variables still take precedence.", 'vip-sso' )
+	);
+
+	$rows = [
+		__( 'Identity provider', 'vip-sso' ) => $dashboard['idp_name'] ?: __( 'not synced yet', 'vip-sso' ),
+		__( 'Organization enforces SSO', 'vip-sso' ) => $dashboard['enforce_sso'] ? __( 'yes', 'vip-sso' ) : __( 'no', 'vip-sso' ),
+		__( 'Members indexed', 'vip-sso' ) => (string) $dashboard['users_indexed'],
+		__( 'Last sync', 'vip-sso' ) => $dashboard['last_sync'] ?: __( 'never', 'vip-sso' ),
+		__( 'Next sync', 'vip-sso' ) => $dashboard['next_sync'] ?: __( 'not scheduled', 'vip-sso' ),
+	];
+
+	echo '<ul style="list-style:disc;margin-left:1.5em">';
+
+	foreach ( $rows as $label => $value ) {
+		printf( '<li>%s: <strong>%s</strong></li>', esc_html( $label ), esc_html( $value ) );
+	}
+
+	echo '</ul>';
+
+	if ( $dashboard['roles_truncated'] ) {
+		printf(
+			'<p class="description"><strong>%s</strong></p>',
+			esc_html__( 'The organization has more members than one sync will read. Members beyond the limit fall back to the default role.', 'vip-sso' )
+		);
+	}
+
+	if ( null !== $dashboard['age_seconds'] && $dashboard['age_seconds'] > DAY_IN_SECONDS ) {
+		printf(
+			'<p class="description"><strong>%s</strong></p>',
+			esc_html__( 'This snapshot is over a day old. Roles may be stale; run wp vip-sso sync.', 'vip-sso' )
+		);
+	}
+
+	printf(
+		'<p class="description">%s</p>',
+		esc_html__( 'Logins do not depend on this sync. If the VIP API is unreachable, sign-in continues on the last data that synced successfully.', 'vip-sso' )
+	);
 }
 
 /**

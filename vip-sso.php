@@ -46,6 +46,7 @@ require_once __DIR__ . '/src/users.php';
 require_once __DIR__ . '/src/admin.php';
 require_once __DIR__ . '/src/telemetry.php';
 require_once __DIR__ . '/src/abilities.php';
+require_once __DIR__ . '/src/dashboard.php';
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	require_once __DIR__ . '/src/class-cli.php';
@@ -56,3 +57,4 @@ bootstrap();
 Admin\admin_bootstrap();
 Telemetry\bootstrap();
 Abilities\bootstrap();
+Dashboard\bootstrap();
