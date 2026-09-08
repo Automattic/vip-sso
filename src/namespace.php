@@ -161,6 +161,14 @@ function bootstrap() {
 		remove_action( 'wpsimplesaml_user_created', 'HumanMade\\SimpleSaml\\map_user_roles', 10 );
 	}, 20 );
 
+	// The wp-login.php SSO link. Upstream hardcodes an inline white
+	// background and emits a bare <a> with no button classes, which ignores
+	// whatever the site has done to its login screen and renders as a white
+	// slab on a dark one. Its markup is not filterable, so the callback is
+	// replaced rather than filtered. Same plugins_loaded/20 timing and same
+	// reason as the removal above: upstream's bootstrap() must have run first.
+	add_action( 'plugins_loaded', __NAMESPACE__ . '\\Login\\replace_upstream_link', 20 );
+
 	// VIP platform behavior: the /sso/* endpoints must never be page-cached.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\no_cache_sso_endpoint', 8 );
 

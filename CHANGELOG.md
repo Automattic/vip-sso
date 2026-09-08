@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+**The wp-login.php SSO link now follows the site's own styling (`src/login.php`)**
+
+Upstream renders the link as `<div style="padding:8px; background: #fff;
+text-align: center;"><a id="login-via-sso">`. On a stock login screen that is
+unremarkable. On a site that has themed its login page it is a white slab with
+an unstyled hyperlink in it, and because the background is an inline style it
+beats anything the site enqueues on `login_enqueue_scripts` without
+`!important`. Reported against a dark-themed login screen, where it is exactly
+as conspicuous as it sounds.
+
+Upstream exposes filters for whether the link shows and what it says, and none
+for its markup, so this replaces the callback rather than filtering it. Same
+`plugins_loaded` priority 20 and the same reason as the existing
+`map_user_roles()` displacement: upstream's `bootstrap()` has to have run first.
+
+- The link now carries core's `button button-large` classes plus a
+  `vip-sso-login-button` hook class, and **no colour of its own**. It inherits
+  core's button styling on a stock install and the theme's on a themed one,
+  which is what "follows the local scheme" has to mean for a plugin that
+  deploys to many sites.
+- The only CSS added is geometry (full width, spacing), attached to core's
+  `login` handle so a theme enqueued afterwards can still override it.
+- `vip_sso_login_button_classes` lets a site promote the link to the primary
+  action without fighting specificity by ID.
+- `wpsimplesaml_log_in_link` and `wpsimplesaml_log_in_text` are both still
+  honoured. Dropping the first while swapping renderers would have turned the
+  link back on for every site that had hidden it, which is a security-posture
+  regression wearing a styling fix's clothes.
+- `id="login-via-sso"` is unchanged: it is upstream's published hook and sites
+  target it.
+
+One latent upstream bug fixed on the way past: `login_message` is a **filter**,
+and upstream's callback echoes the link and returns nothing, so
+`echo apply_filters( 'login_message', $message )` discarded whatever earlier
+callbacks had put there. Core's own "check your email" notice was among the
+casualties. This renderer appends and returns.
+
 **VIP Dashboard config source (`src/dashboard.php`)**
 
 An organization that has already configured SAML SSO for the VIP Dashboard has a working
