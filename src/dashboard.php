@@ -2,6 +2,12 @@
 /**
  * VIP Dashboard config source.
  *
+ * Every field this module queries is verified against Parker's own GraphQL
+ * SDL (Automattic/vip-go-api, api-wpvip-com/src/schemas/{Organization,User,
+ * UserOrganizationRole,UserApplicationRole,Organization/IdentityProvider}
+ * .graphql - Parker and GOOP share that repo, Parker lives under
+ * api-wpvip-com/), not just inferred from the DB schema or guessed.
+ *
  * An organization that has already configured SAML SSO for the VIP Dashboard
  * (Organization -> identityProviders in the VIP Public API) has, by
  * definition, a working IdP. This module reads that record and the
