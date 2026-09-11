@@ -629,10 +629,17 @@ function fetch_roles() {
 			}
 
 			foreach ( (array) ( $user['applicationRoles']['nodes'] ?? [] ) as $role ) {
-				// Defensive: the query already scopes by appId when one is
-				// set, but an unscoped read returns every app the user can
-				// reach, and those roles say nothing about this site.
-				if ( $app_id && (int) ( $role['appId'] ?? 0 ) !== $app_id ) {
+				// The query only scopes by appId when one is configured; with
+				// no VIP_SAML_DASHBOARD_APP_ID set, the API returns every app
+				// the user can reach in the org, and those roles say nothing
+				// about this site. Excluding them entirely here - not just
+				// filtering to a site we don't know - is what makes "without
+				// it only organization-level roles are read" (application_id()'s
+				// own docblock) actually true instead of aspirational: the
+				// short-circuited `$app_id &&` this replaced skipped the check
+				// completely in exactly the unscoped case, letting an
+				// unrelated app's admin/write role grant WP administrator.
+				if ( ! $app_id || (int) ( $role['appId'] ?? 0 ) !== $app_id ) {
 					continue;
 				}
 

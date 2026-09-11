@@ -69,7 +69,10 @@ second, separately configured one. The customer configures Okta once.
 - VIP organization roles (`admin`/`member`/`viewer`) and application roles
   (`admin`/`write`/`read`) mapped to WordPress roles, scoped to this site's app.
   `VIP_SAML_DASHBOARD_ROLE_SOURCE` chooses whether they defer to the IdP group map
-  (`fallback`, the default) or replace it (`authoritative`).
+  (`fallback`, the default) or replace it (`authoritative`). Fixed before release: with
+  no `VIP_SAML_DASHBOARD_APP_ID` configured, application roles from every app the user
+  can reach in the org are now excluded entirely rather than passed through unscoped -
+  an unrelated app's `admin` role could otherwise grant WordPress Administrator here.
 - `wp vip-sso sync` refreshes on demand; an hourly cron event does it unattended. Dashboard
   state is reported by `wp vip-sso status` and the status ability.
 

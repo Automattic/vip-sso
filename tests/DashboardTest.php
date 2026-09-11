@@ -424,6 +424,26 @@ class DashboardTest extends TestCase {
 		$this->assertArrayNotHasKey( 'appId', $roles_request['variables'] );
 	}
 
+	public function test_refresh_excludes_application_roles_when_app_id_is_unset(): void {
+		// With no VIP_SAML_DASHBOARD_APP_ID, the query above already returns
+		// applicationRoles for every app the user can reach in the org, not
+		// just this site's. Security regression test: those roles must never
+		// reach the index unscoped - an admin/write role on an unrelated app
+		// said nothing about this site and must not grant one here.
+		$this->enable();
+
+		$this->queue_json( $this->idp_response() );
+		$this->queue_json( $this->roles_response( [
+			$this->user_node( 'org-member@example.com', [ 'member' ] ),
+			$this->user_node( 'unrelated-app-admin@example.com', [], [ [ 'appId' => 1234, 'roleId' => 'admin' ] ] ),
+		] ) );
+
+		$snapshot = refresh();
+
+		$this->assertSame( [ 'org:member' ], $snapshot['roles']['org-member@example.com'] );
+		$this->assertArrayNotHasKey( 'unrelated-app-admin@example.com', $snapshot['roles'] );
+	}
+
 	public function test_refresh_leaves_the_previous_snapshot_on_failure(): void {
 		$this->enable();
 		store_snapshot( [ 'idp' => [ 'idp_entity_id' => 'last-known-good' ], 'roles' => [] ] );
