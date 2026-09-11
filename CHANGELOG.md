@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+**Project renamed: VIP Simple SAML → VIP SSO**
+
+Plugin slug (`vip-simple-saml` → `vip-sso`), PHP namespace (`WPVIP\SimpleSaml` →
+`WPVIP\SSO`), composer package (`wpvip/vip-simple-saml` → `wpvip/vip-sso`), WP-CLI
+command (`wp vip-saml` → `wp vip-sso`). Anyone on 0.1.0 needs to update deployment
+paths and any scripted `wp vip-saml` calls. Deliberately **not** renamed: the entire
+`VIP_SAML_*` env var/constant family (a config-format break, not a project-identity
+one) and upstream's own `HumanMade\SimpleSaml` namespace, which isn't ours to rename.
+
+**Single logout URL setting (`src/admin.php`, `src/config.php`)**
+
+`VIP_SAML_IDP_SLO_URL` and pasted IdP metadata both had a path to configure single
+logout, but a UI-configured IdP with no pasted metadata had no way to set one. Adds
+a "Single logout URL" field to the settings screen, using the same env-then-option
+fallback as every other UI-backed field, and applied in both the fully-env-configured
+IdP path and the pasted-metadata overlay path.
+
 **The wp-login.php SSO link now follows the site's own styling (`src/login.php`)**
 
 Upstream renders the link as `<div style="padding:8px; background: #fff;
