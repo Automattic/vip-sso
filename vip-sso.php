@@ -2,7 +2,7 @@
 /**
  * Plugin Name: VIP SSO
  * Description: WordPress VIP integration layer for Human Made's WP Simple SAML. All configuration via environment variables or constants; zero modifications to the upstream plugin.
- * Version: 0.1.0
+ * Version: 0.2.0
  * Author: WordPress VIP
  * License: GPL-3.0-or-later
  * Requires PHP: 8.2
