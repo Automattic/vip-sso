@@ -567,7 +567,12 @@ function end_sessions_named_in_request( $request_xml ) {
 function extract_soap_body_xml( $envelope ) {
 	$dom = new \DOMDocument();
 	$previous = libxml_use_internal_errors( true );
-	$loaded = $dom->loadXML( $envelope, LIBXML_NONET | LIBXML_NOENT );
+	// LIBXML_NONET blocks external (http/file) fetches; NOENT is deliberately
+	// NOT set - this is unauthenticated, pre-signature input, and entity
+	// substitution here is a local-file-read XXE (and a billion-laughs DoS)
+	// vector. The extractor only needs to find the first body child element,
+	// which requires no entity expansion. See tests/XxeSoapTest.php.
+	$loaded = $dom->loadXML( $envelope, LIBXML_NONET );
 	libxml_use_internal_errors( $previous );
 
 	if ( ! $loaded ) {
@@ -611,7 +616,10 @@ function soap_envelope( $message_xml ) {
 
 	$message  = new \DOMDocument();
 	$previous = libxml_use_internal_errors( true );
-	$loaded   = $message->loadXML( $message_xml, LIBXML_NONET | LIBXML_NOENT );
+	// Defence in depth: this wraps our own generated message, but there is no
+	// reason to substitute entities on the way out either. Matches the
+	// attacker-facing parse in extract_soap_body_xml().
+	$loaded   = $message->loadXML( $message_xml, LIBXML_NONET );
 	libxml_use_internal_errors( $previous );
 
 	if ( $loaded ) {
