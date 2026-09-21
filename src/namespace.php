@@ -122,6 +122,13 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_log_in_link', __NAMESPACE__ . '\\Security\\show_login_link', 20 );
 	add_filter( 'wpsimplesaml_allowed_hosts', __NAMESPACE__ . '\\Security\\allowed_hosts', 20, 3 );
 
+	// Forced SSO only covers the interactive login form (upstream hooks the
+	// `wp_authenticate` action, which fires in wp_signon()). Application
+	// passwords, XML-RPC, and REST Basic auth never fire it, so under forced
+	// SSO they remain a way in that never touches the IdP. Close them.
+	add_filter( 'wp_is_application_passwords_available', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
+	add_filter( 'xmlrpc_enabled', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
+
 	// User provisioning and role mapping.
 	add_filter( 'wpsimplesaml_attribute_mapping', __NAMESPACE__ . '\\Users\\attribute_mapping', 20 );
 	add_filter( 'wpsimplesaml_manage_roles', __NAMESPACE__ . '\\Users\\manage_roles', 20, 2 );

@@ -43,6 +43,48 @@ function force_sso( $force ) {
 }
 
 /**
+ * Close non-SSO credential paths while SSO is forced.
+ *
+ * Shared callback for `wp_is_application_passwords_available` and
+ * `xmlrpc_enabled` (both boolean gates). Forced SSO redirects only the login
+ * form; application passwords, XML-RPC, and REST Basic auth authenticate
+ * without ever reaching the IdP, so on a site that has deliberately forced
+ * SSO they are a bypass - the offboarded user whose IdP access was revoked
+ * but whose app password still works, or anyone dodging IdP-enforced MFA.
+ * When SSO is forced, this returns false so those paths are shut.
+ *
+ * Lifts automatically with the kill switch (which makes `wpsimplesaml_force`
+ * false), and a site that genuinely needs app passwords under forced SSO can
+ * re-open them with the `vip_sso_allow_alt_auth_when_forced` filter.
+ *
+ * @param bool $value Incoming gate value.
+ * @return bool
+ */
+function block_alt_auth_when_forced( $value ) {
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		return $value;
+	}
+
+	if ( ! apply_filters( 'wpsimplesaml_force', false ) ) {
+		return $value;
+	}
+
+	/**
+	 * Allow alternative (non-SSO) authentication even while SSO is forced.
+	 *
+	 * Default false: application passwords / XML-RPC stay closed under forced
+	 * SSO. Return true only if a site has a deliberate, reviewed need.
+	 *
+	 * @param bool $allow Whether to permit non-SSO auth under forced SSO.
+	 */
+	if ( apply_filters( 'vip_sso_allow_alt_auth_when_forced', false ) ) {
+		return $value;
+	}
+
+	return false;
+}
+
+/**
  * Filter callback for `wpsimplesaml_log_in_link` - whether to render the
  * "SSO Login" link on wp-login.php when SSO is not forced. Env overrides
  * the VIP settings checkbox, which overrides upstream's default (show).
