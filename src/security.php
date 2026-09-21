@@ -394,6 +394,17 @@ function action_sls_redirect( $auth ) {
 		wp_die( esc_html__( 'Logout requests must be signed.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
+	// A LogoutResponse ends the current session too (processSLO() runs the
+	// delete-session callback for a response, not only a request), so an
+	// unsigned one is a forgeable forced-logout (CSRF): any link to
+	// /sso/sls?SAMLResponse=<any Success response> would sign the victim out.
+	// Require the detached signature here, exactly as the request branch does;
+	// php-saml then validates it against the IdP cert.
+	if ( isset( $_GET['SAMLResponse'] ) && empty( $_GET['Signature'] ) ) {
+		log_event( 'slo_response_rejected', [ 'reason' => 'unsigned' ] );
+		wp_die( esc_html__( 'Logout responses must be signed.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+
 	if ( ! isset( $_GET['SAMLRequest'] ) && ! isset( $_GET['SAMLResponse'] ) ) {
 		wp_die( esc_html__( 'No logout message received.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
@@ -567,7 +578,12 @@ function end_sessions_named_in_request( $request_xml ) {
 function extract_soap_body_xml( $envelope ) {
 	$dom = new \DOMDocument();
 	$previous = libxml_use_internal_errors( true );
-	$loaded = $dom->loadXML( $envelope, LIBXML_NONET | LIBXML_NOENT );
+	// LIBXML_NONET blocks external (http/file) fetches; NOENT is deliberately
+	// NOT set - this is unauthenticated, pre-signature input, and entity
+	// substitution here is a local-file-read XXE (and a billion-laughs DoS)
+	// vector. The extractor only needs to find the first body child element,
+	// which requires no entity expansion. See tests/XxeSoapTest.php.
+	$loaded = $dom->loadXML( $envelope, LIBXML_NONET );
 	libxml_use_internal_errors( $previous );
 
 	if ( ! $loaded ) {
@@ -611,7 +627,10 @@ function soap_envelope( $message_xml ) {
 
 	$message  = new \DOMDocument();
 	$previous = libxml_use_internal_errors( true );
-	$loaded   = $message->loadXML( $message_xml, LIBXML_NONET | LIBXML_NOENT );
+	// Defence in depth: this wraps our own generated message, but there is no
+	// reason to substitute entities on the way out either. Matches the
+	// attacker-facing parse in extract_soap_body_xml().
+	$loaded   = $message->loadXML( $message_xml, LIBXML_NONET );
 	libxml_use_internal_errors( $previous );
 
 	if ( $loaded ) {

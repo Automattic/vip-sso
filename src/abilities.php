@@ -92,7 +92,16 @@ function register() {
 		],
 		'execute_callback'    => __NAMESPACE__ . '\\status',
 		'permission_callback' => function () {
-			return current_user_can( 'manage_options' );
+			// On a network-mode install SSO is configured at the network tier,
+			// so its status (IdP identity, org enforcement, the Dashboard
+			// snapshot) is network-admin business - a subsite administrator
+			// holds manage_options on their own site but must not read it.
+			// Single-site and per-site installs keep the site-admin gate.
+			$cap = apply_filters( 'wpsimplesaml_network_activated', false )
+				? 'manage_network_options'
+				: 'manage_options';
+
+			return current_user_can( $cap );
 		},
 		'meta'                => [
 			'show_in_rest' => true,
