@@ -71,8 +71,11 @@ class StaticGuardsTest extends TestCase {
 		);
 		$this->assertStringContainsString( "'vip-sso/status'", $code, 'the one ability is the read-only status ability' );
 
-		// The registered permission gate is a capability check, not open.
-		$this->assertStringContainsString( "current_user_can( 'manage_options' )", $code );
+		// The registered permission gate is a capability check, not open, and
+		// it gates on a manage_* capability (site or network, per install mode).
+		$this->assertMatchesRegularExpression( '/current_user_can\(/', $code, 'the ability has a capability gate' );
+		$this->assertStringContainsString( 'manage_network_options', $code, 'network-mode installs gate on network admin' );
+		$this->assertStringContainsString( 'manage_options', $code, 'single-site installs gate on site admin' );
 
 		// No mutating verbs leaked into the ability id/label surface.
 		foreach ( [ 'set_', 'update_', 'delete_', 'enable', 'disable', 'force' ] as $verb ) {

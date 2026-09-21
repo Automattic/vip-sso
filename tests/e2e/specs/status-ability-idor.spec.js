@@ -8,42 +8,33 @@ const NETWORK_IDP = 'http://localhost:8091/realms/vip-e2e';
 
 /**
  * R10 (test plan): object-level authorization on the vip-sso/status ability -
- * the finding CLASS that dominated the SecOps review of vip-workflows (a
- * coarse `edit_posts`/`manage_options` gate on data that belongs to a
- * narrower scope).
+ * the finding class that dominated the SecOps review of vip-workflows.
  *
- * The ability's permission_callback is current_user_can('manage_options').
- * On multisite in network mode, the SSO configuration it reports
- * (idp_entity_id, forced state, SP/ACS endpoints) is a NETWORK-tier setting.
- * A subsite administrator holds manage_options on their own subsite but is
- * not a network administrator and cannot change any of that config - yet the
- * ability lets them read it. This spec proves that access: a subsite-only
- * admin executes the ability and gets the network IdP identity back.
+ * On a network-mode multisite the SSO config the ability reports
+ * (idp_entity_id, forced state, SP/ACS endpoints, Dashboard snapshot) is a
+ * NETWORK-tier setting. It used to be gated only on manage_options, which a
+ * subsite administrator holds on their own site, so a subsite-only admin
+ * could read network config they cannot manage. The fix gates the ability on
+ * manage_network_options when network mode is active (src/abilities.php).
  *
- * Disposition is SecOps's call: either the network fields get gated on
- * manage_network_options (in which case this spec flips to expect a WP_Error
- * / empty network fields), or it is accepted as non-secret metadata already
- * public in /sso/metadata and documented as such. Today it is neither
- * decided nor tested - this makes the behaviour explicit.
- *
- * Runs on the 8094 network install (multisite.spec.js established it). No
- * Dashboard sync is configured there, so the leaked value is the
- * env/network-configured IdP itself, not a Dashboard snapshot.
+ * This proves both directions: a subsite-only admin is refused, and a network
+ * (super) admin still gets the config.
  */
 
 /**
- * Provision a user who is administrator on the SUBSITE only - not a super
- * admin, not a network admin - then execute the status ability as them in
- * the subsite context. Returns the parsed JSON the eval prints.
+ * Run the status ability as a user provisioned with the given membership.
+ * Returns the parsed JSON the eval prints. `super` grants network super admin;
+ * otherwise the user is administrator on the SUBSITE only.
  */
-function runAbilityAsSubsiteAdmin() {
+function runAbilityAs( email, login, { superAdmin } ) {
+	const grant = superAdmin ? 'if(!is_super_admin($uid)){grant_super_admin($uid);}' : 'if(is_super_admin($uid)){revoke_super_admin($uid);}';
 	const php = [
-		'$e="idor-subsite-admin@example.test";',
+		`$e="${ email }";`,
 		'$u=get_user_by("email",$e);',
-		'if(!$u){$uid=wp_insert_user(array("user_login"=>"idor-subsite-admin","user_email"=>$e,"user_pass"=>wp_generate_password()));$u=get_user_by("id",$uid);}',
+		`if(!$u){$uid=wp_insert_user(array("user_login"=>"${ login }","user_email"=>$e,"user_pass"=>wp_generate_password()));$u=get_user_by("id",$uid);}`,
 		'$uid=$u->ID;',
 		'add_user_to_blog(get_current_blog_id(),$uid,"administrator");',
-		'if(is_super_admin($uid)){revoke_super_admin($uid);}',
+		grant,
 		'wp_set_current_user($uid);',
 		'$r=wp_get_ability("vip-sso/status")->execute(array());',
 		'echo "JSON:".wp_json_encode(array(',
@@ -63,19 +54,27 @@ function runAbilityAsSubsiteAdmin() {
 }
 
 test.describe( 'Status ability object-level authorization (multisite)', () => {
-	test( 'a subsite-only admin can read network-tier SSO config through the ability', () => {
-		const r = runAbilityAsSubsiteAdmin();
+	test( 'a subsite-only admin is refused the network-tier SSO config', () => {
+		const r = runAbilityAs( 'idor-subsite-admin@example.test', 'idor-subsite-admin', { superAdmin: false } );
 
-		// Precondition: this really is a subsite-only admin, not a network one.
 		expect( r.blog, 'ran in the subsite context, not the main site' ).not.toBe( 1 );
 		expect( r.manage_options, 'is an administrator on the subsite' ).toBe( true );
 		expect( r.manage_network_options, 'is NOT a network administrator' ).toBe( false );
 		expect( r.is_super_admin, 'is NOT a super admin' ).toBe( false );
 
-		// The finding: the ability executed (permission gate passed) and
-		// handed a merely-subsite admin the network IdP identity.
-		expect( r.is_wp_error, 'permission_callback let a subsite admin execute it' ).toBe( false );
-		expect( r.idp_entity_id, 'network-tier IdP config is readable by a subsite admin' ).toBe( NETWORK_IDP );
+		// The fix: the ability refuses a merely-subsite admin, and no network
+		// config comes back.
+		expect( r.is_wp_error, 'permission_callback denies a subsite-only admin' ).toBe( true );
+		expect( r.idp_entity_id, 'no network IdP config is returned' ).toBeNull();
+	} );
+
+	test( 'a network super admin still gets the config', () => {
+		const r = runAbilityAs( 'idor-net-admin@example.test', 'idor-net-admin', { superAdmin: true } );
+
+		expect( r.is_super_admin ).toBe( true );
+		expect( r.manage_network_options, 'a super admin has the network capability' ).toBe( true );
+		expect( r.is_wp_error, 'a network admin is allowed' ).toBe( false );
+		expect( r.idp_entity_id ).toBe( NETWORK_IDP );
 	} );
 
 	test( 'anonymous REST access to the ability is still refused', async ( { request } ) => {
