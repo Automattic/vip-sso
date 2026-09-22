@@ -695,8 +695,17 @@ function graphql( $query, array $variables = [] ) {
 	}
 
 	$response = wp_remote_post( (string) env( 'VIP_SAML_DASHBOARD_API_URL', DEFAULT_API_URL ), [
-		'timeout' => REQUEST_TIMEOUT,
-		'headers' => [
+		'timeout'     => REQUEST_TIMEOUT,
+		// Zero, not WordPress's default of five. This request carries the
+		// organization's VIP Public API token as a bearer credential, and
+		// WordPress re-sends request headers to a redirect target even when it
+		// is a different origin. The API URL is one fixed endpoint, so a
+		// redirect is a misconfiguration or an interception, never something
+		// to follow with a token attached. A leaked token is not bound by the
+		// query-only allow-list above; that constrains what this plugin sends,
+		// not what the token can do.
+		'redirection' => 0,
+		'headers'     => [
 			'Authorization' => 'Bearer ' . $token,
 			'Content-Type'  => 'application/json',
 			'User-Agent'    => 'vip-sso/' . \WPVIP\SSO\VERSION,
@@ -712,6 +721,16 @@ function graphql( $query, array $variables = [] ) {
 	}
 
 	$code = (int) wp_remote_retrieve_response_code( $response );
+
+	if ( $code >= 300 && $code < 400 ) {
+		// Named apart from other non-200s, which read like an outage. This is
+		// either a wrong VIP_SAML_DASHBOARD_API_URL or something redirecting a
+		// credentialed request, and an operator needs to know which.
+		return new \WP_Error(
+			'api_redirected',
+			sprintf( 'VIP Public API answered with a redirect (HTTP %d). It was not followed, because the request carries the Dashboard token. Check VIP_SAML_DASHBOARD_API_URL.', $code )
+		);
+	}
 
 	if ( 200 !== $code ) {
 		return new \WP_Error( 'http_' . $code, sprintf( 'VIP Public API returned HTTP %d.', $code ) );
