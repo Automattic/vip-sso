@@ -106,4 +106,52 @@ async function setClientAttributes( request, clientId, attrs ) {
 	return previous;
 }
 
-module.exports = { KC, loginViaKeycloak, loginLocally, kcAdminToken, setUserGroups, setClientAttributes, wp, sh, resetUiConfiguredInstance };
+/**
+ * Like wp(), but for commands expected to fail: WP_CLI::error() exits
+ * non-zero, which execSync turns into a throw. Returns the exit code and the
+ * merged output either way.
+ */
+function wpResult( service, args ) {
+	try {
+		return { code: 0, out: wp( service, args ) };
+	} catch ( e ) {
+		return { code: e.status, out: `${ e.stdout || '' }${ e.stderr || '' }` };
+	}
+}
+
+/**
+ * Configure the UI instance (8095) the way ui-configured-idp.spec.js does
+ * through the screen, but via WP-CLI: Keycloak's live descriptor as the
+ * pasted metadata, SSO Status "Display log-in link". For specs that need a
+ * working IdP there without re-testing the paste box.
+ */
+async function configureUiInstance( request ) {
+	const descriptor = await ( await request.get( `${ KC }/realms/vip-e2e/protocol/saml/descriptor` ) ).text();
+	expect( descriptor ).toContain( 'EntityDescriptor' );
+	execSync(
+		`docker compose -f "${ COMPOSE }" exec -T cli-uiconfig wp --path=/var/www/html --allow-root option update sso_idp_metadata`,
+		{ input: descriptor, encoding: 'utf8', stdio: [ 'pipe', 'pipe', 'pipe' ] }
+	);
+	wp( 'cli-uiconfig', 'option update sso_enabled link' );
+}
+
+/**
+ * The plugin's structured audit lines (`vip-sso audit {...}`) a web container
+ * has written to its error log (Apache's, i.e. the container's stderr), in
+ * order, parsed. Specs take the length before an action and slice after it:
+ * `docker logs --since` compares against the Docker VM's clock, which can
+ * drift from the host's.
+ */
+function auditEvents( service ) {
+	const raw = execSync(
+		`docker compose -f "${ COMPOSE }" logs --no-color --no-log-prefix ${ service } 2>&1`,
+		{ encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ], maxBuffer: 64 * 1024 * 1024 }
+	);
+	const events = [];
+	for ( const match of raw.matchAll( /vip-sso audit (\{.*?\})(?:, referer: .*)?$/gm ) ) {
+		events.push( JSON.parse( match[ 1 ] ) );
+	}
+	return events;
+}
+
+module.exports = { KC, loginViaKeycloak, loginLocally, kcAdminToken, setUserGroups, setClientAttributes, wp, wpResult, sh, resetUiConfiguredInstance, configureUiInstance, auditEvents };

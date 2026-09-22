@@ -213,9 +213,43 @@ define( 'VIP_SAML_SP_KEY', '${SP_KEY_BODY}' );
 define( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', true );
 "
 
+# Dashboard config source instance: nothing IdP-related in config at all.
+# The IdP reaches it only through `wp vip-sso sync` against dashboard-mock,
+# which serves the live realm's values from these three variables. The
+# module's own VIP_SAML_DASHBOARD_* settings are container env vars in
+# docker-compose.yml (x-dashboard-env).
+export WORDPRESS_CONFIG_EXTRA_DASHBOARD="
+${VIP_CONFIG}
+"
+export DASHBOARD_MOCK_IDP_ENTITY_ID="$IDP_ENTITY_ID"
+export DASHBOARD_MOCK_IDP_SSO_URL="$IDP_SSO_URL"
+export DASHBOARD_MOCK_IDP_CERT="$IDP_CERT"
+
+# VIP_SSO_CONFIG instance: the IdP comes from the individual constants (the
+# array does not carry it: partial arrays fall through key by key), while
+# every value the array does carry disagrees with a constant, so a login
+# shows which one won. nameid_format is delivered empty, which counts as
+# not delivered: the constant applies.
+export WORDPRESS_CONFIG_EXTRA_CONFIG="
+${VIP_CONFIG}
+${IDP_CONFIG}
+define( 'VIP_SAML_ROLE_MAP', '{\"CMS-Editors\":\"editor\",\"CMS-Reviewers\":\"subscriber\"}' );
+define( 'VIP_SAML_DEFAULT_ROLE', 'subscriber' );
+define( 'VIP_SAML_ATTRIBUTE_MAP', '{\"first_name\":\"not-sent\"}' );
+define( 'VIP_SAML_NAMEID_FORMAT', 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified' );
+define( 'VIP_SSO_CONFIG', array(
+	'role_map'      => array( 'CMS-Editors' => 'author' ),
+	'default_role'  => 'contributor',
+	'attribute_map' => array( 'user_email' => 'mail', 'first_name' => 'givenName', 'last_name' => 'surname' ),
+	'nameid_format' => '',
+	'manage_roles'  => true,
+) );
+"
+
 echo "--- starting all wordpress instances ---"
-docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed
-docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed
+docker compose up -d dashboard-mock
+docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config
+docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config
 
 # The local administrator is "e2e-admin", not "admin": VIP's security.php
 # refuses logins for the username "admin" outright.
@@ -272,7 +306,7 @@ setup_multisite() {
 echo "--- installing WordPress + activating the plugin on every instance (in parallel) ---"
 pids=()
 names=()
-for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 8095" "cli-signed 8096"; do
+for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 8095" "cli-signed 8096" "cli-dashboard 8097" "cli-config 8098"; do
 	set -- $pair
 	setup_single_site "$1" "$2" > "$WORK/setup-$1.log" 2>&1 &
 	pids+=($!); names+=("$1")
@@ -291,8 +325,10 @@ done
 
 echo "--- verifying SP metadata endpoints respond ---"
 # 8095 (uiconfig) starts with zero IdP config on purpose; its metadata
-# endpoint only works once ui-configured-idp.spec.js configures it.
-for port in 8090 8092 8094 8096; do
+# endpoint only works once ui-configured-idp.spec.js configures it. 8097
+# (dashboard) likewise has no IdP until dashboard-config-source.spec.js runs
+# its first `wp vip-sso sync`.
+for port in 8090 8092 8094 8096 8098; do
 	curl -sf "http://localhost:${port}/sso/metadata/" | grep -q 'EntityDescriptor' \
 		&& echo "SP metadata OK on ${port}" \
 		|| { echo "SP metadata endpoint did not respond as expected on ${port}" >&2; exit 1; }

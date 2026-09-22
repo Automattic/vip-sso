@@ -162,6 +162,55 @@ class RoleResyncTest extends TestCase {
 		$this->assertFalse( is_super_admin( 5 ), 'Group no longer grants superadmin: revoked on this login' );
 	}
 
+	/**
+	 * Run $fn with PHP's error_log() captured to a temp file; return the lines.
+	 */
+	private function capture_error_log( callable $fn ): array {
+		$file     = tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $file );
+		try {
+			$fn();
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+		$lines = file( $file, FILE_IGNORE_NEW_LINES ) ?: [];
+		unlink( $file );
+		return $lines;
+	}
+
+	public function test_superadmin_grant_and_group_driven_revocation_are_audited(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_sites'] = [ 1 ];
+		$this->enable_network_mode();
+		$this->allow_role_management();
+
+		$roles = [ 'network' => [ 'superadmin' ] ];
+		add_filter( 'wpsimplesaml_map_role', function () use ( &$roles ) {
+			return $roles;
+		} );
+
+		$granted = $this->capture_error_log( function () {
+			reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		} );
+		$this->assertTrue( is_super_admin( 5 ) );
+		$this->assertCount( 1, $granted );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"superadmin_granted","user_id":5', $granted[0] );
+
+		$again = $this->capture_error_log( function () {
+			reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		} );
+		$this->assertSame( [], $again, 'already a super admin: nothing changed, nothing logged' );
+
+		$roles   = [ 'network' => [ 'editor' ] ];
+		$revoked = $this->capture_error_log( function () {
+			reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'CMS-Editors' ] ], 'name-id' );
+		} );
+		$this->assertFalse( is_super_admin( 5 ) );
+		$this->assertCount( 1, $revoked, 'the common revocation path leaves an audit line too' );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"superadmin_revoked","user_id":5', $revoked[0] );
+	}
+
 	public function test_switch_to_blog_is_always_balanced_by_a_restore(): void {
 		$user = new WP_User( 5, 'staff@example.com' );
 		$GLOBALS['__wp_users']['staff@example.com'] = $user;

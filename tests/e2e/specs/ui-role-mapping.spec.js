@@ -1,0 +1,92 @@
+// @ts-check
+const { test, expect } = require( '@playwright/test' );
+const { loginViaKeycloak, loginLocally, setUserGroups, wp, configureUiInstance } = require( './helpers' );
+
+const BASE = 'http://localhost:8095';
+const CLI = 'cli-uiconfig';
+const OPTION_NAME = 'vip_simple_saml_settings';
+
+/**
+ * The role-mapping table and the default role, configured the way a
+ * customer without config-as-code does it: through the screen, on the
+ * instance with no VIP_SAML_* constants (so nothing is locked). The table's
+ * "Add mapping" / "Remove" rows are client-side script; the save goes
+ * through sanitize_settings()' row-pair conversion; then real Keycloak
+ * logins prove the saved map is the one role mapping uses.
+ */
+test.describe( 'Role mapping and default role via the settings screen', () => {
+	test.beforeAll( async ( { request } ) => {
+		await configureUiInstance( request );
+		try { wp( CLI, `option delete ${ OPTION_NAME }` ); } catch ( e ) { /* never saved */ }
+	} );
+
+	test.afterAll( () => {
+		// Leave 8095 as ui-configured-idp.spec.js expects it: no role map.
+		try { wp( CLI, `option delete ${ OPTION_NAME }` ); } catch ( e ) { /* already absent */ }
+	} );
+
+	test( 'rows added and removed in the table save as the role map, with the default role', async ( { page } ) => {
+		await loginLocally( page, BASE );
+		await page.goto( `${ BASE }/wp-admin/options-general.php` );
+
+		const table = page.locator( '#vip-sso-role-map' );
+		const groups = table.locator( `input[name="${ OPTION_NAME }[role_map_groups][]"]` );
+		const roles = table.locator( `select[name="${ OPTION_NAME }[role_map_roles][]"]` );
+
+		// Unlocked, starting from the single blank row.
+		await expect( groups ).toHaveCount( 1 );
+		await expect( groups.first() ).toBeEnabled();
+
+		await groups.nth( 0 ).fill( 'CMS-Reviewers' );
+		await roles.nth( 0 ).selectOption( 'author' );
+
+		await page.locator( '#vip-sso-add-row' ).click();
+		await expect( groups ).toHaveCount( 2 );
+		await expect( groups.nth( 1 ), 'a cloned row starts blank' ).toHaveValue( '' );
+		await groups.nth( 1 ).fill( 'CMS-Doomed' );
+		await roles.nth( 1 ).selectOption( 'administrator' );
+
+		await page.locator( '#vip-sso-add-row' ).click();
+		await groups.nth( 2 ).fill( 'CMS-Editors' );
+		await roles.nth( 2 ).selectOption( 'editor' );
+
+		// Remove the middle row before saving: it must not reach the option.
+		await table.locator( 'tbody tr' ).nth( 1 ).locator( '.vip-sso-remove-row' ).click();
+		await expect( groups ).toHaveCount( 2 );
+
+		await page.locator( `select[name="${ OPTION_NAME }[default_role]"]` ).selectOption( 'contributor' );
+
+		await page.locator( '#submit' ).click();
+		await page.waitForURL( /options-general\.php/ );
+		await expect( page.locator( '.notice-success, #setting-error-settings_updated' ).first() ).toBeVisible();
+
+		await page.goto( `${ BASE }/wp-admin/options-general.php` );
+		await expect( groups ).toHaveCount( 2 );
+		await expect( groups.nth( 0 ) ).toHaveValue( 'CMS-Reviewers' );
+		await expect( roles.nth( 0 ) ).toHaveValue( 'author' );
+		await expect( groups.nth( 1 ) ).toHaveValue( 'CMS-Editors' );
+		await expect( roles.nth( 1 ) ).toHaveValue( 'editor' );
+		await expect( page.locator( `select[name="${ OPTION_NAME }[default_role]"]` ) ).toHaveValue( 'contributor' );
+
+		const saved = JSON.parse( wp( CLI, `option get ${ OPTION_NAME } --format=json` ).trim().split( '\n' ).pop() );
+		expect( saved.role_map ).toEqual( { 'CMS-Reviewers': 'author', 'CMS-Editors': 'editor' } );
+		expect( saved.default_role ).toBe( 'contributor' );
+	} );
+
+	test( 'a real login in a mapped group gets the mapped role', async ( { page, request } ) => {
+		await setUserGroups( request, 'ui-mapped-user', [ 'CMS-Reviewers' ] );
+		try { wp( CLI, 'user delete ui-mapped-user@example.test --yes' ); } catch ( e ) { /* first run */ }
+
+		await loginViaKeycloak( page, BASE, 'ui-mapped-user' );
+		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+		expect( wp( CLI, 'user get ui-mapped-user@example.test --field=roles' ).trim() ).toBe( 'author' );
+	} );
+
+	test( 'a real login matching no row gets the default role from the screen', async ( { page, request } ) => {
+		await setUserGroups( request, 'ui-unmapped-user', [] );
+		try { wp( CLI, 'user delete ui-unmapped-user@example.test --yes' ); } catch ( e ) { /* first run */ }
+
+		await loginViaKeycloak( page, BASE, 'ui-unmapped-user' );
+		expect( wp( CLI, 'user get ui-unmapped-user@example.test --field=roles' ).trim() ).toBe( 'contributor' );
+	} );
+} );

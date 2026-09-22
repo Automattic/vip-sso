@@ -451,6 +451,19 @@ function sanitize_settings( $input ) {
 	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? [] ) );
 	$map_roles = array_map( 'sanitize_text_field', (array) ( $input['role_map_roles'] ?? [] ) );
 
+	// WordPress runs this sanitizer twice on an option's first save:
+	// update_option() sanitizes, finds no existing row, and hands the result
+	// to add_option(), which sanitizes it again. The second pass receives
+	// this function's own output, which carries role_map and no row pairs,
+	// so without this the first-ever save of the table silently stored an
+	// empty map. Re-validate the already-converted shape instead.
+	if ( ! isset( $input['role_map_groups'] ) && ! isset( $input['role_map_roles'] ) && is_array( $input['role_map'] ?? null ) ) {
+		foreach ( $input['role_map'] as $group => $role ) {
+			$groups[]    = sanitize_text_field( (string) $group );
+			$map_roles[] = is_string( $role ) ? sanitize_text_field( $role ) : '';
+		}
+	}
+
 	foreach ( $groups as $i => $group ) {
 		$role = $map_roles[ $i ] ?? '';
 

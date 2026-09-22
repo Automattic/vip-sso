@@ -402,9 +402,15 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 
 		if ( ! is_super_admin( $user->ID ) ) {
 			grant_super_admin( $user->ID );
+			error_log( sprintf( 'vip-sso audit {"event":"superadmin_granted","user_id":%d,"reason":"mapped group grants superadmin"}', $user->ID ) );
 		}
 	} elseif ( isset( $network_roles['network'] ) && is_super_admin( $user->ID ) ) {
+		// The usual way super admin is lost: the user left the granting group
+		// and now maps to an ordinary role. Audited like the explicit-empty
+		// revocation in revoke_superadmin_on_explicit_empty(); before this
+		// line only that rarer path left a trail.
 		revoke_super_admin( $user->ID );
+		error_log( sprintf( 'vip-sso audit {"event":"superadmin_revoked","user_id":%d,"reason":"mapped roles no longer grant superadmin"}', $user->ID ) );
 	}
 
 	if ( isset( $network_roles['sites'] ) ) {
