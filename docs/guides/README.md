@@ -1,0 +1,62 @@
+# VIP SSO
+
+The **VIP SSO** plugin adds Security Assertion Markup Language (SAML) 2.0 single sign-on (SSO) to the WordPress Admin dashboard (WP Admin) of a WordPress site. Users sign in with the account their organization already manages in its identity provider (IdP), such as Okta, Microsoft Entra ID, or Active Directory Federation Services (AD FS), instead of a separate WordPress password.
+
+VIP SSO runs on WordPress only, on single sites and on [WordPress multisite](https://docs.wpvip.com/wordpress-on-vip/multisites/) networks. It is built on the open source WP Simple SAML plugin by Human Made, which it bundles and configures without modifying. A developer installs the plugin in the site's wpcomvip GitHub repository. A WordPress Administrator then configures it from the settings screens in WP Admin, optionally with settings pinned in code.
+
+## Features
+
+| Feature | Purpose |
+|---|---|
+| Sign in with SSO | Users sign in through the identity provider from a button on the WordPress login screen, or are redirected there automatically. |
+| Automatic account creation | A WordPress account is created the first time a user signs in with SSO. |
+| Role mapping | Identity provider groups set each user's WordPress role on every sign-in. |
+| Forced SSO | The WordPress login form, application passwords, and XML-RPC are closed so that every sign-in goes through the identity provider. |
+| Single logout | Signing out of WordPress also ends the identity provider session, and the identity provider can end WordPress sessions. |
+| Kill switch | A setting outside WordPress turns off all SSO behavior and restores the WordPress login form. |
+| VIP Dashboard sync | A site can follow the identity provider and roles that an organization already uses to sign in to the [VIP Dashboard](https://dashboard.wpvip.com/). |
+| Diagnostics | WP-CLI commands, a status ability, audit log lines, and Tracks events report the state of SSO without exposing secrets. |
+
+## How VIP SSO works
+
+VIP SSO makes the WordPress site a SAML service provider (SP) for the organization's identity provider. The two sides exchange metadata once. After that, a sign-in follows these steps:
+
+1. The user starts a sign-in on the WordPress site.
+2. The site sends the user's browser to the identity provider with a signed or unsigned authentication request.
+3. The user signs in at the identity provider, including any multi-factor authentication (MFA) the identity provider requires.
+4. The identity provider sends a signed response back to the site's assertion consumer service (ACS) URL.
+5. VIP SSO validates the response, finds or creates the matching WordPress account, applies roles, and signs the user in.
+
+The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/verify/`, `/sso/metadata/`, and `/sso/sls`. These endpoints are never served from the [page cache](https://docs.wpvip.com/caching/page-cache/).
+
+## Roles and permissions
+
+- To sign in with SSO, a user needs an account in the organization's identity provider with access to the WordPress application. No WordPress account is needed in advance.
+- To configure VIP SSO on a single site, a user must have the WordPress Administrator role (the `manage_options` capability).
+- To configure VIP SSO on a multisite network, a user must have the Super Admin role (the `manage_network_options` capability).
+- To install VIP SSO, pin settings in code, or use the kill switch, a user must be able to deploy code to the site's wpcomvip GitHub repository or manage [environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/) for the environment.
+
+## Guides for users
+
+- [Sign in with SSO](sign-in-with-sso.md): Where the SSO button is, what happens on the first sign-in, and how signing out works.
+- [SSO roles and access](roles-and-access.md): How roles are assigned, how access works on a multisite network, and what forced SSO means for application passwords and XML-RPC.
+- [Troubleshoot SSO sign-in](troubleshoot-sign-in.md): Error messages users can see, what they mean, and who can fix them.
+
+## Guides for administrators
+
+- [Install VIP SSO](install.md): Add the plugin to the site's repository and activate it.
+- [Configure the identity provider](configure-identity-provider.md): Exchange metadata with the identity provider and test the first sign-in.
+- [VIP SSO settings](settings.md): Every field in the **SSO Configuration** and **VIP SSO** sections of the settings screen.
+- [Map identity provider groups to roles](role-mapping.md): Role mapping, the default role, and profile attribute mapping.
+- [VIP SSO on multisite](multisite.md): Network mode, cross-site sign-in, and adding users to network sites.
+- [Force SSO](force-sso.md): Require SSO for every sign-in, and what that closes.
+- [Signing, encryption, and certificate rotation](certificates.md): Service provider certificates, signature policy, encrypted assertions, and rotating the identity provider certificate.
+- [Kill switch](kill-switch.md): Turn off SSO from outside WordPress.
+- [Configuration reference](configuration-reference.md): Every configuration constant, the `VIP_SSO_CONFIG` array, and the order in which settings are applied.
+- [VIP Dashboard sync](vip-dashboard-sync.md): Follow the organization's VIP Dashboard identity provider and VIP roles.
+- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status` and `wp vip-sso sync`.
+- [VIP SSO status ability](status-ability.md): The read-only `vip-sso/status` ability.
+- [Style the SSO login button](login-button.md): Classes and filters for the button on the login screen.
+- [VIP SSO audit log and Tracks events](audit-log.md): The log lines and events the plugin records.
+- [SSO and two-factor authentication](two-factor.md): How VIP SSO works with the VIP Platform's two-factor authentication enforcement.
+- [Troubleshoot VIP SSO](troubleshooting.md): Recovery from a lockout and fixes for common configuration errors.
