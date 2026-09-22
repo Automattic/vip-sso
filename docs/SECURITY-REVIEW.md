@@ -2,6 +2,10 @@
 
 **This is a code-level self-review, not the "mandatory security review before PubSec positioning" DESIGN.md's rollout plan requires.** That's a formal process this repo hasn't gone through - whoever runs it at VIP should treat this as a starting point (a shorter list to work from), not a substitute. Findings below, most to least concerning. Everything not listed - input escaping in `admin.php`, capability checks on the settings screens, secret handling (SP key never persisted, never logged), CSRF (nonce via `check_admin_referer`/core's Settings API) - was checked and is solid; only writing up what's actually worth a second look.
 
+## Second pass (2026-09-22)
+
+**Dashboard API token followed redirects (moderate).** `Dashboard\graphql()` sent `VIP_SAML_DASHBOARD_TOKEN` as `Authorization: Bearer` through `wp_remote_post()` with no `redirection` argument, so WordPress's default of five hops applied, and WordPress re-sends request headers to a redirect target across origins. The default target is VIP's own API; reaching it needs something able to shape that API's responses, or `VIP_SAML_DASHBOARD_API_URL` pointed at a redirector. What would leak is the token itself, which the query-only allow-list does not constrain. **Fixed:** `redirection => 0` and a named `api_redirected` refusal. `tests/DashboardCredentialRedirectTest.php`. This is the only outbound call in the VIP layer.
+
 ## Findings
 
 ### 1. Superadmin is not revoked if role mapping resolves to nothing (real edge case, inherited + now more relevant)
