@@ -1,0 +1,91 @@
+# Install VIP SSO
+
+VIP SSO, the Security Assertion Markup Language (SAML) single sign-on (SSO) plugin, is installed by a developer into the site's wpcomvip GitHub repository and deployed like any other code change. VIP SSO is a standalone WordPress plugin. It is not activated from the Integrations Center.
+
+> **Prerequisites**
+> - The site runs PHP 8.2 or later and WordPress 6.9 or later.
+> - The developer has write access to the site's wpcomvip GitHub repository.
+> - Composer is available locally or in the repository's build step, unless the prebuilt plugin zip is used.
+> - To activate the plugin, a user must have at minimum the WordPress Administrator role on a single site, or the Super Admin role on a multisite network.
+
+## Limitations
+
+- VIP SSO bundles its own copy of the WP Simple SAML plugin and the php-saml library. Do not install WP Simple SAML separately on the same site. Two copies register the same functions and the site fails to load.
+- The `vendor/` directory must be deployed with the plugin. Without it, the plugin writes a message that starts with `vip-sso: upstream plugin missing` to the PHP error log and does nothing else.
+
+## Add the plugin as a regular plugin
+
+Install VIP SSO in the [`plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/plugins-directory/) to activate it from WP Admin or WP-CLI.
+
+1. In a local copy of the site's repository, clone VIP SSO into `plugins/vip-sso/`, then install its dependencies:
+
+   ```
+   cd plugins
+   git clone <vip-sso-repository-url> vip-sso
+   cd vip-sso
+   composer install --no-dev
+   ```
+
+2. Commit the plugin, including the `vendor/` directory, or add `composer install --no-dev --working-dir=plugins/vip-sso` to the repository's build step.
+3. Deploy the change to a non-production environment first.
+4. Activate the plugin. On a multisite network, activate it for the network.
+
+For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` value `develop` are used in the VIP-CLI command examples below. Read more about [how to target environments in VIP-CLI commands](https://docs.wpvip.com/vip-cli/target-environments/).
+
+```
+vip @example-app.develop -- wp plugin activate vip-sso
+```
+
+On a multisite network:
+
+```
+vip @example-app.develop -- wp plugin activate vip-sso --network
+```
+
+## Add the plugin as a client MU plugin
+
+Install VIP SSO in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/) to load it on every request with no activation step.
+
+1. Clone VIP SSO into `client-mu-plugins/vip-sso/` and run `composer install --no-dev` in that directory, as in the steps for a regular plugin.
+2. Add a loader file at the top level of the `client-mu-plugins/` directory. The VIP Platform loads only the PHP files at the top level of that directory.
+
+   client-mu-plugins/000-vip-sso.php
+
+   ```php
+   <?php
+   declare( strict_types = 1 );
+
+   require_once __DIR__ . '/vip-sso/vip-sso.php';
+   ```
+
+   The `000-` prefix loads VIP SSO before other client MU plugins.
+3. Commit the plugin, including the `vendor/` directory, or add `composer install --no-dev --working-dir=client-mu-plugins/vip-sso` to the repository's build step.
+4. Deploy the change to a non-production environment first.
+
+## Install from the plugin zip
+
+A prebuilt zip contains the plugin with its `vendor/` directory and no development files. Build it from the VIP SSO repository with `composer run build`, which writes `dist/vip-sso-<version>.zip`. Unzip it into the `plugins/` directory of the site's repository, commit, and deploy. On a non-VIP test site, the zip can also be uploaded from **Plugins** > **Add New Plugin** > **Upload Plugin** in WP Admin.
+
+## Verify the installation
+
+After deployment, confirm that the plugin loaded and that the SSO endpoints respond.
+
+```
+vip @example-app.develop -- wp vip-sso status
+```
+
+Before any configuration, the output includes `config_present` with the value `no`. That is expected.
+
+Open the site's `/sso/metadata/` path in a browser, for example `https://example.com/sso/metadata/`. Before configuration, the page shows `Invalid SSO settings. Contact your administrator.`, which confirms that the endpoint is routed. After configuration, the page returns the site's SAML metadata XML.
+
+If `/sso/metadata/` returns a 404 error instead, the site's rewrite rules have not been updated. Flush them:
+
+```
+vip @example-app.develop -- wp rewrite flush
+```
+
+Next, [configure the identity provider](configure-identity-provider.md).
+
+## Update VIP SSO
+
+To update VIP SSO, pull the new version into the plugin directory, run `composer install --no-dev`, and deploy. Do not edit files in the plugin's `vendor/` directory. Changes there are lost on the next update.

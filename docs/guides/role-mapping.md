@@ -1,0 +1,102 @@
+# Map identity provider groups to roles
+
+**Role mapping** sets the WordPress role of each user who signs in with single sign-on (SSO) from the groups that the identity provider (IdP) sends at sign-in. With role mapping, access to WP Admin is managed in the organization's directory instead of by hand in WordPress. This page also covers the default role and profile attribute mapping.
+
+> **Prerequisites**
+> - The identity provider is [configured](configure-identity-provider.md) and sends a group attribute in each sign-in response.
+> - To edit role mapping on a single site, a user must have at minimum the WordPress Administrator role.
+> - To edit role mapping on a multisite network in network mode, a user must have the Super Admin role.
+
+## Limitations
+
+- Roles are applied only during an SSO sign-in. A change to a user's groups takes effect the next time that user signs in with SSO. Signed-in sessions keep their current role until then.
+- The **Role mapping** table stores one role per group. Several roles for one group, per-site roles on a multisite network, and the Super Admin role are set in `VIP_SAML_ROLE_MAP` only.
+- Role mapping matches group names exactly, including capitalization.
+
+## How roles are applied
+
+Role management is on when any of these is true, checked in this order:
+
+1. `VIP_SAML_MANAGE_ROLES` is set. Its value decides, and nothing below is checked.
+2. A role mapping exists in `VIP_SAML_ROLE_MAP` or in the **Role mapping** table.
+3. **SSO Role Management** in the **SSO Configuration** section is set to either enabled option.
+
+While role management is on, VIP SSO sets roles on **every** SSO sign-in, for new and existing accounts. On each sign-in, VIP SSO resolves the user's roles in this order:
+
+1. **Group mapping**: Every role mapped to a group the user belongs to. `VIP_SAML_ROLE_MAP` replaces the **Role mapping** table when it is set.
+2. **VIP Dashboard roles**: When [VIP Dashboard sync](vip-dashboard-sync.md) is on, the user's VIP role, either only when no group matched (the default) or in place of the group mapping.
+3. **Default role**: When nothing above produced a role: `VIP_SAML_DEFAULT_ROLE`, then the **Default role** field, then the WordPress **New User Default Role** setting.
+
+On a single site, the first resolved role replaces the user's current roles and any further roles are added.
+
+While role management is off, VIP SSO does not change roles. A new account receives the WordPress **New User Default Role**.
+
+> **Caution**
+> Turning on role management without a role mapping gives every user who signs in with SSO the default role on each sign-in, including existing administrators. Configure the **Role mapping** table or `VIP_SAML_ROLE_MAP` before turning on **SSO Role Management**, and keep at least one local administrator account that does not sign in with SSO.
+
+## Configure role mapping
+
+1. Open the settings screen. Read more about [how to access the settings](settings.md#access).
+2. In the **VIP SSO** section, enter the name of the Security Assertion Markup Language (SAML) attribute that carries group names in **Group attribute**. The default is `groups`.
+3. In **Role mapping**, enter an identity provider group name in **IdP group** and select a role in **WordPress role**.
+4. Select **Add mapping** to add each further row.
+5. In **Default role**, select the role for users whose groups match no row. **Subscriber** gives the least access.
+6. Select **Save Changes**.
+
+Mapped roles are applied the next time each user signs in with SSO.
+
+<!-- screenshot: VIP SSO section on a My Org test app showing Group attribute "groups", two Role mapping rows (CMS-Editors to Editor, CMS-Admins to Administrator), and Default role Subscriber. Caption: "Example screenshot of role mapping in the VIP SSO section." -->
+
+## Set role mapping in code
+
+`VIP_SAML_ROLE_MAP` holds the role mapping as a JSON object that pairs each group name with a role slug or a list of role slugs. When it is set, the **Role mapping** table is locked. Read more about where to set constants in the [configuration reference](configuration-reference.md).
+
+vip-config/vip-config.php
+
+```php
+define( 'VIP_SAML_ROLE_MAP', '{"CMS-Editors":"editor","CMS-Writers":["author","contributor"]}' );
+```
+
+### Multisite role mapping
+
+On a multisite network in network mode, a mapping value can also be an object with a `network` key or a `sites` key:
+
+- `{"CMS-Admins":{"network":["administrator"]}}` sets the Administrator role on every site in the network.
+- `{"Network-Admins":{"network":["superadmin","administrator"]}}` grants Super Admin and sets the Administrator role on every site.
+- `{"Site-Two-Editors":{"sites":{"2":["editor"]}}}` sets the Editor role on the network site with ID `2` only.
+
+A plain role or list of roles, without a `network` or `sites` key, applies to every site in the network, the same as a `network` list. The default role does too.
+
+> **Caution**
+> A `sites` mapping removes the user from every network site that the mapping does not list, on every sign-in. Use it only when the mapping lists every site the user needs.
+
+> **Caution**
+> On a multisite network in network mode with role management on, Super Admin follows the mapping on every SSO sign-in. A user whose sign-in resolves to roles without `superadmin`, including the default role, loses Super Admin, even if Super Admin was granted by hand. Super Admin is kept only when the sign-in resolves to no role at all and the identity provider did not send the group attribute. Map every Super Admin's group to `superadmin`, and keep a Super Admin account that does not sign in with SSO.
+
+When a user loses Super Admin this way because groups were sent but none matched, VIP SSO writes a `superadmin_revoked` line to the [audit log](audit-log.md).
+
+## Map profile attributes
+
+VIP SSO reads four profile values from the sign-in response. The defaults suit most identity providers:
+
+| WordPress field | Default SAML attribute | Key in `VIP_SAML_ATTRIBUTE_MAP` |
+|---|---|---|
+| Email address | `email` | `user_email` |
+| First name | `firstName` | `first_name` |
+| Last name | `lastName` | `last_name` |
+| Username | `email` | `user_login` |
+
+- When the identity provider sends the NameID in email address format, which is the default, the email address comes from the NameID and the email attribute is not used.
+- The username comes from the username attribute. If the response does not include it, the username is the NameID.
+- First name, last name, and username are set only when the account is created. Later sign-ins do not update them.
+- WordPress matches returning users by email address.
+
+To change the attribute names, enter them in **Email attribute**, **First name attribute**, and **Last name attribute** in the **VIP SSO** section. To set them in code, or to change the username attribute, set `VIP_SAML_ATTRIBUTE_MAP`:
+
+vip-config/vip-config.php
+
+```php
+define( 'VIP_SAML_ATTRIBUTE_MAP', '{"user_email":"mail","first_name":"givenName","last_name":"sn"}' );
+```
+
+Values in `VIP_SAML_ATTRIBUTE_MAP` take precedence over the fields on the settings screen.

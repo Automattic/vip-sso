@@ -1,0 +1,183 @@
+# Configuration reference
+
+Every setting of VIP SSO, the Security Assertion Markup Language (SAML) single sign-on (SSO) plugin, can be pinned in code with a **configuration constant** whose name starts with `VIP_SAML_`, or delivered all at once in the `VIP_SSO_CONFIG` array. Pinned values take precedence over the settings screen, and some values, such as the service provider (SP) private key, can be set only this way. This page lists every constant, its default, and the order in which VIP SSO applies each source.
+
+> **Prerequisites**
+> - To set constants, a user must be able to deploy code to the site's wpcomvip GitHub repository.
+> - To set VIP Dashboard environment variables, a user must have at minimum an [Org admin role or an App admin role](https://docs.wpvip.com/manage-user-access/vip-dashboard/org-roles/) for the application.
+
+## Limitations
+
+- VIP SSO reads the `VIP_SAML_*` names from PHP constants and from server environment variables (`getenv()`). It does not read [VIP Dashboard environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/) directly. Those are read with `vip_get_env_var()`, and their `VIP_` prefix is reserved, so they must be connected to constants in `vip-config.php`. Read more in the section on setting values from VIP Dashboard environment variables.
+- Constants are defined once per request and cannot be changed from WP Admin. A pinned value can be changed only by changing the code or environment that sets it.
+- An empty value (`''` or `null`) counts as not set, and the next source in the order is used.
+- A JSON value that is not valid JSON is ignored, and VIP SSO writes `vip-sso: <NAME> is not valid JSON, ignoring.` to the PHP error log.
+
+## Order of precedence
+
+For each setting, VIP SSO uses the first source that has a value, in this order:
+
+1. **Kill switch**: When `VIP_SAML_KILL_SWITCH` is on, SSO is off, whatever any other source says.
+2. **`VIP_SSO_CONFIG` array**: The matching key in the `VIP_SSO_CONFIG` constant.
+3. **Individual constant**: A `VIP_SAML_*` PHP constant, usually defined in `vip-config/vip-config.php`.
+4. **Server environment variable**: A server environment variable with the `VIP_SAML_*` name. This applies to hosting outside the VIP Platform and to local development. VIP Dashboard environment variables are not in this layer.
+5. **VIP Dashboard sync**: When [VIP Dashboard sync](vip-dashboard-sync.md) has run, the identity provider (IdP) entity ID, sign-in URL, certificate, second certificate, and forced SSO, from the stored snapshot. The sync supplies forced SSO only when the organization enforces SSO. It never supplies the kill switch or the SP private key.
+6. **Settings screen**: The **SSO Configuration** and **VIP SSO** sections. Read more in [VIP SSO settings](settings.md).
+7. **Default**: The default listed in the tables below.
+
+Settings from sources 2 to 5 are listed in the **Environment overrides** row of the settings screen. Fields in the **VIP SSO** section that they control are locked.
+
+## Value formats
+
+- **Boolean**: `true`, `1`, `yes`, or `on`, in any capitalization, means on. Any other value means off. In `VIP_SSO_CONFIG` and in constants, a PHP boolean also works.
+- **JSON**: A JSON object in a string. In `VIP_SSO_CONFIG`, a PHP array also works.
+- **PEM**: A certificate or key in PEM format. Newlines can be written as the two characters `\n`.
+
+## Identity provider
+
+| Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |
+|---|---|---|---|---|
+| `VIP_SAML_IDP_METADATA_XML_PATH` | `idp_metadata_xml_path` | Path | None | Absolute path to an identity provider metadata XML file in the repository. Used only when the file exists. Replaces the **SSO IdP Metadata** field. |
+| `VIP_SAML_IDP_ENTITY_ID` | `idp_entity_id` | String | None | Identity provider entity ID. |
+| `VIP_SAML_IDP_SSO_URL` | `idp_sso_url` | URL | None | Identity provider sign-in URL, HTTP-Redirect binding. |
+| `VIP_SAML_IDP_CERT` | `idp_cert` | PEM | None | Identity provider signing certificate. |
+| `VIP_SAML_IDP_CERT_NEW` | `idp_cert_new` | PEM | None | Second identity provider signing certificate, trusted alongside `VIP_SAML_IDP_CERT` during a [certificate rotation](certificates.md#rotate-the-identity-provider-certificate). |
+| `VIP_SAML_IDP_SLO_URL` | `idp_slo_url` | URL | **Single logout URL** field | Identity provider single logout URL, HTTP-Redirect binding. When the identity provider comes from pasted metadata, a single logout URL in that metadata takes precedence. When it comes from the three `VIP_SAML_IDP_*` values, this value takes precedence. |
+
+`VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` work only as a set. When all three have a value, they replace the identity provider details from pasted metadata, and the site works with no metadata pasted at all. When any of the three is missing, all three and `VIP_SAML_IDP_CERT_NEW` are ignored.
+
+## Service provider
+
+| Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |
+|---|---|---|---|---|
+| `VIP_SAML_SP_ENTITY_ID` | `sp_entity_id` | String | **SSO Base URL**, which defaults to the site's home URL | SP entity ID. |
+| `VIP_SAML_SP_CERT` | `sp_cert` | PEM | None | SP certificate. With `VIP_SAML_SP_KEY`, turns on request signing and assertion decryption. |
+| `VIP_SAML_SP_KEY` | `sp_key` | PEM | None | SP private key. Set only from a secret store. Never commit it to the repository. |
+| `VIP_SAML_NAMEID_FORMAT` | `nameid_format` | URI | `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress` | NameID format requested from the identity provider. |
+| `VIP_SAML_SIGN_REQUESTS` | `sign_requests` | Boolean | `true` | Sign sign-in and single logout messages. Applies only with an SP certificate and key. |
+| `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `want_assertions_signed` | Boolean | `true` | Require signed assertions. Applies only with an SP certificate and key. |
+| `VIP_SAML_WANT_MESSAGES_SIGNED` | `want_messages_signed` | Boolean | `false` | Require signed response messages. Applies only with an SP certificate and key. |
+| `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `want_assertions_encrypted` | Boolean | `false` | Reject assertions that are not encrypted. Applies only with an SP certificate and key. |
+
+## Sign-in behavior
+
+| Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |
+|---|---|---|---|---|
+| `VIP_SAML_KILL_SWITCH` | Not available | Boolean | `false` | Turns off all SSO behavior. Read only from a PHP constant or a server environment variable. Read more about the [kill switch](kill-switch.md). |
+| `VIP_SAML_FORCE` | `force` | Boolean | **SSO Status** field | `true` forces SSO and `false` prevents it, whatever **SSO Status** says. Read more in [Force SSO](force-sso.md). |
+| `VIP_SAML_HIDE_LOGIN_LINK` | `hide_login_link` | Boolean | **Login screen** field, which defaults to unchecked | Hide the SSO button on the WordPress login screen. |
+| `VIP_SAML_ALLOWED_HOSTS` | `allowed_hosts` | Comma-separated string | None | Hosts added to **SSO delegation whitelisted hosts** for multisite sign-in forwarding. |
+| `VIP_SAML_NETWORK_MODE` | `network_mode` | Boolean | `true` on multisite | On multisite, `false` gives each network site its own configuration. Ignored on a single site. |
+
+## Users and roles
+
+| Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |
+|---|---|---|---|---|
+| `VIP_SAML_MANAGE_ROLES` | `manage_roles` | Boolean | On when a role mapping exists, otherwise **SSO Role Management** field | Turn role management on or off, overriding both the field and the automatic behavior. |
+| `VIP_SAML_ROLE_ATTRIBUTE` | `role_attribute` | String | **Group attribute** field, which defaults to `groups` | SAML attribute that carries group names. |
+| `VIP_SAML_ROLE_MAP` | `role_map` | JSON | **Role mapping** table | Group name to role slug or list of role slugs, including multisite `network` and `sites` syntax. Replaces the table when set. |
+| `VIP_SAML_DEFAULT_ROLE` | `default_role` | Role slug | **Default role** field, then the WordPress **New User Default Role** | Role for users whose groups match nothing. |
+| `VIP_SAML_ATTRIBUTE_MAP` | `attribute_map` | JSON | `{"user_login":"email","user_email":"email","first_name":"firstName","last_name":"lastName"}`, with **Profile attributes** fields on top | Profile field to SAML attribute name. Keys: `user_login`, `user_email`, `first_name`, `last_name`. |
+| `VIP_SAML_ADD_USERS_TO_SITE` | `add_users_to_site` | Boolean | **Multisite access** field, which defaults to checked | Add SSO users to network sites they sign in to. |
+
+Read more in [Map identity provider groups to roles](role-mapping.md).
+
+## VIP Dashboard sync
+
+| Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |
+|---|---|---|---|---|
+| `VIP_SAML_DASHBOARD_SYNC` | `dashboard_sync` | Boolean | `false` | Turn on VIP Dashboard sync. |
+| `VIP_SAML_DASHBOARD_TOKEN` | `dashboard_token` | String | None | VIP Public API token. Required. Set only from a secret store. |
+| `VIP_SAML_DASHBOARD_ORG_ID` | `dashboard_org_id` | Integer | None | VIP organization ID. Required. |
+| `VIP_SAML_DASHBOARD_APP_ID` | `dashboard_app_id` | Integer | None | VIP application ID. Without it, only organization roles are read. |
+| `VIP_SAML_DASHBOARD_IDP_ID` | `dashboard_idp_id` | String | None | Identity provider ID or slug. Required only when the organization has more than one active identity provider. |
+| `VIP_SAML_DASHBOARD_ROLE_MAP` | `dashboard_role_map` | JSON | Built-in map | VIP role to WordPress role, merged over the built-in map key by key. |
+| `VIP_SAML_DASHBOARD_ROLE_SOURCE` | `dashboard_role_source` | `fallback` or `authoritative` | `fallback` | Whether VIP roles apply only when no group matched, or in place of the group mapping. |
+| `VIP_SAML_DASHBOARD_API_URL` | `dashboard_api_url` | URL | `https://api.wpvip.com/graphql` | VIP Public API GraphQL endpoint. |
+
+Read more in [VIP Dashboard sync](vip-dashboard-sync.md).
+
+## Set values in vip-config.php
+
+Define constants in the [`vip-config/vip-config.php` file](https://docs.wpvip.com/wordpress-skeleton/vip-config-directory/), which loads before any plugin. Commit only values that are not secret.
+
+vip-config/vip-config.php
+
+```php
+define( 'VIP_SAML_FORCE', true );
+define( 'VIP_SAML_ROLE_ATTRIBUTE', 'groups' );
+define( 'VIP_SAML_ROLE_MAP', '{"CMS-Editors":"editor","CMS-Admins":"administrator"}' );
+define( 'VIP_SAML_DEFAULT_ROLE', 'subscriber' );
+```
+
+Examples on this page add lines to the existing `vip-config.php` file, so they do not include an opening `<?php` tag or a `declare( strict_types = 1 );` statement.
+
+## Set values from VIP Dashboard environment variables
+
+Secrets, such as `VIP_SAML_SP_KEY` and `VIP_SAML_DASHBOARD_TOKEN`, and values that must change without a code deployment, such as the kill switch, belong in [environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/). VIP Dashboard environment variables cannot use the reserved `VIP_` prefix, so give each one a different name and connect it to its constant in `vip-config.php`.
+
+vip-config/vip-config.php
+
+```php
+$my_sso_env_vars = [
+	'SSO_KILL_SWITCH'     => 'VIP_SAML_KILL_SWITCH',
+	'SSO_SP_CERT'         => 'VIP_SAML_SP_CERT',
+	'SSO_SP_KEY'          => 'VIP_SAML_SP_KEY',
+	'SSO_DASHBOARD_TOKEN' => 'VIP_SAML_DASHBOARD_TOKEN',
+];
+
+foreach ( $my_sso_env_vars as $my_env_var => $my_constant ) {
+	$my_value = function_exists( 'vip_get_env_var' ) ? (string) vip_get_env_var( $my_env_var, '' ) : '';
+
+	if ( '' !== $my_value && ! defined( $my_constant ) ) {
+		define( $my_constant, $my_value );
+	}
+}
+```
+
+An environment variable value is limited to 4096 bytes, and all of an environment's variables together to 16384 bytes. A PEM value can be stored on one line with `\n` in place of each newline, or set from a file with `vip config envvar set <VARIABLE_NAME> --from-file=<file>`.
+
+## Deliver every setting in one constant
+
+`VIP_SSO_CONFIG` holds any number of settings in one PHP array, keyed by the `VIP_SSO_CONFIG` keys in the tables above. A key in `VIP_SSO_CONFIG` takes precedence over the individual constant of the same setting. A missing or empty key falls through to the next source, so a partial array only pins the keys it contains. `VIP_SAML_KILL_SWITCH` cannot be set in `VIP_SSO_CONFIG`.
+
+vip-config/vip-config.php
+
+```php
+define( 'VIP_SSO_CONFIG', [
+	'idp_entity_id'  => 'https://idp.example.com/metadata',
+	'idp_sso_url'    => 'https://idp.example.com/sso',
+	'idp_cert'       => 'MIIC...',
+	'force'          => true,
+	'role_attribute' => 'groups',
+	'role_map'       => [
+		'CMS-Editors' => 'editor',
+		'CMS-Admins'  => 'administrator',
+	],
+	'default_role'   => 'subscriber',
+] );
+```
+
+If `VIP_SSO_CONFIG` is defined but is not an array, it is ignored and every setting falls through to the next source.
+
+## Customize the final SAML settings
+
+The `vip_simple_saml_settings` filter receives the final settings array that VIP SSO passes to the php-saml library, after every source above is applied. Use it only for php-saml options that no constant covers. Changes to `strict` or `debug` in this filter take effect, so do not change them.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+function my_vip_sso_saml_settings( array $settings ): array {
+	$settings['security']['requestedAuthnContext'] = false;
+
+	return $settings;
+}
+add_filter( 'vip_simple_saml_settings', 'my_vip_sso_saml_settings' );
+```
+
+Parameters:
+
+- `$settings` (array): The php-saml settings array. Return the modified array.

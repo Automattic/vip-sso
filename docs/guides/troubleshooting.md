@@ -1,0 +1,107 @@
+# Troubleshoot VIP SSO
+
+This page helps site administrators diagnose and fix **VIP SSO** problems, from a full lockout under forced single sign-on (SSO) to individual sign-in errors. For the messages users see and what to tell them, read [Troubleshoot SSO sign-in](troubleshoot-sign-in.md).
+
+> **Prerequisites**
+> - [VIP-CLI](https://docs.wpvip.com/vip-cli/) is installed and up to date, and the user can run WP-CLI commands on the environment.
+> - Some fixes require deploying code to the site's wpcomvip GitHub repository or managing the environment's [environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/).
+
+For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` value `production` are used in the VIP-CLI command examples below, because these fixes usually target production. Read more about [how to target environments in VIP-CLI commands](https://docs.wpvip.com/vip-cli/target-environments/).
+
+## Start with the status command
+
+The status command reports the site's service provider (SP) entity ID and assertion consumer service (ACS) URL, along with the rest of the configuration.
+
+```
+vip @example-app.production -- wp vip-sso status
+```
+
+Check `kill_switch`, `config_present`, `config_valid`, and `force_sso` first. A `config_valid` value that starts with `NO:` gives the reason. Read more about each row in [VIP SSO WP-CLI commands](wp-cli.md). In WP Admin, the **SSO Config validation** row in the **SSO Configuration** section reports the same state.
+
+Then search the environment's [Runtime Logs](https://docs.wpvip.com/logs/runtime-logs/) for `vip-sso` to find [audit lines](audit-log.md) and configuration warnings.
+
+## Locked out under forced SSO
+
+Nobody can sign in to WP Admin because SSO is forced and the identity provider (IdP) is down, has changed its certificate, or rejects the site. VIP SSO has no bypass inside WordPress, so recovery happens from outside it. Choose the first option that applies.
+
+**SSO is forced from the settings screen.** `wp vip-sso status` shows `force_sso` as `yes`, `VIP_SAML_FORCE` is not set in code or `VIP_SSO_CONFIG`, and `dashboard_enforce_sso` is not `yes`. Change **SSO Status** back to **Display log-in link** with WP-CLI. The change applies immediately, with no deployment. On a single site:
+
+```
+vip @example-app.production -- wp option update sso_enabled link
+```
+
+On a multisite network in network mode:
+
+```
+vip @example-app.production -- wp site option update sso_enabled link
+```
+
+**The kill switch is connected to an environment variable.** Turn on the [kill switch](kill-switch.md#turn-on-the-kill-switch). This turns off all SSO behavior, whatever forces it.
+
+**SSO is forced by `VIP_SAML_FORCE`, `VIP_SSO_CONFIG`, or VIP Dashboard sync, and no kill switch connection exists.** Add `define( 'VIP_SAML_KILL_SWITCH', true );` to `vip-config/vip-config.php` and deploy it.
+
+After recovery:
+
+1. Sign in with a local account that has a known password. Accounts created by SSO have a random password. To send a password reset email to an account, run:
+
+   ```
+   vip @example-app.production -- wp user reset-password exampleuser
+   ```
+
+2. Fix the cause, using the sections below.
+3. Test an SSO sign-in in a private browser window with **Display log-in link** before forcing SSO again, or turning off the kill switch.
+
+> **Caution**
+> While the kill switch is on or SSO is optional, the WordPress login form is open. Keep the recovery window short, and remove the `VIP_SAML_KILL_SWITCH` constant or environment variable when SSO works again.
+
+## /sso/metadata/ returns a 404 error
+
+The site's rewrite rules do not include the `/sso/` endpoints yet, usually right after installation. Flush the rewrite rules:
+
+```
+vip @example-app.production -- wp rewrite flush
+```
+
+If `/sso/metadata/` shows `Invalid SSO settings. Contact your administrator.` instead of a 404 error, the endpoint is routed but SSO is not configured, the configuration is not valid, or the kill switch is on. Run `wp vip-sso status` to find out which.
+
+## Certificate changes and signature errors
+
+Sign-ins fail with an error such as:
+
+```
+Error: Could not parse the authentication response, please forward this error to your administrator: "invalid_response" ("Signature validation failed. SAML Response rejected")
+```
+
+The identity provider is signing with a certificate the site does not trust, most often because the identity provider rotated its certificate. The Security Assertion Markup Language (SAML) library does not check certificate expiry dates, so an expired certificate does not cause this error by itself. It appears when the identity provider starts signing with a new certificate.
+
+Add the new certificate by following the steps to [rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate). If SSO is forced and nobody can sign in, first follow the steps for a lockout.
+
+If the error reads `No Signature found. SAML Response rejected`, the identity provider sends unsigned responses. Ask the identity provider administrator to sign the response or the assertion.
+
+## Replayed sign-in responses
+
+A user sees `This sign-in response has already been used. Start the login again.` with an HTTP 403 status, and the log shows an `assertion_replayed` audit line.
+
+Each sign-in response is accepted once, and VIP SSO remembers its ID until the response expires, for at least 60 seconds and at most 24 hours. A repeat usually comes from the browser's back button, a reloaded tab, or a bookmarked sign-in page, and a fresh sign-in fixes it. Repeated `assertion_replayed` lines for different users with no matching user reports can indicate that captured sign-in responses are being resubmitted. Investigate them as a security event.
+
+## Clock differences
+
+Sign-ins fail with a message that includes `Could not validate timestamp: not yet valid. Check system clock.` or `Could not validate timestamp: expired. Check system clock.`
+
+The sign-in response is outside its validity window by more than the SAML library's allowance of 180 seconds. A clock difference on the identity provider's side is a common cause. Ask the identity provider administrator to check the identity provider's time synchronization, and to check that assertions are not issued with a very short validity period.
+
+## Other sign-in errors
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| `Error: Could not parse the authentication response, ...` with a destination or audience error | The identity provider's application uses a different ACS URL or SP entity ID than the site. | Compare the identity provider's settings with `acs_url` and `sp_entity_id` from `wp vip-sso status`, or reload the SP metadata into the identity provider. |
+| `Invalid SSO settings. Contact your administrator.` | SSO is not configured, the configuration is not valid, or the kill switch is on. | Run `wp vip-sso status`. |
+| `<host> is not a whitelisted cross-network SSO site.` | A multisite sign-in started on a host that is not in the delegation allowlist. | Add the host. Read more in [VIP SSO on multisite](multisite.md#allow-sign-ins-on-network-sites). |
+| `Could not create a new user.`, or a message that a username or email address is already used | The username or email address of a new SSO user belongs to an existing account. This often happens when a user's email address changed in the identity provider. | Update the existing account's email address to the new one, then ask the user to sign in again. |
+| Users sign in with the wrong role | Group names do not match exactly, the group attribute name is wrong, or role management is off. | Check **Group attribute**, compare group names including capitalization, and confirm role management is on. Read more in [Map identity provider groups to roles](role-mapping.md). |
+| Every SSO user, including administrators, has the default role | Role management is on with no matching role mapping, or the identity provider stopped sending the group attribute. | Add role mappings, or ask the identity provider administrator to send the group attribute. |
+| The **SSO Login** button appears even though **SSO Status** is **Disabled** | **Disabled** does not turn off SSO. It only means SSO is not forced. | Check **Hide the "SSO Login" link on the WordPress login screen**, remove the metadata, or use the kill switch. |
+| `wp vip-sso status` shows `role_map_entries` as `0` although roles are mapped | The count includes only `VIP_SAML_ROLE_MAP`, not the **Role mapping** table. | No fix needed. |
+| Signing out does not end the identity provider session | The identity provider metadata has no single logout URL, or the session did not sign in through SSO. | Set **Single logout URL** in the **VIP SSO** section. |
+| Sign-outs from the identity provider fail with `Logout requests must be signed.` | The identity provider sends unsigned sign-out requests. | Ask the identity provider administrator to sign single logout messages. |
+| VIP Dashboard sync warnings or errors | The token, organization ID, or identity provider selection is wrong, or the snapshot is stale. | Run `wp vip-sso sync` and look up the error code in [VIP SSO WP-CLI commands](wp-cli.md#errors). |

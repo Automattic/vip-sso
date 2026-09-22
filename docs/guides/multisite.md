@@ -1,0 +1,47 @@
+# VIP SSO on multisite
+
+On a [WordPress multisite](https://docs.wpvip.com/wordpress-on-vip/multisites/) network, the VIP SSO single sign-on (SSO) plugin runs in **network mode** by default: one identity provider (IdP) configuration and one settings screen cover every site in the network. The main site is the network's only service provider (SP). Sign-ins that start on other network sites are completed at the main site and forwarded to the network site where they started.
+
+> **Prerequisites**
+> - VIP SSO is activated for the network, or loaded from the `client-mu-plugins/` directory.
+> - To configure VIP SSO in network mode, a user must have the Super Admin role.
+
+## Limitations
+
+- The identity provider knows one assertion consumer service (ACS) URL, on the main site's domain. Every network site's sign-in passes through that URL.
+- A sign-in response is forwarded only to hosts in the delegation allowlist. Sign-ins that start on a network site whose host is not listed fail with `<host> is not a whitelisted cross-network SSO site.`
+- WordPress sign-in cookies are per domain. Network sites on different domains each need their own SSO sign-in, which usually completes without a credentials prompt while the identity provider session is active.
+
+## Network mode
+
+In network mode:
+
+- The **SSO Configuration** and **VIP SSO** sections appear on the Network Admin **Settings** screen, not on each site's **General** settings.
+- Settings, the replay-protection records, and the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot are stored network-wide.
+- The SP entity ID and ACS URL use the main site's home URL.
+- The `vip-sso/status` ability and SSO settings require the `manage_network_options` capability. Site administrators of individual network sites cannot see or change them.
+
+To configure each network site with its own identity provider instead, set `VIP_SAML_NETWORK_MODE` to `false`. Each network site then shows the settings on its own **Settings** > **General** screen and acts as its own service provider. Per-site configuration is uncommon. Read more in the [configuration reference](configuration-reference.md).
+
+## Allow sign-ins on network sites
+
+List the host of every network site that users sign in to in the delegation allowlist. On a subdirectory network, where every network site shares the main site's host, list the main site's host.
+
+1. In the Network Admin dashboard, select **Settings** from the sidebar navigation.
+2. In the **SSO Configuration** section, enter the hosts in **SSO delegation whitelisted hosts**, separated by commas. Enter host names only, for example `example.com, news.example.com`.
+3. Select **Save Changes**.
+
+To set the hosts in code, set `VIP_SAML_ALLOWED_HOSTS` to a comma-separated list. Those hosts are added to the hosts on the settings screen. A full URL in `VIP_SAML_ALLOWED_HOSTS` is reduced to its host.
+
+## Add users to network sites
+
+When a user completes an SSO sign-in on a network site they do not belong to, VIP SSO adds them to that site with that site's WordPress **New User Default Role**. To manage site membership explicitly instead:
+
+1. In the Network Admin dashboard, select **Settings** from the sidebar navigation.
+2. In the **VIP SSO** section, uncheck **Automatically add SSO users to network sites they visit, using the default role** under **Multisite access**.
+3. Select **Save Changes**.
+
+A network administrator must then add each user to the sites they need. `VIP_SAML_ADD_USERS_TO_SITE` overrides this setting.
+
+> **Note**
+> With role management on, a mapped role that applies to the whole network is set on every network site at each sign-in, which adds the user to every site regardless of this setting. Use `sites` mappings to limit access to specific network sites. Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).

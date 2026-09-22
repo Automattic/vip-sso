@@ -1,0 +1,135 @@
+# VIP SSO settings
+
+The **VIP SSO settings** control single sign-on (SSO) over Security Assertion Markup Language (SAML) for a site. They are two sections on one settings screen in WP Admin. The **SSO Configuration** section comes from the bundled WP Simple SAML plugin and holds the identity provider (IdP) metadata and the SSO mode. The **VIP SSO** section, directly below it, holds role mapping, profile attributes, and the other settings that VIP SSO adds.
+
+> **Prerequisites**
+> - To view or edit the settings on a single site, a user must have at minimum the WordPress Administrator role (the `manage_options` capability).
+> - To view or edit the settings on a multisite network in network mode, a user must have the Super Admin role (the `manage_network_options` capability).
+
+## Limitations
+
+- A setting that is also set in code, in the `VIP_SSO_CONFIG` array, in a `VIP_SAML_*` constant, in a server environment variable, or by [VIP Dashboard sync](vip-dashboard-sync.md) is controlled from there, not from this screen. Fields in the **VIP SSO** section show **Locked: managed by environment variable** and the controlling name. Fields in the **SSO Configuration** section are not locked on screen, even when code overrides them. Check the **Environment overrides** row for every value that code controls.
+- Settings are stored per environment. Each environment must be configured separately.
+
+## Access
+
+On a single site:
+
+1. In WP Admin, select **Settings** from the sidebar navigation.
+2. Select **General** from the submenu.
+3. Scroll to the **SSO Configuration** and **VIP SSO** sections.
+
+On a multisite network in network mode, which is the default:
+
+1. In the Network Admin dashboard, select **Settings** from the sidebar navigation.
+2. Scroll to the **SSO Configuration** and **VIP SSO** sections.
+
+After changing any field, select **Save Changes** at the bottom of the screen. Changes apply to the next request.
+
+<!-- screenshot: Full SSO Configuration and VIP SSO sections on Settings > General of a My Org test app, with no environment overrides. Caption: "Example screenshot of the SSO Configuration and VIP SSO settings sections." -->
+
+## SSO Configuration section
+
+### SSO Status
+
+Sets how users reach SSO.
+
+- **Disabled**: The default. Does not force SSO. The **SSO Login** button still appears on the login screen and `/sso/login/` still works whenever identity provider metadata is configured. This option behaves the same as **Display log-in link**.
+- **Display log-in link**: Shows an SSO button on the WordPress login screen. The WordPress login form stays available.
+- **Force Redirect**: Sends every sign-in to the identity provider and closes application passwords and XML-RPC. Read more in [Force SSO](force-sso.md).
+
+To stop SSO sign-ins entirely, remove the identity provider metadata or use the [kill switch](kill-switch.md). Selecting **Disabled** does not stop them.
+
+The `VIP_SAML_FORCE` constant overrides this field in both directions. [VIP Dashboard sync](vip-dashboard-sync.md) can also force SSO when the organization enforces SSO in the VIP Dashboard.
+
+### SSO Base URL
+
+The base address of the service provider (SP). The site's SP entity ID is this address, and its assertion consumer service (ACS) URL is this address followed by `sso/verify`. The default is the site's home URL, or the main site's home URL on a multisite network in network mode.
+
+Leave this field empty unless the identity provider must address the site by a different domain. A change here must also be made in the identity provider's SAML application, or every sign-in fails. The `VIP_SAML_SP_ENTITY_ID` constant overrides the entity ID only.
+
+### SSO IdP Metadata
+
+The identity provider's metadata XML, pasted from the identity provider administrator. The metadata supplies the identity provider's entity ID, sign-in URL, signing certificates, and single logout URL.
+
+When `VIP_SAML_IDP_METADATA_XML_PATH` names a metadata file, this field shows **Managed via code**. When `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` are all set, their values replace the identity provider details from this field.
+
+### SSO Role Management
+
+Sets whether VIP SSO sets user roles on each SSO sign-in.
+
+- **Disabled**: The default. Roles are not changed on sign-in, unless a role mapping exists.
+- **Enabled, fails gracefully**: Roles are set on every SSO sign-in.
+- **Enabled, forced**: Roles are set on every SSO sign-in. With VIP SSO, this option behaves the same as **Enabled, fails gracefully**.
+
+VIP SSO turns role management on automatically when a role mapping exists, either in the **Role mapping** table or in `VIP_SAML_ROLE_MAP`, whatever this field says. The `VIP_SAML_MANAGE_ROLES` constant overrides both this field and that automatic behavior: `true` turns role management on, and `false` turns it off even when a role mapping exists. Read more in [Map identity provider groups to roles](role-mapping.md).
+
+### SSO delegation whitelisted hosts
+
+A comma-separated list of hosts that sign-in responses can be forwarded to on a multisite network, for example `site-one.example.com, site-two.example.com`. Read more in [VIP SSO on multisite](multisite.md). Hosts in the `VIP_SAML_ALLOWED_HOSTS` constant are added to this list.
+
+### SSO Debug via Cookies
+
+> **Caution**
+> Leave **SSO Debug via Cookies** unchecked on every environment that uses **Force Redirect** from this screen. When it is checked, a browser that sends a debug cookie can skip the forced redirect to the identity provider. The `VIP_SAML_FORCE` constant is not affected by this setting.
+
+VIP SSO always turns off the SAML library's own debug output, whatever this field says.
+
+### SSO Config validation
+
+A read-only report on the current configuration:
+
+- **XML Path**: The metadata file path from code, or **No**.
+- **XML**: Whether identity provider metadata is available.
+- **Passed config**: Whether a configuration was built.
+- **Valid config**: **Yes**, or the reason the configuration is not valid.
+- **Errors**: Errors from the most recent SAML operation, or **No**.
+- **SP Metadata**: A link to the site's SP metadata.
+
+## VIP SSO section
+
+### Group attribute
+
+The name of the SAML attribute that contains the user's identity provider group names. The default is `groups`, which Okta and Microsoft Entra ID commonly use. AD FS commonly uses `memberOf`. Overridden by `VIP_SAML_ROLE_ATTRIBUTE`.
+
+### Role mapping
+
+A table that pairs an **IdP group** name with a **WordPress role**. Select **Add mapping** to add a row, and **Remove** to delete one. A user who matches several rows receives every matched role. Each row stores one role. Mappings that grant several roles to one group, map roles per network site, or grant Super Admin are set in `VIP_SAML_ROLE_MAP` and show in the table as read-only JSON.
+
+Mapped roles are applied on every SSO sign-in while role management is on. The field description on screen says roles apply on the first login. That description is out of date. Read more in [Map identity provider groups to roles](role-mapping.md).
+
+### Default role
+
+The role for SSO users whose groups match no row in **Role mapping**. The first option, **Site default (Settings > General)**, uses the WordPress **New User Default Role** setting. Used only while role management is on. Overridden by `VIP_SAML_DEFAULT_ROLE`.
+
+### Profile attributes
+
+The SAML attribute names for three profile fields: **Email attribute** (default `email`), **First name attribute** (default `firstName`), and **Last name attribute** (default `lastName`). Leave a field empty to use its default. All three fields are locked when `VIP_SAML_ATTRIBUTE_MAP` is set.
+
+### Multisite access
+
+Shown on multisite only. When **Automatically add SSO users to network sites they visit, using the default role** is checked, which is the default, a user who completes an SSO sign-in on a network site they do not belong to is added to that site with the site's WordPress **New User Default Role**. Uncheck it on networks that manage site membership explicitly. Overridden by `VIP_SAML_ADD_USERS_TO_SITE`.
+
+### Login screen
+
+When **Hide the "SSO Login" link on the WordPress login screen** is checked, the SSO button is not shown on the login screen. SSO sign-in stays available at the site's `/sso/login/` path. This setting has no effect under **Force Redirect**, because the login screen is not shown. Overridden by `VIP_SAML_HIDE_LOGIN_LINK`.
+
+### Single logout URL
+
+The identity provider's single logout URL, for the HTTP-Redirect binding, for example `https://idp.example.com/slo`. Needed only when the pasted identity provider metadata does not include a single logout URL. When pasted metadata includes one, the metadata's URL is used. Overridden by `VIP_SAML_IDP_SLO_URL`.
+
+With a single logout URL, signing out of WordPress also ends the identity provider session. The site accepts sign-out requests from the identity provider at `/sso/sls` whether or not this field is set. Read more about [signing out](sign-in-with-sso.md#sign-out).
+
+### VIP Dashboard
+
+Shown only while [VIP Dashboard sync](vip-dashboard-sync.md) is on. A read-only summary of the last sync: **Identity provider**, **Organization enforces SSO**, **Members indexed**, **Last sync**, and **Next sync**, with warnings when the snapshot is more than a day old or when the organization has more members than one sync reads.
+
+### Environment overrides
+
+A read-only list of every `VIP_SAML_*` setting that code or VIP Dashboard sync currently controls, under **These values are managed in code or the VIP Dashboard and cannot be changed here:**. When nothing is overridden, it shows **None. All SSO behavior is controlled from this screen.**
+
+The row also lists the **SP metadata** and **ACS URL** values to give to the identity provider administrator.
+
+## Kill switch banner
+
+While the [kill switch](kill-switch.md) is on, every WP Admin screen shows this notice to users with the `manage_options` capability: **VIP SSO kill switch is ON.** All SAML SSO behavior is disabled and local login is active. Managed via the VIP_SAML_KILL_SWITCH environment variable.
