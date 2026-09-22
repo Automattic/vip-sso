@@ -73,7 +73,7 @@ A plain role or list of roles, without a `network` or `sites` key, applies to ev
 > **Caution**
 > On a multisite network in network mode with role management on, Super Admin follows the mapping on every SSO sign-in. A user whose sign-in resolves to roles without `superadmin`, including the default role, loses Super Admin, even if Super Admin was granted by hand. Super Admin is kept only when the sign-in resolves to no role at all and the identity provider did not send the group attribute. Map every Super Admin's group to `superadmin`, and keep a Super Admin account that does not sign in with SSO.
 
-When a user loses Super Admin this way because groups were sent but none matched, VIP SSO writes a `superadmin_revoked` line to the [audit log](audit-log.md).
+VIP SSO writes a `superadmin_granted` line to the [audit log](audit-log.md) when a sign-in grants Super Admin, and a `superadmin_revoked` line when a sign-in removes it. The `reason` field of a `superadmin_revoked` line shows whether the user's roles no longer include `superadmin` or the identity provider sent groups and none matched.
 
 ## Map profile attributes
 

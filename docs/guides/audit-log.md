@@ -1,6 +1,6 @@
 # VIP SSO audit log and Tracks events
 
-VIP SSO, the Security Assertion Markup Language (SAML) single sign-on (SSO) plugin, writes an **audit log** line to the PHP error log for each sign-in, account creation, single logout, and VIP Dashboard sync. On the VIP Platform, these lines appear in the environment's [Runtime Logs](https://docs.wpvip.com/logs/runtime-logs/). The plugin also records two usage events with the VIP Platform's Tracks telemetry.
+VIP SSO, the Security Assertion Markup Language (SAML) single sign-on (SSO) plugin, writes an **audit log** line to the PHP error log for each sign-in, account creation, Super Admin change made by role mapping, single logout, and VIP Dashboard sync. On the VIP Platform, these lines appear in the environment's [Runtime Logs](https://docs.wpvip.com/logs/runtime-logs/). The plugin also records two usage events with the VIP Platform's Tracks telemetry.
 
 ## Limitations
 
@@ -25,7 +25,8 @@ Search the Runtime Logs for `vip-sso audit` to find every line.
 | `login` | `user_id`, `user_login`, `forced_sso` | A user signs in, with SSO or with a password. A refresh of an existing session is not logged. |
 | `user_provisioned` | `user_id`, `user_login` | SSO creates a new WordPress account. |
 | `assertion_replayed` | `assertion` (a short hash of the assertion ID) | A sign-in response that was already used is refused. |
-| `superadmin_revoked` | `user_id`, `reason` | Role mapping removes Super Admin because the identity provider sent groups and none matched. |
+| `superadmin_granted` | `user_id`, `reason`: `mapped group grants superadmin` | Role mapping grants Super Admin to a user who did not have it, because the user's groups map to `superadmin`. |
+| `superadmin_revoked` | `user_id`, `reason`: `mapped roles no longer grant superadmin` or `group attribute present, nothing mapped` | Role mapping removes Super Admin. `mapped roles no longer grant superadmin` means the user's roles, including the default role, no longer include `superadmin`, most often because the user left the granting group. `group attribute present, nothing mapped` means the identity provider sent groups and none matched. |
 | `slo_request_sent` | `user_id` | A sign-out sends the user to the identity provider for single logout. |
 | `slo_request_failed` | `error` | The single logout request to the identity provider could not be built. The local sign-out still completes. |
 | `slo_request_rejected` | `reason`: `unsigned` or `unsigned_or_invalid_soap_signature` | A sign-out request from the identity provider was refused because it was not signed, or its signature was not valid. |
