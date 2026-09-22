@@ -11,6 +11,18 @@ x-wp-depends-on-mysql: &wp-depends-on-mysql
   mysql:
     condition: service_healthy
 
+# The Dashboard instance's module settings, as the platform delivers them:
+# environment variables. The token is a fixture value the mock checks.
+x-dashboard-env: &dashboard-env
+  VIP_SAML_DASHBOARD_SYNC: "true"
+  VIP_SAML_DASHBOARD_API_URL: http://dashboard-mock:8080/graphql
+  VIP_SAML_DASHBOARD_TOKEN: e2e-dashboard-token
+  VIP_SAML_DASHBOARD_ORG_ID: "4242"
+  VIP_SAML_DASHBOARD_APP_ID: "77"
+  VIP_SAML_DASHBOARD_ROLE_MAP: '{"org:member":"author"}'
+  VIP_SAML_ROLE_MAP: '{"CMS-Editors":"editor"}'
+  VIP_SAML_MANAGE_ROLES: "true"
+
 x-plugin-volume: &plugin-volume ../../:/var/www/html/wp-content/plugins/vip-sso:ro
 # VIP's real mu-plugins (Automattic/vip-go-mu-plugins-built, pinned and
 # cloned by run.sh). Every instance runs the platform code the plugin will
@@ -148,8 +160,9 @@ services:
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- Multisite instance: real WP subdomain network (main localhost:8094,
-  # subsite sub.localhost:8094). Used by multisite.spec.js and
-  # cross-site-delegation.spec.js. The port shim fixture works around the
+  # subsite sub.localhost:8094). Used by multisite.spec.js,
+  # cross-site-delegation.spec.js, network-settings.spec.js, and
+  # audit-log.spec.js (among others). The port shim fixture works around the
   # port-in-domain artifact of running on localhost:8094 (see that file).
   wordpress-multisite:
     image: *wp-image
@@ -182,7 +195,8 @@ services:
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- UI-configured instance: NO env IdP vars at all - IdP metadata pasted
-  # via the actual admin settings screen. Used by ui-configured-idp.spec.js.
+  # via the actual admin settings screen. Used by ui-configured-idp.spec.js,
+  # ui-role-mapping.spec.js, ui-force-redirect.spec.js.
   wordpress-uiconfig:
     image: *wp-image
     depends_on: *wp-depends-on-mysql
@@ -245,6 +259,92 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- VIP Dashboard config source instance (src/dashboard.php): NO IdP
+  # constants at all. The IdP and the role assignments come from a
+  # `wp vip-sso sync` against dashboard-mock, a stand-in for the VIP Public
+  # API. The module's own settings are real container environment variables,
+  # the way the platform delivers them (x-dashboard-env below), so the
+  # env-override fixture can flip one per request. Used by
+  # dashboard-config-source.spec.js.
+  dashboard-mock:
+    image: *cli-image
+    entrypoint: ["php", "-S", "0.0.0.0:8080", "/mock/dashboard-mock.php"]
+    environment:
+      MOCK_IDP_ENTITY_ID: ${DASHBOARD_MOCK_IDP_ENTITY_ID:-}
+      MOCK_IDP_SSO_URL: ${DASHBOARD_MOCK_IDP_SSO_URL:-}
+      MOCK_IDP_CERT: ${DASHBOARD_MOCK_IDP_CERT:-}
+    volumes:
+      - ./fixtures/dashboard-mock.php:/mock/dashboard-mock.php:ro
+    ports:
+      - "8099:8080"
+
+  wordpress-dashboard:
+    image: *wp-image
+    depends_on:
+      <<: *wp-depends-on-mysql
+      dashboard-mock:
+        condition: service_started
+    environment:
+      <<: [ *wp-db-env, *dashboard-env ]
+      WORDPRESS_TABLE_PREFIX: wp_dash_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_DASHBOARD:-}
+    volumes:
+      - wordpress_data_dashboard:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8097:80"
+
+  cli-dashboard:
+    image: *cli-image
+    depends_on:
+      - wordpress-dashboard
+    environment:
+      <<: [ *wp-db-env, *dashboard-env ]
+      WORDPRESS_TABLE_PREFIX: wp_dash_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_DASHBOARD:-}
+    volumes:
+      - wordpress_data_dashboard:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  # --- VIP_SSO_CONFIG instance: the single delivered config array alongside
+  # individual VIP_SAML_* constants that disagree with it, so precedence and
+  # partial-array fall-through are observable in a real login. Its Keycloak
+  # client sends a username NameID and non-default attribute names (mail,
+  # givenName, surname), which only the array's attribute_map can resolve.
+  # Used by vip-sso-config.spec.js.
+  wordpress-config:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_config_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_CONFIG:-}
+    volumes:
+      - wordpress_data_config:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+    ports:
+      - "8098:80"
+
+  cli-config:
+    image: *cli-image
+    depends_on:
+      - wordpress-config
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_config_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_CONFIG:-}
+    volumes:
+      - wordpress_data_config:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+    entrypoint: ["tail", "-f", "/dev/null"]
+
 volumes:
   wordpress_data:
   wordpress_data_forced:
@@ -252,3 +352,5 @@ volumes:
   wordpress_data_multisite:
   wordpress_data_uiconfig:
   wordpress_data_signed:
+  wordpress_data_dashboard:
+  wordpress_data_config:
