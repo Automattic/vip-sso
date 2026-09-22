@@ -56,13 +56,21 @@ test.describe( 'VIP SSO settings screen', () => {
 		await page.goto( `${ BASE }/wp-login.php` );
 		await expect( page.locator( '#login-via-sso' ) ).toHaveCount( 0 );
 
-		// Revert so later specs see the link again.
+		// Revert everything the previous test saved, so later specs see the
+		// link again and unmapped users on this instance keep the site's own
+		// default role rather than one this spec picked.
 		await page.goto( `${ BASE }/wp-admin/options-general.php` );
 		await page.locator( `input[name="${ OPTION_NAME }[hide_login_link]"]` ).uncheck();
+		await page.locator( `input[name="${ OPTION_NAME }[attr_email]"]` ).fill( '' );
+		await page.locator( `select[name="${ OPTION_NAME }[default_role]"]` ).selectOption( '' );
 		await page.locator( '#submit' ).click();
 		await page.waitForURL( /options-general\.php/ );
 
 		await page.goto( `${ BASE }/wp-login.php` );
 		await expect( page.locator( '#login-via-sso' ) ).toBeVisible();
+
+		await page.goto( `${ BASE }/wp-admin/options-general.php` );
+		await expect( page.locator( `input[name="${ OPTION_NAME }[attr_email]"]` ) ).toHaveValue( '' );
+		await expect( page.locator( `select[name="${ OPTION_NAME }[default_role]"]` ) ).toHaveValue( '' );
 	} );
 } );
