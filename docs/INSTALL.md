@@ -1,6 +1,6 @@
 # Installation
 
-VIP SSO installs once, by a developer, into the site's VIP repository. After that, all day-to-day configuration is point-and-click in wp-admin (see [CONFIGURATION.md](CONFIGURATION.md)).
+VIP SSO installs once, by a developer, into the site's VIP repository. After that, all day-to-day configuration is point-and-click in wp-admin (see [Configure the identity provider](guides/configure-identity-provider.md)).
 
 ## Requirements
 
@@ -72,7 +72,7 @@ vip cli @<app>.<env> -- wp rewrite flush
 
 ## 5. Configure
 
-Hand off to [CONFIGURATION.md](CONFIGURATION.md). The person configuring needs administrator access to wp-admin (or network admin on multisite) and the cooperation of whoever runs the identity provider (Okta, Entra ID, AD FS, etc.).
+Hand off to [Configure the identity provider](guides/configure-identity-provider.md). The person configuring needs administrator access to wp-admin (or network admin on multisite) and the cooperation of whoever runs the identity provider (Okta, Entra ID, AD FS, etc.).
 
 ## Local development
 
