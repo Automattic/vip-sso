@@ -31,6 +31,121 @@ function admin_bootstrap() {
 	add_action( 'admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
 	add_action( 'network_admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
 	add_action( 'network_admin_notices', __NAMESPACE__ . '\\network_settings_errors' );
+
+	// Upstream's "SSO Configuration" section, fixed from here without
+	// editing vendored code: labels for its controls (after upstream's
+	// admin_init has registered them), and an error when its IdP metadata
+	// paste cannot be used. Network mode saves through update_site_option().
+	add_action( 'admin_init', __NAMESPACE__ . '\\label_upstream_fields', 99 );
+	add_filter( 'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata' );
+	add_filter( 'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata' );
+}
+
+/**
+ * Give upstream's SSO Configuration controls real labels.
+ *
+ * Upstream registers every field without `label_for`, although each control
+ * has an id equal to its field id, so core prints the row title as plain
+ * text and the controls have no accessible name (or, for SSO Base URL, the
+ * placeholder URL). Setting `label_for` on the registered field makes core
+ * print `<label for>` instead. The metadata textarea is only rendered when
+ * the metadata does not come from a file path (upstream then prints
+ * "Managed via code"), so it is labelled only in that case.
+ *
+ * @action admin_init, 99
+ */
+function label_upstream_fields() {
+	global $wp_settings_fields;
+
+	$page = settings_page();
+	$ids  = [ 'sso_enabled', 'sso_sp_base', 'sso_role_management', 'sso_whitelisted_hosts', 'sso_debug' ];
+
+	if ( ! apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' ) ) {
+		$ids[] = 'sso_idp_metadata';
+	}
+
+	foreach ( $ids as $id ) {
+		if ( isset( $wp_settings_fields[ $page ]['sso_settings'][ $id ] ) && empty( $wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['label_for'] ) ) {
+			$wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['label_for'] = $id;
+		}
+	}
+}
+
+/**
+ * Report IdP metadata that single sign-on cannot use, when it is saved.
+ *
+ * Upstream stores whatever is pasted and core then says "Settings saved.",
+ * so a truncated or wrong paste is only visible as "Valid config: No" in
+ * the SSO Config validation row. The value is still saved, as upstream
+ * does; this only makes the problem visible at the field's own save.
+ *
+ * @filter pre_update_option_sso_idp_metadata
+ * @filter pre_update_site_option_sso_idp_metadata
+ *
+ * @param mixed $value New value.
+ * @return mixed Unchanged.
+ */
+function check_idp_metadata( $value ) {
+	if ( ! is_string( $value ) || '' === trim( $value ) ) {
+		return $value;
+	}
+
+	$problem = idp_metadata_problem( $value );
+
+	if ( '' !== $problem ) {
+		report_setting_error(
+			'vip_sso_idp_metadata_invalid',
+			sprintf(
+				/* translators: %s: why the metadata cannot be used, one sentence. */
+				__( 'SSO IdP Metadata was saved, but single sign-on cannot use it. %s Paste the complete metadata XML from your identity provider.', 'vip-sso' ),
+				$problem
+			)
+		);
+	}
+
+	return $value;
+}
+
+/**
+ * Why pasted IdP metadata cannot be used, or '' when it can. Parsed the
+ * way upstream parses it (php-saml's IdPMetadataParser).
+ *
+ * @param string $xml Metadata XML.
+ * @return string One sentence, or ''.
+ */
+function idp_metadata_problem( $xml ) {
+	if ( ! class_exists( '\\OneLogin\\Saml2\\IdPMetadataParser' ) ) {
+		return '';
+	}
+
+	// A broken paste is the expected case here: keep libxml's parse
+	// warnings out of the PHP log, they are reported to the admin instead.
+	$previous = libxml_use_internal_errors( true );
+
+	try {
+		$parsed = \OneLogin\Saml2\IdPMetadataParser::parseXML( trim( $xml ) );
+	} catch ( \Throwable $e ) {
+		$parsed = null;
+	}
+
+	libxml_clear_errors();
+	libxml_use_internal_errors( $previous );
+
+	if ( null === $parsed ) {
+		return __( 'It is not well-formed XML.', 'vip-sso' );
+	}
+
+	$idp = $parsed['idp'] ?? [];
+
+	if ( empty( $idp['entityId'] ) || empty( $idp['singleSignOnService']['url'] ) ) {
+		return __( 'It does not describe an identity provider with a sign-in URL (an IDPSSODescriptor with a SingleSignOnService).', 'vip-sso' );
+	}
+
+	if ( empty( $idp['x509cert'] ) && empty( $idp['x509certMulti'] ) ) {
+		return __( 'It has no signing certificate.', 'vip-sso' );
+	}
+
+	return '';
 }
 
 /**

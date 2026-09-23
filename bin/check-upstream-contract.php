@@ -48,6 +48,19 @@ $required_strings = [
 	'function map_user_roles('        => 'HumanMade\\SimpleSaml\\map_user_roles() (removed and replaced by the VIP layer)',
 	"do_action( 'wpsimplesaml_action_' . \$action )" => 'dynamic endpoint dispatch (Security\\action_sls() hooks wpsimplesaml_action_sls)',
 	"'url' => \$sp_base_url . 'sls'"   => 'SP metadata advertises /sso/sls (the endpoint action_sls() serves)',
+	// Admin\label_upstream_fields() sets label_for on these registered
+	// fields, keyed by section and field id, and relies on each control's
+	// id matching its field id. A rename leaves the controls unlabelled.
+	"'sso_settings',"                  => "upstream settings section id 'sso_settings' (Admin\\label_upstream_fields())",
+	'name="sso_enabled" id="sso_enabled"'                     => 'SSO Status select id (Admin\\label_upstream_fields())',
+	'name="sso_sp_base" id="sso_sp_base"'                     => 'SSO Base URL input id (Admin\\label_upstream_fields())',
+	'name="sso_idp_metadata" id="sso_idp_metadata"'           => 'IdP Metadata textarea id (Admin\\label_upstream_fields())',
+	'name="sso_role_management" id="sso_role_management"'     => 'SSO Role Management select id (Admin\\label_upstream_fields())',
+	'name="sso_whitelisted_hosts" id="sso_whitelisted_hosts"' => 'delegation hosts input id (Admin\\label_upstream_fields())',
+	'name="sso_debug" id="sso_debug"'                         => 'SSO Debug checkbox id (Admin\\label_upstream_fields())',
+	// Admin\check_idp_metadata() hooks the option's pre_update filters.
+	"register_setting( \$settings_section, 'sso_idp_metadata' )" => "IdP metadata stored in option 'sso_idp_metadata' (Admin\\check_idp_metadata())",
+	"update_site_option( 'sso_idp_metadata'"                  => "network IdP metadata saved with update_site_option (Admin\\check_idp_metadata())",
 ];
 
 $source = '';
