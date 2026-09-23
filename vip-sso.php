@@ -43,6 +43,7 @@ require_once __DIR__ . '/src/namespace.php';
 require_once __DIR__ . '/src/config.php';
 require_once __DIR__ . '/src/security.php';
 require_once __DIR__ . '/src/login.php';
+require_once __DIR__ . '/src/delegation.php';
 require_once __DIR__ . '/src/users.php';
 require_once __DIR__ . '/src/admin.php';
 require_once __DIR__ . '/src/telemetry.php';
@@ -56,6 +57,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 
 bootstrap();
 Admin\admin_bootstrap();
+Delegation\bootstrap();
 Telemetry\bootstrap();
 Abilities\bootstrap();
 Dashboard\bootstrap();

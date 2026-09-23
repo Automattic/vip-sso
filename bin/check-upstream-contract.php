@@ -34,6 +34,7 @@ $required_hooks = [
 	'wpsimplesaml_idp_metadata',
 	'wpsimplesaml_network_activated',
 	'wpsimplesaml_match_user',
+	'wpsimplesaml_cross_sso_form_inputs',
 ];
 
 // Structural expectations: endpoint registration and bootstrap entry.
@@ -61,6 +62,13 @@ $required_strings = [
 	// Admin\check_idp_metadata() hooks the option's pre_update filters.
 	"register_setting( \$settings_section, 'sso_idp_metadata' )" => "IdP metadata stored in option 'sso_idp_metadata' (Admin\\check_idp_metadata())",
 	"update_site_option( 'sso_idp_metadata'"                  => "network IdP metadata saved with update_site_option (Admin\\check_idp_metadata())",
+	// src/delegation.php wraps upstream's cross-site forwarding page: it
+	// repeats cross_site_sso()'s test through these two helpers, runs just
+	// before it on the verify/login actions, and finds its form by id.
+	'function get_redirection_url('    => 'HumanMade\\SimpleSaml\\get_redirection_url() (Delegation\\is_forwarding())',
+	'function get_blog_id('            => 'HumanMade\\SimpleSaml\\get_blog_id() (Delegation\\is_forwarding())',
+	"add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\\\cross_site_sso' )" => 'cross_site_sso() on wpsimplesaml_action_verify at priority 10 (Delegation\\start_document() runs at 9)',
+	'id="sso_form"'                   => 'forwarding form id sso_form (Delegation\\wrap_document())',
 ];
 
 $source = '';
