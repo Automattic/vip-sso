@@ -93,9 +93,9 @@ function register_settings() {
 		'sanitize_callback' => __NAMESPACE__ . '\\sanitize_settings',
 	] );
 
-	add_settings_field( 'vip_sso_role_attribute', __( 'Group attribute', 'vip-sso' ), __NAMESPACE__ . '\\field_role_attribute', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_role_attribute', __( 'Group attribute', 'vip-sso' ), __NAMESPACE__ . '\\field_role_attribute', $page, 'vip_sso_settings', [ 'label_for' => 'vip-sso-role-attribute' ] );
 	add_settings_field( 'vip_sso_role_map', __( 'Role mapping', 'vip-sso' ), __NAMESPACE__ . '\\field_role_map', $page, 'vip_sso_settings' );
-	add_settings_field( 'vip_sso_default_role', __( 'Default role', 'vip-sso' ), __NAMESPACE__ . '\\field_default_role', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_default_role', __( 'Default role', 'vip-sso' ), __NAMESPACE__ . '\\field_default_role', $page, 'vip_sso_settings', [ 'label_for' => 'vip-sso-default-role' ] );
 	add_settings_field( 'vip_sso_attribute_map', __( 'Profile attributes', 'vip-sso' ), __NAMESPACE__ . '\\field_attribute_map', $page, 'vip_sso_settings' );
 
 	if ( is_multisite() ) {
@@ -103,7 +103,7 @@ function register_settings() {
 	}
 
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
-	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', [ 'label_for' => 'vip-sso-idp-slo-url' ] );
 	if ( \WPVIP\SSO\Dashboard\status()['enabled'] ) {
 		add_settings_field( 'vip_sso_dashboard', __( 'VIP Dashboard', 'vip-sso' ), __NAMESPACE__ . '\\field_dashboard', $page, 'vip_sso_settings' );
 	}
@@ -115,13 +115,30 @@ function register_settings() {
  * Print the "managed by environment" lock note.
  *
  * @param string $env_name Env var name controlling the field.
+ * @param string $id       Optional element id, for aria-describedby.
  */
-function locked_note( $env_name ) {
+function locked_note( $env_name, $id = '' ) {
 	printf(
-		'<p class="description">%s <code>%s</code></p>',
+		'<p class="description"%s>%s <code>%s</code></p>',
+		$id ? ' id="' . esc_attr( $id ) . '"' : '',
 		esc_html__( 'Locked: managed by environment variable', 'vip-sso' ),
 		esc_html( $env_name )
 	);
+}
+
+/**
+ * The aria-describedby value for a control: its description, plus the lock
+ * note when the field is locked, so both are read with the control.
+ *
+ * @param string $id     Control id; descriptions use "{$id}-description"
+ *                       and "{$id}-locked".
+ * @param bool   $locked Whether the lock note is rendered.
+ * @return string Escaped attribute, with a leading space.
+ */
+function describedby( $id, $locked ) {
+	$ids = $id . '-description' . ( $locked ? ' ' . $id . '-locked' : '' );
+
+	return ' aria-describedby="' . esc_attr( $ids ) . '"';
 }
 
 /**
@@ -131,12 +148,12 @@ function field_role_attribute() {
 	$locked = null !== env( 'VIP_SAML_ROLE_ATTRIBUTE' );
 	$value  = $locked ? env( 'VIP_SAML_ROLE_ATTRIBUTE' ) : setting( 'role_attribute', 'groups' );
 	?>
-	<input type="text" class="regular-text" name="<?php echo esc_attr( OPTION_NAME ); ?>[role_attribute]"
-		value="<?php echo esc_attr( $value ); ?>" placeholder="groups" <?php disabled( $locked ); ?>>
-	<p class="description"><?php esc_html_e( 'Name of the SAML attribute that contains the identity provider group names, e.g. "groups" (Okta, Entra ID) or "memberOf" (AD FS).', 'vip-sso' ); ?></p>
+	<input type="text" class="regular-text" id="vip-sso-role-attribute" name="<?php echo esc_attr( OPTION_NAME ); ?>[role_attribute]"
+		value="<?php echo esc_attr( $value ); ?>" placeholder="groups" <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-role-attribute', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+	<p class="description" id="vip-sso-role-attribute-description"><?php esc_html_e( 'Name of the SAML attribute that contains the identity provider group names, e.g. "groups" (Okta, Entra ID) or "memberOf" (AD FS).', 'vip-sso' ); ?></p>
 	<?php
 	if ( $locked ) {
-		locked_note( 'VIP_SAML_ROLE_ATTRIBUTE' );
+		locked_note( 'VIP_SAML_ROLE_ATTRIBUTE', 'vip-sso-role-attribute-locked' );
 	}
 }
 
@@ -148,6 +165,11 @@ function field_role_attribute() {
  * clearing its group and saving (sanitize_settings() skips rows with no
  * group). Add mapping and Remove are script enhancements, so they carry
  * core's hide-if-no-js class.
+ *
+ * Every row control has its own name ("IdP group, row 2", "Remove mapping
+ * for CMS-Editors"): column headers alone do not name form controls for
+ * screen readers. The script keeps the numbering and names current as rows
+ * come and go, and moves focus somewhere sensible when a row is removed.
  */
 function field_role_map() {
 	$env_map = \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' );
@@ -163,12 +185,28 @@ function field_role_map() {
 		$rows[] = [ '', '' ];
 	}
 
-	echo '<table class="widefat striped" style="max-width:640px" id="vip-sso-role-map"><thead><tr>';
-	printf( '<th>%s</th><th>%s</th><th></th>', esc_html__( 'IdP group', 'vip-sso' ), esc_html__( 'WordPress role', 'vip-sso' ) );
-	echo '</tr></thead><tbody>';
+	printf(
+		'<table class="widefat striped" style="max-width:640px" id="vip-sso-role-map" aria-describedby="%s" data-label-group="%s" data-label-role="%s" data-remove-named="%s" data-remove-row="%s">',
+		esc_attr( 'vip-sso-role-map-description' . ( $locked ? ' vip-sso-role-map-locked' : '' ) ),
+		/* translators: %d: row number in the role mapping table. */
+		esc_attr__( 'IdP group, row %d', 'vip-sso' ),
+		/* translators: %d: row number in the role mapping table. */
+		esc_attr__( 'WordPress role, row %d', 'vip-sso' ),
+		/* translators: %s: IdP group name. */
+		esc_attr__( 'Remove mapping for %s', 'vip-sso' ),
+		/* translators: %d: row number in the role mapping table. */
+		esc_attr__( 'Remove row %d', 'vip-sso' )
+	);
+	printf(
+		'<caption class="screen-reader-text">%s</caption><thead><tr><th scope="col">%s</th><th scope="col">%s</th><th scope="col"><span class="screen-reader-text">%s</span></th></tr></thead><tbody>',
+		esc_html__( 'Role mapping', 'vip-sso' ),
+		esc_html__( 'IdP group', 'vip-sso' ),
+		esc_html__( 'WordPress role', 'vip-sso' ),
+		esc_html__( 'Actions', 'vip-sso' )
+	);
 
-	foreach ( $rows as list( $group, $role ) ) {
-		echo role_map_row( $group, $role, $roles, $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
+	foreach ( $rows as $i => list( $group, $role ) ) {
+		echo role_map_row( $i + 1, $group, $role, $roles, $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
 	}
 
 	echo '</tbody></table>';
@@ -176,8 +214,8 @@ function field_role_map() {
 	if ( ! $locked ) {
 		// The blank row Add mapping clones. Starts with no role: an admin who
 		// types a group and misses the dropdown must not map it to the first
-		// role in the list, which is Administrator.
-		printf( '<template id="vip-sso-role-map-template">%s</template>', role_map_row( '', '', $roles, false ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
+		// role in the list, which is Administrator. The script renumbers it.
+		printf( '<template id="vip-sso-role-map-template">%s</template>', role_map_row( 0, '', '', $roles, false ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
 	}
 
 	printf(
@@ -188,10 +226,10 @@ function field_role_map() {
 	);
 
 	if ( $locked ) {
-		locked_note( 'VIP_SAML_ROLE_MAP' );
+		locked_note( 'VIP_SAML_ROLE_MAP', 'vip-sso-role-map-locked' );
 	}
 
-	printf( '<p class="description">%s</p>', esc_html( role_map_description() ) );
+	printf( '<p class="description" id="vip-sso-role-map-description">%s</p>', esc_html( role_map_description() ) );
 
 	if ( $locked ) {
 		return;
@@ -210,14 +248,56 @@ function field_role_map() {
 		if ( ! table || ! add || ! template ) {
 			return;
 		}
-		var body = table.tBodies[0];
+		var body    = table.tBodies[0];
+		var strings = table.dataset;
+		var fill    = function ( format, value ) {
+			return format.replace( /%[ds]/, value );
+		};
+		// Row numbers, ids and names follow the rows' current order.
+		var renumber = function () {
+			Array.prototype.forEach.call( body.rows, function ( row, i ) {
+				var n      = i + 1;
+				var group  = row.querySelector( '.vip-sso-role-map-group' );
+				var role   = row.querySelector( '.vip-sso-role-map-role' );
+				var remove = row.querySelector( '.vip-sso-remove-row' );
+				[ [ group, 'group', strings.labelGroup ], [ role, 'role', strings.labelRole ] ].forEach( function ( item ) {
+					var control = item[0];
+					var label   = row.querySelector( '.vip-sso-role-map-label-' + item[1] );
+					if ( control && label ) {
+						control.id        = 'vip-sso-role-map-' + item[1] + '-' + n;
+						label.htmlFor     = control.id;
+						label.textContent = fill( item[2], n );
+					}
+				} );
+				if ( remove ) {
+					var name = group ? group.value.trim() : '';
+					remove.setAttribute( 'aria-label', name ? fill( strings.removeNamed, name ) : fill( strings.removeRow, n ) );
+				}
+			} );
+		};
 		add.addEventListener( 'click', function () {
 			var row = template.content.firstElementChild.cloneNode( true );
 			body.appendChild( row );
+			renumber();
+			row.querySelector( '.vip-sso-role-map-group' ).focus();
 		} );
 		table.addEventListener( 'click', function ( e ) {
-			if ( e.target.classList.contains( 'vip-sso-remove-row' ) ) {
-				e.target.closest( 'tr' ).remove();
+			var button = e.target.closest( '.vip-sso-remove-row' );
+			if ( ! button || button.disabled ) {
+				return;
+			}
+			// The focused button is about to leave the DOM: hand focus to the
+			// row that takes its place, else the one above, else Add mapping.
+			var row  = button.closest( 'tr' );
+			var next = row.nextElementSibling || row.previousElementSibling;
+			row.remove();
+			renumber();
+			var target = next ? next.querySelector( '.vip-sso-role-map-group' ) : null;
+			( target || add ).focus();
+		} );
+		table.addEventListener( 'input', function ( e ) {
+			if ( e.target.classList.contains( 'vip-sso-role-map-group' ) ) {
+				renumber();
 			}
 		} );
 	} )();
@@ -228,15 +308,22 @@ function field_role_map() {
 /**
  * One role-mapping table row.
  *
+ * @param int          $n      1-based row number, for ids and names (0 in the template).
  * @param string       $group  IdP group name.
  * @param string|array $role   Role slug, or a multisite-syntax array (code-managed).
  * @param array        $roles  Assignable roles, slug => label.
  * @param bool         $locked Whether the map is managed by the environment.
  * @return string Escaped HTML.
  */
-function role_map_row( $group, $role, array $roles, $locked ) {
+function role_map_row( $n, $group, $role, array $roles, $locked ) {
+	$group_id = 'vip-sso-role-map-group-' . $n;
+	$role_id  = 'vip-sso-role-map-role-' . $n;
+
 	$html = sprintf(
-		'<tr><td><input type="text" name="%s[role_map_groups][]" value="%s" %s></td>',
+		'<tr><td><label class="screen-reader-text vip-sso-role-map-label-group" for="%1$s">%2$s</label><input type="text" id="%1$s" class="vip-sso-role-map-group" name="%3$s[role_map_groups][]" value="%4$s" %5$s></td>',
+		esc_attr( $group_id ),
+		/* translators: %d: row number in the role mapping table. */
+		esc_html( sprintf( __( 'IdP group, row %d', 'vip-sso' ), $n ) ),
 		esc_attr( OPTION_NAME ),
 		esc_attr( $group ),
 		disabled( $locked, true, false )
@@ -246,7 +333,14 @@ function role_map_row( $group, $role, array $roles, $locked ) {
 		// Multisite-syntax values (arrays) are code-managed; render read-only.
 		$html .= sprintf( '<td><code>%s</code></td>', esc_html( wp_json_encode( $role ) ) );
 	} else {
-		$html .= sprintf( '<td><select name="%s[role_map_roles][]" %s>', esc_attr( OPTION_NAME ), disabled( $locked, true, false ) );
+		$html .= sprintf(
+			'<td><label class="screen-reader-text vip-sso-role-map-label-role" for="%1$s">%2$s</label><select id="%1$s" class="vip-sso-role-map-role" name="%3$s[role_map_roles][]" %4$s>',
+			esc_attr( $role_id ),
+			/* translators: %d: row number in the role mapping table. */
+			esc_html( sprintf( __( 'WordPress role, row %d', 'vip-sso' ), $n ) ),
+			esc_attr( OPTION_NAME ),
+			disabled( $locked, true, false )
+		);
 		$html .= sprintf( '<option value="" %s>%s</option>', selected( $role, '', false ), esc_html__( 'Select a role', 'vip-sso' ) );
 		foreach ( $roles as $slug => $label ) {
 			$html .= sprintf( '<option value="%s" %s>%s</option>', esc_attr( $slug ), selected( $role, $slug, false ), esc_html( $label ) );
@@ -254,13 +348,20 @@ function role_map_row( $group, $role, array $roles, $locked ) {
 		$html .= '</select></td>';
 	}
 
-	// Locked rows keep the Remove control so the table keeps its shape,
-	// but as a disabled core `.button`: `.button-link-delete` alone keeps
-	// its red delete styling even when disabled. On editable rows it is
-	// script-only, so core's hide-if-no-js hides it without JavaScript.
+	$remove_name = '' !== trim( $group )
+		/* translators: %s: IdP group name. */
+		? sprintf( __( 'Remove mapping for %s', 'vip-sso' ), $group )
+		/* translators: %d: row number in the role mapping table. */
+		: sprintf( __( 'Remove row %d', 'vip-sso' ), $n );
+
+	// A core secondary `.button` (4.5:1 or better, 24px+ target) on every
+	// row. Removing a row is reversible until Save, so it is not styled as
+	// destructive. On editable rows it is script-only (hide-if-no-js); on a
+	// locked table it stays, disabled, so the table keeps its shape.
 	$html .= sprintf(
-		'<td><button type="button" class="%s vip-sso-remove-row" %s>%s</button></td></tr>',
-		$locked ? 'button' : 'button-link-delete hide-if-no-js',
+		'<td><button type="button" class="%s vip-sso-remove-row" aria-label="%s" %s>%s</button></td></tr>',
+		$locked ? 'button' : 'button hide-if-no-js',
+		esc_attr( $remove_name ),
 		disabled( $locked, true, false ),
 		esc_html__( 'Remove', 'vip-sso' )
 	);
@@ -292,16 +393,16 @@ function field_default_role() {
 	$value  = $locked ? env( 'VIP_SAML_DEFAULT_ROLE' ) : setting( 'default_role', '' );
 	$roles  = get_editable_roles_safe();
 	?>
-	<select name="<?php echo esc_attr( OPTION_NAME ); ?>[default_role]" <?php disabled( $locked ); ?>>
+	<select id="vip-sso-default-role" name="<?php echo esc_attr( OPTION_NAME ); ?>[default_role]" <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-default-role', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<option value=""><?php esc_html_e( 'Site default (Settings > General)', 'vip-sso' ); ?></option>
 		<?php foreach ( $roles as $slug => $label ) : ?>
 			<option value="<?php echo esc_attr( $slug ); ?>" <?php selected( $value, $slug ); ?>><?php echo esc_html( $label ); ?></option>
 		<?php endforeach; ?>
 	</select>
-	<p class="description"><?php esc_html_e( 'Role given to SSO users whose IdP groups match no mapping row.', 'vip-sso' ); ?></p>
+	<p class="description" id="vip-sso-default-role-description"><?php esc_html_e( 'Role given to SSO users whose IdP groups match no mapping row.', 'vip-sso' ); ?></p>
 	<?php
 	if ( $locked ) {
-		locked_note( 'VIP_SAML_DEFAULT_ROLE' );
+		locked_note( 'VIP_SAML_DEFAULT_ROLE', 'vip-sso-default-role-locked' );
 	}
 }
 
@@ -318,24 +419,27 @@ function field_attribute_map() {
 	];
 
 	foreach ( $fields as $key => list( $label, $placeholder ) ) {
+		$id = 'vip-sso-' . str_replace( '_', '-', $key );
 		printf(
-			'<p><label>%s<br><input type="text" class="regular-text" name="%s[%s]" value="%s" placeholder="%s" %s></label></p>',
+			'<p><label for="%1$s">%2$s</label><br><input type="text" class="regular-text" id="%1$s" name="%3$s[%4$s]" value="%5$s" placeholder="%6$s" %7$s%8$s></p>',
+			esc_attr( $id ),
 			esc_html( $label ),
 			esc_attr( OPTION_NAME ),
 			esc_attr( $key ),
 			esc_attr( setting( $key, '' ) ),
 			esc_attr( $placeholder ),
-			disabled( $env_locked, true, false )
+			disabled( $env_locked, true, false ),
+			describedby( 'vip-sso-attribute-map', $env_locked ) // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby().
 		);
 	}
 
 	printf(
-		'<p class="description">%s</p>',
+		'<p class="description" id="vip-sso-attribute-map-description">%s</p>',
 		esc_html__( 'SAML attribute names as sent by your IdP. Leave blank for the defaults shown. Your IdP admin can read these from the SAML assertion.', 'vip-sso' )
 	);
 
 	if ( $env_locked ) {
-		locked_note( 'VIP_SAML_ATTRIBUTE_MAP' );
+		locked_note( 'VIP_SAML_ATTRIBUTE_MAP', 'vip-sso-attribute-map-locked' );
 	}
 }
 
@@ -347,13 +451,13 @@ function field_add_users_to_site() {
 	$value  = $locked ? env_bool( 'VIP_SAML_ADD_USERS_TO_SITE' ) : (bool) setting( 'add_users_to_site', true );
 	?>
 	<label>
-		<input type="checkbox" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?>>
+		<input type="checkbox" id="vip-sso-add-users-to-site" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-add-users-to-site', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Automatically add SSO users to network sites they visit, using the default role', 'vip-sso' ); ?>
 	</label>
-	<p class="description"><?php esc_html_e( 'Uncheck on large networks where site membership should be managed explicitly.', 'vip-sso' ); ?></p>
+	<p class="description" id="vip-sso-add-users-to-site-description"><?php esc_html_e( 'Uncheck on large networks where site membership should be managed explicitly.', 'vip-sso' ); ?></p>
 	<?php
 	if ( $locked ) {
-		locked_note( 'VIP_SAML_ADD_USERS_TO_SITE' );
+		locked_note( 'VIP_SAML_ADD_USERS_TO_SITE', 'vip-sso-add-users-to-site-locked' );
 	}
 }
 
@@ -365,13 +469,13 @@ function field_login_link() {
 	$value  = $locked ? env_bool( 'VIP_SAML_HIDE_LOGIN_LINK' ) : (bool) setting( 'hide_login_link', false );
 	?>
 	<label>
-		<input type="checkbox" name="<?php echo esc_attr( OPTION_NAME ); ?>[hide_login_link]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?>>
+		<input type="checkbox" id="vip-sso-hide-login-link" name="<?php echo esc_attr( OPTION_NAME ); ?>[hide_login_link]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-hide-login-link', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Hide the "SSO Login" link on the WordPress login screen', 'vip-sso' ); ?>
 	</label>
-	<p class="description"><?php esc_html_e( 'Only relevant while SSO Status is "Display log-in link". Forced SSO never shows the login screen.', 'vip-sso' ); ?></p>
+	<p class="description" id="vip-sso-hide-login-link-description"><?php esc_html_e( 'Only relevant while SSO Status is "Display log-in link". Forced SSO never shows the login screen.', 'vip-sso' ); ?></p>
 	<?php
 	if ( $locked ) {
-		locked_note( 'VIP_SAML_HIDE_LOGIN_LINK' );
+		locked_note( 'VIP_SAML_HIDE_LOGIN_LINK', 'vip-sso-hide-login-link-locked' );
 	}
 }
 
@@ -389,12 +493,12 @@ function field_idp_slo_url() {
 	$locked = null !== env( 'VIP_SAML_IDP_SLO_URL' );
 	$value  = $locked ? env( 'VIP_SAML_IDP_SLO_URL' ) : setting( 'idp_slo_url', '' );
 	?>
-	<input type="url" class="regular-text" name="<?php echo esc_attr( OPTION_NAME ); ?>[idp_slo_url]"
-		value="<?php echo esc_attr( $value ); ?>" placeholder="https://idp.example.com/slo" <?php disabled( $locked ); ?>>
-	<p class="description"><?php esc_html_e( 'Optional. Only needed if your identity provider\'s metadata does not already include a single logout URL.', 'vip-sso' ); ?></p>
+	<input type="url" class="regular-text" id="vip-sso-idp-slo-url" name="<?php echo esc_attr( OPTION_NAME ); ?>[idp_slo_url]"
+		value="<?php echo esc_attr( $value ); ?>" placeholder="https://idp.example.com/slo" <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-idp-slo-url', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+	<p class="description" id="vip-sso-idp-slo-url-description"><?php esc_html_e( 'Optional. Only needed if your identity provider\'s metadata does not already include a single logout URL.', 'vip-sso' ); ?></p>
 	<?php
 	if ( $locked ) {
-		locked_note( 'VIP_SAML_IDP_SLO_URL' );
+		locked_note( 'VIP_SAML_IDP_SLO_URL', 'vip-sso-idp-slo-url-locked' );
 	}
 }
 
