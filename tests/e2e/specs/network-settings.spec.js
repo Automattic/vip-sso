@@ -38,8 +38,17 @@ test.describe( 'VIP SSO settings on Network Admin -> Settings', () => {
 		await page.goto( SCREEN );
 
 		await expect( page.getByRole( 'heading', { name: 'VIP SSO' } ) ).toBeVisible();
-		// Env-locked here too (VIP_SAML_ROLE_MAP is set on this instance).
+		// Env-locked here too (VIP_SAML_ROLE_MAP is set on this instance),
+		// row controls included.
 		await expect( page.locator( '#vip-sso-role-map input' ).first() ).toBeDisabled();
+		await expect( page.locator( '#vip-sso-role-map .vip-sso-remove-row' ).first() ).toBeDisabled();
+		await expect( page.locator( '#vip-sso-add-row' ) ).toBeDisabled();
+		// Same section order as single site: VIP SSO renders above upstream's
+		// SSO Configuration, and the description says so.
+		const vipBox = await page.getByRole( 'heading', { name: 'VIP SSO', exact: true } ).boundingBox();
+		const upstreamBox = await page.getByRole( 'heading', { name: 'SSO Configuration', exact: true } ).boundingBox();
+		expect( vipBox.y ).toBeLessThan( upstreamBox.y );
+		await expect( page.getByText( 'User provisioning and role mapping for SAML SSO.' ) ).toContainText( 'SSO Configuration section below' );
 		// The multisite-only field renders on a network.
 		await expect( page.locator( `input[name="${ OPTION_NAME }[add_users_to_site]"]` ) ).toBeVisible();
 

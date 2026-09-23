@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**Settings screen fixes (`src/admin.php`)**
+
+- A role map locked by `VIP_SAML_ROLE_MAP` now disables its Remove buttons and Add mapping button along with the inputs. Remove kept its red delete-link styling while disabled, and Add mapping was hidden, so the locked table did not read as locked.
+- The Role mapping help text said users get the mapped role "on their first login". Roles are applied on every SSO sign-in while role management is on. The text now says so, shows for a locked table too, and says the mappings are not applied when `VIP_SAML_MANAGE_ROLES` turns role management off.
+- The VIP SSO section description pointed at the SSO Configuration section "above". It renders below, on Settings > General and on Network Settings.
+
 ## 0.2.0 — 2026-09-11
 
 **Project renamed: VIP Simple SAML → VIP SSO**

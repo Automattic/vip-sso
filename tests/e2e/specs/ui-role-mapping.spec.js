@@ -33,9 +33,17 @@ test.describe( 'Role mapping and default role via the settings screen', () => {
 		const groups = table.locator( `input[name="${ OPTION_NAME }[role_map_groups][]"]` );
 		const roles = table.locator( `select[name="${ OPTION_NAME }[role_map_roles][]"]` );
 
-		// Unlocked, starting from the single blank row.
+		// Unlocked, starting from the single blank row, row controls live.
 		await expect( groups ).toHaveCount( 1 );
 		await expect( groups.first() ).toBeEnabled();
+		await expect( table.locator( '.vip-sso-remove-row' ).first() ).toBeEnabled();
+		await expect( page.locator( '#vip-sso-add-row' ) ).toBeEnabled();
+
+		// Roles are re-applied on every SSO sign-in (src/users.php), which is
+		// what the help text has to say; "first login" was wrong.
+		const help = page.getByText( 'Users whose IdP groups match a row' );
+		await expect( help ).toContainText( 'every SSO sign-in' );
+		await expect( help ).not.toContainText( 'first login' );
 
 		await groups.nth( 0 ).fill( 'CMS-Reviewers' );
 		await roles.nth( 0 ).selectOption( 'author' );

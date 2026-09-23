@@ -81,7 +81,7 @@ function register_settings() {
 		function () {
 			printf(
 				'<p>%s</p>',
-				esc_html__( 'User provisioning and role mapping for SAML SSO. IdP metadata and SSO status live in the SSO Configuration section above.', 'vip-sso' )
+				esc_html__( 'User provisioning and role mapping for SAML SSO. IdP metadata and SSO status live in the SSO Configuration section below.', 'vip-sso' )
 			);
 		},
 		$page
@@ -175,8 +175,12 @@ function field_role_map() {
 			echo '</select></td>';
 		}
 
+		// Locked rows keep the Remove control so the table keeps its shape,
+		// but as a disabled core `.button`: `.button-link-delete` alone keeps
+		// its red delete styling even when disabled.
 		printf(
-			'<td><button type="button" class="button-link-delete vip-sso-remove-row" %s>%s</button></td>',
+			'<td><button type="button" class="%s vip-sso-remove-row" %s>%s</button></td>',
+			$locked ? 'button' : 'button-link-delete',
 			disabled( $locked, true, false ),
 			esc_html__( 'Remove', 'vip-sso' )
 		);
@@ -185,19 +189,21 @@ function field_role_map() {
 
 	echo '</tbody></table>';
 
-	if ( $locked ) {
-		locked_note( 'VIP_SAML_ROLE_MAP' );
-		return;
-	}
-
 	printf(
-		'<p><button type="button" class="button" id="vip-sso-add-row">%s</button></p>',
+		'<p><button type="button" class="button" id="vip-sso-add-row" %s>%s</button></p>',
+		disabled( $locked, true, false ),
 		esc_html__( 'Add mapping', 'vip-sso' )
 	);
-	printf(
-		'<p class="description">%s</p>',
-		esc_html__( 'Users whose IdP groups match a row get that role on their first login. Rows are checked top to bottom; a user matching several rows gets all matched roles.', 'vip-sso' )
-	);
+
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_ROLE_MAP' );
+	}
+
+	printf( '<p class="description">%s</p>', esc_html( role_map_description() ) );
+
+	if ( $locked ) {
+		return;
+	}
 	?>
 	<script>
 	( function () {
@@ -221,6 +227,22 @@ function field_role_map() {
 	} )();
 	</script>
 	<?php
+}
+
+/**
+ * Help text for the Role mapping field. Roles are applied on every SSO
+ * sign-in while role management is on (Users\reapply_roles_on_login()),
+ * and any saved mapping turns it on unless VIP_SAML_MANAGE_ROLES says
+ * otherwise (Users\manage_roles()).
+ *
+ * @return string
+ */
+function role_map_description() {
+	if ( null !== env( 'VIP_SAML_MANAGE_ROLES' ) && ! env_bool( 'VIP_SAML_MANAGE_ROLES' ) ) {
+		return __( 'Role management is turned off by VIP_SAML_MANAGE_ROLES, so these mappings are not applied at sign-in.', 'vip-sso' );
+	}
+
+	return __( 'Users whose IdP groups match a row get that role on every SSO sign-in, so group changes in the IdP take effect at their next SSO sign-in. Rows are checked top to bottom; a user matching several rows gets all matched roles.', 'vip-sso' );
 }
 
 /**
