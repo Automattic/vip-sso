@@ -30,6 +30,7 @@ function admin_bootstrap() {
 	add_action( 'update_wpmu_options', __NAMESPACE__ . '\\save_network_settings' );
 	add_action( 'admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
 	add_action( 'network_admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
+	add_action( 'network_admin_notices', __NAMESPACE__ . '\\network_settings_errors' );
 }
 
 /**
@@ -486,23 +487,123 @@ function sanitize_settings( $input ) {
 		}
 	}
 
+	// Never persist rows the environment currently locks; the env value is
+	// authoritative and stale DB copies would surprise everyone later. The
+	// locked table posts nothing (its controls are disabled), so there is
+	// nothing to report either.
+	if ( ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) ) ) {
+		$clean['role_map'] = (array) \WPVIP\SSO\setting( 'role_map', [] );
+
+		return $clean;
+	}
+
 	foreach ( $groups as $i => $group ) {
 		$role = $map_roles[ $i ] ?? '';
 
-		if ( '' === trim( $group ) || ! in_array( $role, $roles, true ) ) {
+		// A row with no group is an unused row (the table always renders a
+		// blank one), or a mapping the admin removed by clearing its group.
+		// Either way there is nothing to report.
+		if ( '' === trim( $group ) ) {
 			continue;
+		}
+
+		// Anything else that is dropped is reported, so a save never says
+		// "Settings saved." while quietly discarding a row (WCAG 3.3.1).
+		if ( ! in_array( $role, $roles, true ) ) {
+			report_setting_error(
+				'vip_sso_role_map_row_' . $i,
+				sprintf(
+					/* translators: 1: IdP group name, 2: role slug that was submitted. */
+					__( 'The role mapping for IdP group "%1$s" was not saved: "%2$s" is not a role you can assign.', 'vip-sso' ),
+					$group,
+					$role
+				)
+			);
+			continue;
+		}
+
+		if ( isset( $clean['role_map'][ $group ] ) ) {
+			report_setting_error(
+				'vip_sso_role_map_duplicate_' . $i,
+				sprintf(
+					/* translators: %s: IdP group name. */
+					__( 'IdP group "%s" was mapped more than once. Only its last row was saved.', 'vip-sso' ),
+					$group
+				)
+			);
 		}
 
 		$clean['role_map'][ $group ] = $role;
 	}
 
-	// Never persist rows the environment currently locks; the env value is
-	// authoritative and stale DB copies would surprise everyone later.
-	if ( ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) ) ) {
-		$clean['role_map'] = (array) \WPVIP\SSO\setting( 'role_map', [] );
+	return $clean;
+}
+
+/**
+ * Report a problem found while saving, next to core's own save notices.
+ *
+ * Settings > General goes through options.php, which shows settings errors
+ * instead of "Settings saved." when any exist. Network Settings saves in
+ * update_wpmu_options and never reads settings errors, so there the
+ * messages wait in a per-user site transient for network_settings_errors()
+ * on the next screen. Outside an admin save (WP-CLI, cron) there is nobody
+ * to tell, and add_settings_error() is not even loaded.
+ *
+ * @param string $code    Unique code; becomes the notice's id.
+ * @param string $message Plain text; escaped here.
+ */
+function report_setting_error( $code, $message ) {
+	if ( function_exists( 'is_network_admin' ) && is_network_admin() ) {
+		$key      = network_errors_key();
+		$pending  = (array) get_site_transient( $key );
+		$pending[ $code ] = $message;
+		set_site_transient( $key, array_filter( $pending ), MINUTE_IN_SECONDS );
+
+		return;
 	}
 
-	return $clean;
+	if ( function_exists( 'add_settings_error' ) ) {
+		// settings_errors() prints the message unescaped.
+		add_settings_error( OPTION_NAME, $code, esc_html( $message ), 'error' );
+	}
+}
+
+/**
+ * Site transient holding Network Settings save errors for the current user.
+ *
+ * @return string
+ */
+function network_errors_key() {
+	return 'vip_sso_settings_errors_' . get_current_user_id();
+}
+
+/**
+ * Print, once, the errors report_setting_error() queued during a Network
+ * Settings save.
+ *
+ * @action network_admin_notices
+ */
+function network_settings_errors() {
+	if ( ! current_user_can( 'manage_network_options' ) ) {
+		return;
+	}
+
+	$key     = network_errors_key();
+	$pending = get_site_transient( $key );
+
+	if ( empty( $pending ) || ! is_array( $pending ) ) {
+		return;
+	}
+
+	delete_site_transient( $key );
+
+	foreach ( $pending as $code => $message ) {
+		printf(
+			'<div id="setting-error-%s" class="notice notice-error"><p><strong>%s</strong></p></div>',
+			esc_attr( $code ),
+			esc_html( $message )
+		);
+	}
 }
 
 /**
