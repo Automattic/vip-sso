@@ -104,9 +104,9 @@ The name of the SAML attribute that contains the user's identity provider group 
 
 ### Role mapping
 
-A table that pairs an **IdP group** name with a **WordPress role**. Select **Add mapping** to add a row, and **Remove** to delete one. A user who matches several rows receives every matched role. Each row stores one role. Mappings that grant several roles to one group, map roles per network site, or grant Super Admin are set in `VIP_SAML_ROLE_MAP` and show in the table as read-only JSON.
+A table that pairs an **IdP group** name with a **WordPress role**. Select **Add mapping** to add a row, and **Remove** to delete one. While `VIP_SAML_ROLE_MAP` is set, the table is locked: its fields, **Remove**, and **Add mapping** are disabled. A user who matches several rows receives every matched role. Each row stores one role. Mappings that grant several roles to one group, map roles per network site, or grant Super Admin are set in `VIP_SAML_ROLE_MAP` and show in the table as read-only JSON.
 
-Mapped roles are applied on every SSO sign-in while role management is on. The field description on screen says roles apply on the first login. That description is out of date. Read more in [Map identity provider groups to roles](role-mapping.md).
+Mapped roles are applied on every SSO sign-in while role management is on, as the field description on screen says. When `VIP_SAML_MANAGE_ROLES` turns role management off, the description says instead that the mappings are not applied. Read more in [Map identity provider groups to roles](role-mapping.md).
 
 ### Default role
 
@@ -148,7 +148,7 @@ A read-only list of every `VIP_SAML_*` setting that code or VIP Dashboard sync c
 
 The row also lists the **SP metadata** and **ACS URL** values to give to the identity provider administrator.
 
-![A locked Role mapping table and Single logout URL field, each with a Locked note, and an Environment overrides row that lists seven constants.](images/settings-3-environment-overrides.png)
+![A locked Role mapping table with disabled Remove and Add mapping buttons, a locked Single logout URL, and Environment overrides listing seven constants.](images/settings-3-environment-overrides.png)
 
 *Example screenshot of fields locked by code and the Environment overrides row on a site with settings pinned in code.*
 

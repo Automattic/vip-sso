@@ -12,6 +12,10 @@ The WordPress VIP Platform [enforces two-factor authentication](https://docs.wpv
 - The Two Factor plugin is loaded on every VIP site. Enforcement applies to users who have the capability named by the `wpcom_vip_two_factor_enforcement_cap` filter, which is `manage_options` by default: Administrators and Super Admins. The `wpcom_vip_is_two_factor_forced` filter can extend enforcement to every user.
 - A user who must use two-factor authentication but has not set it up is restricted, not blocked. The user can read content and edit their own profile, and WP Admin shows the notice **Your account requires two-factor authentication** until a second factor is set up.
 
+![The notice Your account requires two-factor authentication to be enabled, with Enable Two-factor Authentication and Learn More buttons.](images/two-factor-1-notice.png)
+
+*Example screenshot of the platform's two-factor notice for an administrator who signed in with a password.*
+
 ## How VIP SSO changes it
 
 The platform exempts a site from two-factor enforcement when it detects a working SSO configuration. On its own, that exemption would cover every session on the site, including password sign-ins while SSO is optional. VIP SSO answers the platform's `wpcom_vip_use_custom_sso` filter for each session instead:

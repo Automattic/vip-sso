@@ -55,7 +55,7 @@ Mapped roles are applied the next time each user signs in with SSO.
 
 ## Set role mapping in code
 
-`VIP_SAML_ROLE_MAP` holds the role mapping as a JSON object that pairs each group name with a role slug or a list of role slugs. When it is set, the **Role mapping** table is locked. Read more about where to set constants in the [configuration reference](configuration-reference.md).
+`VIP_SAML_ROLE_MAP` holds the role mapping as a JSON object that pairs each group name with a role slug or a list of role slugs. When it is set, the **Role mapping** table is locked: its fields, **Remove**, and **Add mapping** are disabled, and the note under the table names `VIP_SAML_ROLE_MAP`. Read more about where to set constants in the [configuration reference](configuration-reference.md).
 
 vip-config/vip-config.php
 

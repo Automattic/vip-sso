@@ -30,7 +30,17 @@ VIP SSO always runs the SAML library in strict mode, which also rejects response
 3. Deploy the change.
 4. Give the identity provider administrator the updated SP metadata from the site's `/sso/metadata/` path, which now includes the certificate.
 
-`wp vip-sso status` then reports `sp_cert_configured` as `yes`.
+`wp vip-sso status` then reports `sp_cert_configured` as `yes`. In WP Admin, the **SSO Config validation** row in the **SSO Configuration** section reports **Valid config: Yes** and links to the SP metadata.
+
+![The SSO Config validation row showing Valid config: Yes, Errors: No, and a link to the site's SP metadata.](images/certificates-1-sso-config-validation.png)
+
+*Example screenshot of the SSO Config validation row on a site with an SP certificate and key.*
+
+In a browser, the `/sso/metadata/` path shows the SP metadata with the certificate in a `ds:X509Certificate` element for signing and another for encryption.
+
+![The SP metadata XML in a browser, with signing and encryption KeyDescriptor elements whose certificate values are covered by gray boxes.](images/certificates-2-sp-metadata.png)
+
+*Example screenshot of the SP metadata at /sso/metadata/ with the certificate values redacted.*
 
 ## Signature policy options
 

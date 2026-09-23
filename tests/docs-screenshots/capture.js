@@ -42,6 +42,8 @@ const CFG = {
 	network: env( 'DOCS_NETWORK_URL', 'http://localhost:8094' ),
 	// A site with VIP Dashboard sync on and at least one successful sync.
 	dashboard: env( 'DOCS_DASHBOARD_URL', 'http://localhost:8097' ),
+	// A site with an SP certificate and key set (VIP_SAML_SP_CERT, VIP_SAML_SP_KEY).
+	signed: env( 'DOCS_SIGNED_URL', 'http://localhost:8096' ),
 	// Local WordPress administrator (or Super Admin on the network).
 	user: env( 'DOCS_USER', 'e2e-admin' ),
 	pass: env( 'DOCS_PASS', 'e2e-admin-pass' ),
@@ -213,6 +215,14 @@ async function stabilise( page ) {
 	await page.evaluate( () => document.activeElement && document.activeElement.blur && document.activeElement.blur() );
 }
 
+/** Hide the admin bar, Screen Options, and a list table's footer, for crops of a list screen. */
+async function hideListChrome( page ) {
+	await page.addStyleTag( { content: `
+		#wpadminbar, #screen-meta-links, .wp-list-table tfoot, .tablenav.bottom { display: none !important; }
+		html.wp-toolbar { padding-top: 0 !important; }
+	` } );
+}
+
 /** A `tr` of a WordPress settings table, by its `th` label. */
 function row( page, label ) {
 	return page.locator( 'tr', { has: page.locator( 'th', { hasText: new RegExp( `^\\s*${ label.replace( /[.*+?^${}()|[\]\\]/g, '\\$&' ) }\\s*$` ) } ) } ).first();
@@ -226,7 +236,7 @@ async function box( locator ) {
 }
 
 /**
- * Inject the overlay. marks: [{ target: Locator, n?: number, pad?: number }]
+ * Inject the overlay. marks: [{ target: Locator, n?: number, pad?: number, padY?: number }]
  * redact: [{ target: Locator, label }] draws a solid box with a label.
  * strip: optional text shown in a bar above the page (browser address).
  */
@@ -236,7 +246,7 @@ async function annotate( page, { marks = [], redact = [] } = {} ) {
 		items.push( { kind: 'redact', label: r.label, ...( await box( r.target ) ) } );
 	}
 	for ( const m of marks ) {
-		items.push( { kind: 'mark', n: m.n, pad: m.pad ?? 4, ...( await box( m.target ) ) } );
+		items.push( { kind: 'mark', n: m.n, pad: m.pad ?? 4, padY: m.padY ?? m.pad ?? 4, ...( await box( m.target ) ) } );
 	}
 	await page.evaluate( ( { items, gold } ) => {
 		const layer = document.createElement( 'div' );
@@ -252,15 +262,16 @@ async function annotate( page, { marks = [], redact = [] } = {} ) {
 				continue;
 			}
 			const p = it.pad;
+			const py = it.padY;
 			const o = document.createElement( 'div' );
 			// Gold outline with a white halo so it also reads on dark backgrounds.
-			o.style.cssText = `position:absolute;left:${ it.x - p - 3 }px;top:${ it.y - p - 3 }px;width:${ it.width + 2 * p }px;height:${ it.height + 2 * p }px;border:3px solid ${ gold };border-radius:4px;box-shadow:0 0 0 2px #fff;`;
+			o.style.cssText = `position:absolute;left:${ it.x - p - 3 }px;top:${ it.y - py - 3 }px;width:${ it.width + 2 * p }px;height:${ it.height + 2 * py }px;border:3px solid ${ gold };border-radius:4px;box-shadow:0 0 0 2px #fff;`;
 			layer.appendChild( o );
 			if ( it.n !== undefined ) {
 				const b = document.createElement( 'div' );
 				b.textContent = String( it.n );
 				const size = 26;
-				b.style.cssText = `position:absolute;left:${ Math.max( 2, it.x - p - 3 - size / 2 ) }px;top:${ Math.max( 2, it.y - p - 3 - size / 2 ) }px;width:${ size }px;height:${ size }px;border-radius:50%;background:${ gold };color:#fff;border:2px solid #fff;box-sizing:border-box;font:700 14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,.35);`;
+				b.style.cssText = `position:absolute;left:${ Math.max( 2, it.x - p - 3 - size / 2 ) }px;top:${ Math.max( 2, it.y - py - 3 - size / 2 ) }px;width:${ size }px;height:${ size }px;border-radius:50%;background:${ gold };color:#fff;border:2px solid #fff;box-sizing:border-box;font:700 14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,.35);`;
 				layer.appendChild( b );
 			}
 		}
@@ -363,7 +374,7 @@ shot( 'sign-in-with-sso-1-login-button', { base: 'base' }, async ( { page } ) =>
 	await page.goto( `${ CFG.base }/wp-login.php` );
 	await stabilise( page );
 	await annotate( page, { marks: [ { target: page.locator( '#login-via-sso' ), n: 2 } ] } );
-	await shoot( page, 'sign-in-with-sso-1-login-button.png', [ page.locator( '#login h1' ), page.locator( '#loginform' ) ], 32 );
+	await shoot( page, 'sign-in-with-sso-1-login-button.png', [ page.locator( '#login h1' ), page.locator( '#loginform' ), page.locator( '#backtoblog' ) ], 32 );
 } );
 
 shot( 'sign-in-with-sso-2-idp-sign-in', { base: 'base' }, async ( { page } ) => {
@@ -521,7 +532,7 @@ shot( 'configure-identity-provider-2-test-sign-in', { base: 'base' }, async ( { 
 	await page.goto( `${ CFG.base }/wp-login.php` );
 	await stabilise( page );
 	await annotate( page, { marks: [ { target: page.locator( '#login-via-sso' ), n: 3 } ] } );
-	await shoot( page, 'configure-identity-provider-2-test-sign-in.png', [ page.locator( '#login h1' ), page.locator( '#loginform' ) ], 32 );
+	await shoot( page, 'configure-identity-provider-2-test-sign-in.png', [ page.locator( '#login h1' ), page.locator( '#loginform' ), page.locator( '#backtoblog' ) ], 32 );
 } );
 
 // ---- settings.md ---------------------------------------------------------
@@ -544,15 +555,16 @@ shot( 'settings-2-sso-sections', { base: 'base' }, async ( { page } ) => {
 			{ target: vipSsoHeading( page ), n: 3 },
 		],
 	} );
-	await shoot( page, 'settings-2-sso-sections.png', [ vipSsoHeading( page ), row( page, 'SSO Config validation' ) ], 32 );
+	await shoot( page, 'settings-2-sso-sections.png', [ vipSsoHeading( page ), row( page, 'SSO Config validation' ), page.locator( '#submit' ) ], 26 );
 } );
 
 shot( 'settings-3-environment-overrides', { base: 'overrides' }, async ( { page } ) => {
 	await settingsPage( page, CFG.overrides );
 	const locked = row( page, 'Role mapping' ).locator( 'p.description', { hasText: 'Locked' } );
 	await annotate( page, { marks: [
-		{ target: locked },
-		{ target: row( page, 'Single logout URL' ).locator( 'p.description', { hasText: 'Locked' } ) },
+		// Tight vertically: the field description sits directly above each note.
+		{ target: locked, padY: 0 },
+		{ target: row( page, 'Single logout URL' ).locator( 'p.description', { hasText: 'Locked' } ), padY: 0 },
 		{ target: row( page, 'Environment overrides' ).locator( 'td' ) },
 	] } );
 	await shoot( page, 'settings-3-environment-overrides.png', [ row( page, 'Role mapping' ), row( page, 'Environment overrides' ) ], 16 );
@@ -583,6 +595,10 @@ shot( 'role-mapping-1-role-mapping', { base: 'base' }, async ( { page } ) => {
 	await roles.nth( 1 ).selectOption( 'administrator' );
 	await page.locator( `select[name="${ OPTION }[default_role]"]` ).selectOption( 'subscriber' );
 	await stabilise( page );
+	// The crop ends at Default role; keep the next row from showing as a cut-off fragment.
+	await row( page, 'Profile attributes' ).evaluate( ( el ) => { el.style.visibility = 'hidden'; } );
+	// Likewise the edge of the admin menu at the crop's left side.
+	await page.addStyleTag( { content: '#adminmenumain { visibility: hidden !important; }' } );
 	await annotate( page, { marks: [
 		{ target: row( page, 'Group attribute' ).locator( 'input' ), n: 2 },
 		{ target: table.locator( 'tbody tr' ).first(), n: 3 },
@@ -639,7 +655,7 @@ shot( 'kill-switch-2-login-form', { base: 'killswitch' }, async ( { page } ) => 
 	await page.goto( `${ CFG.killswitch }/wp-login.php` );
 	await stabilise( page );
 	await annotate( page, { marks: [ { target: page.locator( '#loginform' ) } ] } );
-	await shoot( page, 'kill-switch-2-login-form.png', [ page.locator( '#login h1' ), page.locator( '#loginform' ) ], 32 );
+	await shoot( page, 'kill-switch-2-login-form.png', [ page.locator( '#login h1' ), page.locator( '#loginform' ), page.locator( '#backtoblog' ) ], 32 );
 } );
 
 // ---- multisite.md ----------------------------------------------------------
@@ -668,6 +684,171 @@ shot( 'vip-dashboard-sync-1-dashboard-row', { base: 'dashboard' }, async ( { pag
 	await settingsPage( page, CFG.dashboard );
 	await annotate( page, { marks: [ { target: row( page, 'VIP Dashboard' ).locator( 'td' ) } ] } );
 	await shoot( page, 'vip-dashboard-sync-1-dashboard-row.png', [ row( page, 'VIP Dashboard' ) ], 16 );
+} );
+
+// ---- README.md -------------------------------------------------------------
+
+shot( 'readme-1-sso-login', { base: 'base' }, async ( { page } ) => {
+	await page.goto( `${ CFG.base }/wp-login.php` );
+	await stabilise( page );
+	await annotate( page, { marks: [ { target: page.locator( '#login-via-sso' ) } ] } );
+	await shoot( page, 'readme-1-sso-login.png', [ page.locator( '#login h1' ), page.locator( '#loginform' ), page.locator( '#backtoblog' ) ], 32 );
+} );
+
+// ---- install.md ------------------------------------------------------------
+
+shot( 'install-1-plugins-screen', { base: 'base' }, async ( { page } ) => {
+	await settingsPage( page, CFG.base, '/wp-admin/plugins.php' );
+	await hideListChrome( page );
+	const plugin = page.locator( 'tr[data-slug="vip-sso"]' ).first();
+	await annotate( page, { marks: [ { target: plugin, n: 4 } ] } );
+	await shoot( page, 'install-1-plugins-screen.png', [ page.locator( '.wrap h1' ), plugin ], 20 );
+} );
+
+// ---- roles-and-access.md ---------------------------------------------------
+
+shot( 'roles-and-access', { base: 'base', e2eOnly: true }, async ( { page, browser } ) => {
+	// A role map for this capture only: CMS-Editors (Alex Rivera's group) to Editor.
+	wp( 'cli-uiconfig', `option update ${ OPTION } '${ JSON.stringify( { role_map: { 'CMS-Editors': 'editor' } } ) }' --format=json` );
+	try {
+		await page.goto( `${ CFG.base }/wp-login.php` );
+		await page.locator( '#login-via-sso' ).click();
+		await page.waitForURL( ( u ) => u.host === CFG.idpHost );
+		await fillIdp( page );
+		await page.waitForURL( /\/wp-admin\//, { timeout: 20000 } );
+
+		const id = wp( 'cli-uiconfig', 'user get alex.rivera@example.test --field=ID' ).trim().split( '\n' ).pop();
+		const admin = await newPage( browser );
+		await loginLocally( admin.page, CFG.base );
+
+		await admin.page.goto( `${ CFG.base }/wp-admin/user-edit.php?user_id=${ id }` );
+		await stabilise( admin.page );
+		await annotate( admin.page, { marks: [ { target: admin.page.locator( 'tr.user-role-wrap td select' ), n: 1 } ] } );
+		await shoot( admin.page, 'roles-and-access-1-user-role.png', [ admin.page.locator( 'tr.user-user-login-wrap' ), admin.page.locator( 'tr.user-last-name-wrap' ) ], 16 );
+
+		await admin.page.goto( `${ CFG.base }/wp-admin/users.php` );
+		await stabilise( admin.page );
+		await hideListChrome( admin.page );
+		await annotate( admin.page, { marks: [ { target: admin.page.locator( `tr#user-${ id } td.column-role` ), n: 2 } ] } );
+		await shoot( admin.page, 'roles-and-access-2-users-list.png', [ admin.page.locator( '.wrap h1' ), admin.page.locator( 'table.wp-list-table' ) ], 16 );
+		await admin.context.close();
+	} finally {
+		wpQuiet( 'cli-uiconfig', `option delete ${ OPTION }` );
+	}
+} );
+
+// ---- login-button.md -------------------------------------------------------
+
+const LOGIN_BUTTON_FIXTURE = '/var/www/html/wp-content/client-mu-plugins/docs-login-button.php';
+
+shot( 'login-button', { base: 'base', e2eOnly: true }, async ( { page } ) => {
+	const region = () => [ page.locator( '#login h1' ), page.locator( '#loginform' ), page.locator( '#backtoblog' ) ];
+
+	await page.goto( `${ CFG.base }/wp-login.php` );
+	await stabilise( page );
+	await annotate( page, { marks: [ { target: page.locator( '#login-via-sso' ) } ] } );
+	await shoot( page, 'login-button-1-default.png', region(), 32 );
+
+	// The two filters from the guide, as a client MU plugin, for this capture only.
+	const php = fs.readFileSync( path.join( __dirname, 'fixtures', 'docs-login-button.php' ), 'utf8' );
+	execSync(
+		`docker compose -f "${ COMPOSE }" exec -T -u 0 cli-uiconfig sh -c 'mkdir -p "$(dirname ${ LOGIN_BUTTON_FIXTURE })" && cat > ${ LOGIN_BUTTON_FIXTURE }'`,
+		{ input: php, stdio: [ 'pipe', 'ignore', 'inherit' ] }
+	);
+	try {
+		await page.goto( `${ CFG.base }/wp-login.php` );
+		await stabilise( page );
+		await annotate( page, { marks: [ { target: page.locator( '#login-via-sso' ) } ] } );
+		await shoot( page, 'login-button-2-restyled.png', region(), 32 );
+	} finally {
+		execSync( `docker compose -f "${ COMPOSE }" exec -T -u 0 cli-uiconfig rm -f ${ LOGIN_BUTTON_FIXTURE }`, { stdio: 'ignore' } );
+	}
+} );
+
+// ---- certificates.md -------------------------------------------------------
+
+shot( 'certificates-1-sso-config-validation', { base: 'signed' }, async ( { page } ) => {
+	await settingsPage( page, CFG.signed );
+	await annotate( page, { marks: [ { target: row( page, 'SSO Config validation' ).locator( 'td' ) } ] } );
+	await shoot( page, 'certificates-1-sso-config-validation.png', [ row( page, 'SSO Config validation' ) ], 16 );
+} );
+
+shot( 'certificates-2-sp-metadata', { base: 'signed' }, async ( { page } ) => {
+	await page.goto( `${ CFG.signed }/sso/metadata/` );
+	// Chrome's XML tree view. Cover every certificate body with a solid box
+	// that runs to the right edge, so no key material is legible.
+	const covered = await page.evaluate( () => {
+		const boxes = [];
+		const walker = document.createTreeWalker( document.body, NodeFilter.SHOW_TEXT );
+		let node;
+		while ( ( node = walker.nextNode() ) ) {
+			if ( ! /^\s*MII/.test( node.nodeValue ) ) {
+				continue;
+			}
+			const range = document.createRange();
+			range.selectNodeContents( node );
+			for ( const r of range.getClientRects() ) {
+				if ( r.width > 0 && r.height > 0 ) {
+					boxes.push( { x: r.left + window.scrollX, y: r.top + window.scrollY, h: r.height } );
+				}
+			}
+		}
+		for ( const b of boxes ) {
+			// The viewer is an XML document: create the box in the XHTML namespace so it styles.
+			const d = document.createElementNS( 'http://www.w3.org/1999/xhtml', 'div' );
+			d.style.cssText = `position:absolute;left:${ b.x - 2 }px;top:${ b.y - 2 }px;width:${ 1280 - b.x + 4 }px;height:${ b.h + 4 }px;background:#3c434a;color:#fff;font:600 12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;align-items:center;padding-left:8px;box-sizing:border-box;z-index:2147483647;`;
+			d.textContent = 'Certificate (redacted in this example)';
+			document.body.appendChild( d );
+		}
+		return boxes.length;
+	} );
+	if ( covered < 1 ) {
+		throw new Error( 'no certificate found to redact' );
+	}
+	const height = await page.evaluate( () => Math.ceil( document.querySelector( 'body' ).getBoundingClientRect().height + 24 ) );
+	const target = path.join( CFG.out, 'certificates-2-sp-metadata.png' );
+	await page.screenshot( { path: target, clip: { x: 0, y: 0, width: 1280, height: Math.min( 800, height ) }, animations: 'disabled', caret: 'hide' } );
+	written.push( target );
+	console.log( '  wrote certificates-2-sp-metadata.png' );
+} );
+
+// ---- two-factor.md ---------------------------------------------------------
+
+shot( 'two-factor-1-notice', { base: 'overrides', e2eOnly: true }, async ( { page } ) => {
+	// The platform's own enforcement, switched on for local testing by the
+	// e2e fixture (tests/e2e/fixtures/client-mu-2fa-switch.php), for a
+	// password sign-in by a local administrator.
+	wp( 'cli', 'option update e2e_2fa_enforce 1' );
+	try {
+		await loginLocally( page, CFG.overrides );
+		await stabilise( page );
+		await hideListChrome( page );
+		const notice = page.locator( '#vip-2fa-error' );
+		await annotate( page, { marks: [ { target: notice } ] } );
+		await shoot( page, 'two-factor-1-notice.png', [ page.locator( '.wrap h1' ).first(), notice ], 16 );
+	} finally {
+		wpQuiet( 'cli', 'option delete e2e_2fa_enforce' );
+	}
+} );
+
+// ---- troubleshooting.md ----------------------------------------------------
+
+shot( 'troubleshooting-1-invalid-config', { base: 'base', e2eOnly: true }, async ( { page } ) => {
+	// A truncated metadata paste, for this capture only.
+	const broken = '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example.com/">';
+	wp( 'cli-uiconfig', 'option update sso_idp_metadata', broken );
+	try {
+		await settingsPage( page, CFG.base );
+		await annotate( page, {
+			redact: [ metadataRedaction( page ) ],
+			marks: [ { target: row( page, 'SSO Config validation' ).locator( 'td' ) } ],
+		} );
+		await shoot( page, 'troubleshooting-1-invalid-config.png', [ row( page, 'SSO IdP Metadata' ), row( page, 'SSO Config validation' ) ], 10 );
+	} finally {
+		// Back to the Keycloak metadata that seedE2e() pasted.
+		const descriptor = await ( await page.request.get( `${ KC }/realms/vip-e2e/protocol/saml/descriptor` ) ).text();
+		wp( 'cli-uiconfig', 'option update sso_idp_metadata', descriptor );
+	}
 } );
 
 /* ------------------------------------------------------------------ */

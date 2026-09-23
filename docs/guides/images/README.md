@@ -7,7 +7,7 @@ Every PNG in this directory is produced by `tests/docs-screenshots/capture.js`. 
 - File names follow `<page>-<n>-<slug>.png`, where `<page>` is the guide that first uses the image.
 - Viewport 1280 by 800, device scale factor 2, cropped to the relevant region with padding.
 - The script injects the annotations before each capture: a 3px outline in `#9A6014` (5.2:1 contrast on white) with a white halo, and a numbered badge (white number on `#9A6014`) that matches the step number in the text. An outline without a badge marks the part of a screen a paragraph describes.
-- The **SSO IdP Metadata** field is covered by a solid box, because it holds certificate data.
+- The **SSO IdP Metadata** field is covered by a solid box, because it holds certificate data. On the SP metadata page, every certificate value is covered the same way.
 - Avatars are off. Query Monitor output and the WordPress update notice are hidden.
 - In a guide, each image is followed by an italic caption that starts with "Example screenshot of", and has alt text that is a full sentence of 155 characters or fewer.
 
@@ -37,6 +37,7 @@ Point the script at the test app with environment variables. Seeding through Doc
 | `DOCS_KILLSWITCH_URL` | Site with the kill switch on. | `http://localhost:8093` |
 | `DOCS_NETWORK_URL` | Main site of a multisite network in network mode. | `http://localhost:8094` |
 | `DOCS_DASHBOARD_URL` | Site with VIP Dashboard sync on and at least one sync. | `http://localhost:8097` |
+| `DOCS_SIGNED_URL` | Site with an SP certificate and key set. | `http://localhost:8096` |
 | `DOCS_USER`, `DOCS_PASS` | Local administrator, or Super Admin on the network. | `e2e-admin` |
 | `DOCS_IDP_USER`, `DOCS_IDP_PASS` | Identity provider account for the sign-in images. | `docs-user` |
 | `DOCS_IDP_HOST` | Host of the identity provider sign-in page. | `localhost:8091` |
@@ -44,6 +45,12 @@ Point the script at the test app with environment variables. Seeding through Doc
 | `DOCS_E2E_SETUP` | `1` seeds the e2e stack, `0` skips seeding. | `1` |
 | `DOCS_OUT_DIR` | Output directory. | this directory |
 
-Set any site variable to `skip` to leave out the images that need that site. The image of the "username already exists" error needs the e2e seeding and is skipped otherwise.
+Set any site variable to `skip` to leave out the images that need that site. These images need the e2e seeding and are skipped otherwise:
+
+- The "username already exists" error.
+- The role assigned by SSO on a profile and in the Users list, which sets a role map on 8095 for the capture only.
+- The restyled login button, which copies `tests/docs-screenshots/fixtures/docs-login-button.php` (the two filters from the login button guide) into `client-mu-plugins/` on 8095 and removes it afterwards.
+- The two-factor notice, which switches on the e2e fixture `tests/e2e/fixtures/client-mu-2fa-switch.php` on 8090 for the capture only.
+- The invalid configuration in the troubleshooting guide, which pastes truncated metadata on 8095 and restores the Keycloak metadata afterwards.
 
 Pass the credentials in the environment of the shell that runs the script. Never commit them. Review every new image for customer data, personal data, and secrets before committing it.

@@ -30,6 +30,10 @@ Install VIP SSO in the [`plugins/` directory](https://docs.wpvip.com/wordpress-s
 3. Deploy the change to a non-production environment first.
 4. Activate the plugin. On a multisite network, activate it for the network.
 
+![The Plugins screen in WP Admin with the active VIP SSO plugin row, which shows a Deactivate link, marked as step 4.](images/install-1-plugins-screen.png)
+
+*Example screenshot of the Plugins screen with VIP SSO active.*
+
 For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` value `develop` are used in the VIP-CLI command examples below. Read more about [how to target environments in VIP-CLI commands](https://docs.wpvip.com/vip-cli/target-environments/).
 
 ```

@@ -16,7 +16,11 @@ The status command reports the site's service provider (SP) entity ID and assert
 vip @example-app.production -- wp vip-sso status
 ```
 
-Check `kill_switch`, `config_present`, `config_valid`, and `force_sso` first. A `config_valid` value that starts with `NO:` gives the reason. Read more about each row in [VIP SSO WP-CLI commands](wp-cli.md). In WP Admin, the **SSO Config validation** row in the **SSO Configuration** section reports the same state.
+Check `kill_switch`, `config_present`, `config_valid`, and `force_sso` first. A `config_valid` value that starts with `NO:` gives the reason. Read more about each row in [VIP SSO WP-CLI commands](wp-cli.md). In WP Admin, the **SSO Config validation** row in the **SSO Configuration** section reports the same state. For example, identity provider metadata that was pasted incompletely shows **Passed config: No** and **Valid config: Invalid IdP XML metadata**.
+
+![The SSO Config validation row showing Passed config: No and Valid config: Invalid IdP XML metadata. The pasted metadata is covered by a gray box.](images/troubleshooting-1-invalid-config.png)
+
+*Example screenshot of the SSO Config validation row with identity provider metadata that is not valid.*
 
 Then search the environment's [Runtime Logs](https://docs.wpvip.com/logs/runtime-logs/) for `vip-sso` to find [audit lines](audit-log.md) and configuration warnings.
 
@@ -36,7 +40,11 @@ On a multisite network in network mode:
 vip @example-app.production -- wp site option update sso_enabled link
 ```
 
-**The kill switch is connected to an environment variable.** Turn on the [kill switch](kill-switch.md#turn-on-the-kill-switch). This turns off all SSO behavior, whatever forces it.
+**The kill switch is connected to an environment variable.** Turn on the [kill switch](kill-switch.md#turn-on-the-kill-switch). This turns off all SSO behavior, whatever forces it. While it is on, every WP Admin screen shows a red **VIP SSO kill switch is ON.** banner to administrators.
+
+![A red notice at the top of WP Admin that reads VIP SSO kill switch is ON, followed by an explanation that local login is active.](images/kill-switch-1-banner.png)
+
+*Example screenshot of the kill switch banner in WP Admin.*
 
 **SSO is forced by `VIP_SAML_FORCE`, `VIP_SSO_CONFIG`, or VIP Dashboard sync, and no kill switch connection exists.** Add `define( 'VIP_SAML_KILL_SWITCH', true );` to `vip-config/vip-config.php` and deploy it.
 

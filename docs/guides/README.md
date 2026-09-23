@@ -4,6 +4,10 @@ The **VIP SSO** plugin adds Security Assertion Markup Language (SAML) 2.0 single
 
 VIP SSO runs on WordPress only, on single sites and on [WordPress multisite](https://docs.wpvip.com/wordpress-on-vip/multisites/) networks. It is built on the open source WP Simple SAML plugin by Human Made, which it bundles and configures without modifying. A developer installs the plugin in the site's wpcomvip GitHub repository. A WordPress Administrator then configures it from the settings screens in WP Admin, optionally with settings pinned in code.
 
+![The WordPress login screen with the SSO Login button outlined above the username and password form.](images/readme-1-sso-login.png)
+
+*Example screenshot of the WordPress login screen with the SSO Login button added by VIP SSO.*
+
 ## Features
 
 | Feature | Purpose |

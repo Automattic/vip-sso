@@ -10,6 +10,12 @@ VIP SSO adds an **SSO login button** to the WordPress login screen while single 
 - The button appears only while **SSO Status** is not **Force Redirect**, the **Login screen** setting does not hide it, and the kill switch is off.
 - The button's markup cannot be replaced. Its label, classes, and visibility can be filtered.
 
+By default, the button is an outlined WordPress button labeled **SSO Login**.
+
+![The WordPress login screen with the default SSO Login button, an outlined button above the login form.](images/login-button-1-default.png)
+
+*Example screenshot of the default SSO login button.*
+
 ## Markup
 
 The button is added to the login screen's message area, above the login form:
@@ -70,6 +76,12 @@ add_filter( 'vip_sso_login_button_classes', 'my_sso_login_button_classes' );
 Parameters:
 
 - `$classes` (string[]): The class names. Each is sanitized with `sanitize_html_class()`.
+
+With both examples on this page in place, the button reads **Sign in with Example Corp** and uses the primary button style:
+
+![The WordPress login screen with a filled primary button labeled Sign in with Example Corp above the login form.](images/login-button-2-restyled.png)
+
+*Example screenshot of the SSO login button with a filtered label and the button-primary class.*
 
 ## Show or hide the button
 
