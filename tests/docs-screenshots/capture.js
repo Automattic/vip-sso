@@ -851,6 +851,22 @@ shot( 'troubleshooting-1-invalid-config', { base: 'base', e2eOnly: true }, async
 	}
 } );
 
+shot( 'troubleshooting-2-settings-error', { base: 'base', e2eOnly: true }, async ( { page } ) => {
+	// A group saved without a role, for this capture only.
+	await settingsPage( page, CFG.base );
+	await page.locator( '#vip-sso-role-map .vip-sso-role-map-group' ).last().fill( 'CMS-Editors' );
+	await page.locator( '#submit' ).click();
+	await page.waitForURL( /options-general\.php/ );
+	try {
+		await stabilise( page );
+		const notice = page.locator( '.notice-error', { hasText: 'CMS-Editors' } );
+		await annotate( page, { marks: [ { target: notice } ] } );
+		await shoot( page, 'troubleshooting-2-settings-error.png', [ page.locator( '.wrap h1' ).first(), notice ], 16 );
+	} finally {
+		wpQuiet( 'cli-uiconfig', `option delete ${ OPTION }` );
+	}
+} );
+
 /* ------------------------------------------------------------------ */
 
 function optimise() {

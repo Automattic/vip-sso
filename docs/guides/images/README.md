@@ -52,5 +52,6 @@ Set any site variable to `skip` to leave out the images that need that site. The
 - The restyled login button, which copies `tests/docs-screenshots/fixtures/docs-login-button.php` (the two filters from the login button guide) into `client-mu-plugins/` on 8095 and removes it afterwards.
 - The two-factor notice, which switches on the e2e fixture `tests/e2e/fixtures/client-mu-2fa-switch.php` on 8090 for the capture only.
 - The invalid configuration in the troubleshooting guide, which pastes truncated metadata on 8095 and restores the Keycloak metadata afterwards.
+- The settings screen error in the troubleshooting guide, which saves a role mapping row without a role on 8095 and deletes the VIP SSO settings afterwards.
 
 Pass the credentials in the environment of the shell that runs the script. Never commit them. Review every new image for customer data, personal data, and secrets before committing it.

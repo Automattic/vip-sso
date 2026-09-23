@@ -1,6 +1,6 @@
 # VIP SSO on multisite
 
-On a [WordPress multisite](https://docs.wpvip.com/wordpress-on-vip/multisites/) network, the VIP SSO single sign-on (SSO) plugin runs in **network mode** by default: one identity provider (IdP) configuration and one settings screen cover every site in the network. The main site is the network's only service provider (SP). Sign-ins that start on other network sites are completed at the main site and forwarded to the network site where they started.
+On a [WordPress multisite](https://docs.wpvip.com/wordpress-on-vip/multisites/) network, the VIP SSO single sign-on (SSO) plugin runs in **network mode** by default: one identity provider (IdP) configuration and one settings screen cover every site in the network. The main site is the network's only service provider (SP). Sign-ins that start on other network sites are completed at the main site and forwarded to the network site where they started. During the forward the browser briefly shows a **Continuing sign-in** page. When JavaScript is off in the browser, that page shows a **Continue** button to select instead.
 
 > **Prerequisites**
 > - VIP SSO is activated for the network, or loaded from the `client-mu-plugins/` directory.

@@ -42,12 +42,18 @@ While role management is off, VIP SSO does not change roles. A new account recei
 
 1. Open the settings screen. Read more about [how to access the settings](settings.md#access).
 2. In the **VIP SSO** section, enter the name of the Security Assertion Markup Language (SAML) attribute that carries group names in **Group attribute**. The default is `groups`.
-3. In **Role mapping**, enter an identity provider group name in **IdP group** and select a role in **WordPress role**.
+3. In **Role mapping**, enter an identity provider group name in **IdP group** and select a role in **WordPress role**. New rows start on **Select a role**, not on a role.
 4. Select **Add mapping** to add each further row.
 5. In **Default role**, select the role for users whose groups match no row. **Subscriber** gives the least access.
 6. Select **Save Changes**.
 
 Mapped roles are applied the next time each user signs in with SSO.
+
+To remove a mapping, select **Remove** on its row, then select **Save Changes**. A removed row stays in the saved settings until **Save Changes** is selected.
+
+The table always ends in one blank row, so role mapping also works when JavaScript is off in the browser. In that case **Add mapping** and **Remove** are not shown: fill in the blank row and save to add a mapping, save again to add the next one, and clear a row's **IdP group** and save to remove it.
+
+A row that cannot be saved is reported at the top of the screen after **Save Changes**, instead of **Settings saved.**. The rest of the settings are saved. Read more about [each message](troubleshooting.md#settings-screen-errors).
 
 ![The VIP SSO section with Group attribute as step 2, a role mapping row as step 3, Add mapping as step 4, and Default role as step 5.](images/role-mapping-1-role-mapping.png)
 

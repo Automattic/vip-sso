@@ -62,6 +62,8 @@ Leave this field empty unless the identity provider must address the site by a d
 
 The identity provider's metadata XML, pasted from the identity provider administrator. The metadata supplies the identity provider's entity ID, sign-in URL, signing certificates, and single logout URL.
 
+If the pasted metadata cannot be used, because it is not well-formed XML, describes no identity provider sign-in URL, or has no signing certificate, **Save Changes** shows an error that says so instead of **Settings saved.**. The metadata is still saved. Read more in [Settings screen errors](troubleshooting.md#settings-screen-errors).
+
 When `VIP_SAML_IDP_METADATA_XML_PATH` names a metadata file, this field shows **Managed via code**. When `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` are all set, their values replace the identity provider details from this field.
 
 ### SSO Role Management
@@ -104,7 +106,7 @@ The name of the SAML attribute that contains the user's identity provider group 
 
 ### Role mapping
 
-A table that pairs an **IdP group** name with a **WordPress role**. Select **Add mapping** to add a row, and **Remove** to delete one. While `VIP_SAML_ROLE_MAP` is set, the table is locked: its fields, **Remove**, and **Add mapping** are disabled. A user who matches several rows receives every matched role. Each row stores one role. Mappings that grant several roles to one group, map roles per network site, or grant Super Admin are set in `VIP_SAML_ROLE_MAP` and show in the table as read-only JSON.
+A table that pairs an **IdP group** name with a **WordPress role**. Select **Add mapping** to add a row, and **Remove** to delete one. New rows start on **Select a role**, and a row saved with an IdP group but no role is not saved and is reported as an error. The table always ends in one blank row, so without JavaScript a mapping is added by filling in that row and saving, and removed by clearing its **IdP group** and saving. While `VIP_SAML_ROLE_MAP` is set, the table is locked: its fields, **Remove**, and **Add mapping** are disabled. A user who matches several rows receives every matched role. Each row stores one role. Mappings that grant several roles to one group, map roles per network site, or grant Super Admin are set in `VIP_SAML_ROLE_MAP` and show in the table as read-only JSON.
 
 Mapped roles are applied on every SSO sign-in while role management is on, as the field description on screen says. When `VIP_SAML_MANAGE_ROLES` turns role management off, the description says instead that the mappings are not applied. Read more in [Map identity provider groups to roles](role-mapping.md).
 

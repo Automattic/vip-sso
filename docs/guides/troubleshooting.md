@@ -98,6 +98,23 @@ Sign-ins fail with a message that includes `Could not validate timestamp: not ye
 
 The sign-in response is outside its validity window by more than the SAML library's allowance of 180 seconds. A clock difference on the identity provider's side is a common cause. Ask the identity provider administrator to check the identity provider's time synchronization, and to check that assertions are not issued with a very short validity period.
 
+## Settings screen errors
+
+When **Save Changes** finds a problem, the settings screen shows a red error at the top instead of **Settings saved.**. Every other setting on the screen is still saved. On **Network Admin** > **Settings**, the error appears together with **Settings saved.**.
+
+| Message | Cause | Fix |
+|---|---|---|
+| `The role mapping for IdP group "<group>" was not saved: no WordPress role was selected.` | A **Role mapping** row has an IdP group and **Select a role**. | Select a role for the row and save again. |
+| `The role mapping for IdP group "<group>" was not saved: "<role>" is not a role you can assign.` | The row's role does not exist on the site or cannot be assigned by the current user. The **Role mapping** table never grants Super Admin. | Select another role. Map Super Admin, several roles, or per-site roles in `VIP_SAML_ROLE_MAP`. Read more in [Map identity provider groups to roles](role-mapping.md#set-role-mapping-in-code). |
+| `IdP group "<group>" was mapped more than once. Only its last row was saved.` | Two rows have the same IdP group. | Keep one row per group. A user in the group gets the saved row's role. |
+| `SSO IdP Metadata was saved, but single sign-on cannot use it. <reason> Paste the complete metadata XML from your identity provider.` | The pasted **SSO IdP Metadata** is incomplete or is not identity provider metadata. The reason names the problem. The **SSO Config validation** row shows the same state. | Ask the identity provider administrator for the metadata XML again and paste all of it. |
+
+![A red error at the top of General Settings: the role mapping for IdP group CMS-Editors was not saved because no WordPress role was selected.](images/troubleshooting-2-settings-error.png)
+
+*Example screenshot of a settings screen error for a role mapping row with no role.*
+
+A **Role mapping** row with an empty **IdP group** is skipped without a message. That is the blank row the table always ends in, or a mapping removed by clearing its group.
+
 ## Other sign-in errors
 
 | Message or symptom | Cause | Fix |
