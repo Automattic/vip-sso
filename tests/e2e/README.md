@@ -10,6 +10,8 @@ bash tests/e2e/run.sh
 
 From a clean start, this: starts MySQL + Keycloak, waits for Keycloak, stages a second realm signing key for the rotation scenario, reads the active and staged signing certs from the admin API and the SSO URL from the descriptor (Keycloak regenerates keys on every realm import, so nothing is baked in), starts all WordPress instances with those values wired in as `VIP_SAML_*` constants, installs WP core + activates the plugin on every instance in parallel via WP-CLI, then runs the Playwright suite. Tears everything down after. Pass `--keep` to leave the containers running (useful for debugging - WordPress is then reachable at `http://localhost:8090` (and the other instances on 8092-8098), Keycloak's admin console at `http://localhost:8091` with `admin`/`admin`; each WordPress instance's local administrator is `e2e-admin`/`e2e-admin-pass`, because VIP's platform code refuses logins for the username `admin`).
 
+`bash tests/e2e/run.sh --no-tests` brings the same stack up and stops before the suite, leaving it running. The docs screenshot script uses it (`composer docs:screenshots:stack`; see `docs/guides/images/README.md`).
+
 Or, against an already-running stack (e.g. `bash tests/e2e/run.sh --keep` from a prior run):
 
 ```bash

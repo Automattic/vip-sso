@@ -20,12 +20,20 @@ On a single site:
 
 1. In WP Admin, select **Settings** from the sidebar navigation.
 2. Select **General** from the submenu.
-3. Scroll to the **SSO Configuration** section. The **VIP SSO** section is directly below it.
+3. Scroll to the **SSO Configuration** section. The **VIP SSO** section is directly above it.
+
+![The WP Admin sidebar with Settings marked as step 1 and its General submenu item marked as step 2, next to the General Settings screen.](images/settings-1-access-menu.png)
+
+*Example screenshot of the Settings menu in WP Admin with General selected.*
 
 On a multisite network in network mode, which is the default:
 
 1. In the Network Admin dashboard, select **Settings** from the sidebar navigation.
-2. Scroll to the **SSO Configuration** section. The **VIP SSO** section is directly below it.
+2. Scroll to the **SSO Configuration** section. The **VIP SSO** section is directly above it.
+
+![The Network Admin sidebar with Settings marked as step 1, next to the Network Settings screen.](images/multisite-1-network-settings-menu.png)
+
+*Example screenshot of the Settings menu in the Network Admin dashboard.*
 
 Read more about each field in [VIP SSO settings](settings.md).
 
@@ -67,7 +75,9 @@ Ask the identity provider administrator for the identity provider's **metadata X
 
 The **SSO Config validation** row in the **SSO Configuration** section reports whether the metadata was read and whether the resulting configuration is valid. **Valid config** shows **Yes** when the configuration is valid. If it shows an error, the pasted metadata is incomplete or is not valid XML.
 
-<!-- screenshot: SSO Configuration section on Settings > General of a My Org test app after saving valid IdP metadata, showing the SSO Config validation row with Valid config: Yes. Caption: "Example screenshot of the SSO Configuration section with a valid configuration." -->
+![The SSO Configuration section with SSO IdP Metadata marked as step 2, SSO Status marked as step 3, and SSO Config validation showing Valid config: Yes.](images/configure-identity-provider-1-sso-configuration.png)
+
+*Example screenshot of the SSO Configuration section with a valid configuration.*
 
 > **Note**
 > When the identity provider is configured in code, the **SSO IdP Metadata** field shows **Managed via code** for a metadata file, or is overridden by identity provider values set in constants. Read more in the [configuration reference](configuration-reference.md).
@@ -80,6 +90,10 @@ The **SSO Config validation** row in the **SSO Configuration** section reports w
 4. Sign in at the identity provider.
 
 The identity provider returns the browser to the site, signed in. A WordPress account is created for a first-time user with the email address, first name, and last name from the identity provider. If role mapping is not set up, the user receives the site's default role for new users.
+
+![The WordPress login screen with the SSO Login button above the login form marked as step 3.](images/configure-identity-provider-2-test-sign-in.png)
+
+*Example screenshot of the SSO Login button used to test the first sign-in.*
 
 If the sign-in fails, read [Troubleshoot VIP SSO](troubleshooting.md).
 

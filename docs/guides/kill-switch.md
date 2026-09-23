@@ -69,6 +69,14 @@ While the kill switch is on:
 - The VIP Platform's [two-factor authentication](https://docs.wpvip.com/security-controls/wordpress/enforce-2fa/) enforcement applies to administrators again. Read more in [SSO and two-factor authentication](two-factor.md).
 - Every WP Admin screen shows the notice **VIP SSO kill switch is ON.** to users with the `manage_options` capability.
 
+![A red notice at the top of the WP Admin dashboard reads: VIP SSO kill switch is ON. All SAML SSO behavior is disabled and local login is active.](images/kill-switch-1-banner.png)
+
+*Example screenshot of the kill switch notice in WP Admin.*
+
+![The WordPress login screen with only the Username or Email Address and Password fields, and no SSO Login button.](images/kill-switch-2-login-form.png)
+
+*Example screenshot of the WordPress login form while SSO is turned off by the kill switch.*
+
 > **Note**
 > Accounts created by SSO have a random WordPress password that nobody knows. To sign in with the login form while the kill switch is on, use a local administrator account, or send a password reset email to an account: `vip @example-app.production -- wp user reset-password exampleuser`
 

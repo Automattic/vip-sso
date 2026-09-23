@@ -23,7 +23,13 @@ The organization's sign-in page returns the user to WordPress, signed in, on the
 
 The **Username or Email Address** and **Password** fields below the SSO button are for accounts that do not use SSO, if the site has any.
 
-<!-- screenshot: WordPress login screen on a My Org test app with SSO Status set to "Display log-in link", showing the SSO Login button above the username field. Caption: "Example screenshot of the WordPress login screen with the SSO Login button." -->
+![The WordPress login screen with an SSO Login button above the Username or Email Address and Password fields. The button is marked as step 2.](images/sign-in-with-sso-1-login-button.png)
+
+*Example screenshot of the WordPress login screen with the SSO Login button.*
+
+![A sign-in page at the identity provider with Username or email and Password fields and a Sign In button, marked as step 3.](images/sign-in-with-sso-2-idp-sign-in.png)
+
+*Example screenshot of an example identity provider sign-in page. Each organization's sign-in page looks different.*
 
 > **Note**
 > If the site does not show an SSO button, a site administrator may have hidden it. The SSO sign-in is still available at the site's `/sso/login/` path, for example `https://example.com/sso/login/`.
@@ -37,6 +43,10 @@ When a site administrator has turned on forced SSO, the WordPress login form is 
 
 If the user is already signed in to the organization's identity provider in the same browser, the identity provider can return the user to WordPress without asking for credentials again.
 
+![The browser address shows the identity provider instead of WordPress, and the identity provider sign-in form is marked as step 2.](images/sign-in-with-sso-3-forced-redirect.png)
+
+*Example screenshot of the example identity provider sign-in page that opens in place of the WordPress login form when SSO is required.*
+
 ## First sign-in and account creation
 
 A user does not need a WordPress account before the first SSO sign-in. On the first sign-in, VIP SSO creates the WordPress account automatically:
@@ -45,6 +55,10 @@ A user does not need a WordPress account before the first SSO sign-in. On the fi
 - **Username**: The email address sent by the identity provider, or the identity provider's user identifier if no email attribute is sent.
 - **First name** and **Last name**: The names sent by the identity provider.
 - **Role**: Assigned by the site's role settings. Read more about how roles are assigned in [SSO roles and access](roles-and-access.md).
+
+![A WordPress profile after a first SSO sign-in. First Name, Last Name, and Email are filled in from the identity provider.](images/sign-in-with-sso-4-first-sign-in.png)
+
+*Example screenshot of the profile of an account created on a first SSO sign-in.*
 
 The first name and last name are copied only when the account is created. A later change to the user's name in the identity provider does not update the WordPress profile. A user or a site administrator can update the name on the user's WordPress profile.
 
@@ -57,6 +71,10 @@ The first name and last name are copied only when the account is created. A late
 2. Select **Log Out**.
 
 WordPress ends the user's session on the site. If the site and the identity provider both support single logout, WordPress then sends the user to the identity provider, which ends the identity provider session too, and returns the user to the site's home page. The next SSO sign-in asks for credentials again.
+
+![The account menu at the upper right of the WP Admin toolbar is open. The account name is marked as step 1 and Log Out as step 2.](images/sign-in-with-sso-5-sign-out.png)
+
+*Example screenshot of the account menu in the WP Admin toolbar with the Log Out link.*
 
 If single logout is not set up, WordPress ends only the WordPress session and returns the user to the site's home page. The identity provider session stays active, so the next SSO sign-in in the same browser can complete without a credentials prompt. To end the identity provider session in that case, sign out at the organization's sign-in portal as well.
 

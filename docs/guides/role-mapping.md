@@ -21,6 +21,10 @@ Role management is on when any of these is true, checked in this order:
 2. A role mapping exists in `VIP_SAML_ROLE_MAP` or in the **Role mapping** table.
 3. **SSO Role Management** in the **SSO Configuration** section is set to either enabled option.
 
+![The SSO Role Management field in the SSO Configuration section, set to Disabled.](images/role-mapping-2-sso-role-management.png)
+
+*Example screenshot of the SSO Role Management field.*
+
 While role management is on, VIP SSO sets roles on **every** SSO sign-in, for new and existing accounts. On each sign-in, VIP SSO resolves the user's roles in this order:
 
 1. **Group mapping**: Every role mapped to a group the user belongs to. `VIP_SAML_ROLE_MAP` replaces the **Role mapping** table when it is set.
@@ -45,7 +49,9 @@ While role management is off, VIP SSO does not change roles. A new account recei
 
 Mapped roles are applied the next time each user signs in with SSO.
 
-<!-- screenshot: VIP SSO section on a My Org test app showing Group attribute "groups", two Role mapping rows (CMS-Editors to Editor, CMS-Admins to Administrator), and Default role Subscriber. Caption: "Example screenshot of role mapping in the VIP SSO section." -->
+![The VIP SSO section with Group attribute as step 2, a role mapping row as step 3, Add mapping as step 4, and Default role as step 5.](images/role-mapping-1-role-mapping.png)
+
+*Example screenshot of role mapping in the VIP SSO section.*
 
 ## Set role mapping in code
 
@@ -100,3 +106,7 @@ define( 'VIP_SAML_ATTRIBUTE_MAP', '{"user_email":"mail","first_name":"givenName"
 ```
 
 Values in `VIP_SAML_ATTRIBUTE_MAP` take precedence over the fields on the settings screen.
+
+![The Profile attributes row with Email attribute, First name attribute, and Last name attribute fields showing their defaults.](images/role-mapping-3-profile-attributes.png)
+
+*Example screenshot of the Profile attributes fields in the VIP SSO section.*

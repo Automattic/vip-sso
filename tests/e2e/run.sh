@@ -5,7 +5,10 @@
 # realm signing keys and the SP signing keypair are generated fresh every
 # run and never committed.
 #
-# Usage: tests/e2e/run.sh [--keep]   (--keep leaves the stack running)
+# Usage: tests/e2e/run.sh [--keep | --no-tests]
+#   --keep      leaves the stack running after the suite
+#   --no-tests  brings the stack up and stops before the suite (implies
+#               --keep); used by `composer docs:screenshots`
 #
 # Honoured env: PLAYWRIGHT_SKIP_BROWSER_INSTALL=1 skips `playwright install`
 # (CI restores the browser from cache).
@@ -16,7 +19,9 @@ cd "$SCRIPT_DIR"
 KC=http://localhost:8091
 REALM=vip-e2e
 KEEP=0
+NO_TESTS=0
 [ "${1:-}" = "--keep" ] && KEEP=1
+if [ "${1:-}" = "--no-tests" ]; then KEEP=1; NO_TESTS=1; fi
 
 WORK=$(mktemp -d)
 
@@ -334,7 +339,6 @@ for port in 8090 8092 8094 8096 8098; do
 		|| { echo "SP metadata endpoint did not respond as expected on ${port}" >&2; exit 1; }
 done
 
-echo "--- running Playwright e2e suite ---"
 cd "$SCRIPT_DIR"
 if [ ! -d node_modules ]; then
 	npm install --no-audit --no-fund
@@ -342,6 +346,12 @@ fi
 if [ -z "${PLAYWRIGHT_SKIP_BROWSER_INSTALL:-}" ]; then
 	npx playwright install --with-deps chromium
 fi
+if [ "$NO_TESTS" -eq 1 ]; then
+	echo "--- stack is up (--no-tests); tear down with: docker compose -f tests/e2e/docker-compose.yml down -v ---"
+	exit 0
+fi
+
+echo "--- running Playwright e2e suite ---"
 cd ../..
 # Direct invocation: `composer run` would apply its 300s process-timeout to
 # the whole suite. `composer test:e2e` stays for running against a --keep stack.

@@ -22,6 +22,14 @@
 
 From the next request, any visit to the WordPress login screen, including an unauthenticated visit to `/wp-admin/`, redirects to the identity provider.
 
+![The SSO Status field in the SSO Configuration section set to Force Redirect and marked as step 2.](images/force-sso-1-sso-status.png)
+
+*Example screenshot of the SSO Status field set to Force Redirect.*
+
+![The browser address, which is marked, shows the identity provider after a visit to WP Admin, and the identity provider sign-in page is shown.](images/force-sso-2-redirect.png)
+
+*Example screenshot of the redirect to an example identity provider while SSO is forced.*
+
 To force SSO in code instead, set `VIP_SAML_FORCE` to `true`. `VIP_SAML_FORCE` takes precedence over **SSO Status** in both directions: `true` forces SSO whatever the screen says, and `false` prevents it. When [VIP Dashboard sync](vip-dashboard-sync.md) is on and the organization enforces SSO in the VIP Dashboard, SSO is also forced unless `VIP_SAML_FORCE` is `false`.
 
 > **Caution**

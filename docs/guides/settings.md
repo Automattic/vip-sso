@@ -1,6 +1,6 @@
 # VIP SSO settings
 
-The **VIP SSO settings** control single sign-on (SSO) over Security Assertion Markup Language (SAML) for a site. They are two sections on one settings screen in WP Admin. The **SSO Configuration** section comes from the bundled WP Simple SAML plugin and holds the identity provider (IdP) metadata and the SSO mode. The **VIP SSO** section, directly below it, holds role mapping, profile attributes, and the other settings that VIP SSO adds.
+The **VIP SSO settings** control single sign-on (SSO) over Security Assertion Markup Language (SAML) for a site. They are two sections on one settings screen in WP Admin. The **SSO Configuration** section comes from the bundled WP Simple SAML plugin and holds the identity provider (IdP) metadata and the SSO mode. The **VIP SSO** section, directly above it on the screen, holds role mapping, profile attributes, and the other settings that VIP SSO adds.
 
 > **Prerequisites**
 > - To view or edit the settings on a single site, a user must have at minimum the WordPress Administrator role (the `manage_options` capability).
@@ -19,14 +19,24 @@ On a single site:
 2. Select **General** from the submenu.
 3. Scroll to the **SSO Configuration** and **VIP SSO** sections.
 
+![The WP Admin sidebar with Settings marked as step 1 and its General submenu item marked as step 2, next to the General Settings screen.](images/settings-1-access-menu.png)
+
+*Example screenshot of the Settings menu in WP Admin with General selected.*
+
 On a multisite network in network mode, which is the default:
 
 1. In the Network Admin dashboard, select **Settings** from the sidebar navigation.
 2. Scroll to the **SSO Configuration** and **VIP SSO** sections.
 
+![The Network Admin sidebar with Settings marked as step 1, next to the Network Settings screen.](images/multisite-1-network-settings-menu.png)
+
+*Example screenshot of the Settings menu in the Network Admin dashboard.*
+
 After changing any field, select **Save Changes** at the bottom of the screen. Changes apply to the next request.
 
-<!-- screenshot: Full SSO Configuration and VIP SSO sections on Settings > General of a My Org test app, with no environment overrides. Caption: "Example screenshot of the SSO Configuration and VIP SSO settings sections." -->
+![The VIP SSO section and, below it, the SSO Configuration section, each heading marked as step 3. The identity provider metadata is covered by a gray box.](images/settings-2-sso-sections.png)
+
+*Example screenshot of the VIP SSO and SSO Configuration settings sections with no environment overrides.*
 
 ## SSO Configuration section
 
@@ -120,9 +130,17 @@ The identity provider's single logout URL, for the HTTP-Redirect binding, for ex
 
 With a single logout URL, signing out of WordPress also ends the identity provider session. The site accepts sign-out requests from the identity provider at `/sso/sls` whether or not this field is set. Read more about [signing out](sign-in-with-sso.md#sign-out).
 
+![The Login screen row with an unchecked option to hide the SSO Login link, and an empty Single logout URL field that shows an example address as a hint.](images/settings-4-login-screen-slo.png)
+
+*Example screenshot of the Login screen and Single logout URL fields in the VIP SSO section.*
+
 ### VIP Dashboard
 
 Shown only while [VIP Dashboard sync](vip-dashboard-sync.md) is on. A read-only summary of the last sync: **Identity provider**, **Organization enforces SSO**, **Members indexed**, **Last sync**, and **Next sync**, with warnings when the snapshot is more than a day old or when the organization has more members than one sync reads.
+
+![The VIP Dashboard row lists the identity provider, whether the organization enforces SSO, members indexed, last sync, and next sync.](images/vip-dashboard-sync-1-dashboard-row.png)
+
+*Example screenshot of the VIP Dashboard row after a successful sync.*
 
 ### Environment overrides
 
@@ -130,6 +148,14 @@ A read-only list of every `VIP_SAML_*` setting that code or VIP Dashboard sync c
 
 The row also lists the **SP metadata** and **ACS URL** values to give to the identity provider administrator.
 
+![A locked Role mapping table and Single logout URL field, each with a Locked note, and an Environment overrides row that lists seven constants.](images/settings-3-environment-overrides.png)
+
+*Example screenshot of fields locked by code and the Environment overrides row on a site with settings pinned in code.*
+
 ## Kill switch banner
 
 While the [kill switch](kill-switch.md) is on, every WP Admin screen shows this notice to users with the `manage_options` capability: **VIP SSO kill switch is ON.** All SAML SSO behavior is disabled and local login is active. Managed via the VIP_SAML_KILL_SWITCH environment variable.
+
+![A red notice at the top of the WP Admin dashboard reads: VIP SSO kill switch is ON. All SAML SSO behavior is disabled and local login is active.](images/kill-switch-1-banner.png)
+
+*Example screenshot of the kill switch notice in WP Admin.*

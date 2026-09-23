@@ -114,6 +114,10 @@ In both modes, a user with no VIP role is left to the other role sources: the gr
 - **Ability**: The `dashboard` object of the [`vip-sso/status` ability](status-ability.md).
 - **Logs**: Each sync writes a `dashboard_sync` or `dashboard_sync_failed` line to the [audit log](audit-log.md).
 
+![The VIP Dashboard row lists the identity provider, whether the organization enforces SSO, members indexed, last sync, and next sync.](images/vip-dashboard-sync-1-dashboard-row.png)
+
+*Example screenshot of the VIP Dashboard row after a successful sync.*
+
 ## Disable VIP Dashboard sync
 
 1. Set `VIP_SAML_DASHBOARD_SYNC` to `false`, or remove it, and deploy. The hourly refresh is unscheduled on the next request.

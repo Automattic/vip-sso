@@ -31,6 +31,14 @@ List the host of every network site that users sign in to in the delegation allo
 2. In the **SSO Configuration** section, enter the hosts in **SSO delegation whitelisted hosts**, separated by commas. Enter host names only, for example `example.com, news.example.com`.
 3. Select **Save Changes**.
 
+![The Network Admin sidebar with Settings marked as step 1, next to the Network Settings screen.](images/multisite-1-network-settings-menu.png)
+
+*Example screenshot of the Settings menu in the Network Admin dashboard.*
+
+![The SSO Configuration section in Network Settings with the SSO delegation whitelisted hosts field marked as step 2.](images/multisite-2-delegation-hosts.png)
+
+*Example screenshot of the SSO delegation whitelisted hosts field in Network Admin.*
+
 To set the hosts in code, set `VIP_SAML_ALLOWED_HOSTS` to a comma-separated list. Those hosts are added to the hosts on the settings screen. A full URL in `VIP_SAML_ALLOWED_HOSTS` is reduced to its host.
 
 ## Add users to network sites
@@ -40,6 +48,10 @@ When a user completes an SSO sign-in on a network site they do not belong to, VI
 1. In the Network Admin dashboard, select **Settings** from the sidebar navigation.
 2. In the **VIP SSO** section, uncheck **Automatically add SSO users to network sites they visit, using the default role** under **Multisite access**.
 3. Select **Save Changes**.
+
+![The Multisite access row with a checked option to automatically add SSO users to network sites they visit, marked as step 2.](images/multisite-3-multisite-access.png)
+
+*Example screenshot of the Multisite access option in the VIP SSO section.*
 
 A network administrator must then add each user to the sites they need. `VIP_SAML_ADD_USERS_TO_SITE` overrides this setting.
 
