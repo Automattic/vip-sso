@@ -197,4 +197,31 @@ class AdminSanitizeTest extends TestCase {
 		$this->assertCount( 1, $pending );
 		$this->assertStringContainsString( 'Sneaky-Group', reset( $pending ) );
 	}
+
+	public function test_a_group_with_no_role_selected_is_ignored_and_reported(): void {
+		// A new row starts on "Select a role" (value ""), so a group typed
+		// without picking a role maps to nothing, rather than to the first
+		// role in the list (Administrator).
+		$clean = sanitize_settings( [
+			'role_map_groups' => [ 'CMS-Forgot-Role', 'CMS-Editors', '' ],
+			'role_map_roles'  => [ '', 'editor', '' ],
+		] );
+
+		$this->assertSame( [ 'CMS-Editors' => 'editor' ], $clean['role_map'] );
+		$this->assertCount( 1, $GLOBALS['__settings_errors'] );
+		$this->assertStringContainsString( 'CMS-Forgot-Role', $this->error_messages()[0] );
+		$this->assertStringContainsString( 'no WordPress role was selected', $this->error_messages()[0] );
+	}
+
+	public function test_a_group_with_no_role_posted_at_all_is_ignored_and_reported(): void {
+		// More groups than roles (a crafted or truncated POST).
+		$clean = sanitize_settings( [
+			'role_map_groups' => [ 'CMS-Editors', 'CMS-Orphan' ],
+			'role_map_roles'  => [ 'editor' ],
+		] );
+
+		$this->assertSame( [ 'CMS-Editors' => 'editor' ], $clean['role_map'] );
+		$this->assertCount( 1, $GLOBALS['__settings_errors'] );
+		$this->assertStringContainsString( 'CMS-Orphan', $this->error_messages()[0] );
+	}
 }

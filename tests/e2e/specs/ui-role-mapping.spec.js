@@ -45,12 +45,19 @@ test.describe( 'Role mapping and default role via the settings screen', () => {
 		await expect( help ).toContainText( 'every SSO sign-in' );
 		await expect( help ).not.toContainText( 'first login' );
 
+		// The blank row starts with no role, not Administrator (the first
+		// assignable role)...
+		await expect( roles.nth( 0 ) ).toHaveValue( '' );
+
 		await groups.nth( 0 ).fill( 'CMS-Reviewers' );
 		await roles.nth( 0 ).selectOption( 'author' );
 
 		await page.locator( '#vip-sso-add-row' ).click();
 		await expect( groups ).toHaveCount( 2 );
+		// ...and so does every row Add mapping creates.
 		await expect( groups.nth( 1 ), 'a cloned row starts blank' ).toHaveValue( '' );
+		await expect( roles.nth( 1 ), 'a cloned row starts with no role' ).toHaveValue( '' );
+		await expect( roles.nth( 1 ).locator( 'option:checked' ) ).toHaveText( 'Select a role' );
 		await groups.nth( 1 ).fill( 'CMS-Doomed' );
 		await roles.nth( 1 ).selectOption( 'administrator' );
 
@@ -69,16 +76,78 @@ test.describe( 'Role mapping and default role via the settings screen', () => {
 		await expect( page.locator( '.notice-success, #setting-error-settings_updated' ).first() ).toBeVisible();
 
 		await page.goto( `${ BASE }/wp-admin/options-general.php` );
-		await expect( groups ).toHaveCount( 2 );
+		// The two saved rows, plus the spare blank row that is always there.
+		await expect( groups ).toHaveCount( 3 );
 		await expect( groups.nth( 0 ) ).toHaveValue( 'CMS-Reviewers' );
 		await expect( roles.nth( 0 ) ).toHaveValue( 'author' );
 		await expect( groups.nth( 1 ) ).toHaveValue( 'CMS-Editors' );
 		await expect( roles.nth( 1 ) ).toHaveValue( 'editor' );
+		await expect( groups.nth( 2 ) ).toHaveValue( '' );
+		await expect( roles.nth( 2 ) ).toHaveValue( '' );
 		await expect( page.locator( `select[name="${ OPTION_NAME }[default_role]"]` ) ).toHaveValue( 'contributor' );
 
 		const saved = JSON.parse( wp( CLI, `option get ${ OPTION_NAME } --format=json` ).trim().split( '\n' ).pop() );
 		expect( saved.role_map ).toEqual( { 'CMS-Reviewers': 'author', 'CMS-Editors': 'editor' } );
 		expect( saved.default_role ).toBe( 'contributor' );
+	} );
+
+	test( 'a group saved without a role is not mapped, and the save says so', async ( { page } ) => {
+		await loginLocally( page, BASE );
+		await page.goto( `${ BASE }/wp-admin/options-general.php` );
+		const table = page.locator( '#vip-sso-role-map' );
+		const groups = table.locator( `input[name="${ OPTION_NAME }[role_map_groups][]"]` );
+
+		// Fill only the group of the spare row, leave "Select a role".
+		await groups.last().fill( 'CMS-Forgot-Role' );
+		await page.locator( '#submit' ).click();
+		await page.waitForURL( /options-general\.php/ );
+
+		const error = page.locator( '.notice-error', { hasText: 'CMS-Forgot-Role' } );
+		await expect( error ).toBeVisible();
+		await expect( error ).toContainText( 'no WordPress role was selected' );
+		await expect( page.locator( '#setting-error-settings_updated' ), 'no bare "Settings saved."' ).toHaveCount( 0 );
+
+		const saved = JSON.parse( wp( CLI, `option get ${ OPTION_NAME } --format=json` ).trim().split( '\n' ).pop() );
+		expect( saved.role_map ).toEqual( { 'CMS-Reviewers': 'author', 'CMS-Editors': 'editor' } );
+	} );
+
+	test( 'without JavaScript a mapping can be added through the spare row and removed by clearing it', async ( { browser } ) => {
+		const ctx = await browser.newContext( { javaScriptEnabled: false } );
+		const page = await ctx.newPage();
+		try {
+			await loginLocally( page, BASE );
+			await page.goto( `${ BASE }/wp-admin/options-general.php` );
+			const table = page.locator( '#vip-sso-role-map' );
+			const groups = table.locator( `input[name="${ OPTION_NAME }[role_map_groups][]"]` );
+			const roles = table.locator( `select[name="${ OPTION_NAME }[role_map_roles][]"]` );
+
+			// Script-only controls stay out of the way; the no-script help shows.
+			await expect( page.locator( '#vip-sso-add-row' ) ).toBeHidden();
+			await expect( table.locator( '.vip-sso-remove-row' ).first() ).toBeHidden();
+			await expect( page.getByText( 'To add a mapping, fill in the blank row and save' ) ).toBeVisible();
+
+			await expect( groups ).toHaveCount( 3 );
+			await groups.nth( 2 ).fill( 'CMS-NoJS' );
+			await roles.nth( 2 ).selectOption( 'subscriber' );
+			await page.locator( '#submit' ).click();
+			await page.waitForURL( /options-general\.php/ );
+
+			// Saved, and a fresh spare row is there for the next one.
+			await expect( groups ).toHaveCount( 4 );
+			await expect( groups.nth( 2 ) ).toHaveValue( 'CMS-NoJS' );
+			await expect( groups.nth( 3 ) ).toHaveValue( '' );
+
+			// Remove it again the no-script way.
+			await groups.nth( 2 ).fill( '' );
+			await page.locator( '#submit' ).click();
+			await page.waitForURL( /options-general\.php/ );
+			await expect( groups ).toHaveCount( 3 );
+		} finally {
+			await ctx.close();
+		}
+
+		const saved = JSON.parse( wp( CLI, `option get ${ OPTION_NAME } --format=json` ).trim().split( '\n' ).pop() );
+		expect( saved.role_map ).toEqual( { 'CMS-Reviewers': 'author', 'CMS-Editors': 'editor' } );
 	} );
 
 	test( 'a real login in a mapped group gets the mapped role', async ( { page, request } ) => {

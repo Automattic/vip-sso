@@ -142,6 +142,12 @@ function field_role_attribute() {
 
 /**
  * Field: IdP group to WP role table with add/remove rows.
+ *
+ * Works without JavaScript: an editable table always ends in one blank row,
+ * so a mapping can be added by filling it in and saving, and removed by
+ * clearing its group and saving (sanitize_settings() skips rows with no
+ * group). Add mapping and Remove are script enhancements, so they carry
+ * core's hide-if-no-js class.
  */
 function field_role_map() {
 	$env_map = \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' );
@@ -149,49 +155,34 @@ function field_role_map() {
 	$map     = $locked ? $env_map : (array) setting( 'role_map', [] );
 	$roles   = get_editable_roles_safe();
 
+	$rows = [];
+	foreach ( $map as $group => $role ) {
+		$rows[] = [ (string) $group, $role ];
+	}
+	if ( ! $locked ) {
+		$rows[] = [ '', '' ];
+	}
+
 	echo '<table class="widefat striped" style="max-width:640px" id="vip-sso-role-map"><thead><tr>';
 	printf( '<th>%s</th><th>%s</th><th></th>', esc_html__( 'IdP group', 'vip-sso' ), esc_html__( 'WordPress role', 'vip-sso' ) );
 	echo '</tr></thead><tbody>';
 
-	$rows = $map ? $map : [ '' => '' ];
-
-	foreach ( $rows as $group => $role ) {
-		// Multisite-syntax values (arrays) are code-managed; render read-only.
-		$role_value = is_array( $role ) ? wp_json_encode( $role ) : $role;
-		echo '<tr>';
-		printf(
-			'<td><input type="text" name="%s[role_map_groups][]" value="%s" %s></td>',
-			esc_attr( OPTION_NAME ),
-			esc_attr( $group ),
-			disabled( $locked, true, false )
-		);
-
-		if ( is_array( $role ) ) {
-			printf( '<td><code>%s</code></td>', esc_html( $role_value ) );
-		} else {
-			printf( '<td><select name="%s[role_map_roles][]" %s>', esc_attr( OPTION_NAME ), disabled( $locked, true, false ) );
-			foreach ( $roles as $slug => $label ) {
-				printf( '<option value="%s" %s>%s</option>', esc_attr( $slug ), selected( $role_value, $slug, false ), esc_html( $label ) );
-			}
-			echo '</select></td>';
-		}
-
-		// Locked rows keep the Remove control so the table keeps its shape,
-		// but as a disabled core `.button`: `.button-link-delete` alone keeps
-		// its red delete styling even when disabled.
-		printf(
-			'<td><button type="button" class="%s vip-sso-remove-row" %s>%s</button></td>',
-			$locked ? 'button' : 'button-link-delete',
-			disabled( $locked, true, false ),
-			esc_html__( 'Remove', 'vip-sso' )
-		);
-		echo '</tr>';
+	foreach ( $rows as list( $group, $role ) ) {
+		echo role_map_row( $group, $role, $roles, $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
 	}
 
 	echo '</tbody></table>';
 
+	if ( ! $locked ) {
+		// The blank row Add mapping clones. Starts with no role: an admin who
+		// types a group and misses the dropdown must not map it to the first
+		// role in the list, which is Administrator.
+		printf( '<template id="vip-sso-role-map-template">%s</template>', role_map_row( '', '', $roles, false ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
+	}
+
 	printf(
-		'<p><button type="button" class="button" id="vip-sso-add-row" %s>%s</button></p>',
+		'<p><button type="button" class="%s" id="vip-sso-add-row" %s>%s</button></p>',
+		$locked ? 'button' : 'button hide-if-no-js',
 		disabled( $locked, true, false ),
 		esc_html__( 'Add mapping', 'vip-sso' )
 	);
@@ -205,29 +196,76 @@ function field_role_map() {
 	if ( $locked ) {
 		return;
 	}
+
+	printf(
+		'<p class="description hide-if-js">%s</p>',
+		esc_html__( 'To add a mapping, fill in the blank row and save; save again to add another. To remove a mapping, clear its IdP group and save.', 'vip-sso' )
+	);
 	?>
 	<script>
 	( function () {
-		var table = document.getElementById( 'vip-sso-role-map' );
-		var add   = document.getElementById( 'vip-sso-add-row' );
-		if ( ! table || ! add ) {
+		var table    = document.getElementById( 'vip-sso-role-map' );
+		var add      = document.getElementById( 'vip-sso-add-row' );
+		var template = document.getElementById( 'vip-sso-role-map-template' );
+		if ( ! table || ! add || ! template ) {
 			return;
 		}
+		var body = table.tBodies[0];
 		add.addEventListener( 'click', function () {
-			var body = table.tBodies[0];
-			var row  = body.rows[ body.rows.length - 1 ].cloneNode( true );
-			row.querySelectorAll( 'input' ).forEach( function ( el ) { el.value = ''; } );
-			row.querySelectorAll( 'select' ).forEach( function ( el ) { el.selectedIndex = 0; } );
+			var row = template.content.firstElementChild.cloneNode( true );
 			body.appendChild( row );
 		} );
 		table.addEventListener( 'click', function ( e ) {
-			if ( e.target.classList.contains( 'vip-sso-remove-row' ) && table.tBodies[0].rows.length > 1 ) {
+			if ( e.target.classList.contains( 'vip-sso-remove-row' ) ) {
 				e.target.closest( 'tr' ).remove();
 			}
 		} );
 	} )();
 	</script>
 	<?php
+}
+
+/**
+ * One role-mapping table row.
+ *
+ * @param string       $group  IdP group name.
+ * @param string|array $role   Role slug, or a multisite-syntax array (code-managed).
+ * @param array        $roles  Assignable roles, slug => label.
+ * @param bool         $locked Whether the map is managed by the environment.
+ * @return string Escaped HTML.
+ */
+function role_map_row( $group, $role, array $roles, $locked ) {
+	$html = sprintf(
+		'<tr><td><input type="text" name="%s[role_map_groups][]" value="%s" %s></td>',
+		esc_attr( OPTION_NAME ),
+		esc_attr( $group ),
+		disabled( $locked, true, false )
+	);
+
+	if ( is_array( $role ) ) {
+		// Multisite-syntax values (arrays) are code-managed; render read-only.
+		$html .= sprintf( '<td><code>%s</code></td>', esc_html( wp_json_encode( $role ) ) );
+	} else {
+		$html .= sprintf( '<td><select name="%s[role_map_roles][]" %s>', esc_attr( OPTION_NAME ), disabled( $locked, true, false ) );
+		$html .= sprintf( '<option value="" %s>%s</option>', selected( $role, '', false ), esc_html__( 'Select a role', 'vip-sso' ) );
+		foreach ( $roles as $slug => $label ) {
+			$html .= sprintf( '<option value="%s" %s>%s</option>', esc_attr( $slug ), selected( $role, $slug, false ), esc_html( $label ) );
+		}
+		$html .= '</select></td>';
+	}
+
+	// Locked rows keep the Remove control so the table keeps its shape,
+	// but as a disabled core `.button`: `.button-link-delete` alone keeps
+	// its red delete styling even when disabled. On editable rows it is
+	// script-only, so core's hide-if-no-js hides it without JavaScript.
+	$html .= sprintf(
+		'<td><button type="button" class="%s vip-sso-remove-row" %s>%s</button></td></tr>',
+		$locked ? 'button' : 'button-link-delete hide-if-no-js',
+		disabled( $locked, true, false ),
+		esc_html__( 'Remove', 'vip-sso' )
+	);
+
+	return $html;
 }
 
 /**
@@ -509,6 +547,18 @@ function sanitize_settings( $input ) {
 
 		// Anything else that is dropped is reported, so a save never says
 		// "Settings saved." while quietly discarding a row (WCAG 3.3.1).
+		if ( '' === $role ) {
+			report_setting_error(
+				'vip_sso_role_map_row_' . $i,
+				sprintf(
+					/* translators: %s: IdP group name. */
+					__( 'The role mapping for IdP group "%s" was not saved: no WordPress role was selected.', 'vip-sso' ),
+					$group
+				)
+			);
+			continue;
+		}
+
 		if ( ! in_array( $role, $roles, true ) ) {
 			report_setting_error(
 				'vip_sso_role_map_row_' . $i,
