@@ -22,7 +22,7 @@ composer run test:e2e
 
 ## What it actually proves, not just "login works"
 
-Thirty spec files, eight WordPress instances (config is compile-time PHP constants, so each mode is its own container), one Keycloak realm, and one mock of the VIP Public API.
+Thirty-one spec files, eight WordPress instances (config is compile-time PHP constants, so each mode is its own container), one Keycloak realm, and one mock of the VIP Public API.
 
 | Spec | Instance | Proves |
 |---|---|---|
@@ -54,7 +54,8 @@ Thirty spec files, eight WordPress instances (config is compile-time PHP constan
 | `vip-sso-config` | 8098 | `VIP_SSO_CONFIG` on a real instance: the array beats the individual `VIP_SAML_*` constants key by key, keys it lacks (or carries empty) fall through to the constants; a real login (username NameID) takes its email, first and last name from the array's `attribute_map` and its role from the array's `role_map`, and an unmapped user gets the array's default role |
 | `network-settings` | 8094 network | Network Admin -> Settings: the VIP SSO fields save through the `siteoptions` path (`Admin\save_network_settings()`) as a network option, persist across a reload, and revert; a POST without the nonce saves nothing |
 | `role-map-help-text` | 8097 | The Role mapping help text says roles apply on every SSO sign-in, and says mappings are not applied when `VIP_SAML_MANAGE_ROLES` (flipped per request by the env-override fixture) turns role management off |
-| `ui-role-mapping` | 8095 | The role-mapping table driven for real ("Add mapping", "Remove", save, reload) plus the default role; real Keycloak logins land on the mapped role and, for a user matching no row, on the default role |
+| `ui-role-mapping` | 8095 | The role-mapping table driven for real ("Add mapping", "Remove", save, reload) plus the default role; new and cloned rows start on "Select a role", not Administrator, and a group saved without a role is reported, not mapped; with JavaScript off a mapping is added through the spare blank row and removed by clearing its group; real Keycloak logins land on the mapped role and, for a user matching no row, on the default role |
+| `accessibility` | 8090-8098 + `sub.localhost:8094` | WCAG 2.2 AA: `@axe-core/playwright` (tags `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`, `wcag22aa`) finds nothing from plugin UI on every settings variant (locked, editable, kill switch, Dashboard, `VIP_SSO_CONFIG`, Network Settings), `wp-login.php`, the plugin's error pages including the replay 403, and the cross-site delegation page; the two documented false positives (core admin bar, the local-only A8C Debug badge) are excluded by rule and node. Beyond axe: accessible names equal the visible labels for VIP SSO and upstream fields, per-row role-map names, focus after Add and Remove, and save errors (an unassignable role, unusable IdP metadata, on Network Settings too) instead of a bare "Settings saved." |
 | `ui-force-redirect` | 8095 | "Force Redirect" chosen in upstream's SSO Status field forces SSO (`wp-login.php` goes to the IdP, a real login completes), and switching back restores the login form |
 | `audit-log` | 8090 + 8092 + 8094 | The `vip-sso audit` lines as they land in the container logs: `user_provisioned` then `login` on a first SSO login, `login` only on the next, `forced_sso: true` on the forced instance, and `superadmin_granted` / `superadmin_revoked` as a network user joins and leaves the super admin group; no SAML attributes in any line |
 
