@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Install both WordPress sites, activate VIP SSO, and record each SP's
+# identity (entity ID, ACS and SLS URLs) from the running plugin into
+# .pools/sp-<site>.json for the minter. Idempotent.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+W="$HERE/bin/wp"
+POOLS="$HERE/.pools"
+mkdir -p "$POOLS"
+
+for i in $(seq 1 60); do "$W" core version >/dev/null 2>&1 && break; sleep 2; done
+
+if ! SITE=single "$W" core is-installed 2>/dev/null; then
+	SITE=single "$W" core install --url=http://sso-single.test --title="SSO load single" \
+		--admin_user=perf-admin --admin_password=perf-admin-pass --admin_email=perf-admin@perf.test --skip-email
+fi
+SITE=single "$W" plugin activate vip-sso >/dev/null
+SITE=single "$W" rewrite structure '/%postname%/' --hard >/dev/null
+# S8: a VIP Support account made the platform's way (vip-support mu-plugin).
+SITE=single "$W" vipsupport remove-user vip-support+perf@automattic.com >/dev/null 2>&1 || true
+SITE=single "$W" vipsupport create-user vip_perf_support vip-support+perf@automattic.com perf-support-pass >/dev/null
+# Health check: an admin application password that must stay refused under forced SSO.
+SITE=single "$W" user application-password delete perf-admin --all >/dev/null 2>&1 || true
+SITE=single "$W" user application-password create perf-admin health --porcelain > "$POOLS/app-password.txt"
+
+if [ ! -f "$POOLS/.multisite-installed" ]; then
+	SITE=multi "$W" core multisite-install --url=http://sso-multi.test --title="SSO load network" \
+		--admin_user=perf-admin --admin_password=perf-admin-pass --admin_email=perf-admin@perf.test \
+		--skip-email --skip-config
+	touch "$POOLS/.multisite-installed"
+fi
+SITE=multi "$W" plugin activate vip-sso --network >/dev/null
+SITE=multi "$W" rewrite structure '/%postname%/' --hard >/dev/null
+
+for site in single multi; do
+	SITE=$site "$W" eval '
+		$auth = \HumanMade\SimpleSaml\instance();
+		if ( ! $auth ) { fwrite( STDERR, "no SAML instance\n" ); exit( 1 ); }
+		$sp = $auth->getSettings()->getSPData();
+		echo json_encode( [
+			"entityId" => $sp["entityId"],
+			"acs"      => $sp["assertionConsumerService"]["url"],
+			"sls"      => $sp["singleLogoutService"]["url"] ?? "",
+		] );
+	' > "$POOLS/sp-$site.json"
+	echo "$site SP: $(cat "$POOLS/sp-$site.json")"
+done

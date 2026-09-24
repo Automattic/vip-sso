@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# WP-CLI inside the load stack's php container, as www-data.
+# SITE=single (default) or SITE=multi picks the install (see wp-config.php).
+set -euo pipefail
+cd "$(dirname "$0")/../stack"
+exec docker compose exec -T -u www-data -e LOAD_SITE="${SITE:-single}" php wp --path=/var/www/html "$@"
