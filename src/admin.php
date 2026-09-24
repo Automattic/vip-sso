@@ -81,7 +81,7 @@ function register_settings() {
 		function () {
 			printf(
 				'<p>%s</p>',
-				esc_html__( 'User provisioning and role mapping for SAML SSO. IdP metadata and SSO status live in the SSO Configuration section above.', 'vip-sso' )
+				esc_html__( 'User provisioning and role mapping for SAML SSO. IdP metadata and SSO status live in the SSO Configuration section below.', 'vip-sso' )
 			);
 		},
 		$page
@@ -102,6 +102,7 @@ function register_settings() {
 	}
 
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_vip_support', __( 'VIP Support access', 'vip-sso' ), __NAMESPACE__ . '\\field_vip_support', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings' );
 	if ( \WPVIP\SSO\Dashboard\status()['enabled'] ) {
 		add_settings_field( 'vip_sso_dashboard', __( 'VIP Dashboard', 'vip-sso' ), __NAMESPACE__ . '\\field_dashboard', $page, 'vip_sso_settings' );
@@ -175,8 +176,12 @@ function field_role_map() {
 			echo '</select></td>';
 		}
 
+		// Locked rows keep the Remove control so the table keeps its shape,
+		// but as a disabled core `.button`: `.button-link-delete` alone keeps
+		// its red delete styling even when disabled.
 		printf(
-			'<td><button type="button" class="button-link-delete vip-sso-remove-row" %s>%s</button></td>',
+			'<td><button type="button" class="%s vip-sso-remove-row" %s>%s</button></td>',
+			$locked ? 'button' : 'button-link-delete',
 			disabled( $locked, true, false ),
 			esc_html__( 'Remove', 'vip-sso' )
 		);
@@ -185,19 +190,21 @@ function field_role_map() {
 
 	echo '</tbody></table>';
 
-	if ( $locked ) {
-		locked_note( 'VIP_SAML_ROLE_MAP' );
-		return;
-	}
-
 	printf(
-		'<p><button type="button" class="button" id="vip-sso-add-row">%s</button></p>',
+		'<p><button type="button" class="button" id="vip-sso-add-row" %s>%s</button></p>',
+		disabled( $locked, true, false ),
 		esc_html__( 'Add mapping', 'vip-sso' )
 	);
-	printf(
-		'<p class="description">%s</p>',
-		esc_html__( 'Users whose IdP groups match a row get that role on their first login. Rows are checked top to bottom; a user matching several rows gets all matched roles.', 'vip-sso' )
-	);
+
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_ROLE_MAP' );
+	}
+
+	printf( '<p class="description">%s</p>', esc_html( role_map_description() ) );
+
+	if ( $locked ) {
+		return;
+	}
 	?>
 	<script>
 	( function () {
@@ -221,6 +228,22 @@ function field_role_map() {
 	} )();
 	</script>
 	<?php
+}
+
+/**
+ * Help text for the Role mapping field. Roles are applied on every SSO
+ * sign-in while role management is on (Users\reapply_roles_on_login()),
+ * and any saved mapping turns it on unless VIP_SAML_MANAGE_ROLES says
+ * otherwise (Users\manage_roles()).
+ *
+ * @return string
+ */
+function role_map_description() {
+	if ( null !== env( 'VIP_SAML_MANAGE_ROLES' ) && ! env_bool( 'VIP_SAML_MANAGE_ROLES' ) ) {
+		return __( 'Role management is turned off by VIP_SAML_MANAGE_ROLES, so these mappings are not applied at sign-in.', 'vip-sso' );
+	}
+
+	return __( 'Users whose IdP groups match a row get that role on every SSO sign-in, so group changes in the IdP take effect at their next SSO sign-in. Rows are checked top to bottom; a user matching several rows gets all matched roles.', 'vip-sso' );
 }
 
 /**
@@ -311,6 +334,24 @@ function field_login_link() {
 	<?php
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_HIDE_LOGIN_LINK' );
+	}
+}
+
+/**
+ * Field: VIP Support password access while SSO is forced (src/support.php).
+ */
+function field_vip_support() {
+	$locked = null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
+	$value  = $locked ? env_bool( 'VIP_SAML_ALLOW_VIP_SUPPORT' ) : (bool) setting( 'allow_vip_support', true );
+	?>
+	<label>
+		<input type="checkbox" name="<?php echo esc_attr( OPTION_NAME ); ?>[allow_vip_support]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?>>
+		<?php esc_html_e( 'Allow WordPress VIP Support to sign in while SSO is forced', 'vip-sso' ); ?>
+	</label>
+	<p class="description"><?php esc_html_e( 'VIP Support engineers use temporary support accounts and reach your site only through the Automattic network. With this on, those accounts can sign in with a password; nobody else can, and every such sign-in is logged. With it off, VIP Support cannot reach wp-admin on this site while SSO is forced. Has no effect when SSO is not forced.', 'vip-sso' ); ?></p>
+	<?php
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
 	}
 }
 
@@ -443,6 +484,7 @@ function sanitize_settings( $input ) {
 		'attr_first_name'   => sanitize_text_field( $input['attr_first_name'] ?? '' ),
 		'attr_last_name'    => sanitize_text_field( $input['attr_last_name'] ?? '' ),
 		'hide_login_link'   => ! empty( $input['hide_login_link'] ),
+		'allow_vip_support' => ! empty( $input['allow_vip_support'] ),
 		'add_users_to_site' => ! empty( $input['add_users_to_site'] ),
 		'idp_slo_url'       => esc_url_raw( $input['idp_slo_url'] ?? '' ),
 		'role_map'          => [],
@@ -450,6 +492,19 @@ function sanitize_settings( $input ) {
 
 	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? [] ) );
 	$map_roles = array_map( 'sanitize_text_field', (array) ( $input['role_map_roles'] ?? [] ) );
+
+	// WordPress runs this sanitizer twice on an option's first save:
+	// update_option() sanitizes, finds no existing row, and hands the result
+	// to add_option(), which sanitizes it again. The second pass receives
+	// this function's own output, which carries role_map and no row pairs,
+	// so without this the first-ever save of the table silently stored an
+	// empty map. Re-validate the already-converted shape instead.
+	if ( ! isset( $input['role_map_groups'] ) && ! isset( $input['role_map_roles'] ) && is_array( $input['role_map'] ?? null ) ) {
+		foreach ( $input['role_map'] as $group => $role ) {
+			$groups[]    = sanitize_text_field( (string) $group );
+			$map_roles[] = is_string( $role ) ? sanitize_text_field( $role ) : '';
+		}
+	}
 
 	foreach ( $groups as $i => $group ) {
 		$role = $map_roles[ $i ] ?? '';

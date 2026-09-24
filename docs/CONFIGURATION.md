@@ -99,6 +99,7 @@ Precedence, highest first: **kill switch > constants / env vars > VIP Dashboard 
 | `VIP_SAML_MANAGE_ROLES` | Role management on/off regardless of map presence |
 | `VIP_SAML_ADD_USERS_TO_SITE` | Multisite access checkbox |
 | `VIP_SAML_HIDE_LOGIN_LINK` | Login screen checkbox |
+| `VIP_SAML_ALLOW_VIP_SUPPORT` | VIP Support access checkbox (default on). While SSO is forced, lets active, verified VIP Support accounts sign in with a password through the Automattic proxy; any other password login is refused. `false` locks VIP Support out of wp-admin under forced SSO |
 | `VIP_SAML_ALLOWED_HOSTS` | Extra cross-site delegation hosts (CSV), appended to the UI list |
 | `VIP_SAML_NETWORK_MODE` | Network vs per-site configuration on multisite (default: network) |
 | `VIP_SAML_SIGN_REQUESTS` / `VIP_SAML_WANT_ASSERTIONS_SIGNED` / `VIP_SAML_WANT_MESSAGES_SIGNED` | Signature policy when SP certs are configured |

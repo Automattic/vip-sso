@@ -32,6 +32,7 @@
             { "key": "nameid_format", "constant": "VIP_SAML_NAMEID_FORMAT", "type": "string", "secret": false, "description": "SAML NameID format" },
             { "key": "force", "constant": "VIP_SAML_FORCE", "type": "boolean", "secret": false, "description": "Force SSO; wp-login.php redirects to the IdP" },
             { "key": "hide_login_link", "constant": "VIP_SAML_HIDE_LOGIN_LINK", "type": "boolean", "secret": false, "description": "Hide the SSO Login link on the login screen" },
+            { "key": "allow_vip_support", "constant": "VIP_SAML_ALLOW_VIP_SUPPORT", "type": "boolean", "secret": false, "description": "Let VIP Support sign in with a password through the Automattic proxy while SSO is forced (default true)" },
             { "key": "role_attribute", "constant": "VIP_SAML_ROLE_ATTRIBUTE", "type": "string", "secret": false, "description": "SAML attribute carrying IdP group names" },
             { "key": "role_map", "constant": "VIP_SAML_ROLE_MAP", "type": "string", "secret": false, "description": "JSON object: IdP group to WP role(s)" },
             { "key": "default_role", "constant": "VIP_SAML_DEFAULT_ROLE", "type": "string", "secret": false, "description": "Role when no group matches" },

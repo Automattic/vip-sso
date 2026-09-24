@@ -63,6 +63,7 @@ class VipSsoIntegration extends Integration {
 		'nameid_format'         => 'VIP_SAML_NAMEID_FORMAT',
 		'force'                 => 'VIP_SAML_FORCE',
 		'hide_login_link'       => 'VIP_SAML_HIDE_LOGIN_LINK',
+		'allow_vip_support'     => 'VIP_SAML_ALLOW_VIP_SUPPORT',
 		'role_attribute'        => 'VIP_SAML_ROLE_ATTRIBUTE',
 		'role_map'              => 'VIP_SAML_ROLE_MAP',
 		'default_role'          => 'VIP_SAML_DEFAULT_ROLE',

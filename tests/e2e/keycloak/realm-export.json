@@ -93,6 +93,176 @@
       "groups": [
         "/CMS-Admins"
       ]
+    },
+    {
+      "username": "dash-grouped-user",
+      "email": "dash-grouped-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Dana",
+      "lastName": "Grouped",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
+    },
+    {
+      "username": "dash-member-user",
+      "email": "dash-member-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Dee",
+      "lastName": "Member",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": []
+    },
+    {
+      "username": "dash-app-user",
+      "email": "dash-app-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Dex",
+      "lastName": "Appson",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": []
+    },
+    {
+      "username": "dash-nobody-user",
+      "email": "dash-nobody-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Dot",
+      "lastName": "Nobody",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": []
+    },
+    {
+      "username": "cfg-mapped-user",
+      "email": "cfg-mapped-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Cora",
+      "lastName": "Figg",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
+    },
+    {
+      "username": "cfg-unmapped-user",
+      "email": "cfg-unmapped-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Cal",
+      "lastName": "Unmapped",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": []
+    },
+    {
+      "username": "ui-mapped-user",
+      "email": "ui-mapped-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Uma",
+      "lastName": "Mapped",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Reviewers"
+      ]
+    },
+    {
+      "username": "ui-unmapped-user",
+      "email": "ui-unmapped-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Ugo",
+      "lastName": "Unmapped",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": []
+    },
+    {
+      "username": "audit-user",
+      "email": "audit-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Aud",
+      "lastName": "Itor",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
+    },
+    {
+      "username": "audit-super-user",
+      "email": "audit-super-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Aura",
+      "lastName": "Super",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Super"
+      ]
     }
   ],
   "clients": [
@@ -309,6 +479,112 @@
             "attribute.name": "email",
             "user.attribute": "email",
             "friendly.name": "email"
+          }
+        }
+      ],
+      "frontchannelLogout": false
+    },
+    {
+      "clientId": "http://localhost:8097/",
+      "protocol": "saml",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "redirectUris": [
+        "http://localhost:8097/sso/*"
+      ],
+      "attributes": {
+        "saml.assertion.signature": "true",
+        "saml.server.signature": "true",
+        "saml.client.signature": "false",
+        "saml.authnstatement": "true",
+        "saml_name_id_format": "email",
+        "saml_force_name_id_format": "true",
+        "saml_assertion_consumer_url_post": "http://localhost:8097/sso/verify/"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "saml",
+          "protocolMapper": "saml-group-membership-mapper",
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "single": "true",
+            "full.path": "false"
+          }
+        },
+        {
+          "name": "email",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "email",
+            "user.attribute": "email",
+            "friendly.name": "email"
+          }
+        }
+      ],
+      "frontchannelLogout": false
+    },
+    {
+      "clientId": "http://localhost:8098/",
+      "protocol": "saml",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "redirectUris": [
+        "http://localhost:8098/sso/*"
+      ],
+      "attributes": {
+        "saml.assertion.signature": "true",
+        "saml.server.signature": "true",
+        "saml.client.signature": "false",
+        "saml.authnstatement": "true",
+        "saml_name_id_format": "username",
+        "saml_force_name_id_format": "true",
+        "saml_assertion_consumer_url_post": "http://localhost:8098/sso/verify/"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "saml",
+          "protocolMapper": "saml-group-membership-mapper",
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "single": "true",
+            "full.path": "false"
+          }
+        },
+        {
+          "name": "mail",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "mail",
+            "user.attribute": "email",
+            "friendly.name": "mail"
+          }
+        },
+        {
+          "name": "givenName",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "givenName",
+            "user.attribute": "firstName",
+            "friendly.name": "givenName"
+          }
+        },
+        {
+          "name": "surname",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "surname",
+            "user.attribute": "lastName",
+            "friendly.name": "surname"
           }
         }
       ],
