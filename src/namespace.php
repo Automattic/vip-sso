@@ -40,6 +40,7 @@ function config_key_map() {
 		'VIP_SAML_NAMEID_FORMAT'         => 'nameid_format',
 		'VIP_SAML_FORCE'                 => 'force',
 		'VIP_SAML_HIDE_LOGIN_LINK'       => 'hide_login_link',
+		'VIP_SAML_ALLOW_VIP_SUPPORT'     => 'allow_vip_support',
 		'VIP_SAML_ROLE_ATTRIBUTE'        => 'role_attribute',
 		'VIP_SAML_ROLE_MAP'              => 'role_map',
 		'VIP_SAML_DEFAULT_ROLE'          => 'default_role',
@@ -128,6 +129,13 @@ function bootstrap() {
 	// SSO they remain a way in that never touches the IdP. Close them.
 	add_filter( 'wp_is_application_passwords_available', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
 	add_filter( 'xmlrpc_enabled', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
+
+	// VIP Support under forced SSO (src/support.php): proxied password
+	// logins by active support accounts only, ahead of upstream's IdP
+	// redirect at wp_authenticate/10. And the reverse: no SAML sign-in to a
+	// support account, right after replay protection.
+	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Support\\allow_vip_support_login', 5 );
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Support\\refuse_saml_into_support_account', 6, 4 );
 
 	// User provisioning and role mapping.
 	add_filter( 'wpsimplesaml_attribute_mapping', __NAMESPACE__ . '\\Users\\attribute_mapping', 20 );

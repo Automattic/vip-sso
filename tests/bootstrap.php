@@ -189,6 +189,7 @@ if ( ! class_exists( 'WP_User' ) ) {
 	class WP_User {
 		public $ID;
 		public $user_email;
+		public $user_login = '';
 		public $roles  = []; // Roles on the current site, like core.
 		public $writes = 0;  // set_role()/add_role() calls, to assert no-op skips.
 		private $current_site;
@@ -573,6 +574,7 @@ require_once dirname( __DIR__ ) . '/src/namespace.php';
 require_once dirname( __DIR__ ) . '/src/config.php';
 require_once dirname( __DIR__ ) . '/src/users.php';
 require_once dirname( __DIR__ ) . '/src/security.php';
+require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';
 require_once dirname( __DIR__ ) . '/src/dashboard.php';

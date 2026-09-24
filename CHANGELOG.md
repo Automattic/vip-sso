@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+**VIP Support access under forced SSO (`src/support.php`, `src/admin.php`)**
+
+Forced SSO sent every `wp-login.php` request to the customer's IdP, which locked VIP Support out: support accounts are created by the platform (`wp vipsupport create-user`, the vip-support mu-plugin) and sign in with a password through the Automattic proxy, and the IdP has never heard of them. A new **VIP Support access** checkbox on the settings screen (default on; `VIP_SAML_ALLOW_VIP_SUPPORT` overrides it) lets exactly that path through:
+
+- only on requests VIP's edge marks as Automattic-proxied (`A8C_PROXIED_REQUEST`); anything else still goes to the IdP;
+- only for active, verified VIP Support accounts, judged by the vip-support mu-plugin itself; any other account with a correct password gets "password sign-in is only available to VIP Support";
+- application passwords and XML-RPC stay closed under forced SSO, proxied or not;
+- every support sign-in and refusal is written to the audit log (`vip_support_login`, `vip_support_login_refused`).
+
+Also closes the reverse direction: a SAML assertion can no longer be matched (by email) to a VIP Support account, active or not, so an IdP cannot hand out a support account's access (`saml_into_support_refused`, 403).
+
 **Settings screen fixes (`src/admin.php`)**
 
 - A role map locked by `VIP_SAML_ROLE_MAP` now disables its Remove buttons and Add mapping button along with the inputs. Remove kept its red delete-link styling while disabled, and Add mapping was hidden, so the locked table did not read as locked.
