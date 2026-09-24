@@ -126,6 +126,10 @@ Shown on multisite only. When **Automatically add SSO users to network sites the
 
 When **Hide the "SSO Login" link on the WordPress login screen** is checked, the SSO button is not shown on the login screen. SSO sign-in stays available at the site's `/sso/login/` path. This setting has no effect under **Force Redirect**, because the login screen is not shown. Overridden by `VIP_SAML_HIDE_LOGIN_LINK`.
 
+### VIP Support access
+
+When **Allow WordPress VIP Support to sign in while SSO is forced** is checked, which is the default, WordPress VIP Support can sign in with a password while SSO is forced. Only temporary VIP Support accounts can sign in this way, and only through the Automattic network. Uncheck it to require the identity provider for every sign-in, including VIP Support. This setting has no effect when SSO is not forced. Overridden by `VIP_SAML_ALLOW_VIP_SUPPORT`. Read more in [Force SSO](force-sso.md#vip-support-access).
+
 ### Single logout URL
 
 The identity provider's single logout URL, for the HTTP-Redirect binding, for example `https://idp.example.com/slo`. Needed only when the pasted identity provider metadata does not include a single logout URL. When pasted metadata includes one, the metadata's URL is used. Overridden by `VIP_SAML_IDP_SLO_URL`.

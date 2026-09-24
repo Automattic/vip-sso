@@ -42,6 +42,7 @@ require_once $upstream;
 require_once __DIR__ . '/src/namespace.php';
 require_once __DIR__ . '/src/config.php';
 require_once __DIR__ . '/src/security.php';
+require_once __DIR__ . '/src/support.php';
 require_once __DIR__ . '/src/login.php';
 require_once __DIR__ . '/src/delegation.php';
 require_once __DIR__ . '/src/users.php';

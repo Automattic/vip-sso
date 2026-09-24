@@ -178,10 +178,14 @@ define( 'VIP_SAML_ROLE_MAP', '{\"CMS-Editors\":\"editor\",\"CMS-Reviewers\":\"su
 define( 'VIP_SAML_MANAGE_ROLES', true );
 "
 
+# A8C_PROXIED_REQUEST is set by VIP's edge for Automattic-proxy traffic and is
+# never client-controllable in production. Here a test-only request header
+# stands in for the edge so support-access.spec.js can play both sides.
 export WORDPRESS_CONFIG_EXTRA_FORCED="
 ${VIP_CONFIG}
 ${IDP_CONFIG}
 define( 'VIP_SAML_FORCE', true );
+define( 'A8C_PROXIED_REQUEST', ! empty( \$_SERVER['HTTP_X_E2E_A8C_PROXIED'] ) );
 "
 
 export WORDPRESS_CONFIG_EXTRA_KILLSWITCH="

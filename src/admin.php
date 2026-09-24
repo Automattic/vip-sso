@@ -218,6 +218,7 @@ function register_settings() {
 	}
 
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_vip_support', __( 'VIP Support access', 'vip-sso' ), __NAMESPACE__ . '\\field_vip_support', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', [ 'label_for' => 'vip-sso-idp-slo-url' ] );
 	if ( \WPVIP\SSO\Dashboard\status()['enabled'] ) {
 		add_settings_field( 'vip_sso_dashboard', __( 'VIP Dashboard', 'vip-sso' ), __NAMESPACE__ . '\\field_dashboard', $page, 'vip_sso_settings' );
@@ -595,6 +596,24 @@ function field_login_link() {
 }
 
 /**
+ * Field: VIP Support password access while SSO is forced (src/support.php).
+ */
+function field_vip_support() {
+	$locked = null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
+	$value  = $locked ? env_bool( 'VIP_SAML_ALLOW_VIP_SUPPORT' ) : (bool) setting( 'allow_vip_support', true );
+	?>
+	<label>
+		<input type="checkbox" id="vip-sso-allow-vip-support" name="<?php echo esc_attr( OPTION_NAME ); ?>[allow_vip_support]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-allow-vip-support', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<?php esc_html_e( 'Allow WordPress VIP Support to sign in while SSO is forced', 'vip-sso' ); ?>
+	</label>
+	<p class="description" id="vip-sso-allow-vip-support-description"><?php esc_html_e( 'VIP Support engineers use temporary support accounts and reach your site only through the Automattic network. With this on, those accounts can sign in with a password; nobody else can, and every such sign-in is logged. With it off, VIP Support cannot reach wp-admin on this site while SSO is forced. Has no effect when SSO is not forced.', 'vip-sso' ); ?></p>
+	<?php
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_ALLOW_VIP_SUPPORT', 'vip-sso-allow-vip-support-locked' );
+	}
+}
+
+/**
  * Field: the IdP's single logout URL (HTTP-Redirect binding). With this
  * set, logging out of WordPress also ends the IdP session (SP-initiated),
  * and the IdP can end the WordPress session from its own console
@@ -723,6 +742,7 @@ function sanitize_settings( $input ) {
 		'attr_first_name'   => sanitize_text_field( $input['attr_first_name'] ?? '' ),
 		'attr_last_name'    => sanitize_text_field( $input['attr_last_name'] ?? '' ),
 		'hide_login_link'   => ! empty( $input['hide_login_link'] ),
+		'allow_vip_support' => ! empty( $input['allow_vip_support'] ),
 		'add_users_to_site' => ! empty( $input['add_users_to_site'] ),
 		'idp_slo_url'       => esc_url_raw( $input['idp_slo_url'] ?? '' ),
 		'role_map'          => [],

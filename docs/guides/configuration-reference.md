@@ -66,6 +66,7 @@ Settings from sources 2 to 5 are listed in the **Environment overrides** row of 
 | `VIP_SAML_KILL_SWITCH` | Not available | Boolean | `false` | Turns off all SSO behavior. Read only from a PHP constant or a server environment variable. Read more about the [kill switch](kill-switch.md). |
 | `VIP_SAML_FORCE` | `force` | Boolean | **SSO Status** field | `true` forces SSO and `false` prevents it, whatever **SSO Status** says. Read more in [Force SSO](force-sso.md). |
 | `VIP_SAML_HIDE_LOGIN_LINK` | `hide_login_link` | Boolean | **Login screen** field, which defaults to unchecked | Hide the SSO button on the WordPress login screen. |
+| `VIP_SAML_ALLOW_VIP_SUPPORT` | `allow_vip_support` | Boolean | **VIP Support access** field, which defaults to checked | `false` stops VIP Support from signing in while SSO is forced. Read more in [Force SSO](force-sso.md#vip-support-access). |
 | `VIP_SAML_ALLOWED_HOSTS` | `allowed_hosts` | Comma-separated string | None | Hosts added to **SSO delegation whitelisted hosts** for multisite sign-in forwarding. |
 | `VIP_SAML_NETWORK_MODE` | `network_mode` | Boolean | `true` on multisite | On multisite, `false` gives each network site its own configuration. Ignored on a single site. |
 
