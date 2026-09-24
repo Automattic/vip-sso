@@ -1,0 +1,81 @@
+# Signing, encryption, and certificate rotation
+
+VIP SSO validates the **signature** on every Security Assertion Markup Language (SAML) single sign-on (SSO) response from the identity provider (IdP) against the identity provider's certificate. Optionally, the site can have its own service provider (SP) certificate and private key to sign the requests it sends and to decrypt encrypted assertions. This page covers both certificates, the signature policy, and how to rotate the identity provider's certificate without an outage.
+
+> **Prerequisites**
+> - The identity provider is [configured](configure-identity-provider.md).
+> - To set the SP certificate and key, a user must be able to deploy code to the site's wpcomvip GitHub repository or manage [environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/) for the environment. There is no settings screen field for them.
+
+## Limitations
+
+- The SP private key is read only from a constant or the environment. It is never stored in the database or shown on the settings screen, in `wp vip-sso status`, or in the `vip-sso/status` ability.
+- The signature options on this page apply only while both the SP certificate and the SP private key are set.
+- The SAML library in VIP SSO does not check certificate expiry dates. An expired identity provider certificate keeps working until the identity provider signs with a different certificate.
+- Single logout supports the HTTP-Redirect binding, plus the SOAP binding for sign-out requests from the identity provider.
+
+## Default behavior
+
+Without an SP certificate and key:
+
+- Sign-in requests to the identity provider are not signed.
+- Every sign-in response must be signed by the identity provider, on the response or on the assertion. Unsigned responses are rejected.
+- Encrypted assertions cannot be decrypted.
+
+VIP SSO always runs the SAML library in strict mode, which also rejects responses sent to the wrong address, for a different service provider, or outside their validity time.
+
+## Add an SP certificate and key
+
+1. Generate an X.509 certificate and private key pair for the site, in PEM format.
+2. Set `VIP_SAML_SP_CERT` to the certificate and `VIP_SAML_SP_KEY` to the private key. Newlines in a PEM value can be written as the two characters `\n`. Read more about how to set these values in the [configuration reference](configuration-reference.md#set-values-from-vip-dashboard-environment-variables).
+3. Deploy the change.
+4. Give the identity provider administrator the updated SP metadata from the site's `/sso/metadata/` path, which now includes the certificate.
+
+`wp vip-sso status` then reports `sp_cert_configured` as `yes`. In WP Admin, the **SSO Config validation** row in the **SSO Configuration** section reports **Valid config: Yes** and links to the SP metadata.
+
+![The SSO Config validation row showing Valid config: Yes, Errors: No, and a link to the site's SP metadata.](images/certificates-1-sso-config-validation.png)
+
+*Example screenshot of the SSO Config validation row on a site with an SP certificate and key.*
+
+In a browser, the `/sso/metadata/` path shows the SP metadata with the certificate in a `ds:X509Certificate` element for signing and another for encryption.
+
+![The SP metadata XML in a browser, with signing and encryption KeyDescriptor elements whose certificate values are covered by gray boxes.](images/certificates-2-sp-metadata.png)
+
+*Example screenshot of the SP metadata at /sso/metadata/ with the certificate values redacted.*
+
+## Signature policy options
+
+These constants apply only while `VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY` are both set.
+
+| Constant | Default | Effect |
+|---|---|---|
+| `VIP_SAML_SIGN_REQUESTS` | `true` | Sign sign-in requests, single logout requests, and single logout responses sent to the identity provider. |
+| `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `true` | Require the assertion itself to be signed. |
+| `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | Require the whole response message to be signed. |
+| `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `false` | Reject assertions that are not encrypted to the SP certificate. |
+
+Encrypted assertions are decrypted automatically whenever the SP private key is set. `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` only makes encryption mandatory.
+
+Single logout requests from the identity provider must always be signed, whatever these options say. The site refuses unsigned sign-out requests and responses.
+
+## Rotate the identity provider certificate
+
+When the identity provider replaces its signing certificate, the site must trust both the old and the new certificate until the identity provider has switched. The steps depend on how the identity provider is configured.
+
+**Identity provider metadata pasted on the settings screen:**
+
+1. Ask the identity provider administrator for metadata XML that lists both the current and the new signing certificate. Most identity providers publish this during a rotation.
+2. Paste it into **SSO IdP Metadata** and select **Save Changes**.
+3. After the identity provider has switched to the new certificate, paste metadata that lists only the new certificate.
+
+**Identity provider set with `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT`:**
+
+1. Set `VIP_SAML_IDP_CERT_NEW` to the new certificate and deploy.
+2. After the identity provider has switched, move the new certificate to `VIP_SAML_IDP_CERT`, remove `VIP_SAML_IDP_CERT_NEW`, and deploy.
+
+`VIP_SAML_IDP_CERT_NEW` takes effect only when all three of `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` are set. It has no effect on metadata pasted on the settings screen.
+
+**Identity provider followed through [VIP Dashboard sync](vip-dashboard-sync.md):** The sync copies the VIP Dashboard's secondary certificate as the second certificate. Update the certificates in the VIP Dashboard's identity provider settings, then run `wp vip-sso sync` or wait for the next hourly sync.
+
+## Troubleshooting
+
+If sign-ins start failing with `Signature validation failed. SAML Response rejected` in the error message, the identity provider is signing with a certificate the site does not have. Add the new certificate as described in the rotation steps. Read more in [Troubleshoot VIP SSO](troubleshooting.md#certificate-changes-and-signature-errors).

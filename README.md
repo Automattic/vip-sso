@@ -6,23 +6,28 @@ A WordPress VIP integration layer for [WP Simple SAML](https://github.com/humanm
 
 | Doc | Audience |
 |---|---|
-| [docs/INSTALL.md](docs/INSTALL.md) | Developers: adding the package to a VIP repo |
-| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Site/network administrators: IdP setup, role mapping, forcing SSO, emergencies |
-| [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | Editors and authors: logging in, roles, troubleshooting |
+| [docs/guides/](docs/guides/README.md) | Overview of the user and administrator guides, written to WordPress VIP documentation standards |
+| [docs/guides/sign-in-with-sso.md](docs/guides/sign-in-with-sso.md), [roles-and-access.md](docs/guides/roles-and-access.md), [troubleshoot-sign-in.md](docs/guides/troubleshoot-sign-in.md) | Editors and authors: signing in, roles, troubleshooting |
+| [docs/guides/install.md](docs/guides/install.md) | Developers: adding the plugin to a VIP repository |
+| [docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md) and the other administrator pages listed in [docs/guides/](docs/guides/README.md) | Site and network administrators: identity provider setup, role mapping, forced SSO, kill switch, configuration reference, WP-CLI, troubleshooting |
+| [docs/INSTALL.md](docs/INSTALL.md) | Developers: original install notes, including local development |
 | [docs/DESIGN.md](docs/DESIGN.md) | Engineers: architecture, update-safety contract, security decisions |
 | [docs/PHASE-3.md](docs/PHASE-3.md) | Engineers: scope for graduating to a VIP Integration (GOOP-delivered, org-level config) |
+| [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md), [docs/CVE-RESPONSE-PLAYBOOK.md](docs/CVE-RESPONSE-PLAYBOOK.md), [docs/2FA-INTERPLAY.md](docs/2FA-INTERPLAY.md) | Engineers: internal security notes |
 | [CHANGELOG.md](CHANGELOG.md) | Everyone: what shipped in each version |
+
+`docs/USER-GUIDE.md` and `docs/CONFIGURATION.md` now point to the pages in `docs/guides/`.
 
 ## How configuration works
 
 Two surfaces, one precedence rule:
 
 1. **Settings screens (default).** Upstream's SSO Configuration section (IdP metadata paste, SSO status, validation panel) plus this package's VIP SSO section (role mapping table, profile attributes, multisite behavior) on the same page: Settings -> General, or Network Settings on multisite.
-2. **Environment variables / constants (optional).** Any value can be pinned from the VIP Dashboard or `vip-config.php`. Pinned values render locked in the UI with a "managed by environment" note. Secrets (SP private key) are env-only by design.
+2. **Constants / environment variables (optional).** Any value can be pinned with a `VIP_SAML_*` constant in `vip-config.php`, the `VIP_SSO_CONFIG` array, or a server environment variable. VIP Dashboard environment variables are read with `vip_get_env_var()` and cannot use the reserved `VIP_` prefix, so they reach the plugin only through a `vip-config.php` bridge (see [docs/guides/configuration-reference.md](docs/guides/configuration-reference.md)). Pinned values render locked in the UI with a "managed by environment" note. Secrets (SP private key) are env-only by design.
 
-Precedence, highest first: **kill switch > env/constants > VIP Dashboard > settings screens > defaults.**
+Precedence, highest first: **kill switch > `VIP_SSO_CONFIG` > constants > server env vars > VIP Dashboard sync snapshot > settings screens > defaults.**
 
-`VIP_SAML_KILL_SWITCH=true` (set in the VIP Dashboard, which authenticates independently of WordPress) disables all SSO behavior and restores local login. That is the break-glass path; there is deliberately no in-band bypass token.
+`VIP_SAML_KILL_SWITCH=true` (a constant or server environment variable; on VIP, bridge a non-`VIP_`-prefixed Dashboard environment variable to it in `vip-config.php`, see [docs/guides/kill-switch.md](docs/guides/kill-switch.md)) disables all SSO behavior and restores local login. That is the break-glass path; there is deliberately no in-band bypass token.
 
 ## Why wrap instead of fork
 
@@ -32,7 +37,7 @@ Precedence, highest first: **kill switch > env/constants > VIP Dashboard > setti
 
 ## Distribution
 
-This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or the zip from `composer run build` (see Deployment below) — it is not distributed through the Integrations Center. Two artifacts from an earlier IC-bound plan are kept because they still do useful work, and no more than that: `integration.json`, the internal config-key reference that `tests/IntegrationContractTest.php` checks against `src/` and `platform/class-vip-sso-integration.php` so a key can't drift between the three, and the `VIP_SSO_CONFIG` single-array config constant. Neither implies Integrations Center packaging. Full reasoning in [docs/DESIGN.md](docs/DESIGN.md).
+This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or the zip from `composer run build` (see Deployment below). It is not distributed through the Integrations Center. Two artifacts from an earlier IC-bound plan are kept because they still do useful work, and no more than that: `integration.json`, the internal config-key reference that `tests/IntegrationContractTest.php` checks against `src/` and `platform/class-vip-sso-integration.php` so a key can't drift between the three, and the `VIP_SSO_CONFIG` single-array config constant. Neither implies Integrations Center packaging. Full reasoning in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What the VIP layer adds
 
@@ -42,7 +47,7 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 - No-cache headers on `/sso/*` ahead of the VIP edge cache
 - Structured audit logging (logins, JIT provisioning) into VIP logs
 - Network-mode default on multisite (one IdP, one settings screen)
-- Optional VIP Dashboard config source: follow the organization's own SAML identity provider and VIP org/app role assignments instead of configuring the same IdP twice (`docs/CONFIGURATION.md`)
+- Optional VIP Dashboard config source: follow the organization's own SAML identity provider and VIP org/app role assignments instead of configuring the same IdP twice ([docs/guides/vip-dashboard-sync.md](docs/guides/vip-dashboard-sync.md))
 - `wp vip-sso status` / `wp vip-sso sync` diagnostics, secret-free
 - Hardened defaults: php-saml strict mode always on, debug always off, signed requests when SP certs exist
 

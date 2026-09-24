@@ -1,0 +1,112 @@
+# Troubleshoot SSO sign-in
+
+This page lists the messages a user can see while signing in or out with **single sign-on (SSO)** on a site that uses VIP SSO, what each message means, and who can fix it. Messages appear on a plain WordPress error page unless noted otherwise.
+
+Most sign-in problems are fixed by one of three people:
+
+- **The user**, by starting the sign-in again.
+- **The site administrator**, who manages the SSO settings and WordPress roles.
+- **The identity provider (IdP) administrator**, usually the organization's IT team, who manages accounts, groups, and the organization's sign-in page.
+
+## Sign-in messages
+
+### This sign-in response has already been used. Start the login again.
+
+The browser sent a sign-in response that the site already accepted once. This happens after using the browser's back button during sign-in, reloading a tab that was in the middle of signing in, or opening a bookmark of an in-progress sign-in page. Each sign-in response can be used only one time.
+
+Navigate to the site's `/wp-admin/` path and sign in again. If the message appears on a fresh sign-in, contact the site administrator.
+
+![A WordPress error page with the message: This sign-in response has already been used. Start the login again.](images/troubleshoot-sign-in-1-response-already-used.png)
+
+*Example screenshot of the error page shown when a sign-in response is used a second time.*
+
+### Invalid SSO settings. Contact your administrator.
+
+The site's SSO configuration is missing or invalid, or SSO has been turned off on the site. Contact the site administrator.
+
+![A WordPress error page with the message: Invalid SSO settings. Contact your administrator.](images/troubleshoot-sign-in-2-invalid-sso-settings.png)
+
+*Example screenshot of the error page shown when the site's SSO configuration is missing, invalid, or turned off.*
+
+### Error: Could not parse the authentication response, please forward this error to your administrator: "..."
+
+The site rejected the response from the identity provider. The text in quotation marks explains why. Send the full message to the site administrator. Common reasons include:
+
+- The identity provider signed the response with a certificate the site does not trust, for example after the identity provider changed its certificate.
+- The response was sent to the wrong address, or for a different application.
+- The response has expired or is not valid yet. The message then includes `Check system clock.`
+
+![A WordPress error page saying the authentication response could not be parsed, with the reason Signature validation failed in quotation marks.](images/troubleshoot-sign-in-3-could-not-parse.png)
+
+*Example screenshot of the error page shown when the site rejects a response, here because the signature did not match the trusted certificate.*
+
+### Error: Authentication wasn't completed successfully.
+
+The identity provider did not confirm the sign-in. Start the sign-in again. If the message repeats, contact the identity provider administrator.
+
+### Invalid request, did not receive a SAMLResponse to parse.
+
+The site's sign-in address was opened without a sign-in response, for example from a bookmark. Navigate to the site's `/wp-admin/` path and sign in again.
+
+![A WordPress error page with the message: Invalid request, did not receive a SAMLResponse to parse.](images/troubleshoot-sign-in-4-no-samlresponse.png)
+
+*Example screenshot of the error page shown when the sign-in address is opened without a sign-in response.*
+
+### Could not create a new user.
+
+The site could not create a WordPress account for a first-time user. Contact the site administrator. A WordPress message about a username or email address that is already in use can also appear here. It usually means that an existing account uses the same username, or that the user's email address changed in the identity provider.
+
+![A WordPress error page with the message: Sorry, that username already exists!](images/troubleshoot-sign-in-5-username-exists.png)
+
+*Example screenshot of the WordPress message shown when a first-time user's username is already taken by another account.*
+
+### example.com is not a whitelisted cross-network SSO site.
+
+The message template is `%s is not a whitelisted cross-network SSO site.`, where `%s` is the address of the site the user started from. The user started a sign-in on a site in a multisite network, and the network's SSO settings do not allow sign-in responses to be forwarded to that address. Contact the site administrator.
+
+![A WordPress error page with the message: example.com is not a whitelisted cross-network SSO site.](images/troubleshoot-sign-in-6-not-whitelisted.png)
+
+*Example screenshot of the error page shown when a network site's host is missing from the delegation allowlist.*
+
+### An error or loop on the organization's sign-in page
+
+The organization's sign-in page shows an error, or keeps returning to itself, before the user reaches WordPress. The user's identity provider account most likely does not have access to the WordPress application. Contact the identity provider administrator.
+
+## Access after sign-in
+
+### Signed in, but with the wrong role or missing permissions
+
+The user's identity provider groups do not map to the expected WordPress role, or the user received the site's default role. Contact the site administrator to check the role mapping, and the identity provider administrator to check the user's groups. Read more about [how roles are assigned](roles-and-access.md).
+
+### Your account requires two-factor authentication
+
+This notice appears in WP Admin, with most menus missing, after a user signs in with a WordPress password instead of SSO. The WordPress VIP Platform requires two-factor authentication for administrators who do not sign in through SSO. Either set up two-factor authentication from the user's WordPress profile, or sign in with SSO instead. If the notice appears after an SSO sign-in, contact the site administrator.
+
+### The normal login form appears where SSO used to be
+
+SSO is turned off on the site for maintenance or during an incident. Use the access that the site administrator provides until SSO is turned back on.
+
+![The WordPress login screen with only the Username or Email Address and Password fields, and no SSO Login button.](images/kill-switch-2-login-form.png)
+
+*Example screenshot of the WordPress login form while SSO is turned off by the kill switch.*
+
+### A tool that used an application password or XML-RPC stopped working
+
+The site now requires SSO for every sign-in, which turns off application passwords and XML-RPC. Contact the site administrator. Read more about [application passwords and XML-RPC under forced SSO](roles-and-access.md#application-passwords-and-xml-rpc-under-forced-sso).
+
+## Sign-out messages
+
+These messages appear when the identity provider sends a sign-out request or response to the site that the site refuses. The user's WordPress session is not changed. Contact the site administrator, who can pass the message to the identity provider administrator.
+
+- `Logout requests must be signed.`
+- `Logout responses must be signed.`
+- `No logout message received.`
+- `Could not process the logout message.`
+- `Single sign-on is not configured.`
+- `Invalid logout message.`, or a technical reason from the Security Assertion Markup Language (SAML) library in its place.
+
+![A WordPress error page with the message: Logout requests must be signed.](images/troubleshoot-sign-in-7-logout-must-be-signed.png)
+
+*Example screenshot of the error page shown when the site refuses an unsigned sign-out request.*
+
+An expected multi-factor authentication (MFA) prompt from the organization during sign-in is not an error. Complete it to continue.

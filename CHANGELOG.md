@@ -13,6 +13,21 @@ Forced SSO sent every `wp-login.php` request to the customer's IdP, which locked
 
 Also closes the reverse direction: a SAML assertion can no longer be matched (by email) to a VIP Support account, active or not, so an IdP cannot hand out a support account's access (`saml_into_support_refused`, 403).
 
+**Role mapping: new rows no longer default to Administrator (`src/admin.php`)**
+
+- The role select in the Role mapping table had no empty option, so a blank row, and every row Add mapping created, preselected the first assignable role, Administrator. An admin who typed a group and missed the dropdown mapped that group to Administrator. Rows now start on "Select a role", and a row saved with a group but no role is not saved and is reported.
+- Role mapping works without JavaScript: the table always ends in one blank row. Fill it and save to add a mapping; clear a group and save to remove one. Add mapping and Remove only show when scripts run.
+
+**WCAG 2.2 AA fixes (audit findings F1 to F10)**
+
+- Every VIP SSO control has a real label: `label_for` on Group attribute, Default role and Single logout URL, `<label for>` on the profile attribute fields, and helper text and lock notes tied to controls with `aria-describedby` (F2, F3).
+- Role mapping rows have per-row names ("IdP group, row 2", "WordPress role, row 2"), locked rows included; Remove is named per row ("Remove mapping for CMS-Editors"); the table has a caption and an "Actions" header for screen readers (F1, F9).
+- Remove is a core secondary button instead of a low-contrast delete link (F7). After Remove, focus moves to the next row, the previous row, or Add mapping; Add mapping focuses the new row (F8). The last row can be removed.
+- Saving no longer shows "Settings saved." while dropping data: a role mapping row with no role, a role that cannot be assigned, or a duplicate group is reported as a settings error. On Network Settings the errors show on the next screen (F5).
+- Upstream's SSO Configuration fields get labels from this plugin (`label_for` set on `admin_init`, vendor untouched) (F4), and pasted IdP metadata that single sign-on cannot use is reported at the save (F6).
+- The cross-site delegation page on multisite is now a document with a language, a title ("Continuing sign-in"), visible text, and a Continue button when JavaScript is off (`src/delegation.php`) (F10).
+- New e2e spec `accessibility.spec.js` runs `@axe-core/playwright` (WCAG 2.0 to 2.2 A/AA) on every settings variant, wp-login.php, the error pages and the delegation page, plus label, focus and save-error checks. `bin/check-upstream-contract.php` covers the upstream ids and hooks these fixes rely on.
+
 **Settings screen fixes (`src/admin.php`)**
 
 - A role map locked by `VIP_SAML_ROLE_MAP` now disables its Remove buttons and Add mapping button along with the inputs. Remove kept its red delete-link styling while disabled, and Add mapping was hidden, so the locked table did not read as locked.

@@ -1,0 +1,104 @@
+# Configure the identity provider
+
+Configuring the **identity provider (IdP)** connects a site that uses VIP SSO to the organization's identity provider, such as Okta, Microsoft Entra ID, Active Directory Federation Services (AD FS), or OneLogin. The site administrator and the identity provider administrator exchange metadata once. After that, users can sign in to the site with single sign-on (SSO) over Security Assertion Markup Language (SAML) 2.0.
+
+> **Prerequisites**
+> - VIP SSO is [installed](install.md) and deployed to the environment.
+> - To configure VIP SSO on a single site, a user must have at minimum the WordPress Administrator role.
+> - To configure VIP SSO on a multisite network, a user must have the Super Admin role.
+> - An identity provider administrator is available to create a SAML application for the site.
+
+## Limitations
+
+- Each environment has its own settings. Configuring SSO on the develop environment does not configure it on the production environment.
+- The identity provider must sign its responses. The site rejects a response in which neither the response nor the assertion is signed.
+- The site supports the HTTP-POST binding for sign-in responses and the HTTP-Redirect binding for sign-in requests and single logout. Single logout requests from the identity provider can also use the SOAP binding.
+
+## Access
+
+On a single site:
+
+1. In WP Admin, select **Settings** from the sidebar navigation.
+2. Select **General** from the submenu.
+3. Scroll to the **SSO Configuration** section. The **VIP SSO** section is directly above it.
+
+![The WP Admin sidebar with Settings marked as step 1 and its General submenu item marked as step 2, next to the General Settings screen.](images/settings-1-access-menu.png)
+
+*Example screenshot of the Settings menu in WP Admin with General selected.*
+
+On a multisite network in network mode, which is the default:
+
+1. In the Network Admin dashboard, select **Settings** from the sidebar navigation.
+2. Scroll to the **SSO Configuration** section. The **VIP SSO** section is directly above it.
+
+![The Network Admin sidebar with Settings marked as step 1, next to the Network Settings screen.](images/multisite-1-network-settings-menu.png)
+
+*Example screenshot of the Settings menu in the Network Admin dashboard.*
+
+Read more about each field in [VIP SSO settings](settings.md).
+
+## Give the service provider details to the identity provider administrator
+
+The site is the service provider (SP). Give the identity provider administrator these values. Replace `example.com` with the site's domain. On a multisite network in network mode, use the main site's domain.
+
+| Value | Example |
+|---|---|
+| SP metadata URL | `https://example.com/sso/metadata/` |
+| SP entity ID | `https://example.com/` |
+| Assertion consumer service (ACS) URL | `https://example.com/sso/verify` |
+| Single logout service URL | `https://example.com/sso/sls` |
+| NameID format | Email address (`urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`) |
+
+Most identity providers can read every value from the SP metadata URL. The SP metadata URL returns XML only after the identity provider's metadata is added to the site in the next section. Until then, give the values by hand.
+
+The SP metadata URL and an ACS URL are also listed at the bottom of the **VIP SSO** section, in the **Environment overrides** row. If an identity provider needs the exact ACS URL, copy the `acs_url` value from the `wp vip-sso status` command after configuration. Read more about [`wp vip-sso status`](wp-cli.md).
+
+Ask the identity provider administrator to send these attributes in each sign-in response:
+
+| Attribute | Default attribute name | Purpose |
+|---|---|---|
+| Email address | `email` | Matches the user to a WordPress account. Also used as the WordPress username for new accounts. |
+| First name | `firstName` | Copied to new accounts. |
+| Last name | `lastName` | Copied to new accounts. |
+| Groups | `groups` | Optional. Used by [role mapping](role-mapping.md). AD FS usually sends `memberOf`. |
+
+If the identity provider uses different attribute names, set them in the **Profile attributes** and **Group attribute** fields of the **VIP SSO** section.
+
+Ask the identity provider administrator for the identity provider's **metadata XML**. It is a public XML document that contains the identity provider's entity ID, sign-in URL, and signing certificate. It contains no secrets.
+
+## Add the identity provider metadata
+
+1. Open the settings screen described in the Access section.
+2. In the **SSO Configuration** section, paste the identity provider's metadata XML into the **SSO IdP Metadata** field.
+3. For **SSO Status**, select **Display log-in link**. Do not select **Force Redirect** yet.
+4. Select **Save Changes**.
+
+The **SSO Config validation** row in the **SSO Configuration** section reports whether the metadata was read and whether the resulting configuration is valid. **Valid config** shows **Yes** when the configuration is valid. If it shows an error, the pasted metadata is incomplete or is not valid XML.
+
+![The SSO Configuration section with SSO IdP Metadata marked as step 2, SSO Status marked as step 3, and SSO Config validation showing Valid config: Yes.](images/configure-identity-provider-1-sso-configuration.png)
+
+*Example screenshot of the SSO Configuration section with a valid configuration.*
+
+> **Note**
+> When the identity provider is configured in code, the **SSO IdP Metadata** field shows **Managed via code** for a metadata file, or is overridden by identity provider values set in constants. Read more in the [configuration reference](configuration-reference.md).
+
+## Test the first sign-in
+
+1. Open a private browser window.
+2. Navigate to the site's `/wp-admin/` path.
+3. Select the **SSO Login** button above the login form.
+4. Sign in at the identity provider.
+
+The identity provider returns the browser to the site, signed in. A WordPress account is created for a first-time user with the email address, first name, and last name from the identity provider. If role mapping is not set up, the user receives the site's default role for new users.
+
+![The WordPress login screen with the SSO Login button above the login form marked as step 3.](images/configure-identity-provider-2-test-sign-in.png)
+
+*Example screenshot of the SSO Login button used to test the first sign-in.*
+
+If the sign-in fails, read [Troubleshoot VIP SSO](troubleshooting.md).
+
+## Next steps
+
+- [Map identity provider groups to roles](role-mapping.md).
+- Set up [single logout](settings.md#single-logout-url) if the pasted metadata does not include a single logout URL.
+- After a pilot group has signed in successfully, [force SSO](force-sso.md) for every sign-in.

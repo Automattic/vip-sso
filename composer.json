@@ -44,6 +44,14 @@
             "@test:unit",
             "@test:e2e"
         ],
-        "build": "bash bin/build.sh"
+        "build": "bash bin/build.sh",
+        "docs:screenshots:stack": [
+            "Composer\\Config::disableProcessTimeout",
+            "bash tests/e2e/run.sh --no-tests"
+        ],
+        "docs:screenshots": [
+            "Composer\\Config::disableProcessTimeout",
+            "node tests/docs-screenshots/capture.js"
+        ]
     }
 }
