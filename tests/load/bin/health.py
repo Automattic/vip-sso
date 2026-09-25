@@ -76,7 +76,7 @@ def post_acs(b64):
 
 
 results = {}
-since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 2))
+since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
 extra = ["--encrypt"] if os.environ.get("LOAD_CRYPTO") == "1" else []
 fresh, spare = mint("login", 2, extra)
 

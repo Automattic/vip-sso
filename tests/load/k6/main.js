@@ -14,7 +14,7 @@ import http from 'k6/http';
 import { check, fail } from 'k6';
 import exec from 'k6/execution';
 import { Counter, Trend } from 'k6/metrics';
-import { ACS_PATH, BASE, SLS_PATH, TAG, decode, headers, pool, signedIn } from './lib/env.js';
+import { ACS_PATH, BASE, SEED_OUT, SLS_PATH, TAG, decode, headers, pool, signedIn } from './lib/env.js';
 
 const SCENARIO = __ENV.SCENARIO || 'login';
 const RATE = Number( __ENV.RATE || 10 );
@@ -30,7 +30,7 @@ const raceDoubles = new Counter( 'sso_race_double_accept' );
 const supportMs = new Trend( 'sso_support_login_ms', true );
 
 const messages = [ 'login', 'race', 'logout', 'soak', 'support' ].includes( SCENARIO ) ? pool( __ENV.POOL ) : null;
-const cookies = [ 'browse', 'soak' ].includes( SCENARIO ) ? JSON.parse( open( `../seed/out/${ __ENV.COOKIES }` ) ) : null;
+const cookies = [ 'browse', 'soak' ].includes( SCENARIO ) ? JSON.parse( open( `${ SEED_OUT }/${ __ENV.COOKIES }` ) ) : null;
 
 function arrival( exec, rate, extra = {} ) {
 	return Object.assign( {

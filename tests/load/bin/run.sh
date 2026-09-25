@@ -66,12 +66,15 @@ k6run() {
 	local tag="$1" site="$2"; shift 2
 	echo "--- $tag"
 	local dur; dur=$(secs "${K6_DURATION:-$DURATION}")
+	local hp=""
 	if [ "${HEALTH:-1}" = "1" ] && [ "${NO_HEALTH_THIS:-0}" != "1" ]; then
 		( sleep $(( dur / 2 )); "$B/health.py" "$site" "$tag" "$RUN/health.jsonl" || true ) &
+		hp=$!
 	fi
-	(cd "$HERE/k6" && k6 run --quiet -e SITE="$site" -e TAG="$tag" -e DURATION="${K6_DURATION:-$DURATION}" \
+	(cd "$HERE/k6" && k6 run --quiet -e POOLS="$HERE/.pools" -e SEED_OUT="$HERE/seed/out" -e SITE="$site" -e TAG="$tag" -e DURATION="${K6_DURATION:-$DURATION}" \
 		-e SUMMARY="$RUN/$tag.k6.json" "$@" main.js) || echo "k6 exited non-zero at $tag (thresholds/checks); continuing"
-	wait
+	# Only the health check: a bare `wait` would also wait on the sampler.
+	[ -n "$hp" ] && wait "$hp" || true
 }
 
 mint_login() { # site count users [extra minter args]
@@ -95,7 +98,7 @@ S1 | S2)
 	if [ "$S" = S2 ]; then "$B/set.sh" LOAD_CRYPTO=1 >/dev/null; extra=(--encrypt); export LOAD_CRYPTO=1; else "$B/set.sh" LOAD_CRYPTO=0 >/dev/null; fi
 	ensure_users single "$USERS"
 	for r in "${CPS[@]}"; do
-		mint_login single "$(pool_for "$r")" "$USERS" "${extra[@]}"
+		mint_login single "$(pool_for "$r")" "$USERS" ${extra[@]+"${extra[@]}"}
 		k6run "$S-$r" single -e SCENARIO=login -e POOL=run-single.txt -e RATE="$r"
 		fact tag="$S-$r" transients="$(my -e "SELECT COUNT(*) FROM wps_options WHERE option_name LIKE '\\_site\\_transient\\_vip\\_saml\\_seen\\_%'")"
 	done

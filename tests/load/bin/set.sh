@@ -17,6 +17,6 @@ for kv in "$@"; do
 	echo "$kv" >> "$ENV.tmp"
 	mv "$ENV.tmp" "$ENV"
 done
-(cd "$(dirname "$ENV")" && docker compose up -d --no-deps --force-recreate php dashboard-mock >/dev/null)
+(cd "$(dirname "$ENV")" && docker compose up -d --no-deps --force-recreate php dashboard-mock >/dev/null 2>&1)
 printf 'flush_all\r\nquit\r\n' | nc -w 2 127.0.0.1 11411 >/dev/null || true
 cat "$ENV"

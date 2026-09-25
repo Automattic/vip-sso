@@ -8,7 +8,12 @@ W="$HERE/bin/wp"
 POOLS="$HERE/.pools"
 mkdir -p "$POOLS"
 
-for i in $(seq 1 60); do "$W" core version >/dev/null 2>&1 && break; sleep 2; done
+# MySQL's first boot restarts its server after init, and the healthcheck can
+# pass in between; wait for a real connection as WordPress will make it.
+for i in $(seq 1 90); do
+	"$HERE/bin/dc" exec -T php php -r 'exit( @mysqli_connect( "mysql", "wordpress", "wordpress", "wordpress" ) ? 0 : 1 );' 2>/dev/null && break
+	sleep 2
+done
 
 if ! SITE=single "$W" core is-installed 2>/dev/null; then
 	SITE=single "$W" core install --url=http://sso-single.test --title="SSO load single" \
