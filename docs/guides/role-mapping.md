@@ -79,6 +79,13 @@ On a multisite network in network mode, a mapping value can also be an object wi
 
 A plain role or list of roles, without a `network` or `sites` key, applies to every site in the network, the same as a `network` list. The default role does too.
 
+### How network-wide roles reach every site
+
+- A sign-in updates the network's sites in order for up to 3 seconds. On most networks that covers every site, and the roles are in place when the sign-in finishes.
+- On a larger network, the remaining sites are finished in the background by WordPress cron, usually within a few minutes. The sign-in isn't slowed down or cut off by the size of the network. Each deferral is recorded in the audit log as `network_roles_deferred`.
+- A later sign-in with the same roles skips the sites entirely, unless something else has changed the user's roles or site memberships since, or a site was created or deleted. In those cases every site is brought back in line with the mapping, as before.
+- The `vip_sso_network_roles_inline_seconds` filter changes the 3-second budget.
+
 > **Caution**
 > A `sites` mapping removes the user from every network site that the mapping does not list, on every sign-in. Use it only when the mapping lists every site the user needs.
 

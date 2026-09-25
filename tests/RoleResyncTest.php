@@ -21,6 +21,9 @@ class RoleResyncTest extends TestCase {
 		$GLOBALS['__wp_is_multisite']  = false;
 		$GLOBALS['__wp_current_blog']  = 1;
 		$GLOBALS['__wp_blog_stack']    = [];
+		$GLOBALS['__wp_user_meta']     = [];
+		$GLOBALS['__wp_site_options']  = [];
+		$GLOBALS['__wp_cron']          = [];
 	}
 
 	private function allow_role_management(): void {

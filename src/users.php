@@ -24,6 +24,27 @@ use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\env_json;
 use function WPVIP\SSO\setting;
 
+/** User meta: signature of the user's last complete network-role fan-out. */
+const FANOUT_DONE_META = '_vip_sso_network_roles_applied';
+
+/** User meta: an unfinished fan-out { signature, roles, offset }. */
+const FANOUT_PENDING_META = '_vip_sso_network_roles_pending';
+
+/** Cron hook that finishes a pending fan-out (argument: user ID). */
+const FANOUT_HOOK = 'vip_sso_apply_network_roles';
+
+/** Network option bumped when a site is created or deleted. */
+const SITES_VERSION_OPTION = 'vip_sso_network_sites_version';
+
+/** Sites per query while fanning out. */
+const FANOUT_PAGE = 200;
+
+/** Default seconds a sign-in spends fanning out (filter: vip_sso_network_roles_inline_seconds). */
+const FANOUT_INLINE_SECONDS = 3.0;
+
+/** Seconds per cron step. */
+const FANOUT_JOB_SECONDS = 20.0;
+
 /**
  * Effective role map: env JSON wins, else the settings-screen table.
  *
@@ -433,35 +454,193 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 	}
 
 	if ( ! empty( $network_roles['network'] ) ) {
-		foreach ( all_network_site_ids() as $site_id ) {
-			apply_roles_on_site( $user, (int) $site_id, $network_roles['network'] );
-		}
+		apply_network_roles( $user, $network_roles['network'] );
 	}
 }
 
 /**
- * Every site ID in the current network, paged so the result is not
- * silently capped (a fixed `number` truncates larger networks; `network`
- * is not a WP_Site_Query argument, `network_id` is).
+ * Network-wide roles, applied to every site without making the sign-in pay
+ * for the whole network every time.
  *
- * @return int[]
+ * Load test S3: applying a role on every site in the sign-in request cost
+ * about 4 ms and 6 queries per site. A first sign-in (or any change to a
+ * user's groups) took 4 to 6 s at 1,000 sites, and past 60 s at 5,000,
+ * where the request was killed with the roles half-applied. Even with
+ * nothing to change, each sign-in switched to every site: 0.7 s at 5,000.
+ *
+ * - Nothing changed: a user whose last complete fan-out had the same
+ *   signature (their network roles, plus the network's site version, which
+ *   moves when a site is created or deleted) skips the loop entirely.
+ * - Something changed: sites are updated in ID order for up to
+ *   network_roles_inline_seconds() in the request; small networks finish
+ *   there, as before. The rest is recorded in FANOUT_PENDING_META and
+ *   finished by run_network_roles_job() on cron, which resumes from that
+ *   cursor. A half-applied state is always recorded, never silent.
+ *
+ * @param \WP_User $user  User.
+ * @param string[] $roles Roles for every site (superadmin already handled).
  */
-function all_network_site_ids() {
-	$ids    = [];
-	$offset = 0;
+function apply_network_roles( \WP_User $user, array $roles ) {
+	$signature = network_roles_signature( $roles );
+	$pending   = get_user_meta( $user->ID, FANOUT_PENDING_META, true );
 
-	do {
-		$page = get_sites( [
+	if ( ! is_array( $pending ) && get_user_meta( $user->ID, FANOUT_DONE_META, true ) === $signature ) {
+		return;
+	}
+
+	// A new target (first sign-in, changed groups, sites added or removed)
+	// starts over; the same target resumes where it stopped.
+	if ( ! is_array( $pending ) || ( $pending['signature'] ?? '' ) !== $signature ) {
+		$pending = [ 'signature' => $signature, 'roles' => $roles, 'offset' => 0 ];
+	}
+
+	continue_network_roles( $user, $pending, network_roles_inline_seconds() );
+}
+
+/**
+ * Apply one pending fan-out for up to $budget seconds.
+ *
+ * @param \WP_User $user    User.
+ * @param array    $pending { signature, roles, offset }.
+ * @param float    $budget  Seconds.
+ * @return bool True when every site is done.
+ */
+function continue_network_roles( \WP_User $user, array $pending, $budget ) {
+	$user_id = (int) $user->ID;
+
+	$start    = microtime( true );
+	$offset   = (int) ( $pending['offset'] ?? 0 );
+	$roles    = role_list( $pending['roles'] ?? [] );
+	$complete = false;
+
+	// Our own role writes must not invalidate the signature being earned.
+	$GLOBALS['vip_sso_applying_network_roles'] = true;
+
+	while ( true ) {
+		$page = (array) get_sites( [
 			'network_id' => get_current_network_id(),
 			'fields'     => 'ids',
-			'number'     => 500,
+			'number'     => FANOUT_PAGE,
 			'offset'     => $offset,
+			'orderby'    => 'id',
+			'order'      => 'ASC',
 		] );
-		$ids     = array_merge( $ids, array_map( 'intval', (array) $page ) );
-		$offset += 500;
-	} while ( count( (array) $page ) === 500 );
 
-	return $ids;
+		foreach ( $page as $site_id ) {
+			apply_roles_on_site( $user, (int) $site_id, $roles );
+			++$offset;
+
+			if ( ( microtime( true ) - $start ) >= $budget ) {
+				break 2;
+			}
+		}
+
+		if ( count( $page ) < FANOUT_PAGE ) {
+			$complete = true;
+			break;
+		}
+	}
+
+	$GLOBALS['vip_sso_applying_network_roles'] = false;
+
+	if ( $complete ) {
+		delete_user_meta( $user_id, FANOUT_PENDING_META );
+		update_user_meta( $user_id, FANOUT_DONE_META, $pending['signature'] );
+		return true;
+	}
+
+	$pending['offset'] = $offset;
+	update_user_meta( $user_id, FANOUT_PENDING_META, $pending );
+	delete_user_meta( $user_id, FANOUT_DONE_META );
+
+	if ( ! wp_next_scheduled( FANOUT_HOOK, [ (int) $user_id ] ) ) {
+		wp_schedule_single_event( time(), FANOUT_HOOK, [ (int) $user_id ] );
+	}
+
+	error_log( sprintf( 'vip-sso audit {"event":"network_roles_deferred","user_id":%d,"sites_done":%d}', $user_id, $offset ) );
+
+	return false;
+}
+
+/**
+ * Cron: finish a user's pending fan-out, a step at a time.
+ *
+ * @param int $user_id User ID.
+ */
+function run_network_roles_job( $user_id ) {
+	$pending = get_user_meta( (int) $user_id, FANOUT_PENDING_META, true );
+
+	if ( ! is_array( $pending ) ) {
+		return;
+	}
+
+	$user = get_userdata( (int) $user_id );
+
+	if ( ! $user instanceof \WP_User ) {
+		delete_user_meta( (int) $user_id, FANOUT_PENDING_META ); // Deleted since.
+		return;
+	}
+
+	continue_network_roles( $user, $pending, FANOUT_JOB_SECONDS );
+}
+
+/**
+ * Clear a user's fan-out signature when their roles or site memberships
+ * change by any route other than the fan-out itself (a site admin's edit,
+ * another plugin, WP-CLI), so the next sign-in re-applies the mapped roles
+ * everywhere and reverts the drift, as the per-sign-in loop always did.
+ * Without this, skipping an unchanged fan-out would leave manual changes
+ * in place for as long as the user's groups stayed the same.
+ *
+ * @action set_user_role, add_user_role, remove_user_role, add_user_to_blog, remove_user_from_blog
+ * @param int $user_id User whose roles changed.
+ */
+function invalidate_network_roles( $user_id ) {
+	if ( ! empty( $GLOBALS['vip_sso_applying_network_roles'] ) ) {
+		return;
+	}
+
+	delete_user_meta( (int) $user_id, FANOUT_DONE_META );
+}
+
+/**
+ * What a complete fan-out applied: the roles, and the network's site
+ * version at the time.
+ *
+ * @param string[] $roles Roles.
+ * @return string
+ */
+function network_roles_signature( array $roles ) {
+	$roles = array_values( array_unique( $roles ) );
+	sort( $roles );
+
+	return md5( (string) wp_json_encode( $roles ) ) . ':' . (int) get_site_option( SITES_VERSION_OPTION, 0 );
+}
+
+/**
+ * Bump the network's site version, so the next sign-in of every user
+ * applies their roles to the new (or without the removed) site.
+ *
+ * @action wp_initialize_site, wp_delete_site
+ */
+function bump_sites_version() {
+	update_site_option( SITES_VERSION_OPTION, (int) get_site_option( SITES_VERSION_OPTION, 0 ) + 1 );
+}
+
+/**
+ * Seconds a sign-in may spend applying network roles before the rest moves
+ * to cron.
+ *
+ * @return float
+ */
+function network_roles_inline_seconds() {
+	/**
+	 * Filters how long a sign-in may spend applying network-wide roles to
+	 * sites before the remainder is finished in the background.
+	 *
+	 * @param float $seconds Default 3.
+	 */
+	return max( 0.0, (float) apply_filters( 'vip_sso_network_roles_inline_seconds', FANOUT_INLINE_SECONDS ) );
 }
 
 /**
