@@ -58,6 +58,7 @@ bin/set.sh                                    # show
 bin/set.sh LOAD_OBJECT_CACHE=0                # no persistent object cache
 bin/set.sh LOAD_CRYPTO=1                      # SP certs + encrypted assertions (S2)
 bin/set.sh LOAD_ROLE_SOURCE=dashboard LOAD_DASHBOARD_USERS=5000   # roles from the Dashboard mock (S6)
+bin/set.sh PLUGIN_DIR=$HOME/vip-sso-fix       # measure a fix in another worktree (default: this checkout)
 ```
 
 ## 2. The minter (test IdP)
