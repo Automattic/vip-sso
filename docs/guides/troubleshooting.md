@@ -90,7 +90,7 @@ If the error reads `No Signature found. SAML Response rejected`, the identity pr
 
 A user sees `This sign-in response has already been used. Start the login again.` with an HTTP 403 status, and the log shows an `assertion_replayed` audit line.
 
-Each sign-in response is accepted once, and VIP SSO remembers its ID until the response expires, for at least 60 seconds and at most 24 hours. A repeat usually comes from the browser's back button, a reloaded tab, or a bookmarked sign-in page, and a fresh sign-in fixes it. Repeated `assertion_replayed` lines for different users with no matching user reports can indicate that captured sign-in responses are being resubmitted. Investigate them as a security event.
+Each sign-in response is accepted once, and VIP SSO remembers its ID in the database until the response expires, for at least 60 seconds and at most 24 hours. Posting the same response several times at once gets it accepted once; the other copies are refused. A repeat usually comes from the browser's back button, a reloaded tab, or a bookmarked sign-in page, and a fresh sign-in fixes it. Repeated `assertion_replayed` lines for different users with no matching user reports can indicate that captured sign-in responses are being resubmitted. Investigate them as a security event.
 
 ## Clock differences
 

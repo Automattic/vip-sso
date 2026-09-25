@@ -1,57 +1,137 @@
 <?php
 /**
- * R2 (test plan): assertion-replay window under object-cache eviction.
+ * R2 (test plan): the assertion replay store, under eviction, concurrency,
+ * and multisite.
  *
- * reject_replayed_assertion() records each accepted assertion ID in a site
- * transient until its NotOnOrAfter. On VIP, site transients live in the
- * object cache, so an eviction inside the assertion's (minutes-long) validity
- * window drops the "seen" record and a captured SAMLResponse could be
- * replayed once more. DESIGN.md / SECURITY-REVIEW.md accept this against the
- * short window; this test CHARACTERISES that residual explicitly so the
- * behaviour is documented and any future change (e.g. a persistent store)
- * shows up as a deliberate flip here, not a silent one.
+ * reject_replayed_assertion() used to record accepted assertion IDs in a site
+ * transient, which on VIP lives only in the object cache. This test
+ * characterised the residual: an eviction inside the validity window
+ * reopened the replay. The load harness (tests/load S5) then measured it at
+ * scale: 0 of 50 records survived memory pressure, all 50 old responses were
+ * accepted again, and posting one response 8 times at once was accepted more
+ * than once for 62 to 97 of 100 responses (read-then-write race).
  *
- * The happy path (accepted once, refused after) and empty-ID fail-closed are
- * covered in SecurityTest; this only adds the eviction case.
+ * The store is now an options-table row claimed with add_option(): durable
+ * (the object cache holds nothing the check depends on) and atomic (the
+ * unique index on option_name decides which concurrent call inserted). The
+ * eviction assertion below was flipped deliberately, as this file said it
+ * should be.
+ *
+ * The happy path (accepted once, refused after), TTL bounds and empty-ID
+ * fail-closed are covered in SecurityTest.
  */
 
 use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Security\is_replayed_assertion;
+use function WPVIP\SSO\Security\purge_expired_replay_records;
+use function WPVIP\SSO\Security\schedule_replay_purge;
+
+use const WPVIP\SSO\Security\REPLAY_PURGE_HOOK;
 
 class ReplayEvictionTest extends TestCase {
 
 	protected function setUp(): void {
 		$GLOBALS['__wp_site_transients'] = [];
+		$GLOBALS['__wp_option_rows']     = [];
+		$GLOBALS['__wp_expired_purges']  = [];
+		$GLOBALS['__wp_is_multisite']    = false;
+		$GLOBALS['__wp_current_blog']    = 1;
+		$GLOBALS['__wp_blog_stack']      = [];
+		$GLOBALS['__wp_cron']            = [];
 	}
 
 	protected function tearDown(): void {
-		$GLOBALS['__wp_site_transients'] = [];
+		$this->setUp();
 	}
 
-	public function test_eviction_inside_the_validity_window_reopens_the_replay_once(): void {
-		$id      = '_assertion-' . bin2hex( random_bytes( 6 ) );
-		$expires = time() + 300; // a typical few-minute window
+	private function id(): string {
+		return '_assertion-' . bin2hex( random_bytes( 6 ) );
+	}
 
-		// First use is accepted and recorded.
+	public function test_object_cache_eviction_no_longer_reopens_the_replay(): void {
+		$id      = $this->id();
+		$expires = time() + 300;
+
 		$this->assertFalse( is_replayed_assertion( $id, $expires ) );
-		// Immediate replay is refused - the record is present.
 		$this->assertTrue( is_replayed_assertion( $id, $expires ) );
 
-		// Object-cache eviction inside the window: the record is gone.
+		// Everything the object cache held is gone.
 		$GLOBALS['__wp_site_transients'] = [];
 
-		// Documented residual: with the record evicted, the same assertion is
-		// accepted again. If this ever becomes false (persistent store), that
-		// is a security improvement and this assertion should be updated to
-		// match, deliberately.
-		$this->assertFalse(
+		$this->assertTrue(
 			is_replayed_assertion( $id, $expires ),
-			'eviction reopens the replay window - the accepted, documented residual (R2)'
+			'the record is a database row now; losing the cache must not reopen the replay'
 		);
 	}
 
-	public function test_an_empty_assertion_id_still_fails_closed_regardless_of_cache_state(): void {
+	public function test_the_decision_is_the_insert_itself_not_an_earlier_read(): void {
+		// Another request inserted the claim row between this request's start
+		// and its insert (the race the old read-then-write lost). Only the
+		// insert's own result may decide.
+		$id = $this->id();
+		$GLOBALS['__wp_option_rows'][1][ '_transient_vip_sso_seen_' . md5( $id ) ] = [ 'value' => '1', 'autoload' => false ];
+
+		$this->assertTrue( is_replayed_assertion( $id, time() + 300 ) );
+	}
+
+	public function test_records_are_not_autoloaded(): void {
+		is_replayed_assertion( $this->id(), time() + 300 );
+
+		foreach ( $GLOBALS['__wp_option_rows'][1] as $name => $row ) {
+			$this->assertFalse( $row['autoload'], "$name must not ride along in alloptions" );
+		}
+		$this->assertCount( 2, $GLOBALS['__wp_option_rows'][1], 'a claim row and its timeout row' );
+	}
+
+	public function test_on_multisite_every_site_shares_the_main_sites_record(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$id                           = $this->id();
+
+		$GLOBALS['__wp_current_blog'] = 3;
+		$this->assertFalse( is_replayed_assertion( $id, time() + 300 ) );
+		$this->assertSame( 3, $GLOBALS['__wp_current_blog'], 'the current site is restored' );
+		$this->assertArrayNotHasKey( 3, $GLOBALS['__wp_option_rows'], 'nothing is written to the subsite' );
+		$this->assertArrayHasKey( '_transient_vip_sso_seen_' . md5( $id ), $GLOBALS['__wp_option_rows'][1] );
+
+		// The same response posted to another site of the network is a replay.
+		$GLOBALS['__wp_current_blog'] = 7;
+		$this->assertTrue( is_replayed_assertion( $id, time() + 300 ) );
+	}
+
+	public function test_records_from_the_previous_transient_store_are_still_honoured(): void {
+		$id = $this->id();
+		set_site_transient( 'vip_saml_seen_' . md5( $id ), 1, 300 );
+
+		$this->assertTrue( is_replayed_assertion( $id, time() + 300 ), 'an upgrade must not reopen a window' );
+	}
+
+	public function test_expired_records_are_purged_and_live_ones_kept(): void {
+		$old  = $this->id();
+		$live = $this->id();
+		is_replayed_assertion( $old, time() + 300 );
+		is_replayed_assertion( $live, time() + 300 );
+		$GLOBALS['__wp_option_rows'][1][ '_transient_timeout_vip_sso_seen_' . md5( $old ) ]['value'] = (string) ( time() - 1 );
+
+		purge_expired_replay_records();
+
+		$this->assertSame( [ true ], $GLOBALS['__wp_expired_purges'], 'forced to the database even with a persistent object cache' );
+		$this->assertArrayNotHasKey( '_transient_vip_sso_seen_' . md5( $old ), $GLOBALS['__wp_option_rows'][1] );
+		$this->assertArrayHasKey( '_transient_vip_sso_seen_' . md5( $live ), $GLOBALS['__wp_option_rows'][1] );
+	}
+
+	public function test_the_purge_is_scheduled_on_the_main_site_only(): void {
+		$GLOBALS['__wp_current_blog'] = 4;
+		schedule_replay_purge();
+		$this->assertArrayNotHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
+
+		$GLOBALS['__wp_current_blog'] = 1;
+		schedule_replay_purge();
+		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
+	}
+
+	public function test_an_empty_assertion_id_still_fails_closed(): void {
 		$this->assertTrue( is_replayed_assertion( '', time() + 300 ), 'no ID means fail closed, never a free pass' );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'and writes nothing' );
 	}
 }

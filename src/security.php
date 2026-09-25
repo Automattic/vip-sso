@@ -22,6 +22,15 @@ use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\setting;
 
+/** Replay-record key prefix (the rows are named _transient_<prefix><md5>). */
+const REPLAY_PREFIX = 'vip_sso_seen_';
+
+/** Site-transient prefix of the store this replaced; still read, never written. */
+const LEGACY_REPLAY_PREFIX = 'vip_saml_seen_';
+
+/** Cron hook that purges expired replay records. */
+const REPLAY_PURGE_HOOK = 'vip_sso_purge_replay_records';
+
 /**
  * Filter callback for `wpsimplesaml_force`. Upstream's UI (SSO Status =
  * "Force Redirect") arrives as the incoming value; an env var, when present,
@@ -163,10 +172,7 @@ function saml_auth() {
  * sign-in. Hooked on `wpsimplesaml_match_user` at priority 5, which upstream
  * applies only after processResponse() succeeded.
  *
- * Storage is a site transient (network-wide on multisite, since the network
- * is one SP). On VIP that is the object cache, so an eviction inside the
- * validity window reopens the replay window for that one assertion; against
- * a minutes-long window that is accepted, and noted in docs/SECURITY-REVIEW.md.
+ * Storage is a database row, claimed atomically; see is_replayed_assertion().
  *
  * @param \WP_User|null $user       User resolved by an earlier callback, passed through.
  * @param string        $email      Unused.
@@ -197,6 +203,29 @@ function reject_replayed_assertion( $user, $email = '', $attributes = [], $name_
  * its absence means something upstream changed and this check would be
  * silently blind.
  *
+ * The record must be claimed atomically and must not be evictable, or a
+ * captured response gets through anyway:
+ *
+ * - Atomic: several copies of one response posted at the same moment must
+ *   not all see "not yet recorded". A read-then-write (the site transient
+ *   this replaced) lets them; the load harness accepted 62 to 97 of 100
+ *   responses more than once (tests/load S5). add_option() inserts with
+ *   ON DUPLICATE KEY UPDATE on the options table's unique option_name, and
+ *   with a constant value a duplicate affects no row and returns false, so
+ *   exactly one concurrent caller gets true. The database arbitrates, not
+ *   PHP.
+ * - Durable: the row lives in the main site's options table (network-wide,
+ *   since the network is one SP), not in the object cache. On VIP a site
+ *   transient lives only in memcached, and eviction under memory pressure
+ *   reopened the replay window (S5: 0 of 50 records survived, 50 of 50 old
+ *   responses accepted).
+ *
+ * Rows are laid out as a database transient pair (`_transient_<key>` and
+ * `_transient_timeout_<key>`, autoload off) so core's own
+ * delete_expired_transients( true ) removes them once expired, from the
+ * hourly purge_expired_replay_records(). Kept for as long as the assertion
+ * is valid, at least a minute and at most a day.
+ *
  * @param string $id      Assertion ID from php-saml.
  * @param int    $expires Assertion NotOnOrAfter as a Unix timestamp, 0 if unknown.
  * @return bool True when the ID was already consumed (or unusable).
@@ -206,16 +235,76 @@ function is_replayed_assertion( $id, $expires ) {
 		return true;
 	}
 
-	$key = 'vip_saml_seen_' . md5( $id );
+	$hash = md5( $id );
 
-	if ( get_site_transient( $key ) ) {
+	// Written by the site-transient store before this one; honoured until
+	// they age out (a day at most), so an upgrade opens no window.
+	if ( get_site_transient( LEGACY_REPLAY_PREFIX . $hash ) ) {
 		return true;
 	}
 
+	$key = REPLAY_PREFIX . $hash;
 	$ttl = $expires > time() ? $expires - time() : 300;
-	set_site_transient( $key, 1, (int) min( max( $ttl, 60 ), DAY_IN_SECONDS ) );
+	$ttl = (int) min( max( $ttl, 60 ), DAY_IN_SECONDS );
 
-	return false;
+	// Expiry first: if the request dies after the claim, the row is still
+	// one delete_expired_transients() will find.
+	add_replay_row( '_transient_timeout_' . $key, (string) ( time() + $ttl ) );
+
+	return ! add_replay_row( '_transient_' . $key, '1' );
+}
+
+/**
+ * add_option() on the site that holds the replay records: the main site on
+ * multisite, so the whole network shares one record of each assertion.
+ *
+ * @param string $name  Option name.
+ * @param string $value Option value.
+ * @return bool True only when this call inserted the row.
+ */
+function add_replay_row( $name, $value ) {
+	// Not add_blog_option(): it cannot turn autoload off, and thousands of
+	// autoloaded rows would ride along in the main site's alloptions.
+	$switch = is_multisite() && get_current_blog_id() !== get_main_site_id();
+
+	if ( $switch ) {
+		switch_to_blog( get_main_site_id() );
+	}
+
+	$added = add_option( $name, $value, '', false );
+
+	if ( $switch ) {
+		restore_current_blog();
+	}
+
+	return $added;
+}
+
+/**
+ * Hourly cron: remove expired replay records. Core's
+ * delete_expired_transients() skips the database whenever a persistent
+ * object cache is in use; forcing it is the point, since these rows are in
+ * the database on every site. It also removes other expired database
+ * transients, which is what it is for.
+ */
+function purge_expired_replay_records() {
+	if ( function_exists( 'delete_expired_transients' ) ) {
+		delete_expired_transients( true );
+	}
+}
+
+/**
+ * Keep purge_expired_replay_records() scheduled, on the main site only (the
+ * records live there).
+ *
+ * @action init
+ */
+function schedule_replay_purge() {
+	if ( ! is_main_site() || wp_next_scheduled( REPLAY_PURGE_HOOK ) ) {
+		return;
+	}
+
+	wp_schedule_event( time() + HOUR_IN_SECONDS, 'hourly', REPLAY_PURGE_HOOK );
 }
 
 /**

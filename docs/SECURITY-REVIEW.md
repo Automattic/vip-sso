@@ -52,7 +52,14 @@ If a user was previously granted `superadmin` via an IdP group, and a later logi
 
 **Finding:** php-saml checks signature, audience, `Destination` and the `NotBefore`/`NotOnOrAfter` window, but keeps no record of assertions it has already accepted, and upstream adds none. A `SAMLResponse` captured in transit (or from a browser's history/devtools) and posted again to the exact ACS URL within the assertion's validity window (Keycloak's default is minutes) was accepted a second time and opened a second session. The e2e replay test had been passing only because it posted to `/sso/verify/` with a trailing slash, which php-saml refused on the `Destination` check; posted to the real ACS URL the replay succeeded.
 
-**Done, in code:** `Security\reject_replayed_assertion()` on `wpsimplesaml_match_user` at priority 5 (upstream applies that filter only after `processResponse()` succeeded, before any sign-in) records every accepted assertion ID in a site transient until its `NotOnOrAfter` and dies with 403 on a repeat. An empty assertion ID fails closed. Storage caveat: on VIP, transients live in the object cache; an eviction inside the validity window reopens the replay window for that single assertion. Accepted against a minutes-long window; a persistent store is the upgrade if that ever proves insufficient. The e2e test now posts to the captured ACS URL and asserts the plugin's own rejection reason.
+**Done, in code:** `Security\reject_replayed_assertion()` on `wpsimplesaml_match_user` at priority 5 (upstream applies that filter only after `processResponse()` succeeded, before any sign-in) records every accepted assertion ID until its `NotOnOrAfter` and dies with 403 on a repeat. An empty assertion ID fails closed.
+
+**Revised 2026-09-24 after load testing.** The first implementation stored the record in a site transient, which had two holes, both measured by the load harness (`tests/load`, scenario S5):
+
+- **Race:** it read and then wrote. When one response was posted 8 times at once, 62 to 97 of 100 responses were accepted more than once.
+- **Eviction:** on VIP a site transient lives only in memcached. Under memory pressure 0 of 50 records survived, and all 50 old responses were accepted again.
+
+The record is now claimed with `add_option()` in the main site's options table. The unique index on `option_name` means only the insert that created the row returns true, so concurrent copies can't all pass. The row is in the database, so no cache eviction can drop it. Expired records are removed hourly by core's `delete_expired_transients( true )`, and records from the old transient store are still honoured until they age out.
 
 ### 5. The platform exempts the whole site from forced 2FA once this plugin is configured
 
