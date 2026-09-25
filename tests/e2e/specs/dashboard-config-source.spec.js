@@ -108,9 +108,15 @@ test.describe( 'VIP Dashboard config source', () => {
 			expect( r.headers[ 'user-agent' ] ).toMatch( /^vip-sso\// );
 		}
 
+		// Two options: the IdP half read on every request, and the member
+		// index read only at sign-in (so ordinary requests never load it).
 		const snapshot = wp( CLI, `option get ${ SNAPSHOT } --format=json` );
+		const roles = wp( CLI, 'option get vip_simple_saml_dashboard_roles --format=json' );
 		expect( snapshot, 'the token is never stored' ).not.toContain( TOKEN );
-		expect( snapshot ).toContain( 'dash-member-user@example.test' ); // lower-cased index key
+		expect( roles, 'the token is never stored' ).not.toContain( TOKEN );
+		expect( roles ).toContain( 'dash-member-user@example.test' ); // lower-cased index key
+		expect( snapshot, 'no per-member data in the per-request option' ).not.toContain( 'dash-member-user@example.test' );
+		expect( snapshot ).toContain( '"roles_count":3' );
 
 		const status = wp( CLI, 'vip-sso status' );
 		expect( status ).toMatch( /config_present\s+yes/ );

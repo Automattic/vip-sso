@@ -276,6 +276,7 @@ if ( ! function_exists( 'remove_user_from_blog' ) ) {
 
 if ( ! function_exists( 'switch_to_blog' ) ) {
 	function switch_to_blog( $site_id ) {
+		$GLOBALS['__wp_switch_count'] = ( $GLOBALS['__wp_switch_count'] ?? 0 ) + 1;
 		$GLOBALS['__wp_blog_stack'][] = $GLOBALS['__wp_current_blog'];
 		$GLOBALS['__wp_current_blog'] = $site_id;
 	}
@@ -284,6 +285,12 @@ if ( ! function_exists( 'switch_to_blog' ) ) {
 if ( ! function_exists( 'restore_current_blog' ) ) {
 	function restore_current_blog() {
 		$GLOBALS['__wp_current_blog'] = array_pop( $GLOBALS['__wp_blog_stack'] );
+	}
+}
+
+if ( ! function_exists( 'get_userdata' ) ) {
+	function get_userdata( $user_id ) {
+		return get_user_by( 'ID', $user_id );
 	}
 }
 

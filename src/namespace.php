@@ -178,6 +178,13 @@ function bootstrap() {
 	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index' );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
+	// Network-wide roles: skip when unchanged, finish big networks on cron.
+	add_action( Users\FANOUT_HOOK, __NAMESPACE__ . '\\Users\\run_network_roles_job' );
+	add_action( 'wp_initialize_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
+	add_action( 'wp_delete_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
+	foreach ( [ 'set_user_role', 'add_user_role', 'remove_user_role', 'add_user_to_blog', 'remove_user_from_blog' ] as $role_change ) {
+		add_action( $role_change, __NAMESPACE__ . '\\Users\\invalidate_network_roles' );
+	}
 	add_action( 'plugins_loaded', function () {
 		remove_action( 'wpsimplesaml_user_created', 'HumanMade\\SimpleSaml\\map_user_roles', 10 );
 	}, 20 );
