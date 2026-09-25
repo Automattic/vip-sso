@@ -36,6 +36,18 @@ $GLOBALS['vipsso_probe'] = array(
 	'usermeta_scans'     => 0,
 );
 
+// Phase timestamps (ms since request start), to attribute per-request cost
+// to a stage of the WordPress load: plugin files, init hooks, the rest.
+foreach ( array( 'plugins_loaded', 'init', 'wp_loaded', 'wp' ) as $vipsso_load_phase ) {
+	add_action(
+		$vipsso_load_phase,
+		static function () use ( $vipsso_load_phase ) {
+			$GLOBALS['vipsso_probe']['phase'][ $vipsso_load_phase ] = round( ( microtime( true ) - $GLOBALS['vipsso_probe']['t0'] ) * 1000, 1 );
+		},
+		PHP_INT_MIN
+	);
+}
+
 add_filter(
 	'query',
 	static function ( $sql ) {
