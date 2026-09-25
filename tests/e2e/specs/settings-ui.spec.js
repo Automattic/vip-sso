@@ -25,7 +25,7 @@ test.describe( 'VIP SSO settings screen', () => {
 		const roleMapTable = page.locator( '#vip-sso-role-map' );
 		await expect( roleMapTable ).toBeVisible();
 		await expect( roleMapTable.locator( 'input, select' ).first() ).toBeDisabled();
-		await expect( page.locator( `text=Locked: managed by environment variable` ).first() ).toBeVisible();
+		await expect( page.locator( `text=Locked: managed by` ).first() ).toBeVisible();
 		await expect( page.locator( 'code', { hasText: 'VIP_SAML_ROLE_MAP' } ).first() ).toBeVisible();
 
 		// role_attribute has no env var set: editable. Locking is per-field.

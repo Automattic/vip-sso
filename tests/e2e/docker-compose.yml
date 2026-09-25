@@ -111,6 +111,7 @@ services:
       - wordpress_data_forced:/var/www/html
       - *plugin-volume
       - *mu-volume
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
     ports:
       - "8092:80"
 
