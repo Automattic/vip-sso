@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-09-25
+
+This release follows the first load test of VIP SSO (a VIP-shaped local stack, `tests/load/`: sign-in storms, 1M users, 5,000-site networks, a 45-minute soak). Every failure it found is fixed below, and every fix was re-measured under the load that found it.
+
+**Plugin version reported correctly (`vip-sso.php`, `bin/build.sh`)**
+
+The `VERSION` constant was still `0.1.0` in 0.2.0, so the Dashboard API User-Agent and the telemetry `plugin_version` reported 0.1.0. It now matches the release, and `bin/build.sh` refuses to build when the header and the constant disagree.
 
 **Back-channel logout finds the account by an indexed key (`src/security.php`, `src/class-cli.php`)**
 
