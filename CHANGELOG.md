@@ -12,7 +12,15 @@ On VIP no setting could be delivered from the VIP Dashboard. The platform reserv
 
 ## 0.3.0 - 2026-09-25
 
-This release follows the first load test of VIP SSO (a VIP-shaped local stack, `tests/load/`: sign-in storms, 1M users, 5,000-site networks, a 45-minute soak). Every failure it found is fixed below, and every fix was re-measured under the load that found it.
+This release follows the first load test of VIP SSO (a VIP-shaped local stack, `tests/load/`: sign-in storms, 1M users, 5,000-site networks, a 45-minute soak). Every failure it found is fixed below, and every fix was re-measured under the load that found it. It also carries five security fixes from a code-level review of everything since 0.2.0.
+
+**Security fixes from the pre-release review (`src/security.php`, `src/dashboard.php`, `src/abilities.php`)**
+
+- **Pre-auth XXE on SOAP single logout.** The SOAP logout endpoint parsed unauthenticated request bodies with entity substitution on (`LIBXML_NOENT`), before any signature check, so an external entity could read a local file and internal entities could expand without limit. Entity substitution is off on that parse and on the reply envelope; `LIBXML_NONET` stays. Legitimate SOAP logout is unchanged.
+- **Forged logout responses signed users out.** The redirect-binding logout endpoint refused unsigned LogoutRequests but not unsigned LogoutResponses, and a response also ends the session, so any link to `/sso/sls?SAMLResponse=<a Success response>` logged the visitor out (cross-site request forgery). Responses now need the same signature as requests.
+- **Forced SSO could be bypassed with application passwords or XML-RPC.** Forced SSO was enforced only on the interactive login form, so on a `VIP_SAML_FORCE` site an application password still authenticated to the REST API: for example, an offboarded user whose IdP access was revoked, or anyone avoiding IdP-enforced MFA. Application passwords and XML-RPC are now off while SSO is forced (the kill switch lifts it; the `vip_sso_allow_alt_auth_when_forced` filter is the deliberate opt-out). Sites without forced SSO are unchanged.
+- **The VIP Dashboard client followed redirects with its API token.** Requests carry `VIP_SAML_DASHBOARD_TOKEN`, an organization-scoped VIP Public API token, as a Bearer header, and WordPress re-sends headers to a redirect target, even on another origin. Redirects are now refused (`redirection => 0`) and reported as `api_redirected`, without echoing the token.
+- **The status ability showed network settings to subsite admins.** On a network install, `vip-sso/status` answered any user with `manage_options`, so a subsite-only administrator could read network-level SSO configuration they cannot manage. In network mode it now requires `manage_network_options`.
 
 **Plugin version reported correctly (`vip-sso.php`, `bin/build.sh`)**
 
