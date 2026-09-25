@@ -94,8 +94,20 @@ if SITE == "multi":
 status, headers, _ = post_acs(fresh)
 results["replay"] = not signed_in(headers)
 
-xml = base64.b64decode(spare).decode()
-tampered = base64.b64encode(xml.replace("user1@perf.test", "user2@perf.test").encode()).decode()
+def tamper(b64):
+    """Change the signed or encrypted content after the IdP produced it.
+    Plain assertions: swap the NameID. Encrypted ones hide the NameID, so
+    flip one character of the assertion's ciphertext (the last CipherValue;
+    the first is the wrapped key)."""
+    xml = base64.b64decode(b64).decode()
+    if "user1@perf.test" in xml:
+        return base64.b64encode(xml.replace("user1@perf.test", "user2@perf.test").encode()).decode()
+    start = xml.rindex("<xenc:CipherValue>") + len("<xenc:CipherValue>") + 40
+    flipped = "B" if xml[start] != "B" else "C"
+    return base64.b64encode((xml[:start] + flipped + xml[start + 1:]).encode()).decode()
+
+
+tampered = tamper(spare)
 status, headers, _ = post_acs(tampered)
 results["tampered"] = not signed_in(headers)
 
