@@ -39,6 +39,12 @@
  * The snapshot lives in an option, not a transient, deliberately: an expiring
  * cache would take SSO config down with it the first time a refresh failed.
  * It goes stale, loudly (see status()), but it never evaporates.
+ *
+ * It is stored as two options. SNAPSHOT_OPTION holds the IdP half, a few
+ * hundred bytes that config_source() reads on every request (it backs env()).
+ * ROLES_OPTION holds the per-member role index, about 74 bytes a member (0.37
+ * MB at the 5,000-member cap), read only at sign-in. One combined option made
+ * every request on a synced site unserialize the whole index (load test S7).
  */
 
 namespace WPVIP\SSO\Dashboard;
@@ -49,6 +55,7 @@ use function WPVIP\SSO\env_json;
 use function WPVIP\SSO\normalize_pem;
 
 const SNAPSHOT_OPTION = 'vip_simple_saml_dashboard_snapshot';
+const ROLES_OPTION    = 'vip_simple_saml_dashboard_roles';
 const CRON_HOOK       = 'vip_simple_saml_dashboard_sync';
 const DEFAULT_API_URL = 'https://api.wpvip.com/graphql';
 const USER_PAGE_SIZE  = 100;
@@ -293,8 +300,7 @@ function wp_roles_for_email( $email ) {
 		return [];
 	}
 
-	$snapshot = snapshot();
-	$assigned = $snapshot['roles'][ $email ] ?? [];
+	$assigned = roles_index()[ $email ] ?? [];
 
 	if ( empty( $assigned ) || ! is_array( $assigned ) ) {
 		return [];
@@ -349,25 +355,70 @@ function default_role_map() {
  * @return array
  */
 function snapshot() {
-	$raw = is_network_mode()
-		? get_site_option( SNAPSHOT_OPTION, [] )
-		: get_option( SNAPSHOT_OPTION, [] );
+	$raw = read_option( SNAPSHOT_OPTION );
 
 	return is_array( $raw ) ? $raw : [];
 }
 
 /**
- * Persist a snapshot.
+ * The per-member role index (lowercased email => VIP role IDs), or an empty
+ * array. Read at sign-in only. A snapshot written before the index moved to
+ * its own option still carries it under 'roles' until the next sync.
+ *
+ * @return array
+ */
+function roles_index() {
+	$index = read_option( ROLES_OPTION );
+
+	if ( is_array( $index ) ) {
+		return $index;
+	}
+
+	$legacy = snapshot()['roles'] ?? [];
+
+	return is_array( $legacy ) ? $legacy : [];
+}
+
+/**
+ * Persist a snapshot. A 'roles' index in the payload is split off into its
+ * own option and replaced by 'roles_count' (see the file header).
  *
  * @param array $snapshot Snapshot payload.
  */
 function store_snapshot( array $snapshot ) {
+	if ( array_key_exists( 'roles', $snapshot ) ) {
+		$roles                   = is_array( $snapshot['roles'] ) ? $snapshot['roles'] : [];
+		$snapshot['roles_count'] = count( $roles );
+		unset( $snapshot['roles'] );
+		write_option( ROLES_OPTION, $roles );
+	}
+
+	write_option( SNAPSHOT_OPTION, $snapshot );
+}
+
+/**
+ * get_option(), or get_site_option() in network mode.
+ *
+ * @param string $name Option name.
+ * @return mixed|null Null when absent.
+ */
+function read_option( $name ) {
+	return is_network_mode() ? get_site_option( $name, null ) : get_option( $name, null );
+}
+
+/**
+ * update_option() with autoload off, or update_site_option() in network mode.
+ *
+ * @param string $name  Option name.
+ * @param mixed  $value Value.
+ */
+function write_option( $name, $value ) {
 	if ( is_network_mode() ) {
-		update_site_option( SNAPSHOT_OPTION, $snapshot );
+		update_site_option( $name, $value );
 		return;
 	}
 
-	update_option( SNAPSHOT_OPTION, $snapshot, false );
+	update_option( $name, $value, false );
 }
 
 /**
@@ -771,7 +822,7 @@ function status() {
 		'idp_name'        => (string) ( $snapshot['idp']['idp_name'] ?? '' ),
 		'idp_entity_id'   => (string) ( $snapshot['idp']['idp_entity_id'] ?? '' ),
 		'enforce_sso'     => ! empty( $snapshot['idp']['force'] ),
-		'users_indexed'   => count( (array) ( $snapshot['roles'] ?? [] ) ),
+		'users_indexed'   => (int) ( $snapshot['roles_count'] ?? count( (array) ( $snapshot['roles'] ?? [] ) ) ),
 		'roles_truncated' => ! empty( $snapshot['roles_truncated'] ),
 		'last_sync'       => $fetched ? gmdate( 'c', $fetched ) : '',
 		'age_seconds'     => $fetched ? time() - $fetched : null,
