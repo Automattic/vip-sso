@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**Replay protection: atomic and durable (`src/security.php`), security fix**
+
+Accepted assertion IDs were recorded in a site transient: a read, then a write. Load testing (`tests/load`, S5) found two ways through it:
+
+- **Concurrent copies:** the same sign-in response posted 8 times at once was accepted more than once for 62 to 97 of 100 responses, because every copy read "not seen" before any wrote.
+- **Eviction:** on VIP a site transient lives only in memcached. Under memory pressure the records were evicted (0 of 50 survived) and all 50 old responses were accepted again.
+
+The record is now an options-table row on the main site, claimed with `add_option()`, whose insert is decided by the unique index on `option_name`. Exactly one copy wins, and no cache eviction can remove the record. Rows are autoload off, kept until the assertion's `NotOnOrAfter` (at least a minute, at most a day), and removed hourly by core's `delete_expired_transients( true )` (cron hook `vip_sso_purge_replay_records`). Records from the old transient store are still honoured until they age out, so upgrading opens no window.
+
 **VIP Support access under forced SSO (`src/support.php`, `src/admin.php`)**
 
 Forced SSO sent every `wp-login.php` request to the customer's IdP, which locked VIP Support out: support accounts are created by the platform (`wp vipsupport create-user`, the vip-support mu-plugin) and sign in with a password through the Automattic proxy, and the IdP has never heard of them. A new **VIP Support access** checkbox on the settings screen (default on; `VIP_SAML_ALLOW_VIP_SUPPORT` overrides it) lets exactly that path through:

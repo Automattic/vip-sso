@@ -30,6 +30,7 @@ class SecurityTest extends TestCase {
 		unset( $_ENV['VIP_SAML_KILL_SWITCH'] );
 		$GLOBALS['__wp_current_user_id'] = 0;
 		$GLOBALS['__wp_site_transients'] = [];
+		$GLOBALS['__wp_option_rows']     = [];
 		$GLOBALS['__saml_instance']      = false;
 		$GLOBALS['__wp_session_token']   = '';
 		$GLOBALS['__wp_sessions']        = [];
@@ -153,18 +154,22 @@ class SecurityTest extends TestCase {
 	}
 
 	public function test_the_record_lives_as_long_as_the_assertion_is_valid(): void {
+		$ttl = static function ( $id ) {
+			$row = $GLOBALS['__wp_option_rows'][1][ '_transient_timeout_vip_sso_seen_' . md5( $id ) ];
+			return (int) $row['value'] - time();
+		};
+
 		is_replayed_assertion( '_abc123', time() + 900 );
-		$row = $GLOBALS['__wp_site_transients'][ 'vip_saml_seen_' . md5( '_abc123' ) ];
-		$this->assertEqualsWithDelta( 900, $row['ttl'], 2 );
+		$this->assertEqualsWithDelta( 900, $ttl( '_abc123' ), 2 );
 
 		is_replayed_assertion( '_past', time() - 10 );
-		$this->assertSame( 300, $GLOBALS['__wp_site_transients'][ 'vip_saml_seen_' . md5( '_past' ) ]['ttl'], 'unknown/past window falls back to 5 minutes' );
+		$this->assertEqualsWithDelta( 300, $ttl( '_past' ), 1, 'unknown/past window falls back to 5 minutes' );
 
 		is_replayed_assertion( '_short', time() + 5 );
-		$this->assertSame( 60, $GLOBALS['__wp_site_transients'][ 'vip_saml_seen_' . md5( '_short' ) ]['ttl'], 'never shorter than a minute' );
+		$this->assertEqualsWithDelta( 60, $ttl( '_short' ), 1, 'never shorter than a minute' );
 
 		is_replayed_assertion( '_long', time() + 10 * DAY_IN_SECONDS );
-		$this->assertSame( DAY_IN_SECONDS, $GLOBALS['__wp_site_transients'][ 'vip_saml_seen_' . md5( '_long' ) ]['ttl'], 'capped at a day' );
+		$this->assertEqualsWithDelta( DAY_IN_SECONDS, $ttl( '_long' ), 1, 'capped at a day' );
 	}
 
 	public function test_an_empty_assertion_id_fails_closed(): void {

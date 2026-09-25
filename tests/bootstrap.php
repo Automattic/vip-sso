@@ -386,6 +386,48 @@ if ( ! function_exists( 'get_site_transient' ) ) {
 	}
 }
 
+// Options-table rows written with add_option(), per blog, as the database
+// holds them. add_option() mirrors core's contract under the unique index on
+// option_name: true only for the call that inserted the row.
+$GLOBALS['__wp_option_rows']      = [];
+$GLOBALS['__wp_expired_purges']   = [];
+
+if ( ! function_exists( 'add_option' ) ) {
+	function add_option( $name, $value = '', $deprecated = '', $autoload = null ) {
+		$blog = $GLOBALS['__wp_current_blog'];
+		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
+			return false;
+		}
+		$GLOBALS['__wp_option_rows'][ $blog ][ $name ] = [ 'value' => $value, 'autoload' => $autoload ];
+		return true;
+	}
+}
+
+if ( ! function_exists( 'get_current_blog_id' ) ) {
+	function get_current_blog_id() {
+		return (int) $GLOBALS['__wp_current_blog'];
+	}
+}
+
+if ( ! function_exists( 'is_main_site' ) ) {
+	function is_main_site( $site_id = null ) {
+		return 1 === (int) ( $site_id ?? $GLOBALS['__wp_current_blog'] );
+	}
+}
+
+if ( ! function_exists( 'delete_expired_transients' ) ) {
+	/** Core's DB sweep: removes _transient_ pairs whose timeout has passed. */
+	function delete_expired_transients( $force_db = false ) {
+		$GLOBALS['__wp_expired_purges'][] = $force_db;
+		$blog = $GLOBALS['__wp_current_blog'];
+		foreach ( $GLOBALS['__wp_option_rows'][ $blog ] ?? [] as $name => $row ) {
+			if ( 0 === strpos( $name, '_transient_timeout_' ) && (int) $row['value'] < time() ) {
+				unset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ], $GLOBALS['__wp_option_rows'][ $blog ][ '_transient_' . substr( $name, 19 ) ] );
+			}
+		}
+	}
+}
+
 if ( ! function_exists( 'set_site_transient' ) ) {
 	function set_site_transient( $key, $value, $expiration = 0 ) {
 		$GLOBALS['__wp_site_transients'][ $key ] = [ 'value' => $value, 'expires' => $expiration ? time() + $expiration : 0, 'ttl' => $expiration ];

@@ -151,6 +151,8 @@ function bootstrap() {
 	// Replay protection first (priority 5): a consumed assertion must be
 	// refused before roles are touched or a user is matched/created.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\reject_replayed_assertion', 5, 4 );
+	add_action( Security\REPLAY_PURGE_HOOK, __NAMESPACE__ . '\\Security\\purge_expired_replay_records' );
+	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_replay_purge' );
 	// Platform 2FA: VIP exempts the whole site from forced two-factor when
 	// upstream has a config; narrow that to sessions that came through SAML.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\note_saml_authentication', 1 );
