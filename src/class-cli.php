@@ -120,4 +120,26 @@ class CLI {
 			! empty( $result['roles_truncated'] ) ? ' Membership was truncated at the page cap.' : ''
 		) );
 	}
+
+	/**
+	 * Give every user indexed for back-channel logout before the indexed
+	 * NameID key existed that key, now instead of in the background. Safe to
+	 * run while the background migration runs; resumes where it stopped.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso index-name-ids
+	 *
+	 * @subcommand index-name-ids
+	 */
+	public function index_name_ids() {
+		$start = microtime( true );
+
+		while ( ! Security\migrate_name_id_index( 30.0 ) ) {
+			$state = get_site_option( Security\NAME_ID_INDEX_OPTION, [] );
+			WP_CLI::log( sprintf( 'Indexed through user ID %d...', (int) ( $state['cursor'] ?? 0 ) ) );
+		}
+
+		WP_CLI::success( sprintf( 'NameID index complete in %.1f s.', microtime( true ) - $start ) );
+	}
 }

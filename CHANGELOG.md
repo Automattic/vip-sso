@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Back-channel logout finds the account by an indexed key (`src/security.php`, `src/class-cli.php`)**
+
+A SOAP logout looks the account up by its NameID. That lookup matched `_vip_saml_name_id_hash` by value, and core doesn't index `usermeta.meta_value`, so every logout read the row of every user who had ever signed in: 0.92 s per logout at 1M users, and a collapse at 5 logouts a second (load test S4). Each sign-in now also writes the hash as the meta key of its own row (`_vip_saml_nid_<sha256>`), which core's `meta_key` index finds directly. A changed NameID removes the user's old key.
+
+- **Users who signed in before this version** get the key from a background migration: a cron step every minute, 20 s each, walking user IDs in blocks of 1,000. `wp vip-sso index-name-ids` runs it to the end now. Until it finishes, the old by-value lookup stays as a fallback, so no logout is missed.
+- **After the migration** the by-value lookup never runs again, including for NameIDs that match nobody.
+
 **Network-wide roles on large multisite networks (`src/users.php`)**
 
 With role mapping on a multisite, every sign-in set the mapped role on every site of the network, inside the sign-in request. Load testing (`tests/load`, S3) measured it:
