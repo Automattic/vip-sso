@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# mysql client inside the load stack's DB container (root). Extra args pass through.
+set -euo pipefail
+cd "$(dirname "$0")/../stack"
+exec docker compose exec -T mysql mysql -uroot -proot --local-infile=1 wordpress "$@" 2> >(grep -v "Using a password" >&2)

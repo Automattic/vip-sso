@@ -1,0 +1,139 @@
+# VIP-shaped, resource-limited stack for VIP SSO load tests. Adapted from the
+# VIP DAM 1M load harness so the two sets of numbers are comparable (same
+# PHP-FPM pool, same MySQL cap, same VIP object-cache drop-in).
+#
+# Two WordPress installs share one database under different table prefixes
+# and are selected by Host header (see wp/wp-config.php):
+#   sso-single.test  single site      (prefix wps_)
+#   sso-multi.test   subdirectory multisite (prefix wpm_)
+# Both run forced SSO against the harness's own test IdP (minter/).
+#
+# Everything shares one laptop VM (and k6 shares the host), so results are
+# RELATIVE, not VIP capacity figures.
+name: vipsso-load
+
+x-php: &php
+  build:
+    context: ./php
+  image: vipsso-load-php:8.2
+  environment:
+    FPM_MAX_CHILDREN: ${FPM_MAX_CHILDREN:-24}
+    LOAD_OBJECT_CACHE: ${LOAD_OBJECT_CACHE:-1}
+    LOAD_PROBE: ${LOAD_PROBE:-1}
+    LOAD_ROLE_SOURCE: ${LOAD_ROLE_SOURCE:-idp}
+    LOAD_CRYPTO: ${LOAD_CRYPTO:-0}
+  volumes:
+    - wp_core:/var/www/html
+    - probe_logs:/var/log/probe
+    - fpm_slow:/var/log/fpm-slow
+    - ./wp/wp-config.php:/var/www/wp-config.php:ro
+    - ./.vip-mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+    - ./client-mu-plugins:/var/www/html/wp-content/client-mu-plugins:ro
+    - ${PLUGIN_DIR:-../../../}:/var/www/html/wp-content/plugins/vip-sso:ro
+    - ../.keys:/keys:ro
+    - ../.pools:/pools
+    - ../seed:/seed
+    - ../minter:/minter:ro
+  depends_on:
+    mysql:
+      condition: service_healthy
+    memcached:
+      condition: service_started
+    wpinit:
+      condition: service_completed_successfully
+
+services:
+  # One-shot: populate the core volume from the image's WordPress copy and
+  # install the object-cache shim (which loads VIP's drop-in only while
+  # LOAD_OBJECT_CACHE=1). Idempotent.
+  wpinit:
+    image: vipsso-load-php:8.2
+    pull_policy: never
+    user: root
+    command:
+      - sh
+      - -c
+      - |
+        [ -f /var/www/html/wp-settings.php ] || cp -a /usr/src/wordpress/. /var/www/html/
+        cp /stack/wp/object-cache.php /var/www/html/wp-content/object-cache.php
+        mkdir -p /var/log/probe && chown -R www-data:www-data /var/log/probe
+        grep -o "wp_version = '[^']*'" /var/www/html/wp-includes/version.php
+    volumes:
+      - wp_core:/var/www/html
+      - probe_logs:/var/log/probe
+      - ./wp:/stack/wp:ro
+
+  mysql:
+    image: mysql:8.0
+    command: ["--defaults-extra-file=/etc/mysql/conf.d/load.cnf"]
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wordpress
+      MYSQL_PASSWORD: wordpress
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - mysql_slow:/var/lib/mysql-slow
+      - ./mysql/my.cnf:/etc/mysql/conf.d/load.cnf:ro
+      - ../seed:/seed
+    cpus: ${MYSQL_CPUS:-2}
+    mem_limit: ${MYSQL_MEM:-4g}
+    ports:
+      - "127.0.0.1:33406:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-uroot", "-proot", "--silent"]
+      interval: 3s
+      retries: 60
+
+  memcached:
+    image: memcached:1.6-alpine
+    # 1 MB item limit (-I default) on purpose: VIP's memcached has it too,
+    # and H4 (the Dashboard snapshot) is about crossing it.
+    command: ["memcached", "-m", "${MEMCACHED_MB:-256}", "-c", "4096", "-t", "4"]
+    cpus: 0.5
+    mem_limit: 1g
+    ports:
+      - "127.0.0.1:11411:11211"
+
+  php:
+    <<: *php
+    cap_add: [SYS_PTRACE]
+    cpus: ${PHP_CPUS:-4}
+    mem_limit: ${PHP_MEM:-4g}
+
+  nginx:
+    image: nginx:1.27-alpine
+    depends_on:
+      php:
+        condition: service_started
+    volumes:
+      - wp_core:/var/www/html:ro
+      - ${PLUGIN_DIR:-../../../}:/var/www/html/wp-content/plugins/vip-sso:ro
+      - ./.vip-mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - nginx_logs:/var/log/nginx
+    cpus: 1
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:8580:80"
+      - "127.0.0.1:8581:8081"
+
+  # Stand-in for the VIP Public API (GraphQL) for S6. Serves an organization
+  # of LOAD_DASHBOARD_USERS members, paged like the real API.
+  dashboard-mock:
+    image: php:8.2-cli-alpine
+    command: ["php", "-S", "0.0.0.0:8080", "/mock/dashboard-mock.php"]
+    environment:
+      LOAD_DASHBOARD_USERS: ${LOAD_DASHBOARD_USERS:-500}
+    volumes:
+      - ../seed/dashboard-mock.php:/mock/dashboard-mock.php:ro
+      - ../.keys:/keys:ro
+    cpus: 0.5
+
+volumes:
+  mysql_data:
+  mysql_slow:
+  wp_core:
+  probe_logs:
+  fpm_slow:
+  nginx_logs:

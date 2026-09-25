@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# docker compose for the load stack, from anywhere.
+set -euo pipefail
+cd "$(dirname "$0")/../stack"
+exec docker compose "$@"

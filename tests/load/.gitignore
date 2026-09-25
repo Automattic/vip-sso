@@ -1,0 +1,5 @@
+.keys/
+.pools/
+results/*
+!results/.gitkeep
+seed/out/
