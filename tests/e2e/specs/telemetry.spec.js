@@ -2,6 +2,10 @@
 const { test, expect } = require( '@playwright/test' );
 const { loginViaKeycloak, wp, sh } = require( './helpers' );
 
+// The version the plugin reports is its VERSION constant; read it rather than
+// hard-code it (a hard-coded '0.1.0' here hid that the constant was stale).
+const PLUGIN_VERSION = require( 'fs' ).readFileSync( require( 'path' ).join( __dirname, '../../../vip-sso.php' ), 'utf8' ).match( /^const VERSION\s*=\s*'([^']+)'/m )[ 1 ];
+
 const BASE = 'http://localhost:8090';
 const LOG = '/var/www/html/wp-content/telemetry-e2e.log';
 const USER = 'telemetry-user';
@@ -34,12 +38,12 @@ test( 'a first SSO login sends user_provisioned and login to Tracks, valid and P
 	// Tracks encodes every property as a string on the wire, so booleans
 	// arrive as 'true'/'false'.
 	const login = events.find( ( e ) => e._en === 'vip_simple_saml_login' );
-	expect( login ).toMatchObject( { plugin_version: '0.1.0', forced_sso: 'false', kill_switch: 'false' } );
+	expect( login ).toMatchObject( { plugin_version: PLUGIN_VERSION, forced_sso: 'false', kill_switch: 'false' } );
 	expect( login._ut, 'the platform derived a user identity type' ).toBeTruthy();
 	expect( login._ui, 'and an anonymized user id' ).toBeTruthy();
 
 	const provisioned = events.find( ( e ) => e._en === 'vip_simple_saml_user_provisioned' );
-	expect( provisioned ).toMatchObject( { plugin_version: '0.1.0', multisite: 'false' } );
+	expect( provisioned ).toMatchObject( { plugin_version: PLUGIN_VERSION, multisite: 'false' } );
 
 	expect( raw, 'no email, username, or SAML attribute leaks into telemetry' ).not.toContain( 'example.test' );
 	expect( raw ).not.toContain( USER );
