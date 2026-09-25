@@ -384,6 +384,17 @@ if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
 	define( 'MINUTE_IN_SECONDS', 60 );
 }
 
+// VIP Dashboard environment variables as the platform exposes them to PHP
+// (Environment::get_var(), constants named VIP_ENV_VAR_<NAME>), settable per
+// test through $GLOBALS['__vip_env'].
+$GLOBALS['__vip_env'] = [];
+
+if ( ! function_exists( 'vip_get_env_var' ) ) {
+	function vip_get_env_var( $key, $default_value = '' ) {
+		return array_key_exists( $key, $GLOBALS['__vip_env'] ) ? $GLOBALS['__vip_env'][ $key ] : $default_value;
+	}
+}
+
 if ( ! function_exists( 'get_users' ) ) {
 	/**
 	 * Only what find_user_by_name_id() needs: an exact meta_key/meta_value

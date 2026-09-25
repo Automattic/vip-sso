@@ -8,7 +8,7 @@ Every setting of VIP SSO, the Security Assertion Markup Language (SAML) single s
 
 ## Limitations
 
-- VIP SSO reads the `VIP_SAML_*` names from PHP constants and from server environment variables (`getenv()`). It does not read [VIP Dashboard environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/) directly. Those are read with `vip_get_env_var()`, and their `VIP_` prefix is reserved, so they must be connected to constants in `vip-config.php`. Read more in the section on setting values from VIP Dashboard environment variables.
+- Every setting has two names: the `VIP_SAML_*` name for PHP constants, and a `WPVIP_SSO_*` name for [VIP Dashboard environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/). The Dashboard name swaps the prefix, so `VIP_SAML_FORCE` is `WPVIP_SSO_FORCE`. VIP reserves the `VIP_` prefix for environment variables, so the `VIP_SAML_*` names cannot be created there.
 - Constants are defined once per request and cannot be changed from WP Admin. A pinned value can be changed only by changing the code or environment that sets it.
 - An empty value (`''` or `null`) counts as not set, and the next source in the order is used.
 - A JSON value that is not valid JSON is ignored, and VIP SSO writes `vip-sso: <NAME> is not valid JSON, ignoring.` to the PHP error log.
@@ -20,7 +20,7 @@ For each setting, VIP SSO uses the first source that has a value, in this order:
 1. **Kill switch**: When `VIP_SAML_KILL_SWITCH` is on, SSO is off, whatever any other source says.
 2. **`VIP_SSO_CONFIG` array**: The matching key in the `VIP_SSO_CONFIG` constant.
 3. **Individual constant**: A `VIP_SAML_*` PHP constant, usually defined in `vip-config/vip-config.php`.
-4. **Server environment variable**: A server environment variable with the `VIP_SAML_*` name. This applies to hosting outside the VIP Platform and to local development. VIP Dashboard environment variables are not in this layer.
+4. **Environment variable**: A VIP Dashboard environment variable with the `WPVIP_SSO_*` name, read with `vip_get_env_var()`. Outside the VIP Platform and in local development, a server environment variable with the `WPVIP_SSO_*` name, or with the `VIP_SAML_*` name.
 5. **VIP Dashboard sync**: When [VIP Dashboard sync](vip-dashboard-sync.md) has run, the identity provider (IdP) entity ID, sign-in URL, certificate, second certificate, and forced SSO, from the stored snapshot. The sync supplies forced SSO only when the organization enforces SSO. It never supplies the kill switch or the SP private key.
 6. **Settings screen**: The **SSO Configuration** and **VIP SSO** sections. Read more in [VIP SSO settings](settings.md).
 7. **Default**: The default listed in the tables below.
@@ -63,7 +63,7 @@ Settings from sources 2 to 5 are listed in the **Environment overrides** row of 
 
 | Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |
 |---|---|---|---|---|
-| `VIP_SAML_KILL_SWITCH` | Not available | Boolean | `false` | Turns off all SSO behavior. Read only from a PHP constant or a server environment variable. Read more about the [kill switch](kill-switch.md). |
+| `VIP_SAML_KILL_SWITCH` | Not available | Boolean | `false` | Turns off all SSO behavior. Read only from a PHP constant or an environment variable (`WPVIP_SSO_KILL_SWITCH`). Read more about the [kill switch](kill-switch.md). |
 | `VIP_SAML_FORCE` | `force` | Boolean | **SSO Status** field | `true` forces SSO and `false` prevents it, whatever **SSO Status** says. Read more in [Force SSO](force-sso.md). |
 | `VIP_SAML_HIDE_LOGIN_LINK` | `hide_login_link` | Boolean | **Login screen** field, which defaults to unchecked | Hide the SSO button on the WordPress login screen. |
 | `VIP_SAML_ALLOW_VIP_SUPPORT` | `allow_vip_support` | Boolean | **VIP Support access** field, which defaults to checked | `false` stops VIP Support from signing in while SSO is forced. Read more in [Force SSO](force-sso.md#vip-support-access). |
@@ -115,26 +115,18 @@ Examples on this page add lines to the existing `vip-config.php` file, so they d
 
 ## Set values from VIP Dashboard environment variables
 
-Secrets, such as `VIP_SAML_SP_KEY` and `VIP_SAML_DASHBOARD_TOKEN`, and values that must change without a code deployment, such as the kill switch, belong in [environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/). VIP Dashboard environment variables cannot use the reserved `VIP_` prefix, so give each one a different name and connect it to its constant in `vip-config.php`.
+Secrets, such as the SP private key and the VIP Dashboard API token, and values that must change without a code deployment, such as the kill switch, belong in [environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/). Set each one under its `WPVIP_SSO_*` name. No code is needed.
 
-vip-config/vip-config.php
+For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` value `production` are used in the VIP-CLI command examples below.
 
-```php
-$my_sso_env_vars = [
-	'SSO_KILL_SWITCH'     => 'VIP_SAML_KILL_SWITCH',
-	'SSO_SP_CERT'         => 'VIP_SAML_SP_CERT',
-	'SSO_SP_KEY'          => 'VIP_SAML_SP_KEY',
-	'SSO_DASHBOARD_TOKEN' => 'VIP_SAML_DASHBOARD_TOKEN',
-];
-
-foreach ( $my_sso_env_vars as $my_env_var => $my_constant ) {
-	$my_value = function_exists( 'vip_get_env_var' ) ? (string) vip_get_env_var( $my_env_var, '' ) : '';
-
-	if ( '' !== $my_value && ! defined( $my_constant ) ) {
-		define( $my_constant, $my_value );
-	}
-}
 ```
+vip @example-app.production config envvar set WPVIP_SSO_SP_KEY --from-file=sp.key
+vip @example-app.production config envvar set WPVIP_SSO_DASHBOARD_TOKEN
+```
+
+- A constant with the `VIP_SAML_*` name, or a `VIP_SSO_CONFIG` key, takes precedence over the environment variable.
+- The settings screen shows which source locked each field, including the environment variable name.
+- VIP SSO 0.3.0 and earlier did not read VIP Dashboard environment variables. A `vip-config.php` block that reads a custom variable and defines the `VIP_SAML_*` constant keeps working, and can be replaced by the `WPVIP_SSO_*` names after upgrading.
 
 An environment variable value is limited to 4096 bytes, and all of an environment's variables together to 16384 bytes. A PEM value can be stored on one line with `\n` in place of each newline, or set from a file with `vip config envvar set <VARIABLE_NAME> --from-file=<file>`.
 

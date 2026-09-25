@@ -60,7 +60,7 @@ After recovery:
 3. Test an SSO sign-in in a private browser window with **Display log-in link** before forcing SSO again, or turning off the kill switch.
 
 > **Caution**
-> While the kill switch is on or SSO is optional, the WordPress login form is open. Keep the recovery window short, and remove the `VIP_SAML_KILL_SWITCH` constant or environment variable when SSO works again.
+> While the kill switch is on or SSO is optional, the WordPress login form is open. Keep the recovery window short, and remove the `VIP_SAML_KILL_SWITCH` constant or the `WPVIP_SSO_KILL_SWITCH` environment variable when SSO works again.
 
 ## /sso/metadata/ returns a 404 error
 

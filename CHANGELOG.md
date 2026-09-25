@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**Settings can be set from VIP Dashboard environment variables (`src/namespace.php`, `src/admin.php`)**
+
+On VIP no setting could be delivered from the VIP Dashboard. The platform reserves the `VIP_` prefix, so no `VIP_SAML_*` name could be created as an environment variable, and VIP SSO read environment variables with `getenv()`, which never sees Dashboard variables. That included the kill switch, which is meant to be flippable without a deployment.
+
+- **Every setting now also has a `WPVIP_SSO_*` name** (`VIP_SAML_KILL_SWITCH` becomes `WPVIP_SSO_KILL_SWITCH`), read with `vip_get_env_var()` on VIP and `getenv()` elsewhere.
+- **Nothing existing changes.** The `VIP_SAML_*` constants and `VIP_SSO_CONFIG` are unchanged and take precedence. A server environment variable under the old `VIP_SAML_*` name still works.
+- **The settings screen names the source.** It shows which source locked each field (the constant, the `VIP_SSO_CONFIG` key, or the environment variable), and so does the kill switch notice.
+
 ## 0.3.0 - 2026-09-25
 
 This release follows the first load test of VIP SSO (a VIP-shaped local stack, `tests/load/`: sign-in storms, 1M users, 5,000-site networks, a 45-minute soak). Every failure it found is fixed below, and every fix was re-measured under the load that found it.

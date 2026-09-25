@@ -179,7 +179,11 @@ function kill_switch_notice() {
 	printf(
 		'<div class="notice notice-error"><p><strong>%s</strong> %s</p></div>',
 		esc_html__( 'VIP SSO kill switch is ON.', 'vip-sso' ),
-		esc_html__( 'All SAML SSO behavior is disabled and local login is active. Managed via the VIP_SAML_KILL_SWITCH environment variable.', 'vip-sso' )
+		sprintf(
+			/* translators: %s: the constant or environment variable that turned the kill switch on */
+			esc_html__( 'All SAML SSO behavior is disabled and local login is active. Managed by %s.', 'vip-sso' ),
+			'<code>' . esc_html( \WPVIP\SSO\env_source( 'VIP_SAML_KILL_SWITCH' ) ?? 'VIP_SAML_KILL_SWITCH' ) . '</code>'
+		)
 	);
 }
 
@@ -239,8 +243,10 @@ function locked_note( $env_name, $id = '' ) {
 	printf(
 		'<p class="description"%s>%s <code>%s</code></p>',
 		$id ? ' id="' . esc_attr( $id ) . '"' : '',
-		esc_html__( 'Locked: managed by environment variable', 'vip-sso' ),
-		esc_html( $env_name )
+		esc_html__( 'Locked: managed by', 'vip-sso' ),
+		// The source that actually supplied it: VIP_SSO_CONFIG, the constant,
+		// or the WPVIP_SSO_* environment variable (VIP Dashboard).
+		esc_html( \WPVIP\SSO\env_source( $env_name ) ?? $env_name )
 	);
 }
 
@@ -709,7 +715,9 @@ function field_env_status() {
 			'<p>%s</p><ul style="list-style:disc;margin-left:1.5em">%s</ul>',
 			esc_html__( 'These values are managed in code or the VIP Dashboard and cannot be changed here:', 'vip-sso' ),
 			implode( '', array_map( function ( $name ) {
-				return '<li><code>' . esc_html( $name ) . '</code></li>';
+				$source = \WPVIP\SSO\env_source( $name );
+				$label  = ( $source && $source !== $name ) ? $name . ' (' . $source . ')' : $name;
+				return '<li><code>' . esc_html( $label ) . '</code></li>';
 			}, $overrides ) )
 		);
 	} else {

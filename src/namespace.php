@@ -257,6 +257,12 @@ function env( $name, $default = null ) {
 		return constant( $name );
 	}
 
+	$from_env_var = dashboard_env_var( $name );
+
+	if ( null !== $from_env_var ) {
+		return $from_env_var;
+	}
+
 	$value = getenv( $name );
 
 	if ( false === $value && isset( $_ENV[ $name ] ) ) {
@@ -293,6 +299,79 @@ function env( $name, $default = null ) {
 	}
 
 	return $default;
+}
+
+/**
+ * The environment variable name for a VIP_SAML_* setting: WPVIP_SSO_<rest>.
+ *
+ * VIP reserves the WPCOM_, VIP_ and IS_VIP_ prefixes, so no VIP_SAML_* name
+ * can be created as a VIP Dashboard environment variable. Every setting
+ * therefore also answers to a WPVIP_SSO_* name (VIP_SAML_KILL_SWITCH ->
+ * WPVIP_SSO_KILL_SWITCH). The VIP_SAML_* constants are unchanged.
+ *
+ * @param string $name Setting name, e.g. VIP_SAML_FORCE.
+ * @return string|null Null for names outside the VIP_SAML_* family.
+ */
+function env_var_name( $name ) {
+	return 0 === strpos( (string) $name, 'VIP_SAML_' ) ? 'WPVIP_SSO_' . substr( $name, 9 ) : null;
+}
+
+/**
+ * A setting's value from an environment variable under its WPVIP_SSO_* name.
+ *
+ * On VIP, Dashboard environment variables are not process environment: the
+ * platform defines them as constants read through vip_get_env_var(), which
+ * is available from vip-config.php on. Elsewhere (local development, other
+ * hosts) the same name is read with getenv(). An empty value counts as not
+ * set, the same rule VIP_SSO_CONFIG follows.
+ *
+ * @param string $name Setting name, e.g. VIP_SAML_KILL_SWITCH.
+ * @return string|null
+ */
+function dashboard_env_var( $name ) {
+	$env_name = env_var_name( $name );
+
+	if ( null === $env_name ) {
+		return null;
+	}
+
+	if ( function_exists( 'vip_get_env_var' ) ) {
+		$value = vip_get_env_var( $env_name, null );
+
+		if ( null !== $value && '' !== $value ) {
+			return (string) $value;
+		}
+	}
+
+	$value = getenv( $env_name );
+
+	return ( false !== $value && '' !== $value ) ? (string) $value : null;
+}
+
+/**
+ * Where a setting's value comes from, for the settings screen: the
+ * VIP_SSO_CONFIG key, the constant, or the environment variable name that
+ * supplied it, in env()'s order. Null when none of them does.
+ *
+ * @param string $name Setting name.
+ * @return string|null
+ */
+function env_source( $name ) {
+	if ( null !== config_value( $name ) ) {
+		return 'VIP_SSO_CONFIG[' . ( config_key_map()[ $name ] ?? $name ) . ']';
+	}
+
+	if ( defined( $name ) ) {
+		return $name;
+	}
+
+	if ( null !== dashboard_env_var( $name ) ) {
+		return (string) env_var_name( $name );
+	}
+
+	$value = getenv( $name );
+
+	return ( false !== $value || isset( $_ENV[ $name ] ) ) ? $name : null;
 }
 
 /**
