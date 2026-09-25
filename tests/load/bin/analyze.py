@@ -119,6 +119,13 @@ for r in rows:
           f"{r['check_fail']} | {fmt(s['ms'])} / {fmt(r['srv_p95'])} | {fmt(s['queries'])} | {fmt((s['mem_kb'] or 0) / 1024, 1) if s['mem_kb'] else '-'} | "
           f"{fmt(s['switch_blog'])} | {fmt(s['role_writes'])} | {fmt(s['saml_config_builds'])} | {fmt(s['transient_sets'])} | {fmt(s['usermeta_scans'])} | {hs} |")
 
+replays = [r for r in rows if "oldreplay" in r["tag"]]
+if replays:
+    print("\n## Old replays (every one must be refused)\n")
+    for r in replays:
+        accepted = r["check_pass"] // 2  # two checks per sign-in; both pass only when accepted
+        print(f"- {r['tag']}: {accepted} of {r['n']} accepted" + ("  **REPLAY ACCEPTED**" if accepted else ""))
+
 races = [r for r in rows if r["race_accepted"] is not None]
 if races:
     print("\n## Concurrent duplicates\n")

@@ -43,7 +43,7 @@ git -C "$HERE" rev-parse HEAD > "$RUN/commit.txt"
 my -e "SET GLOBAL slow_query_log=OFF;"
 "$B/dc" exec -T mysql sh -c ': > /var/lib/mysql-slow/slow.log'
 my -e "SET GLOBAL slow_query_log=ON; TRUNCATE performance_schema.events_statements_summary_by_digest; FLUSH STATUS;"
-"$B/dc" exec -T php sh -c ': > /var/log/probe/probe.log; : > /var/log/fpm-slow/slow.log' || true
+"$B/dc" exec -T php sh -c ': > /var/log/probe/probe.log; : > /var/log/probe/php.log; : > /var/log/fpm-slow/slow.log' || true
 printf 'stats reset\r\nquit\r\n' | nc -w 2 127.0.0.1 11411 >/dev/null || true
 START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 python3 "$B/sample-metrics.py" "$RUN" 5 2> "$RUN/sampler.err" &
@@ -54,24 +54,26 @@ finish() {
 	"$B/dc" exec -T php cat /var/log/probe/probe.log > "$RUN/probe.jsonl" 2>/dev/null || true
 	"$B/dc" exec -T mysql cat /var/lib/mysql-slow/slow.log > "$RUN/mysql-slow.log" 2>/dev/null || true
 	my -e "SELECT COUNT_STAR, ROUND(SUM_TIMER_WAIT/1e9,1) AS total_ms, ROUND(AVG_TIMER_WAIT/1e9,2) AS avg_ms, SUM_ROWS_EXAMINED, LEFT(DIGEST_TEXT,300) FROM performance_schema.events_statements_summary_by_digest ORDER BY SUM_TIMER_WAIT DESC LIMIT 40" > "$RUN/digests.tsv" || true
-	"$B/dc" logs --no-color --since "$START" php > "$RUN/php.log" 2>&1 || true
+	"$B/dc" exec -T php cat /var/log/probe/php.log > "$RUN/php.log" 2>/dev/null || true
 	python3 "$B/analyze.py" "$RUN" > "$RUN/summary.md" || true
 	echo "summary: $RUN/summary.md"
 }
 trap finish EXIT
 
 # k6 at one checkpoint, with the health check halfway through (in parallel,
-# so it runs under the load it is checking).
+# so it runs under the load it is checking). STEP_DURATION overrides DURATION
+# for one step. (Not K6_DURATION: k6 reads that itself and replaces the
+# scenarios with a default-function run.)
 k6run() {
 	local tag="$1" site="$2"; shift 2
 	echo "--- $tag"
-	local dur; dur=$(secs "${K6_DURATION:-$DURATION}")
+	local dur; dur=$(secs "${STEP_DURATION:-$DURATION}")
 	local hp=""
 	if [ "${HEALTH:-1}" = "1" ] && [ "${NO_HEALTH_THIS:-0}" != "1" ]; then
 		( sleep $(( dur / 2 )); "$B/health.py" "$site" "$tag" "$RUN/health.jsonl" || true ) &
 		hp=$!
 	fi
-	(cd "$HERE/k6" && k6 run --quiet -e POOLS="$HERE/.pools" -e SEED_OUT="$HERE/seed/out" -e SITE="$site" -e TAG="$tag" -e DURATION="${K6_DURATION:-$DURATION}" \
+	(cd "$HERE/k6" && k6 run --quiet -e POOLS="$HERE/.pools" -e SEED_OUT="$HERE/seed/out" -e SITE="$site" -e TAG="$tag" -e DURATION="${STEP_DURATION:-$DURATION}" \
 		-e SUMMARY="$RUN/$tag.k6.json" "$@" main.js) || echo "k6 exited non-zero at $tag (thresholds/checks); continuing"
 	# Only the health check: a bare `wait` would also wait on the sampler.
 	[ -n "$hp" ] && wait "$hp" || true
@@ -114,10 +116,10 @@ S3)
 		t0=$(date +%s)
 		# First sign-in for 30 users who have never signed in (user + role on every site)...
 		"$B/mint.sh" --kind=login --site=multi --out=/pools/run-multi.txt --count=30 --users=30 --start="$start"
-		K6_DURATION=30s NO_HEALTH_THIS=1 k6run "S3-$n-first" multi -e SCENARIO=login -e POOL=run-multi.txt -e RATE=1
+		STEP_DURATION=30s NO_HEALTH_THIS=1 k6run "S3-$n-first" multi -e SCENARIO=login -e POOL=run-multi.txt -e RATE=1 -e ITERATIONS=30
 		# ...then the same 30 again: the steady-state cost of every later sign-in.
 		"$B/mint.sh" --kind=login --site=multi --out=/pools/run-multi.txt --count=30 --users=30 --start="$start"
-		K6_DURATION=30s k6run "S3-$n-repeat" multi -e SCENARIO=login -e POOL=run-multi.txt -e RATE=1
+		STEP_DURATION=30s k6run "S3-$n-repeat" multi -e SCENARIO=login -e POOL=run-multi.txt -e RATE=1 -e ITERATIONS=30
 		fact tag="S3-$n" sites="$(my -e "SELECT COUNT(*) FROM wpm_blogs")" seconds="$(( $(date +%s) - t0 ))"
 		start=$(( start + 30 ))
 	done
@@ -147,9 +149,18 @@ S5)
 		my -e "DELETE FROM wps_options WHERE option_name LIKE '\\_site\\_transient%vip\\_saml\\_seen%'"
 		mint_login single "$(pool_for "$RATE")" "$USERS"
 		k6run "S5-$mode" single -e SCENARIO=login -e POOL=run-single.txt -e RATE="$RATE"
+		# Assertion IDs of the replay sample, to count their records directly.
+		python3 -c 'import base64,re,sys; [print(re.search(r"<saml:Assertion[^>]* ID=\"([^\"]+)\"", base64.b64decode(l).decode()).group(1)) for l in open(sys.argv[1]) if l.strip()]' \
+			<(head -50 "$HERE/.pools/run-single.txt") > "$HERE/.pools/replay-ids.txt"
+		before=$("$B/wp" eval-file /seed/replay-survivors.php 2>/dev/null)
+		# Memory pressure: on the small cache, push enough filler through
+		# memcached that the LRU evicts the run's replay records.
+		[ "$mode" = small-cache ] && python3 "$B/mc-fill.py" "${FILL_MB:-64}"
+		after=$("$B/wp" eval-file /seed/replay-survivors.php 2>/dev/null)
+		fact tag="S5-$mode-records" replay_records_before_fill="$before" replay_records_after_fill="$after"
 		# Old replays: re-post the first 50 messages of the run. All must be refused.
 		head -50 "$HERE/.pools/run-single.txt" > "$HERE/.pools/replay-old.txt"
-		NO_HEALTH_THIS=1 K6_DURATION=10s k6run "S5-$mode-oldreplay" single -e SCENARIO=login -e POOL=replay-old.txt -e RATE=5
+		NO_HEALTH_THIS=1 STEP_DURATION=10s k6run "S5-$mode-oldreplay" single -e SCENARIO=login -e POOL=replay-old.txt -e RATE=5 -e ITERATIONS=50
 		# Concurrent duplicates: 100 fresh messages, each posted 8 times at once.
 		mint_login single 100 "$USERS"
 		cp "$HERE/.pools/run-single.txt" "$HERE/.pools/race.txt"
@@ -208,7 +219,7 @@ S9)
 	# Health every 5 minutes instead of once.
 	( for i in $(seq 1 $(( $(secs "$SOAK") / 300 ))); do sleep 300; "$B/health.py" single "S9-${i}x5m" "$RUN/health.jsonl" || true; done ) &
 	HEALTH_LOOP=$!
-	NO_HEALTH_THIS=1 K6_DURATION="$SOAK" k6run "S9" single -e SCENARIO=soak -e POOL=run-single.txt -e RATE="$RATE" \
+	NO_HEALTH_THIS=1 STEP_DURATION="$SOAK" k6run "S9" single -e SCENARIO=soak -e POOL=run-single.txt -e RATE="$RATE" \
 		-e COOKIES=cookies-single.json -e BROWSE_RATE="${BROWSE_RATE:-20}"
 	kill "$HEALTH_LOOP" 2>/dev/null || true
 	;;

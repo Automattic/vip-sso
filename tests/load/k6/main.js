@@ -46,7 +46,11 @@ function arrival( exec, rate, extra = {} ) {
 }
 
 const scenarios = {
-	login: { login: arrival( 'signIn', RATE ) },
+	// ITERATIONS: send exactly that many (a whole pool, once) instead of a
+	// timed arrival rate. Used for replays and the per-sign-in S3 steps.
+	login: __ENV.ITERATIONS
+		? { login: { executor: 'shared-iterations', exec: 'signIn', vus: Math.max( 1, RATE ), iterations: Number( __ENV.ITERATIONS ), maxDuration: '10m' } }
+		: { login: arrival( 'signIn', RATE ) },
 	logout: { logout: arrival( 'logout', RATE ) },
 	browse: { browse: arrival( 'browse', RATE ) },
 	support: {

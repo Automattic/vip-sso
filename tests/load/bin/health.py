@@ -21,6 +21,7 @@ Checks (the sign-in user is user1@perf.test, kept out of every load pool):
 Exit status 1 when any check fails. Prints one summary line.
 """
 import base64
+import calendar
 import http.client
 import json
 import os
@@ -76,7 +77,7 @@ def post_acs(b64):
 
 
 results = {}
-since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+T0 = time.time()
 extra = ["--encrypt"] if os.environ.get("LOAD_CRYPTO") == "1" else []
 fresh, spare = mint("login", 2, extra)
 
@@ -113,9 +114,18 @@ if SITE == "single":
     results["app_password"] = status == 401
 
 uid = wp("user", "get", EMAIL, "--field=ID")
-logs = subprocess.run([os.path.join(HERE, "dc"), "logs", "--no-color", "--no-log-prefix", "--since", since, "php"],
+logs = subprocess.run([os.path.join(HERE, "dc"), "exec", "-T", "php", "tail", "-n", "5000", "/var/log/probe/php.log"],
                       capture_output=True, text=True).stdout
-results["audit"] = any('"event":"login"' in l and f'"user_id":{uid}' in l for l in logs.splitlines())
+def logged_at(line):
+    # PHP stamps error_log lines "[25-Sep-2026 00:13:21 UTC] ...".
+    try:
+        return calendar.timegm(time.strptime(line[1:21], "%d-%b-%Y %H:%M:%S"))
+    except ValueError:
+        return 0
+
+
+results["audit"] = any('"event":"login"' in l and f'"user_id":{uid}' in l and logged_at(l) >= T0 - 2
+                       for l in logs.splitlines())
 
 if SITE == "single":
     envelope = base64.b64decode(mint("logout", 1)[0])
