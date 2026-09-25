@@ -276,6 +276,7 @@ if ( ! function_exists( 'remove_user_from_blog' ) ) {
 
 if ( ! function_exists( 'switch_to_blog' ) ) {
 	function switch_to_blog( $site_id ) {
+		$GLOBALS['__wp_switch_count'] = ( $GLOBALS['__wp_switch_count'] ?? 0 ) + 1;
 		$GLOBALS['__wp_blog_stack'][] = $GLOBALS['__wp_current_blog'];
 		$GLOBALS['__wp_current_blog'] = $site_id;
 	}
@@ -284,6 +285,12 @@ if ( ! function_exists( 'switch_to_blog' ) ) {
 if ( ! function_exists( 'restore_current_blog' ) ) {
 	function restore_current_blog() {
 		$GLOBALS['__wp_current_blog'] = array_pop( $GLOBALS['__wp_blog_stack'] );
+	}
+}
+
+if ( ! function_exists( 'get_userdata' ) ) {
+	function get_userdata( $user_id ) {
+		return get_user_by( 'ID', $user_id );
 	}
 }
 
@@ -351,6 +358,30 @@ if ( ! function_exists( 'get_user_meta' ) ) {
 		$value = $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? '';
 		return $single ? $value : [ $value ];
 	}
+}
+
+if ( ! function_exists( 'delete_user_meta' ) ) {
+	function delete_user_meta( $user_id, $key ) {
+		unset( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] );
+		return true;
+	}
+}
+
+if ( ! function_exists( 'update_meta_cache' ) ) {
+	function update_meta_cache( $type, $ids ) {
+		return [];
+	}
+}
+
+if ( ! function_exists( 'wp_schedule_single_event' ) ) {
+	function wp_schedule_single_event( $timestamp, $hook ) {
+		$GLOBALS['__wp_cron'][ $hook ] = $timestamp;
+		return true;
+	}
+}
+
+if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
+	define( 'MINUTE_IN_SECONDS', 60 );
 }
 
 if ( ! function_exists( 'get_users' ) ) {

@@ -39,6 +39,9 @@ sites)
 	t0=$(date +%s)
 	my < "$OUT/sites.sql"
 	echo "grew network to $count sites in $(( $(date +%s) - t0 ))s"
+	# SQL bypasses wp_initialize_site; tell VIP SSO the network changed, as
+	# creating a site through WordPress would.
+	SITE=multi "$HERE/bin/wp" eval 'update_site_option( "vip_sso_network_sites_version", (int) get_site_option( "vip_sso_network_sites_version", 0 ) + 1 );' >/dev/null 2>&1 || true
 	printf 'flush_all\r\nquit\r\n' | nc -w 2 127.0.0.1 11411 >/dev/null || true
 	;;
 cookies)

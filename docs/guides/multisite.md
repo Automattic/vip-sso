@@ -56,4 +56,4 @@ When a user completes an SSO sign-in on a network site they do not belong to, VI
 A network administrator must then add each user to the sites they need. `VIP_SAML_ADD_USERS_TO_SITE` overrides this setting.
 
 > **Note**
-> With role management on, a mapped role that applies to the whole network is set on every network site at each sign-in, which adds the user to every site regardless of this setting. Use `sites` mappings to limit access to specific network sites. Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).
+> With role management on, a mapped role that applies to the whole network is set on every network site, which adds the user to every site regardless of this setting. Use `sites` mappings to limit access to specific network sites. Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).

@@ -87,9 +87,21 @@ results["signin"] = status == 302 and signed_in(headers)
 roles = wp("user", "get", EMAIL, "--field=roles")
 results["role"] = "editor" in roles
 if SITE == "multi":
+    # Network-wide roles may finish on cron on a large network: wait for the
+    # newest site to get the role (bounded), and record how long it took.
     newest = wp("site", "list", "--field=url", "--orderby=blog_id", "--order=desc", "--number=1")
     if newest and newest.rstrip("/") != "http://sso-multi.test":
-        results["role"] = results["role"] and "editor" in wp("user", "get", EMAIL, "--field=roles", f"--url={newest}")
+        deadline = time.time() + float(os.environ.get("HEALTH_ROLE_WAIT", "180"))
+        reached = False
+        while True:
+            if "editor" in wp("user", "get", EMAIL, "--field=roles", f"--url={newest}"):
+                reached = True
+                break
+            if time.time() > deadline:
+                break
+            time.sleep(5)
+        results["role"] = results["role"] and reached
+        role_seconds = round(time.time() - T0, 1)
 
 status, headers, _ = post_acs(fresh)
 results["replay"] = not signed_in(headers)
@@ -147,6 +159,8 @@ if SITE == "single":
 
 passed = sum(1 for v in results.values() if v)
 line = {"tag": TAG, "site": SITE, "passed": passed, "total": len(results), "checks": results}
+if SITE == "multi" and "role_seconds" in globals():
+    line["role_on_newest_site_after_s"] = role_seconds
 if OUT:
     with open(OUT, "a") as f:
         f.write(json.dumps(line) + "\n")

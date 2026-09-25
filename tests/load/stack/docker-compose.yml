@@ -101,6 +101,25 @@ services:
     cpus: ${PHP_CPUS:-4}
     mem_limit: ${PHP_MEM:-4g}
 
+  # WP-Cron runner. VIP disables request-triggered cron and runs events from
+  # Cron Control; this loop is the local stand-in, for both installs (the
+  # network's main site holds deferred network-role fan-outs).
+  cron:
+    <<: *php
+    build: !reset null
+    pull_policy: never
+    command:
+      - sh
+      - -c
+      - |
+        while true; do
+          LOAD_SITE=single wp --allow-root --path=/var/www/html cron event run --due-now >/dev/null 2>&1
+          LOAD_SITE=multi wp --allow-root --path=/var/www/html --url=http://sso-multi.test cron event run --due-now >/dev/null 2>&1
+          sleep 5
+        done
+    cpus: 0.5
+    mem_limit: 1g
+
   nginx:
     image: nginx:1.27-alpine
     depends_on:

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+**Network-wide roles on large multisite networks (`src/users.php`)**
+
+With role mapping on a multisite, every sign-in set the mapped role on every site of the network, inside the sign-in request. Load testing (`tests/load`, S3) measured it:
+
+- **First sign-ins and group changes** took about 4 ms and 6 queries per site. That's 4 to 6 s at 1,000 sites. At 5,000 sites the request ran past the 60 s limit and was killed, leaving the user's roles set on some sites and not others.
+- **Every later sign-in** still switched to every site, even with nothing to change: 0.7 s at 5,000 sites.
+
+Now:
+
+- A sign-in applies roles for up to 3 s (filter `vip_sso_network_roles_inline_seconds`). The rest is recorded in user meta and finished by a cron job (`vip_sso_apply_network_roles`) that resumes where it stopped. A partial state is always recorded and completed, never left silently. Deferrals are audited as `network_roles_deferred`.
+- A later sign-in skips the sites entirely when the user's roles and the network's sites are unchanged since the last complete pass. Any outside change to the user's roles or memberships (a site admin's edit, another plugin, WP-CLI) clears that record, so the next sign-in still reverts it. The IdP stays authoritative.
+
 **Per-request cost: the VIP Dashboard snapshot is no longer read on every request (`src/admin.php`, `src/dashboard.php`)**
 
 Load testing (`tests/load`, S7) found two ways ordinary requests paid for the Dashboard snapshot:
