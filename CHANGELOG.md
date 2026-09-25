@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-09-25
 
 **Settings can be set from VIP Dashboard environment variables (`src/namespace.php`, `src/admin.php`)**
 
