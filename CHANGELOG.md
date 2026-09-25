@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Per-request cost: the VIP Dashboard snapshot is no longer read on every request (`src/admin.php`, `src/dashboard.php`)**
+
+Load testing (`tests/load`, S7) found two ways ordinary requests paid for the Dashboard snapshot:
+
+- **Every wp-admin screen** called `Dashboard\status()` to decide whether to show the VIP Dashboard field. That deserialized the whole snapshot, 369 KB at 5,000 members, to read one boolean: about 2.5 ms and 376 KB per page, even on sites with sync off. It now calls `Dashboard\is_enabled()`.
+- **Every request on a synced site** loaded the per-member role index along with the IdP settings, because they were one option and `config_source()` backs `env()`. The index now has its own non-autoloaded option (`vip_simple_saml_dashboard_roles`), read only at sign-in, and the snapshot keeps a `roles_count`. A snapshot stored before this change still works until the next sync splits it.
+
 **Replay protection: atomic and durable (`src/security.php`), security fix**
 
 Accepted assertion IDs were recorded in a site transient: a read, then a write. Load testing (`tests/load`, S5) found two ways through it:

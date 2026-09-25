@@ -9,6 +9,7 @@ use function WPVIP\SSO\Dashboard\refresh;
 use function WPVIP\SSO\Dashboard\snapshot;
 use function WPVIP\SSO\Dashboard\status;
 use function WPVIP\SSO\Dashboard\store_snapshot;
+use function WPVIP\SSO\Dashboard\roles_index;
 
 use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
 
@@ -390,7 +391,12 @@ class DashboardTest extends TestCase {
 		// A role for a different app says nothing about this site.
 		$this->assertArrayNotHasKey( 'other@example.com', $snapshot['roles'] );
 
-		$this->assertSame( $snapshot, snapshot() );
+		// Stored as two options: the IdP half, and the role index on its own.
+		$stored = $snapshot;
+		unset( $stored['roles'] );
+		$stored['roles_count'] = count( $snapshot['roles'] );
+		$this->assertSame( $stored, snapshot() );
+		$this->assertSame( $snapshot['roles'], roles_index() );
 	}
 
 	public function test_refresh_pages_through_members(): void {
@@ -589,5 +595,36 @@ class DashboardTest extends TestCase {
 		$this->assertSame( 2, $status['users_indexed'] );
 		$this->assertFalse( $status['roles_truncated'] );
 		$this->assertEqualsWithDelta( 60, $status['age_seconds'], 5 );
+	}
+
+	public function test_the_role_index_is_stored_apart_from_the_snapshot(): void {
+		store_snapshot( [
+			'idp'   => [ 'idp_entity_id' => 'x' ],
+			'roles' => [ 'a@example.com' => [ 'org:admin' ], 'b@example.com' => [ 'org:member' ] ],
+		] );
+
+		$this->assertArrayNotHasKey( 'roles', snapshot(), 'the per-request read carries no per-member data' );
+		$this->assertSame( 2, snapshot()['roles_count'] );
+		$this->assertSame( [ 'org:admin' ], roles_index()['a@example.com'] );
+		$this->assertSame( 2, status()['users_indexed'], 'status() counts without loading the index' );
+	}
+
+	public function test_a_snapshot_written_before_the_split_still_maps_roles(): void {
+		// The shape an older version stored: one option, roles inside it.
+		$GLOBALS['__wp_options']['vip_simple_saml_dashboard_snapshot'] = [
+			'idp'   => [ 'idp_entity_id' => 'x' ],
+			'roles' => [ 'someone@example.com' => [ 'org:admin' ] ],
+		];
+
+		$this->assertSame( [ 'org:admin' ], roles_index()['someone@example.com'] );
+		$this->assertSame( 1, status()['users_indexed'] );
+	}
+
+	public function test_a_sync_that_empties_the_index_clears_the_old_one(): void {
+		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'org:admin' ] ] ] );
+		store_snapshot( [ 'roles' => [] ] );
+
+		$this->assertSame( [], roles_index() );
+		$this->assertSame( 0, status()['users_indexed'] );
 	}
 }
