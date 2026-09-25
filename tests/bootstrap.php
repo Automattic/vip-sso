@@ -353,22 +353,68 @@ if ( ! function_exists( 'get_user_meta' ) ) {
 	}
 }
 
+if ( ! function_exists( 'delete_user_meta' ) ) {
+	function delete_user_meta( $user_id, $key ) {
+		unset( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] );
+		return true;
+	}
+}
+
+if ( ! function_exists( 'update_meta_cache' ) ) {
+	function update_meta_cache( $type, $ids ) {
+		return [];
+	}
+}
+
+if ( ! function_exists( 'wp_schedule_single_event' ) ) {
+	function wp_schedule_single_event( $timestamp, $hook ) {
+		$GLOBALS['__wp_cron'][ $hook ] = $timestamp;
+		return true;
+	}
+}
+
+if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
+	define( 'MINUTE_IN_SECONDS', 60 );
+}
+
 if ( ! function_exists( 'get_users' ) ) {
 	/**
 	 * Only what find_user_by_name_id() needs: an exact meta_key/meta_value
 	 * match, one result.
 	 */
+	/**
+	 * What the Security\\ NameID code needs: meta_key (with meta_value, an
+	 * exact match; without, the key exists), include, number, fields => 'ID',
+	 * and orderby ID. Counts calls that filter by meta_value, the unindexed
+	 * lookup, in $GLOBALS['__wp_meta_value_scans'].
+	 */
 	function get_users( array $args ) {
-		$key   = $args['meta_key'] ?? null;
-		$value = $args['meta_value'] ?? null;
-		$found = [];
+		$key     = $args['meta_key'] ?? null;
+		$has_val = array_key_exists( 'meta_value', $args );
+		$value   = $args['meta_value'] ?? null;
+		$include = isset( $args['include'] ) ? array_map( 'intval', (array) $args['include'] ) : null;
+		$users   = array_values( $GLOBALS['__wp_users'] );
+		$found   = [];
 
-		foreach ( $GLOBALS['__wp_users'] as $user ) {
-			if ( null !== $key && ( $GLOBALS['__wp_user_meta'][ $user->ID ][ $key ] ?? null ) === $value ) {
-				$found[] = $user;
-				if ( isset( $args['number'] ) && count( $found ) >= (int) $args['number'] ) {
-					break;
+		if ( $has_val ) {
+			$GLOBALS['__wp_meta_value_scans'] = ( $GLOBALS['__wp_meta_value_scans'] ?? 0 ) + 1;
+		}
+
+		usort( $users, fn( $a, $b ) => ( 'DESC' === ( $args['order'] ?? 'ASC' ) ? -1 : 1 ) * ( $a->ID <=> $b->ID ) );
+
+		foreach ( $users as $user ) {
+			if ( null !== $include && ! in_array( (int) $user->ID, $include, true ) ) {
+				continue;
+			}
+			if ( null !== $key ) {
+				$meta = $GLOBALS['__wp_user_meta'][ $user->ID ] ?? [];
+				if ( $has_val ? ( $meta[ $key ] ?? null ) !== $value : ! array_key_exists( $key, $meta ) ) {
+					continue;
 				}
+			}
+			$found[] = 'ID' === ( $args['fields'] ?? null ) ? (int) $user->ID : $user;
+			if ( isset( $args['number'] ) && count( $found ) >= (int) $args['number'] ) {
+				break;
 			}
 		}
 

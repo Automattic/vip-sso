@@ -844,6 +844,25 @@ function end_sessions_named_in( $auth ) {
 const NAME_ID_META_KEY = '_vip_saml_name_id_hash';
 
 /**
+ * Indexed form of the same record: the hash is in the meta *key*
+ * (`_vip_saml_nid_<sha256>`, value '1'). Core indexes usermeta.meta_key, not
+ * meta_value, so a lookup by NAME_ID_META_KEY's value read every row that
+ * carries the key: 0.92 s per back-channel logout at 1M users, which
+ * collapsed under 5 logouts a second (load test S4). NAME_ID_META_KEY stays
+ * as each user's current hash, so a changed NameID can drop its old key.
+ */
+const NAME_ID_KEY_PREFIX = '_vip_saml_nid_';
+
+/** Network option: progress of adding NAME_ID_KEY_PREFIX rows for users indexed before it existed. */
+const NAME_ID_INDEX_OPTION = 'vip_sso_name_id_index';
+
+/** Cron hook that runs that migration in time-boxed steps. */
+const NAME_ID_INDEX_HOOK = 'vip_sso_index_name_ids';
+
+/** User IDs per migration batch. */
+const NAME_ID_INDEX_BATCH = 1000;
+
+/**
  * A NameID's value together with its Format collapsed to one lookup key.
  * The Format matters: two different IdPs (or the same IdP before/after a
  * NameID Format change) could otherwise collide on the same bare string.
@@ -881,7 +900,16 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
 		return;
 	}
 
-	update_user_meta( (int) $user_id, NAME_ID_META_KEY, name_id_hash( $name_id, (string) $auth->getNameIdFormat() ) );
+	$user_id  = (int) $user_id;
+	$hash     = name_id_hash( $name_id, (string) $auth->getNameIdFormat() );
+	$previous = (string) get_user_meta( $user_id, NAME_ID_META_KEY, true );
+
+	if ( '' !== $previous && $previous !== $hash ) {
+		delete_user_meta( $user_id, NAME_ID_KEY_PREFIX . $previous );
+	}
+
+	update_user_meta( $user_id, NAME_ID_META_KEY, $hash );
+	update_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, '1' );
 }
 
 /**
@@ -905,6 +933,39 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
 function find_user_by_name_id( $name_id ) {
 	foreach ( name_id_formats_to_try() as $format ) {
 		$users = get_users( [
+			'meta_key' => NAME_ID_KEY_PREFIX . name_id_hash( $name_id, $format ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row.
+			'number'   => 1,
+			'blog_id'  => 0, // user meta is global; avoid a per-site restriction on multisite.
+		] );
+
+		if ( $users ) {
+			return $users[0];
+		}
+	}
+
+	// Until every earlier sign-in has its indexed key, also try the old
+	// by-value lookup, so no session is missed during the migration window.
+	if ( ! name_id_index_complete() ) {
+		$legacy = find_user_by_name_id_value( $name_id );
+
+		if ( $legacy ) {
+			return $legacy;
+		}
+	}
+
+	return get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
+}
+
+/**
+ * The lookup by NAME_ID_META_KEY's value that the indexed key replaced.
+ * Scans every row with that key; used only while the migration runs.
+ *
+ * @param string $name_id NameID value.
+ * @return \WP_User|false
+ */
+function find_user_by_name_id_value( $name_id ) {
+	foreach ( name_id_formats_to_try() as $format ) {
+		$users = get_users( [
 			'meta_key'   => NAME_ID_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
 			'meta_value' => name_id_hash( $name_id, $format ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
 			'number'     => 1,
@@ -916,7 +977,98 @@ function find_user_by_name_id( $name_id ) {
 		}
 	}
 
-	return get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
+	return false;
+}
+
+/**
+ * Whether every user indexed before NAME_ID_KEY_PREFIX existed has been
+ * given the indexed key.
+ *
+ * @return bool
+ */
+function name_id_index_complete() {
+	$state = get_site_option( NAME_ID_INDEX_OPTION, [] );
+
+	return is_array( $state ) && ! empty( $state['done'] );
+}
+
+/**
+ * Add the indexed key for users who only have NAME_ID_META_KEY, walking
+ * user IDs in blocks (an IN list per block, not a growing OFFSET) until the
+ * budget runs out. Resumes from the stored cursor. Safe to run twice at
+ * once: every write is idempotent.
+ *
+ * @param float $budget Seconds to spend.
+ * @return bool True when the whole table has been covered.
+ */
+function migrate_name_id_index( $budget = 20.0 ) {
+	if ( name_id_index_complete() ) {
+		return true;
+	}
+
+	$state  = get_site_option( NAME_ID_INDEX_OPTION, [] );
+	$cursor = (int) ( is_array( $state ) ? ( $state['cursor'] ?? 0 ) : 0 );
+	$top    = get_users( [ 'orderby' => 'ID', 'order' => 'DESC', 'number' => 1, 'fields' => 'ID', 'blog_id' => 0 ] );
+	$max    = $top ? (int) $top[0] : 0;
+	$start  = microtime( true );
+
+	while ( $cursor < $max && ( microtime( true ) - $start ) < $budget ) {
+		$ids   = range( $cursor + 1, min( $cursor + NAME_ID_INDEX_BATCH, $max ) );
+		$found = get_users( [
+			'include'  => $ids,
+			'meta_key' => NAME_ID_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- bounded by the ID list.
+			'fields'   => 'ID',
+			'number'   => NAME_ID_INDEX_BATCH,
+			'blog_id'  => 0,
+		] );
+
+		if ( $found ) {
+			update_meta_cache( 'user', $found );
+		}
+
+		foreach ( $found as $id ) {
+			$hash = (string) get_user_meta( (int) $id, NAME_ID_META_KEY, true );
+
+			if ( '' !== $hash ) {
+				update_user_meta( (int) $id, NAME_ID_KEY_PREFIX . $hash, '1' );
+			}
+		}
+
+		$cursor = (int) end( $ids );
+		update_site_option( NAME_ID_INDEX_OPTION, [ 'cursor' => $cursor, 'done' => false ] );
+	}
+
+	if ( $cursor >= $max ) {
+		update_site_option( NAME_ID_INDEX_OPTION, [ 'cursor' => $cursor, 'done' => true ] );
+		log_event( 'name_id_index_complete', [ 'users_scanned_to' => $cursor ] );
+		return true;
+	}
+
+	return false;
+}
+
+/**
+ * Cron step: one time-boxed migration pass, then another a minute later
+ * until done.
+ */
+function run_name_id_index_step() {
+	if ( ! migrate_name_id_index() && ! wp_next_scheduled( NAME_ID_INDEX_HOOK ) ) {
+		wp_schedule_single_event( time() + MINUTE_IN_SECONDS, NAME_ID_INDEX_HOOK );
+	}
+}
+
+/**
+ * Start the migration if it has not finished. Main site only: user meta is
+ * network-wide.
+ *
+ * @action init
+ */
+function schedule_name_id_index() {
+	if ( ! is_main_site() || name_id_index_complete() || wp_next_scheduled( NAME_ID_INDEX_HOOK ) ) {
+		return;
+	}
+
+	wp_schedule_single_event( time(), NAME_ID_INDEX_HOOK );
 }
 
 /**

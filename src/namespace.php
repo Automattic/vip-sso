@@ -172,6 +172,10 @@ function bootstrap() {
 	// right account. Same hook as audit_login()/track_login(); order among
 	// them does not matter, none depend on each other.
 	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\index_name_id', 10, 4 );
+	// Users indexed before the indexed key existed get it from a background
+	// migration (also `wp vip-sso index-name-ids`).
+	add_action( Security\NAME_ID_INDEX_HOOK, __NAMESPACE__ . '\\Security\\run_name_id_index_step' );
+	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index' );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	add_action( 'plugins_loaded', function () {
