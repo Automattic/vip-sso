@@ -220,7 +220,9 @@ function register_settings() {
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_vip_support', __( 'VIP Support access', 'vip-sso' ), __NAMESPACE__ . '\\field_vip_support', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', [ 'label_for' => 'vip-sso-idp-slo-url' ] );
-	if ( \WPVIP\SSO\Dashboard\status()['enabled'] ) {
+	// is_enabled(), not status()['enabled']: this runs on every admin screen,
+	// and status() reads the stored snapshot (load test S7).
+	if ( \WPVIP\SSO\Dashboard\is_enabled() ) {
 		add_settings_field( 'vip_sso_dashboard', __( 'VIP Dashboard', 'vip-sso' ), __NAMESPACE__ . '\\field_dashboard', $page, 'vip_sso_settings' );
 	}
 
