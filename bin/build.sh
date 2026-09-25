@@ -31,7 +31,14 @@ if [ "$PLUGIN_VERSION" != "$COMPOSER_VERSION" ]; then
 	echo "bump both together before building." >&2
 	exit 1
 fi
-echo "version ${PLUGIN_VERSION} (plugin header and composer.json agree)"
+CONST_VERSION=$(sed -n "s/^const VERSION *= *'\\([^']*\\)';.*/\\1/p" vip-sso.php)
+if [ "$PLUGIN_VERSION" != "$CONST_VERSION" ]; then
+	# The constant is what the plugin reports (Dashboard API User-Agent,
+	# telemetry plugin_version); 0.2.0 shipped with it still at 0.1.0.
+	echo "version mismatch: vip-sso.php header says ${PLUGIN_VERSION}, its VERSION constant says ${CONST_VERSION}" >&2
+	exit 1
+fi
+echo "version ${PLUGIN_VERSION} (plugin header, VERSION constant and composer.json agree)"
 
 PKG_NAME="vip-sso"
 DIST_DIR="$ROOT/dist"
