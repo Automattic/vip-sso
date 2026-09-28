@@ -54,6 +54,6 @@ test( 'a sign-in response with an XPath transform is refused before php-saml run
 	const res = await request.post( `${ BASE }/sso/verify`, { form: { SAMLResponse: Buffer.from( xml ).toString( 'base64' ) }, maxRedirects: 0 } );
 
 	expect( res.status() ).toBe( 400 );
-	expect( await res.text() ).toContain( 'signature transform' );
+	expect( await res.text() ).toContain( 'The sign-in response could not be accepted.' );
 	expect( Date.now() - start ).toBeLessThan( 3000 );
 } );

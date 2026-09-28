@@ -77,6 +77,7 @@ class VipSsoIntegration extends Integration {
 		'want_messages_signed'  => 'VIP_SAML_WANT_MESSAGES_SIGNED',
 		'idp_slo_url'           => 'VIP_SAML_IDP_SLO_URL',
 		'want_assertions_encrypted' => 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+		'require_aes_gcm'           => 'VIP_SAML_REQUIRE_AES_GCM',
 		'dashboard_sync'        => 'VIP_SAML_DASHBOARD_SYNC',
 		'dashboard_api_url'     => 'VIP_SAML_DASHBOARD_API_URL',
 		'dashboard_token'       => 'VIP_SAML_DASHBOARD_TOKEN',

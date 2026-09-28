@@ -54,6 +54,7 @@ function config_key_map() {
 		'VIP_SAML_WANT_MESSAGES_SIGNED'  => 'want_messages_signed',
 		'VIP_SAML_IDP_SLO_URL'           => 'idp_slo_url',
 		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
+		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
 		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
 		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
@@ -131,9 +132,15 @@ function bootstrap() {
 	add_filter( 'xmlrpc_enabled', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
 	add_action( 'login_init', __NAMESPACE__ . '\\Security\\block_jetpack_sso_when_forced', 1 );
 
-	// Ahead of upstream's verify handlers (10): refuse unsafe signature
-	// transforms before php-saml runs them unauthenticated.
-	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\refuse_unsafe_response_transforms', 1 );
+	// Ahead of upstream's verify handlers (10): screen the SAMLResponse
+	// (signature transforms, key transport, decryption) before php-saml
+	// touches it unauthenticated, and keep refusals uniform.
+	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\screen_sign_in_response', 1 );
+	// Every handler wp_die() can pick: an attacker chooses JSON or XML with
+	// an Accept header, and those skip wp_die_handler entirely.
+	foreach ( [ 'wp_die_handler', 'wp_die_json_handler', 'wp_die_jsonp_handler', 'wp_die_xml_handler', 'wp_die_ajax_handler', 'wp_die_xmlrpc_handler' ] as $vip_sso_die_filter ) {
+		add_filter( $vip_sso_die_filter, __NAMESPACE__ . '\\Security\\mask_encrypted_sign_in_errors', 1000 );
+	}
 
 	// VIP Support under forced SSO (src/support.php): proxied password
 	// logins by active support accounts only, ahead of upstream's IdP

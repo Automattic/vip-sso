@@ -52,8 +52,15 @@ These constants apply only while `VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY` are bo
 | `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `true` | Require the assertion itself to be signed. |
 | `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | Require the whole response message to be signed. |
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `false` | Reject assertions that are not encrypted to the SP certificate. |
+| `VIP_SAML_REQUIRE_AES_GCM` | `false` | Refuse encrypted assertions unless the content is encrypted with AES-GCM. |
 
 Encrypted assertions are decrypted automatically whenever the SP private key is set. `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` only makes encryption mandatory.
+
+The identity provider must encrypt the assertion key with **RSA-OAEP**. It is the usual default (Keycloak's default, for example), but some identity providers still offer RSA-1.5 as an option. A response that uses RSA-1.5 (PKCS#1 v1.5) key transport is refused before anything is decrypted, because RSA-1.5 lets an attacker recover the key of a captured assertion by sending many altered copies. If sign-in fails after you turn on encryption, check the identity provider's key transport or key encryption setting and choose RSA-OAEP. AES-GCM is the better choice for the data encryption method where the identity provider offers it.
+
+With AES-CBC data encryption, a small risk remains. An altered CBC ciphertext can still be decrypted, and the time a refusal takes can hint whether the result was well-formed XML, the basis of a known attack on XML Encryption. AES-GCM detects any alteration before decrypting. Once the identity provider encrypts with AES-GCM, set `VIP_SAML_REQUIRE_AES_GCM` to `true` (on VIP, the `WPVIP_SSO_REQUIRE_AES_GCM` environment variable) so a CBC-encrypted assertion is refused. Leave it off until the identity provider has switched, or every encrypted sign-in fails. Some identity providers can't encrypt with AES-GCM at all: Keycloak 26.0, for example, always uses AES-128-CBC for SAML assertions.
+
+Every refused sign-in response shows the same message: "The sign-in response could not be accepted." The page doesn't say why, so that it gives nothing away to someone probing with altered responses. The reason is written to the audit log as a `sign_in_response_refused` event, for example `unsafe_key_transport`, `decryption_failed` or `unsafe_signature_transform`.
 
 Single logout requests from the identity provider must always be signed, whatever these options say. The site refuses unsigned sign-out requests and responses.
 

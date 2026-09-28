@@ -58,6 +58,7 @@ Settings from sources 2 to 5 are listed in the **Environment overrides** row of 
 | `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `want_assertions_signed` | Boolean | `true` | Require signed assertions. Applies only with an SP certificate and key. |
 | `VIP_SAML_WANT_MESSAGES_SIGNED` | `want_messages_signed` | Boolean | `false` | Require signed response messages. Applies only with an SP certificate and key. |
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `want_assertions_encrypted` | Boolean | `false` | Reject assertions that are not encrypted. Applies only with an SP certificate and key. |
+| `VIP_SAML_REQUIRE_AES_GCM` | `require_aes_gcm` | Boolean | `false` | Refuse encrypted assertions unless the content is encrypted with AES-GCM. Turn on only after the identity provider encrypts with AES-GCM. |
 
 ## Sign-in behavior
 

@@ -97,38 +97,339 @@ function has_unsafe_signature_transform( \DOMDocument $dom ) {
 }
 
 /**
- * `wpsimplesaml_action_verify` at priority 1, ahead of upstream's
- * cross_site_sso() and action_verify() at 10: refuse a SAMLResponse whose
- * signature asks for an unsafe transform, before php-saml processes it.
- *
- * Builds php-saml's own Response for the check, because its constructor
- * decrypts an EncryptedAssertion without validating anything, and anyone
- * can encrypt to the SP's public certificate: a check on the outer XML
- * alone would miss a transform hidden inside. A response php-saml can't
- * even construct is left to upstream, which refuses it the same way.
+ * Key transport algorithms accepted for an encrypted assertion: RSA-OAEP
+ * only. RSA-1.5 (PKCS#1 v1.5) key transport is refused before any
+ * private-key operation, because with it every decryption attempt is a
+ * padding oracle (Bleichenbacher) that recovers the session key of a
+ * captured assertion. xmlseclibs 4.0 denies it by default; 3.1, which
+ * php-saml still requires, honours whatever the message asks for.
  */
-function refuse_unsafe_response_transforms() {
+const SAFE_KEY_TRANSPORTS = [
+	'http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p',
+	'http://www.w3.org/2009/xmlenc11#rsa-oaep',
+];
+
+/**
+ * Content encryption accepted when VIP_SAML_REQUIRE_AES_GCM is on:
+ * authenticated (AES-GCM) only. xmlseclibs 3.1 strips AES-CBC padding
+ * without checking it, and a CBC ciphertext can be altered block by block,
+ * so how long a sign-in takes to fail can hint whether an altered assertion
+ * still decrypted to well-formed XML (the XML Encryption CBC attack). GCM
+ * rejects any alteration before decrypting. Off by default: many IdPs
+ * still encrypt with CBC unless told otherwise.
+ */
+const AEAD_CONTENT_ENCRYPTION = [
+	'http://www.w3.org/2009/xmlenc11#aes128-gcm',
+	'http://www.w3.org/2009/xmlenc11#aes192-gcm',
+	'http://www.w3.org/2009/xmlenc11#aes256-gcm',
+];
+
+/**
+ * Whether any EncryptedData in the document is encrypted with something
+ * other than AES-GCM, resolved through XMLSecEnc as xmlseclibs will.
+ *
+ * @param \DOMDocument $dom Message.
+ * @return bool
+ */
+function has_non_aead_content_encryption( \DOMDocument $dom ) {
+	foreach ( ( new \DOMXPath( $dom ) )->query( '//*[local-name()="EncryptedData"]' ) ?: [] as $data ) {
+		try {
+			$enc = new \RobRichards\XMLSecLibs\XMLSecEnc();
+			$enc->setNode( $data );
+			$session = $enc->locateKey();
+		} catch ( \Throwable $e ) {
+			return true;
+		}
+
+		if ( ! $session || ! in_array( $session->getAlgorithm(), AEAD_CONTENT_ENCRYPTION, true ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/** What the browser sees for any refused sign-in response. Details go to the audit log. */
+function refused_sign_in_message() {
+	return __( 'The sign-in response could not be accepted. Start the login again, and contact your administrator if this keeps happening.', 'vip-sso' );
+}
+
+/**
+ * Whether the document carries a key transport that isn't RSA-OAEP, or one
+ * we can't resolve. Resolves keys exactly as xmlseclibs will rather than
+ * pattern-matching: XMLSecEnc::locateKeyInfo() takes an EncryptedKey by
+ * local name in any namespace, and XMLSecEnc::locateKey() uses the first
+ * descendant EncryptionMethod, so a look-alike check can be steered away
+ * from the key that actually gets decrypted (verified 2026-09-28).
+ *
+ * - Every EncryptedData, in any namespace, must resolve through
+ *   XMLSecEnc to an encrypted key whose algorithm is in SAFE_KEY_TRANSPORTS.
+ * - Every element named EncryptedKey must be in the xenc namespace, and
+ *   its first descendant EncryptionMethod must be safe.
+ *
+ * @param \DOMDocument $dom Message.
+ * @return bool
+ */
+function has_unsafe_key_transport( \DOMDocument $dom ) {
+	$xenc  = 'http://www.w3.org/2001/04/xmlenc#';
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'xenc', $xenc );
+
+	foreach ( $xpath->query( '//*[local-name()="EncryptedKey"]' ) ?: [] as $key ) {
+		$method = $xpath->query( './/xenc:EncryptionMethod', $key )->item( 0 );
+
+		if ( $xenc !== $key->namespaceURI || ! $method || ! in_array( $method->getAttribute( 'Algorithm' ), SAFE_KEY_TRANSPORTS, true ) ) {
+			return true;
+		}
+	}
+
+	foreach ( $xpath->query( '//*[local-name()="EncryptedData"]' ) ?: [] as $data ) {
+		try {
+			$enc = new \RobRichards\XMLSecLibs\XMLSecEnc();
+			$enc->setNode( $data );
+			$enc->type = $data->getAttribute( 'Type' );
+			$session   = $enc->locateKey();
+			$transport = $session ? $enc->locateKeyInfo( $session ) : null;
+		} catch ( \Throwable $e ) {
+			return true;
+		}
+
+		if ( ! $transport || ! $transport->isEncrypted || ! in_array( $transport->getAlgorithm(), SAFE_KEY_TRANSPORTS, true ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Decrypt a response's EncryptedAssertion for screening, the way php-saml
+ * would but refusing anything but RSA-OAEP key transport, and without
+ * touching an EncryptedID inside it (php-saml's Response constructor
+ * decrypts that too, with whatever algorithm it names). Null on any failure.
+ *
+ * @param \DOMDocument $dom SP private key comes from $pem.
+ * @param string       $pem SP private key.
+ * @return \DOMDocument|null The decrypted assertion.
+ */
+function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
+	if ( '' === (string) $pem ) {
+		return null;
+	}
+
+	try {
+		$enc  = new \RobRichards\XMLSecLibs\XMLSecEnc();
+		$data = $enc->locateEncryptedData( $dom );
+
+		if ( ! $data ) {
+			return null;
+		}
+
+		$enc->setNode( $data );
+		$enc->type = $data->getAttribute( 'Type' );
+		$session   = $enc->locateKey();
+		$transport = $session ? $enc->locateKeyInfo( $session ) : null;
+
+		if ( ! $transport || ! $transport->isEncrypted || ! in_array( $transport->getAlgorithm(), SAFE_KEY_TRANSPORTS, true ) ) {
+			return null;
+		}
+
+		$transport->loadKey( $pem, false, false );
+		$session->loadKey( $transport->encryptedCtx->decryptKey( $transport ) );
+		$plain = $enc->decryptNode( $session, false );
+	} catch ( \Throwable $e ) {
+		return null;
+	}
+
+	// xmlseclibs 3.1 strips CBC padding without checking it, so tampered
+	// ciphertext can come back as '' (or garbage). An empty string makes
+	// DOMDocument::loadXML() throw a ValueError, which escaped as a fatal
+	// 500 instead of the uniform 400: a response the attacker could tell
+	// apart. Every outcome here is a plain refusal. Parsed with php-saml's
+	// own loader, which also refuses a DOCTYPE.
+	if ( ! is_string( $plain ) || '' === $plain ) {
+		return null;
+	}
+
+	try {
+		$decrypted = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $plain );
+	} catch ( \Throwable $e ) {
+		return null;
+	}
+
+	return $decrypted instanceof \DOMDocument ? $decrypted : null;
+}
+
+/**
+ * `wpsimplesaml_action_verify` at priority 1, ahead of upstream's
+ * cross_site_sso() and action_verify() at 10: screen a SAMLResponse before
+ * php-saml decrypts or validates anything.
+ *
+ * - Signature transforms outside SAFE_SIGNATURE_TRANSFORMS (pre-auth DoS),
+ *   in the response and inside an encrypted assertion. Anyone can encrypt
+ *   to the SP's public certificate, so the inside matters.
+ * - Key transport other than RSA-OAEP, at both layers: an EncryptedID
+ *   inside an assertion the attacker encrypted with OAEP can still carry a
+ *   victim's RSA-1.5 key.
+ * - One uniform refusal for every decryption failure, whatever the cause
+ *   (padding, parse, algorithm), so the response doesn't say how far
+ *   decryption got. For the same reason, when the response is encrypted,
+ *   upstream's detailed error for a later failure is replaced by the same
+ *   message (mask_encrypted_sign_in_errors()).
+ */
+function screen_sign_in_response() {
 	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- SAML POST binding; authenticity is the signature, checked downstream.
 	$raw  = isset( $_POST['SAMLResponse'] ) ? (string) wp_unslash( $_POST['SAMLResponse'] ) : '';
 	$auth = saml_auth();
 
-	// Signed-in users never reach php-saml: upstream's action_verify()
-	// redirects them first, so don't spend a decrypt on their behalf.
-	if ( '' === $raw || ! $auth || is_user_logged_in() ) {
+	if ( '' === $raw || ! $auth ) {
 		return;
 	}
 
+	// Before the signed-in exit below: upstream's cross_site_sso() forwards
+	// without checking whether the user is signed in, so the refusal has
+	// to cover them too. See refuse_implicit_local_forward().
+	refuse_implicit_local_forward();
+
+	// Signed-in users never reach php-saml: upstream's action_verify()
+	// redirects them first, so don't spend a decrypt on their behalf.
+	if ( is_user_logged_in() ) {
+		return;
+	}
+
+	// Parse exactly as php-saml's Response constructor will (non-strict
+	// base64, Utils::loadXML), so the screen and php-saml always see the
+	// same document. When this fails, php-saml's constructor fails the same
+	// way before any crypto or transform runs.
 	try {
-		$response = new \OneLogin\Saml2\Response( $auth->getSettings(), $raw );
-		$dom      = $response->getXMLDocument();
+		$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), base64_decode( $raw ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML POST binding; must match php-saml.
 	} catch ( \Throwable $e ) {
 		return;
 	}
 
-	if ( $dom instanceof \DOMDocument && has_unsafe_signature_transform( $dom ) ) {
-		log_event( 'saml_transform_refused', [ 'binding' => 'post' ] );
-		wp_die( esc_html__( 'The sign-in response uses a signature transform this site does not accept.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	if ( ! $dom instanceof \DOMDocument ) {
+		return;
 	}
+
+	if ( has_unsafe_signature_transform( $dom ) ) {
+		refuse_sign_in( 'unsafe_signature_transform' );
+	}
+
+	// Anything encrypted, in any namespace: php-saml finds EncryptedAssertion
+	// by name and decrypts the first xenc:EncryptedData it sees.
+	$encrypted = ( new \DOMXPath( $dom ) )->query( '//*[starts-with(local-name(), "Encrypted")]' );
+
+	if ( ! $encrypted || 0 === $encrypted->length ) {
+		return;
+	}
+
+	$GLOBALS['vip_sso_encrypted_sign_in'] = true;
+
+	if ( has_unsafe_key_transport( $dom ) ) {
+		refuse_sign_in( 'unsafe_key_transport' );
+	}
+
+	$require_gcm = env_bool( 'VIP_SAML_REQUIRE_AES_GCM' );
+
+	if ( $require_gcm && has_non_aead_content_encryption( $dom ) ) {
+		refuse_sign_in( 'non_aead_content_encryption' );
+	}
+
+	// A response being forwarded to another site on the network is screened
+	// there. Decrypting here would make pass/fail visible as "forwarded" vs
+	// "refused", an oracle on the ciphertext; the checks above don't depend
+	// on it.
+	if ( \WPVIP\SSO\Delegation\is_forwarding() ) {
+		return;
+	}
+
+	$assertion = decrypt_assertion_for_screening( $dom, (string) $auth->getSettings()->getSPkey() );
+
+	if ( ! $assertion ) {
+		refuse_sign_in( 'decryption_failed' );
+	}
+
+	if ( has_unsafe_key_transport( $assertion ) ) {
+		refuse_sign_in( 'unsafe_key_transport' );
+	}
+
+	if ( $require_gcm && has_non_aead_content_encryption( $assertion ) ) {
+		refuse_sign_in( 'non_aead_content_encryption' );
+	}
+
+	if ( has_unsafe_signature_transform( $assertion ) ) {
+		refuse_sign_in( 'unsafe_signature_transform' );
+	}
+}
+
+/**
+ * Upstream's cross-site delegation forwards the SAMLResponse, before it is
+ * consumed, to any host ending in `.local`, whether or not anyone allowed
+ * it (cross_site_sso_redirect(), after the allowed-hosts filter). The
+ * target comes from RelayState, which a login link sets with redirect_to,
+ * and `.local` names are answered by mDNS on the local network: someone on
+ * the victim's network could receive a valid, unused sign-in response and
+ * use it as the victim. Outside local development, `.local` targets must
+ * now be allowed explicitly, like any other host (the settings screen's
+ * whitelist or VIP_SAML_ALLOWED_HOSTS).
+ */
+function refuse_implicit_local_forward() {
+	if ( 'local' === wp_get_environment_type() || ! \WPVIP\SSO\Delegation\is_forwarding() ) {
+		return;
+	}
+
+	$url  = \HumanMade\SimpleSaml\get_redirection_url();
+	$host = (string) wp_parse_url( $url, PHP_URL_HOST );
+
+	if ( '.local' !== substr( strtolower( rtrim( $host, '.' ) ), -6 ) ) {
+		return;
+	}
+
+	$whitelist = function_exists( '\\HumanMade\\SimpleSaml\\Admin\\get_sso_settings' ) ? (string) \HumanMade\SimpleSaml\Admin\get_sso_settings( 'sso_whitelisted_hosts' ) : '';
+	$allowed   = apply_filters( 'wpsimplesaml_allowed_hosts', array_map( 'trim', explode( ',', $whitelist ) ), $host, $url );
+
+	if ( ! in_array( $host, (array) $allowed, true ) ) {
+		log_event( 'sign_in_forward_refused', [ 'host' => $host ] );
+		wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+	}
+}
+
+/**
+ * End a sign-in with the uniform refusal, recording the real reason.
+ *
+ * @param string $reason Audit reason.
+ */
+function refuse_sign_in( $reason ) {
+	log_event( 'sign_in_response_refused', [ 'reason' => $reason ] );
+	wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+}
+
+/**
+ * `wp_die_handler`: for an encrypted sign-in response, show upstream's
+ * failure (php-saml's specific error text) as the same uniform refusal
+ * screen_sign_in_response() uses, and log the original. Otherwise the text
+ * tells an attacker that decryption succeeded and validation failed later,
+ * which is the distinction a ciphertext oracle needs.
+ *
+ * @param callable $handler Core's handler.
+ * @return callable
+ */
+function mask_encrypted_sign_in_errors( $handler ) {
+	if ( empty( $GLOBALS['vip_sso_encrypted_sign_in'] ) ) {
+		return $handler;
+	}
+
+	return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
+		$original = $message instanceof \WP_Error ? $message->get_error_message() : (string) $message;
+
+		if ( refused_sign_in_message() !== wp_strip_all_tags( html_entity_decode( $original ) ) ) {
+			log_event( 'sign_in_response_refused', [ 'reason' => 'validation_failed', 'error' => wp_strip_all_tags( $original ) ] );
+			$message = esc_html( refused_sign_in_message() );
+			$args    = array_merge( (array) $args, [ 'response' => 400 ] );
+		}
+
+		call_user_func( $handler, $message, $title, $args );
+	};
 }
 
 /**
@@ -729,6 +1030,25 @@ function action_sls_redirect( $auth ) {
 	}
 	// phpcs:enable
 
+	// Verify the detached signature BEFORE processSLO(): in strict mode
+	// php-saml's LogoutRequest::isValid() decrypts an EncryptedID (with
+	// whatever key transport it names, RSA-1.5 included) before it checks
+	// the signature, which made this unauthenticated endpoint a decryption
+	// oracle. Same inputs php-saml will use (retrieve parameters from the
+	// raw query string), so the two checks can't disagree.
+	$type = isset( $_GET['SAMLRequest'] ) ? 'SAMLRequest' : 'SAMLResponse'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+
+	try {
+		$signed_by_idp = \OneLogin\Saml2\Utils::validateBinarySign( $type, $_GET, $auth->getSettings()->getIdPData(), true ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	} catch ( \Throwable $e ) {
+		$signed_by_idp = false;
+	}
+
+	if ( ! $signed_by_idp ) {
+		log_event( 'slo_rejected', [ 'reason' => 'invalid_signature' ] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+
 	try {
 		$response_url = $auth->processSLO( false, null, false, function () use ( $auth ) {
 			end_sessions_named_in( $auth );
@@ -739,8 +1059,8 @@ function action_sls_redirect( $auth ) {
 	}
 
 	if ( $auth->getErrors() ) {
-		log_event( 'slo_rejected', [ 'errors' => implode( ',', $auth->getErrors() ) ] );
-		wp_die( esc_html( $auth->getLastErrorReason() ?: __( 'Invalid logout message.', 'vip-sso' ) ), '', [ 'response' => 400 ] );
+		log_event( 'slo_rejected', [ 'errors' => implode( ',', $auth->getErrors() ), 'reason' => (string) $auth->getLastErrorReason() ] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
 	if ( $response_url ) {
