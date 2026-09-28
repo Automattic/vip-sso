@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 - 2026-09-28
+
+A security release. It closes xmlseclibs 3.1's RSA-1.5 decryption oracle on encrypted assertions, and the related oracles two independent adversarial reviews found around it, and adds an opt-in AES-GCM requirement. **Sites that accept encrypted assertions, or that run cross-site delegation, should update.**
 
 **Security (`src/security.php`, `src/namespace.php`)**
 

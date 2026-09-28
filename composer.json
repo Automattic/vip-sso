@@ -1,7 +1,7 @@
 {
     "name": "wpvip/vip-sso",
     "description": "WordPress VIP integration layer for humanmade/wp-simple-saml. Upstream is vendored, pinned, and never modified.",
-    "version": "0.4.1",
+    "version": "0.4.2",
     "type": "wordpress-plugin",
     "license": "GPL-3.0-or-later",
     "repositories": [
