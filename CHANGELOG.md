@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 - 2026-09-28
 
-Fixes from a security review (2026-09-28) of everything that changed since the 0.3.0 pre-release review, each confirmed by an independent verification pass and covered by a test that fails on the earlier code. The review also checked the plugin against the MiniOrange SAML incident (CVE-2026-61979, CVE-2026-15981): neither reproduces.
+A security release. It fixes a forced-SSO bypass and a pre-auth denial of service, plus the other findings of a security review (2026-09-28) of everything that changed since the 0.3.0 pre-release review. Each fix was confirmed by an independent verification pass and is covered by a test that fails on the earlier code. The review also checked the plugin against the MiniOrange SAML incident (CVE-2026-61979, CVE-2026-15981): neither reproduces. **Sites that force SSO, or that are reachable by untrusted clients (all of them), should update.**
 
 **Security fixes (`src/security.php`, `src/users.php`, `src/namespace.php`)**
 
