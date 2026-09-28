@@ -131,6 +131,10 @@ function bootstrap() {
 	add_filter( 'xmlrpc_enabled', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
 	add_action( 'login_init', __NAMESPACE__ . '\\Security\\block_jetpack_sso_when_forced', 1 );
 
+	// Ahead of upstream's verify handlers (10): refuse unsafe signature
+	// transforms before php-saml runs them unauthenticated.
+	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\refuse_unsafe_response_transforms', 1 );
+
 	// VIP Support under forced SSO (src/support.php): proxied password
 	// logins by active support accounts only, ahead of upstream's IdP
 	// redirect at wp_authenticate/10. And the reverse: no SAML sign-in to a

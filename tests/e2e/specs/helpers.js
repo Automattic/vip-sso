@@ -27,10 +27,25 @@ async function loginViaKeycloak( page, base, username, password = 'editor-pass' 
 }
 
 /** Password login as the instance's local administrator (VIP refuses the username "admin"). */
-async function loginLocally( page, base, user = 'e2e-admin', pass = 'e2e-admin-pass' ) {
-	await page.goto( `${ base }/wp-login.php` );
+/**
+ * Fill wp-login.php's form without racing WordPress. The page runs
+ * wp_attempt_focus() on a 200 ms timer, which focuses and selects
+ * #user_login; landing mid-fill it sent the password into the username
+ * box, the required password field stayed empty and the browser silently
+ * refused to submit (support-access flakes, 2026-09-28). Wait for that
+ * focus first, then confirm both values actually stuck.
+ */
+async function fillLoginForm( page, user, pass ) {
+	await page.waitForFunction( () => document.activeElement && document.activeElement.id === 'user_login', null, { timeout: 2000 } ).catch( () => {} );
 	await page.locator( '#user_login' ).fill( user );
 	await page.locator( '#user_pass' ).fill( pass );
+	await expect( page.locator( '#user_login' ) ).toHaveValue( user );
+	await expect( page.locator( '#user_pass' ) ).toHaveValue( pass );
+}
+
+async function loginLocally( page, base, user = 'e2e-admin', pass = 'e2e-admin-pass' ) {
+	await page.goto( `${ base }/wp-login.php` );
+	await fillLoginForm( page, user, pass );
 	await page.locator( '#wp-submit' ).click();
 	await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
 }
@@ -154,4 +169,4 @@ function auditEvents( service ) {
 	return events;
 }
 
-module.exports = { KC, loginViaKeycloak, loginLocally, kcAdminToken, setUserGroups, setClientAttributes, wp, wpResult, sh, resetUiConfiguredInstance, configureUiInstance, auditEvents };
+module.exports = { KC, loginViaKeycloak, loginLocally, fillLoginForm, kcAdminToken, setUserGroups, setClientAttributes, wp, wpResult, sh, resetUiConfiguredInstance, configureUiInstance, auditEvents };
