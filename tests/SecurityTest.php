@@ -5,6 +5,7 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SSO\Security\allowed_hosts;
 use function WPVIP\SSO\Security\force_sso;
 use function WPVIP\SSO\Security\is_fresh_login;
+use function WPVIP\SSO\Security\assertion_valid_until;
 use function WPVIP\SSO\Security\is_replayed_assertion;
 use function WPVIP\SSO\Security\reject_replayed_assertion;
 use function WPVIP\SSO\Security\note_saml_authentication;
@@ -130,12 +131,13 @@ class SecurityTest extends TestCase {
 		$this->assertFalse( is_saml_session(), 'anonymous / application-password requests are not SAML sessions' );
 	}
 
-	private function saml_instance( $id, $expires, $slo_url = '', $request_xml = '', $name_id = 'jane@example.com' ) {
-		$GLOBALS['__saml_instance'] = new class( $id, $expires, $slo_url, $request_xml, $name_id ) {
+	private function saml_instance( $id, $expires, $slo_url = '', $request_xml = '', $name_id = 'jane@example.com', $response_xml = '' ) {
+		$GLOBALS['__saml_instance'] = new class( $id, $expires, $slo_url, $request_xml, $name_id, $response_xml ) {
 			public $logout_args = null;
-			public function __construct( private $id, private $expires, private $slo_url, private $request_xml, private $name_id ) {}
+			public function __construct( private $id, private $expires, private $slo_url, private $request_xml, private $name_id, private $response_xml ) {}
 			public function getLastAssertionId() { return $this->id; }
 			public function getLastAssertionNotOnOrAfter() { return $this->expires; }
+			public function getLastResponseXML() { return $this->response_xml; }
 			public function getNameId() { return $this->name_id; }
 			public function getNameIdFormat() { return 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'; }
 			public function getSessionIndex() { return 'idx-1'; }
@@ -153,23 +155,76 @@ class SecurityTest extends TestCase {
 		$this->assertFalse( is_replayed_assertion( '_other', time() + 300 ), 'a different assertion is unaffected' );
 	}
 
-	public function test_the_record_lives_as_long_as_the_assertion_is_valid(): void {
+	public function test_the_record_outlives_the_acceptance_window(): void {
 		$ttl = static function ( $id ) {
 			$row = $GLOBALS['__wp_option_rows'][1][ '_transient_timeout_vip_sso_seen_' . md5( $id ) ];
 			return (int) $row['value'] - time();
 		};
 
 		is_replayed_assertion( '_abc123', time() + 900 );
-		$this->assertEqualsWithDelta( 900, $ttl( '_abc123' ), 2 );
+		$this->assertEqualsWithDelta( 960, $ttl( '_abc123' ), 2, 'acceptance end plus the margin' );
 
 		is_replayed_assertion( '_past', time() - 10 );
-		$this->assertEqualsWithDelta( 300, $ttl( '_past' ), 1, 'unknown/past window falls back to 5 minutes' );
-
-		is_replayed_assertion( '_short', time() + 5 );
-		$this->assertEqualsWithDelta( 60, $ttl( '_short' ), 1, 'never shorter than a minute' );
+		$this->assertEqualsWithDelta( 60, $ttl( '_past' ), 1, 'never shorter than a minute' );
 
 		is_replayed_assertion( '_long', time() + 10 * DAY_IN_SECONDS );
-		$this->assertEqualsWithDelta( DAY_IN_SECONDS, $ttl( '_long' ), 1, 'capped at a day' );
+		$this->assertEqualsWithDelta( 10 * DAY_IN_SECONDS + 60, $ttl( '_long' ), 2, 'no cap: a record that expires first is a replay window' );
+	}
+
+	public function test_an_unbounded_assertion_fails_closed(): void {
+		$this->assertTrue( is_replayed_assertion( '_forever', 0 ), 'php-saml accepts it forever; no finite record protects it' );
+		$this->assertArrayNotHasKey( '_transient_timeout_vip_sso_seen_' . md5( '_forever' ), $GLOBALS['__wp_option_rows'][1] ?? [] );
+	}
+
+	private static function response_with_conditions( $not_on_or_after ) {
+		return '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"><saml:Assertion ID="_a"><saml:Conditions NotOnOrAfter="' . gmdate( 'Y-m-d\\TH:i:s\\Z', $not_on_or_after ) . '"/></saml:Assertion></samlp:Response>';
+	}
+
+	/**
+	 * php-saml accepts until the earlier NotOnOrAfter plus 180 s of clock
+	 * drift; the record must cover that, not just the SCD time.
+	 */
+	public function test_the_acceptance_window_includes_clock_drift_and_conditions(): void {
+		$drift = \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT;
+		$now   = time();
+
+		$this->assertSame( $now + 300 + $drift, assertion_valid_until( $this->saml_instance( '_a', $now + 300 ) ), 'SCD only' );
+		$this->assertSame( $now + 120 + $drift, assertion_valid_until( $this->saml_instance( '_a', $now + 300, '', '', 'j', self::response_with_conditions( $now + 120 ) ) ), 'the earlier Conditions bound wins' );
+		$this->assertSame( $now + 600 + $drift, assertion_valid_until( $this->saml_instance( '_a', 0, '', '', 'j', self::response_with_conditions( $now + 600 ) ) ), 'Conditions only' );
+		$this->assertSame( 0, assertion_valid_until( $this->saml_instance( '_a', 0 ) ), 'nothing bounds it' );
+	}
+
+	private static function response_with_confirmations( array $scd_bounds, $conditions = null ) {
+		$t   = static fn( $u ) => gmdate( 'Y-m-d\\TH:i:s\\Z', $u );
+		$scs = '';
+		foreach ( $scd_bounds as $noa ) {
+			$scs .= '<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData' . ( null === $noa ? '' : ' NotOnOrAfter="' . $t( $noa ) . '"' ) . '/></saml:SubjectConfirmation>';
+		}
+		$cond = null === $conditions ? '' : '<saml:Conditions NotOnOrAfter="' . $t( $conditions ) . '"/>';
+		return '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"><saml:Assertion ID="_a"><saml:Subject>' . $scs . '</saml:Subject>' . $cond . '</saml:Assertion></samlp:Response>';
+	}
+
+	/**
+	 * Adversarial verify 2026-09-28: php-saml accepts the FIRST bearer
+	 * confirmation still valid, so after an early one expires a replay can
+	 * ride a later one. The record must cover the latest.
+	 */
+	public function test_the_window_covers_the_latest_bearer_confirmation(): void {
+		$drift = \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT;
+		$now   = time();
+
+		$this->assertSame( $now + 3600 + $drift, assertion_valid_until( $this->saml_instance( '_a', $now + 300, '', '', 'j', self::response_with_confirmations( [ $now + 300, $now + 3600 ] ) ) ), 'latest SCD, not the one php-saml reported' );
+		$this->assertSame( $now + 600 + $drift, assertion_valid_until( $this->saml_instance( '_a', $now + 300, '', '', 'j', self::response_with_confirmations( [ $now + 300, null ], $now + 600 ) ) ), 'an unbounded SCD is bounded only by Conditions' );
+		$this->assertSame( 0, assertion_valid_until( $this->saml_instance( '_a', $now + 300, '', '', 'j', self::response_with_confirmations( [ $now + 300, null ] ) ) ), 'an unbounded SCD with no Conditions fails closed' );
+	}
+
+	public function test_the_record_outlives_clock_drift_acceptance(): void {
+		$now = time();
+		// php-saml accepts this until $now + 300 + drift; the record must not be purgeable before then.
+		$this->saml_instance( '_late', $now + 300 );
+		$this->assertFalse( is_replayed_assertion( '_late', assertion_valid_until( $GLOBALS['__saml_instance'] ) ) );
+		$row = $GLOBALS['__wp_option_rows'][1][ '_transient_timeout_vip_sso_seen_' . md5( '_late' ) ];
+		$this->assertGreaterThan( $now + 300 + \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT, (int) $row['value'], 'record outlives php-saml acceptance' );
 	}
 
 	public function test_an_empty_assertion_id_fails_closed(): void {

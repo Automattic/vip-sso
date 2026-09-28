@@ -129,6 +129,7 @@ function bootstrap() {
 	// SSO they remain a way in that never touches the IdP. Close them.
 	add_filter( 'wp_is_application_passwords_available', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
 	add_filter( 'xmlrpc_enabled', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
+	add_action( 'login_init', __NAMESPACE__ . '\\Security\\block_jetpack_sso_when_forced', 1 );
 
 	// VIP Support under forced SSO (src/support.php): proxied password
 	// logins by active support accounts only, ahead of upstream's IdP

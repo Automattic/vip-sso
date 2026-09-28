@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a security review (2026-09-28) of everything that changed since the 0.3.0 pre-release review, each confirmed by an independent verification pass and covered by a test that fails on the earlier code. The review also checked the plugin against the MiniOrange SAML incident (CVE-2026-61979, CVE-2026-15981): neither reproduces.
+
+**Security fixes (`src/security.php`, `src/users.php`, `src/namespace.php`)**
+
+- **Forced SSO could be bypassed with Jetpack's "Log in with WordPress.com".** Jetpack SSO handles `wp-login.php?action=jetpack-sso` itself and sets the auth cookie without reaching `wp_authenticate`, where forced SSO sends users to the IdP. With the Jetpack SSO module on, any user with a linked WordPress.com account signed in without the IdP, including one the IdP had offboarded. That action is now refused (403) while SSO is forced, with the same kill switch and `vip_sso_allow_alt_auth_when_forced` opt-out as application passwords and XML-RPC.
+- **Replay records expired while php-saml still accepted the assertion.** Records lasted until the SubjectConfirmationData `NotOnOrAfter`, but php-saml accepts for 180 s of clock drift past that, and until the Conditions bound. When an assertion carries several bearer confirmations, it also accepts the first one still valid. An hourly purge in that gap let a captured response sign in again. Records now last until 60 s past php-saml's real acceptance end, with no one-day cap. An assertion that nothing bounds is refused.
+- **Deferred network-role fan-out could restore removed roles.** A fan-out queued on cron (large networks) kept running after a later sign-in moved the user to per-site roles or to no mapped roles. And a job still applying old roles could overwrite or delete the target a newer sign-in had just queued. Both brought back the higher roles on the sites the job reached. Sign-ins now claim the target before applying it, jobs check that they still own it before every site and release it with a compare-and-delete, and any mapping that isn't network-wide cancels the queue.
+
+**Hardening**
+
+- `Update URI: false` in the plugin header, so wordpress.org can never offer a different plugin that claims the `vip-sso` slug as an update.
+- CI runs `composer audit` on every push and weekly. A CVE in php-saml or xmlseclibs, where signature verification lives, is never seen by slug-based plugin scanners.
+- `tests/SignatureConfusionTest.php` attacks both SAML bindings with the MiniOrange CVE classes (HMAC keyed with the IdP's public certificate; `openssl_verify()` returning -1) and acts as a tripwire on php-saml's algorithm allowlist and strict `=== 1` checks.
+
 ## 0.4.0 - 2026-09-25
 
 **Settings can be set from VIP Dashboard environment variables (`src/namespace.php`, `src/admin.php`)**

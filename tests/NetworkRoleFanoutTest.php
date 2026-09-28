@@ -15,7 +15,10 @@
 
 use PHPUnit\Framework\TestCase;
 
+use function WPVIP\SSO\Users\apply_mapped_network_roles;
 use function WPVIP\SSO\Users\apply_network_roles;
+use function WPVIP\SSO\Users\continue_network_roles;
+use function WPVIP\SSO\Users\revoke_superadmin_on_explicit_empty;
 use function WPVIP\SSO\Users\bump_sites_version;
 use function WPVIP\SSO\Users\invalidate_network_roles;
 use function WPVIP\SSO\Users\run_network_roles_job;
@@ -39,7 +42,7 @@ class NetworkRoleFanoutTest extends TestCase {
 		$GLOBALS['__wp_is_multisite'] = true;
 		$GLOBALS['__wp_switch_count'] = 0;
 		$GLOBALS['__wp_sites']        = range( 1, 5 );
-		unset( $GLOBALS['vip_sso_applying_network_roles'] );
+		unset( $GLOBALS['vip_sso_applying_network_roles'], $GLOBALS['__on_set_role'], $GLOBALS['__meta_race'] );
 
 		$this->user = new WP_User( 7, 'staff@example.com' );
 		$GLOBALS['__wp_users']['staff@example.com'] = $this->user;
@@ -167,5 +170,110 @@ class NetworkRoleFanoutTest extends TestCase {
 		run_network_roles_job( 99 );
 
 		$this->assertSame( '', get_user_meta( 99, FANOUT_PENDING_META, true ) );
+	}
+
+	private function administrator_anywhere_but( int $site ): array {
+		$found = [];
+		foreach ( $GLOBALS['__wp_sites'] as $id ) {
+			if ( $id !== $site && in_array( 'administrator', $this->user->roles_on( $id ), true ) ) {
+				$found[] = $id;
+			}
+		}
+		return $found;
+	}
+
+	/**
+	 * Security review 2026-09-28: a queued network fan-out outlived the
+	 * sign-in that moved the user to per-site roles, and cron then made them
+	 * administrator again on every site it hadn't reached.
+	 */
+	public function test_a_per_site_sign_in_cancels_a_queued_network_fan_out(): void {
+		$this->inline_budget( 0.0 );
+		apply_network_roles( $this->user, [ 'administrator' ] ); // site 1 done, 2-5 queued
+
+		apply_mapped_network_roles( $this->user, [ 'sites' => [ 5 => [ 'subscriber' ] ] ] );
+		run_network_roles_job( 7 );
+
+		$this->assertSame( '', get_user_meta( 7, FANOUT_PENDING_META, true ), 'the queued target is gone' );
+		$this->assertSame( [], $this->administrator_anywhere_but( 1 ), 'cron granted nothing after the demotion' );
+	}
+
+	public function test_an_explicit_empty_mapping_cancels_a_queued_network_fan_out(): void {
+		$this->inline_budget( 0.0 );
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		apply_network_roles( $this->user, [ 'administrator' ] );
+
+		revoke_superadmin_on_explicit_empty( $this->user, [ 'groups' => [ 'unmapped' ] ] );
+		run_network_roles_job( 7 );
+
+		$this->assertSame( [], $this->administrator_anywhere_but( 1 ) );
+	}
+
+	public function test_an_absent_group_attribute_leaves_the_queued_fan_out_alone(): void {
+		$this->inline_budget( 0.0 );
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		apply_network_roles( $this->user, [ 'editor' ] );
+
+		revoke_superadmin_on_explicit_empty( $this->user, [] ); // IdP didn't say: lockout guard
+
+		$this->assertIsArray( get_user_meta( 7, FANOUT_PENDING_META, true ) );
+	}
+
+	/**
+	 * Security review 2026-09-28: a cron job still applying the old target
+	 * finished after a newer sign-in had queued a demotion, deleted the new
+	 * queue and marked the old roles done.
+	 */
+	public function test_a_stale_job_stops_when_a_newer_sign_in_claims_the_target(): void {
+		$this->inline_budget( 0.0 );
+		apply_network_roles( $this->user, [ 'administrator' ] );
+		$stale = get_user_meta( 7, FANOUT_PENDING_META, true ); // what the running job holds
+
+		apply_network_roles( $this->user, [ 'subscriber' ] ); // demotion signs in mid-job
+		$claimed = get_user_meta( 7, FANOUT_PENDING_META, true );
+
+		$this->assertFalse( continue_network_roles( $this->user, $stale, 20.0 ), 'the stale job reports not done' );
+		$this->assertSame( $claimed, get_user_meta( 7, FANOUT_PENDING_META, true ), 'and leaves the newer target untouched' );
+		$this->assertSame( '', get_user_meta( 7, FANOUT_DONE_META, true ), 'without marking the old roles done' );
+
+		run_network_roles_job( 7 );
+		foreach ( $GLOBALS['__wp_sites'] as $site ) {
+			$this->assertSame( [ 'subscriber' ], $this->user->roles_on( $site ), "site $site ends on the newer roles" );
+		}
+	}
+
+	/**
+	 * Adversarial verify 2026-09-28: the job's last ownership check passes,
+	 * then a demotion claims a new target before the job writes. The job
+	 * must not delete or overwrite that claim (compare-and-delete).
+	 */
+	public function test_a_claim_after_the_last_check_survives_the_old_jobs_write(): void {
+		$this->inline_budget( 0.0 );
+		apply_network_roles( $this->user, [ 'administrator' ] ); // site 1 done, job holds 2-5
+		$job     = get_user_meta( 7, FANOUT_PENDING_META, true );
+		$claimed = null;
+
+		// After the last site is written (so after the job's last ownership
+		// check), the demotion lands at the job's next touch of the record.
+		$GLOBALS['__on_set_role'] = function ( $site ) use ( &$claimed ) {
+			if ( 5 !== $site ) {
+				return;
+			}
+			$GLOBALS['__on_set_role'] = null;
+			$GLOBALS['__meta_race']   = [ FANOUT_PENDING_META, function () use ( &$claimed ) {
+				apply_network_roles( $this->user, [ 'subscriber' ] ); // claims, applies site 1, queues 2-5
+				$claimed = get_user_meta( 7, FANOUT_PENDING_META, true );
+			} ];
+		};
+
+		$this->assertFalse( continue_network_roles( $this->user, $job, 20.0 ) );
+		$this->assertIsArray( $claimed );
+		$this->assertSame( $claimed, get_user_meta( 7, FANOUT_PENDING_META, true ), 'the newer target is intact' );
+		$this->assertSame( '', get_user_meta( 7, FANOUT_DONE_META, true ), 'the old roles are not marked done' );
+
+		run_network_roles_job( 7 );
+		foreach ( $GLOBALS['__wp_sites'] as $site ) {
+			$this->assertSame( [ 'subscriber' ], $this->user->roles_on( $site ), "site $site ends demoted" );
+		}
 	}
 }

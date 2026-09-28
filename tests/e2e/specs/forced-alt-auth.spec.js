@@ -63,3 +63,26 @@ test( 'control: without forced SSO, an application password still works', async 
 	// Optional-SSO sites keep app passwords; the fix is scoped to forced mode.
 	expect( res.status(), 'app passwords keep working when SSO is not forced' ).toBe( 200 );
 } );
+
+/**
+ * Security review 2026-09-28: Jetpack SSO ("Log in with WordPress.com")
+ * handles wp-login.php?action=jetpack-sso on login_init and sets the auth
+ * cookie itself, never reaching wp_authenticate. Jetpack isn't loaded here,
+ * so fixtures/client-mu-jetpack-sso-stub.php plays its handler: without our
+ * guard it signs e2e-admin in with no IdP at all.
+ */
+function authCookie( res ) {
+	return res.headersArray().some( ( h ) => h.name.toLowerCase() === 'set-cookie' && /wordpress_logged_in_/.test( h.value ) );
+}
+
+test( 'forced SSO: the Jetpack WordPress.com sign-in is refused before it can set a session', async ( { request } ) => {
+	const res = await request.get( `${ FORCED }/wp-login.php?action=jetpack-sso`, { maxRedirects: 0 } );
+	expect( res.status() ).toBe( 403 );
+	expect( authCookie( res ), 'no session issued' ).toBe( false );
+} );
+
+test( 'optional SSO: the same request signs in, proving the stub is a real bypass', async ( { request } ) => {
+	const res = await request.get( `${ OPTIONAL }/wp-login.php?action=jetpack-sso`, { maxRedirects: 0 } );
+	expect( res.status() ).toBe( 302 );
+	expect( authCookie( res ) ).toBe( true );
+} );
