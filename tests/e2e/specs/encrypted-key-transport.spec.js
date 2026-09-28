@@ -111,3 +111,25 @@ test( 'redirect-binding logout with a forged signature is refused before php-sam
 	expect( text ).toContain( 'Could not process the logout message.' );
 	expect( text ).not.toMatch( /Signature validation failed|decrypt/i );
 } );
+
+/**
+ * VIP_SAML_REQUIRE_AES_GCM (here as the WPVIP_SSO_ Dashboard variable, per
+ * request via the e2e-dashboard-env fixture). Keycloak 26.0 always encrypts
+ * SAML content with AES-128-CBC (XMLEncryptionUtil hard-codes it; there is
+ * no client setting), so with the switch on its assertion must be refused,
+ * and with it off (the default) the same IdP keeps working. The GCM path is
+ * covered by SecurityTest's round trip through the screen.
+ */
+test( 'require AES-GCM: Keycloak\'s CBC assertion is refused with the switch on, accepted with it off', async ( { page, request } ) => {
+	const cbc = await capturedEncryptedResponse( page ); // signed in: the default accepts CBC
+	const data = cbc.match( /<(?:\w+:)?EncryptedData\b[\s\S]*?<(?:\w+:)?EncryptionMethod[^>]*Algorithm="([^"]+)"/ );
+	expect( data && data[ 1 ] ).toBe( 'http://www.w3.org/2001/04/xmlenc#aes128-cbc' );
+
+	const refused = await request.post( `${ BASE }/sso/verify`, {
+		form: { SAMLResponse: Buffer.from( cbc ).toString( 'base64' ) },
+		headers: { 'X-E2E-Dashboard-Env': 'WPVIP_SSO_REQUIRE_AES_GCM=true' },
+		maxRedirects: 0,
+	} );
+	expect( refused.status() ).toBe( 400 );
+	expect( await refused.text() ).toContain( UNIFORM );
+} );

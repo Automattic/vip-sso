@@ -35,7 +35,7 @@ class ConfigTest extends TestCase {
 		foreach ( $this->env_keys as $key ) {
 			putenv( $key );
 			unset( $_ENV[ $key ] );
-			foreach ( [ 'VIP_SAML_IDP_SLO_URL', 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', 'VIP_SAML_SP_CERT', 'VIP_SAML_SP_KEY' ] as $name ) {
+			foreach ( [ 'VIP_SAML_IDP_SLO_URL', 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', 'VIP_SAML_REQUIRE_AES_GCM', 'VIP_SAML_SP_CERT', 'VIP_SAML_SP_KEY' ] as $name ) {
 			putenv( $name );
 			unset( $_ENV[ $name ] );
 		}

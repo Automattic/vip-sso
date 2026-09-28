@@ -32,6 +32,7 @@ class SecurityTest extends TestCase {
 	protected function tearDown(): void {
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $GLOBALS['__wp_environment_type'] );
 		putenv( 'VIP_SAML_ALLOWED_HOSTS' );
+		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
 		unset( $_ENV['VIP_SAML_ALLOWED_HOSTS'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		unset( $_ENV['VIP_SAML_KILL_SWITCH'] );
@@ -558,10 +559,10 @@ class SecurityTest extends TestCase {
 	private const RSA15 = \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_1_5;
 
 	/** Encrypt an element to the SP certificate with the given key transport; returns the xenc:EncryptedData XML. */
-	private static function encrypt( string $element_xml, string $sp_cert, string $transport_alg = self::OAEP ): string {
+	private static function encrypt( string $element_xml, string $sp_cert, string $transport_alg = self::OAEP, string $data_alg = \RobRichards\XMLSecLibs\XMLSecurityKey::AES128_CBC ): string {
 		$doc = new DOMDocument();
 		$doc->loadXML( $element_xml );
-		$session = new \RobRichards\XMLSecLibs\XMLSecurityKey( \RobRichards\XMLSecLibs\XMLSecurityKey::AES128_CBC );
+		$session = new \RobRichards\XMLSecLibs\XMLSecurityKey( $data_alg );
 		$session->generateSessionKey();
 		$transport = new \RobRichards\XMLSecLibs\XMLSecurityKey( $transport_alg, [ 'type' => 'public' ] );
 		$transport->loadKey( $sp_cert, false, true );
@@ -897,6 +898,44 @@ class SecurityTest extends TestCase {
 		}
 
 		$this->assertFalse( $auth->processed, 'php-saml never saw it' );
+	}
+
+	/**
+	 * VIP_SAML_REQUIRE_AES_GCM: with it on, AES-CBC content encryption is
+	 * refused before decrypting (the CBC timing residual); AES-GCM passes.
+	 * Off (the default), CBC still works.
+	 */
+	public function test_require_aes_gcm_refuses_cbc_and_accepts_gcm(): void {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		$cbc = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert ) . '</saml:EncryptedAssertion>' );
+		$gcm = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert, self::OAEP, \RobRichards\XMLSecLibs\XMLSecurityKey::AES256_GCM ) . '</saml:EncryptedAssertion>' );
+
+		[ $refused ] = $this->screen( $cbc, $idp_cert, $sp_key, $sp_cert );
+		$this->assertFalse( $refused, 'off by default: CBC still accepted' );
+
+		putenv( 'VIP_SAML_REQUIRE_AES_GCM=true' );
+
+		[ $refused, , $reasons ] = $this->screen( $cbc, $idp_cert, 'not-a-key', $sp_cert );
+		$this->assertTrue( $refused );
+		$this->assertSame( [ 'non_aead_content_encryption' ], $reasons, 'refused before any decryption' );
+
+		[ $refused, , $reasons ] = $this->screen( $gcm, $idp_cert, $sp_key, $sp_cert );
+		$this->assertFalse( $refused, 'AES-GCM decrypts and passes' );
+		$this->assertSame( [], $reasons );
+	}
+
+	public function test_require_aes_gcm_also_covers_an_encrypted_id_inside(): void {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		putenv( 'VIP_SAML_REQUIRE_AES_GCM=true' );
+		$inner    = '<saml:EncryptedID>' . self::encrypt( '<saml:NameID xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">jane@example.com</saml:NameID>', $sp_cert ) . '</saml:EncryptedID>';
+		$response = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion( $inner ), $sp_cert, self::OAEP, \RobRichards\XMLSecLibs\XMLSecurityKey::AES256_GCM ) . '</saml:EncryptedAssertion>' );
+
+		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( [ 'non_aead_content_encryption' ], $reasons );
 	}
 
 	public function test_upstream_errors_on_an_encrypted_sign_in_are_masked(): void {

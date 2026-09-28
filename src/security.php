@@ -109,6 +109,46 @@ const SAFE_KEY_TRANSPORTS = [
 	'http://www.w3.org/2009/xmlenc11#rsa-oaep',
 ];
 
+/**
+ * Content encryption accepted when VIP_SAML_REQUIRE_AES_GCM is on:
+ * authenticated (AES-GCM) only. xmlseclibs 3.1 strips AES-CBC padding
+ * without checking it, and a CBC ciphertext can be altered block by block,
+ * so how long a sign-in takes to fail can hint whether an altered assertion
+ * still decrypted to well-formed XML (the XML Encryption CBC attack). GCM
+ * rejects any alteration before decrypting. Off by default: many IdPs
+ * still encrypt with CBC unless told otherwise.
+ */
+const AEAD_CONTENT_ENCRYPTION = [
+	'http://www.w3.org/2009/xmlenc11#aes128-gcm',
+	'http://www.w3.org/2009/xmlenc11#aes192-gcm',
+	'http://www.w3.org/2009/xmlenc11#aes256-gcm',
+];
+
+/**
+ * Whether any EncryptedData in the document is encrypted with something
+ * other than AES-GCM, resolved through XMLSecEnc as xmlseclibs will.
+ *
+ * @param \DOMDocument $dom Message.
+ * @return bool
+ */
+function has_non_aead_content_encryption( \DOMDocument $dom ) {
+	foreach ( ( new \DOMXPath( $dom ) )->query( '//*[local-name()="EncryptedData"]' ) ?: [] as $data ) {
+		try {
+			$enc = new \RobRichards\XMLSecLibs\XMLSecEnc();
+			$enc->setNode( $data );
+			$session = $enc->locateKey();
+		} catch ( \Throwable $e ) {
+			return true;
+		}
+
+		if ( ! $session || ! in_array( $session->getAlgorithm(), AEAD_CONTENT_ENCRYPTION, true ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 /** What the browser sees for any refused sign-in response. Details go to the audit log. */
 function refused_sign_in_message() {
 	return __( 'The sign-in response could not be accepted. Start the login again, and contact your administrator if this keeps happening.', 'vip-sso' );
@@ -289,6 +329,12 @@ function screen_sign_in_response() {
 		refuse_sign_in( 'unsafe_key_transport' );
 	}
 
+	$require_gcm = env_bool( 'VIP_SAML_REQUIRE_AES_GCM' );
+
+	if ( $require_gcm && has_non_aead_content_encryption( $dom ) ) {
+		refuse_sign_in( 'non_aead_content_encryption' );
+	}
+
 	// A response being forwarded to another site on the network is screened
 	// there. Decrypting here would make pass/fail visible as "forwarded" vs
 	// "refused", an oracle on the ciphertext; the checks above don't depend
@@ -305,6 +351,10 @@ function screen_sign_in_response() {
 
 	if ( has_unsafe_key_transport( $assertion ) ) {
 		refuse_sign_in( 'unsafe_key_transport' );
+	}
+
+	if ( $require_gcm && has_non_aead_content_encryption( $assertion ) ) {
+		refuse_sign_in( 'non_aead_content_encryption' );
 	}
 
 	if ( has_unsafe_signature_transform( $assertion ) ) {

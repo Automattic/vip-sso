@@ -245,6 +245,8 @@ services:
       - wordpress_data_signed:/var/www/html
       - *plugin-volume
       - *mu-volume
+      # Per-request WPVIP_SSO_* settings (encrypted-key-transport.spec.js: REQUIRE_AES_GCM).
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
     ports:
       - "8096:80"
 

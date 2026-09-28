@@ -10,6 +10,10 @@
 - **Redirect-binding logout checks the signature before php-saml touches the message.** In strict mode php-saml's `LogoutRequest::isValid()` decrypts an `EncryptedID` before it checks the redirect binding's signature, and the error came back verbatim, so an unauthenticated request could use the SP key as a decryption oracle. `/sso/sls` now verifies the signature first, with the same inputs php-saml uses, and shows a fixed message.
 - **No forwarding a sign-in to a `.local` host nobody allowed.** Upstream's cross-site delegation forwards the SAMLResponse, before it is used, to any host ending in `.local`, and the target comes from a login link's `redirect_to`. mDNS answers `.local` names on a shared network, so someone there could receive another person's valid sign-in. Outside local development, a `.local` target now has to be allowed explicitly, like any other host. A response being forwarded is also no longer decrypted on the way through, so "forwarded" versus "refused" can't be used as an oracle; the target site screens it.
 
+**New setting**
+
+- **`VIP_SAML_REQUIRE_AES_GCM`** (`WPVIP_SSO_REQUIRE_AES_GCM` on VIP, default off) refuses encrypted assertions whose content isn't encrypted with AES-GCM, before decrypting. With AES-CBC, an altered ciphertext still decrypts, and how long a refusal takes can hint whether it came out as well-formed XML. That timing residual remains even with the uniform refusals above. AES-GCM detects any alteration first. Turn it on once the identity provider encrypts with AES-GCM. Some can't: Keycloak 26.0 always uses AES-128-CBC for SAML.
+
 **Docs:** `docs/guides/certificates.md` states the RSA-OAEP requirement and how to read a refused sign-in; `docs/guides/multisite.md` covers `.local` delegation targets.
 
 ## 0.4.1 - 2026-09-28
