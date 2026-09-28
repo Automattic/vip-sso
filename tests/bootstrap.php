@@ -214,6 +214,11 @@ if ( ! class_exists( 'WP_User' ) ) {
 			$this->writes++;
 			$this->site_roles[ $this->current_site ] = [ $role ];
 			$this->roles = $this->site_roles[ $this->current_site ];
+
+			// Lets a test land a concurrent request's write mid-fan-out.
+			if ( isset( $GLOBALS['__on_set_role'] ) ) {
+				( $GLOBALS['__on_set_role'] )( $this->current_site, $role );
+			}
 		}
 
 		public function add_role( $role ) {
@@ -353,16 +358,60 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 	}
 }
 
+/**
+ * One-shot hook a test arms to land another request's write at the next
+ * access to one meta key: $GLOBALS['__meta_race'] = [ key, callable ].
+ */
+function vip_sso_test_meta_race( $key ) {
+	if ( isset( $GLOBALS['__meta_race'] ) && $GLOBALS['__meta_race'][0] === $key ) {
+		$fire = $GLOBALS['__meta_race'][1];
+		unset( $GLOBALS['__meta_race'] );
+		$fire();
+	}
+}
+
+if ( ! function_exists( 'wp_cache_delete' ) ) {
+	// No object cache in the shim: user meta reads already see the latest write.
+	function wp_cache_delete( $key, $group = '' ) {
+		return true;
+	}
+}
+
 if ( ! function_exists( 'get_user_meta' ) ) {
 	function get_user_meta( $user_id, $key = '', $single = false ) {
 		$value = $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? '';
+		vip_sso_test_meta_race( $key ); // after the read: what the caller saw is now stale
 		return $single ? $value : [ $value ];
 	}
 }
 
 if ( ! function_exists( 'delete_user_meta' ) ) {
-	function delete_user_meta( $user_id, $key ) {
+	// Like core: false when nothing matched; a given value must match (compare-and-delete).
+	function delete_user_meta( $user_id, $key, $value = '' ) {
+		vip_sso_test_meta_race( $key ); // before the write
+		if ( ! array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] ) ) {
+			return false;
+		}
+		if ( '' !== $value && maybe_serialize( $value ) !== maybe_serialize( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ) ) {
+			return false;
+		}
 		unset( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] );
+		return true;
+	}
+}
+
+if ( ! function_exists( 'maybe_serialize' ) ) {
+	function maybe_serialize( $data ) {
+		return ( is_array( $data ) || is_object( $data ) ) ? serialize( $data ) : $data;
+	}
+}
+
+if ( ! function_exists( 'add_user_meta' ) ) {
+	function add_user_meta( $user_id, $key, $value, $unique = false ) {
+		if ( $unique && array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] ) ) {
+			return false;
+		}
+		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
 		return true;
 	}
 }

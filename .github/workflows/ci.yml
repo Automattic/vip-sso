@@ -3,6 +3,10 @@ name: CI
 on:
   push:
   pull_request:
+  # A CVE against a pinned dependency lands with no push here; the weekly
+  # run is what surfaces it (composer audit below).
+  schedule:
+    - cron: '17 6 * * 1'
 
 jobs:
   test:
@@ -20,6 +24,9 @@ jobs:
 
       - name: Install dependencies
         run: composer install --prefer-dist --no-progress
+
+      - name: Dependency advisories
+        run: composer audit --locked
 
       - name: Lint
         run: composer lint

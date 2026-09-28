@@ -31,6 +31,9 @@ const LEGACY_REPLAY_PREFIX = 'vip_saml_seen_';
 /** Cron hook that purges expired replay records. */
 const REPLAY_PURGE_HOOK = 'vip_sso_purge_replay_records';
 
+/** Seconds a replay record outlives php-saml's own acceptance window. */
+const REPLAY_MARGIN = 60;
+
 /**
  * Filter callback for `wpsimplesaml_force`. Upstream's UI (SSO Status =
  * "Force Redirect") arrives as the incoming value; an env var, when present,
@@ -49,6 +52,37 @@ function force_sso( $force ) {
 	}
 
 	return env_bool( 'VIP_SAML_FORCE' );
+}
+
+/**
+ * Refuse Jetpack's "Log in with WordPress.com" while SSO is forced.
+ *
+ * Jetpack SSO handles `wp-login.php?action=jetpack-sso` on `login_init` and
+ * issues the auth cookie itself (wp_set_auth_cookie), so it never reaches
+ * `wp_authenticate`, where forced SSO redirects to the IdP. VIP loads
+ * Jetpack and leaves the SSO module available to site admins; with it on,
+ * any user with a linked WordPress.com account signs in without the IdP,
+ * including one the IdP has already offboarded. Same gate, same kill switch
+ * and same opt-out filter as application passwords and XML-RPC.
+ *
+ * @action login_init 1 (Jetpack's handler runs at 10)
+ */
+function block_jetpack_sso_when_forced() {
+	global $action;
+
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing only, mirrors wp-login.php.
+	$current = is_string( $action ) ? $action : ( isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '' );
+
+	if ( 'jetpack-sso' !== $current || block_alt_auth_when_forced( true ) ) {
+		return;
+	}
+
+	log_event( 'jetpack_sso_refused', [] );
+	wp_die(
+		esc_html__( 'This site requires single sign-on through your organization. WordPress.com sign-in is disabled.', 'vip-sso' ),
+		'',
+		[ 'response' => 403 ]
+	);
 }
 
 /**
@@ -167,8 +201,8 @@ function saml_auth() {
  * time window, but keeps no record of assertions it has already accepted,
  * and upstream adds none: within the assertion's validity window (minutes)
  * a captured SAMLResponse posted again opens a second session. Every
- * accepted assertion ID is recorded until its NotOnOrAfter; a repeat is
- * refused here, before upstream matches or creates a user and before any
+ * accepted assertion ID is recorded for as long as php-saml would still
+ * accept it (see assertion_valid_until()); a repeat is refused here, before upstream matches or creates a user and before any
  * sign-in. Hooked on `wpsimplesaml_match_user` at priority 5, which upstream
  * applies only after processResponse() succeeded.
  *
@@ -183,7 +217,7 @@ function saml_auth() {
 function reject_replayed_assertion( $user, $email = '', $attributes = [], $name_id = '' ) {
 	$auth    = saml_auth();
 	$id      = $auth ? (string) $auth->getLastAssertionId() : '';
-	$expires = $auth ? (int) $auth->getLastAssertionNotOnOrAfter() : 0;
+	$expires = $auth ? assertion_valid_until( $auth ) : 0;
 
 	if ( is_replayed_assertion( $id, $expires ) ) {
 		log_event( 'assertion_replayed', [ 'assertion' => substr( md5( $id ), 0, 12 ) ] );
@@ -195,6 +229,73 @@ function reject_replayed_assertion( $user, $email = '', $attributes = [], $name_
 	}
 
 	return $user;
+}
+
+/**
+ * The last moment php-saml would still accept the assertion just processed,
+ * as a Unix timestamp, or 0 when nothing bounds it.
+ *
+ * php-saml checks both the bearer SubjectConfirmationData NotOnOrAfter and
+ * the Conditions NotOnOrAfter, each only when present, and each with
+ * Constants::ALLOWED_CLOCK_DRIFT (180 s) of grace. The assertion stays
+ * acceptable until the earlier of the two plus that drift, so a record
+ * that expires at the SCD time alone leaves a window where a captured
+ * response is accepted again with no record left to refuse it.
+ *
+ * @param object $auth php-saml Auth after a successful processResponse().
+ * @return int
+ */
+function assertion_valid_until( $auth ) {
+	$scd_bound  = (int) $auth->getLastAssertionNotOnOrAfter() ?: INF;
+	$cond_bound = INF;
+
+	// The decrypted document when the assertion was encrypted.
+	$xml = (string) $auth->getLastResponseXML();
+	$dom = new \DOMDocument();
+
+	if ( '' !== $xml && @$dom->loadXML( $xml, LIBXML_NONET ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- malformed input just means no extra bound.
+		$xpath = new \DOMXPath( $dom );
+		$xpath->registerNamespace( 'saml', 'urn:oasis:names:tc:SAML:2.0:assertion' );
+
+		// php-saml takes the FIRST bearer confirmation still valid at the
+		// time, so a replay after one expires can ride a later one: the
+		// record has to cover the latest, and one with no bound is unbounded.
+		$scds = $xpath->query( '//saml:Assertion/saml:Subject/saml:SubjectConfirmation[@Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"]/saml:SubjectConfirmationData' );
+
+		if ( $scds && $scds->length ) {
+			$scd_bound = -INF;
+
+			foreach ( $scds as $scd ) {
+				$scd_bound = $scd->hasAttribute( 'NotOnOrAfter' )
+					? max( $scd_bound, saml_time( $scd->getAttribute( 'NotOnOrAfter' ) ) )
+					: INF;
+			}
+		}
+
+		// Every Conditions element must hold, so the earliest one ends it.
+		foreach ( $xpath->query( '//saml:Assertion/saml:Conditions[@NotOnOrAfter]' ) ?: [] as $conditions ) {
+			$cond_bound = min( $cond_bound, saml_time( $conditions->getAttribute( 'NotOnOrAfter' ) ) );
+		}
+	}
+
+	$until = min( $scd_bound, $cond_bound );
+
+	return is_finite( $until ) && $until > 0 ? (int) $until + \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT : 0;
+}
+
+/**
+ * A SAML timestamp as a Unix time; INF when php-saml accepted something we
+ * can't parse, which errs toward keeping the record (or failing closed).
+ *
+ * @param string $value xs:dateTime.
+ * @return int|float
+ */
+function saml_time( $value ) {
+	try {
+		return \OneLogin\Saml2\Utils::parseSAML2Time( $value );
+	} catch ( \Throwable $e ) {
+		return INF;
+	}
 }
 
 /**
@@ -223,11 +324,17 @@ function reject_replayed_assertion( $user, $email = '', $attributes = [], $name_
  * Rows are laid out as a database transient pair (`_transient_<key>` and
  * `_transient_timeout_<key>`, autoload off) so core's own
  * delete_expired_transients( true ) removes them once expired, from the
- * hourly purge_expired_replay_records(). Kept for as long as the assertion
- * is valid, at least a minute and at most a day.
+ * hourly purge_expired_replay_records(). Kept until REPLAY_MARGIN past the
+ * last moment php-saml would accept the assertion, and at least a minute.
+ * There is no upper cap: a record that expires while the assertion is still
+ * acceptable is a replay window, however long the IdP made it.
+ *
+ * An assertion with no NotOnOrAfter at all fails closed. php-saml accepts
+ * it forever, so no finite record could protect it, and the Web SSO
+ * profile requires the bound on bearer confirmations anyway.
  *
  * @param string $id      Assertion ID from php-saml.
- * @param int    $expires Assertion NotOnOrAfter as a Unix timestamp, 0 if unknown.
+ * @param int    $expires From assertion_valid_until(): last acceptable moment, 0 if unbounded.
  * @return bool True when the ID was already consumed (or unusable).
  */
 function is_replayed_assertion( $id, $expires ) {
@@ -243,9 +350,13 @@ function is_replayed_assertion( $id, $expires ) {
 		return true;
 	}
 
+	if ( $expires <= 0 ) {
+		log_event( 'assertion_unbounded', [ 'assertion' => substr( $hash, 0, 12 ) ] );
+		return true;
+	}
+
 	$key = REPLAY_PREFIX . $hash;
-	$ttl = $expires > time() ? $expires - time() : 300;
-	$ttl = (int) min( max( $ttl, 60 ), DAY_IN_SECONDS );
+	$ttl = (int) max( $expires + REPLAY_MARGIN - time(), 60 );
 
 	// Expiry first: if the request dies after the claim, the row is still
 	// one delete_expired_transients() will find.

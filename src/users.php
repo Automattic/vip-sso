@@ -341,13 +341,21 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
  * @param array    $attributes SAML attributes from this login.
  */
 function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes ) {
-	if ( ! apply_filters( 'wpsimplesaml_network_activated', false ) || ! is_super_admin( $user->ID ) ) {
+	if ( ! apply_filters( 'wpsimplesaml_network_activated', false ) ) {
 		return;
 	}
 
 	$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
 
 	if ( ! array_key_exists( $attribute, $attributes ) ) {
+		return;
+	}
+
+	// The IdP now maps this user to nothing: a fan-out queued by an earlier
+	// sign-in must not keep granting its roles on the sites it hasn't reached.
+	cancel_network_roles( $user->ID );
+
+	if ( ! is_super_admin( $user->ID ) ) {
 		return;
 	}
 
@@ -405,6 +413,7 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 		// network-wide roles. Matches upstream's get_user_roles_from_sso().
 		$network_roles = is_array( current( $roles ) ) ? [ 'sites' => $roles ] : [ 'network' => $roles ];
 	} else {
+		cancel_network_roles( $user->ID );
 		return; // Associative but neither key present: nothing we recognize.
 	}
 
@@ -432,6 +441,12 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 		// line only that rarer path left a trail.
 		revoke_super_admin( $user->ID );
 		error_log( sprintf( 'vip-sso audit {"event":"superadmin_revoked","user_id":%d,"reason":"mapped roles no longer grant superadmin"}', $user->ID ) );
+	}
+
+	// Anything but a non-empty network-wide list replaces the target an
+	// earlier sign-in queued; apply_network_roles() re-targets it otherwise.
+	if ( isset( $network_roles['sites'] ) || empty( $network_roles['network'] ) ) {
+		cancel_network_roles( $user->ID );
 	}
 
 	if ( isset( $network_roles['sites'] ) ) {
@@ -492,6 +507,11 @@ function apply_network_roles( \WP_User $user, array $roles ) {
 	// starts over; the same target resumes where it stopped.
 	if ( ! is_array( $pending ) || ( $pending['signature'] ?? '' ) !== $signature ) {
 		$pending = [ 'signature' => $signature, 'roles' => $roles, 'offset' => 0 ];
+
+		// Claim it before applying anything: a cron job still working on the
+		// previous target checks this before every site and stops.
+		update_user_meta( $user->ID, FANOUT_PENDING_META, $pending );
+		delete_user_meta( $user->ID, FANOUT_DONE_META );
 	}
 
 	continue_network_roles( $user, $pending, network_roles_inline_seconds() );
@@ -527,6 +547,12 @@ function continue_network_roles( \WP_User $user, array $pending, $budget ) {
 		] );
 
 		foreach ( $page as $site_id ) {
+			if ( ! owns_network_roles_target( $user_id, $pending['signature'] ) ) {
+				$GLOBALS['vip_sso_applying_network_roles'] = false;
+				error_log( sprintf( 'vip-sso audit {"event":"network_roles_superseded","user_id":%d,"sites_done":%d}', $user_id, $offset ) );
+				return false;
+			}
+
 			apply_roles_on_site( $user, (int) $site_id, $roles );
 			++$offset;
 
@@ -543,14 +569,29 @@ function continue_network_roles( \WP_User $user, array $pending, $budget ) {
 
 	$GLOBALS['vip_sso_applying_network_roles'] = false;
 
+	// Release the target by compare-and-delete: the DELETE matches only the
+	// exact row this run was handed, so a newer sign-in's claim (or a
+	// cancellation) that landed at any point, even after the last check,
+	// makes it a no-op and this run writes nothing. A plain check-then-write
+	// here could delete or overwrite that newer target.
+	if ( ! delete_user_meta( $user_id, FANOUT_PENDING_META, $pending ) ) {
+		error_log( sprintf( 'vip-sso audit {"event":"network_roles_superseded","user_id":%d,"sites_done":%d}', $user_id, $offset ) );
+		return false;
+	}
+
 	if ( $complete ) {
-		delete_user_meta( $user_id, FANOUT_PENDING_META );
 		update_user_meta( $user_id, FANOUT_DONE_META, $pending['signature'] );
 		return true;
 	}
 
+	// Re-queue the remainder only if nobody claimed a target in between
+	// (unique add: a claim that got there first wins).
 	$pending['offset'] = $offset;
-	update_user_meta( $user_id, FANOUT_PENDING_META, $pending );
+
+	if ( ! add_user_meta( $user_id, FANOUT_PENDING_META, $pending, true ) ) {
+		return false;
+	}
+
 	delete_user_meta( $user_id, FANOUT_DONE_META );
 
 	if ( ! wp_next_scheduled( FANOUT_HOOK, [ (int) $user_id ] ) ) {
@@ -582,6 +623,40 @@ function run_network_roles_job( $user_id ) {
 	}
 
 	continue_network_roles( $user, $pending, FANOUT_JOB_SECONDS );
+}
+
+/**
+ * Whether the stored pending fan-out is still the one with this signature.
+ * Reads past the object cache's in-process copy: the question is what
+ * another request (a newer sign-in) wrote while this one was running.
+ *
+ * @param int    $user_id   User ID.
+ * @param string $signature Signature of the fan-out being applied.
+ * @return bool
+ */
+function owns_network_roles_target( $user_id, $signature ) {
+	wp_cache_delete( (int) $user_id, 'user_meta' );
+	$pending = get_user_meta( (int) $user_id, FANOUT_PENDING_META, true );
+
+	return is_array( $pending ) && ( $pending['signature'] ?? '' ) === $signature;
+}
+
+/**
+ * Drop a user's queued network fan-out, because a sign-in has since mapped
+ * them to something else. The cron job stops at its next site.
+ *
+ * Manual role edits deliberately do NOT cancel it (invalidate_network_roles()
+ * only clears the done marker): the queued roles are the IdP's latest
+ * answer, and cancelling mid-demotion would leave the previous, higher
+ * roles on every site not yet reached.
+ *
+ * @param int $user_id User ID.
+ */
+function cancel_network_roles( $user_id ) {
+	if ( get_user_meta( (int) $user_id, FANOUT_PENDING_META, true ) ) {
+		delete_user_meta( (int) $user_id, FANOUT_PENDING_META );
+		error_log( sprintf( 'vip-sso audit {"event":"network_roles_cancelled","user_id":%d}', (int) $user_id ) );
+	}
 }
 
 /**
