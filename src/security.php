@@ -55,6 +55,81 @@ function force_sso( $force ) {
 }
 
 /**
+ * The only signature transforms a SAML IdP uses: enveloped-signature plus a
+ * canonicalization method. Anything else is refused before php-saml runs.
+ */
+const SAFE_SIGNATURE_TRANSFORMS = [
+	'http://www.w3.org/2000/09/xmldsig#enveloped-signature',
+	'http://www.w3.org/2001/10/xml-exc-c14n#',
+	'http://www.w3.org/2001/10/xml-exc-c14n#WithComments',
+	'http://www.w3.org/TR/2001/REC-xml-c14n-20010315',
+	'http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments',
+	'http://www.w3.org/2006/12/xml-c14n11',
+	'http://www.w3.org/2006/12/xml-c14n11#WithComments',
+];
+
+/**
+ * Whether a document carries a signature transform outside
+ * SAFE_SIGNATURE_TRANSFORMS.
+ *
+ * xmlseclibs 3.1 applies a Reference's transforms while checking the
+ * digest, which php-saml does BEFORE it verifies the signature, so the
+ * transforms are attacker-controlled input on unauthenticated endpoints.
+ * An XPath filter transform is evaluated once per node, each evaluation
+ * free to scan the whole document: an 81 KB SOAP logout request cost
+ * 20 s of CPU before being refused (xmlseclibs 4.0 refuses XPath
+ * transforms by default; php-saml still requires 3.1).
+ *
+ * @param \DOMDocument $dom Parsed message (decrypted, if it was encrypted).
+ * @return bool
+ */
+function has_unsafe_signature_transform( \DOMDocument $dom ) {
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'ds', 'http://www.w3.org/2000/09/xmldsig#' );
+
+	foreach ( $xpath->query( '//ds:Transform' ) ?: [] as $transform ) {
+		if ( ! in_array( $transform->getAttribute( 'Algorithm' ), SAFE_SIGNATURE_TRANSFORMS, true ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * `wpsimplesaml_action_verify` at priority 1, ahead of upstream's
+ * cross_site_sso() and action_verify() at 10: refuse a SAMLResponse whose
+ * signature asks for an unsafe transform, before php-saml processes it.
+ *
+ * Builds php-saml's own Response for the check, because its constructor
+ * decrypts an EncryptedAssertion without validating anything, and anyone
+ * can encrypt to the SP's public certificate: a check on the outer XML
+ * alone would miss a transform hidden inside. A response php-saml can't
+ * even construct is left to upstream, which refuses it the same way.
+ */
+function refuse_unsafe_response_transforms() {
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- SAML POST binding; authenticity is the signature, checked downstream.
+	$raw  = isset( $_POST['SAMLResponse'] ) ? (string) wp_unslash( $_POST['SAMLResponse'] ) : '';
+	$auth = saml_auth();
+
+	if ( '' === $raw || ! $auth ) {
+		return;
+	}
+
+	try {
+		$response = new \OneLogin\Saml2\Response( $auth->getSettings(), $raw );
+		$dom      = $response->getXMLDocument();
+	} catch ( \Throwable $e ) {
+		return;
+	}
+
+	if ( $dom instanceof \DOMDocument && has_unsafe_signature_transform( $dom ) ) {
+		log_event( 'saml_transform_refused', [ 'binding' => 'post' ] );
+		wp_die( esc_html__( 'The sign-in response uses a signature transform this site does not accept.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+}
+
+/**
  * Refuse Jetpack's "Log in with WordPress.com" while SSO is forced.
  *
  * Jetpack SSO handles `wp-login.php?action=jetpack-sso` on `login_init` and
@@ -715,6 +790,16 @@ function process_soap_logout( $auth, $envelope ) {
 
 	if ( ! $xml ) {
 		return soap_fault_response( 'Client', 'No SAML message found in the SOAP body.' );
+	}
+
+	// Before validateSign(): it applies the Reference transforms (the
+	// attacker's, on this unauthenticated endpoint) before checking any
+	// signature. See has_unsafe_signature_transform().
+	$dom = new \DOMDocument();
+
+	if ( ! @$dom->loadXML( $xml, LIBXML_NONET ) || has_unsafe_signature_transform( $dom ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- malformed input is refused just below.
+		log_event( 'saml_transform_refused', [ 'binding' => 'soap' ] );
+		return soap_fault_response( 'Client', 'The logout request uses a signature transform this site does not accept.' );
 	}
 
 	$settings = $auth->getSettings();

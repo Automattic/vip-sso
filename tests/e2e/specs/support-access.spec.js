@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { wp, loginLocally, auditEvents } = require( './helpers' );
+const { wp, loginLocally, fillLoginForm, auditEvents } = require( './helpers' );
 
 const FORCED = 'http://localhost:8092';   // VIP_SAML_FORCE=true
 const OPTIONAL = 'http://localhost:8090'; // settings screen reachable with a password
@@ -19,8 +19,7 @@ function setAllow( cli, value ) {
 
 async function passwordLogin( page, user, pass ) {
 	await page.goto( `${ FORCED }/wp-login.php` );
-	await page.locator( '#user_login' ).fill( user );
-	await page.locator( '#user_pass' ).fill( pass );
+	await fillLoginForm( page, user, pass );
 	await page.locator( '#wp-submit' ).click();
 }
 
@@ -100,7 +99,11 @@ test.describe( 'VIP Support access setting on the settings screen', () => {
 
 		await box.uncheck();
 		await page.locator( '#submit' ).click();
-		await page.waitForURL( /settings-updated=true/ );
+		// Not /settings-updated=true/: core's admin JS strips that query arg
+		// with history.replaceState once the page loads, so a URL wait can
+		// miss it and hang. Wait for the page, then the saved notice.
+		await page.waitForURL( /options-general\.php/ );
+		await expect( page.locator( '#setting-error-settings_updated' ) ).toBeVisible();
 		await expect( page.locator( `input[name="${ OPTION }[allow_vip_support]"]` ) ).not.toBeChecked();
 	} );
 } );

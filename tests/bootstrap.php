@@ -548,6 +548,12 @@ if ( ! function_exists( 'set_site_transient' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_unslash' ) ) {
+	function wp_unslash( $value ) {
+		return is_string( $value ) ? stripslashes( $value ) : $value;
+	}
+}
+
 if ( ! function_exists( 'wp_die' ) ) {
 	function wp_die( $message = '', $title = '', $args = [] ) {
 		throw new RuntimeException( (string) $message, (int) ( $args['response'] ?? 500 ) );

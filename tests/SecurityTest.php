@@ -6,6 +6,8 @@ use function WPVIP\SSO\Security\allowed_hosts;
 use function WPVIP\SSO\Security\force_sso;
 use function WPVIP\SSO\Security\is_fresh_login;
 use function WPVIP\SSO\Security\assertion_valid_until;
+use function WPVIP\SSO\Security\has_unsafe_signature_transform;
+use function WPVIP\SSO\Security\refuse_unsafe_response_transforms;
 use function WPVIP\SSO\Security\is_replayed_assertion;
 use function WPVIP\SSO\Security\reject_replayed_assertion;
 use function WPVIP\SSO\Security\note_saml_authentication;
@@ -450,6 +452,123 @@ class SecurityTest extends TestCase {
 		$this->assertSame( 400, $status );
 		$this->assertStringContainsString( 'soap:Fault', $body );
 		$this->assertSame( [ 'tok-a' => [ 'vip_saml' => true ] ], $GLOBALS['__wp_sessions'][5], 'nothing ended' );
+	}
+
+	// --- Unsafe signature transforms (pre-auth DoS, xmlseclibs 3.1) ---
+
+	/** A ds:Signature whose Reference asks for the given transform, plus $nodes filler elements. */
+	private static function signature_with_transform( string $ref, string $algorithm, string $body = '' ): string {
+		return '<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI="#' . $ref . '"><ds:Transforms><ds:Transform Algorithm="' . $algorithm . '">' . $body . '</ds:Transform></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>AAAA</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>AAAA</ds:SignatureValue></ds:Signature>';
+	}
+
+	private const XPATH = 'http://www.w3.org/TR/1999/REC-xpath-19991116';
+
+	private static function xpath_soap_logout( int $nodes ): string {
+		$xml = '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_x" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"><saml:Issuer>https://idp.example.com</saml:Issuer>'
+			. self::signature_with_transform( '_x', self::XPATH, '<ds:XPath xmlns:ds="http://www.w3.org/2000/09/xmldsig#">count(//node()) &gt; 0</ds:XPath>' )
+			. '<saml:NameID>jane@example.com</saml:NameID><samlp:Extensions>' . str_repeat( '<a/>', $nodes ) . '</samlp:Extensions></samlp:LogoutRequest>';
+		return '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>' . $xml . '</soap:Body></soap:Envelope>';
+	}
+
+	public function test_only_standard_transforms_are_safe(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$signed = new DOMDocument();
+		$signed->loadXML( \OneLogin\Saml2\Utils::addSign( '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_x" Version="2.0" IssueInstant="2026-09-28T00:00:00Z"/>', $idp_key, $idp_cert ) );
+		$this->assertFalse( has_unsafe_signature_transform( $signed ), 'what a real IdP (and php-saml) signs with' );
+
+		foreach ( [ self::XPATH, 'http://www.w3.org/TR/1999/REC-xslt-19991116', 'http://www.w3.org/2002/06/xmldsig-filter2', 'urn:made-up', '' ] as $algorithm ) {
+			$dom = new DOMDocument();
+			$dom->loadXML( '<r ID="_r">' . self::signature_with_transform( '_r', $algorithm ) . '</r>' );
+			$this->assertTrue( has_unsafe_signature_transform( $dom ), "refused: '$algorithm'" );
+		}
+	}
+
+	/**
+	 * 2026-09-28: an 81 KB XPath-transform SOAP logout cost 20 s of CPU
+	 * inside validateSign(), before any signature check. It must be refused
+	 * before php-saml sees it.
+	 */
+	public function test_a_soap_logout_with_an_xpath_transform_is_refused_before_php_saml_runs_it(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$start          = microtime( true );
+
+		[ $status, $body ] = process_soap_logout( $this->soap_auth( $idp_cert ), self::xpath_soap_logout( 20000 ) );
+
+		$this->assertSame( 400, $status );
+		$this->assertStringContainsString( 'signature transform', $body );
+		$this->assertLessThan( 1.0, microtime( true ) - $start, 'refused before the quadratic transform ran' );
+	}
+
+	private static function saml_response_with( string $assertion ): string {
+		return base64_encode( '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '" Destination="https://sp.example.com/sso/verify/"><saml:Issuer>https://idp.example.com</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>' . $assertion . '</samlp:Response>' );
+	}
+
+	private static function xpath_assertion(): string {
+		return '<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0" IssueInstant="2026-09-28T00:00:00Z"><saml:Issuer>https://idp.example.com</saml:Issuer>'
+			. self::signature_with_transform( '_a', self::XPATH, '<ds:XPath xmlns:ds="http://www.w3.org/2000/09/xmldsig#">1</ds:XPath>' )
+			. '<saml:Subject><saml:NameID>jane@example.com</saml:NameID></saml:Subject></saml:Assertion>';
+	}
+
+	public function test_a_sign_in_response_with_an_xpath_transform_is_refused(): void {
+		[ , $idp_cert ]             = self::test_keypair();
+		$GLOBALS['__saml_instance'] = $this->soap_auth( $idp_cert );
+		$_POST['SAMLResponse']      = self::saml_response_with( self::xpath_assertion() );
+
+		try {
+			$this->expectException( RuntimeException::class );
+			$this->expectExceptionCode( 400 );
+			refuse_unsafe_response_transforms();
+		} finally {
+			unset( $_POST['SAMLResponse'] );
+		}
+	}
+
+	/**
+	 * Anyone can encrypt to the SP's public certificate, so the transform
+	 * can hide inside an EncryptedAssertion that php-saml decrypts before
+	 * validateSign(). The guard must look at the decrypted document.
+	 */
+	public function test_an_xpath_transform_inside_an_encrypted_assertion_is_refused(): void {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+
+		$assertion = new DOMDocument();
+		$assertion->loadXML( self::xpath_assertion() );
+		$session = new \RobRichards\XMLSecLibs\XMLSecurityKey( \RobRichards\XMLSecLibs\XMLSecurityKey::AES128_CBC );
+		$session->generateSessionKey();
+		$transport = new \RobRichards\XMLSecLibs\XMLSecurityKey( \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_OAEP_MGF1P, [ 'type' => 'public' ] );
+		$transport->loadKey( $sp_cert, false, true );
+		$enc = new \RobRichards\XMLSecLibs\XMLSecEnc();
+		$enc->setNode( $assertion->documentElement );
+		$enc->type = \RobRichards\XMLSecLibs\XMLSecEnc::Element;
+		$enc->encryptKey( $transport, $session );
+		$enc_node  = $enc->encryptNode( $session, false );
+		$encrypted = $enc_node->ownerDocument->saveXML( $enc_node );
+
+		$this->assertStringNotContainsString( self::XPATH, $encrypted, 'the transform is not visible in the outer XML' );
+
+		$GLOBALS['__saml_instance'] = $this->soap_auth( $idp_cert, $sp_key, $sp_cert );
+		$_POST['SAMLResponse']      = self::saml_response_with( '<saml:EncryptedAssertion>' . $encrypted . '</saml:EncryptedAssertion>' );
+
+		try {
+			$this->expectException( RuntimeException::class );
+			$this->expectExceptionCode( 400 );
+			refuse_unsafe_response_transforms();
+		} finally {
+			unset( $_POST['SAMLResponse'] );
+		}
+	}
+
+	public function test_a_normal_sign_in_response_passes_the_transform_guard(): void {
+		[ $idp_key, $idp_cert ]     = self::test_keypair();
+		$GLOBALS['__saml_instance'] = $this->soap_auth( $idp_cert );
+		$assertion                  = '<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0" IssueInstant="2026-09-28T00:00:00Z"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:Subject><saml:NameID>jane@example.com</saml:NameID></saml:Subject></saml:Assertion>';
+		$signed                     = \OneLogin\Saml2\Utils::addSign( $assertion, $idp_key, $idp_cert );
+		$_POST['SAMLResponse']      = self::saml_response_with( preg_replace( '/^<\?xml[^>]*>\s*/', '', $signed ) );
+
+		refuse_unsafe_response_transforms();
+		unset( $_POST['SAMLResponse'] );
+		$this->addToAssertionCount( 1 );
 	}
 
 	public function test_a_soap_logout_request_signed_by_the_wrong_key_is_refused(): void {
