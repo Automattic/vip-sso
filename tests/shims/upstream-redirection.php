@@ -23,3 +23,16 @@ if ( ! function_exists( __NAMESPACE__ . '\\get_redirection_url' ) ) {
 		return $GLOBALS['__saml_redirect_url'] ?? 'https://example.com/wp-admin/';
 	}
 }
+
+if ( ! function_exists( __NAMESPACE__ . '\\get_blog_id' ) ) {
+	/**
+	 * Blog that owns a URL. Defaults to the current blog (no delegation);
+	 * a test sets $GLOBALS['__saml_target_blog'] to make upstream forward.
+	 *
+	 * @param string $url URL.
+	 * @return int
+	 */
+	function get_blog_id( $url ) {
+		return (int) ( $GLOBALS['__saml_target_blog'] ?? get_current_blog_id() );
+	}
+}

@@ -41,6 +41,8 @@ List the host of every network site that users sign in to in the delegation allo
 
 To set the hosts in code, set `VIP_SAML_ALLOWED_HOSTS` to a comma-separated list. Those hosts are added to the hosts on the settings screen. A full URL in `VIP_SAML_ALLOWED_HOSTS` is reduced to its host.
 
+Hosts ending in `.local` are no exception. Outside a local development environment, a `.local` host has to be listed like any other host before a sign-in is forwarded to it. Otherwise the sign-in fails with "The sign-in response could not be accepted." `.local` names are resolved by multicast DNS on the local network, so an unlisted one could be answered by any device on that network.
+
 ## Add users to network sites
 
 When a user completes an SSO sign-in on a network site they do not belong to, VIP SSO adds them to that site with that site's WordPress **New User Default Role**. To manage site membership explicitly instead:

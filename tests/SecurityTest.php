@@ -5,9 +5,12 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SSO\Security\allowed_hosts;
 use function WPVIP\SSO\Security\force_sso;
 use function WPVIP\SSO\Security\is_fresh_login;
+use function WPVIP\SSO\Security\action_sls_redirect;
 use function WPVIP\SSO\Security\assertion_valid_until;
 use function WPVIP\SSO\Security\has_unsafe_signature_transform;
-use function WPVIP\SSO\Security\refuse_unsafe_response_transforms;
+use function WPVIP\SSO\Security\screen_sign_in_response;
+use function WPVIP\SSO\Security\mask_encrypted_sign_in_errors;
+use function WPVIP\SSO\Security\refused_sign_in_message;
 use function WPVIP\SSO\Security\is_replayed_assertion;
 use function WPVIP\SSO\Security\reject_replayed_assertion;
 use function WPVIP\SSO\Security\note_saml_authentication;
@@ -27,6 +30,7 @@ use function WPVIP\SSO\Security\soap_envelope;
 class SecurityTest extends TestCase {
 
 	protected function tearDown(): void {
+		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $GLOBALS['__wp_environment_type'] );
 		putenv( 'VIP_SAML_ALLOWED_HOSTS' );
 		unset( $_ENV['VIP_SAML_ALLOWED_HOSTS'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
@@ -517,7 +521,7 @@ class SecurityTest extends TestCase {
 		try {
 			$this->expectException( RuntimeException::class );
 			$this->expectExceptionCode( 400 );
-			refuse_unsafe_response_transforms();
+			screen_sign_in_response();
 		} finally {
 			unset( $_POST['SAMLResponse'] );
 		}
@@ -532,18 +536,7 @@ class SecurityTest extends TestCase {
 		[ , $idp_cert ]       = self::test_keypair();
 		[ $sp_key, $sp_cert ] = self::test_keypair();
 
-		$assertion = new DOMDocument();
-		$assertion->loadXML( self::xpath_assertion() );
-		$session = new \RobRichards\XMLSecLibs\XMLSecurityKey( \RobRichards\XMLSecLibs\XMLSecurityKey::AES128_CBC );
-		$session->generateSessionKey();
-		$transport = new \RobRichards\XMLSecLibs\XMLSecurityKey( \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_OAEP_MGF1P, [ 'type' => 'public' ] );
-		$transport->loadKey( $sp_cert, false, true );
-		$enc = new \RobRichards\XMLSecLibs\XMLSecEnc();
-		$enc->setNode( $assertion->documentElement );
-		$enc->type = \RobRichards\XMLSecLibs\XMLSecEnc::Element;
-		$enc->encryptKey( $transport, $session );
-		$enc_node  = $enc->encryptNode( $session, false );
-		$encrypted = $enc_node->ownerDocument->saveXML( $enc_node );
+		$encrypted = self::encrypt( self::xpath_assertion(), $sp_cert );
 
 		$this->assertStringNotContainsString( self::XPATH, $encrypted, 'the transform is not visible in the outer XML' );
 
@@ -553,10 +546,372 @@ class SecurityTest extends TestCase {
 		try {
 			$this->expectException( RuntimeException::class );
 			$this->expectExceptionCode( 400 );
-			refuse_unsafe_response_transforms();
+			screen_sign_in_response();
 		} finally {
 			unset( $_POST['SAMLResponse'] );
 		}
+	}
+
+	// --- Encrypted assertions: key transport and uniform refusals ---
+
+	private const OAEP  = \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_OAEP_MGF1P;
+	private const RSA15 = \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_1_5;
+
+	/** Encrypt an element to the SP certificate with the given key transport; returns the xenc:EncryptedData XML. */
+	private static function encrypt( string $element_xml, string $sp_cert, string $transport_alg = self::OAEP ): string {
+		$doc = new DOMDocument();
+		$doc->loadXML( $element_xml );
+		$session = new \RobRichards\XMLSecLibs\XMLSecurityKey( \RobRichards\XMLSecLibs\XMLSecurityKey::AES128_CBC );
+		$session->generateSessionKey();
+		$transport = new \RobRichards\XMLSecLibs\XMLSecurityKey( $transport_alg, [ 'type' => 'public' ] );
+		$transport->loadKey( $sp_cert, false, true );
+		$enc = new \RobRichards\XMLSecLibs\XMLSecEnc();
+		$enc->setNode( $doc->documentElement );
+		$enc->type = \RobRichards\XMLSecLibs\XMLSecEnc::Element;
+		$enc->encryptKey( $transport, $session );
+		$node = $enc->encryptNode( $session, false );
+		return $node->ownerDocument->saveXML( $node );
+	}
+
+	private static function plain_assertion( string $subject = '<saml:NameID>jane@example.com</saml:NameID>' ): string {
+		return '<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0" IssueInstant="2026-09-28T00:00:00Z"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:Subject>' . $subject . '</saml:Subject></saml:Assertion>';
+	}
+
+	/** Run the sign-in screen; return [ refused?, message, audit reasons ]. */
+	private function screen( string $saml_response, string $idp_cert, ?string $sp_key, ?string $sp_cert ): array {
+		$GLOBALS['__saml_instance'] = $this->soap_auth( $idp_cert, $sp_key, $sp_cert );
+		$_POST['SAMLResponse']      = $saml_response;
+		$log                        = tempnam( sys_get_temp_dir(), 'vipsso' );
+		$previous                   = ini_set( 'error_log', $log );
+		$refused                    = false;
+		$message                    = '';
+
+		try {
+			screen_sign_in_response();
+		} catch ( RuntimeException $e ) {
+			$refused = 400 === $e->getCode();
+			$message = $e->getMessage();
+		} finally {
+			ini_set( 'error_log', $previous );
+			unset( $_POST['SAMLResponse'] );
+		}
+
+		preg_match_all( '/"reason":"([a-z_]+)"/', (string) file_get_contents( $log ), $m );
+		unlink( $log );
+
+		return [ $refused, $message, $m[1] ];
+	}
+
+	/**
+	 * RSA-1.5 key transport makes every decryption attempt a padding oracle
+	 * (Bleichenbacher). It must be refused before any private-key operation:
+	 * the SP key here is garbage, so an attempted decrypt would log
+	 * decryption_failed instead.
+	 */
+	public function test_rsa_1_5_key_transport_is_refused_before_decrypting(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		[ , $sp_cert ]  = self::test_keypair();
+		$response       = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert, self::RSA15 ) . '</saml:EncryptedAssertion>' );
+
+		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, 'not-a-key', $sp_cert );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( [ 'unsafe_key_transport' ], $reasons );
+	}
+
+	/**
+	 * The attacker encrypts their own assertion with OAEP (anyone can, to
+	 * the SP certificate) and plants a victim's RSA-1.5 EncryptedKey in an
+	 * EncryptedID inside it. php-saml's Response constructor would decrypt
+	 * that too, so the screen must refuse it after its own OAEP-only
+	 * decryption of the outer layer.
+	 */
+	public function test_rsa_1_5_inside_an_oaep_assertion_is_refused(): void {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		$encrypted_id         = '<saml:EncryptedID>' . self::encrypt( '<saml:NameID xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">victim@example.com</saml:NameID>', $sp_cert, self::RSA15 ) . '</saml:EncryptedID>';
+		$response             = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion( $encrypted_id ), $sp_cert ) . '</saml:EncryptedAssertion>' );
+
+		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( [ 'unsafe_key_transport' ], $reasons );
+	}
+
+	public function test_a_clean_oaep_assertion_passes_the_screen(): void {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		$response             = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert ) . '</saml:EncryptedAssertion>' );
+
+		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
+
+		$this->assertFalse( $refused, 'the IdP default (RSA-OAEP) still works' );
+		$this->assertSame( [], $reasons );
+		$this->assertTrue( $GLOBALS['vip_sso_encrypted_sign_in'] ?? false, 'later failures will be masked' );
+		unset( $GLOBALS['vip_sso_encrypted_sign_in'] );
+	}
+
+	/**
+	 * Every refusal reads the same, whatever the cause, so the response
+	 * never says how far decryption got.
+	 */
+	public function test_refusals_are_uniform_whatever_the_cause(): void {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		$good                 = self::encrypt( self::plain_assertion(), $sp_cert );
+		$doc                  = new DOMDocument();
+		$doc->loadXML( $good );
+		$value                = ( new DOMXPath( $doc ) )->query( '/*[local-name()="EncryptedData"]/*[local-name()="CipherData"]/*[local-name()="CipherValue"]' )->item( 0 );
+		$bytes                = base64_decode( $value->nodeValue );
+		$value->nodeValue     = base64_encode( substr_replace( $bytes, str_repeat( "\x42", 16 ), -32, 16 ) ); // corrupts the last blocks: CBC padding
+		$tampered             = $doc->saveXML( $doc->documentElement );
+		$this->assertNotSame( $good, $tampered, 'ciphertext was altered' );
+
+		[ $r1, $m1, $why1 ] = $this->screen( self::saml_response_with( '<saml:EncryptedAssertion>' . $tampered . '</saml:EncryptedAssertion>' ), $idp_cert, $sp_key, $sp_cert );
+		[ $r2, $m2, $why2 ] = $this->screen( self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert, self::RSA15 ) . '</saml:EncryptedAssertion>' ), $idp_cert, $sp_key, $sp_cert );
+		[ $r3, $m3, $why3 ] = $this->screen( self::saml_response_with( self::xpath_assertion() ), $idp_cert, $sp_key, $sp_cert );
+		unset( $GLOBALS['vip_sso_encrypted_sign_in'] );
+
+		$this->assertTrue( $r1 && $r2 && $r3 );
+		$this->assertSame( [ 'decryption_failed' ], $why1 );
+		$this->assertSame( [ 'unsafe_key_transport' ], $why2 );
+		$this->assertSame( [ 'unsafe_signature_transform' ], $why3 );
+		$this->assertSame( $m1, $m2 );
+		$this->assertSame( $m2, $m3 );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $m1 );
+	}
+
+	/**
+	 * xmlseclibs 3.1 doesn't validate CBC padding, so tampered ciphertext
+	 * can decrypt to ''. That used to throw a ValueError out of the screen
+	 * (a fatal 500, told apart from the uniform 400). Every tampering of
+	 * the final block must be a plain refusal.
+	 */
+	public function test_ciphertext_that_decrypts_to_nothing_is_a_plain_refusal(): void {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		$good                 = self::encrypt( self::plain_assertion(), $sp_cert );
+
+		foreach ( range( 0, 255 ) as $last_byte ) {
+			$doc   = new DOMDocument();
+			$doc->loadXML( $good );
+			$value = ( new DOMXPath( $doc ) )->query( '/*[local-name()="EncryptedData"]/*[local-name()="CipherData"]/*[local-name()="CipherValue"]' )->item( 0 );
+			$bytes = base64_decode( $value->nodeValue );
+			$bytes[ strlen( $bytes ) - 17 ] = chr( ord( $bytes[ strlen( $bytes ) - 17 ] ) ^ $last_byte ); // flips the final plaintext byte (the padding length) via CBC
+			$value->nodeValue = base64_encode( $bytes );
+
+			[ $refused, $message ] = $this->screen( self::saml_response_with( '<saml:EncryptedAssertion>' . $doc->saveXML( $doc->documentElement ) . '</saml:EncryptedAssertion>' ), $idp_cert, $sp_key, $sp_cert );
+
+			if ( 0 === $last_byte ) {
+				$this->assertFalse( $refused, 'untouched ciphertext still passes' );
+				continue;
+			}
+			$this->assertTrue( $refused, "padding byte xor $last_byte" );
+			$this->assertSame( esc_html( refused_sign_in_message() ), $message );
+		}
+	}
+
+	// --- Adversarial verification 2026-09-28: parse and key-resolution parity ---
+
+	/** An RSA-1.5 EncryptedAssertion's XML, for rewriting into the bypass shapes below. */
+	private static function rsa15_encrypted( string $sp_cert ): string {
+		return self::encrypt( self::plain_assertion(), $sp_cert, self::RSA15 );
+	}
+
+	/**
+	 * The screen used to parse differently from php-saml, and step aside
+	 * while php-saml went on to decrypt RSA-1.5. Each shape must now be
+	 * refused before decrypting (the SP key is garbage, so an attempted
+	 * decrypt would log decryption_failed instead).
+	 *
+	 * @dataProvider parse_differentials
+	 */
+	public function test_parse_differentials_do_not_skip_the_screen( string $shape ): void {
+		[ , $idp_cert ] = self::test_keypair();
+		[ , $sp_cert ]  = self::test_keypair();
+		$data           = self::rsa15_encrypted( $sp_cert );
+		$xml            = base64_decode( self::saml_response_with( '<saml:EncryptedAssertion>' . $data . '</saml:EncryptedAssertion>' ) );
+
+		switch ( $shape ) {
+			case 'foreign namespace':
+				$xml = str_replace( [ '<saml:EncryptedAssertion>', '</saml:EncryptedAssertion>' ], [ '<x:EncryptedAssertion xmlns:x="urn:evil">', '</x:EncryptedAssertion>' ], $xml );
+				break;
+			case 'no namespace':
+				$xml = str_replace( [ '<saml:EncryptedAssertion>', '</saml:EncryptedAssertion>' ], [ '<EncryptedAssertion xmlns="">', '</EncryptedAssertion>' ], $xml );
+				break;
+			case 'DOCTYPE in a comment':
+				$xml = str_replace( '<saml:Issuer>', '<!-- <!DOCTYPE --><saml:Issuer>', $xml );
+				break;
+		}
+
+		$raw = base64_encode( $xml );
+		if ( 'non-strict base64' === $shape ) {
+			$raw = '*' . $raw;
+		}
+
+		[ $refused, , $reasons ] = $this->screen( $raw, $idp_cert, 'not-a-key', $sp_cert );
+
+		$this->assertTrue( $refused, $shape );
+		$this->assertSame( [ 'unsafe_key_transport' ], $reasons, $shape );
+	}
+
+	public function parse_differentials(): array {
+		return [
+			'foreign namespace'    => [ 'foreign namespace' ],
+			'no namespace'         => [ 'no namespace' ],
+			'non-strict base64'    => [ 'non-strict base64' ],
+			'DOCTYPE in a comment' => [ 'DOCTYPE in a comment' ],
+		];
+	}
+
+	/**
+	 * xmlseclibs takes an EncryptedKey by local name in any namespace and
+	 * uses the first descendant EncryptionMethod. Both disguises around an
+	 * RSA-1.5 EncryptedID, inside an assertion encrypted with OAEP, must be
+	 * refused.
+	 *
+	 * @dataProvider inner_key_disguises
+	 */
+	public function test_disguised_inner_rsa_1_5_keys_are_refused( string $shape ): void {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		$inner                = self::encrypt( '<saml:NameID xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">victim@example.com</saml:NameID>', $sp_cert, self::RSA15 );
+
+		if ( 'nested EncryptionMethod' === $shape ) {
+			// An rsa-1_5 method wrapped ahead of an OAEP direct child: xmlseclibs uses the first descendant.
+			$inner = preg_replace( '#(<xenc:EncryptedKey[^>]*>)<xenc:EncryptionMethod Algorithm="[^"]+"/>#', '$1<w><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-1_5"/></w><xenc:EncryptionMethod Algorithm="' . self::OAEP . '"/>', $inner, 1, $n );
+			$this->assertSame( 1, $n );
+		} else {
+			$inner = preg_replace( '#<xenc:EncryptedKey([^>]*)>(.*?)</xenc:EncryptedKey>#s', '<k:EncryptedKey xmlns:k="urn:evil"$1>$2</k:EncryptedKey>', $inner, 1, $n );
+			$this->assertSame( 1, $n );
+		}
+
+		$response = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion( '<saml:EncryptedID>' . $inner . '</saml:EncryptedID>' ), $sp_cert ) . '</saml:EncryptedAssertion>' );
+
+		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
+
+		$this->assertTrue( $refused, $shape );
+		$this->assertSame( [ 'unsafe_key_transport' ], $reasons, $shape );
+	}
+
+	public function inner_key_disguises(): array {
+		return [
+			'nested EncryptionMethod'        => [ 'nested EncryptionMethod' ],
+			'EncryptedKey in a foreign namespace' => [ 'foreign EncryptedKey' ],
+		];
+	}
+
+	/**
+	 * A response being forwarded to another site isn't decrypted here:
+	 * "forwarded" vs "refused" would be an oracle on the ciphertext. The
+	 * target site screens it.
+	 */
+	public function test_a_forwarded_response_is_not_decrypted_here(): void {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		$GLOBALS['__saml_target_blog'] = 2;
+		$GLOBALS['__saml_redirect_url'] = 'https://sub.example.com/wp-admin/';
+		$tampered = str_replace( '<xenc:CipherValue>', '<xenc:CipherValue>AAAA', self::encrypt( self::plain_assertion(), $sp_cert ) );
+
+		[ $refused, , $reasons ] = $this->screen( self::saml_response_with( '<saml:EncryptedAssertion>' . $tampered . '</saml:EncryptedAssertion>' ), $idp_cert, $sp_key, $sp_cert );
+
+		$this->assertFalse( $refused, 'no decryption verdict before forwarding' );
+		$this->assertSame( [], $reasons );
+	}
+
+	/**
+	 * Upstream forwards an unconsumed SAMLResponse to any *.local host. A
+	 * login link sets that target via redirect_to/RelayState, and mDNS
+	 * answers .local on a shared network: a way to receive someone else's
+	 * sign-in. Only an explicitly allowed .local host may be forwarded to,
+	 * outside local development.
+	 */
+	public function test_forwarding_to_an_implicit_local_host_is_refused(): void {
+		[ , $idp_cert ]                 = self::test_keypair();
+		$GLOBALS['__saml_target_blog']  = 0;
+		$GLOBALS['__saml_redirect_url'] = 'http://evil.local/wp-admin/';
+
+		[ $refused, , ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+		$this->assertTrue( $refused, 'implicit .local refused in production' );
+
+		$GLOBALS['__wp_environment_type'] = 'local';
+		[ $refused, , ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+		$this->assertFalse( $refused, 'still allowed for local development' );
+		unset( $GLOBALS['__wp_environment_type'] );
+
+		putenv( 'VIP_SAML_ALLOWED_HOSTS=evil.local' );
+		add_filter( 'wpsimplesaml_allowed_hosts', 'WPVIP\\SSO\\Security\\allowed_hosts', 20, 3 );
+		[ $refused, , ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+		$this->assertFalse( $refused, 'an explicitly allowed .local host is fine' );
+	}
+
+	/**
+	 * Adversarial verification 2026-09-28: in strict mode php-saml's
+	 * LogoutRequest::isValid() decrypts an EncryptedID (RSA-1.5 included)
+	 * before it checks the redirect binding's signature, and the error came
+	 * back verbatim. The signature is now checked first, and nothing of
+	 * php-saml's error text is shown.
+	 */
+	/**
+	 * Second adversarial pass: upstream forwards for signed-in users too,
+	 * so the .local refusal can't sit behind the signed-in early exit.
+	 */
+	public function test_a_signed_in_user_is_not_forwarded_to_an_implicit_local_host(): void {
+		[ , $idp_cert ]                 = self::test_keypair();
+		$GLOBALS['__saml_target_blog']  = 0;
+		$GLOBALS['__saml_redirect_url'] = 'http://evil.local/wp-admin/';
+		$GLOBALS['__wp_current_user_id'] = 42;
+
+		try {
+			[ $refused, , $reasons ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+		} finally {
+			unset( $GLOBALS['__wp_current_user_id'] );
+		}
+
+		$this->assertTrue( $refused );
+	}
+
+	public function test_a_forged_redirect_logout_signature_is_refused_before_php_saml_decrypts(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$settings       = $this->soap_auth( $idp_cert );
+		$auth           = new class( $settings ) {
+			public $processed = false;
+			public function __construct( private $settings ) {}
+			public function getSettings() { return $this->settings->getSettings(); }
+			public function processSLO( ...$args ) { $this->processed = true; return null; }
+			public function getErrors() { return []; }
+		};
+		$request = base64_encode( gzdeflate( '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_x" Version="2.0" IssueInstant="2026-09-28T00:00:00Z"/>' ) );
+		$_GET    = [ 'SAMLRequest' => $request, 'SigAlg' => 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256', 'Signature' => base64_encode( 'forged' ) ];
+		$_SERVER['QUERY_STRING'] = http_build_query( $_GET );
+
+		try {
+			action_sls_redirect( $auth );
+			$this->fail( 'a forged signature must be refused' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 400, $e->getCode() );
+			$this->assertSame( 'Could not process the logout message.', $e->getMessage() );
+		} finally {
+			$_GET = [];
+			unset( $_SERVER['QUERY_STRING'] );
+		}
+
+		$this->assertFalse( $auth->processed, 'php-saml never saw it' );
+	}
+
+	public function test_upstream_errors_on_an_encrypted_sign_in_are_masked(): void {
+		$seen    = [];
+		$handler = function ( $message, $title = '', $args = [] ) use ( &$seen ) {
+			$seen = [ $message, $args['response'] ?? null ];
+		};
+
+		$this->assertSame( $handler, mask_encrypted_sign_in_errors( $handler ), 'untouched unless the sign-in was encrypted' );
+
+		$GLOBALS['vip_sso_encrypted_sign_in'] = true;
+		call_user_func( mask_encrypted_sign_in_errors( $handler ), 'Error: Could not parse the authentication response: "Signature validation failed"' );
+		unset( $GLOBALS['vip_sso_encrypted_sign_in'] );
+
+		$this->assertSame( [ esc_html( refused_sign_in_message() ), 400 ], $seen, 'php-saml detail replaced by the uniform refusal' );
 	}
 
 	public function test_a_normal_sign_in_response_passes_the_transform_guard(): void {
@@ -566,7 +921,7 @@ class SecurityTest extends TestCase {
 		$signed                     = \OneLogin\Saml2\Utils::addSign( $assertion, $idp_key, $idp_cert );
 		$_POST['SAMLResponse']      = self::saml_response_with( preg_replace( '/^<\?xml[^>]*>\s*/', '', $signed ) );
 
-		refuse_unsafe_response_transforms();
+		screen_sign_in_response();
 		unset( $_POST['SAMLResponse'] );
 		$this->addToAssertionCount( 1 );
 	}
