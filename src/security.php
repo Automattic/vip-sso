@@ -112,7 +112,9 @@ function refuse_unsafe_response_transforms() {
 	$raw  = isset( $_POST['SAMLResponse'] ) ? (string) wp_unslash( $_POST['SAMLResponse'] ) : '';
 	$auth = saml_auth();
 
-	if ( '' === $raw || ! $auth ) {
+	// Signed-in users never reach php-saml: upstream's action_verify()
+	// redirects them first, so don't spend a decrypt on their behalf.
+	if ( '' === $raw || ! $auth || is_user_logged_in() ) {
 		return;
 	}
 
