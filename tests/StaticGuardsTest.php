@@ -86,4 +86,14 @@ class StaticGuardsTest extends TestCase {
 			);
 		}
 	}
+
+	/**
+	 * The wordpress.org slug `vip-sso` is unclaimed. Without this header, anyone
+	 * who publishes a plugin under it there would be offered to every install as
+	 * an "update" that replaces this auth layer (the MiniOrange lesson: the slug
+	 * is the identity scanners and updaters trust).
+	 */
+	public function test_wordpress_org_updates_are_opted_out(): void {
+		$this->assertMatchesRegularExpression( '/^ \* Update URI: false$/m', file_get_contents( dirname( __DIR__ ) . '/vip-sso.php' ) );
+	}
 }
