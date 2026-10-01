@@ -1,0 +1,566 @@
+<?php
+/**
+ * bin/check-upstream-drift.php decision logic, against fixtures only. No
+ * test here touches the network or runs Composer or git: probe outputs are
+ * captured from real Composer 2.10 runs (2026-10-01) in a scratch project
+ * with config.platform.php 8.2.24, and edited only to simulate a future
+ * release.
+ */
+
+use PHPUnit\Framework\TestCase;
+use VipSso\UpstreamDrift as D;
+
+require_once dirname( __DIR__ ) . '/bin/check-upstream-drift.php';
+
+class UpstreamDriftTest extends TestCase {
+
+	private const LOCK = [ 'locked' => '0.5.5', 'constraint' => '^3.8.1' ];
+
+	private const UNDER = 'under humanmade/wp-simple-saml 0.5.5 (onelogin/php-saml ^3.8.1)';
+
+	/** Today's humanmade tags, as `git ls-remote --tags --refs` lists them. */
+	private const TODAY_TAGS = [ '0.2', '0.2.1', '0.3', '0.3-no-vendor', '0.4', '0.4-beta1', '0.4.1', '0.4.2', '0.4.3', '0.5.0', '0.5.1', '0.5.2', '0.5.3', '0.5.4', '0.5.5' ];
+
+	/** Real: composer require "onelogin/php-saml:3.8.2" "robrichards/xmlseclibs:^4" --dry-run (exit 2). */
+	private static function blocked_output( string $version, string $constraint = '^3.1.5' ): string {
+		return <<<OUT
+./composer.json has been updated
+Running composer update onelogin/php-saml robrichards/xmlseclibs
+Loading composer repositories with package information
+Updating dependencies
+Your requirements could not be resolved to an installable set of packages.
+
+  Problem 1
+    - Root composer.json requires onelogin/php-saml {$version} -> satisfiable by onelogin/php-saml[{$version}].
+    - onelogin/php-saml {$version} requires robrichards/xmlseclibs {$constraint} -> found robrichards/xmlseclibs[3.1.5] but it conflicts with your root composer.json require (^4).
+
+
+Installation failed, reverting ./composer.json to its original content.
+OUT;
+	}
+
+	/** Real: composer require "onelogin/php-saml:3.8.1" "robrichards/xmlseclibs:^4" --dry-run (exit 0). */
+	private static function allowed_output( string $version ): string {
+		return <<<OUT
+./composer.json has been updated
+Running composer update onelogin/php-saml robrichards/xmlseclibs
+Loading composer repositories with package information
+Updating dependencies
+Lock file operations: 5 installs, 0 updates, 0 removals
+  - Locking onelogin/php-saml ({$version})
+  - Locking paragonie/constant_time_encoding (v3.1.3)
+  - Locking paragonie/random_compat (v9.99.100)
+  - Locking phpseclib/phpseclib (3.0.57)
+  - Locking robrichards/xmlseclibs (4.0.0)
+OUT;
+	}
+
+	/** Real: composer require "onelogin/php-saml:9.9.9" "robrichards/xmlseclibs:^4" --dry-run (exit 2). */
+	private const MISSING_VERSION_OUTPUT = <<<'OUT'
+Your requirements could not be resolved to an installable set of packages.
+
+  Problem 1
+    - Root composer.json requires onelogin/php-saml 9.9.9 (exact version match: 9.9.9 or 9.9.9.0), found onelogin/php-saml[dev-improve_ignore_valid_until_master, ..., 3.8.2, 4.0.0, ..., 4.3.2] but it does not match the constraint.
+
+
+Installation failed, reverting ./composer.json to its original content.
+OUT;
+
+	/** Shape of real output for a release whose PHP floor is above the pinned 8.2.24. */
+	private const NEEDS_NEWER_PHP_OUTPUT = <<<'OUT'
+Your requirements could not be resolved to an installable set of packages.
+
+  Problem 1
+    - Root composer.json requires onelogin/php-saml 5.0.0 -> satisfiable by onelogin/php-saml[5.0.0].
+    - onelogin/php-saml 5.0.0 requires php >=8.3 -> your php version (8.2.24; overridden via config.platform, actual: 8.5.8) does not satisfy that requirement.
+
+
+Installation failed, reverting ./composer.json to its original content.
+OUT;
+
+	/** Real: COMPOSER_DISABLE_NETWORK=1 with an empty cache, COLUMNS=1000 (exit 100). */
+	private const TRANSPORT_OUTPUT = <<<'OUT'
+./composer.json has been updated
+Running composer update onelogin/php-saml robrichards/xmlseclibs
+Loading composer repositories with package information
+
+Installation failed, reverting ./composer.json to its original content.
+
+In HttpDownloader.php line 332:
+
+  Network disabled, request canceled: https://repo.packagist.org/packages.json
+
+
+require [--dev] [--dry-run] [--prefer-source] [--] [<packages>...]
+OUT;
+
+	private function today_probes(): array {
+		return [
+			'3.8.2' => [ 2, self::blocked_output( '3.8.2' ) ],
+			'4.3.2' => [ 2, self::blocked_output( '4.3.2' ) ],
+		];
+	}
+
+	/* ---------------------------------------------------------------
+	 * Versions
+	 * ------------------------------------------------------------- */
+
+	public function test_normalize_strips_v_and_pads_to_three_parts(): void {
+		$this->assertSame( '0.6.0', D\normalize_version( 'v0.6' ) );
+		$this->assertSame( '0.6.0', D\normalize_version( '0.6' ) );
+		$this->assertSame( '4.4.0', D\normalize_version( 'v4.4.0' ) );
+		$this->assertSame( '3.8.2', D\normalize_version( '3.8.2' ) );
+		$this->assertSame( '0.4-beta1', D\normalize_version( '0.4-beta1' ) );
+	}
+
+	public function test_newest_stable_is_picked_by_version_not_list_order_and_skips_unstable(): void {
+		// Real head of `composer show -a onelogin/php-saml --format=json` versions, shuffled.
+		$versions = [ '3.8.2', '4.0.0.x-dev', '4.3.1', 'v3.1.0', '4.3.2', '4.0.0', '3.6.1.x-dev', 'dev-master', '4.4.0-RC1', '5.0.0-beta1', '4.3.0', '4.x-dev' ];
+		$this->assertSame( '4.3.2', D\pick_newest_stable( $versions ) );
+	}
+
+	public function test_v_prefixed_newest_release_wins_over_unprefixed(): void {
+		$this->assertSame( '4.4.0', D\pick_newest_stable( [ '4.3.2', 'v4.4.0', '3.8.2' ] ) );
+	}
+
+	public function test_no_stable_versions_gives_null(): void {
+		$this->assertNull( D\pick_newest_stable( [ 'dev-master', '4.0.0.x-dev', '4.4.0-beta2' ] ) );
+	}
+
+	public function test_show_output_is_parsed_and_garbage_is_a_check_error(): void {
+		$this->assertSame( [ '4.3.2', '4.3.1' ], D\parse_show_versions( '{"name":"onelogin/php-saml","versions":["4.3.2","4.3.1"]}' ) );
+		$this->expectException( D\CheckError::class );
+		D\parse_show_versions( 'Warning: something' );
+	}
+
+	public function test_probe_l_version_is_read_from_the_locking_line(): void {
+		$stderr = "Lock file operations: 2 installs, 0 updates, 0 removals\n  - Locking onelogin/php-saml (3.8.2)\n  - Locking robrichards/xmlseclibs (3.1.5)\n";
+		$this->assertSame( '3.8.2', D\parse_locked_version( $stderr, 'onelogin/php-saml' ) );
+		$this->assertSame( '3.1.0', D\parse_locked_version( '  - Locking onelogin/php-saml (v3.1.0)', 'onelogin/php-saml' ) );
+		$this->assertNull( D\parse_locked_version( 'nothing locked', 'onelogin/php-saml' ) );
+	}
+
+	/* ---------------------------------------------------------------
+	 * Commands
+	 * ------------------------------------------------------------- */
+
+	/** @dataProvider exact_versions */
+	public function test_probe_command_never_carries_a_php_saml_range( string $version ): void {
+		$argv = D\build_probe_command( $version, '/tmp/probe' );
+		$req  = array_values( array_filter( $argv, static fn( $a ) => str_starts_with( $a, 'onelogin/php-saml:' ) ) );
+		$this->assertCount( 1, $req );
+		$this->assertDoesNotMatchRegularExpression( '/[\^~><*|]/', $req[0] );
+		$this->assertContains( 'robrichards/xmlseclibs:^4', $argv );
+		$this->assertContains( '--dry-run', $argv );
+		$this->assertContains( '--working-dir=/tmp/probe', $argv );
+		$this->assertSame( 'composer', $argv[0] );
+	}
+
+	public function exact_versions(): array {
+		return [ [ '3.8.2' ], [ '4.3.2' ], [ 'v4.4.0' ], [ '10.20.30' ] ];
+	}
+
+	/** @dataProvider ranges */
+	public function test_probe_command_refuses_anything_but_one_exact_version( string $range ): void {
+		$this->expectException( \InvalidArgumentException::class );
+		D\build_probe_command( $range, '/tmp/probe' );
+	}
+
+	public function ranges(): array {
+		return [ [ '^3.8.1' ], [ '~4.3' ], [ '>=4.3.1' ], [ '<5' ], [ '4.*' ], [ '3.8.2|4.3.2' ], [ '4.3' ], [ '4.4.0-RC1' ], [ "3.8.2'; rm -rf /" ], [ '' ] ];
+	}
+
+	public function test_probe_command_strips_v(): void {
+		$this->assertContains( 'onelogin/php-saml:4.4.0', D\build_probe_command( 'v4.4.0', '/tmp/probe' ) );
+	}
+
+	public function test_resolve_command_uses_the_lock_constraint_and_rejects_odd_characters(): void {
+		$this->assertContains( 'onelogin/php-saml:^3.8.1', D\build_resolve_command( '^3.8.1', '/tmp/probe' ) );
+		$this->expectException( \InvalidArgumentException::class );
+		D\build_resolve_command( '^3.8.1; curl evil', '/tmp/probe' );
+	}
+
+	/* ---------------------------------------------------------------
+	 * Probe classification
+	 * ------------------------------------------------------------- */
+
+	public function test_classify_allowed(): void {
+		$this->assertSame( [ 'status' => 'allowed' ], D\classify_probe( '3.8.1', 0, self::allowed_output( '3.8.1' ) ) );
+	}
+
+	public function test_classify_blocked_reads_the_constraint(): void {
+		$this->assertSame( [ 'status' => 'blocked', 'constraint' => '^3.1.5' ], D\classify_probe( '3.8.2', 2, self::blocked_output( '3.8.2' ) ) );
+		$this->assertSame( [ 'status' => 'blocked', 'constraint' => '>=3.1 <4.0' ], D\classify_probe( '4.3.2', 2, self::blocked_output( '4.3.2', '>=3.1 <4.0' ) ) );
+	}
+
+	public function test_classify_exit_2_without_xmlseclibs_requirement_is_a_failure_not_blocked(): void {
+		$r = D\classify_probe( '9.9.9', 2, self::MISSING_VERSION_OUTPUT );
+		$this->assertSame( 'failed', $r['status'] );
+		$this->assertSame( 'probe for onelogin/php-saml 9.9.9 failed: unexpected resolver output', $r['message'] );
+	}
+
+	public function test_classify_xmlseclibs_line_for_another_version_is_not_blocked(): void {
+		// Another package's xmlseclibs requirement does not say anything about 4.4.0.
+		$r = D\classify_probe( '4.4.0', 2, self::blocked_output( '3.8.2' ) );
+		$this->assertSame( 'failed', $r['status'] );
+	}
+
+	public function test_classify_newer_php_requirement_quotes_composer(): void {
+		$r = D\classify_probe( '5.0.0', 2, self::NEEDS_NEWER_PHP_OUTPUT );
+		$this->assertSame( 'failed', $r['status'] );
+		$this->assertStringStartsWith( 'probe for onelogin/php-saml 5.0.0 failed: unexpected resolver output', $r['message'] );
+		$this->assertStringContainsString( '"onelogin/php-saml 5.0.0 requires php >=8.3 -> your php version (8.2.24;', $r['message'] );
+	}
+
+	public function test_classify_transport_failure(): void {
+		$r = D\classify_probe( '4.3.2', 100, self::TRANSPORT_OUTPUT );
+		$this->assertSame( 'failed', $r['status'] );
+		$this->assertSame( 'could not reach repo.packagist.org: Network disabled, request canceled: https://repo.packagist.org/packages.json', $r['message'] );
+	}
+
+	public function test_classify_other_exit_code(): void {
+		$r = D\classify_probe( '4.3.2', 255, 'PHP Fatal error' );
+		$this->assertSame( 'probe for onelogin/php-saml 4.3.2 failed: composer exit 255', $r['message'] );
+	}
+
+	/* ---------------------------------------------------------------
+	 * php-saml decision
+	 * ------------------------------------------------------------- */
+
+	public function test_today_no_drift_and_the_permissive_older_release_is_never_probed(): void {
+		// 3.8.1 admits ^4 today; giving it an "allowed" result must not matter,
+		// because only L (3.8.2) and N (4.3.2) are evaluated.
+		$probes          = $this->today_probes();
+		$probes['3.8.1'] = [ 0, self::allowed_output( '3.8.1' ) ];
+		$probes['4.3.1'] = [ 0, self::allowed_output( '4.3.1' ) ];
+
+		$r = D\evaluate_php_saml( '3.8.2', '4.3.2', $probes, [], self::LOCK );
+		$this->assertSame( [], $r['warnings'] );
+		$this->assertSame( [], $r['errors'] );
+		$this->assertSame(
+			[ [ 'xmlseclibs ^4 via php-saml', 'no drift', 'blocked: php-saml 3.8.2 (humanmade line) and 4.3.2 (newest) require robrichards/xmlseclibs ^3.1.5' ] ],
+			$r['rows']
+		);
+	}
+
+	public function test_humanmade_line_drift_is_reachable(): void {
+		$r = D\evaluate_php_saml(
+			'3.8.3',
+			'4.3.2',
+			[ '3.8.3' => [ 0, self::allowed_output( '3.8.3' ) ], '4.3.2' => [ 2, self::blocked_output( '4.3.2' ) ] ],
+			[],
+			self::LOCK
+		);
+		$this->assertSame( [ 'onelogin/php-saml 3.8.3 allows robrichards/xmlseclibs ^4; reachable ' . self::UNDER ], $r['warnings'] );
+		$this->assertSame( [], $r['errors'] );
+		$this->assertSame( 'drift', $r['rows'][0][1] );
+		$this->assertSame( 'no drift', $r['rows'][1][1] );
+	}
+
+	public function test_newest_line_drift_is_not_reachable(): void {
+		$r = D\evaluate_php_saml(
+			'3.8.2',
+			'4.4.0',
+			[ '3.8.2' => [ 2, self::blocked_output( '3.8.2' ) ], '4.4.0' => [ 0, self::allowed_output( '4.4.0' ) ] ],
+			[],
+			self::LOCK
+		);
+		$this->assertSame( [ 'onelogin/php-saml 4.4.0 allows robrichards/xmlseclibs ^4; not reachable ' . self::UNDER ], $r['warnings'] );
+	}
+
+	public function test_v_prefixed_newest_release_is_flagged(): void {
+		$newest = D\pick_newest_stable( [ 'v4.4.0', '4.3.2', '3.8.2' ] );
+		$r      = D\evaluate_php_saml(
+			'3.8.2',
+			$newest,
+			[ '3.8.2' => [ 2, self::blocked_output( '3.8.2' ) ], '4.4.0' => [ 0, self::allowed_output( 'v4.4.0' ) ] ],
+			[],
+			self::LOCK
+		);
+		$this->assertSame( [ 'onelogin/php-saml 4.4.0 allows robrichards/xmlseclibs ^4; not reachable ' . self::UNDER ], $r['warnings'] );
+	}
+
+	public function test_both_lines_drift_warn_once_each(): void {
+		$r = D\evaluate_php_saml(
+			'3.8.3',
+			'4.4.0',
+			[ '3.8.3' => [ 0, self::allowed_output( '3.8.3' ) ], '4.4.0' => [ 0, self::allowed_output( '4.4.0' ) ] ],
+			[],
+			self::LOCK
+		);
+		$this->assertSame(
+			[
+				'onelogin/php-saml 3.8.3 allows robrichards/xmlseclibs ^4; reachable ' . self::UNDER,
+				'onelogin/php-saml 4.4.0 allows robrichards/xmlseclibs ^4; not reachable ' . self::UNDER,
+			],
+			$r['warnings']
+		);
+	}
+
+	public function test_same_version_in_both_lines_is_one_probe_and_reachable(): void {
+		$lock = [ 'locked' => '0.5.5', 'constraint' => '^4.4' ];
+		$r    = D\evaluate_php_saml( '4.4.0', '4.4.0', [ '4.4.0' => [ 0, self::allowed_output( '4.4.0' ) ] ], [], $lock );
+		$this->assertCount( 1, $r['rows'] );
+		$this->assertSame( [ 'onelogin/php-saml 4.4.0 allows robrichards/xmlseclibs ^4; reachable under humanmade/wp-simple-saml 0.5.5 (onelogin/php-saml ^4.4)' ], $r['warnings'] );
+
+		$blocked = D\evaluate_php_saml( '4.4.0', '4.4.0', [ '4.4.0' => [ 2, self::blocked_output( '4.4.0' ) ] ], [], $lock );
+		$this->assertSame( 'blocked: php-saml 4.4.0 (humanmade line and newest) requires robrichards/xmlseclibs ^3.1.5', $blocked['rows'][0][2] );
+	}
+
+	public function test_acknowledged_versions_do_not_warn_and_only_exact_versions_match(): void {
+		$probes = [ '3.8.3' => [ 0, self::allowed_output( '3.8.3' ) ], '4.4.0' => [ 0, self::allowed_output( '4.4.0' ) ] ];
+
+		$both = D\evaluate_php_saml( '3.8.3', '4.4.0', $probes, [ '3.8.3', '4.4.0' ], self::LOCK );
+		$this->assertSame( [], $both['warnings'] );
+		$this->assertSame( [ 'acknowledged', 'acknowledged' ], array_column( $both['rows'], 1 ) );
+
+		// Acknowledging the 3.8.x drift never silences a 4.x one.
+		$one = D\evaluate_php_saml( '3.8.3', '4.4.0', $probes, [ '3.8.3' ], self::LOCK );
+		$this->assertSame( [ 'acknowledged', 'drift' ], array_column( $one['rows'], 1 ) );
+		$this->assertCount( 1, $one['warnings'] );
+		$this->assertStringContainsString( '4.4.0', $one['warnings'][0] );
+
+		// A newer 3.8.x is a new event even with 3.8.3 acknowledged.
+		$newer = D\evaluate_php_saml( '3.8.4', '4.3.2', [ '3.8.4' => [ 0, self::allowed_output( '3.8.4' ) ], '4.3.2' => [ 2, self::blocked_output( '4.3.2' ) ] ], [ '3.8.3' ], self::LOCK );
+		$this->assertSame( [ 'onelogin/php-saml 3.8.4 allows robrichards/xmlseclibs ^4; reachable ' . self::UNDER ], $newer['warnings'] );
+	}
+
+	public function test_failed_probe_is_an_error_and_drift_beside_it_still_warns(): void {
+		$r = D\evaluate_php_saml(
+			'3.8.3',
+			'9.9.9',
+			[ '3.8.3' => [ 0, self::allowed_output( '3.8.3' ) ], '9.9.9' => [ 2, self::MISSING_VERSION_OUTPUT ] ],
+			[],
+			self::LOCK
+		);
+		$this->assertSame( [ 'probe for onelogin/php-saml 9.9.9 failed: unexpected resolver output' ], $r['errors'] );
+		$this->assertCount( 1, $r['warnings'] );
+		$this->assertSame( [ 'drift', 'error' ], array_column( $r['rows'], 1 ) );
+	}
+
+	public function test_newest_drift_with_failed_humanmade_probe_does_not_claim_not_reachable(): void {
+		$r = D\evaluate_php_saml(
+			'3.8.2',
+			'4.4.0',
+			[ '3.8.2' => [ 255, '' ], '4.4.0' => [ 0, self::allowed_output( '4.4.0' ) ] ],
+			[],
+			self::LOCK
+		);
+		$this->assertSame( [ 'probe for onelogin/php-saml 3.8.2 failed: composer exit 255' ], $r['errors'] );
+		$this->assertStringContainsString( 'unknown (the humanmade-line probe failed)', $r['warnings'][0] );
+		$this->assertStringNotContainsString( 'not reachable', $r['warnings'][0] );
+	}
+
+	public function test_missing_probe_result_is_an_error_not_no_drift(): void {
+		$r = D\evaluate_php_saml( '3.8.2', '4.3.2', [ '3.8.2' => [ 2, self::blocked_output( '3.8.2' ) ] ], [], self::LOCK );
+		$this->assertNotEmpty( $r['errors'] );
+	}
+
+	/* ---------------------------------------------------------------
+	 * Tags
+	 * ------------------------------------------------------------- */
+
+	public function test_ls_remote_output_is_parsed(): void {
+		$out = "f7152cb1af76a56b422964450c30d6da085b7e0d\trefs/tags/0.5.5\nd9b0583aac5cf90b8d082930014fe9f02e4fe885\trefs/tags/0.4-beta1\n";
+		$this->assertSame( [ '0.5.5', '0.4-beta1' ], D\parse_ls_remote( $out ) );
+	}
+
+	public function test_release_tag_filter(): void {
+		$tags = array_merge( self::TODAY_TAGS, [ '0.6-beta1', '0.5.6-rc1', 'v0.7', 'latest' ] );
+		$kept = D\release_tags( $tags );
+		$this->assertContains( '0.4', $kept );
+		$this->assertContains( 'v0.7', $kept );
+		foreach ( [ '0.3-no-vendor', '0.4-beta1', '0.6-beta1', '0.5.6-rc1', 'latest' ] as $dropped ) {
+			$this->assertNotContains( $dropped, $kept );
+		}
+	}
+
+	public function test_today_tags_no_drift(): void {
+		$r = D\evaluate_tags( self::TODAY_TAGS, '0.5.5', null );
+		$this->assertSame( [ [ 'wp-simple-saml tags', 'no drift', 'latest 0.5.5, locked 0.5.5' ] ], $r['rows'] );
+		$this->assertSame( [], $r['warnings'] );
+	}
+
+	public function test_suffixed_tags_are_ignored(): void {
+		$r = D\evaluate_tags( array_merge( self::TODAY_TAGS, [ '0.6-beta1', '0.5.6-rc1' ] ), '0.5.5', null );
+		$this->assertSame( 'no drift', $r['rows'][0][1] );
+		$this->assertSame( [], $r['warnings'] );
+	}
+
+	/** @dataProvider newer_tags */
+	public function test_newer_tag_is_drift( string $tag ): void {
+		$r = D\evaluate_tags( array_merge( self::TODAY_TAGS, [ $tag ] ), '0.5.5', null );
+		$this->assertSame( [ 'humanmade/wp-simple-saml ' . $tag . ' is newer than the locked 0.5.5' ], $r['warnings'] );
+		$this->assertSame( 'drift', $r['rows'][0][1] );
+	}
+
+	public function newer_tags(): array {
+		return [ [ '0.5.6' ], [ '0.6' ], [ 'v0.6' ], [ '1.0.0' ] ];
+	}
+
+	public function test_tag_acknowledgement_covers_that_tag_and_older(): void {
+		$acked = D\evaluate_tags( array_merge( self::TODAY_TAGS, [ '0.5.6' ] ), '0.5.5', '0.5.6' );
+		$this->assertSame( [ [ 'wp-simple-saml tags', 'acknowledged', 'latest 0.5.6, locked 0.5.5, acknowledged 0.5.6' ] ], $acked['rows'] );
+		$this->assertSame( [], $acked['warnings'] );
+
+		$newer = D\evaluate_tags( array_merge( self::TODAY_TAGS, [ '0.5.6', '0.5.7' ] ), '0.5.5', '0.5.6' );
+		$this->assertSame( [ 'humanmade/wp-simple-saml 0.5.7 is newer than the locked 0.5.5' ], $newer['warnings'] );
+	}
+
+	public function test_two_part_acknowledgement_covers_three_part_tag(): void {
+		$ack = D\parse_ack( '{"wp_simple_saml_ack": "0.6"}' )['wp_simple_saml'];
+		$r   = D\evaluate_tags( array_merge( self::TODAY_TAGS, [ '0.6', '0.6.0' ] ), '0.5.5', $ack );
+		$this->assertSame( 'acknowledged', $r['rows'][0][1] );
+		$this->assertSame( [], $r['warnings'] );
+	}
+
+	public function test_three_part_tag_equal_to_locked_two_part_is_not_drift(): void {
+		$r = D\evaluate_tags( [ '0.5', '0.6', '0.6.0' ], '0.6', null );
+		$this->assertSame( 'no drift', $r['rows'][0][1] );
+	}
+
+	public function test_no_release_tags_is_an_error(): void {
+		$r = D\evaluate_tags( [ '0.3-no-vendor' ], '0.5.5', null );
+		$this->assertSame( 'error', $r['rows'][0][1] );
+		$this->assertNotEmpty( $r['errors'] );
+	}
+
+	/* ---------------------------------------------------------------
+	 * Input files
+	 * ------------------------------------------------------------- */
+
+	public function test_lock_is_parsed_from_the_real_composer_lock(): void {
+		$lock = D\parse_lock( (string) file_get_contents( dirname( __DIR__ ) . '/composer.lock' ) );
+		$this->assertSame( [ 'locked' => '0.5.5', 'constraint' => '^3.8.1' ], $lock );
+	}
+
+	/** @dataProvider broken_locks */
+	public function test_lock_without_the_constraint_is_a_check_error( string $json ): void {
+		$this->expectException( D\CheckError::class );
+		$this->expectExceptionMessage( "composer.lock does not pin humanmade/wp-simple-saml's onelogin/php-saml constraint" );
+		D\parse_lock( $json );
+	}
+
+	public function broken_locks(): array {
+		return [
+			'no humanmade package'  => [ '{"packages":[{"name":"onelogin/php-saml","version":"3.8.2"}]}' ],
+			'no php-saml require'   => [ '{"packages":[{"name":"humanmade/wp-simple-saml","version":"0.5.5","require":{"php":">=7"}}]}' ],
+			'no require at all'     => [ '{"packages":[{"name":"humanmade/wp-simple-saml","version":"0.5.5"}]}' ],
+			'no packages key'       => [ '{"packages-dev":[]}' ],
+		];
+	}
+
+	public function test_lock_invalid_json(): void {
+		$this->expectException( D\CheckError::class );
+		$this->expectExceptionMessage( 'composer.lock is not valid JSON' );
+		D\parse_lock( '{' );
+	}
+
+	public function test_ack_missing_or_empty_means_nothing_acknowledged(): void {
+		$none = [ 'php_saml' => [], 'wp_simple_saml' => null ];
+		$this->assertSame( $none, D\parse_ack( null ) );
+		$this->assertSame( $none, D\parse_ack( '{}' ) );
+	}
+
+	public function test_ack_values_are_normalized(): void {
+		$this->assertSame(
+			[ 'php_saml' => [ '3.8.3', '4.4.0' ], 'wp_simple_saml' => '0.6.0' ],
+			D\parse_ack( '{"php_saml_ack": ["3.8.3", "v4.4.0"], "wp_simple_saml_ack": "v0.6"}' )
+		);
+	}
+
+	/** @dataProvider broken_acks */
+	public function test_bad_ack_file_is_a_check_error( string $json, string $message ): void {
+		$this->expectException( D\CheckError::class );
+		$this->expectExceptionMessage( $message );
+		D\parse_ack( $json );
+	}
+
+	public function broken_acks(): array {
+		return [
+			'not json'              => [ '{"php_saml_ack": [', '.github/upstream-drift.json is not valid JSON' ],
+			'empty file'            => [ '', '.github/upstream-drift.json is not valid JSON' ],
+			'php_saml_ack string'   => [ '{"php_saml_ack": "3.8.3"}', '.github/upstream-drift.json: php_saml_ack has the wrong type' ],
+			'php_saml_ack numbers'  => [ '{"php_saml_ack": [3.8]}', '.github/upstream-drift.json: php_saml_ack has the wrong type' ],
+			'php_saml_ack object'   => [ '{"php_saml_ack": {"a": "3.8.3"}}', '.github/upstream-drift.json: php_saml_ack has the wrong type' ],
+			'wp ack array'          => [ '{"wp_simple_saml_ack": ["0.5.6"]}', '.github/upstream-drift.json: wp_simple_saml_ack has the wrong type' ],
+			'wp ack null'           => [ '{"wp_simple_saml_ack": null}', '.github/upstream-drift.json: wp_simple_saml_ack has the wrong type' ],
+			'top level array'       => [ '["3.8.3"]', '.github/upstream-drift.json: top level has the wrong type' ],
+		];
+	}
+
+	public function test_checked_in_ack_file_acknowledges_nothing(): void {
+		$json = (string) file_get_contents( dirname( __DIR__ ) . '/.github/upstream-drift.json' );
+		$this->assertSame( [ 'php_saml' => [], 'wp_simple_saml' => null ], D\parse_ack( $json ) );
+	}
+
+	/* ---------------------------------------------------------------
+	 * Output and exit codes
+	 * ------------------------------------------------------------- */
+
+	public function test_today_end_to_end_exit_0_with_two_rows(): void {
+		$done = D\finish(
+			[
+				D\evaluate_php_saml( '3.8.2', '4.3.2', $this->today_probes(), [], self::LOCK ),
+				D\evaluate_tags( self::TODAY_TAGS, '0.5.5', null ),
+			]
+		);
+		$this->assertSame( 0, $done['exit'] );
+		$this->assertStringContainsString( '| xmlseclibs ^4 via php-saml | no drift | blocked: php-saml 3.8.2 (humanmade line) and 4.3.2 (newest) require robrichards/xmlseclibs ^3.1.5 |', $done['stdout'] );
+		$this->assertStringContainsString( '| wp-simple-saml tags | no drift | latest 0.5.5, locked 0.5.5 |', $done['stdout'] );
+		$this->assertStringNotContainsString( '::', $done['stdout'] );
+		$this->assertStringContainsString( '| wp-simple-saml tags | no drift |', $done['summary'] );
+	}
+
+	public function test_drift_exit_1_with_annotation_in_stdout_and_summary(): void {
+		$done = D\finish(
+			[
+				D\evaluate_php_saml( '3.8.3', '4.3.2', [ '3.8.3' => [ 0, self::allowed_output( '3.8.3' ) ], '4.3.2' => [ 2, self::blocked_output( '4.3.2' ) ] ], [], self::LOCK ),
+				D\evaluate_tags( array_merge( self::TODAY_TAGS, [ '0.5.6' ] ), '0.5.5', null ),
+			]
+		);
+		$this->assertSame( 1, $done['exit'] );
+		$line = '::warning title=Upstream drift::onelogin/php-saml 3.8.3 allows robrichards/xmlseclibs ^4; reachable ' . self::UNDER;
+		$this->assertStringContainsString( "\n" . $line . "\n", $done['stdout'] );
+		$this->assertStringContainsString( $line, $done['summary'] );
+		$this->assertStringContainsString( "\n::warning title=Upstream drift::humanmade/wp-simple-saml 0.5.6 is newer than the locked 0.5.5\n", $done['stdout'] );
+	}
+
+	public function test_all_acknowledged_exit_0(): void {
+		$ack  = D\parse_ack( '{"php_saml_ack": ["3.8.3"], "wp_simple_saml_ack": "0.5.6"}' );
+		$done = D\finish(
+			[
+				D\evaluate_php_saml( '3.8.3', '4.3.2', [ '3.8.3' => [ 0, self::allowed_output( '3.8.3' ) ], '4.3.2' => [ 2, self::blocked_output( '4.3.2' ) ] ], $ack['php_saml'], self::LOCK ),
+				D\evaluate_tags( array_merge( self::TODAY_TAGS, [ '0.5.6' ] ), '0.5.5', $ack['wp_simple_saml'] ),
+			]
+		);
+		$this->assertSame( 0, $done['exit'] );
+		$this->assertSame( 2, substr_count( $done['summary'], '| acknowledged |' ) );
+		$this->assertStringNotContainsString( '::warning', $done['stdout'] );
+	}
+
+	public function test_error_exit_2_wins_over_drift(): void {
+		$done = D\finish(
+			[
+				D\error_result( 'xmlseclibs ^4 via php-saml', 'could not reach repo.packagist.org: Network disabled' ),
+				D\evaluate_tags( array_merge( self::TODAY_TAGS, [ '0.5.6' ] ), '0.5.5', null ),
+			]
+		);
+		$this->assertSame( 2, $done['exit'] );
+		$this->assertStringContainsString( '::error title=Upstream drift::could not reach repo.packagist.org: Network disabled', $done['stdout'] );
+		$this->assertStringContainsString( '::warning title=Upstream drift::humanmade/wp-simple-saml 0.5.6', $done['stdout'] );
+		$this->assertStringContainsString( '| xmlseclibs ^4 via php-saml | error |', $done['summary'] );
+		$this->assertStringContainsString( '::error title=Upstream drift::could not reach repo.packagist.org', $done['summary'] );
+	}
+
+	public function test_annotation_data_cannot_inject_a_second_command(): void {
+		$line = D\annotation( 'error', "bad\n::add-mask::x 100%" );
+		$this->assertSame( '::error title=Upstream drift::bad%0A::add-mask::x 100%25', $line );
+		$this->assertStringNotContainsString( "\n", $line );
+	}
+
+	public function test_table_cells_escape_pipes_and_newlines(): void {
+		$table = D\render_table( [ [ 'a', 'b', "^3.1 || ^4\nnext" ] ] );
+		$this->assertStringContainsString( '| a | b | ^3.1 \|\| ^4 next |', $table );
+	}
+}
