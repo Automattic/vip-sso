@@ -66,7 +66,7 @@ Settings that should not change by accident, and the secrets, belong in [VIP Das
 
 1. Give the identity provider administrator the service provider (SP) values listed in [Configure the identity provider](configure-identity-provider.md#give-the-service-provider-details-to-the-identity-provider-administrator): the SP metadata URL, SP entity ID, assertion consumer service (ACS) URL, single logout URL, and NameID format.
 2. Ask for the email address, first name, last name, and group attributes in each sign-in response, and confirm their names. Set the **Group attribute** and **Profile attributes** fields if the names differ from the defaults.
-3. Tell the identity provider administrator that the identity provider must sign the assertion in every sign-in response. VIP SSO refuses a sign-in whose assertion is not signed. Signing the response around the assertion as well is recommended: a future VIP SSO release is planned to require a signed response for assertions encrypted with AES-CBC, unless the identity provider encrypts them with AES-GCM.
+3. Tell the identity provider administrator that the identity provider must sign the assertion in every sign-in response. VIP SSO refuses a sign-in whose assertion is not signed. Signing the response around the assertion as well is recommended as good practice.
 4. Ask for the identity provider metadata XML, and use it in step 1 of the previous section if it was not used yet.
 
 ## Run the preflight
