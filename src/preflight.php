@@ -1275,8 +1275,22 @@ function cert_info( $cert, $now ) {
 		'not_after_ts' => $not_after,
 		'expires_on'   => gmdate( 'Y-m-d', $not_after ),
 		'expired'      => $not_after <= $now,
-		'days_left'    => (int) ceil( ( $not_after - $now ) / DAY_IN_SECONDS ),
+		'days_left'    => days_between( $now, $not_after ),
 	];
+}
+
+/**
+ * Whole calendar days in UTC from $from's date to $to's date: a date
+ * difference, not a rounded duration, so the count always agrees with the
+ * YYYY-MM-DD printed beside it. Later today is 0, any time tomorrow is 1.
+ * Unix time has no leap seconds, so a UTC day number is floor( t / 86400 ).
+ *
+ * @param int $from Unix time (now).
+ * @param int $to   Unix time (expiry).
+ * @return int Negative when $to's date is before $from's.
+ */
+function days_between( $from, $to ) {
+	return (int) ( floor( $to / DAY_IN_SECONDS ) - floor( $from / DAY_IN_SECONDS ) );
 }
 
 /**

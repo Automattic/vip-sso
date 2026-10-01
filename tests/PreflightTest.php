@@ -383,6 +383,84 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 10, $check['detail']['days_left'] );
 	}
 
+	/**
+	 * The day count is the UTC date difference between today and the expiry
+	 * date, so it always agrees with the date printed beside it (QA-003-1).
+	 * Fixed timestamps: no dependence on the time of day the suite runs.
+	 *
+	 * @dataProvider day_count_cases
+	 */
+	public function test_days_between_is_a_utc_date_difference( string $from, string $to, int $days ): void {
+		$this->assertSame( $days, \WPVIP\SSO\Preflight\days_between( strtotime( $from . ' UTC' ), strtotime( $to . ' UTC' ) ) );
+	}
+
+	public function day_count_cases(): array {
+		return [
+			'expires later today'                     => [ '2026-10-11 08:00:00', '2026-10-11 20:00:00', 0 ],
+			'expires tomorrow, 2 seconds away'        => [ '2026-10-10 23:59:59', '2026-10-11 00:00:01', 1 ],
+			'expires tomorrow, 47 hours away'         => [ '2026-10-10 00:00:00', '2026-10-11 23:00:00', 1 ],
+			'exactly 10 days'                         => [ '2026-10-01 12:00:00', '2026-10-11 12:00:00', 10 ],
+			'10 days and 1 hour (ceil() said 11)'     => [ '2026-10-01 11:00:00', '2026-10-11 12:00:00', 10 ],
+			'10 days less 1 hour (floor() says 9)'    => [ '2026-10-01 13:00:00', '2026-10-11 12:00:00', 10 ],
+			'UTC midnight boundary: 23:59:59 to 00:00:01' => [ '2026-09-30 23:59:59', '2026-10-11 00:00:01', 11 ],
+			'expired yesterday'                       => [ '2026-10-12 01:00:00', '2026-10-11 23:00:00', -1 ],
+			'across a leap day'                       => [ '2028-02-28 23:00:00', '2028-03-01 01:00:00', 2 ],
+		];
+	}
+
+	public function test_the_expiry_message_counts_dates_not_hours(): void {
+		$pair      = self::pair( 40, 'day-count' );
+		$not_after = openssl_x509_parse( \OneLogin\Saml2\Utils::formatCert( $pair['cert'] ) )['validTo_time_t'];
+		$midnight  = $not_after - ( $not_after % DAY_IN_SECONDS ); // 00:00:00 UTC on the expiry date
+		$date      = gmdate( 'Y-m-d', $not_after );
+		$this->configure_idp_env( $pair['cert'] );
+
+		// Exactly 240 h before expiry.
+		$check = $this->check( run( [ 'now' => $not_after - 10 * DAY_IN_SECONDS ] ), 'idp_certificate' );
+		$this->assertSame( "IdP signing certificate expires on {$date} (10 days).", $check['message'] );
+
+		// 00:00:00 ten dates before: more than 240 h of time, still 10 days.
+		$check = $this->check( run( [ 'now' => $midnight - 10 * DAY_IN_SECONDS ] ), 'idp_certificate' );
+		$this->assertSame( "IdP signing certificate expires on {$date} (10 days).", $check['message'] );
+		$this->assertSame( 10, $check['detail']['days_left'] );
+
+		// 23:59:59 the day before: under 24 h of time, but tomorrow.
+		$check = $this->check( run( [ 'now' => $midnight - 1 ] ), 'idp_certificate' );
+		$this->assertSame( "IdP signing certificate expires on {$date} (1 day).", $check['message'] );
+	}
+
+	public function test_the_expiry_day_count_ignores_the_php_timezone(): void {
+		$pair      = self::pair( 40, 'day-count-tz' );
+		$not_after = openssl_x509_parse( \OneLogin\Saml2\Utils::formatCert( $pair['cert'] ) )['validTo_time_t'];
+		$now       = $not_after - ( $not_after % DAY_IN_SECONDS ) - 10 * DAY_IN_SECONDS - 1; // 23:59:59 UTC, 11 UTC dates before expiry
+		$this->configure_idp_env( $pair['cert'] );
+		$previous = date_default_timezone_get();
+
+		try {
+			foreach ( [ 'UTC', 'Pacific/Auckland', 'America/Los_Angeles' ] as $zone ) {
+				date_default_timezone_set( $zone ); // phpcs:ignore WordPress.DateTime.RestrictedFunctions.timezone_change_date_default_timezone_set
+				$check = $this->check( run( [ 'now' => $now ] ), 'idp_certificate' );
+
+				$this->assertSame( sprintf( 'IdP signing certificate expires on %s (11 days).', gmdate( 'Y-m-d', $not_after ) ), $check['message'], $zone );
+			}
+		} finally {
+			date_default_timezone_set( $previous ); // phpcs:ignore WordPress.DateTime.RestrictedFunctions.timezone_change_date_default_timezone_set
+		}
+	}
+
+	public function test_the_sp_certificate_day_count_matches_its_date(): void {
+		$pair      = self::pair( 40, 'sp-day-count' );
+		$not_after = openssl_x509_parse( \OneLogin\Saml2\Utils::formatCert( $pair['cert'] ) )['validTo_time_t'];
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_SP_CERT=' . $pair['cert'] );
+		putenv( 'VIP_SAML_SP_KEY=' . $pair['key'] );
+
+		$check = $this->check( run( [ 'now' => $not_after - ( $not_after % DAY_IN_SECONDS ) - 10 * DAY_IN_SECONDS ] ), 'sp_keypair' ); // 00:00:00 UTC, ten dates before
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( sprintf( 'SP certificate expires on %s (10 days).', gmdate( 'Y-m-d', $not_after ) ), $check['message'] );
+	}
+
 	public function test_the_expiry_window_is_configurable(): void {
 		$this->configure_idp_env( self::pair( 45 )['cert'] );
 
