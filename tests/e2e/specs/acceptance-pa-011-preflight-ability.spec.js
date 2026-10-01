@@ -26,6 +26,14 @@ const { wp, wpResult, loginLocally, resetUiConfiguredInstance } = require( './he
 
 const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
 const BASE = 'http://localhost:8090';
+/**
+ * Core's run endpoint reads GET input from the query string as-is: `?input={}`
+ * arrives as the string "{}", which core's validate_input() refuses with 400
+ * ability_invalid_input before the permission check, for every caller. An
+ * object goes as PHP array syntax (`input[key]=value`); no input means {}.
+ */
+const RUN = `${ BASE }/wp-json/wp-abilities/v1/abilities/vip-sso/preflight/run`;
+const RUN_WITH_INPUT = `${ RUN }?${ encodeURIComponent( 'input[expiry_warn_days]' ) }=30`;
 const SUB = 'http://sub.localhost:8094/';
 const IDS = [
 	'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair',
@@ -129,7 +137,7 @@ test.describe( 'PA-011 vip-sso/preflight ability', () => {
 			const page = await context.newPage();
 			await loginLocally( page, BASE, login, pass );
 			const nonce = ( await ( await context.request.get( `${ BASE }/wp-admin/admin-ajax.php?action=rest-nonce` ) ).text() ).trim();
-			const res = await context.request.get( `${ BASE }/wp-json/wp-abilities/v1/abilities/vip-sso/preflight/run?input=${ encodeURIComponent( '{}' ) }`, { headers: { 'X-WP-Nonce': nonce } } );
+			const res = await context.request.get( RUN, { headers: { 'X-WP-Nonce': nonce } } );
 			const body = await res.text();
 
 			expect( res.status(), `editor REST run: ${ body.slice( 0, 300 ) }` ).toBe( 403 );
@@ -145,11 +153,16 @@ test.describe( 'PA-011 vip-sso/preflight ability', () => {
 		const page = await context.newPage();
 		await loginLocally( page, BASE );
 		const nonce = ( await ( await context.request.get( `${ BASE }/wp-admin/admin-ajax.php?action=rest-nonce` ) ).text() ).trim();
-		const res = await context.request.get( `${ BASE }/wp-json/wp-abilities/v1/abilities/vip-sso/preflight/run?input=${ encodeURIComponent( '{}' ) }`, { headers: { 'X-WP-Nonce': nonce } } );
+		const res = await context.request.get( RUN, { headers: { 'X-WP-Nonce': nonce } } );
 		const body = await res.json();
 
 		expect( res.status() ).toBe( 200 );
 		expect( body.checks.map( ( c ) => c.id ) ).toEqual( IDS );
+
+		// Input as core takes it over GET (input[key]=value) reaches the ability.
+		const withInput = await context.request.get( RUN_WITH_INPUT, { headers: { 'X-WP-Nonce': nonce } } );
+		expect( withInput.status() ).toBe( 200 );
+		expect( ( await withInput.json() ).checks.map( ( c ) => c.id ) ).toEqual( IDS );
 		await context.close();
 	} );
 
@@ -157,7 +170,7 @@ test.describe( 'PA-011 vip-sso/preflight ability', () => {
 		for ( const url of [
 			`${ BASE }/wp-json/wp-abilities/v1/abilities/vip-sso/preflight`,
 			`${ BASE }/wp-json/wp-abilities/v1/abilities/vip-sso/preflight/run`,
-			`${ BASE }/wp-json/wp-abilities/v1/abilities/vip-sso/preflight/run?input=${ encodeURIComponent( '{}' ) }`,
+			RUN_WITH_INPUT,
 		] ) {
 			const res = await request.get( url );
 			const body = await res.text();
@@ -165,6 +178,12 @@ test.describe( 'PA-011 vip-sso/preflight ability', () => {
 			expect( body, url ).not.toContain( '"checks"' );
 			expect( body, url ).not.toContain( 'idp_entity_id' );
 		}
+		// Input core cannot read as an object is refused before the permission
+		// check (400 ability_invalid_input), still with no report.
+		const malformed = await request.get( `${ RUN }?input=${ encodeURIComponent( '{}' ) }` );
+		expect( [ 400, 401, 403 ] ).toContain( malformed.status() );
+		expect( await malformed.text() ).not.toContain( '"checks"' );
+
 		const post = await request.post( `${ BASE }/wp-json/wp-abilities/v1/abilities/vip-sso/preflight/run`, { data: { input: {} } } );
 		expect( [ 401, 403, 405 ] ).toContain( post.status() );
 		expect( await post.text() ).not.toContain( '"checks"' );
