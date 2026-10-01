@@ -77,6 +77,8 @@ $required_strings = [
 	// Admin\get_sso_settings() reads it), and Preflight\check_sp_endpoints()
 	// expects the UI builder to put the ACS URL at that base plus sso/verify.
 	"array_map( 'get_site_option', array_keys( \$options )" => 'network-wide SSO settings, including sso_sp_base, are network options (Preflight\\custom_sso_base())',
+	"array_map( 'get_option', array_keys( \$options )" => 'single-site SSO settings, including sso_sp_base, are site options (Preflight\\custom_sso_base())',
+	"register_setting( \$settings_section, 'sso_sp_base'" => "SSO Base URL stored in option 'sso_sp_base' (Preflight\\custom_sso_base())",
 	"'url' => \$sp_base_url . 'verify'" => 'UI builder ACS URL is the SSO Base URL plus sso/verify (Preflight\\check_sp_endpoints())',
 ];
 
