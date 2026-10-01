@@ -105,10 +105,11 @@ class SecretHygieneTest extends TestCase {
 	}
 
 	/**
-	 * Static guard: no audit-log emitter in src/ interpolates a secret. Both
-	 * emitters are single-line calls (error_log(...) / log_event(...)); assert
-	 * none of those lines names a secret-bearing variable or the SP private
-	 * key field.
+	 * Static guard: no audit-log emitter in src/ interpolates a secret. Every
+	 * emitter call starts on one line (error_log(...), log_event(...),
+	 * log_once(...), and the SOAP logout refusal path soap_logout_refused(...));
+	 * assert none of those lines names a secret-bearing variable or the SP
+	 * private key field.
 	 */
 	public function test_no_log_emitter_references_a_secret(): void {
 		$needles = [ '$token', 'privateKey', 'sp_key', 'SP_KEY', 'DASHBOARD_TOKEN', '$key ', '$key)', '$pem', '$secret' ];
@@ -116,7 +117,7 @@ class SecretHygieneTest extends TestCase {
 
 		foreach ( glob( $dir . '/*.php' ) as $file ) {
 			foreach ( file( $file ) as $n => $line ) {
-				if ( ! preg_match( '/\b(error_log|log_event)\s*\(/', $line ) ) {
+				if ( ! preg_match( '/\b(error_log|log_event|log_once|soap_logout_refused)\s*\(/', $line ) ) {
 					continue;
 				}
 				foreach ( $needles as $needle ) {
