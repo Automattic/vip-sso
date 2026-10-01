@@ -1070,6 +1070,44 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $check['detail']['want_assertions_signed'] );
 	}
 
+	/**
+	 * QA-003-5, on the merged PA-002 + PA-003 state: harden() requires signed
+	 * assertions on every site, so signature_policy passes with no SP keypair,
+	 * whichever way the IdP is configured. Before PA-002 it warned here with
+	 * source "php-saml default".
+	 *
+	 * @dataProvider provide_keypair_less_sites
+	 */
+	public function test_signature_policy_passes_without_an_sp_keypair( string $shape ): void {
+		if ( 'ui' === $shape ) {
+			$GLOBALS['__upstream_config'] = $this->ui_config();
+		} else {
+			$this->configure_idp_env();
+		}
+
+		if ( 'network subsite' === $shape ) {
+			$GLOBALS['__wp_is_multisite'] = true;
+			$GLOBALS['__wp_current_blog'] = 2;
+			add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		}
+
+		$report = run();
+		$check  = $this->check( $report, 'signature_policy' );
+
+		$this->assertSame( 'skip', $this->check( $report, 'sp_keypair' )['status'], 'no SP keypair' );
+		$this->assertSame( 'pass', $check['status'], $check['message'] );
+		$this->assertTrue( $check['detail']['want_assertions_signed'] );
+		$this->assertSame( 'default', $check['detail']['source'] );
+	}
+
+	public static function provide_keypair_less_sites(): array {
+		return [
+			'env IdP'         => [ 'env' ],
+			'settings screen' => [ 'ui' ],
+			'network subsite' => [ 'network subsite' ],
+		];
+	}
+
 	public function test_signature_policy_reads_the_final_settings_not_the_env(): void {
 		$this->configure_idp_env();
 		add_filter( 'vip_simple_saml_settings', function ( $config ) {
