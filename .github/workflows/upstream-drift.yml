@@ -1,0 +1,34 @@
+name: Upstream drift
+
+# Fails when a dependency bump worth making has become possible: the newest
+# onelogin/php-saml in the humanmade line or overall allows
+# robrichards/xmlseclibs ^4, or humanmade/wp-simple-saml tags a release past
+# the locked one. Record the decision in .github/upstream-drift.json to turn
+# it green again. See docs/CVE-RESPONSE-PLAYBOOK.md, "Upstream drift".
+#
+# Schedule and manual runs only: this can never redden a PR or block a merge.
+on:
+  schedule:
+    # Monday, 43 minutes after ci.yml's weekly run (17 6 * * 1).
+    - cron: '43 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upstream-drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          coverage: none
+
+      # No composer install: the check reads composer.lock and probes in a
+      # throwaway project under $RUNNER_TEMP.
+      - name: Check upstream drift
+        run: php bin/check-upstream-drift.php
