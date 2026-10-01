@@ -1338,13 +1338,13 @@ function settings_with_message_signature_verified( \OneLogin\Saml2\Settings $set
  * element wrapped into a request the attacker wrote (forced logout of any
  * user, and a decryption oracle on the SP key through EncryptedID).
  *
- * Order: extract the body; parse and refuse unsafe transforms; refuse any
- * XML encryption (never decrypted here); verify the root-bound signature;
- * php-saml's own checks; end sessions; reply. Every refusal is the same
- * SOAP fault (SOAP_LOGOUT_REFUSED); the reason goes to the audit log only.
- * PHP warnings and libxml errors raised on the way are swallowed and
- * counted, never printed (with display_errors on, openssl and libxml text
- * would otherwise describe the input byte by byte).
+ * Order: extract the body; parse (malformed XML refused); refuse unsafe
+ * transforms; refuse any XML encryption (never decrypted here); verify the
+ * root-bound signature; php-saml's own checks; end sessions; reply. Every
+ * refusal is the same SOAP fault (SOAP_LOGOUT_REFUSED); the reason goes to
+ * the audit log only. PHP warnings and libxml errors raised on the way are
+ * swallowed and counted, never printed (with display_errors on, openssl and
+ * libxml text would otherwise describe the input byte by byte).
  *
  * @param \OneLogin\Saml2\Auth $auth
  * @param string                $envelope Raw SOAP request body.
@@ -1397,12 +1397,26 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'no_message' ], $warnings );
 	}
 
+	// A message that does not parse on its own (it is re-parsed without the
+	// envelope, so an entity the envelope declared is undefined here) is
+	// audited apart from a transform attempt, so a detection rule on
+	// saml_transform_refused sees only real transform refusals.
+	$dom = new \DOMDocument();
+
+	try {
+		$parsed = $dom->loadXML( $xml, LIBXML_NONET );
+	} catch ( \ValueError $e ) {
+		$parsed = false;
+	}
+
+	if ( ! $parsed ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'malformed_xml' ], $warnings );
+	}
+
 	// Before any signature work: validateSign() applies the Reference
 	// transforms (the attacker's, on this unauthenticated endpoint) before
 	// checking any signature. See has_unsafe_signature_transform().
-	$dom = new \DOMDocument();
-
-	if ( ! $dom->loadXML( $xml, LIBXML_NONET ) || has_unsafe_signature_transform( $dom ) ) {
+	if ( has_unsafe_signature_transform( $dom ) ) {
 		return soap_logout_refused( 'saml_transform_refused', [ 'binding' => 'soap' ], $warnings );
 	}
 

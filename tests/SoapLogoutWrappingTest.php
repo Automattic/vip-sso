@@ -901,6 +901,36 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->assertSame( [ [ 'event' => 'saml_transform_refused', 'binding' => 'soap' ] ], $this->audit_events( 'saml_transform_refused' ) );
 	}
 
+	/**
+	 * PA-vip-sso-012 I-2: a message that does not parse once extracted is
+	 * audited as malformed_xml, not as a transform refusal. The envelope is the
+	 * internal-entity shape from XxeSoapTest::test_internal_entity_in_the_body_is_not_substituted():
+	 * the envelope parses, but the extracted LogoutRequest references an
+	 * entity only the envelope declared.
+	 */
+	public function test_a_message_that_does_not_parse_is_audited_as_malformed_xml(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$envelope = <<<XML
+<?xml version="1.0"?>
+<!DOCTYPE soap:Envelope [ <!ENTITY xxe "internal-entity-value"> ]>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_x" Version="2.0">
+      <saml:Issuer>http://idp.example/</saml:Issuer>
+      <saml:NameID>&xxe;</saml:NameID>
+    </samlp:LogoutRequest>
+  </soap:Body>
+</soap:Envelope>
+XML;
+
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ) );
+		$lines = $this->audit_events( 'slo_request_rejected' );
+		$this->assertCount( 1, $lines );
+		$this->assertSame( 'malformed_xml', $lines[0]['reason'] );
+		$this->assertSame( [], $this->audit_events( 'saml_transform_refused' ), 'a parse failure is not a transform refusal' );
+		$this->assertSame( [], $this->audit_events( 'slo_sessions_ended_via_soap' ) );
+	}
+
 	/** Expected Output 11: a root-bound, valid signature on a request php-saml rejects. */
 	public function test_php_saml_rejections_stay_server_side(): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
