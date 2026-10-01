@@ -9,7 +9,8 @@
  *     detection rule for a line that never comes;
  *   - every e2e spec file has a row in tests/e2e/README.md, every row there
  *     has a spec file, and the spec count there is the real one;
- *   - no repo doc names a customer (docs/guides/ alone is covered, with more
+ *   - no tracked text file names a customer, apart from the denylist helper
+ *     that holds the pattern (docs/guides/ is also covered, with more
  *     patterns, by PA003DocsAndWiringTest).
  */
 
@@ -230,15 +231,29 @@ class DocsDriftTest extends TestCase {
 		);
 	}
 
-	/** Every .md file under docs/, plus README.md, CHANGELOG.md, and tests/e2e/README.md, relative to the repo root. */
-	private static function repo_docs(): array {
-		$root  = self::root();
-		$files = [ 'README.md', 'CHANGELOG.md', 'tests/e2e/README.md' ];
+	/** The helper that holds the patterns, and so the names: the one file not scanned. */
+	private const DENYLIST_HELPER = 'tests/shims/docs-denylist.php';
 
-		$walk = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root . '/docs', FilesystemIterator::SKIP_DOTS ) );
-		foreach ( $walk as $file ) {
-			if ( $file->isFile() && 'md' === strtolower( $file->getExtension() ) ) {
-				$files[] = substr( $file->getPathname(), strlen( $root ) + 1 );
+	/**
+	 * Every file git tracks, relative to the repo root, that is text: source,
+	 * tests, fixtures, workflows, and docs alike. A file with a NUL byte in its
+	 * first 8 KB (an image, a video) is binary and skipped.
+	 *
+	 * @return string[]
+	 */
+	private static function tracked_text_files(): array {
+		$root   = self::root();
+		$listed = shell_exec( 'git -C ' . escapeshellarg( $root ) . ' ls-files -z 2>/dev/null' );
+		$files  = [];
+
+		foreach ( explode( "\0", trim( (string) $listed, "\0" ) ) as $path ) {
+			if ( '' === $path || self::DENYLIST_HELPER === $path || ! is_file( $root . '/' . $path ) ) {
+				continue;
+			}
+
+			$head = (string) file_get_contents( $root . '/' . $path, false, null, 0, 8192 );
+			if ( false === strpos( $head, "\0" ) ) {
+				$files[] = $path;
 			}
 		}
 
@@ -246,12 +261,17 @@ class DocsDriftTest extends TestCase {
 		return $files;
 	}
 
-	public function test_no_repo_doc_names_a_customer(): void {
+	public function test_no_tracked_text_file_names_a_customer(): void {
 		$pattern = vip_sso_docs_denylist()['customer name'];
-		$files   = self::repo_docs();
+		$files   = self::tracked_text_files();
 		$hits    = [];
 
-		$this->assertGreaterThan( 3, count( $files ), 'no docs found under docs/' );
+		// The scan must see every kind of file, or an empty list would pass.
+		foreach ( [ 'README.md', 'CHANGELOG.md', 'docs/guides/audit-log.md', 'src/preflight.php', 'tests/e2e/README.md', '.github/workflows/ci.yml', 'integration.json' ] as $expected ) {
+			$this->assertContains( $expected, $files, "git ls-files did not list $expected" );
+		}
+		$this->assertNotContains( self::DENYLIST_HELPER, $files );
+		$this->assertNotContains( 'docs/guides/images/readme-1-sso-login.png', $files, 'binary files are skipped' );
 
 		foreach ( $files as $path ) {
 			$lines = file( self::root() . '/' . $path );
@@ -270,7 +290,7 @@ class DocsDriftTest extends TestCase {
 		$this->assertSame(
 			[],
 			$hits,
-			"Customer names in repo docs (the customer name pattern in tests/shims/docs-denylist.php):\n  " . implode( "\n  ", $hits )
+			"Customer names in tracked files (the customer name pattern in " . self::DENYLIST_HELPER . "):\n  " . implode( "\n  ", $hits )
 		);
 	}
 }

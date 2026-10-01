@@ -3,7 +3,8 @@
  * What must never appear in documentation, as keyed regular expressions.
  * Shared by PA003DocsAndWiringTest (all four patterns, over the publishable
  * guides in docs/guides/) and DocsDriftTest (the customer name pattern only,
- * over every repo doc), so the names live in one place.
+ * over every text file git tracks except this one), so the names live in
+ * one place.
  *
  * The customer name pattern is bounded by letters, not by \b, so a plural,
  * a possessive, a digit, or an underscore next to a name does not hide it
