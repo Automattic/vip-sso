@@ -1,12 +1,14 @@
 name: Upstream drift
 
 # Fails when a dependency bump worth making has become possible: the newest
-# onelogin/php-saml in the humanmade line or overall allows
-# robrichards/xmlseclibs ^4, or humanmade/wp-simple-saml tags a release past
-# the locked one. Record the decision in .github/upstream-drift.json to turn
+# onelogin/php-saml in the humanmade line or overall (installable on our PHP
+# floor) allows robrichards/xmlseclibs ^4, php-saml ships a release above our
+# PHP floor, or humanmade/wp-simple-saml tags a release past the locked one. Record the decision in .github/upstream-drift.json to turn
 # it green again. See docs/CVE-RESPONSE-PLAYBOOK.md, "Upstream drift".
 #
 # Schedule and manual runs only: this can never redden a PR or block a merge.
+# Failure emails go to whoever last edited the cron line below; on a public
+# repo GitHub disables this schedule after 60 days without repo activity.
 on:
   schedule:
     # Monday, 43 minutes after ci.yml's weekly run (17 6 * * 1).
