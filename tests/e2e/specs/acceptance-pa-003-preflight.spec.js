@@ -64,8 +64,10 @@ const check = ( report, id ) => {
 const METRICS_EXEC = [
 	'define("SAVEQUERIES", true);',
 	'WP_CLI::add_hook("before_invoke:vip-sso preflight", function () {',
-	'  global $wpdb; $GLOBALS["pa003"] = [ "q" => $wpdb->num_queries, "i" => count( (array) $wpdb->queries ), "t" => microtime( true ), "switch" => 0, "http" => [] ];',
-	'  add_action( "switch_blog", function () { $GLOBALS["pa003"]["switch"]++; } );',
+	'  global $wpdb; $GLOBALS["pa003"] = [ "q" => $wpdb->num_queries, "i" => count( (array) $wpdb->queries ), "t" => microtime( true ), "switch" => 0, "off" => 0, "main" => get_main_site_id(), "home" => get_current_blog_id(), "http" => [] ];',
+	// "off" counts switch_blog events that land on a site other than the
+	// main site or the site the command runs on (QA r2, restated NFR).
+	'  add_action( "switch_blog", function ( $new ) { $m = &$GLOBALS["pa003"]; $m["switch"]++; if ( ! in_array( (int) $new, [ $m["main"], $m["home"] ], true ) ) { $m["off"]++; } } );',
 	'  add_filter( "pre_http_request", function ( $pre, $args, $url ) { $GLOBALS["pa003"]["http"][] = $url; return $pre; }, 1, 3 );',
 	'});',
 	'register_shutdown_function( function () {',
@@ -75,7 +77,7 @@ const METRICS_EXEC = [
 	// empty alternative matched every query. Only non-empty table names count.
 	'  $tables = implode( "|", array_map( "preg_quote", array_filter( [ $wpdb->users, $wpdb->usermeta, (string) $wpdb->blogs ] ) ) );',
 	'  $big = array_values( array_filter( $sql, function ( $s ) use ( $tables ) { return (bool) preg_match( "/\\\\b(" . $tables . ")\\\\b/", $s ); } ) );',
-	'  fwrite( STDERR, "PA003_METRICS " . json_encode( [ "queries" => $wpdb->num_queries - $m["q"], "seconds" => microtime( true ) - $m["t"], "switch" => $m["switch"], "http" => $m["http"], "user_or_site_table_queries" => $big ] ) . "\\n" );',
+	'  fwrite( STDERR, "PA003_METRICS " . json_encode( [ "queries" => $wpdb->num_queries - $m["q"], "seconds" => microtime( true ) - $m["t"], "switch" => $m["switch"], "off" => $m["off"], "main" => $m["main"], "home" => $m["home"], "http" => $m["http"], "user_or_site_table_queries" => $big ] ) . "\\n" );',
 	'});',
 ].join( ' ' );
 
@@ -152,6 +154,9 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		const config = check( report, 'config' );
 		expect( config.status ).toBe( 'fail' );
 		expect( config.message.length ).toBeGreaterThan( 0 );
+		// SecUnit ruling after QA r1 (QA-003-3): a fresh install names the
+		// real problem instead of only upstream's metadata error.
+		expect( config.message ).toMatch( /no identity provider is configured/i );
 		expect( `${ stdout }${ stderr }` ).not.toMatch( /Fatal error|Uncaught/ );
 	} );
 
@@ -239,7 +244,25 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		expect( check( report, 'signature_policy' ).status ).toBe( 'pass' );
 	} );
 
-	test( 'Compatibility: multisite main site: network mode, superadmin mapping is a warn not a fail, no switch_to_blog', () => {
+	/*
+	 * Restated performance NFR (SecUnit ruling after QA r1, QA-003-2): on
+	 * VIP multisite every switch_to_blog(), even to the current main site,
+	 * runs a mu-plugins DESCRIBE, and upstream builds its config through
+	 * get_home_url( main ). So the budget is: zero switches to any site other
+	 * than the main site, query and switch counts constant as sites and users
+	 * grow, and the main-site counts at most the post-trim measured values.
+	 *
+	 * MEASURED by QA r2 on 2026-10-01 at feat/PA-vip-sso-003 9390e40,
+	 * cli-multisite (subdomain, network mode), pinned VIP mu-plugins
+	 * b40595c9: 27 queries (20 x DESCRIBE wp_multi_posts + 7 sitemeta reads)
+	 * and 20 switch_blog events, all 1->1 (5 get_home_url( main ) calls x 4
+	 * events: 1 from Config\sp_home_url() in sp_endpoints, 4 from upstream
+	 * get_config(), get_config_from_db() and filter_forced_sso()). Identical
+	 * at 2, 10 and 40 sites and with 1,001 users. QA r1 at 7de4ba9: 43 and 36.
+	 */
+	const MULTISITE_MAIN_MEASURED = { queries: 27, switch: 20 };
+
+	test( 'Compatibility: multisite main site: network mode, superadmin mapping is a warn not a fail, budget per the restated NFR', () => {
 		const r = wpSplit( 'cli-multisite', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
 		const report = JSON.parse( r.stdout.trim() );
 
@@ -247,8 +270,59 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		const roleMap = check( report, 'role_map' );
 		expect( roleMap.status ).toBe( 'warn' );
 		expect( JSON.stringify( roleMap ) ).toContain( 'CMS-Super' );
-		expect( metrics( r ).switch ).toBe( 0 );
-		expect( metrics( r ).queries ).toBeLessThanOrEqual( 20 );
+
+		const m = metrics( r );
+		expect( m.home, 'ran on the main site' ).toBe( m.main );
+		expect( m.off, 'no switch_to_blog to a site other than the main site' ).toBe( 0 );
+		expect( m.switch ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.switch );
+		expect( m.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries );
+		expect( m.user_or_site_table_queries ).toEqual( [] );
+		expect( m.http ).toEqual( [] );
+		expect( m.seconds ).toBeLessThan( 2 );
+	} );
+
+	test( 'NFR: multisite main site cost is identical at the default site count, 10 sites, 40 sites, and 40 sites + 500 users', () => {
+		test.setTimeout( 600_000 );
+		const W = ( args ) => wp( 'cli-multisite', args );
+		const ids = ( args ) => W( args ).trim().split( /\s+/ ).filter( ( x ) => /^\d+$/.test( x ) );
+		const sitesBefore = ids( 'site list --field=blog_id' );
+		const usersBefore = ids( 'user list --network --field=ID' );
+		const grow = ( to ) => {
+			for ( let n = ids( 'site list --field=blog_id' ).length; n < to; n++ ) {
+				W( `site create --slug=qa003-scale-${ n } --title=QA${ n } --porcelain` );
+			}
+		};
+		const measure = () => metrics( wpSplit( 'cli-multisite', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` ) );
+
+		try {
+			const at = [ [ `${ sitesBefore.length } sites`, measure() ] ];
+			grow( 10 );
+			at.push( [ '10 sites', measure() ] );
+			grow( 40 );
+			at.push( [ '40 sites', measure() ] );
+			W( 'user generate --count=500' );
+			at.push( [ '40 sites + 500 users', measure() ] );
+
+			const base = at[ 0 ][ 1 ];
+			for ( const [ k, m ] of at ) {
+				expect( m.off, `${ k }: switch to a site other than the main site` ).toBe( 0 );
+				expect( m.switch, `${ k }: switch_blog events constant` ).toBe( base.switch );
+				expect( m.queries, `${ k }: queries constant` ).toBe( base.queries );
+				expect( m.user_or_site_table_queries, `${ k }: no users/usermeta/blogs query` ).toEqual( [] );
+			}
+			expect( base.switch ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.switch );
+			expect( base.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries );
+		} finally {
+			for ( const id of ids( 'site list --field=blog_id' ) ) {
+				if ( ! sitesBefore.includes( id ) ) {
+					W( `site delete ${ id } --yes` );
+				}
+			}
+			const extra = ids( 'user list --network --field=ID' ).filter( ( id ) => ! usersBefore.includes( id ) );
+			if ( extra.length ) {
+				W( `user delete ${ extra.join( ' ' ) } --network --yes` );
+			}
+		}
 	} );
 
 	test( 'Compatibility: multisite subsite run reports the main site as the SP', () => {

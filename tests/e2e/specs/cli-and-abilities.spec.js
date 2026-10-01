@@ -152,14 +152,19 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * get_config_from_db()) and decides forced SSO (filter_forced_sso(),
 	 * two get_sso_settings() calls), the same cost wp vip-sso status pays.
 	 *
-	 * Before the trim (QA r1, 2026-10-01): 43 queries, 36 switch_blog events.
-	 * MULTISITE_MAIN_* is derived from that trace (4 get_home_url calls x 4
-	 * events = 16; 43 - 20 DESCRIBEs = 23, plus 1 of slack), not yet
-	 * measured, and it predates the REV-15 revert, which adds lookups back:
-	 * QA sets it to the measured count on the first stack run.
+	 * Before the trim (QA r1, 2026-10-01, 7de4ba9): 43 queries, 36
+	 * switch_blog events.
+	 *
+	 * MEASURED (QA r2, 2026-10-01, 9390e40, after the REV-15 revert) on
+	 * cli-multisite with the pinned mu-plugins: 27 queries (20 x DESCRIBE
+	 * wp_multi_posts + 7 sitemeta reads) and 20 switch_blog events, all
+	 * same-blog 1->1: 5 get_home_url( main ) calls x 4 events (1 from
+	 * Config\sp_home_url() in sp_endpoints; 4 from upstream get_config(),
+	 * get_config_from_db() and filter_forced_sso()). Identical at 2, 10 and
+	 * 40 sites and with 1,001 users.
 	 */
-	const MULTISITE_MAIN_SWITCH_EVENTS = 16;
-	const MULTISITE_MAIN_QUERIES = 24;
+	const MULTISITE_MAIN_SWITCH_EVENTS = 20;
+	const MULTISITE_MAIN_QUERIES = 27;
 
 	// Counts, for the command alone: queries, switch_blog events, and events
 	// that land on a site other than the main site or the site the command

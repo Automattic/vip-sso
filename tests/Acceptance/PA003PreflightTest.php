@@ -414,6 +414,27 @@ class PA003PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'Upstream says the IdP metadata is missing 9f3c', $check['message'] );
 	}
 
+	/** SecUnit ruling after QA r1 (QA-003-3): a fresh install says no IdP is configured, not only "Invalid IdP XML metadata". */
+	public function test_config_fail_on_a_fresh_install_says_no_identity_provider_is_configured(): void {
+		$this->ui_builder( new WP_Error( 'invalid-idp-metadata', 'Invalid IdP XML metadata' ) );
+
+		$check = $this->assert_status( 'fail', $this->preflight(), 'config' );
+		$this->assertStringContainsStringIgnoringCase( 'no identity provider is configured', $check['message'] );
+	}
+
+	/** Guard for the ruling: pasted metadata that does not parse is not reported as "no identity provider". */
+	public function test_config_fail_with_pasted_but_broken_metadata_does_not_claim_no_identity_provider(): void {
+		// Upstream hands pasted metadata to the builder through this filter
+		// (Admin\get_config_from_db reads sso_idp_metadata); the unit shim
+		// does not load upstream's admin hooks, so supply it the same way.
+		add_filter( 'wpsimplesaml_idp_metadata_xml', fn() => '<EntityDescriptor broken', 10 );
+		$this->ui_builder( new WP_Error( 'invalid-idp-metadata', 'Invalid IdP XML metadata' ) );
+
+		$check = $this->assert_status( 'fail', $this->preflight(), 'config' );
+		$this->assertStringNotContainsStringIgnoringCase( 'no identity provider is configured', $check['message'] );
+		$this->assertStringContainsString( 'Invalid IdP XML metadata', $check['message'] );
+	}
+
 	// ------------------------------------------------------------------
 	// config_sources
 	// ------------------------------------------------------------------
@@ -542,12 +563,18 @@ class PA003PreflightTest extends TestCase {
 	}
 
 	public function test_idp_certificate_warn_when_expiring_inside_the_default_30_day_window(): void {
-		// 10 days and 1 hour out: "10 days" whether the code floors or rounds.
-		[ , $cert ] = self::cert_between( time() - DAY_IN_SECONDS, time() + 10 * DAY_IN_SECONDS + HOUR_IN_SECONDS, 'soon-idp' );
+		// Pin "now" to 11:00 UTC today and expire the cert 10 days and 1 hour
+		// later (12:00 UTC, 10 calendar days out). Anchoring on wall-clock
+		// time() put notAfter on the 11th calendar day whenever the suite ran
+		// between 23:00 and 24:00 UTC, so the expected "(10 days)" was wrong
+		// in that hour (QA r2 test bug, not a product defect).
+		$now = (int) ( floor( time() / DAY_IN_SECONDS ) * DAY_IN_SECONDS ) + 11 * HOUR_IN_SECONDS;
+		[ , $cert ] = self::cert_between( $now - DAY_IN_SECONDS, $now + 10 * DAY_IN_SECONDS + HOUR_IN_SECONDS, 'soon-idp' );
 		putenv( 'VIP_SAML_IDP_CERT=' . self::body( $cert ) );
 		$date = gmdate( 'Y-m-d', self::not_after( $cert ) );
+		$this->assertSame( gmdate( 'Y-m-d', $now + 10 * DAY_IN_SECONDS ), $date, 'fixture: notAfter is 10 calendar days after the pinned now' );
 
-		$check = $this->assert_status( 'warn', $this->preflight(), 'idp_certificate' );
+		$check = $this->assert_status( 'warn', $this->preflight( [ 'now' => $now ] ), 'idp_certificate' );
 
 		$this->assertSame( 'IdP signing certificate expires on ' . $date . ' (10 days).', $check['message'] );
 	}
