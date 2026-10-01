@@ -307,9 +307,9 @@ function check_config( array $built ) {
 			return check( 'config', 'fail', sprintf(
 				'The configured IdP metadata file cannot be read: %1$s points at %2$s, but %3$s, so it is ignored and SSO cannot work.',
 				$file['source'],
-				terminal_safe( $file['path'] ),
+				terminal_safe( redact_userinfo( $file['path'] ) ),
 				$file['exists'] ? 'the file is not readable' : 'no file exists at that path'
-			), [ 'metadata_file' => terminal_safe( $file['path'] ) ] );
+			), [ 'metadata_file' => terminal_safe( redact_userinfo( $file['path'] ) ) ] );
 		}
 	}
 
@@ -334,7 +334,7 @@ function check_config( array $built ) {
 	}
 
 	$detail = [
-		'idp_entity_id' => (string) ( $built['config']['idp']['entityId'] ?? '' ),
+		'idp_entity_id' => redact_userinfo( (string) ( $built['config']['idp']['entityId'] ?? '' ) ),
 		'sp_entity_id'  => redact_userinfo( (string) ( $built['config']['sp']['entityId'] ?? '' ) ),
 	];
 
@@ -627,8 +627,9 @@ function check_idp_endpoints( array $config ) {
 	}
 
 	return resolve( 'idp_endpoints', $fails, $warns, 'The IdP single sign-on and single logout URLs are configured.', [
-		'sso_url' => $sso,
-		'slo_url' => $slo,
+		// URLs from settings can carry user:pass@; never echo that part.
+		'sso_url' => redact_userinfo( $sso ),
+		'slo_url' => redact_userinfo( $slo ),
 	] );
 }
 
@@ -718,13 +719,17 @@ function check_sp_endpoints( array $config ) {
 
 /**
  * A URL with any user:pass@ part replaced by [redacted]@, so a credential
- * typed into a URL setting never reaches the report.
+ * typed into a URL setting never reaches the report. Also matches the
+ * shapes a URL setting can take without a clean scheme:// prefix (SEC-14):
+ * leading whitespace, scheme-relative //user:pass@host, backslashes
+ * (https:\\), one slash (https:/), or none (https:user:pass@host). An @
+ * after the first /, \, ?, or # (a path, query, or fragment) is left alone.
  *
  * @param string $url URL.
  * @return string
  */
 function redact_userinfo( $url ) {
-	return (string) preg_replace( '#^([a-z][a-z0-9+.\-]*://)[^/?\#]*@#i', '$1[redacted]@', (string) $url );
+	return (string) preg_replace( '#^(\s*(?:[a-z][a-z0-9+.\-]*:)?[/\\\\]*)[^/\\\\?\#]*@#i', '$1[redacted]@', (string) $url );
 }
 
 /**

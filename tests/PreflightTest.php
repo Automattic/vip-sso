@@ -791,6 +791,81 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'https://[redacted]@www.customer.example/', $check['detail']['custom_sso_base'] );
 	}
 
+	/**
+	 * SEC-14: the URL shapes that slipped past the scheme:// anchor. Each
+	 * carries a sentinel password that must never reach the report or table.
+	 *
+	 * @dataProvider provide_userinfo_bypass_shapes
+	 */
+	public function test_userinfo_in_any_url_shape_is_redacted_from_json_and_table( string $base ): void {
+		$this->use_custom_sso_base( $base );
+
+		$report = run();
+		$out    = json_encode( $report ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
+
+		$this->assertStringNotContainsString( 's3cret-sentinel', $out, $base );
+		$this->assertStringContainsString( '[redacted]@', $out, $base );
+		$this->assertFalse( $report['ready'], $base );
+	}
+
+	public static function provide_userinfo_bypass_shapes(): array {
+		return [
+			'leading space'   => [ ' https://admin:s3cret-sentinel@www.customer.example/' ],
+			'scheme-relative' => [ '//admin:s3cret-sentinel@www.customer.example/' ],
+			'backslashes'     => [ 'https:\\\\admin:s3cret-sentinel@www.customer.example/' ],
+			'single slash'    => [ 'https:/admin:s3cret-sentinel@www.customer.example/' ],
+			'no slashes'      => [ 'https:admin:s3cret-sentinel@www.customer.example/' ],
+		];
+	}
+
+	public function test_userinfo_in_idp_urls_and_entity_id_is_redacted_from_json_and_table(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp:s3cret-sentinel@idp.example.com/realms/x' );
+		putenv( 'VIP_SAML_IDP_SSO_URL=https://idp:s3cret-sentinel@idp.example.com/sso' );
+		putenv( 'VIP_SAML_IDP_SLO_URL= https://idp:s3cret-sentinel@idp.example.com/slo' );
+
+		$report = run();
+		$out    = json_encode( $report ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
+
+		$this->assertStringNotContainsString( 's3cret-sentinel', $out );
+		$this->assertSame( 'https://[redacted]@idp.example.com/sso', $this->check( $report, 'idp_endpoints' )['detail']['sso_url'] );
+		$this->assertSame( 'https://[redacted]@idp.example.com/realms/x', $this->check( $report, 'config' )['detail']['idp_entity_id'] );
+	}
+
+	public function test_userinfo_in_the_metadata_path_is_redacted_from_json_and_table(): void {
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=https://meta:s3cret-sentinel@idp.example.com/metadata.xml' );
+
+		$report = run();
+		$check  = $this->check( $report, 'config' );
+		$out    = json_encode( $report ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringNotContainsString( 's3cret-sentinel', $out );
+		$this->assertSame( 'https://[redacted]@idp.example.com/metadata.xml', $check['detail']['metadata_file'] );
+	}
+
+	/** @dataProvider provide_redaction_shapes */
+	public function test_redact_userinfo_covers_every_shape_and_leaves_paths_alone( string $in, string $out ): void {
+		$this->assertSame( $out, \WPVIP\SSO\Preflight\redact_userinfo( $in ) );
+	}
+
+	public static function provide_redaction_shapes(): array {
+		return [
+			'plain'           => [ 'https://u:p@h/', 'https://[redacted]@h/' ],
+			'upper scheme'    => [ 'HTTPS://u:p@h/', 'HTTPS://[redacted]@h/' ],
+			'multi @'         => [ 'https://a@b@h/', 'https://[redacted]@h/' ],
+			'leading space'   => [ '  https://u:p@h/', '  https://[redacted]@h/' ],
+			'scheme-relative' => [ '//u:p@h/', '//[redacted]@h/' ],
+			'backslashes'     => [ 'https:\\\\u:p@h/', 'https:\\\\[redacted]@h/' ],
+			'single slash'    => [ 'https:/u:p@h/', 'https:/[redacted]@h/' ],
+			'no slashes'      => [ 'https:u:p@h/', 'https:[redacted]@h/' ],
+			'path @'          => [ '/srv/a@b/idp.xml', '/srv/a@b/idp.xml' ],
+			'url path @'      => [ 'https://h/p@x', 'https://h/p@x' ],
+			'query @'         => [ 'https://h?q=@x', 'https://h?q=@x' ],
+			'fragment @'      => [ 'https://h#@x', 'https://h#@x' ],
+		];
+	}
+
 	public function test_an_unparseable_custom_sso_base_url_fails(): void {
 		foreach ( [ 'https:///sso-base/', 'www.customer.example/' ] as $base ) {
 			$this->use_custom_sso_base( $base );
