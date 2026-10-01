@@ -27,6 +27,7 @@
         ]
     },
     "require-dev": {
+        "composer/semver": "^3.4",
         "phpunit/phpunit": "^9.6"
     },
     "config": {
@@ -39,6 +40,7 @@
     "scripts": {
         "lint": "find src vip-sso.php bin -name '*.php' -print0 | xargs -0 -n1 php -l",
         "contract": "php bin/check-upstream-contract.php",
+        "drift": "php bin/check-upstream-drift.php",
         "test:unit": "phpunit",
         "test:e2e": "tests/e2e/node_modules/.bin/playwright test --config=tests/e2e/playwright.config.js",
         "test": [

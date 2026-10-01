@@ -28,6 +28,10 @@ There is deliberately no settings screen field for this setting: turning off a s
 
 **Tests:** `tests/PreflightTest.php` (89 tests: every check's pass and warn or fail path, secret hygiene over every secret-typed key in `integration.json`, and the no-write guarantee across six site shapes). `tests/bootstrap.php` gains `delete_option`, `set_transient`, `wp_remote_get`, `wp_remote_request`, and `get_role` shims, and every write or outbound shim now records its call. `tests/e2e/specs/cli-and-abilities.spec.js` runs preflight on the default, kill-switch, and UI-config instances, checks that options and cron events are unchanged by a run, and holds it to 20 queries and 2 seconds.
 
+**CI**
+
+- **Weekly upstream drift check** (`.github/workflows/upstream-drift.yml`, `bin/check-upstream-drift.php`, `composer drift`). Fails the scheduled run when the newest `onelogin/php-saml` in the humanmade line (what `humanmade/wp-simple-saml`'s locked constraint resolves to) or overall (installable on the repo's PHP floor) allows `robrichards/xmlseclibs` ^4, which fixes the 3.1 transform and RSA-1.5 classes by default, and says whether that version is reachable without a humanmade change. Also fails, once per event, when php-saml ships a release above the PHP floor or `humanmade/wp-simple-saml` tags a release newer than the locked one. Probes pin exact php-saml versions in a throwaway Composer project, so an older release with an open-ended constraint cannot report a downgrade as drift. Record a decision in `.github/upstream-drift.json` and the run goes green until the next new event. Runs on schedule and by hand only, never on push or pull request. Playbook: `docs/CVE-RESPONSE-PLAYBOOK.md`, "Upstream drift".
+
 ## 0.4.3 - 2026-10-01
 
 A security release. It fixes the SOAP back-channel logout endpoint, which accepted a logout request the identity provider never signed. Affected: 0.2.0, 0.3.0, 0.4.0, 0.4.1, and 0.4.2. **Every site with VIP SSO configured should update**, whether or not its identity provider uses SOAP logout: the endpoint treats any request whose body carries a SOAP envelope as a SOAP logout.

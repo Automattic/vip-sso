@@ -64,10 +64,11 @@ Two ways to get a working copy onto a site:
 composer install
 composer lint       # php -l over the layer
 composer contract   # upstream hook contract check
+composer drift      # upstream drift: php-saml allows xmlseclibs ^4, new wp-simple-saml tag (network)
 composer test:unit  # phpunit (fast, no infrastructure)
 composer test:e2e   # Playwright against a running stack (see tests/e2e/README.md)
 composer test       # both
 composer run build  # dist/vip-sso-<version>.zip, ready to install without git or Composer
 ```
 
-CI runs lint, contract, and unit tests across PHP 8.2/8.3/8.4/8.5, the e2e suite on PHP 8.2 against a real Keycloak IdP and real WordPress instances, plus the upstream-main canary. See [docs/DESIGN.md](docs/DESIGN.md) for the full update-safety story and roadmap.
+CI runs lint, contract, and unit tests across PHP 8.2/8.3/8.4/8.5, the e2e suite on PHP 8.2 against a real Keycloak IdP and real WordPress instances, plus the upstream-main canary. A separate weekly workflow (`upstream-drift.yml`) fails when php-saml starts allowing xmlseclibs 4 or humanmade tags a new release; see "Upstream drift" in [docs/CVE-RESPONSE-PLAYBOOK.md](docs/CVE-RESPONSE-PLAYBOOK.md). See [docs/DESIGN.md](docs/DESIGN.md) for the full update-safety story and roadmap.
