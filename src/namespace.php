@@ -136,6 +136,8 @@ function bootstrap() {
 	// (signature transforms, key transport, decryption) before php-saml
 	// touches it unauthenticated, and keep refusals uniform.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\screen_sign_in_response', 1 );
+	// After every verify handler: the flags above scope to this action only.
+	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\clear_sign_in_flags', PHP_INT_MAX );
 	// Every handler wp_die() can pick: an attacker chooses JSON or XML with
 	// an Accept header, and those skip wp_die_handler entirely.
 	foreach ( [ 'wp_die_handler', 'wp_die_json_handler', 'wp_die_jsonp_handler', 'wp_die_xml_handler', 'wp_die_ajax_handler', 'wp_die_xmlrpc_handler' ] as $vip_sso_die_filter ) {

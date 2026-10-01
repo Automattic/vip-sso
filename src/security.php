@@ -425,7 +425,8 @@ function refuse_sign_in( $reason ) {
  *   defaults that to 500, which reads as a server fault to monitoring.
  *   Every one of those is caused by the request. A status the caller chose
  *   (403 for a replay or a VIP Support account, 500 from core's fatal error
- *   handler) is kept.
+ *   handler, an int shorthand, a WP_Error's data['status']) is kept. Each
+ *   defaulted refusal is audited as `upstream_refusal`, without its text.
  *
  * Upstream's "Invalid SSO settings" die in endpoint() runs before the
  * verify action, so it never sees the flag and stays 500.
@@ -453,6 +454,16 @@ function sign_in_die_handler( $handler ) {
 	}
 
 	return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
+		// The int shorthands wp_die() accepts: wp_die( $msg, '', 403 ) and
+		// wp_die( $msg, 403 ). wp_die() converts both before this runs; a
+		// direct call to the handler gets the same reading.
+		if ( is_int( $args ) ) {
+			$args = [ 'response' => $args ];
+		} elseif ( is_int( $title ) ) {
+			$args  = [ 'response' => $title ];
+			$title = '';
+		}
+
 		// Core's handlers read $args through wp_parse_args(), which accepts
 		// a query string; read it the same way so "response=403" survives.
 		if ( is_string( $args ) ) {
@@ -462,12 +473,40 @@ function sign_in_die_handler( $handler ) {
 
 		$args = (array) $args;
 
+		// A WP_Error carrying data['status'] is a status the caller chose:
+		// core's _wp_die_process_input() uses it when `response` is empty.
+		if ( empty( $args['response'] ) && $message instanceof \WP_Error ) {
+			$data = $message->get_error_data();
+
+			if ( is_array( $data ) && ! empty( $data['status'] ) ) {
+				$args['response'] = (int) $data['status'];
+			}
+		}
+
+		// No status (missing, null, 0, ''): the request was refused. Record
+		// that it happened, without the message, which can carry IdP or user
+		// detail; the access log alone no longer shows these as 5xx.
 		if ( empty( $args['response'] ) ) {
 			$args['response'] = 400;
+			log_event( 'sign_in_response_refused', [ 'reason' => 'upstream_refusal' ] );
 		}
 
 		call_user_func( $handler, $message, $title, $args );
 	};
+}
+
+/**
+ * Clear the sign-in flags once the verify action has run.
+ *
+ * Under PHP-FPM the flags die with the request anyway. In a process that
+ * fires the action and keeps going (WP-CLI, a test runner), they would
+ * otherwise change every later wp_die() in that process: 400 instead of
+ * 500, or the uniform refusal text.
+ *
+ * @action wpsimplesaml_action_verify PHP_INT_MAX
+ */
+function clear_sign_in_flags() {
+	unset( $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['vip_sso_encrypted_sign_in'] );
 }
 
 /**

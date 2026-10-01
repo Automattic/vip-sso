@@ -10,6 +10,7 @@ use function WPVIP\SSO\Security\assertion_valid_until;
 use function WPVIP\SSO\Security\has_unsafe_signature_transform;
 use function WPVIP\SSO\Security\screen_sign_in_response;
 use function WPVIP\SSO\Security\sign_in_die_handler;
+use function WPVIP\SSO\Security\clear_sign_in_flags;
 use function WPVIP\SSO\Security\refused_sign_in_message;
 use function WPVIP\SSO\Security\is_replayed_assertion;
 use function WPVIP\SSO\Security\reject_replayed_assertion;
@@ -965,6 +966,28 @@ class SecurityTest extends TestCase {
 		};
 	}
 
+	/**
+	 * Run $fn with error_log() pointed at a temp file; return what was logged.
+	 *
+	 * @param callable $fn Code under test.
+	 * @return string
+	 */
+	private static function audit_log_of( callable $fn ): string {
+		$log      = (string) tempnam( sys_get_temp_dir(), 'vipsso' );
+		$previous = ini_set( 'error_log', $log );
+
+		try {
+			$fn();
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+
+		$text = (string) file_get_contents( $log );
+		unlink( $log );
+
+		return $text;
+	}
+
 	public function test_every_verify_request_is_flagged_even_without_a_saml_response(): void {
 		unset( $_POST['SAMLResponse'] );
 
@@ -980,11 +1003,13 @@ class SecurityTest extends TestCase {
 		$message = 'The Assertion of the Response is not signed and the SP requires it';
 
 		$GLOBALS['vip_sso_sign_in_verify'] = true;
-		call_user_func( sign_in_die_handler( $handler ), $message );
+		$log = self::audit_log_of( static fn() => call_user_func( sign_in_die_handler( $handler ), $message ) );
 
 		$this->assertSame( $message, $seen[0], 'upstream text kept on an unencrypted response' );
 		$this->assertSame( '', $seen[1] );
 		$this->assertSame( 400, $seen[2]['response'] );
+		$this->assertStringContainsString( '"event":"sign_in_response_refused","reason":"upstream_refusal"', $log, 'the refusal is audited' );
+		$this->assertStringNotContainsString( 'Assertion', $log, 'the message text is not logged' );
 	}
 
 	public function test_a_status_chosen_by_the_caller_is_kept_on_a_verify(): void {
@@ -1010,11 +1035,109 @@ class SecurityTest extends TestCase {
 		$handler = self::recording_die_handler( $seen );
 
 		$GLOBALS['vip_sso_sign_in_verify'] = true;
-		call_user_func( sign_in_die_handler( $handler ), 'No status', 'T', [ 'back_link' => true ] );
-		$this->assertSame( [ 'No status', 'T', [ 'back_link' => true, 'response' => 400 ] ], $seen );
+		$log = self::audit_log_of(
+			function () use ( $handler, &$seen ) {
+				call_user_func( sign_in_die_handler( $handler ), 'No status', 'T', [ 'back_link' => true ] );
+				$this->assertSame( [ 'No status', 'T', [ 'back_link' => true, 'response' => 400 ] ], $seen );
 
-		call_user_func( sign_in_die_handler( $handler ), 'Empty string args', '', '' );
-		$this->assertSame( [ 'response' => 400 ], $seen[2], 'args that are not an array still get 400' );
+				call_user_func( sign_in_die_handler( $handler ), 'Empty string args', '', '' );
+				$this->assertSame( [ 'response' => 400 ], $seen[2], 'args that are not an array still get 400' );
+
+				call_user_func( sign_in_die_handler( $handler ), 'Null status', '', [ 'response' => null ] );
+				$this->assertSame( [ 'response' => 400 ], $seen[2], 'an explicit null response is unset, so 400' );
+			}
+		);
+
+		$this->assertSame( 3, substr_count( $log, '"reason":"upstream_refusal"' ), 'one audit line per defaulted refusal' );
+		$this->assertStringNotContainsString( 'status', $log, 'no message text in the audit line' );
+	}
+
+	public function test_int_shorthand_statuses_are_kept_on_a_verify(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		$GLOBALS['vip_sso_sign_in_verify'] = true;
+		$log = self::audit_log_of(
+			function () use ( $handler, &$seen ) {
+				call_user_func( sign_in_die_handler( $handler ), 'Refused', '', 403 );
+				$this->assertSame( [ 'Refused', '', [ 'response' => 403 ] ], $seen, 'wp_die( $msg, \'\', 403 ) keeps 403' );
+
+				call_user_func( sign_in_die_handler( $handler ), 'Refused', 403 );
+				$this->assertSame( [ 'Refused', '', [ 'response' => 403 ] ], $seen, 'wp_die( $msg, 403 ) keeps 403, title emptied as core does' );
+			}
+		);
+
+		$this->assertSame( '', $log, 'an explicit status is not audited as an upstream refusal' );
+	}
+
+	public function test_a_wp_error_status_is_kept_on_a_verify(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		$GLOBALS['vip_sso_sign_in_verify'] = true;
+		$log = self::audit_log_of(
+			function () use ( $handler, &$seen ) {
+				$forbidden = new \WP_Error( 'x', 'm', [ 'status' => 403 ] );
+				call_user_func( sign_in_die_handler( $handler ), $forbidden );
+				$this->assertSame( $forbidden, $seen[0], 'message passed through unchanged' );
+				$this->assertSame( 403, $seen[2]['response'], 'data[status] 403 kept, as core would' );
+
+				call_user_func( sign_in_die_handler( $handler ), new \WP_Error( 'x', 'm', [ 'status' => 503 ] ), '', [ 'response' => null ] );
+				$this->assertSame( 503, $seen[2]['response'], 'an explicit null response does not hide data[status]' );
+
+				call_user_func( sign_in_die_handler( $handler ), new \WP_Error( 'x', 'm', [ 'status' => 503 ] ), '', [ 'response' => 401 ] );
+				$this->assertSame( 401, $seen[2]['response'], 'args[response] wins over data[status], as in core' );
+
+				call_user_func( sign_in_die_handler( $handler ), new \WP_Error( 'x', 'm', [ 'status' => 0 ] ) );
+				$this->assertSame( 400, $seen[2]['response'], 'an empty data[status] is no status' );
+
+				call_user_func( sign_in_die_handler( $handler ), new \WP_Error( 'x', 'm', 'not an array' ) );
+				$this->assertSame( 400, $seen[2]['response'], 'non-array data is no status' );
+			}
+		);
+
+		$this->assertSame( 2, substr_count( $log, '"reason":"upstream_refusal"' ), 'only the two defaulted dies are audited' );
+	}
+
+	public function test_the_verify_flags_are_cleared_after_the_verify_action(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		unset( $_POST['SAMLResponse'] );
+		screen_sign_in_response();
+		$GLOBALS['vip_sso_encrypted_sign_in'] = true;
+		$this->assertNotSame( $handler, sign_in_die_handler( $handler ), 'wrapped during the action' );
+
+		clear_sign_in_flags();
+
+		$this->assertArrayNotHasKey( 'vip_sso_sign_in_verify', $GLOBALS );
+		$this->assertArrayNotHasKey( 'vip_sso_encrypted_sign_in', $GLOBALS );
+		$this->assertSame( $handler, sign_in_die_handler( $handler ), 'a later die in the same process keeps core behavior' );
+		call_user_func( sign_in_die_handler( $handler ), 'Unrelated later die' );
+		$this->assertSame( [], $seen[2], 'no status added, so core defaults to 500' );
+	}
+
+	public function test_bootstrap_wires_the_wrapper_on_all_six_die_filters_and_scopes_the_flags(): void {
+		$filters = $GLOBALS['__wp_filters'] ?? [];
+		$removed = $GLOBALS['__wp_removed_actions'] ?? [];
+		$GLOBALS['__wp_filters'] = [];
+
+		try {
+			\WPVIP\SSO\bootstrap();
+			$registered = $GLOBALS['__wp_filters'];
+		} finally {
+			$GLOBALS['__wp_filters']         = $filters;
+			$GLOBALS['__wp_removed_actions'] = $removed;
+		}
+
+		foreach ( [ 'wp_die_handler', 'wp_die_json_handler', 'wp_die_jsonp_handler', 'wp_die_xml_handler', 'wp_die_ajax_handler', 'wp_die_xmlrpc_handler' ] as $hook ) {
+			$this->assertSame( [ 1000 => [ 'WPVIP\\SSO\\Security\\sign_in_die_handler' ] ], $registered[ $hook ] ?? null, "{$hook}: the wrapper once, at 1000" );
+		}
+
+		$verify = $registered['wpsimplesaml_action_verify'] ?? [];
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\screen_sign_in_response' ], $verify[1] ?? null, 'flag set first' );
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\clear_sign_in_flags' ], $verify[ PHP_INT_MAX ] ?? null, 'flags cleared last' );
+		$this->assertSame( PHP_INT_MAX, max( array_keys( $verify ) ), 'nothing runs after the clear' );
 	}
 
 	public function test_a_wp_error_on_a_verify_keeps_its_text_and_answers_400(): void {
@@ -1023,7 +1146,7 @@ class SecurityTest extends TestCase {
 		$error   = new \WP_Error( 'invalid', 'Invalid request, did not receive a SAMLResponse to parse.' );
 
 		$GLOBALS['vip_sso_sign_in_verify'] = true;
-		call_user_func( sign_in_die_handler( $handler ), $error );
+		self::audit_log_of( static fn() => call_user_func( sign_in_die_handler( $handler ), $error ) );
 
 		$this->assertSame( $error, $seen[0], 'message passed through unchanged' );
 		$this->assertSame( 'Invalid request, did not receive a SAMLResponse to parse.', $seen[0]->get_error_message() );
