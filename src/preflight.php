@@ -25,6 +25,7 @@ namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\Config\is_local_path;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
+use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\sp_home_url;
 use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
 use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
@@ -1277,7 +1278,7 @@ function want_assertions_signed_source( array $config, $effective ) {
 	$parsed  = parse_want_assertions_signed( $value );
 	$decided = false !== $parsed;
 	$differs = $decided !== (bool) $effective;
-	$layer   = \WPVIP\SSO\Config\signing_overridden_by();
+	$layer   = signing_overridden_by();
 
 	if ( null !== $layer && $differs ) {
 		return 'code (' . $layer . ' filter)';
