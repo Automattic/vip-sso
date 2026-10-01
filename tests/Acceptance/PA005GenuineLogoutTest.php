@@ -28,6 +28,15 @@ class PA005GenuineLogoutTest extends TestCase {
 		return $nodes->item( 0 );
 	}
 
+	/** The root ID of a signed request as it was sent. */
+	private static function request_id( string $xml ): string {
+		$d = new \DOMDocument();
+		$d->loadXML( $xml );
+		$id = $d->documentElement->getAttribute( 'ID' );
+		self::assertNotSame( '', $id );
+		return $id;
+	}
+
 	private function assertRootBoundSuccess( array $r ): void {
 		$this->assertSame( 200, $r['status'] );
 		$this->assertSame( '', $r['output'], 'nothing written to output' );
@@ -42,22 +51,24 @@ class PA005GenuineLogoutTest extends TestCase {
 	public function test_eo1_genuine_root_signed_request_ends_sessions_and_replies_success_unsigned_without_sp_keypair(): void {
 		$this->seed_victim();
 
-		$r = $this->run_soap( $this->auth(), self::soap( self::genuine_request( '_eo1a' ) ) );
+		$request = self::genuine_request( '_eo1a' );
+		$r       = $this->run_soap( $this->auth(), self::soap( $request ) );
 
 		$this->assertRootBoundSuccess( $r );
 		$response = $this->logout_response( $r );
-		$this->assertSame( '_eo1a', $response->getAttribute( 'InResponseTo' ) );
+		$this->assertSame( self::request_id( $request ), $response->getAttribute( 'InResponseTo' ), 'InResponseTo is the ID of the request as sent (addSign() replaces the fixture ID with its own pfx ID)' );
 		$this->assertSame( 0, $response->getElementsByTagNameNS( self::NS_DS, 'Signature' )->length, 'no SP keypair, unsigned reply (as today)' );
 	}
 
 	public function test_eo1_genuine_root_signed_request_replies_signed_with_sp_keypair(): void {
 		$this->seed_victim();
 
-		$r = $this->run_soap( $this->auth( [ 'sp_keypair' => true ] ), self::soap( self::genuine_request( '_eo1b' ) ) );
+		$request = self::genuine_request( '_eo1b' );
+		$r       = $this->run_soap( $this->auth( [ 'sp_keypair' => true ] ), self::soap( $request ) );
 
 		$this->assertRootBoundSuccess( $r );
 		$response = $this->logout_response( $r );
-		$this->assertSame( '_eo1b', $response->getAttribute( 'InResponseTo' ) );
+		$this->assertSame( self::request_id( $request ), $response->getAttribute( 'InResponseTo' ), 'InResponseTo is the ID of the request as sent (addSign() replaces the fixture ID with its own pfx ID)' );
 
 		[ , $sp_cert ] = self::keypair( 'sp' );
 		$doc           = new \DOMDocument();
@@ -142,7 +153,6 @@ class PA005GenuineLogoutTest extends TestCase {
 
 		$copy = clone $original;
 		$prop = new \ReflectionProperty( \OneLogin\Saml2\Settings::class, '_security' );
-		$prop->setAccessible( true );
 		$sec                       = $prop->getValue( $copy );
 		$sec['wantMessagesSigned'] = false;
 		$prop->setValue( $copy, $sec );
