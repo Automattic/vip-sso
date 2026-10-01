@@ -800,6 +800,44 @@ OUT;
 		$this->assertSame( [ 'could not reach repo.packagist.org: Network disabled, request canceled: https://repo.packagist.org/packages.json' ], $r['errors'] );
 	}
 
+	// SEC-7: git ls-remote gets no inherited GIT_* and reads no system or global config.
+	public function test_git_ls_remote_env_is_isolated(): void {
+		$calls = [];
+		$run   = $this->fake_runner( [ 'git ls-remote --tags --refs https://github.com/humanmade/wp-simple-saml.git' => [ 0, '', '' ] ], $calls );
+		D\check_tags( '/tmp/vip-sso-drift-abc', self::LOCK, self::NO_ACK, $run, self::HOSTILE_GIT_ENV );
+		$this->assertCount( 1, $calls );
+		$env = $calls[0]['env'];
+		foreach ( [ 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_SYSTEM', 'GIT_DIR' ] as $name ) {
+			$this->assertArrayNotHasKey( $name, $env, $name . ' must not reach git' );
+		}
+		$this->assertSame( '1', $env['GIT_CONFIG_NOSYSTEM'] );
+		$this->assertSame( '/dev/null', $env['GIT_CONFIG_GLOBAL'] );
+		$this->assertSame( '0', $env['GIT_TERMINAL_PROMPT'] );
+		$this->assertSame( 'ssh -o BatchMode=yes', $env['GIT_SSH_COMMAND'] );
+		$this->assertSame( '/tmp', $env['GIT_CEILING_DIRECTORIES'] );
+		$this->assertSame( '/usr/bin:/bin', $env['PATH'] );
+		$git_vars = array_values( array_filter( array_keys( $env ), static fn( $k ) => str_starts_with( $k, 'GIT_' ) ) );
+		sort( $git_vars );
+		$this->assertSame( [ 'GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_SSH_COMMAND', 'GIT_TERMINAL_PROMPT' ], $git_vars );
+	}
+
+	public function test_real_git_sees_no_inherited_url_rewrite(): void {
+		$dir = D\make_probe_project( '8.2.24' );
+		try {
+			$hostile = array_merge( self::HOSTILE_GIT_ENV, [ 'PATH' => (string) getenv( 'PATH' ), 'HOME' => $dir ] );
+			unset( $hostile['GIT_DIR'] );
+			// Control: the hostile env really does rewrite the remote.
+			[ $exit, $stdout ] = D\run_command( [ 'git', 'config', '--get-regexp', '^url\\.' ], $dir, $hostile );
+			$this->assertSame( 0, $exit );
+			$this->assertStringContainsString( 'url./tmp/mirror.git.insteadof', $stdout );
+			[ $exit, $stdout ] = D\run_command( [ 'git', 'config', '--get-regexp', '^url\\.' ], $dir, D\git_env( $hostile, $dir ) );
+			$this->assertSame( 1, $exit, 'git config must find no url.* rewrite' );
+			$this->assertSame( '', $stdout );
+		} finally {
+			D\remove_probe_project( $dir );
+		}
+	}
+
 	public function test_check_tags_reports_git_failure(): void {
 		$calls = [];
 		$run   = $this->fake_runner( [ 'git ls-remote --tags --refs https://github.com/humanmade/wp-simple-saml.git' => [ 128, '', "fatal: unable to access\nmore" ] ], $calls );
@@ -874,6 +912,20 @@ OUT;
 		'COMPOSER_CACHE_DIR'            => '/cache',
 		'COMPOSER_DISABLE_NETWORK'      => '1',
 		'COMPOSER_CAFILE'               => '/evil-ca.pem',
+	];
+
+	/** An environment that would point git ls-remote somewhere else (SEC-7). */
+	private const HOSTILE_GIT_ENV = [
+		'PATH'               => '/usr/bin:/bin',
+		'HOME'               => '/home/me',
+		'GIT_CONFIG_COUNT'   => '1',
+		'GIT_CONFIG_KEY_0'   => 'url./tmp/mirror.git.insteadOf',
+		'GIT_CONFIG_VALUE_0' => 'https://github.com/humanmade/wp-simple-saml.git',
+		'GIT_CONFIG_GLOBAL'  => '/home/me/.gitconfig-evil',
+		'GIT_CONFIG_SYSTEM'  => '/etc/evil',
+		'GIT_DIR'            => '/repo/.git',
+		'GIT_SSH_COMMAND'    => 'ssh -i /home/me/key',
+		'GIT_TERMINAL_PROMPT' => '1',
 	];
 
 	public function test_composer_env_has_a_fresh_home_and_no_steering_variables(): void {

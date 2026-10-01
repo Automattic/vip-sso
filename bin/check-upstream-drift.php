@@ -774,6 +774,31 @@ function composer_home( string $workdir ): string {
 }
 
 /**
+ * Environment for the git ls-remote call. Only the constant TAGS_REMOTE may
+ * answer: every inherited GIT_* variable is removed (GIT_CONFIG_COUNT/KEY/
+ * VALUE, GIT_DIR, GIT_SSH_COMMAND, ...), system and global config are not
+ * read (so no url.<x>.insteadOf rewrite), repository discovery stops at the
+ * probe project, and neither git nor ssh may prompt.
+ */
+function git_env( array $inherited, string $workdir ): array {
+	foreach ( array_keys( $inherited ) as $name ) {
+		if ( str_starts_with( (string) $name, 'GIT_' ) ) {
+			unset( $inherited[ $name ] );
+		}
+	}
+	return array_merge(
+		base_env( $inherited ),
+		[
+			'GIT_CONFIG_NOSYSTEM'     => '1',
+			'GIT_CONFIG_GLOBAL'       => '/dev/null',
+			'GIT_CEILING_DIRECTORIES' => dirname( $workdir ),
+			'GIT_TERMINAL_PROMPT'     => '0',
+			'GIT_SSH_COMMAND'         => 'ssh -o BatchMode=yes',
+		]
+	);
+}
+
+/**
  * Runs a command without a shell (argv array), so no value reaches a shell
  * parser, with exactly the environment given (see composer_env()).
  *
@@ -907,10 +932,10 @@ function resolve_one( callable $run, string $constraint, string $workdir ): stri
 	return $version;
 }
 
-/** Gathers humanmade tags over the network and evaluates them. $run as in check_php_saml(). */
-function check_tags( string $workdir, array $lock, array $ack, ?callable $run = null ): array {
+/** Gathers humanmade tags over the network and evaluates them. $run and $inherited as in check_php_saml(). */
+function check_tags( string $workdir, array $lock, array $ack, ?callable $run = null, ?array $inherited = null ): array {
 	$run                        = $run ?? __NAMESPACE__ . '\\run_command';
-	[ $exit, $stdout, $stderr ] = $run( [ 'git', 'ls-remote', '--tags', '--refs', TAGS_REMOTE ], $workdir, base_env( getenv() ) );
+	[ $exit, $stdout, $stderr ] = $run( [ 'git', 'ls-remote', '--tags', '--refs', TAGS_REMOTE ], $workdir, git_env( $inherited ?? getenv(), $workdir ) );
 	if ( 0 !== $exit ) {
 		$reason = trim( (string) strtok( trim( $stderr ), "\n" ) );
 		return error_result(
