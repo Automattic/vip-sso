@@ -60,6 +60,58 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 		const response = await request.get( 'http://localhost:8090/wp-json/wp-abilities/v1/abilities/vip-sso/status' );
 		expect( [ 401, 403 ] ).toContain( response.status() );
 	} );
+
+	/** Run the status ability over REST in-process as the seeded admin, after `setup` PHP. */
+	function statusOverRest( setup = '' ) {
+		const php = [
+			'wp_set_current_user(1);',
+			setup,
+			'$res=rest_do_request(new WP_REST_Request("POST","/wp-abilities/v1/abilities/vip-sso/status/run"));',
+			'echo "JSON:".wp_json_encode(array("status"=>$res->get_status(),"data"=>$res->get_data()),JSON_UNESCAPED_SLASHES);',
+		].join( ' ' );
+		const line = wp( 'cli', `eval '${ php }'` ).split( '\n' ).find( ( l ) => l.startsWith( 'JSON:' ) );
+		expect( line, 'eval printed a JSON line' ).toBeTruthy();
+		return JSON.parse( line.slice( 'JSON:'.length ) );
+	}
+
+	test( 'a REST run of the status ability with no request body succeeds (PA-011 fix round 1)', () => {
+		// Core applies the input schema's top-level default to null input;
+		// without one, a body-less run fails "input is not of type object".
+		const r = statusOverRest();
+		expect( r.status ).toBe( 200 );
+		expect( r.data.configured ).toBe( true );
+	} );
+
+	test( 'the status ability redacts a user name and password in its URL fields, as preflight does (SEC-2)', () => {
+		const r = statusOverRest( [
+			'add_filter("wpsimplesaml_config",function($c){',
+			'if(!is_array($c)){$c=array();}',
+			'$c["idp"]["entityId"]="https://admin:SENTPW@idp.example.test/x";',
+			'$c["sp"]["entityId"]="https://admin:SENTPW@sp.example.test/";',
+			'$c["sp"]["assertionConsumerService"]["url"]="//admin:SENTPW@sp.example.test/sso/verify/";',
+			'return $c;},999);',
+		].join( '' ) );
+		expect( r.status ).toBe( 200 );
+		expect( JSON.stringify( r.data ) ).not.toContain( 'SENTPW' );
+		expect( r.data.idp_entity_id ).toBe( 'https://[redacted]@idp.example.test/x' );
+		expect( r.data.sp_entity_id ).toBe( 'https://[redacted]@sp.example.test/' );
+		expect( r.data.acs_url ).toBe( '//[redacted]@sp.example.test/sso/verify/' );
+	} );
+
+	test( 'the status ability and wp vip-sso status say why when a filter returns a non-array (REV-011-1)', () => {
+		const filter = 'add_filter("wpsimplesaml_config",function(){return "oops";},999);';
+		const r = statusOverRest( filter );
+		const reason = 'a wpsimplesaml_config filter returned string, not an array.';
+		expect( r.status ).toBe( 200 );
+		expect( r.data.configured ).toBe( false );
+		expect( r.data.error ).toBe( reason );
+		expect( r.data.error ).not.toMatch( /\/|\.php/ );
+
+		const out = wp( 'cli', `eval '${ filter } WP_CLI::run_command(array("vip-sso","status"));'` );
+		expect( out ).toMatch( /config_present\s+no/ );
+		expect( out ).toContain( `NO: ${ reason }` );
+		expect( out ).not.toContain( 'Fatal error' );
+	} );
 } );
 
 /**
