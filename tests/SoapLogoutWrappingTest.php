@@ -878,6 +878,20 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => 'no_message' ] ], $this->audit_events( 'slo_request_rejected' ) );
 	}
 
+	/**
+	 * PA-vip-sso-012 I-1: an empty or whitespace-only envelope is the uniform
+	 * fault too. DOMDocument::loadXML( '' ) throws a ValueError, which used to
+	 * escape process_soap_logout() for a direct caller.
+	 */
+	public function test_an_empty_envelope_is_refused_without_an_exception(): void {
+		[ , $idp_cert ] = self::test_keypair();
+
+		foreach ( [ 'empty' => '', 'spaces' => '   ', 'newline' => "\n" ] as $label => $envelope ) {
+			$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ), $label );
+		}
+		$this->assertSame( array_fill( 0, 3, [ 'event' => 'slo_request_rejected', 'reason' => 'no_message' ] ), $this->audit_events( 'slo_request_rejected' ) );
+	}
+
 	/** Expected Output 10: an XPath transform gets the uniform fault and its own audit line. */
 	public function test_an_xpath_transform_gets_the_uniform_fault(): void {
 		[ , $idp_cert ] = self::test_keypair();

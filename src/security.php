@@ -1387,7 +1387,11 @@ function process_soap_logout( $auth, $envelope ) {
  * @return array{0: int, 1: string}
  */
 function decide_soap_logout( $auth, $envelope, &$warnings ) {
-	$xml = extract_soap_body_xml( $envelope );
+	try {
+		$xml = extract_soap_body_xml( $envelope );
+	} catch ( \ValueError $e ) {
+		$xml = '';
+	}
 
 	if ( ! $xml ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'no_message' ], $warnings );
@@ -1524,6 +1528,12 @@ function end_sessions_named_in_request( $request_xml ) {
  * @return string Empty when no message was found.
  */
 function extract_soap_body_xml( $envelope ) {
+	// DOMDocument::loadXML() throws a ValueError for an empty string; an
+	// empty envelope is simply one with no message.
+	if ( '' === trim( (string) $envelope ) ) {
+		return '';
+	}
+
 	$dom = new \DOMDocument();
 	$previous = libxml_use_internal_errors( true );
 	// LIBXML_NONET blocks external (http/file) fetches; NOENT is deliberately
@@ -1531,8 +1541,13 @@ function extract_soap_body_xml( $envelope ) {
 	// substitution here is a local-file-read XXE (and a billion-laughs DoS)
 	// vector. The extractor only needs to find the first body child element,
 	// which requires no entity expansion. See tests/XxeSoapTest.php.
-	$loaded = $dom->loadXML( $envelope, LIBXML_NONET );
-	libxml_use_internal_errors( $previous );
+	try {
+		$loaded = $dom->loadXML( $envelope, LIBXML_NONET );
+	} catch ( \ValueError $e ) {
+		$loaded = false;
+	} finally {
+		libxml_use_internal_errors( $previous );
+	}
 
 	if ( ! $loaded ) {
 		return '';
