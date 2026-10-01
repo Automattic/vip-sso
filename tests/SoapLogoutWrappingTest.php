@@ -204,8 +204,13 @@ class SoapLogoutWrappingTest extends TestCase {
 	 * Signature right after Issuer), KEEPING the root's own ID. php-saml's
 	 * addSign() replaces the ID with a fresh GUID, which the duplicate-ID and
 	 * Reference tests below need to control.
+	 *
+	 * $reference picks the Reference URI: 'id' is `#<root ID>`; 'empty' is
+	 * `URI=""` and 'absent' has no URI attribute, both meaning the whole
+	 * document (xmlseclibs writes these when the reference is the document
+	 * itself, with and without its force_uri option).
 	 */
-	private static function sign_root( string $xml, string $key, string $cert ): string {
+	private static function sign_root( string $xml, string $key, string $cert, string $reference = 'id' ): string {
 		$dom = new \DOMDocument();
 		$dom->loadXML( $xml );
 		$root = $dom->documentElement;
@@ -213,10 +218,10 @@ class SoapLogoutWrappingTest extends TestCase {
 		$dsig = new XMLSecurityDSig();
 		$dsig->setCanonicalMethod( XMLSecurityDSig::EXC_C14N );
 		$dsig->addReferenceList(
-			[ $root ],
+			[ 'id' === $reference ? $root : $dom ],
 			XMLSecurityDSig::SHA256,
 			[ 'http://www.w3.org/2000/09/xmldsig#enveloped-signature', XMLSecurityDSig::EXC_C14N ],
-			[ 'id_name' => 'ID', 'overwrite' => false ]
+			[ 'id_name' => 'ID', 'overwrite' => false, 'force_uri' => 'empty' === $reference ]
 		);
 		$private = new XMLSecurityKey( XMLSecurityKey::RSA_SHA256, [ 'type' => 'private' ] );
 		$private->loadKey( $key, false );
@@ -739,13 +744,55 @@ class SoapLogoutWrappingTest extends TestCase {
 			'two references'   => str_replace( '</ds:SignedInfo>', '<ds:Reference URI="#_ref"/></ds:SignedInfo>', $signed ),
 			'path before hash' => str_replace( 'URI="#_ref"', 'URI="other#_ref"', $signed ),
 			'other fragment'   => str_replace( 'URI="#_ref"', 'URI="#_other"', $signed ),
+			'bare hash'        => str_replace( 'URI="#_ref"', 'URI="#"', $signed ),
 		];
 
 		foreach ( $variants as $label => $xml ) {
 			$this->assertNotSame( $signed, $xml, $label );
 			$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $xml ) ), $label );
 		}
-		$this->assertSame( array_fill( 0, 3, 'reference_not_root' ), array_column( $this->audit_events( 'slo_request_rejected' ), 'detail' ) );
+		$this->assertSame( array_fill( 0, 4, 'reference_not_root' ), array_column( $this->audit_events( 'slo_request_rejected' ), 'detail' ) );
+	}
+
+	/**
+	 * PA-vip-sso-012 REV-1 (Expected Output 1): a root signature whose
+	 * Reference is `URI=""` or has no URI covers the whole document, which
+	 * xmlseclibs and php-saml both accept. Step 3 of verified_root_signature()
+	 * skips the fragment check for both; this pins that a genuine request
+	 * signed either way is accepted.
+	 */
+	public function test_a_whole_document_reference_empty_or_absent_is_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		foreach ( [ 'empty' => '_uri_empty', 'absent' => '_uri_absent' ] as $reference => $id ) {
+			$signed = self::sign_root( self::logout_request( $id, self::name_id() ), $idp_key, $idp_cert, $reference );
+			$this->assertStringNotContainsString( 'URI="#', $signed, $reference );
+			$this->assertSame( 'empty' === $reference, false !== strpos( $signed, 'URI=""' ), $reference );
+
+			$this->seed_victim();
+			[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $signed ) );
+			$this->assertSame( 200, $status, $reference . ': ' . $body );
+			$this->assertSame( [], $this->victim_sessions(), $reference );
+		}
+		$this->assertSame( [], $this->audit_events( 'slo_request_rejected' ) );
+	}
+
+	/** PA-vip-sso-012 REV-1 (Expected Output 2): the whole document is still covered. */
+	public function test_a_whole_document_reference_still_covers_the_name_id(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_victim();
+
+		foreach ( [ 'empty' => '_alt_empty', 'absent' => '_alt_absent' ] as $reference => $id ) {
+			$signed  = self::sign_root( self::logout_request( $id, self::name_id( 'attacker@evil.example' ) ), $idp_key, $idp_cert, $reference );
+			$altered = str_replace( 'attacker@evil.example', self::VICTIM_EMAIL, $signed );
+			$this->assertNotSame( $signed, $altered, $reference );
+			$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $altered ) ), $reference );
+		}
+
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+		$lines = $this->audit_events( 'slo_request_rejected' );
+		$this->assertSame( [ 'unsigned_or_invalid_soap_signature', 'unsigned_or_invalid_soap_signature' ], array_column( $lines, 'reason' ) );
+		$this->assertSame( [ 'signature_invalid', 'signature_invalid' ], array_column( $lines, 'detail' ) );
 	}
 
 	// ----------------------------------------------------------------------

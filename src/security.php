@@ -1168,7 +1168,9 @@ const ROOT_SIGNATURE_NAMESPACES = [
  * 1. The root is the element `$root_xpath` names and has a non-empty `ID`.
  * 2. Exactly one `ds:Signature` is a direct child of the root.
  * 3. Its `SignedInfo` has exactly one `Reference`, whose `URI` is `#` plus
- *    the root ID, or empty (the whole document, which php-saml also accepts).
+ *    the root ID, or empty or absent (`getAttribute()` returns '' for both;
+ *    xmlseclibs and php-saml both read either as the whole document, so the
+ *    signature still covers the root). SoapLogoutWrappingTest pins both.
  * 4. No other element carries `ID` or `Id` equal to the root ID (xmlseclibs
  *    takes the first match, which is the root, but nothing here relies on it).
  * 5. `Utils::validateSign()` with the root XPath returns strictly `true`,
