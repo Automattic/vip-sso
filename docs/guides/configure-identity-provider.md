@@ -16,6 +16,7 @@ Configuring the **identity provider (IdP)** connects a site that uses VIP SSO to
 - A single logout request sent over the SOAP binding must be signed on the `LogoutRequest` element itself, with one signature that is a direct child of that element and references its `ID`. A signature on the SOAP envelope, or only on an embedded assertion, is refused. Keycloak, for example, signs SOAP single logout requests this way.
 - A single logout request sent over the SOAP binding must carry a plain NameID. A SOAP request with an encrypted NameID, or any other encrypted content, is refused. To encrypt the NameID in single logout requests, use the HTTP-Redirect binding, which accepts encrypted NameIDs when the site has an [SP certificate and key](certificates.md#add-an-sp-certificate-and-key).
 - Every refused SOAP single logout request gets the same SOAP fault. The reason is written to the [audit log](audit-log.md#back-channel-sign-out-refusals).
+- Each SOAP single logout request `ID` is accepted once. A second request with the same `ID`, including an identity provider's retry of a request the site already accepted, gets the SOAP fault. A request without a `NotOnOrAfter` time is remembered for one day.
 
 ## Access
 
