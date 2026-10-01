@@ -23,6 +23,7 @@
 
 namespace WPVIP\SSO\Preflight;
 
+use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\config_value;
 use function WPVIP\SSO\dashboard_env_var;
@@ -965,7 +966,7 @@ function want_assertions_signed_source( array $config, $effective ) {
 	// Read the variable with harden()'s own parse: only an explicit false
 	// turns the requirement off, and any value it does not understand (a
 	// typo such as `disabled`) keeps it on.
-	$parsed = \WPVIP\SSO\Config\parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
+	$parsed = parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
 
 	if ( ( false !== $parsed ) !== (bool) $effective ) {
 		return 'vip_simple_saml_settings filter';
