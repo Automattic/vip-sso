@@ -1,0 +1,939 @@
+<?php
+
+use PHPUnit\Framework\TestCase;
+
+use function WPVIP\SSO\Preflight\run;
+
+use const WPVIP\SSO\Preflight\CHECK_IDS;
+use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
+use const WPVIP\SSO\Security\NAME_ID_INDEX_OPTION;
+
+/**
+ * `wp vip-sso preflight` logic (src/preflight.php): every check's pass path
+ * and its fail or warn path, the report envelope, secret hygiene, and the
+ * read-only guarantee. Configuration is driven the way production drives it:
+ * real environment variables, the shimmed option store, and the real config
+ * pipeline (Config\finalize() on wpsimplesaml_config, behind a stand-in for
+ * upstream's UI builder at priority 10). Certificates are generated in-test
+ * with chosen lifetimes.
+ */
+class PreflightTest extends TestCase {
+
+	private const IDP_ENTITY = 'https://idp.example.gov/metadata';
+	private const IDP_SSO    = 'https://idp.example.gov/sso';
+	private const IDP_SLO    = 'https://idp.example.gov/slo';
+
+	/** @var array|null A long-lived keypair shared by tests that need "some valid cert". */
+	private static $long_pair = null;
+
+	protected function setUp(): void {
+		$this->clear_env();
+
+		$GLOBALS['__wp_options']          = [];
+		$GLOBALS['__wp_site_options']     = [];
+		$GLOBALS['__wp_is_multisite']     = false;
+		$GLOBALS['__wp_filters']          = [];
+		$GLOBALS['__wp_current_blog']     = 1;
+		$GLOBALS['__wp_cron']             = [];
+		$GLOBALS['__wp_http_requests']    = [];
+		$GLOBALS['__wp_http_responses']   = [];
+		$GLOBALS['__wp_write_calls']      = [];
+		$GLOBALS['__wp_get_users_calls']  = 0;
+		$GLOBALS['__wp_switch_count']     = 0;
+		$GLOBALS['__vip_env']             = [];
+		$GLOBALS['__upstream_config']     = [];
+		$GLOBALS['__wp_environment_type'] = 'production';
+		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'] );
+
+		$GLOBALS['__wp_roles'] = [
+			'administrator' => [ 'manage_options' => true, 'edit_posts' => true, 'read' => true ],
+			'editor'        => [ 'edit_posts' => true, 'edit_others_posts' => true, 'read' => true ],
+			'author'        => [ 'edit_posts' => true, 'read' => true ],
+			'subscriber'    => [ 'read' => true ],
+		];
+
+		// The config chain as a sign-in sees it: upstream's UI builder at 10
+		// (here a stand-in returning whatever a test sets), ours at 20.
+		add_filter( 'wpsimplesaml_config', function () {
+			return $GLOBALS['__upstream_config'];
+		}, 10 );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+		add_filter( 'wpsimplesaml_force', 'WPVIP\\SSO\\Security\\force_sso', 20 );
+
+		// Our 2FA callback, registered in core's shape.
+		$this->set_custom_sso_callbacks( [ 10 => [ 'WPVIP\\SSO\\Security\\custom_sso_for_platform_2fa' ] ] );
+	}
+
+	protected function tearDown(): void {
+		$this->clear_env();
+		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'], $GLOBALS['__wp_environment_type'] );
+		$GLOBALS['__wp_filters']      = [];
+		$GLOBALS['__wp_options']      = [];
+		$GLOBALS['__wp_site_options'] = [];
+		$GLOBALS['__wp_is_multisite'] = false;
+		$GLOBALS['__wp_current_blog'] = 1;
+	}
+
+	private function clear_env(): void {
+		$names = array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( \WPVIP\SSO\config_key_map() ) );
+
+		foreach ( $names as $name ) {
+			foreach ( [ $name, \WPVIP\SSO\env_var_name( $name ) ] as $var ) {
+				putenv( $var );
+				unset( $_ENV[ $var ] );
+			}
+		}
+	}
+
+	// --- fixtures -------------------------------------------------------
+
+	/**
+	 * A self-signed keypair valid for $days from now, as bare base64 bodies
+	 * (the way the e2e stack and many env deliveries pass them).
+	 */
+	private static function pair( int $days, string $cn = 'unit-test' ): array {
+		$pkey = openssl_pkey_new( [ 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA ] );
+		$csr  = openssl_csr_new( [ 'CN' => $cn ], $pkey );
+		$x509 = openssl_csr_sign( $csr, null, $pkey, $days, [], random_int( 1, PHP_INT_MAX ) );
+		openssl_x509_export( $x509, $cert );
+		openssl_pkey_export( $pkey, $key );
+		$strip = fn( $pem ) => implode( '', array_filter( explode( "\n", $pem ), fn( $l ) => false === strpos( $l, '-----' ) ) );
+		return [ 'cert' => $strip( $cert ), 'key' => $strip( $key ) ];
+	}
+
+	private static function long_pair(): array {
+		return self::$long_pair ??= self::pair( 3650, 'long-lived' );
+	}
+
+	/** A complete, valid IdP from environment variables. */
+	private function configure_idp_env( ?string $cert = null, bool $slo = true ): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=' . self::IDP_ENTITY );
+		putenv( 'VIP_SAML_IDP_SSO_URL=' . self::IDP_SSO );
+		putenv( 'VIP_SAML_IDP_CERT=' . ( $cert ?? self::long_pair()['cert'] ) );
+
+		if ( $slo ) {
+			putenv( 'VIP_SAML_IDP_SLO_URL=' . self::IDP_SLO );
+		}
+	}
+
+	/** A config as upstream's UI builder produces it from pasted metadata. */
+	private function ui_config( array $idp = [], array $sp = [] ): array {
+		return [
+			'sp'  => array_merge( [
+				'entityId'                 => 'https://example.com/',
+				'assertionConsumerService' => [ 'url' => 'https://example.com/sso/verify' ],
+				'singleLogoutService'      => [ 'url' => 'https://example.com/sso/sls' ],
+				'NameIDFormat'             => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
+			], $sp ),
+			'idp' => array_merge( [
+				'entityId'            => 'https://ui-idp.example.org/metadata',
+				'singleSignOnService' => [ 'url' => 'https://ui-idp.example.org/sso' ],
+				'x509cert'            => self::long_pair()['cert'],
+			], $idp ),
+		];
+	}
+
+	private function set_custom_sso_callbacks( array $by_priority ): void {
+		$callbacks = [];
+
+		foreach ( $by_priority as $priority => $functions ) {
+			foreach ( $functions as $n => $function ) {
+				$callbacks[ $priority ][ 'cb' . $n ] = [ 'function' => $function, 'accepted_args' => 1 ];
+			}
+		}
+
+		// Core's registry: $wp_filter[ hook ] is a WP_Hook with public $callbacks.
+		$GLOBALS['wp_filter']['wpcom_vip_use_custom_sso'] = (object) [ 'callbacks' => $callbacks ];
+	}
+
+	/**
+	 * For tests in a separate process only. php-saml 3.x declares implicitly
+	 * nullable parameters, which PHP 8.4+ reports as E_DEPRECATED when the
+	 * class first loads. The parent process loads it once outside any test;
+	 * a child process loads it inside the test, and PHPUnit reads the notice
+	 * on the child's stderr as an error. Vendor code is never edited, so
+	 * mute that one level, in that one child.
+	 */
+	private function mute_vendor_deprecations_in_child(): void {
+		error_reporting( error_reporting() & ~E_DEPRECATED );
+	}
+
+	private function check( array $report, string $id ): array {
+		foreach ( $report['checks'] as $check ) {
+			if ( $id === $check['id'] ) {
+				return $check;
+			}
+		}
+
+		$this->fail( "no check with id {$id}" );
+	}
+
+	// --- envelope -------------------------------------------------------
+
+	public function test_a_healthy_site_reports_every_check_once_in_order_and_is_ready(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
+
+		$report = run();
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ) );
+		$this->assertTrue( $report['ready'] );
+		$this->assertSame( 0, $report['summary']['fail'] );
+		$this->assertSame( count( CHECK_IDS ), array_sum( $report['summary'] ) );
+		$this->assertSame( \WPVIP\SSO\VERSION, $report['plugin_version'] );
+		$this->assertSame( 'https://example.com', $report['site'] );
+		$this->assertFalse( $report['network_mode'] );
+
+		foreach ( $report['checks'] as $check ) {
+			$this->assertContains( $check['status'], [ 'pass', 'warn', 'fail', 'skip' ] );
+			$this->assertIsString( $check['message'] );
+			$this->assertStringNotContainsString( "\n", $check['message'], 'messages are one line' );
+
+			if ( isset( $check['detail'] ) ) {
+				$this->assertIsArray( $check['detail'] );
+				$this->assertNotSame( [], $check['detail'], 'empty detail is omitted, so it never encodes as []' );
+			}
+		}
+
+		$json = json_decode( json_encode( $report ), true );
+		$this->assertSame( $report['summary'], $json['summary'] );
+	}
+
+	public function test_kill_switch_on_fails_and_skips_every_other_check(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+
+		$report = run();
+		$kill   = $this->check( $report, 'kill_switch' );
+
+		$this->assertSame( 'fail', $kill['status'] );
+		$this->assertSame( 'VIP_SAML_KILL_SWITCH', $kill['detail']['source'] );
+		$this->assertFalse( $report['ready'] );
+
+		foreach ( array_slice( $report['checks'], 1 ) as $check ) {
+			$this->assertSame( 'skip', $check['status'], $check['id'] );
+			$this->assertSame( 'Kill switch is on.', $check['message'] );
+		}
+
+		$this->assertSame( [ 'pass' => 0, 'warn' => 0, 'fail' => 1, 'skip' => count( CHECK_IDS ) - 1 ], $report['summary'] );
+	}
+
+	public function test_kill_switch_off_passes(): void {
+		$this->assertSame( 'pass', $this->check( run(), 'kill_switch' )['status'] );
+	}
+
+	// --- config ---------------------------------------------------------
+
+	public function test_config_passes_when_php_saml_accepts_it(): void {
+		$this->configure_idp_env();
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( self::IDP_ENTITY, $check['detail']['idp_entity_id'] );
+	}
+
+	public function test_no_config_fails_and_config_dependent_checks_skip(): void {
+		$report = run();
+
+		$this->assertSame( 'fail', $this->check( $report, 'config' )['status'] );
+		$this->assertStringContainsString( 'No SSO configuration', $this->check( $report, 'config' )['message'] );
+		$this->assertFalse( $report['ready'] );
+
+		foreach ( [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'signature_policy', 'name_id_index' ] as $id ) {
+			$this->assertSame( 'skip', $this->check( $report, $id )['status'], $id );
+		}
+	}
+
+	public function test_an_upstream_wp_error_fails_config_with_its_text(): void {
+		$GLOBALS['__upstream_config'] = new WP_Error( 'invalid-idp-metadata', 'Invalid IdP XML metadata' );
+
+		$report = run();
+		$check  = $this->check( $report, 'config' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( 'Invalid IdP XML metadata', $check['message'] );
+		$this->assertFalse( $report['ready'] );
+	}
+
+	public function test_a_config_php_saml_rejects_fails_config(): void {
+		$GLOBALS['__upstream_config'] = $this->ui_config( [ 'singleSignOnService' => [ 'url' => 'not a url' ] ] );
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( 'php-saml rejected', $check['message'] );
+		$this->assertStringContainsString( 'idp_sso_url_invalid', $check['message'] );
+	}
+
+	// --- config_sources -------------------------------------------------
+
+	public function test_config_sources_lists_names_and_sources_but_never_values(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__vip_env']['WPVIP_SSO_FORCE'] = 'false';
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'VIP_SAML_IDP_ENTITY_ID', $check['detail']['sources']['VIP_SAML_IDP_ENTITY_ID'] );
+		$this->assertSame( 'WPVIP_SSO_FORCE', $check['detail']['sources']['VIP_SAML_FORCE'] );
+		$this->assertStringNotContainsString( self::IDP_ENTITY, json_encode( $check, JSON_UNESCAPED_SLASHES ) );
+	}
+
+	public function test_legacy_server_env_off_vip_is_reported_but_passes(): void {
+		$this->configure_idp_env();
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertContains( 'VIP_SAML_IDP_CERT', $check['detail']['legacy_env'] );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_legacy_server_env_on_a_vip_environment_warns(): void {
+		$this->mute_vendor_deprecations_in_child();
+		define( 'VIP_GO_APP_ENVIRONMENT', 'production' );
+		$this->configure_idp_env();
+		$GLOBALS['__vip_env']['WPVIP_SSO_FORCE'] = 'false'; // the supported delivery: not flagged
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP_SAML_IDP_SSO_URL', $check['message'] );
+		$this->assertStringNotContainsString( 'VIP_SAML_FORCE', $check['message'] );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_non_array_vip_sso_config_fails(): void {
+		$this->mute_vendor_deprecations_in_child();
+		define( 'VIP_SSO_CONFIG', 'idp_entity_id=https://idp.example.gov/metadata' );
+		$this->configure_idp_env();
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'VIP_SSO_CONFIG is defined but is not an array; every setting in it is ignored.', $check['message'] );
+	}
+
+	// --- idp_certificate ------------------------------------------------
+
+	public function test_an_idp_certificate_that_expired_yesterday_fails_with_its_date(): void {
+		$pair = self::pair( 1 ); // expires about 24 h from now ...
+		$this->configure_idp_env( $pair['cert'] );
+
+		$now       = time() + 2 * DAY_IN_SECONDS; // ... so judged two days on, it expired yesterday
+		$check     = $this->check( run( [ 'now' => $now ] ), 'idp_certificate' );
+		$not_after = openssl_x509_parse( \OneLogin\Saml2\Utils::formatCert( $pair['cert'] ) )['validTo_time_t'];
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( gmdate( 'Y-m-d', $now - DAY_IN_SECONDS ), gmdate( 'Y-m-d', $not_after ), 'fixture: expired yesterday' );
+		$this->assertSame( sprintf( 'IdP signing certificate expired on %s.', gmdate( 'Y-m-d', $not_after ) ), $check['message'] );
+		$this->assertMatchesRegularExpression( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', $check['detail']['not_after'] );
+		$this->assertSame( gmdate( 'Y-m-d\TH:i:s\Z', $not_after ), $check['detail']['not_after'] );
+		$this->assertStringContainsString( 'CN=unit-test', $check['detail']['subject'] );
+	}
+
+	public function test_an_idp_certificate_expiring_in_ten_days_warns(): void {
+		$pair = self::pair( 10 );
+		$this->configure_idp_env( $pair['cert'] );
+
+		$check     = $this->check( run(), 'idp_certificate' );
+		$not_after = openssl_x509_parse( \OneLogin\Saml2\Utils::formatCert( $pair['cert'] ) )['validTo_time_t'];
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( sprintf( 'IdP signing certificate expires on %s (10 days).', gmdate( 'Y-m-d', $not_after ) ), $check['message'] );
+		$this->assertSame( 10, $check['detail']['days_left'] );
+	}
+
+	public function test_the_expiry_window_is_configurable(): void {
+		$this->configure_idp_env( self::pair( 45 )['cert'] );
+
+		$this->assertSame( 'pass', $this->check( run(), 'idp_certificate' )['status'], 'outside the default 30 days' );
+		$this->assertSame( 'warn', $this->check( run( [ 'expiry_warn_days' => 60 ] ), 'idp_certificate' )['status'] );
+	}
+
+	public function test_a_valid_idp_certificate_passes(): void {
+		$this->configure_idp_env();
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertStringStartsWith( 'IdP signing certificate valid until ', $check['message'] );
+	}
+
+	public function test_an_idp_certificate_that_does_not_parse_fails(): void {
+		$this->configure_idp_env( 'MIICnotarealcertificate' );
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The IdP signing certificate does not parse.', $check['message'] );
+	}
+
+	public function test_every_rotation_certificate_is_checked(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_CERT_NEW=' . self::pair( 5 )['cert'] );
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'warn', $check['status'], 'the new cert expires within the window' );
+		$this->assertCount( 2, $check['detail']['certificates'] );
+		$this->assertSame( 5, $check['detail']['days_left'], 'detail leads with the first to expire' );
+	}
+
+	public function test_a_fingerprint_only_idp_warns(): void {
+		$GLOBALS['__upstream_config'] = $this->ui_config( [ 'x509cert' => '', 'certFingerprint' => 'AB:CD:EF' ] );
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'fingerprint only', $check['message'] );
+	}
+
+	// --- idp_endpoints --------------------------------------------------
+
+	public function test_https_idp_endpoints_pass(): void {
+		$this->configure_idp_env();
+
+		$check = $this->check( run(), 'idp_endpoints' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( self::IDP_SLO, $check['detail']['slo_url'] );
+	}
+
+	public function test_an_http_idp_sso_url_fails_outside_local(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_SSO_URL=http://idp.example.gov/sso' );
+
+		$this->assertSame( 'fail', $this->check( run(), 'idp_endpoints' )['status'] );
+
+		$GLOBALS['__wp_environment_type'] = 'local';
+
+		$this->assertSame( 'pass', $this->check( run(), 'idp_endpoints' )['status'], 'local development may use http' );
+	}
+
+	public function test_no_idp_slo_url_warns(): void {
+		$this->configure_idp_env( null, false );
+
+		$check = $this->check( run(), 'idp_endpoints' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'single logout URL is not configured', $check['message'] );
+	}
+
+	// --- sp_endpoints ---------------------------------------------------
+
+	public function test_the_served_acs_url_passes_with_or_without_the_trailing_slash(): void {
+		$this->configure_idp_env();
+		$this->assertSame( 'pass', $this->check( run(), 'sp_endpoints' )['status'], 'env-built: /sso/verify/' );
+
+		$this->clear_env();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		$check                        = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'pass', $check['status'], 'UI-built: /sso/verify' );
+		$this->assertSame( 'https://example.com/sso/verify/', $check['detail']['expected_acs_url'] );
+	}
+
+	public function test_an_acs_url_this_plugin_does_not_serve_fails(): void {
+		$GLOBALS['__upstream_config'] = $this->ui_config( [], [ 'assertionConsumerService' => [ 'url' => 'https://other.example.com/sso/verify' ] ] );
+
+		$check = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( 'https://other.example.com/sso/verify', $check['message'] );
+	}
+
+	public function test_an_empty_sp_entity_id_fails(): void {
+		$GLOBALS['__upstream_config'] = $this->ui_config( [], [ 'entityId' => '' ] );
+
+		$check = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( 'SP entity ID is empty', $check['message'] );
+	}
+
+	public function test_an_http_home_url_warns_outside_local(): void {
+		$GLOBALS['__wp_home_url'] = 'http://example.com';
+		$this->configure_idp_env();
+
+		$this->assertSame( 'warn', $this->check( run(), 'sp_endpoints' )['status'] );
+	}
+
+	public function test_a_network_subsite_reports_that_the_sp_is_the_main_site(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_current_blog'] = 2;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		$this->configure_idp_env();
+
+		$report = run();
+		$check  = $this->check( $report, 'sp_endpoints' );
+
+		$this->assertTrue( $report['network_mode'] );
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertStringContainsString( 'the service provider is the main site, https://main.example.com/', $check['message'] );
+		$this->assertSame( 'main', $check['detail']['sp_site'] );
+		$this->assertSame( 0, $GLOBALS['__wp_switch_count'], 'no switch_to_blog' );
+	}
+
+	// --- sp_keypair -----------------------------------------------------
+
+	public function test_no_sp_keypair_skips(): void {
+		$this->configure_idp_env();
+
+		$this->assertSame( 'skip', $this->check( run(), 'sp_keypair' )['status'] );
+	}
+
+	public function test_an_sp_cert_without_a_key_fails(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_SP_CERT=' . self::long_pair()['cert'] );
+
+		$check = $this->check( run(), 'sp_keypair' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'VIP_SAML_SP_CERT is set without VIP_SAML_SP_KEY; the certificate is ignored.', $check['message'] );
+	}
+
+	public function test_an_sp_key_without_a_cert_fails(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_SP_KEY=' . self::long_pair()['key'] );
+
+		$check = $this->check( run(), 'sp_keypair' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'VIP_SAML_SP_KEY is set without VIP_SAML_SP_CERT; the key is ignored.', $check['message'] );
+	}
+
+	public function test_a_matching_sp_keypair_passes(): void {
+		$this->configure_idp_env();
+		$pair = self::pair( 365, 'sp' );
+		putenv( 'VIP_SAML_SP_CERT=' . $pair['cert'] );
+		putenv( 'VIP_SAML_SP_KEY=' . $pair['key'] );
+
+		$check = $this->check( run(), 'sp_keypair' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'VIP_SAML_SP_KEY', $check['detail']['key_source'] );
+		$this->assertStringContainsString( 'CN=sp', $check['detail']['subject'] );
+	}
+
+	public function test_an_sp_key_that_does_not_match_the_cert_fails(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_SP_CERT=' . self::long_pair()['cert'] );
+		putenv( 'VIP_SAML_SP_KEY=' . self::pair( 365, 'other' )['key'] );
+
+		$check = $this->check( run(), 'sp_keypair' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The SP private key does not match the SP certificate.', $check['message'] );
+	}
+
+	public function test_an_sp_key_that_does_not_parse_fails(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_SP_CERT=' . self::long_pair()['cert'] );
+		putenv( 'VIP_SAML_SP_KEY=MIIEnotarealkey' );
+
+		$check = $this->check( run(), 'sp_keypair' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The SP private key does not parse.', $check['message'] );
+	}
+
+	public function test_an_sp_cert_that_does_not_parse_fails(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_SP_CERT=MIICnotarealcertificate' );
+		putenv( 'VIP_SAML_SP_KEY=' . self::long_pair()['key'] );
+
+		$this->assertSame( 'The SP certificate does not parse.', $this->check( run(), 'sp_keypair' )['message'] );
+	}
+
+	public function test_an_expired_or_expiring_sp_cert_fails_or_warns(): void {
+		$this->configure_idp_env();
+		$pair = self::pair( 1, 'sp' );
+		putenv( 'VIP_SAML_SP_CERT=' . $pair['cert'] );
+		putenv( 'VIP_SAML_SP_KEY=' . $pair['key'] );
+
+		$expiring = $this->check( run(), 'sp_keypair' );
+		$expired  = $this->check( run( [ 'now' => time() + 2 * DAY_IN_SECONDS ] ), 'sp_keypair' );
+
+		$this->assertSame( 'warn', $expiring['status'] );
+		$this->assertStringStartsWith( 'SP certificate expires on ', $expiring['message'] );
+		$this->assertSame( 'fail', $expired['status'] );
+		$this->assertStringStartsWith( 'SP certificate expired on ', $expired['message'] );
+	}
+
+	// --- signature_policy -----------------------------------------------
+
+	public function test_signature_policy_reports_the_effective_setting_php_saml_applies(): void {
+		// Driven by explicit settings, not by whatever the default is today, so
+		// this holds whichever way the wantAssertionsSigned default goes.
+		$this->configure_idp_env();
+		$pair = self::pair( 365, 'sp' );
+		putenv( 'VIP_SAML_SP_CERT=' . $pair['cert'] );
+		putenv( 'VIP_SAML_SP_KEY=' . $pair['key'] );
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
+
+		$check = $this->check( run(), 'signature_policy' );
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['want_assertions_signed'] );
+		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $check['detail']['source'] );
+
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+
+		$check = $this->check( run(), 'signature_policy' );
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertFalse( $check['detail']['want_assertions_signed'] );
+	}
+
+	public function test_signature_policy_reads_the_final_settings_not_the_env(): void {
+		$this->configure_idp_env();
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['security']['wantAssertionsSigned'] = false;
+			return $config;
+		} );
+
+		$this->assertSame( 'warn', $this->check( run(), 'signature_policy' )['status'] );
+	}
+
+	// --- role_map -------------------------------------------------------
+
+	public function test_a_role_map_naming_a_missing_role_fails_and_lists_privileged_groups(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_ROLE_MAP={"wp-admins":"administrator","editors":"edtor"}' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( 'edtor', $check['message'] );
+		$this->assertSame( [ 'edtor' ], $check['detail']['missing_roles'] );
+		$this->assertSame( [ 'wp-admins' ], $check['detail']['privileged_groups'] );
+		$this->assertSame( 'VIP_SAML_ROLE_MAP', $check['detail']['source'] );
+		$this->assertNotEmpty( $check['detail']['warnings'], 'the privileged group warning stays visible beside the fail' );
+	}
+
+	public function test_a_role_map_of_existing_unprivileged_roles_passes(): void {
+		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","CMS-Writers":["author","subscriber"]}' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 2, $check['detail']['groups'] );
+	}
+
+	public function test_a_settings_screen_role_map_is_checked_too(): void {
+		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'role_map' => [ 'CMS-Editors' => 'editr' ] ];
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'settings screen', $check['detail']['source'] );
+	}
+
+	public function test_a_group_mapped_to_super_admin_warns(): void {
+		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","CMS-Super":{"network":["superadmin"]}}' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 'CMS-Super' ], $check['detail']['privileged_groups'] );
+	}
+
+	public function test_a_privileged_or_missing_default_role_is_reported(): void {
+		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor"}' );
+		putenv( 'VIP_SAML_DEFAULT_ROLE=administrator' );
+
+		$check = $this->check( run(), 'role_map' );
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertTrue( $check['detail']['default_privileged'] );
+
+		putenv( 'VIP_SAML_DEFAULT_ROLE=nobody' );
+
+		$check = $this->check( run(), 'role_map' );
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( [ 'nobody' ], $check['detail']['missing_roles'] );
+	}
+
+	public function test_a_custom_role_with_manage_options_counts_as_privileged(): void {
+		$GLOBALS['__wp_roles']['site_owner'] = [ 'manage_options' => true, 'read' => true ];
+		putenv( 'VIP_SAML_ROLE_MAP={"Owners":"site_owner"}' );
+
+		$this->assertSame( [ 'Owners' ], $this->check( run(), 'role_map' )['detail']['privileged_groups'] );
+	}
+
+	public function test_a_group_attribute_without_a_role_map_warns(): void {
+		putenv( 'VIP_SAML_ROLE_ATTRIBUTE=memberOf' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'role map is empty', $check['message'] );
+	}
+
+	// --- force_sso and vip_support --------------------------------------
+
+	public function test_forced_sso_with_vip_support_off_warns(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+		putenv( 'VIP_SAML_ALLOW_VIP_SUPPORT=false' );
+
+		$report = run();
+
+		$this->assertSame( 'warn', $this->check( $report, 'force_sso' )['status'] );
+		$this->assertSame( 'pass', $this->check( $report, 'vip_support' )['status'] );
+		$this->assertFalse( $this->check( $report, 'vip_support' )['detail']['enabled'] );
+		$this->assertSame( 'VIP_SAML_ALLOW_VIP_SUPPORT', $this->check( $report, 'vip_support' )['detail']['source'] );
+	}
+
+	public function test_forced_sso_with_vip_support_on_passes(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+
+		$report = run();
+
+		$this->assertSame( 'pass', $this->check( $report, 'force_sso' )['status'] );
+		$this->assertTrue( $this->check( $report, 'force_sso' )['detail']['forced'] );
+		$this->assertTrue( $this->check( $report, 'vip_support' )['detail']['enabled'] );
+	}
+
+	public function test_optional_sso_passes(): void {
+		$check = $this->check( run(), 'force_sso' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertFalse( $check['detail']['forced'] );
+	}
+
+	// --- two_factor -----------------------------------------------------
+
+	public function test_only_our_2fa_callback_passes(): void {
+		$check = $this->check( run(), 'two_factor' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['narrowing_callback'] );
+	}
+
+	public function test_another_callback_on_the_custom_sso_filter_warns(): void {
+		$this->set_custom_sso_callbacks( [
+			5  => [ '__return_true' ],
+			10 => [ 'WPVIP\\SSO\\Security\\custom_sso_for_platform_2fa' ],
+		] );
+
+		$check = $this->check( run(), 'two_factor' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( '__return_true (priority 5)', $check['message'] );
+	}
+
+	public function test_a_missing_2fa_callback_warns(): void {
+		$GLOBALS['wp_filter'] = [];
+
+		$check = $this->check( run(), 'two_factor' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertFalse( $check['detail']['narrowing_callback'] );
+	}
+
+	// --- dashboard_sync -------------------------------------------------
+
+	private function enable_dashboard( ?array $snapshot = null ): void {
+		putenv( 'VIP_SAML_DASHBOARD_SYNC=true' );
+		putenv( 'VIP_SAML_DASHBOARD_TOKEN=unit-test-token' );
+		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=42' );
+
+		if ( null !== $snapshot ) {
+			$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ] = $snapshot;
+		}
+	}
+
+	public function test_dashboard_sync_off_skips(): void {
+		$this->assertSame( 'skip', $this->check( run(), 'dashboard_sync' )['status'] );
+	}
+
+	public function test_a_fresh_dashboard_snapshot_passes(): void {
+		$this->enable_dashboard( [ 'fetched_at' => time() - HOUR_IN_SECONDS, 'organization_id' => 42, 'roles_count' => 3 ] );
+
+		$check = $this->check( run(), 'dashboard_sync' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 3, $check['detail']['users_indexed'] );
+	}
+
+	public function test_a_never_synced_stale_or_truncated_dashboard_snapshot_warns(): void {
+		$this->enable_dashboard();
+		$this->assertStringContainsString( 'never completed', $this->check( run(), 'dashboard_sync' )['message'] );
+
+		$this->enable_dashboard( [ 'fetched_at' => time() - 2 * DAY_IN_SECONDS ] );
+		$this->assertStringContainsString( '48 hours old', $this->check( run(), 'dashboard_sync' )['message'] );
+
+		$this->enable_dashboard( [ 'fetched_at' => time(), 'roles_truncated' => true ] );
+		$check = $this->check( run(), 'dashboard_sync' );
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'truncated', $check['message'] );
+	}
+
+	// --- name_id_index --------------------------------------------------
+
+	public function test_an_unfinished_name_id_index_warns_when_slo_is_configured(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => false ];
+
+		$this->assertSame( 'warn', $this->check( run(), 'name_id_index' )['status'] );
+
+		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
+
+		$this->assertSame( 'pass', $this->check( run(), 'name_id_index' )['status'] );
+	}
+
+	public function test_name_id_index_skips_without_single_logout(): void {
+		$this->configure_idp_env( null, false );
+
+		$this->assertSame( 'skip', $this->check( run(), 'name_id_index' )['status'] );
+		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'judged from the status option, never by scanning users' );
+	}
+
+	// --- secrets --------------------------------------------------------
+
+	public function test_no_secret_typed_setting_appears_in_the_output(): void {
+		$sentinel = 'SEKRET-SENTINEL-7c1e-do-not-print';
+		$manifest = json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/integration.json' ), true );
+		$secrets  = [];
+
+		foreach ( $manifest['config']['keys'] as $key ) {
+			if ( ! empty( $key['secret'] ) && ! empty( $key['constant'] ) ) {
+				$secrets[] = $key['constant'];
+				putenv( $key['constant'] . '=' . $sentinel );
+			}
+		}
+
+		$this->assertContains( 'VIP_SAML_SP_KEY', $secrets );
+		$this->assertContains( 'VIP_SAML_DASHBOARD_TOKEN', $secrets );
+
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_DASHBOARD_SYNC=true' );
+		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=42' );
+
+		$json = (string) json_encode( run(), JSON_UNESCAPED_SLASHES );
+
+		$this->assertStringNotContainsString( $sentinel, $json );
+		$this->assertStringNotContainsString( 'SEKRET', $json );
+	}
+
+	public function test_no_key_or_certificate_body_appears_in_the_output(): void {
+		$idp     = self::pair( 365, 'idp' );
+		$idp_new = self::pair( 20, 'idp-new' );
+		$sp      = self::pair( 365, 'sp' );
+		$this->configure_idp_env( $idp['cert'] );
+		putenv( 'VIP_SAML_IDP_CERT_NEW=' . $idp_new['cert'] );
+		putenv( 'VIP_SAML_SP_CERT=' . $sp['cert'] );
+		putenv( 'VIP_SAML_SP_KEY=' . $sp['key'] );
+
+		$json = (string) json_encode( run(), JSON_UNESCAPED_SLASHES );
+
+		// Any 40-character run of a body would be a leak; check several.
+		foreach ( [ $idp['cert'], $idp_new['cert'], $sp['cert'], $sp['key'] ] as $body ) {
+			foreach ( [ 40, 200, strlen( $body ) - 80 ] as $offset ) {
+				$this->assertStringNotContainsString( substr( $body, $offset, 40 ), $json );
+			}
+		}
+
+		// Certificate metadata is not secret, and is there.
+		$this->assertStringContainsString( 'CN=idp', $json );
+		$this->assertStringContainsString( 'CN=sp', $json );
+	}
+
+	// --- read-only ------------------------------------------------------
+
+	/**
+	 * Every shape of site a preflight can meet: healthy with every optional
+	 * feature on, kill switch, nothing configured, upstream WP_Error, broken
+	 * keypair, multisite subsite.
+	 */
+	public function scenarios(): array {
+		return [
+			'healthy, every feature on' => [ 'healthy' ],
+			'kill switch'               => [ 'kill' ],
+			'nothing configured'        => [ 'empty' ],
+			'upstream WP_Error'         => [ 'wp_error' ],
+			'half a keypair'            => [ 'half_keypair' ],
+			'network subsite'           => [ 'subsite' ],
+		];
+	}
+
+	/**
+	 * @dataProvider scenarios
+	 */
+	public function test_preflight_writes_nothing_and_makes_no_request( string $scenario ): void {
+		$pair = self::long_pair();
+
+		switch ( $scenario ) {
+			case 'healthy':
+				$this->configure_idp_env();
+				putenv( 'VIP_SAML_SP_CERT=' . $pair['cert'] );
+				putenv( 'VIP_SAML_SP_KEY=' . $pair['key'] );
+				putenv( 'VIP_SAML_FORCE=true' );
+				putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","CMS-Admins":"administrator"}' );
+				$this->enable_dashboard( [ 'fetched_at' => time() - 3 * DAY_IN_SECONDS, 'roles_truncated' => true ] );
+				$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => false ];
+				break;
+			case 'kill':
+				$this->configure_idp_env();
+				putenv( 'VIP_SAML_KILL_SWITCH=true' );
+				break;
+			case 'wp_error':
+				$GLOBALS['__upstream_config'] = new WP_Error( 'invalid-idp-metadata', 'Invalid IdP XML metadata' );
+				break;
+			case 'half_keypair':
+				$this->configure_idp_env();
+				putenv( 'VIP_SAML_SP_CERT=' . $pair['cert'] );
+				break;
+			case 'subsite':
+				$GLOBALS['__wp_is_multisite'] = true;
+				$GLOBALS['__wp_current_blog'] = 2;
+				$GLOBALS['__wp_sites']        = range( 1, 50 );
+				add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+				$this->configure_idp_env();
+				break;
+		}
+
+		$options      = $GLOBALS['__wp_options'];
+		$site_options = $GLOBALS['__wp_site_options'];
+		$cron         = $GLOBALS['__wp_cron'];
+		$user_meta    = $GLOBALS['__wp_user_meta'];
+
+		run();
+
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'no option, transient, user meta, cron, or HTTP call' );
+		$this->assertSame( [], $GLOBALS['__wp_http_requests'], 'no request leaves the site' );
+		$this->assertSame( $options, $GLOBALS['__wp_options'] );
+		$this->assertSame( $site_options, $GLOBALS['__wp_site_options'] );
+		$this->assertSame( $cron, $GLOBALS['__wp_cron'] );
+		$this->assertSame( $user_meta, $GLOBALS['__wp_user_meta'] );
+		$this->assertSame( 0, $GLOBALS['__wp_switch_count'], 'no per-site loop' );
+		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'no user query' );
+	}
+
+	public function test_the_no_write_spies_are_live(): void {
+		// Guards the guard: if a shim stopped recording, the test above would
+		// pass vacuously.
+		foreach ( [
+			fn() => update_option( 'x', 1 ),
+			fn() => add_option( 'x2', 1 ),
+			fn() => delete_option( 'x' ),
+			fn() => set_transient( 'x', 1 ),
+			fn() => set_site_transient( 'x', 1 ),
+			fn() => update_user_meta( 1, 'x', 1 ),
+			fn() => wp_schedule_event( time(), 'hourly', 'x' ),
+			fn() => wp_schedule_single_event( time(), 'x' ),
+			fn() => wp_remote_get( 'https://example.org/' ),
+			fn() => wp_remote_post( 'https://example.org/' ),
+			fn() => wp_remote_request( 'https://example.org/' ),
+		] as $n => $write ) {
+			$GLOBALS['__wp_write_calls'] = [];
+			$write();
+			$this->assertCount( 1, $GLOBALS['__wp_write_calls'], "spy {$n} records" );
+		}
+	}
+}

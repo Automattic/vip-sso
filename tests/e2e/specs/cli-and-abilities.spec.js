@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { wp, resetUiConfiguredInstance } = require( './helpers' );
+const { wp, wpResult, resetUiConfiguredInstance } = require( './helpers' );
 
 /**
  * `wp vip-sso status` and the Abilities API ability - the two diagnostic
@@ -59,5 +59,121 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 	test( 'the ability is not readable anonymously over REST', async ( { request } ) => {
 		const response = await request.get( 'http://localhost:8090/wp-json/wp-abilities/v1/abilities/vip-sso/status' );
 		expect( [ 401, 403 ] ).toContain( response.status() );
+	} );
+} );
+
+/**
+ * `wp vip-sso preflight`: readiness checks with a JSON report and an exit
+ * code a deploy pipeline can gate on. Unit tests (tests/PreflightTest.php)
+ * cover every check; these prove the command against the real stack: the
+ * real WP-CLI runner, real VIP mu-plugins, and real Keycloak certificates.
+ */
+test.describe( 'Diagnostics: wp vip-sso preflight', () => {
+	const CHECK_IDS = [
+		'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints',
+		'sp_keypair', 'signature_policy', 'role_map', 'force_sso', 'vip_support', 'two_factor',
+		'dashboard_sync', 'name_id_index',
+	];
+
+	/** The JSON report: the one output line that is a JSON object. */
+	function report( out ) {
+		const line = out.trim().split( '\n' ).reverse().find( ( l ) => l.startsWith( '{' ) );
+		expect( line, `a JSON line in:\n${ out }` ).toBeTruthy();
+		return JSON.parse( line );
+	}
+
+	const byId = ( r, id ) => r.checks.find( ( c ) => c.id === id );
+
+	test( 'reports ready on the default instance and exits 0', () => {
+		const { code, out } = wpResult( 'cli', 'vip-sso preflight --format=json' );
+		expect( out ).not.toContain( 'Fatal error' );
+		const r = report( out );
+
+		expect( code ).toBe( 0 );
+		expect( r.ready ).toBe( true );
+		expect( r.plugin_version ).toMatch( /^\d+\.\d+\.\d+/ );
+		expect( r.site ).toBe( 'http://localhost:8090' );
+		expect( r.network_mode ).toBe( false );
+		expect( r.summary.fail ).toBe( 0 );
+		expect( r.checks.map( ( c ) => c.id ) ).toEqual( CHECK_IDS );
+		expect( r.summary.pass + r.summary.warn + r.summary.fail + r.summary.skip ).toBe( CHECK_IDS.length );
+
+		// The instance's role map is the VIP_SAML_ROLE_MAP constant, and it
+		// maps CMS-Admins to administrator: reported, not failed.
+		expect( byId( r, 'role_map' ).status ).toBe( 'warn' );
+		expect( byId( r, 'role_map' ).detail.privileged_groups ).toContain( 'CMS-Admins' );
+		expect( byId( r, 'config' ).status ).toBe( 'pass' );
+		expect( byId( r, 'idp_certificate' ).detail.not_after ).toMatch( /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/ );
+		expect( byId( r, 'sp_endpoints' ).status ).toBe( 'pass' );
+		expect( byId( r, 'two_factor' ).status ).toBe( 'pass' );
+	} );
+
+	test( 'the table output ends with a ready summary', () => {
+		const out = wp( 'cli', 'vip-sso preflight' );
+		expect( out ).toMatch( /kill_switch\s+pass/ );
+		expect( out ).toMatch( /Success: Ready: \d+ passed/ );
+	} );
+
+	test( 'writes nothing: options and cron events are identical before and after', () => {
+		// Every wp invocation runs init, which may schedule the plugin's own
+		// cron events; one warm-up call settles that before the snapshot.
+		// Relative cron times change by the second, so compare the stable
+		// fields of each event.
+		const options = () => wp( 'cli', 'option list --search="vip_*" --format=json' ).trim();
+		const cron = () => wp( 'cli', 'cron event list --fields=hook,next_run_gmt,recurrence --format=json' ).trim();
+		options();
+		cron();
+
+		const beforeOptions = options();
+		const beforeCron = cron();
+		wpResult( 'cli', 'vip-sso preflight --format=json' );
+
+		expect( options() ).toBe( beforeOptions );
+		expect( cron() ).toBe( beforeCron );
+	} );
+
+	test( 'stays inside the query and time budget and never queries users or sites', () => {
+		const out = wp( 'cli', `eval 'define( "SAVEQUERIES", true ); global $wpdb; $n = count( (array) $wpdb->queries ); $t = microtime( true ); WPVIP\\SSO\\Preflight\\run(); $q = array_slice( (array) $wpdb->queries, $n ); echo wp_json_encode( [ "queries" => count( $q ), "seconds" => microtime( true ) - $t, "user_or_site_queries" => array_values( array_filter( array_column( $q, 0 ), function ( $sql ) { return preg_match( "/(users|usermeta|blogs|site)\\b/", $sql ); } ) ) ] );'` );
+		const m = report( out );
+		expect( m.queries ).toBeLessThanOrEqual( 20 );
+		expect( m.seconds ).toBeLessThan( 2 );
+		expect( m.user_or_site_queries ).toEqual( [] );
+	} );
+
+	test( 'fails on the kill-switch instance and skips everything else', () => {
+		const { code, out } = wpResult( 'cli-killswitch', 'vip-sso preflight --format=json' );
+		const r = report( out );
+
+		expect( code ).toBe( 1 );
+		expect( r.ready ).toBe( false );
+		expect( byId( r, 'kill_switch' ).status ).toBe( 'fail' );
+		for ( const c of r.checks.filter( ( x ) => x.id !== 'kill_switch' ) ) {
+			expect( c.status, c.id ).toBe( 'skip' );
+			expect( c.message ).toBe( 'Kill switch is on.' );
+		}
+	} );
+
+	test( 'fails config without a fatal when upstream returns a WP_Error', () => {
+		// Same reset as the status test above: independent of whether
+		// ui-configured-idp.spec.js already configured this instance.
+		resetUiConfiguredInstance();
+		const { code, out } = wpResult( 'cli-uiconfig', 'vip-sso preflight --format=json' );
+
+		expect( out ).not.toContain( 'Fatal error' );
+		const r = report( out );
+		expect( code ).toBe( 1 );
+		expect( r.ready ).toBe( false );
+		expect( byId( r, 'config' ).status ).toBe( 'fail' );
+		expect( byId( r, 'config' ).message ).toContain( 'Invalid IdP XML metadata' );
+	} );
+
+	test( 'rejects an unsupported format', () => {
+		const { code, out } = wpResult( 'cli', 'vip-sso preflight --format=yaml' );
+		expect( code ).toBe( 1 );
+		expect( out ).toContain( 'Error: Invalid format "yaml". Use table or json.' );
+	} );
+
+	test( 'is listed in wp help vip-sso', () => {
+		expect( wp( 'cli', 'help vip-sso' ) ).toMatch( /preflight/ );
 	} );
 } );
