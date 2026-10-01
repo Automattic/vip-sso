@@ -22,11 +22,12 @@ const NETWORK_IDP = 'http://localhost:8091/realms/vip-e2e';
  */
 
 /**
- * Run the status ability as a user provisioned with the given membership.
- * Returns the parsed JSON the eval prints. `super` grants network super admin;
- * otherwise the user is administrator on the SUBSITE only.
+ * Run an ability (the status ability unless `ability` says otherwise) as a
+ * user provisioned with the given membership. Returns the parsed JSON the
+ * eval prints. `superAdmin` grants network super admin; otherwise the user
+ * is administrator on the SUBSITE only.
  */
-function runAbilityAs( email, login, { superAdmin } ) {
+function runAbilityAs( email, login, { superAdmin, ability = 'vip-sso/status' } ) {
 	const grant = superAdmin ? 'if(!is_super_admin($uid)){grant_super_admin($uid);}' : 'if(is_super_admin($uid)){revoke_super_admin($uid);}';
 	const php = [
 		`$e="${ email }";`,
@@ -36,14 +37,17 @@ function runAbilityAs( email, login, { superAdmin } ) {
 		'add_user_to_blog(get_current_blog_id(),$uid,"administrator");',
 		grant,
 		'wp_set_current_user($uid);',
-		'$r=wp_get_ability("vip-sso/status")->execute(array());',
+		`$r=wp_get_ability("${ ability }")->execute(array());`,
 		'echo "JSON:".wp_json_encode(array(',
 		'"blog"=>get_current_blog_id(),',
 		'"manage_options"=>current_user_can("manage_options"),',
 		'"manage_network_options"=>current_user_can("manage_network_options"),',
 		'"is_super_admin"=>is_super_admin($uid),',
 		'"is_wp_error"=>is_wp_error($r),',
-		'"idp_entity_id"=>is_wp_error($r)?null:($r["idp_entity_id"]??null)',
+		'"error"=>is_wp_error($r)?$r->get_error_code():null,',
+		'"idp_entity_id"=>is_wp_error($r)?null:($r["idp_entity_id"]??null),',
+		'"network_mode"=>is_wp_error($r)?null:($r["network_mode"]??null),',
+		'"check_ids"=>is_wp_error($r)||!isset($r["checks"])?null:array_column($r["checks"],"id")',
 		'));',
 	].join( ' ' );
 
@@ -82,5 +86,45 @@ test.describe( 'Status ability object-level authorization (multisite)', () => {
 			`${ SUB }wp-json/wp-abilities/v1/abilities/vip-sso/status`
 		);
 		expect( [ 401, 403 ] ).toContain( res.status() );
+	} );
+} );
+
+/**
+ * The same object-level authorization for the vip-sso/preflight ability,
+ * which shares the status ability's gate. Its report names the network
+ * IdP, the role map, and the Dashboard state, all network-tier in network
+ * mode, so a subsite-only admin must be refused here too.
+ */
+test.describe( 'Preflight ability object-level authorization (multisite)', () => {
+	test( 'a subsite-only admin is refused the network-tier preflight report', () => {
+		const r = runAbilityAs( 'idor-subsite-admin@example.test', 'idor-subsite-admin', { superAdmin: false, ability: 'vip-sso/preflight' } );
+
+		expect( r.blog, 'ran in the subsite context, not the main site' ).not.toBe( 1 );
+		expect( r.manage_options, 'is an administrator on the subsite' ).toBe( true );
+		expect( r.manage_network_options, 'is NOT a network administrator' ).toBe( false );
+		expect( r.is_wp_error, 'the shared gate denies a subsite-only admin' ).toBe( true );
+		expect( r.error ).toBe( 'ability_invalid_permissions' );
+		expect( r.check_ids, 'no report comes back' ).toBeNull();
+	} );
+
+	test( 'a network super admin gets the report', () => {
+		const r = runAbilityAs( 'idor-net-admin@example.test', 'idor-net-admin', { superAdmin: true, ability: 'vip-sso/preflight' } );
+
+		expect( r.is_super_admin ).toBe( true );
+		expect( r.is_wp_error, 'a network admin is allowed' ).toBe( false );
+		expect( r.network_mode ).toBe( true );
+		expect( r.check_ids[ 0 ] ).toBe( 'kill_switch' );
+		expect( r.check_ids.length ).toBeGreaterThanOrEqual( 14 );
+	} );
+
+	test( 'anonymous REST access to the preflight ability is refused', async ( { request } ) => {
+		for ( const url of [
+			`${ SUB }wp-json/wp-abilities/v1/abilities/vip-sso/preflight`,
+			`${ SUB }wp-json/wp-abilities/v1/abilities/vip-sso/preflight/run`,
+		] ) {
+			const res = await request.get( url );
+			expect( [ 401, 403 ], url ).toContain( res.status() );
+			expect( await res.text(), url ).not.toContain( '"checks"' );
+		}
 	} );
 } );

@@ -436,6 +436,11 @@ function not_text( $field ) {
  * filters it runs) that throws leaves the config empty, with error_code
  * filter_threw and upstream_error false.
  *
+ * error_code is upstream's WP_Error code, 'filter_threw' when a filter
+ * threw, 'not_array' when a filter returned a non-empty value that is not
+ * an array, or ''. An empty non-array (false, null) is no config, with no
+ * error.
+ *
  * @return array { config: array, error: string, error_code: string, upstream_error: bool, settings: \OneLogin\Saml2\Settings|null }
  */
 function build_config() {
@@ -460,6 +465,16 @@ function build_config() {
 		$upstream_error = true;
 		$config         = [];
 	} elseif ( ! is_array( $config ) ) {
+		// A filter that returns false or null means "nothing configured",
+		// as it always has. Anything else that is not an array is a bug in
+		// a third-party filter: say so, so the operator is not sent to set
+		// up an IdP they already set up. Name the type only: get_debug_type()
+		// prints no file path, even for an anonymous class.
+		if ( ! empty( $config ) ) {
+			$error      = sprintf( 'a wpsimplesaml_config filter returned %s, not an array.', get_debug_type( $config ) );
+			$error_code = 'not_array';
+		}
+
 		$config = [];
 	}
 
@@ -538,6 +553,10 @@ function check_config( array $built ) {
 			);
 		}
 
+		return check( 'config', 'fail', sprintf( 'The SSO configuration could not be built: %s', $built['error'] ) );
+	}
+
+	if ( 'not_array' === $built['error_code'] ) {
 		return check( 'config', 'fail', sprintf( 'The SSO configuration could not be built: %s', $built['error'] ) );
 	}
 

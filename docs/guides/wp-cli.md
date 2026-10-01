@@ -31,7 +31,7 @@ A table of `key` and `value` rows:
 |---|---|
 | `kill_switch` | `ON (SSO disabled)` or `off`. |
 | `config_present` | `yes` when an SSO configuration was built, otherwise `no`. |
-| `config_valid` | `yes`, `no`, or `NO: ` followed by the reason the configuration is not valid, such as `Invalid IdP XML metadata`. |
+| `config_valid` | `yes`, `no`, or `NO: ` followed by the reason the configuration is not valid. With `config_present` set to `no`, a plain `no` means nothing is configured, and a reason means a configuration could not be built: for example, `Invalid IdP XML metadata` when the IdP metadata is missing or unreadable, or `a wpsimplesaml_config filter returned string, not an array.` when custom filter code returns the wrong type. With `config_present` set to `yes`, the reason is why the configuration was rejected. |
 | `force_sso` | `yes` when SSO is forced, otherwise `no`. |
 | `sp_entity_id` | The service provider (SP) entity ID, or `-`. |
 | `acs_url` | The assertion consumer service (ACS) URL, or `-`. |
@@ -41,6 +41,8 @@ A table of `key` and `value` rows:
 | `role_map_entries` | The number of entries in `VIP_SAML_ROLE_MAP`. Rows in the **Role mapping** table on the settings screen are not counted, so this shows `0` for a site that maps roles only on the settings screen. |
 | `metadata_url` | The site's SP metadata URL. |
 | `dashboard_sync` | `on` or `off`. |
+
+A user name or password written into a URL setting, before the host, is redacted in the `sp_entity_id`, `acs_url`, `idp_entity_id`, and `idp_sso_url` rows, the same way `wp vip-sso preflight` redacts it.
 
 When VIP Dashboard sync is on, or has synced at least once, these rows follow:
 

@@ -60,6 +60,60 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 		const response = await request.get( 'http://localhost:8090/wp-json/wp-abilities/v1/abilities/vip-sso/status' );
 		expect( [ 401, 403 ] ).toContain( response.status() );
 	} );
+
+	/** Run the status ability over REST in-process as the seeded admin, after `setup` PHP. */
+	function statusOverRest( setup = '' ) {
+		const php = [
+			'wp_set_current_user(1);',
+			setup,
+			'$res=rest_do_request(new WP_REST_Request("POST","/wp-abilities/v1/abilities/vip-sso/status/run"));',
+			'echo "JSON:".wp_json_encode(array("status"=>$res->get_status(),"data"=>$res->get_data()),JSON_UNESCAPED_SLASHES);',
+		].join( ' ' );
+		const line = wp( 'cli', `eval '${ php }'` ).split( '\n' ).find( ( l ) => l.startsWith( 'JSON:' ) );
+		expect( line, 'eval printed a JSON line' ).toBeTruthy();
+		return JSON.parse( line.slice( 'JSON:'.length ) );
+	}
+
+	test( 'a REST run of the status ability with no request body succeeds (PA-011 fix round 1)', () => {
+		// Core applies the input schema's top-level default to null input;
+		// without one, a body-less run fails "input is not of type object".
+		const r = statusOverRest();
+		expect( r.status ).toBe( 200 );
+		expect( r.data.configured ).toBe( true );
+	} );
+
+	test( 'the status ability redacts a user name and password in its URL fields, as preflight does (SEC-2)', () => {
+		const r = statusOverRest( [
+			'add_filter("wpsimplesaml_config",function($c){',
+			'if(!is_array($c)){$c=array();}',
+			'$c["idp"]["entityId"]="https://admin:SENTPW@idp.example.test/x";',
+			'$c["sp"]["entityId"]="https://admin:SENTPW@sp.example.test/";',
+			'$c["sp"]["assertionConsumerService"]["url"]="//admin:SENTPW@sp.example.test/sso/verify/";',
+			'return $c;},999);',
+		].join( '' ) );
+		expect( r.status ).toBe( 200 );
+		expect( JSON.stringify( r.data ) ).not.toContain( 'SENTPW' );
+		// The redacted form is preflight's redact_userinfo() to define; only
+		// require that every field is redacted.
+		for ( const field of [ 'idp_entity_id', 'sp_entity_id', 'acs_url' ] ) {
+			expect( r.data[ field ], field ).toContain( '[redacted]' );
+		}
+	} );
+
+	test( 'the status ability and wp vip-sso status say why when a filter returns a non-array (REV-011-1)', () => {
+		const filter = 'add_filter("wpsimplesaml_config",function(){return "oops";},999);';
+		const r = statusOverRest( filter );
+		const reason = 'a wpsimplesaml_config filter returned string, not an array.';
+		expect( r.status ).toBe( 200 );
+		expect( r.data.configured ).toBe( false );
+		expect( r.data.error ).toBe( reason );
+		expect( r.data.error ).not.toMatch( /\/|\.php/ );
+
+		const out = wp( 'cli', `eval '${ filter } WP_CLI::run_command(array("vip-sso","status"));'` );
+		expect( out ).toMatch( /config_present\s+no/ );
+		expect( out ).toContain( `NO: ${ reason }` );
+		expect( out ).not.toContain( 'Fatal error' );
+	} );
 } );
 
 /**
@@ -281,5 +335,193 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 
 	test( 'is listed in wp help vip-sso', () => {
 		expect( wp( 'cli', 'help vip-sso' ) ).toMatch( /preflight/ );
+	} );
+} );
+
+/**
+ * The vip-sso/preflight ability: `wp vip-sso preflight --format=json` for
+ * agents, behind the status ability's gate. Unit tests
+ * (tests/DiagnosticsAbilitiesTest.php) record the registration; only here
+ * does core's Abilities API run it: input and output schema validation, the
+ * permission error, and the REST run endpoint. The multisite gate is in
+ * status-ability-idor.spec.js.
+ */
+test.describe( 'Diagnostics: the vip-sso/preflight ability', () => {
+	const ABILITY = 'vip-sso/preflight';
+
+	/** The one output line that starts with `prefix`, parsed as JSON. */
+	function jsonAfter( out, prefix ) {
+		const line = out.split( '\n' ).find( ( l ) => l.startsWith( prefix ) );
+		expect( line, `a ${ prefix } line in:\n${ out }` ).toBeTruthy();
+		return JSON.parse( line.slice( prefix.length ) );
+	}
+
+	/** stdout of `wp vip-sso preflight --format=json`, decoded. */
+	function cliReport( service, extra = '' ) {
+		const { out } = wpResult( service, `vip-sso preflight --format=json ${ extra }` );
+		const line = out.trim().split( '\n' ).reverse().find( ( l ) => l.startsWith( '{' ) );
+		expect( line, `a JSON report line in:\n${ out }` ).toBeTruthy();
+		return JSON.parse( line );
+	}
+
+	/**
+	 * PHP (double quotes only, for the shell's single quotes) that makes the
+	 * current user either user 1 (the instance's administrator) or a local
+	 * editor created on first use.
+	 */
+	const AS_ADMIN = 'wp_set_current_user(1);';
+	const AS_EDITOR = [
+		'$u=get_user_by("login","pa011-editor");',
+		'$id=$u?$u->ID:wp_insert_user(array("user_login"=>"pa011-editor","user_email"=>"pa011-editor@example.test","user_pass"=>wp_generate_password(),"role"=>"editor"));',
+		'wp_set_current_user($id);',
+	].join( '' );
+
+	/**
+	 * Execute the ability through core as the given user with `inputPhp` (a
+	 * PHP expression, or "null" for no input). Reports the result or the
+	 * WP_Error code, and whether execution got past validation and the
+	 * permission check (wp_before_execute_ability fires only then).
+	 */
+	function execute( service, asUser, inputPhp ) {
+		const php = [
+			asUser,
+			'$GLOBALS["pa011_ran"]=false;',
+			'add_action("wp_before_execute_ability",function(){$GLOBALS["pa011_ran"]=true;});',
+			`$a=wp_get_ability("${ ABILITY }");`,
+			`$r=$a?$a->execute(${ inputPhp }):null;`,
+			'echo "JSON:".wp_json_encode(array(',
+			'"registered"=>(bool)$a,',
+			'"error"=>is_wp_error($r)?$r->get_error_code():null,',
+			'"ran"=>$GLOBALS["pa011_ran"],',
+			'"result"=>is_wp_error($r)?null:$r',
+			'),JSON_UNESCAPED_SLASHES);',
+		].join( ' ' );
+		return jsonAfter( wp( service, `eval '${ php }'` ), 'JSON:' );
+	}
+
+	/** GET the REST run endpoint in-process as the given user (rest_do_request). */
+	function restRun( service, asUser, query = '' ) {
+		const php = [
+			asUser,
+			`$q=new WP_REST_Request("GET","/wp-abilities/v1/abilities/${ ABILITY }/run");`,
+			query,
+			'$res=rest_do_request($q);',
+			'echo "JSON:".wp_json_encode(array("status"=>$res->get_status(),"data"=>$res->get_data()),JSON_UNESCAPED_SLASHES);',
+		].join( ' ' );
+		return jsonAfter( wp( service, `eval '${ php }'` ), 'JSON:' );
+	}
+
+	test( 'is registered in core with its category, label, input, and read-only annotations (EO1)', () => {
+		const php = [
+			`$a=wp_get_ability("${ ABILITY }");`,
+			'echo "JSON:".wp_json_encode($a?array(',
+			'"category"=>$a->get_category(),',
+			'"label"=>$a->get_label(),',
+			'"input"=>$a->get_input_schema(),',
+			'"meta"=>$a->get_meta()',
+			'):null);',
+		].join( ' ' );
+		const a = jsonAfter( wp( 'cli', `eval '${ php }'` ), 'JSON:' );
+
+		expect( a, 'registered' ).not.toBeNull();
+		expect( a.category ).toBe( 'vip-sso' );
+		expect( a.label ).toBe( 'SAML SSO preflight' );
+		expect( Object.keys( a.input.properties ) ).toEqual( [ 'expiry_warn_days' ] );
+		expect( a.input.properties.expiry_warn_days ).toMatchObject( { type: 'integer', minimum: 0, maximum: 3650, default: 30 } );
+		expect( a.input.additionalProperties ).toBe( false );
+		expect( a.meta.annotations ).toMatchObject( { readonly: true, destructive: false, idempotent: true } );
+		expect( a.meta.show_in_rest ).toBe( true );
+	} );
+
+	test( 'an administrator gets exactly the CLI JSON report (EO2)', () => {
+		const r = execute( 'cli', AS_ADMIN, 'array()' );
+
+		expect( r.registered ).toBe( true );
+		expect( r.error, 'core validated the input and the real report against the output schema' ).toBeNull();
+		expect( r.result ).toEqual( cliReport( 'cli' ) );
+		expect( r.result.checks.length ).toBeGreaterThanOrEqual( 14 );
+	} );
+
+	test( 'no input at all runs with the defaults (EO2)', () => {
+		const r = execute( 'cli', AS_ADMIN, 'null' );
+
+		expect( r.error ).toBeNull();
+		expect( r.result ).toEqual( cliReport( 'cli' ) );
+	} );
+
+	test( 'expiry_warn_days 60 is the CLI with --expiry-warn-days=60 (EO3)', () => {
+		const r = execute( 'cli', AS_ADMIN, 'array("expiry_warn_days"=>60)' );
+
+		expect( r.error ).toBeNull();
+		expect( r.result ).toEqual( cliReport( 'cli', '--expiry-warn-days=60' ) );
+	} );
+
+	test( 'the REST run endpoint answers GET with the same report, input from the query string (EO2, EO3)', () => {
+		const plain = restRun( 'cli', AS_ADMIN );
+		expect( plain.status ).toBe( 200 );
+		expect( plain.data ).toEqual( cliReport( 'cli' ) );
+
+		const sixty = restRun( 'cli', AS_ADMIN, '$q->set_query_params(array("input"=>array("expiry_warn_days"=>"60")));' );
+		expect( sixty.status ).toBe( 200 );
+		expect( sixty.data ).toEqual( cliReport( 'cli', '--expiry-warn-days=60' ) );
+	} );
+
+	for ( const [ what, input ] of [
+		[ 'a negative window', 'array("expiry_warn_days"=>-1)' ],
+		[ 'a window that is not a number', 'array("expiry_warn_days"=>"x")' ],
+		[ 'a window above ten years', 'array("expiry_warn_days"=>3651)' ],
+		[ 'run()\'s test-only now argument', 'array("now"=>2000000000)' ],
+	] ) {
+		test( `core refuses ${ what } before any check runs (EO4)`, () => {
+			const r = execute( 'cli', AS_ADMIN, input );
+
+			expect( r.error ).toBe( 'ability_invalid_input' );
+			expect( r.ran, 'execution never started' ).toBe( false );
+			expect( r.result ).toBeNull();
+		} );
+	}
+
+	test( 'an editor is refused, in PHP and over REST (EO5)', () => {
+		const r = execute( 'cli', AS_EDITOR, 'array()' );
+		expect( r.error ).toBe( 'ability_invalid_permissions' );
+		expect( r.ran ).toBe( false );
+		expect( r.result ).toBeNull();
+
+		const rest = restRun( 'cli', AS_EDITOR );
+		expect( rest.status ).toBe( 403 );
+		expect( JSON.stringify( rest.data ) ).not.toContain( '"checks"' );
+	} );
+
+	test( 'is not readable or runnable anonymously over REST (EO6)', async ( { request } ) => {
+		const base = 'http://localhost:8090/wp-json/wp-abilities/v1/abilities/vip-sso/preflight';
+
+		for ( const url of [ base, `${ base }/run`, `${ base }/run?input[expiry_warn_days]=60` ] ) {
+			const response = await request.get( url );
+			expect( [ 401, 403 ], url ).toContain( response.status() );
+			const body = await response.text();
+			expect( body, url ).not.toContain( '"checks"' );
+			expect( body, url ).not.toContain( '"ready"' );
+		}
+	} );
+
+	test( 'on the kill-switch instance it returns the kill-switch report, not an error (EO8)', () => {
+		const r = execute( 'cli-killswitch', AS_ADMIN, 'array()' );
+
+		expect( r.error, 'the kill-switch report validates against the output schema' ).toBeNull();
+		expect( r.result.ready ).toBe( false );
+		expect( r.result.checks[ 0 ] ).toMatchObject( { id: 'kill_switch', status: 'fail' } );
+		for ( const c of r.result.checks.slice( 1 ) ) {
+			expect( c.status, c.id ).toBe( 'skip' );
+		}
+		expect( r.result ).toEqual( cliReport( 'cli-killswitch' ) );
+	} );
+
+	test( 'with the WP_Error config on the UI instance it reports, not errors', () => {
+		resetUiConfiguredInstance();
+		const r = execute( 'cli-uiconfig', AS_ADMIN, 'array()' );
+
+		expect( r.error ).toBeNull();
+		expect( r.result.ready ).toBe( false );
+		expect( r.result ).toEqual( cliReport( 'cli-uiconfig' ) );
 	} );
 } );

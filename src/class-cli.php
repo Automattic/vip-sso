@@ -23,37 +23,29 @@ class CLI {
 	 * @subcommand status
 	 */
 	public function status() {
-		$kill   = env_bool( 'VIP_SAML_KILL_SWITCH' );
-		$config = apply_filters( 'wpsimplesaml_config', [] );
-		$valid  = false;
-		$error  = '';
+		$kill = env_bool( 'VIP_SAML_KILL_SWITCH' );
 
 		// Upstream's builder returns WP_Error when the pasted metadata is
 		// missing or unparseable and nothing in env rescues it - the exact
-		// state this command exists to diagnose.
-		if ( is_wp_error( $config ) ) {
-			$error  = $config->get_error_message();
-			$config = [];
-		}
-
-		if ( ! empty( $config ) ) {
-			try {
-				new \OneLogin\Saml2\Settings( $config );
-				$valid = true;
-			} catch ( \Throwable $e ) {
-				$error = $e->getMessage();
-			}
-		}
+		// state this command exists to diagnose. build_config() unwraps it
+		// to an empty config and its message, the same way preflight does,
+		// and names the type when a filter returned a non-array, so
+		// config_valid says why there is no config.
+		$built  = Preflight\build_config();
+		$config = $built['config'];
+		$valid  = null !== $built['settings'];
+		$error  = $built['error'];
 
 		$rows = [
 			[ 'key' => 'kill_switch', 'value' => $kill ? 'ON (SSO disabled)' : 'off' ],
 			[ 'key' => 'config_present', 'value' => empty( $config ) ? 'no' : 'yes' ],
 			[ 'key' => 'config_valid', 'value' => $valid ? 'yes' : ( $error ? 'NO: ' . $error : 'no' ) ],
 			[ 'key' => 'force_sso', 'value' => apply_filters( 'wpsimplesaml_force', false ) ? 'yes' : 'no' ],
-			[ 'key' => 'sp_entity_id', 'value' => $config['sp']['entityId'] ?? '-' ],
-			[ 'key' => 'acs_url', 'value' => $config['sp']['assertionConsumerService']['url'] ?? '-' ],
-			[ 'key' => 'idp_entity_id', 'value' => $config['idp']['entityId'] ?? '-' ],
-			[ 'key' => 'idp_sso_url', 'value' => $config['idp']['singleSignOnService']['url'] ?? '-' ],
+			// URLs from settings can carry user:pass@; redacted as in preflight.
+			[ 'key' => 'sp_entity_id', 'value' => Abilities\redacted_url( $config['sp']['entityId'] ?? '-' ) ],
+			[ 'key' => 'acs_url', 'value' => Abilities\redacted_url( $config['sp']['assertionConsumerService']['url'] ?? '-' ) ],
+			[ 'key' => 'idp_entity_id', 'value' => Abilities\redacted_url( $config['idp']['entityId'] ?? '-' ) ],
+			[ 'key' => 'idp_sso_url', 'value' => Abilities\redacted_url( $config['idp']['singleSignOnService']['url'] ?? '-' ) ],
 			[ 'key' => 'sp_cert_configured', 'value' => empty( $config['sp']['x509cert'] ) ? 'no' : 'yes' ],
 			[ 'key' => 'role_map_entries', 'value' => (string) count( env_json( 'VIP_SAML_ROLE_MAP' ) ) ],
 			[ 'key' => 'metadata_url', 'value' => home_url( '/sso/metadata/' ) ],

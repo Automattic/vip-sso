@@ -8,9 +8,12 @@
  *         option/user APIs, so a future raw query is caught here.
  *   R14 - no include/require whose path comes from request input (the
  *         MU-plugin file-inclusion blast-radius class).
- *   R15 - exactly one Abilities-API registration, read-only; the answer to
- *         "any invocation path that reaches a mutation" is that no mutating
- *         ability exists, and this asserts it stays that way.
+ *   R15 - exactly two Abilities-API registrations, vip-sso/status and
+ *         vip-sso/preflight, both read-only and both behind the one shared
+ *         permission gate; the answer to "any invocation path that reaches a
+ *         mutation" is that no mutating ability exists, and this asserts it
+ *         stays that way. A third ability is a new authorization surface:
+ *         review it, then change this test on purpose.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -61,30 +64,59 @@ class StaticGuardsTest extends TestCase {
 		}
 	}
 
-	public function test_exactly_one_read_only_ability_is_registered(): void {
+	public function test_exactly_two_read_only_abilities_are_registered(): void {
 		$code = $this->source_without_comments( dirname( __DIR__ ) . '/src/abilities.php' );
 
 		$this->assertSame(
-			1,
+			2,
 			substr_count( $code, 'wp_register_ability(' ),
-			'more than one ability is registered; every new one is a new authz surface to review (R15)'
+			'an ability was added or removed; every new one is a new authz surface to review (R15)'
 		);
-		$this->assertStringContainsString( "'vip-sso/status'", $code, 'the one ability is the read-only status ability' );
 
-		// The registered permission gate is a capability check, not open, and
-		// it gates on a manage_* capability (site or network, per install mode).
-		$this->assertMatchesRegularExpression( '/current_user_can\(/', $code, 'the ability has a capability gate' );
-		$this->assertStringContainsString( 'manage_network_options', $code, 'network-mode installs gate on network admin' );
-		$this->assertStringContainsString( 'manage_options', $code, 'single-site installs gate on site admin' );
+		preg_match_all( "/wp_register_ability\\(\\s*'([^']+)'/", $code, $names );
+		$this->assertSame( [ 'vip-sso/status', 'vip-sso/preflight' ], $names[1], 'the two abilities are status and preflight' );
 
-		// No mutating verbs leaked into the ability id/label surface.
-		foreach ( [ 'set_', 'update_', 'delete_', 'enable', 'disable', 'force' ] as $verb ) {
-			$this->assertStringNotContainsString(
-				"wp_register_ability( 'vip-sso/" . $verb,
-				$code,
-				'a mutating ability appeared (R15)'
+		// Each registration, from its name to the end of its argument array.
+		$blocks = preg_split( '/(?=wp_register_ability\()/', $code );
+		array_shift( $blocks );
+		$this->assertCount( 2, $blocks );
+
+		foreach ( $blocks as $block ) {
+			$name = $names[1][ array_search( $block, $blocks, true ) ];
+
+			// Both use the one shared gate, never an inline or open callback.
+			$this->assertMatchesRegularExpression(
+				"/'permission_callback'\\s*=>\\s*__NAMESPACE__ \\. '\\\\\\\\can_read_sso_diagnostics',/",
+				$block,
+				"$name uses the shared permission gate (R15)"
 			);
+			$this->assertDoesNotMatchRegularExpression( '/__return_true/', $block, "$name is not open" );
+			$this->assertMatchesRegularExpression( "/'show_in_rest'\\s*=>\\s*true/", $block, "$name is exposed over REST" );
+
+			// Label of each ability: no mutating verb in it or in the id.
+			preg_match( "/'label'\\s*=>\\s*__\\(\\s*'([^']+)'/", $block, $label );
+			$this->assertNotEmpty( $label[1] ?? '', "$name has a label" );
+			foreach ( [ 'set', 'update', 'delete', 'enable', 'disable', 'force', 'sync', 'write', 'create', 'remove', 'rotate' ] as $verb ) {
+				$this->assertDoesNotMatchRegularExpression( '/\\b' . $verb . '/i', $name, "a mutating verb in the id $name (R15)" );
+				$this->assertDoesNotMatchRegularExpression( '/\\b' . $verb . '/i', $label[1] ?? '', "a mutating verb in the label of $name (R15)" );
+			}
 		}
+
+		// The preflight ability declares itself read-only to core, which then
+		// serves its run endpoint over GET only.
+		$this->assertMatchesRegularExpression(
+			"/'readonly'\\s*=>\\s*true,\\s*'destructive'\\s*=>\\s*false,/",
+			$blocks[1],
+			'vip-sso/preflight is annotated read-only and non-destructive'
+		);
+
+		// The shared gate is a capability check on a manage_* capability
+		// (site or network, per install mode), not open.
+		preg_match( '/function can_read_sso_diagnostics\\(\\) \\{(.*?)\\n\\}/s', $code, $gate );
+		$gate = $gate[1] ?? '';
+		$this->assertMatchesRegularExpression( '/current_user_can\\(/', $gate, 'the gate is a capability check' );
+		$this->assertStringContainsString( 'manage_network_options', $gate, 'network-mode installs gate on network admin' );
+		$this->assertStringContainsString( 'manage_options', $gate, 'single-site installs gate on site admin' );
 	}
 
 	/**
