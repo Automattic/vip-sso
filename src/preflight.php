@@ -584,8 +584,8 @@ function check_idp_endpoints( array $config ) {
  * @return array
  */
 function check_sp_endpoints( array $config ) {
-	// Resolve the SP root once: on a network subsite each sp_home_url() call
-	// switches to the main site and back.
+	// Resolve the SP root once: in network mode each sp_home_url() call is a
+	// get_home_url( main site ), which switches to the main site and back.
 	$base     = \WPVIP\SSO\Config\sp_home_url( '/' );
 	$acs      = (string) ( $config['sp']['assertionConsumerService']['url'] ?? '' );
 	$expected = $base . 'sso/verify/';

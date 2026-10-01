@@ -45,7 +45,6 @@ class ConfigTest extends TestCase {
 		$GLOBALS['__wp_site_options'] = [];
 		$GLOBALS['__wp_is_multisite'] = false;
 		$GLOBALS['__wp_filters']      = [];
-		$GLOBALS['__wp_current_blog'] = 1;
 	}
 
 	/** A throwaway self-signed SP keypair, PEM bodies without armour. */
@@ -263,9 +262,7 @@ class ConfigTest extends TestCase {
 	}
 	public function test_network_mode_advertises_the_main_site_as_sp(): void {
 		$this->configure_idp_env();
-		$GLOBALS['__wp_is_multisite']       = true;
-		$GLOBALS['__wp_current_blog']       = 2; // a network subsite
-		$GLOBALS['__wp_get_home_url_calls'] = [];
+		$GLOBALS['__wp_is_multisite'] = true;
 		add_filter( 'wpsimplesaml_network_activated', function () {
 			return true;
 		} );
@@ -274,23 +271,6 @@ class ConfigTest extends TestCase {
 
 		$this->assertSame( 'https://main.example.com/', $config['sp']['entityId'] );
 		$this->assertSame( 'https://main.example.com/sso/verify/', $config['sp']['assertionConsumerService']['url'] );
-		$this->assertSame( [ 1 ], array_values( array_unique( $GLOBALS['__wp_get_home_url_calls'] ) ), 'looked up on the main site only' );
-	}
-
-	public function test_network_mode_on_the_main_site_uses_its_own_home_url_without_switching(): void {
-		$this->configure_idp_env();
-		$GLOBALS['__wp_is_multisite']       = true;
-		$GLOBALS['__wp_current_blog']       = 1; // the main site
-		$GLOBALS['__wp_get_home_url_calls'] = [];
-		add_filter( 'wpsimplesaml_network_activated', function () {
-			return true;
-		} );
-
-		$config = finalize( [] );
-
-		$this->assertSame( home_url( '/' ), $config['sp']['entityId'] );
-		$this->assertSame( home_url( '/sso/verify/' ), $config['sp']['assertionConsumerService']['url'] );
-		$this->assertSame( [], $GLOBALS['__wp_get_home_url_calls'], 'core get_home_url( id ) switches even to the current site' );
 	}
 	public function test_idp_slo_url_from_env_enables_single_logout_and_is_advertised_in_metadata(): void {
 		$this->configure_idp_env();

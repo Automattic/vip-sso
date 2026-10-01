@@ -144,17 +144,19 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * Performance NFR as restated by SecUnit for QA-003-2. On network-mode
 	 * multisite, core's get_home_url( $id ) switches even to the current
 	 * site, VIP mu-plugins run a DESCRIBE on every switch_blog, and WP-CLI's
-	 * --url home_url filter nests a second switch inside each one. Preflight
-	 * no longer looks the main site up from the main site; what remains is
-	 * upstream building the config (Admin\get_config() and
-	 * get_config_from_db()) and deciding forced SSO (filter_forced_sso(),
-	 * two get_sso_settings() calls): four get_home_url() calls, the same
-	 * cost wp vip-sso status pays.
+	 * --url home_url filter nests a second switch inside each one.
+	 * Preflight resolves the SP root once and reads sso_sp_base from its
+	 * option. Config\sp_home_url() still looks the main site up from the
+	 * main site (REV-15: that function is out of this ticket's scope), and
+	 * upstream builds the config (Admin\get_config() and
+	 * get_config_from_db()) and decides forced SSO (filter_forced_sso(),
+	 * two get_sso_settings() calls), the same cost wp vip-sso status pays.
 	 *
 	 * Before the trim (QA r1, 2026-10-01): 43 queries, 36 switch_blog events.
 	 * MULTISITE_MAIN_* is derived from that trace (4 get_home_url calls x 4
 	 * events = 16; 43 - 20 DESCRIBEs = 23, plus 1 of slack), not yet
-	 * measured: QA sets it to the measured count on the first stack run.
+	 * measured, and it predates the REV-15 revert, which adds lookups back:
+	 * QA sets it to the measured count on the first stack run.
 	 */
 	const MULTISITE_MAIN_SWITCH_EVENTS = 16;
 	const MULTISITE_MAIN_QUERIES = 24;
