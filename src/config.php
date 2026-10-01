@@ -100,14 +100,16 @@ function is_local_path( $path ) {
 /**
  * Filter callback for `wpsimplesaml_idp_metadata_xml` (priority 10).
  *
- * Upstream builds config on two paths: the AuthnRequest goes through the
- * full `wpsimplesaml_config` chain (where finalize() falls back to env),
- * but response verification calls Admin\get_config() directly, which
- * parses IdP metadata XML unconditionally and throws on an empty string.
- * An env-only deployment therefore needs XML on this hook or every verify
- * fails after a successful redirect. The parsed result is immediately
- * replaced by idp_metadata() with the same env values, so this XML is a
- * parse-safe carrier, never the source of truth.
+ * Upstream's response verification validates with the instance() Auth
+ * object, built through the `wpsimplesaml_config` chain (where finalize()
+ * falls back to env), so harden() and finalize() govern sign-in. It also
+ * calls Admin\get_config() directly, only to refuse on a WP_Error and to
+ * take the Destination host from the sso_sp_base option. That direct call
+ * parses IdP metadata XML unconditionally and fails on an empty string, so
+ * an env-only deployment needs XML on this hook or every verify fails with
+ * invalid-config after a successful redirect. The parsed result is
+ * immediately replaced by idp_metadata() with the same env values, so this
+ * XML is a parse-safe carrier, never the source of truth.
  *
  * @param string $xml XML from earlier filters (upstream's paste box; empty
  *                     if unconfigured).
