@@ -108,7 +108,15 @@ test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () =
 		try {
 			await page.setExtraHTTPHeaders( dashboardEnv( { WPVIP_SSO_WANT_ASSERTIONS_SIGNED: 'false' } ) );
 			const verify = await signInUntilVerify( page, FORCED );
-			expect( await verify.text() ).not.toContain( NOT_SIGNED );
+			// Reconciled at verify r1: an accepted sign-in answers the ACS POST
+			// with a redirect, whose body Playwright cannot read. Check the
+			// redirect target instead; read the body only when there is one.
+			expect( verify.status(), 'ACS POST accepted' ).toBeLessThan( 400 );
+			if ( verify.status() >= 300 ) {
+				expect( verify.headers().location || '', 'redirects into wp-admin' ).toMatch( /\/wp-admin\// );
+			} else {
+				expect( await verify.text() ).not.toContain( NOT_SIGNED );
+			}
 
 			await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
 			await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
