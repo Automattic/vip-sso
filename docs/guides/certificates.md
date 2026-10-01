@@ -9,7 +9,7 @@ VIP SSO validates the **signature** on every Security Assertion Markup Language 
 ## Limitations
 
 - The SP private key is read only from a constant or the environment. It is never stored in the database or shown on the settings screen, in `wp vip-sso status`, or in the `vip-sso/status` ability.
-- The signature options on this page apply only while both the SP certificate and the SP private key are set.
+- `VIP_SAML_SIGN_REQUESTS`, `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED`, and `VIP_SAML_REQUIRE_AES_GCM` apply only while both the SP certificate and the SP private key are set. The two signature requirements, `VIP_SAML_WANT_ASSERTIONS_SIGNED` and `VIP_SAML_WANT_MESSAGES_SIGNED`, apply on every site.
 - The SAML library in VIP SSO does not check certificate expiry dates. An expired identity provider certificate keeps working until the identity provider signs with a different certificate.
 - Single logout supports the HTTP-Redirect binding, plus the SOAP binding for sign-out requests from the identity provider.
 
@@ -18,7 +18,7 @@ VIP SSO validates the **signature** on every Security Assertion Markup Language 
 Without an SP certificate and key:
 
 - Sign-in requests to the identity provider are not signed.
-- Every sign-in response must be signed by the identity provider, on the response or on the assertion. Unsigned responses are rejected.
+- The identity provider must sign the assertion itself. A response signed only at the response level is rejected. To allow it, see `VIP_SAML_WANT_ASSERTIONS_SIGNED` under [Signature policy options](#signature-policy-options).
 - Encrypted assertions cannot be decrypted.
 
 VIP SSO always runs the SAML library in strict mode, which also rejects responses sent to the wrong address, for a different service provider, or outside their validity time.
@@ -44,15 +44,17 @@ In a browser, the `/sso/metadata/` path shows the SP metadata with the certifica
 
 ## Signature policy options
 
-These constants apply only while `VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY` are both set.
+| Constant | Default | Needs SP certificate and key | Effect |
+|---|---|---|---|
+| `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `true` | No | Require the identity provider to sign the assertion itself. |
+| `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | No | Require the identity provider to sign the whole response message. |
+| `VIP_SAML_SIGN_REQUESTS` | `true` | Yes | Sign sign-in requests, single logout requests, and single logout responses sent to the identity provider. |
+| `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `false` | Yes | Reject assertions that are not encrypted to the SP certificate. |
+| `VIP_SAML_REQUIRE_AES_GCM` | `false` | Yes | Refuse encrypted assertions unless the content is encrypted with AES-GCM. |
 
-| Constant | Default | Effect |
-|---|---|---|
-| `VIP_SAML_SIGN_REQUESTS` | `true` | Sign sign-in requests, single logout requests, and single logout responses sent to the identity provider. |
-| `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `true` | Require the assertion itself to be signed. |
-| `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | Require the whole response message to be signed. |
-| `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `false` | Reject assertions that are not encrypted to the SP certificate. |
-| `VIP_SAML_REQUIRE_AES_GCM` | `false` | Refuse encrypted assertions unless the content is encrypted with AES-GCM. |
+The two signature requirements check the identity provider's signature against the identity provider's certificate, so they don't need an SP certificate or key. Every site requires a signed assertion by default, and the SP metadata at `/sso/metadata/` advertises `WantAssertionsSigned="true"`.
+
+Leave `VIP_SAML_WANT_ASSERTIONS_SIGNED` on. The assertion carries the user's identity and groups, and its own signature means those claims are covered by the identity provider no matter how the rest of the response is built. If the identity provider can sign only the response, ask its administrator to turn on assertion signing first: Okta, Microsoft Entra ID, AD FS, Keycloak, and OneLogin can all sign the assertion. As a last resort, set `VIP_SAML_WANT_ASSERTIONS_SIGNED` to `false` in `vip-config.php`, or set the `WPVIP_SSO_WANT_ASSERTIONS_SIGNED` environment variable to `false` on VIP. There is no settings screen field for it. Only `false`, `0`, `no`, or `off` turns it off. Any other value, a typo for example, keeps the requirement on and writes a `config_value_ignored` event naming the setting to the audit log.
 
 Encrypted assertions are decrypted automatically whenever the SP private key is set. `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` only makes encryption mandatory.
 

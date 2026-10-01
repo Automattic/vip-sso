@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade note: every site now requires the identity provider to sign the assertion.** Until now, `wantAssertionsSigned` was on only for sites with an SP certificate and key (`VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY`). Most sites have neither, so they accepted a response whose assertion was unsigned as long as the response itself was signed. **Who is affected:** a site with no SP certificate and key whose identity provider signs only the response. After this update, every sign-in there fails with `"invalid_response" ("The Assertion of the Response is not signed and the SP requires it")`. The fix is on the identity provider: turn on assertion signing for the site's SAML application. The one-line override, for when that can't happen right away, is `define( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', false );` in `vip-config.php`, or the `WPVIP_SSO_WANT_ASSERTIONS_SIGNED=false` environment variable on VIP. Sites with an SP certificate and key already required signed assertions and see no change.
+
+**Security (`src/config.php`)**
+
+- **Signed assertions are required with or without an SP keypair.** `Config\harden()` now sets `wantAssertionsSigned` (default `true`) and `wantMessagesSigned` (default `false`) on every site. Both only check the identity provider's signature against its certificate, so neither ever needed the SP keypair. Request signing (`VIP_SAML_SIGN_REQUESTS`) and `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` still apply only with the keypair. php-saml in strict mode already refused a response with no signature at all, so this closes a defense-in-depth gap rather than an open door: the claims WordPress acts on are now always covered by the identity provider's own signature on the assertion. The SP metadata at `/sso/metadata/` now advertises `WantAssertionsSigned="true"` on every site.
+- **`VIP_SAML_WANT_ASSERTIONS_SIGNED` and `VIP_SAML_WANT_MESSAGES_SIGNED` are no longer ignored without a keypair.** Before, setting either on a keypair-less site did nothing, with no warning.
+- **Only an explicit false turns assertion signing off.** `false`, `0`, `no`, `off` (any case) or boolean `false`, from any layer (`VIP_SSO_CONFIG['want_assertions_signed']`, the constant, the `WPVIP_SSO_` environment variable, or the `VIP_SAML_` server variable). Any other value, a typo such as `flase` for example, keeps the requirement on and writes one `config_value_ignored` audit line per request naming the setting (never its value). Other boolean settings keep their existing parsing.
+
+There is deliberately no settings screen field for this setting: turning off a signature requirement takes a deploy or an environment variable change, like the kill switch.
+
+**Docs:** `docs/guides/certificates.md` (signature policy no longer depends on the keypair, how to turn it off and why not to), `docs/guides/configuration-reference.md`, `docs/guides/configure-identity-provider.md`, and a new entry in `docs/guides/troubleshoot-sign-in.md` for the unsigned-assertion error.
+
 ## 0.4.2 - 2026-09-28
 
 A security release. It closes xmlseclibs 3.1's RSA-1.5 decryption oracle on encrypted assertions, and the related oracles two independent adversarial reviews found around it, and adds an opt-in AES-GCM requirement. **Sites that accept encrypted assertions, or that run cross-site delegation, should update.**

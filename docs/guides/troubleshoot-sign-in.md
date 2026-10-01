@@ -35,10 +35,19 @@ The site rejected the response from the identity provider. The text in quotation
 - The identity provider signed the response with a certificate the site does not trust, for example after the identity provider changed its certificate.
 - The response was sent to the wrong address, or for a different application.
 - The response has expired or is not valid yet. The message then includes `Check system clock.`
+- The identity provider did not sign the assertion. The message then includes `The Assertion of the Response is not signed and the SP requires it`. See the next section.
 
 ![A WordPress error page saying the authentication response could not be parsed, with the reason Signature validation failed in quotation marks.](images/troubleshoot-sign-in-3-could-not-parse.png)
 
 *Example screenshot of the error page shown when the site rejects a response, here because the signature did not match the trusted certificate.*
+
+### Error: Could not parse the authentication response ... "The Assertion of the Response is not signed and the SP requires it"
+
+The full message is `Error: Could not parse the authentication response, please forward this error to your administrator: "invalid_response" ("The Assertion of the Response is not signed and the SP requires it")`. The identity provider signed the response but not the assertion inside it, and the site requires a signed assertion. This usually appears for every user, right after the site is updated to a version of VIP SSO that requires signed assertions on every site, or after the identity provider's SAML application is changed.
+
+The identity provider administrator fixes it by turning on assertion signing in the SAML application for the site, for example **Sign assertions** in Keycloak or **Sign SAML assertion** (or **Sign SAML response and assertion**) in Microsoft Entra ID. The site administrator can read more in [Signature policy options](certificates.md#signature-policy-options).
+
+When the identity provider encrypts assertions, this refusal shows the general message "The sign-in response could not be accepted." instead, and the reason is written to the audit log.
 
 ### Error: Authentication wasn't completed successfully.
 

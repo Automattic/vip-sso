@@ -11,7 +11,7 @@ Configuring the **identity provider (IdP)** connects a site that uses VIP SSO to
 ## Limitations
 
 - Each environment has its own settings. Configuring SSO on the develop environment does not configure it on the production environment.
-- The identity provider must sign its responses. The site rejects a response in which neither the response nor the assertion is signed.
+- The identity provider must sign the assertion. The site rejects a response in which only the response, or nothing, is signed. Read more in [Signature policy options](certificates.md#signature-policy-options).
 - The site supports the HTTP-POST binding for sign-in responses and the HTTP-Redirect binding for sign-in requests and single logout. Single logout requests from the identity provider can also use the SOAP binding.
 
 ## Access
