@@ -8,8 +8,8 @@ const { sh } = require( './helpers' );
  * PA-vip-sso-009 acceptance (PresAux QA): `wp vip-sso preflight` on the real
  * WP-CLI runner survives a bad vip_simple_saml_settings value (exit 1, not
  * 255; one JSON object on stdout; nothing on stderr but WP-CLI's own
- * "Error: Not ready" line in table mode) and never prints the two residual
- * userinfo password shapes.
+ * "Error: Not ready" line in table mode) and never prints a password or a
+ * host from a URL value that holds an @ (SecUnit "009 redaction FINAL").
  *
  * Written from the ticket's Expected Output, not the implementation. The
  * bad value is injected with `wp --require=<file>` whose file calls
@@ -106,21 +106,28 @@ test.describe( 'PA-009 preflight robustness on the real runner', () => {
 		}
 	} );
 
+	// SecUnit "009 redaction FINAL": an @ anywhere prints only the http(s)://
+	// scheme (when the value starts with one) plus [redacted], never a host.
 	const shapes = {
-		'scheme-less with /': [ 'admin:se/cret@idp.example.com/sso', 'se/cret' ],
-		'scheme-less with #': [ 'admin:se#cret@idp.example.com', 'se#cret' ],
-		'five-digit password': [ 'https://u:12345/x@idp.example.com/', ':12345' ],
+		'scheme-less with /': [ 'admin:se/cret@idp.example.com/sso', 'se/cret', '[redacted]' ],
+		'scheme-less with #': [ 'admin:se#cret@idp.example.com', 'se#cret', '[redacted]' ],
+		'five-digit password': [ 'https://u:12345/x@idp.example.com/', ':12345', 'https://[redacted]' ],
+		'@ in the query': [ 'https://idp.example.com/sso?login_hint=me@example.com', 'me@example.com', 'https://[redacted]' ],
 	};
-	for ( const [ name, [ url, password ] ] of Object.entries( shapes ) ) {
-		test( `EO6: ${ name } password is absent from JSON and table`, () => {
+	for ( const [ name, [ url, secret, shown ] ] of Object.entries( shapes ) ) {
+		test( `EO6: ${ name } prints only the ruled redaction in JSON and table`, () => {
 			const file = requireFile( `pa009-redact-${ name.replace( /\W+/g, '-' ) }`, "['idp']['singleLogoutService']['url']", JSON.stringify( url ).replace( /"/g, "'" ) );
 
 			try {
 				const json = wpSplit( SERVICE, `--require=${ file } vip-sso preflight --format=json` );
 				const table = wpSplit( SERVICE, `--require=${ file } vip-sso preflight` );
+				const report = JSON.parse( json.stdout.trim() );
 
-				expect( json.stdout + json.stderr, 'JSON' ).not.toContain( password );
-				expect( table.stdout + table.stderr, 'table' ).not.toContain( password );
+				expect( json.stdout + json.stderr, 'JSON' ).not.toContain( secret );
+				expect( table.stdout + table.stderr, 'table' ).not.toContain( secret );
+				expect( json.stdout + json.stderr, 'no host from an @-bearing value (JSON)' ).not.toContain( 'idp.example.com' );
+				expect( table.stdout + table.stderr, 'no host from an @-bearing value (table)' ).not.toContain( 'idp.example.com' );
+				expect( byId( report, 'idp_endpoints' ).detail.slo_url ).toBe( shown );
 			} finally {
 				removeFile( file );
 			}
