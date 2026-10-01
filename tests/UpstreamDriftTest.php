@@ -720,6 +720,68 @@ OUT;
 		$this->assertSame( [ 'newer onelogin/php-saml 5.0.0 is not installable on our PHP floor 8.2.24 (it states no PHP requirement, so check its other requirements); probed 4.3.2, the newest installable, instead' ], $r['warnings'] );
 	}
 
+	// QA-1: name the PHP requirement as the cause only when it excludes the floor.
+	public function test_satisfied_php_requirement_is_not_blamed(): void {
+		$r = D\evaluate_platform( '5.0.0', '4.3.2', '>=7.3', '8.2.24', [] );
+		$this->assertSame( [ 'newer onelogin/php-saml 5.0.0 is not installable on our PHP floor 8.2.24 (its PHP requirement >=7.3 is met, so check its other requirements); probed 4.3.2, the newest installable, instead' ], $r['warnings'] );
+		$this->assertSame( 'warn', $r['rows'][0][1] );
+	}
+
+	public function test_satisfied_php_requirement_end_to_end_with_fake_runner(): void {
+		$calls   = [];
+		$answers = self::answers(
+			[ '5.0.0', '4.3.2', '3.8.2' ],
+			[ 'show -a onelogin/php-saml 5.0.0 --format=json' => [ 0, self::show_version_json( '5.0.0', '>=7.3' ), '' ] ]
+		);
+		$r = D\check_php_saml( '/tmp/w', self::LOCK, self::NO_ACK, '8.2.24', $this->fake_runner( $answers, $calls ) );
+		$this->assertSame( [], $r['errors'] );
+		$this->assertCount( 1, $r['warnings'] );
+		$this->assertStringNotContainsString( 'above our PHP floor', $r['warnings'][0] );
+		$this->assertStringContainsString( 'is not installable on our PHP floor 8.2.24', $r['warnings'][0] );
+		$this->assertCount( 6, $calls, 'the semver check adds no Composer call' );
+	}
+
+	/** @dataProvider floor_constraints */
+	public function test_php_floor_excluded_uses_composer_semver( ?string $constraint, ?bool $expected ): void {
+		$this->assertSame( $expected, D\php_floor_excluded( $constraint, '8.2.24' ) );
+	}
+
+	public static function floor_constraints(): array {
+		return [
+			'above'             => [ '>=8.3', true ],
+			'caret above'       => [ '^8.3', true ],
+			'tilde patch above' => [ '~8.2.25', true ],
+			'met'               => [ '>=7.3', false ],
+			'or met'            => [ '^7.3 || ^8.0', false ],
+			'range met'         => [ '>=8.2 <8.4', false ],
+			'comma range met'   => [ '>=8.1,<8.3', false ],
+			'upper bound below' => [ '<8.2', true ],
+			'none stated'       => [ null, null ],
+			'unparseable'       => [ 'not a constraint !!', null ],
+		];
+	}
+
+	public function test_unknown_php_verdict_asserts_no_cause(): void {
+		$r = D\evaluate_platform( '5.0.0', '4.3.2', 'not a constraint !!', '8.2.24', [] );
+		$this->assertSame( [ 'newer onelogin/php-saml 5.0.0 is not installable on our PHP floor 8.2.24 (it states PHP not a constraint !!; check its requirements); probed 4.3.2, the newest installable, instead' ], $r['warnings'] );
+	}
+
+	public function test_composer_phar_lookup_rejects_a_composer_that_is_not_a_phar(): void {
+		$dir  = sys_get_temp_dir() . '/vip-sso-drift-path-' . bin2hex( random_bytes( 4 ) );
+		$path = getenv( 'PATH' );
+		mkdir( $dir );
+		file_put_contents( $dir . '/composer', "#!/bin/sh\necho not composer\n" );
+		chmod( $dir . '/composer', 0700 );
+		try {
+			putenv( 'PATH=' . $dir . ':/usr/bin:/bin' );
+			$this->assertNull( D\composer_phar_semver_dir() );
+		} finally {
+			putenv( 'PATH=' . $path );
+			unlink( $dir . '/composer' );
+			rmdir( $dir );
+		}
+	}
+
 	public function test_no_newer_release_means_no_platform_row(): void {
 		$this->assertSame( [ 'rows' => [], 'warnings' => [], 'errors' => [] ], D\evaluate_platform( '4.3.2', 'v4.3.2', '>=7.3', '8.2.24', [] ) );
 	}

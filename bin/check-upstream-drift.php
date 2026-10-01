@@ -471,7 +471,9 @@ function evaluate_php_saml( string $l_version, string $n_version, array $probes,
  * Reports a php-saml release newer than the newest one installable on our
  * PHP floor. It cannot be probed for xmlseclibs ^4 until the floor rises, so
  * it is a warning the maintainer acknowledges once (php_saml_platform_ack),
- * not a failed check. No row at all when nothing newer exists.
+ * not a failed check. No row at all when nothing newer exists. The message
+ * names the PHP requirement as the cause only when Composer's own semver
+ * proves the floor falls outside it; otherwise it asserts no cause.
  *
  * @param string  $newest       Newest stable php-saml overall.
  * @param string  $installable  Newest installable on $platform_php (probe N).
@@ -486,9 +488,16 @@ function evaluate_platform( string $newest, string $installable, ?string $requir
 	if ( version_compare( $newest, $installable, '<=' ) ) {
 		return $out;
 	}
-	$why     = null !== $requires_php
-		? 'requires PHP ' . $requires_php . ', above our PHP floor ' . $platform_php
-		: 'is not installable on our PHP floor ' . $platform_php . ' (it states no PHP requirement, so check its other requirements)';
+	$excluded = php_floor_excluded( $requires_php, $platform_php );
+	if ( true === $excluded ) {
+		$why = 'requires PHP ' . $requires_php . ', above our PHP floor ' . $platform_php;
+	} elseif ( false === $excluded ) {
+		$why = 'is not installable on our PHP floor ' . $platform_php . ' (its PHP requirement ' . $requires_php . ' is met, so check its other requirements)';
+	} elseif ( null !== $requires_php ) {
+		$why = 'is not installable on our PHP floor ' . $platform_php . ' (it states PHP ' . $requires_php . '; check its requirements)';
+	} else {
+		$why = 'is not installable on our PHP floor ' . $platform_php . ' (it states no PHP requirement, so check its other requirements)';
+	}
 	$message = 'newer ' . PHP_SAML . ' ' . $newest . ' ' . $why . '; probed ' . $installable . ', the newest installable, instead';
 	if ( in_array( $newest, $acks, true ) ) {
 		$out['rows'][] = [ ROW_PHP_PLATFORM, 'acknowledged', $message ];
@@ -497,6 +506,78 @@ function evaluate_platform( string $newest, string $installable, ?string $requir
 		$out['rows'][]     = [ ROW_PHP_PLATFORM, 'warn', $message ];
 	}
 	return $out;
+}
+
+/**
+ * Whether $platform_php falls outside a release's php constraint, judged by
+ * Composer's own semver matching (composer/semver). True: the floor is
+ * excluded, so the PHP requirement blocks the release. False: the floor
+ * satisfies it, so something else does. Null: no constraint, no semver
+ * library, or a constraint it cannot parse; callers then assert no cause.
+ */
+function php_floor_excluded( ?string $constraint, string $platform_php ): ?bool {
+	if ( null === $constraint || ! load_composer_semver() ) {
+		return null;
+	}
+	try {
+		return ! \Composer\Semver\Semver::satisfies( $platform_php, $constraint );
+	} catch ( \Throwable $e ) {
+		return null;
+	}
+}
+
+/**
+ * Makes Composer\Semver available without loading this repo's autoloader
+ * (which would pull in the plugin's WordPress files). Sources, in order:
+ * already loaded (PHPUnit), this repo's vendor/ (require-dev, local runs),
+ * then the Composer phar on PATH, the same binary the probes run (CI, where
+ * the workflow does no composer install).
+ */
+function load_composer_semver(): bool {
+	static $loaded = null;
+	if ( null !== $loaded ) {
+		return $loaded;
+	}
+	if ( class_exists( \Composer\Semver\Semver::class, false ) ) {
+		return $loaded = true;
+	}
+	$src = dirname( __DIR__ ) . '/vendor/composer/semver/src';
+	if ( ! is_file( $src . '/Semver.php' ) ) {
+		$src = composer_phar_semver_dir();
+	}
+	if ( null === $src ) {
+		return $loaded = false;
+	}
+	spl_autoload_register(
+		static function ( string $class ) use ( $src ): void {
+			$prefix = 'Composer\\Semver\\';
+			if ( str_starts_with( $class, $prefix ) ) {
+				$file = $src . '/' . str_replace( '\\', '/', substr( $class, strlen( $prefix ) ) ) . '.php';
+				if ( is_file( $file ) ) {
+					require $file;
+				}
+			}
+		}
+	);
+	return $loaded = class_exists( \Composer\Semver\Semver::class );
+}
+
+/** composer/semver inside the Composer phar found on PATH, or null. */
+function composer_phar_semver_dir(): ?string {
+	foreach ( explode( PATH_SEPARATOR, (string) getenv( 'PATH' ) ) as $dir ) {
+		$bin = realpath( rtrim( $dir, '/' ) . '/composer' );
+		if ( false === $bin || ! is_file( $bin ) ) {
+			continue;
+		}
+		try {
+			\Phar::loadPhar( $bin );
+		} catch ( \Throwable $e ) {
+			return null;
+		}
+		$src = 'phar://composer.phar/vendor/composer/semver/src';
+		return is_file( $src . '/Semver.php' ) ? $src : null;
+	}
+	return null;
 }
 
 /** Concatenates check results (rows, warnings, errors) in order. */
