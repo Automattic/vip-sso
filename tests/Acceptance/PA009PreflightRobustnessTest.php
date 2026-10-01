@@ -18,7 +18,13 @@
  * break it. To recapture on the base commit only:
  * PA009_WRITE_GOLDEN=1 vendor/bin/phpunit --filter golden tests/Acceptance/PA009PreflightRobustnessTest.php
  *
- * Traceability: vault Projects/vip-sso/reports/qa-plan-followups.md.
+ * Updated in verify round 1 to SecUnit's "009 redaction FINAL" ruling
+ * (vault Projects/vip-sso/README.md): an @ anywhere prints only an
+ * http(s):// scheme plus [redacted]; otherwise ?[redacted] / #[redacted];
+ * table output shows invisible characters as <U+XXXX>; new guard wording.
+ *
+ * Traceability: vault Projects/vip-sso/reports/qa-plan-followups.md and
+ * reports/qa-PA-vip-sso-009-r1-update.md.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -37,7 +43,11 @@ class PA009SentinelException extends \RuntimeException {}
 class PA009PreflightRobustnessTest extends TestCase {
 
 	private const NOT_TEXT_SUFFIX = ' in the final SAML settings is not a text value, usually set by a vip_simple_saml_settings filter.';
-	private const GUARD_MESSAGE   = 'This check could not run: the SSO settings hold a value of an unexpected type. Review custom vip_simple_saml_settings and wpsimplesaml_config filter code.';
+	// Wording per SecUnit's "009 redaction FINAL" ruling, taken from feat/PA-vip-sso-009 e7508db src/preflight.php.
+	private const GUARD_MESSAGE    = 'This check could not run: it stopped with an error. The usual cause is a custom vip_simple_saml_settings, wpsimplesaml_config, or other SSO filter that sets a value of an unexpected type or throws; review that code. If there is none, report this to VIP Support.';
+	private const INTERNAL_MESSAGE = 'This check could not run because of an internal error in VIP SSO, not because of the site\'s settings. Report this to VIP Support.';
+	/** Everything an @-bearing value may print: an optional http(s):// scheme, then [redacted], nothing else. */
+	private const AT_SHAPE = '~^(?:https?://)?\[redacted\]$~i';
 	private const SECRET_SENTINEL = 'pa009-exception-message-sentinel';
 	private const GOLDEN          = __DIR__ . '/fixtures/pa009-golden-reports.json';
 	private const GOLDEN_CERT     = __DIR__ . '/fixtures/pa009-golden-idp-cert.pem';
@@ -199,6 +209,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 		foreach ( $report['checks'] as $check ) {
 			if ( 'sp_endpoints' !== $check['id'] ) {
 				$this->assertNotSame( self::GUARD_MESSAGE, $check['message'], "{$check['id']} reports normally" );
+				$this->assertNotSame( self::INTERNAL_MESSAGE, $check['message'], "{$check['id']} reports normally" );
 			}
 		}
 	}
@@ -313,12 +324,13 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$force  = $this->check( $report, 'force_sso' );
 
 		$this->assertSame( 'fail', $force['status'] );
-		$this->assertSame( self::GUARD_MESSAGE, $force['message'] );
+		$this->assertSame( self::GUARD_MESSAGE, $force['message'], 'a throw from site filter code is not reported as an internal VIP SSO error' );
+		$this->assertStringContainsString( 'This check could not run', $force['message'], 'the documented prefix' );
 		$this->assertSame( $class, $force['detail']['error_class'] ?? null, 'detail.error_class is the class name' );
 		$this->assertStringNotContainsString( self::SECRET_SENTINEL, self::out( $report ), 'the exception message is never printed (JSON or table)' );
 
 		foreach ( [ 'kill_switch', 'config', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'role_map', 'vip_support', 'two_factor', 'name_id_index' ] as $id ) {
-			$this->assertNotSame( self::GUARD_MESSAGE, $this->check( $report, $id )['message'], "{$id} still ran" );
+			$this->assertStringNotContainsString( 'This check could not run', $this->check( $report, $id )['message'], "{$id} still ran" );
 		}
 		$this->assertSame( 'pass', $this->check( $report, 'config' )['status'], 'checks after a throwing one keep their real result' );
 	}
@@ -394,7 +406,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 	// Expected Output 5: bidi and zero-width characters
 	// ------------------------------------------------------------------
 
-	public function test_eo5_bidi_and_zero_width_characters_are_stripped_from_table_rows_and_kept_in_json(): void {
+	public function test_eo5_bidi_and_zero_width_characters_are_escaped_in_table_rows_and_kept_in_json(): void {
 		$this->configure_idp_env();
 		$group = "Ops\u{202E}nimdA\u{200B}x\u{FEFF}y\u{2066}z\u{2028}w";
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ $group => 'administrator' ] ) );
@@ -403,32 +415,42 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$role   = $this->check( $report, 'role_map' );
 		$this->assertStringContainsString( $group, $role['message'], 'the report data is unchanged (precondition: the group is in the message)' );
 		$this->assertStringContainsString( '\u202e', json_encode( $report ), 'JSON carries it escaped' );
+		$this->assertStringNotContainsString( '<U+202E>', json_encode( $report, JSON_UNESCAPED_UNICODE ), 'JSON keeps the exact text, not the table escape' );
 
-		foreach ( table_rows( $report ) as $row ) {
-			foreach ( $row as $cell ) {
-				foreach ( [ "\u{202E}", "\u{200B}", "\u{FEFF}", "\u{2066}", "\u{2028}" ] as $char ) {
-					$this->assertStringNotContainsString( $char, $cell, sprintf( 'U+%04X stripped from table rows', mb_ord( $char ) ) );
-				}
-			}
+		$cells = implode( "\n", array_merge( ...array_map( 'array_values', table_rows( $report ) ) ) );
+		foreach ( [ "\u{202E}", "\u{200B}", "\u{FEFF}", "\u{2066}", "\u{2028}" ] as $char ) {
+			$this->assertStringNotContainsString( $char, $cells, sprintf( 'raw U+%04X never reaches table rows', mb_ord( $char ) ) );
 		}
+		$this->assertStringContainsString( 'Ops<U+202E>nimdA<U+200B>x<U+FEFF>y<U+2066>z<U+2028>w', $cells, 'every invisible character is shown as a visible <U+XXXX> escape, in place' );
 	}
 
 	/** @dataProvider provide_format_characters */
-	public function test_ac4_terminal_safe_removes_every_format_character( string $char ): void {
-		$this->assertSame( 'ab', terminal_safe( 'a' . $char . 'b' ), sprintf( 'U+%04X removed', mb_ord( $char ) ) );
+	public function test_ac4_terminal_safe_escapes_every_format_character( string $char ): void {
+		$escape = sprintf( '<U+%04X>', mb_ord( $char, 'UTF-8' ) );
+		$this->assertSame( 'a' . $escape . 'b', terminal_safe( 'a' . $char . 'b' ), "{$escape} shown, not removed" );
 	}
 
 	public static function provide_format_characters(): array {
 		$cases = [];
-		foreach ( array_merge( range( 0x202A, 0x202E ), range( 0x2066, 0x2069 ), range( 0x200B, 0x200F ), [ 0xFEFF, 0x061C, 0x00AD, 0x2060 ] ) as $cp ) {
+		// Ruled set: \p{Cf} (bidi, zero-width, BOM, ALM, soft hyphen, word joiner, a tag
+		// character outside the BMP), plus the Hangul fillers and CGJ named in wp-cli.md.
+		foreach ( array_merge( range( 0x202A, 0x202E ), range( 0x2066, 0x2069 ), range( 0x200B, 0x200F ), [ 0xFEFF, 0x061C, 0x00AD, 0x2060, 0xE0001, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x034F ] ) as $cp ) {
 			$cases[ sprintf( 'U+%04X', $cp ) ] = [ mb_chr( $cp, 'UTF-8' ) ];
 		}
 		return $cases;
 	}
 
-	public function test_ac4_line_and_paragraph_separators_become_spaces(): void {
-		$this->assertSame( 'a b c', terminal_safe( "a\u{2028}b\u{2029}c" ) );
+	public function test_ac4_line_and_paragraph_separators_are_escaped(): void {
+		$this->assertSame( 'a<U+2028>b<U+2029>c', terminal_safe( "a\u{2028}b\u{2029}c" ) );
 		$this->assertSame( 'a b c d', terminal_safe( "a\nb\tc\r\nd" ), 'other line breaks still become spaces' );
+	}
+
+	public function test_ac4_escapes_are_one_per_character_and_ordinary_text_is_not_escaped(): void {
+		$this->assertSame( '<U+200B><U+200B>', terminal_safe( "\u{200B}\u{200B}" ), 'two hidden characters, two escapes' );
+		$this->assertSame( '<U+200B>', terminal_safe( "\u{200B}" ), 'an all-invisible value is not empty' );
+		$this->assertSame( '', terminal_safe( '' ) );
+		$this->assertSame( 'U+200B <b>', terminal_safe( 'U+200B <b>' ), 'look-alike ASCII passes through unchanged' );
+		$this->assertSame( "\u{1F468}<U+200D>\u{1F469}", terminal_safe( "\u{1F468}\u{200D}\u{1F469}" ), 'a ZWJ inside an emoji sequence is shown, emoji kept' );
 	}
 
 	public function test_ac4_ordinary_unicode_and_c0_c1_handling_are_unchanged(): void {
@@ -447,12 +469,14 @@ class PA009PreflightRobustnessTest extends TestCase {
 	// ------------------------------------------------------------------
 
 	/** @dataProvider provide_eo6_shapes */
-	public function test_eo6_redact_userinfo_removes_the_password( string $url, string $password ): void {
+	public function test_eo6_redact_userinfo_removes_the_password_and_prints_no_host( string $url, string $password ): void {
 		$out = redact_userinfo( $url );
 
 		$this->assertStringNotContainsString( $password, $out );
-		$this->assertStringContainsString( '[redacted]@', $out );
-		$this->assertStringContainsString( 'idp.example.com', $out, 'the host stays visible' );
+		$this->assertStringNotContainsString( 'idp.example.com', $out, 'no host is printed when the value holds an @' );
+		$this->assertStringNotContainsString( 'admin', $out, 'nor the user name' );
+		$this->assertMatchesRegularExpression( self::AT_SHAPE, $out, 'only an http(s):// scheme and [redacted]' );
+		$this->assertSame( 0 === strpos( $url, 'https://' ) ? 'https://[redacted]' : '[redacted]', $out );
 	}
 
 	public static function provide_eo6_shapes(): array {
@@ -474,52 +498,103 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$report = $this->run_ok();
 
 		$this->assertStringNotContainsString( $password, self::out( $report ), 'not in JSON, not in the table' );
+		$this->assertStringNotContainsString( 'idp.example.com', self::out( $report ), 'no host read from an @-bearing value, JSON or table' );
+		$this->assertSame(
+			0 === strpos( $url, 'https://' ) ? 'https://[redacted]' : '[redacted]',
+			$this->check( $report, 'idp_endpoints' )['detail']['slo_url'] ?? null,
+			'detail.slo_url is the ruled redaction'
+		);
 	}
 
-	/** @dataProvider provide_eo7_controls */
-	public function test_eo7_controls_are_unchanged( string $in, string $out ): void {
+	/** @dataProvider provide_eo7_ruled_redaction */
+	public function test_eo7_redaction_follows_the_final_ruling( string $in, string $out ): void {
 		$this->assertSame( $out, redact_userinfo( $in ) );
 	}
 
-	/** Every case of PreflightTest::provide_redaction_shapes() at 7e05ba2 (frozen copy), plus the two EO7 controls. */
-	public static function provide_eo7_controls(): array {
+	/**
+	 * Every value holding an @ prints at most an http(s):// scheme and
+	 * [redacted]; every value without one never gains or loses an @ and never
+	 * shows text after a ? or #.
+	 *
+	 * @dataProvider provide_eo7_ruled_redaction
+	 */
+	public function test_eo7_ruled_redaction_invariants( string $in ): void {
+		$out = redact_userinfo( $in );
+
+		if ( false !== strpos( $in, '@' ) ) {
+			$this->assertMatchesRegularExpression( self::AT_SHAPE, $out, $in );
+			return;
+		}
+
+		$this->assertStringNotContainsString( '@', $out );
+		$this->assertDoesNotMatchRegularExpression( '~[?#](?!\[redacted\])~', $out, 'nothing after ? or # is shown' );
+	}
+
+	/**
+	 * SecUnit "009 redaction FINAL": any @ anywhere prints only http:// or
+	 * https:// (when the value starts with one) followed by [redacted];
+	 * otherwise a query or fragment becomes ?[redacted] / #[redacted]; no
+	 * port or dot heuristics. Inputs are the frozen 7e05ba2 shapes and the
+	 * EO7 controls, re-expected under the ruling, plus no-@ query and
+	 * fragment cases.
+	 */
+	public static function provide_eo7_ruled_redaction(): array {
 		return [
-			'plain'                     => [ 'https://u:p@h/', 'https://[redacted]@h/' ],
-			'upper scheme'              => [ 'HTTPS://u:p@h/', 'HTTPS://[redacted]@h/' ],
-			'multi @'                   => [ 'https://a@b@h/', 'https://[redacted]@h/' ],
-			'leading space'             => [ '  https://u:p@h/', '  https://[redacted]@h/' ],
-			'scheme-relative'           => [ '//u:p@h/', '//[redacted]@h/' ],
-			'backslashes'               => [ 'https:\\\\u:p@h/', 'https:\\\\[redacted]@h/' ],
-			'single slash'              => [ 'https:/u:p@h/', 'https:/[redacted]@h/' ],
-			'no slashes'                => [ 'https:u:p@h/', 'https:[redacted]@h/' ],
-			'nbsp prefix'               => [ "\xC2\xA0https://u:p@h/", "\xC2\xA0https://[redacted]@h/" ],
-			'bom prefix'                => [ "\xEF\xBB\xBFhttps://u:p@h/", "\xEF\xBB\xBFhttps://[redacted]@h/" ],
-			'zwsp prefix'               => [ "\xE2\x80\x8Bhttps://u:p@h/", "\xE2\x80\x8Bhttps://[redacted]@h/" ],
-			'invalid utf-8'             => [ "\xC3https://u:p@h/", "\xC3https://[redacted]@h/" ],
-			'quote prefix'              => [ '"https://u:p@h/', '"https://[redacted]@h/' ],
-			'angle brackets'            => [ '<https://u:p@h/>', '<https://[redacted]@h/>' ],
-			'space in slashes'          => [ 'https: //u:p@h/', 'https: //[redacted]@h/' ],
-			'pw #'                      => [ 'https://u:se#cret@h/', 'https://[redacted]@h/' ],
-			'pw /'                      => [ 'https://u:se/cret@h/', 'https://[redacted]@h/' ],
-			'pw ?'                      => [ 'https://u:se?cret@h/', 'https://[redacted]@h/' ],
-			'pw \\'                     => [ 'https://u:se\\cret@h/', 'https://[redacted]@h/' ],
-			'pw @ and #'                => [ 'https://u:s@e#cret@h/', 'https://[redacted]@h/' ],
-			'pw 6 digits /'             => [ 'https://u:123456/x@h/', 'https://[redacted]@h/' ],
-			'pw, path @, over-redacted' => [ 'https://u:p@h/p@x', 'https://[redacted]@x' ],
-			'pw # then path @'          => [ 'https://u:p#q@h/p@x', 'https://[redacted]@x' ],
-			'path @'                    => [ '/srv/a@b/idp.xml', '/srv/a@b/idp.xml' ],
-			'relative path @'           => [ 'srv/a@b/idp.xml', 'srv/a@b/idp.xml' ],
-			'windows path @'            => [ 'C:\\srv\\a@b\\idp.xml', 'C:\\srv\\a@b\\idp.xml' ],
-			'port, path @'              => [ 'https://h:8443/p@x', 'https://h:8443/p@x' ],
-			'port, query @'             => [ 'https://h:8443?q=@x', 'https://h:8443?q=@x' ],
-			'ipv6, path @'              => [ 'https://[::1]:8443/p@x', 'https://[::1]:8443/p@x' ],
-			'urn'                       => [ 'urn:oasis:names:tc:SAML', 'urn:oasis:names:tc:SAML' ],
-			'url path @'                => [ 'https://h/p@x', 'https://h/p@x' ],
-			'query @'                   => [ 'https://h?q=@x', 'https://h?q=@x' ],
-			'fragment @'                => [ 'https://h#@x', 'https://h#@x' ],
-			'EO7 dotted host, port, path @' => [ 'https://idp.example.com:8443/p@team', 'https://idp.example.com:8443/p@team' ],
-			'EO7 max port, path @'      => [ 'https://h:65535/p@x', 'https://h:65535/p@x' ],
-			'edge: port, path @ dotted' => [ 'https://idp.example.com:443/realms/a@b.example', 'https://idp.example.com:443/realms/a@b.example' ],
+			// @ present: scheme only, never a host.
+			'plain'                         => [ 'https://u:p@h/', 'https://[redacted]' ],
+			'http'                          => [ 'http://u:p@h/', 'http://[redacted]' ],
+			'upper scheme'                  => [ 'HTTPS://u:p@h/', 'HTTPS://[redacted]' ],
+			'multi @'                       => [ 'https://a@b@h/', 'https://[redacted]' ],
+			'leading space'                 => [ '  https://u:p@h/', '[redacted]' ],
+			'scheme-relative'               => [ '//u:p@h/', '[redacted]' ],
+			'backslashes'                   => [ 'https:\\\\u:p@h/', '[redacted]' ],
+			'single slash'                  => [ 'https:/u:p@h/', '[redacted]' ],
+			'no slashes'                    => [ 'https:u:p@h/', '[redacted]' ],
+			'ftp scheme not echoed'         => [ 'ftp://u:p@h/', '[redacted]' ],
+			'nbsp prefix'                   => [ "\xC2\xA0https://u:p@h/", '[redacted]' ],
+			'bom prefix'                    => [ "\xEF\xBB\xBFhttps://u:p@h/", '[redacted]' ],
+			'zwsp prefix'                   => [ "\xE2\x80\x8Bhttps://u:p@h/", '[redacted]' ],
+			'invalid utf-8'                 => [ "\xC3https://u:p@h/", '[redacted]' ],
+			'quote prefix'                  => [ '"https://u:p@h/', '[redacted]' ],
+			'angle brackets'                => [ '<https://u:p@h/>', '[redacted]' ],
+			'space in slashes'              => [ 'https: //u:p@h/', '[redacted]' ],
+			'pw #'                          => [ 'https://u:se#cret@h/', 'https://[redacted]' ],
+			'pw /'                          => [ 'https://u:se/cret@h/', 'https://[redacted]' ],
+			'pw ?'                          => [ 'https://u:se?cret@h/', 'https://[redacted]' ],
+			'pw \\'                         => [ 'https://u:se\\cret@h/', 'https://[redacted]' ],
+			'pw @ and #'                    => [ 'https://u:s@e#cret@h/', 'https://[redacted]' ],
+			'pw 6 digits /'                 => [ 'https://u:123456/x@h/', 'https://[redacted]' ],
+			'pw 5 digits /, dotless host'   => [ 'https://u:12345/x@h/', 'https://[redacted]' ],
+			'pw 5 digits /, dotted user'    => [ 'https://a.b:12345/x@idp.example.com/', 'https://[redacted]' ],
+			'pw, path @'                    => [ 'https://u:p@h/p@x', 'https://[redacted]' ],
+			'pw # then path @'              => [ 'https://u:p#q@h/p@x', 'https://[redacted]' ],
+			'path @'                        => [ '/srv/a@b/idp.xml', '[redacted]' ],
+			'relative path @'               => [ 'srv/a@b/idp.xml', '[redacted]' ],
+			'windows path @'                => [ 'C:\\srv\\a@b\\idp.xml', '[redacted]' ],
+			'port, path @'                  => [ 'https://h:8443/p@x', 'https://[redacted]' ],
+			'port, query @'                 => [ 'https://h:8443?q=@x', 'https://[redacted]' ],
+			'ipv6, path @'                  => [ 'https://[::1]:8443/p@x', 'https://[redacted]' ],
+			'url path @'                    => [ 'https://h/p@x', 'https://[redacted]' ],
+			'query @'                       => [ 'https://h?q=@x', 'https://[redacted]' ],
+			'fragment @'                    => [ 'https://h#@x', 'https://[redacted]' ],
+			'EO7 dotted host, port, path @' => [ 'https://idp.example.com:8443/p@team', 'https://[redacted]' ],
+			'EO7 max port, path @'          => [ 'https://h:65535/p@x', 'https://[redacted]' ],
+			'edge: port, path @ dotted'     => [ 'https://idp.example.com:443/realms/a@b.example', 'https://[redacted]' ],
+			'login hint email'              => [ 'https://idp.example.com/sso?login_hint=me@example.com', 'https://[redacted]' ],
+			'lone @'                        => [ '@', '[redacted]' ],
+			'unicode user'                  => [ "https://\u{00FC}ser:p\u{00E4}ss@h/", 'https://[redacted]' ],
+			// No @: unchanged except query and fragment.
+			'urn'                           => [ 'urn:oasis:names:tc:SAML', 'urn:oasis:names:tc:SAML' ],
+			'empty'                         => [ '', '' ],
+			'plain url'                     => [ 'https://idp.example.com/sso', 'https://idp.example.com/sso' ],
+			'port kept'                     => [ 'https://h:8443/p', 'https://h:8443/p' ],
+			'ipv6 port kept'                => [ 'https://[::1]:8443/sso', 'https://[::1]:8443/sso' ],
+			'query'                         => [ 'https://h/sso?token=s3cr3t', 'https://h/sso?[redacted]' ],
+			'fragment'                      => [ 'https://h/sso#s3cr3t', 'https://h/sso#[redacted]' ],
+			'query and fragment'            => [ 'https://h/sso?a=1#b', 'https://h/sso?[redacted]#[redacted]' ],
+			'? inside fragment'             => [ 'https://h/sso#a?b', 'https://h/sso#[redacted]' ],
+			'empty query'                   => [ 'https://h/sso?', 'https://h/sso?[redacted]' ],
+			'path only query'               => [ '/srv/idp.xml?v=2', '/srv/idp.xml?[redacted]' ],
 		];
 	}
 
@@ -639,12 +714,21 @@ class PA009PreflightRobustnessTest extends TestCase {
 		}
 	}
 
-	public function test_ac5_wp_cli_doc_describes_the_new_redaction_limit(): void {
+	public function test_ac5_wp_cli_doc_describes_the_ruled_redaction_and_escapes(): void {
 		$text = (string) file_get_contents( dirname( __DIR__, 2 ) . '/docs/guides/wp-cli.md' );
 		preg_match( '/^`detail` holds public facts only.*$/m', $text, $m );
 
 		$this->assertNotEmpty( $m, 'the redaction paragraph exists' );
-		$this->assertMatchesRegularExpression( '/five digits/', $m[0] );
-		$this->assertMatchesRegularExpression( '/\bdot\b/', $m[0], 'the limit names the host-shape condition (no dot in the host after the @)' );
+		$p = $m[0];
+		$this->assertMatchesRegularExpression( '/`@` anywhere/', $p, 'the rule triggers on an @ anywhere' );
+		$this->assertStringContainsString( '`https://[redacted]`', $p, 'the documented output is scheme plus [redacted]' );
+		$this->assertStringContainsString( '`?[redacted]`', $p );
+		$this->assertStringContainsString( '`#[redacted]`', $p );
+		$this->assertMatchesRegularExpression( '/never shows a host/i', $p, 'no guessed host' );
+		$this->assertMatchesRegularExpression( '/<U\+[0-9A-F]{4}>/', $p, 'table escapes are documented' );
+		$this->assertStringContainsString( 'This check could not run', $p );
+		$this->assertDoesNotMatchRegularExpression( '/five digits|port number|\bdot\b/', $p, 'the old port and dot limit is gone' );
+		$this->assertDoesNotMatchRegularExpression( '/removes bidirectional/', $p, 'table output no longer claims to remove characters' );
+		$this->assertDoesNotMatchRegularExpression( '/five digits/', $text, 'no five-digit limit anywhere in the guide' );
 	}
 }
