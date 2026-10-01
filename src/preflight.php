@@ -24,6 +24,13 @@
 namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
+use function WPVIP\SSO\Config\sp_home_url;
+use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
+use function WPVIP\SSO\Dashboard\status as dashboard_status;
+use function WPVIP\SSO\Security\name_id_index_complete;
+use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
+use function WPVIP\SSO\Users\effective_role_map;
+use function WPVIP\SSO\Users\fallback_role;
 use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\config_value;
 use function WPVIP\SSO\dashboard_env_var;
@@ -33,6 +40,8 @@ use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\env_var_name;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
+
+use const WPVIP\SSO\VERSION;
 
 /** Days before a certificate's expiry at which it starts to warn. */
 const DEFAULT_EXPIRY_WARN_DAYS = 30;
@@ -57,6 +66,17 @@ const CHECK_IDS = [
 
 /** Checks that need a built config; skipped when there is none. */
 const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index' ];
+
+/**
+ * The failure message for a check that threw something other than an
+ * internal error (see is_internal_error()).
+ */
+const GUARD_MESSAGE = 'This check could not run: it stopped with an error. The usual cause is a custom vip_simple_saml_settings, wpsimplesaml_config, or other SSO filter that sets a value of an unexpected type or throws; review that code. If there is none, report this to VIP Support.';
+
+/**
+ * The failure message for a check that hit a fault in this plugin's own code.
+ */
+const INTERNAL_ERROR_MESSAGE = 'This check could not run because of an internal error in VIP SSO, not because of the site\'s settings. Report this to VIP Support.';
 
 /**
  * Run every check.
@@ -105,8 +125,8 @@ function run( array $args = [] ) {
 	$built  = build_config();
 	$config = $built['config'];
 
-	$checks[] = check_config( $built );
-	$checks[] = check_config_sources();
+	$checks[] = guarded( 'config', fn() => check_config( $built ) );
+	$checks[] = guarded( 'config_sources', fn() => check_config_sources() );
 
 	$no_config = [];
 
@@ -116,19 +136,79 @@ function run( array $args = [] ) {
 		}
 	}
 
-	$checks[] = $no_config['idp_certificate'] ?? check_idp_certificate( $config, $now, $warn_days );
-	$checks[] = $no_config['idp_endpoints'] ?? check_idp_endpoints( $config );
-	$checks[] = $no_config['sp_endpoints'] ?? check_sp_endpoints( $config );
-	$checks[] = check_sp_keypair( $config, $now, $warn_days );
-	$checks[] = check_signature_policy( $built['settings'], $config );
-	$checks[] = check_role_map();
-	$checks[] = check_force_sso();
-	$checks[] = check_vip_support();
-	$checks[] = check_two_factor();
-	$checks[] = check_dashboard_sync();
-	$checks[] = $no_config['name_id_index'] ?? check_name_id_index( $config );
+	$checks[] = $no_config['idp_certificate'] ?? guarded( 'idp_certificate', fn() => check_idp_certificate( $config, $now, $warn_days ) );
+	$checks[] = $no_config['idp_endpoints'] ?? guarded( 'idp_endpoints', fn() => check_idp_endpoints( $config ) );
+	$checks[] = $no_config['sp_endpoints'] ?? guarded( 'sp_endpoints', fn() => check_sp_endpoints( $config ) );
+	$checks[] = guarded( 'sp_keypair', fn() => check_sp_keypair( $config, $now, $warn_days ) );
+	$checks[] = guarded( 'signature_policy', fn() => check_signature_policy( $built['settings'], $config ) );
+	$checks[] = guarded( 'role_map', fn() => check_role_map() );
+	$checks[] = guarded( 'force_sso', fn() => check_force_sso() );
+	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
+	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
+	$checks[] = guarded( 'dashboard_sync', fn() => check_dashboard_sync() );
+	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
 
 	return report( $checks );
+}
+
+/**
+ * Run one check so that nothing it throws stops the others (SEC-5). A
+ * settings filter can put any value anywhere in the config, and any filter
+ * a check applies can throw; a check that meets one fails on its own, and
+ * the run still returns every check. Only the throwable's class name is
+ * reported: its message may quote the value, and the value may be a secret.
+ *
+ * A fault in this plugin's own code (a mistyped function or a wrong number
+ * of arguments, raised from a file in this plugin) is reported as an
+ * internal error, so it does not send the operator to review filter code
+ * that is not at fault (REV-009-2).
+ *
+ * @param string   $id Check id, for the failure result.
+ * @param callable $fn The check, as a closure over its arguments.
+ * @return array
+ */
+function guarded( $id, callable $fn ) {
+	try {
+		return $fn();
+	} catch ( \Throwable $e ) {
+		return check(
+			$id,
+			'fail',
+			is_internal_error( $e ) ? INTERNAL_ERROR_MESSAGE : GUARD_MESSAGE,
+			[ 'error_class' => throwable_class( $e ) ]
+		);
+	}
+}
+
+/**
+ * Whether a throwable is a fault in this plugin's code rather than a
+ * value or a filter supplied by the site: a call to a function or method
+ * that does not exist, or a wrong argument count, raised from a file of
+ * this plugin. A customer callback with the same fault raises it from the
+ * customer's own file. The message is read only to classify, never printed.
+ *
+ * @param \Throwable $e Throwable.
+ * @return bool
+ */
+function is_internal_error( \Throwable $e ) {
+	$fault = $e instanceof \ArgumentCountError
+		|| ( \Error::class === get_class( $e ) && 1 === preg_match( '/^Call to undefined (?:function|method) /', $e->getMessage() ) );
+
+	return $fault && 0 === strpos( $e->getFile(), __DIR__ . DIRECTORY_SEPARATOR );
+}
+
+/**
+ * A throwable's class name, safe to print. An anonymous class's name
+ * carries a NUL byte and the defining file's path; keep what is before it.
+ *
+ * @param \Throwable $e Throwable.
+ * @return string
+ */
+function throwable_class( \Throwable $e ) {
+	$class = get_class( $e );
+	$nul   = strpos( $class, "\0" );
+
+	return false === $nul ? $class : substr( $class, 0, $nul );
 }
 
 /**
@@ -144,11 +224,31 @@ function report( array $checks ) {
 		$summary[ $check['status'] ]++;
 	}
 
+	// Both run filters (home_url, and wpsimplesaml_network_activated on
+	// multisite), so either can throw (SEC-009-1). A throw here must not
+	// escape run(), print its message, or leave the site reading as ready.
+	$site    = '';
+	$network = false;
+	$intact  = true;
+
+	try {
+		$site = home_url();
+		$site = is_string( $site ) ? $site : '';
+	} catch ( \Throwable $e ) {
+		$intact = false;
+	}
+
+	try {
+		$network = is_network_mode();
+	} catch ( \Throwable $e ) {
+		$intact = false;
+	}
+
 	return [
-		'plugin_version' => \WPVIP\SSO\VERSION,
-		'site'           => home_url(),
-		'network_mode'   => is_network_mode(),
-		'ready'          => 0 === $summary['fail'],
+		'plugin_version' => VERSION,
+		'site'           => $site,
+		'network_mode'   => $network,
+		'ready'          => $intact && 0 === $summary['fail'],
 		'summary'        => $summary,
 		'checks'         => $checks,
 	];
@@ -186,6 +286,16 @@ function table_rows( array $report ) {
  * spaces, keeping each message on one line. Invalid UTF-8, where a lone
  * byte could act as a C1 control, loses its non-ASCII bytes.
  *
+ * Invisible characters are shown as a visible escape such as <U+200B>,
+ * not removed (SEC-13, REV-009-3): the Unicode format characters (\p{Cf}:
+ * bidi embeddings, overrides, and isolates, which can reorder the rest of a
+ * line; the zero-width space, joiners, and byte order mark; the soft hyphen;
+ * tag characters), the line and paragraph separators U+2028 and U+2029, the
+ * Hangul fillers U+115F, U+1160, U+3164, and U+FFA0, and the combining
+ * grapheme joiner U+034F. So a group name with a hidden character never
+ * prints exactly like one without it, and nothing silently disappears from
+ * text in a script that uses joiners. JSON output keeps the exact text.
+ *
  * @param mixed $text Text.
  * @return string
  */
@@ -193,10 +303,41 @@ function terminal_safe( $text ) {
 	$text = str_replace( [ "\r\n", "\r", "\n", "\t" ], ' ', (string) $text );
 
 	if ( preg_match( '//u', $text ) ) {
-		return (string) preg_replace( '/[\x{00}-\x{1F}\x{7F}-\x{9F}]/u', '', $text );
+		$text = (string) preg_replace( '/[\x{00}-\x{1F}\x{7F}-\x{9F}]/u', '', $text );
+
+		return (string) preg_replace_callback(
+			'/[\p{Cf}\x{2028}\x{2029}\x{034F}\x{115F}\x{1160}\x{3164}\x{FFA0}]/u',
+			function ( $m ) {
+				return sprintf( '<U+%04X>', utf8_code_point( $m[0] ) );
+			},
+			$text
+		);
 	}
 
 	return (string) preg_replace( '/[\x00-\x1F\x7F-\xFF]/', '', $text );
+}
+
+/**
+ * The code point of one valid UTF-8 character (no mbstring dependency).
+ *
+ * @param string $char One character, valid UTF-8.
+ * @return int
+ */
+function utf8_code_point( $char ) {
+	$bytes = array_values( (array) unpack( 'C*', $char ) );
+	$count = count( $bytes );
+
+	if ( 1 === $count ) {
+		return $bytes[0];
+	}
+
+	$code = $bytes[0] & ( 0xFF >> ( $count + 1 ) );
+
+	for ( $i = 1; $i < $count; $i++ ) {
+		$code = ( $code << 6 ) | ( $bytes[ $i ] & 0x3F );
+	}
+
+	return $code;
 }
 
 /**
@@ -252,17 +393,61 @@ function resolve( $id, array $fails, array $warns, $pass_message, array $detail 
 }
 
 /**
+ * A config value as text: strings as they are, numbers in their string
+ * form, null as ''. Anything else (an array, an object, a bool) is null,
+ * because a (string) cast would warn ("Array to string conversion") or
+ * throw (an object without __toString) instead of failing one check.
+ *
+ * @param mixed $value Value from the built config.
+ * @return string|null
+ */
+function config_text( $value ) {
+	if ( is_string( $value ) ) {
+		return $value;
+	}
+
+	if ( is_int( $value ) || is_float( $value ) ) {
+		return (string) $value;
+	}
+
+	return null === $value ? '' : null;
+}
+
+/**
+ * The failure for a config field that config_text() could not read.
+ *
+ * @param string $field Field label, starting with "The".
+ * @return string
+ */
+function not_text( $field ) {
+	return sprintf( '%s in the final SAML settings is not a text value, usually set by a vip_simple_saml_settings filter.', $field );
+}
+
+/**
  * Build the effective config the way a sign-in does, and validate it with
  * php-saml. Same steps as CLI::status() and Abilities\status().
+ *
+ * A filter on wpsimplesaml_config (including the vip_simple_saml_settings
+ * filters it runs) that throws leaves the config empty, with error_code
+ * filter_threw and upstream_error false.
  *
  * @return array { config: array, error: string, error_code: string, upstream_error: bool, settings: \OneLogin\Saml2\Settings|null }
  */
 function build_config() {
-	$config         = apply_filters( 'wpsimplesaml_config', [] );
 	$error          = '';
 	$error_code     = '';
 	$upstream_error = false;
 	$settings       = null;
+
+	try {
+		$config = apply_filters( 'wpsimplesaml_config', [] );
+	} catch ( \Throwable $e ) {
+		// A throwing filter is customer code, not upstream: name the class
+		// only, never the message, which may quote a setting (SEC-5).
+		$config     = [];
+		$error      = sprintf( 'a settings filter threw %s.', throwable_class( $e ) );
+		$error_code = 'filter_threw';
+	}
 
 	if ( is_wp_error( $config ) ) {
 		$error          = $config->get_error_message();
@@ -277,7 +462,14 @@ function build_config() {
 		try {
 			$settings = new \OneLogin\Saml2\Settings( $config );
 		} catch ( \Throwable $e ) {
-			$error = $e->getMessage();
+			// php-saml's own errors carry fixed codes (Invalid array
+			// settings: idp_sso_url_invalid). Anything else comes from a
+			// value a filter supplied (an object whose __toString() throws)
+			// or from PHP itself, and its message may quote a secret: name
+			// the class only (SEC-009-2).
+			$error = $e instanceof \OneLogin\Saml2\Error
+				? $e->getMessage()
+				: sprintf( 'a settings value raised %s.', throwable_class( $e ) );
 		}
 	}
 
@@ -297,6 +489,10 @@ function build_config() {
  * @return array
  */
 function check_config( array $built ) {
+	if ( 'filter_threw' === $built['error_code'] ) {
+		return check( 'config', 'fail', sprintf( 'The SSO configuration could not be built: %s', $built['error'] ) );
+	}
+
 	// A metadata file that cannot be read is dropped (or makes upstream's
 	// parser throw), and the generic message then sends the operator to set
 	// up an IdP they already configured. Only checked when no config was
@@ -334,10 +530,20 @@ function check_config( array $built ) {
 		return check( 'config', 'fail', 'No SSO configuration: no identity provider is set in code, environment variables, VIP Dashboard sync, or the settings screen.' );
 	}
 
-	$detail = [
-		'idp_entity_id' => redact_userinfo( (string) ( $built['config']['idp']['entityId'] ?? '' ) ),
-		'sp_entity_id'  => redact_userinfo( (string) ( $built['config']['sp']['entityId'] ?? '' ) ),
+	$idp_entity = config_text( $built['config']['idp']['entityId'] ?? '' );
+	$sp_entity  = config_text( $built['config']['sp']['entityId'] ?? '' );
+	$detail     = [
+		'idp_entity_id' => redact_userinfo( (string) $idp_entity ),
+		'sp_entity_id'  => redact_userinfo( (string) $sp_entity ),
 	];
+	$not_text   = array_filter( [
+		null === $idp_entity ? not_text( 'The IdP entity ID' ) : '',
+		null === $sp_entity ? not_text( 'The SP entity ID' ) : '',
+	] );
+
+	if ( $not_text ) {
+		return check( 'config', 'fail', implode( ' ', $not_text ), $detail );
+	}
 
 	if ( null === $built['settings'] ) {
 		return check( 'config', 'fail', sprintf( 'php-saml rejected the SSO configuration: %s', $built['error'] ), $detail );
@@ -615,27 +821,31 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
  * @return array
  */
 function check_idp_endpoints( array $config ) {
-	$sso   = (string) ( $config['idp']['singleSignOnService']['url'] ?? '' );
-	$slo   = (string) ( $config['idp']['singleLogoutService']['url'] ?? '' );
+	$sso   = config_text( $config['idp']['singleSignOnService']['url'] ?? '' );
+	$slo   = config_text( $config['idp']['singleLogoutService']['url'] ?? '' );
 	$fails = [];
 	$warns = [];
 
-	if ( '' === $sso ) {
+	if ( null === $sso ) {
+		$fails[] = not_text( 'The IdP single sign-on URL' );
+	} elseif ( '' === $sso ) {
 		$fails[] = 'The IdP single sign-on URL is not configured.';
 	} elseif ( ! is_local() && ! is_https( $sso ) ) {
 		$fails[] = 'The IdP single sign-on URL does not use https://.';
 	}
 
-	if ( '' === $slo ) {
+	if ( null === $slo ) {
+		$fails[] = not_text( 'The IdP single logout URL' );
+	} elseif ( '' === $slo ) {
 		$warns[] = 'The IdP single logout URL is not configured, so signing out of WordPress does not end the IdP session.';
 	} elseif ( ! is_local() && ! is_https( $slo ) ) {
 		$warns[] = 'The IdP single logout URL does not use https://.';
 	}
 
 	return resolve( 'idp_endpoints', $fails, $warns, 'The IdP single sign-on and single logout URLs are configured.', [
-		// URLs from settings can carry user:pass@; never echo that part.
-		'sso_url' => redact_userinfo( $sso ),
-		'slo_url' => redact_userinfo( $slo ),
+		// URLs from settings can carry user:pass@ or a query token; never echo them.
+		'sso_url' => redact_userinfo( (string) $sso ),
+		'slo_url' => redact_userinfo( (string) $slo ),
 	] );
 }
 
@@ -649,31 +859,34 @@ function check_idp_endpoints( array $config ) {
 function check_sp_endpoints( array $config ) {
 	// Resolve the SP root once: in network mode each sp_home_url() call is a
 	// get_home_url( main site ), which switches to the main site and back.
-	$base     = \WPVIP\SSO\Config\sp_home_url( '/' );
-	$acs      = (string) ( $config['sp']['assertionConsumerService']['url'] ?? '' );
+	$base     = sp_home_url( '/' );
+	$acs_text = config_text( $config['sp']['assertionConsumerService']['url'] ?? '' );
+	$acs      = (string) $acs_text;
 	$expected = $base . 'sso/verify/';
-	$entity   = trim( (string) ( $config['sp']['entityId'] ?? '' ) );
+	$entity   = config_text( $config['sp']['entityId'] ?? '' );
 	$fails    = [];
 	$warns    = [];
 
 	$custom_base = custom_sso_base( $base );
 	$custom_host = '';
 
-	// URLs from settings can carry user:pass@; never echo that part.
+	// URLs from settings can carry user:pass@ or a query token; never echo them.
 	$shown_acs  = redact_userinfo( $acs );
 	$shown_base = redact_userinfo( $custom_base );
 
 	// Upstream's UI-built config advertises /sso/verify, the env-built one
 	// /sso/verify/; the route answers both, so the slash is not a mismatch.
-	if ( '' === $acs ) {
+	if ( null === $acs_text ) {
+		$fails[] = not_text( 'The ACS URL' );
+	} elseif ( '' === $acs ) {
 		$fails[] = sprintf( 'The ACS URL is empty; this plugin serves %s.', $expected );
-	} elseif ( untrailingslash( $acs ) !== untrailingslash( $expected ) ) {
+	} elseif ( untrailingslashit( $acs ) !== untrailingslashit( $expected ) ) {
 		// Upstream's SSO Base URL setting moves the ACS URL to another host
 		// on purpose (cross-site SSO); the request still has to reach this
 		// site, which preflight cannot see from here. Upstream validates the
 		// response Destination against that host, so the base decides which
 		// assertions this site accepts: it must be a clean https:// URL.
-		if ( '' !== $custom_base && untrailingslash( $acs ) === untrailingslash( $custom_base ) . '/sso/verify' ) {
+		if ( '' !== $custom_base && untrailingslashit( $acs ) === untrailingslashit( $custom_base ) . '/sso/verify' ) {
 			$parts = wp_parse_url( $custom_base );
 
 			if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
@@ -698,7 +911,9 @@ function check_sp_endpoints( array $config ) {
 		}
 	}
 
-	if ( '' === $entity ) {
+	if ( null === $entity ) {
+		$fails[] = not_text( 'The SP entity ID' );
+	} elseif ( '' === trim( $entity ) ) {
 		$fails[] = 'The SP entity ID is empty.';
 	}
 
@@ -715,7 +930,7 @@ function check_sp_endpoints( array $config ) {
 	return resolve( 'sp_endpoints', $fails, $warns, $pass, [
 		'acs_url'              => $shown_acs,
 		'expected_acs_url'     => $expected,
-		'sp_entity_id'         => redact_userinfo( $entity ),
+		'sp_entity_id'         => redact_userinfo( trim( (string) $entity ) ),
 		'metadata_url'         => $base . 'sso/metadata/',
 		'sp_site'              => is_network_mode() ? 'main' : 'this',
 		'custom_sso_base'      => $shown_base,
@@ -724,46 +939,43 @@ function check_sp_endpoints( array $config ) {
 }
 
 /**
- * A URL with any user:pass@ part replaced by [redacted]@, so a credential
- * typed into a URL setting never reaches the report. Also matches the
- * shapes a URL setting can take without a clean scheme:// prefix (SEC-14):
- * leading whitespace, scheme-relative //user:pass@host, backslashes
- * (https:\\), one slash (https:/), or none (https:user:pass@host). An @
- * after the first /, \, ?, or # (a path, query, or fragment) is left alone.
+ * A URL or path from a setting, made safe to report. One deliberate rule,
+ * with no attempt to guess where a host starts:
  *
- * SEC-I1: copy-paste junk before the scheme or among the slashes is
- * skipped: quotes, <, backtick, ( and {, control characters, and any
- * non-ASCII byte (NBSP, BOM, zero-width and other invisible spaces, invalid
- * UTF-8). The match is bytewise, not /u, so invalid UTF-8 cannot make it
- * fail and return the value unredacted. The prefix is atomic, so a scheme
- * is never re-read as a user name.
+ * - Any @ anywhere in the value (before the query, or inside what looks
+ *   like a query or fragment): a user name or password may be there, and a
+ *   raw /, ?, #, or \ in a password makes the authority impossible to find
+ *   with certainty. Print the scheme, when it is http:// or https://, and
+ *   [redacted] for everything else. Never a host read from text that might
+ *   be a password.
+ * - Otherwise there is no user name or password. A query string or
+ *   fragment, which can hold a token, is replaced with ?[redacted] or
+ *   #[redacted]; the rest prints unchanged.
  *
- * A password with an unencoded /, \, ?, or # (RFC 3986 wants them
- * percent-encoded; generated passwords often have them anyway): when a
- * user:password colon comes before the first of those characters and an
- * @ comes after it, everything up to the last @ is redacted. That
- * over-redacts an @ in the path or query of a URL that carries a password,
- * which is the safe direction. Two shapes stay ambiguous and are left to
- * the rules above: up to five digits after the colon followed by / \ ? or
- * # (https://h:8443/p@x reads as a port), and a bare user:password@host
- * with no scheme (the user name reads as the scheme).
+ * This over-redacts URLs with an @ in the path or query (an email address
+ * as a login hint), which is the safe direction: the host they really use
+ * is never misreported. The value is only displayed; every decision reads
+ * the original setting.
  *
- * @param string $url URL.
+ * @param string $url URL or path.
  * @return string
  */
 function redact_userinfo( $url ) {
-	$junk   = '[\x00-\x20\x7F-\xFF"\'<`({]';
-	$prefix = '^((?>' . $junk . '*(?:[a-z][a-z0-9+.\-]*:)?(?:[/\\\\]|' . $junk . ')*))';
-	$url    = (string) $url;
+	$url = (string) $url;
 
-	// A password holding an unencoded delimiter: redact up to the last @.
-	$url = (string) preg_replace(
-		'~' . $prefix . '[^/\\\\?#@:\[\s]*:(?!\d{0,5}(?:[/\\\\?#]|$))(?=[\s\S]*[/\\\\?#][\s\S]*@)[\s\S]*@~i',
-		'$1[redacted]@',
-		$url
-	);
+	if ( false !== strpos( $url, '@' ) ) {
+		return ( 1 === preg_match( '~^https?://~i', $url, $m ) ? $m[0] : '' ) . '[redacted]';
+	}
 
-	return (string) preg_replace( '~' . $prefix . '[^/\\\\?#]*@~i', '$1[redacted]@', $url );
+	$hash  = strpos( $url, '#' );
+	$shown = false === $hash ? $url : substr( $url, 0, $hash );
+	$query = strpos( $shown, '?' );
+
+	if ( false !== $query ) {
+		$shown = substr( $shown, 0, $query ) . '?[redacted]';
+	}
+
+	return false === $hash ? $shown : $shown . '#[redacted]';
 }
 
 /**
@@ -784,19 +996,11 @@ function custom_sso_base( $sp_root ) {
 	$base = is_network_mode() ? get_site_option( 'sso_sp_base', '' ) : get_option( 'sso_sp_base', '' );
 	$base = is_string( $base ) ? trim( $base ) : '';
 
-	if ( '' === $base || untrailingslash( $base ) === untrailingslash( $sp_root ) ) {
+	if ( '' === $base || untrailingslashit( $base ) === untrailingslashit( $sp_root ) ) {
 		return '';
 	}
 
 	return $base;
-}
-
-/**
- * @param string $url URL.
- * @return string
- */
-function untrailingslash( $url ) {
-	return rtrim( (string) $url, '/' );
 }
 
 /**
@@ -822,8 +1026,16 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 	}
 
 	// A keypair from env, or one a vip_simple_saml_settings filter supplied.
-	$cert = $env_cert ?: (string) ( $config['sp']['x509cert'] ?? '' );
-	$key  = $env_key ?: (string) ( $config['sp']['privateKey'] ?? '' );
+	$cert     = $env_cert ?: config_text( $config['sp']['x509cert'] ?? '' );
+	$key      = $env_key ?: config_text( $config['sp']['privateKey'] ?? '' );
+	$not_text = array_filter( [
+		null === $cert ? not_text( 'The SP certificate' ) : '',
+		null === $key ? not_text( 'The SP private key' ) : '',
+	] );
+
+	if ( $not_text ) {
+		return check( 'sp_keypair', 'fail', implode( ' ', $not_text ) );
+	}
 
 	if ( '' === $cert && '' === $key ) {
 		return check( 'sp_keypair', 'skip', 'No SP certificate and key are set, so sign-in requests are not signed and assertions cannot be encrypted.' );
@@ -1012,9 +1224,9 @@ function want_assertions_signed_source( array $config, $effective ) {
  * @return array
  */
 function check_role_map() {
-	$map        = \WPVIP\SSO\Users\effective_role_map();
+	$map        = effective_role_map();
 	$env_map    = ! empty( json_setting( 'VIP_SAML_ROLE_MAP' ) );
-	$dashboard  = \WPVIP\SSO\Dashboard\is_enabled();
+	$dashboard  = dashboard_sync_enabled();
 	$missing    = [];
 	$privileged = [];
 	$fails      = [];
@@ -1047,7 +1259,7 @@ function check_role_map() {
 		}
 	}
 
-	$default            = \WPVIP\SSO\Users\fallback_role( get_option( 'default_role' ) );
+	$default            = fallback_role( get_option( 'default_role' ) );
 	$default_roles      = mapped_roles( $default )['roles'];
 	$default_privileged = grants_admin( $default_roles );
 
@@ -1202,7 +1414,7 @@ function grants_admin( array $roles ) {
  */
 function check_force_sso() {
 	$forced  = (bool) apply_filters( 'wpsimplesaml_force', false );
-	$support = \WPVIP\SSO\Support\is_enabled();
+	$support = vip_support_enabled();
 	$detail  = [
 		'forced' => $forced,
 		'source' => force_source(),
@@ -1246,7 +1458,7 @@ function force_source() {
  * @return array
  */
 function check_vip_support() {
-	$enabled = \WPVIP\SSO\Support\is_enabled();
+	$enabled = vip_support_enabled();
 
 	return check(
 		'vip_support',
@@ -1350,7 +1562,7 @@ function describe_callback( $function ) {
  * @return array
  */
 function check_dashboard_sync() {
-	$status = \WPVIP\SSO\Dashboard\status();
+	$status = dashboard_status();
 
 	if ( ! $status['enabled'] ) {
 		return check( 'dashboard_sync', 'skip', 'VIP Dashboard sync is off.' );
@@ -1392,7 +1604,7 @@ function check_name_id_index( array $config ) {
 		return check( 'name_id_index', 'skip', 'Single logout is not configured.' );
 	}
 
-	if ( ! \WPVIP\SSO\Security\name_id_index_complete() ) {
+	if ( ! name_id_index_complete() ) {
 		return check( 'name_id_index', 'warn', 'The back-channel logout index is still migrating. It finishes in the background, or run wp vip-sso index-name-ids.' );
 	}
 

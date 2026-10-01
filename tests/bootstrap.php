@@ -54,7 +54,8 @@ if ( ! function_exists( 'home_url' ) ) {
 			$url .= '/' . ltrim( $path, '/' );
 		}
 
-		return $url;
+		// Core runs get_home_url()'s result through the home_url filter.
+		return apply_filters( 'home_url', $url, $path );
 	}
 }
 
@@ -194,6 +195,13 @@ if ( ! function_exists( 'wp_add_inline_style' ) ) {
 if ( ! function_exists( 'wp_json_encode' ) ) {
 	function wp_json_encode( $data ) {
 		return json_encode( $data );
+	}
+}
+
+if ( ! function_exists( 'untrailingslashit' ) ) {
+	// Matches core: strips trailing forward slashes and backslashes.
+	function untrailingslashit( $value ) {
+		return rtrim( $value, '/\\' );
 	}
 }
 

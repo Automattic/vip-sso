@@ -11,7 +11,7 @@ This runbook takes a site from installing **VIP SSO** to requiring single sign-o
 
 - Each environment has its own configuration and needs its own application in the identity provider (IdP). Configuring the develop environment does not configure production.
 - VIP SSO matches a returning user to a WordPress account by email address. An account whose email address differs from the address the identity provider sends is not matched, and a new account is created at the first SSO sign-in.
-- `wp vip-sso preflight` checks the site's configuration. It does not test a sign-in with the identity provider, so the [test plan](#test-sign-in) is still needed.
+- `wp vip-sso preflight` checks the site's configuration. It does not test a sign-in with the identity provider, so the [test plan](#test-sign-in) is still needed. Preflight sees the settings as WP-CLI builds them. A filter that behaves differently during a real sign-in, for example one that checks for a SAML response in the request, is not visible to it. Review custom `vip_simple_saml_settings` and `wpsimplesaml_config` code for conditions on the request.
 
 ## Who does what
 
