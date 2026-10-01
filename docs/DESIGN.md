@@ -6,7 +6,7 @@ Native SAML SSO for wp-admin is a seven-year-old customer ask (P2s from 2019 and
 
 ## Approach
 
-Wrap, do not fork. `humanmade/wp-simple-saml` is the de facto standard on VIP already (Capgemini migrated to it; it ships VIP-aware code like the `rri_flush_rules` call), it is GPL, actively maintained (0.5.5, Jan 2026), ships its own point-and-click admin UI, and every behavior we need is exposed through public filters.
+Wrap, do not fork. `humanmade/wp-simple-saml` is the de facto standard on VIP already (it ships VIP-aware code like the `rri_flush_rules` call), it is GPL, actively maintained (0.5.5, Jan 2026), ships its own point-and-click admin UI, and every behavior we need is exposed through public filters.
 
 ```
 vip-sso.php          entry: load vendor autoloader, upstream plugin, VIP layer
