@@ -31,12 +31,16 @@ use RobRichards\XMLSecLibs\XMLSecurityDSig;
 use RobRichards\XMLSecLibs\XMLSecurityKey;
 
 use function WPVIP\SSO\Config\harden;
+use function WPVIP\SSO\Security\is_replayed_logout_request;
 use function WPVIP\SSO\Security\process_soap_logout;
+use function WPVIP\SSO\Security\refuse_unless_verified_bytes_processed;
 use function WPVIP\SSO\Security\settings_with_message_signature_verified;
 use function WPVIP\SSO\Security\soap_envelope;
 use function WPVIP\SSO\Security\verified_root_signature;
 
 use const WPVIP\SSO\Security\SOAP_LOGOUT_REFUSED;
+use const WPVIP\SSO\Security\REPLAY_MARGIN;
+use const WPVIP\SSO\Security\SOAP_LOGOUT_REPLAY_TTL;
 
 class SoapLogoutWrappingTest extends TestCase {
 
@@ -59,6 +63,10 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->previous_log  = ini_set( 'error_log', $this->log_file );
 		$this->server_backup = $_SERVER;
 		unset( $_GET['Signature'] );
+		// Logout replay records (PA-vip-sso-012) persist in the options shim;
+		// start every test with none.
+		$GLOBALS['__wp_option_rows'] = [];
+		self::$current_pair          = null;
 	}
 
 	protected function tearDown(): void {
@@ -69,6 +77,10 @@ class SoapLogoutWrappingTest extends TestCase {
 		putenv( 'VIP_SAML_WANT_MESSAGES_SIGNED' );
 		putenv( 'VIP_SAML_SP_CERT' );
 		putenv( 'VIP_SAML_SP_KEY' );
+		$GLOBALS['__wp_option_rows']  = [];
+		$GLOBALS['__wp_is_multisite'] = false;
+		$GLOBALS['__wp_current_blog'] = 1;
+		$GLOBALS['__wp_blog_stack']   = [];
 	}
 
 	/** A throwaway self-signed RSA keypair (same shape as SecurityTest::test_keypair()). */
@@ -194,8 +206,13 @@ class SoapLogoutWrappingTest extends TestCase {
 	 * Signature right after Issuer), KEEPING the root's own ID. php-saml's
 	 * addSign() replaces the ID with a fresh GUID, which the duplicate-ID and
 	 * Reference tests below need to control.
+	 *
+	 * $reference picks the Reference URI: 'id' is `#<root ID>`; 'empty' is
+	 * `URI=""` and 'absent' has no URI attribute, both meaning the whole
+	 * document (xmlseclibs writes these when the reference is the document
+	 * itself, with and without its force_uri option).
 	 */
-	private static function sign_root( string $xml, string $key, string $cert ): string {
+	private static function sign_root( string $xml, string $key, string $cert, string $reference = 'id' ): string {
 		$dom = new \DOMDocument();
 		$dom->loadXML( $xml );
 		$root = $dom->documentElement;
@@ -203,10 +220,10 @@ class SoapLogoutWrappingTest extends TestCase {
 		$dsig = new XMLSecurityDSig();
 		$dsig->setCanonicalMethod( XMLSecurityDSig::EXC_C14N );
 		$dsig->addReferenceList(
-			[ $root ],
+			[ 'id' === $reference ? $root : $dom ],
 			XMLSecurityDSig::SHA256,
 			[ 'http://www.w3.org/2000/09/xmldsig#enveloped-signature', XMLSecurityDSig::EXC_C14N ],
-			[ 'id_name' => 'ID', 'overwrite' => false ]
+			[ 'id_name' => 'ID', 'overwrite' => false, 'force_uri' => 'empty' === $reference ]
 		);
 		$private = new XMLSecurityKey( XMLSecurityKey::RSA_SHA256, [ 'type' => 'private' ] );
 		$private->loadKey( $key, false );
@@ -729,13 +746,55 @@ class SoapLogoutWrappingTest extends TestCase {
 			'two references'   => str_replace( '</ds:SignedInfo>', '<ds:Reference URI="#_ref"/></ds:SignedInfo>', $signed ),
 			'path before hash' => str_replace( 'URI="#_ref"', 'URI="other#_ref"', $signed ),
 			'other fragment'   => str_replace( 'URI="#_ref"', 'URI="#_other"', $signed ),
+			'bare hash'        => str_replace( 'URI="#_ref"', 'URI="#"', $signed ),
 		];
 
 		foreach ( $variants as $label => $xml ) {
 			$this->assertNotSame( $signed, $xml, $label );
 			$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $xml ) ), $label );
 		}
-		$this->assertSame( array_fill( 0, 3, 'reference_not_root' ), array_column( $this->audit_events( 'slo_request_rejected' ), 'detail' ) );
+		$this->assertSame( array_fill( 0, 4, 'reference_not_root' ), array_column( $this->audit_events( 'slo_request_rejected' ), 'detail' ) );
+	}
+
+	/**
+	 * PA-vip-sso-012 REV-1 (Expected Output 1): a root signature whose
+	 * Reference is `URI=""` or has no URI covers the whole document, which
+	 * xmlseclibs and php-saml both accept. Step 3 of verified_root_signature()
+	 * skips the fragment check for both; this pins that a genuine request
+	 * signed either way is accepted.
+	 */
+	public function test_a_whole_document_reference_empty_or_absent_is_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		foreach ( [ 'empty' => '_uri_empty', 'absent' => '_uri_absent' ] as $reference => $id ) {
+			$signed = self::sign_root( self::logout_request( $id, self::name_id() ), $idp_key, $idp_cert, $reference );
+			$this->assertStringNotContainsString( 'URI="#', $signed, $reference );
+			$this->assertSame( 'empty' === $reference, false !== strpos( $signed, 'URI=""' ), $reference );
+
+			$this->seed_victim();
+			[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $signed ) );
+			$this->assertSame( 200, $status, $reference . ': ' . $body );
+			$this->assertSame( [], $this->victim_sessions(), $reference );
+		}
+		$this->assertSame( [], $this->audit_events( 'slo_request_rejected' ) );
+	}
+
+	/** PA-vip-sso-012 REV-1 (Expected Output 2): the whole document is still covered. */
+	public function test_a_whole_document_reference_still_covers_the_name_id(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_victim();
+
+		foreach ( [ 'empty' => '_alt_empty', 'absent' => '_alt_absent' ] as $reference => $id ) {
+			$signed  = self::sign_root( self::logout_request( $id, self::name_id( 'attacker@evil.example' ) ), $idp_key, $idp_cert, $reference );
+			$altered = str_replace( 'attacker@evil.example', self::VICTIM_EMAIL, $signed );
+			$this->assertNotSame( $signed, $altered, $reference );
+			$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $altered ) ), $reference );
+		}
+
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+		$lines = $this->audit_events( 'slo_request_rejected' );
+		$this->assertSame( [ 'unsigned_or_invalid_soap_signature', 'unsigned_or_invalid_soap_signature' ], array_column( $lines, 'reason' ) );
+		$this->assertSame( [ 'signature_invalid', 'signature_invalid' ], array_column( $lines, 'detail' ) );
 	}
 
 	// ----------------------------------------------------------------------
@@ -878,6 +937,20 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => 'no_message' ] ], $this->audit_events( 'slo_request_rejected' ) );
 	}
 
+	/**
+	 * PA-vip-sso-012 I-1: an empty or whitespace-only envelope is the uniform
+	 * fault too. DOMDocument::loadXML( '' ) throws a ValueError, which used to
+	 * escape process_soap_logout() for a direct caller.
+	 */
+	public function test_an_empty_envelope_is_refused_without_an_exception(): void {
+		[ , $idp_cert ] = self::test_keypair();
+
+		foreach ( [ 'empty' => '', 'spaces' => '   ', 'newline' => "\n" ] as $label => $envelope ) {
+			$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ), $label );
+		}
+		$this->assertSame( array_fill( 0, 3, [ 'event' => 'slo_request_rejected', 'reason' => 'no_message' ] ), $this->audit_events( 'slo_request_rejected' ) );
+	}
+
 	/** Expected Output 10: an XPath transform gets the uniform fault and its own audit line. */
 	public function test_an_xpath_transform_gets_the_uniform_fault(): void {
 		[ , $idp_cert ] = self::test_keypair();
@@ -885,6 +958,36 @@ class SoapLogoutWrappingTest extends TestCase {
 
 		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::logout_request( '_x', $signature . self::name_id() ) ) ) );
 		$this->assertSame( [ [ 'event' => 'saml_transform_refused', 'binding' => 'soap' ] ], $this->audit_events( 'saml_transform_refused' ) );
+	}
+
+	/**
+	 * PA-vip-sso-012 I-2: a message that does not parse once extracted is
+	 * audited as malformed_xml, not as a transform refusal. The envelope is the
+	 * internal-entity shape from XxeSoapTest::test_internal_entity_in_the_body_is_not_substituted():
+	 * the envelope parses, but the extracted LogoutRequest references an
+	 * entity only the envelope declared.
+	 */
+	public function test_a_message_that_does_not_parse_is_audited_as_malformed_xml(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$envelope = <<<XML
+<?xml version="1.0"?>
+<!DOCTYPE soap:Envelope [ <!ENTITY xxe "internal-entity-value"> ]>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_x" Version="2.0">
+      <saml:Issuer>http://idp.example/</saml:Issuer>
+      <saml:NameID>&xxe;</saml:NameID>
+    </samlp:LogoutRequest>
+  </soap:Body>
+</soap:Envelope>
+XML;
+
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ) );
+		$lines = $this->audit_events( 'slo_request_rejected' );
+		$this->assertCount( 1, $lines );
+		$this->assertSame( 'malformed_xml', $lines[0]['reason'] );
+		$this->assertSame( [], $this->audit_events( 'saml_transform_refused' ), 'a parse failure is not a transform refusal' );
+		$this->assertSame( [], $this->audit_events( 'slo_sessions_ended_via_soap' ) );
 	}
 
 	/** Expected Output 11: a root-bound, valid signature on a request php-saml rejects. */
@@ -937,6 +1040,314 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->assertStringNotContainsString( $cipher[1], $log );
 		$this->assertStringNotContainsString( 'BEGIN', $log );
 		$this->assertStringNotContainsString( substr( preg_replace( '/-----[^-]+-----|\s/', '', $idp_cert ), 0, 32 ), $log );
+	}
+
+	// ----------------------------------------------------------------------
+	// Each genuine request ID is accepted once (PA-vip-sso-012 I-4)
+	// ----------------------------------------------------------------------
+
+	/** A NotOnOrAfter attribute $seconds from now. */
+	private static function not_on_or_after( int $seconds ): string {
+		return ' NotOnOrAfter="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $seconds ) . '"';
+	}
+
+	/** The replay-record rows on one site, keyed by option name. */
+	private static function replay_rows( int $blog = 1 ): array {
+		return array_filter(
+			$GLOBALS['__wp_option_rows'][ $blog ] ?? [],
+			static fn( $name ) => false !== strpos( $name, 'vip_sso_slo_seen_' ),
+			ARRAY_FILTER_USE_KEY
+		);
+	}
+
+	/** Expected Output 7. */
+	public function test_a_genuine_request_is_accepted_once(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_victim();
+		$envelope = $this->wrap_soap( self::sign_root( self::logout_request( '_once', self::name_id(), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert ) );
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope );
+		$this->assertSame( 200, $status, $body );
+		$this->assertSame( [], $this->victim_sessions() );
+
+		$this->seed_victim();
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ) );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions(), 'the replay ended nothing' );
+		$this->assertSame(
+			[ [ 'event' => 'slo_request_rejected', 'reason' => 'replayed', 'request' => substr( md5( '_once' ), 0, 12 ) ] ],
+			$this->audit_events( 'slo_request_rejected' )
+		);
+		$this->assertCount( 1, $this->audit_events( 'slo_sessions_ended_via_soap' ), 'only the first was accepted' );
+
+		// The record holds a hash of the ID only, and lives until
+		// REPLAY_MARGIN past NotOnOrAfter.
+		$key  = 'vip_sso_slo_seen_' . md5( '_once' );
+		$rows = self::replay_rows();
+		$this->assertSame( [ '_transient_timeout_' . $key, '_transient_' . $key ], array_keys( $rows ), 'timeout row first' );
+		$this->assertEqualsWithDelta( time() + 300 + 60, (int) $rows[ '_transient_timeout_' . $key ]['value'], 2 );
+		$this->assertFalse( $rows[ '_transient_' . $key ]['autoload'] );
+		$this->assertStringNotContainsString( '_once', json_encode( $GLOBALS['__wp_option_rows'] ) );
+	}
+
+	/** Expected Output 8. */
+	public function test_two_different_requests_for_the_same_user_are_both_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		foreach ( [ '_first', '_second' ] as $id ) {
+			$this->seed_victim();
+			[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::sign_root( self::logout_request( $id, self::name_id(), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert ) ) );
+			$this->assertSame( 200, $status, $id . ': ' . $body );
+			$this->assertSame( [], $this->victim_sessions(), $id );
+		}
+		$this->assertSame( [], $this->audit_events( 'slo_request_rejected' ) );
+	}
+
+	/** Expected Output 9: no NotOnOrAfter, remembered for SOAP_LOGOUT_REPLAY_TTL. */
+	public function test_a_request_without_not_on_or_after_is_remembered_for_a_day(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_victim();
+		$envelope = $this->wrap_soap( self::sign_root( self::logout_request( '_nobound', self::name_id() ), $idp_key, $idp_cert ) );
+
+		$this->assertSame( 200, process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope )[0] );
+		$this->seed_victim();
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ) );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+		$this->assertSame( [ 'replayed' ], array_column( $this->audit_events( 'slo_request_rejected' ), 'reason' ) );
+
+		$this->assertSame( 86400, SOAP_LOGOUT_REPLAY_TTL );
+		$timeout = self::replay_rows()[ '_transient_timeout_vip_sso_slo_seen_' . md5( '_nobound' ) ]['value'];
+		$this->assertEqualsWithDelta( time() + SOAP_LOGOUT_REPLAY_TTL, (int) $timeout, 2 );
+	}
+
+	/**
+	 * Expected Output 10: a refused request writes no replay row, so it never
+	 * burns an ID the IdP may still send. The same ID, sent genuinely after
+	 * every refusal, is still accepted.
+	 */
+	public function test_a_refused_request_writes_no_replay_row(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		[ $sp_key, $sp_cert ]   = self::test_keypair();
+		$this->seed_victim();
+		$_SERVER['HTTP_HOST']   = 'sp.example.com';
+		$_SERVER['HTTPS']       = 'on';
+		$_SERVER['SERVER_PORT'] = '443';
+		$_SERVER['REQUEST_URI'] = '/sso/sls';
+
+		$genuine = self::sign_root( self::logout_request( '_burn', self::name_id( 'attacker@evil.example' ), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert );
+		$refused = [
+			'altered after signing' => str_replace( 'attacker@evil.example', self::VICTIM_EMAIL, $genuine ),
+			'reference not root'    => str_replace( 'URI="#_burn"', 'URI="#_other"', $genuine ),
+			'encrypted'             => self::sign_root( self::logout_request( '_burn', self::encrypted_id_for( $sp_cert, self::VICTIM_EMAIL ), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert ),
+			'php-saml rejects'      => self::sign_root( self::logout_request( '_burn', self::name_id(), ' Destination="https://elsewhere.example/sso/sls"' ), $idp_key, $idp_cert ),
+		];
+
+		foreach ( $refused as $label => $xml ) {
+			$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $xml ) ), $label );
+		}
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), '' ), 'empty' );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'no refusal wrote a row' );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $genuine ) );
+		$this->assertSame( 200, $status, $body );
+		$this->assertCount( 2, self::replay_rows() );
+	}
+
+	/** Expected Output 11: the record is on the main site, shared by the network. */
+	public function test_on_multisite_the_record_is_on_the_main_site(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$envelope = $this->wrap_soap( self::sign_root( self::logout_request( '_net', self::name_id(), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert ) );
+		$GLOBALS['__wp_is_multisite'] = true;
+
+		$GLOBALS['__wp_current_blog'] = 2;
+		$this->seed_victim();
+		$this->assertSame( 200, process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope )[0] );
+		$this->assertSame( 2, get_current_blog_id(), 'switched back' );
+		$this->assertCount( 2, self::replay_rows( 1 ) );
+		$this->assertSame( [], self::replay_rows( 2 ) );
+
+		$GLOBALS['__wp_current_blog'] = 3;
+		$this->seed_victim();
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ) );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+		$this->assertSame( [ 'replayed' ], array_column( $this->audit_events( 'slo_request_rejected' ), 'reason' ) );
+	}
+
+	/**
+	 * PA-vip-sso-012 REV-4 (Expected Output 4): php-saml must act on exactly the
+	 * verified bytes. Its constructor inflates whatever is a valid raw DEFLATE
+	 * stream, so a LogoutRequest built from gzdeflate() bytes holds a different
+	 * document than those bytes: the check refuses it.
+	 */
+	public function test_php_saml_must_process_exactly_the_verified_bytes(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_victim();
+		$settings = self::strict_settings( $idp_cert );
+		$xml      = self::sign_root( self::logout_request( '_bytes', self::name_id() ), $idp_key, $idp_cert );
+
+		$same = new \OneLogin\Saml2\LogoutRequest( $settings, base64_encode( $xml ) );
+		$this->assertNull( refuse_unless_verified_bytes_processed( $same, $xml, 0 ), 'the genuine path: same bytes' );
+
+		$deflated = gzdeflate( $xml );
+		$inflated = new \OneLogin\Saml2\LogoutRequest( $settings, base64_encode( $deflated ) );
+		$this->assertNotSame( $deflated, $inflated->getXML(), 'php-saml inflated the bytes it was given' );
+
+		$result = refuse_unless_verified_bytes_processed( $inflated, $deflated, 0 );
+		$this->assertIsArray( $result );
+		$this->assertRefused( $result );
+		$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => 'processed_bytes_mismatch' ] ], $this->audit_events( 'slo_request_rejected' ) );
+	}
+
+	/** decide_soap_logout()'s source, comments stripped. */
+	private static function decide_soap_logout_source(): string {
+		$code = '';
+		foreach ( token_get_all( (string) file_get_contents( dirname( __DIR__ ) . '/src/security.php' ) ) as $token ) {
+			if ( is_array( $token ) && in_array( $token[0], [ T_COMMENT, T_DOC_COMMENT ], true ) ) {
+				continue;
+			}
+			$code .= is_array( $token ) ? $token[1] : $token;
+		}
+
+		$start = strpos( $code, 'function decide_soap_logout(' );
+		$end   = strpos( $code, "\nfunction ", $start + 1 );
+		return substr( $code, (int) $start, false === $end ? null : $end - $start );
+	}
+
+	/**
+	 * PA-vip-sso-012 REV-012-2: decide_soap_logout() itself calls the
+	 * processed-bytes check, and calls it before php-saml's isValid() (so
+	 * php-saml never parses bytes whose signature was not checked) and before
+	 * anything acts on the request. A genuine request cannot reach a mismatch,
+	 * so this is a source-order guard: it fails if the call is removed or
+	 * moved after any of these.
+	 */
+	public function test_decide_soap_logout_checks_the_processed_bytes_before_php_saml_and_before_acting(): void {
+		$body = self::decide_soap_logout_source();
+		$this->assertStringContainsString( 'function decide_soap_logout(', $body );
+
+		$position = static fn( string $needle ) => strpos( $body, $needle );
+		$check    = $position( 'refuse_unless_verified_bytes_processed( $request, $xml,' );
+		$this->assertNotFalse( $check, 'decide_soap_logout() calls refuse_unless_verified_bytes_processed() on the verified bytes' );
+		$this->assertSame( 1, substr_count( $body, 'refuse_unless_verified_bytes_processed(' ), 'called once' );
+
+		foreach ( [ 'new \\OneLogin\\Saml2\\LogoutRequest(' => 'after', '->isValid()' => 'before', 'is_replayed_logout_request(' => 'before', 'end_sessions_named_in_request(' => 'before', 'LogoutResponse(' => 'before' ] as $needle => $relation ) {
+			$at = $position( $needle );
+			$this->assertNotFalse( $at, $needle . ' is in decide_soap_logout()' );
+			if ( 'after' === $relation ) {
+				$this->assertLessThan( $check, $at, 'the check runs after ' . $needle );
+			} else {
+				$this->assertGreaterThan( $check, $at, 'the check runs before ' . $needle );
+			}
+		}
+
+		// The IssueInstant bound sits before the replay claim, so a stale
+		// request writes no row.
+		$age = $position( 'unbounded_logout_request_age_refusal(' );
+		$this->assertNotFalse( $age );
+		$this->assertLessThan( $position( 'is_replayed_logout_request(' ), $age );
+	}
+
+	// ----------------------------------------------------------------------
+	// A request with no NotOnOrAfter is bounded by its IssueInstant
+	// (PA-vip-sso-012 security I-2)
+	// ----------------------------------------------------------------------
+
+	/** A genuine, IdP-signed LogoutRequest whose IssueInstant is $offset seconds from now. */
+	private static function issued_at( string $id, int $offset, string $attributes = '' ): string {
+		$xml = preg_replace(
+			'/IssueInstant="[^"]*"/',
+			'IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $offset ) . '"',
+			self::logout_request( $id, self::name_id(), $attributes ),
+			1
+		);
+		[ $idp_key, $idp_cert ] = self::idp_pair();
+		return self::sign_root( $xml, $idp_key, $idp_cert );
+	}
+
+	/** Bound: SOAP_LOGOUT_REPLAY_TTL less php-saml's clock drift and REPLAY_MARGIN. */
+	private static function max_age(): int {
+		return SOAP_LOGOUT_REPLAY_TTL - \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT - REPLAY_MARGIN;
+	}
+
+	/** Refused with $reason, nothing ended, no replay row; then the same ID, fresh, is accepted. */
+	private function assertAgeRefused( string $xml, string $reason, string $id ): void {
+		[ , $idp_cert ] = self::$current_pair;
+		$this->seed_victim();
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $xml ) ), $reason );
+		$this->assertRejectedWith( $reason );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+		$this->assertSame( [], self::replay_rows(), 'a refused request writes no replay row' );
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::issued_at( $id, 0 ) ) );
+		$this->assertSame( 200, $status, 'the same ID, freshly issued, still works: ' . $body );
+	}
+
+	/** @var array|null One IdP keypair per test (reset in setUp()), so issued_at() and the auth match. */
+	private static $current_pair;
+
+	private static function idp_pair(): array {
+		return self::$current_pair ??= self::test_keypair();
+	}
+
+	public function test_a_request_without_not_on_or_after_older_than_the_record_is_refused_as_stale(): void {
+		$this->assertAgeRefused( self::issued_at( '_stale', -( self::max_age() + 5 ) ), 'stale', '_stale' );
+	}
+
+	public function test_a_captured_request_a_day_old_is_refused_as_stale(): void {
+		$this->assertAgeRefused( self::issued_at( '_day_old', -( SOAP_LOGOUT_REPLAY_TTL + 1 ) ), 'stale', '_day_old' );
+	}
+
+	public function test_a_request_without_not_on_or_after_inside_the_bound_is_accepted(): void {
+		[ , $idp_cert ] = self::idp_pair();
+		$this->seed_victim();
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::issued_at( '_recent', -( self::max_age() - 5 ) ) ) );
+		$this->assertSame( 200, $status, $body );
+		$this->assertSame( [], $this->victim_sessions() );
+	}
+
+	public function test_a_request_dated_ahead_within_clock_drift_is_accepted(): void {
+		[ , $idp_cert ] = self::idp_pair();
+		$this->seed_victim();
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::issued_at( '_skewed', \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT - 5 ) ) );
+		$this->assertSame( 200, $status, 'an IdP clock a little fast: ' . $body );
+		$this->assertSame( [], $this->victim_sessions() );
+	}
+
+	public function test_a_request_dated_ahead_beyond_clock_drift_is_refused(): void {
+		$this->assertAgeRefused( self::issued_at( '_future', \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT + 60 ), 'issued_in_future', '_future' );
+	}
+
+	public function test_an_issue_instant_this_site_cannot_parse_fails_closed(): void {
+		$xml = preg_replace( '/IssueInstant="([^"]*)Z"/', 'IssueInstant="$1+00:00"', self::logout_request( '_offset', self::name_id() ), 1 );
+		[ $idp_key, $idp_cert ] = self::idp_pair();
+		$this->assertAgeRefused( self::sign_root( $xml, $idp_key, $idp_cert ), 'bad_issue_instant', '_offset' );
+	}
+
+	/** With a NotOnOrAfter, php-saml's bound and the record cover it; IssueInstant age is not checked. */
+	public function test_a_request_with_not_on_or_after_is_not_bounded_by_issue_instant(): void {
+		[ , $idp_cert ] = self::idp_pair();
+		$this->seed_victim();
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::issued_at( '_old_bounded', -( SOAP_LOGOUT_REPLAY_TTL * 2 ), self::not_on_or_after( 300 ) ) ) );
+		$this->assertSame( 200, $status, $body );
+		$this->assertSame( [], $this->audit_events( 'slo_request_rejected' ) );
+	}
+
+	/** The accepted window closes at least REPLAY_MARGIN before the record of an accepted request can expire. */
+	public function test_the_issue_instant_bound_closes_before_the_record_expires(): void {
+		$latest_accepted_issue = \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT; // relative to acceptance
+		$this->assertLessThanOrEqual( SOAP_LOGOUT_REPLAY_TTL - REPLAY_MARGIN, $latest_accepted_issue + self::max_age() );
+	}
+
+	/** An empty ID is refused as no_request_id, never claimed. */
+	public function test_an_empty_request_id_is_never_claimed(): void {
+		$this->assertTrue( is_replayed_logout_request( '', time() + 300 ) );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'] );
+
+		$this->assertFalse( is_replayed_logout_request( '_fresh', time() + 300 ) );
+		$this->assertTrue( is_replayed_logout_request( '_fresh', time() + 300 ) );
 	}
 
 	// ----------------------------------------------------------------------

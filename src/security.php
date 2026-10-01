@@ -34,6 +34,16 @@ const REPLAY_PURGE_HOOK = 'vip_sso_purge_replay_records';
 /** Seconds a replay record outlives php-saml's own acceptance window. */
 const REPLAY_MARGIN = 60;
 
+/** Back-channel logout request replay-record prefix (same row layout as REPLAY_PREFIX). */
+const SLO_REPLAY_PREFIX = 'vip_sso_slo_seen_';
+
+/**
+ * Seconds a back-channel logout request with no NotOnOrAfter is remembered:
+ * one day (DAY_IN_SECONDS, written out because Composer loads this file
+ * before WordPress defines its time constants).
+ */
+const SOAP_LOGOUT_REPLAY_TTL = 86400;
+
 /**
  * Filter callback for `wpsimplesaml_force`. Upstream's UI (SSO Status =
  * "Force Redirect") arrives as the incoming value; an env var, when present,
@@ -902,6 +912,40 @@ function is_replayed_assertion( $id, $expires ) {
 }
 
 /**
+ * Whether a back-channel (SOAP) LogoutRequest ID was already accepted, and
+ * if not, claim it. The is_replayed_assertion() store, with its own prefix:
+ * the same atomic add_option() claim through add_replay_row() (timeout row
+ * first), on the main site, purged hourly by purge_expired_replay_records().
+ * The record holds only a hash of the ID.
+ *
+ * Called only once every other check has passed, so a refused request never
+ * burns an ID the IdP may still send legitimately. A request with a
+ * NotOnOrAfter is remembered until REPLAY_MARGIN past it (and at least a
+ * minute); php-saml refuses it after that anyway. One without is remembered
+ * for SOAP_LOGOUT_REPLAY_TTL: unlike a bearer assertion, a logout request
+ * with no bound is legitimate, so it is accepted once rather than failed
+ * closed, and unbounded_logout_request_age_refusal() refuses it before its
+ * record could expire.
+ *
+ * @param string $id              LogoutRequest ID from php-saml.
+ * @param int    $not_on_or_after The request's NotOnOrAfter as a timestamp, 0 if absent.
+ * @return bool True when the ID was already accepted (or is empty).
+ */
+function is_replayed_logout_request( $id, $not_on_or_after ) {
+	if ( '' === (string) $id ) {
+		return true;
+	}
+
+	$key = SLO_REPLAY_PREFIX . md5( $id );
+	$ttl = $not_on_or_after > 0 ? (int) max( $not_on_or_after + REPLAY_MARGIN - time(), 60 ) : SOAP_LOGOUT_REPLAY_TTL;
+
+	// Expiry first, as in is_replayed_assertion().
+	add_replay_row( '_transient_timeout_' . $key, (string) ( time() + $ttl ) );
+
+	return ! add_replay_row( '_transient_' . $key, '1' );
+}
+
+/**
  * add_option() on the site that holds the replay records: the main site on
  * multisite, so the whole network shares one record of each assertion.
  *
@@ -1283,7 +1327,9 @@ const ROOT_SIGNATURE_NAMESPACES = [
  * 1. The root is the element `$root_xpath` names and has a non-empty `ID`.
  * 2. Exactly one `ds:Signature` is a direct child of the root.
  * 3. Its `SignedInfo` has exactly one `Reference`, whose `URI` is `#` plus
- *    the root ID, or empty (the whole document, which php-saml also accepts).
+ *    the root ID, or empty or absent (`getAttribute()` returns '' for both;
+ *    xmlseclibs and php-saml both read either as the whole document, so the
+ *    signature still covers the root). SoapLogoutWrappingTest pins both.
  * 4. No other element carries `ID` or `Id` equal to the root ID (xmlseclibs
  *    takes the first match, which is the root, but nothing here relies on it).
  * 5. `Utils::validateSign()` with the root XPath returns strictly `true`,
@@ -1496,13 +1542,18 @@ function settings_with_message_signature_verified( \OneLogin\Saml2\Settings $set
  * element wrapped into a request the attacker wrote (forced logout of any
  * user, and a decryption oracle on the SP key through EncryptedID).
  *
- * Order: extract the body; parse and refuse unsafe transforms; refuse any
- * XML encryption (never decrypted here); verify the root-bound signature;
- * php-saml's own checks; end sessions; reply. Every refusal is the same
- * SOAP fault (SOAP_LOGOUT_REFUSED); the reason goes to the audit log only.
- * PHP warnings and libxml errors raised on the way are swallowed and
- * counted, never printed (with display_errors on, openssl and libxml text
- * would otherwise describe the input byte by byte).
+ * Order: extract the body; parse (malformed XML refused); refuse unsafe
+ * transforms; refuse any XML encryption (never decrypted here); verify the
+ * root-bound signature; refuse unless php-saml holds exactly the verified
+ * bytes (refuse_unless_verified_bytes_processed()), before php-saml's own
+ * checks; php-saml's checks; with no NotOnOrAfter, refuse a stale or
+ * future IssueInstant (unbounded_logout_request_age_refusal()); refuse a
+ * request ID already accepted (is_replayed_logout_request()); end sessions;
+ * reply. Every refusal is the same SOAP fault
+ * (SOAP_LOGOUT_REFUSED); the reason goes to the audit log only. PHP
+ * warnings and libxml errors raised on the way are swallowed and counted,
+ * never printed (with display_errors on, openssl and libxml text would
+ * otherwise describe the input byte by byte).
  *
  * @param \OneLogin\Saml2\Auth $auth
  * @param string                $envelope Raw SOAP request body.
@@ -1545,18 +1596,33 @@ function process_soap_logout( $auth, $envelope ) {
  * @return array{0: int, 1: string}
  */
 function decide_soap_logout( $auth, $envelope, &$warnings ) {
+	// extract_soap_body_xml() handles an empty body and its own ValueError.
 	$xml = extract_soap_body_xml( $envelope );
 
 	if ( ! $xml ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'no_message' ], $warnings );
 	}
 
+	// A message that does not parse on its own (it is re-parsed without the
+	// envelope, so an entity the envelope declared is undefined here) is
+	// audited apart from a transform attempt, so a detection rule on
+	// saml_transform_refused sees only real transform refusals.
+	$dom = new \DOMDocument();
+
+	try {
+		$parsed = $dom->loadXML( $xml, LIBXML_NONET );
+	} catch ( \ValueError $e ) {
+		$parsed = false;
+	}
+
+	if ( ! $parsed ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'malformed_xml' ], $warnings );
+	}
+
 	// Before any signature work: validateSign() applies the Reference
 	// transforms (the attacker's, on this unauthenticated endpoint) before
 	// checking any signature. See has_unsafe_signature_transform().
-	$dom = new \DOMDocument();
-
-	if ( ! $dom->loadXML( $xml, LIBXML_NONET ) || has_unsafe_signature_transform( $dom ) ) {
+	if ( has_unsafe_signature_transform( $dom ) ) {
 		return soap_logout_refused( 'saml_transform_refused', [ 'binding' => 'soap' ], $warnings );
 	}
 
@@ -1577,8 +1643,17 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	// redirect binding's detached signature and refuse every SOAP request.
 	try {
 		$request = new \OneLogin\Saml2\LogoutRequest( settings_with_message_signature_verified( $settings ), base64_encode( $xml ) );
-		$valid   = $request->isValid();
-		$error   = $valid ? '' : (string) $request->getError();
+
+		// Before isValid(): php-saml never parses bytes whose signature was
+		// not checked, and every mismatch is audited the same way.
+		$mismatch = refuse_unless_verified_bytes_processed( $request, $xml, $warnings );
+
+		if ( $mismatch ) {
+			return $mismatch;
+		}
+
+		$valid = $request->isValid();
+		$error = $valid ? '' : (string) $request->getError();
 	} catch ( \Throwable $e ) {
 		$valid = false;
 		$error = $e->getMessage();
@@ -1586,6 +1661,31 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 
 	if ( ! $valid ) {
 		return soap_logout_refused( 'slo_rejected', [ 'error' => $error ], $warnings );
+	}
+
+	$not_on_or_after = logout_request_not_on_or_after( $dom );
+
+	// php-saml has no IssueInstant check, so a request with no NotOnOrAfter
+	// is bounded here, before the claim, so a stale one writes no row.
+	if ( ! $not_on_or_after ) {
+		$age_refusal = unbounded_logout_request_age_refusal( $dom );
+
+		if ( $age_refusal ) {
+			return soap_logout_refused( 'slo_request_rejected', [ 'reason' => $age_refusal ], $warnings );
+		}
+	}
+
+	// Each request ID is accepted once. Last, so no refusal burns an ID.
+	$request_id = (string) $request->id;
+
+	// Defense in depth only: verified_root_signature() already requires a
+	// non-empty root ID, so this is not reachable through this function.
+	if ( '' === $request_id ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'no_request_id' ], $warnings );
+	}
+
+	if ( is_replayed_logout_request( $request_id, $not_on_or_after ) ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'replayed', 'request' => substr( md5( $request_id ), 0, 12 ) ], $warnings );
 	}
 
 	end_sessions_named_in_request( $request->getXML() );
@@ -1604,6 +1704,96 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	log_event( 'slo_sessions_ended_via_soap', [ 'signature' => 'root_bound' ] );
 
 	return [ 200, soap_envelope( $response_xml ) ];
+}
+
+/**
+ * The uniform fault when php-saml holds a document other than the exact
+ * bytes whose signature was verified, or null when they are the same.
+ *
+ * `new LogoutRequest( $settings, base64_encode( $xml ) )` first tries
+ * `@gzinflate()` on the decoded bytes and, if that succeeds, acts on the
+ * inflated document. The verified bytes start with the IdP's own start tag,
+ * so this is not practically reachable, but requiring equality removes the
+ * parse differential outright.
+ *
+ * @param \OneLogin\Saml2\LogoutRequest $request      What php-saml will act on.
+ * @param string                        $verified_xml The bytes the signature was verified on.
+ * @param int                           $warnings     Swallowed PHP warnings so far.
+ * @return array{0: int, 1: string}|null
+ */
+function refuse_unless_verified_bytes_processed( \OneLogin\Saml2\LogoutRequest $request, $verified_xml, $warnings ) {
+	if ( $request->getXML() === $verified_xml ) {
+		return null;
+	}
+
+	return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'processed_bytes_mismatch' ], $warnings );
+}
+
+/**
+ * A LogoutRequest's NotOnOrAfter as a timestamp, parsed as php-saml parses
+ * it in LogoutRequest::isValid() (which has already accepted it), or 0 when
+ * the root has none.
+ *
+ * @param \DOMDocument $dom The verified LogoutRequest.
+ * @return int
+ */
+function logout_request_not_on_or_after( \DOMDocument $dom ) {
+	$root = $dom->documentElement;
+
+	if ( ! $root || ! $root->hasAttribute( 'NotOnOrAfter' ) ) {
+		return 0;
+	}
+
+	try {
+		return (int) \OneLogin\Saml2\Utils::parseSAML2Time( $root->getAttribute( 'NotOnOrAfter' ) );
+	} catch ( \Throwable $e ) {
+		return 0;
+	}
+}
+
+/**
+ * Why a LogoutRequest with no NotOnOrAfter is refused for its IssueInstant,
+ * or '' when its age is acceptable.
+ *
+ * is_replayed_logout_request() remembers such a request for
+ * SOAP_LOGOUT_REPLAY_TTL from acceptance, and php-saml checks no
+ * IssueInstant, so without this bound the same captured request is
+ * accepted again once a day, indefinitely. The bound is chosen so the
+ * record always outlives it: a request may be dated up to
+ * ALLOWED_CLOCK_DRIFT ahead of this server (an IdP clock running fast),
+ * and is accepted until SOAP_LOGOUT_REPLAY_TTL - ALLOWED_CLOCK_DRIFT -
+ * REPLAY_MARGIN after its IssueInstant, which is at least REPLAY_MARGIN
+ * before its record can expire. An IssueInstant this site cannot parse
+ * fails closed.
+ *
+ * @param \DOMDocument $dom The verified LogoutRequest.
+ * @return string '', 'stale', 'issued_in_future', or 'bad_issue_instant'.
+ */
+function unbounded_logout_request_age_refusal( \DOMDocument $dom ) {
+	$root  = $dom->documentElement;
+	$drift = \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT;
+
+	try {
+		$issued = $root ? \OneLogin\Saml2\Utils::parseSAML2Time( $root->getAttribute( 'IssueInstant' ) ) : null;
+	} catch ( \Throwable $e ) {
+		$issued = null;
+	}
+
+	if ( ! $issued ) {
+		return 'bad_issue_instant';
+	}
+
+	$now = time();
+
+	if ( $issued > $now + $drift ) {
+		return 'issued_in_future';
+	}
+
+	if ( $now - $issued > SOAP_LOGOUT_REPLAY_TTL - $drift - REPLAY_MARGIN ) {
+		return 'stale';
+	}
+
+	return '';
 }
 
 /**
@@ -1682,6 +1872,12 @@ function end_sessions_named_in_request( $request_xml ) {
  * @return string Empty when no message was found.
  */
 function extract_soap_body_xml( $envelope ) {
+	// DOMDocument::loadXML() throws a ValueError for an empty string; an
+	// empty envelope is simply one with no message.
+	if ( '' === trim( (string) $envelope ) ) {
+		return '';
+	}
+
 	$dom = new \DOMDocument();
 	$previous = libxml_use_internal_errors( true );
 	// LIBXML_NONET blocks external (http/file) fetches; NOENT is deliberately
@@ -1689,8 +1885,13 @@ function extract_soap_body_xml( $envelope ) {
 	// substitution here is a local-file-read XXE (and a billion-laughs DoS)
 	// vector. The extractor only needs to find the first body child element,
 	// which requires no entity expansion. See tests/XxeSoapTest.php.
-	$loaded = $dom->loadXML( $envelope, LIBXML_NONET );
-	libxml_use_internal_errors( $previous );
+	try {
+		$loaded = $dom->loadXML( $envelope, LIBXML_NONET );
+	} catch ( \ValueError $e ) {
+		$loaded = false;
+	} finally {
+		libxml_use_internal_errors( $previous );
+	}
 
 	if ( ! $loaded ) {
 		return '';
