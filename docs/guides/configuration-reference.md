@@ -56,7 +56,7 @@ Settings from sources 2 to 5 are listed in the **Environment overrides** row of 
 | `VIP_SAML_NAMEID_FORMAT` | `nameid_format` | URI | `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress` | NameID format requested from the identity provider. |
 | `VIP_SAML_SIGN_REQUESTS` | `sign_requests` | Boolean | `true` | Sign sign-in and single logout messages. Applies only with an SP certificate and key. |
 | `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `want_assertions_signed` | Boolean | `true` | Require signed assertions. Applies only with an SP certificate and key. |
-| `VIP_SAML_WANT_MESSAGES_SIGNED` | `want_messages_signed` | Boolean | `false` | Require signed response messages. Applies only with an SP certificate and key. |
+| `VIP_SAML_WANT_MESSAGES_SIGNED` | `want_messages_signed` | Boolean | `false` | Require the identity provider to sign whole messages: sign-in responses, and single logout requests and responses. For a SOAP single logout request, the signature on the `LogoutRequest` element satisfies it. Applies only with an SP certificate and key. |
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `want_assertions_encrypted` | Boolean | `false` | Reject assertions that are not encrypted. Applies only with an SP certificate and key. |
 | `VIP_SAML_REQUIRE_AES_GCM` | `require_aes_gcm` | Boolean | `false` | Refuse encrypted assertions unless the content is encrypted with AES-GCM. Turn on only after the identity provider encrypts with AES-GCM. |
 

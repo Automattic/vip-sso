@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+A security release. It fixes the SOAP back-channel logout endpoint, which accepted a logout request the identity provider never signed. Affected: 0.2.0, 0.3.0, 0.4.0, 0.4.1, and 0.4.2. **Every site with VIP SSO configured should update**, whether or not its identity provider uses SOAP logout: the endpoint answers any POST that carries a SOAP envelope.
+
+**Security (`src/security.php`)**
+
+- **The SOAP logout signature was not bound to the logout request.** `/sso/sls` checked that the SOAP message contained a valid identity provider signature somewhere, but not that the signature covered the `samlp:LogoutRequest` it then acted on. Anyone holding an assertion signed by the site's identity provider, for example the one from their own sign-in, could place it inside a logout request they wrote, and the site accepted that request as signed. Two consequences:
+  - **Forced logout of any user.** The request names any NameID, and the site ended every WordPress session of that user. This needs no SP keypair.
+  - **A decryption oracle on sites with an SP keypair** (`VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY`). The request could carry a `saml:EncryptedID`, which php-saml decrypted with the SP private key, using RSA-1.5 key transport, and the SOAP fault returned php-saml's decryption error word for word. Status codes and error text told an attacker whether chosen ciphertext decrypted to well-formed XML.
+
+  Now the site accepts only a signature that is a direct child of the `samlp:LogoutRequest` root, whose single Reference points at the root's `ID` (or is empty, meaning the whole message), and that verifies against the identity provider certificate, including a rotation certificate (`VIP_SAML_IDP_CERT_NEW`, or a second certificate in pasted metadata). A request whose root `ID` is shared with another element, or with two root signatures, is refused before any signature is checked.
+- **Encrypted content is refused on SOAP logout, never decrypted.** A SOAP logout request that contains any XML Encryption element, or any `EncryptedID`, is refused before any signature or key work, whoever signed it. Nothing is decrypted with the SP private key on this endpoint any more; the key only signs the reply to an accepted request, as before.
+- **SOAP logout refusals are uniform.** Every refused SOAP logout request gets the same SOAP fault, HTTP 400 with faultcode `soap:Client` and faultstring `The logout request was refused. It must be a SAML LogoutRequest carrying a valid identity provider signature.` The reason is written to the audit log only. PHP warnings and XML parser errors raised while handling the request are no longer printed, even with `display_errors` on. When PHP warnings or notices were raised, the audit line records how many as `php_warnings`, never their text.
+
+**Fix**
+
+- **SOAP logout works with `VIP_SAML_WANT_MESSAGES_SIGNED`.** With the setting on, php-saml looked only for the HTTP-Redirect binding's detached signature, which a SOAP message never has, so every genuine SOAP logout request was refused. The root-bound signature above is the message signature, and it now satisfies the setting. The setting itself is unchanged for every other message.
+
+**Tests:** `tests/SoapLogoutWrappingTest.php` adds 29 regressions that run the attacks against the real vendored php-saml and xmlseclibs, under strict settings. The end-to-end suite has no new attack spec, so attack coverage is at the unit level. The existing `slo-backchannel` spec still drives Keycloak's real SOAP client, so a genuine back-channel logout is checked end to end, and `signature-transform-dos` now expects the uniform fault text.
+
+**Docs:** `docs/guides/audit-log.md`, `configure-identity-provider.md`, `certificates.md`, `configuration-reference.md`, and `troubleshooting.md` cover the SOAP logout requirements and the new audit fields.
+
+### Upgrading
+
+No configuration change is needed. What changes:
+
+- **Encrypted NameIDs on SOAP logout are refused.** An identity provider that encrypts the NameID in SOAP logout requests now gets the uniform fault. On 0.4.2 the same request returned success and ended no session, so no working logout is lost. Have the identity provider send a plain NameID in SOAP logout requests, or use the HTTP-Redirect binding, which still accepts encrypted NameIDs on sites with an SP keypair.
+- **One fault text replaces several.** The faultstrings `No SAML message found in the SOAP body.`, `The logout request uses a signature transform this site does not accept.`, `The logout request signature is missing or invalid.`, and php-saml's validation errors are gone. Update any monitoring that matched them. The reason is in the audit log instead.
+- **New audit fields and events.** `slo_request_rejected` has new `reason` values `no_message` and `encrypted_name_id`, and a `detail` field with `reason` `unsigned_or_invalid_soap_signature`. `slo_sessions_ended_via_soap` now records `"signature":"root_bound"`. Any SOAP logout refusal can carry `php_warnings`. A SOAP request with no message in its body is now audited; it was not before. Read more in `docs/guides/audit-log.md`.
+- **Interim mitigation, for a site that cannot update yet.** Block POST requests to the logout endpoint at the edge or in a web application firewall: the path `/sso/sls` and the query form `?sso=sls`. The HTTP-Redirect binding's logout uses GET, so it keeps working. Matching on a SOAP content type is not enough, because the site detects SOAP from the request body. Removing the SOAP logout URL from the identity provider's configuration is not enough either, because an attacker posts to the site directly. The kill switch (`WPVIP_SSO_KILL_SWITCH`) also closes the endpoint, but it turns off SSO. After deploying this release, remove the block, and restore the SOAP logout URL at the identity provider if it was removed.
+
 ## 0.4.2 - 2026-09-28
 
 A security release. It closes xmlseclibs 3.1's RSA-1.5 decryption oracle on encrypted assertions, and the related oracles two independent adversarial reviews found around it, and adds an opt-in AES-GCM requirement. **Sites that accept encrypted assertions, or that run cross-site delegation, should update.**

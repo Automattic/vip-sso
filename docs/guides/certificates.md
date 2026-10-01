@@ -11,7 +11,7 @@ VIP SSO validates the **signature** on every Security Assertion Markup Language 
 - The SP private key is read only from a constant or the environment. It is never stored in the database or shown on the settings screen, in `wp vip-sso status`, or in the `vip-sso/status` ability.
 - The signature options on this page apply only while both the SP certificate and the SP private key are set.
 - The SAML library in VIP SSO does not check certificate expiry dates. An expired identity provider certificate keeps working until the identity provider signs with a different certificate.
-- Single logout supports the HTTP-Redirect binding, plus the SOAP binding for sign-out requests from the identity provider.
+- Single logout supports the HTTP-Redirect binding, plus the SOAP binding for sign-out requests from the identity provider. SOAP sign-out requests must be signed on the `LogoutRequest` element and must not contain encrypted content, such as an encrypted NameID.
 
 ## Default behavior
 
@@ -50,7 +50,7 @@ These constants apply only while `VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY` are bo
 |---|---|---|
 | `VIP_SAML_SIGN_REQUESTS` | `true` | Sign sign-in requests, single logout requests, and single logout responses sent to the identity provider. |
 | `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `true` | Require the assertion itself to be signed. |
-| `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | Require the whole response message to be signed. |
+| `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | Require the identity provider to sign whole messages: sign-in responses, and single logout requests and responses. For a SOAP sign-out request, the signature on the `LogoutRequest` element satisfies it. |
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `false` | Reject assertions that are not encrypted to the SP certificate. |
 | `VIP_SAML_REQUIRE_AES_GCM` | `false` | Refuse encrypted assertions unless the content is encrypted with AES-GCM. |
 
@@ -63,6 +63,14 @@ With AES-CBC data encryption, a small risk remains. An altered CBC ciphertext ca
 Every refused sign-in response shows the same message: "The sign-in response could not be accepted." The page doesn't say why, so that it gives nothing away to someone probing with altered responses. The reason is written to the audit log as a `sign_in_response_refused` event, for example `unsafe_key_transport`, `decryption_failed` or `unsafe_signature_transform`.
 
 Single logout requests from the identity provider must always be signed, whatever these options say. The site refuses unsigned sign-out requests and responses.
+
+A sign-out request over the SOAP binding is checked more narrowly, because the site has no browser request to tie it to:
+
+- The signature must be a direct child of the `samlp:LogoutRequest` element, with exactly one reference, to that element's `ID`. A signature anywhere else in the message, such as on an assertion the identity provider signed for a sign-in, does not count. Otherwise anyone holding a signed assertion from their own sign-in could wrap it in a sign-out request naming another user.
+- The signature must verify against the identity provider certificate, or against the new certificate during a [rotation](#rotate-the-identity-provider-certificate).
+- The request must not contain encrypted content. The site never decrypts anything on this endpoint with the SP private key, so an encrypted NameID is refused even when the identity provider signed the request. The HTTP-Redirect binding still accepts encrypted NameIDs, decrypted with the SP private key.
+
+Every refused SOAP sign-out request gets the same SOAP fault, `The logout request was refused. It must be a SAML LogoutRequest carrying a valid identity provider signature.` The reason is written to the [audit log](audit-log.md#back-channel-sign-out-refusals).
 
 ## Rotate the identity provider certificate
 

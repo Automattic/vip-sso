@@ -32,13 +32,55 @@ Search the Runtime Logs for `vip-sso audit` to find every line.
 | `superadmin_revoked` | `user_id`, `reason`: `mapped roles no longer grant superadmin` or `group attribute present, nothing mapped` | Role mapping removes Super Admin. `mapped roles no longer grant superadmin` means the user's roles, including the default role, no longer include `superadmin`, most often because the user left the granting group. `group attribute present, nothing mapped` means the identity provider sent groups and none matched. |
 | `slo_request_sent` | `user_id` | A sign-out sends the user to the identity provider for single logout. |
 | `slo_request_failed` | `error` | The single logout request to the identity provider could not be built. The local sign-out still completes. |
-| `slo_request_rejected` | `reason`: `unsigned` or `unsigned_or_invalid_soap_signature` | A sign-out request from the identity provider was refused because it was not signed, or its signature was not valid. |
+| `slo_request_rejected` | `reason`, plus `detail` and `php_warnings` on some lines | A sign-out request from the identity provider was refused. `reason` is `unsigned` for an unsigned HTTP-Redirect request. For a back-channel (SOAP) request, `reason` is one of `no_message`, `encrypted_name_id`, or `unsigned_or_invalid_soap_signature`, and the last always has a `detail`. Read more about [back-channel sign-out refusals](#back-channel-sign-out-refusals). |
 | `slo_response_rejected` | `reason`: `unsigned` | A sign-out response from the identity provider was refused because it was not signed. |
-| `slo_rejected` | `error` or `errors` | A sign-out message from the identity provider failed validation. |
+| `slo_rejected` | `error`; or `errors` and `reason`; or `reason`: `invalid_signature`. Optional `php_warnings` | A sign-out message from the identity provider failed validation. For a back-channel (SOAP) request, `error` holds the SAML library's validation error, for example an expired request or an unexpected issuer. The error is written only here, never sent back to the caller. |
+| `saml_transform_refused` | `binding`: `soap`, optional `php_warnings` | A back-channel (SOAP) sign-out request was refused because its signature uses a transform the site does not accept, or because its message could not be parsed. |
 | `slo_sessions_ended` | `user_id` | A sign-out from the identity provider ended every WordPress session of a user. |
-| `slo_sessions_ended_via_soap` | None | A back-channel (SOAP) sign-out request from the identity provider was processed. |
+| `slo_sessions_ended_via_soap` | `signature`: `root_bound` | A back-channel (SOAP) sign-out request from the identity provider was accepted. `root_bound` means its signature was verified on the `LogoutRequest` element itself. A `slo_sessions_ended` line follows only when the request named a known user. |
 | `dashboard_sync` | `org_id`, `idp`, `users`, `truncated` | A VIP Dashboard sync succeeded. |
 | `dashboard_sync_failed` | `code` | An hourly VIP Dashboard sync failed. Read more about the [error codes](wp-cli.md#errors). |
+
+## Back-channel sign-out refusals
+
+The identity provider can send a sign-out request to `/sso/sls` over the SOAP binding, server to server. Every refused request gets the same reply, whatever the cause: HTTP 400 with a SOAP fault, faultcode `soap:Client`, and this faultstring:
+
+```
+The logout request was refused. It must be a SAML LogoutRequest carrying a valid identity provider signature.
+```
+
+The reply never says why. The reason is in the audit log:
+
+| Audit line | Meaning |
+|---|---|
+| `slo_request_rejected`, `reason`: `no_message` | The SOAP body contains no message. |
+| `saml_transform_refused`, `binding`: `soap` | The signature uses a transform other than enveloped-signature and canonicalization, or the message could not be parsed. |
+| `slo_request_rejected`, `reason`: `encrypted_name_id` | The message contains encrypted content, such as an encrypted NameID. Encrypted content is never accepted on a back-channel sign-out request. |
+| `slo_request_rejected`, `reason`: `unsigned_or_invalid_soap_signature` | The signature is missing, is not on the `LogoutRequest` element, or is not valid. `detail` says which. |
+| `slo_rejected`, `error` | The signature is valid, but the request failed the SAML library's checks, for example its validity time, destination, or issuer. |
+
+`detail` values on `unsigned_or_invalid_soap_signature`:
+
+| `detail` | Meaning |
+|---|---|
+| `wrong_root` | The message is not a `samlp:LogoutRequest`, or it has no `ID`. |
+| `no_root_signature` | No signature is a direct child of the `LogoutRequest` element. A signature elsewhere in the message, for example inside an embedded assertion, does not count. |
+| `multiple_root_signatures` | More than one signature is a direct child of the `LogoutRequest` element. |
+| `reference_not_root` | The signature does not have exactly one reference, or that reference points at something other than the `LogoutRequest` element's `ID`. An empty reference, meaning the whole message, is accepted. |
+| `duplicate_id` | Another element in the message has the same `ID` as the `LogoutRequest` element. |
+| `signature_invalid` | The signature does not verify against the identity provider's certificate, or the signed content was changed. |
+
+A refusal line also carries `php_warnings`, a number, when PHP warnings or notices were raised while the request was handled. The warnings themselves are not printed or logged.
+
+Example lines:
+
+```
+vip-sso audit {"event":"slo_request_rejected","reason":"unsigned_or_invalid_soap_signature","detail":"no_root_signature"}
+vip-sso audit {"event":"slo_request_rejected","reason":"encrypted_name_id"}
+vip-sso audit {"event":"slo_sessions_ended_via_soap","signature":"root_bound"}
+```
+
+An identity provider that signs its sign-out requests as required does not produce `no_root_signature`, `reference_not_root`, or `duplicate_id` lines, so a burst of them suggests someone is probing the endpoint. `encrypted_name_id` from the identity provider itself means it encrypts the NameID in back-channel sign-out requests. Read more in [Configure the identity provider](configure-identity-provider.md#limitations).
 
 ## Other log messages
 
