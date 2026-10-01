@@ -23,27 +23,16 @@ class CLI {
 	 * @subcommand status
 	 */
 	public function status() {
-		$kill   = env_bool( 'VIP_SAML_KILL_SWITCH' );
-		$config = apply_filters( 'wpsimplesaml_config', [] );
-		$valid  = false;
-		$error  = '';
+		$kill = env_bool( 'VIP_SAML_KILL_SWITCH' );
 
 		// Upstream's builder returns WP_Error when the pasted metadata is
 		// missing or unparseable and nothing in env rescues it - the exact
-		// state this command exists to diagnose.
-		if ( is_wp_error( $config ) ) {
-			$error  = $config->get_error_message();
-			$config = [];
-		}
-
-		if ( ! empty( $config ) ) {
-			try {
-				new \OneLogin\Saml2\Settings( $config );
-				$valid = true;
-			} catch ( \Throwable $e ) {
-				$error = $e->getMessage();
-			}
-		}
+		// state this command exists to diagnose. build_config() unwraps it
+		// to an empty config and its message, the same way preflight does.
+		$built  = Preflight\build_config();
+		$config = $built['config'];
+		$valid  = null !== $built['settings'];
+		$error  = $built['error'];
 
 		$rows = [
 			[ 'key' => 'kill_switch', 'value' => $kill ? 'ON (SSO disabled)' : 'off' ],

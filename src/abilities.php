@@ -4,8 +4,9 @@
  *
  * The IC strategy makes MCP / Abilities API exposure a P0 requirement for
  * first-party integrations; VIP's MCP layer surfaces registered abilities to
- * agents automatically. This registers a single read-only, secret-free
- * status ability, the agent-facing twin of `wp vip-sso status`.
+ * agents automatically. This registers two read-only, secret-free
+ * abilities, the agent-facing twins of `wp vip-sso status` and
+ * `wp vip-sso preflight --format=json`, behind one shared permission gate.
  *
  * Deliberately NOT exposed: any mutation (enable/disable/force SSO) and any
  * secret material. An agent that can flip authentication settings is the
@@ -30,7 +31,7 @@ function bootstrap() {
 }
 
 /**
- * Register the category the status ability belongs to.
+ * Register the category the diagnostic abilities belong to.
  */
 function register_category() {
 	if ( ! function_exists( 'wp_register_ability_category' ) ) {
@@ -44,7 +45,7 @@ function register_category() {
 }
 
 /**
- * Register the status ability.
+ * Register the status and preflight abilities.
  */
 function register() {
 	if ( ! function_exists( 'wp_register_ability' ) ) {
@@ -91,21 +92,146 @@ function register() {
 			],
 		],
 		'execute_callback'    => __NAMESPACE__ . '\\status',
-		'permission_callback' => function () {
-			// On a network-mode install SSO is configured at the network tier,
-			// so its status (IdP identity, org enforcement, the Dashboard
-			// snapshot) is network-admin business - a subsite administrator
-			// holds manage_options on their own site but must not read it.
-			// Single-site and per-site installs keep the site-admin gate.
-			$cap = apply_filters( 'wpsimplesaml_network_activated', false )
-				? 'manage_network_options'
-				: 'manage_options';
-
-			return current_user_can( $cap );
-		},
+		'permission_callback' => __NAMESPACE__ . '\\can_read_sso_diagnostics',
 		'meta'                => [
 			'show_in_rest' => true,
 		],
+	] );
+
+	wp_register_ability( 'vip-sso/preflight', [
+		'label'               => __( 'SAML SSO preflight', 'vip-sso' ),
+		'category'            => 'vip-sso',
+		'description'         => __( 'Checks whether this site is ready for SAML single sign-on, one check at a time: certificates, endpoints, role mapping, VIP Support access, two-factor, config sources, VIP Dashboard sync, and the logout index. Each check is pass, warn, fail, or skip with the reason; ready is false when any check fails. The same report as wp vip-sso preflight --format=json. Read-only: writes nothing and sends no request. Contains no secrets.', 'vip-sso' ),
+		// Only the warning window. run()'s `now` argument exists for tests
+		// and is never accepted from a caller: additionalProperties refuses it.
+		'input_schema'        => [
+			'type'                 => 'object',
+			'properties'           => [
+				'expiry_warn_days' => [
+					'type'        => 'integer',
+					'description' => 'Warn when a certificate expires within this many days.',
+					'minimum'     => 0,
+					'maximum'     => 3650,
+					'default'     => \WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS,
+				],
+			],
+			'additionalProperties' => false,
+			// Core passes this when the caller sends no input at all, so a
+			// no-argument run gets the defaults instead of a type error.
+			'default'              => [],
+		],
+		'output_schema'       => preflight_output_schema(),
+		'execute_callback'    => __NAMESPACE__ . '\\preflight',
+		'permission_callback' => __NAMESPACE__ . '\\can_read_sso_diagnostics',
+		'meta'                => [
+			// Read-only lives here, not in a top-level arg: core reads it to
+			// serve the run endpoint over GET.
+			'annotations'  => [
+				'readonly'    => true,
+				'destructive' => false,
+				'idempotent'  => true,
+			],
+			'show_in_rest' => true,
+		],
+	] );
+}
+
+/**
+ * Permission gate shared by every vip-sso ability.
+ *
+ * On a network-mode install SSO is configured at the network tier, so its
+ * status and readiness (IdP identity, org enforcement, the Dashboard
+ * snapshot) are network-admin business: a subsite administrator holds
+ * manage_options on their own site but must not read them. Single-site and
+ * per-site installs keep the site-admin gate.
+ *
+ * @return bool
+ */
+function can_read_sso_diagnostics() {
+	$cap = apply_filters( 'wpsimplesaml_network_activated', false )
+		? 'manage_network_options'
+		: 'manage_options';
+
+	return current_user_can( $cap );
+}
+
+/**
+ * Output schema of the preflight ability: the envelope Preflight\run()
+ * returns. Check ids are read from Preflight\CHECK_IDS here, so a new check
+ * is accepted without touching this file.
+ *
+ * @return array
+ */
+function preflight_output_schema() {
+	$statuses = [ 'pass', 'warn', 'fail', 'skip' ];
+	$counts   = [];
+
+	foreach ( $statuses as $status ) {
+		$counts[ $status ] = [ 'type' => 'integer' ];
+	}
+
+	return [
+		'type'       => 'object',
+		'required'   => [ 'plugin_version', 'site', 'network_mode', 'ready', 'summary', 'checks' ],
+		'properties' => [
+			'plugin_version' => [ 'type' => 'string' ],
+			'site'           => [
+				'type'        => 'string',
+				'description' => 'Home URL of the site the checks ran on.',
+			],
+			'network_mode'   => [
+				'type'        => 'boolean',
+				'description' => 'Whether SSO is configured network-wide.',
+			],
+			'ready'          => [
+				'type'        => 'boolean',
+				'description' => 'True when no check failed. Warnings do not block.',
+			],
+			'summary'        => [
+				'type'        => 'object',
+				'description' => 'Number of checks per status.',
+				'required'    => $statuses,
+				'properties'  => $counts,
+			],
+			'checks'         => [
+				'type'  => 'array',
+				'items' => [
+					'type'       => 'object',
+					'required'   => [ 'id', 'status', 'message' ],
+					'properties' => [
+						'id'      => [
+							'type' => 'string',
+							'enum' => array_values( \WPVIP\SSO\Preflight\CHECK_IDS ),
+						],
+						'status'  => [
+							'type' => 'string',
+							'enum' => $statuses,
+						],
+						'message' => [ 'type' => 'string' ],
+						'detail'  => [
+							'type'        => 'object',
+							'description' => 'Check-specific facts, such as certificate dates or the source of a setting. Never a secret value.',
+						],
+					],
+				],
+			],
+		],
+	];
+}
+
+/**
+ * Ability callback: the preflight report, exactly as `wp vip-sso preflight
+ * --format=json` prints it. Core has already validated the input against
+ * the schema, so only the one documented argument is passed on.
+ *
+ * @param array $input Ability input.
+ * @return array
+ */
+function preflight( $input = [] ) {
+	$input = is_array( $input ) ? $input : [];
+
+	return \WPVIP\SSO\Preflight\run( [
+		'expiry_warn_days' => (int) ( $input['expiry_warn_days'] ?? \WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS ),
 	] );
 }
 
@@ -115,32 +241,20 @@ function register() {
  * @return array
  */
 function status() {
-	$config = apply_filters( 'wpsimplesaml_config', [] );
-	$error  = '';
-	$valid  = false;
-
-	if ( is_wp_error( $config ) ) {
-		$error  = $config->get_error_message();
-		$config = [];
-	} elseif ( ! empty( $config ) && class_exists( '\\OneLogin\\Saml2\\Settings' ) ) {
-		try {
-			new \OneLogin\Saml2\Settings( $config );
-			$valid = true;
-		} catch ( \Throwable $e ) {
-			$error = $e->getMessage();
-		}
-	}
+	// Built and validated the one way preflight and `wp vip-sso status` do.
+	$built  = \WPVIP\SSO\Preflight\build_config();
+	$config = $built['config'];
 
 	return [
 		'configured'    => ! empty( $config ),
-		'valid'         => $valid,
+		'valid'         => null !== $built['settings'],
 		'forced'        => (bool) apply_filters( 'wpsimplesaml_force', false ),
 		'kill_switch'   => env_bool( 'VIP_SAML_KILL_SWITCH' ),
 		'idp_entity_id' => $config['idp']['entityId'] ?? '',
 		'sp_entity_id'  => $config['sp']['entityId'] ?? '',
 		'acs_url'       => $config['sp']['assertionConsumerService']['url'] ?? '',
 		'metadata_url'  => home_url( '/sso/metadata/' ),
-		'error'         => $error,
+		'error'         => $built['error'],
 		// Snapshot-only, like everything else here: reporting status must not
 		// be the thing that calls the Public API.
 		'dashboard'     => \WPVIP\SSO\Dashboard\status(),

@@ -1,0 +1,459 @@
+<?php
+
+use PHPUnit\Framework\TestCase;
+
+use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
+use const WPVIP\SSO\Preflight\CHECK_IDS;
+use const WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS;
+
+require_once __DIR__ . '/shims/abilities-recorder.php';
+require_once __DIR__ . '/shims/wp-cli-recorder.php';
+require_once __DIR__ . '/shims/legacy-status-7e05ba2.php';
+require_once dirname( __DIR__ ) . '/src/abilities.php';
+require_once dirname( __DIR__ ) . '/src/class-cli.php';
+
+/** JSON exactly as `wp vip-sso preflight --format=json` encodes it. */
+function vip_sso_test_report_json( $data ): string {
+	return (string) json_encode( $data, JSON_UNESCAPED_SLASHES );
+}
+
+/**
+ * src/abilities.php: the vip-sso/preflight ability, the permission gate it
+ * shares with vip-sso/status, and REV-11, which moved `wp vip-sso status`
+ * and the status ability onto Preflight\build_config().
+ *
+ * The refactor is held to "no output changed" by running each surface next
+ * to its 7e05ba2 copy (tests/shims/legacy-status-7e05ba2.php) on the same
+ * config. Core's Abilities API (schema validation, the permission error,
+ * REST) is not shimmed beyond recording registrations; the e2e stack runs it
+ * for real in tests/e2e/specs/cli-and-abilities.spec.js.
+ */
+class DiagnosticsAbilitiesTest extends TestCase {
+
+	/** @var string|null A self-signed certificate body, shared across tests. */
+	private static $cert = null;
+
+	protected function setUp(): void {
+		putenv( 'VIP_SAML_KILL_SWITCH' );
+		putenv( 'VIP_SAML_ROLE_MAP' );
+
+		$GLOBALS['__wp_options']        = [];
+		$GLOBALS['__wp_site_options']   = [];
+		$GLOBALS['__wp_filters']        = [];
+		$GLOBALS['__wp_cron']           = [];
+		$GLOBALS['__wp_is_multisite']   = false;
+		$GLOBALS['__wp_abilities']      = [];
+		$GLOBALS['__wp_ability_category'] = [];
+		$GLOBALS['__wp_user_caps']      = [];
+		$GLOBALS['__wp_cli_output']     = [];
+	}
+
+	protected function tearDown(): void {
+		putenv( 'VIP_SAML_KILL_SWITCH' );
+		putenv( 'VIP_SAML_ROLE_MAP' );
+		$GLOBALS['__wp_filters']      = [];
+		$GLOBALS['__wp_options']      = [];
+		$GLOBALS['__wp_site_options'] = [];
+		$GLOBALS['__wp_user_caps']    = [];
+		$GLOBALS['__wp_cli_output']   = [];
+	}
+
+	// --- fixtures -------------------------------------------------------
+
+	private static function cert(): string {
+		if ( null === self::$cert ) {
+			$pkey = openssl_pkey_new( [ 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA ] );
+			$x509 = openssl_csr_sign( openssl_csr_new( [ 'CN' => 'diagnostics-test' ], $pkey ), null, $pkey, 365 );
+			openssl_x509_export( $x509, $pem );
+			self::$cert = implode( '', array_filter( explode( "\n", $pem ), fn( $l ) => false === strpos( $l, '-----' ) ) );
+		}
+
+		return self::$cert;
+	}
+
+	/** A config php-saml accepts. */
+	private static function valid_config(): array {
+		return [
+			'strict' => true,
+			'sp'     => [
+				'entityId'                 => 'https://example.com/',
+				'assertionConsumerService' => [ 'url' => 'https://example.com/sso/verify' ],
+			],
+			'idp'    => [
+				'entityId'            => 'https://idp.example.gov/metadata',
+				'singleSignOnService' => [ 'url' => 'https://idp.example.gov/sso' ],
+				'x509cert'            => self::cert(),
+			],
+		];
+	}
+
+	/**
+	 * Every config state the two status surfaces branch on. The filter value
+	 * is what wpsimplesaml_config returns, so each state is reached the way
+	 * upstream reaches it.
+	 */
+	public function config_states(): array {
+		return [
+			'valid'                       => [ 'valid' ],
+			'valid and forced'            => [ 'forced' ],
+			'upstream WP_Error'           => [ 'wp_error' ],
+			'empty'                       => [ 'empty' ],
+			'array php-saml rejects'      => [ 'invalid' ],
+			'kill switch'                 => [ 'kill' ],
+			'stale truncated snapshot'    => [ 'snapshot' ],
+			'role map with three entries' => [ 'role_map' ],
+		];
+	}
+
+	private function arrange( string $state ): void {
+		$config = self::valid_config();
+		$force  = false;
+
+		switch ( $state ) {
+			case 'forced':
+				$force = true;
+				break;
+			case 'wp_error':
+				$config = new WP_Error( 'wpsimplesaml_invalid_idp_metadata', 'Invalid IdP XML metadata' );
+				break;
+			case 'empty':
+				$config = [];
+				break;
+			case 'invalid':
+				$config = [ 'idp' => [ 'entityId' => 'https://idp.example.gov/metadata' ] ];
+				break;
+			case 'kill':
+				putenv( 'VIP_SAML_KILL_SWITCH=1' );
+				$config = [];
+				break;
+			case 'snapshot':
+				$snapshot = [
+					'fetched_at'      => time() - 3 * DAY_IN_SECONDS,
+					'organization_id' => 42,
+					'application_id'  => 7,
+					'idp'             => [ 'idp_name' => 'Okta', 'idp_entity_id' => 'https://idp.example.gov/metadata', 'force' => true ],
+					'roles_count'     => 12,
+					'roles_truncated' => true,
+				];
+				$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ]      = $snapshot;
+				$GLOBALS['__wp_site_options'][ SNAPSHOT_OPTION ] = $snapshot;
+				break;
+			case 'role_map':
+				putenv( 'VIP_SAML_ROLE_MAP={"a":"editor","b":"author","c":"administrator"}' );
+				break;
+		}
+
+		add_filter( 'wpsimplesaml_config', fn() => $config, 10 );
+		add_filter( 'wpsimplesaml_force', fn() => $force, 10 );
+	}
+
+	/** Everything a CLI method printed, in order. */
+	private static function cli_output( callable $command ): array {
+		$GLOBALS['__wp_cli_output'] = [];
+
+		try {
+			$command();
+		} catch ( WP_CLI_Recorder_Exit $e ) {
+			// error() and halt() end the command, as in WP-CLI.
+			unset( $e );
+		}
+
+		return $GLOBALS['__wp_cli_output'];
+	}
+
+	/**
+	 * Two reports are the same when they encode to the same JSON, the form
+	 * both the CLI and REST deliver. (Detail can hold stdClass objects, which
+	 * assertSame() compares by identity.)
+	 */
+	private function assertSameReport( array $expected, $actual, string $message = '' ): void {
+		$this->assertIsArray( $actual, $message );
+		$this->assertSame(
+			vip_sso_test_report_json( $expected ),
+			vip_sso_test_report_json( $actual ),
+			$message
+		);
+	}
+
+	private function register_all(): void {
+		\WPVIP\SSO\Abilities\register_category();
+		\WPVIP\SSO\Abilities\register();
+	}
+
+	// --- REV-11: no output changed ------------------------------------------
+
+	/**
+	 * @dataProvider config_states
+	 */
+	public function test_status_ability_output_is_unchanged_by_the_refactor( string $state ): void {
+		$this->arrange( $state );
+
+		$this->assertSame(
+			\WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2(),
+			\WPVIP\SSO\Abilities\status()
+		);
+	}
+
+	/**
+	 * @dataProvider config_states
+	 */
+	public function test_cli_status_output_is_unchanged_by_the_refactor( string $state ): void {
+		$this->arrange( $state );
+
+		$before = self::cli_output( [ new \WPVIP\SSO\Tests\Legacy\CLI_7e05ba2(), 'status' ] );
+		$after  = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
+
+		$this->assertNotEmpty( $before, 'the reference printed something' );
+		$this->assertSame( $before, $after );
+	}
+
+	/** The equality above is not vacuous: the states really differ. */
+	public function test_the_states_reach_every_status_branch(): void {
+		$seen = [];
+
+		foreach ( array_keys( $this->config_states() ) as $label ) {
+			$this->setUp();
+			$this->arrange( $this->config_states()[ $label ][0] );
+			$status = \WPVIP\SSO\Abilities\status();
+			$seen[] = sprintf( '%d%d%d%d%d', $status['configured'], $status['valid'], $status['forced'], $status['kill_switch'], '' !== $status['error'] );
+		}
+
+		$this->assertContains( '11000', $seen, 'valid' );
+		$this->assertContains( '11100', $seen, 'valid and forced' );
+		$this->assertContains( '00001', $seen, 'WP_Error: unconfigured, with the message' );
+		$this->assertContains( '00000', $seen, 'empty' );
+		$this->assertContains( '10001', $seen, 'configured but rejected, with the reason' );
+		$this->assertContains( '00010', $seen, 'kill switch' );
+	}
+
+	public function test_status_reports_the_upstream_error_message(): void {
+		$this->arrange( 'wp_error' );
+
+		$this->assertSame( 'Invalid IdP XML metadata', \WPVIP\SSO\Abilities\status()['error'] );
+	}
+
+	/**
+	 * The one deliberate difference from 7e05ba2: a wpsimplesaml_config
+	 * filter that returns neither an array nor a WP_Error (a third-party
+	 * filter bug, never upstream or this plugin) is now "no config", the way
+	 * preflight has always read it, instead of "configured" with php-saml's
+	 * TypeError as the reason.
+	 */
+	public function test_a_non_array_config_is_no_config_like_preflight(): void {
+		add_filter( 'wpsimplesaml_config', fn() => 'not an array', 10 );
+
+		$status = \WPVIP\SSO\Abilities\status();
+		$this->assertFalse( $status['configured'] );
+		$this->assertFalse( $status['valid'] );
+		$this->assertSame( '', $status['error'] );
+		$this->assertSame( [], \WPVIP\SSO\Preflight\build_config()['config'] );
+	}
+
+	public function test_both_status_surfaces_build_the_config_through_preflight(): void {
+		$root = dirname( __DIR__ );
+
+		foreach ( [ 'src/abilities.php', 'src/class-cli.php' ] as $file ) {
+			$code = (string) file_get_contents( $root . '/' . $file );
+			$this->assertStringContainsString( 'Preflight\\build_config()', $code, "$file uses build_config()" );
+			$this->assertStringNotContainsString( "apply_filters( 'wpsimplesaml_config'", $code, "$file has no config pipeline copy of its own" );
+			$this->assertStringNotContainsString( 'new \\OneLogin\\Saml2\\Settings', $code, "$file has no php-saml validation copy of its own" );
+		}
+	}
+
+	// --- registration -------------------------------------------------------
+
+	public function test_registers_exactly_the_status_and_preflight_abilities(): void {
+		$this->register_all();
+
+		$this->assertSame( [ 'vip-sso/status', 'vip-sso/preflight' ], array_keys( $GLOBALS['__wp_abilities'] ) );
+		$this->assertArrayHasKey( 'vip-sso', $GLOBALS['__wp_ability_category'] );
+	}
+
+	public function test_preflight_ability_registration(): void {
+		$this->register_all();
+		$args = $GLOBALS['__wp_abilities']['vip-sso/preflight'];
+
+		$this->assertSame( 'SAML SSO preflight', $args['label'] );
+		$this->assertSame( 'vip-sso', $args['category'] );
+		$this->assertNotSame( '', $args['description'] );
+		$this->assertSame( 'WPVIP\\SSO\\Abilities\\preflight', $args['execute_callback'] );
+		$this->assertSame(
+			[ 'readonly' => true, 'destructive' => false, 'idempotent' => true ],
+			$args['meta']['annotations']
+		);
+		$this->assertTrue( $args['meta']['show_in_rest'] );
+	}
+
+	public function test_preflight_input_is_only_the_warning_window(): void {
+		$this->register_all();
+		$input = $GLOBALS['__wp_abilities']['vip-sso/preflight']['input_schema'];
+
+		$this->assertSame( 'object', $input['type'] );
+		$this->assertSame( [ 'expiry_warn_days' ], array_keys( $input['properties'] ), 'run()\'s now argument is never exposed' );
+		$this->assertFalse( $input['additionalProperties'], 'any other key, now included, is refused by core' );
+		$this->assertSame( [], $input['default'], 'a run with no input gets the defaults' );
+
+		$days = $input['properties']['expiry_warn_days'];
+		$this->assertSame( 'integer', $days['type'] );
+		$this->assertSame( 0, $days['minimum'] );
+		$this->assertSame( 3650, $days['maximum'] );
+		$this->assertSame( 30, $days['default'] );
+		$this->assertSame( DEFAULT_EXPIRY_WARN_DAYS, $days['default'] );
+	}
+
+	public function test_preflight_output_schema_matches_the_report_envelope(): void {
+		$this->register_all();
+		$schema = $GLOBALS['__wp_abilities']['vip-sso/preflight']['output_schema'];
+		$report = \WPVIP\SSO\Preflight\run();
+
+		$this->assertSame( 'object', $schema['type'] );
+		$this->assertSame( array_keys( $report ), array_keys( $schema['properties'] ), 'every report key, in order, and no other' );
+		$this->assertSame( array_keys( $report ), $schema['required'] );
+
+		$types = [ 'string' => 'is_string', 'boolean' => 'is_bool', 'object' => 'is_array', 'array' => 'is_array' ];
+		foreach ( $schema['properties'] as $key => $property ) {
+			$this->assertTrue( $types[ $property['type'] ]( $report[ $key ] ), "$key is a {$property['type']}" );
+		}
+
+		$summary = $schema['properties']['summary'];
+		$this->assertSame( [ 'pass', 'warn', 'fail', 'skip' ], $summary['required'] );
+		foreach ( $summary['properties'] as $status => $property ) {
+			$this->assertSame( 'integer', $property['type'] );
+			$this->assertIsInt( $report['summary'][ $status ] );
+		}
+
+		$item = $schema['properties']['checks']['items'];
+		$this->assertSame( array_values( CHECK_IDS ), $item['properties']['id']['enum'], 'id enum is read from CHECK_IDS' );
+		$this->assertSame( [ 'pass', 'warn', 'fail', 'skip' ], $item['properties']['status']['enum'] );
+		$this->assertSame( [ 'id', 'status', 'message' ], $item['required'] );
+		$this->assertSame( 'object', $item['properties']['detail']['type'] );
+		$this->assertArrayNotHasKey( 'properties', $item['properties']['detail'], 'detail has no fixed properties' );
+
+		foreach ( $report['checks'] as $check ) {
+			$this->assertContains( $check['id'], $item['properties']['id']['enum'] );
+			$this->assertContains( $check['status'], $item['properties']['status']['enum'] );
+			$this->assertIsString( $check['message'] );
+			$this->assertSame( [], array_diff( array_keys( $check ), array_keys( $item['properties'] ) ), "{$check['id']} has no key outside the schema" );
+		}
+	}
+
+	public function test_preflight_output_schema_follows_check_ids(): void {
+		$schema = \WPVIP\SSO\Abilities\preflight_output_schema();
+
+		$this->assertSame( array_values( CHECK_IDS ), $schema['properties']['checks']['items']['properties']['id']['enum'] );
+	}
+
+	// --- permission gate ------------------------------------------------------
+
+	public function test_both_abilities_share_one_permission_gate(): void {
+		$this->register_all();
+
+		foreach ( $GLOBALS['__wp_abilities'] as $name => $args ) {
+			$this->assertSame( 'WPVIP\\SSO\\Abilities\\can_read_sso_diagnostics', $args['permission_callback'], $name );
+		}
+	}
+
+	public function test_gate_single_site_needs_manage_options(): void {
+		$this->assertFalse( \WPVIP\SSO\Abilities\can_read_sso_diagnostics(), 'no capability' );
+
+		$GLOBALS['__wp_user_caps'] = [ 'edit_posts', 'edit_others_posts', 'read' ];
+		$this->assertFalse( \WPVIP\SSO\Abilities\can_read_sso_diagnostics(), 'an editor' );
+
+		$GLOBALS['__wp_user_caps'] = [ 'manage_options' ];
+		$this->assertTrue( \WPVIP\SSO\Abilities\can_read_sso_diagnostics(), 'an administrator' );
+	}
+
+	public function test_gate_network_mode_needs_manage_network_options(): void {
+		add_filter( 'wpsimplesaml_network_activated', '__return_true', 10 );
+
+		$GLOBALS['__wp_user_caps'] = [ 'manage_options' ];
+		$this->assertFalse( \WPVIP\SSO\Abilities\can_read_sso_diagnostics(), 'a subsite administrator' );
+
+		$GLOBALS['__wp_user_caps'] = [ 'manage_options', 'manage_network_options' ];
+		$this->assertTrue( \WPVIP\SSO\Abilities\can_read_sso_diagnostics(), 'a network administrator' );
+	}
+
+	public function test_gate_ignores_the_input_core_passes_it(): void {
+		$GLOBALS['__wp_user_caps'] = [ 'manage_options' ];
+
+		$this->assertTrue( \WPVIP\SSO\Abilities\can_read_sso_diagnostics( [ 'expiry_warn_days' => 60 ] ) );
+	}
+
+	// --- execute callback -------------------------------------------------------
+
+	/**
+	 * @dataProvider config_states
+	 */
+	public function test_preflight_returns_exactly_the_cli_report( string $state ): void {
+		$this->arrange( $state );
+
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30 ] ), \WPVIP\SSO\Abilities\preflight( [] ) );
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 60 ] ), \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 60 ] ) );
+
+		$output = self::cli_output( function () {
+			( new \WPVIP\SSO\CLI() )->preflight( [], [ 'format' => 'json', 'expiry-warn-days' => '60' ] );
+		} );
+		$this->assertSame( 'line', $output[0][0] );
+		$this->assertSame(
+			json_decode( $output[0][1], true ),
+			json_decode( (string) wp_json_encode( \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 60 ] ) ), true ),
+			'the ability result, decoded, is the CLI JSON, decoded'
+		);
+	}
+
+	public function test_preflight_warning_window_reaches_the_certificate_check(): void {
+		$this->arrange( 'valid' );
+
+		// The fixture certificate is valid for 365 days.
+		$within = \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 400 ] );
+		$beyond = \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 30 ] );
+		$cert   = fn( $r ) => array_values( array_filter( $r['checks'], fn( $c ) => 'idp_certificate' === $c['id'] ) )[0]['status'];
+
+		$this->assertSame( 'warn', $cert( $within ) );
+		$this->assertSame( 'pass', $cert( $beyond ) );
+	}
+
+	public function test_preflight_with_no_input_uses_the_default_window(): void {
+		$this->arrange( 'valid' );
+
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run(), \WPVIP\SSO\Abilities\preflight() );
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run(), \WPVIP\SSO\Abilities\preflight( null ) );
+	}
+
+	public function test_preflight_never_passes_now_through(): void {
+		$this->arrange( 'valid' );
+
+		// Core refuses the key (additionalProperties: false); this is the
+		// second line: a far-future `now` would fail the certificate.
+		$report = \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 30, 'now' => time() + 10 * 365 * DAY_IN_SECONDS ] );
+
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30 ] ), $report );
+	}
+
+	public function test_preflight_casts_a_numeric_string_from_a_query_string(): void {
+		$this->arrange( 'valid' );
+
+		// GET /run?input[expiry_warn_days]=60 arrives as a string; core's
+		// integer validation accepts "60".
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 60 ] ), \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => '60' ] ) );
+	}
+
+	public function test_preflight_on_the_kill_switch_is_the_kill_switch_report(): void {
+		$this->arrange( 'kill' );
+		$report = \WPVIP\SSO\Abilities\preflight( [] );
+
+		$this->assertFalse( $report['ready'] );
+		$this->assertSame( 'kill_switch', $report['checks'][0]['id'] );
+		$this->assertSame( 'fail', $report['checks'][0]['status'] );
+		foreach ( array_slice( $report['checks'], 1 ) as $check ) {
+			$this->assertSame( 'skip', $check['status'], $check['id'] );
+		}
+	}
+
+	public function test_registration_is_a_no_op_without_the_abilities_api_functions(): void {
+		$code = (string) file_get_contents( dirname( __DIR__ ) . '/src/abilities.php' );
+
+		$this->assertMatchesRegularExpression( "/function register\\(\\) \\{\\s*if \\( ! function_exists\\( 'wp_register_ability' \\) \\)/", $code );
+		$this->assertMatchesRegularExpression( "/function register_category\\(\\) \\{\\s*if \\( ! function_exists\\( 'wp_register_ability_category' \\) \\)/", $code );
+	}
+}
