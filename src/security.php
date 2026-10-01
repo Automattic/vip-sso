@@ -490,6 +490,17 @@ function saml_error_code_name() {
 	$auth = saml_auth();
 	$e    = $auth && method_exists( $auth, 'getLastErrorException' ) ? $auth->getLastErrorException() : null;
 
+	return saml_exception_code_name( $e ) ?? 'saml_other';
+}
+
+/**
+ * A php-saml exception's constant name, from its code, in lower case.
+ *
+ * @param mixed $e What php-saml recorded or threw.
+ * @return string|null The name, 'saml_other' for a php-saml exception with
+ *                     an unknown code, or null when $e is not one.
+ */
+function saml_exception_code_name( $e ) {
 	foreach ( [ \OneLogin\Saml2\ValidationError::class, \OneLogin\Saml2\Error::class ] as $class ) {
 		if ( $e instanceof $class ) {
 			$name = array_search( $e->getCode(), ( new \ReflectionClass( $class ) )->getConstants(), true );
@@ -497,7 +508,24 @@ function saml_error_code_name() {
 		}
 	}
 
-	return 'saml_other';
+	return null;
+}
+
+/**
+ * Why a sign-out message was refused, as a fixed code for slo_rejected,
+ * never php-saml's text: that text can quote the issuer, destination, or
+ * other values the sender chose, as sign_in_refusal_code() explains.
+ *
+ * @param \Throwable|null $e The exception php-saml recorded or threw.
+ * @return string A php-saml constant name; 'saml_other' when php-saml
+ *                refused without an exception; 'other' for anything else.
+ */
+function logout_refusal_code( $e ) {
+	if ( null === $e ) {
+		return 'saml_other';
+	}
+
+	return saml_exception_code_name( $e ) ?? 'other';
 }
 
 /**
@@ -1256,12 +1284,20 @@ function action_sls_redirect( $auth ) {
 			end_sessions_named_in( $auth );
 		}, true );
 	} catch ( \Throwable $e ) {
-		log_event( 'slo_rejected', [ 'error' => $e->getMessage() ] );
+		log_event( 'slo_rejected', [ 'error' => logout_refusal_code( $e ) ] );
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
 	if ( $auth->getErrors() ) {
-		log_event( 'slo_rejected', [ 'errors' => implode( ',', $auth->getErrors() ), 'reason' => (string) $auth->getLastErrorReason() ] );
+		// php-saml's error list holds fixed names (invalid_logout_request,
+		// logout_not_success); its reason is message text, so log a code.
+		log_event(
+			'slo_rejected',
+			[
+				'errors' => implode( ',', array_map( 'sanitize_key', $auth->getErrors() ) ),
+				'reason' => logout_refusal_code( $auth->getLastErrorException() ),
+			]
+		);
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
@@ -1652,15 +1688,16 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 			return $mismatch;
 		}
 
-		$valid = $request->isValid();
-		$error = $valid ? '' : (string) $request->getError();
+		$valid     = $request->isValid();
+		$exception = $valid ? null : $request->getErrorException();
 	} catch ( \Throwable $e ) {
-		$valid = false;
-		$error = $e->getMessage();
+		$valid     = false;
+		$exception = $e;
 	}
 
 	if ( ! $valid ) {
-		return soap_logout_refused( 'slo_rejected', [ 'error' => $error ], $warnings );
+		// A code, never php-saml's text, which quotes values the sender chose.
+		return soap_logout_refused( 'slo_rejected', [ 'error' => logout_refusal_code( $exception ) ], $warnings );
 	}
 
 	$not_on_or_after = logout_request_not_on_or_after( $dom );

@@ -903,6 +903,70 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
+	 * A redirect-binding logout message with a valid IdP signature that
+	 * php-saml then refuses: slo_rejected carries php-saml's constant name,
+	 * never its text, which can quote the issuer or destination the sender
+	 * chose (the sign-in rule from PA-007, applied to logout).
+	 */
+	public function test_redirect_logout_refusals_log_a_code_never_php_saml_text(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$settings               = $this->soap_auth( $idp_cert );
+		$sender                 = 'https://sender-chosen.example/issuer';
+		$wrong_issuer           = new \OneLogin\Saml2\ValidationError( "Invalid issuer in the Logout Request (expected https://idp.example.com, received $sender)", \OneLogin\Saml2\ValidationError::WRONG_ISSUER );
+		$wrong_destination      = new \OneLogin\Saml2\ValidationError( "The LogoutRequest was received at $sender instead of https://sp.example.com/sso/sls", \OneLogin\Saml2\ValidationError::WRONG_DESTINATION );
+
+		$cases = [
+			'error list and a recorded exception' => [ null, [ 'invalid_logout_request' ], $wrong_issuer, '{"event":"slo_rejected","errors":"invalid_logout_request","reason":"wrong_issuer"}' ],
+			'error list, nothing recorded'        => [ null, [ 'logout_not_success' ], null, '{"event":"slo_rejected","errors":"logout_not_success","reason":"saml_other"}' ],
+			'php-saml throws'                     => [ $wrong_destination, [], null, '{"event":"slo_rejected","error":"wrong_destination"}' ],
+			'something else throws'               => [ new \RuntimeException( "parse failure near $sender" ), [], null, '{"event":"slo_rejected","error":"other"}' ],
+		];
+
+		$request = base64_encode( gzdeflate( '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_x" Version="2.0" IssueInstant="2026-09-28T00:00:00Z"/>' ) );
+		$sig_alg = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
+		$signed  = 'SAMLRequest=' . rawurlencode( $request ) . '&SigAlg=' . rawurlencode( $sig_alg );
+		openssl_sign( $signed, $signature, $idp_key, OPENSSL_ALGO_SHA256 );
+
+		foreach ( $cases as $label => [ $throw, $errors, $last, $expected ] ) {
+			$auth = new class( $settings, $throw, $errors, $last ) {
+				public function __construct( private $settings, private $throw, private $errors, private $last ) {}
+				public function getSettings() { return $this->settings->getSettings(); }
+				public function processSLO( ...$args ) {
+					if ( $this->throw ) {
+						throw $this->throw;
+					}
+					return null;
+				}
+				public function getErrors() { return $this->errors; }
+				public function getLastErrorException() { return $this->last; }
+				public function getLastErrorReason() { return $this->last ? $this->last->getMessage() : null; }
+			};
+
+			$_GET                    = [ 'SAMLRequest' => $request, 'SigAlg' => $sig_alg, 'Signature' => base64_encode( $signature ) ];
+			$_SERVER['QUERY_STRING'] = $signed . '&Signature=' . rawurlencode( base64_encode( $signature ) );
+			$status                  = null;
+
+			try {
+				$log = self::audit_log_of( function () use ( $auth, &$status ) {
+					try {
+						action_sls_redirect( $auth );
+					} catch ( RuntimeException $e ) {
+						$status = $e->getCode();
+					}
+				} );
+			} finally {
+				$_GET = [];
+				unset( $_SERVER['QUERY_STRING'] );
+			}
+
+			$this->assertSame( 400, $status, $label );
+			$this->assertStringContainsString( 'vip-sso audit ' . $expected, $log, $label );
+			$this->assertStringNotContainsString( 'sender-chosen', $log, "$label: no php-saml text" );
+			$this->assertStringNotContainsString( 'invalid_signature', $log, "$label: the signature was valid" );
+		}
+	}
+
+	/**
 	 * VIP_SAML_REQUIRE_AES_GCM: with it on, AES-CBC content encryption is
 	 * refused before decrypting (the CBC timing residual); AES-GCM passes.
 	 * Off (the default), CBC still works.

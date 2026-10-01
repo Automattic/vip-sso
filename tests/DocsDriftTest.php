@@ -169,8 +169,9 @@ class DocsDriftTest extends TestCase {
 	}
 
 	/**
-	 * Every `error` code a sign_in_response_refused line can carry: the
-	 * literal codes in sign_in_refusal_code() and saml_error_code_name(), and
+	 * Every `error` code a sign_in_response_refused or slo_rejected line can
+	 * carry: the literal codes in sign_in_refusal_code(), logout_refusal_code(),
+	 * and the php-saml name helpers they use, and
 	 * the php-saml constant names saml_error_code_name() can return (the first
 	 * name for each number, as array_search() picks it).
 	 *
@@ -180,11 +181,11 @@ class DocsDriftTest extends TestCase {
 		$source = (string) file_get_contents( self::root() . '/src/security.php' );
 		$codes  = [];
 
-		foreach ( [ 'sign_in_refusal_code', 'saml_error_code_name' ] as $function ) {
+		foreach ( [ 'sign_in_refusal_code', 'saml_error_code_name', 'saml_exception_code_name', 'logout_refusal_code' ] as $function ) {
 			if ( ! preg_match( '/^function ' . $function . '\(.*?^}/ms', $source, $body ) ) {
 				self::fail( "src/security.php has no $function()" );
 			}
-			preg_match_all( "/(?:=>|=|return)\\s*'([a-z][a-z_]*)'/", $body[0], $m );
+			preg_match_all( "/(?:=>|=|return|\\?\\?|\\?|:)\\s*'([a-z][a-z_]*)'/", $body[0], $m );
 			$codes = array_merge( $codes, $m[1] );
 		}
 

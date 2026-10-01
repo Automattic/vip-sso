@@ -1014,12 +1014,13 @@ XML;
 		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
 		$this->assertSame( [], $this->audit_events( 'slo_request_rejected' ), 'every signature was root-bound and valid' );
 
-		$errors = array_column( $this->audit_events( 'slo_rejected' ), 'error' );
-		$this->assertCount( 4, $errors );
-		$this->assertStringContainsString( 'expired', $errors[0] );
-		$this->assertStringContainsString( 'elsewhere.example', $errors[1] );
-		$this->assertStringContainsString( 'issuer', $errors[2] );
-		$this->assertStringContainsString( 'xsd', $errors[3] );
+		// php-saml's constant names, never its text, which quotes values the
+		// sender chose (the destination and issuer here).
+		$rejected = $this->audit_events( 'slo_rejected' );
+		$this->assertSame( [ 'response_expired', 'wrong_destination', 'wrong_issuer', 'invalid_xml_format' ], array_column( $rejected, 'error' ) );
+		foreach ( [ 'elsewhere.example', 'other-idp.example', 'expired.', 'xsd', ' ' ] as $text ) {
+			$this->assertStringNotContainsString( $text, (string) wp_json_encode( $rejected ), "no php-saml text in slo_rejected: $text" );
+		}
 	}
 
 	public function test_refusal_audit_lines_carry_no_name_id_ciphertext_or_certificate(): void {
