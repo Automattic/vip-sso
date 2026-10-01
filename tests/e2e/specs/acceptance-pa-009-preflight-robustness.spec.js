@@ -50,7 +50,7 @@ function removeFile( file ) {
 const byId = ( report, id ) => report.checks.find( ( c ) => c.id === id );
 
 test.describe( 'PA-009 preflight robustness on the real runner', () => {
-	test( 'EO1: an object ACS URL exits 1 with one JSON object and all fourteen checks', () => {
+	test( 'EO1: an object ACS URL exits 1 with one JSON object and all fifteen checks', () => {
 		const file = requireFile( 'pa009-acs-object', "['sp']['assertionConsumerService']['url']", 'new stdClass()' );
 
 		try {
@@ -113,6 +113,11 @@ test.describe( 'PA-009 preflight robustness on the real runner', () => {
 		'scheme-less with #': [ 'admin:se#cret@idp.example.com', 'se#cret', '[redacted]' ],
 		'five-digit password': [ 'https://u:12345/x@idp.example.com/', ':12345', 'https://[redacted]' ],
 		'@ in the query': [ 'https://idp.example.com/sso?login_hint=me@example.com', 'me@example.com', 'https://[redacted]' ],
+		// Lookalike @ shapes (009-R2-2): no real @ in the value, and the
+		// redaction still applies.
+		'%40 in place of @': [ 'https://admin:pctsecret%40idp.example.com/sso', 'pctsecret', 'https://[redacted]' ],
+		'U+FF20 fullwidth @': [ 'https://admin:fwsecret\uFF20idp.example.com/sso', 'fwsecret', 'https://[redacted]' ],
+		'U+FE6B small @': [ 'https://admin:smsecret\uFE6Bidp.example.com/sso', 'smsecret', 'https://[redacted]' ],
 	};
 	for ( const [ name, [ url, secret, shown ] ] of Object.entries( shapes ) ) {
 		test( `EO6: ${ name } prints only the ruled redaction in JSON and table`, () => {
