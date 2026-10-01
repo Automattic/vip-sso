@@ -341,7 +341,10 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$status   = \WPVIP\SSO\Abilities\status();
 		$expected = \WPVIP\SSO\Preflight\redact_userinfo( $url );
 
-		$this->assertStringContainsString( '[redacted]@idp.example.gov', $expected, 'preflight redacts this shape' );
+		// The redacted form is preflight's to define (PA-009 redesigns it);
+		// only require that preflight treats this shape as a credential.
+		$this->assertStringNotContainsString( 'SENTPW', $expected, 'preflight redacts this shape' );
+		$this->assertStringContainsString( '[redacted]', $expected );
 
 		foreach ( [ 'idp_entity_id', 'sp_entity_id', 'acs_url' ] as $field ) {
 			$this->assertSame( $expected, $status[ $field ], $field );
@@ -361,6 +364,8 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$output   = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
 		$rows     = array_column( $output[0][2], 'value', 'key' );
 		$expected = \WPVIP\SSO\Preflight\redact_userinfo( $url );
+
+		$this->assertStringNotContainsString( 'SENTPW', $expected, 'preflight redacts this shape' );
 
 		foreach ( [ 'sp_entity_id', 'acs_url', 'idp_entity_id', 'idp_sso_url' ] as $row ) {
 			$this->assertSame( $expected, $rows[ $row ], $row );
@@ -389,6 +394,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertSame( '', \WPVIP\SSO\Abilities\redacted_url( '' ) );
 		$this->assertSame( [ 'x' ], \WPVIP\SSO\Abilities\redacted_url( [ 'x' ] ) );
 		$this->assertSame( 'https://idp.example.gov/sso', \WPVIP\SSO\Abilities\redacted_url( 'https://idp.example.gov/sso' ) );
+		$this->assertSame( \WPVIP\SSO\Preflight\redact_userinfo( 'https://u:p@idp.example.gov/' ), \WPVIP\SSO\Abilities\redacted_url( 'https://u:p@idp.example.gov/' ) );
 	}
 
 	public function test_both_status_surfaces_build_the_config_through_preflight(): void {

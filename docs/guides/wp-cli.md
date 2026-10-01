@@ -42,7 +42,7 @@ A table of `key` and `value` rows:
 | `metadata_url` | The site's SP metadata URL. |
 | `dashboard_sync` | `on` or `off`. |
 
-A user name or password written into a URL setting, before the host, is shown as `[redacted]@` in the `sp_entity_id`, `acs_url`, `idp_entity_id`, and `idp_sso_url` rows, the same way `wp vip-sso preflight` shows it.
+A user name or password written into a URL setting, before the host, is redacted in the `sp_entity_id`, `acs_url`, `idp_entity_id`, and `idp_sso_url` rows, the same way `wp vip-sso preflight` redacts it.
 
 When VIP Dashboard sync is on, or has synced at least once, these rows follow:
 
