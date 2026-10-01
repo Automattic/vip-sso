@@ -161,7 +161,7 @@ test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () =
 } );
 
 test.describe( 'PA-002 keypair site (8096, encrypted assertions)', () => {
-	test( 'EO8: encrypted, response-only-signed sign-in is refused with the uniform 400 and the php-saml reason is audited', async ( { page, request } ) => {
+	test( 'EO8: encrypted, response-only-signed sign-in is refused with the uniform 400 and the php-saml code is audited', async ( { page, request } ) => {
 		const previous = await setClientAttributes( request, SIGNED_CLIENT, { 'saml.assertion.signature': 'false', 'saml.server.signature': 'true' } );
 		const seen = auditEvents( 'wordpress-signed' ).length;
 
@@ -176,7 +176,8 @@ test.describe( 'PA-002 keypair site (8096, encrypted assertions)', () => {
 
 			const refused = auditEvents( 'wordpress-signed' ).slice( seen ).filter( ( e ) => e.event === 'sign_in_response_refused' );
 			expect( refused.length, 'sign_in_response_refused recorded' ).toBeGreaterThan( 0 );
-			expect( JSON.stringify( refused ), 'audit carries the php-saml reason' ).toContain( NOT_SIGNED );
+			expect( refused.map( ( e ) => e.error ), 'audit carries php-saml\'s fixed code (PA-007)' ).toContain( 'no_signed_assertion' );
+			expect( JSON.stringify( refused ), 'never php-saml\'s text' ).not.toContain( NOT_SIGNED );
 		} finally {
 			await setClientAttributes( request, SIGNED_CLIENT, previous );
 		}

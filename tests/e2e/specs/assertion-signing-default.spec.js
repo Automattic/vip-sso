@@ -176,7 +176,9 @@ test( 'keypair site: an encrypted response-only-signed sign-in gets the uniform 
 		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
 		const refused = auditEvents( 'wordpress-signed' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
 		expect( refused.length ).toBeGreaterThan( 0 );
-		expect( refused.map( ( e ) => e.error || '' ).join( '\n' ) ).toContain( NOT_SIGNED );
+		// Since PA-007 `error` is php-saml's fixed code, never its text.
+		expect( refused.map( ( e ) => e.error || '' ) ).toContain( 'no_signed_assertion' );
+		expect( JSON.stringify( refused ), 'no php-saml text in the audit line' ).not.toContain( NOT_SIGNED );
 	} finally {
 		await setClientAttributes( request, `${ SIGNED }/`, previous );
 	}
