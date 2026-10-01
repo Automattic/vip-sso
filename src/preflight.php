@@ -254,16 +254,18 @@ function resolve( $id, array $fails, array $warns, $pass_message, array $detail 
  * Build the effective config the way a sign-in does, and validate it with
  * php-saml. Same steps as CLI::status() and Abilities\status().
  *
- * @return array { config: array, error: string, upstream_error: bool, settings: \OneLogin\Saml2\Settings|null }
+ * @return array { config: array, error: string, error_code: string, upstream_error: bool, settings: \OneLogin\Saml2\Settings|null }
  */
 function build_config() {
 	$config         = apply_filters( 'wpsimplesaml_config', [] );
 	$error          = '';
+	$error_code     = '';
 	$upstream_error = false;
 	$settings       = null;
 
 	if ( is_wp_error( $config ) ) {
 		$error          = $config->get_error_message();
+		$error_code     = $config->get_error_code();
 		$upstream_error = true;
 		$config         = [];
 	} elseif ( ! is_array( $config ) ) {
@@ -281,6 +283,7 @@ function build_config() {
 	return [
 		'config'         => $config,
 		'error'          => $error,
+		'error_code'     => $error_code,
 		'upstream_error' => $upstream_error,
 		'settings'       => $settings,
 	];
@@ -294,6 +297,18 @@ function build_config() {
  */
 function check_config( array $built ) {
 	if ( $built['upstream_error'] ) {
+		// Upstream parses an empty metadata string as invalid XML, so a site
+		// with nothing configured yet reports "Invalid IdP XML metadata".
+		// Say what is actually wrong, keeping upstream's text.
+		if ( 'invalid-idp-metadata' === $built['error_code'] && ! idp_metadata_supplied() ) {
+			$missing = missing_idp_settings();
+
+			return check( 'config', 'fail', $missing
+				? sprintf( 'The identity provider settings are incomplete: %s not set, so SSO cannot work (%s).', implode( ', ', $missing ), $built['error'] )
+				: sprintf( 'No identity provider is configured yet, so SSO cannot work. Add the IdP metadata or the IdP settings (%s).', $built['error'] )
+			);
+		}
+
 		return check( 'config', 'fail', sprintf( 'The SSO configuration could not be built: %s', $built['error'] ) );
 	}
 
@@ -311,6 +326,42 @@ function check_config( array $built ) {
 	}
 
 	return check( 'config', 'pass', 'The SSO configuration is structurally valid.', $detail );
+}
+
+/**
+ * Whether any IdP metadata reaches upstream's parser: a metadata file path
+ * or an XML string, through the same filters upstream's Admin\get_config()
+ * reads (pasted metadata, VIP_SAML_IDP_METADATA_XML_PATH, or XML built from
+ * a complete set of VIP_SAML_IDP_* settings). Only called after upstream
+ * failed, so a healthy run pays nothing for it.
+ *
+ * @return bool
+ */
+function idp_metadata_supplied() {
+	$path = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
+
+	if ( is_string( $path ) && '' !== trim( $path ) ) {
+		return true;
+	}
+
+	$xml = apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
+
+	return is_string( $xml ) && '' !== trim( $xml );
+}
+
+/**
+ * The required IdP settings that are not set when at least one of them is
+ * (a half-finished setup); [] when all or none are set.
+ *
+ * @return string[] Setting names.
+ */
+function missing_idp_settings() {
+	$required = [ 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT' ];
+	$missing  = array_values( array_filter( $required, function ( $name ) {
+		return '' === trim( (string) env( $name ) );
+	} ) );
+
+	return count( $missing ) === count( $required ) ? [] : $missing;
 }
 
 /**

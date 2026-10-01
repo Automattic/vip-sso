@@ -288,6 +288,62 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $report['ready'] );
 	}
 
+	/**
+	 * Upstream reports "Invalid IdP XML metadata" when it has no metadata at
+	 * all, which reads as "your pasted metadata is broken" on a fresh
+	 * install (QA-003-3). The real metadata filters are registered so the
+	 * check sees what upstream's parser saw.
+	 */
+	private function upstream_metadata_error( string $code = 'invalid-idp-metadata' ): void {
+		$GLOBALS['__upstream_config'] = new WP_Error( $code, 'Invalid IdP XML metadata' );
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'WPVIP\\SSO\\Config\\idp_metadata_xml_path', 10 );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+	}
+
+	public function test_config_on_a_fresh_install_says_no_identity_provider_is_configured(): void {
+		$this->upstream_metadata_error();
+
+		$report = run();
+		$check  = $this->check( $report, 'config' );
+
+		$this->assertSame( 'fail', $check['status'], 'SSO cannot work' );
+		$this->assertSame( 'No identity provider is configured yet, so SSO cannot work. Add the IdP metadata or the IdP settings (Invalid IdP XML metadata).', $check['message'] );
+		$this->assertFalse( $report['ready'] );
+	}
+
+	public function test_config_with_half_the_idp_settings_names_the_missing_ones(): void {
+		$this->upstream_metadata_error();
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=' . self::IDP_ENTITY );
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The identity provider settings are incomplete: VIP_SAML_IDP_SSO_URL, VIP_SAML_IDP_CERT not set, so SSO cannot work (Invalid IdP XML metadata).', $check['message'] );
+	}
+
+	public function test_config_with_broken_pasted_metadata_keeps_upstreams_reason(): void {
+		$this->upstream_metadata_error();
+		add_filter( 'wpsimplesaml_idp_metadata_xml', fn() => '<md:EntityDescriptor', 5 ); // upstream's paste box, ahead of ours
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The SSO configuration could not be built: Invalid IdP XML metadata', $check['message'] );
+	}
+
+	public function test_config_with_a_metadata_file_keeps_upstreams_reason(): void {
+		$this->upstream_metadata_error();
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', fn() => '/var/idp/metadata.xml', 5 );
+
+		$this->assertSame( 'The SSO configuration could not be built: Invalid IdP XML metadata', $this->check( run(), 'config' )['message'] );
+	}
+
+	public function test_config_keeps_upstreams_reason_for_any_other_error(): void {
+		$this->upstream_metadata_error( 'some-other-error' );
+
+		$this->assertSame( 'The SSO configuration could not be built: Invalid IdP XML metadata', $this->check( run(), 'config' )['message'] );
+	}
+
 	public function test_a_config_php_saml_rejects_fails_config(): void {
 		$GLOBALS['__upstream_config'] = $this->ui_config( [ 'singleSignOnService' => [ 'url' => 'not a url' ] ] );
 

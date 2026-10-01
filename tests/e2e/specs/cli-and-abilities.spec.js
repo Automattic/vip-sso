@@ -262,6 +262,8 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 		expect( r.ready ).toBe( false );
 		expect( byId( r, 'config' ).status ).toBe( 'fail' );
 		expect( byId( r, 'config' ).message ).toContain( 'Invalid IdP XML metadata' );
+		// Nothing pasted and no IdP values: say so, not "invalid metadata".
+		expect( byId( r, 'config' ).message ).toMatch( /^No identity provider is configured yet, so SSO cannot work\./ );
 	} );
 
 	test( 'rejects an unsupported format', () => {

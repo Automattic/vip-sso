@@ -115,7 +115,7 @@ The checks run in this order. While the kill switch is on, every check after `ki
 | ID | Fails when | Warns when |
 |---|---|---|
 | `kill_switch` | The [kill switch](kill-switch.md) is on. | Never. |
-| `config` | No SSO configuration exists, the php-saml library rejects it, or the bundled WP Simple SAML plugin could not build it. The message includes the reason. | Never. |
+| `config` | No SSO configuration exists, no identity provider is configured yet, only some of the identity provider values are set (the message names the missing ones), the php-saml library rejects the configuration, or the bundled WP Simple SAML plugin could not build it. The message includes the reason. | Never. |
 | `config_sources` | `VIP_SSO_CONFIG` is defined but is not an array, so every setting in it is ignored. | On a VIP Platform environment other than local development, a setting is read from a server environment variable with its `VIP_SAML_*` name instead of the `WPVIP_SSO_*` name. |
 | `idp_certificate` | An identity provider signing certificate does not parse or has expired. Every certificate is checked, including the second certificate of a rotation. | A signing certificate expires within the warning window, or the identity provider is trusted by certificate fingerprint only. |
 | `idp_endpoints` | The identity provider sign-in URL is missing or does not use `https://`. Plain `http://` is allowed on a local development environment. | No single logout URL is configured, or it does not use `https://`. |
