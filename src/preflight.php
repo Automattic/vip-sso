@@ -945,21 +945,25 @@ function check_signature_policy( $settings, array $config = [] ) {
  *
  *   1. No value in the built config: "php-saml default" (php-saml's own
  *      default, false, applies).
- *   2. Config\signing_overridden_by() names the layer inside
- *      Config\finalize() that left the value different from what the
- *      environment setting decided: "code (wpsimplesaml_config filter)" for
- *      a `security` key in the incoming config (a filter that runs before
- *      finalize()), or "code (vip_simple_saml_settings filter)".
- *   3. Otherwise a value that disagrees with the environment setting, or a
- *      false with no environment setting, came from code that finalize()
- *      did not see (a wpsimplesaml_config filter after priority 20, or a
- *      call without finalize() having run): "code (filter)". A variable
- *      whose value harden() does not understand keeps the requirement on
- *      and is labeled "<variable> (ignored value)"; one that agrees is
- *      labeled by env_source(); no variable and a true value is "default".
+ *   2. The effective value differs from what the setting (or its default)
+ *      decided, and Config\signing_overridden_by() names a layer: "code
+ *      (<layer> filter)". The layers are `wpsimplesaml_config` (a `security`
+ *      key in the incoming config, from a filter at priority 11 to 19: below
+ *      10, upstream's builder replaces it), `vip_simple_saml_settings`, and
+ *      `wpsimplesaml_config_late` (a filter after finalize(), recorded by
+ *      Config\observe_final()). A layer is credited only when the value
+ *      differs, so a record that went stale (a later filter put the value
+ *      back, or finalize() was removed) never names the wrong filter.
+ *   3. Otherwise the deciding layer: env_source()'s name for the setting, or
+ *      "code (vip_simple_saml_config_source filter)" when that filter
+ *      supplied the value; "<that name> (ignored value)" when harden() does
+ *      not understand the value, which keeps the requirement on; "default"
+ *      with no value and a true result. A value that still disagrees came
+ *      from code nothing recorded: "code (filter)".
  *
- * Read only: preflight's build_config() has already run finalize(), so the
- * accessor holds that build's layer, and no audit line is written here.
+ * Read only: preflight's build_config() has already run the config chain,
+ * so the accessor holds that build's layer, and no audit line is written
+ * here.
  *
  * @param array $config    Built config.
  * @param bool  $effective Effective wantAssertionsSigned.
@@ -970,24 +974,30 @@ function want_assertions_signed_source( array $config, $effective ) {
 		return 'php-saml default';
 	}
 
-	$layer = \WPVIP\SSO\Config\signing_overridden_by();
+	// Read the setting with harden()'s own parse: only an explicit false
+	// turns the requirement off, and any value it does not understand (a
+	// typo such as `disabled`) keeps it on.
+	$value   = env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
+	$parsed  = parse_want_assertions_signed( $value );
+	$decided = false !== $parsed;
+	$differs = $decided !== (bool) $effective;
+	$layer   = \WPVIP\SSO\Config\signing_overridden_by();
 
-	if ( null !== $layer ) {
+	if ( null !== $layer && $differs ) {
 		return 'code (' . $layer . ' filter)';
 	}
 
 	$env_source = env_source( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
 
+	if ( null === $env_source && null !== $value ) {
+		$env_source = 'code (vip_simple_saml_config_source filter)';
+	}
+
 	if ( null === $env_source ) {
 		return $effective ? 'default' : 'code (filter)';
 	}
 
-	// Read the variable with harden()'s own parse: only an explicit false
-	// turns the requirement off, and any value it does not understand (a
-	// typo such as `disabled`) keeps it on.
-	$parsed = parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
-
-	if ( ( false !== $parsed ) !== (bool) $effective ) {
+	if ( $differs ) {
 		return 'code (filter)';
 	}
 

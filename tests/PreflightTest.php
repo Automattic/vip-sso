@@ -59,6 +59,8 @@ class PreflightTest extends TestCase {
 			return $GLOBALS['__upstream_config'];
 		}, 10 );
 		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\open_build', PHP_INT_MIN );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\observe_final', PHP_INT_MAX );
 		add_filter( 'wpsimplesaml_force', 'WPVIP\\SSO\\Security\\force_sso', 20 );
 
 		// Our 2FA callback, registered in core's shape.
@@ -1364,10 +1366,15 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'default', $check['detail']['source'] );
 	}
 
-	/** Expected Output 9: a filter after finalize() is code finalize() never saw. */
+	/**
+	 * Expected Output 9: a filter after finalize() is code finalize() never
+	 * saw. With observe_final() removed (a bypass the docs name), nothing
+	 * records the late filter, so the label is the generic one.
+	 */
 	public function test_signature_policy_labels_a_late_wpsimplesaml_config_filter_as_code(): void {
 		$this->capture_error_log();
 		$GLOBALS['__upstream_config'] = $this->ui_config();
+		unset( $GLOBALS['__wp_filters']['wpsimplesaml_config'][ PHP_INT_MAX ] );
 		add_filter( 'wpsimplesaml_config', function ( $config ) {
 			$config['security']['wantAssertionsSigned'] = false;
 			return $config;
@@ -1420,6 +1427,105 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertSame( 'php-saml default', $check['detail']['source'] );
+	}
+
+	// --- Fix round 1: late filters (SEC-1, SEC-2) and config sources (SEC-5)
+
+	private function late_signing( bool $value ): void {
+		add_filter( 'wpsimplesaml_config', function ( $config ) use ( $value ) {
+			$config['security']['wantAssertionsSigned'] = $value;
+			return $config;
+		}, 30 );
+	}
+
+	/** SEC-2: with the production wiring, a filter after finalize() is named. */
+	public function test_signature_policy_names_a_late_wpsimplesaml_config_filter(): void {
+		$this->capture_error_log();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		$this->late_signing( false );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringStartsWith( 'Signed assertions are not required', $check['message'] );
+		$this->assertSame( 'code (wpsimplesaml_config_late filter)', $check['detail']['source'] );
+	}
+
+	/**
+	 * SEC-1 shape C: env false, an incoming true, a late false. The final
+	 * value is what the setting decided, so the setting is the label, with
+	 * or without observe_final().
+	 *
+	 * @dataProvider provide_observer_wiring
+	 */
+	public function test_signature_policy_labels_shape_c_by_the_setting( bool $observer ): void {
+		$this->capture_error_log();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->incoming_signing( true );
+		$this->late_signing( false );
+
+		if ( ! $observer ) {
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_config'][ PHP_INT_MAX ] );
+		}
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertFalse( $check['detail']['want_assertions_signed'] );
+		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $check['detail']['source'], 'never the filter that turned signing on' );
+	}
+
+	/**
+	 * SEC-1 shape D: an incoming false turned back on late. The final value
+	 * is the default, so the label is `default`, with or without
+	 * observe_final().
+	 *
+	 * @dataProvider provide_observer_wiring
+	 */
+	public function test_signature_policy_labels_shape_d_as_the_default( bool $observer ): void {
+		$this->capture_error_log();
+		$this->incoming_signing( false );
+		$this->late_signing( true );
+
+		if ( ! $observer ) {
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_config'][ PHP_INT_MAX ] );
+		}
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'default', $check['detail']['source'], 'no downgrade layer for a value that ended at the default' );
+	}
+
+	public static function provide_observer_wiring(): array {
+		return [
+			'with observe_final()'    => [ true ],
+			'without observe_final()' => [ false ],
+		];
+	}
+
+	/** SEC-1, direct: a recorded layer is credited only when the value differs from the setting. */
+	public function test_signature_policy_source_ignores_a_stale_layer(): void {
+		\WPVIP\SSO\Config\set_signing_override( 'wpsimplesaml_config' );
+		$source = fn( bool $value ) => \WPVIP\SSO\Preflight\want_assertions_signed_source( [ 'security' => [ 'wantAssertionsSigned' => $value ] ], $value );
+
+		$this->assertSame( 'default', $source( true ), 'env unset decided true; true agrees' );
+
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $source( false ), 'env decided false; false agrees' );
+		$this->assertSame( 'code (wpsimplesaml_config filter)', $source( true ), 'env decided false; true differs and is credited' );
+	}
+
+	/** SEC-5: a value supplied by the vip_simple_saml_config_source filter is labeled as that filter. */
+	public function test_signature_policy_labels_a_config_source_value_as_that_filter(): void {
+		$this->capture_error_log();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'false' : $value, 10 );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'code (vip_simple_saml_config_source filter)', $check['detail']['source'] );
 	}
 
 	public function test_signature_policy_source_reads_the_layer_finalize_recorded(): void {
