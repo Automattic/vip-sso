@@ -10,8 +10,12 @@
  *      lines are probed, each pinned to one exact version:
  *        L: what Composer picks for humanmade/wp-simple-saml's own php-saml
  *           constraint (from composer.lock). Drift here is "reachable".
- *        N: the newest stable php-saml overall. Drift here only (not in L)
- *           is "not reachable" without a humanmade change.
+ *        N: the newest stable php-saml installable on this repo's PHP
+ *           floor (config.platform.php). Drift here only (not in L) is
+ *           "not reachable" without a humanmade change. A newer release
+ *           that needs a higher PHP is reported as its own warning
+ *           (acknowledgeable), never as a failed check, so a PHP-floor bump
+ *           upstream neither reddens every run nor stops N from moving.
  *      Never probe a php-saml range: Composer would fall back to an older
  *      release whose constraint happens to be open (3.8.1, 4.3.1) and
  *      report a downgrade as drift.
@@ -40,12 +44,10 @@ const XMLSECLIBS     = 'robrichards/xmlseclibs';
 const WP_SIMPLE_SAML = 'humanmade/wp-simple-saml';
 const TAGS_REMOTE    = 'https://github.com/humanmade/wp-simple-saml.git';
 const ACK_FILE       = '.github/upstream-drift.json';
-// Matches the repo's config.platform.php, so probes do not depend on the
-// PHP version of whatever machine runs them.
-const PROBE_PLATFORM_PHP = '8.2.24';
 
-const ROW_PHP_SAML = 'xmlseclibs ^4 via php-saml';
-const ROW_TAGS     = 'wp-simple-saml tags';
+const ROW_PHP_SAML     = 'xmlseclibs ^4 via php-saml';
+const ROW_PHP_PLATFORM = 'php-saml above our PHP floor';
+const ROW_TAGS         = 'wp-simple-saml tags';
 
 const EXIT_OK    = 0;
 const EXIT_DRIFT = 1;
@@ -119,6 +121,35 @@ function parse_locked_version( string $output, string $package ): ?string {
 	return normalize_version( $m[1] );
 }
 
+/**
+ * The repo's config.platform.php from composer.json. Probes run with this
+ * pinned so results do not depend on the PHP of whatever machine runs them.
+ */
+function parse_platform_php( string $json ): string {
+	$data = json_decode( $json, true );
+	if ( ! is_array( $data ) ) {
+		throw new CheckError( 'composer.json is not valid JSON' );
+	}
+	$php = $data['config']['platform']['php'] ?? null;
+	if ( ! is_string( $php ) || 1 !== preg_match( '/^\d+\.\d+(\.\d+)?$/', $php ) ) {
+		throw new CheckError( 'composer.json has no usable config.platform.php' );
+	}
+	return $php;
+}
+
+/**
+ * The php requirement of one release from `composer show -a <pkg> <version>
+ * --format=json`. Null when the release states none.
+ */
+function parse_show_requires_php( string $json ): ?string {
+	$data = json_decode( $json, true );
+	if ( ! is_array( $data ) || ! isset( $data['versions'] ) ) {
+		throw new CheckError( 'composer show -a ' . PHP_SAML . ' <version> returned unexpected output' );
+	}
+	$php = $data['requires']['php'] ?? null;
+	return is_string( $php ) && '' !== trim( $php ) ? trim( $php ) : null;
+}
+
 /** Common Composer argv: no plugins or scripts, isolated working dir. */
 function composer_base( string $workdir ): array {
 	return [ 'composer', '--no-plugins', '--no-scripts', '--no-interaction', '--working-dir=' . $workdir ];
@@ -128,7 +159,19 @@ function build_show_command( string $workdir ): array {
 	return array_merge( composer_base( $workdir ), [ 'show', '-a', PHP_SAML, '--format=json' ] );
 }
 
-/** Resolves humanmade's php-saml constraint to one version (probe L's version). */
+/** Details (including the php requirement) of one exact php-saml release. */
+function build_show_version_command( string $version, string $workdir ): array {
+	if ( ! is_exact_release( $version ) ) {
+		throw new \InvalidArgumentException( 'show needs an exact php-saml version, got: ' . $version );
+	}
+	return array_merge( composer_base( $workdir ), [ 'show', '-a', PHP_SAML, normalize_version( $version ), '--format=json' ] );
+}
+
+/**
+ * Resolves a php-saml constraint to the one version Composer would lock under
+ * the pinned platform: humanmade's constraint gives probe L's version, "*"
+ * gives probe N's (the newest release installable on our PHP floor).
+ */
 function build_resolve_command( string $constraint, string $workdir ): array {
 	if ( 1 !== preg_match( '/^[0-9A-Za-z.^~*<>=|,@ -]+$/', $constraint ) ) {
 		throw new \InvalidArgumentException( 'unexpected characters in php-saml constraint' );
@@ -296,10 +339,10 @@ function parse_lock( string $json ): array {
  * The acknowledgement file. Null (file missing) means nothing acknowledged.
  * Its values are data only: they are compared, never passed to a command.
  *
- * @return array{php_saml: string[], wp_simple_saml: ?string}
+ * @return array{php_saml: string[], php_saml_platform: string[], wp_simple_saml: ?string}
  */
 function parse_ack( ?string $json ): array {
-	$ack = [ 'php_saml' => [], 'wp_simple_saml' => null ];
+	$ack = [ 'php_saml' => [], 'php_saml_platform' => [], 'wp_simple_saml' => null ];
 	if ( null === $json ) {
 		return $ack;
 	}
@@ -310,12 +353,15 @@ function parse_ack( ?string $json ): array {
 	if ( ! $data instanceof \stdClass ) {
 		throw new CheckError( ACK_FILE . ': top level has the wrong type' );
 	}
-	if ( property_exists( $data, 'php_saml_ack' ) ) {
-		$list = $data->php_saml_ack;
-		if ( ! is_array( $list ) || ! array_is_list( $list ) || array_filter( $list, static fn( $v ) => ! is_string( $v ) ) ) {
-			throw new CheckError( ACK_FILE . ': php_saml_ack has the wrong type' );
+	foreach ( [ 'php_saml_ack' => 'php_saml', 'php_saml_platform_ack' => 'php_saml_platform' ] as $key => $field ) {
+		if ( ! property_exists( $data, $key ) ) {
+			continue;
 		}
-		$ack['php_saml'] = array_values( array_map( __NAMESPACE__ . '\\normalize_version', $list ) );
+		$list = $data->$key;
+		if ( ! is_array( $list ) || ! array_is_list( $list ) || array_filter( $list, static fn( $v ) => ! is_string( $v ) ) ) {
+			throw new CheckError( ACK_FILE . ': ' . $key . ' has the wrong type' );
+		}
+		$ack[ $field ] = array_values( array_map( __NAMESPACE__ . '\\normalize_version', $list ) );
 	}
 	if ( property_exists( $data, 'wp_simple_saml_ack' ) ) {
 		if ( ! is_string( $data->wp_simple_saml_ack ) ) {
@@ -331,23 +377,25 @@ function parse_ack( ?string $json ): array {
  * probe results.
  *
  * @param string $l_version  Probe L version (humanmade line).
- * @param string $n_version  Probe N version (newest overall).
+ * @param string $n_version  Probe N version (newest installable on our PHP floor).
  * @param array  $probes     version => [exit code, combined output]. One
  *                           entry when L and N are the same version.
  * @param string[] $acks     Normalized acknowledged php-saml versions.
  * @param array  $lock       parse_lock() result.
+ * @param string $n_label    Row label for N: "newest", or "newest on PHP x"
+ *                           when a newer release needs a higher PHP.
  * @return array{rows: array, warnings: string[], errors: string[]}
  */
-function evaluate_php_saml( string $l_version, string $n_version, array $probes, array $acks, array $lock ): array {
+function evaluate_php_saml( string $l_version, string $n_version, array $probes, array $acks, array $lock, string $n_label = 'newest' ): array {
 	$l_version = normalize_version( $l_version );
 	$n_version = normalize_version( $n_version );
 	$under     = 'under ' . WP_SIMPLE_SAML . ' ' . $lock['locked'] . ' (' . PHP_SAML . ' ' . $lock['constraint'] . ')';
 
 	$lines = [ $l_version => 'humanmade line' ];
 	if ( $n_version === $l_version ) {
-		$lines[ $l_version ] = 'humanmade line and newest';
+		$lines[ $l_version ] = 'humanmade line and ' . $n_label;
 	} else {
-		$lines[ $n_version ] = 'newest';
+		$lines[ $n_version ] = $n_label;
 	}
 
 	$results = [];
@@ -411,6 +459,49 @@ function evaluate_php_saml( string $l_version, string $n_version, array $probes,
 		} else {
 			$out['warnings'][] = $message;
 			$out['rows'][]     = [ $check, 'drift', $message ];
+		}
+	}
+	return $out;
+}
+
+/**
+ * Reports a php-saml release newer than the newest one installable on our
+ * PHP floor. It cannot be probed for xmlseclibs ^4 until the floor rises, so
+ * it is a warning the maintainer acknowledges once (php_saml_platform_ack),
+ * not a failed check. No row at all when nothing newer exists.
+ *
+ * @param string  $newest       Newest stable php-saml overall.
+ * @param string  $installable  Newest installable on $platform_php (probe N).
+ * @param ?string $requires_php The newer release's php requirement, if stated.
+ * @param string[] $acks        Normalized php_saml_platform_ack versions.
+ * @return array{rows: array, warnings: string[], errors: string[]}
+ */
+function evaluate_platform( string $newest, string $installable, ?string $requires_php, string $platform_php, array $acks ): array {
+	$out         = [ 'rows' => [], 'warnings' => [], 'errors' => [] ];
+	$newest      = normalize_version( $newest );
+	$installable = normalize_version( $installable );
+	if ( version_compare( $newest, $installable, '<=' ) ) {
+		return $out;
+	}
+	$why     = null !== $requires_php
+		? 'requires PHP ' . $requires_php . ', above our PHP floor ' . $platform_php
+		: 'is not installable on our PHP floor ' . $platform_php . ' (it states no PHP requirement, so check its other requirements)';
+	$message = 'newer ' . PHP_SAML . ' ' . $newest . ' ' . $why . '; probed ' . $installable . ', the newest installable, instead';
+	if ( in_array( $newest, $acks, true ) ) {
+		$out['rows'][] = [ ROW_PHP_PLATFORM, 'acknowledged', $message ];
+	} else {
+		$out['warnings'][] = $message;
+		$out['rows'][]     = [ ROW_PHP_PLATFORM, 'warn', $message ];
+	}
+	return $out;
+}
+
+/** Concatenates check results (rows, warnings, errors) in order. */
+function merge_results( array ...$results ): array {
+	$out = [ 'rows' => [], 'warnings' => [], 'errors' => [] ];
+	foreach ( $results as $result ) {
+		foreach ( $out as $key => $list ) {
+			$out[ $key ] = array_merge( $list, $result[ $key ] );
 		}
 	}
 	return $out;
@@ -552,14 +643,17 @@ function run_command( array $argv, string $cwd, array $extra_env = [] ): array {
 }
 
 /** Probe project under $RUNNER_TEMP or the system temp dir. */
-function make_probe_project(): string {
+function make_probe_project( string $platform_php ): string {
 	$base = getenv( 'RUNNER_TEMP' ) ?: sys_get_temp_dir();
 	$dir  = rtrim( $base, '/' ) . '/vip-sso-drift-' . bin2hex( random_bytes( 6 ) );
 	if ( ! mkdir( $dir, 0700 ) ) {
 		throw new CheckError( 'could not create probe project in ' . $base );
 	}
-	$manifest = json_encode( [ 'config' => [ 'platform' => [ 'php' => PROBE_PLATFORM_PHP ] ] ] );
-	file_put_contents( $dir . '/composer.json', $manifest );
+	$manifest = json_encode( [ 'config' => [ 'platform' => [ 'php' => $platform_php ] ] ] );
+	if ( false === file_put_contents( $dir . '/composer.json', $manifest ) ) {
+		remove_probe_project( $dir );
+		throw new CheckError( 'could not write the probe project manifest in ' . $base );
+	}
 	return $dir;
 }
 
@@ -577,44 +671,75 @@ function remove_probe_project( string $dir ): void {
 	rmdir( $dir );
 }
 
-/** Gathers php-saml facts over the network and evaluates them. */
-function check_php_saml( string $workdir, array $lock, array $ack ): array {
+/**
+ * Gathers php-saml facts over the network and evaluates them.
+ *
+ * @param callable|null $run Runs one command: ( argv, cwd ) => [ exit, stdout,
+ *                           stderr ]. Defaults to run_command(); tests pass
+ *                           canned results.
+ */
+function check_php_saml( string $workdir, array $lock, array $ack, string $platform_php, ?callable $run = null ): array {
+	$run = $run ?? __NAMESPACE__ . '\\run_command';
 	try {
-		[ $exit, $stdout, $stderr ] = run_command( build_show_command( $workdir ), $workdir );
+		[ $exit, $stdout, $stderr ] = $run( build_show_command( $workdir ), $workdir );
 		if ( 100 === $exit ) {
 			throw new CheckError( 'could not reach repo.packagist.org: ' . composer_error_reason( $stderr ) );
 		}
 		if ( 0 !== $exit ) {
 			throw new CheckError( 'composer show -a ' . PHP_SAML . ' failed: composer exit ' . $exit );
 		}
-		$n_version = pick_newest_stable( parse_show_versions( $stdout ) );
-		if ( null === $n_version ) {
+		$newest = pick_newest_stable( parse_show_versions( $stdout ) );
+		if ( null === $newest ) {
 			throw new CheckError( 'no stable ' . PHP_SAML . ' release found on repo.packagist.org' );
 		}
 
-		[ $exit, $stdout, $stderr ] = run_command( build_resolve_command( $lock['constraint'], $workdir ), $workdir );
-		if ( 100 === $exit ) {
-			throw new CheckError( 'could not reach repo.packagist.org: ' . composer_error_reason( $stderr ) );
-		}
-		$l_version = 0 === $exit ? parse_locked_version( $stdout . "\n" . $stderr, PHP_SAML ) : null;
-		if ( null === $l_version || ! is_exact_release( $l_version ) ) {
-			throw new CheckError( 'could not resolve ' . PHP_SAML . ' ' . $lock['constraint'] . ' to one release: composer exit ' . $exit );
+		$l_version = resolve_one( $run, $lock['constraint'], $workdir );
+		// "*" under the pinned platform: the newest release our PHP floor can
+		// install. Not the show -a newest, which ignores config.platform.
+		$n_version = resolve_one( $run, '*', $workdir );
+
+		$platform = [ 'rows' => [], 'warnings' => [], 'errors' => [] ];
+		$n_label  = 'newest';
+		if ( version_compare( $newest, $n_version, '>' ) ) {
+			[ $exit, $stdout, $stderr ] = $run( build_show_version_command( $newest, $workdir ), $workdir );
+			if ( 100 === $exit ) {
+				throw new CheckError( 'could not reach repo.packagist.org: ' . composer_error_reason( $stderr ) );
+			}
+			if ( 0 !== $exit ) {
+				throw new CheckError( 'composer show -a ' . PHP_SAML . ' ' . $newest . ' failed: composer exit ' . $exit );
+			}
+			$platform = evaluate_platform( $newest, $n_version, parse_show_requires_php( $stdout ), $platform_php, $ack['php_saml_platform'] );
+			$n_label  = 'newest on PHP ' . $platform_php;
 		}
 
 		$probes = [];
 		foreach ( array_unique( [ $l_version, $n_version ] ) as $version ) {
-			[ $exit, $stdout, $stderr ] = run_command( build_probe_command( $version, $workdir ), $workdir );
+			[ $exit, $stdout, $stderr ] = $run( build_probe_command( $version, $workdir ), $workdir );
 			$probes[ $version ]          = [ $exit, $stdout . "\n" . $stderr ];
 		}
-		return evaluate_php_saml( $l_version, $n_version, $probes, $ack['php_saml'], $lock );
+		return merge_results( evaluate_php_saml( $l_version, $n_version, $probes, $ack['php_saml'], $lock, $n_label ), $platform );
 	} catch ( CheckError $e ) {
 		return error_result( ROW_PHP_SAML, $e->getMessage() );
 	}
 }
 
-/** Gathers humanmade tags over the network and evaluates them. */
-function check_tags( string $workdir, array $lock, array $ack ): array {
-	[ $exit, $stdout, $stderr ] = run_command( [ 'git', 'ls-remote', '--tags', '--refs', TAGS_REMOTE ], $workdir );
+/** The one php-saml version Composer locks for $constraint, or a CheckError. */
+function resolve_one( callable $run, string $constraint, string $workdir ): string {
+	[ $exit, $stdout, $stderr ] = $run( build_resolve_command( $constraint, $workdir ), $workdir );
+	if ( 100 === $exit ) {
+		throw new CheckError( 'could not reach repo.packagist.org: ' . composer_error_reason( $stderr ) );
+	}
+	$version = 0 === $exit ? parse_locked_version( $stdout . "\n" . $stderr, PHP_SAML ) : null;
+	if ( null === $version || ! is_exact_release( $version ) ) {
+		throw new CheckError( 'could not resolve ' . PHP_SAML . ' ' . $constraint . ' to one release: composer exit ' . $exit );
+	}
+	return $version;
+}
+
+/** Gathers humanmade tags over the network and evaluates them. $run as in check_php_saml(). */
+function check_tags( string $workdir, array $lock, array $ack, ?callable $run = null ): array {
+	$run                        = $run ?? __NAMESPACE__ . '\\run_command';
+	[ $exit, $stdout, $stderr ] = $run( [ 'git', 'ls-remote', '--tags', '--refs', TAGS_REMOTE ], $workdir );
 	if ( 0 !== $exit ) {
 		$reason = trim( (string) strtok( trim( $stderr ), "\n" ) );
 		return error_result(
@@ -639,9 +764,14 @@ function run( string $root ): int {
 		if ( false === $ack_json ) {
 			throw new CheckError( 'could not read ' . ACK_FILE );
 		}
-		$ack     = parse_ack( $ack_json );
-		$workdir = make_probe_project();
-		$results = [ check_php_saml( $workdir, $lock, $ack ), check_tags( $workdir, $lock, $ack ) ];
+		$ack           = parse_ack( $ack_json );
+		$manifest_json = @file_get_contents( $root . '/composer.json' );
+		if ( false === $manifest_json ) {
+			throw new CheckError( 'could not read composer.json' );
+		}
+		$platform_php = parse_platform_php( $manifest_json );
+		$workdir      = make_probe_project( $platform_php );
+		$results      = [ check_php_saml( $workdir, $lock, $ack, $platform_php ), check_tags( $workdir, $lock, $ack ) ];
 	} catch ( CheckError $e ) {
 		$results = [
 			error_result( ROW_PHP_SAML, $e->getMessage() ),

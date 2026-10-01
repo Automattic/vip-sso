@@ -457,15 +457,15 @@ OUT;
 	}
 
 	public function test_ack_missing_or_empty_means_nothing_acknowledged(): void {
-		$none = [ 'php_saml' => [], 'wp_simple_saml' => null ];
+		$none = [ 'php_saml' => [], 'php_saml_platform' => [], 'wp_simple_saml' => null ];
 		$this->assertSame( $none, D\parse_ack( null ) );
 		$this->assertSame( $none, D\parse_ack( '{}' ) );
 	}
 
 	public function test_ack_values_are_normalized(): void {
 		$this->assertSame(
-			[ 'php_saml' => [ '3.8.3', '4.4.0' ], 'wp_simple_saml' => '0.6.0' ],
-			D\parse_ack( '{"php_saml_ack": ["3.8.3", "v4.4.0"], "wp_simple_saml_ack": "v0.6"}' )
+			[ 'php_saml' => [ '3.8.3', '4.4.0' ], 'php_saml_platform' => [ '5.0.0' ], 'wp_simple_saml' => '0.6.0' ],
+			D\parse_ack( '{"php_saml_ack": ["3.8.3", "v4.4.0"], "php_saml_platform_ack": ["v5.0"], "wp_simple_saml_ack": "v0.6"}' )
 		);
 	}
 
@@ -483,6 +483,8 @@ OUT;
 			'php_saml_ack string'   => [ '{"php_saml_ack": "3.8.3"}', '.github/upstream-drift.json: php_saml_ack has the wrong type' ],
 			'php_saml_ack numbers'  => [ '{"php_saml_ack": [3.8]}', '.github/upstream-drift.json: php_saml_ack has the wrong type' ],
 			'php_saml_ack object'   => [ '{"php_saml_ack": {"a": "3.8.3"}}', '.github/upstream-drift.json: php_saml_ack has the wrong type' ],
+			'platform ack string'   => [ '{"php_saml_platform_ack": "5.0.0"}', '.github/upstream-drift.json: php_saml_platform_ack has the wrong type' ],
+			'platform ack numbers'  => [ '{"php_saml_platform_ack": [5]}', '.github/upstream-drift.json: php_saml_platform_ack has the wrong type' ],
 			'wp ack array'          => [ '{"wp_simple_saml_ack": ["0.5.6"]}', '.github/upstream-drift.json: wp_simple_saml_ack has the wrong type' ],
 			'wp ack null'           => [ '{"wp_simple_saml_ack": null}', '.github/upstream-drift.json: wp_simple_saml_ack has the wrong type' ],
 			'top level array'       => [ '["3.8.3"]', '.github/upstream-drift.json: top level has the wrong type' ],
@@ -491,7 +493,7 @@ OUT;
 
 	public function test_checked_in_ack_file_acknowledges_nothing(): void {
 		$json = (string) file_get_contents( dirname( __DIR__ ) . '/.github/upstream-drift.json' );
-		$this->assertSame( [ 'php_saml' => [], 'wp_simple_saml' => null ], D\parse_ack( $json ) );
+		$this->assertSame( [ 'php_saml' => [], 'php_saml_platform' => [], 'wp_simple_saml' => null ], D\parse_ack( $json ) );
 	}
 
 	/* ---------------------------------------------------------------
@@ -562,5 +564,231 @@ OUT;
 	public function test_table_cells_escape_pipes_and_newlines(): void {
 		$table = D\render_table( [ [ 'a', 'b', "^3.1 || ^4\nnext" ] ] );
 		$this->assertStringContainsString( '| a | b | ^3.1 \|\| ^4 next |', $table );
+	}
+
+	/* ---------------------------------------------------------------
+	 * Probe N under the PHP floor (check_php_saml with canned commands)
+	 * ------------------------------------------------------------- */
+
+	private const FLOOR_MESSAGE = 'newer onelogin/php-saml 5.0.0 requires PHP >=8.3, above our PHP floor 8.2.24; probed 4.3.2, the newest installable, instead';
+
+	/** `composer show -a onelogin/php-saml --format=json`, trimmed to what the script reads. */
+	private static function show_json( array $versions ): string {
+		return (string) json_encode( [ 'name' => 'onelogin/php-saml', 'versions' => $versions ] );
+	}
+
+	/** `composer show -a onelogin/php-saml <v> --format=json`, trimmed (real 4.3.2 output has requires.php ">=7.3"). */
+	private static function show_version_json( string $version, ?string $php ): string {
+		$requires = [ 'robrichards/xmlseclibs' => '^3.1.5' ];
+		if ( null !== $php ) {
+			$requires = [ 'php' => $php ] + $requires;
+		}
+		return (string) json_encode( [ 'name' => 'onelogin/php-saml', 'versions' => [ $version ], 'requires' => $requires ] );
+	}
+
+	/** Real stderr of `composer require "onelogin/php-saml:<c>" --dry-run`, trimmed to the line the script parses. */
+	private static function locking_output( string $version ): string {
+		return "Lock file operations: 2 installs, 0 updates, 0 removals\n  - Locking onelogin/php-saml ({$version})\n  - Locking robrichards/xmlseclibs (3.1.5)\n";
+	}
+
+	/**
+	 * A runner that answers from $answers, keyed by the argv after the
+	 * Composer base options (or the full argv for git), and records calls.
+	 */
+	private function fake_runner( array $answers, array &$calls ): callable {
+		return static function ( array $argv, string $cwd ) use ( $answers, &$calls ): array {
+			$calls[] = [ 'argv' => $argv, 'cwd' => $cwd ];
+			$key     = 'composer' === $argv[0] ? implode( ' ', array_slice( $argv, 5 ) ) : implode( ' ', $argv );
+			return $answers[ $key ] ?? [ 1, '', 'unexpected command: ' . $key ];
+		};
+	}
+
+	/** Answers for today's upstream, plus $extra overrides. */
+	private static function answers( array $versions, array $extra = [] ): array {
+		return array_merge(
+			[
+				'show -a onelogin/php-saml --format=json'                    => [ 0, self::show_json( $versions ), '' ],
+				'require onelogin/php-saml:^3.8.1 --dry-run --no-audit'      => [ 0, '', self::locking_output( '3.8.2' ) ],
+				'require onelogin/php-saml:* --dry-run --no-audit'           => [ 0, '', self::locking_output( '4.3.2' ) ],
+				'require onelogin/php-saml:3.8.2 robrichards/xmlseclibs:^4 --dry-run --no-audit' => [ 2, '', self::blocked_output( '3.8.2' ) ],
+				'require onelogin/php-saml:4.3.2 robrichards/xmlseclibs:^4 --dry-run --no-audit' => [ 2, '', self::blocked_output( '4.3.2' ) ],
+			],
+			$extra
+		);
+	}
+
+	private const NO_ACK = [ 'php_saml' => [], 'php_saml_platform' => [], 'wp_simple_saml' => null ];
+
+	private static function probed_versions( array $calls ): array {
+		$probed = [];
+		foreach ( $calls as $call ) {
+			if ( in_array( 'robrichards/xmlseclibs:^4', $call['argv'], true ) ) {
+				$probed[] = $call['argv'][6];
+			}
+		}
+		return $probed;
+	}
+
+	public function test_check_today_runs_the_same_two_probes_and_no_platform_row(): void {
+		$calls = [];
+		$r     = D\check_php_saml( '/tmp/w', self::LOCK, self::NO_ACK, '8.2.24', $this->fake_runner( self::answers( [ '4.3.2', '4.3.1', '3.8.2', '3.8.1' ] ), $calls ) );
+		$this->assertSame( [], $r['errors'] );
+		$this->assertSame( [], $r['warnings'] );
+		$this->assertSame(
+			[ [ 'xmlseclibs ^4 via php-saml', 'no drift', 'blocked: php-saml 3.8.2 (humanmade line) and 4.3.2 (newest) require robrichards/xmlseclibs ^3.1.5' ] ],
+			$r['rows']
+		);
+		$this->assertSame( [ 'onelogin/php-saml:3.8.2', 'onelogin/php-saml:4.3.2' ], self::probed_versions( $calls ) );
+		foreach ( $calls as $call ) {
+			$this->assertSame( '/tmp/w', $call['cwd'] );
+			$this->assertSame( '--working-dir=/tmp/w', $call['argv'][4] );
+		}
+	}
+
+	public function test_release_above_the_php_floor_is_a_warning_and_never_probed(): void {
+		$calls   = [];
+		$answers = self::answers(
+			[ '5.0.0', '4.3.2', '3.8.2' ],
+			[ 'show -a onelogin/php-saml 5.0.0 --format=json' => [ 0, self::show_version_json( '5.0.0', '>=8.3' ), '' ] ]
+		);
+		$r = D\check_php_saml( '/tmp/w', self::LOCK, self::NO_ACK, '8.2.24', $this->fake_runner( $answers, $calls ) );
+
+		$this->assertSame( [], $r['errors'], 'a PHP-floor bump upstream must not be a failed check (exit 2)' );
+		$this->assertSame( [ self::FLOOR_MESSAGE ], $r['warnings'] );
+		$this->assertSame(
+			[
+				[ 'xmlseclibs ^4 via php-saml', 'no drift', 'blocked: php-saml 3.8.2 (humanmade line) and 4.3.2 (newest on PHP 8.2.24) require robrichards/xmlseclibs ^3.1.5' ],
+				[ 'php-saml above our PHP floor', 'warn', self::FLOOR_MESSAGE ],
+			],
+			$r['rows']
+		);
+		$this->assertSame( [ 'onelogin/php-saml:3.8.2', 'onelogin/php-saml:4.3.2' ], self::probed_versions( $calls ) );
+	}
+
+	public function test_release_above_the_php_floor_is_acknowledgeable_and_exits_0(): void {
+		$ack     = D\parse_ack( '{"php_saml_platform_ack": ["5.0.0"]}' );
+		$calls   = [];
+		$answers = self::answers(
+			[ '5.0.0', '4.3.2', '3.8.2' ],
+			[ 'show -a onelogin/php-saml 5.0.0 --format=json' => [ 0, self::show_version_json( '5.0.0', '>=8.3' ), '' ] ]
+		);
+		$r    = D\check_php_saml( '/tmp/w', self::LOCK, $ack, '8.2.24', $this->fake_runner( $answers, $calls ) );
+		$done = D\finish( [ $r, D\evaluate_tags( self::TODAY_TAGS, '0.5.5', null ) ] );
+		$this->assertSame( 0, $done['exit'] );
+		$this->assertSame( [ 'php-saml above our PHP floor', 'acknowledged', self::FLOOR_MESSAGE ], $r['rows'][1] );
+	}
+
+	public function test_php_floor_ack_and_xmlseclibs_ack_do_not_cover_each_other(): void {
+		// A php_saml_ack for 5.0.0 is about xmlseclibs ^4, not the PHP floor.
+		$r = D\evaluate_platform( '5.0.0', '4.3.2', '>=8.3', '8.2.24', [] );
+		$this->assertSame( [ self::FLOOR_MESSAGE ], $r['warnings'] );
+		$ack = D\parse_ack( '{"php_saml_ack": ["5.0.0"], "php_saml_platform_ack": ["4.4.0"]}' );
+		$r   = D\evaluate_platform( '5.0.0', '4.3.2', '>=8.3', '8.2.24', $ack['php_saml_platform'] );
+		$this->assertSame( [ self::FLOOR_MESSAGE ], $r['warnings'], 'acknowledging 4.4.0 above the floor must not silence 5.0.0' );
+		$r = D\evaluate_php_saml( '3.8.2', '5.0.0', [ '3.8.2' => [ 2, self::blocked_output( '3.8.2' ) ], '5.0.0' => [ 0, self::allowed_output( '5.0.0' ) ] ], D\parse_ack( '{"php_saml_platform_ack": ["5.0.0"]}' )['php_saml'], self::LOCK );
+		$this->assertCount( 1, $r['warnings'], 'once the floor rises, 5.0.0 allowing ^4 is new drift even if its PHP floor was acknowledged' );
+	}
+
+	public function test_later_installable_release_is_still_probed_while_a_newer_one_is_above_the_floor(): void {
+		$calls   = [];
+		$answers = self::answers(
+			[ '5.0.0', '4.4.0', '4.3.2', '3.8.2' ],
+			[
+				'require onelogin/php-saml:* --dry-run --no-audit' => [ 0, '', self::locking_output( '4.4.0' ) ],
+				'show -a onelogin/php-saml 5.0.0 --format=json'    => [ 0, self::show_version_json( '5.0.0', '^8.3' ), '' ],
+				'require onelogin/php-saml:4.4.0 robrichards/xmlseclibs:^4 --dry-run --no-audit' => [ 0, self::allowed_output( '4.4.0' ), '' ],
+			]
+		);
+		$r = D\check_php_saml( '/tmp/w', self::LOCK, self::NO_ACK, '8.2.24', $this->fake_runner( $answers, $calls ) );
+		$this->assertSame( [], $r['errors'] );
+		$this->assertSame(
+			[
+				'onelogin/php-saml 4.4.0 allows robrichards/xmlseclibs ^4; not reachable ' . self::UNDER,
+				'newer onelogin/php-saml 5.0.0 requires PHP ^8.3, above our PHP floor 8.2.24; probed 4.4.0, the newest installable, instead',
+			],
+			$r['warnings']
+		);
+		$this->assertSame( 'xmlseclibs ^4 via php-saml 4.4.0 (newest on PHP 8.2.24)', $r['rows'][1][0] );
+		$this->assertSame( [ 'onelogin/php-saml:3.8.2', 'onelogin/php-saml:4.4.0' ], self::probed_versions( $calls ) );
+	}
+
+	public function test_newer_release_without_a_php_requirement_still_warns_not_errors(): void {
+		$r = D\evaluate_platform( '5.0.0', '4.3.2', null, '8.2.24', [] );
+		$this->assertSame( [], $r['errors'] );
+		$this->assertSame( [ 'newer onelogin/php-saml 5.0.0 is not installable on our PHP floor 8.2.24 (it states no PHP requirement, so check its other requirements); probed 4.3.2, the newest installable, instead' ], $r['warnings'] );
+	}
+
+	public function test_no_newer_release_means_no_platform_row(): void {
+		$this->assertSame( [ 'rows' => [], 'warnings' => [], 'errors' => [] ], D\evaluate_platform( '4.3.2', 'v4.3.2', '>=7.3', '8.2.24', [] ) );
+	}
+
+	public function test_check_fails_when_probe_n_cannot_be_resolved(): void {
+		$calls   = [];
+		$answers = self::answers( [ '4.3.2' ], [ 'require onelogin/php-saml:* --dry-run --no-audit' => [ 2, '', 'Your requirements could not be resolved' ] ] );
+		$r       = D\check_php_saml( '/tmp/w', self::LOCK, self::NO_ACK, '8.2.24', $this->fake_runner( $answers, $calls ) );
+		$this->assertSame( [ 'could not resolve onelogin/php-saml * to one release: composer exit 2' ], $r['errors'] );
+	}
+
+	public function test_check_reports_transport_failure_on_the_floor_lookup(): void {
+		$calls   = [];
+		$answers = self::answers( [ '5.0.0', '4.3.2' ], [ 'show -a onelogin/php-saml 5.0.0 --format=json' => [ 100, '', self::TRANSPORT_OUTPUT ] ] );
+		$r       = D\check_php_saml( '/tmp/w', self::LOCK, self::NO_ACK, '8.2.24', $this->fake_runner( $answers, $calls ) );
+		$this->assertSame( [ 'could not reach repo.packagist.org: Network disabled, request canceled: https://repo.packagist.org/packages.json' ], $r['errors'] );
+	}
+
+	public function test_check_tags_reports_git_failure(): void {
+		$calls = [];
+		$run   = $this->fake_runner( [ 'git ls-remote --tags --refs https://github.com/humanmade/wp-simple-saml.git' => [ 128, '', "fatal: unable to access\nmore" ] ], $calls );
+		$r     = D\check_tags( '/tmp/w', self::LOCK, self::NO_ACK, $run );
+		$this->assertSame( [ 'could not reach github.com/humanmade/wp-simple-saml: git ls-remote exit 128: fatal: unable to access' ], $r['errors'] );
+	}
+
+	public function test_show_version_requires_php_is_parsed(): void {
+		$this->assertSame( '>=8.3', D\parse_show_requires_php( self::show_version_json( '5.0.0', '>=8.3' ) ) );
+		$this->assertNull( D\parse_show_requires_php( self::show_version_json( '5.0.0', null ) ) );
+		$this->expectException( D\CheckError::class );
+		D\parse_show_requires_php( 'not json' );
+	}
+
+	public function test_show_version_command_needs_one_exact_version(): void {
+		$this->assertSame( [ 'show', '-a', 'onelogin/php-saml', '5.0.0', '--format=json' ], array_slice( D\build_show_version_command( 'v5.0.0', '/tmp/w' ), 5 ) );
+		$this->expectException( \InvalidArgumentException::class );
+		D\build_show_version_command( '^5.0', '/tmp/w' );
+	}
+
+	/* ---------------------------------------------------------------
+	 * PHP floor from composer.json
+	 * ------------------------------------------------------------- */
+
+	public function test_platform_php_is_read_from_the_real_composer_json(): void {
+		$json = (string) file_get_contents( dirname( __DIR__ ) . '/composer.json' );
+		$this->assertSame( json_decode( $json, true )['config']['platform']['php'], D\parse_platform_php( $json ) );
+		$this->assertSame( '8.2.24', D\parse_platform_php( $json ) );
+	}
+
+	/** @dataProvider broken_manifests */
+	public function test_missing_or_odd_platform_php_is_a_check_error( string $json, string $message ): void {
+		$this->expectException( D\CheckError::class );
+		$this->expectExceptionMessage( $message );
+		D\parse_platform_php( $json );
+	}
+
+	public function broken_manifests(): array {
+		return [
+			'not json'     => [ '{', 'composer.json is not valid JSON' ],
+			'no platform'  => [ '{"config": {}}', 'composer.json has no usable config.platform.php' ],
+			'range'        => [ '{"config": {"platform": {"php": ">=8.2"}}}', 'composer.json has no usable config.platform.php' ],
+			'not a string' => [ '{"config": {"platform": {"php": 8.2}}}', 'composer.json has no usable config.platform.php' ],
+		];
+	}
+
+	public function test_probe_project_pins_the_given_platform(): void {
+		$dir = D\make_probe_project( '8.1.7' );
+		try {
+			$this->assertSame( [ 'config' => [ 'platform' => [ 'php' => '8.1.7' ] ] ], json_decode( (string) file_get_contents( $dir . '/composer.json' ), true ) );
+		} finally {
+			D\remove_probe_project( $dir );
+		}
+		$this->assertDirectoryDoesNotExist( $dir );
 	}
 }
