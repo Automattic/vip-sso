@@ -817,7 +817,7 @@ class PreflightTest extends TestCase {
 		}
 
 		$this->assertStringContainsString( 'the real host, www.customer.example', $check['message'] );
-		$this->assertSame( 'https://[redacted]@www.customer.example/', $check['detail']['custom_sso_base'] );
+		$this->assertSame( 'https://[redacted]', $check['detail']['custom_sso_base'] );
 	}
 
 	/**
@@ -833,7 +833,8 @@ class PreflightTest extends TestCase {
 		$out    = json_encode( $report ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
 
 		$this->assertStringNotContainsString( 's3cret-sentinel', $out, $base );
-		$this->assertStringContainsString( '[redacted]@', $out, $base );
+		$this->assertStringNotContainsString( 'admin', $out, $base );
+		$this->assertStringContainsString( '[redacted]', $out, $base );
 		$this->assertFalse( $report['ready'], $base );
 	}
 
@@ -863,7 +864,8 @@ class PreflightTest extends TestCase {
 		$this->assertNotFalse( $out, $base );
 		$this->assertStringNotContainsString( 's3cret', $out, $base );
 		$this->assertStringNotContainsString( 'sentinel', $out, $base );
-		$this->assertStringContainsString( '[redacted]@', $out, $base );
+		$this->assertStringNotContainsString( 'admin', $out, $base );
+		$this->assertStringContainsString( '[redacted]', $out, $base );
 		$this->assertFalse( $report['ready'], $base );
 	}
 
@@ -893,7 +895,8 @@ class PreflightTest extends TestCase {
 		$this->assertNotFalse( $out );
 		$this->assertStringNotContainsString( 's3cret', $out );
 		$this->assertStringNotContainsString( 'sentinel', $out );
-		$this->assertSame( 'https://[redacted]@idp.example.com/realms/x', $this->check( $report, 'config' )['detail']['idp_entity_id'] );
+		$this->assertSame( 'https://[redacted]', $this->check( $report, 'config' )['detail']['idp_entity_id'] );
+		$this->assertSame( '[redacted]', $this->check( $report, 'idp_endpoints' )['detail']['sso_url'], 'no scheme is printed behind a byte order mark' );
 	}
 
 	public function test_userinfo_in_idp_urls_and_entity_id_is_redacted_from_json_and_table(): void {
@@ -906,8 +909,9 @@ class PreflightTest extends TestCase {
 		$out    = json_encode( $report ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
 
 		$this->assertStringNotContainsString( 's3cret-sentinel', $out );
-		$this->assertSame( 'https://[redacted]@idp.example.com/sso', $this->check( $report, 'idp_endpoints' )['detail']['sso_url'] );
-		$this->assertSame( 'https://[redacted]@idp.example.com/realms/x', $this->check( $report, 'config' )['detail']['idp_entity_id'] );
+		$this->assertSame( 'https://[redacted]', $this->check( $report, 'idp_endpoints' )['detail']['sso_url'] );
+		$this->assertSame( '[redacted]', $this->check( $report, 'idp_endpoints' )['detail']['slo_url'] );
+		$this->assertSame( 'https://[redacted]', $this->check( $report, 'config' )['detail']['idp_entity_id'] );
 	}
 
 	public function test_userinfo_in_the_metadata_path_is_redacted_from_json_and_table(): void {
@@ -919,69 +923,142 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( 'fail', $check['status'] );
 		$this->assertStringNotContainsString( 's3cret-sentinel', $out );
-		$this->assertSame( 'https://[redacted]@idp.example.com/metadata.xml', $check['detail']['metadata_file'] );
+		$this->assertSame( 'https://[redacted]', $check['detail']['metadata_file'] );
 	}
 
 	/** @dataProvider provide_redaction_shapes */
-	public function test_redact_userinfo_covers_every_shape_and_leaves_paths_alone( string $in, string $out ): void {
+	public function test_redact_userinfo_covers_every_shape( string $in, string $out ): void {
 		$this->assertSame( $out, \WPVIP\SSO\Preflight\redact_userinfo( $in ) );
 	}
 
+	/**
+	 * The rule (PA-vip-sso-009 fix round 1): any @ anywhere prints the
+	 * http:// or https:// scheme, if the value starts with one, and
+	 * [redacted] for the rest, never a host. With no @, a query string or
+	 * fragment becomes ?[redacted] or #[redacted] and the rest is unchanged.
+	 * Cases: every shape from security r1 to r3, the integration report
+	 * (SEC-I1), security-PA-vip-sso-009-r1 (SEC-009-3 to 6), and REV-009-1.
+	 */
 	public static function provide_redaction_shapes(): array {
 		return [
-			'plain'           => [ 'https://u:p@h/', 'https://[redacted]@h/' ],
-			'upper scheme'    => [ 'HTTPS://u:p@h/', 'HTTPS://[redacted]@h/' ],
-			'multi @'         => [ 'https://a@b@h/', 'https://[redacted]@h/' ],
-			'leading space'   => [ '  https://u:p@h/', '  https://[redacted]@h/' ],
-			'scheme-relative' => [ '//u:p@h/', '//[redacted]@h/' ],
-			'backslashes'     => [ 'https:\\\\u:p@h/', 'https:\\\\[redacted]@h/' ],
-			'single slash'    => [ 'https:/u:p@h/', 'https:/[redacted]@h/' ],
-			'no slashes'      => [ 'https:u:p@h/', 'https:[redacted]@h/' ],
-			'nbsp prefix'     => [ "\xC2\xA0https://u:p@h/", "\xC2\xA0https://[redacted]@h/" ],
-			'bom prefix'      => [ "\xEF\xBB\xBFhttps://u:p@h/", "\xEF\xBB\xBFhttps://[redacted]@h/" ],
-			'zwsp prefix'     => [ "\xE2\x80\x8Bhttps://u:p@h/", "\xE2\x80\x8Bhttps://[redacted]@h/" ],
-			'invalid utf-8'   => [ "\xC3https://u:p@h/", "\xC3https://[redacted]@h/" ],
-			'quote prefix'    => [ '"https://u:p@h/', '"https://[redacted]@h/' ],
-			'angle brackets'  => [ '<https://u:p@h/>', '<https://[redacted]@h/>' ],
-			'space in slashes' => [ 'https: //u:p@h/', 'https: //[redacted]@h/' ],
-			'pw #'            => [ 'https://u:se#cret@h/', 'https://[redacted]@h/' ],
-			'pw /'            => [ 'https://u:se/cret@h/', 'https://[redacted]@h/' ],
-			'pw ?'            => [ 'https://u:se?cret@h/', 'https://[redacted]@h/' ],
-			'pw \\'            => [ 'https://u:se\\cret@h/', 'https://[redacted]@h/' ],
-			'pw @ and #'      => [ 'https://u:s@e#cret@h/', 'https://[redacted]@h/' ],
-			'pw 6 digits /'   => [ 'https://u:123456/x@h/', 'https://[redacted]@h/' ],
-			'pw, path @, over-redacted' => [ 'https://u:p@h/p@x', 'https://[redacted]@x' ],
-			'pw # then path @' => [ 'https://u:p#q@h/p@x', 'https://[redacted]@x' ],
-			'path @'          => [ '/srv/a@b/idp.xml', '/srv/a@b/idp.xml' ],
-			'relative path @' => [ 'srv/a@b/idp.xml', 'srv/a@b/idp.xml' ],
-			'windows path @'  => [ 'C:\\srv\\a@b\\idp.xml', 'C:\\srv\\a@b\\idp.xml' ],
-			'port, path @'    => [ 'https://h:8443/p@x', 'https://h:8443/p@x' ],
-			'port, query @'   => [ 'https://h:8443?q=@x', 'https://h:8443?q=@x' ],
-			'ipv6, path @'    => [ 'https://[::1]:8443/p@x', 'https://[::1]:8443/p@x' ],
-			'urn'             => [ 'urn:oasis:names:tc:SAML', 'urn:oasis:names:tc:SAML' ],
-			'url path @'      => [ 'https://h/p@x', 'https://h/p@x' ],
-			'query @'         => [ 'https://h?q=@x', 'https://h?q=@x' ],
-			'fragment @'      => [ 'https://h#@x', 'https://h#@x' ],
-			// PA-vip-sso-009: the two residuals, and the controls that keep
-			// a port a port.
-			'no scheme, pw /'            => [ 'admin:se/cret@idp.example.com/sso', '[redacted]@idp.example.com/sso' ],
-			'no scheme, pw #'            => [ 'admin:se#cret@idp.example.com', '[redacted]@idp.example.com' ],
-			'no scheme, pw ?'            => [ 'admin:se?cret@idp.example.com', '[redacted]@idp.example.com' ],
-			'no scheme, pw \\'           => [ 'admin:se\\cret@idp.example.com', '[redacted]@idp.example.com' ],
-			'no scheme, junk, pw /'      => [ '"admin:se/cret@idp.example.com', '"[redacted]@idp.example.com' ],
-			'no scheme, dotted user'     => [ 'first.last:se/cret@idp.example.com', '[redacted]@idp.example.com' ],
-			'digits pw, dotted host'     => [ 'https://u:12345/x@idp.example.com/', 'https://[redacted]@idp.example.com/' ],
-			'digits pw ?, dotted host'   => [ 'https://u:12345?x@idp.example.com/', 'https://[redacted]@idp.example.com/' ],
-			'no scheme, digits pw'       => [ 'admin:12345/x@idp.example.com', '[redacted]@idp.example.com' ],
-			'port, dotted host, path @'  => [ 'https://idp.example.com:8443/p@team', 'https://idp.example.com:8443/p@team' ],
-			'top port, path @'           => [ 'https://h:65535/p@x', 'https://h:65535/p@x' ],
-			'no scheme, port, path @'    => [ 'idp.example.com:8443/p@team', 'idp.example.com:8443/p@team' ],
-			'no scheme, pw, no delimiter' => [ 'admin:secret@idp.example.com/x', 'admin:[redacted]@idp.example.com/x' ],
-			'urn, path @'                => [ 'urn:a:b/c@d', 'urn:[redacted]@d' ],
-			// The documented limit: a dotted user name keeps a digit
-			// password reading as a port.
-			'limit: digits pw, dotted user' => [ 'https://first.last:12345/x@idp.example.com/', 'https://first.last:12345/x@idp.example.com/' ],
+			// security r1 to r3.
+			'plain'                       => [ 'https://u:p@h/', 'https://[redacted]' ],
+			'http'                        => [ 'http://u:p@h/', 'http://[redacted]' ],
+			'upper scheme'                => [ 'HTTPS://u:p@h/', 'HTTPS://[redacted]' ],
+			'mixed case scheme'           => [ 'HtTpS://u:p@h/', 'HtTpS://[redacted]' ],
+			'user only'                   => [ 'https://token@h/', 'https://[redacted]' ],
+			'multi @'                     => [ 'https://a@b@h/', 'https://[redacted]' ],
+			'leading space'               => [ '  https://u:p@h/', '[redacted]' ],
+			'scheme-relative'             => [ '//u:p@h/', '[redacted]' ],
+			'backslashes'                 => [ 'https:\\\\u:p@h/', '[redacted]' ],
+			'single slash'                => [ 'https:/u:p@h/', '[redacted]' ],
+			'no slashes'                  => [ 'https:u:p@h/', '[redacted]' ],
+			'other scheme'                => [ 'ftp://u:p@h/', '[redacted]' ],
+			// SEC-I1: paste junk and raw delimiters in the password.
+			'tab prefix'                  => [ "\thttps://u:p@h/", '[redacted]' ],
+			'crlf prefix'                 => [ "\r\nhttps://u:p@h/", '[redacted]' ],
+			'nbsp prefix'                 => [ "\xC2\xA0https://u:p@h/", '[redacted]' ],
+			'bom prefix'                  => [ "\xEF\xBB\xBFhttps://u:p@h/", '[redacted]' ],
+			'zwsp prefix'                 => [ "\xE2\x80\x8Bhttps://u:p@h/", '[redacted]' ],
+			'invalid utf-8'               => [ "\xC3https://u:p@h/", '[redacted]' ],
+			'quote prefix'                => [ '"https://u:p@h/', '[redacted]' ],
+			'angle brackets'              => [ '<https://u:p@h/>', '[redacted]' ],
+			'space in slashes'            => [ 'https: //u:p@h/', '[redacted]' ],
+			'triple slash'                => [ 'https:///u:p@h/', 'https://[redacted]' ],
+			'mixed slashes'               => [ 'https:/\\u:p@h/', '[redacted]' ],
+			'space in userinfo'           => [ 'https://u: p@h/', 'https://[redacted]' ],
+			'newline mid-password'        => [ "https://u:p\nq@h/", 'https://[redacted]' ],
+			'urn with @'                  => [ 'urn:a:b/c@d', '[redacted]' ],
+			'pw #'                        => [ 'https://u:se#cret@h/', 'https://[redacted]' ],
+			'pw /'                        => [ 'https://u:se/cret@h/', 'https://[redacted]' ],
+			'pw ?'                        => [ 'https://u:se?cret@h/', 'https://[redacted]' ],
+			'pw \\'                       => [ 'https://u:se\\cret@h/', 'https://[redacted]' ],
+			'pw @ and #'                  => [ 'https://u:s@e#cret@h/', 'https://[redacted]' ],
+			'pw 6 digits /'               => [ 'https://u:123456/x@h/', 'https://[redacted]' ],
+			'pw, path @'                  => [ 'https://u:p@h/p@x', 'https://[redacted]' ],
+			'pw # then path @'            => [ 'https://u:p#q@h/p@x', 'https://[redacted]' ],
+			// The two 0.5.0 residuals.
+			'no scheme, pw /'             => [ 'admin:se/cret@idp.example.com/sso', '[redacted]' ],
+			'no scheme, pw #'             => [ 'admin:se#cret@idp.example.com', '[redacted]' ],
+			'no scheme, pw ?'             => [ 'admin:se?cret@idp.example.com', '[redacted]' ],
+			'no scheme, pw \\'            => [ 'admin:se\\cret@idp.example.com', '[redacted]' ],
+			'no scheme, pw starts /'      => [ 'admin:/X@localhost/sso', '[redacted]' ],
+			'no scheme, junk, pw /'       => [ '"admin:se/cret@idp.example.com', '[redacted]' ],
+			'no scheme, dotted user'      => [ 'first.last:se/cret@idp.example.com', '[redacted]' ],
+			'no scheme, no delimiter'     => [ 'admin:secret@idp.example.com/x', '[redacted]' ],
+			'no scheme, ipv6'             => [ 'admin:se/X@[::1]/sso', '[redacted]' ],
+			'digits pw, dotted host'      => [ 'https://u:12345/x@idp.example.com/', 'https://[redacted]' ],
+			'digits pw ?, dotted host'    => [ 'https://u:12345?x@idp.example.com/', 'https://[redacted]' ],
+			'digits pw #'                 => [ 'https://u:7#x@idp.example.com/', 'https://[redacted]' ],
+			'no scheme, digits pw'        => [ 'admin:12345/x@idp.example.com', '[redacted]' ],
+			// SEC-009-3: the old five-digit limit, now closed.
+			'digits pw, localhost'        => [ 'https://u:12345/X@localhost/', 'https://[redacted]' ],
+			'digits pw, single label'     => [ 'https://u:12345/X@idp/', 'https://[redacted]' ],
+			'digits pw, ipv6'             => [ 'https://u:12345/X@[::1]/', 'https://[redacted]' ],
+			'digits pw, ipv6 port'        => [ 'https://u:12345/X@[2001:db8::1]:8443/', 'https://[redacted]' ],
+			'digits pw, ideographic dots' => [ "https://u:12345/X@idp\u{3002}example\u{3002}com/", 'https://[redacted]' ],
+			'digits pw, dotted user'      => [ 'https://first.last:12345/X@idp.example.com/', 'https://[redacted]' ],
+			'no scheme, digits, lhost'    => [ 'admin:12345/X@localhost', '[redacted]' ],
+			'digits pw, dot after /'      => [ 'https://u:12345/X@idp/x.y', 'https://[redacted]' ],
+			// SEC-009-4: an email user name.
+			'email user, no scheme'       => [ 'me@corp.com:se/X@idp.example.com/sso', '[redacted]' ],
+			'email user, scheme'          => [ 'https://me@corp.com:se/X@idp.example.com/sso', 'https://[redacted]' ],
+			// SEC-009-5: a format character or junk inside the scheme.
+			'zwsp in scheme'              => [ "ht\u{200B}tps://u:pw@localhost/", '[redacted]' ],
+			'shy in scheme'               => [ "ht\u{00AD}tps://u:pw@localhost/", '[redacted]' ],
+			'rlo in scheme'               => [ "ht\u{202E}tps://u:pw@localhost/", '[redacted]' ],
+			'zwsp before colon'           => [ "https\u{200B}://u:pw@localhost/", '[redacted]' ],
+			'tilde in scheme'             => [ 'ht~tps://u:pw@localhost/', '[redacted]' ],
+			// SEC-009-6 and REV-009-1: an @ in the path or query never
+			// prints the text after it as the host.
+			'REV-009-1 keycloak'          => [ 'http://keycloak:8080/realms/x?x=a@b.com', 'http://[redacted]' ],
+			'REV-009-1 login hint'        => [ 'http://localhost:8090/realms/x/protocol/saml?login_hint=a@corp.example.com', 'http://[redacted]' ],
+			'REV-009-1 idp port query'    => [ 'https://idp:8443/sso?u=me@example.com', 'https://[redacted]' ],
+			'SEC-009-6 localhost path'    => [ 'https://localhost:8443/saml/alice@corp.com', 'https://[redacted]' ],
+			'SEC-009-6 idp path'          => [ 'https://idp:8443/users/bob@example.com', 'https://[redacted]' ],
+			'port, path @'                => [ 'https://h:8443/p@x', 'https://[redacted]' ],
+			'port, query @'               => [ 'https://h:8443?q=@x', 'https://[redacted]' ],
+			'dotted host, port, path @'   => [ 'https://idp.example.com:8443/p@team', 'https://[redacted]' ],
+			'ipv6, path @'                => [ 'https://[::1]:8443/p@x', 'https://[redacted]' ],
+			'url path @'                  => [ 'https://h/p@x', 'https://[redacted]' ],
+			'query @'                     => [ 'https://h?q=@x', 'https://[redacted]' ],
+			'fragment @'                  => [ 'https://h#@x', 'https://[redacted]' ],
+			'path @'                      => [ '/srv/a@b/idp.xml', '[redacted]' ],
+			'windows path @'              => [ 'C:\\srv\\a@b\\idp.xml', '[redacted]' ],
+			// No @: the query and fragment go, the rest is unchanged
+			// (security-PA-vip-sso-011-r1 leak c, a ?token= in the base).
+			'query token'                 => [ 'https://www.customer.example/?token=abc', 'https://www.customer.example/?[redacted]' ],
+			'fragment'                    => [ 'https://h/p#frag', 'https://h/p#[redacted]' ],
+			'query and fragment'          => [ 'https://h/p?q=1#f', 'https://h/p?[redacted]#[redacted]' ],
+			'? inside the fragment'       => [ 'https://h/p#f?x', 'https://h/p#[redacted]' ],
+			'empty query'                 => [ 'https://h/p?', 'https://h/p?[redacted]' ],
+			'no scheme, query'            => [ 'idp.example.com/sso?k=v', 'idp.example.com/sso?[redacted]' ],
+			// Unchanged.
+			'empty'                       => [ '', '' ],
+			'clean url'                   => [ 'https://idp.example.com/sso', 'https://idp.example.com/sso' ],
+			'clean url, port'             => [ 'https://keycloak:8080/realms/x/protocol/saml', 'https://keycloak:8080/realms/x/protocol/saml' ],
+			'clean ipv6'                  => [ 'https://[::1]:8443/sso', 'https://[::1]:8443/sso' ],
+			'urn'                         => [ 'urn:oasis:names:tc:SAML', 'urn:oasis:names:tc:SAML' ],
+			'path'                        => [ '/srv/idp.xml', '/srv/idp.xml' ],
+			'windows path'                => [ 'C:\\srv\\idp.xml', 'C:\\srv\\idp.xml' ],
 		];
+	}
+
+	/**
+	 * Whatever the shape, nothing from before the last @ reaches the output,
+	 * and no text from after an @ is printed as if it were the host.
+	 *
+	 * @dataProvider provide_redaction_shapes
+	 */
+	public function test_redact_userinfo_never_prints_text_around_an_at_sign( string $in ): void {
+		$out = \WPVIP\SSO\Preflight\redact_userinfo( $in );
+
+		if ( false === strpos( $in, '@' ) ) {
+			$this->assertStringNotContainsString( '@', $out );
+			return;
+		}
+
+		$this->assertMatchesRegularExpression( '~^(?:https?://)?\[redacted\]$~i', $out, $in );
 	}
 
 	public function test_an_unparseable_custom_sso_base_url_fails(): void {
@@ -1902,7 +1979,7 @@ class PreflightTest extends TestCase {
 
 	// --- robustness (PA-vip-sso-009) ----------------------------------
 
-	private const GUARD_MESSAGE = 'This check could not run: the SSO settings hold a value of an unexpected type. Review custom vip_simple_saml_settings and wpsimplesaml_config filter code.';
+	private const GUARD_MESSAGE = 'This check could not run: it stopped with an error. The usual cause is a custom vip_simple_saml_settings, wpsimplesaml_config, or other SSO filter that sets a value of an unexpected type or throws; review that code. If there is none, report this to VIP Support.';
 
 	private static function not_text( string $field ): string {
 		return $field . ' in the final SAML settings is not a text value, usually set by a vip_simple_saml_settings filter.';
@@ -2113,10 +2190,12 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * Expected Output 5 (SEC-13): bidi, zero-width, and Unicode line breaks
-	 * never reach the terminal; JSON keeps them, escaped.
+	 * Expected Output 5 (SEC-13, REV-009-3, SecUnit ruling 2): bidi,
+	 * zero-width, and Unicode line breaks never reach the terminal as
+	 * themselves; each prints as a visible <U+XXXX> escape. JSON keeps them,
+	 * escaped.
 	 */
-	public function test_table_rows_strip_bidi_and_zero_width_characters(): void {
+	public function test_table_rows_show_bidi_and_zero_width_characters_as_visible_escapes(): void {
 		$group = "a\u{202E}b\u{200B}c\u{FEFF}d\u{2066}e\u{2028}f\u{2029}g\u{202A}h\u{2069}i\u{200F}j";
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ $group => 'administrator' ] ) );
 
@@ -2128,7 +2207,7 @@ class PreflightTest extends TestCase {
 			$this->assertDoesNotMatchRegularExpression( '/[\x{200B}-\x{200F}\x{2028}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]/u', implode( '', $row ) );
 		}
 
-		$this->assertStringContainsString( 'abcde f ghij', $role_map['message'] );
+		$this->assertStringContainsString( 'a<U+202E>b<U+200B>c<U+FEFF>d<U+2066>e<U+2028>f<U+2029>g<U+202A>h<U+2069>i<U+200F>j', $role_map['message'] );
 
 		$json = (string) json_encode( $report );
 		$this->assertStringContainsString( $group, $this->check( $report, 'role_map' )['message'], 'the report itself is unchanged' );
@@ -2138,15 +2217,51 @@ class PreflightTest extends TestCase {
 		}
 	}
 
-	public function test_terminal_safe_strips_format_characters_and_spaces_unicode_line_breaks(): void {
-		$safe = 'WPVIP\\SSO\\Preflight\\terminal_safe';
+	public function test_a_look_alike_group_name_is_visibly_different_in_the_table(): void {
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ "Admins\u{200B}" => 'administrator', 'Admins' => 'editor' ] ) );
 
-		foreach ( [ 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF ] as $cp ) {
-			$this->assertSame( 'ab', $safe( 'a' . mb_chr( $cp, 'UTF-8' ) . 'b' ), sprintf( 'U+%04X', $cp ) );
+		$rows     = \WPVIP\SSO\Preflight\table_rows( run() );
+		$role_map = $rows[ array_search( 'role_map', array_column( $rows, 'id' ), true ) ]['message'];
+
+		$this->assertStringContainsString( 'Admins<U+200B>', $role_map );
+	}
+
+	/** @dataProvider provide_invisible_characters */
+	public function test_terminal_safe_shows_every_invisible_character_as_an_escape( int $cp ): void {
+		$this->assertSame(
+			sprintf( 'a<U+%04X>b', $cp ),
+			\WPVIP\SSO\Preflight\terminal_safe( 'a' . mb_chr( $cp, 'UTF-8' ) . 'b' )
+		);
+	}
+
+	public static function provide_invisible_characters(): array {
+		$cases = [];
+
+		foreach ( array_merge(
+			range( 0x202A, 0x202E ), // Bidi embeddings and overrides.
+			range( 0x2066, 0x2069 ), // Bidi isolates.
+			range( 0x200B, 0x200F ), // Zero-width space, ZWNJ, ZWJ, LRM, RLM.
+			range( 0x2060, 0x2064 ), // Word joiner and invisible operators.
+			range( 0x206A, 0x206F ), // Deprecated format characters.
+			range( 0xFFF9, 0xFFFB ), // Interlinear annotation.
+			[ 0xFEFF, 0x061C, 0x00AD, 0x180E, 0xE0001, 0xE0041, 0xE007F ], // BOM, ALM, soft hyphen, MVS, tags.
+			[ 0x2028, 0x2029 ], // Line and paragraph separators.
+			[ 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0 ] // CGJ and Hangul fillers.
+		) as $cp ) {
+			$cases[ sprintf( 'U+%04X', $cp ) ] = [ $cp ];
 		}
 
-		$this->assertSame( 'a b c', $safe( "a\u{2028}b\u{2029}c" ) );
-		$this->assertSame( "caf\u{e9} \u{2713} \u{65E5}\u{672C}", $safe( "caf\u{e9} \u{2713} \u{65E5}\u{672C}" ), 'printable text is kept' );
+		return $cases;
+	}
+
+	public function test_terminal_safe_keeps_text_and_still_strips_controls(): void {
+		$safe = 'WPVIP\\SSO\\Preflight\\terminal_safe';
+
+		$this->assertSame( "caf\u{e9} \u{2713} \u{65E5}\u{672C} \u{05E9}\u{05DC}\u{05D5}\u{05DD}", $safe( "caf\u{e9} \u{2713} \u{65E5}\u{672C} \u{05E9}\u{05DC}\u{05D5}\u{05DD}" ), 'printable text in any script is kept' );
+		$this->assertSame( 'a b c d', $safe( "a\nb\tc\r\nd" ), 'C0 line breaks and tabs become spaces' );
+		$this->assertSame( '[31mred', $safe( "\x1B[31mred" ), 'ESC is removed' );
+		$this->assertSame( 'ab', $safe( "a\u{009B}b" ), 'C1 CSI is removed' );
+		$this->assertSame( 'a<U+200B>b', $safe( "a\x1B\u{200B}\x1Bb" ), 'an escape cannot be rebuilt around an invisible character' );
 		$this->assertSame( 'ab', $safe( "a\x9bb" ), 'invalid UTF-8 branch unchanged' );
 	}
 
@@ -2166,7 +2281,8 @@ class PreflightTest extends TestCase {
 		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
 
 		$this->assertStringNotContainsString( $password, $out, $url );
-		$this->assertStringContainsString( '[redacted]@', $out, $url );
+		$this->assertStringNotContainsString( 'idp.example.com', $out, $url );
+		$this->assertStringContainsString( '[redacted]', $out, $url );
 
 		$this->clear_env();
 		$this->use_custom_sso_base( $url );
@@ -2175,7 +2291,8 @@ class PreflightTest extends TestCase {
 		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
 
 		$this->assertStringNotContainsString( $password, $out, $url );
-		$this->assertStringContainsString( '[redacted]@', $out, $url );
+		$this->assertStringNotContainsString( 'idp.example.com', $out, $url );
+		$this->assertStringContainsString( '[redacted]', $out, $url );
 	}
 
 	public static function provide_redaction_residuals(): array {
@@ -2184,6 +2301,203 @@ class PreflightTest extends TestCase {
 			'no scheme, raw #' => [ 'admin:se#cret@idp.example.com', 'cret' ],
 			'digit password'   => [ 'https://u:12345/x@idp.example.com/', '12345' ],
 		];
+	}
+
+	/**
+	 * REV-009-1: an @ in the path or query of a dotless host with a port
+	 * never shows the text after it as the host, end to end.
+	 *
+	 * @dataProvider provide_at_in_path_or_query
+	 */
+	public function test_an_at_in_the_path_or_query_never_reports_a_wrong_host( string $url, string $wrong_host ): void {
+		$GLOBALS['__wp_environment_type'] = 'local';
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_SSO_URL=' . $url );
+
+		$report = run();
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertSame( 'http://[redacted]', $this->check( $report, 'idp_endpoints' )['detail']['sso_url'] );
+		$this->assertStringNotContainsString( $wrong_host, $out, $url );
+	}
+
+	public static function provide_at_in_path_or_query(): array {
+		return [
+			'keycloak query'  => [ 'http://keycloak:8080/realms/x?x=a@b.com', 'b.com' ],
+			'login hint'      => [ 'http://localhost:8090/realms/x/protocol/saml?login_hint=a@corp.example.com', 'corp.example.com' ],
+			'path email'      => [ 'http://idp:8443/users/bob@example.com', '@example.com' ],
+		];
+	}
+
+	/**
+	 * security-PA-vip-sso-011-r1 leak (c): a query token in the custom SSO
+	 * Base URL reaches the entity ID, the ACS URL, and the base itself.
+	 * None of them may print it.
+	 */
+	public function test_a_query_token_in_the_custom_sso_base_never_reaches_json_or_table(): void {
+		$this->use_custom_sso_base( 'https://www.customer.example/?token=qtoken-sentinel' );
+
+		$report = run();
+		$sp     = $this->check( $report, 'sp_endpoints' );
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertStringNotContainsString( 'qtoken-sentinel', $out );
+		$this->assertSame( 'https://www.customer.example/?[redacted]', $sp['detail']['custom_sso_base'] );
+		$this->assertSame( 'https://www.customer.example/?[redacted]', $sp['detail']['sp_entity_id'] );
+		$this->assertSame( 'https://www.customer.example/?[redacted]', $this->check( $report, 'config' )['detail']['sp_entity_id'] );
+	}
+
+	/**
+	 * SEC-009-1: the report envelope reads home_url() and, on multisite,
+	 * the wpsimplesaml_network_activated filter. A throw from either never
+	 * escapes run(), never prints its message, and never reads as ready.
+	 *
+	 * @dataProvider provide_kill_switch_states
+	 */
+	public function test_a_throwing_network_activated_filter_never_escapes_run( bool $kill_switch ): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_is_multisite'] = true;
+		putenv( 'VIP_SAML_KILL_SWITCH=' . ( $kill_switch ? '1' : '' ) );
+		add_filter( 'wpsimplesaml_network_activated', function () {
+			throw new \RuntimeException( 's3cret-sentinel' );
+		}, 10 );
+
+		$report = run();
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ) );
+		$this->assertFalse( $report['ready'] );
+		$this->assertFalse( $report['network_mode'] );
+		$this->assertStringNotContainsString( 's3cret-sentinel', $out );
+	}
+
+	public static function provide_kill_switch_states(): array {
+		return [
+			'kill switch off' => [ false ],
+			'kill switch on'  => [ true ],
+		];
+	}
+
+	public function test_a_throwing_home_url_filter_never_escapes_run(): void {
+		$this->configure_idp_env();
+		add_filter( 'home_url', function () {
+			throw new \RuntimeException( 's3cret-sentinel' );
+		}, 10 );
+
+		$report = run();
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ) );
+		$this->assertSame( '', $report['site'] );
+		$this->assertFalse( $report['ready'] );
+		$this->assertStringNotContainsString( 's3cret-sentinel', $out );
+	}
+
+	public function test_an_envelope_throw_alone_still_reads_as_not_ready(): void {
+		$GLOBALS['__wp_filters'] = [];
+		$this->configure_idp_env();
+
+		$checks = array_map( fn( $id ) => \WPVIP\SSO\Preflight\check( $id, 'pass', 'ok' ), CHECK_IDS );
+		$this->assertTrue( \WPVIP\SSO\Preflight\report( $checks )['ready'], 'precondition: all-pass checks are ready' );
+
+		add_filter( 'home_url', function () {
+			throw new \RuntimeException( 's3cret-sentinel' );
+		}, 10 );
+
+		$this->assertFalse( \WPVIP\SSO\Preflight\report( $checks )['ready'] );
+	}
+
+	/**
+	 * SEC-009-2: a value whose __toString() throws, put in a field php-saml
+	 * reads, prints only its class, never its message.
+	 *
+	 * @dataProvider provide_settings_string_fields
+	 */
+	public function test_a_settings_value_whose_tostring_throws_prints_its_class_only( string $path ): void {
+		$this->configure_idp_env();
+		add_filter( 'vip_simple_saml_settings', function ( $config ) use ( $path ) {
+			$keys = explode( '.', $path );
+			$ref  = &$config;
+
+			foreach ( $keys as $key ) {
+				$ref = &$ref[ $key ];
+			}
+
+			$ref = new class() {
+				public function __toString(): string {
+					throw new \RuntimeException( 's3cret-sentinel' );
+				}
+			};
+
+			return $config;
+		}, 50 );
+
+		$report = run();
+		$config = $this->check( $report, 'config' );
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ) );
+		$this->assertSame( 'fail', $config['status'], $path );
+		$this->assertSame( 'php-saml rejected the SSO configuration: a settings value raised RuntimeException.', $config['message'], $path );
+		$this->assertFalse( $report['ready'] );
+		$this->assertStringNotContainsString( 's3cret-sentinel', $out, $path );
+	}
+
+	public static function provide_settings_string_fields(): array {
+		return [
+			'IdP SSO URL' => [ 'idp.singleSignOnService.url' ],
+			'ACS URL'     => [ 'sp.assertionConsumerService.url' ],
+			'IdP cert'    => [ 'idp.x509cert' ],
+			'SP SLO URL'  => [ 'sp.singleLogoutService.url' ],
+		];
+	}
+
+	public function test_php_saml_errors_keep_their_fixed_message(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_SSO_URL=not a url' );
+
+		$config = $this->check( run(), 'config' );
+
+		$this->assertSame( 'fail', $config['status'] );
+		$this->assertStringContainsString( 'php-saml rejected the SSO configuration: Invalid array settings: idp_sso_url_invalid', $config['message'] );
+	}
+
+	/**
+	 * REV-009-2: a fault in the plugin's own code is reported as an internal
+	 * error, not blamed on customer filters.
+	 */
+	public function test_a_plugin_fault_in_a_check_reads_as_an_internal_error(): void {
+		// check() needs at least three arguments; the ArgumentCountError is
+		// raised from src/preflight.php, as a mistyped call in run() would be.
+		$result = \WPVIP\SSO\Preflight\guarded( 'role_map', fn() => \WPVIP\SSO\Preflight\check( 'role_map' ) );
+
+		$this->assertSame( 'fail', $result['status'] );
+		$this->assertSame( \WPVIP\SSO\Preflight\INTERNAL_ERROR_MESSAGE, $result['message'] );
+		$this->assertSame( [ 'error_class' => 'ArgumentCountError' ], $result['detail'] );
+	}
+
+	public function test_an_undefined_function_in_plugin_code_is_internal_and_in_customer_code_is_not(): void {
+		$error = new \Error( 'Call to undefined function WPVIP\\SSO\\Preflight\\check_idp_endpoint()' );
+
+		$this->assertFalse( \WPVIP\SSO\Preflight\is_internal_error( $error ), 'raised from a file outside the plugin (this test): customer code' );
+
+		$file = new \ReflectionProperty( \Error::class, 'file' );
+		$file->setValue( $error, dirname( __DIR__ ) . '/src/preflight.php' );
+
+		$this->assertTrue( \WPVIP\SSO\Preflight\is_internal_error( $error ), 'raised from src/preflight.php: internal' );
+		$this->assertFalse( \WPVIP\SSO\Preflight\is_internal_error( new \TypeError( 'x' ) ), 'a type error is not classed as internal' );
+	}
+
+	public function test_a_customer_callback_with_the_same_fault_still_points_at_filter_code(): void {
+		$this->configure_idp_env();
+		add_filter( 'wpsimplesaml_force', function () {
+			return \WPVIP\SSO\Preflight\no_such_function_s3cret();
+		}, 30 );
+
+		$check = $this->check( run(), 'force_sso' );
+
+		$this->assertSame( self::GUARD_MESSAGE, $check['message'] );
+		$this->assertSame( [ 'error_class' => 'Error' ], $check['detail'] );
 	}
 
 	public function test_the_no_write_spies_are_live(): void {

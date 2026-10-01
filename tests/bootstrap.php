@@ -54,7 +54,8 @@ if ( ! function_exists( 'home_url' ) ) {
 			$url .= '/' . ltrim( $path, '/' );
 		}
 
-		return $url;
+		// Core runs get_home_url()'s result through the home_url filter.
+		return apply_filters( 'home_url', $url, $path );
 	}
 }
 

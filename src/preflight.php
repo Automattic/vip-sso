@@ -68,6 +68,17 @@ const CHECK_IDS = [
 const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index' ];
 
 /**
+ * The failure message for a check that threw something other than an
+ * internal error (see is_internal_error()).
+ */
+const GUARD_MESSAGE = 'This check could not run: it stopped with an error. The usual cause is a custom vip_simple_saml_settings, wpsimplesaml_config, or other SSO filter that sets a value of an unexpected type or throws; review that code. If there is none, report this to VIP Support.';
+
+/**
+ * The failure message for a check that hit a fault in this plugin's own code.
+ */
+const INTERNAL_ERROR_MESSAGE = 'This check could not run because of an internal error in VIP SSO, not because of the site\'s settings. Report this to VIP Support.';
+
+/**
  * Run every check.
  *
  * @param array $args {
@@ -114,8 +125,8 @@ function run( array $args = [] ) {
 	$built  = build_config();
 	$config = $built['config'];
 
-	$checks[] = guarded( 'config', 'check_config', $built );
-	$checks[] = guarded( 'config_sources', 'check_config_sources' );
+	$checks[] = guarded( 'config', fn() => check_config( $built ) );
+	$checks[] = guarded( 'config_sources', fn() => check_config_sources() );
 
 	$no_config = [];
 
@@ -125,44 +136,65 @@ function run( array $args = [] ) {
 		}
 	}
 
-	$checks[] = $no_config['idp_certificate'] ?? guarded( 'idp_certificate', 'check_idp_certificate', $config, $now, $warn_days );
-	$checks[] = $no_config['idp_endpoints'] ?? guarded( 'idp_endpoints', 'check_idp_endpoints', $config );
-	$checks[] = $no_config['sp_endpoints'] ?? guarded( 'sp_endpoints', 'check_sp_endpoints', $config );
-	$checks[] = guarded( 'sp_keypair', 'check_sp_keypair', $config, $now, $warn_days );
-	$checks[] = guarded( 'signature_policy', 'check_signature_policy', $built['settings'], $config );
-	$checks[] = guarded( 'role_map', 'check_role_map' );
-	$checks[] = guarded( 'force_sso', 'check_force_sso' );
-	$checks[] = guarded( 'vip_support', 'check_vip_support' );
-	$checks[] = guarded( 'two_factor', 'check_two_factor' );
-	$checks[] = guarded( 'dashboard_sync', 'check_dashboard_sync' );
-	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', 'check_name_id_index', $config );
+	$checks[] = $no_config['idp_certificate'] ?? guarded( 'idp_certificate', fn() => check_idp_certificate( $config, $now, $warn_days ) );
+	$checks[] = $no_config['idp_endpoints'] ?? guarded( 'idp_endpoints', fn() => check_idp_endpoints( $config ) );
+	$checks[] = $no_config['sp_endpoints'] ?? guarded( 'sp_endpoints', fn() => check_sp_endpoints( $config ) );
+	$checks[] = guarded( 'sp_keypair', fn() => check_sp_keypair( $config, $now, $warn_days ) );
+	$checks[] = guarded( 'signature_policy', fn() => check_signature_policy( $built['settings'], $config ) );
+	$checks[] = guarded( 'role_map', fn() => check_role_map() );
+	$checks[] = guarded( 'force_sso', fn() => check_force_sso() );
+	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
+	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
+	$checks[] = guarded( 'dashboard_sync', fn() => check_dashboard_sync() );
+	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
 
 	return report( $checks );
 }
 
 /**
  * Run one check so that nothing it throws stops the others (SEC-5). A
- * settings filter can put any value anywhere in the config; a check that
- * meets one it cannot handle fails on its own, and the run still returns
- * every check. Only the exception's class name is reported: its message
- * may quote the value, and the value may be a secret.
+ * settings filter can put any value anywhere in the config, and any filter
+ * a check applies can throw; a check that meets one fails on its own, and
+ * the run still returns every check. Only the throwable's class name is
+ * reported: its message may quote the value, and the value may be a secret.
  *
- * @param string $id       Check id, for the failure result.
- * @param string $function Check function name in this namespace.
- * @param mixed  ...$args  Its arguments.
+ * A fault in this plugin's own code (a mistyped function or a wrong number
+ * of arguments, raised from a file in this plugin) is reported as an
+ * internal error, so it does not send the operator to review filter code
+ * that is not at fault (REV-009-2).
+ *
+ * @param string   $id Check id, for the failure result.
+ * @param callable $fn The check, as a closure over its arguments.
  * @return array
  */
-function guarded( $id, $function, ...$args ) {
+function guarded( $id, callable $fn ) {
 	try {
-		return call_user_func_array( __NAMESPACE__ . '\\' . $function, $args );
+		return $fn();
 	} catch ( \Throwable $e ) {
 		return check(
 			$id,
 			'fail',
-			'This check could not run: the SSO settings hold a value of an unexpected type. Review custom vip_simple_saml_settings and wpsimplesaml_config filter code.',
+			is_internal_error( $e ) ? INTERNAL_ERROR_MESSAGE : GUARD_MESSAGE,
 			[ 'error_class' => throwable_class( $e ) ]
 		);
 	}
+}
+
+/**
+ * Whether a throwable is a fault in this plugin's code rather than a
+ * value or a filter supplied by the site: a call to a function or method
+ * that does not exist, or a wrong argument count, raised from a file of
+ * this plugin. A customer callback with the same fault raises it from the
+ * customer's own file. The message is read only to classify, never printed.
+ *
+ * @param \Throwable $e Throwable.
+ * @return bool
+ */
+function is_internal_error( \Throwable $e ) {
+	$fault = $e instanceof \ArgumentCountError
+		|| ( \Error::class === get_class( $e ) && 1 === preg_match( '/^Call to undefined (?:function|method) /', $e->getMessage() ) );
+
+	return $fault && 0 === strpos( $e->getFile(), __DIR__ . DIRECTORY_SEPARATOR );
 }
 
 /**
@@ -192,11 +224,31 @@ function report( array $checks ) {
 		$summary[ $check['status'] ]++;
 	}
 
+	// Both run filters (home_url, and wpsimplesaml_network_activated on
+	// multisite), so either can throw (SEC-009-1). A throw here must not
+	// escape run(), print its message, or leave the site reading as ready.
+	$site    = '';
+	$network = false;
+	$intact  = true;
+
+	try {
+		$site = home_url();
+		$site = is_string( $site ) ? $site : '';
+	} catch ( \Throwable $e ) {
+		$intact = false;
+	}
+
+	try {
+		$network = is_network_mode();
+	} catch ( \Throwable $e ) {
+		$intact = false;
+	}
+
 	return [
 		'plugin_version' => VERSION,
-		'site'           => home_url(),
-		'network_mode'   => is_network_mode(),
-		'ready'          => 0 === $summary['fail'],
+		'site'           => $site,
+		'network_mode'   => $network,
+		'ready'          => $intact && 0 === $summary['fail'],
 		'summary'        => $summary,
 		'checks'         => $checks,
 	];
@@ -230,15 +282,19 @@ function table_rows( array $report ) {
 
 /**
  * Text with C0 and C1 control characters (ESC, the 8-bit CSI, and the rest)
- * removed, so no escape sequence can start. Tabs and line breaks, including
- * the Unicode line and paragraph separators (U+2028, U+2029), become
- * spaces, keeping each message on one line. Unicode format characters
- * (\p{Cf}) are removed too (SEC-13): the bidi embeddings, overrides, and
- * isolates (U+202A to U+202E, U+2066 to U+2069) can visually reorder the
- * rest of a line, and the zero-width characters (U+200B to U+200F, U+FEFF)
- * can hide text. The cost is that emoji built with a zero-width joiner
- * print as their separate parts. Invalid UTF-8, where a lone byte could act
- * as a C1 control, loses its non-ASCII bytes.
+ * removed, so no escape sequence can start. Tabs and line breaks become
+ * spaces, keeping each message on one line. Invalid UTF-8, where a lone
+ * byte could act as a C1 control, loses its non-ASCII bytes.
+ *
+ * Invisible characters are shown as a visible escape such as <U+200B>,
+ * not removed (SEC-13, REV-009-3): the Unicode format characters (\p{Cf}:
+ * bidi embeddings, overrides, and isolates, which can reorder the rest of a
+ * line; the zero-width space, joiners, and byte order mark; the soft hyphen;
+ * tag characters), the line and paragraph separators U+2028 and U+2029, the
+ * Hangul fillers U+115F, U+1160, U+3164, and U+FFA0, and the combining
+ * grapheme joiner U+034F. So a group name with a hidden character never
+ * prints exactly like one without it, and nothing silently disappears from
+ * text in a script that uses joiners. JSON output keeps the exact text.
  *
  * @param mixed $text Text.
  * @return string
@@ -247,12 +303,41 @@ function terminal_safe( $text ) {
 	$text = str_replace( [ "\r\n", "\r", "\n", "\t" ], ' ', (string) $text );
 
 	if ( preg_match( '//u', $text ) ) {
-		$text = (string) preg_replace( '/[\x{2028}\x{2029}]/u', ' ', $text );
+		$text = (string) preg_replace( '/[\x{00}-\x{1F}\x{7F}-\x{9F}]/u', '', $text );
 
-		return (string) preg_replace( '/[\x{00}-\x{1F}\x{7F}-\x{9F}\p{Cf}]/u', '', $text );
+		return (string) preg_replace_callback(
+			'/[\p{Cf}\x{2028}\x{2029}\x{034F}\x{115F}\x{1160}\x{3164}\x{FFA0}]/u',
+			function ( $m ) {
+				return sprintf( '<U+%04X>', utf8_code_point( $m[0] ) );
+			},
+			$text
+		);
 	}
 
 	return (string) preg_replace( '/[\x00-\x1F\x7F-\xFF]/', '', $text );
+}
+
+/**
+ * The code point of one valid UTF-8 character (no mbstring dependency).
+ *
+ * @param string $char One character, valid UTF-8.
+ * @return int
+ */
+function utf8_code_point( $char ) {
+	$bytes = array_values( (array) unpack( 'C*', $char ) );
+	$count = count( $bytes );
+
+	if ( 1 === $count ) {
+		return $bytes[0];
+	}
+
+	$code = $bytes[0] & ( 0xFF >> ( $count + 1 ) );
+
+	for ( $i = 1; $i < $count; $i++ ) {
+		$code = ( $code << 6 ) | ( $bytes[ $i ] & 0x3F );
+	}
+
+	return $code;
 }
 
 /**
@@ -377,7 +462,14 @@ function build_config() {
 		try {
 			$settings = new \OneLogin\Saml2\Settings( $config );
 		} catch ( \Throwable $e ) {
-			$error = $e->getMessage();
+			// php-saml's own errors carry fixed codes (Invalid array
+			// settings: idp_sso_url_invalid). Anything else comes from a
+			// value a filter supplied (an object whose __toString() throws)
+			// or from PHP itself, and its message may quote a secret: name
+			// the class only (SEC-009-2).
+			$error = $e instanceof \OneLogin\Saml2\Error
+				? $e->getMessage()
+				: sprintf( 'a settings value raised %s.', throwable_class( $e ) );
 		}
 	}
 
@@ -751,7 +843,7 @@ function check_idp_endpoints( array $config ) {
 	}
 
 	return resolve( 'idp_endpoints', $fails, $warns, 'The IdP single sign-on and single logout URLs are configured.', [
-		// URLs from settings can carry user:pass@; never echo that part.
+		// URLs from settings can carry user:pass@ or a query token; never echo them.
 		'sso_url' => redact_userinfo( (string) $sso ),
 		'slo_url' => redact_userinfo( (string) $slo ),
 	] );
@@ -778,7 +870,7 @@ function check_sp_endpoints( array $config ) {
 	$custom_base = custom_sso_base( $base );
 	$custom_host = '';
 
-	// URLs from settings can carry user:pass@; never echo that part.
+	// URLs from settings can carry user:pass@ or a query token; never echo them.
 	$shown_acs  = redact_userinfo( $acs );
 	$shown_base = redact_userinfo( $custom_base );
 
@@ -847,70 +939,43 @@ function check_sp_endpoints( array $config ) {
 }
 
 /**
- * A URL with any user:pass@ part replaced by [redacted]@, so a credential
- * typed into a URL setting never reaches the report. Also matches the
- * shapes a URL setting can take without a clean scheme:// prefix (SEC-14):
- * leading whitespace, scheme-relative //user:pass@host, backslashes
- * (https:\\), one slash (https:/), or none (https:user:pass@host). An @
- * after the first /, \, ?, or # (a path, query, or fragment) is left alone.
+ * A URL or path from a setting, made safe to report. One deliberate rule,
+ * with no attempt to guess where a host starts:
  *
- * SEC-I1: copy-paste junk before the scheme or among the slashes is
- * skipped: quotes, <, backtick, ( and {, control characters, and any
- * non-ASCII byte (NBSP, BOM, zero-width and other invisible spaces, invalid
- * UTF-8). The match is bytewise, not /u, so invalid UTF-8 cannot make it
- * fail and return the value unredacted. The prefix is atomic, so a scheme
- * is never re-read as a user name.
+ * - Any @ anywhere in the value (before the query, or inside what looks
+ *   like a query or fragment): a user name or password may be there, and a
+ *   raw /, ?, #, or \ in a password makes the authority impossible to find
+ *   with certainty. Print the scheme, when it is http:// or https://, and
+ *   [redacted] for everything else. Never a host read from text that might
+ *   be a password.
+ * - Otherwise there is no user name or password. A query string or
+ *   fragment, which can hold a token, is replaced with ?[redacted] or
+ *   #[redacted]; the rest prints unchanged.
  *
- * A password with an unencoded /, \, ?, or # (RFC 3986 wants them
- * percent-encoded; generated passwords often have them anyway): when a
- * user:password colon comes before the first of those characters and an
- * @ comes after it, everything up to the last @ is redacted. That
- * over-redacts an @ in the path or query of a URL that carries a password,
- * which is the safe direction. The same holds with no scheme at all
- * (admin:se/cret@idp.example.com), as long as the colon is not followed by
- * a slash or backslash (https://, C:\) and no second colon comes before
- * the first of those characters (urn:a:b, https:user:pass@host).
+ * This over-redacts URLs with an @ in the path or query (an email address
+ * as a login hint), which is the safe direction: the host they really use
+ * is never misreported. The value is only displayed; every decision reads
+ * the original setting.
  *
- * Up to five digits after the colon followed by / \ ? or # look like a
- * port (https://h:8443/p@x). They are read as a password only when the
- * text after the last @, up to the next of those characters, has a dot
- * (a host name) and the text before the colon has none (not a host name).
- * So a password of up to five digits followed by /, \, ?, or # is still
- * read as a port, and printed, when the host after the @ has no dot or the
- * user name has one.
- *
- * @param string $url URL.
+ * @param string $url URL or path.
  * @return string
  */
 function redact_userinfo( $url ) {
-	$junk   = '[\x00-\x20\x7F-\xFF"\'<`({]';
-	$prefix = '^((?>' . $junk . '*(?:[a-z][a-z0-9+.\-]*:)?(?:[/\\\\]|' . $junk . ')*))';
-	$url    = (string) $url;
+	$url = (string) $url;
 
-	// Groups: 1 the kept prefix, 2 the user name, 3 the text from the colon
-	// to the last @, 4 the text after the last @.
-	$redact = function ( $m ) {
-		$port_like = 1 === preg_match( '~^\d{0,5}[/\\\\?#]~', $m[3] );
-		$host_like = 1 === preg_match( '~^[^/\\\\?#]*\.~', $m[4] ) && false === strpos( $m[2], '.' );
+	if ( false !== strpos( $url, '@' ) ) {
+		return ( 1 === preg_match( '~^https?://~i', $url, $m ) ? $m[0] : '' ) . '[redacted]';
+	}
 
-		return $port_like && ! $host_like ? $m[0] : $m[1] . '[redacted]@';
-	};
+	$hash  = strpos( $url, '#' );
+	$shown = false === $hash ? $url : substr( $url, 0, $hash );
+	$query = strpos( $shown, '?' );
 
-	// No scheme: user:password@host, a password holding a raw delimiter.
-	$url = (string) preg_replace_callback(
-		'~^(' . $junk . '*)([^/\\\\?#@:\[\s]+):(?!' . $junk . '*[/\\\\])(?=[^/\\\\?#:]*[/\\\\?#])(?=[\s\S]*[/\\\\?#][\s\S]*@)([\s\S]*)@(?=([^@]*)$)~i',
-		$redact,
-		$url
-	);
+	if ( false !== $query ) {
+		$shown = substr( $shown, 0, $query ) . '?[redacted]';
+	}
 
-	// A password holding an unencoded delimiter: redact up to the last @.
-	$url = (string) preg_replace_callback(
-		'~' . $prefix . '([^/\\\\?#@:\[\s]*):(?=[\s\S]*[/\\\\?#][\s\S]*@)([\s\S]*)@(?=([^@]*)$)~i',
-		$redact,
-		$url
-	);
-
-	return (string) preg_replace( '~' . $prefix . '[^/\\\\?#]*@~i', '$1[redacted]@', $url );
+	return false === $hash ? $shown : $shown . '#[redacted]';
 }
 
 /**
