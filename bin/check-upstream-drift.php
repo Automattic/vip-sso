@@ -601,17 +601,53 @@ function finish( array $results ): array {
 }
 
 /**
+ * COMPOSER_* variables a probe may inherit. None of them changes which
+ * repositories Composer reads or how it resolves; everything else in the
+ * COMPOSER_* namespace is dropped (COMPOSER, COMPOSER_HOME, COMPOSER_AUTH,
+ * COMPOSER_IGNORE_PLATFORM_REQS, COMPOSER_PREFER_LOWEST, ...).
+ */
+const COMPOSER_ENV_ALLOW = [
+	'COMPOSER_ALLOW_SUPERUSER',
+	'COMPOSER_CACHE_DIR',
+	'COMPOSER_CAFILE',
+	'COMPOSER_DISABLE_NETWORK',
+	'COMPOSER_IPRESOLVE',
+	'COMPOSER_MAX_PARALLEL_HTTP',
+	'COMPOSER_PROCESS_TIMEOUT',
+];
+
+/** Environment for any child process: wide columns, no git credential prompt. */
+function base_env( array $inherited ): array {
+	return array_merge( $inherited, [ 'COLUMNS' => '1000', 'GIT_TERMINAL_PROMPT' => '0' ] );
+}
+
+/**
+ * Environment for Composer calls. Only Packagist and the probe manifest may
+ * feed the resolver: COMPOSER_HOME is a fresh dir inside the probe project
+ * (no global config.json repositories or auth.json), and every COMPOSER_*
+ * variable not in COMPOSER_ENV_ALLOW is removed, including COMPOSER, which
+ * could otherwise point the probe back at this repo's composer.json.
+ */
+function composer_env( array $inherited, string $workdir ): array {
+	foreach ( array_keys( $inherited ) as $name ) {
+		if ( str_starts_with( (string) $name, 'COMPOSER' ) && ! in_array( $name, COMPOSER_ENV_ALLOW, true ) ) {
+			unset( $inherited[ $name ] );
+		}
+	}
+	return array_merge( base_env( $inherited ), [ 'COMPOSER_HOME' => composer_home( $workdir ) ] );
+}
+
+function composer_home( string $workdir ): string {
+	return $workdir . '/.composer-home';
+}
+
+/**
  * Runs a command without a shell (argv array), so no value reaches a shell
- * parser. COMPOSER is unset so an inherited COMPOSER=path/to/composer.json
- * cannot point the probe back at this repo.
+ * parser, with exactly the environment given (see composer_env()).
  *
  * @return array{0: int, 1: string, 2: string} exit code, stdout, stderr.
  */
-function run_command( array $argv, string $cwd, array $extra_env = [] ): array {
-	$env = getenv();
-	unset( $env['COMPOSER'] );
-	$env = array_merge( $env, [ 'COLUMNS' => '1000', 'GIT_TERMINAL_PROMPT' => '0' ], $extra_env );
-
+function run_command( array $argv, string $cwd, array $env ): array {
 	$process = proc_open( $argv, [ 1 => [ 'pipe', 'w' ], 2 => [ 'pipe', 'w' ] ], $pipes, $cwd, $env );
 	if ( ! is_resource( $process ) ) {
 		return [ 127, '', 'could not start ' . $argv[0] ];
@@ -646,7 +682,7 @@ function run_command( array $argv, string $cwd, array $extra_env = [] ): array {
 function make_probe_project( string $platform_php ): string {
 	$base = getenv( 'RUNNER_TEMP' ) ?: sys_get_temp_dir();
 	$dir  = rtrim( $base, '/' ) . '/vip-sso-drift-' . bin2hex( random_bytes( 6 ) );
-	if ( ! mkdir( $dir, 0700 ) ) {
+	if ( ! mkdir( $dir, 0700 ) || ! mkdir( composer_home( $dir ), 0700 ) ) {
 		throw new CheckError( 'could not create probe project in ' . $base );
 	}
 	$manifest = json_encode( [ 'config' => [ 'platform' => [ 'php' => $platform_php ] ] ] );
@@ -674,12 +710,15 @@ function remove_probe_project( string $dir ): void {
 /**
  * Gathers php-saml facts over the network and evaluates them.
  *
- * @param callable|null $run Runs one command: ( argv, cwd ) => [ exit, stdout,
- *                           stderr ]. Defaults to run_command(); tests pass
- *                           canned results.
+ * @param callable|null $run       Runs one command: ( argv, cwd, env ) =>
+ *                                 [ exit, stdout, stderr ]. Defaults to
+ *                                 run_command(); tests pass canned results.
+ * @param array|null    $inherited Environment to start from; getenv() if null.
  */
-function check_php_saml( string $workdir, array $lock, array $ack, string $platform_php, ?callable $run = null ): array {
-	$run = $run ?? __NAMESPACE__ . '\\run_command';
+function check_php_saml( string $workdir, array $lock, array $ack, string $platform_php, ?callable $run = null, ?array $inherited = null ): array {
+	$env = composer_env( $inherited ?? getenv(), $workdir );
+	$cmd = $run ?? __NAMESPACE__ . '\\run_command';
+	$run = static fn( array $argv, string $cwd ): array => $cmd( $argv, $cwd, $env );
 	try {
 		[ $exit, $stdout, $stderr ] = $run( build_show_command( $workdir ), $workdir );
 		if ( 100 === $exit ) {
@@ -739,7 +778,7 @@ function resolve_one( callable $run, string $constraint, string $workdir ): stri
 /** Gathers humanmade tags over the network and evaluates them. $run as in check_php_saml(). */
 function check_tags( string $workdir, array $lock, array $ack, ?callable $run = null ): array {
 	$run                        = $run ?? __NAMESPACE__ . '\\run_command';
-	[ $exit, $stdout, $stderr ] = $run( [ 'git', 'ls-remote', '--tags', '--refs', TAGS_REMOTE ], $workdir );
+	[ $exit, $stdout, $stderr ] = $run( [ 'git', 'ls-remote', '--tags', '--refs', TAGS_REMOTE ], $workdir, base_env( getenv() ) );
 	if ( 0 !== $exit ) {
 		$reason = trim( (string) strtok( trim( $stderr ), "\n" ) );
 		return error_result(

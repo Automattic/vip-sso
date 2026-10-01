@@ -596,8 +596,8 @@ OUT;
 	 * Composer base options (or the full argv for git), and records calls.
 	 */
 	private function fake_runner( array $answers, array &$calls ): callable {
-		return static function ( array $argv, string $cwd ) use ( $answers, &$calls ): array {
-			$calls[] = [ 'argv' => $argv, 'cwd' => $cwd ];
+		return static function ( array $argv, string $cwd, array $env = [] ) use ( $answers, &$calls ): array {
+			$calls[] = [ 'argv' => $argv, 'cwd' => $cwd, 'env' => $env ];
 			$key     = 'composer' === $argv[0] ? implode( ' ', array_slice( $argv, 5 ) ) : implode( ' ', $argv );
 			return $answers[ $key ] ?? [ 1, '', 'unexpected command: ' . $key ];
 		};
@@ -790,5 +790,69 @@ OUT;
 			D\remove_probe_project( $dir );
 		}
 		$this->assertDirectoryDoesNotExist( $dir );
+	}
+
+	/* ---------------------------------------------------------------
+	 * Composer environment isolation
+	 * ------------------------------------------------------------- */
+
+	/** A maintainer laptop or runner environment that would steer Composer. */
+	private const HOSTILE_ENV = [
+		'PATH'                          => '/usr/bin:/bin',
+		'HOME'                          => '/home/me',
+		'COMPOSER'                      => '/repo/composer.json',
+		'COMPOSER_HOME'                 => '/home/me/.composer',
+		'COMPOSER_AUTH'                 => '{"http-basic":{"repo.example":{"username":"u","password":"p"}}}',
+		'COMPOSER_IGNORE_PLATFORM_REQS' => '1',
+		'COMPOSER_PREFER_LOWEST'        => '1',
+		'COMPOSER_MIRROR_PATH_REPOS'    => '1',
+		'COMPOSER_ROOT_VERSION'         => '9.9.9',
+		'COMPOSER_CACHE_DIR'            => '/cache',
+		'COMPOSER_DISABLE_NETWORK'      => '1',
+	];
+
+	public function test_composer_env_has_a_fresh_home_and_no_steering_variables(): void {
+		$env = D\composer_env( self::HOSTILE_ENV, '/tmp/vip-sso-drift-abc' );
+		$this->assertSame( '/tmp/vip-sso-drift-abc/.composer-home', $env['COMPOSER_HOME'] );
+		foreach ( [ 'COMPOSER', 'COMPOSER_AUTH', 'COMPOSER_IGNORE_PLATFORM_REQS', 'COMPOSER_PREFER_LOWEST', 'COMPOSER_MIRROR_PATH_REPOS', 'COMPOSER_ROOT_VERSION' ] as $name ) {
+			$this->assertArrayNotHasKey( $name, $env, $name . ' must not reach Composer' );
+		}
+		$this->assertSame( '/cache', $env['COMPOSER_CACHE_DIR'] );
+		$this->assertSame( '1', $env['COMPOSER_DISABLE_NETWORK'] );
+		$this->assertSame( '/usr/bin:/bin', $env['PATH'] );
+		$this->assertSame( '1000', $env['COLUMNS'] );
+		$composer_vars = array_filter( array_keys( $env ), static fn( $k ) => str_starts_with( $k, 'COMPOSER' ) );
+		$this->assertSame( [], array_diff( $composer_vars, array_merge( D\COMPOSER_ENV_ALLOW, [ 'COMPOSER_HOME' ] ) ) );
+	}
+
+	public function test_every_composer_call_gets_the_isolated_env(): void {
+		$calls   = [];
+		$answers = self::answers(
+			[ '5.0.0', '4.3.2', '3.8.2' ],
+			[ 'show -a onelogin/php-saml 5.0.0 --format=json' => [ 0, self::show_version_json( '5.0.0', '>=8.3' ), '' ] ]
+		);
+		D\check_php_saml( '/tmp/w', self::LOCK, self::NO_ACK, '8.2.24', $this->fake_runner( $answers, $calls ), self::HOSTILE_ENV );
+		$this->assertCount( 6, $calls, 'show, two resolves, floor lookup, two probes' );
+		foreach ( $calls as $call ) {
+			$this->assertSame( 'composer', $call['argv'][0] );
+			$this->assertSame( '/tmp/w/.composer-home', $call['env']['COMPOSER_HOME'] );
+			$this->assertArrayNotHasKey( 'COMPOSER_AUTH', $call['env'] );
+			$this->assertArrayNotHasKey( 'COMPOSER', $call['env'] );
+		}
+	}
+
+	public function test_child_process_sees_only_the_given_env(): void {
+		$dir = D\make_probe_project( '8.2.24' );
+		try {
+			$this->assertDirectoryExists( D\composer_home( $dir ) );
+			[ $exit, $stdout ] = D\run_command( [ 'env' ], $dir, D\composer_env( self::HOSTILE_ENV, $dir ) );
+			$this->assertSame( 0, $exit );
+			$this->assertStringContainsString( "\nCOMPOSER_HOME=" . $dir . "/.composer-home\n", "\n" . $stdout );
+			$this->assertStringNotContainsString( 'COMPOSER_AUTH=', $stdout );
+			$this->assertStringNotContainsString( 'COMPOSER_IGNORE_PLATFORM_REQS=', $stdout );
+			$this->assertStringNotContainsString( "\nCOMPOSER=", "\n" . $stdout );
+		} finally {
+			D\remove_probe_project( $dir );
+		}
 	}
 }
