@@ -1,0 +1,261 @@
+// @ts-check
+const path = require( 'path' );
+const { spawnSync } = require( 'child_process' );
+const { test, expect } = require( '@playwright/test' );
+const { wp, resetUiConfiguredInstance } = require( './helpers' );
+
+/**
+ * PA-vip-sso-003 acceptance (PresAux QA): `wp vip-sso preflight` on the real
+ * e2e stack.
+ *
+ * Written from the ticket's Expected Output, Acceptance Criteria and NFRs,
+ * not from the implementation. It lives in its own file instead of extending
+ * cli-and-abilities.spec.js (which the developer extends per AC7) so the two
+ * cannot collide at merge; SecUnit may fold them together. Traceability:
+ * vault Projects/vip-sso/reports/qa-plan-PA-vip-sso-003.md.
+ *
+ * Sidecars: cli (8090, default: Keycloak IdP, no SP keypair, constant role
+ * map with CMS-Admins -> administrator), cli-killswitch (8093),
+ * cli-uiconfig (8095, nothing configured), cli-signed (8096, SP keypair as
+ * bare base64 bodies), cli-dashboard (8097, Dashboard token in env),
+ * cli-multisite (8094 + sub.localhost:8094).
+ */
+
+const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
+
+const IDS = [
+	'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair',
+	'signature_policy', 'role_map', 'force_sso', 'vip_support', 'two_factor', 'dashboard_sync', 'name_id_index',
+];
+const CONFIG_DEPENDENT = [ 'config', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair', 'signature_policy' ];
+
+/**
+ * wp-cli in a sidecar with stdout and stderr kept apart (helpers.wp() merges
+ * them), so "prints one JSON object" can be checked on stdout alone.
+ */
+function wpSplit( service, args ) {
+	// Reconciled at verify r1: execSync returns only stdout on exit 0, which
+	// dropped the PA003_METRICS stderr line whenever preflight succeeded.
+	// spawnSync keeps both streams on every exit code.
+	const cmd = `docker compose -f "${ COMPOSE }" exec -T ${ service } wp --path=/var/www/html --allow-root ${ args }`;
+	const r = spawnSync( '/bin/sh', [ '-c', cmd ], { encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ] } );
+	return { code: r.status, stdout: `${ r.stdout || '' }`, stderr: `${ r.stderr || '' }` };
+}
+
+function preflightJson( service, extra = '' ) {
+	const r = wpSplit( service, `vip-sso preflight --format=json ${ extra }` );
+	let report;
+	expect( () => { report = JSON.parse( r.stdout.trim() ); }, `stdout is exactly one JSON object:\n${ r.stdout }\n${ r.stderr }` ).not.toThrow();
+	return { ...r, report };
+}
+
+const check = ( report, id ) => {
+	const found = report.checks.filter( ( c ) => c.id === id );
+	expect( found, `${ id } present once` ).toHaveLength( 1 );
+	return found[ 0 ];
+};
+
+/**
+ * Wrap the command with WP-CLI hooks that measure only the command itself:
+ * queries (num_queries and SAVEQUERIES text), wall time, switch_to_blog
+ * calls, and outbound HTTP attempts. Reported on stderr as one JSON line.
+ * PHP is double-quote only so it survives the shell's single quotes.
+ */
+const METRICS_EXEC = [
+	'define("SAVEQUERIES", true);',
+	'WP_CLI::add_hook("before_invoke:vip-sso preflight", function () {',
+	'  global $wpdb; $GLOBALS["pa003"] = [ "q" => $wpdb->num_queries, "i" => count( (array) $wpdb->queries ), "t" => microtime( true ), "switch" => 0, "http" => [] ];',
+	'  add_action( "switch_blog", function () { $GLOBALS["pa003"]["switch"]++; } );',
+	'  add_filter( "pre_http_request", function ( $pre, $args, $url ) { $GLOBALS["pa003"]["http"][] = $url; return $pre; }, 1, 3 );',
+	'});',
+	'register_shutdown_function( function () {',
+	'  global $wpdb; if ( empty( $GLOBALS["pa003"] ) ) { return; } $m = $GLOBALS["pa003"];',
+	'  $sql = array_map( function ( $q ) { return is_array( $q ) ? $q[0] : (string) $q; }, array_slice( (array) $wpdb->queries, $m["i"] ) );',
+	// Reconciled at verify r1: $wpdb->blogs is empty on single site, and an
+	// empty alternative matched every query. Only non-empty table names count.
+	'  $tables = implode( "|", array_map( "preg_quote", array_filter( [ $wpdb->users, $wpdb->usermeta, (string) $wpdb->blogs ] ) ) );',
+	'  $big = array_values( array_filter( $sql, function ( $s ) use ( $tables ) { return (bool) preg_match( "/\\\\b(" . $tables . ")\\\\b/", $s ); } ) );',
+	'  fwrite( STDERR, "PA003_METRICS " . json_encode( [ "queries" => $wpdb->num_queries - $m["q"], "seconds" => microtime( true ) - $m["t"], "switch" => $m["switch"], "http" => $m["http"], "user_or_site_table_queries" => $big ] ) . "\\n" );',
+	'});',
+].join( ' ' );
+
+function metrics( r ) {
+	const line = `${ r.stderr }\n${ r.stdout }`.split( '\n' ).find( ( l ) => l.startsWith( 'PA003_METRICS ' ) );
+	expect( line, 'metrics hook ran' ).toBeTruthy();
+	return JSON.parse( line.slice( 'PA003_METRICS '.length ) );
+}
+
+test.describe( 'PA-003 wp vip-sso preflight', () => {
+	test( 'AC1: preflight appears in wp help vip-sso', () => {
+		expect( wp( 'cli', 'help vip-sso' ) ).toMatch( /^\s*preflight\b/m );
+	} );
+
+	test( 'EO1 / AC7: default instance: one JSON object, every id once in order, ready true, exit 0', () => {
+		const { code, report } = preflightJson( 'cli' );
+
+		expect( code ).toBe( 0 );
+		expect( report.ready ).toBe( true );
+		expect( report.site.replace( /\/$/, '' ) ).toBe( 'http://localhost:8090' );
+		expect( report.network_mode ).toBe( false );
+		expect( typeof report.plugin_version ).toBe( 'string' );
+		expect( report.plugin_version ).toMatch( /^\d+\.\d+\.\d+/ );
+		expect( Object.keys( report.summary ) ).toEqual( [ 'pass', 'warn', 'fail', 'skip' ] );
+		expect( report.summary.fail ).toBe( 0 );
+		expect( report.checks.map( ( c ) => c.id ) ).toEqual( IDS );
+		for ( const c of report.checks ) {
+			expect( [ 'pass', 'warn', 'fail', 'skip' ] ).toContain( c.status );
+			expect( c.message, `${ c.id } one-line message` ).not.toContain( '\n' );
+		}
+	} );
+
+	test( 'EO1: default instance specifics: local http IdP allowed, CMS-Admins flagged as privileged, plugin version matches', () => {
+		const { report } = preflightJson( 'cli' );
+
+		expect( check( report, 'idp_endpoints' ).status, 'local environment: http Keycloak is not a fail' ).not.toBe( 'fail' );
+		const roleMap = check( report, 'role_map' );
+		expect( roleMap.status ).toBe( 'warn' );
+		expect( roleMap.detail.privileged_groups ).toContain( 'CMS-Admins' );
+		expect( check( report, 'config' ).status ).toBe( 'pass' );
+
+		const version = wp( 'cli', 'plugin get vip-sso --field=version' ).trim().split( '\n' ).pop();
+		expect( report.plugin_version ).toBe( version );
+	} );
+
+	test( 'default format is table and lists every check id', () => {
+		const r = wpSplit( 'cli', 'vip-sso preflight' );
+
+		expect( r.code ).toBe( 0 );
+		for ( const id of IDS ) {
+			expect( r.stdout ).toContain( id );
+		}
+	} );
+
+	test( 'EO2 / AC7: kill-switch instance: kill_switch fail, config checks skip, ready false, exit 1', () => {
+		const { code, report } = preflightJson( 'cli-killswitch' );
+
+		expect( code ).toBe( 1 );
+		expect( report.ready ).toBe( false );
+		expect( check( report, 'kill_switch' ).status ).toBe( 'fail' );
+		for ( const id of CONFIG_DEPENDENT ) {
+			const c = check( report, id );
+			expect( c.status, id ).toBe( 'skip' );
+			expect( c.message, id ).toBe( 'Kill switch is on.' );
+		}
+	} );
+
+	test( 'EO3 / AC7: UI-config instance with no metadata: config fail with upstream text, no fatal, exit 1', () => {
+		resetUiConfiguredInstance(); // order-independent of ui-configured-idp.spec.js
+		const { code, report, stdout, stderr } = preflightJson( 'cli-uiconfig' );
+
+		expect( code ).toBe( 1 );
+		expect( report.ready ).toBe( false );
+		const config = check( report, 'config' );
+		expect( config.status ).toBe( 'fail' );
+		expect( config.message.length ).toBeGreaterThan( 0 );
+		expect( `${ stdout }${ stderr }` ).not.toMatch( /Fatal error|Uncaught/ );
+	} );
+
+	test( 'EO10: unsupported --format is a WP-CLI error with the exact message, exit 1', () => {
+		for ( const format of [ 'yaml', 'csv' ] ) {
+			const r = wpSplit( 'cli', `vip-sso preflight --format=${ format }` );
+			expect( r.code, format ).toBe( 1 );
+			expect( `${ r.stdout }${ r.stderr }` ).toContain( `Error: Invalid format "${ format }". Use table or json.` );
+		}
+	} );
+
+	test( '--expiry-warn-days widens the certificate window (warn, still ready, exit 0)', () => {
+		const wide = preflightJson( 'cli', '--expiry-warn-days=100000' );
+
+		expect( check( wide.report, 'idp_certificate' ).status ).toBe( 'warn' );
+		expect( wide.report.ready ).toBe( true );
+		expect( wide.code ).toBe( 0 );
+
+		const normal = preflightJson( 'cli' );
+		expect( check( normal.report, 'idp_certificate' ).status ).toBe( 'pass' );
+	} );
+
+	test( 'AC7 / EO9: read-only: vip_* options and cron events identical before and after a run', () => {
+		const snapshot = () => ( {
+			options: wp( 'cli', 'option list --search="vip_*" --format=json' ).trim(),
+			sso: wp( 'cli', 'option list --search="*sso*" --format=json' ).trim(),
+			transients: wp( 'cli', 'option list --search="*_transient_*" --format=json --fields=option_name' ).trim(),
+			cron: wp( 'cli', 'cron event list --format=json --fields=hook,next_run_gmt,recurrence' ).trim(),
+		} );
+		const before = snapshot();
+
+		const r = wpSplit( 'cli', 'vip-sso preflight --format=json' );
+		expect( r.code ).toBe( 0 );
+
+		expect( snapshot() ).toEqual( before );
+	} );
+
+	test( 'NFR: under 2 s, at most 20 queries, no user/usermeta/site table query, no outbound HTTP', () => {
+		const r = wpSplit( 'cli', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
+		expect( r.code, r.stderr ).toBe( 0 );
+		const m = metrics( r );
+
+		expect( m.seconds ).toBeLessThan( 2 );
+		expect( m.queries ).toBeLessThanOrEqual( 20 );
+		expect( m.user_or_site_table_queries ).toEqual( [] );
+		expect( m.http, 'no IdP metadata fetch, no VIP API call' ).toEqual( [] );
+		expect( m.switch ).toBe( 0 );
+	} );
+
+	test( 'NFR: Dashboard-sync instance: no VIP API call and the Dashboard token never printed', () => {
+		const r = wpSplit( 'cli-dashboard', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
+		const out = `${ r.stdout }${ r.stderr }`;
+
+		expect( out ).not.toContain( 'e2e-dashboard-token' );
+		expect( metrics( r ).http ).toEqual( [] );
+		expect( () => JSON.parse( r.stdout.trim() ) ).not.toThrow();
+	} );
+
+	test( 'EO8: keypair instance: sp_keypair passes on bare base64 bodies and no key or cert body is printed', () => {
+		const spKey = wp( 'cli-signed', `eval 'echo VIP_SAML_SP_KEY;'` ).trim().split( '\n' ).pop();
+		const spCert = wp( 'cli-signed', `eval 'echo VIP_SAML_SP_CERT;'` ).trim().split( '\n' ).pop();
+		const idpCert = wp( 'cli-signed', `eval 'echo VIP_SAML_IDP_CERT;'` ).trim().split( '\n' ).pop();
+		expect( spKey.length ).toBeGreaterThan( 200 );
+
+		for ( const format of [ 'json', 'table' ] ) {
+			const r = wpSplit( 'cli-signed', `vip-sso preflight --format=${ format }` );
+			const out = `${ r.stdout }${ r.stderr }`;
+			for ( const [ what, body ] of [ [ 'SP key', spKey ], [ 'SP cert', spCert ], [ 'IdP cert', idpCert ] ] ) {
+				for ( const at of [ 0, Math.floor( body.length / 2 ), body.length - 48 ] ) {
+					expect( out, `${ format }: ${ what } body leaked` ).not.toContain( body.slice( at, at + 40 ) );
+				}
+			}
+			expect( out ).not.toMatch( /PRIVATE KEY|BEGIN CERTIFICATE/ );
+		}
+
+		// Reconciled at verify r1: tests/e2e/run.sh signs the SP cert for one
+		// day (openssl -days 1), so with the default 30-day window the correct
+		// answer is warn, for expiry only. A zero-day window must then pass,
+		// which proves the bare-base64 cert and key parsed and matched.
+		const { report } = preflightJson( 'cli-signed' );
+		const sp = check( report, 'sp_keypair' );
+		expect( sp.status ).toBe( 'warn' );
+		expect( sp.message ).toMatch( /^SP certificate expires on \d{4}-\d{2}-\d{2} \((0|1) days?\)\.$/ );
+		expect( check( preflightJson( 'cli-signed', '--expiry-warn-days=0' ).report, 'sp_keypair' ).status ).toBe( 'pass' );
+		expect( check( report, 'signature_policy' ).status ).toBe( 'pass' );
+	} );
+
+	test( 'Compatibility: multisite main site: network mode, superadmin mapping is a warn not a fail, no switch_to_blog', () => {
+		const r = wpSplit( 'cli-multisite', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
+		const report = JSON.parse( r.stdout.trim() );
+
+		expect( report.network_mode ).toBe( true );
+		const roleMap = check( report, 'role_map' );
+		expect( roleMap.status ).toBe( 'warn' );
+		expect( JSON.stringify( roleMap ) ).toContain( 'CMS-Super' );
+		expect( metrics( r ).switch ).toBe( 0 );
+		expect( metrics( r ).queries ).toBeLessThanOrEqual( 20 );
+	} );
+
+	test( 'Compatibility: multisite subsite run reports the main site as the SP', () => {
+		const r = wpSplit( 'cli-multisite', '--url=http://sub.localhost:8094/ vip-sso preflight --format=json' );
+		const report = JSON.parse( r.stdout.trim() );
+
+		expect( check( report, 'sp_endpoints' ).status ).not.toBe( 'fail' );
+		expect( JSON.stringify( check( report, 'sp_endpoints' ) ) ).toContain( 'http://localhost:8094' );
+	} );
+} );
