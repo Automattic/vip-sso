@@ -1,6 +1,6 @@
 // @ts-check
 const path = require( 'path' );
-const { execSync } = require( 'child_process' );
+const { spawnSync } = require( 'child_process' );
 const { test, expect } = require( '@playwright/test' );
 const { wp, resetUiConfiguredInstance } = require( './helpers' );
 
@@ -34,13 +34,12 @@ const CONFIG_DEPENDENT = [ 'config', 'idp_certificate', 'idp_endpoints', 'sp_end
  * them), so "prints one JSON object" can be checked on stdout alone.
  */
 function wpSplit( service, args ) {
+	// Reconciled at verify r1: execSync returns only stdout on exit 0, which
+	// dropped the PA003_METRICS stderr line whenever preflight succeeded.
+	// spawnSync keeps both streams on every exit code.
 	const cmd = `docker compose -f "${ COMPOSE }" exec -T ${ service } wp --path=/var/www/html --allow-root ${ args }`;
-	try {
-		const stdout = execSync( cmd, { encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ] } );
-		return { code: 0, stdout, stderr: '' };
-	} catch ( e ) {
-		return { code: e.status, stdout: `${ e.stdout || '' }`, stderr: `${ e.stderr || '' }` };
-	}
+	const r = spawnSync( '/bin/sh', [ '-c', cmd ], { encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ] } );
+	return { code: r.status, stdout: `${ r.stdout || '' }`, stderr: `${ r.stderr || '' }` };
 }
 
 function preflightJson( service, extra = '' ) {
@@ -225,8 +224,15 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 			expect( out ).not.toMatch( /PRIVATE KEY|BEGIN CERTIFICATE/ );
 		}
 
+		// Reconciled at verify r1: tests/e2e/run.sh signs the SP cert for one
+		// day (openssl -days 1), so with the default 30-day window the correct
+		// answer is warn, for expiry only. A zero-day window must then pass,
+		// which proves the bare-base64 cert and key parsed and matched.
 		const { report } = preflightJson( 'cli-signed' );
-		expect( check( report, 'sp_keypair' ).status ).toBe( 'pass' );
+		const sp = check( report, 'sp_keypair' );
+		expect( sp.status ).toBe( 'warn' );
+		expect( sp.message ).toMatch( /^SP certificate expires on \d{4}-\d{2}-\d{2} \((0|1) days?\)\.$/ );
+		expect( check( preflightJson( 'cli-signed', '--expiry-warn-days=0' ).report, 'sp_keypair' ).status ).toBe( 'pass' );
 		expect( check( report, 'signature_policy' ).status ).toBe( 'pass' );
 	} );
 
