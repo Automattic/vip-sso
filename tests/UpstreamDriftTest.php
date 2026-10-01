@@ -1077,11 +1077,26 @@ OUT;
 			'version'           => [ '4.4.0', '4.4.0' ],
 			'ip'                => [ '127.0.0.1', '127.0.0.1' ],
 			'constraint colons' => [ 'onelogin/php-saml:^3.8.1', 'onelogin/php-saml:^3.8.1' ],
+			'bare email'        => [ 'x@evil.example', 'x&#64;evil.example' ],
+			'mailto email'      => [ 'mailto:x@evil.example', 'mailto:x&#64;evil.example' ],
+			'xmpp email'        => [ 'xmpp:x@evil.example', 'xmpp:x&#64;evil.example' ],
+			'stability flag'    => [ 'onelogin/php-saml:^3.8@dev', 'onelogin/php-saml:^3.8&#64;dev' ],
 		];
+	}
+
+	/** Entities change the source, not what a reader sees. */
+	public function test_summary_email_encoding_keeps_visible_text(): void {
+		foreach ( [ '^3.8@dev', 'x@evil.example', 'mailto:x@evil.example' ] as $in ) {
+			$this->assertSame( $in, html_entity_decode( D\table_cell( $in, true ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+		}
 	}
 
 	public function test_terminal_cells_keep_schemes_and_www(): void {
 		$this->assertSame( 'see https://a.example and www.a.example', D\table_cell( 'see https://a.example and www.a.example', false ) );
+	}
+
+	public function test_terminal_cells_keep_at_signs(): void {
+		$this->assertSame( 'mailto:x@evil.example ^3.8@dev', D\table_cell( 'mailto:x@evil.example ^3.8@dev', false ) );
 	}
 
 	public function test_summary_annotation_copies_are_fenced_and_escaped(): void {

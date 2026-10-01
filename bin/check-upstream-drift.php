@@ -657,7 +657,7 @@ function annotation( string $level, string $message ): string {
 
 /**
  * One table cell: one line, no workflow-command sequences, no cell breaks.
- * In Markdown, also no autolinks: GFM links bare scheme:// and www. text.
+ * In Markdown, also no autolinks: GFM links bare scheme://, www., and email text.
  */
 function table_cell( string $text, bool $markdown ): string {
 	$text = neutralize_commands( (string) preg_replace( '/\s+/', ' ', trim( $text ) ) );
@@ -676,7 +676,10 @@ function table_cell( string $text, bool $markdown ): string {
 	// renders the same visible text with no link; every other ":" and "."
 	// (versions, IPs, hosts) stays byte-identical.
 	$cell = (string) preg_replace( '~([a-z][a-z0-9+.-]*):(?=//)~i', '$1&#58;', $cell );
-	return (string) preg_replace( '~(?<![a-z0-9.-])(www)\.~i', '$1&#46;', $cell );
+	$cell = (string) preg_replace( '~(?<![a-z0-9.-])(www)\.~i', '$1&#46;', $cell );
+	// GFM email autolinks (bare, mailto:, xmpp:) all need a literal "@";
+	// the entity renders the same character with no link.
+	return str_replace( '@', '&#64;', $cell );
 }
 
 /**
