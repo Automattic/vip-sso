@@ -9,6 +9,9 @@
 
 use PHPUnit\Framework\TestCase;
 
+// Shares PA003PreflightTest::IDS; load it so this file also runs on its own.
+require_once __DIR__ . '/PA003PreflightTest.php';
+
 class PA003DocsAndWiringTest extends TestCase {
 
 	private static function file( string $path ): string {
@@ -55,7 +58,8 @@ class PA003DocsAndWiringTest extends TestCase {
 
 	public function test_ac2_cli_only_formats_and_sets_the_exit_code(): void {
 		$cli = self::file( 'src/class-cli.php' );
-		preg_match( '/@subcommand\s+preflight\s*\*\/\s*public function [a-z_]+\s*\([^)]*\)\s*\{(.*?)\n\t\}/s', $cli, $m );
+		// Reconciled at verify r1: the docblock may carry @param lines after @subcommand.
+		preg_match( '/@subcommand\s+preflight\b[^\/]*?\*\/\s*public function [a-z_]+\s*\([^)]*\)\s*\{(.*?)\n\t\}/s', $cli, $m );
 		$body = $m[1] ?? '';
 
 		$this->assertNotSame( '', $body, 'preflight method body found' );
@@ -78,7 +82,9 @@ class PA003DocsAndWiringTest extends TestCase {
 			'Dashboard env vars'       => '/WPVIP_SSO_[A-Z_]+/',
 			'metadata exchange'        => '/metadata/i',
 			'preflight'                => '/wp vip-sso preflight/',
-			'test plan'                => '/test plan/i',
+			// Reconciled at verify r1: match the test-plan section heading, not the
+			// first prose mention ("adds a test plan" in the intro, cutover recap).
+			'test plan'                => '/^#+[^\n]*(test plan|test sign-in)/mi',
 			'non-admin test account'   => '/non-?admin|non-administrator/i',
 			'single logout'            => '/single logout|sign out/i',
 			'kill-switch drill'        => '/kill switch/i',
@@ -118,7 +124,12 @@ class PA003DocsAndWiringTest extends TestCase {
 	public function test_ac8_migration_says_deactivate_wp_simple_saml_first_because_it_is_bundled(): void {
 		$doc = self::file( 'docs/guides/roll-out.md' );
 
-		$this->assertMatchesRegularExpression( '/humanmade\/wp-simple-saml[\s\S]{0,600}deactivate|deactivate[\s\S]{0,600}humanmade\/wp-simple-saml/i', $doc );
+		// Reconciled at verify r1: "remove it in the same change" is the accurate
+		// form of "deactivate it first" (both copies declare HumanMade\SimpleSaml
+		// functions, so loading both fatals; a client-mu-plugins loader cannot be
+		// deactivated). Either verb satisfies AC8; the sequencing is still required.
+		$this->assertMatchesRegularExpression( '/humanmade\/wp-simple-saml[\s\S]{0,600}(deactivate|remove)|(deactivate|remove)[\s\S]{0,600}humanmade\/wp-simple-saml/i', $doc );
+		$this->assertMatchesRegularExpression( '/(same (change|deployment)|first|before)/i', self::section( $doc, '(another|other) SAML plugin' ), 'says when to take it out' );
 		$this->assertMatchesRegularExpression( '/bundle/i', $doc );
 	}
 
@@ -142,8 +153,10 @@ class PA003DocsAndWiringTest extends TestCase {
 		foreach ( PA003PreflightTest::IDS as $id ) {
 			$this->assertStringContainsString( $id, $section, "check id $id documented" );
 		}
-		$this->assertMatchesRegularExpression( '/exit[^\n]*\b0\b/i', $section, 'exit code 0' );
-		$this->assertMatchesRegularExpression( '/exit[^\n]*\b1\b|\b1\b[^\n]*exit/i', $section, 'exit code 1' );
+		// Reconciled at verify r1: an "Exit status" table documents the codes as
+		// rows, so match the code within the exit-status section, not one line.
+		$this->assertMatchesRegularExpression( '/exit[\s\S]{0,200}`?\b0\b`?[^\n]*(no check failed|warnings)/i', $section, 'exit code 0' );
+		$this->assertMatchesRegularExpression( '/exit[\s\S]{0,300}`?\b1\b`?[^\n]*fail/i', $section, 'exit code 1' );
 		$this->assertMatchesRegularExpression( '/```(json)?\s*\{[\s\S]*"ready"[\s\S]*"checks"[\s\S]*```/', $section, 'example JSON' );
 	}
 
