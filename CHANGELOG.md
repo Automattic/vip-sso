@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**CI**
+
+- **Weekly upstream drift check** (`.github/workflows/upstream-drift.yml`, `bin/check-upstream-drift.php`, `composer drift`). Fails the scheduled run when the newest `onelogin/php-saml` in the humanmade line (what `humanmade/wp-simple-saml`'s locked constraint resolves to) or overall allows `robrichards/xmlseclibs` ^4, which fixes the 3.1 transform and RSA-1.5 classes by default, and says whether that version is reachable without a humanmade change. Also fails when `humanmade/wp-simple-saml` tags a release newer than the locked one. Probes pin exact php-saml versions in a throwaway Composer project, so an older release with an open-ended constraint cannot report a downgrade as drift. Record a decision in `.github/upstream-drift.json` and the run goes green until the next new event. Runs on schedule and by hand only, never on push or pull request. Playbook: `docs/CVE-RESPONSE-PLAYBOOK.md`, "Upstream drift".
+
 ## 0.4.2 - 2026-09-28
 
 A security release. It closes xmlseclibs 3.1's RSA-1.5 decryption oracle on encrypted assertions, and the related oracles two independent adversarial reviews found around it, and adds an opt-in AES-GCM requirement. **Sites that accept encrypted assertions, or that run cross-site delegation, should update.**
