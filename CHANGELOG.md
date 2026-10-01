@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 - 2026-10-01
 
-A security release. It fixes the SOAP back-channel logout endpoint, which accepted a logout request the identity provider never signed. Affected: 0.2.0, 0.3.0, 0.4.0, 0.4.1, and 0.4.2. **Every site with VIP SSO configured should update**, whether or not its identity provider uses SOAP logout: the endpoint answers any POST that carries a SOAP envelope.
+A security release. It fixes the SOAP back-channel logout endpoint, which accepted a logout request the identity provider never signed. Affected: 0.2.0, 0.3.0, 0.4.0, 0.4.1, and 0.4.2. **Every site with VIP SSO configured should update**, whether or not its identity provider uses SOAP logout: the endpoint treats any request whose body carries a SOAP envelope as a SOAP logout.
 
 **Security (`src/security.php`)**
 
@@ -18,7 +18,7 @@ A security release. It fixes the SOAP back-channel logout endpoint, which accept
 
 - **SOAP logout works with `VIP_SAML_WANT_MESSAGES_SIGNED`.** With the setting on, php-saml looked only for the HTTP-Redirect binding's detached signature, which a SOAP message never has, so every genuine SOAP logout request was refused. The root-bound signature above is the message signature, and it now satisfies the setting. The setting itself is unchanged for every other message.
 
-**Tests:** `tests/SoapLogoutWrappingTest.php` adds 29 regressions that run the attacks against the real vendored php-saml and xmlseclibs, under strict settings. The end-to-end suite has no new attack spec, so attack coverage is at the unit level. The existing `slo-backchannel` spec still drives Keycloak's real SOAP client, so a genuine back-channel logout is checked end to end, and `signature-transform-dos` now expects the uniform fault text.
+**Tests:** `tests/SoapLogoutWrappingTest.php` adds 29 regressions, and `tests/Acceptance/` adds 22 acceptance tests written from the fix's requirements. Both run the attacks against the real vendored php-saml and xmlseclibs, under strict settings. The security review's proof of concept, which reproduces both attacks on 0.4.2, is refused by this release. The end-to-end suite has no new attack spec, so attack coverage is at the unit level plus that proof of concept. The existing `slo-backchannel` spec still drives Keycloak's real SOAP client, so a genuine back-channel logout is checked end to end, and `signature-transform-dos` now expects the uniform fault text.
 
 **Docs:** `docs/guides/audit-log.md`, `configure-identity-provider.md`, `certificates.md`, `configuration-reference.md`, and `troubleshooting.md` cover the SOAP logout requirements and the new audit fields.
 
@@ -29,7 +29,7 @@ No configuration change is needed. What changes:
 - **Encrypted NameIDs on SOAP logout are refused.** An identity provider that encrypts the NameID in SOAP logout requests now gets the uniform fault. On 0.4.2 the same request returned success and ended no session, so no working logout is lost. Have the identity provider send a plain NameID in SOAP logout requests, or use the HTTP-Redirect binding, which still accepts encrypted NameIDs on sites with an SP keypair.
 - **One fault text replaces several.** The faultstrings `No SAML message found in the SOAP body.`, `The logout request uses a signature transform this site does not accept.`, `The logout request signature is missing or invalid.`, and php-saml's validation errors are gone. Update any monitoring that matched them. The reason is in the audit log instead.
 - **New audit fields and events.** `slo_request_rejected` has new `reason` values `no_message` and `encrypted_name_id`, and a `detail` field with `reason` `unsigned_or_invalid_soap_signature`. `slo_sessions_ended_via_soap` now records `"signature":"root_bound"`. Any SOAP logout refusal can carry `php_warnings`. A SOAP request with no message in its body is now audited; it was not before. Read more in `docs/guides/audit-log.md`.
-- **Interim mitigation, for a site that cannot update yet.** Block POST requests to the logout endpoint at the edge or in a web application firewall: the path `/sso/sls` and the query form `?sso=sls`. The HTTP-Redirect binding's logout uses GET, so it keeps working. Matching on a SOAP content type is not enough, because the site detects SOAP from the request body. Removing the SOAP logout URL from the identity provider's configuration is not enough either, because an attacker posts to the site directly. The kill switch (`WPVIP_SSO_KILL_SWITCH`) also closes the endpoint, but it turns off SSO. After deploying this release, remove the block, and restore the SOAP logout URL at the identity provider if it was removed.
+- **Interim mitigation, for a site that cannot update yet.** At the edge or in a web application firewall, block every request to the logout endpoint (the path `/sso/sls` and the query form `?sso=sls`) except a GET with no request body. That blocks every POST. The HTTP-Redirect binding's logout is a GET with no body, so it keeps working. Blocking only POST is not enough, because the site reads a SOAP envelope from the body of any method, a GET or PUT included. Matching on a SOAP content type is not enough either, because the site detects SOAP from the request body. Removing the SOAP logout URL from the identity provider's configuration is not enough either, because an attacker posts to the site directly. The kill switch (`WPVIP_SSO_KILL_SWITCH`) also closes the endpoint, but it turns off SSO. After deploying this release, remove the block, and restore the SOAP logout URL at the identity provider if it was removed.
 
 ## 0.4.2 - 2026-09-28
 
