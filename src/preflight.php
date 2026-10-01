@@ -296,6 +296,23 @@ function build_config() {
  * @return array
  */
 function check_config( array $built ) {
+	// A metadata file that cannot be read is dropped (or makes upstream's
+	// parser throw), and the generic message then sends the operator to set
+	// up an IdP they already configured. Only checked when no config was
+	// built, so a healthy run pays nothing for it.
+	if ( ( $built['upstream_error'] && 'invalid-idp-metadata' === $built['error_code'] ) || ( ! $built['upstream_error'] && empty( $built['config'] ) ) ) {
+		$file = unreadable_metadata_file();
+
+		if ( $file ) {
+			return check( 'config', 'fail', sprintf(
+				'The configured IdP metadata file cannot be read: %1$s points at %2$s, but %3$s, so it is ignored and SSO cannot work.',
+				$file['source'],
+				terminal_safe( $file['path'] ),
+				$file['exists'] ? 'the file is not readable' : 'no file exists at that path'
+			), [ 'metadata_file' => terminal_safe( $file['path'] ) ] );
+		}
+	}
+
 	if ( $built['upstream_error'] ) {
 		// Upstream parses an empty metadata string as invalid XML, so a site
 		// with nothing configured yet reports "Invalid IdP XML metadata".
@@ -347,6 +364,45 @@ function idp_metadata_supplied() {
 	$xml = apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
 
 	return is_string( $xml ) && '' !== trim( $xml );
+}
+
+/**
+ * The configured IdP metadata file, when it cannot be read: the
+ * VIP_SAML_IDP_METADATA_XML_PATH setting (which Config\idp_metadata_xml_path()
+ * drops when no file exists there), or a path from the
+ * wpsimplesaml_idp_metadata_xml_path filter (which upstream skips when no
+ * file exists there). A path is not secret.
+ *
+ * @return array|null { source: string, path: string, exists: bool }, or null
+ *                    when no file is configured or it is readable.
+ */
+function unreadable_metadata_file() {
+	$candidates = [];
+	$env_path   = env( 'VIP_SAML_IDP_METADATA_XML_PATH' );
+
+	if ( is_string( $env_path ) && '' !== trim( $env_path ) ) {
+		$candidates[] = [ 'VIP_SAML_IDP_METADATA_XML_PATH', $env_path ];
+	}
+
+	$filtered = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
+
+	if ( is_string( $filtered ) && '' !== trim( $filtered ) && $filtered !== $env_path ) {
+		$candidates[] = [ 'the wpsimplesaml_idp_metadata_xml_path filter', $filtered ];
+	}
+
+	foreach ( $candidates as list( $source, $path ) ) {
+		$exists = file_exists( $path );
+
+		if ( ! $exists || ! is_readable( $path ) || is_dir( $path ) ) {
+			return [
+				'source' => $source,
+				'path'   => $path,
+				'exists' => $exists && ! is_dir( $path ),
+			];
+		}
+	}
+
+	return null;
 }
 
 /**

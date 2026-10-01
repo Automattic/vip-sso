@@ -333,9 +333,76 @@ class PreflightTest extends TestCase {
 
 	public function test_config_with_a_metadata_file_keeps_upstreams_reason(): void {
 		$this->upstream_metadata_error();
-		add_filter( 'wpsimplesaml_idp_metadata_xml_path', fn() => '/var/idp/metadata.xml', 5 );
+		$file = tempnam( sys_get_temp_dir(), 'vip-sso-idp' );
+		file_put_contents( $file, '<md:EntityDescriptor' ); // readable, not valid XML
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', fn() => $file, 5 );
 
-		$this->assertSame( 'The SSO configuration could not be built: Invalid IdP XML metadata', $this->check( run(), 'config' )['message'] );
+		try {
+			$this->assertSame( 'The SSO configuration could not be built: Invalid IdP XML metadata', $this->check( run(), 'config' )['message'] );
+		} finally {
+			unlink( $file );
+		}
+	}
+
+	/**
+	 * REV-17: a metadata path that points at nothing is dropped, and the
+	 * operator who configured it must not be told no IdP is configured.
+	 */
+	public function test_config_names_a_missing_metadata_file_from_the_env_setting(): void {
+		$this->upstream_metadata_error();
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=/srv/does-not-exist/idp.xml' );
+
+		$report = run();
+		$check  = $this->check( $report, 'config' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The configured IdP metadata file cannot be read: VIP_SAML_IDP_METADATA_XML_PATH points at /srv/does-not-exist/idp.xml, but no file exists at that path, so it is ignored and SSO cannot work.', $check['message'] );
+		$this->assertSame( '/srv/does-not-exist/idp.xml', $check['detail']['metadata_file'] );
+		$this->assertStringNotContainsString( 'No identity provider is configured', $check['message'] );
+		$this->assertFalse( $report['ready'] );
+	}
+
+	public function test_config_names_a_missing_metadata_file_from_the_filter_when_upstream_builds_nothing(): void {
+		// Upstream skips a filtered path with no file behind it and returns
+		// an empty config, not an error.
+		$GLOBALS['__upstream_config'] = [];
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', fn() => '/srv/missing/metadata.xml', 5 );
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The configured IdP metadata file cannot be read: the wpsimplesaml_idp_metadata_xml_path filter points at /srv/missing/metadata.xml, but no file exists at that path, so it is ignored and SSO cannot work.', $check['message'] );
+	}
+
+	public function test_config_names_an_unreadable_metadata_file(): void {
+		$file = tempnam( sys_get_temp_dir(), 'vip-sso-idp' );
+		chmod( $file, 0 );
+
+		if ( is_readable( $file ) ) {
+			unlink( $file );
+			$this->markTestSkipped( 'Running as a user that can read a mode 000 file (root).' );
+		}
+
+		$this->upstream_metadata_error();
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $file );
+
+		try {
+			$check = $this->check( run(), 'config' );
+		} finally {
+			chmod( $file, 0600 );
+			unlink( $file );
+		}
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringStartsWith( 'The configured IdP metadata file cannot be read: VIP_SAML_IDP_METADATA_XML_PATH points at ', $check['message'] );
+		$this->assertStringEndsWith( ', but the file is not readable, so it is ignored and SSO cannot work.', $check['message'] );
+	}
+
+	public function test_a_missing_metadata_file_is_not_reported_when_env_idp_settings_build_a_config(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=/srv/does-not-exist/idp.xml' );
+
+		$this->assertSame( 'pass', $this->check( run(), 'config' )['status'], 'the env IdP settings are used; the check only explains a failure' );
 	}
 
 	public function test_config_keeps_upstreams_reason_for_any_other_error(): void {
