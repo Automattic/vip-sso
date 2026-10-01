@@ -730,11 +730,39 @@ function check_sp_endpoints( array $config ) {
  * (https:\\), one slash (https:/), or none (https:user:pass@host). An @
  * after the first /, \, ?, or # (a path, query, or fragment) is left alone.
  *
+ * SEC-I1: copy-paste junk before the scheme or among the slashes is
+ * skipped: quotes, <, backtick, ( and {, control characters, and any
+ * non-ASCII byte (NBSP, BOM, zero-width and other invisible spaces, invalid
+ * UTF-8). The match is bytewise, not /u, so invalid UTF-8 cannot make it
+ * fail and return the value unredacted. The prefix is atomic, so a scheme
+ * is never re-read as a user name.
+ *
+ * A password with an unencoded /, \, ?, or # (RFC 3986 wants them
+ * percent-encoded; generated passwords often have them anyway): when a
+ * user:password colon comes before the first of those characters and an
+ * @ comes after it, everything up to the last @ is redacted. That
+ * over-redacts an @ in the path or query of a URL that carries a password,
+ * which is the safe direction. Two shapes stay ambiguous and are left to
+ * the rules above: up to five digits after the colon followed by / \ ? or
+ * # (https://h:8443/p@x reads as a port), and a bare user:password@host
+ * with no scheme (the user name reads as the scheme).
+ *
  * @param string $url URL.
  * @return string
  */
 function redact_userinfo( $url ) {
-	return (string) preg_replace( '#^(\s*(?:[a-z][a-z0-9+.\-]*:)?[/\\\\]*)[^/\\\\?\#]*@#i', '$1[redacted]@', (string) $url );
+	$junk   = '[\x00-\x20\x7F-\xFF"\'<`({]';
+	$prefix = '^((?>' . $junk . '*(?:[a-z][a-z0-9+.\-]*:)?(?:[/\\\\]|' . $junk . ')*))';
+	$url    = (string) $url;
+
+	// A password holding an unencoded delimiter: redact up to the last @.
+	$url = (string) preg_replace(
+		'~' . $prefix . '[^/\\\\?#@:\[\s]*:(?!\d{0,5}(?:[/\\\\?#]|$))(?=[\s\S]*[/\\\\?#][\s\S]*@)[\s\S]*@~i',
+		'$1[redacted]@',
+		$url
+	);
+
+	return (string) preg_replace( '~' . $prefix . '[^/\\\\?#]*@~i', '$1[redacted]@', $url );
 }
 
 /**

@@ -838,6 +838,55 @@ class PreflightTest extends TestCase {
 		];
 	}
 
+	/**
+	 * SEC-I1: copy-paste junk before the scheme, and a password holding an
+	 * unencoded #, /, ?, or \. Neither half of the password may reach the
+	 * report or the table.
+	 *
+	 * @dataProvider provide_userinfo_residual_shapes
+	 */
+	public function test_userinfo_behind_paste_junk_or_with_raw_delimiters_is_redacted( string $base ): void {
+		$this->use_custom_sso_base( $base );
+
+		$report = run();
+		$out    = json_encode( $report ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
+
+		$this->assertNotFalse( $out, $base );
+		$this->assertStringNotContainsString( 's3cret', $out, $base );
+		$this->assertStringNotContainsString( 'sentinel', $out, $base );
+		$this->assertStringContainsString( '[redacted]@', $out, $base );
+		$this->assertFalse( $report['ready'], $base );
+	}
+
+	public static function provide_userinfo_residual_shapes(): array {
+		return [
+			'nbsp prefix'           => [ "\xC2\xA0https://admin:s3cret-sentinel@www.customer.example/" ],
+			'bom prefix'            => [ "\xEF\xBB\xBFhttps://admin:s3cret-sentinel@www.customer.example/" ],
+			'zero-width prefix'     => [ "\xE2\x80\x8Bhttps://admin:s3cret-sentinel@www.customer.example/" ],
+			'quote prefix'          => [ '"https://admin:s3cret-sentinel@www.customer.example/' ],
+			'space after scheme'    => [ 'https: //admin:s3cret-sentinel@www.customer.example/' ],
+			'# in password'         => [ 'https://admin:s3cret#sentinel@www.customer.example/' ],
+			'/ in password'         => [ 'https://admin:s3cret/sentinel@www.customer.example/' ],
+			'? in password'         => [ 'https://admin:s3cret?sentinel@www.customer.example/' ],
+			'\\ in password'        => [ 'https://admin:s3cret\\sentinel@www.customer.example/' ],
+			'bom and # in password' => [ "\xEF\xBB\xBFhttps://admin:s3cret#sentinel@www.customer.example/" ],
+		];
+	}
+
+	public function test_userinfo_behind_a_bom_or_with_a_raw_hash_in_idp_fields_is_redacted(): void {
+		$this->configure_idp_env();
+		putenv( "VIP_SAML_IDP_SSO_URL=\xEF\xBB\xBFhttps://idp:s3cret-sentinel@idp.example.com/sso" );
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp:s3cret#sentinel@idp.example.com/realms/x' );
+
+		$report = run();
+		$out    = json_encode( $report ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
+
+		$this->assertNotFalse( $out );
+		$this->assertStringNotContainsString( 's3cret', $out );
+		$this->assertStringNotContainsString( 'sentinel', $out );
+		$this->assertSame( 'https://[redacted]@idp.example.com/realms/x', $this->check( $report, 'config' )['detail']['idp_entity_id'] );
+	}
+
 	public function test_userinfo_in_idp_urls_and_entity_id_is_redacted_from_json_and_table(): void {
 		$this->configure_idp_env();
 		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp:s3cret-sentinel@idp.example.com/realms/x' );
@@ -879,7 +928,28 @@ class PreflightTest extends TestCase {
 			'backslashes'     => [ 'https:\\\\u:p@h/', 'https:\\\\[redacted]@h/' ],
 			'single slash'    => [ 'https:/u:p@h/', 'https:/[redacted]@h/' ],
 			'no slashes'      => [ 'https:u:p@h/', 'https:[redacted]@h/' ],
+			'nbsp prefix'     => [ "\xC2\xA0https://u:p@h/", "\xC2\xA0https://[redacted]@h/" ],
+			'bom prefix'      => [ "\xEF\xBB\xBFhttps://u:p@h/", "\xEF\xBB\xBFhttps://[redacted]@h/" ],
+			'zwsp prefix'     => [ "\xE2\x80\x8Bhttps://u:p@h/", "\xE2\x80\x8Bhttps://[redacted]@h/" ],
+			'invalid utf-8'   => [ "\xC3https://u:p@h/", "\xC3https://[redacted]@h/" ],
+			'quote prefix'    => [ '"https://u:p@h/', '"https://[redacted]@h/' ],
+			'angle brackets'  => [ '<https://u:p@h/>', '<https://[redacted]@h/>' ],
+			'space in slashes' => [ 'https: //u:p@h/', 'https: //[redacted]@h/' ],
+			'pw #'            => [ 'https://u:se#cret@h/', 'https://[redacted]@h/' ],
+			'pw /'            => [ 'https://u:se/cret@h/', 'https://[redacted]@h/' ],
+			'pw ?'            => [ 'https://u:se?cret@h/', 'https://[redacted]@h/' ],
+			'pw \\'            => [ 'https://u:se\\cret@h/', 'https://[redacted]@h/' ],
+			'pw @ and #'      => [ 'https://u:s@e#cret@h/', 'https://[redacted]@h/' ],
+			'pw 6 digits /'   => [ 'https://u:123456/x@h/', 'https://[redacted]@h/' ],
+			'pw, path @, over-redacted' => [ 'https://u:p@h/p@x', 'https://[redacted]@x' ],
+			'pw # then path @' => [ 'https://u:p#q@h/p@x', 'https://[redacted]@x' ],
 			'path @'          => [ '/srv/a@b/idp.xml', '/srv/a@b/idp.xml' ],
+			'relative path @' => [ 'srv/a@b/idp.xml', 'srv/a@b/idp.xml' ],
+			'windows path @'  => [ 'C:\\srv\\a@b\\idp.xml', 'C:\\srv\\a@b\\idp.xml' ],
+			'port, path @'    => [ 'https://h:8443/p@x', 'https://h:8443/p@x' ],
+			'port, query @'   => [ 'https://h:8443?q=@x', 'https://h:8443?q=@x' ],
+			'ipv6, path @'    => [ 'https://[::1]:8443/p@x', 'https://[::1]:8443/p@x' ],
+			'urn'             => [ 'urn:oasis:names:tc:SAML', 'urn:oasis:names:tc:SAML' ],
 			'url path @'      => [ 'https://h/p@x', 'https://h/p@x' ],
 			'query @'         => [ 'https://h?q=@x', 'https://h?q=@x' ],
 			'fragment @'      => [ 'https://h#@x', 'https://h#@x' ],
