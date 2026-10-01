@@ -3131,6 +3131,37 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [ 'org:member' ], $check['detail']['dashboard_privileged'] );
 	}
 
+	/**
+	 * SEC-010-5: a role without manage_options that can edit or promote
+	 * users can make itself an administrator, so it counts as
+	 * administrator-level in both the role map and the Dashboard role map.
+	 *
+	 * @dataProvider provide_user_management_caps
+	 */
+	public function test_a_role_that_can_manage_users_is_administrator_level( string $cap ): void {
+		$GLOBALS['__wp_roles']['people_manager'] = [ $cap => true, 'read' => true ];
+		$this->dashboard_role_map( [ 'org:member' => 'people_manager' ] );
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'hr-team' => 'people_manager' ] ) );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( [ 'org:member' ], $check['detail']['dashboard_privileged'] );
+		$this->assertSame( [ 'hr-team' ], $check['detail']['privileged_groups'] );
+	}
+
+	public static function provide_user_management_caps(): array {
+		return [
+			'promote_users' => [ 'promote_users' ],
+			'edit_users'    => [ 'edit_users' ],
+		];
+	}
+
+	public function test_an_editor_is_not_administrator_level(): void {
+		$this->dashboard_role_map( [ 'org:member' => 'editor' ] );
+
+		$this->assertSame( [], $this->check( run(), 'role_map' )['detail']['dashboard_privileged'] );
+	}
+
 	public function test_the_two_default_dashboard_administrator_mappings_never_warn(): void {
 		$this->dashboard_role_map( [] );
 

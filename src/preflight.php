@@ -1459,7 +1459,7 @@ function check_role_map() {
 	}
 
 	if ( $privileged ) {
-		$warns[] = sprintf( 'Groups mapped to an administrator-level role (manage_options or Super Admin): %s.', implode( ', ', $privileged ) );
+		$warns[] = sprintf( 'Groups mapped to an administrator-level role (manage_options, edit_users, promote_users, or Super Admin): %s.', implode( ', ', $privileged ) );
 	}
 
 	if ( ! empty( $dashboard_roles['privileged'] ) ) {
@@ -1628,7 +1628,14 @@ function mapped_roles( $value ) {
 }
 
 /**
- * Whether any of these roles has manage_options.
+ * Capabilities that make a role administrator-level: manage_options, and
+ * the user-management capabilities a role can use to make itself (or
+ * anyone) an administrator (SEC-010-5), plus the network ones.
+ */
+const ADMIN_LEVEL_CAPS = [ 'manage_options', 'promote_users', 'edit_users', 'manage_network', 'manage_network_users', 'manage_network_options' ];
+
+/**
+ * Whether any of these roles holds an administrator-level capability.
  *
  * @param string[] $roles Role slugs.
  * @return bool
@@ -1637,8 +1644,14 @@ function grants_admin( array $roles ) {
 	foreach ( $roles as $role ) {
 		$object = get_role( $role );
 
-		if ( $object && $object->has_cap( 'manage_options' ) ) {
-			return true;
+		if ( ! $object ) {
+			continue;
+		}
+
+		foreach ( ADMIN_LEVEL_CAPS as $cap ) {
+			if ( $object->has_cap( $cap ) ) {
+				return true;
+			}
 		}
 	}
 
