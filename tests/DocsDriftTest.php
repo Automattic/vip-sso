@@ -208,8 +208,11 @@ class DocsDriftTest extends TestCase {
 			$this->assertIsArray( $lines, "$path is not readable" );
 
 			foreach ( $lines as $index => $line ) {
-				if ( preg_match( $pattern, $line ) ) {
-					$hits[] = $path . ':' . ( $index + 1 );
+				foreach ( vip_sso_docs_name_forms( $line ) as $form ) {
+					if ( preg_match( $pattern, $form ) ) {
+						$hits[] = $path . ':' . ( $index + 1 );
+						break;
+					}
 				}
 			}
 		}
