@@ -19,7 +19,7 @@ VIP SSO runs on WordPress only, on single sites and on [WordPress multisite](htt
 | Single logout | Signing out of WordPress also ends the identity provider session, and the identity provider can end WordPress sessions. |
 | Kill switch | A setting outside WordPress turns off all SSO behavior and restores the WordPress login form. |
 | VIP Dashboard sync | A site can follow the identity provider and roles that an organization already uses to sign in to the [VIP Dashboard](https://dashboard.wpvip.com/). |
-| Diagnostics | WP-CLI commands, a status ability, audit log lines, and Tracks events report the state of SSO without exposing secrets. |
+| Diagnostics | WP-CLI commands, status and preflight abilities, audit log lines, and Tracks events report the state and readiness of SSO without exposing secrets. |
 
 ## How VIP SSO works
 
@@ -61,6 +61,7 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 - [VIP Dashboard sync](vip-dashboard-sync.md): Follow the organization's VIP Dashboard identity provider and VIP roles.
 - [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, and `wp vip-sso sync`.
 - [VIP SSO status ability](status-ability.md): The read-only `vip-sso/status` ability.
+- [VIP SSO preflight ability](preflight-ability.md): The read-only `vip-sso/preflight` ability, the readiness checks of `wp vip-sso preflight` for agents.
 - [Style the SSO login button](login-button.md): Classes and filters for the button on the login screen.
 - [VIP SSO audit log and Tracks events](audit-log.md): The log lines and events the plugin records.
 - [SSO and two-factor authentication](two-factor.md): How VIP SSO works with the VIP Platform's two-factor authentication enforcement.
