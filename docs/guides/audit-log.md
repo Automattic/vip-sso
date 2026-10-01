@@ -1,12 +1,13 @@
 # VIP SSO audit log and Tracks events
 
-VIP SSO, the Security Assertion Markup Language (SAML) single sign-on (SSO) plugin, writes an **audit log** line to the PHP error log for each sign-in, account creation, Super Admin change made by role mapping, single logout, VIP Dashboard sync, and configuration value that is ignored or turns off a signature requirement. On the VIP Platform, these lines appear in the environment's [Runtime Logs](https://docs.wpvip.com/logs/runtime-logs/). The plugin also records two usage events with the VIP Platform's Tracks telemetry.
+VIP SSO, the Security Assertion Markup Language (SAML) single sign-on (SSO) plugin, writes an **audit log** line to the PHP error log for each sign-in, account creation, Super Admin change made by role mapping, single logout, VIP Dashboard sync, and configuration value or code that is ignored or turns off a signature requirement or strict mode. On the VIP Platform, these lines appear in the environment's [Runtime Logs](https://docs.wpvip.com/logs/runtime-logs/). The plugin also records two usage events with the VIP Platform's Tracks telemetry.
 
 ## Limitations
 
 - Audit lines never include SAML attributes, passwords, tokens, or certificates. They can include a WordPress user ID and username.
 - Audit lines are retained for as long as the environment's logs are retained. Export them to long-term storage if a longer audit trail is required.
 - Tracks events are recorded only on the VIP Platform, where the Telemetry library is available.
+- The configuration events (`config_value_ignored`, `assertion_signing_disabled`, and `strict_mode_disabled`) catch configuration mistakes and ordinary code changes. They are not a defense against a plugin or theme that sets out to hide a change, because any code that runs on the site can already turn SSO off. Such code can avoid the lines, for example by removing VIP SSO's `wpsimplesaml_config` callbacks with `remove_filter()`, by adding its own callback at `PHP_INT_MAX` after VIP SSO's, or by building the SAML library's settings itself.
 
 ## Audit log format
 
@@ -17,6 +18,8 @@ vip-sso audit {"event":"login","user_id":12,"user_login":"exampleuser","forced_s
 ```
 
 Search the Runtime Logs for `vip-sso audit` to find every line.
+
+On multisite, the configuration events also carry `site_id`, the ID of the site whose configuration was built, and are written at most once per request for each site.
 
 ## Audit events
 
@@ -40,9 +43,9 @@ Search the Runtime Logs for `vip-sso audit` to find every line.
 | `slo_sessions_ended_via_soap` | `signature`: `root_bound` | A back-channel (SOAP) sign-out request from the identity provider was accepted. `root_bound` means its signature was verified on the `LogoutRequest` element itself. A `slo_sessions_ended` line follows only when the request named a known user. |
 | `dashboard_sync` | `org_id`, `idp`, `users`, `truncated` | A VIP Dashboard sync succeeded. |
 | `dashboard_sync_failed` | `code` | An hourly VIP Dashboard sync failed. Read more about the [error codes](wp-cli.md#errors). |
-| `config_value_ignored` | `name` | A configured value was not understood, so the secure default applies. `name` is the setting, for example `VIP_SAML_WANT_ASSERTIONS_SIGNED`. Written at most once per request per setting. The value is never logged. |
-| `assertion_signing_disabled` | `name`: `VIP_SAML_WANT_ASSERTIONS_SIGNED`, `wpsimplesaml_config`, or `vip_simple_saml_settings` | The requirement that the identity provider sign the assertion was turned off. The `name` says what turned it off: `VIP_SAML_WANT_ASSERTIONS_SIGNED` means an explicit false value for that setting, from any configuration layer; `wpsimplesaml_config` means code in a `wpsimplesaml_config` filter that runs before VIP SSO's own (priority below 20) returned a configuration with `security.wantAssertionsSigned` set to false; `vip_simple_saml_settings` means code in a `vip_simple_saml_settings` filter set it to false. The line is written even when a later layer turns the requirement back on. Written at most once per request for each `name`, on each request that builds the SSO configuration, such as a sign-in or a metadata request. Read more about [signature policy options](certificates.md#signature-policy-options). |
-
+| `config_value_ignored` | `name`, plus `site_id` on multisite | A configured value was not understood, so the secure default applies. `name` is the setting, for example `VIP_SAML_WANT_ASSERTIONS_SIGNED`, or `vip_simple_saml_config_source` when code in a `vip_simple_saml_config_source` filter supplied the value. Written at most once per request per setting. The value is never logged. |
+| `assertion_signing_disabled` | `name`: `VIP_SAML_WANT_ASSERTIONS_SIGNED`, `vip_simple_saml_config_source`, `wpsimplesaml_config`, `vip_simple_saml_settings`, or `wpsimplesaml_config_late`; plus `site_id` on multisite | The requirement that the identity provider sign the assertion was turned off. The `name` says what turned it off: `VIP_SAML_WANT_ASSERTIONS_SIGNED` means an explicit false value for that setting, from any configuration layer; `vip_simple_saml_config_source` means code in a `vip_simple_saml_config_source` filter supplied that false value; `wpsimplesaml_config` means code in a `wpsimplesaml_config` filter between the WP Simple SAML settings builder (priority 10) and VIP SSO's own (priority 20), that is at priority 11 to 19, returned a configuration with `security.wantAssertionsSigned` set to false (the builder replaces anything an earlier filter returned); `vip_simple_saml_settings` means code in a `vip_simple_saml_settings` filter set it to false; `wpsimplesaml_config_late` means code in a `wpsimplesaml_config` filter that runs after VIP SSO's own (priority above 20) set it to false. The line is written even when a later layer turns the requirement back on. Written at most once per request for each `name`, on each request that builds the SSO configuration, such as a sign-in or a metadata request. Read more about [signature policy options](certificates.md#signature-policy-options). |
+| `strict_mode_disabled` | `name`: `vip_simple_saml_settings` or `wpsimplesaml_config_late`; plus `site_id` on multisite | The final SAML settings have strict mode off, so the SAML library does not check signed assertions, the destination, the audience, or the conditions of a sign-in response. `vip_simple_saml_settings` means code in a `vip_simple_saml_settings` filter turned it off; `wpsimplesaml_config_late` means code in a `wpsimplesaml_config` filter that runs after VIP SSO's own did. The `wp saml` response debugging command in WP Simple SAML turns strict mode off on purpose at priority 100, so a `wpsimplesaml_config_late` line from a WP-CLI run of that command is expected. Written at most once per request for each `name`. |
 ## Back-channel sign-out refusals
 
 The identity provider can send a sign-out request to `/sso/sls` over the SOAP binding, server to server. Every refused request gets the same reply, whatever the cause: HTTP 400 with a SOAP fault, faultcode `soap:Client`, and this faultstring:
