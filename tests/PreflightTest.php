@@ -2,6 +2,7 @@
 
 use PHPUnit\Framework\TestCase;
 
+use function WPVIP\SSO\Preflight\redact_userinfo;
 use function WPVIP\SSO\Preflight\run;
 
 use const WPVIP\SSO\Preflight\CHECK_IDS;
@@ -828,8 +829,68 @@ class PreflightTest extends TestCase {
 			$this->assertStringNotContainsString( 'https://example.com@', $json, $base );
 		}
 
-		$this->assertStringContainsString( 'the real host, www.customer.example', $check['message'] );
+		// No host read from a value with an @ is printed, not even the one
+		// PHP finds after the last @ (009-R2-1).
+		$this->assertStringNotContainsString( 'www.customer.example', $check['message'] );
+		$this->assertSame( '', $check['detail']['custom_sso_base_host'] );
 		$this->assertSame( 'https://[redacted]', $check['detail']['custom_sso_base'] );
+	}
+
+	/**
+	 * 009-R2-1: a digit password before a raw / makes PHP read the user name
+	 * as the host and the password as a port, with no userinfo at all. The
+	 * check used to warn "another host, user" and report the user name as
+	 * custom_sso_base_host. Lookalike at signs (009-R2-2) fail the same way.
+	 *
+	 * @dataProvider provide_custom_bases_with_an_at_sign
+	 */
+	public function test_a_custom_sso_base_url_with_any_at_sign_fails_without_a_host( string $base, string $shown ): void {
+		$this->use_custom_sso_base( $base );
+
+		$report = run();
+		$check  = $this->check( $report, 'sp_endpoints' );
+		$json   = (string) json_encode( $report, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( 'carries a user name or password', $check['message'] );
+		$this->assertSame( '', $check['detail']['custom_sso_base_host'] );
+		$this->assertSame( $shown, $check['detail']['custom_sso_base'] );
+		$this->assertFalse( $report['ready'] );
+
+		foreach ( [ 'USERSENT', 'usersent', 'PWSENT', 'pwsent', '12345', 'sso.example.test' ] as $secret ) {
+			$this->assertStringNotContainsString( $secret, $json, "$secret in the report" );
+		}
+	}
+
+	public static function provide_custom_bases_with_an_at_sign(): array {
+		return [
+			'digit password, raw /' => [ 'https://USERSENT:12345/PWSENT@sso.example.test/', 'https://[redacted]' ],
+			'fullwidth at U+FF20'   => [ "https://USERSENT:PWSENT\u{FF20}sso.example.test/", 'https://[redacted]' ],
+			'small at U+FE6B'       => [ "https://USERSENT:PWSENT\u{FE6B}sso.example.test/", 'https://[redacted]' ],
+			'%40'                   => [ 'https://USERSENT:PWSENT%40sso.example.test/', 'https://[redacted]' ],
+			'%40, host in capitals' => [ 'https://USERSENT:PWSENT%40SSO.example.test/', 'https://[redacted]' ],
+		];
+	}
+
+	/**
+	 * 009-R2-2: lookalike at signs and %40 (any case) trigger the same
+	 * redaction as @, so a typed password never prints.
+	 *
+	 * @dataProvider provide_lookalike_at_signs
+	 */
+	public function test_redact_userinfo_treats_lookalike_at_signs_as_at( string $url, string $shown ): void {
+		$this->assertSame( $shown, redact_userinfo( $url ) );
+	}
+
+	public static function provide_lookalike_at_signs(): array {
+		return [
+			'fullwidth U+FF20'      => [ "https://admin:s3cret\u{FF20}idp.example.com/sso", 'https://[redacted]' ],
+			'small U+FE6B'          => [ "https://admin:s3cret\u{FE6B}idp.example.com/sso", 'https://[redacted]' ],
+			'%40'                   => [ 'https://admin:s3cret%40idp.example.com/sso', 'https://[redacted]' ],
+			'%40 upper hex, no scheme' => [ 'admin:s3cret%40idp.example.com', '[redacted]' ],
+			'%4a is not an at sign' => [ 'https://idp.example.com/a%4ab', 'https://idp.example.com/a%4ab' ],
+			'fullwidth in the query' => [ "https://idp.example.com/sso?hint=me\u{FF20}example.com", 'https://[redacted]' ],
+		];
 	}
 
 	/**

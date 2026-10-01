@@ -974,10 +974,13 @@ function check_sp_endpoints( array $config ) {
 		if ( '' !== $custom_base && untrailingslashit( $acs ) === untrailingslashit( $custom_base ) . '/sso/verify' ) {
 			$parts = wp_parse_url( $custom_base );
 
-			if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			// Before parsing: with a raw / in a password, PHP reads the user
+			// name as the host (https://USER:12345/PW@host/), so no host read
+			// from a value with an @ is ever printed (009-R2-1).
+			if ( has_at_sign( $custom_base ) ) {
+				$fails[] = sprintf( 'The custom SSO Base URL (%s) carries a user name or password before the host, or an @ that reads as one. Remove it: it can hide the real host.', $shown_base );
+			} elseif ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
 				$fails[] = sprintf( 'The custom SSO Base URL (%s) is not an absolute URL with a host, so the ACS URL cannot be trusted.', $shown_base );
-			} elseif ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
-				$fails[] = sprintf( 'The custom SSO Base URL (%s) carries a user name or password before the host. Remove it: it hides the real host, %s.', $shown_base, strtolower( $parts['host'] ) );
 			} elseif ( ! is_local() && 'https' !== strtolower( $parts['scheme'] ) ) {
 				$fails[] = sprintf( 'The custom SSO Base URL (%s) does not use https://, so the IdP would post sign-in responses to %s over plain http.', $shown_base, $shown_acs );
 			} else {
@@ -1028,7 +1031,8 @@ function check_sp_endpoints( array $config ) {
  * with no attempt to guess where a host starts:
  *
  * - Any @ anywhere in the value (before the query, or inside what looks
- *   like a query or fragment): a user name or password may be there, and a
+ *   like a query or fragment), or a lookalike (has_at_sign()): a user name
+ *   or password may be there, and a
  *   raw /, ?, #, or \ in a password makes the authority impossible to find
  *   with certainty. Print the scheme, when it is http:// or https://, and
  *   [redacted] for everything else. Never a host read from text that might
@@ -1048,7 +1052,7 @@ function check_sp_endpoints( array $config ) {
 function redact_userinfo( $url ) {
 	$url = (string) $url;
 
-	if ( false !== strpos( $url, '@' ) ) {
+	if ( has_at_sign( $url ) ) {
 		return ( 1 === preg_match( '~^https?://~i', $url, $m ) ? $m[0] : '' ) . '[redacted]';
 	}
 
@@ -1061,6 +1065,26 @@ function redact_userinfo( $url ) {
 	}
 
 	return false === $hash ? $shown : $shown . '#[redacted]';
+}
+
+/**
+ * Whether a setting value holds an @, or text that reads as one: %40 (any
+ * case), U+FF20 FULLWIDTH COMMERCIAL AT (typed by CJK input methods in
+ * full-width mode), or U+FE6B SMALL COMMERCIAL AT. A lookalike does not
+ * make a working credential URL, but the user still typed a password
+ * there, so it is redacted the same way (009-R2-2). Byte comparison, so
+ * invalid UTF-8 cannot hide one.
+ *
+ * @param string $value Setting value.
+ * @return bool
+ */
+function has_at_sign( $value ) {
+	$value = (string) $value;
+
+	return false !== strpos( $value, '@' )
+		|| false !== stripos( $value, '%40' )
+		|| false !== strpos( $value, "\u{FF20}" )
+		|| false !== strpos( $value, "\u{FE6B}" );
 }
 
 /**
