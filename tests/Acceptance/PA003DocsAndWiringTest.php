@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 
 // Shares PA003PreflightTest::IDS; load it so this file also runs on its own.
 require_once __DIR__ . '/PA003PreflightTest.php';
+require_once dirname( __DIR__ ) . '/shims/docs-denylist.php';
 
 class PA003DocsAndWiringTest extends TestCase {
 
@@ -180,17 +181,16 @@ class PA003DocsAndWiringTest extends TestCase {
 	// ---- AC10: nothing internal in publishable docs -----------------------------
 
 	public function test_ac10_no_customer_names_ticket_ids_or_internal_urls_in_docs_guides(): void {
-		$patterns = [
-			'internal ticket id' => '/\b(VIPFDE|VIPACCT|VIPPLAT|PA-vip-sso)-\d+\b/',
-			'customer name'      => '/\b(Nubank|RBC|DaVita|CZI|Capgemini)\b/i',
-			'internal URL'       => '/https?:\/\/[^\s)]*(a8c\.com|automattic\.com|\.wordpress\.com\/|linear\.app|slack\.com|github\.a8c)/i',
-			'internal handle'    => '/\ba8csecops\b|\bp2\b|(?<![(\w])#vip-[a-z-]+/i', // a Slack channel, not a Markdown anchor
-		];
+		$patterns = vip_sso_docs_denylist();
 
 		foreach ( glob( dirname( __DIR__, 2 ) . '/docs/guides/*.md' ) as $file ) {
 			$text = (string) file_get_contents( $file );
 			foreach ( $patterns as $what => $re ) {
 				$this->assertDoesNotMatchRegularExpression( $re, $text, basename( $file ) . " contains an $what" );
+			}
+			// A name split by a hyphen, emphasis, or an invisible character.
+			foreach ( vip_sso_docs_name_forms( $text ) as $form ) {
+				$this->assertDoesNotMatchRegularExpression( $patterns['customer name'], $form, basename( $file ) . ' contains a customer name' );
 			}
 		}
 	}

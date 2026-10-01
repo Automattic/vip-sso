@@ -42,6 +42,7 @@ While SSO is forced:
 - **The WordPress login form** is not shown. Visits to the login screen redirect to the identity provider.
 - **Application passwords** are unavailable. The **Application Passwords** section is removed from user profiles, and requests that authenticate with an existing application password, including WordPress REST API requests with Basic authentication, are refused. Existing application passwords are kept and work again when SSO is no longer forced.
 - **XML-RPC** is turned off.
+- **Sign-in with WordPress.com through Jetpack** is refused, so a user with a linked WordPress.com account cannot sign in without the identity provider. The refusal is recorded in the [audit log](audit-log.md) as `jetpack_sso_refused`.
 
 These methods reopen automatically when the [kill switch](kill-switch.md) is on or SSO is no longer forced.
 
