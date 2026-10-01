@@ -71,7 +71,10 @@ const METRICS_EXEC = [
 	'register_shutdown_function( function () {',
 	'  global $wpdb; if ( empty( $GLOBALS["pa003"] ) ) { return; } $m = $GLOBALS["pa003"];',
 	'  $sql = array_map( function ( $q ) { return is_array( $q ) ? $q[0] : (string) $q; }, array_slice( (array) $wpdb->queries, $m["i"] ) );',
-	'  $big = array_values( array_filter( $sql, function ( $s ) use ( $wpdb ) { return (bool) preg_match( "/\\\\b(" . preg_quote( $wpdb->users ) . "|" . preg_quote( $wpdb->usermeta ) . "|" . preg_quote( (string) $wpdb->blogs ) . ")\\\\b/", $s ); } ) );',
+	// Reconciled at verify r1: $wpdb->blogs is empty on single site, and an
+	// empty alternative matched every query. Only non-empty table names count.
+	'  $tables = implode( "|", array_map( "preg_quote", array_filter( [ $wpdb->users, $wpdb->usermeta, (string) $wpdb->blogs ] ) ) );',
+	'  $big = array_values( array_filter( $sql, function ( $s ) use ( $tables ) { return (bool) preg_match( "/\\\\b(" . $tables . ")\\\\b/", $s ); } ) );',
 	'  fwrite( STDERR, "PA003_METRICS " . json_encode( [ "queries" => $wpdb->num_queries - $m["q"], "seconds" => microtime( true ) - $m["t"], "switch" => $m["switch"], "http" => $m["http"], "user_or_site_table_queries" => $big ] ) . "\\n" );',
 	'});',
 ].join( ' ' );
