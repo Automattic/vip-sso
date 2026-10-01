@@ -16,6 +16,7 @@
 
 use OneLogin\Saml2\Response as SamlResponse;
 use OneLogin\Saml2\Settings as SamlSettings;
+use OneLogin\Saml2\Utils as SamlUtils;
 use PHPUnit\Framework\TestCase;
 use RobRichards\XMLSecLibs\XMLSecurityDSig;
 use RobRichards\XMLSecLibs\XMLSecurityKey;
@@ -58,6 +59,10 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 	protected function setUp(): void {
 		$this->reset_state();
 		$this->server_bak = $_SERVER;
+		// Audit lines (config_value_ignored, assertion_signing_disabled) go to a
+		// file, never to stderr: a separate-process test treats child stderr as
+		// an error.
+		$this->capture_log();
 	}
 
 	protected function tearDown(): void {
@@ -72,6 +77,14 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 	}
 
 	private function reset_state(): void {
+		// php-saml's Response constructor calls the static Utils::setBaseURL()
+		// from settings['baseurl'] (https://example.com/sso/ here). Clear it so
+		// the self host does not leak into tests that run after this class.
+		// Only when already loaded: autoloading php-saml prints PHP 8.4
+		// deprecations, which corrupt a separate-process test's result.
+		if ( class_exists( SamlUtils::class, false ) ) {
+			SamlUtils::setBaseURL( null );
+		}
 		foreach ( self::ENV_NAMES as $name ) {
 			putenv( $name );
 			unset( $_ENV[ $name ] );
@@ -148,6 +161,10 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 	}
 
 	private function capture_log(): void {
+		if ( null !== $this->log ) {
+			file_put_contents( $this->log, '' ); // "since capture_log()"
+			return;
+		}
 		$this->log          = tempnam( sys_get_temp_dir(), 'pa002' );
 		$this->previous_log = ini_set( 'error_log', $this->log );
 	}
@@ -167,6 +184,15 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 			array_filter(
 				$this->audit_events(),
 				fn( $e ) => 'config_value_ignored' === ( $e['event'] ?? null ) && $name === ( $e['name'] ?? null )
+			)
+		);
+	}
+
+	private function disabled_events(): array {
+		return array_values(
+			array_filter(
+				$this->audit_events(),
+				fn( $e ) => 'assertion_signing_disabled' === ( $e['event'] ?? null )
 			)
 		);
 	}
@@ -408,6 +434,11 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertFalse( $this->built_config()['security']['wantAssertionsSigned'] ?? null );
+		$this->assertSame(
+			[ [ 'event' => 'assertion_signing_disabled', 'name' => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ] ],
+			$this->disabled_events(),
+			'r2: the downgrade is audited once per request, by name only'
+		);
 	}
 
 	/**
@@ -419,6 +450,11 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertFalse( $this->built_config()['security']['wantAssertionsSigned'] ?? null );
+		$this->assertSame(
+			[ [ 'event' => 'assertion_signing_disabled', 'name' => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ] ],
+			$this->disabled_events(),
+			'r2: the downgrade is audited once per request, by name only'
+		);
 	}
 
 	/**
@@ -431,6 +467,11 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertFalse( $this->built_config()['security']['wantAssertionsSigned'] ?? null, 'precedence: VIP_SSO_CONFIG > constant > Dashboard > env' );
+		$this->assertSame(
+			[ [ 'event' => 'assertion_signing_disabled', 'name' => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ] ],
+			$this->disabled_events(),
+			'r2: the downgrade is audited once per request, by name only'
+		);
 	}
 
 	/**
