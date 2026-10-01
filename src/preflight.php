@@ -119,7 +119,7 @@ function run( array $args = [] ) {
 	$checks[] = $no_config['idp_endpoints'] ?? check_idp_endpoints( $config );
 	$checks[] = $no_config['sp_endpoints'] ?? check_sp_endpoints( $config );
 	$checks[] = check_sp_keypair( $config, $now, $warn_days );
-	$checks[] = check_signature_policy( $built['settings'] );
+	$checks[] = check_signature_policy( $built['settings'], $config );
 	$checks[] = check_role_map();
 	$checks[] = check_force_sso();
 	$checks[] = check_vip_support();
@@ -151,6 +151,51 @@ function report( array $checks ) {
 		'summary'        => $summary,
 		'checks'         => $checks,
 	];
+}
+
+/**
+ * The report's checks as table rows, safe to print to a terminal.
+ *
+ * Messages carry admin-controlled text (role map group names, the group
+ * attribute, URLs, upstream error text). A control character or escape
+ * sequence in one would act on the terminal of whoever runs the command,
+ * often someone other than the site's administrators. JSON output escapes
+ * them already and is left alone.
+ *
+ * @param array $report run() result.
+ * @return array[] Rows of id, status, message.
+ */
+function table_rows( array $report ) {
+	$rows = [];
+
+	foreach ( $report['checks'] as $check ) {
+		$rows[] = [
+			'id'      => terminal_safe( $check['id'] ),
+			'status'  => terminal_safe( $check['status'] ),
+			'message' => terminal_safe( $check['message'] ),
+		];
+	}
+
+	return $rows;
+}
+
+/**
+ * Text with C0 and C1 control characters (ESC, the 8-bit CSI, and the rest)
+ * removed, so no escape sequence can start. Tabs and line breaks become
+ * spaces, keeping each message on one line. Invalid UTF-8, where a lone
+ * byte could act as a C1 control, loses its non-ASCII bytes.
+ *
+ * @param mixed $text Text.
+ * @return string
+ */
+function terminal_safe( $text ) {
+	$text = str_replace( [ "\r\n", "\r", "\n", "\t" ], ' ', (string) $text );
+
+	if ( preg_match( '//u', $text ) ) {
+		return (string) preg_replace( '/[\x{00}-\x{1F}\x{7F}-\x{9F}]/u', '', $text );
+	}
+
+	return (string) preg_replace( '/[\x00-\x1F\x7F-\xFF]/', '', $text );
 }
 
 /**
@@ -495,10 +540,21 @@ function check_sp_endpoints( array $config ) {
 	$fails    = [];
 	$warns    = [];
 
+	$custom_base = custom_sso_base();
+
 	// Upstream's UI-built config advertises /sso/verify, the env-built one
 	// /sso/verify/; the route answers both, so the slash is not a mismatch.
-	if ( '' === $acs || untrailingslash( $acs ) !== untrailingslash( $expected ) ) {
-		$fails[] = sprintf( 'The ACS URL %s is not the one this plugin serves, %s.', '' === $acs ? '(empty)' : $acs, $expected );
+	if ( '' === $acs ) {
+		$fails[] = sprintf( 'The ACS URL is empty; this plugin serves %s.', $expected );
+	} elseif ( untrailingslash( $acs ) !== untrailingslash( $expected ) ) {
+		// Upstream's SSO Base URL setting moves the ACS URL to another host
+		// on purpose (cross-site SSO); the request still has to reach this
+		// site, which preflight cannot see from here.
+		if ( '' !== $custom_base && untrailingslash( $acs ) === untrailingslash( $custom_base ) . '/sso/verify' ) {
+			$warns[] = sprintf( 'A custom SSO Base URL is set (%s). Confirm the identity provider is registered with the ACS URL %s and that the URL reaches this site.', $custom_base, $acs );
+		} else {
+			$fails[] = sprintf( 'The ACS URL %s is not the one this plugin serves, %s.', $acs, $expected );
+		}
 	}
 
 	if ( '' === $entity ) {
@@ -521,7 +577,33 @@ function check_sp_endpoints( array $config ) {
 		'sp_entity_id'     => $entity,
 		'metadata_url'     => \WPVIP\SSO\Config\sp_home_url( '/sso/metadata/' ),
 		'sp_site'          => is_network_mode() ? 'main' : 'this',
+		'custom_sso_base'  => $custom_base,
 	] );
+}
+
+/**
+ * Upstream's SSO Base URL setting (sso_sp_base) when it is set to something
+ * other than the SP's own home URL; '' otherwise. Upstream's UI builder
+ * takes the ACS URL and SP entity ID from it.
+ *
+ * @return string
+ */
+function custom_sso_base() {
+	if ( function_exists( '\\HumanMade\\SimpleSaml\\Admin\\get_sso_settings' ) ) {
+		$base = \HumanMade\SimpleSaml\Admin\get_sso_settings( 'sso_sp_base' );
+	} else {
+		// Upstream's admin module is not loaded (the unit test bootstrap):
+		// read the option it stores the setting in.
+		$base = is_network_mode() ? get_site_option( 'sso_sp_base', '' ) : get_option( 'sso_sp_base', '' );
+	}
+
+	$base = is_string( $base ) ? trim( $base ) : '';
+
+	if ( '' === $base || untrailingslash( $base ) === untrailingslash( \WPVIP\SSO\Config\sp_home_url( '/' ) ) ) {
+		return '';
+	}
+
+	return $base;
 }
 
 /**
@@ -629,12 +711,18 @@ function key_matches_cert( $key, $cert ) {
 /**
  * signature_policy: the effective wantAssertionsSigned, as php-saml will
  * apply it, read from the validated settings rather than from any default
- * known here, so it follows whatever Config\harden() decides.
+ * known here, so it follows whatever Config\harden() decides. php-saml
+ * enforces it, and the destination, audience, and conditions checks, only
+ * in strict mode, so strict mode off fails the check whatever the signing
+ * settings say. Config\harden() turns strict on and debug off; only code
+ * that runs after it, such as a vip_simple_saml_settings filter, can undo
+ * that.
  *
  * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
+ * @param array                         $config   Built config.
  * @return array
  */
-function check_signature_policy( $settings ) {
+function check_signature_policy( $settings, array $config = [] ) {
 	if ( null === $settings ) {
 		return check( 'signature_policy', 'skip', 'No valid SSO configuration to check.' );
 	}
@@ -643,14 +731,67 @@ function check_signature_policy( $settings ) {
 	$detail   = [
 		'want_assertions_signed' => ! empty( $security['wantAssertionsSigned'] ),
 		'want_messages_signed'   => ! empty( $security['wantMessagesSigned'] ),
-		'source'                 => env_source( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) ?: 'default',
+		'source'                 => want_assertions_signed_source( $config, ! empty( $security['wantAssertionsSigned'] ) ),
+		'strict'                 => (bool) $settings->isStrict(),
+		'debug'                  => (bool) $settings->isDebugActive(),
 	];
+	$fails    = [];
+	$warns    = [];
 
-	if ( ! $detail['want_assertions_signed'] ) {
-		return check( 'signature_policy', 'warn', 'Signed assertions are not required (wantAssertionsSigned is false): a sign-in response is accepted when only the outer response is signed.', $detail );
+	if ( ! $detail['strict'] ) {
+		$fails[] = 'Strict mode is off in the final SAML settings, usually set by a vip_simple_saml_settings filter: php-saml does not enforce signed assertions, destination, audience, or conditions.';
 	}
 
-	return check( 'signature_policy', 'pass', 'Signed assertions are required (wantAssertionsSigned is true).', $detail );
+	if ( ! $detail['want_assertions_signed'] ) {
+		$warns[] = 'Signed assertions are not required (wantAssertionsSigned is false): a sign-in response is accepted when only the outer response is signed.';
+	}
+
+	if ( $detail['debug'] ) {
+		$warns[] = 'php-saml debug mode is on in the final SAML settings, usually set by a vip_simple_saml_settings filter: SAML errors are reported in more detail than production needs.';
+	}
+
+	return resolve( 'signature_policy', $fails, $warns, 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.', $detail );
+}
+
+/**
+ * Where the effective wantAssertionsSigned comes from. Config\harden() sets
+ * it, from VIP_SAML_WANT_ASSERTIONS_SIGNED or its default of true; when the
+ * built config carries no value, php-saml's own default (false) applies. A
+ * value that disagrees with the environment variable, or a false with no
+ * environment variable, can only come from a vip_simple_saml_settings
+ * filter, since that runs after harden().
+ *
+ * @param array $config    Built config.
+ * @param bool  $effective Effective wantAssertionsSigned.
+ * @return string
+ */
+function want_assertions_signed_source( array $config, $effective ) {
+	if ( ! isset( $config['security']['wantAssertionsSigned'] ) ) {
+		return 'php-saml default';
+	}
+
+	$env_source = env_source( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
+
+	if ( null === $env_source ) {
+		return $effective ? 'default' : 'vip_simple_saml_settings filter';
+	}
+
+	return env_says_false( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) ) === ! $effective ? $env_source : 'vip_simple_saml_settings filter';
+}
+
+/**
+ * Whether a setting value is an explicit false: boolean false, or 0, false,
+ * no, or off in any case.
+ *
+ * @param mixed $value Setting value.
+ * @return bool
+ */
+function env_says_false( $value ) {
+	if ( is_bool( $value ) ) {
+		return ! $value;
+	}
+
+	return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), [ '0', 'false', 'no', 'off' ], true );
 }
 
 /**
@@ -662,10 +803,25 @@ function check_signature_policy( $settings ) {
  */
 function check_role_map() {
 	$map        = \WPVIP\SSO\Users\effective_role_map();
+	$env_map    = ! empty( json_setting( 'VIP_SAML_ROLE_MAP' ) );
+	$dashboard  = \WPVIP\SSO\Dashboard\is_enabled();
 	$missing    = [];
 	$privileged = [];
 	$fails      = [];
 	$warns      = [];
+
+	// env_json() logs bad JSON and returns [], so effective_role_map() falls
+	// back quietly. At cutover that is every user on the wrong role.
+	if ( is_invalid_json_setting( 'VIP_SAML_ROLE_MAP' ) ) {
+		$fails[] = sprintf(
+			'VIP_SAML_ROLE_MAP is set but is not valid JSON, so it is ignored and %s applies.',
+			$map ? 'the settings-screen role map' : 'no role map'
+		);
+	}
+
+	if ( $dashboard && is_invalid_json_setting( 'VIP_SAML_DASHBOARD_ROLE_MAP' ) ) {
+		$fails[] = 'VIP_SAML_DASHBOARD_ROLE_MAP is set but is not valid JSON, so it is ignored and the default VIP Dashboard role map applies.';
+	}
 
 	foreach ( $map as $group => $value ) {
 		$parsed = mapped_roles( $value );
@@ -704,15 +860,19 @@ function check_role_map() {
 	}
 
 	$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', '' ) );
+	$attribute = is_string( $attribute ) ? trim( $attribute ) : '';
 
-	if ( empty( $map ) && is_string( $attribute ) && '' !== trim( $attribute ) ) {
+	// The settings screen always saves the default attribute, groups, so
+	// only one someone chose (in code, env, or a changed field) says a map
+	// was meant. With Dashboard sync, roles come from the Dashboard instead.
+	$chosen = null !== env_source( 'VIP_SAML_ROLE_ATTRIBUTE' ) || ( '' !== $attribute && 'groups' !== $attribute );
+
+	if ( empty( $map ) && '' !== $attribute && $chosen && ! $dashboard ) {
 		$warns[] = sprintf( 'A group attribute (%s) is set but the role map is empty, so every user gets the default role.', $attribute );
 	}
 
-	$source = env_source( 'VIP_SAML_ROLE_MAP' );
-
 	$detail = [
-		'source'             => $source ?: ( $map ? 'settings screen' : 'none' ),
+		'source'             => $env_map ? (string) env_source( 'VIP_SAML_ROLE_MAP' ) : ( $map ? 'settings screen' : 'none' ),
 		'groups'             => count( $map ),
 		'default_role'       => implode( ', ', $default_roles ),
 		'missing_roles'      => array_keys( $missing ),
@@ -725,6 +885,42 @@ function check_role_map() {
 		: 'No role map; every user gets the default role.';
 
 	return resolve( 'role_map', $fails, $warns, $pass, $detail );
+}
+
+/**
+ * A JSON setting decoded the way env_json() decodes it, without its log
+ * line (env_json() has already written one for this request).
+ *
+ * @param string $name Setting name.
+ * @return array|null Null when unset, empty, or not valid JSON.
+ */
+function json_setting( $name ) {
+	$raw = env( $name );
+
+	if ( is_array( $raw ) ) {
+		return $raw;
+	}
+
+	if ( ! is_string( $raw ) || '' === trim( $raw ) ) {
+		return null;
+	}
+
+	$decoded = json_decode( $raw, true );
+
+	return is_array( $decoded ) ? $decoded : null;
+}
+
+/**
+ * Whether a JSON setting is set to a non-empty string that does not decode
+ * to an array, the value env_json() logs and ignores.
+ *
+ * @param string $name Setting name.
+ * @return bool
+ */
+function is_invalid_json_setting( $name ) {
+	$raw = env( $name );
+
+	return is_string( $raw ) && '' !== trim( $raw ) && null === json_setting( $name );
 }
 
 /**
@@ -799,7 +995,7 @@ function check_force_sso() {
 	$support = \WPVIP\SSO\Support\is_enabled();
 	$detail  = [
 		'forced' => $forced,
-		'source' => env_source( 'VIP_SAML_FORCE' ) ?: 'settings screen',
+		'source' => force_source(),
 	];
 
 	if ( ! $forced ) {
@@ -811,6 +1007,27 @@ function check_force_sso() {
 	}
 
 	return check( 'force_sso', 'pass', 'SSO is forced; VIP Support access is on.', $detail );
+}
+
+/**
+ * Where VIP_SAML_FORCE comes from, in env()'s precedence: code or an
+ * environment variable, then a config source such as the VIP Dashboard
+ * snapshot, then the settings screen.
+ *
+ * @return string
+ */
+function force_source() {
+	$source = env_source( 'VIP_SAML_FORCE' );
+
+	if ( null !== $source ) {
+		return $source;
+	}
+
+	if ( null !== apply_filters( 'vip_simple_saml_config_source', null, 'VIP_SAML_FORCE' ) ) {
+		return 'VIP Dashboard';
+	}
+
+	return 'settings screen';
 }
 
 /**

@@ -147,7 +147,8 @@ class CLI {
 			WP_CLI::halt( $report['ready'] ? 0 : 1 );
 		}
 
-		WP_CLI\Utils\format_items( 'table', $report['checks'], [ 'id', 'status', 'message' ] );
+		// Messages carry admin-controlled text; strip terminal controls.
+		WP_CLI\Utils\format_items( 'table', Preflight\table_rows( $report ), [ 'id', 'status', 'message' ] );
 
 		$summary = sprintf(
 			'%d passed, %d warning(s), %d failed, %d skipped.',
