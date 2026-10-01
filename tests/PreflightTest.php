@@ -631,6 +631,26 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'CN=long-lived', $check['detail']['subject'], 'the certificate that parses is still reported' );
 	}
 
+	/** QA-003-7: with a rotation list, the expiry messages say which certificate, like the parse message. */
+	public function test_expiring_and_expired_rotation_certificates_say_which(): void {
+		$current  = self::pair( 5, 'current' )['cert'];
+		$rotation = self::pair( 10, 'rotation' )['cert'];
+		$this->configure_idp_env( $current );
+		putenv( 'VIP_SAML_IDP_CERT_NEW=' . $rotation );
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'IdP signing certificate 1 of 2 expires on ', $check['message'] );
+		$this->assertStringContainsString( 'IdP signing certificate 2 of 2 expires on ', $check['message'] );
+
+		$check = $this->check( run( [ 'now' => time() + 30 * DAY_IN_SECONDS ] ), 'idp_certificate' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( 'IdP signing certificate 1 of 2 expired on ', $check['message'] );
+		$this->assertStringContainsString( 'IdP signing certificate 2 of 2 expired on ', $check['message'] );
+	}
+
 	public function test_a_fingerprint_only_idp_warns(): void {
 		$GLOBALS['__upstream_config'] = $this->ui_config( [ 'x509cert' => '', 'certFingerprint' => 'AB:CD:EF' ] );
 

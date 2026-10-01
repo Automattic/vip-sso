@@ -558,10 +558,15 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 
 	foreach ( array_values( $certs ) as $n => $cert ) {
 		$info = cert_info( $cert, $now );
+		// With a rotation list, say which certificate (in configuration
+		// order: x509cert first) so the operator knows which one to act on.
+		$name = count( $certs ) > 1
+			? sprintf( 'IdP signing certificate %d of %d', $n + 1, count( $certs ) )
+			: 'IdP signing certificate';
 
 		if ( null === $info ) {
 			$fails[] = count( $certs ) > 1
-				? sprintf( 'IdP signing certificate %d of %d does not parse.', $n + 1, count( $certs ) )
+				? sprintf( '%s does not parse.', $name )
 				: 'The IdP signing certificate does not parse.';
 			continue;
 		}
@@ -569,9 +574,9 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 		$infos[] = $info;
 
 		if ( $info['expired'] ) {
-			$fails[] = sprintf( 'IdP signing certificate expired on %s.', $info['expires_on'] );
+			$fails[] = sprintf( '%s expired on %s.', $name, $info['expires_on'] );
 		} elseif ( $info['days_left'] <= $warn_days ) {
-			$warns[] = sprintf( 'IdP signing certificate expires on %s (%s).', $info['expires_on'], days( $info['days_left'] ) );
+			$warns[] = sprintf( '%s expires on %s (%s).', $name, $info['expires_on'], days( $info['days_left'] ) );
 		}
 	}
 
