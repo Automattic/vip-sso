@@ -307,11 +307,16 @@ function build_from_env() {
  * a subsite must not advertise the subsite as the SP - the IdP only knows
  * one ACS URL, and cross-site delegation forwards the response from there.
  *
+ * On the main site itself home_url() is the same URL. Core's
+ * get_home_url( $id ) calls switch_to_blog() whenever it is given an ID,
+ * even the current one, and every switch costs hooks and queries (on VIP,
+ * a DESCRIBE per switch), so only a subsite pays for the lookup.
+ *
  * @param string $path Path appended to the site root.
  * @return string
  */
 function sp_home_url( $path = '/' ) {
-	if ( is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+	if ( is_multisite() && ! is_main_site() && apply_filters( 'wpsimplesaml_network_activated', false ) ) {
 		return get_home_url( get_main_site_id(), $path );
 	}
 

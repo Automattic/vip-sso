@@ -533,14 +533,16 @@ function check_idp_endpoints( array $config ) {
  * @return array
  */
 function check_sp_endpoints( array $config ) {
-	$acs      = (string) ( $config['sp']['assertionConsumerService']['url'] ?? '' );
-	$expected = \WPVIP\SSO\Config\sp_home_url( '/sso/verify/' );
-	$entity   = trim( (string) ( $config['sp']['entityId'] ?? '' ) );
+	// Resolve the SP root once: on a network subsite each sp_home_url() call
+	// switches to the main site and back.
 	$base     = \WPVIP\SSO\Config\sp_home_url( '/' );
+	$acs      = (string) ( $config['sp']['assertionConsumerService']['url'] ?? '' );
+	$expected = $base . 'sso/verify/';
+	$entity   = trim( (string) ( $config['sp']['entityId'] ?? '' ) );
 	$fails    = [];
 	$warns    = [];
 
-	$custom_base = custom_sso_base();
+	$custom_base = custom_sso_base( $base );
 	$custom_host = '';
 
 	// URLs from settings can carry user:pass@; never echo that part.
@@ -600,7 +602,7 @@ function check_sp_endpoints( array $config ) {
 		'acs_url'              => $shown_acs,
 		'expected_acs_url'     => $expected,
 		'sp_entity_id'         => redact_userinfo( $entity ),
-		'metadata_url'         => \WPVIP\SSO\Config\sp_home_url( '/sso/metadata/' ),
+		'metadata_url'         => $base . 'sso/metadata/',
 		'sp_site'              => is_network_mode() ? 'main' : 'this',
 		'custom_sso_base'      => $shown_base,
 		'custom_sso_base_host' => $custom_host,
@@ -623,20 +625,20 @@ function redact_userinfo( $url ) {
  * other than the SP's own home URL; '' otherwise. Upstream's UI builder
  * takes the ACS URL and SP entity ID from it.
  *
+ * Read from the option upstream stores it in (a network option in network
+ * mode, as Admin\get_sso_settings() does), not through that accessor: in
+ * network mode get_sso_settings() computes its default with
+ * get_home_url( main site ), a switch_to_blog() on every call. An unset
+ * option means the default, which is the SP root, so '' is equivalent.
+ *
+ * @param string $sp_root The SP's own home URL, Config\sp_home_url( '/' ).
  * @return string
  */
-function custom_sso_base() {
-	if ( function_exists( '\\HumanMade\\SimpleSaml\\Admin\\get_sso_settings' ) ) {
-		$base = \HumanMade\SimpleSaml\Admin\get_sso_settings( 'sso_sp_base' );
-	} else {
-		// Upstream's admin module is not loaded (the unit test bootstrap):
-		// read the option it stores the setting in.
-		$base = is_network_mode() ? get_site_option( 'sso_sp_base', '' ) : get_option( 'sso_sp_base', '' );
-	}
-
+function custom_sso_base( $sp_root ) {
+	$base = is_network_mode() ? get_site_option( 'sso_sp_base', '' ) : get_option( 'sso_sp_base', '' );
 	$base = is_string( $base ) ? trim( $base ) : '';
 
-	if ( '' === $base || untrailingslash( $base ) === untrailingslash( \WPVIP\SSO\Config\sp_home_url( '/' ) ) ) {
+	if ( '' === $base || untrailingslash( $base ) === untrailingslash( $sp_root ) ) {
 		return '';
 	}
 

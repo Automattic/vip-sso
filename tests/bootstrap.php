@@ -32,6 +32,7 @@ $GLOBALS['__wp_removed_actions'] = [];
 $GLOBALS['__wp_inline_styles']   = [];
 $GLOBALS['__wp_write_calls']     = []; // every state-changing or outbound WP call, by function name
 $GLOBALS['__wp_get_users_calls'] = 0;
+$GLOBALS['__wp_get_home_url_calls'] = []; // blog ids passed to get_home_url(); each is a core switch_to_blog()
 
 /**
  * Record a call that writes state or leaves the site, so a test can assert
@@ -59,12 +60,14 @@ if ( ! function_exists( 'home_url' ) ) {
 
 if ( ! function_exists( 'get_option' ) ) {
 	function get_option( $name, $default = false ) {
+		$GLOBALS['__wp_option_reads'] = ( $GLOBALS['__wp_option_reads'] ?? 0 ) + 1;
 		return $GLOBALS['__wp_options'][ $name ] ?? $default;
 	}
 }
 
 if ( ! function_exists( 'get_site_option' ) ) {
 	function get_site_option( $name, $default = false ) {
+		$GLOBALS['__wp_option_reads'] = ( $GLOBALS['__wp_option_reads'] ?? 0 ) + 1;
 		return $GLOBALS['__wp_site_options'][ $name ] ?? $default;
 	}
 }
@@ -318,7 +321,13 @@ if ( ! function_exists( 'get_sites' ) ) {
 }
 
 if ( ! function_exists( 'get_home_url' ) ) {
+	/**
+	 * Core switches to $blog_id (when one is given on multisite) and back to
+	 * read its home option. Each call is recorded so tests can count those
+	 * switches and see which site they went to.
+	 */
 	function get_home_url( $blog_id = null, $path = '' ) {
+		$GLOBALS['__wp_get_home_url_calls'][] = $blog_id;
 		return 'https://main.example.com' . $path;
 	}
 }

@@ -1379,6 +1379,66 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'no user query' );
 	}
 
+	/**
+	 * Performance NFR as restated for QA-003-2: the cost of a run is
+	 * constant as sites and users grow, nothing switches to a site other
+	 * than the main site, and the main site and single site switch nowhere.
+	 * Cost here is what the shims can see: get_home_url( id ) calls (each a
+	 * core switch_to_blog() and restore), switch_to_blog() calls, option
+	 * reads, and user queries. The e2e NFR test measures real queries.
+	 */
+	public function test_preflight_cost_is_constant_as_sites_and_users_grow(): void {
+		$cost = [];
+
+		foreach ( [ 'single site', 'network main site', 'network subsite' ] as $where ) {
+			foreach ( [ 2, 10, 5000 ] as $n ) {
+				$this->clear_env();
+				$this->configure_idp_env();
+				$GLOBALS['__wp_filters']      = [];
+				$GLOBALS['__wp_is_multisite'] = 'single site' !== $where;
+				$GLOBALS['__wp_current_blog'] = 'network subsite' === $where ? 2 : 1;
+				$GLOBALS['__wp_sites']        = range( 1, $n );
+				$GLOBALS['__wp_users']        = [];
+
+				for ( $i = 1; $i <= $n; $i++ ) {
+					$GLOBALS['__wp_users'][ "user{$i}@example.com" ] = new WP_User( $i, "user{$i}@example.com" );
+					$GLOBALS['__wp_blogs_of_user'][ $i ]          = array_fill_keys( range( 1, min( $n, 3 ) ), true );
+				}
+
+				add_filter( 'wpsimplesaml_config', fn() => [], 10 );
+				add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+				add_filter( 'wpsimplesaml_force', 'WPVIP\\SSO\\Security\\force_sso', 20 );
+				add_filter( 'wpsimplesaml_network_activated', 'WPVIP\\SSO\\network_mode', 10 );
+
+				$GLOBALS['__wp_get_home_url_calls'] = [];
+				$GLOBALS['__wp_switch_count']       = 0;
+				$GLOBALS['__wp_option_reads']       = 0;
+				$GLOBALS['__wp_get_users_calls']    = 0;
+
+				$report = run();
+
+				$this->assertSame( 'pass', $this->check( $report, 'sp_endpoints' )['status'], "{$where}, {$n}" );
+				$this->assertSame( [], array_values( array_diff( array_unique( array_map( 'intval', $GLOBALS['__wp_get_home_url_calls'] ) ), [ get_main_site_id() ] ) ), "{$where}, {$n}: no switch to a site other than the main site" );
+
+				$cost[ $where ][ $n ] = [
+					'home_url_switches' => count( $GLOBALS['__wp_get_home_url_calls'] ),
+					'switch_to_blog'    => $GLOBALS['__wp_switch_count'],
+					'option_reads'      => $GLOBALS['__wp_option_reads'],
+					'user_queries'      => $GLOBALS['__wp_get_users_calls'],
+				];
+			}
+
+			$this->assertSame( $cost[ $where ][2], $cost[ $where ][10], "{$where}: 2 vs 10 sites and users" );
+			$this->assertSame( $cost[ $where ][2], $cost[ $where ][5000], "{$where}: 2 vs 5,000 sites and users" );
+			$this->assertSame( 0, $cost[ $where ][2]['switch_to_blog'], "{$where}: no per-site loop" );
+			$this->assertSame( 0, $cost[ $where ][2]['user_queries'], "{$where}: no user query" );
+		}
+
+		$this->assertSame( 0, $cost['single site'][2]['home_url_switches'], 'single site: no switch' );
+		$this->assertSame( 0, $cost['network main site'][2]['home_url_switches'], 'main site: no switch, not even to itself' );
+		$this->assertGreaterThan( 0, $cost['network subsite'][2]['home_url_switches'], 'guards the guard: a subsite does look up the main site' );
+	}
+
 	public function test_the_no_write_spies_are_live(): void {
 		// Guards the guard: if a shim stopped recording, the test above would
 		// pass vacuously.

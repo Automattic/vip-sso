@@ -140,6 +140,103 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 		expect( m.user_or_site_queries ).toEqual( [] );
 	} );
 
+	/*
+	 * Performance NFR as restated by SecUnit for QA-003-2. On network-mode
+	 * multisite, core's get_home_url( $id ) switches even to the current
+	 * site, VIP mu-plugins run a DESCRIBE on every switch_blog, and WP-CLI's
+	 * --url home_url filter nests a second switch inside each one. Preflight
+	 * no longer looks the main site up from the main site; what remains is
+	 * upstream building the config (Admin\get_config() and
+	 * get_config_from_db()) and deciding forced SSO (filter_forced_sso(),
+	 * two get_sso_settings() calls): four get_home_url() calls, the same
+	 * cost wp vip-sso status pays.
+	 *
+	 * Before the trim (QA r1, 2026-10-01): 43 queries, 36 switch_blog events.
+	 * MULTISITE_MAIN_* is derived from that trace (4 get_home_url calls x 4
+	 * events = 16; 43 - 20 DESCRIBEs = 23, plus 1 of slack), not yet
+	 * measured: QA sets it to the measured count on the first stack run.
+	 */
+	const MULTISITE_MAIN_SWITCH_EVENTS = 16;
+	const MULTISITE_MAIN_QUERIES = 24;
+
+	// Counts, for the command alone: queries, switch_blog events, and events
+	// that land on a site other than the main site or the site the command
+	// runs on ("off"). Reported on stderr as one line.
+	const MEASURE_EXEC = [
+		'define("SAVEQUERIES", true);',
+		'WP_CLI::add_hook("before_invoke:vip-sso preflight", function () {',
+		'  global $wpdb; $GLOBALS["pa003m"] = [ "q" => $wpdb->num_queries, "switch" => 0, "off" => 0, "main" => get_main_site_id(), "home" => get_current_blog_id() ];',
+		'  add_action( "switch_blog", function ( $new ) { $m = &$GLOBALS["pa003m"]; $m["switch"]++; if ( ! in_array( (int) $new, [ $m["main"], $m["home"] ], true ) ) { $m["off"]++; } } );',
+		'});',
+		'register_shutdown_function( function () {',
+		'  global $wpdb; if ( empty( $GLOBALS["pa003m"] ) ) { return; } $m = $GLOBALS["pa003m"];',
+		'  fwrite( STDERR, "PA003_COST " . json_encode( [ "queries" => $wpdb->num_queries - $m["q"], "switch" => $m["switch"], "off" => $m["off"], "main" => $m["main"], "home" => $m["home"] ] ) . "\\n" );',
+		'});',
+	].join( ' ' );
+
+	function cost( service, extra = '' ) {
+		const { out } = wpResult( service, `--exec='${ MEASURE_EXEC }' ${ extra } vip-sso preflight --format=json` );
+		const line = out.split( '\n' ).find( ( l ) => l.startsWith( 'PA003_COST ' ) );
+		expect( line, `cost line in:\n${ out }` ).toBeTruthy();
+		return JSON.parse( line.slice( 'PA003_COST '.length ) );
+	}
+
+	test( 'single site: at most 20 queries and no switch_blog (QA-003-2)', () => {
+		const c = cost( 'cli' );
+		expect( c.queries ).toBeLessThanOrEqual( 20 );
+		expect( c.switch ).toBe( 0 );
+	} );
+
+	test( 'multisite main site: cost is constant as sites and users grow, and nothing switches off the main site (QA-003-2)', () => {
+		test.setTimeout( 300_000 );
+		const ids = ( cmd ) => wp( 'cli-multisite', cmd ).trim().split( /\s+/ ).filter( ( x ) => /^\d+$/.test( x ) );
+		const sitesBefore = ids( 'site list --field=blog_id' );
+		const usersBefore = ids( 'user list --network --field=ID' );
+		const grow = ( toSites ) => {
+			for ( let n = ids( 'site list --field=blog_id' ).length; n < toSites; n++ ) {
+				wp( 'cli-multisite', `site create --slug=pa003-scale-${ n } --title=Scale${ n }` );
+			}
+		};
+
+		try {
+			const at = {};
+			at[ sitesBefore.length ] = cost( 'cli-multisite' );
+			grow( 10 );
+			at[ 10 ] = cost( 'cli-multisite' );
+			grow( 40 );
+			wp( 'cli-multisite', 'user generate --count=300' );
+			at[ '40+300 users' ] = cost( 'cli-multisite' );
+
+			for ( const [ k, c ] of Object.entries( at ) ) {
+				expect( c.home, `${ k }: ran on the main site` ).toBe( c.main );
+				expect( c.off, `${ k }: switch_blog to a site other than the main site` ).toBe( 0 );
+				expect( c.switch, `${ k }: switch_blog events` ).toBe( at[ sitesBefore.length ].switch );
+				expect( c.queries, `${ k }: queries` ).toBe( at[ sitesBefore.length ].queries );
+			}
+
+			const base = at[ sitesBefore.length ];
+			expect( base.switch ).toBeLessThanOrEqual( MULTISITE_MAIN_SWITCH_EVENTS );
+			expect( base.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_QUERIES );
+		} finally {
+			for ( const id of ids( 'site list --field=blog_id' ) ) {
+				if ( ! sitesBefore.includes( id ) ) {
+					wp( 'cli-multisite', `site delete ${ id } --yes` );
+				}
+			}
+			const extraUsers = ids( 'user list --network --field=ID' ).filter( ( id ) => ! usersBefore.includes( id ) );
+			if ( extraUsers.length ) {
+				wp( 'cli-multisite', `user delete ${ extraUsers.join( ' ' ) } --network --yes` );
+			}
+		}
+	} );
+
+	test( 'multisite subsite: switches only to the main site (QA-003-2)', () => {
+		const c = cost( 'cli-multisite', '--url=http://sub.localhost:8094/' );
+		expect( c.home ).not.toBe( c.main );
+		expect( c.switch, 'guards the guard: a subsite does look up the main site' ).toBeGreaterThan( 0 );
+		expect( c.off, 'switch_blog to a site other than the main site and this one' ).toBe( 0 );
+	} );
+
 	test( 'fails on the kill-switch instance and skips everything else', () => {
 		const { code, out } = wpResult( 'cli-killswitch', 'vip-sso preflight --format=json' );
 		const r = report( out );
