@@ -31,20 +31,44 @@ class ConfigTest extends TestCase {
 		'VIP_SAML_IDP_METADATA_XML_PATH',
 	];
 
+	private string $log_file = '';
+	private $previous_log    = false;
+
+	protected function setUp(): void {
+		// Keep audit lines from in-process tests (an ignored typo, say) out
+		// of PHPUnit's output; tests that assert on them capture their own.
+		$this->log_file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$this->previous_log = ini_set( 'error_log', $this->log_file );
+	}
+
 	protected function tearDown(): void {
-		foreach ( $this->env_keys as $key ) {
+		ini_set( 'error_log', (string) $this->previous_log );
+		if ( $this->log_file && file_exists( $this->log_file ) ) {
+			unlink( $this->log_file );
+		}
+
+		$extra = [
+			'VIP_SAML_IDP_SLO_URL',
+			'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+			'VIP_SAML_REQUIRE_AES_GCM',
+			'VIP_SAML_SP_CERT',
+			'VIP_SAML_SP_KEY',
+			'VIP_SAML_SIGN_REQUESTS',
+			'VIP_SAML_WANT_ASSERTIONS_SIGNED',
+			'VIP_SAML_WANT_MESSAGES_SIGNED',
+			'WPVIP_SSO_WANT_ASSERTIONS_SIGNED',
+		];
+
+		foreach ( array_merge( $this->env_keys, $extra ) as $key ) {
 			putenv( $key );
 			unset( $_ENV[ $key ] );
-			foreach ( [ 'VIP_SAML_IDP_SLO_URL', 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', 'VIP_SAML_REQUIRE_AES_GCM', 'VIP_SAML_SP_CERT', 'VIP_SAML_SP_KEY' ] as $name ) {
-			putenv( $name );
-			unset( $_ENV[ $name ] );
 		}
-	}
 
 		$GLOBALS['__wp_options']      = [];
 		$GLOBALS['__wp_site_options'] = [];
 		$GLOBALS['__wp_is_multisite'] = false;
 		$GLOBALS['__wp_filters']      = [];
+		$GLOBALS['__vip_env']         = [];
 	}
 
 	/** A throwaway self-signed SP keypair, PEM bodies without armour. */
@@ -360,8 +384,379 @@ class ConfigTest extends TestCase {
 		$this->assertTrue( $security['wantAssertionsEncrypted'] );
 		$this->assertTrue( $security['logoutRequestSigned'] );
 		$this->assertTrue( $security['logoutResponseSigned'] );
-		putenv( 'VIP_SAML_SP_CERT' );
-		putenv( 'VIP_SAML_SP_KEY' );
+		$this->assertTrue( $security['authnRequestsSigned'] );
+		$this->assertTrue( $security['wantAssertionsSigned'] );
+		$this->assertFalse( $security['wantMessagesSigned'] );
+
+		// Every keypair-site override still applies.
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' );
+		putenv( 'VIP_SAML_SIGN_REQUESTS=false' );
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		putenv( 'VIP_SAML_WANT_MESSAGES_SIGNED=true' );
+
+		$this->assertSame(
+			[
+				'authnRequestsSigned'     => false,
+				'logoutRequestSigned'     => false,
+				'logoutResponseSigned'    => false,
+				'wantAssertionsSigned'    => false,
+				'wantMessagesSigned'      => true,
+				'wantAssertionsEncrypted' => false,
+			],
+			finalize( [] )['security']
+		);
+	}
+
+	/**
+	 * The signature policy every install gets without an SP keypair: only
+	 * the two IdP-signature requirements, never a key that needs our own
+	 * private key.
+	 */
+	private function assert_keypairless_default( array $config ): void {
+		$this->assertSame(
+			[ 'wantAssertionsSigned' => true, 'wantMessagesSigned' => false ],
+			$config['security']
+		);
+	}
+
+	public function test_assertions_must_be_signed_without_an_sp_keypair_env_idp(): void {
+		$this->configure_idp_env();
+
+		$this->assert_keypairless_default( finalize( [] ) );
+	}
+
+	public function test_assertions_must_be_signed_without_an_sp_keypair_settings_screen_idp(): void {
+		$this->assert_keypairless_default( finalize( $this->ui_config() ) );
+	}
+
+	public function test_assertions_must_be_signed_without_an_sp_keypair_config_source_idp(): void {
+		// The VIP Dashboard module contributes its IdP through this filter.
+		$idp = [
+			'VIP_SAML_IDP_ENTITY_ID' => 'https://dash-idp.example.org/metadata',
+			'VIP_SAML_IDP_SSO_URL'   => 'https://dash-idp.example.org/sso',
+			'VIP_SAML_IDP_CERT'      => 'MIICdashcert',
+		];
+		add_filter( 'vip_simple_saml_config_source', function ( $value, $name ) use ( $idp ) {
+			return $idp[ $name ] ?? $value;
+		}, 10, 2 );
+
+		$config = finalize( [] );
+
+		$this->assertSame( 'https://dash-idp.example.org/metadata', $config['idp']['entityId'] );
+		$this->assert_keypairless_default( $config );
+	}
+
+	public function test_the_settings_filter_runs_after_harden_and_has_the_last_word(): void {
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['security']['wantAssertionsSigned'] = false;
+			return $config;
+		} );
+
+		$this->assertFalse( finalize( $this->ui_config() )['security']['wantAssertionsSigned'] );
+	}
+
+	public function test_an_incoming_security_key_wins_over_the_defaults(): void {
+		$ui                                         = $this->ui_config();
+		$ui['security']['wantAssertionsSigned']     = false;
+		$ui['security']['requestedAuthnContext']    = false;
+
+		$security = finalize( $ui )['security'];
+
+		$this->assertFalse( $security['wantAssertionsSigned'] );
+		$this->assertFalse( $security['requestedAuthnContext'] );
+		$this->assertFalse( $security['wantMessagesSigned'], 'defaults fill the keys the incoming array leaves out' );
+	}
+
+	/**
+	 * @dataProvider explicit_false_values
+	 */
+	public function test_only_an_explicit_false_turns_assertion_signing_off( string $value ): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=' . $value );
+
+		$this->assertFalse( finalize( [] )['security']['wantAssertionsSigned'] );
+	}
+
+	public static function explicit_false_values(): array {
+		return [
+			'0'           => [ '0' ],
+			'false'       => [ 'false' ],
+			'no'          => [ 'no' ],
+			'off'         => [ 'off' ],
+			'upper FALSE' => [ 'FALSE' ],
+			'mixed Off'   => [ ' Off ' ],
+		];
+	}
+
+	/**
+	 * @dataProvider values_that_keep_signing_on
+	 */
+	public function test_any_other_value_keeps_assertion_signing_on( string $value ): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=' . $value );
+
+		$this->assertTrue( finalize( [] )['security']['wantAssertionsSigned'] );
+	}
+
+	public static function values_that_keep_signing_on(): array {
+		return [
+			'typo flase' => [ 'flase' ],
+			'nope'       => [ 'nope' ],
+			'disabled'   => [ 'disabled' ],
+			'empty'      => [ '' ],
+			'true'       => [ 'true' ],
+			'1'          => [ '1' ],
+		];
+	}
+
+	public function test_assertion_signing_turns_off_from_the_wpvip_sso_dashboard_variable(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__vip_env']['WPVIP_SSO_WANT_ASSERTIONS_SIGNED'] = 'false';
+
+		$this->assertFalse( finalize( [] )['security']['wantAssertionsSigned'] );
+	}
+
+	public function test_assertion_signing_turns_off_from_the_wpvip_sso_process_variable(): void {
+		$this->configure_idp_env();
+		putenv( 'WPVIP_SSO_WANT_ASSERTIONS_SIGNED=off' );
+
+		$this->assertFalse( finalize( [] )['security']['wantAssertionsSigned'] );
+	}
+
+	public function test_a_typo_in_the_dashboard_variable_does_not_turn_signing_off(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__vip_env']['WPVIP_SSO_WANT_ASSERTIONS_SIGNED'] = 'flase';
+
+		$this->assertTrue( finalize( [] )['security']['wantAssertionsSigned'] );
+	}
+
+	public function test_want_messages_signed_is_honored_without_an_sp_keypair(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_MESSAGES_SIGNED=true' );
+
+		$security = finalize( [] )['security'];
+
+		$this->assertTrue( $security['wantMessagesSigned'] );
+		$this->assertTrue( $security['wantAssertionsSigned'] );
+		$this->assertArrayNotHasKey( 'authnRequestsSigned', $security );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_assertion_signing_turns_off_from_the_constant(): void {
+		$this->configure_idp_env();
+		define( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', false );
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
+
+		$this->assertFalse( finalize( [] )['security']['wantAssertionsSigned'], 'the constant outranks server env' );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_assertion_signing_turns_off_from_vip_sso_config(): void {
+		$this->configure_idp_env();
+		define( 'VIP_SSO_CONFIG', [ 'want_assertions_signed' => false ] );
+		define( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', true );
+
+		$this->assertFalse( finalize( [] )['security']['wantAssertionsSigned'], 'VIP_SSO_CONFIG outranks the constant' );
+	}
+
+	/**
+	 * Separate process: the once-per-request guard is a static.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_unrecognized_value_is_logged_once_per_request_by_name_only(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=nope-secretish' );
+
+		$log      = tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $log );
+		try {
+			$first  = finalize( [] );
+			$second = finalize( $this->ui_config() );
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+		$lines = file( $log, FILE_IGNORE_NEW_LINES ) ?: [];
+		unlink( $log );
+
+		$this->assertTrue( $first['security']['wantAssertionsSigned'] );
+		$this->assertTrue( $second['security']['wantAssertionsSigned'] );
+
+		$ignored = array_values( array_filter( $lines, fn( $l ) => false !== strpos( $l, '"config_value_ignored"' ) ) );
+		$this->assertCount( 1, $ignored, 'one line per request, however many times the config is built' );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"config_value_ignored","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}', $ignored[0] );
+		$this->assertStringNotContainsString( 'secretish', implode( "\n", $lines ), 'the value itself is never logged' );
+	}
+
+	/**
+	 * Audit lines finalize() writes while $build runs, one string per line.
+	 */
+	private static function audit_lines( callable $build ): array {
+		$log      = tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $log );
+		try {
+			$build();
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+		$lines = file( $log, FILE_IGNORE_NEW_LINES ) ?: [];
+		unlink( $log );
+
+		return $lines;
+	}
+
+	private static function lines_for( array $lines, string $event ): array {
+		return array_values( array_filter( $lines, fn( $l ) => false !== strpos( $l, '"' . $event . '"' ) ) );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_default_and_an_explicit_true_log_nothing(): void {
+		$this->configure_idp_env();
+
+		$lines = self::audit_lines( function () {
+			finalize( [] );
+			putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=TRUE' );
+			finalize( [] );
+		} );
+
+		$this->assertSame( [], $lines );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_turning_signing_off_is_logged_once_per_request_by_name_only(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=off' );
+
+		$configs = [];
+		$lines   = self::audit_lines( function () use ( &$configs ) {
+			$configs[] = finalize( [] );
+			$configs[] = finalize( $this->ui_config() );
+		} );
+
+		$this->assertFalse( $configs[0]['security']['wantAssertionsSigned'] );
+		$this->assertFalse( $configs[1]['security']['wantAssertionsSigned'] );
+
+		$disabled = self::lines_for( $lines, 'assertion_signing_disabled' );
+		$this->assertCount( 1, $disabled, 'one line per request, however many times the config is built' );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}', $disabled[0] );
+		$this->assertSame( [], self::lines_for( $lines, 'config_value_ignored' ), 'a recognized false is not an ignored value' );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_no_disabled_line_when_an_incoming_security_key_keeps_signing_on(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$ui                                     = $this->ui_config();
+		$ui['security']['wantAssertionsSigned'] = true;
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( $ui, &$config ) {
+			$config = finalize( $ui );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [], self::lines_for( $lines, 'assertion_signing_disabled' ), 'nothing was turned off' );
+	}
+
+	/**
+	 * Non-string values, as PHP config (a constant, VIP_SSO_CONFIG, or a
+	 * registered config source) can deliver them. Integer and float zero are
+	 * explicit falses; everything else unexpected keeps signing on.
+	 *
+	 * @dataProvider non_string_values
+	 */
+	public function test_non_string_override_values( $value, bool $expected ): void {
+		$this->configure_idp_env();
+		add_filter( 'vip_simple_saml_config_source', function ( $sourced, $name ) use ( $value ) {
+			return 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? $value : $sourced;
+		}, 10, 2 );
+
+		$this->assertSame( $expected, finalize( [] )['security']['wantAssertionsSigned'] );
+	}
+
+	public static function non_string_values(): array {
+		return [
+			'int 0'          => [ 0, false ],
+			'float 0.0'      => [ 0.0, false ],
+			'bool false'     => [ false, false ],
+			'int 1'          => [ 1, true ],
+			'int 2'          => [ 2, true ],
+			'float 1.5'      => [ 1.5, true ],
+			'bool true'      => [ true, true ],
+			'null (not set)' => [ null, true ],
+			'empty array'    => [ [], true ],
+			'array [false]'  => [ [ false ], true ],
+			'array [x]'      => [ [ 'x' ], true ],
+			'object'         => [ (object) [ 'want' => false ], true ],
+		];
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_array_in_vip_sso_config_keeps_signing_on_and_is_logged(): void {
+		$this->configure_idp_env();
+		define( 'VIP_SSO_CONFIG', [ 'want_assertions_signed' => [ 'x' ] ] );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = finalize( [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertCount( 1, self::lines_for( $lines, 'config_value_ignored' ) );
+		$this->assertSame( [], self::lines_for( $lines, 'assertion_signing_disabled' ) );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_int_zero_in_vip_sso_config_turns_signing_off(): void {
+		$this->configure_idp_env();
+		define( 'VIP_SSO_CONFIG', [ 'want_assertions_signed' => 0 ] );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = finalize( [] );
+		} );
+
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
+		$this->assertCount( 1, self::lines_for( $lines, 'assertion_signing_disabled' ) );
+		$this->assertSame( [], self::lines_for( $lines, 'config_value_ignored' ) );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_boolean_true_in_vip_sso_config_keeps_signing_on_silently(): void {
+		$this->configure_idp_env();
+		define( 'VIP_SSO_CONFIG', [ 'want_assertions_signed' => true ] );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = finalize( [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [], $lines );
 	}
 }

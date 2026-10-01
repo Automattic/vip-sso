@@ -11,7 +11,7 @@ Configuring the **identity provider (IdP)** connects a site that uses VIP SSO to
 ## Limitations
 
 - Each environment has its own settings. Configuring SSO on the develop environment does not configure it on the production environment.
-- The identity provider must sign its responses. The site rejects a response in which neither the response nor the assertion is signed.
+- The identity provider must sign the assertion. The site rejects a response in which only the response, or nothing, is signed. Read more in [Signature policy options](certificates.md#signature-policy-options).
 - The site supports the HTTP-POST binding for sign-in responses and the HTTP-Redirect binding for sign-in requests and single logout. Single logout requests from the identity provider can also use the SOAP binding.
 - A single logout request sent over the SOAP binding must be signed on the `LogoutRequest` element itself, with one signature that is a direct child of that element and references its `ID`. A signature on the SOAP envelope, or only on an embedded assertion, is refused. Keycloak, for example, signs SOAP single logout requests this way.
 - A single logout request sent over the SOAP binding must carry a plain NameID. A SOAP request with an encrypted NameID, or any other encrypted content, is refused. To encrypt the NameID in single logout requests, use the HTTP-Redirect binding, which accepts encrypted NameIDs when the site has an [SP certificate and key](certificates.md#add-an-sp-certificate-and-key).

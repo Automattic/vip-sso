@@ -222,7 +222,17 @@ function finalize( $config ) {
 
 /**
  * Post-process any config (UI-built or env-built) with VIP requirements:
- * strict mode, no debug, env overrides for SP identity, SP cert pair.
+ * strict mode, no debug, env overrides for SP identity, SP cert pair, and
+ * the signature policy.
+ *
+ * The two signature requirements only check the IdP's signature with the
+ * IdP certificate, so they apply with or without an SP keypair. Signing our
+ * own requests (needs the SP private key) and requiring encrypted
+ * assertions (needs it to decrypt) stay behind the keypair.
+ *
+ * An explicit `security` key already in the incoming config wins over these
+ * defaults. `vip_simple_saml_settings` runs after this function (see
+ * finalize()), so it always has the last word.
  *
  * @param array $config php-saml settings array.
  * @return array
@@ -246,24 +256,104 @@ function harden( array $config ) {
 	$sp_cert = normalize_pem( env( 'VIP_SAML_SP_CERT' ) );
 	$sp_key  = normalize_pem( env( 'VIP_SAML_SP_KEY' ) );
 
+	$want_signed = want_assertions_signed();
+
+	$security = [
+		'wantAssertionsSigned' => $want_signed,
+		'wantMessagesSigned'   => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
+	];
+
 	if ( $sp_cert && $sp_key ) {
 		$config['sp']['x509cert']   = $sp_cert;
 		$config['sp']['privateKey'] = $sp_key;
 
-		$config['security'] = array_merge(
+		$security = array_merge(
 			[
-				'authnRequestsSigned'     => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
-				'logoutRequestSigned'     => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
-				'logoutResponseSigned'    => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
-				'wantAssertionsSigned'    => env_bool( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', true ),
-				'wantMessagesSigned'      => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
-				'wantAssertionsEncrypted' => env_bool( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', false ),
+				'authnRequestsSigned'  => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
+				'logoutRequestSigned'  => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
+				'logoutResponseSigned' => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
 			],
-			$config['security'] ?? []
+			$security,
+			[
+				'wantAssertionsEncrypted' => env_bool( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', false ),
+			]
 		);
 	}
 
+	$config['security'] = array_merge( $security, $config['security'] ?? [] );
+
+	// An override that turns the requirement off is a security downgrade, so
+	// leave a trace of it. Only when the override is what turned it off: an
+	// incoming `security` key that turns it back on wins, and then nothing
+	// was downgraded.
+	if ( ! $want_signed && empty( $config['security']['wantAssertionsSigned'] ) ) {
+		log_once( 'assertion_signing_disabled', 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
+	}
+
 	return $config;
+}
+
+/**
+ * Whether php-saml must require the IdP to sign the assertion itself.
+ *
+ * On by default for every install. Unlike env_bool(), only an explicit
+ * false value turns it off: `0`, `false`, `no`, `off` (case-insensitive) or
+ * boolean false. A typo such as `flase` must not quietly downgrade a
+ * security requirement, so any other value keeps it on and is reported once
+ * per request as `config_value_ignored` (the setting name only, never the
+ * value). An empty value counts as not set, the same rule env() applies to
+ * VIP_SSO_CONFIG and Dashboard variables. When an explicit false does turn
+ * it off, harden() reports `assertion_signing_disabled` once per request.
+ *
+ * @return bool
+ */
+function want_assertions_signed() {
+	$name  = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
+	$value = env( $name );
+
+	if ( null === $value || '' === $value || true === $value ) {
+		return true;
+	}
+
+	if ( false === $value ) {
+		return false;
+	}
+
+	$normalized = is_scalar( $value ) ? strtolower( trim( (string) $value ) ) : null;
+
+	if ( in_array( $normalized, [ '0', 'false', 'no', 'off' ], true ) ) {
+		return false;
+	}
+
+	if ( ! in_array( $normalized, [ '1', 'true', 'yes', 'on' ], true ) ) {
+		log_once( 'config_value_ignored', $name );
+	}
+
+	return true;
+}
+
+/**
+ * Write a config audit line at most once per request (per PHP process) for
+ * each event and setting: `config_value_ignored` when a configured value
+ * was not understood and the secure default applies, and
+ * `assertion_signing_disabled` when an override turned the requirement off.
+ * `wpsimplesaml_config` can run several times in one request (upstream,
+ * telemetry, the status ability), so without the guard one setting would
+ * write several identical lines.
+ *
+ * @param string $event Audit event name.
+ * @param string $name  Setting name. Never pass the value: it may be a secret.
+ */
+function log_once( $event, $name ) {
+	static $logged = [];
+
+	if ( isset( $logged[ $event ][ $name ] ) ) {
+		return;
+	}
+
+	$logged[ $event ][ $name ] = true;
+
+	\WPVIP\SSO\Security\log_event( $event, [ 'name' => $name ] );
 }
 
 /**

@@ -149,7 +149,9 @@ kc_api -X PUT "$KC/admin/realms/$REALM/clients/$SIGNED_CLIENT_UUID" --data-binar
 # mu-plugins, so this fragment does the same. Then a local VIP environment
 # (WP_ENVIRONMENT_TYPE derives from it; forced 2FA stays off until the
 # local-testing filter says otherwise) without Jetpack, which FedRAMP sites
-# skip by default too.
+# skip by default too. VIP_SSO_E2E marks this stack: fixtures that act on
+# request headers do nothing without it, so reusing a fixture on a dev-env
+# or demo site (also VIP_GO_APP_ENVIRONMENT=local) cannot open them up.
 VIP_CONFIG="
 if ( file_exists( '/var/www/html/wp-content/mu-plugins/000-pre-vip-config/requires.php' ) ) {
 	require_once '/var/www/html/wp-content/mu-plugins/000-pre-vip-config/requires.php';
@@ -157,6 +159,7 @@ if ( file_exists( '/var/www/html/wp-content/mu-plugins/000-pre-vip-config/requir
 define( 'VIP_GO_APP_ENVIRONMENT', 'local' );
 define( 'VIP_GO_ENV', 'local' );
 define( 'VIP_JETPACK_SKIP_LOAD', true );
+define( 'VIP_SSO_E2E', true );
 "
 
 # Shared config fragment every instance needing IdP settings includes.
