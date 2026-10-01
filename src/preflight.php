@@ -940,13 +940,26 @@ function check_signature_policy( $settings, array $config = [] ) {
 
 /**
  * Where the effective wantAssertionsSigned comes from. Config\harden() sets
- * it, from VIP_SAML_WANT_ASSERTIONS_SIGNED or its default of true; when the
- * built config carries no value, php-saml's own default (false) applies. A
- * value that disagrees with the environment variable, or a false with no
- * environment variable, can only come from a vip_simple_saml_settings
- * filter, since that runs after harden(). A variable whose value harden()
- * does not understand keeps the requirement on and is labeled
- * "<variable> (ignored value)".
+ * it, from VIP_SAML_WANT_ASSERTIONS_SIGNED or its default of true; code can
+ * change it afterward. Checked in this order:
+ *
+ *   1. No value in the built config: "php-saml default" (php-saml's own
+ *      default, false, applies).
+ *   2. Config\signing_overridden_by() names the layer inside
+ *      Config\finalize() that left the value different from what the
+ *      environment setting decided: "code (wpsimplesaml_config filter)" for
+ *      a `security` key in the incoming config (a filter that runs before
+ *      finalize()), or "code (vip_simple_saml_settings filter)".
+ *   3. Otherwise a value that disagrees with the environment setting, or a
+ *      false with no environment setting, came from code that finalize()
+ *      did not see (a wpsimplesaml_config filter after priority 20, or a
+ *      call without finalize() having run): "code (filter)". A variable
+ *      whose value harden() does not understand keeps the requirement on
+ *      and is labeled "<variable> (ignored value)"; one that agrees is
+ *      labeled by env_source(); no variable and a true value is "default".
+ *
+ * Read only: preflight's build_config() has already run finalize(), so the
+ * accessor holds that build's layer, and no audit line is written here.
  *
  * @param array $config    Built config.
  * @param bool  $effective Effective wantAssertionsSigned.
@@ -957,10 +970,16 @@ function want_assertions_signed_source( array $config, $effective ) {
 		return 'php-saml default';
 	}
 
+	$layer = \WPVIP\SSO\Config\signing_overridden_by();
+
+	if ( null !== $layer ) {
+		return 'code (' . $layer . ' filter)';
+	}
+
 	$env_source = env_source( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
 
 	if ( null === $env_source ) {
-		return $effective ? 'default' : 'vip_simple_saml_settings filter';
+		return $effective ? 'default' : 'code (filter)';
 	}
 
 	// Read the variable with harden()'s own parse: only an explicit false
@@ -969,7 +988,7 @@ function want_assertions_signed_source( array $config, $effective ) {
 	$parsed = parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
 
 	if ( ( false !== $parsed ) !== (bool) $effective ) {
-		return 'vip_simple_saml_settings filter';
+		return 'code (filter)';
 	}
 
 	return null === $parsed ? $env_source . ' (ignored value)' : $env_source;

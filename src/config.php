@@ -202,6 +202,10 @@ function idp_slo_url_setting() {
  * @return array|\WP_Error
  */
 function finalize( $config ) {
+	// Request-scoped: every build starts clean, so a long-running WP-CLI
+	// process or a switch_to_blog() build reads only the latest build.
+	set_signing_override( null );
+
 	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
 		return [];
 	}
@@ -217,7 +221,97 @@ function finalize( $config ) {
 		$config = $env_config;
 	}
 
-	return apply_filters( 'vip_simple_saml_settings', harden( $config ) );
+	// What VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default) decided, read
+	// with the side-effect-free parse so this adds no audit line of its own.
+	$decided  = false !== parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
+	$incoming = isset( $config['security'] ) && is_array( $config['security'] )
+		&& array_key_exists( 'wantAssertionsSigned', $config['security'] );
+
+	$hardened        = harden( $config );
+	$hardened_signed = ! empty( $hardened['security']['wantAssertionsSigned'] );
+	$layer           = null;
+
+	// (a) A `security` key in the incoming config (a wpsimplesaml_config
+	// filter below priority 20) wins over harden()'s default.
+	if ( $incoming && $hardened_signed !== $decided ) {
+		$layer = 'wpsimplesaml_config';
+
+		if ( $decided ) {
+			log_once( 'assertion_signing_disabled', 'wpsimplesaml_config' );
+		}
+	}
+
+	$final        = apply_filters( 'vip_simple_saml_settings', $hardened );
+	$final_signed = $hardened_signed;
+
+	// (b) vip_simple_saml_settings has the last word. A non-array return is
+	// left to today's behavior: no comparison.
+	if ( is_array( $final ) ) {
+		$final_signed = ! empty( $final['security']['wantAssertionsSigned'] );
+
+		if ( $final_signed !== $hardened_signed ) {
+			$layer = 'vip_simple_saml_settings';
+
+			if ( $hardened_signed ) {
+				log_once( 'assertion_signing_disabled', 'vip_simple_saml_settings' );
+			}
+		}
+	}
+
+	// (c) Code that ends where the environment setting started overrode
+	// nothing, so there is nothing to name. Any audit line already written
+	// stays: the downgrade happened, even if a later layer undid it.
+	if ( $final_signed === $decided ) {
+		$layer = null;
+	}
+
+	set_signing_override( $layer );
+
+	return $final;
+}
+
+/**
+ * Which code layer, in the latest finalize() run, left wantAssertionsSigned
+ * different from what VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default)
+ * decided: `wpsimplesaml_config` (a `security` key in the incoming config,
+ * from a filter that runs before finalize()), `vip_simple_saml_settings`,
+ * or null when no layer inside finalize() changed it. Read by
+ * `wp vip-sso preflight` to name the filter in signature_policy.
+ *
+ * @return string|null
+ */
+function signing_overridden_by(): ?string {
+	return signing_override_holder();
+}
+
+/**
+ * Set the value signing_overridden_by() returns. finalize() resets it on
+ * every run; tests use it to seed or clear the value.
+ *
+ * @param string|null $layer `wpsimplesaml_config`, `vip_simple_saml_settings`
+ *                           or null.
+ */
+function set_signing_override( ?string $layer ): void {
+	signing_override_holder( true, $layer );
+}
+
+/**
+ * Request-scoped storage behind signing_overridden_by() and
+ * set_signing_override(), kept in one static so it never leaks into
+ * $GLOBALS.
+ *
+ * @param bool        $write Whether to store $layer.
+ * @param string|null $layer Value to store when $write is true.
+ * @return string|null The stored value.
+ */
+function signing_override_holder( bool $write = false, ?string $layer = null ): ?string {
+	static $value = null;
+
+	if ( $write ) {
+		$value = $layer;
+	}
+
+	return $value;
 }
 
 /**

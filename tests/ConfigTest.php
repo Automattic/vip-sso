@@ -3,6 +3,8 @@
 use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Config\finalize;
+use function WPVIP\SSO\Config\set_signing_override;
+use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\idp_metadata;
 use function WPVIP\SSO\Config\idp_metadata_xml;
 use function WPVIP\SSO\Config\idp_from_env;
@@ -758,5 +760,260 @@ class ConfigTest extends TestCase {
 
 		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
 		$this->assertSame( [], $lines );
+	}
+
+	// --- SEC-I2: code layers that turn signing off -----------------------
+
+	/**
+	 * The chain a sign-in builds: a settings-screen config from upstream's
+	 * builder at 10, optionally carrying a `security.wantAssertionsSigned`
+	 * (as a filter below priority 20 would leave it), then finalize() at 20.
+	 * The key goes on a full config: a filter that returned only `security`
+	 * would make the config non-empty, skip the env build, and leave php-saml
+	 * an unusable config.
+	 *
+	 * @param bool|null $incoming Incoming value, or null for no key.
+	 */
+	private function chain( ?bool $incoming ): void {
+		$ui = $this->ui_config();
+
+		if ( null !== $incoming ) {
+			$ui['security']['wantAssertionsSigned'] = $incoming;
+		}
+
+		add_filter( 'wpsimplesaml_config', fn() => $ui, 10 );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+	}
+
+	private function settings_filter( bool $value ): void {
+		add_filter( 'vip_simple_saml_settings', function ( $config ) use ( $value ) {
+			$config['security']['wantAssertionsSigned'] = $value;
+			return $config;
+		} );
+	}
+
+	/**
+	 * Expected Output 1: a wpsimplesaml_config filter before finalize() turns
+	 * signing off. Behavior is unchanged; one line per request names it.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_incoming_security_key_that_turns_signing_off_is_logged_once_by_filter_name(): void {
+		$this->chain( false );
+
+		$configs = [];
+		$lines   = self::audit_lines( function () use ( &$configs ) {
+			$configs[] = apply_filters( 'wpsimplesaml_config', [] );
+			$configs[] = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $configs[0]['security']['wantAssertionsSigned'], 'the incoming key still wins' );
+		$this->assertFalse( $configs[1]['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config"}' ], array_map( [ self::class, 'payload' ], $lines ), 'one line per request, layer name only' );
+		$this->assertSame( 'wpsimplesaml_config', signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 2: vip_simple_saml_settings turns signing off.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_settings_filter_that_turns_signing_off_is_logged_by_filter_name(): void {
+		$this->chain( null );
+		$this->settings_filter( false );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+			apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_settings"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertSame( 'vip_simple_saml_settings', signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 3: the environment setting alone, as today. No filter
+	 * is named.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_environment_setting_alone_names_only_the_setting(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( null );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 3 again, with the setting off and an incoming key that
+	 * also says false: the setting turned it off, not the filter.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_incoming_false_that_agrees_with_the_setting_names_only_the_setting(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( false );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 4: the setting is off but an incoming key turns it back
+	 * on. Nothing was downgraded, so no line; the layer is still named.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_incoming_true_over_an_off_setting_logs_nothing(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( true );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [], self::lines_for( $lines, 'assertion_signing_disabled' ) );
+		$this->assertSame( 'wpsimplesaml_config', signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 8 (accessor half): the setting is off and
+	 * vip_simple_saml_settings turns it back on. The filter writes no line.
+	 * harden()'s own line for the setting is unchanged from today: harden()
+	 * runs before the filter, and the setting did turn signing off.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_settings_filter_that_turns_signing_back_on_logs_nothing(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( null );
+		$this->settings_filter( true );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], self::lines_for( $lines, 'assertion_signing_disabled' ) ), 'only harden()\'s existing line; none names the filter' );
+		$this->assertSame( 'vip_simple_saml_settings', signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 5: the incoming config turns it off and the settings
+	 * filter turns it back on. The downgrade happened and is recorded; the
+	 * re-enable writes nothing, and with the final value back at the
+	 * default no layer is named.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_downgrade_undone_later_is_still_logged_but_names_no_layer(): void {
+		$this->chain( false );
+		$this->settings_filter( true );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * No code touching the key: no line, no layer.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_no_code_override_names_no_layer_and_logs_nothing(): void {
+		$this->chain( true );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [], $lines, 'an incoming true that agrees with the default is no override' );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * A settings filter that returns something other than an array is left
+	 * to today's behavior: no comparison, no line, no new error.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_non_array_from_the_settings_filter_is_not_compared(): void {
+		$this->chain( null );
+		add_filter( 'vip_simple_saml_settings', fn() => 'not an array' );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertSame( 'not an array', $config );
+		$this->assertSame( [], $lines );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * finalize() resets the accessor before any early return, so a stale
+	 * value from an earlier build never survives a kill-switched or empty
+	 * build.
+	 *
+	 * @dataProvider provide_early_returns
+	 */
+	public function test_finalize_resets_the_accessor_before_its_early_returns( string $case ): void {
+		if ( 'kill switch' === $case ) {
+			putenv( 'VIP_SAML_KILL_SWITCH=1' );
+		}
+
+		set_signing_override( 'wpsimplesaml_config' );
+		finalize( 'kill switch' === $case ? $this->ui_config() : [] );
+
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	public static function provide_early_returns(): array {
+		return [
+			'kill switch'        => [ 'kill switch' ],
+			'nothing configured' => [ 'nothing configured' ],
+		];
+	}
+
+	public function test_the_accessor_round_trips(): void {
+		set_signing_override( 'vip_simple_saml_settings' );
+		$this->assertSame( 'vip_simple_saml_settings', signing_overridden_by() );
+
+		set_signing_override( null );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/** An audit line from the error log, with the log's timestamp prefix removed. */
+	private static function payload( string $line ): string {
+		$at = strpos( $line, 'vip-sso audit ' );
+
+		return false === $at ? $line : substr( $line, $at );
 	}
 }
