@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+**New command: `wp vip-sso preflight` (`src/preflight.php`, `src/class-cli.php`)**
+
+- Grades a site's SSO readiness check by check, each `pass`, `warn`, `fail`, or `skip`, as a table or as JSON (`--format=json`), and exits 1 when any check fails so a deploy pipeline can gate on it. Fourteen checks: kill switch, config build and php-saml validation, config sources, IdP signing certificates (parse and expiry, every rotation certificate, `--expiry-warn-days`, default 30), IdP endpoints, SP endpoints (the ACS URL is the one the plugin serves), SP keypair, signature policy, role map, forced SSO against VIP Support access, VIP Support access, the platform 2FA exemption, VIP Dashboard sync freshness, and the back-channel logout index.
+- Catches failure modes the config pipeline tolerates silently: an SP certificate without its key (or the reverse), a `VIP_SSO_CONFIG` that is not an array, a role map naming a role that does not exist, a group or default role that grants `manage_options` or Super Admin, another callback on `wpcom_vip_use_custom_sso` that can restore the site-wide 2FA exemption, and legacy `VIP_SAML_*` server environment variables on a VIP environment.
+- Read-only by construction and by test: no option, transient, user meta, or cron write, and no HTTP request. It never prints a key, token, certificate body, or other secret value; certificate subject, issuer, serial, and dates are reported. Cost does not grow with users or sites (roles judged by name, the NameID index by its status option, no `switch_to_blog`). The signature check reads the effective `wantAssertionsSigned` from php-saml's validated settings, so it follows whatever default the config pipeline applies.
+- The checks live in `WPVIP\SSO\Preflight\run()`, free of WP-CLI, so an ability can reuse them later.
+
+**Docs:** new `docs/guides/roll-out.md`, a customer-agnostic rollout runbook (who does what, configuration with `WPVIP_SSO_*` environment variables, metadata exchange, reading every preflight check, a test plan, a kill switch drill, forcing SSO, a production cutover checklist, rollback, and moving from another SAML plugin including WP Simple SAML used directly). `docs/guides/wp-cli.md` documents `preflight` (options, every check, exit status, JSON fields, example).
+
+**Tests:** `tests/PreflightTest.php` (63 tests: every check's pass and warn or fail path, secret hygiene over every secret-typed key in `integration.json`, and the no-write guarantee across six site shapes). `tests/bootstrap.php` gains `delete_option`, `set_transient`, `wp_remote_get`, `wp_remote_request`, and `get_role` shims, and every write or outbound shim now records its call. `tests/e2e/specs/cli-and-abilities.spec.js` runs preflight on the default, kill-switch, and UI-config instances, checks that options and cron events are unchanged by a run, and holds it to 20 queries and 2 seconds.
+
 ## 0.4.2 - 2026-09-28
 
 A security release. It closes xmlseclibs 3.1's RSA-1.5 decryption oracle on encrypted assertions, and the related oracles two independent adversarial reviews found around it, and adds an opt-in AES-GCM requirement. **Sites that accept encrypted assertions, or that run cross-site delegation, should update.**

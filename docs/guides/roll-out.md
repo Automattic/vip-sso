@@ -1,0 +1,195 @@
+# Roll out VIP SSO
+
+This runbook takes a site from installing **VIP SSO** to requiring single sign-on (SSO) for every sign-in, without locking anyone out. It puts the other VIP SSO guides in order, adds a test plan and a kill switch drill, and uses `wp vip-sso preflight` to check the configuration before each step that users notice. Follow it on a non-production environment first, then repeat the production steps.
+
+> **Prerequisites**
+> - The site runs PHP 8.2 or later and WordPress 6.9 or later.
+> - [VIP-CLI](https://docs.wpvip.com/vip-cli/) is installed and up to date, and the user can run WP-CLI commands on the site's environments.
+> - The people listed in the next section are available for the steps they own.
+
+## Limitations
+
+- Each environment has its own configuration and needs its own application in the identity provider (IdP). Configuring the develop environment does not configure production.
+- VIP SSO matches a returning user to a WordPress account by email address. An account whose email address differs from the address the identity provider sends is not matched, and a new account is created at the first SSO sign-in.
+- `wp vip-sso preflight` checks the site's configuration. It does not test a sign-in with the identity provider, so the [test plan](#test-sign-in) is still needed.
+
+## Who does what
+
+| Role | Responsibilities |
+|---|---|
+| Identity provider administrator (customer) | Creates a SAML application for each environment, assigns groups and test accounts, sends the identity provider metadata, and rotates its signing certificate. |
+| Developer (customer) | Installs the plugin in the site's wpcomvip GitHub repository, sets environment variables, runs the preflight and the test plan, and holds the recovery steps. |
+| WordPress VIP | Reviews the plan and the preflight results on request, and helps with recovery through VIP Support. |
+
+At least one person with an [Org admin role or an App admin role](https://docs.wpvip.com/manage-user-access/vip-dashboard/org-roles/) for the application must be available for every step from the kill switch drill onward. Turning on the kill switch from the VIP Dashboard requires one of those roles.
+
+For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` values `develop` and `production` are used in the VIP-CLI command examples below. Read more about [how to target environments in VIP-CLI commands](https://docs.wpvip.com/vip-cli/target-environments/).
+
+## Install the plugin
+
+1. Follow [Install VIP SSO](install.md) to add the plugin to the site's repository.
+2. Deploy to a non-production environment, such as develop. Do not deploy to production yet.
+3. Confirm that the plugin loaded:
+
+   ```
+   vip @example-app.develop -- wp vip-sso status
+   ```
+
+   Before configuration, `config_present` shows `no`. That is expected.
+
+If the site already signs in with another SAML plugin, read [Move from another SAML plugin](#move-from-another-saml-plugin) before deploying.
+
+## Configure the develop environment
+
+Settings that should not change by accident, and the secrets, belong in [VIP Dashboard environment variables](https://docs.wpvip.com/infrastructure/environments/manage-environment-variables/), under their `WPVIP_SSO_*` names. Environment variables apply without a code deployment and lock the matching fields on the settings screen. Read more in the [configuration reference](configuration-reference.md#set-values-from-vip-dashboard-environment-variables).
+
+1. Set the identity provider. Either paste its metadata on the settings screen, as described in [Configure the identity provider](configure-identity-provider.md#add-the-identity-provider-metadata), or set it in environment variables. Enter each value at the prompt:
+
+   ```
+   vip @example-app.develop config envvar set WPVIP_SSO_IDP_ENTITY_ID
+   vip @example-app.develop config envvar set WPVIP_SSO_IDP_SSO_URL
+   vip @example-app.develop config envvar set WPVIP_SSO_IDP_SLO_URL
+   vip @example-app.develop config envvar set WPVIP_SSO_IDP_CERT --from-file=idp-signing.crt
+   ```
+
+2. Set the role mapping and the default role, so that the first sign-ins get the intended roles. Read more about the format in [Map identity provider groups to roles](role-mapping.md).
+
+   ```
+   vip @example-app.develop config envvar set WPVIP_SSO_ROLE_MAP
+   vip @example-app.develop config envvar set WPVIP_SSO_DEFAULT_ROLE
+   ```
+
+3. Optional: to sign requests to the identity provider or to accept encrypted assertions, add an SP certificate and key. Set both or neither: one without the other is ignored. Read more in [Signing, encryption, and certificate rotation](certificates.md#add-an-sp-certificate-and-key).
+4. Leave **SSO Status** on **Display log-in link**, so that the WordPress login form keeps working while SSO is tested. Do not force SSO yet.
+
+## Exchange metadata
+
+1. Give the identity provider administrator the service provider (SP) values listed in [Configure the identity provider](configure-identity-provider.md#give-the-service-provider-details-to-the-identity-provider-administrator): the SP metadata URL, SP entity ID, assertion consumer service (ACS) URL, single logout URL, and NameID format.
+2. Ask for the email address, first name, last name, and group attributes in each sign-in response, and confirm their names. Set the **Group attribute** and **Profile attributes** fields if the names differ from the defaults.
+3. Ask the identity provider administrator to sign the assertion in each sign-in response, not only the response around it.
+4. Ask for the identity provider metadata XML, and use it in step 1 of the previous section if it was not used yet.
+
+## Run the preflight
+
+Run the preflight after every configuration change, and before each of the next steps:
+
+```
+vip @example-app.develop -- wp vip-sso preflight
+```
+
+The command ends with `Success: Ready:` when no check failed, or `Error: Not ready:` and exit status `1` when one did. Fix every `fail` before testing. Read every `warn`, and either fix it or record why it is acceptable for this site. To use the result in a script or a deploy pipeline, add `--format=json` and check the exit status. Read more about every check and the JSON format in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight).
+
+| Check | What to do on a warning or failure |
+|---|---|
+| `kill_switch` | Turn off the [kill switch](kill-switch.md#turn-off-the-kill-switch). No other check runs while it is on. |
+| `config` | Fix the reason in the message. `Invalid IdP XML metadata` means the pasted metadata is incomplete or is not valid XML. |
+| `config_sources` | If `VIP_SSO_CONFIG` is not an array, correct it in `vip-config/vip-config.php`. If a setting comes from a `VIP_SAML_*` server environment variable, set it as a `WPVIP_SSO_*` VIP Dashboard environment variable instead. |
+| `idp_certificate` | Ask the identity provider administrator for the current signing certificate. Before a certificate expires, follow [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate). If only a fingerprint is configured, configure the certificate itself. |
+| `idp_endpoints` | Use the `https://` sign-in URL from the identity provider metadata. Set the single logout URL so that signing out of WordPress also ends the identity provider session. |
+| `sp_endpoints` | Give the identity provider the ACS URL in `detail.expected_acs_url`. Clear any custom **SSO Base URL** that points somewhere else. |
+| `sp_keypair` | Set both `WPVIP_SSO_SP_CERT` and `WPVIP_SSO_SP_KEY` from the same key pair, or neither. Replace a certificate before it expires, and give the identity provider the new SP metadata. |
+| `signature_policy` | Ask the identity provider administrator to sign assertions. Read more in [Signature policy options](certificates.md#signature-policy-options). |
+| `role_map` | Correct each role named in `detail.missing_roles`. Confirm that every group in `detail.privileged_groups` should give administrator access, and that the default role is not an administrator role. |
+| `force_sso` | Before forcing SSO, decide whether [VIP Support access](force-sso.md#vip-support-access) stays on. With it off, VIP Support cannot sign in while SSO is forced. |
+| `vip_support` | Informational. Confirm that the value is the one the site decided on. |
+| `two_factor` | Find the code named in the message. It can give every session, including password sign-ins, an exemption from the platform's two-factor enforcement. Read more in [SSO and two-factor authentication](two-factor.md). |
+| `dashboard_sync` | Run `wp vip-sso sync` and read its error, if any. Read more in [VIP Dashboard sync](vip-dashboard-sync.md#check-the-sync). |
+| `name_id_index` | Wait for the background job to finish, or run `wp vip-sso index-name-ids`. Until it finishes, sign-outs started by the identity provider can take longer to find some accounts. |
+
+## Test sign-in
+
+Test with real identity provider accounts, in a private browser window for each account, on the non-production environment.
+
+1. **A non-administrator test account first.** Select **SSO Login** on the login screen and sign in at the identity provider. Confirm that the browser returns to the site signed in, that the account has the expected email address and name, and that it has the role its groups map to.
+2. **Role mapping.** Move the test account to another group in the identity provider, sign in again, and confirm that the role changed. Remove it from every mapped group and confirm that it gets the default role.
+3. **An administrator account.** Sign in with an account in a group mapped to an administrator role, and confirm the role. On a multisite network, confirm Super Admin only for the groups mapped to `superadmin`.
+4. **Sign out.** Select **Log Out** in WordPress. With a single logout URL configured, the identity provider session ends too: a new **SSO Login** asks for credentials again.
+5. **Single logout from the identity provider.** If the identity provider can end sessions from its admin console, end the test account's session there, and confirm that the WordPress session is ended as well.
+6. **The login form still works.** With **Display log-in link**, sign in with a local WordPress account. This is the account used for recovery later.
+
+If a step fails, read [Troubleshoot VIP SSO](troubleshooting.md).
+
+## Practice the kill switch
+
+Practice turning SSO off from outside WordPress before forcing it, so the recovery path is known to work and the person who runs it has done it once.
+
+1. Turn on the kill switch, as described in [Kill switch](kill-switch.md#turn-on-the-kill-switch):
+
+   ```
+   vip @example-app.develop config envvar set WPVIP_SSO_KILL_SWITCH
+   ```
+
+   Enter `true` at the prompt, and make the change available immediately.
+
+2. Run the preflight. `kill_switch` shows `fail`, every other check shows `skip`, and the command exits with status `1`.
+3. Open the login screen in a private browser window. The **SSO Login** button is gone, and a local account can sign in with its password.
+4. Set `WPVIP_SSO_KILL_SWITCH` to `false`, or remove it, and make the change available immediately.
+5. Run the preflight again and confirm `Success: Ready:`.
+
+Record how long the drill took and who ran it.
+
+## Force SSO
+
+1. Run the preflight and confirm that no check fails and that every warning is understood.
+2. Find integrations and scripts that sign in with application passwords or XML-RPC. Forced SSO closes both. Read more in [Force SSO](force-sso.md#what-forced-sso-closes).
+3. Confirm that a person who can turn on the kill switch is available.
+4. Force SSO from the settings screen, or set `WPVIP_SSO_FORCE` to `true`. Read more in [Force SSO](force-sso.md#enable-forced-sso).
+5. In a private browser window, open `/wp-admin/`. The browser goes to the identity provider. Sign in with the non-administrator test account, then with an administrator account.
+6. Run the preflight again.
+
+## Production cutover checklist
+
+Repeat the installation, configuration, metadata exchange, and test plan on production with production's own identity provider application. Before forcing SSO on production, confirm each item:
+
+- [ ] `wp vip-sso preflight` on production exits with status `0`, and every warning has a recorded decision.
+- [ ] The identity provider application for production uses production's SP entity ID and ACS URL, not those of a non-production environment.
+- [ ] `idp_certificate` and `sp_keypair` show more than 30 days to expiry, and someone owns the next rotation.
+- [ ] The groups in `role_map` `detail.privileged_groups` are exactly the groups that should administer the site.
+- [ ] The test plan passed on production with **Display log-in link**.
+- [ ] The kill switch drill was run, and a person who can turn on the kill switch is available during the cutover.
+- [ ] A local administrator account with a known password exists, and its owner is recorded. It is the account used after turning on the kill switch.
+- [ ] Integrations that use application passwords or XML-RPC have another way in, or are known to stop.
+- [ ] The VIP Support access decision is recorded.
+- [ ] Users know when the change happens and where to get help.
+
+Then follow [Force SSO](#force-sso) on production.
+
+## Roll back
+
+1. **Turn on the kill switch.** Set `WPVIP_SSO_KILL_SWITCH` to `true` and make the change available immediately. SSO stops at once, the login form returns, and no deployment is needed. Sign in with the local administrator account. Read more in [Kill switch](kill-switch.md).
+2. **Fix the cause and test again**, then turn off the kill switch. Most rollbacks end here.
+3. **Deactivate the plugin** only to remove VIP SSO from the site. Deactivate it, or remove it from the `client-mu-plugins/` directory, and deploy. Accounts that SSO created stay, with the role they had at their last sign-in and a random password. Send a password reset to any account that needs to sign in with a password:
+
+   ```
+   vip @example-app.production -- wp user reset-password exampleuser
+   ```
+
+   The settings stay in the database and are used again if the plugin is reactivated.
+
+## Move from another SAML plugin
+
+Before installing VIP SSO on a site that signs in with another SAML plugin, record from the current setup: the identity provider application in use, its SP entity ID and ACS URL, the attribute names it sends, and how roles are assigned today.
+
+- **Deploy the switch as one change.** Remove or deactivate the other SAML plugin in the same deployment that activates VIP SSO, on a non-production environment first. Two SAML plugins that both handle the login screen conflict.
+- **Update the identity provider application.** VIP SSO receives sign-in responses at `/sso/verify/`. Give the identity provider administrator the new ACS URL and single logout URL. To keep the existing SP entity ID, set `WPVIP_SSO_SP_ENTITY_ID` to it.
+- **Existing accounts are matched by email address.** Confirm that the identity provider sends the same email addresses that the WordPress accounts have.
+- **Roles follow the new mapping.** With role management on, roles are set again at every SSO sign-in. Set the role mapping before the first sign-in, or existing users can get the default role.
+- **Two-factor enforcement may change.** Read [SSO and two-factor authentication](two-factor.md): administrators who sign in with a password can be asked to set up a second factor.
+
+Then continue from [Configure the develop environment](#configure-the-develop-environment).
+
+### From the WP Simple SAML plugin
+
+VIP SSO bundles the WP Simple SAML plugin by Human Made (`humanmade/wp-simple-saml`) and configures it. A site that uses WP Simple SAML directly moves to VIP SSO like this:
+
+1. Remove WP Simple SAML from the repository, including its Composer requirement and any loader file in `client-mu-plugins/`, in the same change that adds VIP SSO. The two cannot run together: both define the same functions, and the site fails to load.
+2. Deploy to a non-production environment. VIP SSO reads the same **SSO Configuration** settings that WP Simple SAML saved, including the pasted identity provider metadata and **SSO Status**, so the existing configuration carries over.
+3. Review custom code that uses `wpsimplesaml_` filters or the `HumanMade\SimpleSaml` namespace. It keeps running, but VIP SSO sets several of the same values, such as roles, attributes, and the final SAML settings, so test that each customization still has its effect.
+4. The ACS URL and SP entity ID do not change, because the same code serves them. Run the preflight and confirm that `sp_endpoints` passes.
+5. Continue with the [test plan](#test-sign-in).
+
+## Next steps
+
+- [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate) before it expires. `wp vip-sso preflight` warns 30 days ahead.
+- Add `wp vip-sso preflight --format=json` to the deploy pipeline, and stop a deployment when it exits with status `1`.
+- Review the [audit log](audit-log.md) after the cutover for refused sign-ins.

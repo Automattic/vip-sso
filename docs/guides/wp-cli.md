@@ -1,6 +1,6 @@
 # VIP SSO WP-CLI commands
 
-VIP SSO adds the **`wp vip-sso`** WP-CLI command, with two subcommands: `status` reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, and `sync` refreshes the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot. Neither subcommand prints secrets.
+VIP SSO adds the **`wp vip-sso`** WP-CLI command. Its subcommands include `status`, which reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, `preflight`, which checks whether that configuration is ready for users, and `sync`, which refreshes the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot. None of them prints secrets.
 
 On the VIP Platform, run WP-CLI commands [through VIP-CLI](https://docs.wpvip.com/vip-cli/wp-cli-with-vip-cli/). For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` value `develop` are used in the VIP-CLI command examples below. Read more about [how to target environments in VIP-CLI commands](https://docs.wpvip.com/vip-cli/target-environments/).
 
@@ -68,6 +68,126 @@ Warning: Dashboard snapshot is <hours> hours old; roles may be stale. Run `wp vi
 ```
 
 A `config_valid` value of `yes` means the configuration is complete and well formed. It does not test a sign-in with the identity provider.
+
+## wp vip-sso preflight
+
+Check whether a site's SSO configuration is ready, one check at a time, before users rely on it. Each check reports `pass`, `warn`, `fail`, or `skip`. The command is read-only: it changes no setting, option, or scheduled event, and it sends no request to the identity provider (IdP) or the VIP Public API. It exits with status `1` when any check fails, so it can stop a deploy pipeline. Read more about using it during a rollout in [Roll out VIP SSO](roll-out.md).
+
+### Usage
+
+```
+wp vip-sso preflight [--format=<format>] [--expiry-warn-days=<days>]
+```
+
+### Options
+
+| Option | Description |
+|---|---|
+| `--format=<format>` | `table` (default) or `json`. Any other value prints `Error: Invalid format "<format>". Use table or json.` and exits with status `1`. |
+| `--expiry-warn-days=<days>` | Warn when a certificate expires within this many days. A whole number, `0` or more. Default: `30`. |
+
+### Examples
+
+```
+- Check the site's SSO readiness.
+$ vip @example-app.develop -- wp vip-sso preflight
+
+- Print the checks as JSON, for a script or a deploy pipeline.
+$ vip @example-app.develop -- wp vip-sso preflight --format=json
+
+- Warn about certificates that expire in the next 60 days.
+$ vip @example-app.develop -- wp vip-sso preflight --expiry-warn-days=60
+```
+
+On a multisite network in network mode, run the command against the main site. On a network site, `sp_endpoints` reports that the main site is the service provider (SP).
+
+### Exit status
+
+| Status | Meaning |
+|---|---|
+| `0` | No check failed. Warnings are allowed. |
+| `1` | At least one check failed, or an option was not valid. |
+
+### Checks
+
+The checks run in this order. While the kill switch is on, every check after `kill_switch` is `skip` with the message `Kill switch is on.` When no SSO configuration can be built, the checks that need one are `skip`.
+
+| ID | Fails when | Warns when |
+|---|---|---|
+| `kill_switch` | The [kill switch](kill-switch.md) is on. | Never. |
+| `config` | No SSO configuration exists, the php-saml library rejects it, or the bundled WP Simple SAML plugin could not build it. The message includes the reason. | Never. |
+| `config_sources` | `VIP_SSO_CONFIG` is defined but is not an array, so every setting in it is ignored. | On a VIP Platform environment other than local development, a setting is read from a server environment variable with its `VIP_SAML_*` name instead of the `WPVIP_SSO_*` name. |
+| `idp_certificate` | An identity provider signing certificate does not parse or has expired. Every certificate is checked, including the second certificate of a rotation. | A signing certificate expires within the warning window, or the identity provider is trusted by certificate fingerprint only. |
+| `idp_endpoints` | The identity provider sign-in URL is missing or does not use `https://`. Plain `http://` is allowed on a local development environment. | No single logout URL is configured, or it does not use `https://`. |
+| `sp_endpoints` | The ACS URL is not the `/sso/verify/` URL this plugin serves, or the SP entity ID is empty. | The site's home URL does not use `https://`, outside local development. |
+| `sp_keypair` | Only one of `VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY` is set, the certificate or key does not parse, the certificate has expired, or the key does not match the certificate. | The SP certificate expires within the warning window. |
+| `signature_policy` | Never. | The final settings do not require signed assertions (`wantAssertionsSigned` is `false`). |
+| `role_map` | The [role mapping](role-mapping.md) or the default role names a role that does not exist on the site. | A group, or the default role, maps to a role with the `manage_options` capability or to Super Admin, or a group attribute is set while the role mapping is empty. |
+| `force_sso` | Never. | SSO is forced and [VIP Support access](force-sso.md#vip-support-access) is off. |
+| `vip_support` | Never. | Never. Reports whether VIP Support access is on and where that comes from. |
+| `two_factor` | Never. | A callback other than VIP SSO's own is attached to the platform's `wpcom_vip_use_custom_sso` filter, which can restore the site-wide [two-factor exemption](two-factor.md), or VIP SSO's own callback is missing. |
+| `dashboard_sync` | Never. | VIP Dashboard sync is on and has never completed, its snapshot is more than 24 hours old, or its role index is truncated. `skip` when the sync is off. |
+| `name_id_index` | Never. | Single logout is configured and the index that back-channel logout uses to find accounts is still being built. `skip` without single logout. |
+
+`skip` means a check did not apply, for example `sp_keypair` on a site with no SP certificate and key.
+
+### Output
+
+The `table` format prints one row per check, with the columns `id`, `status`, and `message`, followed by `Success: Ready: <counts>.` or `Error: Not ready: <counts>.`
+
+The `json` format prints one JSON object on a single line:
+
+| Field | Type | Description |
+|---|---|---|
+| `plugin_version` | string | The VIP SSO version. |
+| `site` | string | The home URL of the site the command ran on. |
+| `network_mode` | boolean | `true` on a multisite network in network mode. |
+| `ready` | boolean | `true` when no check failed. |
+| `summary` | object | The number of checks with each status: `pass`, `warn`, `fail`, and `skip`. |
+| `checks` | array | One object per check, in the order above, with `id`, `status`, `message`, and, for most checks, a `detail` object. |
+
+`detail` holds public facts only: URLs, setting names and where each value comes from, role and group names, and certificate metadata (subject, issuer, serial number, and validity dates in ISO 8601 format, UTC). It never holds a certificate or key, a token, or the value of any secret setting. When a check fails and also found warnings, they are listed in `detail.warnings`.
+
+Example output, formatted here across several lines:
+
+```json
+{
+  "plugin_version": "0.4.2",
+  "site": "https://example.com",
+  "network_mode": false,
+  "ready": true,
+  "summary": { "pass": 12, "warn": 1, "fail": 0, "skip": 1 },
+  "checks": [
+    { "id": "kill_switch", "status": "pass", "message": "Kill switch is off." },
+    { "id": "config", "status": "pass", "message": "The SSO configuration is structurally valid.",
+      "detail": { "idp_entity_id": "https://idp.example.com/metadata", "sp_entity_id": "https://example.com/" } },
+    { "id": "config_sources", "status": "pass", "message": "4 setting(s) pinned outside the settings screen.",
+      "detail": { "sources": { "VIP_SAML_IDP_SLO_URL": "WPVIP_SSO_IDP_SLO_URL", "VIP_SAML_SP_CERT": "WPVIP_SSO_SP_CERT", "VIP_SAML_SP_KEY": "WPVIP_SSO_SP_KEY", "VIP_SAML_ROLE_MAP": "VIP_SAML_ROLE_MAP" } } },
+    { "id": "idp_certificate", "status": "pass", "message": "IdP signing certificate valid until 2028-03-14 (530 days).",
+      "detail": { "subject": "CN=idp.example.com", "issuer": "CN=idp.example.com", "serial": "5A3F9C21", "not_before": "2025-03-14T00:00:00Z", "not_after": "2028-03-14T00:00:00Z", "days_left": 530 } },
+    { "id": "idp_endpoints", "status": "pass", "message": "The IdP single sign-on and single logout URLs are configured.",
+      "detail": { "sso_url": "https://idp.example.com/sso", "slo_url": "https://idp.example.com/slo" } },
+    { "id": "sp_endpoints", "status": "pass", "message": "The ACS URL and SP entity ID match this site.",
+      "detail": { "acs_url": "https://example.com/sso/verify", "expected_acs_url": "https://example.com/sso/verify/", "sp_entity_id": "https://example.com/", "metadata_url": "https://example.com/sso/metadata/", "sp_site": "this" } },
+    { "id": "sp_keypair", "status": "pass", "message": "SP certificate and key match; the certificate is valid until 2027-10-01 (365 days).",
+      "detail": { "subject": "CN=example.com", "issuer": "CN=example.com", "serial": "1B07", "not_before": "2026-10-01T00:00:00Z", "not_after": "2027-10-01T00:00:00Z", "days_left": 365, "cert_source": "WPVIP_SSO_SP_CERT", "key_source": "WPVIP_SSO_SP_KEY" } },
+    { "id": "signature_policy", "status": "pass", "message": "Signed assertions are required (wantAssertionsSigned is true).",
+      "detail": { "want_assertions_signed": true, "want_messages_signed": false, "source": "default" } },
+    { "id": "role_map", "status": "warn", "message": "Groups mapped to an administrator-level role (manage_options or Super Admin): CMS-Admins.",
+      "detail": { "source": "VIP_SAML_ROLE_MAP", "groups": 2, "default_role": "subscriber", "missing_roles": [], "privileged_groups": [ "CMS-Admins" ], "default_privileged": false } },
+    { "id": "force_sso", "status": "pass", "message": "SSO is not forced; the WordPress login form is still available.",
+      "detail": { "forced": false, "source": "settings screen" } },
+    { "id": "vip_support", "status": "pass", "message": "VIP Support access is on.",
+      "detail": { "enabled": true, "source": "settings screen" } },
+    { "id": "two_factor", "status": "pass", "message": "The platform two-factor exemption applies to SSO sessions only.",
+      "detail": { "narrowing_callback": true, "other_callbacks": [] } },
+    { "id": "dashboard_sync", "status": "skip", "message": "VIP Dashboard sync is off." },
+    { "id": "name_id_index", "status": "pass", "message": "The back-channel logout index is complete." }
+  ]
+}
+```
+
+A `config` or `sp_keypair` value of `pass` means the configuration is complete and consistent. Like `status`, `preflight` does not test a sign-in with the identity provider.
 
 ## wp vip-sso sync
 
