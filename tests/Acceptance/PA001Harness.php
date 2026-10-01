@@ -99,6 +99,7 @@ final class PA001Harness {
 			'ack'            => '{}',
 			'summary'        => true,
 			'runner_temp'    => true,
+			'composer_json'  => null,
 		];
 	}
 
@@ -214,6 +215,14 @@ final class PA001Harness {
 			@unlink( $this->repo . '/.github/upstream-drift.json' );
 		} else {
 			file_put_contents( $this->repo . '/.github/upstream-drift.json', $scenario['ack'] );
+		}
+
+		// The checker reads config.platform.php from the repo's composer.json.
+		// null keeps the real repo copy; a string replaces it.
+		if ( is_string( $scenario['composer_json'] ) ) {
+			file_put_contents( $this->repo . '/composer.json', $scenario['composer_json'] );
+		} else {
+			copy( self::repo_root() . '/composer.json', $this->repo . '/composer.json' );
 		}
 
 		$scenario_file = $this->root . '/scenario.json';

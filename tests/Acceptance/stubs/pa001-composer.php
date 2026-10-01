@@ -12,7 +12,17 @@
  *   versions        list of version strings `show -a` returns, newest first
  *   show            {exit, stderr} override for `show`
  *   resolve_to      version a range-only `require onelogin/php-saml:<c>` locks
+ *                   (probe L: humanmade's constraint from composer.lock)
  *   resolve         {exit, stdout, stderr} override for that resolve call
+ *   resolve_n_to    version `require onelogin/php-saml:*` locks under the
+ *                   pinned platform (probe N, newest installable on our PHP
+ *                   floor). Default: newest stable in `versions` (by
+ *                   version_compare, v stripped) that is not in `above_floor`.
+ *   resolve_n       {exit, stdout, stderr} override for the `*` resolve call
+ *   above_floor     releases that need a PHP above the pinned 8.2.24, so the
+ *                   `*` resolve skips them
+ *   requires_php    {version: constraint} that `show -a onelogin/php-saml
+ *                   <version> --format=json` reports under requires.php
  *   allowed         versions whose exact probe with xmlseclibs ^4 succeeds
  *   probe_override  {version: {exit, stdout, stderr}} per exact probe
  */
@@ -55,6 +65,13 @@ file_put_contents(
 			'cwd'           => getcwd(),
 			'workdir'       => $workdir,
 			'composer_json' => $composer_json,
+			// Every COMPOSER* variable the child inherited, so tests can check
+			// the probe environment is isolated (SEC-2).
+			'composer_env'  => array_filter(
+				getenv(),
+				static fn( $k ) => 0 === strpos( (string) $k, 'COMPOSER' ),
+				ARRAY_FILTER_USE_KEY
+			),
 		]
 	) . "\n",
 	FILE_APPEND
@@ -81,6 +98,26 @@ if ( 'show' === $command ) {
 		$out( (string) $show['stdout'], '', 0 );
 	}
 	$pkg      = $positional[1] ?? '';
+	if ( isset( $positional[2] ) ) {
+		// Details of one exact release (Composer's `show -a <pkg> <version>`).
+		$one      = ltrim( (string) $positional[2], 'v' );
+		$requires = [ 'robrichards/xmlseclibs' => '^3.1.5' ];
+		if ( isset( $scenario['requires_php'][ $one ] ) ) {
+			$requires = [ 'php' => (string) $scenario['requires_php'][ $one ] ] + $requires;
+		}
+		$out(
+			json_encode(
+				[
+					'name'     => $pkg,
+					'versions' => [ $positional[2] ],
+					'requires' => $requires,
+				],
+				JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES
+			) . "\n",
+			'',
+			0
+		);
+	}
 	$versions = 'onelogin/php-saml' === $pkg ? ( $scenario['versions'] ?? [] ) : [];
 	$out(
 		json_encode(
@@ -134,6 +171,28 @@ $locking = static function ( string $saml_version, string $xml_version ) use ( $
 		. "Installing dependencies from lock file (including require-dev)\n"
 		. "Package operations: 2 installs, 0 updates, 0 removals\n";
 };
+
+if ( null === $xml && '*' === $saml ) {
+	// Probe N version resolve: newest php-saml installable on the pinned platform.
+	if ( isset( $scenario['resolve_n'] ) ) {
+		$r = $scenario['resolve_n'];
+		$out( $r['stdout'] ?? '', $r['stderr'] ?? '', (int) $r['exit'] );
+	}
+	$to = $scenario['resolve_n_to'] ?? null;
+	if ( null === $to ) {
+		$skip = array_map( static fn( $v ) => ltrim( (string) $v, 'v' ), $scenario['above_floor'] ?? [] );
+		foreach ( $scenario['versions'] ?? [] as $v ) {
+			$v = (string) $v;
+			if ( ! preg_match( '/^v?\d+\.\d+\.\d+$/', $v ) || in_array( ltrim( $v, 'v' ), $skip, true ) ) {
+				continue;
+			}
+			if ( null === $to || version_compare( ltrim( $v, 'v' ), ltrim( $to, 'v' ), '>' ) ) {
+				$to = $v;
+			}
+		}
+	}
+	$out( "./composer.json has been updated\nRunning composer update onelogin/php-saml\n", $locking( (string) $to, '3.1.5' ), 0 );
+}
 
 if ( null === $xml ) {
 	// Probe L version resolve: range-only require of php-saml.

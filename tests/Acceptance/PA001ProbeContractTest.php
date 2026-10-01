@@ -68,10 +68,14 @@ class PA001ProbeContractTest extends PA001TestCase {
 	// AC probe L version: resolve the lock's constraint, then probe the version Composer locked.
 	public function test_ac_probe_l_resolves_lock_constraint_then_probes_locked_version(): void {
 		$r = $this->run_check( [ 'resolve_to' => '3.8.2' ] );
+		// Reconciled in verify r1 (REV-1 fix, SecUnit ruling): probe N's version
+		// is now also a resolve (`onelogin/php-saml:*` under the pinned
+		// platform), so filter it out and count probe-L resolves only.
 		$resolves = array_values(
 			array_filter(
 				$r['calls'],
 				static fn( $c ) => 'composer' === $c['tool'] && in_array( 'require', $c['argv'], true ) && false === stripos( implode( ' ', $c['argv'] ), 'xmlseclibs' )
+					&& '*' !== PA001Harness::saml_requirement( $c['argv'] )
 			)
 		);
 		$this->assertCount( 1, $resolves, 'exactly one probe-L version resolve' . "\n" . PA001Harness::describe( $r ) );
@@ -182,8 +186,11 @@ class PA001ProbeContractTest extends PA001TestCase {
 		$this->assertSame( hash( 'sha256', $lock ), hash_file( 'sha256', $this->h->repo . '/composer.lock' ) );
 	}
 
-	// NFR performance: at most four Composer calls and one git ls-remote.
-	public function test_nfr_call_budget_four_composer_calls_one_ls_remote(): void {
+	// NFR performance: at most five Composer calls and one git ls-remote.
+	// Reconciled in verify r1: the ticket's "at most four" is superseded by
+	// the SecUnit ruling after fix round 1 (5 calls normally, 6 when a newer
+	// php-saml needs a higher PHP; see PA001FixRoundTest for the 6 case).
+	public function test_nfr_call_budget_five_composer_calls_one_ls_remote(): void {
 		$r = $this->run_check(
 			[
 				'versions'   => array_merge( [ '4.4.0', '3.8.3' ], PA001Harness::TODAY_VERSIONS ),
@@ -191,7 +198,7 @@ class PA001ProbeContractTest extends PA001TestCase {
 				'resolve_to' => '3.8.3',
 			]
 		);
-		$this->assertLessThanOrEqual( 4, count( PA001Harness::composer_calls( $r ) ), PA001Harness::describe( $r ) );
+		$this->assertLessThanOrEqual( 5, count( PA001Harness::composer_calls( $r ) ), PA001Harness::describe( $r ) );
 		$git = PA001Harness::git_calls( $r );
 		$this->assertCount( 1, $git, PA001Harness::describe( $r ) );
 	}

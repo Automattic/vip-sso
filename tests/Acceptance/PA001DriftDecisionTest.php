@@ -40,11 +40,25 @@ class PA001DriftDecisionTest extends PA001TestCase {
 	}
 
 	// EO-1 / AC "local run prints the two rows": the rows reach the log, not only the summary.
+	// Reconciled in verify r1: with GITHUB_STEP_SUMMARY unset (a local run,
+	// as in the ticket's live-run AC) the table prints to stdout. Under
+	// Actions the table goes only to the summary (SEC-1 fix); see
+	// test_eo1_under_actions_stdout_is_a_fixed_status_line.
 	public function test_eo1_today_state_prints_both_rows_to_the_log(): void {
+		$r = $this->run_check( [ 'summary' => false ] );
+		$this->assertExit( 0, $r );
+		$this->assertStringContainsString( PA001Harness::BLOCKED_TODAY, $r['stdout'], PA001Harness::describe( $r ) );
+		$this->assertStringContainsString( 'latest 0.5.5, locked 0.5.5', $r['stdout'], PA001Harness::describe( $r ) );
+	}
+
+	// Reconciled in verify r1 (SEC-1 fix): under Actions, stdout is a fixed
+	// status line; the rows live in the job summary only.
+	public function test_eo1_under_actions_stdout_is_a_fixed_status_line(): void {
 		$r = $this->run_check();
 		$this->assertExit( 0, $r );
-		$this->assertStringContainsString( PA001Harness::BLOCKED_TODAY, $r['output'], PA001Harness::describe( $r ) );
-		$this->assertStringContainsString( 'latest 0.5.5, locked 0.5.5', $r['output'], PA001Harness::describe( $r ) );
+		$this->assertSame( "Upstream drift: no unacknowledged drift. Details are in the job summary.\n", $r['stdout'], PA001Harness::describe( $r ) );
+		PA001Harness::assert_summary_row( $r, 'xmlseclibs ^4 via php-saml', PA001Harness::BLOCKED_TODAY );
+		PA001Harness::assert_summary_row( $r, 'wp-simple-saml tags', 'latest 0.5.5, locked 0.5.5' );
 	}
 
 	// EO-1 summary table has exactly two data rows.
