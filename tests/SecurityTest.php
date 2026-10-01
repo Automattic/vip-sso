@@ -2,6 +2,10 @@
 
 use PHPUnit\Framework\TestCase;
 
+// refuse_implicit_local_forward() calls Delegation\is_forwarding(); without
+// this, the forward tests passed only when DelegationTest ran first.
+require_once dirname( __DIR__ ) . '/src/delegation.php';
+
 use function WPVIP\SSO\Security\allowed_hosts;
 use function WPVIP\SSO\Security\force_sso;
 use function WPVIP\SSO\Security\is_fresh_login;
@@ -872,6 +876,42 @@ class SecurityTest extends TestCase {
 		}
 
 		$this->assertTrue( $refused );
+	}
+
+	/**
+	 * sign_in_forward_refused.host comes from the request (RelayState), so it
+	 * is capped at DNS length, 253 characters (PA-012 dev follow-up).
+	 */
+	public function test_the_refused_forward_host_is_capped_at_253_characters(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$label          = str_repeat( 'a', 60 );
+		$host           = implode( '.', array_fill( 0, 6, $label ) ) . '.local';
+		$GLOBALS['__saml_target_blog']  = 0;
+		$GLOBALS['__saml_redirect_url'] = 'http://' . $host . '/wp-admin/';
+
+		$this->assertGreaterThan( 253, strlen( $host ), 'the probe host is over the cap' );
+
+		$GLOBALS['__saml_instance'] = $this->soap_auth( $idp_cert );
+		$_POST['SAMLResponse']      = self::saml_response_with( self::plain_assertion() );
+		$status                     = null;
+
+		try {
+			$log = self::audit_log_of( function () use ( &$status ) {
+				try {
+					screen_sign_in_response();
+				} catch ( RuntimeException $e ) {
+					$status = $e->getCode();
+				}
+			} );
+		} finally {
+			unset( $_POST['SAMLResponse'] );
+		}
+
+		$this->assertSame( 400, $status );
+		$this->assertSame( 1, preg_match( '/vip-sso audit (\{"event":"sign_in_forward_refused".*\})/', $log, $m ), 'one forward refusal line' );
+		$line = json_decode( $m[1], true );
+		$this->assertSame( 253, strlen( $line['host'] ) );
+		$this->assertSame( substr( $host, 0, 253 ), $line['host'] );
 	}
 
 	public function test_a_forged_redirect_logout_signature_is_refused_before_php_saml_decrypts(): void {
