@@ -638,17 +638,26 @@ class PreflightTest extends TestCase {
 		$this->configure_idp_env( $current );
 		putenv( 'VIP_SAML_IDP_CERT_NEW=' . $rotation );
 
+		// Tie each index to its own certificate's date, so swapped numbering fails.
+		$expires_on = static function ( string $cert ): string {
+			$pem = "-----BEGIN CERTIFICATE-----\n" . chunk_split( $cert, 64, "\n" ) . "-----END CERTIFICATE-----\n";
+			return gmdate( 'Y-m-d', (int) openssl_x509_parse( $pem )['validTo_time_t'] );
+		};
+		$current_on  = $expires_on( $current );
+		$rotation_on = $expires_on( $rotation );
+		$this->assertNotSame( $current_on, $rotation_on );
+
 		$check = $this->check( run(), 'idp_certificate' );
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertStringContainsString( 'IdP signing certificate 1 of 2 expires on ', $check['message'] );
-		$this->assertStringContainsString( 'IdP signing certificate 2 of 2 expires on ', $check['message'] );
+		$this->assertStringContainsString( 'IdP signing certificate 1 of 2 expires on ' . $current_on . ' (', $check['message'] );
+		$this->assertStringContainsString( 'IdP signing certificate 2 of 2 expires on ' . $rotation_on . ' (', $check['message'] );
 
 		$check = $this->check( run( [ 'now' => time() + 30 * DAY_IN_SECONDS ] ), 'idp_certificate' );
 
 		$this->assertSame( 'fail', $check['status'] );
-		$this->assertStringContainsString( 'IdP signing certificate 1 of 2 expired on ', $check['message'] );
-		$this->assertStringContainsString( 'IdP signing certificate 2 of 2 expired on ', $check['message'] );
+		$this->assertStringContainsString( 'IdP signing certificate 1 of 2 expired on ' . $current_on . '.', $check['message'] );
+		$this->assertStringContainsString( 'IdP signing certificate 2 of 2 expired on ' . $rotation_on . '.', $check['message'] );
 	}
 
 	public function test_a_fingerprint_only_idp_warns(): void {
