@@ -557,7 +557,9 @@ OUT;
 
 	public function test_annotation_data_cannot_inject_a_second_command(): void {
 		$line = D\annotation( 'error', "bad\n::add-mask::x 100%" );
-		$this->assertSame( '::error title=Upstream drift::bad%0A::add-mask::x 100%25', $line );
+		// The newline is escaped (one command per line), and the "::" inside
+		// the data is broken too, so the text cannot read as a command.
+		$this->assertSame( '::error title=Upstream drift::bad%0A: :add-mask: :x 100%25', $line );
 		$this->assertStringNotContainsString( "\n", $line );
 	}
 
@@ -854,5 +856,85 @@ OUT;
 		} finally {
 			D\remove_probe_project( $dir );
 		}
+	}
+
+	/* ---------------------------------------------------------------
+	 * Hostile upstream text in output
+	 * ------------------------------------------------------------- */
+
+	/** Upstream-derived text an attacker on Packagist, the network, or GitHub might shape. */
+	private const HOSTILE = "bad ##[warning title=Pwned]fake ###[add-mask]x ##[stop-commands]tok\n::error::y ::: | col <img src=x> [link](http://127.0.0.1/) `code` \\| %0A";
+
+	private function hostile_results(): array {
+		return [
+			D\error_result( 'xmlseclibs ^4 via php-saml', 'could not reach repo.packagist.org: ' . self::HOSTILE ),
+			[ 'rows' => [ [ 'wp-simple-saml tags', 'drift', 'latest ' . self::HOSTILE ] ], 'warnings' => [ 'tag ' . self::HOSTILE ], 'errors' => [] ],
+		];
+	}
+
+	/** Every stdout line is the fixed status line, blank, or one of our escaped commands. */
+	public function test_actions_stdout_carries_no_upstream_text_outside_escaped_commands(): void {
+		$done  = D\finish( $this->hostile_results(), true );
+		$lines = explode( "\n", rtrim( $done['stdout'], "\n" ) );
+		$this->assertSame( 'Upstream drift: the check could not run; see the errors. Details are in the job summary.', $lines[0] );
+		$this->assertSame( '', $lines[1] );
+		$this->assertCount( 4, $lines );
+		foreach ( array_slice( $lines, 2 ) as $line ) {
+			$this->assertMatchesRegularExpression( '/^::(error|warning) title=Upstream drift::/', $line );
+			$data = substr( $line, strlen( '::error title=Upstream drift::' ) + ( str_starts_with( $line, '::warning' ) ? 2 : 0 ) );
+			$this->assertStringNotContainsString( '::', $data );
+		}
+		$this->assertStringNotContainsString( '##[', $done['stdout'] );
+		$this->assertDoesNotMatchRegularExpression( '/^\|/m', $done['stdout'], 'no table on stdout when the summary file exists' );
+	}
+
+	public function test_local_stdout_table_is_neutralized(): void {
+		$done = D\finish( $this->hostile_results() );
+		$this->assertStringNotContainsString( '##[', $done['stdout'] );
+		foreach ( explode( "\n", $done['stdout'] ) as $line ) {
+			if ( str_starts_with( ltrim( $line ), '::' ) ) {
+				$this->assertMatchesRegularExpression( '/^::(error|warning) title=Upstream drift::/', $line );
+			} elseif ( str_starts_with( $line, '| ' ) && ! str_starts_with( $line, '| Check' ) ) {
+				$this->assertStringNotContainsString( '::', $line );
+				$this->assertSame( 4, preg_match_all( '/(?<!\\\\)\|/', $line ), 'three cells, no extra cell break: ' . $line );
+			}
+		}
+	}
+
+	public function test_summary_cells_cannot_break_the_table_or_render_markup(): void {
+		$done = D\finish( $this->hostile_results(), true );
+		$rows = array_filter( explode( "\n", $done['summary'] ), static fn( $l ) => str_starts_with( $l, '| ' ) );
+		$this->assertCount( 3, $rows );
+		foreach ( $rows as $row ) {
+			$this->assertSame( 4, substr_count( $row, '|' ), 'pipes in data are entities, so each row keeps three cells: ' . $row );
+			foreach ( [ '##[', '::', '<img', '](', '`', '[link', "\\" ] as $bad ) {
+				$this->assertStringNotContainsString( $bad, $row );
+			}
+		}
+		$this->assertStringContainsString( '&#124; col &lt;img src=x&gt; &#91;link&#93;(http://127.0.0.1/)', $done['summary'] );
+	}
+
+	public function test_summary_annotation_copies_are_fenced_and_escaped(): void {
+		$done = D\finish( $this->hostile_results(), true );
+		$this->assertMatchesRegularExpression( '/\n```text\n::error title=Upstream drift::[^\n]+\n::warning title=Upstream drift::[^\n]+\n```\n/', $done['summary'] );
+		$this->assertStringNotContainsString( '##[', $done['summary'] );
+	}
+
+	/** @dataProvider command_sequences */
+	public function test_neutralize_commands( string $in, string $out ): void {
+		$this->assertSame( $out, D\neutralize_commands( $in ) );
+		$this->assertStringNotContainsString( '##[', D\neutralize_commands( $in ) );
+		$this->assertStringNotContainsString( '::', D\neutralize_commands( $in ) );
+	}
+
+	public function command_sequences(): array {
+		return [
+			'v2'          => [ '::error::x', ': :error: :x' ],
+			'triple'      => [ 'a:::b', 'a: : :b' ],
+			'v1'          => [ '##[add-mask]x', '# #[add-mask]x' ],
+			'v1 extra #'  => [ '###[group]x', '## #[group]x' ],
+			'plain'       => [ 'could not reach repo.packagist.org: timeout', 'could not reach repo.packagist.org: timeout' ],
+			'hash alone'  => [ '## heading [x]', '## heading [x]' ],
+		];
 	}
 }

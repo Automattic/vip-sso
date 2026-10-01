@@ -25,8 +25,11 @@
  * longer fails the run, so each upstream event alerts once.
  *
  * Exit codes: 0 no unacknowledged drift, 1 unacknowledged drift, 2 the check
- * itself could not run. Writes a Markdown table to stdout and, when set, to
- * $GITHUB_STEP_SUMMARY.
+ * itself could not run. With $GITHUB_STEP_SUMMARY set (Actions), the table
+ * goes only to the job summary and stdout carries a fixed status line plus
+ * escaped ::warning/::error commands, so no upstream text reaches the
+ * runner's command parser unescaped. Without it (local runs), the table is
+ * printed to stdout with workflow-command sequences neutralized.
  *
  * Probes run in a throwaway Composer project under $RUNNER_TEMP (or the
  * system temp dir), never against this repo's composer.json or lock.
@@ -546,17 +549,45 @@ function error_result( string $row, string $message ): array {
 }
 
 /**
+ * Breaks the two GitHub Actions workflow-command prefixes inside untrusted
+ * text: "::" (v2 commands) and "##[" (the legacy v1 syntax, which the runner
+ * matches anywhere in a line, e.g. ##[add-mask] or ##[stop-commands]).
+ */
+function neutralize_commands( string $text ): string {
+	return (string) preg_replace( [ '/:(?=:)/', '/#(?=#\[)/' ], [ ': ', '# ' ], $text );
+}
+
+/**
  * GitHub workflow command, with the data escaped so upstream text cannot
- * end the annotation early or start a new command on another line.
+ * end the annotation early, start a new command on another line, or carry
+ * a legacy ##[ command.
  */
 function annotation( string $level, string $message ): string {
-	$data = str_replace( [ '%', "\r", "\n" ], [ '%25', '%0D', '%0A' ], $message );
+	$data = str_replace( [ '%', "\r", "\n" ], [ '%25', '%0D', '%0A' ], neutralize_commands( $message ) );
 	return '::' . $level . ' title=Upstream drift::' . $data;
 }
 
-/** Markdown table of all rows; cells kept to one line with pipes escaped. */
-function render_table( array $rows ): string {
-	$cell = static fn( string $s ): string => str_replace( '|', '\\|', preg_replace( '/\s+/', ' ', trim( $s ) ) );
+/** One table cell: one line, no workflow-command sequences, no cell breaks. */
+function table_cell( string $text, bool $markdown ): string {
+	$text = neutralize_commands( (string) preg_replace( '/\s+/', ' ', trim( $text ) ) );
+	if ( ! $markdown ) {
+		return str_replace( '|', '\\|', $text );
+	}
+	// The job summary is rendered Markdown: entities keep a pipe from
+	// splitting the cell and stop upstream text forming links, images,
+	// code spans, or HTML.
+	return strtr(
+		htmlspecialchars( $text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8' ),
+		[ '|' => '&#124;', '[' => '&#91;', ']' => '&#93;', '`' => '&#96;', '\\' => '&#92;' ]
+	);
+}
+
+/**
+ * Table of all rows. $markdown escapes cells for the rendered job summary;
+ * otherwise cells are plain text for a terminal.
+ */
+function render_table( array $rows, bool $markdown = false ): string {
+	$cell = static fn( string $s ): string => table_cell( $s, $markdown );
 	$out  = "| Check | Status | Detail |\n|---|---|---|\n";
 	foreach ( $rows as $row ) {
 		$out .= '| ' . implode( ' | ', array_map( $cell, $row ) ) . " |\n";
@@ -569,9 +600,12 @@ function render_table( array $rows ): string {
  * Exit 2 wins over 1: a check that could not run is the louder problem,
  * and any drift found alongside it is still annotated.
  *
+ * @param bool $has_summary True when $GITHUB_STEP_SUMMARY is set: the table
+ *                          then goes only to the summary, and stdout holds a
+ *                          fixed status line and escaped annotations.
  * @return array{exit: int, stdout: string, summary: string}
  */
-function finish( array $results ): array {
+function finish( array $results, bool $has_summary = false ): array {
 	$rows     = [];
 	$warnings = [];
 	$errors   = [];
@@ -582,21 +616,30 @@ function finish( array $results ): array {
 	}
 	$exit = $errors ? EXIT_ERROR : ( $warnings ? EXIT_DRIFT : EXIT_OK );
 
-	$table   = render_table( $rows );
-	$summary = "## Upstream drift\n\n" . $table;
-	$lines   = [];
+	$lines = [];
 	foreach ( $errors as $message ) {
-		$lines[]  = annotation( 'error', $message );
-		$summary .= "\n" . annotation( 'error', $message );
+		$lines[] = annotation( 'error', $message );
 	}
 	foreach ( $warnings as $message ) {
-		$lines[]  = annotation( 'warning', $message );
-		$summary .= "\n" . annotation( 'warning', $message );
+		$lines[] = annotation( 'warning', $message );
+	}
+
+	$summary = "## Upstream drift\n\n" . render_table( $rows, true );
+	if ( $lines ) {
+		// Every line starts with "::", so none can close the fence.
+		$summary .= "\n```text\n" . implode( "\n", $lines ) . "\n```\n";
 	}
 	if ( $warnings ) {
-		$summary .= "\n\nIf this is expected, record the decision in `" . ACK_FILE . "` (see docs/CVE-RESPONSE-PLAYBOOK.md, \"Upstream drift\").\n";
+		$summary .= "\nIf this is expected, record the decision in `" . ACK_FILE . "` (see docs/CVE-RESPONSE-PLAYBOOK.md, \"Upstream drift\").\n";
 	}
-	$stdout = $table . ( $lines ? "\n" . implode( "\n", $lines ) . "\n" : '' );
+
+	$status = [
+		EXIT_OK    => 'Upstream drift: no unacknowledged drift.',
+		EXIT_DRIFT => 'Upstream drift: unacknowledged drift found; see the warnings.',
+		EXIT_ERROR => 'Upstream drift: the check could not run; see the errors.',
+	];
+	$head   = $has_summary ? $status[ $exit ] . " Details are in the job summary.\n" : render_table( $rows );
+	$stdout = $head . ( $lines ? "\n" . implode( "\n", $lines ) . "\n" : '' );
 	return [ 'exit' => $exit, 'stdout' => $stdout, 'summary' => $summary ];
 }
 
@@ -820,10 +863,11 @@ function run( string $root ): int {
 		remove_probe_project( $workdir );
 	}
 
-	$done = finish( $results );
-	fwrite( STDOUT, $done['stdout'] );
 	$summary_file = getenv( 'GITHUB_STEP_SUMMARY' );
-	if ( is_string( $summary_file ) && '' !== $summary_file ) {
+	$has_summary  = is_string( $summary_file ) && '' !== $summary_file;
+	$done         = finish( $results, $has_summary );
+	fwrite( STDOUT, $done['stdout'] );
+	if ( $has_summary ) {
 		file_put_contents( $summary_file, $done['summary'] . "\n", FILE_APPEND );
 	}
 	return $done['exit'];
