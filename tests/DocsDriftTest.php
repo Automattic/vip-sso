@@ -4,9 +4,11 @@
  * once because nothing checked it:
  *
  *   - every audit event src/ writes has a row in the docs/guides/audit-log.md
- *     events table, so a log line found in Runtime Logs can be looked up;
- *   - every e2e spec file has a row in tests/e2e/README.md, and the spec
- *     count there is the real one;
+ *     events table, so a log line found in Runtime Logs can be looked up,
+ *     and every row there is an event src/ still writes, so nobody writes a
+ *     detection rule for a line that never comes;
+ *   - every e2e spec file has a row in tests/e2e/README.md, every row there
+ *     has a spec file, and the spec count there is the real one;
  *   - no repo doc names a customer (docs/guides/ alone is covered, with more
  *     patterns, by PA003DocsAndWiringTest).
  */
@@ -144,6 +146,54 @@ class DocsDriftTest extends TestCase {
 			[],
 			$lines,
 			"Audit events written by src/ but missing from the events table in docs/guides/audit-log.md:\n  " . implode( "\n  ", $lines )
+		);
+	}
+
+	public function test_every_row_in_the_audit_log_events_table_is_an_event_src_still_writes(): void {
+		$emitted    = self::emitted_events();
+		$documented = self::documented_events();
+
+		$this->assertArrayHasKey( 'login', $emitted, 'scan found no log_event() events' );
+		$this->assertContains( 'login', $documented, 'no rows read from the events table' );
+
+		$stale = array_values( array_diff( $documented, array_keys( $emitted ) ) );
+		$this->assertSame(
+			[],
+			$stale,
+			"Rows in the events table of docs/guides/audit-log.md for events src/ no longer writes:\n  " . implode( "\n  ", $stale )
+		);
+
+		$twice = array_values( array_unique( array_diff_assoc( $documented, array_unique( $documented ) ) ) );
+		$this->assertSame( [], $twice, 'Events with more than one row in the events table: ' . implode( ', ', $twice ) );
+	}
+
+	/** Spec names in the first column of the "| Spec |" table of tests/e2e/README.md. */
+	private static function readme_spec_rows( string $readme ): array {
+		if ( ! preg_match( '/^\| Spec \|[^\n]*\n\|[-| ]+\|\n((?:\|[^\n]*(?:\n|\z))*)/m', $readme, $table ) ) {
+			self::fail( 'tests/e2e/README.md has no "| Spec |" table' );
+		}
+
+		preg_match_all( '/^\| `([^`]+)` \|/m', $table[1], $m );
+		return $m[1];
+	}
+
+	public function test_every_row_in_the_e2e_readme_spec_table_has_a_spec_file(): void {
+		$readme = (string) file_get_contents( self::root() . '/tests/e2e/README.md' );
+		$rows   = self::readme_spec_rows( $readme );
+
+		$this->assertContains( 'sso-login', $rows, 'no rows read from the spec table' );
+
+		$orphans = [];
+		foreach ( $rows as $name ) {
+			if ( ! is_file( self::root() . '/tests/e2e/specs/' . $name . '.spec.js' ) ) {
+				$orphans[] = $name;
+			}
+		}
+
+		$this->assertSame(
+			[],
+			$orphans,
+			"Rows in the spec table of tests/e2e/README.md with no tests/e2e/specs/<name>.spec.js:\n  " . implode( "\n  ", $orphans )
 		);
 	}
 
