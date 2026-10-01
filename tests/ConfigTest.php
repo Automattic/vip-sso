@@ -759,4 +759,165 @@ class ConfigTest extends TestCase {
 		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
 		$this->assertSame( [], $lines );
 	}
+	// --- VIP_SAML_IDP_METADATA_XML_PATH is a local file path (PA-vip-sso-010, SEC-15)
+
+	/**
+	 * Expected Output 16: every URL scheme or stream wrapper, in any case,
+	 * is not a local path; plain absolute and relative paths are.
+	 */
+	public static function metadata_path_forms(): array {
+		return [
+			'ftp'                 => [ 'ftp://h/x', false ],
+			'FTP upper case'      => [ 'FTP://h/x', false ],
+			'Ftp mixed case'      => [ 'Ftp://h/x', false ],
+			'https'               => [ 'https://h/x', false ],
+			'http'                => [ 'http://h/x', false ],
+			'phar'                => [ 'phar:///srv/x.phar/idp.xml', false ],
+			'file'                => [ 'file:///srv/idp.xml', false ],
+			'compress.zlib'       => [ 'compress.zlib:///srv/idp.xml', false ],
+			'data, no slashes'    => [ 'data:,x', false ],
+			'DATA upper case'     => [ 'DATA://text/plain,x', false ],
+			'leading space ftp'   => [ ' ftp://h/x', false ],
+			'absolute path'       => [ '/srv/idp.xml', true ],
+			'relative path'       => [ 'relative/idp.xml', true ],
+			'colon inside a path' => [ '/srv/a:b/idp.xml', true ],
+			'empty'               => [ '', false ],
+		];
+	}
+
+	/**
+	 * @dataProvider metadata_path_forms
+	 */
+	public function test_is_local_path_refuses_every_scheme_in_any_case( string $path, bool $local ): void {
+		$this->assertSame( $local, \WPVIP\SSO\Config\is_local_path( $path ) );
+	}
+
+	public function test_is_local_path_refuses_a_value_that_is_not_a_string(): void {
+		$this->assertFalse( \WPVIP\SSO\Config\is_local_path( null ) );
+		$this->assertFalse( \WPVIP\SSO\Config\is_local_path( [ '/srv/idp.xml' ] ) );
+	}
+
+	/**
+	 * A TCP listener on a free local port. The kernel completes a client's
+	 * handshake into the listen backlog, so a later non-blocking accept
+	 * shows whether anything connected, in this one process.
+	 *
+	 * @return array{0: resource, 1: int}
+	 */
+	private static function listener(): array {
+		ini_set( 'default_socket_timeout', '2' );
+		$srv = stream_socket_server( 'tcp://127.0.0.1:0' );
+		$port = (int) substr( (string) strrchr( (string) stream_socket_get_name( $srv, false ), ':' ), 1 );
+
+		return [ $srv, $port ];
+	}
+
+	private static function connected( $srv ): bool {
+		return false !== @stream_socket_accept( $srv, 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	}
+
+	/**
+	 * Expected Output 14: a non-local value is treated exactly like a
+	 * missing file, opens no connection, and is audited once per request by
+	 * name only, however many times either filter runs.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_url_metadata_path_opens_no_connection_and_is_logged_once_by_name(): void {
+		[ $srv, $port ] = self::listener();
+		$this->configure_idp_env();
+
+		$forms  = [ "ftp://u:secret@127.0.0.1:$port/idp.xml", "FTP://127.0.0.1:$port/idp.xml", "Ftp://127.0.0.1:$port/idp.xml", " ftp://127.0.0.1:$port/idp.xml" ];
+		$path   = [];
+		$xml    = [];
+		$lines  = self::audit_lines( function () use ( $forms, &$path, &$xml ) {
+			foreach ( $forms as $form ) {
+				putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $form );
+				$path[] = \WPVIP\SSO\Config\idp_metadata_xml_path( 'from-earlier-filter' );
+				$xml[]  = idp_metadata_xml( '' );
+				\WPVIP\SSO\Config\idp_metadata_xml_path( '' );
+			}
+		} );
+
+		$this->assertFalse( self::connected( $srv ), 'no connection reached the listener' );
+		$this->assertSame( array_fill( 0, 4, 'from-earlier-filter' ), $path, 'the $path argument comes back unchanged' );
+		foreach ( $xml as $one ) {
+			$this->assertStringContainsString( 'EntityDescriptor', $one, 'XML is built from the VIP_SAML_IDP_* settings' );
+		}
+
+		$ignored = self::lines_for( $lines, 'config_value_ignored' );
+		$this->assertCount( 1, $ignored, 'one line per request' );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"config_value_ignored","name":"VIP_SAML_IDP_METADATA_XML_PATH"}', $ignored[0] );
+		$this->assertStringNotContainsString( '127.0.0.1', implode( "\n", $lines ), 'the path is never logged' );
+		$this->assertStringNotContainsString( 'secret', implode( "\n", $lines ) );
+	}
+
+	/**
+	 * Expected Output 14, every other non-local form: no file function is
+	 * reached (a phar:// or compress.zlib:// stat would open the file).
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_every_non_local_form_is_ignored_like_a_missing_file(): void {
+		$this->configure_idp_env();
+
+		$lines = self::audit_lines( function () {
+			foreach ( self::metadata_path_forms() as list( $form, $local ) ) {
+				if ( $local || '' === $form ) {
+					continue;
+				}
+
+				putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $form );
+				$this->assertSame( '', \WPVIP\SSO\Config\idp_metadata_xml_path( '' ), $form );
+				$this->assertStringContainsString( 'EntityDescriptor', idp_metadata_xml( '' ), $form );
+			}
+		} );
+
+		$this->assertCount( 1, self::lines_for( $lines, 'config_value_ignored' ) );
+	}
+
+	/**
+	 * Expected Output 15: a readable local file behaves as before, with no
+	 * audit line.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_local_metadata_file_is_used_as_before_and_logs_nothing(): void {
+		$this->configure_idp_env();
+		$file = (string) tempnam( sys_get_temp_dir(), 'idp' );
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $file );
+
+		$path  = null;
+		$xml   = null;
+		$lines = self::audit_lines( function () use ( &$path, &$xml ) {
+			$path = \WPVIP\SSO\Config\idp_metadata_xml_path( '' );
+			$xml  = idp_metadata_xml( '' );
+		} );
+		unlink( $file );
+
+		$this->assertSame( $file, $path );
+		$this->assertSame( '', $xml, 'the path filter owns it' );
+		$this->assertSame( [], $lines );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_unset_or_missing_local_metadata_path_logs_nothing(): void {
+		$this->configure_idp_env();
+
+		$lines = self::audit_lines( function () {
+			\WPVIP\SSO\Config\idp_metadata_xml_path( '' );
+			idp_metadata_xml( '' );
+			putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=/definitely/not/here/idp.xml' );
+			\WPVIP\SSO\Config\idp_metadata_xml_path( '' );
+			idp_metadata_xml( '' );
+		} );
+
+		$this->assertSame( [], $lines, 'a missing local file is not an ignored value' );
+	}
 }

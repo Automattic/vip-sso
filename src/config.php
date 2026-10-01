@@ -35,13 +35,62 @@ use function WPVIP\SSO\setting;
  * @return string
  */
 function idp_metadata_xml_path( $path ) {
-	$env_path = env( 'VIP_SAML_IDP_METADATA_XML_PATH' );
+	$env_path = metadata_xml_path_setting();
 
-	if ( $env_path && file_exists( $env_path ) ) {
+	if ( '' !== $env_path && file_exists( $env_path ) ) {
 		return $env_path;
 	}
 
 	return $path;
+}
+
+/**
+ * VIP_SAML_IDP_METADATA_XML_PATH when it is a local file path, else ''.
+ *
+ * Both metadata filters below call file_exists() on the setting, and they
+ * run on every request that builds the SSO configuration (sign-in
+ * included). A URL or stream wrapper value there (ftp://, https://,
+ * phar://) would make PHP open a network connection or unpack an archive
+ * each time (SEC-15). Such a value is treated exactly like a path with no
+ * file, and reported once per request as `config_value_ignored` (the
+ * setting name only, never the value).
+ *
+ * @return string
+ */
+function metadata_xml_path_setting() {
+	$name  = 'VIP_SAML_IDP_METADATA_XML_PATH';
+	$value = env( $name );
+
+	if ( null === $value || '' === $value || false === $value ) {
+		return '';
+	}
+
+	if ( ! is_local_path( $value ) ) {
+		log_once( 'config_value_ignored', $name );
+		return '';
+	}
+
+	return $value;
+}
+
+/**
+ * Whether a value is a local filesystem path: a non-empty string that does
+ * not start with a URL scheme or PHP stream wrapper (`ftp:`, `https:`,
+ * `phar:`, `compress.zlib:`, `data:`, and also `file:`), in any case and
+ * after any leading whitespace.
+ *
+ * Not wp_is_stream(): that compares the scheme case-sensitively against
+ * stream_get_wrappers() and only recognizes `scheme://`, so `FTP://host/x`
+ * and `Ftp://host/x` (which PHP's file functions still open as FTP) and
+ * `data:,x` (no slashes) all read as local paths. A scheme rule refuses
+ * every wrapper, registered or not, whatever its case. A Windows drive path
+ * (`C:\...`) also matches and is refused; VIP runs on Linux.
+ *
+ * @param mixed $path Candidate path.
+ * @return bool
+ */
+function is_local_path( $path ) {
+	return is_string( $path ) && '' !== $path && 1 !== preg_match( '~^\s*[a-z][a-z0-9+.\-]*:~i', $path );
 }
 
 /**
@@ -65,11 +114,11 @@ function idp_metadata_xml( $xml ) {
 		return $xml;
 	}
 
-	// Same guard as idp_metadata_xml_path(): only an existing file is
-	// handled by the path branch.
-	$path = env( 'VIP_SAML_IDP_METADATA_XML_PATH' );
+	// Same guard as idp_metadata_xml_path(): only an existing local file
+	// is handled by the path branch.
+	$path = metadata_xml_path_setting();
 
-	if ( $path && file_exists( $path ) ) {
+	if ( '' !== $path && file_exists( $path ) ) {
 		return $xml; // The file path branch handles it.
 	}
 
