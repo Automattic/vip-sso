@@ -962,6 +962,25 @@ class PreflightTest extends TestCase {
 			'url path @'      => [ 'https://h/p@x', 'https://h/p@x' ],
 			'query @'         => [ 'https://h?q=@x', 'https://h?q=@x' ],
 			'fragment @'      => [ 'https://h#@x', 'https://h#@x' ],
+			// PA-vip-sso-009: the two residuals, and the controls that keep
+			// a port a port.
+			'no scheme, pw /'            => [ 'admin:se/cret@idp.example.com/sso', '[redacted]@idp.example.com/sso' ],
+			'no scheme, pw #'            => [ 'admin:se#cret@idp.example.com', '[redacted]@idp.example.com' ],
+			'no scheme, pw ?'            => [ 'admin:se?cret@idp.example.com', '[redacted]@idp.example.com' ],
+			'no scheme, pw \\'           => [ 'admin:se\\cret@idp.example.com', '[redacted]@idp.example.com' ],
+			'no scheme, junk, pw /'      => [ '"admin:se/cret@idp.example.com', '"[redacted]@idp.example.com' ],
+			'no scheme, dotted user'     => [ 'first.last:se/cret@idp.example.com', '[redacted]@idp.example.com' ],
+			'digits pw, dotted host'     => [ 'https://u:12345/x@idp.example.com/', 'https://[redacted]@idp.example.com/' ],
+			'digits pw ?, dotted host'   => [ 'https://u:12345?x@idp.example.com/', 'https://[redacted]@idp.example.com/' ],
+			'no scheme, digits pw'       => [ 'admin:12345/x@idp.example.com', '[redacted]@idp.example.com' ],
+			'port, dotted host, path @'  => [ 'https://idp.example.com:8443/p@team', 'https://idp.example.com:8443/p@team' ],
+			'top port, path @'           => [ 'https://h:65535/p@x', 'https://h:65535/p@x' ],
+			'no scheme, port, path @'    => [ 'idp.example.com:8443/p@team', 'idp.example.com:8443/p@team' ],
+			'no scheme, pw, no delimiter' => [ 'admin:secret@idp.example.com/x', 'admin:[redacted]@idp.example.com/x' ],
+			'urn, path @'                => [ 'urn:a:b/c@d', 'urn:[redacted]@d' ],
+			// The documented limit: a dotted user name keeps a digit
+			// password reading as a port.
+			'limit: digits pw, dotted user' => [ 'https://first.last:12345/x@idp.example.com/', 'https://first.last:12345/x@idp.example.com/' ],
 		];
 	}
 
@@ -1879,6 +1898,292 @@ class PreflightTest extends TestCase {
 		$actual = (string) json_encode( $this->golden_report(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 
 		$this->assertSame( (string) file_get_contents( __DIR__ . '/fixtures/preflight/healthy-report-7e05ba2.json' ), $actual );
+	}
+
+	// --- robustness (PA-vip-sso-009) ----------------------------------
+
+	private const GUARD_MESSAGE = 'This check could not run: the SSO settings hold a value of an unexpected type. Review custom vip_simple_saml_settings and wpsimplesaml_config filter code.';
+
+	private static function not_text( string $field ): string {
+		return $field . ' in the final SAML settings is not a text value, usually set by a vip_simple_saml_settings filter.';
+	}
+
+	/** Set one dotted path in the final settings, through the filter customers use. */
+	private function set_final_setting( string $path, $value ): void {
+		add_filter( 'vip_simple_saml_settings', function ( $config ) use ( $path, $value ) {
+			$ref = &$config;
+
+			foreach ( explode( '.', $path ) as $key ) {
+				$ref = &$ref[ $key ];
+			}
+
+			$ref = $value;
+
+			return $config;
+		} );
+	}
+
+	/**
+	 * Expected Output 1 (SEC-5): an object as the ACS URL used to throw from
+	 * a (string) cast and kill the whole command with exit 255.
+	 */
+	public function test_an_object_acs_url_fails_sp_endpoints_and_every_other_check_still_runs(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
+		$this->set_final_setting( 'sp.assertionConsumerService.url', new \stdClass() );
+
+		$report = run();
+		$json   = json_encode( $report, JSON_UNESCAPED_SLASHES );
+		$sp     = $this->check( $report, 'sp_endpoints' );
+
+		$this->assertNotFalse( $json );
+		$this->assertSame( CHECK_IDS, array_column( json_decode( $json, true )['checks'], 'id' ) );
+		$this->assertFalse( $report['ready'], 'the CLI exits 1, not 255' );
+		$this->assertSame( 'fail', $sp['status'] );
+		$this->assertSame( 'The ACS URL in the final SAML settings is not a text value, usually set by a vip_simple_saml_settings filter.', $sp['message'] );
+
+		foreach ( $report['checks'] as $check ) {
+			$this->assertNotSame( self::GUARD_MESSAGE, $check['message'], $check['id'] . ' ran to completion' );
+		}
+
+		foreach ( [ 'kill_switch', 'config_sources', 'idp_certificate', 'idp_endpoints', 'role_map', 'force_sso', 'vip_support', 'two_factor', 'name_id_index' ] as $id ) {
+			$this->assertSame( 'pass', $this->check( $report, $id )['status'], $id );
+		}
+	}
+
+	/**
+	 * Expected Output 2: an array where text belongs raises no "Array to
+	 * string conversion" warning (PHPUnit turns one into an exception, which
+	 * the guard would report with its own message instead) and fails only
+	 * its own check, naming the field.
+	 *
+	 * @dataProvider provide_non_text_fields
+	 */
+	public function test_a_non_text_value_in_a_config_field_fails_its_check_naming_the_field( string $path, string $id, string $field, $value ): void {
+		$this->configure_idp_env();
+		$this->set_final_setting( $path, $value );
+
+		$report = run();
+		$check  = $this->check( $report, $id );
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ) );
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( self::not_text( $field ), $check['message'] );
+		$this->assertNotFalse( json_encode( $report ) );
+
+		foreach ( $report['checks'] as $one ) {
+			$this->assertNotSame( self::GUARD_MESSAGE, $one['message'], $one['id'] );
+		}
+	}
+
+	public static function provide_non_text_fields(): array {
+		return [
+			'IdP SLO URL array'   => [ 'idp.singleLogoutService.url', 'idp_endpoints', 'The IdP single logout URL', [ 'https://idp.example.gov/slo' ] ],
+			'SP cert array'       => [ 'sp.x509cert', 'sp_keypair', 'The SP certificate', [ 'MIIB' ] ],
+			'SP key array'        => [ 'sp.privateKey', 'sp_keypair', 'The SP private key', [ 'MIIE' ] ],
+			'IdP SSO URL array'   => [ 'idp.singleSignOnService.url', 'idp_endpoints', 'The IdP single sign-on URL', [ 'https://idp.example.gov/sso' ] ],
+			'ACS URL array'       => [ 'sp.assertionConsumerService.url', 'sp_endpoints', 'The ACS URL', [ 'https://example.com/sso/verify/' ] ],
+			'SP entity ID object' => [ 'sp.entityId', 'sp_endpoints', 'The SP entity ID', new \stdClass() ],
+			'SP entity ID bool'   => [ 'sp.entityId', 'config', 'The SP entity ID', true ],
+			'IdP entity ID array' => [ 'idp.entityId', 'config', 'The IdP entity ID', [ 'x' ] ],
+			'SP cert object'      => [ 'sp.x509cert', 'sp_keypair', 'The SP certificate', new \ArrayObject() ],
+		];
+	}
+
+	public function test_the_exact_message_for_each_field_expected_output_2_names(): void {
+		$this->configure_idp_env();
+		$this->set_final_setting( 'idp.singleLogoutService.url', [ 'x' ] );
+		$this->set_final_setting( 'sp.x509cert', [ 'x' ] );
+		$this->set_final_setting( 'sp.privateKey', [ 'y' ] );
+
+		$report = run();
+
+		$this->assertSame( self::not_text( 'The IdP single logout URL' ), $this->check( $report, 'idp_endpoints' )['message'] );
+		$this->assertSame( self::not_text( 'The SP certificate' ) . ' ' . self::not_text( 'The SP private key' ), $this->check( $report, 'sp_keypair' )['message'] );
+	}
+
+	public function test_config_text_reads_strings_and_numbers_and_refuses_the_rest(): void {
+		$text = 'WPVIP\\SSO\\Preflight\\config_text';
+
+		$this->assertSame( 'a', $text( 'a' ) );
+		$this->assertSame( '', $text( '' ) );
+		$this->assertSame( '42', $text( 42 ) );
+		$this->assertSame( '1.5', $text( 1.5 ) );
+		$this->assertSame( '', $text( null ) );
+
+		foreach ( [ [], [ 'a' ], new \stdClass(), true, false ] as $n => $value ) {
+			$this->assertNull( $text( $value ), (string) $n );
+		}
+	}
+
+	/**
+	 * Expected Output 3: whatever a check throws, it fails alone, naming the
+	 * class and never the message (which may quote a secret).
+	 *
+	 * @dataProvider provide_throwables
+	 */
+	public function test_a_check_that_throws_fails_alone_with_the_class_name_only( \Throwable $throwable, string $class ): void {
+		$this->configure_idp_env();
+		add_filter( 'wpsimplesaml_force', function () use ( $throwable ) {
+			throw $throwable;
+		}, 30 );
+
+		$report = run();
+		$check  = $this->check( $report, 'force_sso' );
+		$json   = (string) json_encode( $report, JSON_UNESCAPED_SLASHES );
+		$table  = (string) json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ) );
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( self::GUARD_MESSAGE, $check['message'] );
+		$this->assertSame( [ 'error_class' => $class ], $check['detail'] );
+		$this->assertFalse( $report['ready'] );
+		$this->assertStringNotContainsString( 's3cret-sentinel', $json . $table );
+		$this->assertStringNotContainsString( __FILE__, $json, 'an anonymous class name carries its file path' );
+		$this->assertStringNotContainsString( '\u0000', $json );
+
+		foreach ( $report['checks'] as $one ) {
+			if ( 'force_sso' !== $one['id'] ) {
+				$this->assertNotSame( self::GUARD_MESSAGE, $one['message'], $one['id'] . ' still ran' );
+			}
+		}
+
+		$this->assertSame( 'pass', $this->check( $report, 'vip_support' )['status'], 'the check after it ran' );
+	}
+
+	public static function provide_throwables(): array {
+		return [
+			'exception'       => [ new \RuntimeException( 's3cret-sentinel' ), 'RuntimeException' ],
+			'error'           => [ new \TypeError( 's3cret-sentinel' ), 'TypeError' ],
+			'anonymous class' => [ new class( 's3cret-sentinel' ) extends \RuntimeException {}, 'RuntimeException@anonymous' ],
+		];
+	}
+
+	public function test_a_role_lookup_that_throws_fails_only_role_map(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'staff' => 'editor' ] ) );
+		// A role definition that is not an array makes the shim's get_role()
+		// build a WP_Role from garbage: stand in for any helper that throws.
+		$GLOBALS['__wp_roles']['editor'] = new \stdClass();
+
+		$report = run();
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ) );
+		$this->assertSame( self::GUARD_MESSAGE, $this->check( $report, 'role_map' )['message'] );
+		$this->assertSame( 'pass', $this->check( $report, 'force_sso' )['status'] );
+	}
+
+	/**
+	 * Expected Output 4: a throwing filter on the config chain, upstream's
+	 * wpsimplesaml_config or our vip_simple_saml_settings inside it.
+	 *
+	 * @dataProvider provide_throwing_config_filters
+	 */
+	public function test_a_config_filter_that_throws_fails_config_and_skips_what_needs_it( string $hook ): void {
+		$this->configure_idp_env();
+		add_filter( $hook, function () {
+			throw new \LogicException( 's3cret-sentinel' );
+		}, 15 );
+
+		$report = run();
+		$config = $this->check( $report, 'config' );
+		$built  = \WPVIP\SSO\Preflight\build_config();
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ) );
+		$this->assertSame( 'fail', $config['status'] );
+		$this->assertSame( 'The SSO configuration could not be built: a settings filter threw LogicException.', $config['message'] );
+		$this->assertSame( 'filter_threw', $built['error_code'] );
+		$this->assertFalse( $built['upstream_error'] );
+		$this->assertSame( [], $built['config'] );
+
+		foreach ( \WPVIP\SSO\Preflight\CONFIG_CHECKS as $id ) {
+			$this->assertSame( 'skip', $this->check( $report, $id )['status'], $id );
+		}
+
+		$this->assertSame( 'skip', $this->check( $report, 'signature_policy' )['status'] );
+		$this->assertSame( count( CHECK_IDS ), array_sum( $report['summary'] ) );
+		$this->assertStringNotContainsString( 's3cret-sentinel', (string) json_encode( $report ) );
+	}
+
+	public static function provide_throwing_config_filters(): array {
+		return [
+			'wpsimplesaml_config'      => [ 'wpsimplesaml_config' ],
+			'vip_simple_saml_settings' => [ 'vip_simple_saml_settings' ],
+		];
+	}
+
+	/**
+	 * Expected Output 5 (SEC-13): bidi, zero-width, and Unicode line breaks
+	 * never reach the terminal; JSON keeps them, escaped.
+	 */
+	public function test_table_rows_strip_bidi_and_zero_width_characters(): void {
+		$group = "a\u{202E}b\u{200B}c\u{FEFF}d\u{2066}e\u{2028}f\u{2029}g\u{202A}h\u{2069}i\u{200F}j";
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ $group => 'administrator' ] ) );
+
+		$report   = run();
+		$rows     = \WPVIP\SSO\Preflight\table_rows( $report );
+		$role_map = $rows[ array_search( 'role_map', array_column( $rows, 'id' ), true ) ];
+
+		foreach ( $rows as $row ) {
+			$this->assertDoesNotMatchRegularExpression( '/[\x{200B}-\x{200F}\x{2028}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]/u', implode( '', $row ) );
+		}
+
+		$this->assertStringContainsString( 'abcde f ghij', $role_map['message'] );
+
+		$json = (string) json_encode( $report );
+		$this->assertStringContainsString( $group, $this->check( $report, 'role_map' )['message'], 'the report itself is unchanged' );
+
+		foreach ( [ '\u202e', '\u200b', '\ufeff', '\u2066', '\u2028' ] as $escaped ) {
+			$this->assertStringContainsString( $escaped, $json );
+		}
+	}
+
+	public function test_terminal_safe_strips_format_characters_and_spaces_unicode_line_breaks(): void {
+		$safe = 'WPVIP\\SSO\\Preflight\\terminal_safe';
+
+		foreach ( [ 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF ] as $cp ) {
+			$this->assertSame( 'ab', $safe( 'a' . mb_chr( $cp, 'UTF-8' ) . 'b' ), sprintf( 'U+%04X', $cp ) );
+		}
+
+		$this->assertSame( 'a b c', $safe( "a\u{2028}b\u{2029}c" ) );
+		$this->assertSame( "caf\u{e9} \u{2713} \u{65E5}\u{672C}", $safe( "caf\u{e9} \u{2713} \u{65E5}\u{672C}" ), 'printable text is kept' );
+		$this->assertSame( 'ab', $safe( "a\x9bb" ), 'invalid UTF-8 branch unchanged' );
+	}
+
+	/**
+	 * Expected Output 6: the two residual shapes, end to end, through every
+	 * URL field that reaches the report.
+	 *
+	 * @dataProvider provide_redaction_residuals
+	 */
+	public function test_redaction_residuals_never_reach_json_or_table( string $url, string $password ): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=' . $url );
+		putenv( 'VIP_SAML_IDP_SSO_URL=' . $url );
+		putenv( 'VIP_SAML_IDP_SLO_URL=' . $url );
+
+		$report = run();
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertStringNotContainsString( $password, $out, $url );
+		$this->assertStringContainsString( '[redacted]@', $out, $url );
+
+		$this->clear_env();
+		$this->use_custom_sso_base( $url );
+
+		$report = run();
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertStringNotContainsString( $password, $out, $url );
+		$this->assertStringContainsString( '[redacted]@', $out, $url );
+	}
+
+	public static function provide_redaction_residuals(): array {
+		return [
+			'no scheme, raw /' => [ 'admin:se/cret@idp.example.com/sso', 'cret' ],
+			'no scheme, raw #' => [ 'admin:se#cret@idp.example.com', 'cret' ],
+			'digit password'   => [ 'https://u:12345/x@idp.example.com/', '12345' ],
+		];
 	}
 
 	public function test_the_no_write_spies_are_live(): void {
