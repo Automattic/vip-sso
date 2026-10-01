@@ -212,6 +212,22 @@ class PA001FailureModesTest extends PA001TestCase {
 		$this->assert_summary_table( $r );
 	}
 
+	// PA-vip-sso-006 EO-1: a lock constraint the resolve guard rejects is exit 2, not a fatal (255).
+	public function test_pa006_odd_lock_constraint_exits_2_without_a_fatal(): void {
+		$r = $this->run_check( [ 'lock' => PA001Harness::lock( '0.5.5', '^3.8.1 --repository={"type":"path"}' ) ] );
+		$this->assert_check_failed( $r );
+		$this->assertLine( self::E . 'unexpected characters in php-saml constraint', $r );
+		foreach ( [ 'Fatal error', 'Uncaught', 'Stack trace' ] as $bad ) {
+			$this->assertStringNotContainsString( $bad, $r['stdout'] . $r['stderr'], PA001Harness::describe( $r ) );
+		}
+		$this->assert_summary_table( $r );
+		// The tags check still ran: its row is evaluated, not "not run".
+		$this->assertMatchesRegularExpression( '/^\| wp-simple-saml tags \| no drift \|/m', (string) $r['summary'], PA001Harness::describe( $r ) );
+		foreach ( $r['calls'] as $c ) {
+			$this->assertStringNotContainsString( '--repository', implode( ' ', $c['argv'] ), 'the odd constraint reached a command' );
+		}
+	}
+
 	// EO-14: humanmade entry has no php-saml requirement.
 	public function test_eo14_lock_humanmade_without_php_saml_requirement_exits_2(): void {
 		$r = $this->run_check( [ 'lock' => PA001Harness::lock( '0.5.5', null ) ] );

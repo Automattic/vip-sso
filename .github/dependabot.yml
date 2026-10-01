@@ -6,3 +6,9 @@ updates:
       interval: weekly
     # Upstream bumps arrive as PRs; CI's lint + contract + unit gauntlet
     # decides whether the new base is safe. Never merge red.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    # Workflow actions are pinned to commit SHAs; this proposes the bumps,
+    # and CI on the PR decides whether the new action is safe.

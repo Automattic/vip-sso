@@ -12,22 +12,31 @@ use PHPUnit\Framework\TestCase;
 
 class PA001StaticContractTest extends TestCase {
 
-	/** sha256 of files at base 43a6aef (main, 0.4.2) that the ticket says stay unchanged. */
-	private const UNCHANGED = [
-		'.github/workflows/ci.yml' => 'ee58c76cbbd38334c54d71dfc5c2afb1488b85d7a1d5486cc60941c8e52ea391',
-		'.github/dependabot.yml'   => '1db41ea7e1cb23ddce1a90f9549cd9b4e51ac19e70f98b61f97b0ba9a8040195',
-	];
-
 	private const WORKFLOW = '.github/workflows/upstream-drift.yml';
+
+	private const CI = '.github/workflows/ci.yml';
+
+	private const DEPENDABOT = '.github/dependabot.yml';
+
+	/** The composer entry of .github/dependabot.yml as of 0.4.2; PA-vip-sso-006 keeps it verbatim. */
+	private const DEPENDABOT_COMPOSER = <<<'YAML'
+  - package-ecosystem: composer
+    directory: "/"
+    schedule:
+      interval: weekly
+    # Upstream bumps arrive as PRs; CI's lint + contract + unit gauntlet
+    # decides whether the new base is safe. Never merge red.
+
+YAML;
 
 	private static function root(): string {
 		return PA001Harness::repo_root();
 	}
 
-	/** Parse the workflow with Ruby's Psych (YAML 1.1; `on:` becomes the key `true`). */
-	private function workflow(): array {
-		$path = self::root() . '/' . self::WORKFLOW;
-		$this->assertFileExists( $path, self::WORKFLOW . ' does not exist yet.' );
+	/** Parse a YAML file (default: the upstream-drift workflow) with Ruby's Psych (YAML 1.1; `on:` becomes the key `true`). */
+	private function workflow( string $rel = self::WORKFLOW ): array {
+		$path = self::root() . '/' . $rel;
+		$this->assertFileExists( $path, $rel . ' does not exist yet.' );
 		$cmd  = 'ruby -ryaml -rjson -e ' . escapeshellarg( 'print JSON.generate(YAML.safe_load(File.read(ARGV[0])))' ) . ' ' . escapeshellarg( $path ) . ' 2>&1';
 		$json = shell_exec( $cmd );
 		$data = json_decode( (string) $json, true );
@@ -159,10 +168,80 @@ class PA001StaticContractTest extends TestCase {
 		$this->assertStringNotContainsString( "\u{2014}", $m[0] ?? '', 'no em dashes' );
 	}
 
-	// AC: ci.yml (including upstream-canary) and dependabot.yml unchanged.
-	public function test_ac_ci_and_dependabot_unchanged(): void {
-		foreach ( self::UNCHANGED as $rel => $sha ) {
-			$this->assertSame( $sha, hash_file( 'sha256', self::root() . '/' . $rel ), "{$rel} changed; the ticket keeps it out of scope" );
+	/** Every workflow file, relative to the repo root. */
+	private static function workflow_files(): array {
+		$files = array_merge( glob( self::root() . '/.github/workflows/*.yml' ), glob( self::root() . '/.github/workflows/*.yaml' ) );
+		sort( $files );
+		return array_map( static fn( $f ) => substr( $f, strlen( self::root() ) + 1 ), $files );
+	}
+
+	// PA-vip-sso-006 EO-6: every uses: is a full commit SHA plus a comment naming the tag; checkouts do not persist the token.
+	public function test_pa006_actions_are_pinned_to_commits_and_checkouts_drop_the_token(): void {
+		$files = self::workflow_files();
+		$this->assertContains( self::CI, $files );
+		$this->assertContains( self::WORKFLOW, $files );
+		$uses      = 0;
+		$checkouts = 0;
+		foreach ( $files as $rel ) {
+			// Raw lines: the SHA and the tag comment (YAML drops comments).
+			foreach ( explode( "\n", (string) file_get_contents( self::root() . '/' . $rel ) ) as $i => $line ) {
+				if ( 1 === preg_match( '/^\s*(-\s+)?uses:/', $line ) ) {
+					++$uses;
+					$this->assertMatchesRegularExpression(
+						'/^\s*(-\s+)?uses: [A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+@[0-9a-f]{40} # v?\d+\.\d+\.\d+$/',
+						$line,
+						"{$rel}:" . ( $i + 1 ) . ' is not pinned to a commit SHA with a # vX.Y.Z tag comment'
+					);
+				}
+			}
+			// Parsed steps: every step's uses is a SHA, and every checkout sets persist-credentials: false.
+			foreach ( $this->workflow( $rel )['jobs'] ?? [] as $id => $job ) {
+				foreach ( $job['steps'] ?? [] as $n => $step ) {
+					if ( ! isset( $step['uses'] ) ) {
+						continue;
+					}
+					$this->assertMatchesRegularExpression( '/@[0-9a-f]{40}$/', $step['uses'], "{$rel} job {$id} step {$n}" );
+					if ( str_starts_with( $step['uses'], 'actions/checkout@' ) ) {
+						++$checkouts;
+						$this->assertFalse( $step['with']['persist-credentials'] ?? null, "{$rel} job {$id} step {$n}: checkout must set persist-credentials: false" );
+					}
+				}
+			}
+		}
+		$this->assertSame( 12, $uses, 'ci.yml has 10 uses: lines and upstream-drift.yml 2' );
+		$this->assertSame( 4, $checkouts, 'three checkouts in ci.yml, one in upstream-drift.yml' );
+	}
+
+	// PA-vip-sso-006 EO-7: the composer entry is unchanged and a weekly github-actions entry covers /.
+	public function test_pa006_dependabot_keeps_composer_and_adds_github_actions(): void {
+		$raw = (string) file_get_contents( self::root() . '/' . self::DEPENDABOT );
+		$this->assertStringContainsString( self::DEPENDABOT_COMPOSER, $raw, 'the composer entry changed' );
+		$data    = $this->workflow( self::DEPENDABOT );
+		$this->assertSame( 2, $data['version'] ?? null );
+		$entries = [];
+		foreach ( $data['updates'] ?? [] as $u ) {
+			$entries[ $u['package-ecosystem'] ?? '' ] = $u;
+		}
+		$this->assertSame( [ 'composer', 'github-actions' ], array_keys( $entries ) );
+		foreach ( $entries as $eco => $u ) {
+			$this->assertSame( '/', $u['directory'] ?? null, "{$eco} directory" );
+			$this->assertSame( 'weekly', $u['schedule']['interval'] ?? null, "{$eco} schedule" );
+		}
+	}
+
+	// PA-vip-sso-006 EO-8: ci.yml grants contents: read at the top level and no job widens it.
+	public function test_pa006_ci_permissions_are_contents_read(): void {
+		$wf = $this->workflow( self::CI );
+		$this->assertSame( [ 'contents' => 'read' ], $wf['permissions'] ?? null, 'ci.yml top-level permissions must be exactly contents: read' );
+		foreach ( $wf['jobs'] ?? [] as $id => $job ) {
+			$this->assertArrayNotHasKey( 'permissions', $job, "ci.yml job {$id} sets its own permissions" );
+		}
+	}
+
+	// PA-vip-sso-006 EO-9: upstream-drift.yml has no line over 100 characters.
+	public function test_pa006_upstream_drift_workflow_lines_fit_100_columns(): void {
+		foreach ( explode( "\n", (string) file_get_contents( self::root() . '/' . self::WORKFLOW ) ) as $i => $line ) {
+			$this->assertLessThanOrEqual( 100, strlen( $line ), self::WORKFLOW . ':' . ( $i + 1 ) . ' is longer than 100 characters' );
 		}
 	}
 

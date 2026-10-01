@@ -356,6 +356,13 @@ function parse_ack( ?string $json ): array {
 	if ( ! $data instanceof \stdClass ) {
 		throw new CheckError( ACK_FILE . ': top level has the wrong type' );
 	}
+	// A typo (php_saml_acks) would otherwise acknowledge nothing, silently.
+	$known = [ 'php_saml_ack', 'php_saml_platform_ack', 'wp_simple_saml_ack' ];
+	foreach ( array_keys( get_object_vars( $data ) ) as $key ) {
+		if ( ! in_array( (string) $key, $known, true ) ) {
+			throw new CheckError( ACK_FILE . ': unknown key ' . neutralize_commands( (string) $key ) . ' (expected ' . implode( ', ', $known ) . ')' );
+		}
+	}
 	foreach ( [ 'php_saml_ack' => 'php_saml', 'php_saml_platform_ack' => 'php_saml_platform' ] as $key => $field ) {
 		if ( ! property_exists( $data, $key ) ) {
 			continue;
@@ -648,7 +655,10 @@ function annotation( string $level, string $message ): string {
 	return '::' . $level . ' title=Upstream drift::' . $data;
 }
 
-/** One table cell: one line, no workflow-command sequences, no cell breaks. */
+/**
+ * One table cell: one line, no workflow-command sequences, no cell breaks.
+ * In Markdown, also no autolinks: GFM links bare scheme://, www., and email text.
+ */
 function table_cell( string $text, bool $markdown ): string {
 	$text = neutralize_commands( (string) preg_replace( '/\s+/', ' ', trim( $text ) ) );
 	if ( ! $markdown ) {
@@ -657,10 +667,19 @@ function table_cell( string $text, bool $markdown ): string {
 	// The job summary is rendered Markdown: entities keep a pipe from
 	// splitting the cell and stop upstream text forming links, images,
 	// code spans, or HTML.
-	return strtr(
+	$cell = strtr(
 		htmlspecialchars( $text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8' ),
 		[ '|' => '&#124;', '[' => '&#91;', ']' => '&#93;', '`' => '&#96;', '\\' => '&#92;' ]
 	);
+	// The GFM autolink extension still links bare scheme:// and www. text.
+	// Encoding only the ":" of scheme:// and the "." after a standalone www
+	// renders the same visible text with no link; every other ":" and "."
+	// (versions, IPs, hosts) stays byte-identical.
+	$cell = (string) preg_replace( '~([a-z][a-z0-9+.-]*):(?=//)~i', '$1&#58;', $cell );
+	$cell = (string) preg_replace( '~(?<![a-z0-9.-])(www)\.~i', '$1&#46;', $cell );
+	// GFM email autolinks (bare, mailto:, xmpp:) all need a literal "@";
+	// the entity renders the same character with no link.
+	return str_replace( '@', '&#64;', $cell );
 }
 
 /**
@@ -914,7 +933,9 @@ function check_php_saml( string $workdir, array $lock, array $ack, string $platf
 			$probes[ $version ]          = [ $exit, $stdout . "\n" . $stderr ];
 		}
 		return merge_results( evaluate_php_saml( $l_version, $n_version, $probes, $ack['php_saml'], $lock, $n_label ), $platform );
-	} catch ( CheckError $e ) {
+	} catch ( CheckError | \InvalidArgumentException $e ) {
+		// The build_*_command() guards throw InvalidArgumentException on input
+		// that fails their filters (an odd lock constraint): exit 2, not a fatal.
 		return error_result( ROW_PHP_SAML, $e->getMessage() );
 	}
 }
@@ -968,7 +989,7 @@ function run( string $root ): int {
 		$platform_php = parse_platform_php( $manifest_json );
 		$workdir      = make_probe_project( $platform_php );
 		$results      = [ check_php_saml( $workdir, $lock, $ack, $platform_php ), check_tags( $workdir, $lock, $ack ) ];
-	} catch ( CheckError $e ) {
+	} catch ( CheckError | \InvalidArgumentException $e ) {
 		$results = [
 			error_result( ROW_PHP_SAML, $e->getMessage() ),
 			[ 'rows' => [ [ ROW_TAGS, 'error', 'not run' ] ], 'warnings' => [], 'errors' => [] ],
