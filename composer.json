@@ -22,7 +22,8 @@
             "src/users.php",
             "src/admin.php",
             "src/telemetry.php",
-            "src/abilities.php"
+            "src/abilities.php",
+            "src/preflight.php"
         ]
     },
     "require-dev": {

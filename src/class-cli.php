@@ -1,6 +1,6 @@
 <?php
 /**
- * WP-CLI diagnostics: `wp vip-sso status`.
+ * WP-CLI diagnostics: `wp vip-sso status` and `wp vip-sso preflight`.
  *
  * Prints configuration state without ever printing secrets. Useful over
  * `vip cli` when a customer says "SSO is broken" and you need to know in
@@ -90,6 +90,78 @@ class CLI {
 		if ( $dashboard['enabled'] && null !== $dashboard['age_seconds'] && $dashboard['age_seconds'] > DAY_IN_SECONDS ) {
 			WP_CLI::warning( sprintf( 'Dashboard snapshot is %d hours old; roles may be stale. Run `wp vip-sso sync`.', (int) floor( $dashboard['age_seconds'] / HOUR_IN_SECONDS ) ) );
 		}
+	}
+
+	/**
+	 * Check whether this site is ready for SSO, one check at a time.
+	 *
+	 * Each check reports pass, warn, fail, or skip: certificates, endpoints,
+	 * role mapping, VIP Support access, two-factor, config sources, VIP
+	 * Dashboard sync, and the logout index. Read-only: nothing is written and
+	 * no request leaves the site. Exits 1 when any check fails, 0 otherwise
+	 * (warnings allowed), so it can gate a deploy pipeline.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--format=<format>]
+	 * : Output format: table or json.
+	 * ---
+	 * default: table
+	 * ---
+	 *
+	 * [--expiry-warn-days=<days>]
+	 * : Warn when a certificate expires within this many days.
+	 * ---
+	 * default: 30
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso preflight
+	 *     wp vip-sso preflight --format=json
+	 *     wp vip-sso preflight --expiry-warn-days=60
+	 *
+	 * @subcommand preflight
+	 *
+	 * @param array $args       Positional arguments (none).
+	 * @param array $assoc_args Options.
+	 */
+	public function preflight( $args, $assoc_args ) {
+		$format = (string) ( $assoc_args['format'] ?? 'table' );
+		$days   = (string) ( $assoc_args['expiry-warn-days'] ?? (string) Preflight\DEFAULT_EXPIRY_WARN_DAYS );
+
+		// Validated here rather than with a docblock `options:` list, whose
+		// own error does not say which formats are accepted.
+		if ( ! in_array( $format, [ 'table', 'json' ], true ) ) {
+			WP_CLI::error( sprintf( 'Invalid format "%s". Use table or json.', $format ) );
+		}
+
+		if ( ! ctype_digit( $days ) ) {
+			WP_CLI::error( sprintf( 'Invalid --expiry-warn-days "%s". Use a whole number of days, 0 or more.', $days ) );
+		}
+
+		$report = Preflight\run( [ 'expiry_warn_days' => (int) $days ] );
+
+		if ( 'json' === $format ) {
+			WP_CLI::line( (string) wp_json_encode( $report, JSON_UNESCAPED_SLASHES ) );
+			WP_CLI::halt( $report['ready'] ? 0 : 1 );
+		}
+
+		WP_CLI\Utils\format_items( 'table', $report['checks'], [ 'id', 'status', 'message' ] );
+
+		$summary = sprintf(
+			'%d passed, %d warning(s), %d failed, %d skipped.',
+			$report['summary']['pass'],
+			$report['summary']['warn'],
+			$report['summary']['fail'],
+			$report['summary']['skip']
+		);
+
+		if ( ! $report['ready'] ) {
+			WP_CLI::error( 'Not ready: ' . $summary );
+		}
+
+		WP_CLI::success( 'Ready: ' . $summary );
 	}
 
 	/**
