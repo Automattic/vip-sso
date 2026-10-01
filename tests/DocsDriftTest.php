@@ -168,6 +168,59 @@ class DocsDriftTest extends TestCase {
 		$this->assertSame( [], $twice, 'Events with more than one row in the events table: ' . implode( ', ', $twice ) );
 	}
 
+	/**
+	 * Every `error` code a sign_in_response_refused line can carry: the
+	 * literal codes in sign_in_refusal_code() and saml_error_code_name(), and
+	 * the php-saml constant names saml_error_code_name() can return (the first
+	 * name for each number, as array_search() picks it).
+	 *
+	 * @return string[]
+	 */
+	private static function sign_in_refusal_codes(): array {
+		$source = (string) file_get_contents( self::root() . '/src/security.php' );
+		$codes  = [];
+
+		foreach ( [ 'sign_in_refusal_code', 'saml_error_code_name' ] as $function ) {
+			if ( ! preg_match( '/^function ' . $function . '\(.*?^}/ms', $source, $body ) ) {
+				self::fail( "src/security.php has no $function()" );
+			}
+			preg_match_all( "/(?:=>|=|return)\\s*'([a-z][a-z_]*)'/", $body[0], $m );
+			$codes = array_merge( $codes, $m[1] );
+		}
+
+		foreach ( [ \OneLogin\Saml2\ValidationError::class, \OneLogin\Saml2\Error::class ] as $class ) {
+			$constants = ( new ReflectionClass( $class ) )->getConstants();
+			foreach ( array_unique( $constants ) as $value ) {
+				$codes[] = strtolower( (string) array_search( $value, $constants, true ) );
+			}
+		}
+
+		return array_values( array_unique( $codes ) );
+	}
+
+	public function test_every_sign_in_refusal_code_is_documented(): void {
+		$codes = self::sign_in_refusal_codes();
+		$doc   = (string) file_get_contents( self::root() . '/docs/guides/audit-log.md' );
+
+		foreach ( [ 'other', 'saml_other', 'no_saml_response', 'cross_site_host_refused', 'no_signed_assertion', 'sp_certs_not_found' ] as $expected ) {
+			$this->assertContains( $expected, $codes, "the scan did not find $expected" );
+		}
+
+		if ( ! preg_match( '/^## Sign-in refusal codes\n(.*?)(?=^## |\z)/ms', $doc, $section ) ) {
+			self::fail( 'docs/guides/audit-log.md has no "## Sign-in refusal codes" section' );
+		}
+
+		$missing = array_values( array_filter( $codes, fn( $code ) => false === strpos( $section[1], '`' . $code . '`' ) ) );
+		$this->assertSame( [], $missing, 'Sign-in refusal codes missing from "Sign-in refusal codes" in docs/guides/audit-log.md: ' . implode( ', ', $missing ) );
+
+		// The events-table row lists every code that is not a php-saml name.
+		preg_match( '/^\| `sign_in_response_refused` \|.*$/m', $doc, $row );
+		$this->assertNotEmpty( $row, 'no sign_in_response_refused row' );
+		$fixed    = array_filter( $codes, fn( $code ) => ! defined( \OneLogin\Saml2\ValidationError::class . '::' . strtoupper( $code ) ) && ! defined( \OneLogin\Saml2\Error::class . '::' . strtoupper( $code ) ) );
+		$unlisted = array_values( array_filter( $fixed, fn( $code ) => false === strpos( $row[0], '`' . $code . '`' ) ) );
+		$this->assertSame( [], $unlisted, 'Fixed sign-in refusal codes missing from the sign_in_response_refused row: ' . implode( ', ', $unlisted ) );
+	}
+
 	/** Spec names in the first column of the "| Spec |" table of tests/e2e/README.md. */
 	private static function readme_spec_rows( string $readme ): array {
 		if ( ! preg_match( '/^\| Spec \|[^\n]*\n\|[-| ]+\|\n((?:\|[^\n]*(?:\n|\z))*)/m', $readme, $table ) ) {
