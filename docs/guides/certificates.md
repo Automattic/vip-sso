@@ -47,14 +47,14 @@ In a browser, the `/sso/metadata/` path shows the SP metadata with the certifica
 | Constant | Default | Needs SP certificate and key | Effect |
 |---|---|---|---|
 | `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `true` | No | Require the identity provider to sign the assertion itself. |
-| `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | No | Require the identity provider to sign the whole response message. |
+| `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | No | Require the identity provider to sign the whole response message. In this release, back-channel (SOAP) single logout is not compatible with this setting: while it is on, every back-channel sign-out request is refused. |
 | `VIP_SAML_SIGN_REQUESTS` | `true` | Yes | Sign sign-in requests, single logout requests, and single logout responses sent to the identity provider. |
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `false` | Yes | Reject assertions that are not encrypted to the SP certificate. |
 | `VIP_SAML_REQUIRE_AES_GCM` | `false` | Yes | Refuse encrypted assertions unless the content is encrypted with AES-GCM. |
 
 The two signature requirements check the identity provider's signature against the identity provider's certificate, so they don't need an SP certificate or key. Every site requires a signed assertion by default, and the SP metadata at `/sso/metadata/` advertises `WantAssertionsSigned="true"`.
 
-Leave `VIP_SAML_WANT_ASSERTIONS_SIGNED` on. The assertion carries the user's identity and groups, and its own signature means those claims are covered by the identity provider no matter how the rest of the response is built. If the identity provider can sign only the response, ask its administrator to turn on assertion signing first: Okta, Microsoft Entra ID, AD FS, Keycloak, and OneLogin can all sign the assertion. As a last resort, set `VIP_SAML_WANT_ASSERTIONS_SIGNED` to `false` in `vip-config.php`, or set the `WPVIP_SSO_WANT_ASSERTIONS_SIGNED` environment variable to `false` on VIP. There is no settings screen field for it. Only `false`, `0`, `no`, or `off` turns it off. Any other value, a typo for example, keeps the requirement on and writes a `config_value_ignored` event naming the setting to the audit log.
+Leave `VIP_SAML_WANT_ASSERTIONS_SIGNED` on. The assertion carries the user's identity and groups, and its own signature means those claims are covered by the identity provider no matter how the rest of the response is built. If the identity provider can sign only the response, ask its administrator to turn on assertion signing first: Okta, Microsoft Entra ID, AD FS, Keycloak, and OneLogin can all sign the assertion. As a last resort, set `VIP_SAML_WANT_ASSERTIONS_SIGNED` to `false` in `vip-config.php`, or set the `WPVIP_SSO_WANT_ASSERTIONS_SIGNED` environment variable to `false` on VIP. There is no settings screen field for it. Only `false`, `0`, `no`, or `off` turns it off. Any other value, a typo for example, keeps the requirement on and writes a `config_value_ignored` event naming the setting to the audit log. Each request that runs with the requirement turned off writes an `assertion_signing_disabled` event to the [audit log](audit-log.md#audit-events).
 
 Encrypted assertions are decrypted automatically whenever the SP private key is set. `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` only makes encryption mandatory.
 

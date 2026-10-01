@@ -256,8 +256,10 @@ function harden( array $config ) {
 	$sp_cert = normalize_pem( env( 'VIP_SAML_SP_CERT' ) );
 	$sp_key  = normalize_pem( env( 'VIP_SAML_SP_KEY' ) );
 
+	$want_signed = want_assertions_signed();
+
 	$security = [
-		'wantAssertionsSigned' => want_assertions_signed(),
+		'wantAssertionsSigned' => $want_signed,
 		'wantMessagesSigned'   => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
 	];
 
@@ -280,6 +282,14 @@ function harden( array $config ) {
 
 	$config['security'] = array_merge( $security, $config['security'] ?? [] );
 
+	// An override that turns the requirement off is a security downgrade, so
+	// leave a trace of it. Only when the override is what turned it off: an
+	// incoming `security` key that turns it back on wins, and then nothing
+	// was downgraded.
+	if ( ! $want_signed && empty( $config['security']['wantAssertionsSigned'] ) ) {
+		log_once( 'assertion_signing_disabled', 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
+	}
+
 	return $config;
 }
 
@@ -292,7 +302,8 @@ function harden( array $config ) {
  * security requirement, so any other value keeps it on and is reported once
  * per request as `config_value_ignored` (the setting name only, never the
  * value). An empty value counts as not set, the same rule env() applies to
- * VIP_SSO_CONFIG and Dashboard variables.
+ * VIP_SSO_CONFIG and Dashboard variables. When an explicit false does turn
+ * it off, harden() reports `assertion_signing_disabled` once per request.
  *
  * @return bool
  */
@@ -315,31 +326,34 @@ function want_assertions_signed() {
 	}
 
 	if ( ! in_array( $normalized, [ '1', 'true', 'yes', 'on' ], true ) ) {
-		log_ignored_value( $name );
+		log_once( 'config_value_ignored', $name );
 	}
 
 	return true;
 }
 
 /**
- * Record, at most once per request per setting, that a configured value was
- * not understood and the secure default applies. `wpsimplesaml_config` can
- * run several times in one request (upstream, telemetry, the status
- * ability), so without the guard one typo would write several identical
- * lines.
+ * Write a config audit line at most once per request (per PHP process) for
+ * each event and setting: `config_value_ignored` when a configured value
+ * was not understood and the secure default applies, and
+ * `assertion_signing_disabled` when an override turned the requirement off.
+ * `wpsimplesaml_config` can run several times in one request (upstream,
+ * telemetry, the status ability), so without the guard one setting would
+ * write several identical lines.
  *
- * @param string $name Setting name. Never pass the value: it may be a secret.
+ * @param string $event Audit event name.
+ * @param string $name  Setting name. Never pass the value: it may be a secret.
  */
-function log_ignored_value( $name ) {
+function log_once( $event, $name ) {
 	static $logged = [];
 
-	if ( isset( $logged[ $name ] ) ) {
+	if ( isset( $logged[ $event ][ $name ] ) ) {
 		return;
 	}
 
-	$logged[ $name ] = true;
+	$logged[ $event ][ $name ] = true;
 
-	\WPVIP\SSO\Security\log_event( 'config_value_ignored', [ 'name' => $name ] );
+	\WPVIP\SSO\Security\log_event( $event, [ 'name' => $name ] );
 }
 
 /**

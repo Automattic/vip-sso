@@ -84,7 +84,7 @@ The identity provider is signing with a certificate the site does not trust, mos
 
 Add the new certificate by following the steps to [rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate). If SSO is forced and nobody can sign in, first follow the steps for a lockout.
 
-If the error reads `No Signature found. SAML Response rejected`, the identity provider sends unsigned responses. Ask the identity provider administrator to sign the response or the assertion.
+If the error reads `No Signature found. SAML Response rejected`, the identity provider sends unsigned responses. Ask the identity provider administrator to sign the assertion. A response signed only at the response level is also refused; see [Signature policy options](certificates.md#signature-policy-options).
 
 ## Replayed sign-in responses
 

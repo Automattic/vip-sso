@@ -9,8 +9,13 @@
  * instance can show a setting with and without its variable.
  *
  * Test fixture only - never deployed: on VIP nothing a client sends can
- * define these constants.
+ * define these constants. It acts only on the e2e stack (VIP_SSO_E2E, set
+ * by run.sh), because the header can switch security settings off.
  */
+if ( ! defined( 'VIP_SSO_E2E' ) || true !== VIP_SSO_E2E ) {
+	return;
+}
+
 $vip_sso_e2e_env = (string) ( $_SERVER['HTTP_X_E2E_DASHBOARD_ENV'] ?? '' );
 
 foreach ( array_filter( explode( ';', $vip_sso_e2e_env ) ) as $vip_sso_e2e_pair ) {
