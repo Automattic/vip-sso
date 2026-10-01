@@ -57,12 +57,17 @@ function register() {
 		'category'            => 'vip-sso',
 		'description'         => __( 'Reports the SAML single sign-on configuration state for this site: whether SSO is configured and valid, whether it is forced, which IdP is connected, and the SP endpoints. Contains no secrets.', 'vip-sso' ),
 		'input_schema'        => [
-			'type'       => 'object',
-			'properties' => new \stdClass(),
+			'type'                 => 'object',
+			// No arguments. No `properties` key: core's validator indexes
+			// `properties` as an array, so an object there (the old
+			// `new \stdClass()`) was a fatal for any non-empty input, before
+			// the permission check, so anonymous callers got a 500
+			// (011-R2-1). Any key is now refused with core's 400.
+			'additionalProperties' => false,
 			// Core passes this when the caller sends no input at all (a REST
 			// run with no body), so the call validates instead of failing
 			// with "input is not of type object".
-			'default'    => [],
+			'default'              => [],
 		],
 		'output_schema'       => [
 			'type'       => 'object',

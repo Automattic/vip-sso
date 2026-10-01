@@ -445,7 +445,50 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertSame( 'object', $schema['type'] );
 		$this->assertArrayHasKey( 'default', $schema, 'a top-level default, as normalize_input() reads it' );
 		$this->assertSame( [], $schema['default'] );
-		$this->assertSame( [], (array) $schema['properties'], 'still takes no arguments' );
+		$this->assertArrayNotHasKey( 'properties', $schema, 'no arguments, and no object where core expects an array' );
+		$this->assertFalse( $schema['additionalProperties'], 'still takes no arguments: any key is refused by core' );
+	}
+
+	/**
+	 * 011-R2-1: core's rest_validate_object_value_from_schema() runs
+	 * `isset( $args['properties'][ $key ] )` for each input key, before the
+	 * permission check. With `properties` as a stdClass that line is a fatal,
+	 * so `{"input":{"x":1}}` from an anonymous caller was a 500. Every object
+	 * node in both abilities' schemas must survive that line for any key.
+	 */
+	public function test_every_schema_object_node_survives_cores_property_lookup(): void {
+		$this->register_all();
+		$nodes = 0;
+
+		$walk = function ( $schema, string $path ) use ( &$walk, &$nodes ) {
+			if ( ! is_array( $schema ) ) {
+				return;
+			}
+
+			if ( 'object' === ( $schema['type'] ?? null ) ) {
+				$nodes++;
+
+				try {
+					$found = isset( $schema['properties']['x'] );
+				} catch ( \Error $e ) {
+					$this->fail( "$path: core's property lookup throws " . get_class( $e ) . ': ' . $e->getMessage() );
+				}
+
+				$this->assertTrue( ! isset( $schema['properties'] ) || is_array( $schema['properties'] ), "$path: properties must be an array" );
+			}
+
+			foreach ( $schema as $key => $child ) {
+				$walk( $child, "$path.$key" );
+			}
+		};
+
+		foreach ( [ 'vip-sso/status', 'vip-sso/preflight' ] as $name ) {
+			foreach ( [ 'input_schema', 'output_schema' ] as $which ) {
+				$walk( $GLOBALS['__wp_abilities'][ $name ][ $which ], "$name $which" );
+			}
+		}
+
+		$this->assertGreaterThan( 4, $nodes, 'the walk found the object nodes' );
 	}
 
 	public function test_preflight_input_is_only_the_warning_window(): void {

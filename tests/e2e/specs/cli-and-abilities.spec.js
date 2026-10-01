@@ -61,6 +61,19 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 		expect( [ 401, 403 ] ).toContain( response.status() );
 	} );
 
+	test( 'any input key to the status ability is a 400 from core, never a 500, even anonymously (011-R2-1)', async ( { request } ) => {
+		// Core validates input before the permission check; a stdClass
+		// `properties` in the schema made this a PHP fatal for anyone.
+		const response = await request.post( 'http://localhost:8090/?rest_route=/wp-abilities/v1/abilities/vip-sso/status/run', {
+			data: { input: { x: 1 } },
+		} );
+		const body = await response.text();
+
+		expect( response.status(), body ).toBe( 400 );
+		expect( body ).toContain( 'ability_invalid_input' );
+		expect( body ).not.toContain( 'critical error' );
+	} );
+
 	/** Run the status ability over REST in-process as the seeded admin, after `setup` PHP. */
 	function statusOverRest( setup = '' ) {
 		const php = [
