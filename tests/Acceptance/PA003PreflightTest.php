@@ -33,6 +33,7 @@ class PA003PreflightTest extends TestCase {
 		'sp_endpoints',
 		'sp_keypair',
 		'signature_policy',
+		'crypto_posture',
 		'role_map',
 		'force_sso',
 		'vip_support',

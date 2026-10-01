@@ -37,7 +37,7 @@ Settings from sources 2 to 5 are listed in the **Environment overrides** row of 
 
 | Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |
 |---|---|---|---|---|
-| `VIP_SAML_IDP_METADATA_XML_PATH` | `idp_metadata_xml_path` | Path | None | Absolute path to an identity provider metadata XML file in the repository. Used only when the file exists. Replaces the **SSO IdP Metadata** field. |
+| `VIP_SAML_IDP_METADATA_XML_PATH` | `idp_metadata_xml_path` | Path | None | Absolute path to an identity provider metadata XML file in the repository. Used only when the file exists. Replaces the **SSO IdP Metadata** field. A URL or stream wrapper value, in any case (`https://`, `ftp://`, `phar://`, `file://`, `data:`), is ignored like a path with no file and logged as [`config_value_ignored`](audit-log.md). |
 | `VIP_SAML_IDP_ENTITY_ID` | `idp_entity_id` | String | None | Identity provider entity ID. |
 | `VIP_SAML_IDP_SSO_URL` | `idp_sso_url` | URL | None | Identity provider sign-in URL, HTTP-Redirect binding. |
 | `VIP_SAML_IDP_CERT` | `idp_cert` | PEM | None | Identity provider signing certificate. |

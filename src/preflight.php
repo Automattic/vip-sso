@@ -23,9 +23,12 @@
 
 namespace WPVIP\SSO\Preflight;
 
+use function WPVIP\SSO\Config\is_local_path;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\sp_home_url;
+use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
 use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
+use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
 use function WPVIP\SSO\Dashboard\status as dashboard_status;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
@@ -56,6 +59,7 @@ const CHECK_IDS = [
 	'sp_endpoints',
 	'sp_keypair',
 	'signature_policy',
+	'crypto_posture',
 	'role_map',
 	'force_sso',
 	'vip_support',
@@ -141,6 +145,7 @@ function run( array $args = [] ) {
 	$checks[] = $no_config['sp_endpoints'] ?? guarded( 'sp_endpoints', fn() => check_sp_endpoints( $config ) );
 	$checks[] = guarded( 'sp_keypair', fn() => check_sp_keypair( $config, $now, $warn_days ) );
 	$checks[] = guarded( 'signature_policy', fn() => check_signature_policy( $built['settings'], $config ) );
+	$checks[] = guarded( 'crypto_posture', fn() => check_crypto_posture( $built['settings'], $config ) );
 	$checks[] = guarded( 'role_map', fn() => check_role_map() );
 	$checks[] = guarded( 'force_sso', fn() => check_force_sso() );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
@@ -495,18 +500,28 @@ function check_config( array $built ) {
 
 	// A metadata file that cannot be read is dropped (or makes upstream's
 	// parser throw), and the generic message then sends the operator to set
-	// up an IdP they already configured. Only checked when no config was
-	// built, so a healthy run pays nothing for it.
+	// up an IdP they already configured.
 	if ( ( $built['upstream_error'] && 'invalid-idp-metadata' === $built['error_code'] ) || ( ! $built['upstream_error'] && empty( $built['config'] ) ) ) {
 		$file = unreadable_metadata_file();
 
 		if ( $file ) {
+			$shown = terminal_safe( redact_userinfo( $file['path'] ) );
+
+			if ( ! $file['local'] ) {
+				return check( 'config', 'fail', sprintf(
+					'The configured IdP metadata file cannot be used: %1$s %2$s %3$s, which is not a local file path, so it is ignored and SSO cannot work.',
+					$file['source'],
+					metadata_source_verb( $file['source'] ),
+					$shown
+				), [ 'metadata_file' => $shown ] );
+			}
+
 			return check( 'config', 'fail', sprintf(
 				'The configured IdP metadata file cannot be read: %1$s points at %2$s, but %3$s, so it is ignored and SSO cannot work.',
 				$file['source'],
-				terminal_safe( redact_userinfo( $file['path'] ) ),
+				$shown,
 				$file['exists'] ? 'the file is not readable' : 'no file exists at that path'
-			), [ 'metadata_file' => terminal_safe( redact_userinfo( $file['path'] ) ) ] );
+			), [ 'metadata_file' => $shown ] );
 		}
 	}
 
@@ -549,7 +564,42 @@ function check_config( array $built ) {
 		return check( 'config', 'fail', sprintf( 'php-saml rejected the SSO configuration: %s', $built['error'] ), $detail );
 	}
 
+	// SSO works, but a metadata file setting it does not use is a trap: the
+	// operator believes the file is in use, and removing the other IdP
+	// settings later breaks sign-in (REV-17 follow-up).
+	$file = unreadable_metadata_file();
+
+	if ( $file ) {
+		$shown                   = terminal_safe( redact_userinfo( $file['path'] ) );
+		$detail['metadata_file'] = $shown;
+
+		return check( 'config', 'warn', $file['local']
+			? sprintf(
+				'%1$s points at %2$s, but %3$s, so it is ignored. SSO works from the other identity provider settings.',
+				$file['source'],
+				$shown,
+				$file['exists'] ? 'the file is not readable' : 'no file exists at that path'
+			)
+			: sprintf(
+				'%1$s %2$s %3$s, which is not a local file path, so it is ignored. VIP SSO reads IdP metadata only from a file on the server. SSO works from the other identity provider settings.',
+				$file['source'],
+				metadata_source_verb( $file['source'] ),
+				$shown
+			), $detail );
+	}
+
 	return check( 'config', 'pass', 'The SSO configuration is structurally valid.', $detail );
+}
+
+/**
+ * The verb that joins a metadata path's source to the path: a setting "is"
+ * a value, a filter "returns" one.
+ *
+ * @param string $source unreadable_metadata_file() source.
+ * @return string
+ */
+function metadata_source_verb( $source ) {
+	return 'VIP_SAML_IDP_METADATA_XML_PATH' === $source ? 'is' : 'returns';
 }
 
 /**
@@ -576,12 +626,17 @@ function idp_metadata_supplied() {
 /**
  * The configured IdP metadata file, when it cannot be read: the
  * VIP_SAML_IDP_METADATA_XML_PATH setting (which Config\idp_metadata_xml_path()
- * drops when no file exists there), or a path from the
- * wpsimplesaml_idp_metadata_xml_path filter (which upstream skips when no
- * file exists there). A path is not secret.
+ * drops when no file exists there or it is not a local path), or a path
+ * from the wpsimplesaml_idp_metadata_xml_path filter (which upstream skips
+ * when no file exists there). Only a local path is ever looked at on disk:
+ * a URL or stream wrapper value (ftp://, https://, phar://, in any case) is
+ * reported as not local without a file_exists() call, which would open a
+ * network connection (SEC-15). Writes no audit line itself; the setting's
+ * own filter, Config\idp_metadata_xml_path(), reports a non-local value.
+ * Callers redact the path before printing it.
  *
- * @return array|null { source: string, path: string, exists: bool }, or null
- *                    when no file is configured or it is readable.
+ * @return array|null { source: string, path: string, exists: bool, local: bool },
+ *                    or null when no file is configured or it is readable.
  */
 function unreadable_metadata_file() {
 	$candidates = [];
@@ -598,6 +653,15 @@ function unreadable_metadata_file() {
 	}
 
 	foreach ( $candidates as list( $source, $path ) ) {
+		if ( ! is_local_path( $path ) ) {
+			return [
+				'source' => $source,
+				'path'   => $path,
+				'exists' => false,
+				'local'  => false,
+			];
+		}
+
 		$exists = file_exists( $path );
 
 		if ( ! $exists || ! is_readable( $path ) || is_dir( $path ) ) {
@@ -605,6 +669,7 @@ function unreadable_metadata_file() {
 				'source' => $source,
 				'path'   => $path,
 				'exists' => $exists && ! is_dir( $path ),
+				'local'  => true,
 			];
 		}
 	}
@@ -1217,6 +1282,65 @@ function want_assertions_signed_source( array $config, $effective ) {
 }
 
 /**
+ * crypto_posture: the signing, digest, encryption, and IdP trust settings
+ * php-saml enforces, read from the validated settings. Report-only: it
+ * warns on SHA-1 and never fails. SHA-1 can only come from code that runs
+ * after Config\harden(), such as a vip_simple_saml_settings filter, or from
+ * an IdP trusted by certificate fingerprint, where php-saml hashes the
+ * certificate with SHA-1 unless certFingerprintAlgorithm is exactly sha256,
+ * sha384, or sha512 (Utils::calculateX509Fingerprint()).
+ *
+ * The encryption algorithms are reported, not judged.
+ *
+ * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
+ * @param array                         $config   Built config (unused; the
+ *                                                validated settings carry
+ *                                                php-saml's defaults).
+ * @return array
+ */
+function check_crypto_posture( $settings, array $config = [] ) {
+	if ( null === $settings ) {
+		return check( 'crypto_posture', 'skip', 'No valid SSO configuration to check.' );
+	}
+
+	$security = $settings->getSecurityData();
+	$idp      = $settings->getIdPData();
+	$signing  = (string) config_text( $security['signatureAlgorithm'] ?? '' );
+	$digest   = (string) config_text( $security['digestAlgorithm'] ?? '' );
+	$by_cert  = ! empty( $idp['x509cert'] ) || ! empty( $idp['x509certMulti']['signing'] );
+	$detail   = [
+		'signature_algorithm'          => $signing,
+		'digest_algorithm'             => $digest,
+		'want_assertions_encrypted'    => ! empty( $security['wantAssertionsEncrypted'] ),
+		'want_name_id_encrypted'       => ! empty( $security['wantNameIdEncrypted'] ),
+		'require_aes_gcm'              => env_bool( 'VIP_SAML_REQUIRE_AES_GCM' ),
+		'reject_unsolicited_responses' => ! empty( $security['rejectUnsolicitedResponsesWithInResponseTo'] ),
+		'idp_trust'                    => $by_cert ? 'certificate' : 'fingerprint',
+	];
+	$warns    = [];
+
+	if ( in_array( $signing, [ \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_SHA1, \RobRichards\XMLSecLibs\XMLSecurityKey::DSA_SHA1 ], true ) ) {
+		$warns[] = 'SHA-1 is configured for signing in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
+	}
+
+	if ( \RobRichards\XMLSecLibs\XMLSecurityDSig::SHA1 === $digest ) {
+		$warns[] = 'SHA-1 is configured for digests in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
+	}
+
+	if ( ! $by_cert ) {
+		$algorithm = config_text( $idp['certFingerprintAlgorithm'] ?? '' );
+
+		$detail['fingerprint_algorithm'] = null === $algorithm ? '' : $algorithm;
+
+		if ( ! in_array( $algorithm, [ 'sha256', 'sha384', 'sha512' ], true ) ) {
+			$warns[] = 'The IdP is trusted by a SHA-1 certificate fingerprint. Configure the IdP signing certificate instead.';
+		}
+	}
+
+	return resolve( 'crypto_posture', [], $warns, 'Signature and digest algorithms are SHA-256 or stronger.', $detail );
+}
+
+/**
  * role_map: every role the map or the default role names exists here, and
  * none of them quietly grants administration. Judged by role name against
  * the site's role definitions; never by enumerating users.
@@ -1269,12 +1393,23 @@ function check_role_map() {
 		}
 	}
 
-	if ( $missing ) {
-		$fails[] = sprintf( 'The role map or default role names roles that do not exist on this site: %s.', implode( ', ', array_keys( $missing ) ) );
+	$dashboard_roles = $dashboard ? dashboard_role_findings() : null;
+	$all_missing     = $missing;
+
+	foreach ( $dashboard_roles['missing'] ?? [] as $role ) {
+		$all_missing[ $role ] = true;
+	}
+
+	if ( $all_missing ) {
+		$fails[] = sprintf( 'The role map or default role names roles that do not exist on this site: %s.', implode( ', ', array_keys( $all_missing ) ) );
 	}
 
 	if ( $privileged ) {
 		$warns[] = sprintf( 'Groups mapped to an administrator-level role (manage_options or Super Admin): %s.', implode( ', ', $privileged ) );
+	}
+
+	if ( ! empty( $dashboard_roles['privileged'] ) ) {
+		$warns[] = sprintf( 'VIP Dashboard roles mapped to an administrator-level role beyond the two defaults: %s.', implode( ', ', $dashboard_roles['privileged'] ) );
 	}
 
 	if ( $default_privileged ) {
@@ -1302,11 +1437,60 @@ function check_role_map() {
 		'default_privileged' => $default_privileged,
 	];
 
+	if ( null !== $dashboard_roles ) {
+		$detail['dashboard_missing_roles'] = $dashboard_roles['missing'];
+		$detail['dashboard_privileged']    = $dashboard_roles['privileged'];
+	}
+
 	$pass = $map
 		? sprintf( '%d group(s) mapped to roles that exist on this site.', count( $map ) )
 		: 'No role map; every user gets the default role.';
 
 	return resolve( 'role_map', $fails, $warns, $pass, $detail );
+}
+
+/**
+ * With VIP Dashboard sync on, roles also come from Dashboard\role_map():
+ * the default VIP role map merged with VIP_SAML_DASHBOARD_ROLE_MAP (REV-7).
+ * Each value is judged the way the role map's are: a role that does not
+ * exist here, or one that grants administration (manage_options, or
+ * superadmin). A value that is not a non-empty string is skipped, as
+ * Dashboard\wp_roles_for_email() skips it at sign-in. The two default
+ * mappings to administrator (org:admin, app:admin) are expected and only
+ * reported when changed to another administrator-level role.
+ *
+ * @return array { missing: string[], privileged: string[] } Role slugs that
+ *               do not exist, and VIP role keys that grant administration.
+ */
+function dashboard_role_findings() {
+	$defaults   = dashboard_default_role_map();
+	$missing    = [];
+	$privileged = [];
+
+	foreach ( dashboard_role_map() as $vip_role => $value ) {
+		if ( ! is_string( $value ) || '' === $value ) {
+			continue;
+		}
+
+		$parsed = mapped_roles( $value );
+
+		foreach ( $parsed['roles'] as $role ) {
+			if ( null === get_role( $role ) ) {
+				$missing[ $role ] = true;
+			}
+		}
+
+		$expected = 'administrator' === ( $defaults[ $vip_role ] ?? null ) && 'administrator' === $value;
+
+		if ( ! $expected && ( $parsed['superadmin'] || grants_admin( $parsed['roles'] ) ) ) {
+			$privileged[] = (string) $vip_role;
+		}
+	}
+
+	return [
+		'missing'    => array_keys( $missing ),
+		'privileged' => $privileged,
+	];
 }
 
 /**
