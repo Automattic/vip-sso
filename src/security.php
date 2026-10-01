@@ -765,8 +765,9 @@ function is_replayed_assertion( $id, $expires ) {
  * NotOnOrAfter is remembered until REPLAY_MARGIN past it (and at least a
  * minute); php-saml refuses it after that anyway. One without is remembered
  * for SOAP_LOGOUT_REPLAY_TTL: unlike a bearer assertion, a logout request
- * with no bound is legitimate, and replaying it only ends the same named
- * user's sessions again, so it is accepted once rather than failed closed.
+ * with no bound is legitimate, so it is accepted once rather than failed
+ * closed, and unbounded_logout_request_age_refusal() refuses it before its
+ * record could expire.
  *
  * @param string $id              LogoutRequest ID from php-saml.
  * @param int    $not_on_or_after The request's NotOnOrAfter as a timestamp, 0 if absent.
@@ -1385,9 +1386,12 @@ function settings_with_message_signature_verified( \OneLogin\Saml2\Settings $set
  *
  * Order: extract the body; parse (malformed XML refused); refuse unsafe
  * transforms; refuse any XML encryption (never decrypted here); verify the
- * root-bound signature; php-saml's own checks, on exactly the verified
- * bytes; refuse a request ID already accepted (is_replayed_logout_request());
- * end sessions; reply. Every refusal is the same SOAP fault
+ * root-bound signature; refuse unless php-saml holds exactly the verified
+ * bytes (refuse_unless_verified_bytes_processed()), before php-saml's own
+ * checks; php-saml's checks; with no NotOnOrAfter, refuse a stale or
+ * future IssueInstant (unbounded_logout_request_age_refusal()); refuse a
+ * request ID already accepted (is_replayed_logout_request()); end sessions;
+ * reply. Every refusal is the same SOAP fault
  * (SOAP_LOGOUT_REFUSED); the reason goes to the audit log only. PHP
  * warnings and libxml errors raised on the way are swallowed and counted,
  * never printed (with display_errors on, openssl and libxml text would
@@ -1434,11 +1438,8 @@ function process_soap_logout( $auth, $envelope ) {
  * @return array{0: int, 1: string}
  */
 function decide_soap_logout( $auth, $envelope, &$warnings ) {
-	try {
-		$xml = extract_soap_body_xml( $envelope );
-	} catch ( \ValueError $e ) {
-		$xml = '';
-	}
+	// extract_soap_body_xml() handles an empty body and its own ValueError.
+	$xml = extract_soap_body_xml( $envelope );
 
 	if ( ! $xml ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'no_message' ], $warnings );
@@ -1484,8 +1485,17 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	// redirect binding's detached signature and refuse every SOAP request.
 	try {
 		$request = new \OneLogin\Saml2\LogoutRequest( settings_with_message_signature_verified( $settings ), base64_encode( $xml ) );
-		$valid   = $request->isValid();
-		$error   = $valid ? '' : (string) $request->getError();
+
+		// Before isValid(): php-saml never parses bytes whose signature was
+		// not checked, and every mismatch is audited the same way.
+		$mismatch = refuse_unless_verified_bytes_processed( $request, $xml, $warnings );
+
+		if ( $mismatch ) {
+			return $mismatch;
+		}
+
+		$valid = $request->isValid();
+		$error = $valid ? '' : (string) $request->getError();
 	} catch ( \Throwable $e ) {
 		$valid = false;
 		$error = $e->getMessage();
@@ -1495,20 +1505,28 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 		return soap_logout_refused( 'slo_rejected', [ 'error' => $error ], $warnings );
 	}
 
-	$mismatch = refuse_unless_verified_bytes_processed( $request, $xml, $warnings );
+	$not_on_or_after = logout_request_not_on_or_after( $dom );
 
-	if ( $mismatch ) {
-		return $mismatch;
+	// php-saml has no IssueInstant check, so a request with no NotOnOrAfter
+	// is bounded here, before the claim, so a stale one writes no row.
+	if ( ! $not_on_or_after ) {
+		$age_refusal = unbounded_logout_request_age_refusal( $dom );
+
+		if ( $age_refusal ) {
+			return soap_logout_refused( 'slo_request_rejected', [ 'reason' => $age_refusal ], $warnings );
+		}
 	}
 
 	// Each request ID is accepted once. Last, so no refusal burns an ID.
 	$request_id = (string) $request->id;
 
+	// Defense in depth only: verified_root_signature() already requires a
+	// non-empty root ID, so this is not reachable through this function.
 	if ( '' === $request_id ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'no_request_id' ], $warnings );
 	}
 
-	if ( is_replayed_logout_request( $request_id, logout_request_not_on_or_after( $dom ) ) ) {
+	if ( is_replayed_logout_request( $request_id, $not_on_or_after ) ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'replayed', 'request' => substr( md5( $request_id ), 0, 12 ) ], $warnings );
 	}
 
@@ -1573,6 +1591,51 @@ function logout_request_not_on_or_after( \DOMDocument $dom ) {
 	} catch ( \Throwable $e ) {
 		return 0;
 	}
+}
+
+/**
+ * Why a LogoutRequest with no NotOnOrAfter is refused for its IssueInstant,
+ * or '' when its age is acceptable.
+ *
+ * is_replayed_logout_request() remembers such a request for
+ * SOAP_LOGOUT_REPLAY_TTL from acceptance, and php-saml checks no
+ * IssueInstant, so without this bound the same captured request is
+ * accepted again once a day, indefinitely. The bound is chosen so the
+ * record always outlives it: a request may be dated up to
+ * ALLOWED_CLOCK_DRIFT ahead of this server (an IdP clock running fast),
+ * and is accepted until SOAP_LOGOUT_REPLAY_TTL - ALLOWED_CLOCK_DRIFT -
+ * REPLAY_MARGIN after its IssueInstant, which is at least REPLAY_MARGIN
+ * before its record can expire. An IssueInstant this site cannot parse
+ * fails closed.
+ *
+ * @param \DOMDocument $dom The verified LogoutRequest.
+ * @return string '', 'stale', 'issued_in_future', or 'bad_issue_instant'.
+ */
+function unbounded_logout_request_age_refusal( \DOMDocument $dom ) {
+	$root  = $dom->documentElement;
+	$drift = \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT;
+
+	try {
+		$issued = $root ? \OneLogin\Saml2\Utils::parseSAML2Time( $root->getAttribute( 'IssueInstant' ) ) : null;
+	} catch ( \Throwable $e ) {
+		$issued = null;
+	}
+
+	if ( ! $issued ) {
+		return 'bad_issue_instant';
+	}
+
+	$now = time();
+
+	if ( $issued > $now + $drift ) {
+		return 'issued_in_future';
+	}
+
+	if ( $now - $issued > SOAP_LOGOUT_REPLAY_TTL - $drift - REPLAY_MARGIN ) {
+		return 'stale';
+	}
+
+	return '';
 }
 
 /**

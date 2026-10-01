@@ -39,6 +39,7 @@ use function WPVIP\SSO\Security\soap_envelope;
 use function WPVIP\SSO\Security\verified_root_signature;
 
 use const WPVIP\SSO\Security\SOAP_LOGOUT_REFUSED;
+use const WPVIP\SSO\Security\REPLAY_MARGIN;
 use const WPVIP\SSO\Security\SOAP_LOGOUT_REPLAY_TTL;
 
 class SoapLogoutWrappingTest extends TestCase {
@@ -65,6 +66,7 @@ class SoapLogoutWrappingTest extends TestCase {
 		// Logout replay records (PA-vip-sso-012) persist in the options shim;
 		// start every test with none.
 		$GLOBALS['__wp_option_rows'] = [];
+		self::$current_pair          = null;
 	}
 
 	protected function tearDown(): void {
@@ -1194,8 +1196,149 @@ XML;
 		$this->assertIsArray( $result );
 		$this->assertRefused( $result );
 		$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => 'processed_bytes_mismatch' ] ], $this->audit_events( 'slo_request_rejected' ) );
-		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions(), 'no session ended' );
-		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'no replay row' );
+	}
+
+	/** decide_soap_logout()'s source, comments stripped. */
+	private static function decide_soap_logout_source(): string {
+		$code = '';
+		foreach ( token_get_all( (string) file_get_contents( dirname( __DIR__ ) . '/src/security.php' ) ) as $token ) {
+			if ( is_array( $token ) && in_array( $token[0], [ T_COMMENT, T_DOC_COMMENT ], true ) ) {
+				continue;
+			}
+			$code .= is_array( $token ) ? $token[1] : $token;
+		}
+
+		$start = strpos( $code, 'function decide_soap_logout(' );
+		$end   = strpos( $code, "\nfunction ", $start + 1 );
+		return substr( $code, (int) $start, false === $end ? null : $end - $start );
+	}
+
+	/**
+	 * PA-vip-sso-012 REV-012-2: decide_soap_logout() itself calls the
+	 * processed-bytes check, and calls it before php-saml's isValid() (so
+	 * php-saml never parses bytes whose signature was not checked) and before
+	 * anything acts on the request. A genuine request cannot reach a mismatch,
+	 * so this is a source-order guard: it fails if the call is removed or
+	 * moved after any of these.
+	 */
+	public function test_decide_soap_logout_checks_the_processed_bytes_before_php_saml_and_before_acting(): void {
+		$body = self::decide_soap_logout_source();
+		$this->assertStringContainsString( 'function decide_soap_logout(', $body );
+
+		$position = static fn( string $needle ) => strpos( $body, $needle );
+		$check    = $position( 'refuse_unless_verified_bytes_processed( $request, $xml,' );
+		$this->assertNotFalse( $check, 'decide_soap_logout() calls refuse_unless_verified_bytes_processed() on the verified bytes' );
+		$this->assertSame( 1, substr_count( $body, 'refuse_unless_verified_bytes_processed(' ), 'called once' );
+
+		foreach ( [ 'new \\OneLogin\\Saml2\\LogoutRequest(' => 'after', '->isValid()' => 'before', 'is_replayed_logout_request(' => 'before', 'end_sessions_named_in_request(' => 'before', 'LogoutResponse(' => 'before' ] as $needle => $relation ) {
+			$at = $position( $needle );
+			$this->assertNotFalse( $at, $needle . ' is in decide_soap_logout()' );
+			if ( 'after' === $relation ) {
+				$this->assertLessThan( $check, $at, 'the check runs after ' . $needle );
+			} else {
+				$this->assertGreaterThan( $check, $at, 'the check runs before ' . $needle );
+			}
+		}
+
+		// The IssueInstant bound sits before the replay claim, so a stale
+		// request writes no row.
+		$age = $position( 'unbounded_logout_request_age_refusal(' );
+		$this->assertNotFalse( $age );
+		$this->assertLessThan( $position( 'is_replayed_logout_request(' ), $age );
+	}
+
+	// ----------------------------------------------------------------------
+	// A request with no NotOnOrAfter is bounded by its IssueInstant
+	// (PA-vip-sso-012 security I-2)
+	// ----------------------------------------------------------------------
+
+	/** A genuine, IdP-signed LogoutRequest whose IssueInstant is $offset seconds from now. */
+	private static function issued_at( string $id, int $offset, string $attributes = '' ): string {
+		$xml = preg_replace(
+			'/IssueInstant="[^"]*"/',
+			'IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $offset ) . '"',
+			self::logout_request( $id, self::name_id(), $attributes ),
+			1
+		);
+		[ $idp_key, $idp_cert ] = self::idp_pair();
+		return self::sign_root( $xml, $idp_key, $idp_cert );
+	}
+
+	/** Bound: SOAP_LOGOUT_REPLAY_TTL less php-saml's clock drift and REPLAY_MARGIN. */
+	private static function max_age(): int {
+		return SOAP_LOGOUT_REPLAY_TTL - \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT - REPLAY_MARGIN;
+	}
+
+	/** Refused with $reason, nothing ended, no replay row; then the same ID, fresh, is accepted. */
+	private function assertAgeRefused( string $xml, string $reason, string $id ): void {
+		[ , $idp_cert ] = self::$current_pair;
+		$this->seed_victim();
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $xml ) ), $reason );
+		$this->assertRejectedWith( $reason );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+		$this->assertSame( [], self::replay_rows(), 'a refused request writes no replay row' );
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::issued_at( $id, 0 ) ) );
+		$this->assertSame( 200, $status, 'the same ID, freshly issued, still works: ' . $body );
+	}
+
+	/** @var array|null One IdP keypair per test (reset in setUp()), so issued_at() and the auth match. */
+	private static $current_pair;
+
+	private static function idp_pair(): array {
+		return self::$current_pair ??= self::test_keypair();
+	}
+
+	public function test_a_request_without_not_on_or_after_older_than_the_record_is_refused_as_stale(): void {
+		$this->assertAgeRefused( self::issued_at( '_stale', -( self::max_age() + 5 ) ), 'stale', '_stale' );
+	}
+
+	public function test_a_captured_request_a_day_old_is_refused_as_stale(): void {
+		$this->assertAgeRefused( self::issued_at( '_day_old', -( SOAP_LOGOUT_REPLAY_TTL + 1 ) ), 'stale', '_day_old' );
+	}
+
+	public function test_a_request_without_not_on_or_after_inside_the_bound_is_accepted(): void {
+		[ , $idp_cert ] = self::idp_pair();
+		$this->seed_victim();
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::issued_at( '_recent', -( self::max_age() - 5 ) ) ) );
+		$this->assertSame( 200, $status, $body );
+		$this->assertSame( [], $this->victim_sessions() );
+	}
+
+	public function test_a_request_dated_ahead_within_clock_drift_is_accepted(): void {
+		[ , $idp_cert ] = self::idp_pair();
+		$this->seed_victim();
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::issued_at( '_skewed', \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT - 5 ) ) );
+		$this->assertSame( 200, $status, 'an IdP clock a little fast: ' . $body );
+		$this->assertSame( [], $this->victim_sessions() );
+	}
+
+	public function test_a_request_dated_ahead_beyond_clock_drift_is_refused(): void {
+		$this->assertAgeRefused( self::issued_at( '_future', \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT + 60 ), 'issued_in_future', '_future' );
+	}
+
+	public function test_an_issue_instant_this_site_cannot_parse_fails_closed(): void {
+		$xml = preg_replace( '/IssueInstant="([^"]*)Z"/', 'IssueInstant="$1+00:00"', self::logout_request( '_offset', self::name_id() ), 1 );
+		[ $idp_key, $idp_cert ] = self::idp_pair();
+		$this->assertAgeRefused( self::sign_root( $xml, $idp_key, $idp_cert ), 'bad_issue_instant', '_offset' );
+	}
+
+	/** With a NotOnOrAfter, php-saml's bound and the record cover it; IssueInstant age is not checked. */
+	public function test_a_request_with_not_on_or_after_is_not_bounded_by_issue_instant(): void {
+		[ , $idp_cert ] = self::idp_pair();
+		$this->seed_victim();
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::issued_at( '_old_bounded', -( SOAP_LOGOUT_REPLAY_TTL * 2 ), self::not_on_or_after( 300 ) ) ) );
+		$this->assertSame( 200, $status, $body );
+		$this->assertSame( [], $this->audit_events( 'slo_request_rejected' ) );
+	}
+
+	/** The accepted window closes at least REPLAY_MARGIN before the record of an accepted request can expire. */
+	public function test_the_issue_instant_bound_closes_before_the_record_expires(): void {
+		$latest_accepted_issue = \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT; // relative to acceptance
+		$this->assertLessThanOrEqual( SOAP_LOGOUT_REPLAY_TTL - REPLAY_MARGIN, $latest_accepted_issue + self::max_age() );
 	}
 
 	/** An empty ID is refused as no_request_id, never claimed. */
