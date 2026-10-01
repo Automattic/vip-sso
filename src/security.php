@@ -34,6 +34,16 @@ const REPLAY_PURGE_HOOK = 'vip_sso_purge_replay_records';
 /** Seconds a replay record outlives php-saml's own acceptance window. */
 const REPLAY_MARGIN = 60;
 
+/** Back-channel logout request replay-record prefix (same row layout as REPLAY_PREFIX). */
+const SLO_REPLAY_PREFIX = 'vip_sso_slo_seen_';
+
+/**
+ * Seconds a back-channel logout request with no NotOnOrAfter is remembered:
+ * one day (DAY_IN_SECONDS, written out because Composer loads this file
+ * before WordPress defines its time constants).
+ */
+const SOAP_LOGOUT_REPLAY_TTL = 86400;
+
 /**
  * Filter callback for `wpsimplesaml_force`. Upstream's UI (SSO Status =
  * "Force Redirect") arrives as the incoming value; an env var, when present,
@@ -744,6 +754,39 @@ function is_replayed_assertion( $id, $expires ) {
 }
 
 /**
+ * Whether a back-channel (SOAP) LogoutRequest ID was already accepted, and
+ * if not, claim it. The is_replayed_assertion() store, with its own prefix:
+ * the same atomic add_option() claim through add_replay_row() (timeout row
+ * first), on the main site, purged hourly by purge_expired_replay_records().
+ * The record holds only a hash of the ID.
+ *
+ * Called only once every other check has passed, so a refused request never
+ * burns an ID the IdP may still send legitimately. A request with a
+ * NotOnOrAfter is remembered until REPLAY_MARGIN past it (and at least a
+ * minute); php-saml refuses it after that anyway. One without is remembered
+ * for SOAP_LOGOUT_REPLAY_TTL: unlike a bearer assertion, a logout request
+ * with no bound is legitimate, and replaying it only ends the same named
+ * user's sessions again, so it is accepted once rather than failed closed.
+ *
+ * @param string $id              LogoutRequest ID from php-saml.
+ * @param int    $not_on_or_after The request's NotOnOrAfter as a timestamp, 0 if absent.
+ * @return bool True when the ID was already accepted (or is empty).
+ */
+function is_replayed_logout_request( $id, $not_on_or_after ) {
+	if ( '' === (string) $id ) {
+		return true;
+	}
+
+	$key = SLO_REPLAY_PREFIX . md5( $id );
+	$ttl = $not_on_or_after > 0 ? (int) max( $not_on_or_after + REPLAY_MARGIN - time(), 60 ) : SOAP_LOGOUT_REPLAY_TTL;
+
+	// Expiry first, as in is_replayed_assertion().
+	add_replay_row( '_transient_timeout_' . $key, (string) ( time() + $ttl ) );
+
+	return ! add_replay_row( '_transient_' . $key, '1' );
+}
+
+/**
  * add_option() on the site that holds the replay records: the main site on
  * multisite, so the whole network shares one record of each assertion.
  *
@@ -1340,7 +1383,8 @@ function settings_with_message_signature_verified( \OneLogin\Saml2\Settings $set
  *
  * Order: extract the body; parse (malformed XML refused); refuse unsafe
  * transforms; refuse any XML encryption (never decrypted here); verify the
- * root-bound signature; php-saml's own checks; end sessions; reply. Every
+ * root-bound signature; php-saml's own checks; refuse a request ID already
+ * accepted (is_replayed_logout_request()); end sessions; reply. Every
  * refusal is the same SOAP fault (SOAP_LOGOUT_REFUSED); the reason goes to
  * the audit log only. PHP warnings and libxml errors raised on the way are
  * swallowed and counted, never printed (with display_errors on, openssl and
@@ -1448,6 +1492,17 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 		return soap_logout_refused( 'slo_rejected', [ 'error' => $error ], $warnings );
 	}
 
+	// Each request ID is accepted once. Last, so no refusal burns an ID.
+	$request_id = (string) $request->id;
+
+	if ( '' === $request_id ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'no_request_id' ], $warnings );
+	}
+
+	if ( is_replayed_logout_request( $request_id, logout_request_not_on_or_after( $dom ) ) ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'replayed', 'request' => substr( md5( $request_id ), 0, 12 ) ], $warnings );
+	}
+
 	end_sessions_named_in_request( $request->getXML() );
 
 	$response = new \OneLogin\Saml2\LogoutResponse( $settings );
@@ -1464,6 +1519,28 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	log_event( 'slo_sessions_ended_via_soap', [ 'signature' => 'root_bound' ] );
 
 	return [ 200, soap_envelope( $response_xml ) ];
+}
+
+/**
+ * A LogoutRequest's NotOnOrAfter as a timestamp, parsed as php-saml parses
+ * it in LogoutRequest::isValid() (which has already accepted it), or 0 when
+ * the root has none.
+ *
+ * @param \DOMDocument $dom The verified LogoutRequest.
+ * @return int
+ */
+function logout_request_not_on_or_after( \DOMDocument $dom ) {
+	$root = $dom->documentElement;
+
+	if ( ! $root || ! $root->hasAttribute( 'NotOnOrAfter' ) ) {
+		return 0;
+	}
+
+	try {
+		return (int) \OneLogin\Saml2\Utils::parseSAML2Time( $root->getAttribute( 'NotOnOrAfter' ) );
+	} catch ( \Throwable $e ) {
+		return 0;
+	}
 }
 
 /**

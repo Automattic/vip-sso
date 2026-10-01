@@ -31,12 +31,14 @@ use RobRichards\XMLSecLibs\XMLSecurityDSig;
 use RobRichards\XMLSecLibs\XMLSecurityKey;
 
 use function WPVIP\SSO\Config\harden;
+use function WPVIP\SSO\Security\is_replayed_logout_request;
 use function WPVIP\SSO\Security\process_soap_logout;
 use function WPVIP\SSO\Security\settings_with_message_signature_verified;
 use function WPVIP\SSO\Security\soap_envelope;
 use function WPVIP\SSO\Security\verified_root_signature;
 
 use const WPVIP\SSO\Security\SOAP_LOGOUT_REFUSED;
+use const WPVIP\SSO\Security\SOAP_LOGOUT_REPLAY_TTL;
 
 class SoapLogoutWrappingTest extends TestCase {
 
@@ -59,6 +61,9 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->previous_log  = ini_set( 'error_log', $this->log_file );
 		$this->server_backup = $_SERVER;
 		unset( $_GET['Signature'] );
+		// Logout replay records (PA-vip-sso-012) persist in the options shim;
+		// start every test with none.
+		$GLOBALS['__wp_option_rows'] = [];
 	}
 
 	protected function tearDown(): void {
@@ -69,6 +74,10 @@ class SoapLogoutWrappingTest extends TestCase {
 		putenv( 'VIP_SAML_WANT_MESSAGES_SIGNED' );
 		putenv( 'VIP_SAML_SP_CERT' );
 		putenv( 'VIP_SAML_SP_KEY' );
+		$GLOBALS['__wp_option_rows']  = [];
+		$GLOBALS['__wp_is_multisite'] = false;
+		$GLOBALS['__wp_current_blog'] = 1;
+		$GLOBALS['__wp_blog_stack']   = [];
 	}
 
 	/** A throwaway self-signed RSA keypair (same shape as SecurityTest::test_keypair()). */
@@ -981,6 +990,146 @@ XML;
 		$this->assertStringNotContainsString( $cipher[1], $log );
 		$this->assertStringNotContainsString( 'BEGIN', $log );
 		$this->assertStringNotContainsString( substr( preg_replace( '/-----[^-]+-----|\s/', '', $idp_cert ), 0, 32 ), $log );
+	}
+
+	// ----------------------------------------------------------------------
+	// Each genuine request ID is accepted once (PA-vip-sso-012 I-4)
+	// ----------------------------------------------------------------------
+
+	/** A NotOnOrAfter attribute $seconds from now. */
+	private static function not_on_or_after( int $seconds ): string {
+		return ' NotOnOrAfter="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $seconds ) . '"';
+	}
+
+	/** The replay-record rows on one site, keyed by option name. */
+	private static function replay_rows( int $blog = 1 ): array {
+		return array_filter(
+			$GLOBALS['__wp_option_rows'][ $blog ] ?? [],
+			static fn( $name ) => false !== strpos( $name, 'vip_sso_slo_seen_' ),
+			ARRAY_FILTER_USE_KEY
+		);
+	}
+
+	/** Expected Output 7. */
+	public function test_a_genuine_request_is_accepted_once(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_victim();
+		$envelope = $this->wrap_soap( self::sign_root( self::logout_request( '_once', self::name_id(), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert ) );
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope );
+		$this->assertSame( 200, $status, $body );
+		$this->assertSame( [], $this->victim_sessions() );
+
+		$this->seed_victim();
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ) );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions(), 'the replay ended nothing' );
+		$this->assertSame(
+			[ [ 'event' => 'slo_request_rejected', 'reason' => 'replayed', 'request' => substr( md5( '_once' ), 0, 12 ) ] ],
+			$this->audit_events( 'slo_request_rejected' )
+		);
+		$this->assertCount( 1, $this->audit_events( 'slo_sessions_ended_via_soap' ), 'only the first was accepted' );
+
+		// The record holds a hash of the ID only, and lives until
+		// REPLAY_MARGIN past NotOnOrAfter.
+		$key  = 'vip_sso_slo_seen_' . md5( '_once' );
+		$rows = self::replay_rows();
+		$this->assertSame( [ '_transient_timeout_' . $key, '_transient_' . $key ], array_keys( $rows ), 'timeout row first' );
+		$this->assertEqualsWithDelta( time() + 300 + 60, (int) $rows[ '_transient_timeout_' . $key ]['value'], 2 );
+		$this->assertFalse( $rows[ '_transient_' . $key ]['autoload'] );
+		$this->assertStringNotContainsString( '_once', json_encode( $GLOBALS['__wp_option_rows'] ) );
+	}
+
+	/** Expected Output 8. */
+	public function test_two_different_requests_for_the_same_user_are_both_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		foreach ( [ '_first', '_second' ] as $id ) {
+			$this->seed_victim();
+			[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( self::sign_root( self::logout_request( $id, self::name_id(), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert ) ) );
+			$this->assertSame( 200, $status, $id . ': ' . $body );
+			$this->assertSame( [], $this->victim_sessions(), $id );
+		}
+		$this->assertSame( [], $this->audit_events( 'slo_request_rejected' ) );
+	}
+
+	/** Expected Output 9: no NotOnOrAfter, remembered for SOAP_LOGOUT_REPLAY_TTL. */
+	public function test_a_request_without_not_on_or_after_is_remembered_for_a_day(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_victim();
+		$envelope = $this->wrap_soap( self::sign_root( self::logout_request( '_nobound', self::name_id() ), $idp_key, $idp_cert ) );
+
+		$this->assertSame( 200, process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope )[0] );
+		$this->seed_victim();
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ) );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+		$this->assertSame( [ 'replayed' ], array_column( $this->audit_events( 'slo_request_rejected' ), 'reason' ) );
+
+		$this->assertSame( 86400, SOAP_LOGOUT_REPLAY_TTL );
+		$timeout = self::replay_rows()[ '_transient_timeout_vip_sso_slo_seen_' . md5( '_nobound' ) ]['value'];
+		$this->assertEqualsWithDelta( time() + SOAP_LOGOUT_REPLAY_TTL, (int) $timeout, 2 );
+	}
+
+	/**
+	 * Expected Output 10: a refused request writes no replay row, so it never
+	 * burns an ID the IdP may still send. The same ID, sent genuinely after
+	 * every refusal, is still accepted.
+	 */
+	public function test_a_refused_request_writes_no_replay_row(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		[ $sp_key, $sp_cert ]   = self::test_keypair();
+		$this->seed_victim();
+		$_SERVER['HTTP_HOST']   = 'sp.example.com';
+		$_SERVER['HTTPS']       = 'on';
+		$_SERVER['SERVER_PORT'] = '443';
+		$_SERVER['REQUEST_URI'] = '/sso/sls';
+
+		$genuine = self::sign_root( self::logout_request( '_burn', self::name_id( 'attacker@evil.example' ), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert );
+		$refused = [
+			'altered after signing' => str_replace( 'attacker@evil.example', self::VICTIM_EMAIL, $genuine ),
+			'reference not root'    => str_replace( 'URI="#_burn"', 'URI="#_other"', $genuine ),
+			'encrypted'             => self::sign_root( self::logout_request( '_burn', self::encrypted_id_for( $sp_cert, self::VICTIM_EMAIL ), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert ),
+			'php-saml rejects'      => self::sign_root( self::logout_request( '_burn', self::name_id(), ' Destination="https://elsewhere.example/sso/sls"' ), $idp_key, $idp_cert ),
+		];
+
+		foreach ( $refused as $label => $xml ) {
+			$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $xml ) ), $label );
+		}
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), '' ), 'empty' );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'no refusal wrote a row' );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+
+		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $genuine ) );
+		$this->assertSame( 200, $status, $body );
+		$this->assertCount( 2, self::replay_rows() );
+	}
+
+	/** Expected Output 11: the record is on the main site, shared by the network. */
+	public function test_on_multisite_the_record_is_on_the_main_site(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$envelope = $this->wrap_soap( self::sign_root( self::logout_request( '_net', self::name_id(), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert ) );
+		$GLOBALS['__wp_is_multisite'] = true;
+
+		$GLOBALS['__wp_current_blog'] = 2;
+		$this->seed_victim();
+		$this->assertSame( 200, process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope )[0] );
+		$this->assertSame( 2, get_current_blog_id(), 'switched back' );
+		$this->assertCount( 2, self::replay_rows( 1 ) );
+		$this->assertSame( [], self::replay_rows( 2 ) );
+
+		$GLOBALS['__wp_current_blog'] = 3;
+		$this->seed_victim();
+		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ) );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
+		$this->assertSame( [ 'replayed' ], array_column( $this->audit_events( 'slo_request_rejected' ), 'reason' ) );
+	}
+
+	/** An empty ID is refused as no_request_id, never claimed. */
+	public function test_an_empty_request_id_is_never_claimed(): void {
+		$this->assertTrue( is_replayed_logout_request( '', time() + 300 ) );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'] );
+
+		$this->assertFalse( is_replayed_logout_request( '_fresh', time() + 300 ) );
+		$this->assertTrue( is_replayed_logout_request( '_fresh', time() + 300 ) );
 	}
 
 	// ----------------------------------------------------------------------

@@ -61,8 +61,10 @@ trait PA005Fixtures {
 
 	protected function setUp(): void {
 		PA005CountingSettings::$sp_key_reads = 0;
-		$GLOBALS['__wp_users']    = [];
-		$GLOBALS['__wp_sessions'] = [];
+		$GLOBALS['__wp_users']       = [];
+		$GLOBALS['__wp_sessions']    = [];
+		// Logout replay records (PA-vip-sso-012): no request ID carries over.
+		$GLOBALS['__wp_option_rows'] = [];
 	}
 
 	protected function tearDown(): void {
