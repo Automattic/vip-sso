@@ -118,6 +118,11 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\Config\\idp_metadata_xml', 10 );
 	add_filter( 'wpsimplesaml_idp_metadata', __NAMESPACE__ . '\\Config\\idp_metadata', 10 );
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\finalize', 20 );
+	// First and last: open a build for finalize() to record into, then audit
+	// a later filter that turns signing or strict mode off. Neither changes
+	// the config.
+	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\open_build', PHP_INT_MIN );
+	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\observe_final', PHP_INT_MAX );
 
 	// Security posture. Priority 20: env wins over UI, UI wins over defaults.
 	add_filter( 'wpsimplesaml_force', __NAMESPACE__ . '\\Security\\force_sso', 20 );

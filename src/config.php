@@ -17,6 +17,9 @@
  *   - `wpsimplesaml_config` (20, finalize): runs after upstream's builder.
  *     Falls back to a fully env-built config when the UI is unconfigured,
  *     enforces strict mode, merges SP certs, applies the kill switch.
+ *   - `wpsimplesaml_config` (PHP_INT_MIN, open_build, and PHP_INT_MAX,
+ *     observe_final): change nothing; together they audit a filter after
+ *     finalize() that turns signing or strict mode off.
  *
  * Precedence, highest first: kill switch > env/constants > admin UI.
  */
@@ -25,6 +28,7 @@ namespace WPVIP\SSO\Config;
 
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
 
@@ -202,6 +206,10 @@ function idp_slo_url_setting() {
  * @return array|\WP_Error
  */
 function finalize( $config ) {
+	// Request-scoped: every build starts clean, so a long-running WP-CLI
+	// process or a switch_to_blog() build reads only the latest build.
+	set_signing_override( null );
+
 	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
 		return [];
 	}
@@ -217,7 +225,238 @@ function finalize( $config ) {
 		$config = $env_config;
 	}
 
-	return apply_filters( 'vip_simple_saml_settings', harden( $config ) );
+	// What VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default) decided, read
+	// with the side-effect-free parse so this adds no audit line of its own.
+	$decided  = false !== parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
+	$incoming = isset( $config['security'] ) && is_array( $config['security'] )
+		&& array_key_exists( 'wantAssertionsSigned', $config['security'] );
+
+	$hardened        = harden( $config );
+	$hardened_signed = ! empty( $hardened['security']['wantAssertionsSigned'] );
+	$layer           = null;
+
+	// (a) A `security` key in the incoming config wins over harden()'s
+	// default. It comes from a wpsimplesaml_config filter between upstream's
+	// builder and this one (priority 11 to 19, or 10 registered after
+	// upstream): upstream's builder replaces anything earlier.
+	if ( $incoming && $hardened_signed !== $decided ) {
+		$layer = 'wpsimplesaml_config';
+
+		if ( $decided ) {
+			log_once( 'assertion_signing_disabled', 'wpsimplesaml_config' );
+		}
+	}
+
+	$final        = apply_filters( 'vip_simple_saml_settings', $hardened );
+	$final_signed = $hardened_signed;
+
+	// (b) vip_simple_saml_settings has the last word. A non-array return is
+	// left to today's behavior: no comparison.
+	if ( is_array( $final ) ) {
+		$final_signed = ! empty( $final['security']['wantAssertionsSigned'] );
+
+		if ( $final_signed !== $hardened_signed ) {
+			$layer = 'vip_simple_saml_settings';
+
+			if ( $hardened_signed ) {
+				log_once( 'assertion_signing_disabled', 'vip_simple_saml_settings' );
+			}
+		}
+	}
+
+	// (c) Code that ends where the environment setting started overrode
+	// nothing, so there is nothing to name. Any audit line already written
+	// stays: the downgrade happened, even if a later layer undid it.
+	if ( $final_signed === $decided ) {
+		$layer = null;
+	}
+
+	set_signing_override( $layer );
+
+	// What observe_final() at PHP_INT_MAX compares a late filter against.
+	record_build_frame(
+		[
+			'decided' => $decided,
+			'layer'   => $layer,
+			'signed'  => $final_signed,
+			'strict'  => is_array( $final ) ? ! empty( $final['strict'] ) : true,
+		]
+	);
+
+	return $final;
+}
+
+/**
+ * Filter callback for `wpsimplesaml_config` at PHP_INT_MAX: audits what a
+ * filter that runs after finalize() (priority above 20) did to the config
+ * finalize() returned. It never changes the
+ * config; it only writes audit lines and updates signing_overridden_by().
+ *
+ * - wantAssertionsSigned turned from true to false after finalize():
+ *   `assertion_signing_disabled` named `wpsimplesaml_config_late`.
+ * - strict mode off in the final config: `strict_mode_disabled`, named
+ *   `vip_simple_saml_settings` when finalize() already returned it off,
+ *   otherwise `wpsimplesaml_config_late`. Upstream's own `wp saml` response
+ *   debugging command turns strict off at priority 100 on purpose, so a
+ *   line from a CLI run of that command is expected.
+ * - signing_overridden_by() is recomputed from the final value: unchanged
+ *   when the late filters left the outcome alone, null when they brought it
+ *   back to what the environment setting decided, `wpsimplesaml_config_late`
+ *   otherwise.
+ *
+ * Does nothing to the audit when finalize() returned early (kill switch,
+ * nothing configured) or did not run for this build (it was removed); the
+ * accessor is then cleared rather than left stale.
+ *
+ * This catches configuration mistakes, not hostile code: a callback added
+ * later at PHP_INT_MAX, remove_filter() on this callback, or code that
+ * builds php-saml settings on its own all bypass it.
+ *
+ * @param mixed $config Final config.
+ * @return mixed The config, unchanged.
+ */
+function observe_final( $config ) {
+	$frame = build_frames( 'close' );
+
+	if ( null === $frame ) {
+		set_signing_override( null );
+		return $config;
+	}
+
+	if ( ! is_array( $config ) ) {
+		set_signing_override( $frame['layer'] );
+		return $config;
+	}
+
+	$late  = 'wpsimplesaml_config_late';
+	$layer = $frame['layer'];
+	$final = ! empty( $config['security']['wantAssertionsSigned'] );
+
+	if ( $final !== $frame['signed'] ) {
+		$layer = $final === $frame['decided'] ? null : $late;
+
+		if ( $frame['signed'] ) {
+			log_once( 'assertion_signing_disabled', $late );
+		}
+	}
+
+	set_signing_override( $layer );
+
+	if ( empty( $config['strict'] ) ) {
+		log_once( 'strict_mode_disabled', $frame['strict'] ? $late : 'vip_simple_saml_settings' );
+	}
+
+	return $config;
+}
+
+/**
+ * Filter callback for `wpsimplesaml_config` at PHP_INT_MIN: opens a build
+ * for finalize() to record into and observe_final() to close. Changes
+ * nothing.
+ *
+ * @param mixed $config Config so far.
+ * @return mixed The config, unchanged.
+ */
+function open_build( $config ) {
+	build_frames( 'open' );
+	return $config;
+}
+
+/**
+ * Record what finalize() decided into the open build. A finalize() call
+ * outside a filter run (no open build) records nothing.
+ *
+ * @param array $frame `decided`, `layer`, `signed`, `strict`.
+ */
+function record_build_frame( array $frame ): void {
+	build_frames( 'record', $frame );
+}
+
+/**
+ * One entry per config build in progress, opened by open_build() and
+ * closed by observe_final(). A stack, not a single slot: a late filter that
+ * builds the config again (apply_filters( 'wpsimplesaml_config', [] )
+ * inside a filter) runs a nested open, finalize(), and close, and the outer
+ * observer must still read the outer build. An entry stays false until
+ * finalize() records into it, so an early return or a removed finalize()
+ * reads as "nothing recorded" and never as an older build. Capped so a
+ * site that removed observe_final() cannot grow it without bound in a
+ * long-running process.
+ *
+ * @param string     $op    `open`, `record`, or `close`.
+ * @param array|null $frame Frame to record.
+ * @return array|null The closed build's frame; null otherwise, or when
+ *                    nothing was recorded.
+ */
+function build_frames( string $op, ?array $frame = null ): ?array {
+	static $frames = [];
+
+	if ( 'open' === $op ) {
+		if ( count( $frames ) >= 32 ) {
+			array_shift( $frames );
+		}
+
+		$frames[] = false;
+
+		return null;
+	}
+
+	if ( 'record' === $op ) {
+		if ( $frames ) {
+			$frames[ array_key_last( $frames ) ] = $frame;
+		}
+
+		return null;
+	}
+
+	$closed = array_pop( $frames );
+
+	return is_array( $closed ) ? $closed : null;
+}
+
+/**
+ * Which code layer, in the latest config build, left wantAssertionsSigned
+ * different from what VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default)
+ * decided: `wpsimplesaml_config` (a `security` key in the incoming config,
+ * from a filter that runs before finalize()), `vip_simple_saml_settings`,
+ * `wpsimplesaml_config_late` (a filter after finalize(), recorded by
+ * observe_final()), or null when no code changed it. Read by
+ * `wp vip-sso preflight` to name the filter in signature_policy.
+ *
+ * @return string|null
+ */
+function signing_overridden_by(): ?string {
+	return signing_override_holder();
+}
+
+/**
+ * Set the value signing_overridden_by() returns. finalize() resets it on
+ * every run; tests use it to seed or clear the value.
+ *
+ * @param string|null $layer `wpsimplesaml_config`, `vip_simple_saml_settings`,
+ *                           `wpsimplesaml_config_late`, or null.
+ */
+function set_signing_override( ?string $layer ): void {
+	signing_override_holder( true, $layer );
+}
+
+/**
+ * Request-scoped storage behind signing_overridden_by() and
+ * set_signing_override(), kept in one static so it never leaks into
+ * $GLOBALS.
+ *
+ * @param bool        $write Whether to store $layer.
+ * @param string|null $layer Value to store when $write is true.
+ * @return string|null The stored value.
+ */
+function signing_override_holder( bool $write = false, ?string $layer = null ): ?string {
+	static $value = null;
+
+	if ( $write ) {
+		$value = $layer;
+	}
+
+	return $value;
 }
 
 /**
@@ -287,7 +526,7 @@ function harden( array $config ) {
 	// incoming `security` key that turns it back on wins, and then nothing
 	// was downgraded.
 	if ( ! $want_signed && empty( $config['security']['wantAssertionsSigned'] ) ) {
-		log_once( 'assertion_signing_disabled', 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
+		log_once( 'assertion_signing_disabled', setting_audit_name( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
 	}
 
 	return $config;
@@ -312,11 +551,29 @@ function want_assertions_signed() {
 	$parsed = parse_want_assertions_signed( env( $name ) );
 
 	if ( null === $parsed ) {
-		log_once( 'config_value_ignored', $name );
+		log_once( 'config_value_ignored', setting_audit_name( $name ) );
 		return true;
 	}
 
 	return $parsed;
+}
+
+/**
+ * The `name` an audit line gives a setting's value: the setting itself,
+ * or `vip_simple_saml_config_source` when no constant, VIP_SSO_CONFIG key,
+ * or environment variable supplied it and the value came from a
+ * `vip_simple_saml_config_source` filter (code), so the line does not
+ * point at a setting that does not exist.
+ *
+ * @param string $name Setting name, e.g. VIP_SAML_WANT_ASSERTIONS_SIGNED.
+ * @return string
+ */
+function setting_audit_name( $name ) {
+	if ( null === env_source( $name ) && null !== env( $name ) ) {
+		return 'vip_simple_saml_config_source';
+	}
+
+	return $name;
 }
 
 /**
@@ -352,12 +609,13 @@ function parse_want_assertions_signed( $value ) {
 
 /**
  * Write a config audit line at most once per request (per PHP process) for
- * each event and setting: `config_value_ignored` when a configured value
- * was not understood and the secure default applies, and
- * `assertion_signing_disabled` when an override turned the requirement off.
+ * each site, event, and setting: `config_value_ignored` when a configured
+ * value was not understood and the secure default applies,
+ * `assertion_signing_disabled` when an override turned the requirement off,
+ * and `strict_mode_disabled` when the final config has strict mode off.
  * `wpsimplesaml_config` can run several times in one request (upstream,
  * telemetry, the status ability), so without the guard one setting would
- * write several identical lines.
+ * write several identical lines. On multisite the line carries `site_id`.
  *
  * @param string $event Audit event name.
  * @param string $name  Setting name. Never pass the value: it may be a secret.
@@ -365,13 +623,25 @@ function parse_want_assertions_signed( $value ) {
 function log_once( $event, $name ) {
 	static $logged = [];
 
-	if ( isset( $logged[ $event ][ $name ] ) ) {
+	// Per site: one process can build the config for several sites (a
+	// multisite switch_to_blog(), a long-running WP-CLI command), and each
+	// site's downgrade deserves its own line.
+	$site = get_current_blog_id();
+
+	if ( isset( $logged[ $site ][ $event ][ $name ] ) ) {
 		return;
 	}
 
-	$logged[ $event ][ $name ] = true;
+	$logged[ $site ][ $event ][ $name ] = true;
 
-	\WPVIP\SSO\Security\log_event( $event, [ 'name' => $name ] );
+	$data = [ 'name' => $name ];
+
+	// Single-site lines keep their shape: there is only one site to name.
+	if ( is_multisite() ) {
+		$data['site_id'] = $site;
+	}
+
+	\WPVIP\SSO\Security\log_event( $event, $data );
 }
 
 /**

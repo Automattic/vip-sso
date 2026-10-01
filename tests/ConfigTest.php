@@ -3,6 +3,8 @@
 use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Config\finalize;
+use function WPVIP\SSO\Config\set_signing_override;
+use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\idp_metadata;
 use function WPVIP\SSO\Config\idp_metadata_xml;
 use function WPVIP\SSO\Config\idp_from_env;
@@ -758,5 +760,619 @@ class ConfigTest extends TestCase {
 
 		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
 		$this->assertSame( [], $lines );
+	}
+
+	// --- SEC-I2: code layers that turn signing off -----------------------
+
+	/**
+	 * The chain a sign-in builds: a settings-screen config from upstream's
+	 * builder at 10, optionally carrying a `security.wantAssertionsSigned`
+	 * (as a filter below priority 20 would leave it), then finalize() at 20.
+	 * The key goes on a full config: a filter that returned only `security`
+	 * would make the config non-empty, skip the env build, and leave php-saml
+	 * an unusable config.
+	 *
+	 * @param bool|null $incoming Incoming value, or null for no key.
+	 */
+	private function chain( ?bool $incoming ): void {
+		$ui = $this->ui_config();
+
+		if ( null !== $incoming ) {
+			$ui['security']['wantAssertionsSigned'] = $incoming;
+		}
+
+		add_filter( 'wpsimplesaml_config', fn() => $ui, 10 );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+	}
+
+	private function settings_filter( bool $value ): void {
+		add_filter( 'vip_simple_saml_settings', function ( $config ) use ( $value ) {
+			$config['security']['wantAssertionsSigned'] = $value;
+			return $config;
+		} );
+	}
+
+	/**
+	 * Expected Output 1: a wpsimplesaml_config filter before finalize() turns
+	 * signing off. Behavior is unchanged; one line per request names it.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_incoming_security_key_that_turns_signing_off_is_logged_once_by_filter_name(): void {
+		$this->chain( false );
+
+		$configs = [];
+		$lines   = self::audit_lines( function () use ( &$configs ) {
+			$configs[] = apply_filters( 'wpsimplesaml_config', [] );
+			$configs[] = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $configs[0]['security']['wantAssertionsSigned'], 'the incoming key still wins' );
+		$this->assertFalse( $configs[1]['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config"}' ], array_map( [ self::class, 'payload' ], $lines ), 'one line per request, layer name only' );
+		$this->assertSame( 'wpsimplesaml_config', signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 2: vip_simple_saml_settings turns signing off.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_settings_filter_that_turns_signing_off_is_logged_by_filter_name(): void {
+		$this->chain( null );
+		$this->settings_filter( false );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+			apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_settings"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertSame( 'vip_simple_saml_settings', signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 3: the environment setting alone, as today. No filter
+	 * is named.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_environment_setting_alone_names_only_the_setting(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( null );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 3 again, with the setting off and an incoming key that
+	 * also says false: the setting turned it off, not the filter.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_incoming_false_that_agrees_with_the_setting_names_only_the_setting(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( false );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 4: the setting is off but an incoming key turns it back
+	 * on. Nothing was downgraded, so no line; the layer is still named.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_incoming_true_over_an_off_setting_logs_nothing(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( true );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [], self::lines_for( $lines, 'assertion_signing_disabled' ) );
+		$this->assertSame( 'wpsimplesaml_config', signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 8 (accessor half): the setting is off and
+	 * vip_simple_saml_settings turns it back on. The filter writes no line.
+	 * harden()'s own line for the setting is unchanged from today: harden()
+	 * runs before the filter, and the setting did turn signing off.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_settings_filter_that_turns_signing_back_on_logs_nothing(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( null );
+		$this->settings_filter( true );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], self::lines_for( $lines, 'assertion_signing_disabled' ) ), 'only harden()\'s existing line; none names the filter' );
+		$this->assertSame( 'vip_simple_saml_settings', signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 5: the incoming config turns it off and the settings
+	 * filter turns it back on. The downgrade happened and is recorded; the
+	 * re-enable writes nothing, and with the final value back at the
+	 * default no layer is named.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_downgrade_undone_later_is_still_logged_but_names_no_layer(): void {
+		$this->chain( false );
+		$this->settings_filter( true );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * No code touching the key: no line, no layer.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_no_code_override_names_no_layer_and_logs_nothing(): void {
+		$this->chain( true );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [], $lines, 'an incoming true that agrees with the default is no override' );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * A settings filter that returns something other than an array is left
+	 * to today's behavior: no comparison, no line, no new error.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_non_array_from_the_settings_filter_is_not_compared(): void {
+		$this->chain( null );
+		add_filter( 'vip_simple_saml_settings', fn() => 'not an array' );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertSame( 'not an array', $config );
+		$this->assertSame( [], $lines );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * finalize() resets the accessor before any early return, so a stale
+	 * value from an earlier build never survives a kill-switched or empty
+	 * build.
+	 *
+	 * @dataProvider provide_early_returns
+	 */
+	public function test_finalize_resets_the_accessor_before_its_early_returns( string $case ): void {
+		if ( 'kill switch' === $case ) {
+			putenv( 'VIP_SAML_KILL_SWITCH=1' );
+		}
+
+		set_signing_override( 'wpsimplesaml_config' );
+		finalize( 'kill switch' === $case ? $this->ui_config() : [] );
+
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	public static function provide_early_returns(): array {
+		return [
+			'kill switch'        => [ 'kill switch' ],
+			'nothing configured' => [ 'nothing configured' ],
+		];
+	}
+
+	public function test_the_accessor_round_trips(): void {
+		set_signing_override( 'vip_simple_saml_settings' );
+		$this->assertSame( 'vip_simple_saml_settings', signing_overridden_by() );
+
+		set_signing_override( null );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	// --- PHP_INT_MAX observer: filters after finalize() -------------------
+
+	/** The production wiring around finalize(): open_build() first, observe_final() last. */
+	private function observe(): void {
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\open_build', PHP_INT_MIN );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\observe_final', PHP_INT_MAX );
+	}
+
+	private function late_filter( bool $value, int $priority = 30 ): void {
+		add_filter( 'wpsimplesaml_config', function ( $config ) use ( $value ) {
+			$config['security']['wantAssertionsSigned'] = $value;
+			return $config;
+		}, $priority );
+	}
+
+	/**
+	 * SEC-2 (PoC B): a filter after finalize() turns signing off. The
+	 * observer names it under its own name, once per request, and changes
+	 * nothing.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_late_filter_that_turns_signing_off_is_logged_once_under_its_own_name(): void {
+		$this->chain( null );
+		$this->observe();
+		$this->late_filter( false );
+
+		$configs = [];
+		$lines   = self::audit_lines( function () use ( &$configs ) {
+			$configs[] = apply_filters( 'wpsimplesaml_config', [] );
+			$configs[] = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $configs[0]['security']['wantAssertionsSigned'], 'the late filter still wins' );
+		$this->assertTrue( $configs[0]['strict'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config_late"}' ], array_map( [ self::class, 'payload' ], $lines ), 'one line per request, layer name only' );
+		$this->assertSame( 'wpsimplesaml_config_late', signing_overridden_by() );
+	}
+
+	/**
+	 * The observer returns exactly what it is given.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_observer_never_changes_the_config(): void {
+		$this->chain( false );
+		$this->late_filter( true );
+		$without = apply_filters( 'wpsimplesaml_config', [] );
+
+		$this->observe();
+		$with = apply_filters( 'wpsimplesaml_config', [] );
+
+		$this->assertSame( $without, $with );
+	}
+
+	/**
+	 * SEC-1 shape C: the setting is off, an incoming key turns it back on,
+	 * and a late filter turns it off again. The late downgrade is logged;
+	 * the final value is what the setting decided, so no layer is named and
+	 * preflight labels the setting.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_late_downgrade_back_to_the_setting_is_logged_and_names_no_layer(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( true );
+		$this->observe();
+		$this->late_filter( false );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config_late"}' ], array_map( [ self::class, 'payload' ], self::lines_for( $lines, 'assertion_signing_disabled' ) ), 'harden() saw the incoming true and wrote nothing; the late filter did the downgrade' );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * SEC-1 shape D: an incoming false is turned back on late. The incoming
+	 * downgrade stays logged, the re-enable writes nothing, and with the
+	 * final value back at the default no layer is named.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_late_re_enable_writes_nothing_and_clears_the_layer(): void {
+		$this->chain( false );
+		$this->observe();
+		$this->late_filter( true );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * A late false over a value finalize() already returned false changes
+	 * nothing, so it writes no line and leaves finalize()'s layer.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_late_false_over_an_existing_false_writes_no_new_line(): void {
+		$this->chain( false );
+		$this->observe();
+		$this->late_filter( false );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertSame( 'wpsimplesaml_config', signing_overridden_by() );
+	}
+
+	/**
+	 * Strict mode turned off late (upstream's `wp saml` response command
+	 * does this at priority 100) is logged under the late name, once.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_strict_mode_turned_off_late_is_logged_by_name_only(): void {
+		$this->chain( null );
+		$this->observe();
+		add_filter( 'wpsimplesaml_config', fn( array $config ) => array_merge( $config, [ 'strict' => false ] ), 100 );
+
+		$lines = self::audit_lines( function () {
+			apply_filters( 'wpsimplesaml_config', [] );
+			apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertSame( [ 'vip-sso audit {"event":"strict_mode_disabled","name":"wpsimplesaml_config_late"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertNull( signing_overridden_by(), 'signing was not touched' );
+	}
+
+	/**
+	 * Strict mode already off when finalize() returned came from
+	 * vip_simple_saml_settings, the only layer after harden().
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_strict_mode_turned_off_by_the_settings_filter_names_that_filter(): void {
+		$this->chain( null );
+		$this->observe();
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['strict'] = false;
+			return $config;
+		} );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [ 'vip-sso audit {"event":"strict_mode_disabled","name":"vip_simple_saml_settings"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+	}
+
+	/**
+	 * The kill switch returns early: the observer audits nothing, even when
+	 * a late filter puts a config with signing and strict mode off back.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_observer_does_nothing_after_an_early_return(): void {
+		putenv( 'VIP_SAML_KILL_SWITCH=1' );
+		$this->chain( null );
+		$this->observe();
+		$ui = $this->ui_config();
+		add_filter( 'wpsimplesaml_config', function () use ( $ui ) {
+			$ui['strict']                           = false;
+			$ui['security']['wantAssertionsSigned'] = false;
+			return $ui;
+		}, 30 );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [], $lines );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * Re-entrancy: a late filter that builds the config again runs a nested
+	 * finalize(), which resets the accessor mid-build. The outer observer
+	 * still reads the outer build.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_nested_build_inside_a_late_filter_does_not_reset_the_outer_record(): void {
+		$outer = $this->ui_config();
+		$outer['security']['wantAssertionsSigned'] = false;
+		$inner = $this->ui_config();
+		$depth = 0;
+
+		add_filter( 'wpsimplesaml_config', function () use ( &$depth, $outer, $inner ) {
+			return 1 === $depth ? $outer : $inner;
+		}, 10 );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+		$this->observe();
+		add_filter( 'wpsimplesaml_config', function ( $config ) use ( &$depth ) {
+			if ( 1 === $depth ) {
+				++$depth;
+				apply_filters( 'wpsimplesaml_config', [] );
+				--$depth;
+				$this->assertNull( signing_overridden_by(), 'the nested build named no layer and reset the accessor' );
+			}
+			return $config;
+		}, 30 );
+
+		$depth = 1;
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+		$depth = 0;
+
+		$this->assertSame( 'wpsimplesaml_config', signing_overridden_by(), 'the outer observer restored the outer build\'s layer' );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+	}
+
+	/**
+	 * PoC J: finalize() removed after an earlier build. The observer finds
+	 * nothing recorded for this build and clears the stale layer.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_removed_finalize_leaves_no_stale_layer(): void {
+		$this->chain( false );
+		$this->observe();
+		self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+		$this->assertSame( 'wpsimplesaml_config', signing_overridden_by() );
+
+		unset( $GLOBALS['__wp_filters']['wpsimplesaml_config'][20] );
+		self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * A direct finalize() call outside a filter run opens no build, so it
+	 * cannot leave a frame an unrelated later build would read.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_direct_finalize_call_leaves_nothing_for_the_observer(): void {
+		$ui = $this->ui_config();
+		$ui['security']['wantAssertionsSigned'] = false;
+
+		self::audit_lines( fn() => finalize( $ui ) );
+		$this->assertSame( 'wpsimplesaml_config', signing_overridden_by() );
+
+		$this->assertSame( [ 'a' => 1 ], \WPVIP\SSO\Config\observe_final( [ 'a' => 1 ] ) );
+		$this->assertNull( signing_overridden_by(), 'no open build: nothing recorded, the layer is cleared' );
+	}
+
+	// --- SEC-5: a value from vip_simple_saml_config_source ------------------
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_downgrade_from_the_config_source_filter_is_logged_as_that_filter(): void {
+		$this->chain( null );
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'false' : $value, 10 );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $config['security']['wantAssertionsSigned'], 'behavior unchanged' );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_config_source"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_ignored_value_from_the_config_source_filter_is_logged_as_that_filter(): void {
+		$this->chain( null );
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'flase' : $value, 10 );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [ 'vip-sso audit {"event":"config_value_ignored","name":"vip_simple_saml_config_source"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertStringNotContainsString( 'flase', implode( "\n", $lines ) );
+	}
+
+	/**
+	 * The environment variable still wins over a source and is named as the
+	 * setting.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_setting_that_wins_over_the_config_source_is_named_as_the_setting(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( null );
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'true' : $value, 10 );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+	}
+
+	// --- SEC-6: per-site dedupe ------------------------------------------
+
+	/**
+	 * One process building for several sites writes one line per site, and
+	 * each multisite line names its site.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_multisite_lines_are_deduped_per_site_and_carry_the_site_id(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->chain( null );
+
+		$lines = self::audit_lines( function () {
+			foreach ( [ 1, 2, 2, 1, 3 ] as $site ) {
+				$GLOBALS['__wp_current_blog'] = $site;
+				apply_filters( 'wpsimplesaml_config', [] );
+			}
+		} );
+		$GLOBALS['__wp_current_blog'] = 1;
+
+		$this->assertSame(
+			[
+				'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED","site_id":1}',
+				'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED","site_id":2}',
+				'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED","site_id":3}',
+			],
+			array_map( [ self::class, 'payload' ], $lines )
+		);
+	}
+
+	/**
+	 * Single site keeps the existing line shape.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_single_site_lines_carry_no_site_id(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->chain( null );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+	}
+
+	/** An audit line from the error log, with the log's timestamp prefix removed. */
+	private static function payload( string $line ): string {
+		$at = strpos( $line, 'vip-sso audit ' );
+
+		return false === $at ? $line : substr( $line, $at );
 	}
 }

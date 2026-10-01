@@ -21,6 +21,7 @@ The VIP Dashboard is not an identity provider, and users do not sign in to WordP
 - Without `VIP_SAML_DASHBOARD_APP_ID`, only organization roles are read. Application roles for every application are ignored.
 - If the organization has more than one active identity provider, `VIP_SAML_DASHBOARD_IDP_ID` must choose one, or the sync fails.
 - Turning off the sync stops the hourly refresh but does not remove the stored snapshot. The site keeps using the last snapshot until it is deleted.
+- The organization's identity provider must sign assertions. VIP SSO requires a signed assertion on every site, so if the identity provider signs only the response, every sign-in through VIP Dashboard sync is refused.
 
 ## How the sync behaves
 
