@@ -905,7 +905,9 @@ function check_signature_policy( $settings, array $config = [] ) {
  * built config carries no value, php-saml's own default (false) applies. A
  * value that disagrees with the environment variable, or a false with no
  * environment variable, can only come from a vip_simple_saml_settings
- * filter, since that runs after harden().
+ * filter, since that runs after harden(). A variable whose value harden()
+ * does not understand keeps the requirement on and is labeled
+ * "<variable> (ignored value)".
  *
  * @param array $config    Built config.
  * @param bool  $effective Effective wantAssertionsSigned.
@@ -922,9 +924,16 @@ function want_assertions_signed_source( array $config, $effective ) {
 		return $effective ? 'default' : 'vip_simple_saml_settings filter';
 	}
 
-	// Read the variable the way harden() does: any value outside 1, true,
-	// yes, or on means false, so a typo is the variable's doing, not a filter's.
-	return env_bool( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', true ) === (bool) $effective ? $env_source : 'vip_simple_saml_settings filter';
+	// Read the variable with harden()'s own parse: only an explicit false
+	// turns the requirement off, and any value it does not understand (a
+	// typo such as `disabled`) keeps it on.
+	$parsed = \WPVIP\SSO\Config\parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
+
+	if ( ( false !== $parsed ) !== (bool) $effective ) {
+		return 'vip_simple_saml_settings filter';
+	}
+
+	return null === $parsed ? $env_source . ' (ignored value)' : $env_source;
 }
 
 /**

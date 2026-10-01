@@ -1071,11 +1071,73 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $source( [ 'security' => [ 'wantAssertionsSigned' => true ] ], true ) );
 		$this->assertSame( 'php-saml default', $source( [ 'sp' => [] ], false ), 'env set but not applied: not the source' );
 
-		// harden() reads anything outside 1/true/yes/on as false: a typo is
-		// the variable's doing, not a filter's.
+		// harden() turns the requirement off only on an explicit false: a typo
+		// keeps it on, and the label says the variable's value was ignored.
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=disabled' );
-		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $source( [ 'security' => [ 'wantAssertionsSigned' => false ] ], false ) );
-		$this->assertSame( 'vip_simple_saml_settings filter', $source( [ 'security' => [ 'wantAssertionsSigned' => true ] ], true ) );
+		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED (ignored value)', $source( [ 'security' => [ 'wantAssertionsSigned' => true ] ], true ) );
+		$this->assertSame( 'vip_simple_saml_settings filter', $source( [ 'security' => [ 'wantAssertionsSigned' => false ] ], false ), 'a typo never turns it off, so a false is a filter' );
+	}
+
+	/**
+	 * REV-18, on the merged PA-002 + PA-003 state: the label follows the
+	 * strict parse harden() uses, through the whole pipeline.
+	 *
+	 * @dataProvider provide_ignored_signing_values
+	 */
+	public function test_a_typo_in_the_signing_override_is_reported_as_ignored_not_as_disabling( string $value, bool $keypair ): void {
+		$this->configure_idp_env();
+
+		if ( $keypair ) {
+			$pair = self::pair( 365, 'sp' );
+			putenv( 'VIP_SAML_SP_CERT=' . $pair['cert'] );
+			putenv( 'VIP_SAML_SP_KEY=' . $pair['key'] );
+		}
+
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=' . $value );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['want_assertions_signed'] );
+		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED (ignored value)', $check['detail']['source'] );
+	}
+
+	public static function provide_ignored_signing_values(): array {
+		return [
+			'disabled, no keypair' => [ 'disabled', false ],
+			'flase, keypair'       => [ 'flase', true ],
+			'flase, no keypair'    => [ 'flase', false ],
+		];
+	}
+
+	/**
+	 * Preflight and harden() agree on every value shape: the effective
+	 * setting harden() builds is exactly what the source label assumes.
+	 *
+	 * @dataProvider provide_signing_values
+	 */
+	public function test_the_source_label_agrees_with_harden_on_every_value( string $value, bool $effective, string $label ): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=' . $value );
+
+		$built = \WPVIP\SSO\Config\harden( [] );
+		$this->assertSame( $effective, $built['security']['wantAssertionsSigned'] );
+		$this->assertSame( $label, \WPVIP\SSO\Preflight\want_assertions_signed_source( $built, $effective ) );
+	}
+
+	public static function provide_signing_values(): array {
+		$name = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
+
+		return [
+			'false'      => [ 'false', false, $name ],
+			'OFF'        => [ 'OFF', false, $name ],
+			' 0 '        => [ ' 0 ', false, $name ],
+			'no'         => [ 'no', false, $name ],
+			'true'       => [ 'true', true, $name ],
+			'Yes'        => [ 'Yes', true, $name ],
+			'disabled'   => [ 'disabled', true, $name . ' (ignored value)' ],
+			'flase'      => [ 'flase', true, $name . ' (ignored value)' ],
+			'2'          => [ '2', true, $name . ' (ignored value)' ],
+		];
 	}
 
 	// --- role_map -------------------------------------------------------

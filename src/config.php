@@ -308,9 +308,27 @@ function harden( array $config ) {
  * @return bool
  */
 function want_assertions_signed() {
-	$name  = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
-	$value = env( $name );
+	$name   = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
+	$parsed = parse_want_assertions_signed( env( $name ) );
 
+	if ( null === $parsed ) {
+		log_once( 'config_value_ignored', $name );
+		return true;
+	}
+
+	return $parsed;
+}
+
+/**
+ * The strict VIP_SAML_WANT_ASSERTIONS_SIGNED parse behind
+ * want_assertions_signed(), with no audit side effect, so a read-only
+ * caller (wp vip-sso preflight) reads the setting exactly as harden() does.
+ *
+ * @param mixed $value Raw value from env().
+ * @return bool|null True or false when the value is understood; null when it
+ *                   is not, and the requirement stays on.
+ */
+function parse_want_assertions_signed( $value ) {
 	if ( null === $value || '' === $value || true === $value ) {
 		return true;
 	}
@@ -325,11 +343,11 @@ function want_assertions_signed() {
 		return false;
 	}
 
-	if ( ! in_array( $normalized, [ '1', 'true', 'yes', 'on' ], true ) ) {
-		log_once( 'config_value_ignored', $name );
+	if ( in_array( $normalized, [ '1', 'true', 'yes', 'on' ], true ) ) {
+		return true;
 	}
 
-	return true;
+	return null;
 }
 
 /**
