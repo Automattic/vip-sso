@@ -48,6 +48,7 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 
 ## Guides for administrators
 
+- [Roll out VIP SSO](roll-out.md): Take a site from installation to forced SSO: who does what, configuration, the preflight check, a test plan, a kill switch drill, the production cutover, rollback, and moving from another SAML plugin.
 - [Install VIP SSO](install.md): Add the plugin to the site's repository and activate it.
 - [Configure the identity provider](configure-identity-provider.md): Exchange metadata with the identity provider and test the first sign-in.
 - [VIP SSO settings](settings.md): Every field in the **SSO Configuration** and **VIP SSO** sections of the settings screen.
@@ -58,7 +59,7 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 - [Kill switch](kill-switch.md): Turn off SSO from outside WordPress.
 - [Configuration reference](configuration-reference.md): Every configuration constant, the `VIP_SSO_CONFIG` array, and the order in which settings are applied.
 - [VIP Dashboard sync](vip-dashboard-sync.md): Follow the organization's VIP Dashboard identity provider and VIP roles.
-- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status` and `wp vip-sso sync`.
+- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, and `wp vip-sso sync`.
 - [VIP SSO status ability](status-ability.md): The read-only `vip-sso/status` ability.
 - [Style the SSO login button](login-button.md): Classes and filters for the button on the login screen.
 - [VIP SSO audit log and Tracks events](audit-log.md): The log lines and events the plugin records.

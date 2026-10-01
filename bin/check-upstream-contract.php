@@ -72,6 +72,14 @@ $required_strings = [
 	'function get_blog_id('            => 'HumanMade\\SimpleSaml\\get_blog_id() (Delegation\\is_forwarding())',
 	"add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\\\cross_site_sso' )" => 'cross_site_sso() on wpsimplesaml_action_verify at priority 10 (Delegation\\start_document() runs at 9)',
 	'id="sso_form"'                   => 'forwarding form id sso_form (Delegation\\wrap_document())',
+	// Preflight\custom_sso_base() reads the SSO Base URL from the option
+	// upstream stores it in (a network option in network mode, the way
+	// Admin\get_sso_settings() reads it), and Preflight\check_sp_endpoints()
+	// expects the UI builder to put the ACS URL at that base plus sso/verify.
+	"array_map( 'get_site_option', array_keys( \$options )" => 'network-wide SSO settings, including sso_sp_base, are network options (Preflight\\custom_sso_base())',
+	"array_map( 'get_option', array_keys( \$options )" => 'single-site SSO settings, including sso_sp_base, are site options (Preflight\\custom_sso_base())',
+	"register_setting( \$settings_section, 'sso_sp_base'" => "SSO Base URL stored in option 'sso_sp_base' (Preflight\\custom_sso_base())",
+	"'url' => \$sp_base_url . 'verify'" => 'UI builder ACS URL is the SSO Base URL plus sso/verify (Preflight\\check_sp_endpoints())',
 ];
 
 $source = '';

@@ -30,6 +30,17 @@ $GLOBALS['__wp_status_header']   = null;
 $GLOBALS['__wp_destroyed_all']   = [];
 $GLOBALS['__wp_removed_actions'] = [];
 $GLOBALS['__wp_inline_styles']   = [];
+$GLOBALS['__wp_write_calls']     = []; // every state-changing or outbound WP call, by function name
+$GLOBALS['__wp_get_users_calls'] = 0;
+$GLOBALS['__wp_get_home_url_calls'] = []; // blog ids passed to get_home_url(); each is a core switch_to_blog()
+
+/**
+ * Record a call that writes state or leaves the site, so a test can assert
+ * that code under test made none (PreflightTest's no-write guarantee).
+ */
+function vip_sso_test_record_write( $function ) {
+	$GLOBALS['__wp_write_calls'][] = $function;
+}
 
 if ( ! function_exists( 'home_url' ) ) {
 	function home_url( $path = '' ) {
@@ -37,7 +48,7 @@ if ( ! function_exists( 'home_url' ) ) {
 		// The naive concatenation this replaced produced
 		// "https://example.comsso/login/" and made a correct caller look
 		// broken.
-		$url = 'https://example.com';
+		$url = $GLOBALS['__wp_home_url'] ?? 'https://example.com';
 
 		if ( '' !== $path && is_string( $path ) ) {
 			$url .= '/' . ltrim( $path, '/' );
@@ -49,12 +60,14 @@ if ( ! function_exists( 'home_url' ) ) {
 
 if ( ! function_exists( 'get_option' ) ) {
 	function get_option( $name, $default = false ) {
+		$GLOBALS['__wp_option_reads'] = ( $GLOBALS['__wp_option_reads'] ?? 0 ) + 1;
 		return $GLOBALS['__wp_options'][ $name ] ?? $default;
 	}
 }
 
 if ( ! function_exists( 'get_site_option' ) ) {
 	function get_site_option( $name, $default = false ) {
+		$GLOBALS['__wp_option_reads'] = ( $GLOBALS['__wp_option_reads'] ?? 0 ) + 1;
 		return $GLOBALS['__wp_site_options'][ $name ] ?? $default;
 	}
 }
@@ -308,7 +321,13 @@ if ( ! function_exists( 'get_sites' ) ) {
 }
 
 if ( ! function_exists( 'get_home_url' ) ) {
+	/**
+	 * Core switches to $blog_id (when one is given on multisite) and back to
+	 * read its home option. Each call is recorded so tests can count those
+	 * switches and see which site they went to.
+	 */
 	function get_home_url( $blog_id = null, $path = '' ) {
+		$GLOBALS['__wp_get_home_url_calls'][] = $blog_id;
 		return 'https://main.example.com' . $path;
 	}
 }
@@ -353,6 +372,7 @@ if ( ! function_exists( 'status_header' ) ) {
 
 if ( ! function_exists( 'update_user_meta' ) ) {
 	function update_user_meta( $user_id, $key, $value ) {
+		vip_sso_test_record_write( 'update_user_meta' );
 		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
 		return true;
 	}
@@ -388,6 +408,7 @@ if ( ! function_exists( 'get_user_meta' ) ) {
 if ( ! function_exists( 'delete_user_meta' ) ) {
 	// Like core: false when nothing matched; a given value must match (compare-and-delete).
 	function delete_user_meta( $user_id, $key, $value = '' ) {
+		vip_sso_test_record_write( 'delete_user_meta' );
 		vip_sso_test_meta_race( $key ); // before the write
 		if ( ! array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] ) ) {
 			return false;
@@ -408,6 +429,7 @@ if ( ! function_exists( 'maybe_serialize' ) ) {
 
 if ( ! function_exists( 'add_user_meta' ) ) {
 	function add_user_meta( $user_id, $key, $value, $unique = false ) {
+		vip_sso_test_record_write( 'add_user_meta' );
 		if ( $unique && array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] ) ) {
 			return false;
 		}
@@ -424,6 +446,7 @@ if ( ! function_exists( 'update_meta_cache' ) ) {
 
 if ( ! function_exists( 'wp_schedule_single_event' ) ) {
 	function wp_schedule_single_event( $timestamp, $hook ) {
+		vip_sso_test_record_write( 'wp_schedule_single_event' );
 		$GLOBALS['__wp_cron'][ $hook ] = $timestamp;
 		return true;
 	}
@@ -456,6 +479,7 @@ if ( ! function_exists( 'get_users' ) ) {
 	 * lookup, in $GLOBALS['__wp_meta_value_scans'].
 	 */
 	function get_users( array $args ) {
+		$GLOBALS['__wp_get_users_calls']++;
 		$key     = $args['meta_key'] ?? null;
 		$has_val = array_key_exists( 'meta_value', $args );
 		$value   = $args['meta_value'] ?? null;
@@ -507,6 +531,7 @@ $GLOBALS['__wp_expired_purges']   = [];
 
 if ( ! function_exists( 'add_option' ) ) {
 	function add_option( $name, $value = '', $deprecated = '', $autoload = null ) {
+		vip_sso_test_record_write( 'add_option' );
 		$blog = $GLOBALS['__wp_current_blog'];
 		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
 			return false;
@@ -543,6 +568,7 @@ if ( ! function_exists( 'delete_expired_transients' ) ) {
 
 if ( ! function_exists( 'set_site_transient' ) ) {
 	function set_site_transient( $key, $value, $expiration = 0 ) {
+		vip_sso_test_record_write( 'set_site_transient' );
 		$GLOBALS['__wp_site_transients'][ $key ] = [ 'value' => $value, 'expires' => $expiration ? time() + $expiration : 0, 'ttl' => $expiration ];
 		return true;
 	}
@@ -667,6 +693,7 @@ if ( ! function_exists( 'absint' ) ) {
 
 if ( ! function_exists( 'update_option' ) ) {
 	function update_option( $name, $value, $autoload = null ) {
+		vip_sso_test_record_write( 'update_option' );
 		$GLOBALS['__wp_options'][ $name ] = $value;
 		return true;
 	}
@@ -674,6 +701,7 @@ if ( ! function_exists( 'update_option' ) ) {
 
 if ( ! function_exists( 'update_site_option' ) ) {
 	function update_site_option( $name, $value ) {
+		vip_sso_test_record_write( 'update_site_option' );
 		$GLOBALS['__wp_site_options'][ $name ] = $value;
 		return true;
 	}
@@ -687,6 +715,7 @@ if ( ! function_exists( 'wp_next_scheduled' ) ) {
 
 if ( ! function_exists( 'wp_schedule_event' ) ) {
 	function wp_schedule_event( $timestamp, $recurrence, $hook ) {
+		vip_sso_test_record_write( 'wp_schedule_event' );
 		$GLOBALS['__wp_cron'][ $hook ] = $timestamp;
 		return true;
 	}
@@ -694,6 +723,7 @@ if ( ! function_exists( 'wp_schedule_event' ) ) {
 
 if ( ! function_exists( 'wp_unschedule_event' ) ) {
 	function wp_unschedule_event( $timestamp, $hook ) {
+		vip_sso_test_record_write( 'wp_unschedule_event' );
 		unset( $GLOBALS['__wp_cron'][ $hook ] );
 		return true;
 	}
@@ -717,6 +747,7 @@ $GLOBALS['__wp_cron']           = [];
 
 if ( ! function_exists( 'wp_remote_post' ) ) {
 	function wp_remote_post( $url, $args = [] ) {
+		vip_sso_test_record_write( 'wp_remote_post' );
 		$GLOBALS['__wp_http_requests'][] = [ 'url' => $url, 'args' => $args ];
 
 		if ( empty( $GLOBALS['__wp_http_responses'] ) ) {
@@ -724,6 +755,84 @@ if ( ! function_exists( 'wp_remote_post' ) ) {
 		}
 
 		return array_shift( $GLOBALS['__wp_http_responses'] );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_request' ) ) {
+	function wp_remote_request( $url, $args = [] ) {
+		vip_sso_test_record_write( 'wp_remote_request' );
+		$GLOBALS['__wp_http_requests'][] = [ 'url' => $url, 'args' => $args ];
+		return new WP_Error( 'no_canned_response', 'Test made an unexpected HTTP request.' );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_get' ) ) {
+	function wp_remote_get( $url, $args = [] ) {
+		vip_sso_test_record_write( 'wp_remote_get' );
+		$GLOBALS['__wp_http_requests'][] = [ 'url' => $url, 'args' => $args ];
+		return new WP_Error( 'no_canned_response', 'Test made an unexpected HTTP request.' );
+	}
+}
+
+if ( ! function_exists( 'wp_remote_head' ) ) {
+	function wp_remote_head( $url, $args = [] ) {
+		vip_sso_test_record_write( 'wp_remote_head' );
+		$GLOBALS['__wp_http_requests'][] = [ 'url' => $url, 'args' => $args ];
+		return new WP_Error( 'no_canned_response', 'Test made an unexpected HTTP request.' );
+	}
+}
+
+if ( ! function_exists( 'delete_option' ) ) {
+	function delete_option( $name ) {
+		vip_sso_test_record_write( 'delete_option' );
+		unset( $GLOBALS['__wp_options'][ $name ] );
+		return true;
+	}
+}
+
+if ( ! function_exists( 'delete_site_option' ) ) {
+	function delete_site_option( $name ) {
+		vip_sso_test_record_write( 'delete_site_option' );
+		unset( $GLOBALS['__wp_site_options'][ $name ] );
+		return true;
+	}
+}
+
+if ( ! function_exists( 'set_transient' ) ) {
+	function set_transient( $key, $value, $expiration = 0 ) {
+		vip_sso_test_record_write( 'set_transient' );
+		$GLOBALS['__wp_transients'][ $key ] = $value;
+		return true;
+	}
+}
+
+// Role definitions, as wp_roles() would load them from the user_roles
+// option: slug => capability list. Tests replace this to add or drop roles.
+$GLOBALS['__wp_roles'] = [
+	'administrator' => [ 'manage_options' => true, 'edit_posts' => true, 'read' => true ],
+	'editor'        => [ 'edit_posts' => true, 'edit_others_posts' => true, 'read' => true ],
+	'author'        => [ 'edit_posts' => true, 'read' => true ],
+	'contributor'   => [ 'edit_posts' => true, 'read' => true ],
+	'subscriber'    => [ 'read' => true ],
+];
+
+if ( ! class_exists( 'WP_Role' ) ) {
+	class WP_Role {
+		public $name;
+		public $capabilities;
+		public function __construct( $role, $capabilities ) {
+			$this->name         = $role;
+			$this->capabilities = $capabilities;
+		}
+		public function has_cap( $cap ) {
+			return ! empty( $this->capabilities[ $cap ] );
+		}
+	}
+}
+
+if ( ! function_exists( 'get_role' ) ) {
+	function get_role( $role ) {
+		return isset( $GLOBALS['__wp_roles'][ $role ] ) ? new WP_Role( $role, $GLOBALS['__wp_roles'][ $role ] ) : null;
 	}
 }
 
@@ -751,3 +860,4 @@ require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';
 require_once dirname( __DIR__ ) . '/src/dashboard.php';
+require_once dirname( __DIR__ ) . '/src/preflight.php';
