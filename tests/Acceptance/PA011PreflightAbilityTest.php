@@ -33,6 +33,9 @@ class PA011PreflightAbilityTest extends TestCase {
 	/** Load shims and the abilities module, register, and return the captured abilities. */
 	private function boot( bool $network_mode = false ): array {
 		error_reporting( error_reporting() & ~E_DEPRECATED ); // php-saml 3.x implicit nullables on PHP 8.4+, vendor never edited
+		// The plugin's designed error_log() (for example invalid VIP_SAML_ROLE_MAP JSON) would
+		// otherwise reach the separate-process child's stderr, which PHPUnit reads as an error.
+		ini_set( 'error_log', '/dev/null' );
 		require_once __DIR__ . '/pa011-shims.php';
 		require_once dirname( __DIR__, 2 ) . '/src/abilities.php';
 
