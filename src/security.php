@@ -275,9 +275,15 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
  *   (padding, parse, algorithm), so the response doesn't say how far
  *   decryption got. For the same reason, when the response is encrypted,
  *   upstream's detailed error for a later failure is replaced by the same
- *   message (mask_encrypted_sign_in_errors()).
+ *   message (sign_in_die_handler()).
+ *
+ * First, before any early return: flag the request as a sign-in verify, so
+ * every refusal on it answers 400 rather than core's default 500
+ * (sign_in_die_handler()).
  */
 function screen_sign_in_response() {
+	$GLOBALS['vip_sso_sign_in_verify'] = true;
+
 	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- SAML POST binding; authenticity is the signature, checked downstream.
 	$raw  = isset( $_POST['SAMLResponse'] ) ? (string) wp_unslash( $_POST['SAMLResponse'] ) : '';
 	$auth = saml_auth();
@@ -389,7 +395,8 @@ function refuse_implicit_local_forward() {
 	$allowed   = apply_filters( 'wpsimplesaml_allowed_hosts', array_map( 'trim', explode( ',', $whitelist ) ), $host, $url );
 
 	if ( ! in_array( $host, (array) $allowed, true ) ) {
-		log_event( 'sign_in_forward_refused', [ 'host' => $host ] );
+		// The host comes from the request (RelayState): cap it at DNS length.
+		log_event( 'sign_in_forward_refused', [ 'host' => substr( $host, 0, 253 ) ] );
 		wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
 	}
 }
@@ -405,31 +412,182 @@ function refuse_sign_in( $reason ) {
 }
 
 /**
- * `wp_die_handler`: for an encrypted sign-in response, show upstream's
- * failure (php-saml's specific error text) as the same uniform refusal
- * screen_sign_in_response() uses, and log the original. Otherwise the text
- * tells an attacker that decryption succeeded and validation failed later,
- * which is the distinction a ciphertext oracle needs.
+ * A stable name for why a sign-in was refused, for the audit log.
+ *
+ * Never the message text: php-saml checks the signature last, so its
+ * errors quote values an unauthenticated sender chose (Audience, Issuer,
+ * Destination, the IdP's free-text StatusMessage, which can name a user),
+ * at any length. Instead:
+ *
+ * - upstream's "Could not parse the authentication response" message:
+ *   php-saml's ValidationError or Error code, as its constant name in
+ *   lower case (`wrong_audience`, `status_code_is_not_success`), or
+ *   `saml_other` when php-saml kept no exception (it threw instead);
+ * - a fixed upstream or plugin message: its name from the list below;
+ * - anything else, including another locale's translation: `other`.
+ *
+ * A WP_Error message adds `upstream_code`, its code as a key, capped.
+ *
+ * @param mixed $message What wp_die() received.
+ * @return array{error: string, upstream_code?: string}
+ */
+function sign_in_refusal_code( $message ) {
+	$fields = [ 'error' => 'other' ];
+
+	if ( $message instanceof \WP_Error ) {
+		$fields['upstream_code'] = substr( sanitize_key( (string) $message->get_error_code() ), 0, 40 );
+		$message                 = $message->get_error_message();
+	}
+
+	$text = is_scalar( $message ) ? trim( wp_strip_all_tags( html_entity_decode( (string) $message, ENT_QUOTES ) ) ) : '';
+
+	if ( 0 === strpos( $text, 'Error: Could not parse the authentication response' ) ) {
+		$fields['error'] = saml_error_code_name();
+		return $fields;
+	}
+
+	// Anchored at the start, or at the end where a value (the host) leads.
+	$fixed = [
+		'Invalid request, did not receive a SAMLResponse to parse.' => 'no_saml_response',
+		'Unable to get instance of SAML2 Auth object.'               => 'no_saml_instance',
+		'Unable to get config from SAML plugin.'                     => 'invalid_config',
+		"Error: Authentication wasn't completed successfully."       => 'not_authenticated',
+		'This sign-in response has already been used.'               => 'assertion_replayed',
+		'Single sign-on cannot be used to access a VIP Support account.' => 'saml_into_support_refused',
+	];
+
+	foreach ( $fixed as $start => $name ) {
+		if ( 0 === strpos( $text, $start ) ) {
+			$fields['error'] = $name;
+			return $fields;
+		}
+	}
+
+	$suffix = ' is not a whitelisted cross-network SSO site.';
+	if ( strlen( $text ) > strlen( $suffix ) && substr( $text, -strlen( $suffix ) ) === $suffix ) {
+		$fields['error'] = 'cross_site_host_refused';
+	}
+
+	return $fields;
+}
+
+/**
+ * php-saml's last validation failure as its constant name, from the code.
+ *
+ * @return string
+ */
+function saml_error_code_name() {
+	$auth = saml_auth();
+	$e    = $auth && method_exists( $auth, 'getLastErrorException' ) ? $auth->getLastErrorException() : null;
+
+	foreach ( [ \OneLogin\Saml2\ValidationError::class, \OneLogin\Saml2\Error::class ] as $class ) {
+		if ( $e instanceof $class ) {
+			$name = array_search( $e->getCode(), ( new \ReflectionClass( $class ) )->getConstants(), true );
+			return false === $name ? 'saml_other' : strtolower( (string) $name );
+		}
+	}
+
+	return 'saml_other';
+}
+
+/**
+ * The `wp_die_handler` family (all six filters, see bootstrap), during the
+ * sign-in verify action only.
+ *
+ * - Encrypted response: show upstream's failure (php-saml's specific error
+ *   text) as the same uniform refusal screen_sign_in_response() uses, and
+ *   log why as a code (sign_in_refusal_code()), never the original text. Otherwise the text tells an attacker that decryption
+ *   succeeded and validation failed later, which is the distinction a
+ *   ciphertext oracle needs.
+ * - Any other verify request: keep the message, and answer 400 when the
+ *   caller set no status. Upstream's action_verify() calls wp_die() with no
+ *   status for a missing, unparseable, or unsigned response, and core
+ *   defaults that to 500, which reads as a server fault to monitoring.
+ *   Every one of those is caused by the request. A status the caller chose
+ *   (403 for a replay or a VIP Support account, 500 from core's fatal error
+ *   handler, an int shorthand, a WP_Error's data['status']) is kept. Each
+ *   defaulted refusal is audited as `upstream_refusal`, with a code from
+ *   sign_in_refusal_code(), never the text.
+ *
+ * Upstream's "Invalid SSO settings" die in endpoint() runs before the
+ * verify action, so it never sees the flag and stays 500.
  *
  * @param callable $handler Core's handler.
  * @return callable
  */
-function mask_encrypted_sign_in_errors( $handler ) {
-	if ( empty( $GLOBALS['vip_sso_encrypted_sign_in'] ) ) {
+function sign_in_die_handler( $handler ) {
+	if ( ! empty( $GLOBALS['vip_sso_encrypted_sign_in'] ) ) {
+		return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
+			$original = $message instanceof \WP_Error ? $message->get_error_message() : (string) $message;
+
+			if ( refused_sign_in_message() !== wp_strip_all_tags( html_entity_decode( $original ) ) ) {
+				log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'validation_failed' ], sign_in_refusal_code( $message ) ) );
+				$message = esc_html( refused_sign_in_message() );
+				$args    = array_merge( (array) $args, [ 'response' => 400 ] );
+			}
+
+			call_user_func( $handler, $message, $title, $args );
+		};
+	}
+
+	if ( empty( $GLOBALS['vip_sso_sign_in_verify'] ) ) {
 		return $handler;
 	}
 
 	return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
-		$original = $message instanceof \WP_Error ? $message->get_error_message() : (string) $message;
+		// The int shorthands wp_die() accepts: wp_die( $msg, '', 403 ) and
+		// wp_die( $msg, 403 ). wp_die() converts both before this runs; a
+		// direct call to the handler gets the same reading.
+		if ( is_int( $args ) ) {
+			$args = [ 'response' => $args ];
+		} elseif ( is_int( $title ) ) {
+			$args  = [ 'response' => $title ];
+			$title = '';
+		}
 
-		if ( refused_sign_in_message() !== wp_strip_all_tags( html_entity_decode( $original ) ) ) {
-			log_event( 'sign_in_response_refused', [ 'reason' => 'validation_failed', 'error' => wp_strip_all_tags( $original ) ] );
-			$message = esc_html( refused_sign_in_message() );
-			$args    = array_merge( (array) $args, [ 'response' => 400 ] );
+		// Core's handlers read $args through wp_parse_args(), which accepts
+		// a query string; read it the same way so "response=403" survives.
+		if ( is_string( $args ) ) {
+			parse_str( $args, $parsed );
+			$args = $parsed;
+		}
+
+		$args = (array) $args;
+
+		// A WP_Error carrying data['status'] is a status the caller chose:
+		// core's _wp_die_process_input() uses it when `response` is empty.
+		if ( empty( $args['response'] ) && $message instanceof \WP_Error ) {
+			$data = $message->get_error_data();
+
+			if ( is_array( $data ) && ! empty( $data['status'] ) ) {
+				$args['response'] = (int) $data['status'];
+			}
+		}
+
+		// No status (missing, null, 0, ''): the request was refused. Record
+		// that it happened, without the message, which can carry IdP or user
+		// detail; the access log alone no longer shows these as 5xx.
+		if ( empty( $args['response'] ) ) {
+			$args['response'] = 400;
+			log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'upstream_refusal' ], sign_in_refusal_code( $message ) ) );
 		}
 
 		call_user_func( $handler, $message, $title, $args );
 	};
+}
+
+/**
+ * Clear the sign-in flags once the verify action has run.
+ *
+ * Under PHP-FPM the flags die with the request anyway. In a process that
+ * fires the action and keeps going (WP-CLI, a test runner), they would
+ * otherwise change every later wp_die() in that process: 400 instead of
+ * 500, or the uniform refusal text.
+ *
+ * @action wpsimplesaml_action_verify PHP_INT_MAX
+ */
+function clear_sign_in_flags() {
+	unset( $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['vip_sso_encrypted_sign_in'] );
 }
 
 /**

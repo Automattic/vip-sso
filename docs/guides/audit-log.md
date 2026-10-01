@@ -28,6 +28,8 @@ Search the Runtime Logs for `vip-sso audit` to find every line.
 | `vip_support_login` | `user_id`, `user_login` | A VIP Support account signs in with a password while SSO is forced. Read more about [VIP Support access](force-sso.md#vip-support-access). |
 | `vip_support_login_refused` | `user_id`, `user_login` | A password sign-in through the Automattic network is refused while SSO is forced, because the account is not an active VIP Support account. |
 | `saml_into_support_refused` | `user_id` | A sign-in response from the identity provider matches a VIP Support account and is refused. |
+| `sign_in_response_refused` | `reason`, plus `error` and optional `upstream_code` on some lines | A sign-in response was refused. `reason` names the plugin's own check, for example `unsafe_key_transport`, `decryption_failed`, or `unsafe_signature_transform`. `reason` is `validation_failed` when any later step refused an encrypted response, and `upstream_refusal` when a later step refused an unencrypted response without its own status. Those two lines carry `error`, a fixed code. Read more about [sign-in refusal codes](#sign-in-refusal-codes). |
+| `sign_in_forward_refused` | `host` (at most 253 characters) | A sign-in was refused because it would forward the user to a `.local` host the site does not allow. |
 | `superadmin_granted` | `user_id`, `reason`: `mapped group grants superadmin` | Role mapping grants Super Admin to a user who did not have it, because the user's groups map to `superadmin`. |
 | `superadmin_revoked` | `user_id`, `reason`: `mapped roles no longer grant superadmin` or `group attribute present, nothing mapped` | Role mapping removes Super Admin. `mapped roles no longer grant superadmin` means the user's roles, including the default role, no longer include `superadmin`, most often because the user left the granting group. `group attribute present, nothing mapped` means the identity provider sent groups and none matched. |
 | `slo_request_sent` | `user_id` | A sign-out sends the user to the identity provider for single logout. |
@@ -83,6 +85,18 @@ vip-sso audit {"event":"slo_sessions_ended_via_soap","signature":"root_bound"}
 ```
 
 An identity provider that signs its sign-out requests as required does not produce `no_root_signature`, `reference_not_root`, or `duplicate_id` lines, so a burst of them suggests someone is probing the endpoint. `encrypted_name_id` from the identity provider itself means it encrypts the NameID in back-channel sign-out requests. Read more in [Configure the identity provider](configure-identity-provider.md#limitations).
+
+## Sign-in refusal codes
+
+The `error` field of a `sign_in_response_refused` line is always a fixed code, never the text of the error. The SAML library checks the signature after its other checks, so its error text can hold values the sender chose, such as the audience, the issuer, or the identity provider's status message, which can name a user. None of that text is logged.
+
+- **A SAML library validation error:** the library's error name in lower case, for example `wrong_audience`, `wrong_issuer`, `wrong_destination`, `status_code_is_not_success`, `assertion_expired`, `no_signed_assertion`, or `invalid_signature`. `saml_other` means the library refused the response but recorded no error code.
+- **A fixed refusal:** `no_saml_response`, `no_saml_instance`, `invalid_config`, `not_authenticated`, `assertion_replayed`, `saml_into_support_refused`, or `cross_site_host_refused`.
+- **Anything else:** `other`. This includes these refusals on a site whose language is not English, because their text is translated.
+
+When the refusal came as a WordPress error object, `upstream_code` holds its error code, at most 40 characters, for example `existing_user_login`.
+
+To read the full error text for a sign-in that keeps failing, reproduce it on a site where the response is not encrypted. The sign-in page shows the text there.
 
 ## Other log messages
 

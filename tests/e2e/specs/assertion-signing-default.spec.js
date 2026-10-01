@@ -100,7 +100,8 @@ test.describe( 'signed assertions by default, without an SP keypair', () => {
 			expect( wpResult( 'cli-forced', `user get ${ LOGIN } --field=ID` ).code, 'starts with no WordPress account' ).not.toBe( 0 );
 
 			await page.context().clearCookies();
-			await signInToAcs( page, FORCED, USER );
+			const refused = await signInToAcs( page, FORCED, USER );
+			expect( refused.status(), 'a refused sign-in is a client error, not a 5xx' ).toBe( 400 );
 			await expect( page.locator( '.wp-die-message' ) ).toContainText( NOT_SIGNED );
 			expect( await loggedIn( page ), 'no auth cookie' ).toBe( false );
 			expect( wpResult( 'cli-forced', `user get ${ LOGIN } --field=ID` ).code, 'no WordPress user created' ).not.toBe( 0 );
@@ -138,7 +139,8 @@ test.describe( 'signed assertions by default, without an SP keypair', () => {
 			await page.context().clearCookies();
 			await withDashboardEnvOn( page, FORCED, 'flase' );
 			const before = auditEvents( 'wordpress-forced' ).length;
-			await signInToAcs( page, FORCED, USER );
+			const acs = await signInToAcs( page, FORCED, USER );
+			expect( acs.status(), 'a refused sign-in is a client error, not a 5xx' ).toBe( 400 );
 			await expect( page.locator( '.wp-die-message' ) ).toContainText( NOT_SIGNED );
 			expect( await loggedIn( page ) ).toBe( false );
 			expect( userSnapshot( 'cli-forced', LOGIN ), 'no WordPress user updated' ).toEqual( account );

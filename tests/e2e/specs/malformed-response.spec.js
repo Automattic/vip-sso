@@ -1,8 +1,10 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { loginViaKeycloak } = require( './helpers' );
+const { loginViaKeycloak, setClientAttributes, wpResult } = require( './helpers' );
 
 const BASE = 'http://localhost:8090';
+const FORCED = 'http://localhost:8092'; // no SP keypair
+const NOT_SIGNED = 'The Assertion of the Response is not signed and the SP requires it';
 
 /**
  * What happens when the SAMLResponse is not a real, freshly signed, valid
@@ -78,8 +80,9 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 			form: { SAMLResponse: tampered, RelayState: relayState || '' },
 		} );
 
-		// A rejection renders WordPress's own wp_die() page (HTTP 500 is
-		// wp_die()'s convention, not a bug signal) and sets no login cookie.
+		// A rejection renders WordPress's own wp_die() page with HTTP 400
+		// (caused by the request, not a server fault) and sets no login cookie.
+		expect( verifyResponse.status(), 'a refused sign-in is a client error, not a 5xx' ).toBe( 400 );
 		const body = await verifyResponse.text();
 		expect( body, 'must render a real wp_die() error page' ).toContain( 'wp-die-message' );
 		expect( wpDieMessage( body ), 'refused for the signature, not for some unrelated check' ).toMatch( /signature/i );
@@ -92,9 +95,76 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 		const response = await request.post( `${ BASE }/sso/verify/`, {
 			form: { SAMLResponse: Buffer.from( 'this is not a saml response' ).toString( 'base64' ) },
 		} );
+		expect( response.status(), 'a refused sign-in is a client error, not a 5xx' ).toBe( 400 );
 		const body = await response.text();
 		expect( body, 'garbage input must produce a handled wp_die() page, not a crash' ).toContain( 'wp-die-message' );
 		expect( body, 'must not leak a raw PHP stack trace' ).not.toContain( 'Fatal error' );
+	} );
+
+	test( 'a POST with no SAMLResponse is refused with 400 and upstream\'s reason', async ( { request } ) => {
+		const response = await request.post( `${ BASE }/sso/verify/`, {
+			form: { RelayState: '' },
+		} );
+		expect( response.status(), 'a refused sign-in is a client error, not a 5xx' ).toBe( 400 );
+		expect( wpDieMessage( await response.text() ) ).toBe( 'Invalid request, did not receive a SAMLResponse to parse.' );
+	} );
+
+	/**
+	 * wp_die() picks its XML handler for an Accept: text/xml request
+	 * (wp_is_xml_request()), which also skips wp_die_handler. The handler
+	 * sends the status header and writes it into <data><status>.
+	 */
+	test( 'an XML request with no SAMLResponse is refused with 400 too', async ( { request } ) => {
+		const response = await request.post( `${ BASE }/sso/verify/`, {
+			form: { RelayState: '' },
+			headers: { accept: 'text/xml' },
+		} );
+		expect( response.status(), 'the XML die handler answers 400 too' ).toBe( 400 );
+		const body = await response.text();
+		expect( body ).toContain( '<status>400</status>' );
+		expect( body ).toContain( 'Invalid request, did not receive a SAMLResponse to parse.' );
+		expect( body, 'must not leak a raw PHP stack trace' ).not.toContain( 'Fatal error' );
+	} );
+
+	/**
+	 * wp_die() picks its JSON handler for an Accept: application/json
+	 * request, which skips wp_die_handler; the plugin filters that one too.
+	 * Same refusal as assertion-signing-default.spec.js (response-only
+	 * signing on the forced site, no SP keypair), with the browser's own ACS
+	 * POST rewritten to ask for JSON.
+	 */
+	test( 'a JSON request for a response-only-signed sign-in is also refused with 400', async ( { page, request } ) => {
+		const previous = await setClientAttributes( request, `${ FORCED }/`, { 'saml.assertion.signature': 'false' } );
+		const login = 'editor-user@example.test';
+
+		try {
+			const existed = wpResult( 'cli-forced', `user get ${ login } --field=ID` ).code === 0;
+
+			await page.context().route( `${ FORCED }/sso/verify**`, ( route ) => route.continue( {
+				headers: { ...route.request().headers(), accept: 'application/json' },
+			} ) );
+			const acs = page.waitForResponse( ( r ) => r.url().startsWith( `${ FORCED }/sso/verify` ) && r.request().method() === 'POST', { timeout: 30000 } );
+			await page.goto( `${ FORCED }/wp-login.php` );
+			const link = page.locator( '#login-via-sso' );
+			if ( await link.count() ) {
+				await link.click();
+			}
+			await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
+			await page.locator( '#username' ).fill( 'editor-user' );
+			await page.locator( '#password' ).fill( 'editor-pass' );
+			await page.locator( '#kc-login' ).click();
+			const response = await acs;
+
+			expect( response.status(), 'the JSON die handler answers 400 too' ).toBe( 400 );
+			const json = await response.json();
+			expect( json.message ).toContain( NOT_SIGNED );
+			expect( json.data && json.data.status ).toBe( 400 );
+			const cookies = await page.context().cookies();
+			expect( cookies.some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ), 'must not be logged in' ).toBe( false );
+			expect( wpResult( 'cli-forced', `user get ${ login } --field=ID` ).code === 0, 'no WordPress user created' ).toBe( existed );
+		} finally {
+			await setClientAttributes( request, `${ FORCED }/`, previous );
+		}
 	} );
 
 	/**

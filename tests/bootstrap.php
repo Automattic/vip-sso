@@ -88,9 +88,14 @@ if ( ! class_exists( 'WP_Error' ) ) {
 	class WP_Error {
 		public $code;
 		public $message;
-		public function __construct( $code = '', $message = '' ) {
+		public $data;
+		public function __construct( $code = '', $message = '', $data = '' ) {
 			$this->code    = $code;
 			$this->message = $message;
+			$this->data    = $data;
+		}
+		public function get_error_data() {
+			return $this->data;
 		}
 		public function get_error_code() {
 			return $this->code;
@@ -583,6 +588,13 @@ if ( ! function_exists( 'wp_get_environment_type' ) ) {
 if ( ! function_exists( 'wp_strip_all_tags' ) ) {
 	function wp_strip_all_tags( $text ) {
 		return trim( strip_tags( (string) $text ) );
+	}
+}
+
+if ( ! function_exists( 'sanitize_key' ) ) {
+	// As core: lower case, then only a-z, 0-9, dash and underscore.
+	function sanitize_key( $key ) {
+		return is_scalar( $key ) ? preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $key ) ) : '';
 	}
 }
 

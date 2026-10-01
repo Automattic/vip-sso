@@ -43,11 +43,11 @@ The site rejected the response from the identity provider. The text in quotation
 
 ### Error: Could not parse the authentication response ... "The Assertion of the Response is not signed and the SP requires it"
 
-The full message is `Error: Could not parse the authentication response, please forward this error to your administrator: "invalid_response" ("The Assertion of the Response is not signed and the SP requires it")`. The identity provider signed the response but not the assertion inside it, and the site requires a signed assertion. This usually appears for every user, right after the site is updated to a version of VIP SSO that requires signed assertions on every site, or after the identity provider's SAML application is changed.
+The full message is `Error: Could not parse the authentication response, please forward this error to your administrator: "invalid_response" ("The Assertion of the Response is not signed and the SP requires it")`. The identity provider signed the response but not the assertion inside it, and the site requires a signed assertion. The error page is served with HTTP status 400, a client error, so these refusals do not show up as server errors in monitoring. This usually appears for every user, right after the site is updated to a version of VIP SSO that requires signed assertions on every site, or after the identity provider's SAML application is changed.
 
 The identity provider administrator fixes it by turning on assertion signing in the SAML application for the site, for example **Sign assertions** in Keycloak or **Sign SAML assertion** (or **Sign SAML response and assertion**) in Microsoft Entra ID. The site administrator can read more in [Signature policy options](certificates.md#signature-policy-options).
 
-When the identity provider encrypts assertions, this refusal shows the general message "The sign-in response could not be accepted." instead, and the reason is written to the audit log.
+When the identity provider encrypts assertions, this refusal shows the general message "The sign-in response could not be accepted." instead. Either way, the audit log records a `sign_in_response_refused` line with `error` set to `no_signed_assertion`.
 
 ### Error: Authentication wasn't completed successfully.
 

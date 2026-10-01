@@ -9,7 +9,9 @@ use function WPVIP\SSO\Security\action_sls_redirect;
 use function WPVIP\SSO\Security\assertion_valid_until;
 use function WPVIP\SSO\Security\has_unsafe_signature_transform;
 use function WPVIP\SSO\Security\screen_sign_in_response;
-use function WPVIP\SSO\Security\mask_encrypted_sign_in_errors;
+use function WPVIP\SSO\Security\sign_in_die_handler;
+use function WPVIP\SSO\Security\clear_sign_in_flags;
+use function WPVIP\SSO\Security\sign_in_refusal_code;
 use function WPVIP\SSO\Security\refused_sign_in_message;
 use function WPVIP\SSO\Security\is_replayed_assertion;
 use function WPVIP\SSO\Security\reject_replayed_assertion;
@@ -30,7 +32,7 @@ use function WPVIP\SSO\Security\soap_envelope;
 class SecurityTest extends TestCase {
 
 	protected function tearDown(): void {
-		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $GLOBALS['__wp_environment_type'] );
+		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $GLOBALS['__wp_environment_type'] );
 		putenv( 'VIP_SAML_ALLOWED_HOSTS' );
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
 		unset( $_ENV['VIP_SAML_ALLOWED_HOSTS'] );
@@ -944,13 +946,367 @@ class SecurityTest extends TestCase {
 			$seen = [ $message, $args['response'] ?? null ];
 		};
 
-		$this->assertSame( $handler, mask_encrypted_sign_in_errors( $handler ), 'untouched unless the sign-in was encrypted' );
+		$this->assertSame( $handler, sign_in_die_handler( $handler ), 'untouched unless the sign-in was encrypted' );
 
 		$GLOBALS['vip_sso_encrypted_sign_in'] = true;
-		call_user_func( mask_encrypted_sign_in_errors( $handler ), 'Error: Could not parse the authentication response: "Signature validation failed"' );
+		call_user_func( sign_in_die_handler( $handler ), 'Error: Could not parse the authentication response: "Signature validation failed"' );
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'] );
 
 		$this->assertSame( [ esc_html( refused_sign_in_message() ), 400 ], $seen, 'php-saml detail replaced by the uniform refusal' );
+	}
+
+	/**
+	 * A die handler that records what it was called with.
+	 *
+	 * @param array $seen Receives [ message, title, args ].
+	 * @return callable
+	 */
+	private static function recording_die_handler( &$seen ) {
+		return function ( $message, $title = '', $args = [] ) use ( &$seen ) {
+			$seen = [ $message, $title, $args ];
+		};
+	}
+
+	/**
+	 * Run $fn with error_log() pointed at a temp file; return what was logged.
+	 *
+	 * @param callable $fn Code under test.
+	 * @return string
+	 */
+	private static function audit_log_of( callable $fn ): string {
+		$log      = (string) tempnam( sys_get_temp_dir(), 'vipsso' );
+		$previous = ini_set( 'error_log', $log );
+
+		try {
+			$fn();
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+
+		$text = (string) file_get_contents( $log );
+		unlink( $log );
+
+		return $text;
+	}
+
+	public function test_every_verify_request_is_flagged_even_without_a_saml_response(): void {
+		unset( $_POST['SAMLResponse'] );
+
+		screen_sign_in_response();
+
+		$this->assertTrue( $GLOBALS['vip_sso_sign_in_verify'] ?? false, 'set before the empty-response early return' );
+		$this->assertArrayNotHasKey( 'vip_sso_encrypted_sign_in', $GLOBALS );
+	}
+
+	public function test_a_refused_verify_without_a_status_answers_400_with_its_own_message(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+		$message = 'The Assertion of the Response is not signed and the SP requires it';
+
+		$GLOBALS['vip_sso_sign_in_verify'] = true;
+		$log = self::audit_log_of( static fn() => call_user_func( sign_in_die_handler( $handler ), $message ) );
+
+		$this->assertSame( $message, $seen[0], 'upstream text kept on an unencrypted response' );
+		$this->assertSame( '', $seen[1] );
+		$this->assertSame( 400, $seen[2]['response'] );
+		$this->assertStringContainsString( '"event":"sign_in_response_refused","reason":"upstream_refusal"', $log, 'the refusal is audited' );
+		$this->assertStringNotContainsString( 'Assertion', $log, 'the message text is not logged' );
+	}
+
+	public function test_a_status_chosen_by_the_caller_is_kept_on_a_verify(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		$GLOBALS['vip_sso_sign_in_verify'] = true;
+		call_user_func( sign_in_die_handler( $handler ), 'This sign-in response has already been used. Start the login again.', '', [ 'response' => 403 ] );
+		$this->assertSame( 403, $seen[2]['response'], 'replay keeps 403' );
+
+		call_user_func( sign_in_die_handler( $handler ), 'Busy', 'Title', [ 'response' => 503, 'back_link' => true ] );
+		$this->assertSame( [ 'Busy', 'Title', [ 'response' => 503, 'back_link' => true ] ], $seen, 'other args untouched' );
+
+		call_user_func( sign_in_die_handler( $handler ), 'Fatal', '', [ 'response' => 500 ] );
+		$this->assertSame( 500, $seen[2]['response'], 'an explicit 500 (core fatal handler) is kept' );
+
+		call_user_func( sign_in_die_handler( $handler ), 'Query string', '', 'response=403&back_link=1' );
+		$this->assertSame( [ 'response' => '403', 'back_link' => '1' ], $seen[2], 'string args read like wp_parse_args()' );
+	}
+
+	public function test_a_verify_die_with_args_but_no_status_gets_400_and_keeps_the_rest(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		$GLOBALS['vip_sso_sign_in_verify'] = true;
+		$log = self::audit_log_of(
+			function () use ( $handler, &$seen ) {
+				call_user_func( sign_in_die_handler( $handler ), 'No status', 'T', [ 'back_link' => true ] );
+				$this->assertSame( [ 'No status', 'T', [ 'back_link' => true, 'response' => 400 ] ], $seen );
+
+				call_user_func( sign_in_die_handler( $handler ), 'Empty string args', '', '' );
+				$this->assertSame( [ 'response' => 400 ], $seen[2], 'args that are not an array still get 400' );
+
+				call_user_func( sign_in_die_handler( $handler ), 'Null status', '', [ 'response' => null ] );
+				$this->assertSame( [ 'response' => 400 ], $seen[2], 'an explicit null response is unset, so 400' );
+			}
+		);
+
+		$this->assertSame( 3, substr_count( $log, '"reason":"upstream_refusal"' ), 'one audit line per defaulted refusal' );
+		$this->assertStringNotContainsString( 'status', $log, 'no message text in the audit line' );
+	}
+
+	public function test_int_shorthand_statuses_are_kept_on_a_verify(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		$GLOBALS['vip_sso_sign_in_verify'] = true;
+		$log = self::audit_log_of(
+			function () use ( $handler, &$seen ) {
+				call_user_func( sign_in_die_handler( $handler ), 'Refused', '', 403 );
+				$this->assertSame( [ 'Refused', '', [ 'response' => 403 ] ], $seen, 'wp_die( $msg, \'\', 403 ) keeps 403' );
+
+				call_user_func( sign_in_die_handler( $handler ), 'Refused', 403 );
+				$this->assertSame( [ 'Refused', '', [ 'response' => 403 ] ], $seen, 'wp_die( $msg, 403 ) keeps 403, title emptied as core does' );
+			}
+		);
+
+		$this->assertSame( '', $log, 'an explicit status is not audited as an upstream refusal' );
+	}
+
+	public function test_a_wp_error_status_is_kept_on_a_verify(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		$GLOBALS['vip_sso_sign_in_verify'] = true;
+		$log = self::audit_log_of(
+			function () use ( $handler, &$seen ) {
+				$forbidden = new \WP_Error( 'x', 'm', [ 'status' => 403 ] );
+				call_user_func( sign_in_die_handler( $handler ), $forbidden );
+				$this->assertSame( $forbidden, $seen[0], 'message passed through unchanged' );
+				$this->assertSame( 403, $seen[2]['response'], 'data[status] 403 kept, as core would' );
+
+				call_user_func( sign_in_die_handler( $handler ), new \WP_Error( 'x', 'm', [ 'status' => 503 ] ), '', [ 'response' => null ] );
+				$this->assertSame( 503, $seen[2]['response'], 'an explicit null response does not hide data[status]' );
+
+				call_user_func( sign_in_die_handler( $handler ), new \WP_Error( 'x', 'm', [ 'status' => 503 ] ), '', [ 'response' => 401 ] );
+				$this->assertSame( 401, $seen[2]['response'], 'args[response] wins over data[status], as in core' );
+
+				call_user_func( sign_in_die_handler( $handler ), new \WP_Error( 'x', 'm', [ 'status' => 0 ] ) );
+				$this->assertSame( 400, $seen[2]['response'], 'an empty data[status] is no status' );
+
+				call_user_func( sign_in_die_handler( $handler ), new \WP_Error( 'x', 'm', 'not an array' ) );
+				$this->assertSame( 400, $seen[2]['response'], 'non-array data is no status' );
+			}
+		);
+
+		$this->assertSame( 2, substr_count( $log, '"reason":"upstream_refusal"' ), 'only the two defaulted dies are audited' );
+	}
+
+	/**
+	 * Upstream process_response()'s message for a single php-saml error,
+	 * built the same way (wp-simple-saml/inc/namespace.php).
+	 */
+	private static function upstream_parse_error( $auth ): string {
+		return sprintf(
+			'Error: Could not parse the authentication response, please forward this error to your administrator: "%1$s" ("%2$s")',
+			$auth->getErrors()[0],
+			$auth->getLastErrorReason()
+		);
+	}
+
+	/**
+	 * A real php-saml Auth in strict mode that has just processed an
+	 * encrypted, unsigned response whose Status and Audience were chosen by
+	 * the sender.
+	 *
+	 * @return array{0: \OneLogin\Saml2\Auth, 1: \OneLogin\Saml2\Auth} [ non-success status with StatusMessage, wrong Audience ]
+	 */
+	private static function crafted_refusals( string $marker_sm, string $marker_aud ): array {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		$now                  = gmdate( 'Y-m-d\TH:i:s\Z' );
+		$later                = gmdate( 'Y-m-d\TH:i:s\Z', time() + 300 );
+		$assertion            = '<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0" IssueInstant="' . $now . '"><saml:Issuer>https://idp.example.com</saml:Issuer>'
+			. '<saml:Subject><saml:NameID>jane@example.com</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="' . $later . '" Recipient="https://sp.example.com/sso/verify/"/></saml:SubjectConfirmation></saml:Subject>'
+			. '<saml:Conditions NotBefore="' . $now . '" NotOnOrAfter="' . $later . '"><saml:AudienceRestriction><saml:Audience>' . $marker_aud . '</saml:Audience></saml:AudienceRestriction></saml:Conditions>'
+			. '<saml:AuthnStatement AuthnInstant="' . $now . '" SessionIndex="_s"><saml:AuthnContext><saml:AuthnContextClassRef>x</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>';
+		$encrypted            = '<saml:EncryptedAssertion>' . self::encrypt( $assertion, $sp_cert ) . '</saml:EncryptedAssertion>';
+		$response             = static function ( string $status ) use ( $encrypted ) {
+			return base64_encode( '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '" Destination="https://sp.example.com/sso/verify/"><saml:Issuer>https://idp.example.com</saml:Issuer><samlp:Status>' . $status . '</samlp:Status>' . $encrypted . '</samlp:Response>' );
+		};
+		$settings             = [
+			'strict'   => true,
+			'sp'       => [
+				'entityId'                 => 'https://sp.example.com/',
+				'assertionConsumerService' => [ 'url' => 'https://sp.example.com/sso/verify/' ],
+				'x509cert'                 => $sp_cert,
+				'privateKey'               => $sp_key,
+			],
+			'idp'      => [
+				'entityId'            => 'https://idp.example.com',
+				'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
+				'x509cert'            => $idp_cert,
+			],
+			'security' => [ 'wantAssertionsSigned' => true ],
+		];
+		$server               = $_SERVER;
+		$_SERVER              = array_merge( $_SERVER, [ 'HTTP_HOST' => 'sp.example.com', 'HTTPS' => 'on', 'REQUEST_URI' => '/sso/verify/', 'SERVER_PORT' => 443 ] );
+		$done                 = [];
+
+		try {
+			foreach ( [
+				'<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"/><samlp:StatusMessage>' . $marker_sm . '</samlp:StatusMessage>',
+				'<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/>',
+			] as $status ) {
+				$auth                  = new \OneLogin\Saml2\Auth( $settings );
+				$_POST['SAMLResponse'] = $response( $status );
+				$auth->processResponse();
+				$done[] = $auth;
+			}
+		} finally {
+			$_SERVER = $server;
+			unset( $_POST['SAMLResponse'] );
+		}
+
+		return $done;
+	}
+
+	public function test_a_crafted_status_message_or_audience_never_reaches_the_audit_log(): void {
+		$marker_sm  = 'marker-SM-jane.doe@example.com-' . str_repeat( 'x', 5000 );
+		$marker_aud = 'marker-AUD';
+		[ $status_auth, $audience_auth ] = self::crafted_refusals( $marker_sm, $marker_aud );
+		$seen       = [];
+		$handler    = self::recording_die_handler( $seen );
+
+		$cases = [
+			[ $status_auth, 'status_code_is_not_success', 'marker-SM' ],
+			[ $audience_auth, 'wrong_audience', $marker_aud ],
+		];
+
+		foreach ( $cases as [ $auth, $code, $marker ] ) {
+			$message = esc_html( self::upstream_parse_error( $auth ) );
+			$this->assertStringContainsString( $marker, html_entity_decode( $message, ENT_QUOTES ), 'precondition: php-saml quotes the sender\'s value' );
+			$GLOBALS['__saml_instance'] = $auth;
+
+			foreach ( [ 'encrypted' => true, 'unencrypted' => false ] as $path => $encrypted ) {
+				$GLOBALS['vip_sso_sign_in_verify'] = true;
+				if ( $encrypted ) {
+					$GLOBALS['vip_sso_encrypted_sign_in'] = true;
+				}
+
+				$log = self::audit_log_of( static fn() => call_user_func( sign_in_die_handler( $handler ), $message ) );
+				unset( $GLOBALS['vip_sso_encrypted_sign_in'] );
+
+				$reason = $encrypted ? 'validation_failed' : 'upstream_refusal';
+				$this->assertStringContainsString( '"event":"sign_in_response_refused","reason":"' . $reason . '","error":"' . $code . '"', $log, "{$path}: php-saml's code, by name" );
+				$this->assertStringNotContainsString( $marker, $log, "{$path}: the sender's value is not logged" );
+				$this->assertStringNotContainsString( 'example.com', $log, "{$path}: nor anything else from the message" );
+				$this->assertLessThan( 200, strlen( $log ), "{$path}: the line length does not grow with the message" );
+			}
+		}
+	}
+
+	/** @dataProvider provide_refusal_messages */
+	public function test_refusal_codes_come_from_an_allowlist( $message, array $expected ): void {
+		$GLOBALS['__saml_instance'] = false;
+
+		$this->assertSame( $expected, sign_in_refusal_code( $message ) );
+	}
+
+	public static function provide_refusal_messages(): array {
+		return [
+			'no SAMLResponse'        => [ esc_html( 'Invalid request, did not receive a SAMLResponse to parse.' ), [ 'error' => 'no_saml_response' ] ],
+			'not authenticated'      => [ esc_html( "Error: Authentication wasn't completed successfully." ), [ 'error' => 'not_authenticated' ] ],
+			'replay'                 => [ 'This sign-in response has already been used. Start the login again.', [ 'error' => 'assertion_replayed' ] ],
+			'support account'        => [ 'Single sign-on cannot be used to access a VIP Support account.', [ 'error' => 'saml_into_support_refused' ] ],
+			'cross-site host'        => [ esc_html( 'evil.example.com is not a whitelisted cross-network SSO site.' ), [ 'error' => 'cross_site_host_refused' ] ],
+			'fixed text not leading' => [ 'evil did not receive a SAMLResponse to parse.', [ 'error' => 'other' ] ],
+			'parse error, no auth'   => [ 'Error: Could not parse the authentication response, please forward this error to your administrator: "SAML Response could not be processed"', [ 'error' => 'saml_other' ] ],
+			'free text'              => [ 'Database error: user jane@example.com exists', [ 'error' => 'other' ] ],
+			'translated'             => [ 'Requête invalide', [ 'error' => 'other' ] ],
+			'not a string'           => [ [ 'x' ], [ 'error' => 'other' ] ],
+			'WP_Error'               => [ new \WP_Error( 'existing_user_login', 'Sorry, that username already exists!' ), [ 'error' => 'other', 'upstream_code' => 'existing_user_login' ] ],
+			'WP_Error long code'     => [ new \WP_Error( str_repeat( 'a', 500 ) . ' <b>', 'x' ), [ 'error' => 'other', 'upstream_code' => str_repeat( 'a', 40 ) ] ],
+		];
+	}
+
+	public function test_the_verify_flags_are_cleared_after_the_verify_action(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		unset( $_POST['SAMLResponse'] );
+		screen_sign_in_response();
+		$GLOBALS['vip_sso_encrypted_sign_in'] = true;
+		$this->assertNotSame( $handler, sign_in_die_handler( $handler ), 'wrapped during the action' );
+
+		clear_sign_in_flags();
+
+		$this->assertArrayNotHasKey( 'vip_sso_sign_in_verify', $GLOBALS );
+		$this->assertArrayNotHasKey( 'vip_sso_encrypted_sign_in', $GLOBALS );
+		$this->assertSame( $handler, sign_in_die_handler( $handler ), 'a later die in the same process keeps core behavior' );
+		call_user_func( sign_in_die_handler( $handler ), 'Unrelated later die' );
+		$this->assertSame( [], $seen[2], 'no status added, so core defaults to 500' );
+	}
+
+	public function test_bootstrap_wires_the_wrapper_on_all_six_die_filters_and_scopes_the_flags(): void {
+		$filters = $GLOBALS['__wp_filters'] ?? [];
+		$removed = $GLOBALS['__wp_removed_actions'] ?? [];
+		$GLOBALS['__wp_filters'] = [];
+
+		try {
+			\WPVIP\SSO\bootstrap();
+			$registered = $GLOBALS['__wp_filters'];
+		} finally {
+			$GLOBALS['__wp_filters']         = $filters;
+			$GLOBALS['__wp_removed_actions'] = $removed;
+		}
+
+		foreach ( [ 'wp_die_handler', 'wp_die_json_handler', 'wp_die_jsonp_handler', 'wp_die_xml_handler', 'wp_die_ajax_handler', 'wp_die_xmlrpc_handler' ] as $hook ) {
+			$this->assertSame( [ 1000 => [ 'WPVIP\\SSO\\Security\\sign_in_die_handler' ] ], $registered[ $hook ] ?? null, "{$hook}: the wrapper once, at 1000" );
+		}
+
+		$verify = $registered['wpsimplesaml_action_verify'] ?? [];
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\screen_sign_in_response' ], $verify[1] ?? null, 'flag set first' );
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\clear_sign_in_flags' ], $verify[ PHP_INT_MAX ] ?? null, 'flags cleared last' );
+		$this->assertSame( PHP_INT_MAX, max( array_keys( $verify ) ), 'nothing runs after the clear' );
+	}
+
+	public function test_a_wp_error_on_a_verify_keeps_its_text_and_answers_400(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+		$error   = new \WP_Error( 'invalid', 'Invalid request, did not receive a SAMLResponse to parse.' );
+
+		$GLOBALS['vip_sso_sign_in_verify'] = true;
+		self::audit_log_of( static fn() => call_user_func( sign_in_die_handler( $handler ), $error ) );
+
+		$this->assertSame( $error, $seen[0], 'message passed through unchanged' );
+		$this->assertSame( 'Invalid request, did not receive a SAMLResponse to parse.', $seen[0]->get_error_message() );
+		$this->assertSame( 400, $seen[2]['response'] );
+	}
+
+	public function test_outside_the_verify_action_the_core_handler_is_returned_untouched(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		$this->assertSame( $handler, sign_in_die_handler( $handler ), 'Invalid SSO settings and every other die keep core behavior' );
+
+		call_user_func( sign_in_die_handler( $handler ), 'Invalid SSO settings. Contact your administrator.' );
+		$this->assertSame( [], $seen[2], 'no status added, so core defaults to 500' );
+	}
+
+	public function test_an_encrypted_verify_is_masked_exactly_as_before(): void {
+		$seen    = [];
+		$handler = self::recording_die_handler( $seen );
+
+		$GLOBALS['vip_sso_sign_in_verify']    = true;
+		$GLOBALS['vip_sso_encrypted_sign_in'] = true;
+
+		call_user_func( sign_in_die_handler( $handler ), 'The Assertion of the Response is not signed and the SP requires it' );
+		$this->assertSame( [ esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] ], $seen, 'uniform message on the encrypted path' );
+
+		call_user_func( sign_in_die_handler( $handler ), 'This sign-in response has already been used. Start the login again.', '', [ 'response' => 403 ] );
+		$this->assertSame( [ esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] ], $seen, 'encrypted path still masks every other die, as before' );
+
+		call_user_func( sign_in_die_handler( $handler ), esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+		$this->assertSame( [ esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] ], $seen, 'the plugin\'s own refusal passes through' );
 	}
 
 	public function test_a_normal_sign_in_response_passes_the_transform_guard(): void {

@@ -107,7 +107,7 @@ Test with real identity provider accounts, in a private browser window for each 
 5. **Single logout from the identity provider.** If the identity provider can end sessions from its admin console, end the test account's session there, and confirm that the WordPress session is ended as well.
 6. **The login form still works.** With **Display log-in link**, sign in with a local WordPress account. This is the account used for recovery later.
 
-If a step fails, read [Troubleshoot VIP SSO](troubleshooting.md). If the sign-in page shows `The Assertion of the Response is not signed and the SP requires it`, or, for an encrypted assertion, the audit log records `sign_in_response_refused` with that reason, the identity provider is not signing the assertion. Ask the identity provider administrator to turn on assertion signing for the application.
+If a step fails, read [Troubleshoot VIP SSO](troubleshooting.md). If the sign-in page shows `The Assertion of the Response is not signed and the SP requires it`, or the audit log records `sign_in_response_refused` with `error` set to `no_signed_assertion`, the identity provider is not signing the assertion. Ask the identity provider administrator to turn on assertion signing for the application.
 
 ## Practice the kill switch
 
