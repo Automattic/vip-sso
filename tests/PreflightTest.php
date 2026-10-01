@@ -3271,6 +3271,36 @@ class PreflightTest extends TestCase {
 		$this->assertSame( "VIP_SAML_IDP_METADATA_XML_PATH is FTP://127.0.0.1:$port/idp.xml, which is not a local file path, so it is ignored. VIP SSO reads IdP metadata only from a file on the server. SSO works from the other identity provider settings.", $check['message'] );
 	}
 
+	/**
+	 * SEC-010-2, SEC-010-3: a scheme led by a digit or a dot, and a value
+	 * led by a no-break space, are reported as not local paths, never as a
+	 * missing file.
+	 *
+	 * @dataProvider provide_odd_metadata_path_prefixes
+	 */
+	public function test_odd_metadata_path_prefixes_are_not_local_paths( string $prefix ): void {
+		$this->capture_error_log();
+		[ $srv, $port ] = self::listener();
+		$this->wire_metadata_filters();
+		$this->configure_idp_env();
+		putenv( "VIP_SAML_IDP_METADATA_XML_PATH={$prefix}127.0.0.1:$port/idp.xml" );
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertFalse( self::connected( $srv ) );
+		$this->assertStringContainsString( 'which is not a local file path, so it is ignored', $check['message'] );
+		$this->assertStringNotContainsString( 'no file exists', $check['message'] );
+	}
+
+	public static function provide_odd_metadata_path_prefixes(): array {
+		return [
+			'digit-led scheme' => [ '9ftp://' ],
+			'dot-led scheme'   => [ '.ftp://' ],
+			'leading NBSP'     => [ "\u{00A0}ftp://" ],
+			'leading BOM'      => [ "\u{FEFF}ftp://" ],
+		];
+	}
+
 	/** Expected Output 13. */
 	public function test_a_url_metadata_path_with_no_other_idp_settings_fails_without_a_connection(): void {
 		$this->capture_error_log();

@@ -80,8 +80,7 @@ function metadata_xml_path_setting() {
 /**
  * Whether a value is a local filesystem path: a non-empty string that does
  * not start with a URL scheme or PHP stream wrapper (`ftp:`, `https:`,
- * `phar:`, `compress.zlib:`, `data:`, and also `file:`), in any case and
- * after any leading whitespace.
+ * `phar:`, `compress.zlib:`, `data:`, and also `file:`), in any case.
  *
  * Not wp_is_stream(): that compares the scheme case-sensitively against
  * stream_get_wrappers() and only recognizes `scheme://`, so `FTP://host/x`
@@ -90,11 +89,32 @@ function metadata_xml_path_setting() {
  * every wrapper, registered or not, whatever its case. A Windows drive path
  * (`C:\...`) also matches and is refused; VIP runs on Linux.
  *
+ * The scheme is read as PHP's wrapper locator reads it, any run of
+ * letters, digits, `+`, `.`, and `-`, so `9ftp://` and `.ftp://` are
+ * refused too (SEC-010-2). Also refused, rather than looked up as a missing
+ * file (SEC-010-3): a value with a control character anywhere (a NUL hides
+ * the rest of the value from file functions and from display), a value
+ * that starts with whitespace or an invisible character (a no-break space,
+ * a byte order mark, a zero-width or bidirectional character), and a value
+ * that is not valid UTF-8. No real metadata path looks like any of these.
+ *
  * @param mixed $path Candidate path.
  * @return bool
  */
 function is_local_path( $path ) {
-	return is_string( $path ) && '' !== $path && 1 !== preg_match( '~^\s*[a-z][a-z0-9+.\-]*:~i', $path );
+	if ( ! is_string( $path ) || '' === $path || 1 !== preg_match( '//u', $path ) ) {
+		return false;
+	}
+
+	if ( 1 === preg_match( '/[\x00-\x1F\x7F]/', $path ) ) {
+		return false;
+	}
+
+	if ( 1 === preg_match( '/^[\s\p{Z}\p{Cf}\x{034F}\x{115F}\x{1160}\x{3164}\x{FFA0}]/u', $path ) ) {
+		return false;
+	}
+
+	return 1 !== preg_match( '~^[a-z0-9+.\-]+:~i', $path );
 }
 
 /**

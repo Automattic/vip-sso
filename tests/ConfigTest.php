@@ -1399,6 +1399,29 @@ class ConfigTest extends TestCase {
 			'relative path'       => [ 'relative/idp.xml', true ],
 			'colon inside a path' => [ '/srv/a:b/idp.xml', true ],
 			'empty'               => [ '', false ],
+			// SEC-010-2: PHP's wrapper locator takes any run of [A-Za-z0-9+.-].
+			'digit-led scheme'    => [ '9ftp://h/x', false ],
+			'dot-led scheme'      => [ '.ftp://h/x', false ],
+			'plus-led scheme'     => [ '+ftp://h/x', false ],
+			'dash-led scheme'     => [ '-ftp://h/x', false ],
+			// SEC-010-3: refused, not looked up as a missing file.
+			'leading NUL'         => [ "\0ftp://h/x", false ],
+			'NUL inside a path'   => [ "/srv/idp.xml\0.png", false ],
+			'leading NBSP'        => [ "\u{00A0}ftp://h/x", false ],
+			'leading BOM'         => [ "\u{FEFF}ftp://h/x", false ],
+			'leading zero-width'  => [ "\u{200B}/srv/idp.xml", false ],
+			'leading bidi'        => [ "\u{202E}/srv/idp.xml", false ],
+			'leading ideographic space' => [ "\u{3000}/srv/idp.xml", false ],
+			'leading tab'         => [ "\t/srv/idp.xml", false ],
+			'leading space path'  => [ ' /srv/idp.xml', false ],
+			'newline in a path'   => [ "/srv/idp.xml\nftp://h/x", false ],
+			'invalid UTF-8'       => [ "\xC3(/srv/idp.xml", false ],
+			// Still local.
+			'dot relative path'   => [ './idp.xml', true ],
+			'parent relative path' => [ '../config/idp.xml', true ],
+			'dotfile'             => [ '.idp.xml', true ],
+			'UTF-8 in a path'     => [ '/srv/m\u{00E9}tadonn\u{00E9}es/idp.xml', true ],
+			'space inside a path' => [ '/srv/idp metadata.xml', true ],
 		];
 	}
 
