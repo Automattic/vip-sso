@@ -7,7 +7,7 @@
  *
  * The customer name pattern is bounded by letters, not by \b, so a plural,
  * a possessive, a digit, or an underscore next to a name does not hide it
- * (`RBCs`, `Nubank2`, `RBC_team`). Run it over every form that
+ * (`Acmes`, `Acme2`, `Acme_team`). Run it over every form that
  * vip_sso_docs_name_forms() returns, so a name split by a hyphen, Markdown
  * emphasis, or an invisible character is found too.
  *
@@ -36,7 +36,7 @@ if ( ! function_exists( 'vip_sso_docs_name_forms' ) ) {
 	 * removed as well (`*` and `_` for Markdown emphasis, ASCII and Unicode
 	 * hyphens), so `Cap-gemini` and `Cap**gemini**` read as the name.
 	 *
-	 * Both forms are needed: removing `_` joins `RBC_team` into one word
+	 * Both forms are needed: removing `_` joins `Acme_team` into one word
 	 * that the letter-bounded pattern no longer matches, and the first form
 	 * still has the `_`.
 	 *
