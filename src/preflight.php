@@ -303,7 +303,7 @@ function check_config( array $built ) {
 
 	$detail = [
 		'idp_entity_id' => (string) ( $built['config']['idp']['entityId'] ?? '' ),
-		'sp_entity_id'  => (string) ( $built['config']['sp']['entityId'] ?? '' ),
+		'sp_entity_id'  => redact_userinfo( (string) ( $built['config']['sp']['entityId'] ?? '' ) ),
 	];
 
 	if ( null === $built['settings'] ) {
@@ -541,6 +541,11 @@ function check_sp_endpoints( array $config ) {
 	$warns    = [];
 
 	$custom_base = custom_sso_base();
+	$custom_host = '';
+
+	// URLs from settings can carry user:pass@; never echo that part.
+	$shown_acs  = redact_userinfo( $acs );
+	$shown_base = redact_userinfo( $custom_base );
 
 	// Upstream's UI-built config advertises /sso/verify, the env-built one
 	// /sso/verify/; the route answers both, so the slash is not a mismatch.
@@ -549,11 +554,31 @@ function check_sp_endpoints( array $config ) {
 	} elseif ( untrailingslash( $acs ) !== untrailingslash( $expected ) ) {
 		// Upstream's SSO Base URL setting moves the ACS URL to another host
 		// on purpose (cross-site SSO); the request still has to reach this
-		// site, which preflight cannot see from here.
+		// site, which preflight cannot see from here. Upstream validates the
+		// response Destination against that host, so the base decides which
+		// assertions this site accepts: it must be a clean https:// URL.
 		if ( '' !== $custom_base && untrailingslash( $acs ) === untrailingslash( $custom_base ) . '/sso/verify' ) {
-			$warns[] = sprintf( 'A custom SSO Base URL is set (%s). Confirm the identity provider is registered with the ACS URL %s and that the URL reaches this site.', $custom_base, $acs );
+			$parts = wp_parse_url( $custom_base );
+
+			if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+				$fails[] = sprintf( 'The custom SSO Base URL (%s) is not an absolute URL with a host, so the ACS URL cannot be trusted.', $shown_base );
+			} elseif ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+				$fails[] = sprintf( 'The custom SSO Base URL (%s) carries a user name or password before the host. Remove it: it hides the real host, %s.', $shown_base, strtolower( $parts['host'] ) );
+			} elseif ( ! is_local() && 'https' !== strtolower( $parts['scheme'] ) ) {
+				$fails[] = sprintf( 'The custom SSO Base URL (%s) does not use https://, so the IdP would post sign-in responses to %s over plain http.', $shown_base, $shown_acs );
+			} else {
+				$custom_host = strtolower( $parts['host'] );
+				$home_host   = strtolower( (string) wp_parse_url( $base, PHP_URL_HOST ) );
+				$message     = sprintf( 'A custom SSO Base URL is set (%s). Confirm the identity provider is registered with the ACS URL %s and that the URL reaches this site.', $shown_base, $shown_acs );
+
+				if ( $custom_host !== $home_host ) {
+					$message .= sprintf( ' It is on another host, %1$s, not %2$s: SAML assertions issued to %1$s will be accepted here. Confirm %1$s is a host you control and that it serves this site.', $custom_host, $home_host );
+				}
+
+				$warns[] = $message;
+			}
 		} else {
-			$fails[] = sprintf( 'The ACS URL %s is not the one this plugin serves, %s.', $acs, $expected );
+			$fails[] = sprintf( 'The ACS URL %s is not the one this plugin serves, %s.', $shown_acs, $expected );
 		}
 	}
 
@@ -572,13 +597,25 @@ function check_sp_endpoints( array $config ) {
 	}
 
 	return resolve( 'sp_endpoints', $fails, $warns, $pass, [
-		'acs_url'          => $acs,
-		'expected_acs_url' => $expected,
-		'sp_entity_id'     => $entity,
-		'metadata_url'     => \WPVIP\SSO\Config\sp_home_url( '/sso/metadata/' ),
-		'sp_site'          => is_network_mode() ? 'main' : 'this',
-		'custom_sso_base'  => $custom_base,
+		'acs_url'              => $shown_acs,
+		'expected_acs_url'     => $expected,
+		'sp_entity_id'         => redact_userinfo( $entity ),
+		'metadata_url'         => \WPVIP\SSO\Config\sp_home_url( '/sso/metadata/' ),
+		'sp_site'              => is_network_mode() ? 'main' : 'this',
+		'custom_sso_base'      => $shown_base,
+		'custom_sso_base_host' => $custom_host,
 	] );
+}
+
+/**
+ * A URL with any user:pass@ part replaced by [redacted]@, so a credential
+ * typed into a URL setting never reaches the report.
+ *
+ * @param string $url URL.
+ * @return string
+ */
+function redact_userinfo( $url ) {
+	return (string) preg_replace( '#^([a-z][a-z0-9+.\-]*://)[^/?\#]*@#i', '$1[redacted]@', (string) $url );
 }
 
 /**
@@ -776,22 +813,9 @@ function want_assertions_signed_source( array $config, $effective ) {
 		return $effective ? 'default' : 'vip_simple_saml_settings filter';
 	}
 
-	return env_says_false( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) ) === ! $effective ? $env_source : 'vip_simple_saml_settings filter';
-}
-
-/**
- * Whether a setting value is an explicit false: boolean false, or 0, false,
- * no, or off in any case.
- *
- * @param mixed $value Setting value.
- * @return bool
- */
-function env_says_false( $value ) {
-	if ( is_bool( $value ) ) {
-		return ! $value;
-	}
-
-	return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), [ '0', 'false', 'no', 'off' ], true );
+	// Read the variable the way harden() does: any value outside 1, true,
+	// yes, or on means false, so a typo is the variable's doing, not a filter's.
+	return env_bool( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', true ) === (bool) $effective ? $env_source : 'vip_simple_saml_settings filter';
 }
 
 /**

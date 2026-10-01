@@ -153,6 +153,18 @@ class PreflightTest extends TestCase {
 		];
 	}
 
+	/**
+	 * Upstream's UI builder with SSO Base URL set: entity ID is the base,
+	 * the ACS URL is the base plus sso/verify.
+	 */
+	private function use_custom_sso_base( string $base ): void {
+		$GLOBALS['__wp_options']['sso_sp_base'] = $base;
+		$GLOBALS['__upstream_config']           = $this->ui_config( [], [
+			'entityId'                 => $base,
+			'assertionConsumerService' => [ 'url' => rtrim( $base, '/' ) . '/sso/verify' ],
+		] );
+	}
+
 	private function set_custom_sso_callbacks( array $by_priority ): void {
 		$callbacks = [];
 
@@ -514,6 +526,83 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 0, $report['summary']['fail'] );
 	}
 
+	public function test_a_custom_sso_base_url_on_another_host_says_its_assertions_are_accepted_here(): void {
+		$this->use_custom_sso_base( 'https://www.customer.example/' );
+
+		$check = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'another host, www.customer.example, not example.com', $check['message'] );
+		$this->assertStringContainsString( 'SAML assertions issued to www.customer.example will be accepted here', $check['message'] );
+		$this->assertSame( 'www.customer.example', $check['detail']['custom_sso_base_host'] );
+	}
+
+	public function test_a_custom_https_sso_base_url_on_this_host_warns_without_the_foreign_host_note(): void {
+		$this->use_custom_sso_base( 'https://example.com/sso-base/' );
+
+		$report = run();
+		$check  = $this->check( $report, 'sp_endpoints' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'A custom SSO Base URL is set (https://example.com/sso-base/)', $check['message'] );
+		$this->assertStringNotContainsString( 'another host', $check['message'] );
+		$this->assertSame( 'example.com', $check['detail']['custom_sso_base_host'] );
+		$this->assertSame( 0, $report['summary']['fail'] );
+	}
+
+	public function test_a_custom_http_sso_base_url_fails_outside_local(): void {
+		foreach ( [ 'http://example.com/', 'http://www.customer.example/', 'HTTP://example.com/sso-base/' ] as $base ) {
+			$this->use_custom_sso_base( $base );
+
+			$report = run();
+			$check  = $this->check( $report, 'sp_endpoints' );
+
+			$this->assertSame( 'fail', $check['status'], $base );
+			$this->assertStringContainsString( 'does not use https://', $check['message'], $base );
+			$this->assertFalse( $report['ready'], $base );
+		}
+	}
+
+	public function test_a_custom_http_sso_base_url_is_allowed_on_a_local_environment(): void {
+		$GLOBALS['__wp_environment_type'] = 'local';
+		$this->use_custom_sso_base( 'http://www.customer.test/' );
+
+		$this->assertSame( 'warn', $this->check( run(), 'sp_endpoints' )['status'] );
+	}
+
+	public function test_a_custom_sso_base_url_with_userinfo_fails_and_never_echoes_it(): void {
+		foreach ( [ 'https://example.com@attacker.example/', 'https://admin:s3cret-sentinel@www.customer.example/' ] as $base ) {
+			$this->use_custom_sso_base( $base );
+
+			$report = run();
+			$check  = $this->check( $report, 'sp_endpoints' );
+			$json   = json_encode( $report );
+
+			$this->assertSame( 'fail', $check['status'], $base );
+			$this->assertStringContainsString( 'carries a user name or password', $check['message'], $base );
+			$this->assertFalse( $report['ready'], $base );
+			$this->assertStringNotContainsString( 's3cret-sentinel', $json, $base );
+			$this->assertStringNotContainsString( 'admin:', $json, $base );
+			$this->assertStringNotContainsString( 'https://example.com@', $json, $base );
+		}
+
+		$this->assertStringContainsString( 'the real host, www.customer.example', $check['message'] );
+		$this->assertSame( 'https://[redacted]@www.customer.example/', $check['detail']['custom_sso_base'] );
+	}
+
+	public function test_an_unparseable_custom_sso_base_url_fails(): void {
+		foreach ( [ 'https:///sso-base/', 'www.customer.example/' ] as $base ) {
+			$this->use_custom_sso_base( $base );
+
+			$report = run();
+			$check  = $this->check( $report, 'sp_endpoints' );
+
+			$this->assertSame( 'fail', $check['status'], $base );
+			$this->assertStringContainsString( 'not an absolute URL with a host', $check['message'], $base );
+			$this->assertFalse( $report['ready'], $base );
+		}
+	}
+
 	public function test_an_acs_url_matching_neither_this_site_nor_the_custom_base_still_fails(): void {
 		$GLOBALS['__wp_options']['sso_sp_base'] = 'https://www.customer.example/';
 		$GLOBALS['__upstream_config']           = $this->ui_config( [], [ 'assertionConsumerService' => [ 'url' => 'https://other.example.com/sso/verify' ] ] );
@@ -780,6 +869,12 @@ class PreflightTest extends TestCase {
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
 		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $source( [ 'security' => [ 'wantAssertionsSigned' => true ] ], true ) );
 		$this->assertSame( 'php-saml default', $source( [ 'sp' => [] ], false ), 'env set but not applied: not the source' );
+
+		// harden() reads anything outside 1/true/yes/on as false: a typo is
+		// the variable's doing, not a filter's.
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=disabled' );
+		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $source( [ 'security' => [ 'wantAssertionsSigned' => false ] ], false ) );
+		$this->assertSame( 'vip_simple_saml_settings filter', $source( [ 'security' => [ 'wantAssertionsSigned' => true ] ], true ) );
 	}
 
 	// --- role_map -------------------------------------------------------
