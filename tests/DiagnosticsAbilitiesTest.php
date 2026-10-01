@@ -233,20 +233,162 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	}
 
 	/**
-	 * The one deliberate difference from 7e05ba2: a wpsimplesaml_config
-	 * filter that returns neither an array nor a WP_Error (a third-party
-	 * filter bug, never upstream or this plugin) is now "no config", the way
-	 * preflight has always read it, instead of "configured" with php-saml's
-	 * TypeError as the reason.
+	 * Non-array filter returns that are not empty. The one deliberate
+	 * difference from 7e05ba2 (REV-011-1): before, these read as configured
+	 * with php-saml's TypeError text, which named a server file and line;
+	 * stdClass was a fatal. Now they read as no config, and the error says
+	 * why, naming only the type.
 	 */
-	public function test_a_non_array_config_is_no_config_like_preflight(): void {
-		add_filter( 'wpsimplesaml_config', fn() => 'not an array', 10 );
+	public function non_array_configs(): array {
+		return [
+			'string'          => [ 'not an array', 'string' ],
+			'true'            => [ true, 'bool' ],
+			'int'             => [ 7, 'int' ],
+			'stdClass'        => [ (object) [ 'idp' => [] ], 'stdClass' ],
+			'ArrayObject'     => [ new ArrayObject( [ 'idp' => [] ] ), 'ArrayObject' ],
+			'anonymous class' => [ new class() {}, 'class@anonymous' ],
+		];
+	}
+
+	/**
+	 * @dataProvider non_array_configs
+	 */
+	public function test_a_non_array_config_is_no_config_and_both_surfaces_say_why( $value, string $type ): void {
+		add_filter( 'wpsimplesaml_config', fn() => $value, 10 );
+		$reason = "a wpsimplesaml_config filter returned {$type}, not an array.";
+
+		$built = \WPVIP\SSO\Preflight\build_config();
+		$this->assertSame( [], $built['config'] );
+		$this->assertSame( 'not_array', $built['error_code'] );
+		$this->assertFalse( $built['upstream_error'] );
 
 		$status = \WPVIP\SSO\Abilities\status();
 		$this->assertFalse( $status['configured'] );
 		$this->assertFalse( $status['valid'] );
-		$this->assertSame( '', $status['error'] );
-		$this->assertSame( [], \WPVIP\SSO\Preflight\build_config()['config'] );
+		$this->assertSame( $reason, $status['error'] );
+
+		$rows = array_column( self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] )[0][2], 'value', 'key' );
+		$this->assertSame( 'no', $rows['config_present'] );
+		$this->assertSame( 'NO: ' . $reason, $rows['config_valid'] );
+
+		$config = array_values( array_filter( \WPVIP\SSO\Preflight\run()['checks'], fn( $c ) => 'config' === $c['id'] ) )[0];
+		$this->assertSame( 'fail', $config['status'] );
+		$this->assertSame( 'The SSO configuration could not be built: ' . $reason, $config['message'] );
+	}
+
+	/** The reason never carries a file path, a line, or a NUL byte. */
+	public function test_the_non_array_reason_names_no_path(): void {
+		add_filter( 'wpsimplesaml_config', fn() => new class() {}, 10 );
+
+		$error = \WPVIP\SSO\Abilities\status()['error'];
+		$this->assertStringNotContainsString( __FILE__, $error );
+		$this->assertStringNotContainsString( '/', $error );
+		$this->assertStringNotContainsString( "\0", $error );
+		$this->assertDoesNotMatchRegularExpression( '/\bline\b|\.php/i', $error );
+	}
+
+	/**
+	 * false and null (and other empty values) still mean "nothing
+	 * configured", with no error, exactly as at 7e05ba2.
+	 *
+	 * @testWith [false]
+	 *           [null]
+	 *           [""]
+	 */
+	public function test_an_empty_non_array_config_is_still_plain_no_config( $value ): void {
+		add_filter( 'wpsimplesaml_config', fn() => $value, 10 );
+
+		$this->assertSame( \WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2(), \WPVIP\SSO\Abilities\status() );
+		$this->assertSame( '', \WPVIP\SSO\Abilities\status()['error'] );
+		$this->assertSame( '', \WPVIP\SSO\Preflight\build_config()['error_code'] );
+	}
+
+	// --- SEC-2: status redacts URL credentials the way preflight does ------
+
+	/**
+	 * Credential-bearing shapes preflight already redacts: plain userinfo,
+	 * an NBSP before the scheme (SEC-I1), and a scheme-relative URL.
+	 */
+	public function credential_urls(): array {
+		return [
+			'user:pass@'        => [ 'https://admin:SENTPW@idp.example.gov/metadata' ],
+			'NBSP before scheme' => [ "\xC2\xA0https://admin:SENTPW@idp.example.gov/metadata" ],
+			'scheme-relative'   => [ '//admin:SENTPW@idp.example.gov/metadata' ],
+		];
+	}
+
+	/** A config php-saml accepts, with $url in every URL field status shows. */
+	private static function config_with_url( string $url ): array {
+		$config = self::valid_config();
+		$config['sp']['entityId']                        = $url;
+		$config['sp']['assertionConsumerService']['url'] = $url;
+		$config['idp']['entityId']                       = $url;
+		$config['idp']['singleSignOnService']['url']     = $url;
+
+		return $config;
+	}
+
+	/**
+	 * @dataProvider credential_urls
+	 */
+	public function test_the_status_ability_redacts_userinfo_in_every_url_field( string $url ): void {
+		$config = self::config_with_url( $url );
+		add_filter( 'wpsimplesaml_config', fn() => $config, 10 );
+		$snapshot = [ 'fetched_at' => time(), 'idp' => [ 'idp_name' => 'Okta', 'idp_entity_id' => $url ] ];
+		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ]      = $snapshot;
+		$GLOBALS['__wp_site_options'][ SNAPSHOT_OPTION ] = $snapshot;
+
+		$status   = \WPVIP\SSO\Abilities\status();
+		$expected = \WPVIP\SSO\Preflight\redact_userinfo( $url );
+
+		$this->assertStringContainsString( '[redacted]@idp.example.gov', $expected, 'preflight redacts this shape' );
+
+		foreach ( [ 'idp_entity_id', 'sp_entity_id', 'acs_url' ] as $field ) {
+			$this->assertSame( $expected, $status[ $field ], $field );
+		}
+
+		$this->assertSame( $expected, $status['dashboard']['idp_entity_id'], 'dashboard.idp_entity_id' );
+		$this->assertStringNotContainsString( 'SENTPW', (string) json_encode( $status ) );
+	}
+
+	/**
+	 * @dataProvider credential_urls
+	 */
+	public function test_cli_status_redacts_userinfo_in_every_url_row( string $url ): void {
+		$config = self::config_with_url( $url );
+		add_filter( 'wpsimplesaml_config', fn() => $config, 10 );
+
+		$output   = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
+		$rows     = array_column( $output[0][2], 'value', 'key' );
+		$expected = \WPVIP\SSO\Preflight\redact_userinfo( $url );
+
+		foreach ( [ 'sp_entity_id', 'acs_url', 'idp_entity_id', 'idp_sso_url' ] as $row ) {
+			$this->assertSame( $expected, $rows[ $row ], $row );
+		}
+
+		$this->assertStringNotContainsString( 'SENTPW', (string) json_encode( $output ) );
+	}
+
+	/**
+	 * Both surfaces call preflight's helper rather than a copy of it, so the
+	 * PA-009 redesign of redact_userinfo() reaches them unchanged.
+	 */
+	public function test_status_redaction_is_preflights_helper_not_a_copy(): void {
+		$root = dirname( __DIR__ );
+
+		$this->assertStringContainsString( 'Preflight\\redact_userinfo(', (string) file_get_contents( $root . '/src/abilities.php' ) );
+		$this->assertStringContainsString( 'Abilities\\redacted_url(', (string) file_get_contents( $root . '/src/class-cli.php' ) );
+
+		foreach ( [ 'src/abilities.php', 'src/class-cli.php' ] as $file ) {
+			$this->assertStringNotContainsString( 'preg_replace', (string) file_get_contents( $root . '/' . $file ), "$file has no redaction pattern of its own" );
+		}
+	}
+
+	public function test_redacted_url_passes_non_strings_and_dash_through(): void {
+		$this->assertSame( '-', \WPVIP\SSO\Abilities\redacted_url( '-' ) );
+		$this->assertSame( '', \WPVIP\SSO\Abilities\redacted_url( '' ) );
+		$this->assertSame( [ 'x' ], \WPVIP\SSO\Abilities\redacted_url( [ 'x' ] ) );
+		$this->assertSame( 'https://idp.example.gov/sso', \WPVIP\SSO\Abilities\redacted_url( 'https://idp.example.gov/sso' ) );
 	}
 
 	public function test_both_status_surfaces_build_the_config_through_preflight(): void {
@@ -282,6 +424,22 @@ class DiagnosticsAbilitiesTest extends TestCase {
 			$args['meta']['annotations']
 		);
 		$this->assertTrue( $args['meta']['show_in_rest'] );
+	}
+
+	/**
+	 * A REST run of the status ability with no body reaches core with null
+	 * input. Core's WP_Ability::normalize_input() then uses the schema's
+	 * top-level default, and an empty PHP array validates as an object; with
+	 * no default, null fails "is not of type object".
+	 */
+	public function test_status_input_defaults_to_an_empty_object_so_no_input_validates(): void {
+		$this->register_all();
+		$schema = $GLOBALS['__wp_abilities']['vip-sso/status']['input_schema'];
+
+		$this->assertSame( 'object', $schema['type'] );
+		$this->assertArrayHasKey( 'default', $schema, 'a top-level default, as normalize_input() reads it' );
+		$this->assertSame( [], $schema['default'] );
+		$this->assertSame( [], (array) $schema['properties'], 'still takes no arguments' );
 	}
 
 	public function test_preflight_input_is_only_the_warning_window(): void {

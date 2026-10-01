@@ -5,6 +5,14 @@
  * verbatim (only the names changed) so tests/DiagnosticsAbilitiesTest.php
  * can run old and new side by side and prove the refactor changed no output.
  * Reference code for that comparison only: nothing in src/ loads it.
+ *
+ * A one-release equivalence check (REV-011-2). Never edit the copies below
+ * to make a status change pass: that defeats them. The comparison holds only
+ * for the states DiagnosticsAbilitiesTest::config_states() builds. States
+ * whose output changed on purpose since 7e05ba2 (a non-array filter return,
+ * a credential in a URL) have direct expectations of their own. When the
+ * next status change touches one of those states, replace the side-by-side
+ * cases with direct expectations per state and delete this file.
  */
 
 namespace WPVIP\SSO\Tests\Legacy {

@@ -59,6 +59,10 @@ function register() {
 		'input_schema'        => [
 			'type'       => 'object',
 			'properties' => new \stdClass(),
+			// Core passes this when the caller sends no input at all (a REST
+			// run with no body), so the call validates instead of failing
+			// with "input is not of type object".
+			'default'    => [],
 		],
 		'output_schema'       => [
 			'type'       => 'object',
@@ -242,21 +246,43 @@ function preflight( $input = [] ) {
  */
 function status() {
 	// Built and validated the one way preflight and `wp vip-sso status` do.
-	$built  = \WPVIP\SSO\Preflight\build_config();
-	$config = $built['config'];
+	// With no config, `error` says why: upstream's WP_Error message, or a
+	// filter that returned something other than an array. Empty means
+	// nothing is configured.
+	$built     = \WPVIP\SSO\Preflight\build_config();
+	$config    = $built['config'];
+	$dashboard = \WPVIP\SSO\Dashboard\status();
+
+	if ( isset( $dashboard['idp_entity_id'] ) ) {
+		$dashboard['idp_entity_id'] = redacted_url( $dashboard['idp_entity_id'] );
+	}
 
 	return [
 		'configured'    => ! empty( $config ),
 		'valid'         => null !== $built['settings'],
 		'forced'        => (bool) apply_filters( 'wpsimplesaml_force', false ),
 		'kill_switch'   => env_bool( 'VIP_SAML_KILL_SWITCH' ),
-		'idp_entity_id' => $config['idp']['entityId'] ?? '',
-		'sp_entity_id'  => $config['sp']['entityId'] ?? '',
-		'acs_url'       => $config['sp']['assertionConsumerService']['url'] ?? '',
+		'idp_entity_id' => redacted_url( $config['idp']['entityId'] ?? '' ),
+		'sp_entity_id'  => redacted_url( $config['sp']['entityId'] ?? '' ),
+		'acs_url'       => redacted_url( $config['sp']['assertionConsumerService']['url'] ?? '' ),
 		'metadata_url'  => home_url( '/sso/metadata/' ),
 		'error'         => $built['error'],
 		// Snapshot-only, like everything else here: reporting status must not
 		// be the thing that calls the Public API.
-		'dashboard'     => \WPVIP\SSO\Dashboard\status(),
+		'dashboard'     => $dashboard,
 	];
+}
+
+/**
+ * A URL from the SSO config as both status surfaces show it: any
+ * user:pass@ part redacted by the function preflight uses, so the status
+ * and preflight abilities, behind the same gate, never differ in what
+ * credential text they return (SEC-2). A non-string passes through as
+ * before.
+ *
+ * @param mixed $value Config value.
+ * @return mixed
+ */
+function redacted_url( $value ) {
+	return is_string( $value ) ? \WPVIP\SSO\Preflight\redact_userinfo( $value ) : $value;
 }
