@@ -1440,7 +1440,7 @@ class PreflightTest extends TestCase {
 	public function test_signature_policy_source_names_where_the_effective_value_came_from(): void {
 		$source = 'WPVIP\\SSO\\Preflight\\want_assertions_signed_source';
 
-		$this->assertSame( 'php-saml default', $source( [], false ), 'harden() set nothing' );
+		$this->assertSame( 'php-saml default', $source( [], false ), 'harden() set nothing, and no layer is recorded (SEC-4)' );
 		$this->assertSame( 'default', $source( [ 'security' => [ 'wantAssertionsSigned' => true ] ], true ) );
 		$this->assertSame( 'code (filter)', $source( [ 'security' => [ 'wantAssertionsSigned' => false ] ], false ), 'false with no env can only be code' );
 
@@ -1580,8 +1580,13 @@ class PreflightTest extends TestCase {
 		];
 	}
 
-	/** Expected Output 10, last label: no key in the built config is php-saml's default, ahead of any layer. */
-	public function test_signature_policy_reports_the_php_saml_default_when_the_key_is_gone(): void {
+	/**
+	 * SEC-4 (final polish, replacing Expected Output 10's last label): with
+	 * no key in the built config php-saml's default, false, applies, but
+	 * harden() always sets the key, so the code that removed it is named.
+	 * It used to say "php-saml default", which pointed nowhere.
+	 */
+	public function test_signature_policy_names_the_settings_filter_that_removed_the_key(): void {
 		$this->capture_error_log();
 		$GLOBALS['__upstream_config'] = $this->ui_config();
 		add_filter( 'vip_simple_saml_settings', function ( $config ) {
@@ -1592,7 +1597,23 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'signature_policy' );
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( 'php-saml default', $check['detail']['source'] );
+		$this->assertFalse( $check['detail']['want_assertions_signed'], 'php-saml\'s default applies' );
+		$this->assertSame( 'code (vip_simple_saml_settings filter, key removed)', $check['detail']['source'] );
+	}
+
+	/** SEC-4: a late wpsimplesaml_config filter that removes the key is named too. */
+	public function test_signature_policy_names_a_late_filter_that_removed_the_key(): void {
+		$this->capture_error_log();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		add_filter( 'wpsimplesaml_config', function ( $config ) {
+			unset( $config['security']['wantAssertionsSigned'] );
+			return $config;
+		}, 30 );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'code (wpsimplesaml_config_late filter, key removed)', $check['detail']['source'] );
 	}
 
 	// --- Fix round 1: late filters (SEC-1, SEC-2) and config sources (SEC-5)

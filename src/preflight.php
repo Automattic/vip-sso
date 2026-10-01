@@ -1264,8 +1264,11 @@ function check_signature_policy( $settings, array $config = [] ) {
  * it, from VIP_SAML_WANT_ASSERTIONS_SIGNED or its default of true; code can
  * change it afterward. Checked in this order:
  *
- *   1. No value in the built config: "php-saml default" (php-saml's own
- *      default, false, applies).
+ *   1. No value in the built config: php-saml's own default, false,
+ *      applies. harden() always sets the key, so when a layer is recorded
+ *      for this build it removed the key: "code (<layer> filter, key
+ *      removed)". With no layer recorded (finalize() did not run):
+ *      "php-saml default".
  *   2. The effective value differs from what the setting (or its default)
  *      decided, and Config\signing_overridden_by() names a layer: "code
  *      (<layer> filter)". The layers are `wpsimplesaml_config` (a `security`
@@ -1292,7 +1295,11 @@ function check_signature_policy( $settings, array $config = [] ) {
  */
 function want_assertions_signed_source( array $config, $effective ) {
 	if ( ! isset( $config['security']['wantAssertionsSigned'] ) ) {
-		return 'php-saml default';
+		// harden() always sets the key, so a layer recorded for this build
+		// removed it; name that layer, not php-saml (SEC-4).
+		$removed_by = signing_overridden_by();
+
+		return null === $removed_by ? 'php-saml default' : 'code (' . $removed_by . ' filter, key removed)';
 	}
 
 	// Read the setting with harden()'s own parse: only an explicit false
