@@ -1715,6 +1715,22 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'code (vip_simple_saml_config_source filter)', $check['detail']['source'] );
 	}
 
+	/**
+	 * REV-008-4: a config-source value harden() does not understand keeps
+	 * signing on; the label says so in one parenthetical, not
+	 * "code (... filter) (ignored value)".
+	 */
+	public function test_signature_policy_labels_an_ignored_config_source_value_in_one_parenthetical(): void {
+		$this->capture_error_log();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'disabled' : $value, 10 );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'code (vip_simple_saml_config_source filter, ignored value)', $check['detail']['source'] );
+	}
+
 	public function test_signature_policy_source_reads_the_layer_finalize_recorded(): void {
 		\WPVIP\SSO\Config\set_signing_override( 'wpsimplesaml_config' );
 

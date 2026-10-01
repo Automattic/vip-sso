@@ -1280,8 +1280,9 @@ function check_signature_policy( $settings, array $config = [] ) {
  *      back, or finalize() was removed) never names the wrong filter.
  *   3. Otherwise the deciding layer: env_source()'s name for the setting, or
  *      "code (vip_simple_saml_config_source filter)" when that filter
- *      supplied the value; "<that name> (ignored value)" when harden() does
- *      not understand the value, which keeps the requirement on; "default"
+ *      supplied the value; "<that name> (ignored value)", or "code
+ *      (vip_simple_saml_config_source filter, ignored value)", when harden()
+ *      does not understand the value, which keeps the requirement on; "default"
  *      with no value and a true result. A value that still disagrees came
  *      from code nothing recorded: "code (filter)".
  *
@@ -1318,7 +1319,9 @@ function want_assertions_signed_source( array $config, $effective ) {
 	$env_source = env_source( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
 
 	if ( null === $env_source && null !== $value ) {
-		$env_source = 'code (vip_simple_saml_config_source filter)';
+		// One parenthetical, so an ignored value reads
+		// "code (vip_simple_saml_config_source filter, ignored value)".
+		return $differs ? 'code (filter)' : 'code (vip_simple_saml_config_source filter' . ( null === $parsed ? ', ignored value)' : ')' );
 	}
 
 	if ( null === $env_source ) {
