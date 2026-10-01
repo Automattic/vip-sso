@@ -1,0 +1,442 @@
+{
+    "ability_status.empty": {
+        "configured": false,
+        "valid": false,
+        "forced": false,
+        "kill_switch": false,
+        "idp_entity_id": "",
+        "sp_entity_id": "",
+        "acs_url": "",
+        "metadata_url": "https://example.com/sso/metadata/",
+        "error": "",
+        "dashboard": {
+            "enabled": false,
+            "organization_id": 0,
+            "application_id": 0,
+            "idp_name": "",
+            "idp_entity_id": "",
+            "enforce_sso": false,
+            "users_indexed": 0,
+            "roles_truncated": false,
+            "last_sync": "",
+            "age_seconds": null,
+            "next_sync": ""
+        }
+    },
+    "ability_status.kill_switch": {
+        "configured": false,
+        "valid": false,
+        "forced": false,
+        "kill_switch": true,
+        "idp_entity_id": "",
+        "sp_entity_id": "",
+        "acs_url": "",
+        "metadata_url": "https://example.com/sso/metadata/",
+        "error": "",
+        "dashboard": {
+            "enabled": false,
+            "organization_id": 0,
+            "application_id": 0,
+            "idp_name": "",
+            "idp_entity_id": "",
+            "enforce_sso": false,
+            "users_indexed": 0,
+            "roles_truncated": false,
+            "last_sync": "",
+            "age_seconds": null,
+            "next_sync": ""
+        }
+    },
+    "ability_status.php_saml_invalid": {
+        "configured": true,
+        "valid": false,
+        "forced": false,
+        "kill_switch": false,
+        "idp_entity_id": "https://idp.example.org/x",
+        "sp_entity_id": "https://example.com/",
+        "acs_url": "https://example.com/sso/verify/",
+        "metadata_url": "https://example.com/sso/metadata/",
+        "error": "Invalid array settings: idp_cert_or_fingerprint_not_found_and_required",
+        "dashboard": {
+            "enabled": false,
+            "organization_id": 0,
+            "application_id": 0,
+            "idp_name": "",
+            "idp_entity_id": "",
+            "enforce_sso": false,
+            "users_indexed": 0,
+            "roles_truncated": false,
+            "last_sync": "",
+            "age_seconds": null,
+            "next_sync": ""
+        }
+    },
+    "ability_status.valid": {
+        "configured": true,
+        "valid": true,
+        "forced": false,
+        "kill_switch": false,
+        "idp_entity_id": "https://idp.example.gov/metadata",
+        "sp_entity_id": "https://example.com/",
+        "acs_url": "https://example.com/sso/verify/",
+        "metadata_url": "https://example.com/sso/metadata/",
+        "error": "",
+        "dashboard": {
+            "enabled": false,
+            "organization_id": 0,
+            "application_id": 0,
+            "idp_name": "",
+            "idp_entity_id": "",
+            "enforce_sso": false,
+            "users_indexed": 0,
+            "roles_truncated": false,
+            "last_sync": "",
+            "age_seconds": null,
+            "next_sync": ""
+        }
+    },
+    "ability_status.wp_error": {
+        "configured": false,
+        "valid": false,
+        "forced": false,
+        "kill_switch": false,
+        "idp_entity_id": "",
+        "sp_entity_id": "",
+        "acs_url": "",
+        "metadata_url": "https://example.com/sso/metadata/",
+        "error": "Invalid IdP XML metadata",
+        "dashboard": {
+            "enabled": false,
+            "organization_id": 0,
+            "application_id": 0,
+            "idp_name": "",
+            "idp_entity_id": "",
+            "enforce_sso": false,
+            "users_indexed": 0,
+            "roles_truncated": false,
+            "last_sync": "",
+            "age_seconds": null,
+            "next_sync": ""
+        }
+    },
+    "cli_status.empty": [
+        [
+            "format_items",
+            "table",
+            [
+                {
+                    "key": "kill_switch",
+                    "value": "off"
+                },
+                {
+                    "key": "config_present",
+                    "value": "no"
+                },
+                {
+                    "key": "config_valid",
+                    "value": "no"
+                },
+                {
+                    "key": "force_sso",
+                    "value": "no"
+                },
+                {
+                    "key": "sp_entity_id",
+                    "value": "-"
+                },
+                {
+                    "key": "acs_url",
+                    "value": "-"
+                },
+                {
+                    "key": "idp_entity_id",
+                    "value": "-"
+                },
+                {
+                    "key": "idp_sso_url",
+                    "value": "-"
+                },
+                {
+                    "key": "sp_cert_configured",
+                    "value": "no"
+                },
+                {
+                    "key": "role_map_entries",
+                    "value": "0"
+                },
+                {
+                    "key": "metadata_url",
+                    "value": "https://example.com/sso/metadata/"
+                },
+                {
+                    "key": "dashboard_sync",
+                    "value": "off"
+                }
+            ],
+            [
+                "key",
+                "value"
+            ]
+        ],
+        [
+            "warning",
+            "SSO is not active on this site."
+        ]
+    ],
+    "cli_status.kill_switch": [
+        [
+            "format_items",
+            "table",
+            [
+                {
+                    "key": "kill_switch",
+                    "value": "ON (SSO disabled)"
+                },
+                {
+                    "key": "config_present",
+                    "value": "no"
+                },
+                {
+                    "key": "config_valid",
+                    "value": "no"
+                },
+                {
+                    "key": "force_sso",
+                    "value": "no"
+                },
+                {
+                    "key": "sp_entity_id",
+                    "value": "-"
+                },
+                {
+                    "key": "acs_url",
+                    "value": "-"
+                },
+                {
+                    "key": "idp_entity_id",
+                    "value": "-"
+                },
+                {
+                    "key": "idp_sso_url",
+                    "value": "-"
+                },
+                {
+                    "key": "sp_cert_configured",
+                    "value": "no"
+                },
+                {
+                    "key": "role_map_entries",
+                    "value": "0"
+                },
+                {
+                    "key": "metadata_url",
+                    "value": "https://example.com/sso/metadata/"
+                },
+                {
+                    "key": "dashboard_sync",
+                    "value": "off"
+                }
+            ],
+            [
+                "key",
+                "value"
+            ]
+        ],
+        [
+            "warning",
+            "Kill switch is on: SSO is fully disabled and local login is active."
+        ]
+    ],
+    "cli_status.php_saml_invalid": [
+        [
+            "format_items",
+            "table",
+            [
+                {
+                    "key": "kill_switch",
+                    "value": "off"
+                },
+                {
+                    "key": "config_present",
+                    "value": "yes"
+                },
+                {
+                    "key": "config_valid",
+                    "value": "NO: Invalid array settings: idp_cert_or_fingerprint_not_found_and_required"
+                },
+                {
+                    "key": "force_sso",
+                    "value": "no"
+                },
+                {
+                    "key": "sp_entity_id",
+                    "value": "https://example.com/"
+                },
+                {
+                    "key": "acs_url",
+                    "value": "https://example.com/sso/verify/"
+                },
+                {
+                    "key": "idp_entity_id",
+                    "value": "https://idp.example.org/x"
+                },
+                {
+                    "key": "idp_sso_url",
+                    "value": "https://idp.example.org/sso"
+                },
+                {
+                    "key": "sp_cert_configured",
+                    "value": "no"
+                },
+                {
+                    "key": "role_map_entries",
+                    "value": "0"
+                },
+                {
+                    "key": "metadata_url",
+                    "value": "https://example.com/sso/metadata/"
+                },
+                {
+                    "key": "dashboard_sync",
+                    "value": "off"
+                }
+            ],
+            [
+                "key",
+                "value"
+            ]
+        ],
+        [
+            "warning",
+            "SSO is not active on this site."
+        ]
+    ],
+    "cli_status.valid": [
+        [
+            "format_items",
+            "table",
+            [
+                {
+                    "key": "kill_switch",
+                    "value": "off"
+                },
+                {
+                    "key": "config_present",
+                    "value": "yes"
+                },
+                {
+                    "key": "config_valid",
+                    "value": "yes"
+                },
+                {
+                    "key": "force_sso",
+                    "value": "no"
+                },
+                {
+                    "key": "sp_entity_id",
+                    "value": "https://example.com/"
+                },
+                {
+                    "key": "acs_url",
+                    "value": "https://example.com/sso/verify/"
+                },
+                {
+                    "key": "idp_entity_id",
+                    "value": "https://idp.example.gov/metadata"
+                },
+                {
+                    "key": "idp_sso_url",
+                    "value": "https://idp.example.gov/sso"
+                },
+                {
+                    "key": "sp_cert_configured",
+                    "value": "no"
+                },
+                {
+                    "key": "role_map_entries",
+                    "value": "0"
+                },
+                {
+                    "key": "metadata_url",
+                    "value": "https://example.com/sso/metadata/"
+                },
+                {
+                    "key": "dashboard_sync",
+                    "value": "off"
+                }
+            ],
+            [
+                "key",
+                "value"
+            ]
+        ],
+        [
+            "success",
+            "SAML configuration is structurally valid."
+        ]
+    ],
+    "cli_status.wp_error": [
+        [
+            "format_items",
+            "table",
+            [
+                {
+                    "key": "kill_switch",
+                    "value": "off"
+                },
+                {
+                    "key": "config_present",
+                    "value": "no"
+                },
+                {
+                    "key": "config_valid",
+                    "value": "NO: Invalid IdP XML metadata"
+                },
+                {
+                    "key": "force_sso",
+                    "value": "no"
+                },
+                {
+                    "key": "sp_entity_id",
+                    "value": "-"
+                },
+                {
+                    "key": "acs_url",
+                    "value": "-"
+                },
+                {
+                    "key": "idp_entity_id",
+                    "value": "-"
+                },
+                {
+                    "key": "idp_sso_url",
+                    "value": "-"
+                },
+                {
+                    "key": "sp_cert_configured",
+                    "value": "no"
+                },
+                {
+                    "key": "role_map_entries",
+                    "value": "0"
+                },
+                {
+                    "key": "metadata_url",
+                    "value": "https://example.com/sso/metadata/"
+                },
+                {
+                    "key": "dashboard_sync",
+                    "value": "off"
+                }
+            ],
+            [
+                "key",
+                "value"
+            ]
+        ],
+        [
+            "warning",
+            "SSO is not active on this site."
+        ]
+    ]
+}
