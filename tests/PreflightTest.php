@@ -1839,6 +1839,48 @@ class PreflightTest extends TestCase {
 		$this->assertSame( $cost['network subsite'][2], $cost['network main site'][2], 'main site: same cost as a subsite, every lookup to the main site' );
 	}
 
+	// --- output stability (PA-vip-sso-009) -----------------------------
+
+	/** Fixed clock for the golden report: the certificate's dates and day counts never move. */
+	private const GOLDEN_NOW = 1790900000;
+
+	/**
+	 * A healthy site, built only from fixed inputs: a committed public
+	 * certificate, a fixed clock, a role map, single logout, and a finished
+	 * NameID index. No private key is committed, so sp_keypair skips.
+	 */
+	private function golden_report(): array {
+		$pem  = (string) file_get_contents( __DIR__ . '/fixtures/preflight/healthy-idp-cert.pem' );
+		$body = implode( '', array_filter( explode( "\n", $pem ), fn( $l ) => '' !== $l && false === strpos( $l, '-----' ) ) );
+
+		$this->configure_idp_env( $body );
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'staff' => 'editor', 'writers' => [ 'author', 'subscriber' ] ] ) );
+		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
+
+		$report = run( [ 'now' => self::GOLDEN_NOW ] );
+
+		// The version moves with every release; nothing else may.
+		$report['plugin_version'] = 'VERSION';
+
+		return [
+			'report' => $report,
+			'table'  => \WPVIP\SSO\Preflight\table_rows( $report ),
+		];
+	}
+
+	/**
+	 * Expected Output 8: on a healthy configuration the JSON report and the
+	 * table rows are byte-identical to the ones captured at 7e05ba2, before
+	 * the guard, the text helper, the import, and the untrailingslashit()
+	 * refactors. The fixture was written by this same function at that
+	 * commit.
+	 */
+	public function test_a_healthy_report_is_byte_identical_to_the_one_before_the_refactors(): void {
+		$actual = (string) json_encode( $this->golden_report(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
+
+		$this->assertSame( (string) file_get_contents( __DIR__ . '/fixtures/preflight/healthy-report-7e05ba2.json' ), $actual );
+	}
+
 	public function test_the_no_write_spies_are_live(): void {
 		// Guards the guard: if a shim stopped recording, the test above would
 		// pass vacuously.
