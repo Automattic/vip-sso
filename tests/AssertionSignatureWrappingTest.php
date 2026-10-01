@@ -57,6 +57,12 @@ class AssertionSignatureWrappingTest extends TestCase {
 		$_SERVER['SERVER_PORT'] = '443';
 		$_SERVER['REQUEST_URI'] = '/sso/verify/';
 
+		// php-saml keeps the self URL in static Utils state, set by any earlier
+		// test that builds a Response or Logout* with a baseurl setting. Clear
+		// it so the destination check reads the $_SERVER values above,
+		// whatever ran first (QA-002-5).
+		Utils::setBaseURL( null );
+
 		// harden() audits an override that turns signing off; keep that
 		// line out of PHPUnit's output.
 		$this->log_file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-log' );
@@ -65,6 +71,7 @@ class AssertionSignatureWrappingTest extends TestCase {
 
 	protected function tearDown(): void {
 		$_SERVER = $this->server_backup;
+		Utils::setBaseURL( null );
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
 		ini_set( 'error_log', (string) $this->previous_log );
 		if ( $this->log_file && file_exists( $this->log_file ) ) {
