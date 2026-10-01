@@ -375,6 +375,33 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	}
 
 	/**
+	 * Final polish (011 ruling): `wp vip-sso status` table rows go through
+	 * preflight's terminal_safe(), so a value from a filter or the VIP
+	 * Dashboard cannot send a terminal escape or hide text with an invisible
+	 * character.
+	 */
+	public function test_cli_status_rows_are_terminal_safe(): void {
+		$config = self::config_with_url( "https://idp.example.test/\e[2J\e]0;owned\x07x\u{202E}gpj.exe" );
+		add_filter( 'wpsimplesaml_config', fn() => $config, 10 );
+		$snapshot = [ 'fetched_at' => time(), 'idp' => [ 'idp_name' => "Okta\e[31m\u{200B}", 'idp_entity_id' => 'https://idp.example.test/' ] ];
+		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ]      = $snapshot;
+		$GLOBALS['__wp_site_options'][ SNAPSHOT_OPTION ] = $snapshot;
+
+		$output = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
+		$rows   = array_column( $output[0][2], 'value', 'key' );
+
+		foreach ( $rows as $key => $value ) {
+			$this->assertDoesNotMatchRegularExpression( '/[\x00-\x1F\x7F]/', (string) $value, "$key: no control character" );
+			$this->assertStringNotContainsString( "\u{202E}", (string) $value, "$key: no bidi override" );
+			$this->assertStringNotContainsString( "\u{200B}", (string) $value, "$key: no zero-width space" );
+		}
+
+		$this->assertSame( 'https://idp.example.test/[2J]0;ownedx<U+202E>gpj.exe', $rows['idp_entity_id'] );
+		$this->assertArrayHasKey( 'dashboard_idp', $rows, 'the snapshot shows the Dashboard rows' );
+		$this->assertSame( 'Okta[31m<U+200B>', $rows['dashboard_idp'] );
+	}
+
+	/**
 	 * Both surfaces call preflight's helper rather than a copy of it, so the
 	 * PA-009 redesign of redact_userinfo() reaches them unchanged.
 	 */

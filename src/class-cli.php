@@ -65,6 +65,14 @@ class CLI {
 			$rows[] = [ 'key' => 'dashboard_next_sync', 'value' => $dashboard['next_sync'] ?: '-' ];
 		}
 
+		// Values can carry text a filter or the VIP Dashboard supplied (an
+		// entity ID, an error message, the IdP name): no terminal escapes or
+		// invisible characters reach the table, as in preflight.
+		foreach ( $rows as &$row ) {
+			$row['value'] = Preflight\terminal_safe( $row['value'] );
+		}
+		unset( $row );
+
 		WP_CLI\Utils\format_items( 'table', $rows, [ 'key', 'value' ] );
 
 		if ( $kill ) {

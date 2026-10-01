@@ -42,7 +42,7 @@ A table of `key` and `value` rows:
 | `metadata_url` | The site's SP metadata URL. |
 | `dashboard_sync` | `on` or `off`. |
 
-The `sp_entity_id`, `acs_url`, `idp_entity_id`, and `idp_sso_url` rows follow the same redaction rule as [`wp vip-sso preflight`](#wp-vip-sso-preflight), described under `detail` there: a user name or password, or any `@`, and a query string or fragment are never shown.
+The `sp_entity_id`, `acs_url`, `idp_entity_id`, and `idp_sso_url` rows follow the same redaction rule as [`wp vip-sso preflight`](#wp-vip-sso-preflight), described under `detail` there: a user name or password, or any `@`, and a query string or fragment are never shown. As in the preflight table, control characters and terminal escape sequences are removed from every value, and invisible characters are shown as a code point such as `<U+200B>`.
 
 When VIP Dashboard sync is on, or has synced at least once, these rows follow:
 
