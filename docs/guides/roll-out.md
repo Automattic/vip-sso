@@ -66,7 +66,7 @@ Settings that should not change by accident, and the secrets, belong in [VIP Das
 
 1. Give the identity provider administrator the service provider (SP) values listed in [Configure the identity provider](configure-identity-provider.md#give-the-service-provider-details-to-the-identity-provider-administrator): the SP metadata URL, SP entity ID, assertion consumer service (ACS) URL, single logout URL, and NameID format.
 2. Ask for the email address, first name, last name, and group attributes in each sign-in response, and confirm their names. Set the **Group attribute** and **Profile attributes** fields if the names differ from the defaults.
-3. Ask the identity provider administrator to sign the assertion in each sign-in response, not only the response around it.
+3. Tell the identity provider administrator that the identity provider must sign the assertion in every sign-in response. VIP SSO refuses a sign-in whose assertion is not signed. Signing the response around the assertion as well is recommended: a future VIP SSO release is planned to require a signed response for assertions encrypted with AES-CBC, unless the identity provider encrypts them with AES-GCM.
 4. Ask for the identity provider metadata XML, and use it in step 1 of the previous section if it was not used yet.
 
 ## Run the preflight
@@ -77,7 +77,7 @@ Run the preflight after every configuration change, and before each of the next 
 vip @example-app.develop -- wp vip-sso preflight
 ```
 
-The command ends with `Success: Ready:` when no check failed, or `Error: Not ready:` and exit status `1` when one did. Fix every `fail` before testing. Read every `warn`, and either fix it or record why it is acceptable for this site. To use the result in a script or a deploy pipeline, add `--format=json` and check the exit status. Read more about every check and the JSON format in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight).
+The command ends with `Success: Ready:` when no check failed, or `Error: Not ready:` and exit status `1` when one did. Fix every `fail` before testing. Read every `warn`, and either fix it or record why it is acceptable for this site. To use the result in a script or a deploy pipeline, add `--format=json`, and check both the exit status and the `ready` field, as described in [Next steps](#next-steps). Read more about every check and the JSON format in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight).
 
 | Check | What to do on a warning or failure |
 |---|---|
@@ -86,15 +86,15 @@ The command ends with `Success: Ready:` when no check failed, or `Error: Not rea
 | `config_sources` | If `VIP_SSO_CONFIG` is not an array, correct it in `vip-config/vip-config.php`. If a setting comes from a `VIP_SAML_*` server environment variable, set it as a `WPVIP_SSO_*` VIP Dashboard environment variable instead. |
 | `idp_certificate` | Ask the identity provider administrator for the current signing certificate. Before a certificate expires, follow [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate). If only a fingerprint is configured, configure the certificate itself. |
 | `idp_endpoints` | Use the `https://` sign-in URL from the identity provider metadata. Set the single logout URL so that signing out of WordPress also ends the identity provider session. |
-| `sp_endpoints` | Give the identity provider the ACS URL in `detail.expected_acs_url`. Clear any custom **SSO Base URL** that points somewhere else. |
+| `sp_endpoints` | Confirm that the identity provider has the ACS URL in `detail.acs_url`. A warning about a custom **SSO Base URL** (`detail.custom_sso_base`) means the ACS URL is on that base on purpose: confirm that the identity provider uses that ACS URL and that the URL reaches this site. Do not clear a custom **SSO Base URL** on a site where sign-in works, because that changes the ACS URL and the SP entity ID, and the identity provider then refuses the sign-in. A failure means the ACS URL matches neither this site nor the custom base: give the identity provider the URL in `detail.expected_acs_url`. |
 | `sp_keypair` | Set both `WPVIP_SSO_SP_CERT` and `WPVIP_SSO_SP_KEY` from the same key pair, or neither. Replace a certificate before it expires, and give the identity provider the new SP metadata. |
-| `signature_policy` | Ask the identity provider administrator to sign assertions. Read more in [Signature policy options](certificates.md#signature-policy-options). |
-| `role_map` | Correct each role named in `detail.missing_roles`. Confirm that every group in `detail.privileged_groups` should give administrator access, and that the default role is not an administrator role. |
+| `signature_policy` | VIP SSO requires signed assertions by default on every site. A warning that `detail.want_assertions_signed` is `false` means a setting turned that off: `WPVIP_SSO_WANT_ASSERTIONS_SIGNED` or `VIP_SAML_WANT_ASSERTIONS_SIGNED` set to `false`, or code, as named in `detail.source`. Confirm with the identity provider administrator that every assertion is signed, then remove that override. A failure that strict mode is off, or a warning that debug mode is on, means code in a `vip_simple_saml_settings` filter changed the final SAML settings: remove that change. With strict mode off, the php-saml library does not check signed assertions, the destination, the audience, or the conditions of a sign-in response. Read more in [Signature policy options](certificates.md#signature-policy-options). |
+| `role_map` | If `VIP_SAML_ROLE_MAP` or `VIP_SAML_DASHBOARD_ROLE_MAP` is not valid JSON, correct it: until then it is ignored. Correct each role named in `detail.missing_roles`. Confirm that every group in `detail.privileged_groups` should give administrator access, and that the default role is not an administrator role. |
 | `force_sso` | Before forcing SSO, decide whether [VIP Support access](force-sso.md#vip-support-access) stays on. With it off, VIP Support cannot sign in while SSO is forced. |
 | `vip_support` | Informational. Confirm that the value is the one the site decided on. |
 | `two_factor` | Find the code named in the message. It can give every session, including password sign-ins, an exemption from the platform's two-factor enforcement. Read more in [SSO and two-factor authentication](two-factor.md). |
 | `dashboard_sync` | Run `wp vip-sso sync` and read its error, if any. Read more in [VIP Dashboard sync](vip-dashboard-sync.md#check-the-sync). |
-| `name_id_index` | Wait for the background job to finish, or run `wp vip-sso index-name-ids`. Until it finishes, sign-outs started by the identity provider can take longer to find some accounts. |
+| `name_id_index` | Wait for the background job to finish, or run [`wp vip-sso index-name-ids`](wp-cli.md#wp-vip-sso-index-name-ids). Until it finishes, sign-outs started by the identity provider can take longer to find some accounts. |
 
 ## Test sign-in
 
@@ -107,7 +107,7 @@ Test with real identity provider accounts, in a private browser window for each 
 5. **Single logout from the identity provider.** If the identity provider can end sessions from its admin console, end the test account's session there, and confirm that the WordPress session is ended as well.
 6. **The login form still works.** With **Display log-in link**, sign in with a local WordPress account. This is the account used for recovery later.
 
-If a step fails, read [Troubleshoot VIP SSO](troubleshooting.md).
+If a step fails, read [Troubleshoot VIP SSO](troubleshooting.md). If the sign-in page shows `The Assertion of the Response is not signed and the SP requires it`, or, for an encrypted assertion, the audit log records `sign_in_response_refused` with that reason, the identity provider is not signing the assertion. Ask the identity provider administrator to turn on assertion signing for the application.
 
 ## Practice the kill switch
 
@@ -147,7 +147,7 @@ Repeat the installation, configuration, metadata exchange, and test plan on prod
 - [ ] The groups in `role_map` `detail.privileged_groups` are exactly the groups that should administer the site.
 - [ ] The test plan passed on production with **Display log-in link**.
 - [ ] The kill switch drill was run, and a person who can turn on the kill switch is available during the cutover.
-- [ ] A local administrator account with a known password exists, and its owner is recorded. It is the account used after turning on the kill switch.
+- [ ] A local administrator account exists with a strong, unique password, stored in the team's password manager and never in tickets, chat, or this checklist, and with two-factor authentication set up. Its owner is recorded. It is the account used after turning on the kill switch.
 - [ ] Integrations that use application passwords or XML-RPC have another way in, or are known to stop.
 - [ ] The VIP Support access decision is recorded.
 - [ ] Users know when the change happens and where to get help.
@@ -156,7 +156,7 @@ Then follow [Force SSO](#force-sso) on production.
 
 ## Roll back
 
-1. **Turn on the kill switch.** Set `WPVIP_SSO_KILL_SWITCH` to `true` and make the change available immediately. SSO stops at once, the login form returns, and no deployment is needed. Sign in with the local administrator account. Read more in [Kill switch](kill-switch.md).
+1. **Turn on the kill switch.** Set `WPVIP_SSO_KILL_SWITCH` to `true` and make the change available immediately. SSO stops at once, the login form returns, and no deployment is needed. Sign in with the local administrator account, using the password from the team's password manager. Read more in [Kill switch](kill-switch.md).
 2. **Fix the cause and test again**, then turn off the kill switch. Most rollbacks end here.
 3. **Deactivate the plugin** only to remove VIP SSO from the site. Deactivate it, or remove it from the `client-mu-plugins/` directory, and deploy. Accounts that SSO created stay, with the role they had at their last sign-in and a random password. Send a password reset to any account that needs to sign in with a password:
 
@@ -185,11 +185,13 @@ VIP SSO bundles the WP Simple SAML plugin by Human Made (`humanmade/wp-simple-sa
 1. Remove WP Simple SAML from the repository, including its Composer requirement and any loader file in `client-mu-plugins/`, in the same change that adds VIP SSO. The two cannot run together: both define the same functions, and the site fails to load.
 2. Deploy to a non-production environment. VIP SSO reads the same **SSO Configuration** settings that WP Simple SAML saved, including the pasted identity provider metadata and **SSO Status**, so the existing configuration carries over.
 3. Review custom code that uses `wpsimplesaml_` filters or the `HumanMade\SimpleSaml` namespace. It keeps running, but VIP SSO sets several of the same values, such as roles, attributes, and the final SAML settings, so test that each customization still has its effect.
-4. The ACS URL and SP entity ID do not change, because the same code serves them. Run the preflight and confirm that `sp_endpoints` passes.
+4. The ACS URL and SP entity ID do not change, because the same code serves them. Run the preflight and confirm that `sp_endpoints` passes. A site that set a custom **SSO Base URL** gets a warning instead: keep that setting, and confirm that the identity provider uses the ACS URL in `detail.acs_url`.
 5. Continue with the [test plan](#test-sign-in).
 
 ## Next steps
 
 - [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate) before it expires. `wp vip-sso preflight` warns 30 days ahead.
-- Add `wp vip-sso preflight --format=json` to the deploy pipeline, and stop a deployment when it exits with status `1`.
+- Add `wp vip-sso preflight --format=json` to the deploy pipeline, and stop a deployment unless the command exits with status `0` **and** its JSON output has `"ready": true`. Check both, so that the gate stays closed if an exit status is lost on the way back from VIP-CLI or the output cannot be read.
+
+  Running the command from a pipeline needs a VIP-CLI token that can run WP-CLI commands on the environment, and that token can run any WP-CLI command there, including creating users. Treat it as a production credential: give it the least access that works, keep it in the CI system's secret store, and keep the pipeline's logs private.
 - Review the [audit log](audit-log.md) after the cutover for refused sign-ins.

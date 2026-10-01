@@ -1,6 +1,6 @@
 # VIP SSO WP-CLI commands
 
-VIP SSO adds the **`wp vip-sso`** WP-CLI command. Its subcommands include `status`, which reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, `preflight`, which checks whether that configuration is ready for users, and `sync`, which refreshes the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot. None of them prints secrets.
+VIP SSO adds the **`wp vip-sso`** WP-CLI command. Its subcommands include `status`, which reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, `preflight`, which checks whether that configuration is ready for users, `sync`, which refreshes the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot, and `index-name-ids`, which finishes the index that back-channel logout uses. None of them prints secrets.
 
 On the VIP Platform, run WP-CLI commands [through VIP-CLI](https://docs.wpvip.com/vip-cli/wp-cli-with-vip-cli/). For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` value `develop` are used in the VIP-CLI command examples below. Read more about [how to target environments in VIP-CLI commands](https://docs.wpvip.com/vip-cli/target-environments/).
 
@@ -71,7 +71,7 @@ A `config_valid` value of `yes` means the configuration is complete and well for
 
 ## wp vip-sso preflight
 
-Check whether a site's SSO configuration is ready, one check at a time, before users rely on it. Each check reports `pass`, `warn`, `fail`, or `skip`. The command is read-only: it changes no setting, option, or scheduled event, and it sends no request to the identity provider (IdP) or the VIP Public API. It exits with status `1` when any check fails, so it can stop a deploy pipeline. Read more about using it during a rollout in [Roll out VIP SSO](roll-out.md).
+Check whether a site's SSO configuration is ready, one check at a time, before users rely on it. Each check reports `pass`, `warn`, `fail`, or `skip`. The command is read-only: it changes no setting, option, or scheduled event, and it sends no request to the identity provider (IdP) or the VIP Public API. Code hooked into the SAML settings filters, such as `vip_simple_saml_settings`, still runs as it does at sign-in. It exits with status `1` when any check fails, so it can stop a deploy pipeline. Read more about using it during a rollout in [Roll out VIP SSO](roll-out.md).
 
 ### Usage
 
@@ -119,10 +119,10 @@ The checks run in this order. While the kill switch is on, every check after `ki
 | `config_sources` | `VIP_SSO_CONFIG` is defined but is not an array, so every setting in it is ignored. | On a VIP Platform environment other than local development, a setting is read from a server environment variable with its `VIP_SAML_*` name instead of the `WPVIP_SSO_*` name. |
 | `idp_certificate` | An identity provider signing certificate does not parse or has expired. Every certificate is checked, including the second certificate of a rotation. | A signing certificate expires within the warning window, or the identity provider is trusted by certificate fingerprint only. |
 | `idp_endpoints` | The identity provider sign-in URL is missing or does not use `https://`. Plain `http://` is allowed on a local development environment. | No single logout URL is configured, or it does not use `https://`. |
-| `sp_endpoints` | The ACS URL is not the `/sso/verify/` URL this plugin serves, or the SP entity ID is empty. | The site's home URL does not use `https://`, outside local development. |
+| `sp_endpoints` | The ACS URL is empty, or is neither the `/sso/verify/` URL this plugin serves nor the ACS URL at a custom **SSO Base URL**, or the SP entity ID is empty. | The ACS URL is at a custom **SSO Base URL** (`detail.custom_sso_base`), so the identity provider and the URL's routing to this site need confirming, or the site's home URL does not use `https://`, outside local development. |
 | `sp_keypair` | Only one of `VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY` is set, the certificate or key does not parse, the certificate has expired, or the key does not match the certificate. | The SP certificate expires within the warning window. |
-| `signature_policy` | Never. | The final settings do not require signed assertions (`wantAssertionsSigned` is `false`). |
-| `role_map` | The [role mapping](role-mapping.md) or the default role names a role that does not exist on the site. | A group, or the default role, maps to a role with the `manage_options` capability or to Super Admin, or a group attribute is set while the role mapping is empty. |
+| `signature_policy` | Strict mode is off in the final settings. The php-saml library checks signed assertions, the destination, the audience, and the conditions of a sign-in response only in strict mode. | The final settings do not require signed assertions (`wantAssertionsSigned` is `false`), or php-saml debug mode is on. |
+| `role_map` | The [role mapping](role-mapping.md) or the default role names a role that does not exist on the site, or `VIP_SAML_ROLE_MAP` is set but is not valid JSON, so it is ignored. With VIP Dashboard sync on, the same applies to `VIP_SAML_DASHBOARD_ROLE_MAP`. | A group, or the default role, maps to a role with the `manage_options` capability or to Super Admin, or a group attribute other than the default `groups` is set while the role mapping is empty. The group attribute warning does not apply while VIP Dashboard sync is on. |
 | `force_sso` | Never. | SSO is forced and [VIP Support access](force-sso.md#vip-support-access) is off. |
 | `vip_support` | Never. | Never. Reports whether VIP Support access is on and where that comes from. |
 | `two_factor` | Never. | A callback other than VIP SSO's own is attached to the platform's `wpcom_vip_use_custom_sso` filter, which can restore the site-wide [two-factor exemption](two-factor.md), or VIP SSO's own callback is missing. |
@@ -133,7 +133,7 @@ The checks run in this order. While the kill switch is on, every check after `ki
 
 ### Output
 
-The `table` format prints one row per check, with the columns `id`, `status`, and `message`, followed by `Success: Ready: <counts>.` or `Error: Not ready: <counts>.`
+The `table` format prints one row per check, with the columns `id`, `status`, and `message`, followed by `Success: Ready: <counts>.` or `Error: Not ready: <counts>.` Messages can include text that site administrators control, such as group names, so the table removes control characters and terminal escape sequences from them. The `json` format escapes them instead.
 
 The `json` format prints one JSON object on a single line:
 
@@ -168,11 +168,11 @@ Example output, formatted here across several lines:
     { "id": "idp_endpoints", "status": "pass", "message": "The IdP single sign-on and single logout URLs are configured.",
       "detail": { "sso_url": "https://idp.example.com/sso", "slo_url": "https://idp.example.com/slo" } },
     { "id": "sp_endpoints", "status": "pass", "message": "The ACS URL and SP entity ID match this site.",
-      "detail": { "acs_url": "https://example.com/sso/verify", "expected_acs_url": "https://example.com/sso/verify/", "sp_entity_id": "https://example.com/", "metadata_url": "https://example.com/sso/metadata/", "sp_site": "this" } },
+      "detail": { "acs_url": "https://example.com/sso/verify", "expected_acs_url": "https://example.com/sso/verify/", "sp_entity_id": "https://example.com/", "metadata_url": "https://example.com/sso/metadata/", "sp_site": "this", "custom_sso_base": "" } },
     { "id": "sp_keypair", "status": "pass", "message": "SP certificate and key match; the certificate is valid until 2027-10-01 (365 days).",
       "detail": { "subject": "CN=example.com", "issuer": "CN=example.com", "serial": "1B07", "not_before": "2026-10-01T00:00:00Z", "not_after": "2027-10-01T00:00:00Z", "days_left": 365, "cert_source": "WPVIP_SSO_SP_CERT", "key_source": "WPVIP_SSO_SP_KEY" } },
-    { "id": "signature_policy", "status": "pass", "message": "Signed assertions are required (wantAssertionsSigned is true).",
-      "detail": { "want_assertions_signed": true, "want_messages_signed": false, "source": "default" } },
+    { "id": "signature_policy", "status": "pass", "message": "Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.",
+      "detail": { "want_assertions_signed": true, "want_messages_signed": false, "source": "default", "strict": true, "debug": false } },
     { "id": "role_map", "status": "warn", "message": "Groups mapped to an administrator-level role (manage_options or Super Admin): CMS-Admins.",
       "detail": { "source": "VIP_SAML_ROLE_MAP", "groups": 2, "default_role": "subscriber", "missing_roles": [], "privileged_groups": [ "CMS-Admins" ], "default_privileged": false } },
     { "id": "force_sso", "status": "pass", "message": "SSO is not forced; the WordPress login form is still available.",
@@ -236,6 +236,31 @@ A failed sync prints `Error: <message> (<code>)` and exits with a non-zero statu
 | `read_only` | This module issues named queries only. | Internal safeguard. Contact the plugin maintainers. |
 
 The hourly sync writes the same codes to the [audit log](audit-log.md) as `dashboard_sync_failed` lines.
+
+## wp vip-sso index-name-ids
+
+Finish the index that back-channel logout uses to find a user's sessions. Users who signed in before the index existed are added to it by a background job; this command does the same work now, in one run. It is safe to run while the background job runs, and it continues from where either one stopped.
+
+### Usage
+
+```
+wp vip-sso index-name-ids
+```
+
+### Examples
+
+```
+- Finish the back-channel logout index.
+$ vip @example-app.develop -- wp vip-sso index-name-ids
+```
+
+On a large site the command prints progress lines, such as `Indexed through user ID 5000...`, and ends with output similar to:
+
+```
+Success: NameID index complete in 12.4 s.
+```
+
+Until the index is complete, `wp vip-sso preflight` reports `name_id_index` as `warn` on a site with single logout configured, and a sign-out started by the identity provider can take longer to find some accounts.
 
 ## Related commands
 
