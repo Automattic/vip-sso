@@ -25,7 +25,7 @@ const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
 
 const IDS = [
 	'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair',
-	'signature_policy', 'role_map', 'force_sso', 'vip_support', 'two_factor', 'dashboard_sync', 'name_id_index',
+	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'vip_support', 'two_factor', 'dashboard_sync', 'name_id_index',
 ];
 const CONFIG_DEPENDENT = [ 'config', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair', 'signature_policy' ];
 
@@ -323,6 +323,57 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 				W( `user delete ${ extra.join( ' ' ) } --network --yes` );
 			}
 		}
+	} );
+
+	/*
+	 * PA-vip-sso-010 Expected Output 17 (SEC-15), real hooks: the unit
+	 * bootstrap does not load upstream, so this runs the sign-in config
+	 * build (upstream's Admin\get_config(), through every registered
+	 * wpsimplesaml_* filter) and preflight in one WP-CLI process on the
+	 * default instance, with VIP_SAML_IDP_METADATA_XML_PATH set to an ftp://
+	 * URL on a listener inside the container. The kernel queues a client's
+	 * handshake in the listen backlog, so a non-blocking accept after each
+	 * call shows whether that call connected. The control file_exists() runs
+	 * last, so it cannot mask either result, and proves the probe works in
+	 * this container. Before the fix, get_config is true.
+	 */
+	test( 'PA-010 EO17: no outbound connection for a URL metadata path on the sign-in config build or preflight', () => {
+		const php = `
+			ini_set( 'default_socket_timeout', '2' );
+			$srv  = stream_socket_server( 'tcp://127.0.0.1:0' );
+			$port = (int) substr( strrchr( stream_socket_get_name( $srv, false ), ':' ), 1 );
+			$url  = "ftp://127.0.0.1:{$port}/idp.xml";
+			putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $url );
+			$accepted = function () use ( $srv ) {
+				$c = @stream_socket_accept( $srv, 0 );
+				if ( $c ) {
+					fclose( $c );
+					return true;
+				}
+				return false;
+			};
+			$out = [];
+			try { \\HumanMade\\SimpleSaml\\Admin\\get_config(); } catch ( \\Throwable $e ) { $out['get_config_threw'] = get_class( $e ); }
+			$out['get_config'] = $accepted();
+			$report = \\WPVIP\\SSO\\Preflight\\run();
+			$out['preflight'] = $accepted();
+			@file_exists( $url );
+			$out['control'] = $accepted();
+			foreach ( $report['checks'] as $c ) {
+				if ( 'config' === $c['id'] ) {
+					$out['config_status'] = $c['status'];
+				}
+			}
+			putenv( 'VIP_SAML_IDP_METADATA_XML_PATH' );
+			echo 'PA010_PROBE=' . wp_json_encode( $out ) . "\\n";
+		`;
+		const out = wp( 'cli', `eval 'eval( base64_decode( "${ Buffer.from( php ).toString( 'base64' ) }" ) );'` );
+		const line = out.split( '\n' ).find( ( l ) => l.startsWith( 'PA010_PROBE=' ) );
+		expect( line, `probe output:\n${ out }` ).toBeTruthy();
+		const r = JSON.parse( line.slice( 'PA010_PROBE='.length ) );
+
+		expect( { control: r.control, get_config: r.get_config, preflight: r.preflight } ).toEqual( { control: true, get_config: false, preflight: false } );
+		expect( r.config_status, 'SSO works from the IdP constants; the URL path only warns' ).toBe( 'warn' );
 	} );
 
 	test( 'Compatibility: multisite subsite run reports the main site as the SP', () => {
