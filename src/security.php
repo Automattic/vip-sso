@@ -1090,64 +1090,344 @@ function action_sls_soap( $auth, $envelope ) {
 }
 
 /**
+ * The one public refusal for every SOAP logout failure. Byte-identical for
+ * every cause, so the reply never tells a caller which check it failed (the
+ * distinction a ciphertext or signature oracle needs). The cause goes to the
+ * audit log only.
+ */
+const SOAP_LOGOUT_REFUSED = 'The logout request was refused. It must be a SAML LogoutRequest carrying a valid identity provider signature.';
+
+/** XML-DSig namespace. */
+const XMLDSIG_NS = 'http://www.w3.org/2000/09/xmldsig#';
+
+/**
+ * Namespaces a root XPath passed to verified_root_signature() may use for
+ * its root step, matching the prefixes php-saml's `Utils::query()` registers
+ * (and therefore what `Utils::validateSign()` resolves the XPath with).
+ */
+const ROOT_SIGNATURE_NAMESPACES = [
+	'samlp' => 'urn:oasis:names:tc:SAML:2.0:protocol',
+	'saml'  => 'urn:oasis:names:tc:SAML:2.0:assertion',
+];
+
+/**
+ * The IdP signature on a SAML message's root element, verified and bound to
+ * that root, or null.
+ *
+ * `Utils::validateSign()` with no XPath checks the first `ds:Signature`
+ * anywhere in the document, and nothing ties that signature to the element
+ * that is then processed: any IdP-signed element (an attacker's own signed
+ * assertion) wrapped inside a message the attacker wrote passes. This
+ * accepts only a signature that is a direct child of the expected root and
+ * whose single Reference resolves, the way xmlseclibs resolves it, to that
+ * root. Steps, in order (PA-vip-sso-004 plan, section 6.2):
+ *
+ * 1. The root is the element `$root_xpath` names and has a non-empty `ID`.
+ * 2. Exactly one `ds:Signature` is a direct child of the root.
+ * 3. Its `SignedInfo` has exactly one `Reference`, whose `URI` is `#` plus
+ *    the root ID, or empty (the whole document, which php-saml also accepts).
+ * 4. No other element carries `ID` or `Id` equal to the root ID (xmlseclibs
+ *    takes the first match, which is the root, but nothing here relies on it).
+ * 5. `Utils::validateSign()` with the root XPath returns strictly `true`,
+ *    with certificate arguments built as php-saml's `Response::isValid()`
+ *    builds them (rotation cert in `x509certMulti['signing']` included).
+ *
+ * Steps 1 to 4 are structural and do no RSA work. The caller must already
+ * have refused unsafe signature transforms (has_unsafe_signature_transform()),
+ * since step 5 applies them. No filter can relax any step.
+ *
+ * Reused by PA-vip-sso-004 for the sign-in Response, so the root XPath is a
+ * parameter: `/samlp:LogoutRequest/ds:Signature`, `/samlp:Response/ds:Signature`.
+ *
+ * @param \DOMDocument $dom        Parsed message.
+ * @param string       $root_xpath XPath of the root's signature, `/<prefix>:<Root>/ds:Signature`.
+ * @param array        $idp_data   php-saml `Settings::getIdPData()`.
+ * @param string|null  $failure    Set to the reason on failure: `wrong_root`,
+ *                                 `no_root_signature`, `multiple_root_signatures`,
+ *                                 `reference_not_root`, `duplicate_id`, `signature_invalid`.
+ * @return \DOMElement|null The verified `ds:Signature` element.
+ */
+function verified_root_signature( \DOMDocument $dom, string $root_xpath, array $idp_data, ?string &$failure = null ): ?\DOMElement {
+	$failure = null;
+	$root    = $dom->documentElement;
+
+	// 1. The expected root, with an ID.
+	if ( ! preg_match( '#^/([A-Za-z][\w.-]*):([A-Za-z][\w.-]*)/ds:Signature$#', $root_xpath, $m ) || ! isset( ROOT_SIGNATURE_NAMESPACES[ $m[1] ] ) ) {
+		$failure = 'wrong_root';
+		return null;
+	}
+
+	if ( ! $root || ROOT_SIGNATURE_NAMESPACES[ $m[1] ] !== $root->namespaceURI || $m[2] !== $root->localName ) {
+		$failure = 'wrong_root';
+		return null;
+	}
+
+	$root_id = $root->getAttribute( 'ID' );
+
+	if ( '' === $root_id ) {
+		$failure = 'wrong_root';
+		return null;
+	}
+
+	// 2. Exactly one signature directly on the root.
+	$signatures = child_elements( $root, XMLDSIG_NS, 'Signature' );
+
+	if ( ! $signatures ) {
+		$failure = 'no_root_signature';
+		return null;
+	}
+
+	if ( count( $signatures ) > 1 ) {
+		$failure = 'multiple_root_signatures';
+		return null;
+	}
+
+	$signature = $signatures[0];
+
+	// 3. Exactly one Reference, and it resolves to the root. xmlseclibs reads
+	// `./SignedInfo[1]/Reference`, takes the identifier from parse_url()'s
+	// fragment, and strips double quotes from it before its XPath lookup
+	// (XMLSecurityDSig::processRefNode()). Require each of those to land on
+	// the root ID unchanged, rather than trusting a look-alike string match.
+	$signed_info = child_elements( $signature, XMLDSIG_NS, 'SignedInfo' );
+	$references  = 1 === count( $signed_info ) ? child_elements( $signed_info[0], XMLDSIG_NS, 'Reference' ) : [];
+
+	if ( 1 !== count( $references ) ) {
+		$failure = 'reference_not_root';
+		return null;
+	}
+
+	$uri = $references[0]->getAttribute( 'URI' );
+
+	if ( '' !== $uri ) {
+		$parsed   = parse_url( $uri ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- must match xmlseclibs, which calls parse_url() itself.
+		$fragment = is_array( $parsed ) && empty( $parsed['path'] ) ? (string) ( $parsed['fragment'] ?? '' ) : null;
+
+		if ( '#' . $root_id !== $uri || $root_id !== $fragment || false !== strpos( $root_id, '"' ) ) {
+			$failure = 'reference_not_root';
+			return null;
+		}
+	}
+
+	// 4. The root ID is unique in the document. One XPath pass.
+	$xpath = new \DOMXPath( $dom );
+
+	foreach ( $xpath->query( '//*[@ID or @Id]' ) ?: [] as $element ) {
+		if ( ! $element->isSameNode( $root ) && ( $root_id === $element->getAttribute( 'ID' ) || $root_id === $element->getAttribute( 'Id' ) ) ) {
+			$failure = 'duplicate_id';
+			return null;
+		}
+	}
+
+	// 5. The cryptographic check, on exactly that signature. Arguments as
+	// php-saml's Response::isValid() builds them (Response.php:405-418).
+	$multi = ! empty( $idp_data['x509certMulti']['signing'] ) ? $idp_data['x509certMulti']['signing'] : null;
+
+	try {
+		// validateSign() returns false, it does not throw, for a well-formed
+		// signature made with the wrong key; it throws for structural
+		// problems. Both are a refusal; only a strict true is acceptance.
+		$valid = \OneLogin\Saml2\Utils::validateSign(
+			$dom,
+			$idp_data['x509cert'] ?? null,
+			$idp_data['certFingerprint'] ?? null,
+			$idp_data['certFingerprintAlgorithm'] ?? 'sha1',
+			$root_xpath,
+			$multi
+		);
+	} catch ( \Throwable $e ) {
+		$valid = false;
+	}
+
+	if ( true !== $valid ) {
+		$failure = 'signature_invalid';
+		return null;
+	}
+
+	return $signature;
+}
+
+/**
+ * The element children of $parent with the given namespace and local name.
+ *
+ * @param \DOMElement $parent
+ * @param string      $namespace
+ * @param string      $local_name
+ * @return \DOMElement[]
+ */
+function child_elements( \DOMElement $parent, $namespace, $local_name ) {
+	$found = [];
+
+	foreach ( $parent->childNodes as $node ) {
+		if ( $node instanceof \DOMElement && $namespace === $node->namespaceURI && $local_name === $node->localName ) {
+			$found[] = $node;
+		}
+	}
+
+	return $found;
+}
+
+/**
+ * Whether a parsed message carries XML encryption anywhere: any element in
+ * the XML Encryption namespaces, or any element named `EncryptedID` in any
+ * namespace. The SOAP logout path refuses these outright, before any
+ * signature or decryption work: php-saml decrypts a LogoutRequest's
+ * EncryptedID with the SP private key (forcing RSA-1.5 key transport), and
+ * no private-key operation belongs on this unauthenticated endpoint.
+ *
+ * @param \DOMDocument $dom
+ * @return bool
+ */
+function has_xml_encryption( \DOMDocument $dom ) {
+	$xpath = new \DOMXPath( $dom );
+	$found = $xpath->query( "//*[namespace-uri()='http://www.w3.org/2001/04/xmlenc#' or namespace-uri()='http://www.w3.org/2009/xmlenc11#' or local-name()='EncryptedID']" );
+
+	return $found && $found->length > 0;
+}
+
+/**
+ * A copy of php-saml settings with `wantMessagesSigned` off, for one
+ * LogoutRequest whose embedded signature verified_root_signature() has
+ * already checked and bound to the root.
+ *
+ * php-saml's strict LogoutRequest::isValid() satisfies `wantMessagesSigned`
+ * only with the HTTP-Redirect binding's detached `$_GET['Signature']`, which
+ * a SOAP message never has, so every genuine SOAP logout was refused while
+ * the flag was on. On this path the root-bound signature is the message
+ * signature. `Settings` has no setter for security data, so the clone's
+ * private `_security` array is changed by reflection; the original object is
+ * untouched (arrays copy on clone). Throws when php-saml no longer has that
+ * property, so the caller refuses rather than silently skipping the check
+ * (SoapLogoutWrappingTest pins this).
+ *
+ * @param \OneLogin\Saml2\Settings $settings
+ * @return \OneLogin\Saml2\Settings
+ * @throws \RuntimeException When the settings can't be copied that way.
+ */
+function settings_with_message_signature_verified( \OneLogin\Saml2\Settings $settings ) {
+	$copy = clone $settings;
+
+	try {
+		$property = new \ReflectionProperty( \OneLogin\Saml2\Settings::class, '_security' );
+	} catch ( \ReflectionException $e ) {
+		throw new \RuntimeException( 'php-saml Settings has no _security property.' );
+	}
+
+	$security = $property->getValue( $copy );
+
+	if ( ! is_array( $security ) || ! array_key_exists( 'wantMessagesSigned', $security ) ) {
+		throw new \RuntimeException( 'php-saml Settings security data has an unexpected shape.' );
+	}
+
+	$security['wantMessagesSigned'] = false;
+	$property->setValue( $copy, $security );
+
+	return $copy;
+}
+
+/**
  * The SOAP SLS decision logic: validate, end sessions, build the reply.
  * No I/O beyond `log_event()` - a plain function of its inputs, returning
  * an [ HTTP status, response body ] tuple, so it can run under PHPUnit.
  *
- * php-saml has no SOAP support and, more importantly,
- * `LogoutRequest::isValid()` / `LogoutResponse::isValid()` only ever check
- * a signature delivered as the HTTP-Redirect binding's detached
- * `?Signature=` query parameter - an embedded `<ds:Signature>`, which is
- * how POST and SOAP-bound messages are signed, is never checked by
- * upstream's validation. Skipping that here would accept a forged,
- * unsigned back-channel logout as readily as a genuine one, so the
- * embedded signature is validated explicitly before anything else runs.
+ * php-saml has no SOAP support, and `LogoutRequest::isValid()` only ever
+ * checks a signature delivered as the HTTP-Redirect binding's detached
+ * `?Signature=` parameter, never an embedded `<ds:Signature>`. So the
+ * embedded signature is checked here, bound to the LogoutRequest root
+ * (verified_root_signature()): an unbound check accepted any IdP-signed
+ * element wrapped into a request the attacker wrote (forced logout of any
+ * user, and a decryption oracle on the SP key through EncryptedID).
+ *
+ * Order: extract the body; parse and refuse unsafe transforms; refuse any
+ * XML encryption (never decrypted here); verify the root-bound signature;
+ * php-saml's own checks; end sessions; reply. Every refusal is the same
+ * SOAP fault (SOAP_LOGOUT_REFUSED); the reason goes to the audit log only.
+ * PHP warnings and libxml errors raised on the way are swallowed and
+ * counted, never printed (with display_errors on, openssl and libxml text
+ * would otherwise describe the input byte by byte).
  *
  * @param \OneLogin\Saml2\Auth $auth
  * @param string                $envelope Raw SOAP request body.
  * @return array{0: int, 1: string}
  */
 function process_soap_logout( $auth, $envelope ) {
+	$warnings        = 0;
+	$previous_libxml = libxml_use_internal_errors( true );
+
+	// Swallow everything non-fatal; count only the warnings and notices
+	// error_reporting() would have shown. Not counted: errors php-saml
+	// already silences with @ (its gzinflate() probe of every message) and
+	// deprecations from vendor code, neither of which says anything about the
+	// input.
+	set_error_handler(
+		static function ( $errno ) use ( &$warnings ) {
+			if ( ( error_reporting() & $errno ) && ( $errno & ( E_WARNING | E_NOTICE | E_USER_WARNING | E_USER_NOTICE ) ) ) {
+				++$warnings;
+			}
+			return true;
+		},
+		E_WARNING | E_NOTICE | E_DEPRECATED | E_USER_WARNING | E_USER_NOTICE | E_USER_DEPRECATED
+	);
+
+	try {
+		return decide_soap_logout( $auth, (string) $envelope, $warnings );
+	} finally {
+		restore_error_handler();
+		libxml_clear_errors();
+		libxml_use_internal_errors( $previous_libxml );
+	}
+}
+
+/**
+ * process_soap_logout()'s body, run inside its warning and libxml scope.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $envelope Raw SOAP request body.
+ * @param int                   $warnings Running count of swallowed PHP warnings.
+ * @return array{0: int, 1: string}
+ */
+function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	$xml = extract_soap_body_xml( $envelope );
 
 	if ( ! $xml ) {
-		return soap_fault_response( 'Client', 'No SAML message found in the SOAP body.' );
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'no_message' ], $warnings );
 	}
 
-	// Before validateSign(): it applies the Reference transforms (the
-	// attacker's, on this unauthenticated endpoint) before checking any
-	// signature. See has_unsafe_signature_transform().
+	// Before any signature work: validateSign() applies the Reference
+	// transforms (the attacker's, on this unauthenticated endpoint) before
+	// checking any signature. See has_unsafe_signature_transform().
 	$dom = new \DOMDocument();
 
-	if ( ! @$dom->loadXML( $xml, LIBXML_NONET ) || has_unsafe_signature_transform( $dom ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- malformed input is refused just below.
-		log_event( 'saml_transform_refused', [ 'binding' => 'soap' ] );
-		return soap_fault_response( 'Client', 'The logout request uses a signature transform this site does not accept.' );
+	if ( ! $dom->loadXML( $xml, LIBXML_NONET ) || has_unsafe_signature_transform( $dom ) ) {
+		return soap_logout_refused( 'saml_transform_refused', [ 'binding' => 'soap' ], $warnings );
+	}
+
+	// Never decrypted on this path, whoever signed it. A presence check, so
+	// nothing here touches the SP private key.
+	if ( has_xml_encryption( $dom ) ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'encrypted_name_id' ], $warnings );
 	}
 
 	$settings = $auth->getSettings();
-	$idp_data = $settings->getIdPData();
 
+	if ( ! verified_root_signature( $dom, '/samlp:LogoutRequest/ds:Signature', $settings->getIdPData(), $failure ) ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'unsigned_or_invalid_soap_signature', 'detail' => (string) $failure ], $warnings );
+	}
+
+	// The root-bound signature verified above is the message signature, so
+	// it satisfies wantMessagesSigned; php-saml would otherwise look for the
+	// redirect binding's detached signature and refuse every SOAP request.
 	try {
-		// validateSign() returns false, it does not throw, for a well-formed
-		// signature made with the wrong key - checking only for a thrown
-		// exception here would accept a request self-signed with ANY
-		// keypair, not just the IdP's configured one. It throws only for
-		// structural problems (no Signature node, tampered content).
-		$signed_by_idp = \OneLogin\Saml2\Utils::validateSign( $xml, $idp_data['x509cert'] ?? null, null, 'sha1', null, $idp_data['x509certMulti']['signing'] ?? null );
+		$request = new \OneLogin\Saml2\LogoutRequest( settings_with_message_signature_verified( $settings ), base64_encode( $xml ) );
+		$valid   = $request->isValid();
+		$error   = $valid ? '' : (string) $request->getError();
 	} catch ( \Throwable $e ) {
-		$signed_by_idp = false;
+		$valid = false;
+		$error = $e->getMessage();
 	}
 
-	if ( ! $signed_by_idp ) {
-		log_event( 'slo_request_rejected', [ 'reason' => 'unsigned_or_invalid_soap_signature' ] );
-		return soap_fault_response( 'Client', 'The logout request signature is missing or invalid.' );
-	}
-
-	$request = new \OneLogin\Saml2\LogoutRequest( $settings, base64_encode( $xml ) );
-
-	if ( ! $request->isValid() ) {
-		log_event( 'slo_rejected', [ 'error' => (string) $request->getError() ] );
-		return soap_fault_response( 'Client', $request->getError() ?: 'Invalid logout request.' );
+	if ( ! $valid ) {
+		return soap_logout_refused( 'slo_rejected', [ 'error' => $error ], $warnings );
 	}
 
 	end_sessions_named_in_request( $request->getXML() );
@@ -1163,9 +1443,28 @@ function process_soap_logout( $auth, $envelope ) {
 		$response_xml = \OneLogin\Saml2\Utils::addSign( $response_xml, $sp_key, $sp_cert );
 	}
 
-	log_event( 'slo_sessions_ended_via_soap', [] );
+	log_event( 'slo_sessions_ended_via_soap', [ 'signature' => 'root_bound' ] );
 
 	return [ 200, soap_envelope( $response_xml ) ];
+}
+
+/**
+ * Log why a SOAP logout was refused and return the uniform fault. The only
+ * way process_soap_logout() refuses, so no other fault text is reachable.
+ *
+ * @param string $event    Audit event.
+ * @param array  $data     Audit fields (never ciphertext, NameIDs, keys, or certificates).
+ * @param int    $warnings Swallowed PHP warnings so far; logged as a count only.
+ * @return array{0: int, 1: string}
+ */
+function soap_logout_refused( $event, array $data, $warnings ) {
+	if ( $warnings > 0 ) {
+		$data['php_warnings'] = (int) $warnings;
+	}
+
+	log_event( $event, $data );
+
+	return soap_fault_response( 'Client', SOAP_LOGOUT_REFUSED );
 }
 
 /**

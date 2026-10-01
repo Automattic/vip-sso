@@ -40,7 +40,7 @@ test( 'a SOAP logout with an XPath transform is refused before it can burn CPU',
 	const res = await request.post( `${ BASE }/sso/sls`, { data: body, headers: { 'Content-Type': 'text/xml' } } );
 
 	expect( res.status() ).toBe( 400 );
-	expect( await res.text() ).toContain( 'signature transform' );
+	expect( await res.text() ).toContain( 'The logout request was refused. It must be a SAML LogoutRequest carrying a valid identity provider signature.' );
 	expect( Date.now() - start, 'refused in well under the 20 s it cost unguarded' ).toBeLessThan( 3000 );
 } );
 

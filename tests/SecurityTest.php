@@ -500,7 +500,7 @@ class SecurityTest extends TestCase {
 		[ $status, $body ] = process_soap_logout( $this->soap_auth( $idp_cert ), self::xpath_soap_logout( 20000 ) );
 
 		$this->assertSame( 400, $status );
-		$this->assertStringContainsString( 'signature transform', $body );
+		$this->assertStringContainsString( 'The logout request was refused. It must be a SAML LogoutRequest carrying a valid identity provider signature.', $body );
 		$this->assertLessThan( 1.0, microtime( true ) - $start, 'refused before the quadratic transform ran' );
 	}
 
