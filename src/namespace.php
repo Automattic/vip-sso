@@ -139,7 +139,7 @@ function bootstrap() {
 	// Every handler wp_die() can pick: an attacker chooses JSON or XML with
 	// an Accept header, and those skip wp_die_handler entirely.
 	foreach ( [ 'wp_die_handler', 'wp_die_json_handler', 'wp_die_jsonp_handler', 'wp_die_xml_handler', 'wp_die_ajax_handler', 'wp_die_xmlrpc_handler' ] as $vip_sso_die_filter ) {
-		add_filter( $vip_sso_die_filter, __NAMESPACE__ . '\\Security\\mask_encrypted_sign_in_errors', 1000 );
+		add_filter( $vip_sso_die_filter, __NAMESPACE__ . '\\Security\\sign_in_die_handler', 1000 );
 	}
 
 	// VIP Support under forced SSO (src/support.php): proxied password

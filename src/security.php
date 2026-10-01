@@ -275,9 +275,15 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
  *   (padding, parse, algorithm), so the response doesn't say how far
  *   decryption got. For the same reason, when the response is encrypted,
  *   upstream's detailed error for a later failure is replaced by the same
- *   message (mask_encrypted_sign_in_errors()).
+ *   message (sign_in_die_handler()).
+ *
+ * First, before any early return: flag the request as a sign-in verify, so
+ * every refusal on it answers 400 rather than core's default 500
+ * (sign_in_die_handler()).
  */
 function screen_sign_in_response() {
+	$GLOBALS['vip_sso_sign_in_verify'] = true;
+
 	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- SAML POST binding; authenticity is the signature, checked downstream.
 	$raw  = isset( $_POST['SAMLResponse'] ) ? (string) wp_unslash( $_POST['SAMLResponse'] ) : '';
 	$auth = saml_auth();
@@ -405,27 +411,59 @@ function refuse_sign_in( $reason ) {
 }
 
 /**
- * `wp_die_handler`: for an encrypted sign-in response, show upstream's
- * failure (php-saml's specific error text) as the same uniform refusal
- * screen_sign_in_response() uses, and log the original. Otherwise the text
- * tells an attacker that decryption succeeded and validation failed later,
- * which is the distinction a ciphertext oracle needs.
+ * The `wp_die_handler` family (all six filters, see bootstrap), during the
+ * sign-in verify action only.
+ *
+ * - Encrypted response: show upstream's failure (php-saml's specific error
+ *   text) as the same uniform refusal screen_sign_in_response() uses, and
+ *   log the original. Otherwise the text tells an attacker that decryption
+ *   succeeded and validation failed later, which is the distinction a
+ *   ciphertext oracle needs.
+ * - Any other verify request: keep the message, and answer 400 when the
+ *   caller set no status. Upstream's action_verify() calls wp_die() with no
+ *   status for a missing, unparseable, or unsigned response, and core
+ *   defaults that to 500, which reads as a server fault to monitoring.
+ *   Every one of those is caused by the request. A status the caller chose
+ *   (403 for a replay or a VIP Support account, 500 from core's fatal error
+ *   handler) is kept.
+ *
+ * Upstream's "Invalid SSO settings" die in endpoint() runs before the
+ * verify action, so it never sees the flag and stays 500.
  *
  * @param callable $handler Core's handler.
  * @return callable
  */
-function mask_encrypted_sign_in_errors( $handler ) {
-	if ( empty( $GLOBALS['vip_sso_encrypted_sign_in'] ) ) {
+function sign_in_die_handler( $handler ) {
+	if ( ! empty( $GLOBALS['vip_sso_encrypted_sign_in'] ) ) {
+		return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
+			$original = $message instanceof \WP_Error ? $message->get_error_message() : (string) $message;
+
+			if ( refused_sign_in_message() !== wp_strip_all_tags( html_entity_decode( $original ) ) ) {
+				log_event( 'sign_in_response_refused', [ 'reason' => 'validation_failed', 'error' => wp_strip_all_tags( $original ) ] );
+				$message = esc_html( refused_sign_in_message() );
+				$args    = array_merge( (array) $args, [ 'response' => 400 ] );
+			}
+
+			call_user_func( $handler, $message, $title, $args );
+		};
+	}
+
+	if ( empty( $GLOBALS['vip_sso_sign_in_verify'] ) ) {
 		return $handler;
 	}
 
 	return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
-		$original = $message instanceof \WP_Error ? $message->get_error_message() : (string) $message;
+		// Core's handlers read $args through wp_parse_args(), which accepts
+		// a query string; read it the same way so "response=403" survives.
+		if ( is_string( $args ) ) {
+			parse_str( $args, $parsed );
+			$args = $parsed;
+		}
 
-		if ( refused_sign_in_message() !== wp_strip_all_tags( html_entity_decode( $original ) ) ) {
-			log_event( 'sign_in_response_refused', [ 'reason' => 'validation_failed', 'error' => wp_strip_all_tags( $original ) ] );
-			$message = esc_html( refused_sign_in_message() );
-			$args    = array_merge( (array) $args, [ 'response' => 400 ] );
+		$args = (array) $args;
+
+		if ( empty( $args['response'] ) ) {
+			$args['response'] = 400;
 		}
 
 		call_user_func( $handler, $message, $title, $args );
