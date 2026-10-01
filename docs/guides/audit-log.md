@@ -118,7 +118,7 @@ The SAML library error names VIP SSO can log, from php-saml's `ValidationError` 
 
 When the refusal came as a WordPress error object, `upstream_code` holds its error code, at most 40 characters, for example `existing_user_login`.
 
-To read the full error text for a sign-in that keeps failing, reproduce it on a site where the response is not encrypted. The sign-in page shows the text there.
+To read the full error text for a sign-in that keeps failing, reproduce it in a local or non-production environment with assertion encryption turned off. The sign-in page shows the text there. Do not turn off encryption in production to read this text: the uniform message is what protects encrypted sign-ins, and the unencrypted sign-in page shows the error text, including the identity provider's status message, to anyone.
 
 ## Other log messages
 
