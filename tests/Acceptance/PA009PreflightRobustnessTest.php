@@ -556,8 +556,22 @@ class PA009PreflightRobustnessTest extends TestCase {
 		return $out;
 	}
 
+	/** crypto_posture results taken out by normalized(), per golden case, in call order. */
+	private array $crypto_posture = [];
+
 	private function normalized( array $report ): array {
 		$report['plugin_version'] = '<VERSION>';
+
+		// PA-vip-sso-010 added crypto_posture after this golden was captured
+		// (Chris's ruling, option a): compare the other checks byte for byte
+		// without it, and assert it on its own in the test below.
+		$index = array_search( 'crypto_posture', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->crypto_posture[] = $report['checks'][ $index ];
+			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
+			array_splice( $report['checks'], $index, 1 );
+		}
+
 		return [
 			'json'  => json_encode( $report, JSON_UNESCAPED_SLASHES ),
 			'table' => json_encode( table_rows( $report ), JSON_UNESCAPED_SLASHES ),
@@ -578,6 +592,13 @@ class PA009PreflightRobustnessTest extends TestCase {
 		foreach ( [ 'healthy', 'custom_base' ] as $case ) {
 			$this->assertSame( $golden[ $case ]['json'], $actual[ $case ]['json'], "{$case}: JSON report byte-identical" );
 			$this->assertSame( $golden[ $case ]['table'], $actual[ $case ]['table'], "{$case}: table rows unchanged" );
+		}
+
+		$this->assertCount( 2, $this->crypto_posture, 'crypto_posture present in both golden cases' );
+		foreach ( $this->crypto_posture as $check ) {
+			$this->assertSame( 'pass', $check['status'] );
+			$this->assertSame( 'Signature and digest algorithms are SHA-256 or stronger.', $check['message'] );
+			$this->assertSame( [ 'signature_algorithm', 'digest_algorithm', 'want_assertions_encrypted', 'want_name_id_encrypted', 'require_aes_gcm', 'reject_unsolicited_responses', 'idp_trust' ], array_keys( $check['detail'] ) );
 		}
 	}
 
