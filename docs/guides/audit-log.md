@@ -40,7 +40,7 @@ Search the Runtime Logs for `vip-sso audit` to find every line.
 | `slo_sessions_ended_via_soap` | `signature`: `root_bound` | A back-channel (SOAP) sign-out request from the identity provider was accepted. `root_bound` means its signature was verified on the `LogoutRequest` element itself. A `slo_sessions_ended` line follows only when the request named a known user. |
 | `dashboard_sync` | `org_id`, `idp`, `users`, `truncated` | A VIP Dashboard sync succeeded. |
 | `dashboard_sync_failed` | `code` | An hourly VIP Dashboard sync failed. Read more about the [error codes](wp-cli.md#errors). |
-| `config_value_ignored` | `name` | A configured value was not understood, so the secure default applies. `name` is the setting, for example `VIP_SAML_WANT_ASSERTIONS_SIGNED`. Written at most once per request per setting. The value is never logged. |
+| `config_value_ignored` | `name` | A configured value was not understood, so the secure default applies. `name` is the setting, for example `VIP_SAML_WANT_ASSERTIONS_SIGNED`, or `VIP_SAML_IDP_METADATA_XML_PATH` when its value is a URL or stream wrapper instead of a local file path. Written at most once per request per setting. The value is never logged. |
 | `assertion_signing_disabled` | `name`: `VIP_SAML_WANT_ASSERTIONS_SIGNED` | An explicit false value for `VIP_SAML_WANT_ASSERTIONS_SIGNED`, from any configuration layer, turned off the requirement that the identity provider sign the assertion. Written at most once per request, on each request that builds the SSO configuration, such as a sign-in or a metadata request. Read more about [signature policy options](certificates.md#signature-policy-options). |
 
 ## Back-channel sign-out refusals
