@@ -47,7 +47,7 @@ In a browser, the `/sso/metadata/` path shows the SP metadata with the certifica
 | Constant | Default | Needs SP certificate and key | Effect |
 |---|---|---|---|
 | `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `true` | No | Require the identity provider to sign the assertion itself. |
-| `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | No | Require the identity provider to sign the whole response message. In this release, back-channel (SOAP) single logout is not compatible with this setting: while it is on, every back-channel sign-out request is refused. |
+| `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | No | Require the identity provider to sign whole messages: sign-in responses, and single logout requests and responses. For a SOAP sign-out request, the signature on the `LogoutRequest` element satisfies it. |
 | `VIP_SAML_SIGN_REQUESTS` | `true` | Yes | Sign sign-in requests, single logout requests, and single logout responses sent to the identity provider. |
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `false` | Yes | Reject assertions that are not encrypted to the SP certificate. |
 | `VIP_SAML_REQUIRE_AES_GCM` | `false` | Yes | Refuse encrypted assertions unless the content is encrypted with AES-GCM. |

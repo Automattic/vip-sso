@@ -559,16 +559,21 @@ class SoapLogoutWrappingTest extends TestCase {
 	 * PA-vip-sso-002 Security PoC b1 (sec/PA-002, d02c700), flipped into a
 	 * regression: settings built by the real harden(), VIP_SAML_WANT_MESSAGES_SIGNED
 	 * on, a validly signed SOAP logout. It was refused with "not signed and the SP
-	 * require it" and the sessions survived. On 0.4.2 harden() applies the flag
-	 * only with an SP keypair, so the keypair is set; PA-002 extends the flag to
-	 * keypair-less sites and this test holds for both.
+	 * require it" and the sessions survived. The PoC ran without an SP keypair,
+	 * which PA-002 made reachable (harden() applies the flag on every site);
+	 * the keypair case is the 0.4.2 shape. Both are covered.
+	 *
+	 * @dataProvider provide_b1_keypair
 	 */
-	public function test_b1_flipped_a_signed_soap_logout_is_accepted_with_want_messages_signed_from_harden(): void {
+	public function test_b1_flipped_a_signed_soap_logout_is_accepted_with_want_messages_signed_from_harden( bool $keypair ): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
-		[ $sp_key, $sp_cert ]   = self::test_keypair();
 		putenv( 'VIP_SAML_WANT_MESSAGES_SIGNED=true' );
-		putenv( 'VIP_SAML_SP_CERT=' . $sp_cert );
-		putenv( 'VIP_SAML_SP_KEY=' . $sp_key );
+
+		if ( $keypair ) {
+			[ $sp_key, $sp_cert ] = self::test_keypair();
+			putenv( 'VIP_SAML_SP_CERT=' . $sp_cert );
+			putenv( 'VIP_SAML_SP_KEY=' . $sp_key );
+		}
 		$_SERVER['HTTP_HOST']   = 'sp.test';
 		$_SERVER['HTTPS']       = 'on';
 		$_SERVER['SERVER_PORT'] = '443';
@@ -596,6 +601,13 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->assertSame( 200, $status, $body );
 		$this->assertStringNotContainsString( 'not signed and the SP require it', $body );
 		$this->assertSame( [], $this->victim_sessions(), 'the IdP logout ended the sessions' );
+	}
+
+	public static function provide_b1_keypair(): array {
+		return [
+			'without an SP keypair (the PoC)' => [ false ],
+			'with an SP keypair'              => [ true ],
+		];
 	}
 
 	/** A request signed by the secondary (rotation) cert in x509certMulti['signing'] is accepted. */
