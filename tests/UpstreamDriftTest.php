@@ -488,7 +488,17 @@ OUT;
 			'wp ack array'          => [ '{"wp_simple_saml_ack": ["0.5.6"]}', '.github/upstream-drift.json: wp_simple_saml_ack has the wrong type' ],
 			'wp ack null'           => [ '{"wp_simple_saml_ack": null}', '.github/upstream-drift.json: wp_simple_saml_ack has the wrong type' ],
 			'top level array'       => [ '["3.8.3"]', '.github/upstream-drift.json: top level has the wrong type' ],
+			'unknown key'           => [ '{"php_saml_acks": ["4.4.0"]}', '.github/upstream-drift.json: unknown key php_saml_acks (expected php_saml_ack, php_saml_platform_ack, wp_simple_saml_ack)' ],
+			'unknown beside known'  => [ '{"php_saml_ack": ["3.8.3"], "wp_simple_saml_ack": "0.6", "wp_simple_saml": "0.6"}', '.github/upstream-drift.json: unknown key wp_simple_saml (expected php_saml_ack, php_saml_platform_ack, wp_simple_saml_ack)' ],
+			'unknown key is data'   => [ '{"x::error::y": []}', '.github/upstream-drift.json: unknown key x: :error: :y (expected php_saml_ack, php_saml_platform_ack, wp_simple_saml_ack)' ],
 		];
+	}
+
+	public function test_the_three_known_ack_keys_are_accepted_together(): void {
+		$this->assertSame(
+			[ 'php_saml' => [], 'php_saml_platform' => [], 'wp_simple_saml' => '0.5.5' ],
+			D\parse_ack( '{"php_saml_ack": [], "php_saml_platform_ack": [], "wp_simple_saml_ack": "0.5.5"}' )
+		);
 	}
 
 	public function test_checked_in_ack_file_acknowledges_nothing(): void {
@@ -786,6 +796,18 @@ OUT;
 		$this->assertSame( [ 'rows' => [], 'warnings' => [], 'errors' => [] ], D\evaluate_platform( '4.3.2', 'v4.3.2', '>=7.3', '8.2.24', [] ) );
 	}
 
+	public function test_odd_lock_constraint_is_an_error_row_not_a_fatal(): void {
+		$calls = [];
+		$lock  = [ 'locked' => '0.5.5', 'constraint' => '^3.8.1 --repository={"type":"path"}' ];
+		$r     = D\check_php_saml( '/tmp/w', $lock, self::NO_ACK, '8.2.24', $this->fake_runner( self::answers( [ '4.3.2', '3.8.2' ] ), $calls ) );
+		$this->assertSame( [ 'unexpected characters in php-saml constraint' ], $r['errors'] );
+		$this->assertSame( [ [ 'xmlseclibs ^4 via php-saml', 'error', 'unexpected characters in php-saml constraint' ] ], $r['rows'] );
+		$this->assertSame( [], $r['warnings'] );
+		foreach ( $calls as $call ) {
+			$this->assertStringNotContainsString( '--repository', implode( ' ', $call['argv'] ), 'the odd constraint never reached Composer' );
+		}
+	}
+
 	public function test_check_fails_when_probe_n_cannot_be_resolved(): void {
 		$calls   = [];
 		$answers = self::answers( [ '4.3.2' ], [ 'require onelogin/php-saml:* --dry-run --no-audit' => [ 2, '', 'Your requirements could not be resolved' ] ] );
@@ -1028,8 +1050,38 @@ OUT;
 			foreach ( [ '##[', '::', '<img', '](', '`', '[link', "\\" ] as $bad ) {
 				$this->assertStringNotContainsString( $bad, $row );
 			}
+			$this->assertStringNotContainsString( 'http://', $row );
 		}
-		$this->assertStringContainsString( '&#124; col &lt;img src=x&gt; &#91;link&#93;(http://127.0.0.1/)', $done['summary'] );
+		$this->assertStringContainsString( '&#124; col &lt;img src=x&gt; &#91;link&#93;(http&#58;//127.0.0.1/)', $done['summary'] );
+	}
+
+	/** @dataProvider autolink_cells */
+	public function test_summary_cells_do_not_autolink( string $in, string $out ): void {
+		$this->assertSame( $out, D\table_cell( $in, true ) );
+	}
+
+	public function autolink_cells(): array {
+		return [
+			'ticket example'    => [
+				'see https://evil.example/x and www.evil.example, HTTPS://b.example, php 4.4.0 on 127.0.0.1',
+				'see https&#58;//evil.example/x and www&#46;evil.example, HTTPS&#58;//b.example, php 4.4.0 on 127.0.0.1',
+			],
+			'http'              => [ 'http://a.example/', 'http&#58;//a.example/' ],
+			'https'             => [ 'https://a.example/', 'https&#58;//a.example/' ],
+			'HTTPS'             => [ 'HTTPS://a.example/', 'HTTPS&#58;//a.example/' ],
+			'ftp'               => [ 'ftp://a.example/', 'ftp&#58;//a.example/' ],
+			'www'               => [ 'www.a.example', 'www&#46;a.example' ],
+			'WWW'               => [ 'WWW.a.example', 'WWW&#46;a.example' ],
+			'mid-word xwww.'    => [ 'xwww.a.example', 'xwww.a.example' ],
+			'host a.www.b'      => [ 'a.www.b', 'a.www.b' ],
+			'version'           => [ '4.4.0', '4.4.0' ],
+			'ip'                => [ '127.0.0.1', '127.0.0.1' ],
+			'constraint colons' => [ 'onelogin/php-saml:^3.8.1', 'onelogin/php-saml:^3.8.1' ],
+		];
+	}
+
+	public function test_terminal_cells_keep_schemes_and_www(): void {
+		$this->assertSame( 'see https://a.example and www.a.example', D\table_cell( 'see https://a.example and www.a.example', false ) );
 	}
 
 	public function test_summary_annotation_copies_are_fenced_and_escaped(): void {
