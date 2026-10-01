@@ -38,7 +38,7 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 | `error` | String | Why the configuration is not valid, or an empty string. When `configured` is `false`, an empty string means nothing is configured, and a message means a configuration could not be built: for example, `Invalid IdP XML metadata` when the IdP metadata is missing or unreadable, or `a wpsimplesaml_config filter returned string, not an array.` when custom filter code returns the wrong type. When `configured` is `true`, it is why the configuration was rejected. |
 | `dashboard` | Object | The state of [VIP Dashboard sync](vip-dashboard-sync.md). |
 
-A user name or password written into a URL setting, before the host, is redacted in `idp_entity_id`, `sp_entity_id`, `acs_url`, and `dashboard.idp_entity_id`, the same way the [`vip-sso/preflight` ability](preflight-ability.md) redacts it. A query string is shown as written, so do not put a token in one.
+`idp_entity_id`, `sp_entity_id`, `acs_url`, and `dashboard.idp_entity_id` follow the same redaction rule as `wp vip-sso preflight`, described under `detail` in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight): a value with an `@` shows only its scheme and `[redacted]`, and a query string or fragment is shown as `?[redacted]` or `#[redacted]`.
 
 The `dashboard` object contains:
 
