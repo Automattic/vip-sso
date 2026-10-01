@@ -398,11 +398,20 @@ class PreflightTest extends TestCase {
 		$this->assertStringEndsWith( ', but the file is not readable, so it is ignored and SSO cannot work.', $check['message'] );
 	}
 
-	public function test_a_missing_metadata_file_is_not_reported_when_env_idp_settings_build_a_config(): void {
+	/**
+	 * PA-vip-sso-010 Expected Output 10 changes this case from pass to warn
+	 * (REV-17 follow-up): SSO works, but the operator believes the file is
+	 * in use.
+	 */
+	public function test_a_missing_metadata_file_warns_when_env_idp_settings_build_a_config(): void {
 		$this->configure_idp_env();
 		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=/srv/does-not-exist/idp.xml' );
 
-		$this->assertSame( 'pass', $this->check( run(), 'config' )['status'], 'the env IdP settings are used; the check only explains a failure' );
+		$check = $this->check( run(), 'config' );
+
+		$this->assertSame( 'warn', $check['status'], 'the env IdP settings are used, and the dead path is reported' );
+		$this->assertSame( 'VIP_SAML_IDP_METADATA_XML_PATH points at /srv/does-not-exist/idp.xml, but no file exists at that path, so it is ignored. SSO works from the other identity provider settings.', $check['message'] );
+		$this->assertSame( '/srv/does-not-exist/idp.xml', $check['detail']['metadata_file'] );
 	}
 
 	public function test_config_keeps_upstreams_reason_for_any_other_error(): void {
@@ -1972,9 +1981,51 @@ class PreflightTest extends TestCase {
 	 * commit.
 	 */
 	public function test_a_healthy_report_is_byte_identical_to_the_one_before_the_refactors(): void {
-		$actual = (string) json_encode( $this->golden_report(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
+		$golden = $this->golden_report();
+
+		// PA-vip-sso-010 added crypto_posture after the fixture was captured
+		// (Chris's ruling, option a): take it out, with the pass it added to
+		// the summary, so the other fourteen checks are still held to the
+		// pre-refactor bytes. It gets its own assertions below.
+		$crypto = $this->take_check( $golden, 'crypto_posture' );
+
+		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 
 		$this->assertSame( (string) file_get_contents( __DIR__ . '/fixtures/preflight/healthy-report-7e05ba2.json' ), $actual );
+
+		$this->assertSame( 'pass', $crypto['check']['status'] );
+		$this->assertSame( 'Signature and digest algorithms are SHA-256 or stronger.', $crypto['check']['message'] );
+		$this->assertSame( [
+			'signature_algorithm'          => 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
+			'digest_algorithm'             => 'http://www.w3.org/2001/04/xmlenc#sha256',
+			'want_assertions_encrypted'    => false,
+			'want_name_id_encrypted'       => false,
+			'require_aes_gcm'              => false,
+			'reject_unsolicited_responses' => false,
+			'idp_trust'                    => 'certificate',
+		], $crypto['check']['detail'] );
+		$this->assertSame( [ 'id' => 'crypto_posture', 'status' => 'pass', 'message' => 'Signature and digest algorithms are SHA-256 or stronger.' ], $crypto['row'] );
+		$this->assertSame( 'signature_policy', $golden['report']['checks'][ $crypto['index'] - 1 ]['id'], 'placed directly after signature_policy' );
+	}
+
+	/**
+	 * Remove one check from a golden_report() result: from the checks, the
+	 * table rows, and the summary count for its status.
+	 *
+	 * @return array { check: array, row: array, index: int }
+	 */
+	private function take_check( array &$golden, string $id ): array {
+		$index = array_search( $id, array_column( $golden['report']['checks'], 'id' ), true );
+		$this->assertIsInt( $index, "{$id} is in the report" );
+
+		$check = $golden['report']['checks'][ $index ];
+		$row   = $golden['table'][ $index ];
+
+		array_splice( $golden['report']['checks'], $index, 1 );
+		array_splice( $golden['table'], $index, 1 );
+		$golden['report']['summary'][ $check['status'] ]--;
+
+		return [ 'check' => $check, 'row' => $row, 'index' => $index ];
 	}
 
 	// --- robustness (PA-vip-sso-009) ----------------------------------
@@ -2520,5 +2571,395 @@ class PreflightTest extends TestCase {
 			$write();
 			$this->assertCount( 1, $GLOBALS['__wp_write_calls'], "spy {$n} records" );
 		}
+	}
+
+	// --- crypto_posture (PA-vip-sso-010, SEC-8) ---------------------------
+
+	private const SHA1_SIGNING = 'http://www.w3.org/2000/09/xmldsig#rsa-sha1';
+	private const SHA1_DIGEST  = 'http://www.w3.org/2000/09/xmldsig#sha1';
+
+	private const SHA1_SIGNING_WARNING     = 'SHA-1 is configured for signing in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
+	private const SHA1_DIGEST_WARNING      = 'SHA-1 is configured for digests in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
+	private const SHA1_FINGERPRINT_WARNING = 'The IdP is trusted by a SHA-1 certificate fingerprint. Configure the IdP signing certificate instead.';
+
+	/** Expected Output 1. */
+	public function test_crypto_posture_passes_on_php_saml_defaults_and_reports_the_posture(): void {
+		$this->configure_idp_env();
+
+		$report = run();
+		$check  = $this->check( $report, 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'Signature and digest algorithms are SHA-256 or stronger.', $check['message'] );
+		$this->assertSame( [
+			'signature_algorithm'          => 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
+			'digest_algorithm'             => 'http://www.w3.org/2001/04/xmlenc#sha256',
+			'want_assertions_encrypted'    => false,
+			'want_name_id_encrypted'       => false,
+			'require_aes_gcm'              => false,
+			'reject_unsolicited_responses' => false,
+			'idp_trust'                    => 'certificate',
+		], $check['detail'] );
+
+		$ids = array_column( $report['checks'], 'id' );
+		$this->assertSame( array_search( 'signature_policy', $ids, true ) + 1, array_search( 'crypto_posture', $ids, true ), 'directly after signature_policy' );
+		$this->assertCount( 15, CHECK_IDS );
+	}
+
+	public static function sha1_settings(): array {
+		return [
+			'RSA-SHA1 signing' => [ [ 'security.signatureAlgorithm' => self::SHA1_SIGNING ], self::SHA1_SIGNING_WARNING ],
+			'DSA-SHA1 signing' => [ [ 'security.signatureAlgorithm' => 'http://www.w3.org/2000/09/xmldsig#dsa-sha1' ], self::SHA1_SIGNING_WARNING ],
+			'SHA-1 digest'     => [ [ 'security.digestAlgorithm' => self::SHA1_DIGEST ], self::SHA1_DIGEST_WARNING ],
+			'both, in order'   => [ [ 'security.digestAlgorithm' => self::SHA1_DIGEST, 'security.signatureAlgorithm' => self::SHA1_SIGNING ], self::SHA1_SIGNING_WARNING . ' ' . self::SHA1_DIGEST_WARNING ],
+		];
+	}
+
+	/**
+	 * Expected Output 2.
+	 *
+	 * @dataProvider sha1_settings
+	 */
+	public function test_crypto_posture_warns_on_sha1_from_a_settings_filter( array $settings, string $message ): void {
+		$this->configure_idp_env();
+		foreach ( $settings as $path => $value ) {
+			$this->set_final_setting( $path, $value );
+		}
+
+		$report = run();
+		$check  = $this->check( $report, 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( $message, $check['message'] );
+		$this->assertTrue( $report['ready'], 'report-only: never fails' );
+	}
+
+	public function test_crypto_posture_compares_the_sha1_uris_exactly(): void {
+		$this->configure_idp_env();
+		$this->set_final_setting( 'security.signatureAlgorithm', 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512' );
+		$this->set_final_setting( 'security.digestAlgorithm', 'http://www.w3.org/2001/04/xmlenc#sha512' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512', $check['detail']['signature_algorithm'] );
+	}
+
+	public static function fingerprint_algorithms(): array {
+		return [
+			'unset (php-saml defaults to sha1)'    => [ null, 'warn', 'sha1' ],
+			'sha1'                                 => [ 'sha1', 'warn', 'sha1' ],
+			'SHA256 (php-saml hashes it as sha1)'  => [ 'SHA256', 'warn', 'SHA256' ],
+			'sha256'                               => [ 'sha256', 'pass', 'sha256' ],
+			'sha512'                               => [ 'sha512', 'pass', 'sha512' ],
+		];
+	}
+
+	/**
+	 * Expected Output 3. php-saml's Utils::calculateX509Fingerprint() uses
+	 * SHA-1 for anything but exactly sha256, sha384, or sha512.
+	 *
+	 * @dataProvider fingerprint_algorithms
+	 */
+	public function test_crypto_posture_warns_on_an_idp_trusted_by_a_sha1_fingerprint( ?string $algorithm, string $status, string $reported ): void {
+		$this->configure_idp_env();
+		$this->set_final_setting( 'idp.x509cert', '' );
+		$this->set_final_setting( 'idp.certFingerprint', 'AF:6C:6F:1B:9D:D2:46:0F:B6:4B:2A:4C:62:23:22:39:60:2F:6C:A3' );
+		if ( null !== $algorithm ) {
+			$this->set_final_setting( 'idp.certFingerprintAlgorithm', $algorithm );
+		}
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( $status, $check['status'] );
+		$this->assertSame( 'fingerprint', $check['detail']['idp_trust'] );
+		$this->assertSame( $reported, $check['detail']['fingerprint_algorithm'] );
+		if ( 'warn' === $status ) {
+			$this->assertSame( self::SHA1_FINGERPRINT_WARNING, $check['message'] );
+		}
+	}
+
+	public function test_crypto_posture_reports_no_fingerprint_algorithm_when_trusted_by_certificate(): void {
+		$this->configure_idp_env();
+		$this->set_final_setting( 'idp.certFingerprint', 'AF:6C:6F:1B' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'], 'php-saml uses the certificate when one is set' );
+		$this->assertSame( 'certificate', $check['detail']['idp_trust'] );
+		$this->assertArrayNotHasKey( 'fingerprint_algorithm', $check['detail'] );
+	}
+
+	/** Expected Output 4: no AES-CBC policy here (PA-vip-sso-004 owns it). */
+	public function test_crypto_posture_reports_encryption_without_judging_aes_cbc(): void {
+		$this->configure_idp_env();
+		$sp = self::long_pair();
+		putenv( 'VIP_SAML_SP_CERT=' . $sp['cert'] );
+		putenv( 'VIP_SAML_SP_KEY=' . $sp['key'] );
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'Signature and digest algorithms are SHA-256 or stronger.', $check['message'] );
+		$this->assertTrue( $check['detail']['want_assertions_encrypted'] );
+		$this->assertFalse( $check['detail']['require_aes_gcm'] );
+		$this->assertStringNotContainsStringIgnoringCase( 'cbc', (string) json_encode( $check ) );
+
+		putenv( 'VIP_SAML_REQUIRE_AES_GCM=true' );
+		$this->assertTrue( $this->check( run(), 'crypto_posture' )['detail']['require_aes_gcm'] );
+	}
+
+	public function test_crypto_posture_reports_reject_unsolicited_responses_and_name_id_encryption(): void {
+		$this->configure_idp_env();
+		$this->set_final_setting( 'security.rejectUnsolicitedResponsesWithInResponseTo', true );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertTrue( $check['detail']['reject_unsolicited_responses'] );
+		$this->assertFalse( $check['detail']['want_name_id_encrypted'] );
+	}
+
+	/** Expected Output 5, and the no-config skip. */
+	public function test_crypto_posture_skips_under_the_kill_switch_and_without_valid_settings(): void {
+		$this->assertSame( 'skip', $this->check( run(), 'crypto_posture' )['status'], 'no config' );
+
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+		$this->assertSame( [ 'id' => 'crypto_posture', 'status' => 'skip', 'message' => 'Kill switch is on.' ], $check );
+	}
+
+	public function test_crypto_posture_runs_through_the_per_check_guard(): void {
+		$this->configure_idp_env();
+		$this->set_final_setting( 'security.signatureAlgorithm', new class() {
+			public function __toString(): string {
+				throw new \RuntimeException( 'secret-in-message' );
+			}
+		} );
+
+		$report = run();
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ), 'every check still reports' );
+		$this->assertStringNotContainsString( 'secret-in-message', (string) json_encode( $report ) );
+	}
+
+	// --- role_map: VIP Dashboard role map (PA-vip-sso-010, REV-7) ----------
+
+	private function dashboard_role_map( array $map ): void {
+		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42 ] );
+		putenv( 'VIP_SAML_DASHBOARD_ROLE_MAP=' . json_encode( $map ) );
+	}
+
+	/** Expected Output 6. */
+	public function test_a_dashboard_role_map_naming_a_missing_role_fails(): void {
+		$this->dashboard_role_map( [ 'org:member' => 'curator' ] );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The role map or default role names roles that do not exist on this site: curator.', $check['message'] );
+		$this->assertSame( [ 'curator' ], $check['detail']['dashboard_missing_roles'] );
+		$this->assertSame( [], $check['detail']['dashboard_privileged'] );
+	}
+
+	public function test_dashboard_missing_roles_join_the_role_map_sentence(): void {
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'staff' => 'ghost' ] ) );
+		$this->dashboard_role_map( [ 'org:member' => 'curator', 'app:write' => 'ghost' ] );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'The role map or default role names roles that do not exist on this site: ghost, curator.', $check['message'] );
+		$this->assertSame( [ 'ghost' ], $check['detail']['missing_roles'], 'the role map and default role only' );
+		$this->assertSame( [ 'curator', 'ghost' ], $check['detail']['dashboard_missing_roles'] );
+	}
+
+	/** Expected Output 7. */
+	public function test_a_dashboard_role_map_granting_administrator_beyond_the_defaults_warns(): void {
+		$this->dashboard_role_map( [ 'org:member' => 'administrator' ] );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'VIP Dashboard roles mapped to an administrator-level role beyond the two defaults: org:member.', $check['message'] );
+		$this->assertSame( [ 'org:member' ], $check['detail']['dashboard_privileged'] );
+	}
+
+	public function test_the_two_default_dashboard_administrator_mappings_never_warn(): void {
+		$this->dashboard_role_map( [] );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( [], $check['detail']['dashboard_missing_roles'] );
+		$this->assertSame( [], $check['detail']['dashboard_privileged'] );
+	}
+
+	/** Expected Output 8, and a default key changed to another admin role. */
+	public function test_superadmin_in_the_dashboard_role_map_counts_as_privileged(): void {
+		$GLOBALS['__wp_roles']['site_owner'] = [ 'manage_options' => true, 'read' => true ];
+		$this->dashboard_role_map( [ 'app:write' => 'superadmin', 'org:admin' => 'superadmin', 'app:admin' => 'site_owner' ] );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 'org:admin', 'app:admin', 'app:write' ], $check['detail']['dashboard_privileged'] );
+		$this->assertSame( [], $check['detail']['dashboard_missing_roles'], 'superadmin is not a missing role' );
+	}
+
+	public function test_dashboard_role_map_values_that_are_not_strings_are_skipped(): void {
+		$this->dashboard_role_map( [ 'org:member' => [ 'administrator' ], 'org:viewer' => '', 'app:read' => 7 ] );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'], 'as wp_roles_for_email() skips them at sign-in' );
+	}
+
+	/** Expected Output 9. */
+	public function test_the_dashboard_role_map_is_not_checked_while_sync_is_off(): void {
+		putenv( 'VIP_SAML_DASHBOARD_ROLE_MAP=' . json_encode( [ 'org:member' => 'curator' ] ) );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( [ 'source', 'groups', 'default_role', 'missing_roles', 'privileged_groups', 'default_privileged' ], array_keys( $check['detail'] ) );
+	}
+
+	// --- config: metadata path (PA-vip-sso-010, REV-17 follow-up, SEC-15) --
+
+	/** The plugin's own metadata filters, at priority 10 as bootstrap() registers them. */
+	private function wire_metadata_filters(): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'WPVIP\\SSO\\Config\\idp_metadata_xml_path', 10 );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+	}
+
+	/** @return array{0: resource, 1: int} */
+	private static function listener(): array {
+		ini_set( 'default_socket_timeout', '2' );
+		$srv  = stream_socket_server( 'tcp://127.0.0.1:0' );
+		$port = (int) substr( (string) strrchr( (string) stream_socket_get_name( $srv, false ), ':' ), 1 );
+
+		return [ $srv, $port ];
+	}
+
+	private static function connected( $srv ): bool {
+		return false !== @stream_socket_accept( $srv, 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	}
+
+	/** Expected Output 10, through the real filter chain. */
+	public function test_a_dead_metadata_path_warns_while_the_idp_settings_build_a_config(): void {
+		$this->wire_metadata_filters();
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=/srv/does-not-exist/idp.xml' );
+
+		$report = run();
+		$check  = $this->check( $report, 'config' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'VIP_SAML_IDP_METADATA_XML_PATH points at /srv/does-not-exist/idp.xml, but no file exists at that path, so it is ignored. SSO works from the other identity provider settings.', $check['message'] );
+		$this->assertSame( '/srv/does-not-exist/idp.xml', $check['detail']['metadata_file'] );
+		$this->assertSame( self::IDP_ENTITY, $check['detail']['idp_entity_id'], 'the usual detail stays' );
+		$this->assertTrue( $report['ready'] );
+	}
+
+	public function test_a_readable_metadata_file_in_use_still_passes(): void {
+		$this->wire_metadata_filters();
+		$this->configure_idp_env();
+		$file = (string) tempnam( sys_get_temp_dir(), 'idp' );
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $file );
+
+		try {
+			$check = $this->check( run(), 'config' );
+		} finally {
+			unlink( $file );
+		}
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertArrayNotHasKey( 'metadata_file', $check['detail'] );
+	}
+
+	/** Expected Output 11: unchanged REV-17 failure. */
+	public function test_a_dead_metadata_path_with_no_other_idp_settings_fails_as_before(): void {
+		$this->upstream_metadata_error();
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=/srv/does-not-exist/idp.xml' );
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The configured IdP metadata file cannot be read: VIP_SAML_IDP_METADATA_XML_PATH points at /srv/does-not-exist/idp.xml, but no file exists at that path, so it is ignored and SSO cannot work.', $check['message'] );
+	}
+
+	/**
+	 * Expected Output 12. The setting carries a user name and password, so
+	 * the whole value prints as [redacted] (PA-vip-sso-009's final
+	 * redaction rule: any @ redacts everything after an http(s) scheme).
+	 */
+	public function test_a_url_metadata_path_warns_without_a_connection_while_the_idp_settings_build_a_config(): void {
+		$this->capture_error_log();
+		[ $srv, $port ] = self::listener();
+		$this->wire_metadata_filters();
+		$this->configure_idp_env();
+		putenv( "VIP_SAML_IDP_METADATA_XML_PATH=ftp://u:secret@127.0.0.1:$port/idp.xml" );
+
+		$report = run();
+		$check  = $this->check( $report, 'config' );
+
+		$this->assertFalse( self::connected( $srv ), 'no connection reached the listener' );
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'VIP_SAML_IDP_METADATA_XML_PATH is [redacted], which is not a local file path, so it is ignored. VIP SSO reads IdP metadata only from a file on the server. SSO works from the other identity provider settings.', $check['message'] );
+		$this->assertSame( '[redacted]', $check['detail']['metadata_file'] );
+		$this->assertStringNotContainsString( 'secret', (string) json_encode( $report ) );
+		$this->assertStringNotContainsString( 'secret', (string) json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) ) );
+	}
+
+	public function test_a_url_metadata_path_without_credentials_is_printed(): void {
+		$this->capture_error_log();
+		[ $srv, $port ] = self::listener();
+		$this->wire_metadata_filters();
+		$this->configure_idp_env();
+		putenv( "VIP_SAML_IDP_METADATA_XML_PATH=FTP://127.0.0.1:$port/idp.xml" );
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertFalse( self::connected( $srv ), 'no connection, upper-case scheme included' );
+		$this->assertSame( "VIP_SAML_IDP_METADATA_XML_PATH is FTP://127.0.0.1:$port/idp.xml, which is not a local file path, so it is ignored. VIP SSO reads IdP metadata only from a file on the server. SSO works from the other identity provider settings.", $check['message'] );
+	}
+
+	/** Expected Output 13. */
+	public function test_a_url_metadata_path_with_no_other_idp_settings_fails_without_a_connection(): void {
+		$this->capture_error_log();
+		[ $srv, $port ] = self::listener();
+		$this->upstream_metadata_error();
+		putenv( "VIP_SAML_IDP_METADATA_XML_PATH=ftp://u:secret@127.0.0.1:$port/idp.xml" );
+
+		$report = run();
+		$check  = $this->check( $report, 'config' );
+
+		$this->assertFalse( self::connected( $srv ), 'no connection reached the listener' );
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'The configured IdP metadata file cannot be used: VIP_SAML_IDP_METADATA_XML_PATH is [redacted], which is not a local file path, so it is ignored and SSO cannot work.', $check['message'] );
+		$this->assertSame( '[redacted]', $check['detail']['metadata_file'] );
+		$this->assertStringNotContainsString( 'secret', (string) json_encode( $report ) );
+	}
+
+	/** A third-party filter's stream path is reported, never stat-ed by preflight. */
+	public function test_a_url_from_the_metadata_path_filter_is_reported_without_a_connection(): void {
+		[ $srv, $port ] = self::listener();
+		$this->upstream_metadata_error();
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', fn() => "ftp://127.0.0.1:$port/idp.xml", 5 );
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertFalse( self::connected( $srv ), 'no connection reached the listener' );
+		$this->assertSame( "The configured IdP metadata file cannot be used: the wpsimplesaml_idp_metadata_xml_path filter returns ftp://127.0.0.1:$port/idp.xml, which is not a local file path, so it is ignored and SSO cannot work.", $check['message'] );
+	}
+
+	public function test_unreadable_metadata_file_marks_local_and_non_local_results(): void {
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=/srv/does-not-exist/idp.xml' );
+		$this->assertSame( [ 'source' => 'VIP_SAML_IDP_METADATA_XML_PATH', 'path' => '/srv/does-not-exist/idp.xml', 'exists' => false, 'local' => true ], \WPVIP\SSO\Preflight\unreadable_metadata_file() );
+
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=phar:///srv/x.phar/idp.xml' );
+		$this->assertSame( [ 'source' => 'VIP_SAML_IDP_METADATA_XML_PATH', 'path' => 'phar:///srv/x.phar/idp.xml', 'exists' => false, 'local' => false ], \WPVIP\SSO\Preflight\unreadable_metadata_file() );
 	}
 }
