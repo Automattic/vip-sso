@@ -33,6 +33,7 @@ use RobRichards\XMLSecLibs\XMLSecurityKey;
 use function WPVIP\SSO\Config\harden;
 use function WPVIP\SSO\Security\is_replayed_logout_request;
 use function WPVIP\SSO\Security\process_soap_logout;
+use function WPVIP\SSO\Security\refuse_unless_verified_bytes_processed;
 use function WPVIP\SSO\Security\settings_with_message_signature_verified;
 use function WPVIP\SSO\Security\soap_envelope;
 use function WPVIP\SSO\Security\verified_root_signature;
@@ -1121,6 +1122,33 @@ XML;
 		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope ) );
 		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
 		$this->assertSame( [ 'replayed' ], array_column( $this->audit_events( 'slo_request_rejected' ), 'reason' ) );
+	}
+
+	/**
+	 * PA-vip-sso-012 REV-4 (Expected Output 4): php-saml must act on exactly the
+	 * verified bytes. Its constructor inflates whatever is a valid raw DEFLATE
+	 * stream, so a LogoutRequest built from gzdeflate() bytes holds a different
+	 * document than those bytes: the check refuses it.
+	 */
+	public function test_php_saml_must_process_exactly_the_verified_bytes(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_victim();
+		$settings = self::strict_settings( $idp_cert );
+		$xml      = self::sign_root( self::logout_request( '_bytes', self::name_id() ), $idp_key, $idp_cert );
+
+		$same = new \OneLogin\Saml2\LogoutRequest( $settings, base64_encode( $xml ) );
+		$this->assertNull( refuse_unless_verified_bytes_processed( $same, $xml, 0 ), 'the genuine path: same bytes' );
+
+		$deflated = gzdeflate( $xml );
+		$inflated = new \OneLogin\Saml2\LogoutRequest( $settings, base64_encode( $deflated ) );
+		$this->assertNotSame( $deflated, $inflated->getXML(), 'php-saml inflated the bytes it was given' );
+
+		$result = refuse_unless_verified_bytes_processed( $inflated, $deflated, 0 );
+		$this->assertIsArray( $result );
+		$this->assertRefused( $result );
+		$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => 'processed_bytes_mismatch' ] ], $this->audit_events( 'slo_request_rejected' ) );
+		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions(), 'no session ended' );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'no replay row' );
 	}
 
 	/** An empty ID is refused as no_request_id, never claimed. */

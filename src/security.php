@@ -1383,12 +1383,13 @@ function settings_with_message_signature_verified( \OneLogin\Saml2\Settings $set
  *
  * Order: extract the body; parse (malformed XML refused); refuse unsafe
  * transforms; refuse any XML encryption (never decrypted here); verify the
- * root-bound signature; php-saml's own checks; refuse a request ID already
- * accepted (is_replayed_logout_request()); end sessions; reply. Every
- * refusal is the same SOAP fault (SOAP_LOGOUT_REFUSED); the reason goes to
- * the audit log only. PHP warnings and libxml errors raised on the way are
- * swallowed and counted, never printed (with display_errors on, openssl and
- * libxml text would otherwise describe the input byte by byte).
+ * root-bound signature; php-saml's own checks, on exactly the verified
+ * bytes; refuse a request ID already accepted (is_replayed_logout_request());
+ * end sessions; reply. Every refusal is the same SOAP fault
+ * (SOAP_LOGOUT_REFUSED); the reason goes to the audit log only. PHP
+ * warnings and libxml errors raised on the way are swallowed and counted,
+ * never printed (with display_errors on, openssl and libxml text would
+ * otherwise describe the input byte by byte).
  *
  * @param \OneLogin\Saml2\Auth $auth
  * @param string                $envelope Raw SOAP request body.
@@ -1492,6 +1493,12 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 		return soap_logout_refused( 'slo_rejected', [ 'error' => $error ], $warnings );
 	}
 
+	$mismatch = refuse_unless_verified_bytes_processed( $request, $xml, $warnings );
+
+	if ( $mismatch ) {
+		return $mismatch;
+	}
+
 	// Each request ID is accepted once. Last, so no refusal burns an ID.
 	$request_id = (string) $request->id;
 
@@ -1519,6 +1526,29 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	log_event( 'slo_sessions_ended_via_soap', [ 'signature' => 'root_bound' ] );
 
 	return [ 200, soap_envelope( $response_xml ) ];
+}
+
+/**
+ * The uniform fault when php-saml holds a document other than the exact
+ * bytes whose signature was verified, or null when they are the same.
+ *
+ * `new LogoutRequest( $settings, base64_encode( $xml ) )` first tries
+ * `@gzinflate()` on the decoded bytes and, if that succeeds, acts on the
+ * inflated document. The verified bytes start with the IdP's own start tag,
+ * so this is not practically reachable, but requiring equality removes the
+ * parse differential outright.
+ *
+ * @param \OneLogin\Saml2\LogoutRequest $request      What php-saml will act on.
+ * @param string                        $verified_xml The bytes the signature was verified on.
+ * @param int                           $warnings     Swallowed PHP warnings so far.
+ * @return array{0: int, 1: string}|null
+ */
+function refuse_unless_verified_bytes_processed( \OneLogin\Saml2\LogoutRequest $request, $verified_xml, $warnings ) {
+	if ( $request->getXML() === $verified_xml ) {
+		return null;
+	}
+
+	return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'processed_bytes_mismatch' ], $warnings );
 }
 
 /**
