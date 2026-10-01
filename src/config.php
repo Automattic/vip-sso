@@ -421,6 +421,21 @@ function observe_final( $config ) {
 }
 
 /**
+ * Filter callback for `wpsimplesaml_config` at PHP_INT_MAX, after
+ * observe_final(): no config while the kill switch is on, even one a filter
+ * after finalize() supplied (QA-050-1). The request-level refusal in
+ * Security\block_sso_request_when_killed() is the primary control; this
+ * keeps every other reader of the config (upstream's instance(), single
+ * logout, the status surfaces) consistent with it.
+ *
+ * @param mixed $config Final config.
+ * @return mixed The config, or [] while the kill switch is on.
+ */
+function enforce_kill_switch( $config ) {
+	return env_bool( 'VIP_SAML_KILL_SWITCH' ) ? [] : $config;
+}
+
+/**
  * Filter callback for `wpsimplesaml_config` at PHP_INT_MIN: opens a build
  * for finalize() to record into and observe_final() to close. Changes
  * nothing.

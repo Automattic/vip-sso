@@ -123,7 +123,7 @@ Practice turning SSO off from outside WordPress before forcing it, so the recove
    Enter `true` at the prompt, and make the change available immediately.
 
 2. Run the preflight. `kill_switch` shows `fail`, every other check shows `skip`, and the command exits with status `1`.
-3. Open the login screen in a private browser window. The **SSO Login** button is gone, and a local account can sign in with its password.
+3. Open the login screen in a private browser window. The **SSO Login** button is gone, and a local account can sign in with its password. Open `/sso/login/`: it answers `Single sign-on is turned off on this site.`
 4. Set `WPVIP_SSO_KILL_SWITCH` to `false`, or remove it, and make the change available immediately.
 5. Run the preflight again and confirm `Success: Ready:`.
 

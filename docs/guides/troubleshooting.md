@@ -70,7 +70,7 @@ The site's rewrite rules do not include the `/sso/` endpoints yet, usually right
 vip @example-app.production -- wp rewrite flush
 ```
 
-If `/sso/metadata/` shows `Invalid SSO settings. Contact your administrator.` instead of a 404 error, the endpoint is routed but SSO is not configured, the configuration is not valid, or the kill switch is on. Run `wp vip-sso status` to find out which.
+If `/sso/metadata/` shows `Invalid SSO settings. Contact your administrator.` instead of a 404 error, the endpoint is routed but SSO is not configured or the configuration is not valid. Run `wp vip-sso status` to find out which. While the [kill switch](kill-switch.md) is on, every `/sso/` path shows `Single sign-on is turned off on this site.` instead.
 
 ## Certificate changes and signature errors
 
@@ -120,7 +120,8 @@ A **Role mapping** row with an empty **IdP group** is skipped without a message.
 | Message or symptom | Cause | Fix |
 |---|---|---|
 | `Error: Could not parse the authentication response, ...` with a destination or audience error | The identity provider's application uses a different ACS URL or SP entity ID than the site. | Compare the identity provider's settings with `acs_url` and `sp_entity_id` from `wp vip-sso status`, or reload the SP metadata into the identity provider. |
-| `Invalid SSO settings. Contact your administrator.` | SSO is not configured, the configuration is not valid, or the kill switch is on. | Run `wp vip-sso status`. |
+| `Invalid SSO settings. Contact your administrator.` | SSO is not configured, or the configuration is not valid. | Run `wp vip-sso status`. |
+| `Single sign-on is turned off on this site.` | The [kill switch](kill-switch.md) is on. Every `/sso/` path answers with status 503 and writes a `kill_switch_blocked` audit line. | Sign in with a password, or turn off the kill switch. |
 | `<host> is not a whitelisted cross-network SSO site.` | A multisite sign-in started on a host that is not in the delegation allowlist. | Add the host. Read more in [VIP SSO on multisite](multisite.md#allow-sign-ins-on-network-sites). |
 | `Could not create a new user.`, or a message that a username or email address is already used | The username or email address of a new SSO user belongs to an existing account. This often happens when a user's email address changed in the identity provider. | Update the existing account's email address to the new one, then ask the user to sign in again. |
 | Users sign in with the wrong role | Group names do not match exactly, the group attribute name is wrong, or role management is off. | Check **Group attribute**, compare group names including capitalization, and confirm role management is on. Read more in [Map identity provider groups to roles](role-mapping.md). |

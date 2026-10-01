@@ -42,8 +42,10 @@ VIP SSO 0.3.0 and earlier did not read VIP Dashboard environment variables. A si
 
 While the kill switch is on:
 
-- The SSO configuration is treated as empty. The `/sso/` endpoints show `Invalid SSO settings. Contact your administrator.`
-- SSO is not forced, the SSO button is hidden, and the WordPress login form is shown.
+- Every SSO request is refused before any SSO configuration is built: starting a sign-in (`/sso/login/`), a sign-in response from the identity provider, including one the identity provider started (`/sso/verify/`), single logout over either binding (`/sso/sls/`), the SP metadata (`/sso/metadata/`), and any other path under `/sso/`. Each answers with status `503` and the text `Single sign-on is turned off on this site.`, and writes a [`kill_switch_blocked`](audit-log.md#audit-events) audit line that names the action.
+- The SSO configuration is empty, even when code on the site supplies its own through a `wpsimplesaml_config` filter that runs after VIP SSO's.
+- SSO is not forced, the SSO button is hidden, and the WordPress login form is shown. A filter that tries to force SSO does not send the login form to the identity provider.
+- Signing out does not send a logout request to the identity provider. The WordPress session still ends.
 - Application passwords and XML-RPC are no longer closed by VIP SSO.
 - VIP Dashboard sync stops, and `wp vip-sso sync` fails with `kill_switch`.
 - The VIP Platform's [two-factor authentication](https://docs.wpvip.com/security-controls/wordpress/enforce-2fa/) enforcement applies to administrators again. Read more in [SSO and two-factor authentication](two-factor.md).

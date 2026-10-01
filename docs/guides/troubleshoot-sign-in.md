@@ -22,11 +22,15 @@ Navigate to the site's `/wp-admin/` path and sign in again. If the message appea
 
 ### Invalid SSO settings. Contact your administrator.
 
-The site's SSO configuration is missing or invalid, or SSO has been turned off on the site. Contact the site administrator.
+The site's SSO configuration is missing or invalid. Contact the site administrator.
 
 ![A WordPress error page with the message: Invalid SSO settings. Contact your administrator.](images/troubleshoot-sign-in-2-invalid-sso-settings.png)
 
-*Example screenshot of the error page shown when the site's SSO configuration is missing, invalid, or turned off.*
+*Example screenshot of the error page shown when the site's SSO configuration is missing or invalid.*
+
+### Single sign-on is turned off on this site.
+
+The site administrator has turned off SSO with the kill switch. Sign in with a WordPress username and password, or wait until SSO is turned back on.
 
 ### Error: Could not parse the authentication response, please forward this error to your administrator: "..."
 

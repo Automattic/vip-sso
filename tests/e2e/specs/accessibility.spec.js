@@ -75,7 +75,7 @@ test.describe( 'axe: no WCAG 2.2 AA violations from plugin UI', () => {
 			'SLS with no message (400)': 'http://localhost:8090/sso/sls/',
 			'SLS unsigned request (400)': 'http://localhost:8090/sso/sls/?SAMLRequest=abc',
 			'SLS unsigned response (400)': 'http://localhost:8090/sso/sls/?SAMLResponse=abc',
-			'upstream invalid SSO settings (500)': 'http://localhost:8093/sso/login/',
+			'kill switch refusal (503)': 'http://localhost:8093/sso/login/',
 			'upstream no SAMLResponse (400)': 'http://localhost:8090/sso/verify/',
 		};
 		for ( const [ label, url ] of Object.entries( pages ) ) {

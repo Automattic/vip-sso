@@ -124,6 +124,25 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\open_build', PHP_INT_MIN );
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\observe_final', PHP_INT_MAX );
 
+	// The kill switch is absolute: every /sso/ action is refused before
+	// upstream's endpoint builds a config (template_redirect 9), and again
+	// first on each action hook. Forced SSO's IdP redirect is unhooked so a
+	// late wpsimplesaml_force filter cannot reach it. Password login stays.
+	add_action( 'parse_request', __NAMESPACE__ . '\\Security\\block_sso_request_when_killed', PHP_INT_MIN );
+	foreach ( Security\KILL_SWITCH_ACTIONS as $vip_sso_action ) {
+		add_action(
+			'wpsimplesaml_action_' . $vip_sso_action,
+			static function () use ( $vip_sso_action ) {
+				Security\block_sso_action_when_killed( $vip_sso_action );
+			},
+			PHP_INT_MIN
+		);
+	}
+	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\block_sso_login_redirect_when_killed', 1 );
+	// Last word on the config: empty while the kill switch is on, whatever a
+	// filter before this one returned.
+	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\enforce_kill_switch', PHP_INT_MAX );
+
 	// Security posture. Priority 20: env wins over UI, UI wins over defaults.
 	add_filter( 'wpsimplesaml_force', __NAMESPACE__ . '\\Security\\force_sso', 20 );
 	add_filter( 'wpsimplesaml_log_in_link', __NAMESPACE__ . '\\Security\\show_login_link', 20 );

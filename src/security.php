@@ -761,6 +761,99 @@ function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) {
 }
 
 /**
+ * The /sso/ actions the kill switch names in its audit line. Anything else
+ * under /sso/ is logged as `other`: the path is request input, and only a
+ * fixed name reaches the log.
+ */
+const KILL_SWITCH_ACTIONS = [ 'login', 'verify', 'sls', 'metadata' ];
+
+/**
+ * The kill switch is absolute (QA-050-1). While it is on, every SSO action
+ * is refused before upstream's endpoint builds a config, so no
+ * `wpsimplesaml_config` filter, however late, can bring SSO back: sign-in
+ * (`/sso/login`), the ACS and IdP-initiated sign-in (`/sso/verify`), single
+ * logout over both bindings (`/sso/sls`), and SP metadata (`/sso/metadata`).
+ * Local password login is untouched; that is the switch's purpose.
+ *
+ * Runs on `parse_request`, the first point the `sso` query var exists for
+ * both `/sso/<action>/` and `?sso=<action>`. Upstream dispatches at
+ * `template_redirect` 9.
+ *
+ * @action parse_request PHP_INT_MIN
+ *
+ * @param \WP|mixed $wp The request.
+ */
+function block_sso_request_when_killed( $wp ) {
+	if ( ! env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		return;
+	}
+
+	$vars = is_object( $wp ) && isset( $wp->query_vars ) && is_array( $wp->query_vars ) ? $wp->query_vars : [];
+
+	if ( ! array_key_exists( 'sso', $vars ) ) {
+		return;
+	}
+
+	$request = is_string( $vars['sso'] ) && '' !== $vars['sso'] ? $vars['sso'] : 'login';
+
+	refuse_sso_while_killed( current( explode( '/', $request ) ) );
+}
+
+/**
+ * The same refusal on each upstream action hook, first in line, for code
+ * that fires `wpsimplesaml_action_<action>` without going through the
+ * endpoint.
+ *
+ * @param string $action Action name, one of KILL_SWITCH_ACTIONS.
+ */
+function block_sso_action_when_killed( $action ) {
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		refuse_sso_while_killed( $action );
+	}
+}
+
+/**
+ * Forced SSO's IdP redirect from the login form. VIP SSO's own
+ * `wpsimplesaml_force` callback already answers false while the kill switch
+ * is on, but a later callback could answer true and send every password
+ * login to the IdP. Upstream's redirect is unhooked for this request, so the
+ * login form signs in with a password whatever a filter says.
+ *
+ * @action wp_authenticate 1 (upstream's redirect runs at 10)
+ */
+function block_sso_login_redirect_when_killed() {
+	if ( ! env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		return;
+	}
+
+	remove_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+
+	if ( apply_filters( 'wpsimplesaml_force', false ) ) {
+		log_event( 'kill_switch_blocked', [ 'action' => 'login_redirect' ] );
+	}
+}
+
+/**
+ * Refuse an SSO action because the kill switch is on: one audit line with
+ * the action name only, then a 503, the status the SLS endpoint already
+ * uses when single sign-on is not available. The same text for every
+ * action, so the response says nothing about the configuration.
+ *
+ * @param string $action Action name.
+ */
+function refuse_sso_while_killed( $action ) {
+	$action = in_array( $action, KILL_SWITCH_ACTIONS, true ) ? $action : 'other';
+
+	log_event( 'kill_switch_blocked', [ 'action' => $action ] );
+
+	if ( function_exists( 'nocache_headers' ) ) {
+		nocache_headers();
+	}
+
+	wp_die( esc_html__( 'Single sign-on is turned off on this site.', 'vip-sso' ), '', [ 'response' => 503 ] );
+}
+
+/**
  * Upstream's php-saml Auth instance for this request, or false when SSO is
  * not configured (kill switch, no config).
  *
@@ -1172,6 +1265,13 @@ function single_logout_at_idp( $user_id = 0 ) {
  */
 function idp_logout_url( $session ) {
 	if ( empty( $session['vip_saml'] ) ) {
+		return null;
+	}
+
+	// No LogoutRequest to an IdP while the kill switch is on, even when a
+	// late filter supplied a config: the WordPress session still ends.
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		log_event( 'kill_switch_blocked', [ 'action' => 'idp_logout' ] );
 		return null;
 	}
 

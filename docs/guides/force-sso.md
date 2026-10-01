@@ -12,6 +12,7 @@
 - Forced SSO applies to the WordPress login screen, application passwords, and XML-RPC. It does not end sessions that are already signed in.
 - Accounts that do not exist in the identity provider cannot sign in while SSO is forced, including local administrator accounts. The only exception is [VIP Support access](#vip-support-access).
 - Application passwords and XML-RPC are closed for every user, including integrations and scripts that use them.
+- The [kill switch](kill-switch.md) overrides forced SSO, including a `wpsimplesaml_force` filter in the site's own code. While it is on, the login form signs in with a password and never sends the user to the identity provider.
 - If the identity provider is unavailable, or its certificate or settings no longer match the site's configuration, nobody can sign in to WP Admin while SSO is forced until SSO is turned off from outside WordPress. Only when the site's own SSO configuration cannot be built at all does the WordPress login form appear instead of the redirect.
 
 ## Enable forced SSO
