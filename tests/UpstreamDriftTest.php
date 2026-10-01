@@ -873,6 +873,7 @@ OUT;
 		'COMPOSER_ROOT_VERSION'         => '9.9.9',
 		'COMPOSER_CACHE_DIR'            => '/cache',
 		'COMPOSER_DISABLE_NETWORK'      => '1',
+		'COMPOSER_CAFILE'               => '/evil-ca.pem',
 	];
 
 	public function test_composer_env_has_a_fresh_home_and_no_steering_variables(): void {
@@ -881,12 +882,15 @@ OUT;
 		foreach ( [ 'COMPOSER', 'COMPOSER_AUTH', 'COMPOSER_IGNORE_PLATFORM_REQS', 'COMPOSER_PREFER_LOWEST', 'COMPOSER_MIRROR_PATH_REPOS', 'COMPOSER_ROOT_VERSION' ] as $name ) {
 			$this->assertArrayNotHasKey( $name, $env, $name . ' must not reach Composer' );
 		}
-		$this->assertSame( '/cache', $env['COMPOSER_CACHE_DIR'] );
-		$this->assertSame( '1', $env['COMPOSER_DISABLE_NETWORK'] );
+		// SEC-6: an inherited cache, offline mode, or CA file never reaches Composer.
+		$this->assertSame( '/tmp/vip-sso-drift-abc/.composer-home/cache', $env['COMPOSER_CACHE_DIR'] );
+		$this->assertArrayNotHasKey( 'COMPOSER_DISABLE_NETWORK', $env );
+		$this->assertArrayNotHasKey( 'COMPOSER_CAFILE', $env );
+		$this->assertSame( [ 'COMPOSER_ALLOW_SUPERUSER', 'COMPOSER_IPRESOLVE', 'COMPOSER_MAX_PARALLEL_HTTP', 'COMPOSER_PROCESS_TIMEOUT' ], D\COMPOSER_ENV_ALLOW );
 		$this->assertSame( '/usr/bin:/bin', $env['PATH'] );
 		$this->assertSame( '1000', $env['COLUMNS'] );
 		$composer_vars = array_filter( array_keys( $env ), static fn( $k ) => str_starts_with( $k, 'COMPOSER' ) );
-		$this->assertSame( [], array_diff( $composer_vars, array_merge( D\COMPOSER_ENV_ALLOW, [ 'COMPOSER_HOME' ] ) ) );
+		$this->assertSame( [], array_diff( $composer_vars, array_merge( D\COMPOSER_ENV_ALLOW, [ 'COMPOSER_HOME', 'COMPOSER_CACHE_DIR' ] ) ) );
 	}
 
 	public function test_every_composer_call_gets_the_isolated_env(): void {

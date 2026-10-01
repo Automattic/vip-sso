@@ -726,15 +726,15 @@ function finish( array $results, bool $has_summary = false ): array {
 
 /**
  * COMPOSER_* variables a probe may inherit. None of them changes which
- * repositories Composer reads or how it resolves; everything else in the
- * COMPOSER_* namespace is dropped (COMPOSER, COMPOSER_HOME, COMPOSER_AUTH,
- * COMPOSER_IGNORE_PLATFORM_REQS, COMPOSER_PREFER_LOWEST, ...).
+ * repositories or metadata Composer reads, how it resolves, or which TLS
+ * roots it trusts; everything else in the COMPOSER_* namespace is dropped
+ * (COMPOSER, COMPOSER_HOME, COMPOSER_AUTH, COMPOSER_IGNORE_PLATFORM_REQS,
+ * COMPOSER_PREFER_LOWEST, COMPOSER_CACHE_DIR, COMPOSER_DISABLE_NETWORK,
+ * COMPOSER_CAFILE, ...). An inherited cache plus a disabled network would
+ * let stale or edited metadata answer the probe.
  */
 const COMPOSER_ENV_ALLOW = [
 	'COMPOSER_ALLOW_SUPERUSER',
-	'COMPOSER_CACHE_DIR',
-	'COMPOSER_CAFILE',
-	'COMPOSER_DISABLE_NETWORK',
 	'COMPOSER_IPRESOLVE',
 	'COMPOSER_MAX_PARALLEL_HTTP',
 	'COMPOSER_PROCESS_TIMEOUT',
@@ -748,9 +748,11 @@ function base_env( array $inherited ): array {
 /**
  * Environment for Composer calls. Only Packagist and the probe manifest may
  * feed the resolver: COMPOSER_HOME is a fresh dir inside the probe project
- * (no global config.json repositories or auth.json), and every COMPOSER_*
- * variable not in COMPOSER_ENV_ALLOW is removed, including COMPOSER, which
- * could otherwise point the probe back at this repo's composer.json.
+ * (no global config.json repositories or auth.json), COMPOSER_CACHE_DIR is a
+ * fresh dir inside that (on macOS and XDG systems Composer's default cache
+ * is outside COMPOSER_HOME), and every COMPOSER_* variable not in
+ * COMPOSER_ENV_ALLOW is removed, including COMPOSER, which could otherwise
+ * point the probe back at this repo's composer.json.
  */
 function composer_env( array $inherited, string $workdir ): array {
 	foreach ( array_keys( $inherited ) as $name ) {
@@ -758,7 +760,13 @@ function composer_env( array $inherited, string $workdir ): array {
 			unset( $inherited[ $name ] );
 		}
 	}
-	return array_merge( base_env( $inherited ), [ 'COMPOSER_HOME' => composer_home( $workdir ) ] );
+	return array_merge(
+		base_env( $inherited ),
+		[
+			'COMPOSER_HOME'      => composer_home( $workdir ),
+			'COMPOSER_CACHE_DIR' => composer_home( $workdir ) . '/cache',
+		]
+	);
 }
 
 function composer_home( string $workdir ): string {
