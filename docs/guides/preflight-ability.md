@@ -12,7 +12,7 @@ VIP SSO registers the **`vip-sso/preflight` ability** with the WordPress Abiliti
 - The ability only reports. It changes no setting, option, or scheduled event. VIP SSO registers no ability that changes SSO settings, turns SSO on or off, or returns secrets.
 - The ability sends no request to the identity provider (IdP) or the VIP Public API. The `dashboard_sync` check reads the stored VIP Dashboard sync snapshot.
 - Code hooked into the SAML settings filters, such as `vip_simple_saml_settings`, still runs as it does at sign-in, the same as for the command.
-- The report is built fresh on every run and is never cached, so it always reflects the current configuration.
+- The report is built fresh on every run and is never cached, so it always reflects the current configuration. Do not cache its result yourself, for example in a `wp_pre_execute_ability` filter: that filter runs before the ability's permission check, so a cached result can reach a user who may not run the ability. The report is administrator data for one site.
 - While SSO is forced, application passwords are turned off, so an external tool cannot authenticate to the REST API with an application password to run the ability. Read more in [Force SSO](force-sso.md).
 
 ## Ability details
@@ -49,6 +49,6 @@ Over REST, pass the input in the query string, for example `?input[expiry_warn_d
 
 The output is the report that `wp vip-sso preflight --format=json` prints: `plugin_version`, `site`, `network_mode`, `ready`, `summary`, and `checks`, with one entry per check in the same order, each with an `id`, a `status` of `pass`, `warn`, `fail`, or `skip`, a `message`, and, for most checks, a `detail` object. The fields, every check, and an example are documented under `wp vip-sso preflight` in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight).
 
-The report holds no secrets. It never includes a certificate or key, a token, or the value of a secret setting, and a user name or password written into a URL setting is redacted, exactly as in the command's output.
+The report holds no secrets. It never includes a certificate or key, a token, or the value of a secret setting, and a user name or password written into a URL setting, before the host, is redacted exactly as in the command's output; the shapes that are and are not recognized are listed under `detail` in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight). A query string in a URL setting is shown as written, so do not put a token in one.
 
 `ready` is `false` when any check fails. A report with `ready: false` is a successful run, not an error: for example, when the kill switch is on, the ability returns a report whose `kill_switch` check fails and whose other checks are skipped. The ability returns an error only when the input is not valid or the user does not have the required capability.

@@ -20,7 +20,7 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 | Name | `vip-sso/status` |
 | Label | SAML SSO status |
 | Category | `vip-sso` (VIP SSO: SAML single sign-on diagnostics.) |
-| Input | None. An empty object. |
+| Input | None. An empty object. A call with no input at all, such as a REST run with no request body, is the same as an empty object. |
 | REST | Available through the Abilities API REST endpoints in the `wp-abilities/v1` namespace. |
 
 ## Output
@@ -35,8 +35,10 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 | `sp_entity_id` | String | The service provider (SP) entity ID. |
 | `acs_url` | String | The assertion consumer service (ACS) URL. |
 | `metadata_url` | String | The site's SP metadata URL. |
-| `error` | String | Why the configuration is not valid, or an empty string. |
+| `error` | String | Why the configuration is not valid, or an empty string. When `configured` is `false`, an empty string means nothing is configured, and a message means a configuration could not be built: for example, `Invalid IdP XML metadata` when the IdP metadata is missing or unreadable, or `a wpsimplesaml_config filter returned string, not an array.` when custom filter code returns the wrong type. When `configured` is `true`, it is why the configuration was rejected. |
 | `dashboard` | Object | The state of [VIP Dashboard sync](vip-dashboard-sync.md). |
+
+A user name or password written into a URL setting, before the host, is shown as `[redacted]@` in `idp_entity_id`, `sp_entity_id`, `acs_url`, and `dashboard.idp_entity_id`, the same way the [`vip-sso/preflight` ability](preflight-ability.md) shows it. A query string is shown as written, so do not put a token in one.
 
 The `dashboard` object contains:
 
