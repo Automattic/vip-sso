@@ -192,6 +192,13 @@ if ( ! function_exists( 'wp_json_encode' ) ) {
 	}
 }
 
+if ( ! function_exists( 'untrailingslashit' ) ) {
+	// Matches core: strips trailing forward slashes and backslashes.
+	function untrailingslashit( $value ) {
+		return rtrim( $value, '/\\' );
+	}
+}
+
 if ( ! function_exists( 'wp_parse_url' ) ) {
 	function wp_parse_url( $url, $component = -1 ) {
 		return parse_url( $url, $component );

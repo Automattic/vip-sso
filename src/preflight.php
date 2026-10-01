@@ -24,6 +24,13 @@
 namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
+use function WPVIP\SSO\Config\sp_home_url;
+use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
+use function WPVIP\SSO\Dashboard\status as dashboard_status;
+use function WPVIP\SSO\Security\name_id_index_complete;
+use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
+use function WPVIP\SSO\Users\effective_role_map;
+use function WPVIP\SSO\Users\fallback_role;
 use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\config_value;
 use function WPVIP\SSO\dashboard_env_var;
@@ -33,6 +40,8 @@ use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\env_var_name;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
+
+use const WPVIP\SSO\VERSION;
 
 /** Days before a certificate's expiry at which it starts to warn. */
 const DEFAULT_EXPIRY_WARN_DAYS = 30;
@@ -145,7 +154,7 @@ function report( array $checks ) {
 	}
 
 	return [
-		'plugin_version' => \WPVIP\SSO\VERSION,
+		'plugin_version' => VERSION,
 		'site'           => home_url(),
 		'network_mode'   => is_network_mode(),
 		'ready'          => 0 === $summary['fail'],
@@ -649,7 +658,7 @@ function check_idp_endpoints( array $config ) {
 function check_sp_endpoints( array $config ) {
 	// Resolve the SP root once: in network mode each sp_home_url() call is a
 	// get_home_url( main site ), which switches to the main site and back.
-	$base     = \WPVIP\SSO\Config\sp_home_url( '/' );
+	$base     = sp_home_url( '/' );
 	$acs      = (string) ( $config['sp']['assertionConsumerService']['url'] ?? '' );
 	$expected = $base . 'sso/verify/';
 	$entity   = trim( (string) ( $config['sp']['entityId'] ?? '' ) );
@@ -667,13 +676,13 @@ function check_sp_endpoints( array $config ) {
 	// /sso/verify/; the route answers both, so the slash is not a mismatch.
 	if ( '' === $acs ) {
 		$fails[] = sprintf( 'The ACS URL is empty; this plugin serves %s.', $expected );
-	} elseif ( untrailingslash( $acs ) !== untrailingslash( $expected ) ) {
+	} elseif ( untrailingslashit( $acs ) !== untrailingslashit( $expected ) ) {
 		// Upstream's SSO Base URL setting moves the ACS URL to another host
 		// on purpose (cross-site SSO); the request still has to reach this
 		// site, which preflight cannot see from here. Upstream validates the
 		// response Destination against that host, so the base decides which
 		// assertions this site accepts: it must be a clean https:// URL.
-		if ( '' !== $custom_base && untrailingslash( $acs ) === untrailingslash( $custom_base ) . '/sso/verify' ) {
+		if ( '' !== $custom_base && untrailingslashit( $acs ) === untrailingslashit( $custom_base ) . '/sso/verify' ) {
 			$parts = wp_parse_url( $custom_base );
 
 			if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
@@ -784,19 +793,11 @@ function custom_sso_base( $sp_root ) {
 	$base = is_network_mode() ? get_site_option( 'sso_sp_base', '' ) : get_option( 'sso_sp_base', '' );
 	$base = is_string( $base ) ? trim( $base ) : '';
 
-	if ( '' === $base || untrailingslash( $base ) === untrailingslash( $sp_root ) ) {
+	if ( '' === $base || untrailingslashit( $base ) === untrailingslashit( $sp_root ) ) {
 		return '';
 	}
 
 	return $base;
-}
-
-/**
- * @param string $url URL.
- * @return string
- */
-function untrailingslash( $url ) {
-	return rtrim( (string) $url, '/' );
 }
 
 /**
@@ -983,9 +984,9 @@ function want_assertions_signed_source( array $config, $effective ) {
  * @return array
  */
 function check_role_map() {
-	$map        = \WPVIP\SSO\Users\effective_role_map();
+	$map        = effective_role_map();
 	$env_map    = ! empty( json_setting( 'VIP_SAML_ROLE_MAP' ) );
-	$dashboard  = \WPVIP\SSO\Dashboard\is_enabled();
+	$dashboard  = dashboard_sync_enabled();
 	$missing    = [];
 	$privileged = [];
 	$fails      = [];
@@ -1018,7 +1019,7 @@ function check_role_map() {
 		}
 	}
 
-	$default            = \WPVIP\SSO\Users\fallback_role( get_option( 'default_role' ) );
+	$default            = fallback_role( get_option( 'default_role' ) );
 	$default_roles      = mapped_roles( $default )['roles'];
 	$default_privileged = grants_admin( $default_roles );
 
@@ -1173,7 +1174,7 @@ function grants_admin( array $roles ) {
  */
 function check_force_sso() {
 	$forced  = (bool) apply_filters( 'wpsimplesaml_force', false );
-	$support = \WPVIP\SSO\Support\is_enabled();
+	$support = vip_support_enabled();
 	$detail  = [
 		'forced' => $forced,
 		'source' => force_source(),
@@ -1217,7 +1218,7 @@ function force_source() {
  * @return array
  */
 function check_vip_support() {
-	$enabled = \WPVIP\SSO\Support\is_enabled();
+	$enabled = vip_support_enabled();
 
 	return check(
 		'vip_support',
@@ -1321,7 +1322,7 @@ function describe_callback( $function ) {
  * @return array
  */
 function check_dashboard_sync() {
-	$status = \WPVIP\SSO\Dashboard\status();
+	$status = dashboard_status();
 
 	if ( ! $status['enabled'] ) {
 		return check( 'dashboard_sync', 'skip', 'VIP Dashboard sync is off.' );
@@ -1363,7 +1364,7 @@ function check_name_id_index( array $config ) {
 		return check( 'name_id_index', 'skip', 'Single logout is not configured.' );
 	}
 
-	if ( ! \WPVIP\SSO\Security\name_id_index_complete() ) {
+	if ( ! name_id_index_complete() ) {
 		return check( 'name_id_index', 'warn', 'The back-channel logout index is still migrating. It finishes in the background, or run wp vip-sso index-name-ids.' );
 	}
 
