@@ -11,6 +11,7 @@ use function WPVIP\SSO\Security\has_unsafe_signature_transform;
 use function WPVIP\SSO\Security\screen_sign_in_response;
 use function WPVIP\SSO\Security\sign_in_die_handler;
 use function WPVIP\SSO\Security\clear_sign_in_flags;
+use function WPVIP\SSO\Security\sign_in_refusal_code;
 use function WPVIP\SSO\Security\refused_sign_in_message;
 use function WPVIP\SSO\Security\is_replayed_assertion;
 use function WPVIP\SSO\Security\reject_replayed_assertion;
@@ -1097,6 +1098,134 @@ class SecurityTest extends TestCase {
 		);
 
 		$this->assertSame( 2, substr_count( $log, '"reason":"upstream_refusal"' ), 'only the two defaulted dies are audited' );
+	}
+
+	/**
+	 * Upstream process_response()'s message for a single php-saml error,
+	 * built the same way (wp-simple-saml/inc/namespace.php).
+	 */
+	private static function upstream_parse_error( $auth ): string {
+		return sprintf(
+			'Error: Could not parse the authentication response, please forward this error to your administrator: "%1$s" ("%2$s")',
+			$auth->getErrors()[0],
+			$auth->getLastErrorReason()
+		);
+	}
+
+	/**
+	 * A real php-saml Auth in strict mode that has just processed an
+	 * encrypted, unsigned response whose Status and Audience were chosen by
+	 * the sender.
+	 *
+	 * @return array{0: \OneLogin\Saml2\Auth, 1: \OneLogin\Saml2\Auth} [ non-success status with StatusMessage, wrong Audience ]
+	 */
+	private static function crafted_refusals( string $marker_sm, string $marker_aud ): array {
+		[ , $idp_cert ]       = self::test_keypair();
+		[ $sp_key, $sp_cert ] = self::test_keypair();
+		$now                  = gmdate( 'Y-m-d\TH:i:s\Z' );
+		$later                = gmdate( 'Y-m-d\TH:i:s\Z', time() + 300 );
+		$assertion            = '<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0" IssueInstant="' . $now . '"><saml:Issuer>https://idp.example.com</saml:Issuer>'
+			. '<saml:Subject><saml:NameID>jane@example.com</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="' . $later . '" Recipient="https://sp.example.com/sso/verify/"/></saml:SubjectConfirmation></saml:Subject>'
+			. '<saml:Conditions NotBefore="' . $now . '" NotOnOrAfter="' . $later . '"><saml:AudienceRestriction><saml:Audience>' . $marker_aud . '</saml:Audience></saml:AudienceRestriction></saml:Conditions>'
+			. '<saml:AuthnStatement AuthnInstant="' . $now . '" SessionIndex="_s"><saml:AuthnContext><saml:AuthnContextClassRef>x</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>';
+		$encrypted            = '<saml:EncryptedAssertion>' . self::encrypt( $assertion, $sp_cert ) . '</saml:EncryptedAssertion>';
+		$response             = static function ( string $status ) use ( $encrypted ) {
+			return base64_encode( '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '" Destination="https://sp.example.com/sso/verify/"><saml:Issuer>https://idp.example.com</saml:Issuer><samlp:Status>' . $status . '</samlp:Status>' . $encrypted . '</samlp:Response>' );
+		};
+		$settings             = [
+			'strict'   => true,
+			'sp'       => [
+				'entityId'                 => 'https://sp.example.com/',
+				'assertionConsumerService' => [ 'url' => 'https://sp.example.com/sso/verify/' ],
+				'x509cert'                 => $sp_cert,
+				'privateKey'               => $sp_key,
+			],
+			'idp'      => [
+				'entityId'            => 'https://idp.example.com',
+				'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
+				'x509cert'            => $idp_cert,
+			],
+			'security' => [ 'wantAssertionsSigned' => true ],
+		];
+		$server               = $_SERVER;
+		$_SERVER              = array_merge( $_SERVER, [ 'HTTP_HOST' => 'sp.example.com', 'HTTPS' => 'on', 'REQUEST_URI' => '/sso/verify/', 'SERVER_PORT' => 443 ] );
+		$done                 = [];
+
+		try {
+			foreach ( [
+				'<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"/><samlp:StatusMessage>' . $marker_sm . '</samlp:StatusMessage>',
+				'<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/>',
+			] as $status ) {
+				$auth                  = new \OneLogin\Saml2\Auth( $settings );
+				$_POST['SAMLResponse'] = $response( $status );
+				$auth->processResponse();
+				$done[] = $auth;
+			}
+		} finally {
+			$_SERVER = $server;
+			unset( $_POST['SAMLResponse'] );
+		}
+
+		return $done;
+	}
+
+	public function test_a_crafted_status_message_or_audience_never_reaches_the_audit_log(): void {
+		$marker_sm  = 'marker-SM-jane.doe@example.com-' . str_repeat( 'x', 5000 );
+		$marker_aud = 'marker-AUD';
+		[ $status_auth, $audience_auth ] = self::crafted_refusals( $marker_sm, $marker_aud );
+		$seen       = [];
+		$handler    = self::recording_die_handler( $seen );
+
+		$cases = [
+			[ $status_auth, 'status_code_is_not_success', 'marker-SM' ],
+			[ $audience_auth, 'wrong_audience', $marker_aud ],
+		];
+
+		foreach ( $cases as [ $auth, $code, $marker ] ) {
+			$message = esc_html( self::upstream_parse_error( $auth ) );
+			$this->assertStringContainsString( $marker, html_entity_decode( $message, ENT_QUOTES ), 'precondition: php-saml quotes the sender\'s value' );
+			$GLOBALS['__saml_instance'] = $auth;
+
+			foreach ( [ 'encrypted' => true, 'unencrypted' => false ] as $path => $encrypted ) {
+				$GLOBALS['vip_sso_sign_in_verify'] = true;
+				if ( $encrypted ) {
+					$GLOBALS['vip_sso_encrypted_sign_in'] = true;
+				}
+
+				$log = self::audit_log_of( static fn() => call_user_func( sign_in_die_handler( $handler ), $message ) );
+				unset( $GLOBALS['vip_sso_encrypted_sign_in'] );
+
+				$reason = $encrypted ? 'validation_failed' : 'upstream_refusal';
+				$this->assertStringContainsString( '"event":"sign_in_response_refused","reason":"' . $reason . '","error":"' . $code . '"', $log, "{$path}: php-saml's code, by name" );
+				$this->assertStringNotContainsString( $marker, $log, "{$path}: the sender's value is not logged" );
+				$this->assertStringNotContainsString( 'example.com', $log, "{$path}: nor anything else from the message" );
+				$this->assertLessThan( 200, strlen( $log ), "{$path}: the line length does not grow with the message" );
+			}
+		}
+	}
+
+	/** @dataProvider provide_refusal_messages */
+	public function test_refusal_codes_come_from_an_allowlist( $message, array $expected ): void {
+		$GLOBALS['__saml_instance'] = false;
+
+		$this->assertSame( $expected, sign_in_refusal_code( $message ) );
+	}
+
+	public static function provide_refusal_messages(): array {
+		return [
+			'no SAMLResponse'        => [ esc_html( 'Invalid request, did not receive a SAMLResponse to parse.' ), [ 'error' => 'no_saml_response' ] ],
+			'not authenticated'      => [ esc_html( "Error: Authentication wasn't completed successfully." ), [ 'error' => 'not_authenticated' ] ],
+			'replay'                 => [ 'This sign-in response has already been used. Start the login again.', [ 'error' => 'assertion_replayed' ] ],
+			'support account'        => [ 'Single sign-on cannot be used to access a VIP Support account.', [ 'error' => 'saml_into_support_refused' ] ],
+			'cross-site host'        => [ esc_html( 'evil.example.com is not a whitelisted cross-network SSO site.' ), [ 'error' => 'cross_site_host_refused' ] ],
+			'fixed text not leading' => [ 'evil did not receive a SAMLResponse to parse.', [ 'error' => 'other' ] ],
+			'parse error, no auth'   => [ 'Error: Could not parse the authentication response, please forward this error to your administrator: "SAML Response could not be processed"', [ 'error' => 'saml_other' ] ],
+			'free text'              => [ 'Database error: user jane@example.com exists', [ 'error' => 'other' ] ],
+			'translated'             => [ 'Requête invalide', [ 'error' => 'other' ] ],
+			'not a string'           => [ [ 'x' ], [ 'error' => 'other' ] ],
+			'WP_Error'               => [ new \WP_Error( 'existing_user_login', 'Sorry, that username already exists!' ), [ 'error' => 'other', 'upstream_code' => 'existing_user_login' ] ],
+			'WP_Error long code'     => [ new \WP_Error( str_repeat( 'a', 500 ) . ' <b>', 'x' ), [ 'error' => 'other', 'upstream_code' => str_repeat( 'a', 40 ) ] ],
+		];
 	}
 
 	public function test_the_verify_flags_are_cleared_after_the_verify_action(): void {

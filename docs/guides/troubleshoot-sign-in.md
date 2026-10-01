@@ -47,7 +47,7 @@ The full message is `Error: Could not parse the authentication response, please 
 
 The identity provider administrator fixes it by turning on assertion signing in the SAML application for the site, for example **Sign assertions** in Keycloak or **Sign SAML assertion** (or **Sign SAML response and assertion**) in Microsoft Entra ID. The site administrator can read more in [Signature policy options](certificates.md#signature-policy-options).
 
-When the identity provider encrypts assertions, this refusal shows the general message "The sign-in response could not be accepted." instead, and the reason is written to the audit log.
+When the identity provider encrypts assertions, this refusal shows the general message "The sign-in response could not be accepted." instead. Either way, the audit log records a `sign_in_response_refused` line with `error` set to `no_signed_assertion`.
 
 ### Error: Authentication wasn't completed successfully.
 

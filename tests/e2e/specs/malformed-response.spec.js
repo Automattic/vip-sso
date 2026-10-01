@@ -110,6 +110,23 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 	} );
 
 	/**
+	 * wp_die() picks its XML handler for an Accept: text/xml request
+	 * (wp_is_xml_request()), which also skips wp_die_handler. The handler
+	 * sends the status header and writes it into <data><status>.
+	 */
+	test( 'an XML request with no SAMLResponse is refused with 400 too', async ( { request } ) => {
+		const response = await request.post( `${ BASE }/sso/verify/`, {
+			form: { RelayState: '' },
+			headers: { accept: 'text/xml' },
+		} );
+		expect( response.status(), 'the XML die handler answers 400 too' ).toBe( 400 );
+		const body = await response.text();
+		expect( body ).toContain( '<status>400</status>' );
+		expect( body ).toContain( 'Invalid request, did not receive a SAMLResponse to parse.' );
+		expect( body, 'must not leak a raw PHP stack trace' ).not.toContain( 'Fatal error' );
+	} );
+
+	/**
 	 * wp_die() picks its JSON handler for an Accept: application/json
 	 * request, which skips wp_die_handler; the plugin filters that one too.
 	 * Same refusal as assertion-signing-default.spec.js (response-only
