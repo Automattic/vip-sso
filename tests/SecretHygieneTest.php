@@ -105,29 +105,112 @@ class SecretHygieneTest extends TestCase {
 	}
 
 	/**
+	 * Every audit-log emitter call in a PHP file, from its name through its
+	 * closing parenthesis, with comments removed: [ line => call text ].
+	 * Tokenized, so a call split over several lines is read whole and a
+	 * parenthesis inside a string is not counted. A function definition is
+	 * not a call and is skipped.
+	 */
+	private static function emitter_calls( string $file ): array {
+		$tokens = array_values(
+			array_filter(
+				token_get_all( (string) file_get_contents( $file ) ),
+				static fn( $t ) => ! ( is_array( $t ) && in_array( $t[0], [ T_COMMENT, T_DOC_COMMENT ], true ) )
+			)
+		);
+		$text   = static fn( $t ) => is_array( $t ) ? $t[1] : $t;
+		$blank  = static fn( $t ) => is_array( $t ) && T_WHITESPACE === $t[0];
+		$calls  = [];
+		$count  = count( $tokens );
+
+		for ( $i = 0; $i < $count; $i++ ) {
+			if ( ! is_array( $tokens[ $i ] ) ) {
+				continue;
+			}
+			$name = substr( (string) strrchr( '\\' . $tokens[ $i ][1], '\\' ), 1 );
+			if ( ! preg_match( '/\b(error_log|log_event|log_once|soap_logout_refused)\s*\(/', $name . '(' ) ) {
+				continue;
+			}
+
+			$prev = $i - 1;
+			while ( $prev >= 0 && $blank( $tokens[ $prev ] ) ) {
+				--$prev;
+			}
+			if ( $prev >= 0 && is_array( $tokens[ $prev ] ) && T_FUNCTION === $tokens[ $prev ][0] ) {
+				continue;
+			}
+
+			$j = $i + 1;
+			while ( $j < $count && $blank( $tokens[ $j ] ) ) {
+				++$j;
+			}
+			if ( $j >= $count || '(' !== $tokens[ $j ] ) {
+				continue;
+			}
+
+			$call  = $name;
+			$depth = 0;
+			for ( ; $j < $count; $j++ ) {
+				$call .= $text( $tokens[ $j ] );
+				if ( '(' === $tokens[ $j ] ) {
+					++$depth;
+				} elseif ( ')' === $tokens[ $j ] && 0 === --$depth ) {
+					break;
+				}
+			}
+			$calls[ $tokens[ $i ][2] ] = $call;
+		}
+
+		return $calls;
+	}
+
+	/**
 	 * Static guard: no audit-log emitter in src/ interpolates a secret. Every
-	 * emitter call starts on one line (error_log(...), log_event(...),
-	 * log_once(...), and the SOAP logout refusal path soap_logout_refused(...));
-	 * assert none of those lines names a secret-bearing variable or the SP
-	 * private key field.
+	 * error_log(), log_event(), log_once(), and soap_logout_refused() call
+	 * (the SOAP logout refusal path) is read in full through its closing
+	 * parenthesis, including calls whose arguments span several lines;
+	 * assert none names a secret-bearing variable or the SP private key field.
 	 */
 	public function test_no_log_emitter_references_a_secret(): void {
-		$needles = [ '$token', 'privateKey', 'sp_key', 'SP_KEY', 'DASHBOARD_TOKEN', '$key ', '$key)', '$pem', '$secret' ];
-		$dir     = dirname( __DIR__ ) . '/src';
+		$needles    = [ '$token', 'privateKey', 'sp_key', 'SP_KEY', 'DASHBOARD_TOKEN', '$key ', '$key)', '$pem', '$secret' ];
+		$dir        = dirname( __DIR__ ) . '/src';
+		$calls      = 0;
+		$multi_line = 0;
 
 		foreach ( glob( $dir . '/*.php' ) as $file ) {
-			foreach ( file( $file ) as $n => $line ) {
-				if ( ! preg_match( '/\b(error_log|log_event|log_once|soap_logout_refused)\s*\(/', $line ) ) {
-					continue;
+			foreach ( self::emitter_calls( $file ) as $line => $call ) {
+				++$calls;
+				if ( false !== strpos( $call, "\n" ) ) {
+					++$multi_line;
 				}
 				foreach ( $needles as $needle ) {
 					$this->assertStringNotContainsString(
 						$needle,
-						$line,
-						sprintf( '%s:%d logs a value that looks like a secret', basename( $file ), $n + 1 )
+						$call,
+						sprintf( '%s:%d logs a value that looks like a secret', basename( $file ), $line )
 					);
 				}
 			}
 		}
+
+		$this->assertGreaterThan( 0, $calls, 'emitter calls were found' );
+		$this->assertGreaterThan( 0, $multi_line, 'multi-line emitter calls are read in full' );
+	}
+
+	/** The scanner reads a call split over lines through its closing parenthesis, and skips definitions. */
+	public function test_the_emitter_scan_reads_multi_line_calls_whole(): void {
+		$file = tempnam( sys_get_temp_dir(), 'vip-sso-hygiene' );
+		file_put_contents(
+			$file,
+			"<?php\nfunction log_event( \$e, \$d ) {}\nlog_event(\n\t'x', // a ( comment\n\t[ 'k' => ')', 'v' => \$value ]\n);\n\\WPVIP\\SSO\\log_once( 'y', [] );\n\$other->error_log ( 'z' );\n"
+		);
+		$calls = self::emitter_calls( $file );
+		unlink( $file );
+
+		$this->assertSame( [ 3, 7, 8 ], array_keys( $calls ) );
+		$this->assertStringContainsString( '$value ]', $calls[3], 'the argument on a later line is scanned' );
+		$this->assertStringEndsWith( ')', $calls[3] );
+		$this->assertStringNotContainsString( 'comment', $calls[3] );
+		$this->assertSame( "log_once( 'y', [] )", $calls[7] );
 	}
 }
