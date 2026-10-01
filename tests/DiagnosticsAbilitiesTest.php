@@ -409,17 +409,26 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$root = dirname( __DIR__ );
 
 		$this->assertStringContainsString( 'Preflight\\redact_userinfo(', (string) file_get_contents( $root . '/src/abilities.php' ) );
-		$this->assertStringContainsString( 'Abilities\\redacted_url(', (string) file_get_contents( $root . '/src/class-cli.php' ) );
+		$this->assertStringContainsString( 'Abilities\\config_url(', (string) file_get_contents( $root . '/src/class-cli.php' ) );
+		$this->assertMatchesRegularExpression( '/function config_url\(.*?return redacted_url\( \$value \);/s', (string) file_get_contents( $root . '/src/abilities.php' ), 'config_url() ends in redacted_url()' );
 
 		foreach ( [ 'src/abilities.php', 'src/class-cli.php' ] as $file ) {
 			$this->assertStringNotContainsString( 'preg_replace', (string) file_get_contents( $root . '/' . $file ), "$file has no redaction pattern of its own" );
 		}
 	}
 
-	public function test_redacted_url_passes_non_strings_and_dash_through(): void {
+	/**
+	 * SEC-F1 changed the non-string case: it used to pass through (an array
+	 * holding a credential URL reached JSON whole). It is now the type only.
+	 */
+	public function test_redacted_url_passes_text_and_dash_through_and_names_other_types(): void {
 		$this->assertSame( '-', \WPVIP\SSO\Abilities\redacted_url( '-' ) );
 		$this->assertSame( '', \WPVIP\SSO\Abilities\redacted_url( '' ) );
-		$this->assertSame( [ 'x' ], \WPVIP\SSO\Abilities\redacted_url( [ 'x' ] ) );
+		$this->assertSame( '', \WPVIP\SSO\Abilities\redacted_url( null ) );
+		$this->assertSame( '42', \WPVIP\SSO\Abilities\redacted_url( 42 ) );
+		$this->assertSame( '(array)', \WPVIP\SSO\Abilities\redacted_url( [ 'https://u:SENTPW@idp.example.gov/' ] ) );
+		$this->assertSame( '(bool)', \WPVIP\SSO\Abilities\redacted_url( true ) );
+		$this->assertSame( '(stdClass)', \WPVIP\SSO\Abilities\redacted_url( new \stdClass() ) );
 		$this->assertSame( 'https://idp.example.gov/sso', \WPVIP\SSO\Abilities\redacted_url( 'https://idp.example.gov/sso' ) );
 		$this->assertSame( \WPVIP\SSO\Preflight\redact_userinfo( 'https://u:p@idp.example.gov/' ), \WPVIP\SSO\Abilities\redacted_url( 'https://u:p@idp.example.gov/' ) );
 	}
@@ -689,5 +698,140 @@ class DiagnosticsAbilitiesTest extends TestCase {
 
 		$this->assertMatchesRegularExpression( "/function register\\(\\) \\{\\s*if \\( ! function_exists\\( 'wp_register_ability' \\) \\)/", $code );
 		$this->assertMatchesRegularExpression( "/function register_category\\(\\) \\{\\s*if \\( ! function_exists\\( 'wp_register_ability_category' \\) \\)/", $code );
+	}
+
+	// --- SEC-F1: a non-string config value never reaches __toString() -------
+
+	/**
+	 * What a vip_simple_saml_settings filter (site code) can put where a
+	 * status URL is read. SENTPW must never print, no case may end the
+	 * command, and no __toString() may run.
+	 */
+	public function non_string_values(): array {
+		return [
+			'Stringable returning a credential URL' => [ 'tostring_cred', '(%s)' ],
+			'__toString() that throws'              => [ 'throws', '(%s)' ],
+			'object without __toString()'           => [ 'no_tostring', '(stdClass)' ],
+			'ArrayObject holding a credential URL'  => [ 'array_object', '(ArrayObject)' ],
+			'array holding a credential URL'        => [ 'array', '(array)' ],
+		];
+	}
+
+	/** @var int __toString() calls made by the SEC-F1 fixtures. */
+	public static $to_string_calls = 0;
+
+	private static function non_string_value( string $mode ) {
+		switch ( $mode ) {
+			case 'tostring_cred':
+				return new class() {
+					public function __toString(): string {
+						DiagnosticsAbilitiesTest::$to_string_calls++;
+						return 'https://admin:SENTPW@idp.example.test/sso';
+					}
+				};
+			case 'throws':
+				return new class() {
+					public function __toString(): string {
+						DiagnosticsAbilitiesTest::$to_string_calls++;
+						throw new \RuntimeException( 'SENTPW /srv/secret/path.php' );
+					}
+				};
+			case 'no_tostring':
+				return new \stdClass();
+			case 'array_object':
+				return new \ArrayObject( [ 'https://admin:SENTPW@idp.example.test/sso' ] );
+			default:
+				return [ 'https://admin:SENTPW@idp.example.test/sso' ];
+		}
+	}
+
+	/** The real chain: a config at 10, finalize() at 20, which runs vip_simple_saml_settings. */
+	private function settings_filter_sets( array $path, $value ): void {
+		$config = self::valid_config();
+		add_filter( 'wpsimplesaml_config', fn() => $config, 10 );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+		add_filter( 'vip_simple_saml_settings', function ( $settings ) use ( $path, $value ) {
+			$node = &$settings;
+			foreach ( $path as $key ) {
+				$node = &$node[ $key ];
+			}
+			$node = $value;
+			return $settings;
+		}, 50 );
+	}
+
+	/**
+	 * @dataProvider non_string_values
+	 */
+	public function test_cli_status_shows_a_non_string_url_as_its_type_only( string $mode, string $shown ): void {
+		self::$to_string_calls = 0;
+		$value                 = self::non_string_value( $mode );
+		$this->settings_filter_sets( [ 'idp', 'singleSignOnService', 'url' ], $value );
+
+		// php-saml's own URL validation inside build_config() may cast the
+		// value (preflight names only the exception class when that throws);
+		// the rows must add no cast of their own.
+		\WPVIP\SSO\Preflight\build_config();
+		$validation            = self::$to_string_calls;
+		self::$to_string_calls = 0;
+
+		$output = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
+		$rows   = array_column( $output[0][2], 'value', 'key' );
+
+		$this->assertSame( sprintf( $shown, get_debug_type( $value ) ), $rows['idp_sso_url'] );
+		$this->assertSame( 'https://idp.example.gov/metadata', $rows['idp_entity_id'], 'the other rows are unaffected' );
+		$this->assertStringNotContainsString( 'SENTPW', (string) json_encode( $output ) );
+		$this->assertStringNotContainsString( 'secret/path', (string) json_encode( $output ) );
+		$this->assertSame( $validation, self::$to_string_calls, 'no __toString() ran outside php-saml validation' );
+		$this->assertNotContains( 'error', array_column( $output, 0 ), 'the command did not end in an error' );
+	}
+
+	/**
+	 * @dataProvider non_string_values
+	 */
+	public function test_the_status_ability_shows_a_non_string_url_as_its_type_only( string $mode, string $shown ): void {
+		self::$to_string_calls = 0;
+		$value                 = self::non_string_value( $mode );
+		$this->settings_filter_sets( [ 'idp', 'entityId' ], $value );
+
+		$status = \WPVIP\SSO\Abilities\status();
+
+		$this->assertSame( sprintf( $shown, get_debug_type( $value ) ), $status['idp_entity_id'] );
+		$this->assertIsString( $status['idp_entity_id'], 'the output schema says string' );
+		$this->assertStringNotContainsString( 'SENTPW', (string) json_encode( $status ) );
+		$this->assertSame( 0, self::$to_string_calls, 'no __toString() ran' );
+	}
+
+	/** An object where an array is expected (`sp`, `idp`) is not a fatal either. */
+	public function test_status_survives_an_object_in_place_of_a_config_section(): void {
+		$this->settings_filter_sets( [ 'idp' ], new \stdClass() );
+		add_filter( 'vip_simple_saml_settings', function ( $settings ) {
+			$settings['sp'] = new \stdClass();
+			return $settings;
+		}, 60 );
+
+		$output = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
+		$rows   = array_column( $output[0][2], 'value', 'key' );
+
+		foreach ( [ 'sp_entity_id', 'acs_url', 'idp_entity_id', 'idp_sso_url' ] as $row ) {
+			$this->assertSame( '-', $rows[ $row ], $row );
+		}
+		$this->assertSame( 'no', $rows['sp_cert_configured'] );
+
+		$status = \WPVIP\SSO\Abilities\status();
+		$this->assertSame( '', $status['idp_entity_id'] );
+		$this->assertSame( '', $status['acs_url'] );
+	}
+
+	public function test_terminal_safe_never_casts_an_object_or_array(): void {
+		self::$to_string_calls = 0;
+
+		$this->assertSame( '(array)', \WPVIP\SSO\Preflight\terminal_safe( [ 'SENTPW' ] ) );
+		$this->assertSame( '(stdClass)', \WPVIP\SSO\Preflight\terminal_safe( new \stdClass() ) );
+		$this->assertStringNotContainsString( 'SENTPW', \WPVIP\SSO\Preflight\terminal_safe( self::non_string_value( 'tostring_cred' ) ) );
+		$this->assertStringStartsWith( '(class@anonymous', \WPVIP\SSO\Preflight\terminal_safe( self::non_string_value( 'throws' ) ) );
+		$this->assertSame( 0, self::$to_string_calls );
+		$this->assertSame( '7', \WPVIP\SSO\Preflight\terminal_safe( 7 ) );
+		$this->assertSame( '', \WPVIP\SSO\Preflight\terminal_safe( null ) );
 	}
 }

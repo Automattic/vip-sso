@@ -267,9 +267,9 @@ function status() {
 		'valid'         => null !== $built['settings'],
 		'forced'        => (bool) apply_filters( 'wpsimplesaml_force', false ),
 		'kill_switch'   => env_bool( 'VIP_SAML_KILL_SWITCH' ),
-		'idp_entity_id' => redacted_url( $config['idp']['entityId'] ?? '' ),
-		'sp_entity_id'  => redacted_url( $config['sp']['entityId'] ?? '' ),
-		'acs_url'       => redacted_url( $config['sp']['assertionConsumerService']['url'] ?? '' ),
+		'idp_entity_id' => config_url( $config, [ 'idp', 'entityId' ], '' ),
+		'sp_entity_id'  => config_url( $config, [ 'sp', 'entityId' ], '' ),
+		'acs_url'       => config_url( $config, [ 'sp', 'assertionConsumerService', 'url' ], '' ),
 		'metadata_url'  => home_url( '/sso/metadata/' ),
 		'error'         => $built['error'],
 		// Snapshot-only, like everything else here: reporting status must not
@@ -282,12 +282,44 @@ function status() {
  * A URL from the SSO config as both status surfaces show it: any
  * user:pass@ part redacted by the function preflight uses, so the status
  * and preflight abilities, behind the same gate, never differ in what
- * credential text they return (SEC-2). A non-string passes through as
- * before.
+ * credential text they return (SEC-2).
+ *
+ * A filter can put any value here. Strings and numbers are redacted as
+ * text; null is ''. Anything else (an array, an object, a bool) is shown as
+ * its type only, such as "(array)" or "(ArrayObject)": an object's
+ * __toString() is never called, because it can return a credential URL or
+ * throw, and an array can hold one (SEC-F1).
  *
  * @param mixed $value Config value.
- * @return mixed
+ * @return string
  */
 function redacted_url( $value ) {
-	return is_string( $value ) ? \WPVIP\SSO\Preflight\redact_userinfo( $value ) : $value;
+	$text = \WPVIP\SSO\Preflight\config_text( $value );
+
+	return null === $text ? '(' . get_debug_type( $value ) . ')' : \WPVIP\SSO\Preflight\redact_userinfo( $text );
+}
+
+/**
+ * The URL at $path in the built config, through redacted_url(), or $default
+ * when the path is missing or null. Walks arrays only: a filter that puts an
+ * object at `sp` or `idp` gets $default, not a "Cannot use object as array"
+ * fatal (SEC-F1).
+ *
+ * @param array  $config  Built config.
+ * @param array  $path    Keys, outermost first.
+ * @param string $default Shown when nothing is set.
+ * @return string
+ */
+function config_url( array $config, array $path, $default ) {
+	$value = $config;
+
+	foreach ( $path as $key ) {
+		if ( ! is_array( $value ) || ! isset( $value[ $key ] ) ) {
+			return $default;
+		}
+
+		$value = $value[ $key ];
+	}
+
+	return redacted_url( $value );
 }

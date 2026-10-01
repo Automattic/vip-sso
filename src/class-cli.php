@@ -42,11 +42,12 @@ class CLI {
 			[ 'key' => 'config_valid', 'value' => $valid ? 'yes' : ( $error ? 'NO: ' . $error : 'no' ) ],
 			[ 'key' => 'force_sso', 'value' => apply_filters( 'wpsimplesaml_force', false ) ? 'yes' : 'no' ],
 			// URLs from settings can carry user:pass@; redacted as in preflight.
-			[ 'key' => 'sp_entity_id', 'value' => Abilities\redacted_url( $config['sp']['entityId'] ?? '-' ) ],
-			[ 'key' => 'acs_url', 'value' => Abilities\redacted_url( $config['sp']['assertionConsumerService']['url'] ?? '-' ) ],
-			[ 'key' => 'idp_entity_id', 'value' => Abilities\redacted_url( $config['idp']['entityId'] ?? '-' ) ],
-			[ 'key' => 'idp_sso_url', 'value' => Abilities\redacted_url( $config['idp']['singleSignOnService']['url'] ?? '-' ) ],
-			[ 'key' => 'sp_cert_configured', 'value' => empty( $config['sp']['x509cert'] ) ? 'no' : 'yes' ],
+			// A non-text value shows its type only, never its __toString().
+			[ 'key' => 'sp_entity_id', 'value' => Abilities\config_url( $config, [ 'sp', 'entityId' ], '-' ) ],
+			[ 'key' => 'acs_url', 'value' => Abilities\config_url( $config, [ 'sp', 'assertionConsumerService', 'url' ], '-' ) ],
+			[ 'key' => 'idp_entity_id', 'value' => Abilities\config_url( $config, [ 'idp', 'entityId' ], '-' ) ],
+			[ 'key' => 'idp_sso_url', 'value' => Abilities\config_url( $config, [ 'idp', 'singleSignOnService', 'url' ], '-' ) ],
+			[ 'key' => 'sp_cert_configured', 'value' => is_array( $config['sp'] ?? null ) && ! empty( $config['sp']['x509cert'] ) ? 'yes' : 'no' ],
 			[ 'key' => 'role_map_entries', 'value' => (string) count( env_json( 'VIP_SAML_ROLE_MAP' ) ) ],
 			[ 'key' => 'metadata_url', 'value' => home_url( '/sso/metadata/' ) ],
 		];

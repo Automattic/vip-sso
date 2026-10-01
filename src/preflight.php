@@ -302,10 +302,18 @@ function table_rows( array $report ) {
  * prints exactly like one without it, and nothing silently disappears from
  * text in a script that uses joiners. JSON output keeps the exact text.
  *
+ * A value that is not a string, number, bool, or null shows as its type
+ * only, such as "(array)": no __toString() is called, so an object cannot
+ * print a credential or end the command with a fatal (SEC-F1).
+ *
  * @param mixed $text Text.
  * @return string
  */
 function terminal_safe( $text ) {
+	if ( ! is_scalar( $text ) && null !== $text ) {
+		return '(' . get_debug_type( $text ) . ')';
+	}
+
 	$text = str_replace( [ "\r\n", "\r", "\n", "\t" ], ' ', (string) $text );
 
 	if ( preg_match( '//u', $text ) ) {
