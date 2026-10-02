@@ -70,7 +70,7 @@ composer run test:e2e
 | `ui-force-redirect` | 8095 | "Force Redirect" chosen in upstream's SSO Status field forces SSO (`wp-login.php` goes to the IdP, a real login completes), and switching back restores the login form |
 | `audit-log` | 8090 + 8092 + 8094 | The `vip-sso audit` lines as they land in the container logs: `user_provisioned` then `login` on a first SSO login, `login` only on the next, `forced_sso: true` on the forced instance, and `superadmin_granted` / `superadmin_revoked` as a network user joins and leaves the super admin group; no SAML attributes in any line |
 
-SOAP logout signature wrapping (a captured IdP-signed assertion wrapped into a forged LogoutRequest, 0.4.3) has no e2e spec. Its attack coverage is unit-level, on the real vendored php-saml and xmlseclibs: `tests/SoapLogoutWrappingTest.php`. `slo-backchannel` is the end-to-end check that a genuine Keycloak SOAP logout, signed on the LogoutRequest root, is still accepted.
+SOAP logout signature wrapping (a captured IdP-signed assertion wrapped into a forged LogoutRequest, fixed in 0.5.0) has no e2e spec. Its attack coverage is unit-level, on the real vendored php-saml and xmlseclibs: `tests/SoapLogoutWrappingTest.php`. `slo-backchannel` is the end-to-end check that a genuine Keycloak SOAP logout, signed on the LogoutRequest root, is still accepted.
 
 Attack specs must post to the exact URL the IdP posted to (captured live), not a hand-written one: php-saml refuses any other `Destination`, so a test posting to `/sso/verify/` with a trailing slash "passes" without exercising the check it claims to. That is how the replay test hid the absence of replay protection until the rejection reason was asserted.
 

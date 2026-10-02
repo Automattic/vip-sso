@@ -1,7 +1,7 @@
 <?php
 /**
  * SOAP back-channel logout: the IdP signature must be bound to the
- * LogoutRequest root (PA-vip-sso-005, 0.4.3).
+ * LogoutRequest root (PA-vip-sso-005, 0.5.0).
  *
  * Root cause (0.2.0 to 0.4.2). process_soap_logout() checked the embedded
  * signature with `Utils::validateSign( $xml, $cert, null, 'sha1', null, ... )`:

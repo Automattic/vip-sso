@@ -90,7 +90,7 @@ The record is now claimed with `add_option()` in the main site's options table. 
 - **Decryption oracle (critical).** With a root-level `saml:EncryptedID`, `isValid()` decrypted attacker-chosen ciphertext with the SP private key (php-saml forces RSA-1.5 key transport there), and its error text came back verbatim in the SOAP faultstring: 200 for well-formed ciphertext, 400 with a decryption error for a corrupted one, plus raw openssl and libxml warnings with `display_errors` on. Needs `VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY`.
 - **Forced logout (high).** The same wrap with a plain `saml:NameID` of the attacker's choice ended every WordPress session of that user. No SP key needed.
 
-**Affected:** 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2 (`process_soap_logout()` landed in `1beeedd`, 2026-09-01). Not affected: the HTTP-Redirect logout (`action_sls_redirect()`, whose detached signature covers the whole message and is verified before php-saml parses it) and the sign-in screen (php-saml's root-bound `RESPONSE_SIGNATURE_XPATH`). **Fixed in:** 0.4.3 (2026-10-01).
+**Affected:** 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2 (`process_soap_logout()` landed in `1beeedd`, 2026-09-01). Not affected: the HTTP-Redirect logout (`action_sls_redirect()`, whose detached signature covers the whole message and is verified before php-saml parses it) and the sign-in screen (php-saml's root-bound `RESPONSE_SIGNATURE_XPATH`). **Fixed in:** 0.5.0. The fix was planned as a patch release and ships in 0.5.0 instead.
 
 **Done, in code:**
 
