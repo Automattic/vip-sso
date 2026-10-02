@@ -55,8 +55,9 @@ class PA002DocsContractTest extends TestCase {
 	public function test_ac7_changelog_unreleased_has_the_upgrade_note_with_the_override(): void {
 		$changelog = self::doc( 'CHANGELOG.md' );
 
-		$this->assertMatchesRegularExpression( '/^## \[?Unreleased\]?/mi', $changelog );
-		preg_match( '/^## \[?Unreleased\]?.*?(?=^## )/msi', $changelog, $m );
+		// The newest section: Unreleased while in development, the version heading once released.
+		$this->assertMatchesRegularExpression( '/^## (\[?Unreleased\]?|\d+\.\d+\.\d+)/m', $changelog );
+		preg_match( '/^## .*?(?=^## |\z)/ms', $changelog, $m );
 		$unreleased = $m[0] ?? '';
 
 		$this->assertStringContainsString( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $unreleased, 'the one-line override is named' );
