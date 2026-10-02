@@ -890,6 +890,46 @@ class PreflightTest extends TestCase {
 			'%40 upper hex, no scheme' => [ 'admin:s3cret%40idp.example.com', '[redacted]' ],
 			'%4a is not an at sign' => [ 'https://idp.example.com/a%4ab', 'https://idp.example.com/a%4ab' ],
 			'fullwidth in the query' => [ "https://idp.example.com/sso?hint=me\u{FF20}example.com", 'https://[redacted]' ],
+			// SEC-F2: encoded forms of @.
+			'%2540 (double-encoded)'  => [ 'https://admin:s3cret%2540idp.example.com/sso', 'https://[redacted]' ],
+			'%252540 (triple-encoded)' => [ 'https://admin:s3cret%252540idp.example.com/sso', 'https://[redacted]' ],
+			'&#64; entity'            => [ 'https://admin:s3cret&#64;idp.example.com/sso', 'https://[redacted]' ],
+			'&#064 no semicolon'      => [ 'https://admin:s3cret&#064idp.example.com/sso', 'https://[redacted]' ],
+			'&#x40; hex entity'       => [ 'https://admin:s3cret&#x40;idp.example.com/sso', 'https://[redacted]' ],
+			'&#X0040; upper hex'      => [ 'https://admin:s3cret&#X0040;idp.example.com/sso', 'https://[redacted]' ],
+			'%u0040'                  => [ 'https://admin:s3cret%u0040idp.example.com/sso', 'https://[redacted]' ],
+			'%U0040 upper'            => [ 'https://admin:s3cret%U0040idp.example.com/sso', 'https://[redacted]' ],
+			// Not an at sign: left alone apart from the usual query redaction.
+			'%2541 is not an at sign' => [ 'https://idp.example.com/a%2541b', 'https://idp.example.com/a%2541b' ],
+			// The # still starts a fragment, so only the fragment rule applies.
+			'&#640; is not an at sign' => [ 'https://idp.example.com/a&#640;b', 'https://idp.example.com/a&#[redacted]' ],
+			'&#x401; is not an at sign' => [ 'https://idp.example.com/a&#x401;b', 'https://idp.example.com/a&#[redacted]' ],
+			'%u00401 is not an at sign' => [ 'https://idp.example.com/a%u00401b', 'https://idp.example.com/a%u00401b' ],
+		];
+	}
+
+	/**
+	 * SEC-F2 end to end: a custom SSO Base URL with an encoded @ fails
+	 * sp_endpoints without printing the password or a guessed host.
+	 *
+	 * @dataProvider provide_encoded_at_bases
+	 */
+	public function test_an_encoded_at_sign_in_the_sso_base_prints_no_secret( string $base ): void {
+		$this->use_custom_sso_base( $base );
+
+		$report = run();
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertStringNotContainsString( 'PWSENT', $out, $base );
+		$this->assertStringNotContainsString( 'USERSENT', $out, $base );
+		$this->assertStringContainsString( 'https://[redacted]', $out, $base );
+	}
+
+	public static function provide_encoded_at_bases(): array {
+		return [
+			'%2540'  => [ 'https://USERSENT:PWSENT%2540sso.example.test/' ],
+			'&#64;'  => [ 'https://USERSENT:PWSENT&#64;sso.example.test/' ],
+			'%u0040' => [ 'https://USERSENT:PWSENT%u0040sso.example.test/' ],
 		];
 	}
 

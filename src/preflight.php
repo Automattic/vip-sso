@@ -1083,6 +1083,11 @@ function redact_userinfo( $url ) {
  * there, so it is redacted the same way (009-R2-2). Byte comparison, so
  * invalid UTF-8 cannot hide one.
  *
+ * Also the encoded forms of @ (SEC-F2): percent-encoded any number of
+ * times (%2540, %252540), an HTML character reference with or without
+ * leading zeros or the closing semicolon (&#64;, &#064, &#x40;, &#X0040;),
+ * and the non-standard %u0040.
+ *
  * @param string $value Setting value.
  * @return bool
  */
@@ -1092,7 +1097,8 @@ function has_at_sign( $value ) {
 	return false !== strpos( $value, '@' )
 		|| false !== stripos( $value, '%40' )
 		|| false !== strpos( $value, "\u{FF20}" )
-		|| false !== strpos( $value, "\u{FE6B}" );
+		|| false !== strpos( $value, "\u{FE6B}" )
+		|| 1 === preg_match( '/%(?:25)+40|%u0*40(?![0-9a-f])|&#0*64(?![0-9])|&#x0*40(?![0-9a-f])/i', $value );
 }
 
 /**
