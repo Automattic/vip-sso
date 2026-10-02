@@ -3207,9 +3207,25 @@ class PreflightTest extends TestCase {
 
 	public static function provide_user_management_caps(): array {
 		return [
-			'promote_users' => [ 'promote_users' ],
-			'edit_users'    => [ 'edit_users' ],
+			'promote_users'          => [ 'promote_users' ],
+			'edit_users'             => [ 'edit_users' ],
+			// F-8: the network capabilities in ADMIN_LEVEL_CAPS.
+			'manage_network'         => [ 'manage_network' ],
+			'manage_network_users'   => [ 'manage_network_users' ],
+			'manage_network_options' => [ 'manage_network_options' ],
 		];
+	}
+
+	/** F-8: the warning says network capabilities count, as the docs do. */
+	public function test_the_administrator_level_warning_names_network_capabilities(): void {
+		$GLOBALS['__wp_roles']['network_operator'] = [ 'manage_network' => true, 'read' => true ];
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'net-ops' => 'network_operator' ] ) );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'a network management capability', $check['message'] );
+		$this->assertStringContainsString( 'net-ops', $check['message'] );
 	}
 
 	public function test_an_editor_is_not_administrator_level(): void {

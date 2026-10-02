@@ -178,7 +178,7 @@ Example output, formatted here across several lines:
       "detail": { "want_assertions_signed": true, "want_messages_signed": false, "source": "default", "strict": true, "debug": false } },
     { "id": "crypto_posture", "status": "pass", "message": "Signature and digest algorithms are SHA-256 or stronger.",
       "detail": { "signature_algorithm": "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256", "digest_algorithm": "http://www.w3.org/2001/04/xmlenc#sha256", "want_assertions_encrypted": false, "want_name_id_encrypted": false, "require_aes_gcm": false, "reject_unsolicited_responses": false, "idp_trust": "certificate" } },
-    { "id": "role_map", "status": "warn", "message": "Groups mapped to an administrator-level role (manage_options, edit_users, promote_users, or Super Admin): CMS-Admins.",
+    { "id": "role_map", "status": "warn", "message": "Groups mapped to an administrator-level role (manage_options, edit_users, promote_users, a network management capability, or Super Admin): CMS-Admins.",
       "detail": { "source": "VIP_SAML_ROLE_MAP", "groups": 2, "default_role": "subscriber", "missing_roles": [], "privileged_groups": [ "CMS-Admins" ], "default_privileged": false } },
     { "id": "force_sso", "status": "pass", "message": "SSO is not forced; the WordPress login form is still available.",
       "detail": { "forced": false, "source": "settings screen" } },

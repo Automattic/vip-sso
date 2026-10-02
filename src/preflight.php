@@ -1467,7 +1467,7 @@ function check_role_map() {
 	}
 
 	if ( $privileged ) {
-		$warns[] = sprintf( 'Groups mapped to an administrator-level role (manage_options, edit_users, promote_users, or Super Admin): %s.', implode( ', ', $privileged ) );
+		$warns[] = sprintf( 'Groups mapped to an administrator-level role (manage_options, edit_users, promote_users, a network management capability, or Super Admin): %s.', implode( ', ', $privileged ) );
 	}
 
 	if ( ! empty( $dashboard_roles['privileged'] ) ) {
