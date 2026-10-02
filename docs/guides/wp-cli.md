@@ -30,8 +30,8 @@ A table of `key` and `value` rows:
 | Key | Value |
 |---|---|
 | `kill_switch` | `ON (SSO disabled)` or `off`. |
-| `config_present` | `yes` when an SSO configuration was built, otherwise `no`. |
-| `config_valid` | `yes`, `no`, or `NO: ` followed by the reason the configuration is not valid. With `config_present` set to `no`, a plain `no` means nothing is configured, and a reason means a configuration could not be built: for example, `Invalid IdP XML metadata` when the IdP metadata is missing or unreadable, or `a wpsimplesaml_config filter returned string, not an array.` when custom filter code returns the wrong type. With `config_present` set to `yes`, the reason is why the configuration was rejected. |
+| `config_present` | `yes` when an SSO configuration was built, otherwise `no`. Always `no` while the kill switch is on. |
+| `config_valid` | `yes`, `no`, or `NO: ` followed by the reason the configuration is not valid. With `config_present` set to `no`, a plain `no` means nothing is configured, and a reason means a configuration could not be built: for example, `Invalid IdP XML metadata` when the IdP metadata is missing or unreadable, or `a wpsimplesaml_config filter returned string, not an array.` when custom filter code returns the wrong type. With `config_present` set to `yes`, the reason is why the configuration was rejected. Always `no` while the kill switch is on. |
 | `force_sso` | `yes` when SSO is forced, otherwise `no`. |
 | `sp_entity_id` | The service provider (SP) entity ID, or `-`. |
 | `acs_url` | The assertion consumer service (ACS) URL, or `-`. |

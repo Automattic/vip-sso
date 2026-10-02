@@ -139,8 +139,9 @@ function bootstrap() {
 		);
 	}
 	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\block_sso_login_redirect_when_killed', 1 );
-	// Last word on the config: empty while the kill switch is on, whatever a
-	// filter before this one returned.
+	// Empty config while the kill switch is on, whatever a filter at a lower
+	// priority returned. Best effort: a PHP_INT_MAX filter added later runs
+	// after it. The refusals above are the control (SEC-P1).
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\enforce_kill_switch', PHP_INT_MAX );
 
 	// Security posture. Priority 20: env wins over UI, UI wins over defaults.

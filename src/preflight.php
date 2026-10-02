@@ -450,6 +450,12 @@ function not_text( $field ) {
  * an array, or ''. An empty non-array (false, null) is no config, with no
  * error.
  *
+ * While the kill switch is on there is no config, without running the
+ * filter chain: Config\enforce_kill_switch() cannot overrule a filter at
+ * PHP_INT_MAX added after it, and the status surfaces must not report a
+ * config that every SSO request refuses (SEC-P1). The kill_switch row or
+ * field says why.
+ *
  * @return array { config: array, error: string, error_code: string, upstream_error: bool, settings: \OneLogin\Saml2\Settings|null }
  */
 function build_config() {
@@ -457,6 +463,16 @@ function build_config() {
 	$error_code     = '';
 	$upstream_error = false;
 	$settings       = null;
+
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		return [
+			'config'         => [],
+			'error'          => $error,
+			'error_code'     => $error_code,
+			'upstream_error' => $upstream_error,
+			'settings'       => $settings,
+		];
+	}
 
 	try {
 		$config = apply_filters( 'wpsimplesaml_config', [] );

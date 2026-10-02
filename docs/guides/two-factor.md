@@ -25,7 +25,7 @@ The platform exempts a site from two-factor enforcement when it detects a workin
 
 The SSO flag is stored in the WordPress session when the user signs in, so it lasts for the life of that session and a password sign-in cannot claim it.
 
-While the [kill switch](kill-switch.md) is on, the site has no SSO configuration, and the platform enforces two-factor authentication on every session.
+While the [kill switch](kill-switch.md) is on, VIP SSO answers that no session is exempt, so the platform enforces two-factor authentication on every session. That includes an SSO session that started before the kill switch was turned on, and a site that restores the site-wide exemption as described below. The session is not signed out: an administrator without a second factor is restricted until the kill switch is off or a second factor is set up.
 
 ## What users experience
 
@@ -35,7 +35,7 @@ While the [kill switch](kill-switch.md) is on, the site has no SSO configuration
 
 ## Restore the site-wide exemption
 
-A site that needs the platform's original behavior, which exempts every session once SSO is configured, can return `true` from `wpcom_vip_use_custom_sso` at a priority lower than `10`. VIP SSO keeps a value that an earlier callback already set.
+A site that needs the platform's original behavior, which exempts every session once SSO is configured, can return `true` from `wpcom_vip_use_custom_sso` at a priority lower than `10`. VIP SSO keeps a value that an earlier callback already set, except while the kill switch is on, when it answers that no session is exempt.
 
 client-mu-plugins/example-file.php
 

@@ -5,7 +5,9 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SSO\Security\block_sso_action_when_killed;
 use function WPVIP\SSO\Security\block_sso_login_redirect_when_killed;
 use function WPVIP\SSO\Security\block_sso_request_when_killed;
+use function WPVIP\SSO\Security\custom_sso_for_platform_2fa;
 use function WPVIP\SSO\Security\idp_logout_url;
+use function WPVIP\SSO\Security\saml_auth;
 
 require_once __DIR__ . '/shims/upstream-instance.php';
 
@@ -17,6 +19,12 @@ require_once __DIR__ . '/shims/upstream-instance.php';
  * value a later filter supplies. Each refusal is a 503 with one fixed text
  * and one `kill_switch_blocked` audit line naming the action only. Password
  * login is untouched.
+ *
+ * SEC-P1: Config\enforce_kill_switch() empties the config only for filters
+ * at a lower priority. A filter at PHP_INT_MAX added after VIP SSO runs
+ * after it and keeps its config; the request-level refusal is the control,
+ * and VIP SSO's own readers (saml_auth(), build_config(), the 2FA answer)
+ * check the switch directly. The tests below pin both halves.
  *
  * The e2e case on the kill-switch instance (8093) reproduces the late-filter
  * sign-in QA observed over HTTP: tests/e2e/specs/kill-switch.spec.js.
@@ -167,7 +175,7 @@ class KillSwitchTest extends TestCase {
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\block_sso_request_when_killed' ], $registered['parse_request'][ PHP_INT_MIN ] ?? null );
 		$this->assertSame( PHP_INT_MIN, min( array_keys( $registered['parse_request'] ) ), 'nothing runs before it' );
 		$this->assertContains( 'WPVIP\\SSO\\Security\\block_sso_login_redirect_when_killed', $registered['wp_authenticate'][1] ?? [] );
-		$this->assertSame( 'WPVIP\\SSO\\Config\\enforce_kill_switch', end( $registered['wpsimplesaml_config'][ PHP_INT_MAX ] ), 'last word on the config' );
+		$this->assertSame( 'WPVIP\\SSO\\Config\\enforce_kill_switch', end( $registered['wpsimplesaml_config'][ PHP_INT_MAX ] ), 'last of VIP SSO\'s own config callbacks' );
 
 		foreach ( [ 'login', 'verify', 'sls', 'metadata' ] as $action ) {
 			$hook = $registered[ 'wpsimplesaml_action_' . $action ] ?? [];
@@ -197,6 +205,62 @@ class KillSwitchTest extends TestCase {
 		// kill switch off, which is what QA's probe signed in with.
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		$this->assertSame( self::late_config(), apply_filters( 'wpsimplesaml_config', [] ) );
+	}
+
+	/**
+	 * SEC-P1: a filter at the same priority as enforce_kill_switch(),
+	 * PHP_INT_MAX, added after VIP SSO bootstraps (a theme, a later plugin,
+	 * an `init` callback) runs after it, so its config survives the filter
+	 * chain. This is the documented best-effort boundary. Every SSO action is
+	 * still refused, and every VIP SSO reader still sees no SSO.
+	 */
+	public function test_a_same_priority_config_filter_added_after_vip_sso_cannot_bring_sso_back(): void {
+		self::register_config_chain();
+		add_filter( 'wpsimplesaml_config', fn() => self::late_config(), PHP_INT_MAX );
+		$GLOBALS['__saml_instance'] = new class() {
+			public $called = false;
+			public function getSLOurl() {
+				return 'https://idp.example.test/slo';
+			}
+			public function logout() {
+				$this->called = true;
+				return 'https://idp.example.test/slo?SAMLRequest=x';
+			}
+		};
+
+		$this->assertSame(
+			'WPVIP\\SSO\\Config\\enforce_kill_switch',
+			$GLOBALS['__wp_filters']['wpsimplesaml_config'][ PHP_INT_MAX ][1] ?? null,
+			'VIP SSO\'s callback sits at PHP_INT_MAX, before the late one'
+		);
+		$this->assertSame(
+			self::late_config(),
+			apply_filters( 'wpsimplesaml_config', [] ),
+			'best effort only: the later same-priority filter keeps its config (documented)'
+		);
+
+		// The control: every SSO action is refused, at the request and on each hook.
+		foreach ( [ 'login', 'verify', 'sls', 'metadata' ] as $action ) {
+			$this->assertSame( 503, $this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => $action ] ) ) ), "request: $action" );
+			$this->assertSame( 503, $this->refusal_status( fn() => block_sso_action_when_killed( $action ) ), "hook: $action" );
+		}
+
+		// VIP SSO's own readers check the switch directly.
+		$this->assertFalse( saml_auth(), 'no php-saml instance for VIP SSO callers' );
+		$this->assertNull( idp_logout_url( [ 'vip_saml' => true, 'vip_saml_name_id' => 'u@example.test' ] ) );
+		$this->assertFalse( $GLOBALS['__saml_instance']->called, 'no logout request built' );
+
+		$built = \WPVIP\SSO\Preflight\build_config();
+		$this->assertSame( [], $built['config'], 'status surfaces report no config' );
+		$this->assertNull( $built['settings'], 'and not valid' );
+
+		$GLOBALS['vip_simple_saml_authenticating'] = true;
+		$this->assertFalse( custom_sso_for_platform_2fa( null ), 'no 2FA exemption' );
+		unset( $GLOBALS['vip_simple_saml_authenticating'] );
+
+		// Kill switch off: the same instance is used again (control).
+		putenv( 'VIP_SAML_KILL_SWITCH' );
+		$this->assertSame( $GLOBALS['__saml_instance'], saml_auth() );
 	}
 
 	public function test_enforce_kill_switch_passes_any_config_through_when_off(): void {

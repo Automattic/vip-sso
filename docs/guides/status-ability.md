@@ -27,8 +27,8 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 
 | Field | Type | Description |
 |---|---|---|
-| `configured` | Boolean | An SSO configuration was built. |
-| `valid` | Boolean | The configuration is complete and well formed. |
+| `configured` | Boolean | An SSO configuration was built. Always `false` while the kill switch is on. |
+| `valid` | Boolean | The configuration is complete and well formed. Always `false` while the kill switch is on. |
 | `forced` | Boolean | SSO is forced. |
 | `kill_switch` | Boolean | The kill switch is on. |
 | `idp_entity_id` | String | The identity provider (IdP) entity ID. |

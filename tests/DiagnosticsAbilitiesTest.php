@@ -226,6 +226,44 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertContains( '00010', $seen, 'kill switch' );
 	}
 
+	/**
+	 * SEC-P1: with the kill switch on, a filter at PHP_INT_MAX added after
+	 * VIP SSO keeps its config through the filter chain. Neither status
+	 * surface may report that config as present or valid: every SSO request
+	 * refuses it. Before, `wp vip-sso status` printed config_valid yes next
+	 * to kill_switch ON.
+	 */
+	public function test_both_status_surfaces_report_no_valid_config_while_the_kill_switch_is_on(): void {
+		putenv( 'VIP_SAML_KILL_SWITCH=1' );
+		add_filter( 'wpsimplesaml_config', fn() => self::valid_config(), PHP_INT_MAX );
+
+		$status = \WPVIP\SSO\Abilities\status();
+
+		$this->assertTrue( $status['kill_switch'] );
+		$this->assertFalse( $status['configured'] );
+		$this->assertFalse( $status['valid'] );
+		$this->assertSame( '', $status['idp_entity_id'] );
+		$this->assertSame( '', $status['acs_url'] );
+
+		$output = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
+		$rows   = array_column( $output[0][2], 'value', 'key' );
+
+		$this->assertSame( 'ON (SSO disabled)', $rows['kill_switch'] );
+		$this->assertSame( 'no', $rows['config_present'] );
+		$this->assertSame( 'no', $rows['config_valid'] );
+		$this->assertSame( '-', $rows['idp_sso_url'] );
+		$this->assertContains( [ 'warning', 'Kill switch is on: SSO is fully disabled and local login is active.' ], $output );
+		$this->assertNotContains( [ 'success', 'SAML configuration is structurally valid.' ], $output );
+
+		// The control: the same filter with the kill switch off is valid.
+		putenv( 'VIP_SAML_KILL_SWITCH' );
+		$status = \WPVIP\SSO\Abilities\status();
+		$this->assertTrue( $status['configured'] );
+		$this->assertTrue( $status['valid'] );
+		$rows = array_column( self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] )[0][2], 'value', 'key' );
+		$this->assertSame( 'yes', $rows['config_valid'] );
+	}
+
 	public function test_status_reports_the_upstream_error_message(): void {
 		$this->arrange( 'wp_error' );
 

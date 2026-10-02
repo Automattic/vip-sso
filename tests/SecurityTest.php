@@ -135,6 +135,46 @@ class SecurityTest extends TestCase {
 		$this->assertSame( [ 'login' => 1 ], $GLOBALS['__wp_sessions'][9]['other'] );
 	}
 
+	/**
+	 * SEC-P2: an SSO session that existed before the kill switch was flipped
+	 * keeps its session flag, but not the platform 2FA exemption. The answer
+	 * is false, not null: on null the platform falls back to upstream's
+	 * instance(), which a late config filter can still build.
+	 */
+	public function test_the_kill_switch_revokes_the_2fa_exemption_of_an_existing_saml_session(): void {
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'login' => time(), 'vip_saml' => true ];
+
+		$this->assertTrue( custom_sso_for_platform_2fa( null ), 'kill switch off: the SSO session is exempt' );
+
+		putenv( 'VIP_SAML_KILL_SWITCH=1' );
+
+		$this->assertTrue( is_saml_session(), 'the session still carries its SSO flag' );
+		$this->assertFalse( custom_sso_for_platform_2fa( null ), 'kill switch on: 2FA applies to the existing SSO session' );
+
+		putenv( 'VIP_SAML_KILL_SWITCH' );
+
+		$this->assertTrue( custom_sso_for_platform_2fa( null ), 'kill switch off again: unchanged behavior' );
+	}
+
+	public function test_the_kill_switch_revokes_the_2fa_exemption_for_every_session_and_earlier_decision(): void {
+		putenv( 'VIP_SAML_KILL_SWITCH=1' );
+
+		$this->assertFalse( custom_sso_for_platform_2fa( null ), 'no session' );
+		$this->assertFalse( custom_sso_for_platform_2fa( true ), 'a site-wide exemption from an earlier callback' );
+		$this->assertFalse( custom_sso_for_platform_2fa( false ) );
+
+		$GLOBALS['vip_simple_saml_authenticating'] = true;
+		$this->assertFalse( custom_sso_for_platform_2fa( null ), 'the SAML sign-on request itself' );
+
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'login' => time() ];
+		unset( $GLOBALS['vip_simple_saml_authenticating'] );
+		$this->assertFalse( custom_sso_for_platform_2fa( null ), 'a password session' );
+	}
+
 	public function test_a_customer_decision_at_an_earlier_priority_wins(): void {
 		$this->assertFalse( custom_sso_for_platform_2fa( false ) );
 		$this->assertTrue( custom_sso_for_platform_2fa( true ) );

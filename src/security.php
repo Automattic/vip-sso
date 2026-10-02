@@ -855,11 +855,21 @@ function refuse_sso_while_killed( $action ) {
 
 /**
  * Upstream's php-saml Auth instance for this request, or false when SSO is
- * not configured (kill switch, no config).
+ * not configured or the kill switch is on.
+ *
+ * The kill switch is checked here directly, not left to the config filter:
+ * a `wpsimplesaml_config` filter at PHP_INT_MAX added after VIP SSO's
+ * enforce_kill_switch() runs after it, so upstream's instance() can still
+ * be built (SEC-P1). VIP SSO's own callers never use one while the kill
+ * switch is on.
  *
  * @return \OneLogin\Saml2\Auth|false
  */
 function saml_auth() {
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		return false;
+	}
+
 	return function_exists( '\\HumanMade\\SimpleSaml\\instance' ) ? \HumanMade\SimpleSaml\instance() : false;
 }
 
@@ -1137,8 +1147,12 @@ function schedule_replay_purge() {
  *   already decided passes through, so a customer can still override at a
  *   lower priority.
  *
- * With the kill switch on, instance() is false and the platform enforces
- * 2FA on its own; these callbacks change nothing there.
+ * With the kill switch on, custom_sso_for_platform_2fa() answers false for
+ * every session, including an SSO session that existed before the switch
+ * was flipped and a site-wide exemption an earlier callback returned
+ * (SEC-P2). It answers false rather than null: on null the platform falls
+ * back to upstream's instance(), which a late config filter can still make
+ * truthy (SEC-P1).
  */
 function note_saml_authentication( $user ) {
 	$GLOBALS['vip_simple_saml_authenticating'] = true;
@@ -1210,6 +1224,12 @@ function is_saml_session() {
  * @return bool|null
  */
 function custom_sso_for_platform_2fa( $use_custom_sso ) {
+	// No SSO exemption without SSO: the kill switch revokes it for every
+	// session, whatever an earlier callback decided.
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		return false;
+	}
+
 	if ( null !== $use_custom_sso ) {
 		return $use_custom_sso;
 	}
