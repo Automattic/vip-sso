@@ -351,6 +351,7 @@ function finalize( $config ) {
 			'layer'   => $layer,
 			'signed'  => $final_signed,
 			'strict'  => is_array( $final ) ? ! empty( $final['strict'] ) : true,
+			'has_key' => is_array( $final ) && isset( $final['security']['wantAssertionsSigned'] ),
 		]
 	);
 
@@ -409,6 +410,13 @@ function observe_final( $config ) {
 		if ( $frame['signed'] ) {
 			log_once( 'assertion_signing_disabled', $late );
 		}
+	}
+
+	// A later filter that removed the key is the layer to name, even when
+	// the value it leaves (php-saml's default, false) matches what an
+	// earlier layer set: compare presence, not only truthiness (F-1).
+	if ( ! empty( $frame['has_key'] ) && ! isset( $config['security']['wantAssertionsSigned'] ) ) {
+		$layer = $late;
 	}
 
 	set_signing_override( $layer );

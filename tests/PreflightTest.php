@@ -1616,6 +1616,62 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'code (wpsimplesaml_config_late filter, key removed)', $check['detail']['source'] );
 	}
 
+	/**
+	 * F-1 (review-0.5.0-final): an earlier layer sets the value to false and
+	 * a late filter then removes the key. The value does not change (false
+	 * to php-saml's default, false), but the key's presence does, so the
+	 * late filter is the one named, not the layer that set false.
+	 *
+	 * @dataProvider provide_earlier_false_layers
+	 */
+	public function test_signature_policy_names_the_late_filter_that_removed_a_key_an_earlier_layer_set_false( string $earlier ): void {
+		$this->capture_error_log();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+
+		if ( 'wpsimplesaml_config' === $earlier ) {
+			add_filter( 'wpsimplesaml_config', function ( $config ) {
+				$config['security']['wantAssertionsSigned'] = false;
+				return $config;
+			}, 15 );
+		} else {
+			add_filter( 'vip_simple_saml_settings', function ( $config ) {
+				$config['security']['wantAssertionsSigned'] = false;
+				return $config;
+			} );
+		}
+
+		add_filter( 'wpsimplesaml_config', function ( $config ) {
+			unset( $config['security']['wantAssertionsSigned'] );
+			return $config;
+		}, 30 );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'code (wpsimplesaml_config_late filter, key removed)', $check['detail']['source'] );
+	}
+
+	public function provide_earlier_false_layers(): array {
+		return [
+			'wpsimplesaml_config at 15' => [ 'wpsimplesaml_config' ],
+			'vip_simple_saml_settings'  => [ 'vip_simple_saml_settings' ],
+		];
+	}
+
+	/** F-1 control: a late filter that leaves the key alone is not named. */
+	public function test_signature_policy_keeps_the_earlier_layer_when_the_key_stays(): void {
+		$this->capture_error_log();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		add_filter( 'wpsimplesaml_config', function ( $config ) {
+			$config['security']['wantAssertionsSigned'] = false;
+			return $config;
+		}, 15 );
+		add_filter( 'wpsimplesaml_config', fn( $config ) => $config, 30 );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'code (wpsimplesaml_config filter)', $check['detail']['source'] );
+	}
+
 	// --- Fix round 1: late filters (SEC-1, SEC-2) and config sources (SEC-5)
 
 	private function late_signing( bool $value ): void {
