@@ -1420,7 +1420,9 @@ class ConfigTest extends TestCase {
 			'dot relative path'   => [ './idp.xml', true ],
 			'parent relative path' => [ '../config/idp.xml', true ],
 			'dotfile'             => [ '.idp.xml', true ],
-			'UTF-8 in a path'     => [ '/srv/m\u{00E9}tadonn\u{00E9}es/idp.xml', true ],
+			// F-2: double quotes, so \u{} is real UTF-8 (2 bytes per é).
+			'UTF-8 in a path'     => [ "/srv/m\u{00E9}tadonn\u{00E9}es/idp.xml", true ],
+			'CJK and emoji in a path' => [ "/srv/\u{30E1}\u{30BF}\u{30C7}\u{30FC}\u{30BF}/\u{1F511}idp.xml", true ],
 			'space inside a path' => [ '/srv/idp metadata.xml', true ],
 		];
 	}
@@ -1430,6 +1432,15 @@ class ConfigTest extends TestCase {
 	 */
 	public function test_is_local_path_refuses_every_scheme_in_any_case( string $path, bool $local ): void {
 		$this->assertSame( $local, \WPVIP\SSO\Config\is_local_path( $path ) );
+	}
+
+	/** F-2: the multibyte cases above really are multibyte. */
+	public function test_the_utf8_path_cases_carry_real_multibyte_text(): void {
+		$forms = $this->metadata_path_forms();
+
+		$this->assertSame( "/srv/m\xC3\xA9tadonn\xC3\xA9es/idp.xml", $forms['UTF-8 in a path'][0] );
+		$this->assertStringNotContainsString( '\\u{', $forms['UTF-8 in a path'][0] );
+		$this->assertSame( 1, preg_match( '/[\x{30E1}].*[\x{1F511}]/u', $forms['CJK and emoji in a path'][0] ) );
 	}
 
 	public function test_is_local_path_refuses_a_value_that_is_not_a_string(): void {
