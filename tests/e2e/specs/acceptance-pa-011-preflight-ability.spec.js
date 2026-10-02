@@ -189,6 +189,68 @@ test.describe( 'PA-011 vip-sso/preflight ability', () => {
 		expect( await post.text() ).not.toContain( '"checks"' );
 	} );
 
+	/**
+	 * SEC-7 (security review): the REST paths a real caller can take, each
+	 * with an exact status. QA's probe (b-pa011-sec7) observed these on WP
+	 * 7.1; they are core Abilities API behavior around VIP SSO's gate.
+	 */
+	test( 'SEC-7: an administrator cookie without a REST nonce gets 401 and no report', async ( { browser } ) => {
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		await loginLocally( page, BASE );
+
+		const res = await context.request.get( RUN );
+		const body = await res.text();
+
+		expect( res.status(), `cookie, no nonce: ${ body.slice( 0, 200 ) }` ).toBe( 401 );
+		expect( body ).toContain( 'rest_ability_cannot_execute' );
+		expect( body ).not.toContain( '"checks"' );
+		await context.close();
+	} );
+
+	test( 'SEC-7: an administrator with a nonce gets 200 with Cache-Control no-store; POST to the read-only ability is 405', async ( { browser } ) => {
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		await loginLocally( page, BASE );
+		const nonce = ( await ( await context.request.get( `${ BASE }/wp-admin/admin-ajax.php?action=rest-nonce` ) ).text() ).trim();
+
+		const ok = await context.request.get( RUN, { headers: { 'X-WP-Nonce': nonce } } );
+		expect( ok.status() ).toBe( 200 );
+		expect( ok.headers()[ 'cache-control' ] || '', 'the report is never cached' ).toContain( 'no-store' );
+		expect( ( await ok.json() ).checks.map( ( c ) => c.id ) ).toEqual( IDS );
+
+		const post = await context.request.post( RUN, { headers: { 'X-WP-Nonce': nonce }, data: { input: {} } } );
+		const body = await post.text();
+		expect( post.status(), `POST: ${ body.slice( 0, 200 ) }` ).toBe( 405 );
+		expect( body ).toContain( 'rest_ability_invalid_method' );
+		expect( body ).not.toContain( '"checks"' );
+		await context.close();
+	} );
+
+	test( 'SEC-7: an editor with an application password gets 403 and no report', async ( { request } ) => {
+		const login = `pa011-sec7-editor-${ Date.now() }`;
+		const pass = crypto.randomBytes( 18 ).toString( 'base64url' );
+		wpResult( 'cli', `user create ${ login } ${ login }@example.test --role=editor --user_pass=${ pass }` );
+
+		try {
+			const app = wp( 'cli', `user application-password create ${ login } pa011-sec7 --porcelain` ).trim().split( '\n' ).pop().trim();
+			const auth = { Authorization: `Basic ${ Buffer.from( `${ login }:${ app }` ).toString( 'base64' ) }` };
+
+			// Control: the application password authenticates, as the editor.
+			const me = await request.get( `${ BASE }/wp-json/wp/v2/users/me?context=edit`, { headers: auth } );
+			expect( me.status(), 'the application password works' ).toBe( 200 );
+			expect( ( await me.json() ).slug ).toBe( login );
+
+			const res = await request.get( RUN, { headers: auth } );
+			const body = await res.text();
+			expect( res.status(), `editor app password: ${ body.slice( 0, 200 ) }` ).toBe( 403 );
+			expect( body ).toContain( 'rest_ability_cannot_execute' );
+			expect( body ).not.toContain( '"checks"' );
+		} finally {
+			wpResult( 'cli', `user delete ${ login } --yes` );
+		}
+	} );
+
 	test( 'EO7: network mode: a subsite-only admin is refused, a super admin gets the report', () => {
 		const run = ( email, login, superAdmin ) => evalJson( 'cli-multisite', [
 			`$e="${ email }"; $u=get_user_by("email",$e);`,
