@@ -71,7 +71,8 @@
         "pii": "none; no SAML attributes, emails, or identifiers are recorded"
     },
     "abilities": [
-        { "name": "vip-sso/status", "access": "read-only", "permission": "manage_options", "secrets": false }
+        { "name": "vip-sso/status", "access": "read-only", "permission": "manage_options (manage_network_options in network mode)", "secrets": false },
+        { "name": "vip-sso/preflight", "access": "read-only", "permission": "manage_options (manage_network_options in network mode)", "secrets": false }
     ],
     "endpoints": [
         { "path": "/sso/login/", "purpose": "initiate SSO" },
@@ -80,6 +81,6 @@
         { "path": "/sso/sls", "purpose": "single logout service (IdP-initiated LogoutRequests, LogoutResponses); HTTP-Redirect (browser front channel) and SOAP (server-to-server back channel), signed only" }
     ],
     "admin_ui": "Settings > General (or Network Settings): upstream SSO Configuration section plus VIP SSO section; IC/env-managed values render locked",
-    "wp_cli": [ "wp vip-sso status" ],
+    "wp_cli": [ "wp vip-sso status", "wp vip-sso preflight", "wp vip-sso sync", "wp vip-sso index-name-ids" ],
     "documentation": [ "docs/INSTALL.md", "docs/CONFIGURATION.md", "docs/USER-GUIDE.md", "docs/DESIGN.md" ]
 }

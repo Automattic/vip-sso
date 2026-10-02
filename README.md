@@ -42,14 +42,15 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 ## What the VIP layer adds
 
 - VIP SSO settings section: point-and-click role mapping (IdP group -> WP role), profile attribute mapping, default role, multisite auto-add, login-link visibility, live env-override status
-- Kill switch + forced-SSO env overrides with an admin banner
+- Kill switch + forced-SSO env overrides with an admin banner; the kill switch refuses every `/sso/` request, even when site code supplies its own config
 - Env/constant pinning for every setting, secrets included
 - No-cache headers on `/sso/*` ahead of the VIP edge cache
 - Structured audit logging (logins, JIT provisioning) into VIP logs
 - Network-mode default on multisite (one IdP, one settings screen)
 - Optional VIP Dashboard config source: follow the organization's own SAML identity provider and VIP org/app role assignments instead of configuring the same IdP twice ([docs/guides/vip-dashboard-sync.md](docs/guides/vip-dashboard-sync.md))
-- `wp vip-sso status` / `wp vip-sso sync` diagnostics, secret-free
-- Hardened defaults: php-saml strict mode always on, debug always off, signed requests when SP certs exist
+- `wp vip-sso status`, `preflight`, `sync`, and `index-name-ids` diagnostics, secret-free; `wp vip-sso preflight` grades SSO readiness check by check and exits 1 on a failure, so a deploy pipeline can gate on it
+- `vip-sso/status` and `vip-sso/preflight` read-only abilities (WordPress 6.9+)
+- Hardened defaults: php-saml strict mode always on, debug always off, signed assertions required on every site, signed requests when SP certs exist
 
 ## Deployment
 

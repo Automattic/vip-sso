@@ -121,4 +121,24 @@ class IntegrationContractTest extends TestCase {
 
 		$this->assertSame( [], array_values( array_diff( $names, array_keys( config_key_map() ) ) ) );
 	}
+
+	/**
+	 * F-6: the manifest's abilities and WP-CLI lists match what the code
+	 * registers, so the only machine-readable inventory cannot go stale.
+	 */
+	public function test_manifest_abilities_and_wp_cli_commands_match_code(): void {
+		$root     = dirname( __DIR__ );
+		$manifest = json_decode( (string) file_get_contents( $root . '/integration.json' ), true );
+
+		preg_match_all( "/wp_register_ability\\(\\s*'([a-z0-9-]+\\/[a-z0-9-]+)'/", (string) file_get_contents( $root . '/src/abilities.php' ), $abilities );
+		$this->assertNotEmpty( $abilities[1], 'found the registrations' );
+		$this->assertSame( $abilities[1], array_column( $manifest['abilities'], 'name' ) );
+
+		preg_match_all( '/@subcommand ([a-z0-9-]+)/', (string) file_get_contents( $root . '/src/class-cli.php' ), $commands );
+		$this->assertNotEmpty( $commands[1], 'found the subcommands' );
+		$this->assertSame(
+			array_map( fn( $c ) => 'wp vip-sso ' . $c, $commands[1] ),
+			$manifest['wp_cli']
+		);
+	}
 }
