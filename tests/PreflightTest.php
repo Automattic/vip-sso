@@ -3253,6 +3253,13 @@ class PreflightTest extends TestCase {
 			'manage_network'         => [ 'manage_network' ],
 			'manage_network_users'   => [ 'manage_network_users' ],
 			'manage_network_options' => [ 'manage_network_options' ],
+			// SEC-F3: plugin and theme capabilities that run or change code.
+			'activate_plugins'       => [ 'activate_plugins' ],
+			'install_plugins'        => [ 'install_plugins' ],
+			'upload_plugins'         => [ 'upload_plugins' ],
+			'edit_plugins'           => [ 'edit_plugins' ],
+			'install_themes'         => [ 'install_themes' ],
+			'edit_themes'            => [ 'edit_themes' ],
 		];
 	}
 
@@ -3264,8 +3271,16 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'role_map' );
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertStringContainsString( 'a network management capability', $check['message'] );
+		$this->assertStringContainsString( 'network, plugin, or theme management capability', $check['message'] );
 		$this->assertStringContainsString( 'net-ops', $check['message'] );
+	}
+
+	/** SEC-F3 control: other theme and content capabilities stay below administrator. */
+	public function test_switch_themes_and_unfiltered_html_alone_are_not_administrator_level(): void {
+		$GLOBALS['__wp_roles']['designer'] = [ 'switch_themes' => true, 'edit_theme_options' => true, 'unfiltered_html' => true, 'read' => true ];
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'design' => 'designer' ] ) );
+
+		$this->assertSame( [], $this->check( run(), 'role_map' )['detail']['privileged_groups'] );
 	}
 
 	public function test_an_editor_is_not_administrator_level(): void {

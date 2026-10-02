@@ -1473,7 +1473,7 @@ function check_role_map() {
 	}
 
 	if ( $privileged ) {
-		$warns[] = sprintf( 'Groups mapped to an administrator-level role (manage_options, edit_users, promote_users, a network management capability, or Super Admin): %s.', implode( ', ', $privileged ) );
+		$warns[] = sprintf( 'Groups mapped to an administrator-level role (one with manage_options, or a user, network, plugin, or theme management capability) or to Super Admin: %s.', implode( ', ', $privileged ) );
 	}
 
 	if ( ! empty( $dashboard_roles['privileged'] ) ) {
@@ -1642,11 +1642,29 @@ function mapped_roles( $value ) {
 }
 
 /**
- * Capabilities that make a role administrator-level: manage_options, and
- * the user-management capabilities a role can use to make itself (or
- * anyone) an administrator (SEC-010-5), plus the network ones.
+ * Capabilities that make a role administrator-level: manage_options, the
+ * user-management capabilities a role can use to make itself (or anyone)
+ * an administrator (SEC-010-5), the network ones, and the plugin and theme
+ * capabilities that run or change code (SEC-F3). Off VIP, or with
+ * DISALLOW_FILE_MODS false, installing or editing a plugin or theme is
+ * code execution; on VIP, activate_plugins still switches reviewed code on
+ * and off. A capability list, not a role name check: a custom role with
+ * any of these warns.
  */
-const ADMIN_LEVEL_CAPS = [ 'manage_options', 'promote_users', 'edit_users', 'manage_network', 'manage_network_users', 'manage_network_options' ];
+const ADMIN_LEVEL_CAPS = [
+	'manage_options',
+	'promote_users',
+	'edit_users',
+	'manage_network',
+	'manage_network_users',
+	'manage_network_options',
+	'activate_plugins',
+	'install_plugins',
+	'upload_plugins',
+	'edit_plugins',
+	'install_themes',
+	'edit_themes',
+];
 
 /**
  * Whether any of these roles holds an administrator-level capability.
