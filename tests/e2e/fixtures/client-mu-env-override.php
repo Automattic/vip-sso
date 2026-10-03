@@ -11,8 +11,16 @@
  * any plugin runs. The plugin then reads it through its ordinary getenv()
  * path in WPVIP\SSO\env(); nothing in the plugin is bypassed. PHP restores
  * the environment at request end, so an override never outlives the option.
- * Only VIP_SAML_* names are honoured. Test fixture only - never deployed.
+ * Only VIP_SAML_* names are honoured. The default instance mounts it too,
+ * so kill-switch.spec.js can turn VIP_SAML_KILL_SWITCH on under a live SSO
+ * session. Acts only when VIP_SSO_E2E is defined (run.sh sets it on every
+ * instance), because an override can turn SSO off. Test fixture only -
+ * never deployed.
  */
+
+if ( ! defined( 'VIP_SSO_E2E' ) || ! VIP_SSO_E2E ) {
+	return;
+}
 
 $e2e_env_overrides = get_option( 'e2e_env_overrides' );
 

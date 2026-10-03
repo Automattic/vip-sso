@@ -69,8 +69,10 @@ services:
   # --- Default instance: optional SSO, env-configured IdP. Used by
   # sso-login.spec.js, settings-ui.spec.js, malformed-response.spec.js,
   # logout.spec.js, cli-and-abilities.spec.js, telemetry.spec.js,
-  # 2fa-interplay.spec.js. Fixtures: a Telemetry HTTP capture and the 2FA
-  # local-testing switch - see fixtures/.
+  # 2fa-interplay.spec.js, and the runtime kill switch cases in
+  # kill-switch.spec.js. Fixtures: a Telemetry HTTP capture, the 2FA
+  # local-testing switch, and the env-override (the kill switch flipped per
+  # request) - see fixtures/.
   wordpress:
     image: *wp-image
     depends_on: *wp-depends-on-mysql
@@ -85,6 +87,7 @@ services:
       - ./fixtures/client-mu-telemetry-capture.php:/var/www/html/wp-content/client-mu-plugins/e2e-telemetry-capture.php:ro
       - ./fixtures/client-mu-2fa-switch.php:/var/www/html/wp-content/client-mu-plugins/e2e-2fa-switch.php:ro
       - ./fixtures/client-mu-jetpack-sso-stub.php:/var/www/html/wp-content/client-mu-plugins/e2e-jetpack-sso-stub.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     ports:
       - "8090:80"
 
@@ -105,6 +108,7 @@ services:
       - *mu-volume
       - ./fixtures/client-mu-telemetry-capture.php:/var/www/html/wp-content/client-mu-plugins/e2e-telemetry-capture.php:ro
       - ./fixtures/client-mu-2fa-switch.php:/var/www/html/wp-content/client-mu-plugins/e2e-2fa-switch.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- Force-SSO instance: VIP_SAML_FORCE=true. Used by force-mode.spec.js.
