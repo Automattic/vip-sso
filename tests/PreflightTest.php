@@ -909,6 +909,102 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
+	 * SEC-P3 (PA-vip-sso-015): a %, &, or \ in the authority redacts the
+	 * whole value, so the five escaped @ shapes no list covered never print
+	 * the password. The same characters in a path, query, or fragment, and
+	 * plain ports and IPv6 hosts, are left alone.
+	 *
+	 * @dataProvider provide_authority_escapes
+	 */
+	public function test_redact_userinfo_redacts_an_escape_in_the_authority( string $url, string $shown ): void {
+		$this->assertSame( $shown, redact_userinfo( $url ) );
+	}
+
+	public static function provide_authority_escapes(): array {
+		return [
+			// The five SEC-P3 shapes.
+			'&commat;'                  => [ 'https://u:SEKRETpw&commat;h.example/', 'https://[redacted]' ],
+			'%25%34%30'                 => [ 'https://u:SEKRETpw%25%34%30h.example/', 'https://[redacted]' ],
+			'literal \\u0040'           => [ 'https://u:SEKRETpw\\u0040h.example/', 'https://[redacted]' ],
+			'literal \\x40'             => [ 'https://u:SEKRETpw\\x40h.example/', 'https://[redacted]' ],
+			'overlong %C1%80'           => [ 'https://u:SEKRETpw%C1%80h.example/', 'https://[redacted]' ],
+			// The ticket's examples and other authority shapes.
+			'&commat; short'            => [ 'https://u:p&commat;h/', 'https://[redacted]' ],
+			'%25%34%30 short'           => [ 'https://u:p%25%34%30h/', 'https://[redacted]' ],
+			'%C1%80 short'              => [ 'https://u:p%C1%80h/', 'https://[redacted]' ],
+			'http scheme'               => [ 'http://u:p&commat;h/', 'http://[redacted]' ],
+			'no path'                   => [ 'https://u:p&commat;h', 'https://[redacted]' ],
+			'# before the host'         => [ 'https://u:p#x&commat;h/', 'https://[redacted]' ],
+			'? before the host'         => [ 'https://u:p?x%C1%80h/', 'https://[redacted]' ],
+			'scheme-relative'           => [ '//u:p&commat;h/', '[redacted]' ],
+			'leading space'             => [ ' https://u:p&commat;h/', '[redacted]' ],
+			'backslashes after scheme'  => [ 'https:\\\\u:p&commat;h/', '[redacted]' ],
+			'triple slash'              => [ 'https:///u:p&commat;h/', 'https://[redacted]' ],
+			'no scheme, user:pw'        => [ 'admin:p&commat;idp.example.com/sso', '[redacted]' ],
+			'IPv6 zone id'              => [ 'https://[fe80::1%25en0]/sso', 'https://[redacted]' ],
+			// Negatives: no escape in the authority.
+			'% in the path'             => [ 'https://idp.example.com/a%20b', 'https://idp.example.com/a%20b' ],
+			'& in the path'             => [ 'https://idp.example.com/a&b', 'https://idp.example.com/a&b' ],
+			'\\ in the path'            => [ 'https://idp.example.com/a\\b', 'https://idp.example.com/a\\b' ],
+			'% in the query'            => [ 'https://idp.example.com/sso?x=a%20b', 'https://idp.example.com/sso?[redacted]' ],
+			'%C1%80 in the path'        => [ 'https://idp.example.com/a%C1%80b', 'https://idp.example.com/a%C1%80b' ],
+			'port'                      => [ 'https://idp.example.com:8443/a%20b', 'https://idp.example.com:8443/a%20b' ],
+			'IPv6 and port'             => [ 'https://[2001:db8::1]:8443/a%20b', 'https://[2001:db8::1]:8443/a%20b' ],
+			'IPv6 loopback'             => [ 'https://[::1]/sso', 'https://[::1]/sso' ],
+			'no scheme, host and port'  => [ 'idp.example.com:8443/a%20b', 'idp.example.com:8443/a%20b' ],
+			'path with %'               => [ '/srv/a%20b/idp.xml', '/srv/a%20b/idp.xml' ],
+			'windows path with & and \\' => [ 'C:\\srv\\a&b\\idp.xml', 'C:\\srv\\a&b\\idp.xml' ],
+			'drive letter, / path, %'   => [ 'C:/srv/a%20b.xml', 'C:/srv/a%20b.xml' ],
+			'urn'                       => [ 'urn:oasis:names:tc:SAML', 'urn:oasis:names:tc:SAML' ],
+		];
+	}
+
+	/**
+	 * SEC-P3 end to end: an escaped @ in the custom SSO Base URL and the IdP
+	 * URLs never reaches the preflight report or table.
+	 *
+	 * @dataProvider provide_sec_p3_secrets
+	 */
+	public function test_an_escape_in_the_idp_authority_prints_no_secret_in_preflight( string $escape ): void {
+		$this->configure_idp_env();
+		putenv( "VIP_SAML_IDP_ENTITY_ID=https://USERSENT:PWSENT{$escape}idp.example.com/realms/x" );
+		putenv( "VIP_SAML_IDP_SSO_URL=https://USERSENT:PWSENT{$escape}idp.example.com/sso" );
+		putenv( "VIP_SAML_IDP_SLO_URL=https://USERSENT:PWSENT{$escape}idp.example.com/slo" );
+
+		$report = run();
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertStringNotContainsString( 'PWSENT', $out, $escape );
+		$this->assertStringNotContainsString( 'USERSENT', $out, $escape );
+		$this->assertSame( 'https://[redacted]', $this->check( $report, 'idp_endpoints' )['detail']['sso_url'], $escape );
+		$this->assertSame( 'https://[redacted]', $this->check( $report, 'idp_endpoints' )['detail']['slo_url'], $escape );
+		$this->assertSame( 'https://[redacted]', $this->check( $report, 'config' )['detail']['idp_entity_id'], $escape );
+	}
+
+	/** @dataProvider provide_sec_p3_secrets */
+	public function test_an_escape_in_the_sso_base_authority_prints_no_secret_in_preflight( string $escape ): void {
+		$this->use_custom_sso_base( "https://USERSENT:PWSENT{$escape}sso.example.test/" );
+
+		$report = run();
+		$out    = json_encode( $report, JSON_UNESCAPED_SLASHES ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ), JSON_UNESCAPED_SLASHES );
+
+		$this->assertStringNotContainsString( 'PWSENT', $out, $escape );
+		$this->assertStringNotContainsString( 'USERSENT', $out, $escape );
+		$this->assertStringContainsString( 'https://[redacted]', $out, $escape );
+		$this->assertFalse( $report['ready'], $escape );
+	}
+
+	public static function provide_sec_p3_secrets(): array {
+		return [
+			'&commat;'  => [ '&commat;' ],
+			'%25%34%30' => [ '%25%34%30' ],
+			'\\u0040'   => [ '\\u0040' ],
+			'\\x40'     => [ '\\x40' ],
+			'%C1%80'    => [ '%C1%80' ],
+		];
+	}
+
+	/**
 	 * SEC-F2 end to end: a custom SSO Base URL with an encoded @ fails
 	 * sp_endpoints without printing the password or a guessed host.
 	 *
