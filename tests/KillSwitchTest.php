@@ -175,6 +175,7 @@ class KillSwitchTest extends TestCase {
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\block_sso_request_when_killed' ], $registered['parse_request'][ PHP_INT_MIN ] ?? null );
 		$this->assertSame( PHP_INT_MIN, min( array_keys( $registered['parse_request'] ) ), 'nothing runs before it' );
 		$this->assertContains( 'WPVIP\\SSO\\Security\\block_sso_login_redirect_when_killed', $registered['wp_authenticate'][1] ?? [] );
+		$this->assertSame( 2, $GLOBALS['__wp_action_args']['wp_authenticate']['WPVIP\\SSO\\Security\\block_sso_login_redirect_when_killed'] ?? null, 'receives the posted username and password' );
 		$this->assertSame( 'WPVIP\\SSO\\Config\\enforce_kill_switch', end( $registered['wpsimplesaml_config'][ PHP_INT_MAX ] ), 'last of VIP SSO\'s own config callbacks' );
 
 		foreach ( [ 'login', 'verify', 'sls', 'metadata' ] as $action ) {
@@ -276,7 +277,9 @@ class KillSwitchTest extends TestCase {
 		add_filter( 'wpsimplesaml_force', 'WPVIP\\SSO\\Security\\force_sso', 20 );
 		add_filter( 'wpsimplesaml_force', '__return_true', 50 );
 
-		block_sso_login_redirect_when_killed();
+		$user = 'admin';
+		$pass = 'not-a-real-password';
+		block_sso_login_redirect_when_killed( $user, $pass );
 
 		$this->assertSame(
 			[ [ 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso', 10 ] ],
@@ -286,10 +289,34 @@ class KillSwitchTest extends TestCase {
 		$this->assertSame( [ [ 'event' => 'kill_switch_blocked', 'action' => 'login_redirect' ] ], $this->audit() );
 	}
 
+	/**
+	 * SEC-P4: wp-login.php runs wp_signon(), and so wp_authenticate, on every
+	 * view. An anonymous GET (no username or password) must not write a line,
+	 * or anyone could fill the audit log; the redirect is still unhooked.
+	 */
+	public function test_a_login_form_view_without_credentials_writes_no_kill_switch_line(): void {
+		add_filter( 'wpsimplesaml_force', '__return_true', 50 );
+
+		foreach ( [ [ '', '' ], [ 'admin', '' ], [ '', 'not-a-real-password' ], [ null, null ] ] as [ $user, $pass ] ) {
+			$GLOBALS['__wp_removed_actions'] = [];
+			block_sso_login_redirect_when_killed( $user, $pass );
+
+			$this->assertSame( [ [ 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso', 10 ] ], $GLOBALS['__wp_removed_actions'], 'the redirect is unhooked on every view' );
+		}
+
+		$this->assertSame( [], $this->audit(), 'no line without posted credentials' );
+
+		// A run with no arguments at all (a direct do_action) is a view too.
+		block_sso_login_redirect_when_killed();
+		$this->assertSame( [], $this->audit() );
+	}
+
 	public function test_password_login_is_not_logged_or_refused_when_nothing_forces_sso(): void {
 		add_filter( 'wpsimplesaml_force', 'WPVIP\\SSO\\Security\\force_sso', 20 );
 
-		block_sso_login_redirect_when_killed();
+		$user = 'admin';
+		$pass = 'not-a-real-password';
+		block_sso_login_redirect_when_killed( $user, $pass );
 
 		$this->assertSame( [ [ 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso', 10 ] ], $GLOBALS['__wp_removed_actions'] );
 		$this->assertSame( [], $this->audit(), 'an ordinary password login writes no kill switch line' );

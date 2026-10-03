@@ -197,6 +197,31 @@ class SecretHygieneTest extends TestCase {
 		$this->assertGreaterThan( 0, $multi_line, 'multi-line emitter calls are read in full' );
 	}
 
+	/**
+	 * SEC-F4: audit lines carry fixed codes, never library or exception text,
+	 * which can quote values a sender chose. No emitter call in src/ passes
+	 * an exception message or php-saml's error reason.
+	 */
+	public function test_no_log_emitter_carries_exception_or_library_text(): void {
+		$needles = [ 'getMessage', 'getLastErrorReason', 'getErrorReason' ];
+		$calls   = 0;
+
+		foreach ( glob( dirname( __DIR__ ) . '/src/*.php' ) as $file ) {
+			foreach ( self::emitter_calls( $file ) as $line => $call ) {
+				++$calls;
+				foreach ( $needles as $needle ) {
+					$this->assertStringNotContainsString(
+						$needle,
+						$call,
+						sprintf( '%s:%d logs message text; log a fixed code instead', basename( $file ), $line )
+					);
+				}
+			}
+		}
+
+		$this->assertGreaterThan( 0, $calls, 'emitter calls were found' );
+	}
+
 	/** The scanner reads a call split over lines through its closing parenthesis, and skips definitions. */
 	public function test_the_emitter_scan_reads_multi_line_calls_whole(): void {
 		$file = tempnam( sys_get_temp_dir(), 'vip-sso-hygiene' );

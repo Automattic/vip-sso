@@ -116,6 +116,38 @@ class SecurityTest extends TestCase {
 		$this->assertNull( idp_logout_url( [ 'vip_saml' => true, 'vip_saml_name_id' => 'j', 'vip_saml_name_id_format' => '', 'vip_saml_session_index' => '' ] ), 'IdP without single logout' );
 	}
 
+	/**
+	 * SEC-F4: when php-saml cannot build the SP-initiated LogoutRequest, the
+	 * slo_request_failed line carries a fixed code (logout_refusal_code()),
+	 * never the exception text, and the local sign-out still completes.
+	 */
+	public function test_a_failed_logout_request_is_logged_as_a_code_never_message_text(): void {
+		$session = [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => '', 'vip_saml_session_index' => '' ];
+		$cases   = [
+			'php-saml error'      => [ new \OneLogin\Saml2\Error( 'MARKER-1 jane@example.com', \OneLogin\Saml2\Error::SAML_SINGLE_LOGOUT_NOT_SUPPORTED ), 'saml_single_logout_not_supported' ],
+			'php-saml validation' => [ new \OneLogin\Saml2\ValidationError( 'MARKER-2', \OneLogin\Saml2\ValidationError::WRONG_DESTINATION ), 'wrong_destination' ],
+			'anything else'       => [ new \RuntimeException( 'MARKER-3 /var/secret' ), 'other' ],
+		];
+
+		foreach ( $cases as $label => [ $exception, $code ] ) {
+			$GLOBALS['__saml_instance'] = new class( $exception ) {
+				public function __construct( private $e ) {}
+				public function getSLOurl() { return 'https://idp.example.com/slo'; }
+				public function logout( ...$args ) { throw $this->e; }
+			};
+
+			$url = 'unset';
+			$log = self::audit_log_of( function () use ( $session, &$url ) {
+				$url = idp_logout_url( $session );
+			} );
+
+			$this->assertNull( $url, "$label: the sign-out stays local" );
+			$this->assertSame( 1, substr_count( $log, 'vip-sso audit ' ), "$label: one line" );
+			$this->assertStringContainsString( 'vip-sso audit {"event":"slo_request_failed","error":"' . $code . '"}', $log, $label );
+			$this->assertStringNotContainsString( 'MARKER', $log, "$label: no message text" );
+		}
+	}
+
 	public function test_an_idp_logout_request_ends_every_session_of_the_named_user_only(): void {
 		$xml = '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r1" Version="2.0" IssueInstant="2026-01-01T00:00:00Z"><saml:Issuer>idp</saml:Issuer><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">jane@example.com</saml:NameID></samlp:LogoutRequest>';
 		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo', $xml );
