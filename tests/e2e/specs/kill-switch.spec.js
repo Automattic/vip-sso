@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { KC, loginLocally, kcAdminToken, setUserGroups, wpResult, sh, auditEvents } = require( './helpers' );
+const { KC, loginLocally, loginViaKeycloak, kcAdminToken, setUserGroups, wp, wpResult, sh, auditEvents } = require( './helpers' );
 
 const BASE = 'http://localhost:8093';
 
@@ -188,5 +188,65 @@ add_filter( 'wpsimplesaml_force', function ( $force ) {
 			wpResult( 'cli-killswitch', 'option delete e2e_late_force' );
 		}
 		expect( blocked( lines( from ) ) ).toContainEqual( { event: 'kill_switch_blocked', action: 'login_redirect' } );
+	} );
+} );
+
+/**
+ * SEC-P2 (PA-vip-sso-014): the kill switch revokes the platform 2FA
+ * exemption for SSO sessions that were already open when it was flipped.
+ * The kill-switch instance (8093) has the switch on from boot, so it can
+ * never hold an SSO session; this runs on the default instance, where
+ * fixtures/client-mu-env-override.php turns VIP_SAML_KILL_SWITCH on per
+ * request (an option, read through the plugin's ordinary getenv() path)
+ * without recreating the container. Enforcement is VIP's real two-factor.php
+ * with its local-testing filter on (fixtures/client-mu-2fa-switch.php), the
+ * same setup as 2fa-interplay.spec.js: a non-exempt administrator without a
+ * second factor is downgraded to read and shown #vip-2fa-error.
+ */
+test.describe( 'Kill switch revokes the 2FA exemption of a live SSO session (SEC-P2)', () => {
+	const DEFAULT = 'http://localhost:8090';
+	const CLI = 'cli';
+	const NOTICE = '#vip-2fa-error';
+	const killSwitch = ( on ) => {
+		if ( on ) {
+			wp( CLI, `option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_KILL_SWITCH: 'true' } ) }' --format=json` );
+		} else {
+			try { wp( CLI, 'option delete e2e_env_overrides' ); } catch ( e ) { /* already absent */ }
+		}
+	};
+
+	test( 'exempt with the switch off, enforced once it is on, exempt again once it is off', async ( { page, request } ) => {
+		await setUserGroups( request, 'admin-sso-user', [ 'CMS-Admins' ] );
+		killSwitch( false );
+		wp( CLI, 'option update e2e_2fa_enforce 1' );
+
+		try {
+			// Switch off: the SAML session is exempt (0.5.0 behavior).
+			await loginViaKeycloak( page, DEFAULT, 'admin-sso-user' );
+			await page.goto( `${ DEFAULT }/wp-admin/` );
+			await expect( page.locator( NOTICE ) ).toHaveCount( 0 );
+			await expect( page.locator( '#adminmenu' ), 'full administrator menu' ).toContainText( 'Plugins' );
+			const session = ( await page.context().cookies() ).find( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) );
+			expect( session, 'an SSO session cookie' ).toBeTruthy();
+
+			// Switch on, same browser session: no exemption, the platform downgrades it.
+			killSwitch( true );
+			expect( wp( CLI, `eval 'echo \\WPVIP\\SSO\\env_bool( "VIP_SAML_KILL_SWITCH" ) ? "kill-on" : "kill-off";'` ), 'the override reaches the plugin' ).toContain( 'kill-on' );
+			await page.reload();
+			// (No kill-switch banner here: it needs manage_options, which the downgrade removes.)
+			const still = ( await page.context().cookies() ).find( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) );
+			expect( still && still.value, 'the same session, not a new sign-in' ).toBe( session && session.value );
+			await expect( page.locator( NOTICE ), 'platform notice: downgraded until 2FA is set up' ).toBeVisible();
+			await expect( page.locator( '#adminmenu' ), 'capabilities stripped to read' ).not.toContainText( 'Plugins' );
+
+			// Switch off again: the exemption returns for the same session.
+			killSwitch( false );
+			await page.reload();
+			await expect( page.locator( NOTICE ) ).toHaveCount( 0 );
+			await expect( page.locator( '#adminmenu' ), 'full administrator menu again' ).toContainText( 'Plugins' );
+		} finally {
+			killSwitch( false );
+			try { wp( CLI, 'option delete e2e_2fa_enforce' ); } catch ( e ) { /* already absent */ }
+		}
 	} );
 } );
