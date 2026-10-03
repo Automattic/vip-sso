@@ -39,7 +39,9 @@ x-mu-volume: &mu-volume ./.vip-mu-plugins:/var/www/html/wp-content/mu-plugins:ro
 
 services:
   mysql:
-    image: mariadb:lts
+    # Pinned by digest (SEC-P5), like the WordPress images above: MariaDB
+    # 12.3.3, the image the floating lts tag resolved to on 2026-10-03.
+    image: mariadb:12.3.3@sha256:2bdff1534a7e569fecaf4b10b66ad0d410806e382d9db29ba305448addda97c4
     environment:
       MARIADB_ROOT_PASSWORD: root
       MARIADB_DATABASE: wordpress
@@ -51,7 +53,10 @@ services:
       retries: 20
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0
+    # Pinned by digest (SEC-P5): Keycloak 26.0.8, the image the 26.0 tag
+    # resolved to on 2026-10-03. Stay on 26.0.x: the SAML specs rely on
+    # version-specific Keycloak behavior.
+    image: quay.io/keycloak/keycloak:26.0.8@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858
     command: start-dev --import-realm
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin

@@ -113,6 +113,22 @@ Add users/groups here for new test scenarios; keep each test's user distinct fro
 
 `fixtures/dashboard-mock.php` is the VIP Public API stand-in (PHP's built-in server in the `dashboard-mock` service, reachable from WordPress at `http://dashboard-mock:8080/graphql` and from specs at `http://localhost:8099`). It answers the two named queries with the live realm's IdP (passed in by `run.sh`) and a two-page member list, records every request it receives with its headers, and has `/__control/` endpoints to switch it to a 500, a 302, or an SSO-enforcing organization. The Dashboard instance takes its `VIP_SAML_DASHBOARD_*` settings as container environment variables; `fixtures/client-mu-env-override.php` lets a spec override one of them per request (an option, applied with `putenv()` before the plugin loads) so the plugin's ordinary `getenv()` path sees it. The default instance (8090) mounts it too, so `kill-switch.spec.js` can turn `VIP_SAML_KILL_SWITCH` on under a live SSO session; it acts only when `VIP_SSO_E2E` is defined.
 
-**Pinned images.** WordPress and WP-CLI are pinned by digest in `docker-compose.yml` to the images of the last green full run (237 passed, 0 failed, on 2026-10-01): WordPress 7.1 (7.1.0) on PHP 8.2.33 (`wordpress@sha256:75c75511...`) and WP-CLI 2.12.0 on PHP 8.2.33 (`wordpress@sha256:837d55d0...`). The floating `php8.2-apache` tag had already moved to a newer image by the next day, and the specs depend on core behavior that can change between releases, such as how the Abilities API reads GET input and checks it before the permission callback. To move to a new WordPress release, change both digests, run the full suite, and update this paragraph in the same commit.
+**Pinned images.** Every image in `docker-compose.yml` is pinned by digest, so a base-image update cannot change test results without a repo change. `tests/E2eImagePinTest.php` (unit suite) fails if any `image:` line loses its `@sha256:` digest. The tag in front of each digest is a label only; the digest is what Docker pulls. Each digest is the multi-platform index, so the same pin serves amd64 and arm64 hosts.
+
+| Image | Version | Digest | Pinned |
+|---|---|---|---|
+| `wordpress` (web) | WordPress 7.1 (7.1.0) on PHP 8.2.33 | `sha256:75c75511...` | 2026-10-01, last green full run (237 passed, 0 failed) |
+| `wordpress` (WP-CLI) | WP-CLI 2.12.0 on PHP 8.2.33 | `sha256:837d55d0...` | 2026-10-01, same run |
+| `mariadb` | MariaDB 12.3.3 | `sha256:2bdff153...` | 2026-10-03, the image the `lts` tag resolved to (SEC-P5) |
+| `quay.io/keycloak/keycloak` | Keycloak 26.0.8 | `sha256:09a381c7...` | 2026-10-03, the image the `26.0` tag resolved to (SEC-P5) |
+
+The floating WordPress `php8.2-apache` tag had already moved to a newer image the day after the green run, and the specs depend on core behavior that can change between releases, such as how the Abilities API reads GET input and checks it before the permission callback. Keycloak stays on 26.0.x: the SAML specs rely on version-specific Keycloak behavior (signed AuthnRequests, encrypted assertions, SOAP back-channel logout).
+
+To bump an image, on purpose and one at a time:
+
+1. Read the new index digest from the official registry without pulling: `docker buildx imagetools inspect <image>:<tag>` (the top-level `Digest:` line). For WordPress and WP-CLI, bump both together.
+2. Replace the `tag@sha256:...` value in `docker-compose.yml` (the `x-wp-image` / `x-cli-image` anchors, or the `mysql` / `keycloak` services) and its comment.
+3. Run the full e2e suite. Only a green run justifies the new pin.
+4. Update the table above in the same commit.
 
 Every instance mounts **VIP's real mu-plugins** (`Automattic/vip-go-mu-plugins-built`, pinned in `run.sh`, cloned to `tests/e2e/.vip-mu-plugins/`) at `wp-content/mu-plugins`, with `VIP_GO_APP_ENVIRONMENT=local` and Jetpack skipped, so the plugin meets the platform code it will run under: forced 2FA, Telemetry, the security helpers. `fixtures/` holds client-mu-plugins (loaded by the platform's own loader) mounted into specific instances: a Telemetry HTTP capture, the 2FA local-testing switch, and a multisite port shim that retries bare-host site lookups with `:8094` appended (upstream's cross-site check parses the redirect host without its port; real VIP hostnames never carry one). `fixtures/client-mu-dashboard-env.php` (the `X-E2E-Dashboard-Env` header) acts only when `VIP_SSO_E2E` is defined, which `run.sh` sets for every instance, because the header can switch security settings off. The multisite instance is a subdomain install so cross-site delegation has a real second host (`sub.localhost:8094`, created by `run.sh`). Test fixtures only - never deployed.
