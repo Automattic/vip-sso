@@ -9,9 +9,9 @@
  *     detection rule for a line that never comes;
  *   - every e2e spec file has a row in tests/e2e/README.md, every row there
  *     has a spec file, and the spec count there is the real one;
- *   - no tracked text file names a customer, apart from the denylist helper
- *     that holds the pattern (docs/guides/ is also covered, with more
- *     patterns, by PA003DocsAndWiringTest).
+ *   - no tracked text file names a customer, the denylist helper included,
+ *     since it holds only hashes of the names (docs/guides/ is also covered,
+ *     with more patterns, by PA003DocsAndWiringTest).
  */
 
 use PHPUnit\Framework\TestCase;
@@ -285,7 +285,7 @@ class DocsDriftTest extends TestCase {
 		);
 	}
 
-	/** The helper that holds the patterns, and so the names: the one file not scanned. */
+	/** The helper that holds the guard. It holds only hashes, so it is scanned too. */
 	private const DENYLIST_HELPER = 'tests/shims/docs-denylist.php';
 
 	/**
@@ -301,7 +301,7 @@ class DocsDriftTest extends TestCase {
 		$files  = [];
 
 		foreach ( explode( "\0", trim( (string) $listed, "\0" ) ) as $path ) {
-			if ( '' === $path || self::DENYLIST_HELPER === $path || ! is_file( $root . '/' . $path ) ) {
+			if ( '' === $path || ! is_file( $root . '/' . $path ) ) {
 				continue;
 			}
 
@@ -316,7 +316,6 @@ class DocsDriftTest extends TestCase {
 	}
 
 	public function test_no_tracked_text_file_names_a_customer(): void {
-		$pattern = vip_sso_docs_denylist()['customer name'];
 		$files   = self::tracked_text_files();
 		$hits    = [];
 
@@ -324,7 +323,7 @@ class DocsDriftTest extends TestCase {
 		foreach ( [ 'README.md', 'CHANGELOG.md', 'docs/guides/audit-log.md', 'src/preflight.php', 'tests/e2e/README.md', '.github/workflows/ci.yml', 'integration.json' ] as $expected ) {
 			$this->assertContains( $expected, $files, "git ls-files did not list $expected" );
 		}
-		$this->assertNotContains( self::DENYLIST_HELPER, $files );
+		$this->assertContains( self::DENYLIST_HELPER, $files, 'the denylist helper names no customer, so it is scanned too' );
 		$this->assertNotContains( 'docs/guides/images/readme-1-sso-login.png', $files, 'binary files are skipped' );
 
 		foreach ( $files as $path ) {
@@ -332,11 +331,8 @@ class DocsDriftTest extends TestCase {
 			$this->assertIsArray( $lines, "$path is not readable" );
 
 			foreach ( $lines as $index => $line ) {
-				foreach ( vip_sso_docs_name_forms( $line ) as $form ) {
-					if ( preg_match( $pattern, $form ) ) {
-						$hits[] = $path . ':' . ( $index + 1 );
-						break;
-					}
+				if ( null !== vip_sso_docs_has_customer_name( $line ) ) {
+					$hits[] = $path . ':' . ( $index + 1 );
 				}
 			}
 		}
@@ -344,7 +340,7 @@ class DocsDriftTest extends TestCase {
 		$this->assertSame(
 			[],
 			$hits,
-			"Customer names in tracked files (the customer name pattern in " . self::DENYLIST_HELPER . "):\n  " . implode( "\n  ", $hits )
+			"Customer names in tracked files (the customer name hashes in " . self::DENYLIST_HELPER . "):\n  " . implode( "\n  ", $hits )
 		);
 	}
 }

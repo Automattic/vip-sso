@@ -1,13 +1,14 @@
 <?php
 /**
  * The customer name guard in tests/shims/docs-denylist.php must catch the
- * ways a name slips past a plain word-boundary match: a plural or
- * possessive, a digit or an underscore after it, a hyphen or Markdown
- * emphasis inside it, and an invisible character inside it. It must still
- * leave a longer word that merely contains a name alone.
+ * ways a name slips past a plain word match: a plural or possessive, a
+ * digit or an underscore after it, a hyphen or Markdown emphasis inside it,
+ * and an invisible character inside it. It must still leave a longer word
+ * that merely contains a name alone.
  *
- * The names are read from the pattern itself, so this file names no
- * customer.
+ * The guard holds only hashes of the real names, so these tests run it
+ * against a hash set built here from made-up names, and check the shipped
+ * set separately.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -16,26 +17,22 @@ require_once __DIR__ . '/shims/docs-denylist.php';
 
 class DocsDenylistTest extends TestCase {
 
-	/** Whether the customer name pattern matches any form of $text. */
-	private static function names_a_customer( string $text ): bool {
-		$pattern = vip_sso_docs_denylist()['customer name'];
+	/** Made-up names: mixed case, all caps, and short, like the real ones. */
+	private const NAMES = [ 'Acme', 'Globex', 'INITECH', 'XYZ' ];
 
-		foreach ( vip_sso_docs_name_forms( $text ) as $form ) {
-			if ( preg_match( $pattern, $form ) ) {
-				return true;
-			}
-		}
-		return false;
+	/** @return string[] A synthetic hash set, built from self::NAMES the way the shipped one is. */
+	private static function hashes(): array {
+		return array_map( static fn ( $n ) => hash( 'sha256', strtolower( $n ) ), self::NAMES );
 	}
 
-	/** The alternation in the customer name pattern, one entry per name. */
-	private static function names(): array {
-		$found = preg_match( '/\(([^()]*\|[^()]*)\)/', vip_sso_docs_denylist()['customer name'], $m );
-		self::assertSame( 1, $found, 'the customer name pattern has no (a|b|...) group of names' );
+	/** Whether the guard, given the synthetic hash set, finds a name in $text. */
+	private static function names_a_customer( string $text ): bool {
+		return null !== vip_sso_docs_has_customer_name( $text, self::hashes() );
+	}
 
-		$names = explode( '|', $m[1] );
-		self::assertGreaterThan( 1, count( $names ) );
-		return $names;
+	/** @return string[] */
+	private static function names(): array {
+		return self::NAMES;
 	}
 
 	/** $name with $glue between its first half and its second half. */
@@ -109,5 +106,23 @@ class DocsDenylistTest extends TestCase {
 		$name = self::names()[0];
 
 		$this->assertTrue( self::names_a_customer( "\xC3\x28 $name" ), 'a line with invalid UTF-8 hides a name' );
+	}
+
+	public function test_the_match_is_the_word_as_written(): void {
+		$this->assertSame( 'Acmes', vip_sso_docs_has_customer_name( 'Two Acmes here.', self::hashes() ) );
+		$this->assertNull( vip_sso_docs_has_customer_name( 'Nothing to see.', self::hashes() ) );
+	}
+
+	public function test_the_shipped_hash_set_has_five_names_and_none_is_made_up(): void {
+		$shipped = vip_sso_docs_customer_name_hashes();
+
+		$this->assertCount( 5, $shipped );
+		$this->assertCount( 5, array_unique( $shipped ) );
+		foreach ( $shipped as $hash ) {
+			$this->assertMatchesRegularExpression( '/^[0-9a-f]{64}$/', $hash );
+		}
+		foreach ( self::NAMES as $name ) {
+			$this->assertNull( vip_sso_docs_has_customer_name( $name ), "$name is in the shipped hash set" );
+		}
 	}
 }

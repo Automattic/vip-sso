@@ -188,10 +188,8 @@ class PA003DocsAndWiringTest extends TestCase {
 			foreach ( $patterns as $what => $re ) {
 				$this->assertDoesNotMatchRegularExpression( $re, $text, basename( $file ) . " contains an $what" );
 			}
-			// A name split by a hyphen, emphasis, or an invisible character.
-			foreach ( vip_sso_docs_name_forms( $text ) as $form ) {
-				$this->assertDoesNotMatchRegularExpression( $patterns['customer name'], $form, basename( $file ) . ' contains a customer name' );
-			}
+			// Every form of the text, so a name split by a hyphen, emphasis, or an invisible character counts too.
+			$this->assertNull( vip_sso_docs_has_customer_name( $text ), basename( $file ) . ' contains a customer name' );
 		}
 	}
 
