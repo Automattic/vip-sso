@@ -10,7 +10,7 @@
 #   --no-tests  brings the stack up and stops before the suite (implies
 #               --keep); used by `composer docs:screenshots`
 #
-# Honoured env: PLAYWRIGHT_SKIP_BROWSER_INSTALL=1 skips `playwright install`
+# Honored env: PLAYWRIGHT_SKIP_BROWSER_INSTALL=1 skips `playwright install`
 # (CI restores the browser from cache).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

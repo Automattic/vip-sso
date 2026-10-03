@@ -461,9 +461,9 @@ class PA007SignInStatusTest extends TestCase {
 
 	public function test_ac7_changelog_unreleased_has_the_400_bullet(): void {
 		$log = self::src( 'CHANGELOG.md' );
-		// The newest section: Unreleased while in development, the version heading once released.
-		$this->assertMatchesRegularExpression( '/^## (\[?Unreleased\]?|\d+\.\d+\.\d+)/m', $log );
-		preg_match( '/^## .*?(?=^## |\z)/ms', $log, $newest );
+		// The 0.5.0 section, the release this change shipped in. Pinned by version,
+		// not position, so a later release heading above it does not break this test.
+		preg_match( '/^## 0\.5\.0 .*?(?=^## |\z)/ms', $log, $newest );
 		$unreleased = $newest[0];
 		$this->assertMatchesRegularExpression( '/Refused sign-ins answer 400, not 500/i', $unreleased );
 	}

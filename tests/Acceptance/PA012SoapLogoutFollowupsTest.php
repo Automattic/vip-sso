@@ -538,8 +538,9 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 
 	public function test_docs_changelog_mentions_logout_replay(): void {
 		$log        = self::doc( 'CHANGELOG.md' );
-		// The newest section: Unreleased while in development, the version heading once released.
-		preg_match( '/^## .*?(?=^## |\z)/ms', $log, $newest );
+		// The 0.5.0 section, the release this change shipped in. Pinned by version,
+		// not position, so a later release heading above it does not break this test.
+		preg_match( '/^## 0\.5\.0 .*?(?=^## |\z)/ms', $log, $newest );
 		$unreleased = $newest[0];
 
 		$this->assertMatchesRegularExpression( '/logout[^\n]*(replay|once)|(replay|once)[^\n]*logout/i', $unreleased );

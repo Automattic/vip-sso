@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.1 - 2026-10-03
+
+### Security
+
+- **More credential shapes are redacted in URL settings (SEC-P3).** `wp vip-sso preflight`, `wp vip-sso status`, and the `vip-sso/preflight` and `vip-sso/status` abilities now show only the scheme and `[redacted]` for a URL setting when the part between the scheme and the first `/` contains a `%`, `&`, or `\`. No host or port needs those characters, but an escaped `@` does, so shapes such as `https://user:password&commat;host/`, `https://user:password%25%34%30host/`, a `\x40`-style escape, and the overlong `%C1%80` printed the credential in 0.5.0 and are now redacted as `https://[redacted]`. That part does not stop at `?` or `#`, so a query or fragment with no path before it (`https://idp.example.com?x=a%20b`) is redacted whole when it holds one of those characters. One function (`Preflight\redact_userinfo()`) still serves every surface. Not affected: the same characters after a path (`https://idp.example.com/a%20b` prints unchanged, and a query after a path is still `?[redacted]`), port numbers, and plain IPv6 hosts. An IPv6 zone ID (`[fe80::1%25en0]`) is redacted by design. None of these shapes is a working credential URL; the rule prefers redacting to guessing.
+- **`slo_request_failed` logs a fixed code, never library text (SEC-F4).** When the SAML library cannot build the single logout request at sign-out, the audit line's `error` is now the library's error name in lower case (such as `saml_single_logout_not_supported`) or `other`, the same codes `slo_rejected` uses, instead of the exception message. The local sign-out still completes. A log search that matched the old text must match the code.
+- **The kill switch `login_redirect` line is written only for a posted sign-in (SEC-P4).** With the kill switch on and a filter forcing SSO, `kill_switch_blocked` with `action` `login_redirect` was written on every view of `wp-login.php`, an anonymous GET included, so anyone could fill the audit log. It is now written once per sign-in attempt that posts both a username and a password, and never when the form is only viewed or the password is empty. Password login is unchanged, and so is the redirect being unhooked.
+
+### Tests
+
+The unit suite (`composer test:unit`) has 1,899 tests, up from 1,843 at 0.5.0, with no failures or errors (counts from `phpunit --list-tests`). `tests/PreflightTest.php` (41 new, 545 in all) and `tests/DiagnosticsAbilitiesTest.php` (10 new, 86 in all) cover the SEC-P3 shapes in preflight (with the IdP settings and the custom SSO Base URL), `wp vip-sso status`, and the status ability, plus the cases that stay unredacted. `tests/SecurityTest.php` (1 new, 89 in all) checks that a failed logout request is logged as a code, and `tests/SecretHygieneTest.php` (1 new, 6 in all) fails if any log call carries exception or library text. `tests/KillSwitchTest.php` (1 new, 20 in all) covers the `login_redirect` line: none on a form view or an empty password, exactly one on a posted sign-in. New `tests/E2eImagePinTest.php` (2 tests) fails if any `image:` in `tests/e2e/docker-compose.yml` lacks a `@sha256:` digest.
+
+End to end (`playwright test --list`: 246 tests in 43 spec files, up from 245): `kill-switch.spec.js` gains a test that keeps one real Keycloak SSO session on the default instance and checks it against the VIP Platform's own `two-factor.php`: exempt with the kill switch off, held to two-factor once it is on, exempt again once it is off, with the switch restored in a `finally` block. It fails with the 0.5.0 SEC-P2 guard removed. The kill switch is toggled at runtime through an e2e-only fixture (`tests/e2e/fixtures/client-mu-env-override.php`, guarded by `VIP_SSO_E2E`). The MariaDB and Keycloak images are now pinned by digest (MariaDB 12.3.3, Keycloak 26.0.8, SEC-P5), like the WordPress and WP-CLI images, and `tests/e2e/README.md` lists all four with the bump procedure. The full e2e run on the pinned images passed 246 of 246.
+
+### Docs
+
+`docs/guides/wp-cli.md` and `docs/guides/status-ability.md` describe the authority escape rule, including the query-with-no-path case. `docs/guides/audit-log.md` updates the `slo_request_failed` and `kill_switch_blocked` rows.
+
+### Upgrading
+
+Nothing to do. No settings, database, or configuration change. A detection rule that matched `slo_request_failed` message text must match the code, and a dashboard that counted `login_redirect` lines from form views will see fewer.
+
+### Known issues
+
+- With the kill switch on, `wp vip-sso status` still prints the SP `metadata_url`, although that URL answers 503 (cosmetic, unchanged from 0.5.0).
+
 ## 0.5.0 - 2026-10-01
 
 ### Security
