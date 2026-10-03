@@ -352,6 +352,12 @@ class DiagnosticsAbilitiesTest extends TestCase {
 			'user:pass@'        => [ 'https://admin:SENTPW@idp.example.gov/metadata' ],
 			'NBSP before scheme' => [ "\xC2\xA0https://admin:SENTPW@idp.example.gov/metadata" ],
 			'scheme-relative'   => [ '//admin:SENTPW@idp.example.gov/metadata' ],
+			// SEC-P3 (PA-vip-sso-015): an escaped @ in the authority.
+			'&commat;'          => [ 'https://admin:SENTPW&commat;idp.example.gov/metadata' ],
+			'%25%34%30'         => [ 'https://admin:SENTPW%25%34%30idp.example.gov/metadata' ],
+			'\\u0040'           => [ 'https://admin:SENTPW\\u0040idp.example.gov/metadata' ],
+			'\\x40'             => [ 'https://admin:SENTPW\\x40idp.example.gov/metadata' ],
+			'overlong %C1%80'   => [ 'https://admin:SENTPW%C1%80idp.example.gov/metadata' ],
 		];
 	}
 

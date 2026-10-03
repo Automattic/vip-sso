@@ -1061,6 +1061,10 @@ function check_sp_endpoints( array $config ) {
  *   with certainty. Print the scheme, when it is http:// or https://, and
  *   [redacted] for everything else. Never a host read from text that might
  *   be a password.
+ * - A %, &, or \ in the authority (authority_has_escape()): an escaped or
+ *   encoded @ there (&commat;, %25%34%30, \x40, \u0040, overlong %C1%80)
+ *   reads as one to a person, so it is redacted the same way rather than
+ *   guessed at (SEC-P3).
  * - Otherwise there is no user name or password. A query string or
  *   fragment, which can hold a token, is replaced with ?[redacted] or
  *   #[redacted]; the rest prints unchanged.
@@ -1076,7 +1080,7 @@ function check_sp_endpoints( array $config ) {
 function redact_userinfo( $url ) {
 	$url = (string) $url;
 
-	if ( has_at_sign( $url ) ) {
+	if ( has_at_sign( $url ) || authority_has_escape( $url ) ) {
 		return ( 1 === preg_match( '~^https?://~i', $url, $m ) ? $m[0] : '' ) . '[redacted]';
 	}
 
@@ -1115,6 +1119,29 @@ function has_at_sign( $value ) {
 		|| false !== strpos( $value, "\u{FF20}" )
 		|| false !== strpos( $value, "\u{FE6B}" )
 		|| 1 === preg_match( '/%(?:25)+40|%u0*40(?![0-9a-f])|&#0*64(?![0-9])|&#x0*40(?![0-9a-f])/i', $value );
+}
+
+/**
+ * Whether the authority of a URL-shaped value holds a %, &, or \ (SEC-P3).
+ * The authority is everything after the scheme's colon and any slashes up
+ * to the next /; a ? or # does not end it, because a raw one in a password
+ * would. A scheme-relative //authority counts too. No host or port needs
+ * one of these characters, but an encoded or escaped @ in a password does,
+ * in forms no list can finish: &commat;, %25%34%30, \x40, \u0040, %C1%80.
+ *
+ * Values with no scheme of two or more characters (a path such as
+ * /srv/idp.xml or C:\srv\idp.xml) have no authority. The characters in a
+ * path, query, or fragment do not count.
+ *
+ * @param string $value Setting value.
+ * @return bool
+ */
+function authority_has_escape( $value ) {
+	if ( 1 !== preg_match( '~^(?://|[^:/]{2,}:/*)([^/]*)~', (string) $value, $m ) ) {
+		return false;
+	}
+
+	return false !== strpbrk( $m[1], '%&\\' );
 }
 
 /**
