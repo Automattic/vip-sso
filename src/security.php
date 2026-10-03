@@ -1311,7 +1311,8 @@ function idp_logout_url( $session ) {
 			$session['vip_saml_name_id_format'] ?: null
 		);
 	} catch ( \Throwable $e ) {
-		log_event( 'slo_request_failed', [ 'error' => $e->getMessage() ] );
+		// A fixed code, never php-saml's text, like every other SSO line (SEC-F4).
+		log_event( 'slo_request_failed', [ 'error' => logout_refusal_code( $e ) ] );
 		return null;
 	}
 }
