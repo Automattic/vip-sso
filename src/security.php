@@ -819,16 +819,25 @@ function block_sso_action_when_killed( $action ) {
  * login to the IdP. Upstream's redirect is unhooked for this request, so the
  * login form signs in with a password whatever a filter says.
  *
- * @action wp_authenticate 1 (upstream's redirect runs at 10)
+ * wp-login.php runs wp_signon(), and so this hook, on every view, including
+ * an anonymous GET. The audit line is written only when a username and a
+ * password were posted, so viewing the form cannot fill the log (SEC-P4).
+ *
+ * @action wp_authenticate 1, 2 args (upstream's redirect runs at 10)
+ *
+ * @param string|null $username The posted username, '' on a plain view.
+ * @param string|null $password The posted password, '' on a plain view.
  */
-function block_sso_login_redirect_when_killed() {
+function block_sso_login_redirect_when_killed( $username = '', $password = '' ) {
 	if ( ! env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
 		return;
 	}
 
 	remove_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
 
-	if ( apply_filters( 'wpsimplesaml_force', false ) ) {
+	$posted = is_string( $username ) && '' !== $username && is_string( $password ) && '' !== $password;
+
+	if ( $posted && apply_filters( 'wpsimplesaml_force', false ) ) {
 		log_event( 'kill_switch_blocked', [ 'action' => 'login_redirect' ] );
 	}
 }

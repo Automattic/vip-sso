@@ -138,7 +138,7 @@ function bootstrap() {
 			PHP_INT_MIN
 		);
 	}
-	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\block_sso_login_redirect_when_killed', 1 );
+	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\block_sso_login_redirect_when_killed', 1, 2 );
 	// Empty config while the kill switch is on, whatever a filter at a lower
 	// priority returned. Best effort: a PHP_INT_MAX filter added later runs
 	// after it. The refusals above are the control (SEC-P1).

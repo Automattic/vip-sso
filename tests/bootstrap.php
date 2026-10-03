@@ -156,6 +156,9 @@ if ( ! function_exists( 'remove_action' ) ) {
 
 if ( ! function_exists( 'add_action' ) ) {
 	function add_action( $hook, $callback, $priority = 10, $args = 1 ) {
+		if ( is_string( $callback ) ) {
+			$GLOBALS['__wp_action_args'][ $hook ][ $callback ] = $args;
+		}
 		return add_filter( $hook, $callback, $priority );
 	}
 }
@@ -751,6 +754,9 @@ if ( ! function_exists( 'wp_unschedule_event' ) ) {
 
 if ( ! function_exists( 'add_action' ) ) {
 	function add_action( $hook, $callback, $priority = 10, $args = 1 ) {
+		if ( is_string( $callback ) ) {
+			$GLOBALS['__wp_action_args'][ $hook ][ $callback ] = $args;
+		}
 		return add_filter( $hook, $callback, $priority );
 	}
 }
