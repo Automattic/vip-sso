@@ -45,6 +45,7 @@ class CiphertextAuthenticationTest extends TestCase {
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
 		$GLOBALS['__vip_env']       = [];
 		$GLOBALS['__saml_instance'] = false;
+		unset( $GLOBALS['__wp_filters']['vip_simple_saml_config_source'] );
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $_POST['SAMLResponse'] );
 	}
 
@@ -629,6 +630,39 @@ class CiphertextAuthenticationTest extends TestCase {
 
 		$GLOBALS['__vip_env']['WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC'] = 'true';
 		$this->assertTrue( allows_unauthenticated_cbc(), 'WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC on VIP' );
+	}
+
+	/** A config source (code) cannot turn the escape hatch on; the gate stays on and refuses. */
+	public function test_a_config_source_filter_cannot_turn_the_escape_hatch_on(): void {
+		$asked = [];
+		add_filter( 'vip_simple_saml_config_source', function ( $value, $name ) use ( &$asked ) {
+			$asked[] = $name;
+			return 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' === $name ? true : $value;
+		}, 10 );
+
+		$this->assertFalse( allows_unauthenticated_cbc() );
+		$this->assertNotContains( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', $asked, 'the filter is never asked for it' );
+
+		[ $refused, , $events, $calls ] = $this->screen( self::response( self::encrypted_assertion() ) );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( 'unauthenticated_ciphertext', $events[0]['reason'] );
+		$this->assertSame( self::NONE, $calls );
+	}
+
+	/**
+	 * The constant still turns it on, with the same filter registered.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_constant_turns_the_escape_hatch_on(): void {
+		add_filter( 'vip_simple_saml_config_source', function ( $value, $name ) {
+			return 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' === $name ? false : $value;
+		}, 10 );
+		define( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', true );
+
+		$this->assertTrue( allows_unauthenticated_cbc() );
 	}
 
 	/** VIP_SAML_REQUIRE_AES_GCM wins over the escape hatch, and still refuses signed CBC. */

@@ -1806,7 +1806,9 @@ function encrypted_nodes_outside( \DOMDocument $dom, \DOMElement $signature ): b
  * timing residual. Off unless set to exactly `true` (boolean, or the string
  * `true` or `1`, case and surrounding space ignored): the dangerous value is
  * the enabled one, so a typo, `yes`, or `on` stays off. Read per request
- * from the usual setting sources; no filter, no settings-screen control.
+ * from a constant, VIP_SSO_CONFIG, or an environment variable (including a
+ * VIP Dashboard one). env() never asks the `vip_simple_saml_config_source`
+ * filter for it, and there is no settings-screen control.
  *
  * @return bool
  */

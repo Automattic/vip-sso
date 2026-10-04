@@ -327,10 +327,15 @@ function env( $name, $default = null ) {
 	 * the environment even when delivered config is itself the failure, and
 	 * a remote system that could assert it could also fail to.
 	 *
+	 * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is never sourced either: it is a
+	 * security downgrade, so only a constant, VIP_SSO_CONFIG, or an
+	 * environment variable (including a VIP Dashboard one) may turn it on,
+	 * never code a plugin can add at run time.
+	 *
 	 * @param mixed  $sourced Value from a config source, or null for none.
 	 * @param string $name    Config constant name being resolved.
 	 */
-	if ( 'VIP_SAML_KILL_SWITCH' !== $name && function_exists( 'apply_filters' ) ) {
+	if ( ! in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' ], true ) && function_exists( 'apply_filters' ) ) {
 		$sourced = apply_filters( 'vip_simple_saml_config_source', null, $name );
 
 		if ( null !== $sourced && '' !== $sourced ) {
