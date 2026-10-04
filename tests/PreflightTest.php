@@ -992,6 +992,13 @@ class PreflightTest extends TestCase {
 			// so a digit after them still reads as an @.
 			'\x400 in the path'         => [ 'https://idp.example.com/a\\x400', 'https://[redacted]' ],
 			'\u00400 in the path'       => [ 'https://idp.example.com/a\\u00400', 'https://[redacted]' ],
+			// Octal escapes of @: \100 (C, PHP, Python) and \0100 (echo -e,
+			// printf %b), and the same digit-suffix rule (\1000 reads as @0).
+			'raw / then \100'           => [ 'https://u:12345/\\100h/', 'https://[redacted]' ],
+			'raw / then \0100'          => [ 'https://u:12345/\\0100h/', 'https://[redacted]' ],
+			'\100 in the query'         => [ 'https://idp.example.com/sso?u=me\\100corp', 'https://[redacted]' ],
+			'\1000 in the path'         => [ 'https://idp.example.com/a\\1000', 'https://[redacted]' ],
+			'path with \100'            => [ '/srv/a\\100b/idp.xml', '[redacted]' ],
 			// Negatives: a backslash that escapes something else, or an
 			// x40 with no backslash, is unchanged (0.5.1 shapes).
 			'\ in the path'             => [ 'https://idp.example.com/a\\b', 'https://idp.example.com/a\\b' ],
@@ -999,6 +1006,9 @@ class PreflightTest extends TestCase {
 			'x40 without \\'            => [ 'https://idp.example.com/x40/sso', 'https://idp.example.com/x40/sso' ],
 			'\u4040 in the path'        => [ 'https://idp.example.com/a\\u4040', 'https://idp.example.com/a\\u4040' ],
 			'windows path'              => [ 'C:\\srv\\x41\\idp.xml', 'C:\\srv\\x41\\idp.xml' ],
+			'\101 in the path'          => [ 'https://idp.example.com/a\\101b', 'https://idp.example.com/a\\101b' ],
+			'\010 in the path'          => [ 'https://idp.example.com/a\\010b', 'https://idp.example.com/a\\010b' ],
+			'100 without \\'            => [ 'https://idp.example.com/100/sso', 'https://idp.example.com/100/sso' ],
 		];
 	}
 
