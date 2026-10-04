@@ -1108,6 +1108,13 @@ function redact_userinfo( $url ) {
  * leading zeros or the closing semicolon (&#64;, &#064, &#x40;, &#X0040;),
  * and the non-standard %u0040.
  *
+ * And a backslash escape of @ anywhere in the value (PA-vip-sso-019):
+ * \x40, \x040, \x{40}, \u0040, \u{40}, any case. Most languages read
+ * \x40 as two hex digits and \u0040 as four, so a digit after one does
+ * not change it. authority_has_escape() catches one in the authority, but
+ * a raw / in the password ends the authority early: https://u:12345/\x40h/
+ * has the authority u:12345, which printed in 0.5.1.
+ *
  * @param string $value Setting value.
  * @return bool
  */
@@ -1118,7 +1125,8 @@ function has_at_sign( $value ) {
 		|| false !== stripos( $value, '%40' )
 		|| false !== strpos( $value, "\u{FF20}" )
 		|| false !== strpos( $value, "\u{FE6B}" )
-		|| 1 === preg_match( '/%(?:25)+40|%u0*40(?![0-9a-f])|&#0*64(?![0-9])|&#x0*40(?![0-9a-f])/i', $value );
+		|| 1 === preg_match( '/%(?:25)+40|%u0*40(?![0-9a-f])|&#0*64(?![0-9])|&#x0*40(?![0-9a-f])/i', $value )
+		|| 1 === preg_match( '/\\\\(?:x0*40|x\\{0*40\\}|u0040|u\\{0*40\\})/i', $value );
 }
 
 /**

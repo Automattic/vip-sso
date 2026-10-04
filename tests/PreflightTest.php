@@ -960,6 +960,49 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
+	 * PA-vip-sso-019: a backslash escape of @ (\x40, \u0040, \x{40},
+	 * \u{0040}) reads as an @ anywhere in the value, not only in the
+	 * authority. With a raw / in the password the authority ends early
+	 * (https://u:12345/\x40h/ has the authority u:12345), which printed
+	 * u:12345 in 0.5.1.
+	 *
+	 * @dataProvider provide_backslash_escaped_at
+	 */
+	public function test_redact_userinfo_redacts_a_backslash_escaped_at_anywhere( string $url, string $shown ): void {
+		$this->assertSame( $shown, redact_userinfo( $url ) );
+	}
+
+	public static function provide_backslash_escaped_at(): array {
+		return [
+			// The PA-015 residual and its siblings.
+			'raw / then \x40'           => [ 'https://u:12345/\\x40h/', 'https://[redacted]' ],
+			'raw / then \X40'           => [ 'https://u:12345/\\X40h/', 'https://[redacted]' ],
+			'raw / then \u0040'         => [ 'https://u:12345/\\u0040h/', 'https://[redacted]' ],
+			'raw / then \x{40}'         => [ 'https://u:12345/\\x{40}h/', 'https://[redacted]' ],
+			'raw / then \u{0040}'       => [ 'https://u:12345/\\u{0040}h/', 'https://[redacted]' ],
+			'raw / then \x040'          => [ 'https://u:12345/\\x040h/', 'https://[redacted]' ],
+			'http'                      => [ 'http://u:p/q\\x40h/', 'http://[redacted]' ],
+			'\x40 in the path'          => [ 'https://idp.example.com/a\\x40b', 'https://[redacted]' ],
+			'\x40 in the query'         => [ 'https://idp.example.com/sso?u=me\\x40corp', 'https://[redacted]' ],
+			'\x40 in the fragment'      => [ 'https://idp.example.com/sso#me\\x40corp', 'https://[redacted]' ],
+			'scheme-relative'           => [ '//u:1/\\x40h/', '[redacted]' ],
+			'no scheme'                 => [ 'u:12345/\\x40h/', '[redacted]' ],
+			'path with \x40'            => [ '/srv/a\\x40b/idp.xml', '[redacted]' ],
+			// \x40 takes two hex digits and \u0040 four in most languages,
+			// so a digit after them still reads as an @.
+			'\x400 in the path'         => [ 'https://idp.example.com/a\\x400', 'https://[redacted]' ],
+			'\u00400 in the path'       => [ 'https://idp.example.com/a\\u00400', 'https://[redacted]' ],
+			// Negatives: a backslash that escapes something else, or an
+			// x40 with no backslash, is unchanged (0.5.1 shapes).
+			'\ in the path'             => [ 'https://idp.example.com/a\\b', 'https://idp.example.com/a\\b' ],
+			'\x41 in the path'          => [ 'https://idp.example.com/a\\x41b', 'https://idp.example.com/a\\x41b' ],
+			'x40 without \\'            => [ 'https://idp.example.com/x40/sso', 'https://idp.example.com/x40/sso' ],
+			'\u4040 in the path'        => [ 'https://idp.example.com/a\\u4040', 'https://idp.example.com/a\\u4040' ],
+			'windows path'              => [ 'C:\\srv\\x41\\idp.xml', 'C:\\srv\\x41\\idp.xml' ],
+		];
+	}
+
+	/**
 	 * SEC-P3 end to end: an escaped @ in the custom SSO Base URL and the IdP
 	 * URLs never reaches the preflight report or table.
 	 *
