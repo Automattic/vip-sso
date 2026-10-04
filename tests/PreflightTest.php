@@ -1817,6 +1817,37 @@ class PreflightTest extends TestCase {
 		}, 30 );
 	}
 
+	/**
+	 * PA-vip-sso-018 Expected Output 1: nothing configured, a late filter
+	 * supplies a full config. SSO works from it, so config is not a fail,
+	 * but it warns that the config did not pass VIP SSO's hardening.
+	 */
+	public function test_config_warns_when_a_late_filter_supplied_the_config(): void {
+		$this->capture_error_log();
+		$late = $this->ui_config();
+		add_filter( 'wpsimplesaml_config', fn() => $late, PHP_INT_MAX - 1 );
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( "did not pass VIP SSO's hardening", $check['message'] );
+		$this->assertStringContainsString( 'wpsimplesaml_config', $check['message'] );
+		$this->assertSame( 'wpsimplesaml_config_late', $check['detail']['supplied_by'] );
+		$this->assertSame( 'https://ui-idp.example.org/metadata', $check['detail']['idp_entity_id'] );
+	}
+
+	/** Expected Output 3: the same late filter over a normal config changes nothing. */
+	public function test_config_passes_when_a_late_filter_only_passes_a_normal_config_through(): void {
+		$this->capture_error_log();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		add_filter( 'wpsimplesaml_config', fn( $config ) => $config, PHP_INT_MAX - 1 );
+
+		$check = $this->check( run(), 'config' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertArrayNotHasKey( 'supplied_by', $check['detail'] );
+	}
+
 	/** SEC-2: with the production wiring, a filter after finalize() is named. */
 	public function test_signature_policy_names_a_late_wpsimplesaml_config_filter(): void {
 		$this->capture_error_log();

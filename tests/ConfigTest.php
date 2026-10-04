@@ -1175,13 +1175,15 @@ class ConfigTest extends TestCase {
 	}
 
 	/**
-	 * The kill switch returns early: the observer audits nothing, even when
-	 * a late filter puts a config with signing and strict mode off back.
+	 * The kill switch returns early: the observer writes no signing or
+	 * strict mode line, even when a late filter puts a config with signing
+	 * and strict mode off back. It writes the one line that says a config
+	 * arrived after finalize() declined (PA-vip-sso-018, 008-R2-3).
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_the_observer_does_nothing_after_an_early_return(): void {
+	public function test_the_observer_writes_only_the_late_config_line_after_an_early_return(): void {
 		putenv( 'VIP_SAML_KILL_SWITCH=1' );
 		$this->chain( null );
 		$this->observe();
@@ -1194,8 +1196,109 @@ class ConfigTest extends TestCase {
 
 		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
 
-		$this->assertSame( [], $lines );
+		$this->assertSame( [ self::LATE_CONFIG_LINE ], array_map( [ self::class, 'payload' ], $lines ) );
 		$this->assertNull( signing_overridden_by() );
+	}
+
+	// --- PA-vip-sso-018: a config supplied after finalize() declined ------
+
+	private const LATE_CONFIG_LINE = 'vip-sso audit {"event":"config_supplied_after_finalize","name":"wpsimplesaml_config_late"}';
+
+	/** A filter at PHP_INT_MAX - 1 that supplies a full config of its own. */
+	private function late_config_filter(): array {
+		$ui = $this->ui_config();
+		add_filter( 'wpsimplesaml_config', fn() => $ui, PHP_INT_MAX - 1 );
+
+		return $ui;
+	}
+
+	/**
+	 * Expected Output 1: nothing configured, a late filter supplies a full
+	 * config. One line per request, the hook name only, never a value; the
+	 * config is used as the filter wrote it, and the accessor says so.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_config_supplied_after_finalize_declined_is_logged_once_by_hook_name(): void {
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+		$this->observe();
+		$late = $this->late_config_filter();
+
+		$configs = [];
+		$lines   = self::audit_lines( function () use ( &$configs ) {
+			$configs[] = apply_filters( 'wpsimplesaml_config', [] );
+			$configs[] = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertSame( $late, $configs[0], 'the observer changes nothing' );
+		$this->assertSame( $late, $configs[1] );
+		$this->assertSame( [ self::LATE_CONFIG_LINE ], array_map( [ self::class, 'payload' ], $lines ), 'one line per request' );
+		$this->assertStringNotContainsString( 'ui-idp.example.org', implode( "\n", $lines ), 'no config value in the line' );
+		$this->assertTrue( \WPVIP\SSO\Config\late_config_supplied() );
+		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * Expected Output 3: a normal config writes no such line, even with the
+	 * same late filter returning the config it was given.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_normal_config_writes_no_late_config_line(): void {
+		$this->chain( null );
+		$this->observe();
+		add_filter( 'wpsimplesaml_config', fn( $config ) => $config, PHP_INT_MAX - 1 );
+
+		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame( [], self::lines_for( $lines, 'config_supplied_after_finalize' ) );
+		$this->assertFalse( \WPVIP\SSO\Config\late_config_supplied() );
+	}
+
+	/**
+	 * Nothing configured and nothing supplied late: no line, and the
+	 * accessor is false. A late filter that returns an empty array or a
+	 * WP_Error supplies no working config either.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_nothing_supplied_late_writes_no_line(): void {
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+		$this->observe();
+
+		$lines = self::audit_lines( function () {
+			apply_filters( 'wpsimplesaml_config', [] );
+			add_filter( 'wpsimplesaml_config', fn() => new \WP_Error( 'x', 'y' ), 30 );
+			apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertSame( [], $lines );
+		$this->assertFalse( \WPVIP\SSO\Config\late_config_supplied() );
+	}
+
+	/**
+	 * The accessor describes the latest build only: a normal build after a
+	 * late-supplied one reads false again.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_late_config_accessor_follows_the_latest_build(): void {
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+		$this->observe();
+		$this->late_config_filter();
+
+		self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+		$this->assertTrue( \WPVIP\SSO\Config\late_config_supplied() );
+
+		$GLOBALS['__wp_filters'] = [];
+		$this->chain( null );
+		$this->observe();
+		self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+		$this->assertFalse( \WPVIP\SSO\Config\late_config_supplied() );
 	}
 
 	/**

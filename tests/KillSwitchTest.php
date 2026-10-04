@@ -209,6 +209,35 @@ class KillSwitchTest extends TestCase {
 	}
 
 	/**
+	 * PA-vip-sso-018 Expected Output 2: with the kill switch on, a filter at
+	 * PHP_INT_MAX - 1 that supplies a full config is audited once, by hook
+	 * name only, and every SSO action is still refused (0.5.0 unchanged).
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_late_config_while_the_kill_switch_is_on_is_audited_and_still_refused(): void {
+		self::register_config_chain();
+		add_filter( 'wpsimplesaml_config', fn() => self::late_config(), PHP_INT_MAX - 1 );
+
+		$this->assertSame( [], apply_filters( 'wpsimplesaml_config', [] ), 'kill switch on: empty' );
+		$this->assertSame( [], apply_filters( 'wpsimplesaml_config', [] ) );
+
+		$this->assertSame(
+			[ [ 'event' => 'config_supplied_after_finalize', 'name' => 'wpsimplesaml_config_late' ] ],
+			$this->audit(),
+			'one line per request, the hook name only'
+		);
+
+		foreach ( [ 'login', 'verify', 'sls', 'metadata' ] as $action ) {
+			$this->assertSame( 503, $this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => $action ] ) ) ), "request: $action" );
+			$this->assertSame( 503, $this->refusal_status( fn() => block_sso_action_when_killed( $action ) ), "hook: $action" );
+		}
+
+		$this->assertFalse( saml_auth(), 'no php-saml instance for VIP SSO callers' );
+	}
+
+	/**
 	 * SEC-P1: a filter at the same priority as enforce_kill_switch(),
 	 * PHP_INT_MAX, added after VIP SSO bootstraps (a theme, a later plugin,
 	 * an `init` callback) runs after it, so its config survives the filter

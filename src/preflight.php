@@ -25,6 +25,7 @@ namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\Config\is_local_path;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
+use function WPVIP\SSO\Config\late_config_supplied;
 use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\sp_home_url;
 use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
@@ -456,12 +457,17 @@ function not_text( $field ) {
  * config that every SSO request refuses (SEC-P1). The kill_switch row or
  * field says why.
  *
- * @return array { config: array, error: string, error_code: string, upstream_error: bool, settings: \OneLogin\Saml2\Settings|null }
+ * late_config is true when VIP SSO built no config (nothing configured)
+ * and a wpsimplesaml_config filter after it supplied one of its own, as
+ * Config\observe_final() recorded it.
+ *
+ * @return array { config: array, error: string, error_code: string, upstream_error: bool, late_config: bool, settings: \OneLogin\Saml2\Settings|null }
  */
 function build_config() {
 	$error          = '';
 	$error_code     = '';
 	$upstream_error = false;
+	$late_config    = false;
 	$settings       = null;
 
 	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
@@ -470,12 +476,14 @@ function build_config() {
 			'error'          => $error,
 			'error_code'     => $error_code,
 			'upstream_error' => $upstream_error,
+			'late_config'    => $late_config,
 			'settings'       => $settings,
 		];
 	}
 
 	try {
-		$config = apply_filters( 'wpsimplesaml_config', [] );
+		$config      = apply_filters( 'wpsimplesaml_config', [] );
+		$late_config = late_config_supplied();
 	} catch ( \Throwable $e ) {
 		// A throwing filter is customer code, not upstream: name the class
 		// only, never the message, which may quote a setting (SEC-5).
@@ -523,6 +531,7 @@ function build_config() {
 		'error'          => $error,
 		'error_code'     => $error_code,
 		'upstream_error' => $upstream_error,
+		'late_config'    => $late_config,
 		'settings'       => $settings,
 	];
 }
@@ -606,6 +615,14 @@ function check_config( array $built ) {
 
 	if ( null === $built['settings'] ) {
 		return check( 'config', 'fail', sprintf( 'php-saml rejected the SSO configuration: %s', $built['error'] ), $detail );
+	}
+
+	// VIP SSO had nothing to build, and a filter after it supplied the
+	// config: SSO works, but none of VIP SSO's hardening applied (008-R2-3).
+	if ( ! empty( $built['late_config'] ) ) {
+		$detail['supplied_by'] = 'wpsimplesaml_config_late';
+
+		return check( 'config', 'warn', "The SSO configuration was supplied by a wpsimplesaml_config filter that runs after VIP SSO's own (priority above 20), because VIP SSO found no configuration of its own. It did not pass VIP SSO's hardening: strict mode, required signed assertions, and the other signature settings are as that filter wrote them. Configure the identity provider in VIP SSO instead.", $detail );
 	}
 
 	// SSO works, but a metadata file setting it does not use is a trap: the
