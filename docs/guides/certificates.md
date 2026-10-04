@@ -9,7 +9,7 @@ VIP SSO validates the **signature** on every Security Assertion Markup Language 
 ## Limitations
 
 - The SP private key is read only from a constant or the environment. It is never stored in the database or shown on the settings screen, in `wp vip-sso status`, or in the `vip-sso/status` ability.
-- `VIP_SAML_SIGN_REQUESTS`, `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED`, and `VIP_SAML_REQUIRE_AES_GCM` apply only while both the SP certificate and the SP private key are set. The two signature requirements, `VIP_SAML_WANT_ASSERTIONS_SIGNED` and `VIP_SAML_WANT_MESSAGES_SIGNED`, apply on every site.
+- `VIP_SAML_SIGN_REQUESTS`, `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED`, `VIP_SAML_REQUIRE_AES_GCM`, and `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` apply only while both the SP certificate and the SP private key are set. The two signature requirements, `VIP_SAML_WANT_ASSERTIONS_SIGNED` and `VIP_SAML_WANT_MESSAGES_SIGNED`, apply on every site.
 - The SAML library in VIP SSO does not check certificate expiry dates. An expired identity provider certificate keeps working until the identity provider signs with a different certificate.
 - Single logout supports the HTTP-Redirect binding, plus the SOAP binding for sign-out requests from the identity provider. SOAP sign-out requests must be signed on the `LogoutRequest` element and must not contain encrypted content, such as an encrypted NameID.
 
@@ -51,6 +51,7 @@ In a browser, the `/sso/metadata/` path shows the SP metadata with the certifica
 | `VIP_SAML_SIGN_REQUESTS` | `true` | Yes | Sign sign-in requests, single logout requests, and single logout responses sent to the identity provider. |
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `false` | Yes | Reject assertions that are not encrypted to the SP certificate. |
 | `VIP_SAML_REQUIRE_AES_GCM` | `false` | Yes | Refuse encrypted assertions unless the content is encrypted with AES-GCM. |
+| `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` | `false` | Yes | Escape hatch: decrypt an encrypted assertion even when the response is not signed and the content is not AES-GCM. Read [Encrypted assertions need a signed response or AES-GCM](#encrypted-assertions-need-a-signed-response-or-aes-gcm) first. |
 
 The two signature requirements check the identity provider's signature against the identity provider's certificate, so they don't need an SP certificate or key. Every site requires a signed assertion by default, and the SP metadata at `/sso/metadata/` advertises `WantAssertionsSigned="true"`.
 
@@ -60,9 +61,32 @@ Encrypted assertions are decrypted automatically whenever the SP private key is 
 
 The identity provider must encrypt the assertion key with **RSA-OAEP**. It is the usual default (Keycloak's default, for example), but some identity providers still offer RSA-1.5 as an option. A response that uses RSA-1.5 (PKCS#1 v1.5) key transport is refused before anything is decrypted, because RSA-1.5 lets an attacker recover the key of a captured assertion by sending many altered copies. If sign-in fails after you turn on encryption, check the identity provider's key transport or key encryption setting and choose RSA-OAEP. AES-GCM is the better choice for the data encryption method where the identity provider offers it.
 
-With AES-CBC data encryption, a small risk remains. An altered CBC ciphertext can still be decrypted, and the time a refusal takes can hint whether the result was well-formed XML, the basis of a known attack on XML Encryption. AES-GCM detects any alteration before decrypting. Once the identity provider encrypts with AES-GCM, set `VIP_SAML_REQUIRE_AES_GCM` to `true` (on VIP, the `WPVIP_SSO_REQUIRE_AES_GCM` environment variable) so a CBC-encrypted assertion is refused. Leave it off until the identity provider has switched, or every encrypted sign-in fails. Some identity providers can't encrypt with AES-GCM at all: Keycloak 26.0, for example, always uses AES-128-CBC for SAML assertions.
+### Encrypted assertions need a signed response or AES-GCM
 
-Every refused sign-in response shows the same message: "The sign-in response could not be accepted." The page doesn't say why, so that it gives nothing away to someone probing with altered responses. The reason is written to the audit log as a `sign_in_response_refused` event, for example `unsafe_key_transport`, `decryption_failed` or `unsafe_signature_transform`.
+An encrypted assertion is decrypted only when one of these is true:
+
+- The identity provider signs the **whole response**, not only the assertion. The response signature covers the encrypted assertion, so it is checked first, against the identity provider's signing certificate (including a rotation certificate), and an altered copy is refused without being decrypted.
+- The assertion is encrypted with **AES-GCM**. AES-GCM detects any alteration before it releases anything. If the assertion also carries an encrypted NameID, that must be AES-GCM too, unless the response is signed.
+
+Anything else is refused before anything is decrypted, with the usual message, and the audit log records `sign_in_response_refused` with reason `unauthenticated_ciphertext` and a `detail` such as `no_response_signature`. This closes a known attack on XML Encryption: with AES-CBC, which has no integrity check of its own, an attacker could send altered copies of a captured encrypted assertion and learn from how long each refusal took whether the altered result was well-formed XML, until the assertion was decrypted. Because altered AES-CBC ciphertext is never decrypted now, there is no such timing to measure.
+
+Most identity providers sign the response when asked. If encrypted sign-in fails after an update to 0.6.0, ask the identity provider administrator to turn on response signing for the site's SAML application, keeping assertion signing on as well:
+
+| Identity provider | Setting |
+|---|---|
+| Keycloak | **Sign documents** on (and **Sign assertions** on). Keycloak 26.4 and later can also encrypt with AES-256-GCM. |
+| Microsoft Entra ID | Signing option **Sign SAML response and assertion**. |
+| AD FS | `Set-AdfsRelyingPartyTrust -TargetName <name> -SamlResponseSignature MessageAndAssertion` |
+| Okta | **Response** set to **Signed**, or an AES-GCM encryption algorithm where offered. |
+
+Other identity providers, such as OneLogin and PingFederate, also offer response signing; the option's name varies by product and version. Identity providers that do not encrypt assertions, such as Google Workspace, are not affected.
+
+As a short-term bridge while the identity provider is changed, set `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` to `true` (on VIP, the `WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC` environment variable, which needs no deploy). Only `true` or `1` turns it on; any other value, a typo for example, leaves it off. While it is on, such assertions are decrypted as before 0.6.0, the timing risk above applies again, and every such sign-in writes a `sign_in_response_warning` line with reason `unauthenticated_ciphertext_allowed` to the [audit log](audit-log.md#audit-events). There is no settings screen field for it. Remove it as soon as the identity provider signs the response.
+
+`VIP_SAML_REQUIRE_AES_GCM` is stricter and wins over the escape hatch: with it on, an assertion that is not AES-GCM is refused even when the response is signed. Turn it on once the identity provider encrypts with AES-GCM, and leave it off until then, or every encrypted sign-in fails. Some identity providers can't encrypt with AES-GCM: Keycloak 26.0 to 26.3, for example, always uses AES-CBC for SAML assertions.
+
+
+Every refused sign-in response shows the same message: "The sign-in response could not be accepted." The page doesn't say why, so that it gives nothing away to someone probing with altered responses. The reason is written to the audit log as a `sign_in_response_refused` event, for example `unsafe_key_transport`, `unauthenticated_ciphertext`, `decryption_failed` or `unsafe_signature_transform`.
 
 Single logout requests from the identity provider must always be signed, whatever these options say. The site refuses unsigned sign-out requests and responses.
 
