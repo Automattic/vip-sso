@@ -31,7 +31,7 @@
         "idp_entity_id": "",
         "sp_entity_id": "",
         "acs_url": "",
-        "metadata_url": "https://example.com/sso/metadata/",
+        "metadata_url": "",
         "error": "",
         "dashboard": {
             "enabled": false,
@@ -230,7 +230,7 @@
                 },
                 {
                     "key": "metadata_url",
-                    "value": "https://example.com/sso/metadata/"
+                    "value": "(kill switch on)"
                 },
                 {
                     "key": "dashboard_sync",
