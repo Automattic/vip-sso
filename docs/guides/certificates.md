@@ -74,7 +74,7 @@ Most identity providers sign the response when asked. If encrypted sign-in fails
 
 | Identity provider | Setting |
 |---|---|
-| Keycloak | **Sign documents** on (and **Sign assertions** on). Keycloak 26.4 and later can also encrypt with AES-256-GCM. |
+| Keycloak | **Sign documents** on (the default for a new SAML client), and **Sign assertions** on. Keycloak 26.4 and later can also encrypt with AES-256-GCM. |
 | Microsoft Entra ID | Signing option **Sign SAML response and assertion**. |
 | AD FS | `Set-AdfsRelyingPartyTrust -TargetName <name> -SamlResponseSignature MessageAndAssertion` |
 | Okta | **Response** set to **Signed**, or an AES-GCM encryption algorithm where offered. |
