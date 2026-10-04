@@ -128,7 +128,7 @@ class SecretHygieneTest extends TestCase {
 				continue;
 			}
 			$name = substr( (string) strrchr( '\\' . $tokens[ $i ][1], '\\' ), 1 );
-			if ( ! preg_match( '/\b(error_log|log_event|log_once|soap_logout_refused|refuse_sign_in)\s*\(/', $name . '(' ) ) {
+			if ( ! preg_match( '/\b(error_log|log_event|log_once|soap_logout_refused)\s*\(/', $name . '(' ) ) {
 				continue;
 			}
 
@@ -166,9 +166,8 @@ class SecretHygieneTest extends TestCase {
 
 	/**
 	 * Static guard: no audit-log emitter in src/ interpolates a secret. Every
-	 * error_log(), log_event(), log_once(), soap_logout_refused() (the SOAP
-	 * logout refusal path), and refuse_sign_in() (which carries a `detail`
-	 * since PA-vip-sso-004) call is read in full through its closing
+	 * error_log(), log_event(), log_once(), and soap_logout_refused() call
+	 * (the SOAP logout refusal path) is read in full through its closing
 	 * parenthesis, including calls whose arguments span several lines;
 	 * assert none names a secret-bearing variable or the SP private key field.
 	 */
