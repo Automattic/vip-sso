@@ -34,11 +34,11 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 | `idp_entity_id` | String | The identity provider (IdP) entity ID. |
 | `sp_entity_id` | String | The service provider (SP) entity ID. |
 | `acs_url` | String | The assertion consumer service (ACS) URL. |
-| `metadata_url` | String | The site's SP metadata URL. |
+| `metadata_url` | String | The site's SP metadata URL. An empty string while the kill switch is on, because the metadata endpoint is disabled then. |
 | `error` | String | Why the configuration is not valid, or an empty string. When `configured` is `false`, an empty string means nothing is configured, and a message means a configuration could not be built: for example, `Invalid IdP XML metadata` when the IdP metadata is missing or unreadable, or `a wpsimplesaml_config filter returned string, not an array.` when custom filter code returns the wrong type. When `configured` is `true`, it is why the configuration was rejected. |
 | `dashboard` | Object | The state of [VIP Dashboard sync](vip-dashboard-sync.md). |
 
-`idp_entity_id`, `sp_entity_id`, `acs_url`, and `dashboard.idp_entity_id` follow the same redaction rule as `wp vip-sso preflight`, described under `detail` in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight): a value with an `@`, or with a `%`, `&`, or `\` before its first `/`, shows only its scheme and `[redacted]`, and a query string or fragment is shown as `?[redacted]` or `#[redacted]`.
+`idp_entity_id`, `sp_entity_id`, `acs_url`, and `dashboard.idp_entity_id` follow the same redaction rule as `wp vip-sso preflight`, described under `detail` in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight): a value with an `@` or an escaped `@` such as `\x40` anywhere, or with a `%`, `&`, or `\` before its first `/`, shows only its scheme and `[redacted]`, and a query string or fragment is shown as `?[redacted]` or `#[redacted]`.
 
 The `dashboard` object contains:
 

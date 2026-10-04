@@ -262,15 +262,18 @@ function status() {
 		$dashboard['idp_entity_id'] = redacted_url( $dashboard['idp_entity_id'] );
 	}
 
+	$kill = env_bool( 'VIP_SAML_KILL_SWITCH' );
+
 	return [
 		'configured'    => ! empty( $config ),
 		'valid'         => null !== $built['settings'],
 		'forced'        => (bool) apply_filters( 'wpsimplesaml_force', false ),
-		'kill_switch'   => env_bool( 'VIP_SAML_KILL_SWITCH' ),
+		'kill_switch'   => $kill,
 		'idp_entity_id' => config_url( $config, [ 'idp', 'entityId' ], '' ),
 		'sp_entity_id'  => config_url( $config, [ 'sp', 'entityId' ], '' ),
 		'acs_url'       => config_url( $config, [ 'sp', 'assertionConsumerService', 'url' ], '' ),
-		'metadata_url'  => home_url( '/sso/metadata/' ),
+		// '' while the kill switch is on: the endpoint answers 503 then.
+		'metadata_url'  => $kill ? '' : home_url( '/sso/metadata/' ),
 		'error'         => $built['error'],
 		// Snapshot-only, like everything else here: reporting status must not
 		// be the thing that calls the Public API.

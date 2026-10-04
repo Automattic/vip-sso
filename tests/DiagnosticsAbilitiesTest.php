@@ -188,10 +188,15 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	public function test_status_ability_output_is_unchanged_by_the_refactor( string $state ): void {
 		$this->arrange( $state );
 
-		$this->assertSame(
-			\WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2(),
-			\WPVIP\SSO\Abilities\status()
-		);
+		$expected = \WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2();
+
+		if ( 'kill' === $state ) {
+			// The one deliberate change since 7e05ba2 (PA-vip-sso-019).
+			$this->assertSame( home_url( '/sso/metadata/' ), $expected['metadata_url'] );
+			$expected['metadata_url'] = '';
+		}
+
+		$this->assertSame( $expected, \WPVIP\SSO\Abilities\status() );
 	}
 
 	/**
@@ -204,6 +209,14 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$after  = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
 
 		$this->assertNotEmpty( $before, 'the reference printed something' );
+
+		if ( 'kill' === $state ) {
+			// The one deliberate change since 7e05ba2 (PA-vip-sso-019).
+			$at = array_search( 'metadata_url', array_column( $before[0][2], 'key' ), true );
+			$this->assertSame( home_url( '/sso/metadata/' ), $before[0][2][ $at ]['value'] );
+			$before[0][2][ $at ]['value'] = '(kill switch on)';
+		}
+
 		$this->assertSame( $before, $after );
 	}
 
@@ -262,6 +275,25 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertTrue( $status['valid'] );
 		$rows = array_column( self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] )[0][2], 'value', 'key' );
 		$this->assertSame( 'yes', $rows['config_valid'] );
+	}
+
+	/**
+	 * PA-vip-sso-019: under the kill switch the metadata endpoint answers
+	 * 503, so neither status surface points at it. The ability returns ''
+	 * and the CLI row says why; with the switch off both show the URL.
+	 */
+	public function test_neither_status_surface_shows_the_metadata_url_while_the_kill_switch_is_on(): void {
+		putenv( 'VIP_SAML_KILL_SWITCH=1' );
+		add_filter( 'wpsimplesaml_config', fn() => self::valid_config(), 10 );
+
+		$this->assertSame( '', \WPVIP\SSO\Abilities\status()['metadata_url'] );
+		$rows = array_column( self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] )[0][2], 'value', 'key' );
+		$this->assertSame( '(kill switch on)', $rows['metadata_url'] );
+
+		putenv( 'VIP_SAML_KILL_SWITCH' );
+		$this->assertSame( home_url( '/sso/metadata/' ), \WPVIP\SSO\Abilities\status()['metadata_url'] );
+		$rows = array_column( self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] )[0][2], 'value', 'key' );
+		$this->assertSame( home_url( '/sso/metadata/' ), $rows['metadata_url'] );
 	}
 
 	public function test_status_reports_the_upstream_error_message(): void {
