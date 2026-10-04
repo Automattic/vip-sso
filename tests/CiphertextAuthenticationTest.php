@@ -23,7 +23,10 @@ use PHPUnit\Framework\TestCase;
 use RobRichards\XMLSecLibs\XMLSecEnc;
 use RobRichards\XMLSecLibs\XMLSecurityKey;
 
+use function WPVIP\SSO\Security\allows_unauthenticated_cbc;
 use function WPVIP\SSO\Security\ciphertext_authentication;
+use function WPVIP\SSO\Security\refused_sign_in_message;
+use function WPVIP\SSO\Security\screen_sign_in_response;
 use function WPVIP\SSO\Security\verified_root_signature;
 
 class CiphertextAuthenticationTest extends TestCase {
@@ -35,6 +38,14 @@ class CiphertextAuthenticationTest extends TestCase {
 
 	protected function setUp(): void {
 		vip_sso_reset_crypto_calls();
+	}
+
+	protected function tearDown(): void {
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
+		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
+		$GLOBALS['__vip_env']       = [];
+		$GLOBALS['__saml_instance'] = false;
+		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $_POST['SAMLResponse'] );
 	}
 
 	// --- Fixtures ---
@@ -313,4 +324,340 @@ class CiphertextAuthenticationTest extends TestCase {
 		$this->assertNull( verified_root_signature( $dom, '/samlp:Response/ds:Signature', self::idp_data(), $failure ) );
 		$this->assertSame( 'unsafe_transform', $failure );
 	}
+	// --- The sign-in screen: refused before any decryption ---
+
+	/** A sign-in instance whose settings carry the test IdP and SP keys. */
+	private static function auth( array $idp_extra = [] ) {
+		$settings = new \OneLogin\Saml2\Settings( [
+			'strict' => false,
+			'sp'     => [
+				'entityId'                 => 'https://sp.example.com/',
+				'assertionConsumerService' => [ 'url' => 'https://sp.example.com/sso/verify/' ],
+				'x509cert'                 => self::keypair( 'sp' )[1],
+				'privateKey'               => self::keypair( 'sp' )[0],
+			],
+			'idp'    => array_merge( [
+				'entityId'            => 'https://idp.example.com',
+				'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
+				'x509cert'            => self::keypair( 'idp' )[1],
+			], $idp_extra ),
+		], false );
+
+		return new class( $settings ) {
+			public function __construct( private $settings ) {}
+			public function getSettings() { return $this->settings; }
+		};
+	}
+
+	/**
+	 * Run the sign-in screen on a response XML.
+	 *
+	 * @return array{0: bool, 1: string, 2: array<int, array>, 3: array} [ refused?, message, audit events, decryptions ]
+	 */
+	private function screen( string $xml, array $idp_extra = [] ): array {
+		$GLOBALS['__saml_instance'] = self::auth( $idp_extra );
+		$_POST['SAMLResponse']      = base64_encode( $xml );
+		$log                        = tempnam( sys_get_temp_dir(), 'vipsso' );
+		$previous                   = ini_set( 'error_log', $log );
+		$refused                    = false;
+		$message                    = '';
+
+		vip_sso_reset_crypto_calls();
+
+		try {
+			screen_sign_in_response();
+		} catch ( RuntimeException $e ) {
+			$refused = 400 === $e->getCode();
+			$message = $e->getMessage();
+		} finally {
+			ini_set( 'error_log', $previous );
+			unset( $_POST['SAMLResponse'] );
+		}
+
+		$calls  = vip_sso_crypto_calls();
+		$events = [];
+
+		foreach ( file( $log ) ?: [] as $line ) {
+			if ( preg_match( '/vip-sso audit (\{.*\})/', $line, $m ) ) {
+				$events[] = json_decode( $m[1], true );
+			}
+		}
+		unlink( $log );
+
+		return [ $refused, $message, $events, $calls ];
+	}
+
+	private function assert_refused_before_decrypting( string $xml, string $detail, string $label = '' ): void {
+		[ $refused, $message, $events, $calls ] = $this->screen( $xml );
+
+		$this->assertTrue( $refused, $label );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $message, $label );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'unauthenticated_ciphertext', 'detail' => $detail ] ], $events, $label );
+		$this->assertSame( self::NONE, $calls, $label . ': zero decryptions' );
+	}
+
+	/** A genuine encryption of raw bytes (well-formed or not) as an EncryptedData, AES-CBC, RSA-OAEP. */
+	private static function encrypt_bytes( string $plaintext, string $data_alg = XMLSecurityKey::AES128_CBC ): string {
+		$doc = new DOMDocument();
+		$doc->loadXML( '<placeholder/>' );
+		$session = new XMLSecurityKey( $data_alg );
+		$session->generateSessionKey();
+		$transport = new XMLSecurityKey( XMLSecurityKey::RSA_OAEP_MGF1P, [ 'type' => 'public' ] );
+		$transport->loadKey( self::keypair( 'sp' )[1], false, true );
+		$enc = new XMLSecEnc();
+		$enc->setNode( $doc->documentElement );
+		$enc->type = XMLSecEnc::Element;
+		$enc->encryptKey( $transport, $session );
+		$data = $enc->encryptNode( $session, false );
+		// The content's CipherValue is the EncryptedData's own child, after
+		// the EncryptedKey's in KeyInfo: set it to the session key's
+		// encryption of $plaintext (xmlseclibs prepends the fresh IV).
+		$cipher_data = $data->getElementsByTagNameNS( XMLSecEnc::XMLENCNS, 'CipherData' );
+		$cipher_data->item( $cipher_data->length - 1 )->getElementsByTagNameNS( XMLSecEnc::XMLENCNS, 'CipherValue' )->item( 0 )->nodeValue = base64_encode( $session->encryptData( $plaintext ) );
+		return $data->ownerDocument->saveXML( $data );
+	}
+
+	/**
+	 * Class W and class M, structurally: a well-formed and a malformed
+	 * plaintext, each genuinely encrypted, under the IdP's genuine signature
+	 * over other content (what an attacker holding a captured signed
+	 * response has after putting ciphertext of their own in it).
+	 */
+	private static function under_a_borrowed_signature( string $encrypted_data ): string {
+		$signed = self::dom( self::sign( self::response( self::encrypted_assertion() ) ) );
+		$old    = self::element( $signed, 'EncryptedAssertion' );
+		$new    = $signed->createElementNS( 'urn:oasis:names:tc:SAML:2.0:assertion', 'saml:EncryptedAssertion' );
+		$new->appendChild( $signed->importNode( self::dom( $encrypted_data )->documentElement, true ) );
+		$old->parentNode->replaceChild( $new, $old );
+		return $signed->saveXML();
+	}
+
+	public function well_formed_and_malformed(): array {
+		$cases = [];
+		foreach ( [ 'AES-128-CBC' => XMLSecurityKey::AES128_CBC, 'AES-256-CBC' => XMLSecurityKey::AES256_CBC ] as $name => $alg ) {
+			$cases[ "W, $name" ] = [ 'W', $alg ];
+			$cases[ "M, $name" ] = [ 'M', $alg ];
+		}
+		return $cases;
+	}
+
+	private static function class_plaintext( string $class ): string {
+		return 'W' === $class ? self::assertion() : str_replace( '<saml:Subject>', '<saml:Subject><', self::assertion() );
+	}
+
+	/**
+	 * The ticket's classes W and M: both refused, same 400, same message,
+	 * same audit reason and detail, and nothing decrypted, so the refusal
+	 * cannot take a plaintext-dependent path.
+	 *
+	 * @dataProvider well_formed_and_malformed
+	 */
+	public function test_well_formed_and_malformed_plaintexts_are_refused_identically_before_decrypting( string $class, string $alg ): void {
+		$this->assert_refused_before_decrypting( self::under_a_borrowed_signature( self::encrypt_bytes( self::class_plaintext( $class ), $alg ) ), 'response_signature_invalid', "borrowed signature, $class" );
+		$this->assert_refused_before_decrypting( self::response( '<saml:EncryptedAssertion>' . self::encrypt_bytes( self::class_plaintext( $class ), $alg ) . '</saml:EncryptedAssertion>' ), 'no_response_signature', "unsigned, $class" );
+	}
+
+	/**
+	 * Positive control for the zero above: the same W and M inputs, with the
+	 * escape hatch on, really are decrypted (the probe sees it), and really
+	 * differ: M is refused as undecryptable, W passes the screen.
+	 *
+	 * @dataProvider well_formed_and_malformed
+	 */
+	public function test_positive_control_the_same_inputs_decrypt_under_the_escape_hatch( string $class, string $alg ): void {
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=true' );
+
+		[ $refused, $message, $events, $calls ] = $this->screen( self::under_a_borrowed_signature( self::encrypt_bytes( self::class_plaintext( $class ), $alg ) ) );
+
+		$this->assertSame( [ 'openssl_private_decrypt' => 1, 'openssl_decrypt' => 1 ], $calls, 'decrypted once' );
+		$this->assertSame( [ 'event' => 'sign_in_response_warning', 'reason' => 'unauthenticated_ciphertext_allowed', 'detail' => 'response_signature_invalid' ], $events[0] );
+
+		if ( 'W' === $class ) {
+			$this->assertFalse( $refused, 'W decrypts to a well-formed assertion and passes the screen' );
+			$this->assertCount( 1, $events );
+		} else {
+			$this->assertTrue( $refused );
+			$this->assertSame( esc_html( refused_sign_in_message() ), $message );
+			$this->assertSame( [ 'event' => 'sign_in_response_refused', 'reason' => 'decryption_failed' ], $events[1] );
+		}
+	}
+
+	/** @dataProvider refused_inputs */
+	public function test_unauthenticated_ciphertext_is_refused_before_any_decryption( callable $build, string $detail ): void {
+		$this->assert_refused_before_decrypting( $build(), $detail );
+	}
+
+	public function refused_inputs(): array {
+		return [
+			'unsigned AES-128-CBC'          => [ static fn() => self::response( self::encrypted_assertion( XMLSecurityKey::AES128_CBC ) ), 'no_response_signature' ],
+			'unsigned AES-256-CBC'          => [ static fn() => self::response( self::encrypted_assertion( XMLSecurityKey::AES256_CBC ) ), 'no_response_signature' ],
+			'assertion-only signature'      => [
+				static function () {
+					[ $key, $cert ] = self::keypair( 'idp' );
+					$inner          = self::dom( \OneLogin\Saml2\Utils::addSign( self::assertion(), $key, $cert ) );
+					return self::response( self::encrypted_assertion( XMLSecurityKey::AES128_CBC, $inner->saveXML( $inner->documentElement ) ) );
+				},
+				'no_response_signature',
+			],
+			'signed by an unknown key'      => [ static fn() => self::sign( self::response( self::encrypted_assertion() ), 'stranger' ), 'response_signature_invalid' ],
+			'signature over other content'  => [ static fn() => self::under_a_borrowed_signature( self::encrypt( self::assertion() ) ), 'response_signature_invalid' ],
+			'GCM next to CBC, unsigned'     => [ static fn() => self::response( self::encrypted_assertion( XMLSecurityKey::AES128_GCM ) . self::encrypted_assertion() ), 'no_response_signature' ],
+			'GCM ciphertext labeled CBC'    => [ static fn() => str_replace( XMLSecurityKey::AES256_GCM, XMLSecurityKey::AES256_CBC, self::response( self::encrypted_assertion( XMLSecurityKey::AES256_GCM ) ) ), 'no_response_signature' ],
+			'EncryptedData in ds:Object'    => [
+				static function () {
+					$dom    = self::dom( self::sign( self::response( self::encrypted_assertion() ) ) );
+					$object = $dom->createElementNS( 'http://www.w3.org/2000/09/xmldsig#', 'ds:Object' );
+					$object->appendChild( $dom->importNode( self::dom( self::encrypt( self::assertion() ) )->documentElement, true ) );
+					self::root_signature( $dom )->appendChild( $object );
+					return $dom->saveXML();
+				},
+				'encrypted_data_outside_signature',
+			],
+			'signature moved off the root'  => [
+				static function () {
+					$dom = self::dom( self::sign( self::response( self::encrypted_assertion() ) ) );
+					self::element( $dom, 'Status' )->appendChild( self::root_signature( $dom ) );
+					return $dom->saveXML();
+				},
+				'no_response_signature',
+			],
+		];
+	}
+
+	/** Response-signed CBC and GCM: decrypted exactly once by the screen, and passed on. */
+	public function test_a_response_signed_over_its_ciphertext_decrypts_once_and_passes(): void {
+		foreach ( [ XMLSecurityKey::AES128_CBC, XMLSecurityKey::AES256_CBC, XMLSecurityKey::AES256_GCM ] as $alg ) {
+			[ $refused, , $events, $calls ] = $this->screen( self::sign( self::response( self::encrypted_assertion( $alg ) ) ) );
+
+			$this->assertFalse( $refused, $alg );
+			$this->assertSame( [], $events, $alg );
+			$this->assertSame( [ 'openssl_private_decrypt' => 1, 'openssl_decrypt' => 1 ], $calls, $alg );
+		}
+	}
+
+	public function test_unsigned_gcm_decrypts_once_and_passes(): void {
+		[ $refused, , $events, $calls ] = $this->screen( self::response( self::encrypted_assertion( XMLSecurityKey::AES128_GCM ) ) );
+
+		$this->assertFalse( $refused );
+		$this->assertSame( [], $events );
+		$this->assertSame( [ 'openssl_private_decrypt' => 1, 'openssl_decrypt' => 1 ], $calls );
+	}
+
+	/** Under GCM alone, an EncryptedID inside must be GCM too: php-saml decrypts it next. */
+	public function test_unsigned_gcm_with_a_cbc_encrypted_id_inside_is_refused(): void {
+		$nameid = '<saml:NameID xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">jane@example.com</saml:NameID>';
+
+		[ $refused, , $events, $calls ] = $this->screen( self::response( self::encrypted_assertion( XMLSecurityKey::AES256_GCM, self::assertion( '<saml:EncryptedID>' . self::encrypt( $nameid ) . '</saml:EncryptedID>' ) ) ) );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'unauthenticated_ciphertext', 'detail' => 'inner_encryption_not_aead' ] ], $events );
+		$this->assertSame( [ 'openssl_private_decrypt' => 1, 'openssl_decrypt' => 1 ], $calls, 'only the authenticated GCM layer was decrypted' );
+
+		[ $refused, , $events ] = $this->screen( self::response( self::encrypted_assertion( XMLSecurityKey::AES256_GCM, self::assertion( '<saml:EncryptedID>' . self::encrypt( $nameid, XMLSecurityKey::AES128_GCM ) . '</saml:EncryptedID>' ) ) ) );
+		$this->assertFalse( $refused, 'a GCM EncryptedID inside passes' );
+		$this->assertSame( [], $events );
+
+		[ $refused, , $events ] = $this->screen( self::sign( self::response( self::encrypted_assertion( XMLSecurityKey::AES256_GCM, self::assertion( '<saml:EncryptedID>' . self::encrypt( $nameid ) . '</saml:EncryptedID>' ) ) ) ) );
+		$this->assertFalse( $refused, 'under a covering Response signature, a CBC EncryptedID inside is authenticated' );
+		$this->assertSame( [], $events );
+	}
+
+	/** CBC ciphertext labeled GCM: the GCM tag check fails, and no plaintext is released. */
+	public function test_cbc_ciphertext_labeled_gcm_fails_its_tag(): void {
+		[ $refused, , $events ] = $this->screen( str_replace( XMLSecurityKey::AES256_CBC, XMLSecurityKey::AES256_GCM, self::response( self::encrypted_assertion( XMLSecurityKey::AES256_CBC ) ) ) );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'decryption_failed' ] ], $events );
+	}
+
+	/** php-saml's anti key-oracle rule: an unwrapped session key of the wrong size is refused, never used. */
+	public function test_a_session_key_of_the_wrong_size_is_refused_without_decrypting_content(): void {
+		$xml = self::sign( self::response( str_replace( XMLSecurityKey::AES128_CBC, XMLSecurityKey::AES256_CBC, self::encrypted_assertion( XMLSecurityKey::AES128_CBC ) ) ) );
+
+		[ $refused, , $events, $calls ] = $this->screen( $xml );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'decryption_failed' ] ], $events );
+		$this->assertSame( [ 'openssl_private_decrypt' => 1, 'openssl_decrypt' => 0 ], $calls );
+	}
+
+	public function test_a_rotation_certificate_signature_passes_the_screen(): void {
+		[ $refused, , $events ] = $this->screen( self::sign( self::response( self::encrypted_assertion() ), 'idp-next' ), [ 'x509certMulti' => [ 'signing' => [ self::keypair( 'idp' )[1], self::keypair( 'idp-next' )[1] ] ] ] );
+
+		$this->assertFalse( $refused );
+		$this->assertSame( [], $events );
+	}
+
+	// --- The escape hatch ---
+
+	/** @dataProvider escape_hatch_values */
+	public function test_the_escape_hatch_turns_on_only_for_an_explicit_true( string $value, bool $on ): void {
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=' . $value );
+		$this->assertSame( $on, allows_unauthenticated_cbc(), var_export( $value, true ) );
+
+		[ $refused, , $events, $calls ] = $this->screen( self::response( self::encrypted_assertion() ) );
+
+		if ( $on ) {
+			$this->assertFalse( $refused );
+			$this->assertSame( [ [ 'event' => 'sign_in_response_warning', 'reason' => 'unauthenticated_ciphertext_allowed', 'detail' => 'no_response_signature' ] ], $events, 'audited on every use' );
+			$this->assertSame( [ 'openssl_private_decrypt' => 1, 'openssl_decrypt' => 1 ], $calls );
+		} else {
+			$this->assertTrue( $refused );
+			$this->assertSame( 'unauthenticated_ciphertext', $events[0]['reason'] );
+			$this->assertSame( self::NONE, $calls );
+		}
+	}
+
+	public function escape_hatch_values(): array {
+		return [
+			'true'        => [ 'true', true ],
+			'TRUE'        => [ 'TRUE', true ],
+			'padded true' => [ ' true ', true ],
+			'1'           => [ '1', true ],
+			'ture'        => [ 'ture', false ],
+			'yes'         => [ 'yes', false ],
+			'on'          => [ 'on', false ],
+			'yes please'  => [ 'yes please', false ],
+			'empty'       => [ '', false ],
+			'false'       => [ 'false', false ],
+			'0'           => [ '0', false ],
+		];
+	}
+
+	public function test_the_escape_hatch_is_off_by_default_and_reads_the_vip_twin(): void {
+		$this->assertFalse( allows_unauthenticated_cbc() );
+
+		$GLOBALS['__vip_env']['WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC'] = 'true';
+		$this->assertTrue( allows_unauthenticated_cbc(), 'WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC on VIP' );
+	}
+
+	/** VIP_SAML_REQUIRE_AES_GCM wins over the escape hatch, and still refuses signed CBC. */
+	public function test_require_aes_gcm_wins_over_the_escape_hatch(): void {
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=true' );
+		putenv( 'VIP_SAML_REQUIRE_AES_GCM=true' );
+
+		foreach ( [ 'unsigned' => self::response( self::encrypted_assertion() ), 'signed' => self::sign( self::response( self::encrypted_assertion() ) ) ] as $label => $xml ) {
+			[ $refused, , $events, $calls ] = $this->screen( $xml );
+
+			$this->assertTrue( $refused, $label );
+			$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'non_aead_content_encryption' ] ], $events, $label );
+			$this->assertSame( self::NONE, $calls, $label );
+		}
+	}
+
+	// --- Delegation ---
+
+	/** The gate runs before forwarding: signed passes through untouched, unsigned CBC is refused, neither decrypted here. */
+	public function test_the_gate_runs_before_forwarding_and_nothing_is_decrypted_here(): void {
+		$GLOBALS['__saml_target_blog']  = 2;
+		$GLOBALS['__saml_redirect_url'] = 'https://sub.example.com/wp-admin/';
+
+		[ $refused, , $events, $calls ] = $this->screen( self::sign( self::response( self::encrypted_assertion() ) ) );
+		$this->assertFalse( $refused, 'forwarded to the target site, which screens it' );
+		$this->assertSame( [], $events );
+		$this->assertSame( self::NONE, $calls );
+
+		$this->assert_refused_before_decrypting( self::response( self::encrypted_assertion() ), 'no_response_signature', 'forwarding, unsigned' );
+	}
 }
+

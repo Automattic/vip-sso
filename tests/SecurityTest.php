@@ -39,6 +39,7 @@ class SecurityTest extends TestCase {
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $GLOBALS['__wp_environment_type'] );
 		putenv( 'VIP_SAML_ALLOWED_HOSTS' );
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
 		unset( $_ENV['VIP_SAML_ALLOWED_HOSTS'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		unset( $_ENV['VIP_SAML_KILL_SWITCH'] );
@@ -586,6 +587,17 @@ class SecurityTest extends TestCase {
 		return base64_encode( '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '" Destination="https://sp.example.com/sso/verify/"><saml:Issuer>https://idp.example.com</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>' . $assertion . '</samlp:Response>' );
 	}
 
+	/**
+	 * saml_response_with(), with the IdP signature on the Response root
+	 * covering the EncryptedAssertion, as an IdP's "sign documents" makes it.
+	 * Since PA-vip-sso-004 an encrypted CBC response reaches decryption only
+	 * this way (or under the escape hatch), so tests of checks that run after
+	 * decryption sign the outer Response.
+	 */
+	private static function signed_saml_response_with( string $assertion, string $idp_key, string $idp_cert ): string {
+		return base64_encode( \OneLogin\Saml2\Utils::addSign( base64_decode( self::saml_response_with( $assertion ) ), $idp_key, $idp_cert ) );
+	}
+
 	private static function xpath_assertion(): string {
 		return '<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0" IssueInstant="2026-09-28T00:00:00Z"><saml:Issuer>https://idp.example.com</saml:Issuer>'
 			. self::signature_with_transform( '_a', self::XPATH, '<ds:XPath xmlns:ds="http://www.w3.org/2000/09/xmldsig#">1</ds:XPath>' )
@@ -612,23 +624,19 @@ class SecurityTest extends TestCase {
 	 * validateSign(). The guard must look at the decrypted document.
 	 */
 	public function test_an_xpath_transform_inside_an_encrypted_assertion_is_refused(): void {
-		[ , $idp_cert ]       = self::test_keypair();
-		[ $sp_key, $sp_cert ] = self::test_keypair();
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		[ $sp_key, $sp_cert ]   = self::test_keypair();
 
 		$encrypted = self::encrypt( self::xpath_assertion(), $sp_cert );
 
 		$this->assertStringNotContainsString( self::XPATH, $encrypted, 'the transform is not visible in the outer XML' );
 
-		$GLOBALS['__saml_instance'] = $this->soap_auth( $idp_cert, $sp_key, $sp_cert );
-		$_POST['SAMLResponse']      = self::saml_response_with( '<saml:EncryptedAssertion>' . $encrypted . '</saml:EncryptedAssertion>' );
+		// PA-vip-sso-004: the outer Response is signed so the ciphertext is
+		// authenticated and decrypted, and the inner check is what refuses.
+		[ $refused, , $reasons ] = $this->screen( self::signed_saml_response_with( '<saml:EncryptedAssertion>' . $encrypted . '</saml:EncryptedAssertion>', $idp_key, $idp_cert ), $idp_cert, $sp_key, $sp_cert );
 
-		try {
-			$this->expectException( RuntimeException::class );
-			$this->expectExceptionCode( 400 );
-			screen_sign_in_response();
-		} finally {
-			unset( $_POST['SAMLResponse'] );
-		}
+		$this->assertTrue( $refused );
+		$this->assertSame( [ 'unsafe_signature_transform' ], $reasons );
 	}
 
 	// --- Encrypted assertions: key transport and uniform refusals ---
@@ -706,10 +714,11 @@ class SecurityTest extends TestCase {
 	 * decryption of the outer layer.
 	 */
 	public function test_rsa_1_5_inside_an_oaep_assertion_is_refused(): void {
-		[ , $idp_cert ]       = self::test_keypair();
-		[ $sp_key, $sp_cert ] = self::test_keypair();
-		$encrypted_id         = '<saml:EncryptedID>' . self::encrypt( '<saml:NameID xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">victim@example.com</saml:NameID>', $sp_cert, self::RSA15 ) . '</saml:EncryptedID>';
-		$response             = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion( $encrypted_id ), $sp_cert ) . '</saml:EncryptedAssertion>' );
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		[ $sp_key, $sp_cert ]   = self::test_keypair();
+		$encrypted_id           = '<saml:EncryptedID>' . self::encrypt( '<saml:NameID xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">victim@example.com</saml:NameID>', $sp_cert, self::RSA15 ) . '</saml:EncryptedID>';
+		// Outer Response signed (PA-vip-sso-004) so the inner check is reached.
+		$response               = self::signed_saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion( $encrypted_id ), $sp_cert ) . '</saml:EncryptedAssertion>', $idp_key, $idp_cert );
 
 		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
 
@@ -718,9 +727,10 @@ class SecurityTest extends TestCase {
 	}
 
 	public function test_a_clean_oaep_assertion_passes_the_screen(): void {
-		[ , $idp_cert ]       = self::test_keypair();
-		[ $sp_key, $sp_cert ] = self::test_keypair();
-		$response             = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert ) . '</saml:EncryptedAssertion>' );
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		[ $sp_key, $sp_cert ]   = self::test_keypair();
+		// Response-signed (PA-vip-sso-004): unsigned CBC is now refused before decrypting.
+		$response               = self::signed_saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert ) . '</saml:EncryptedAssertion>', $idp_key, $idp_cert );
 
 		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
 
@@ -752,7 +762,9 @@ class SecurityTest extends TestCase {
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'] );
 
 		$this->assertTrue( $r1 && $r2 && $r3 );
-		$this->assertSame( [ 'decryption_failed' ], $why1 );
+		// PA-vip-sso-004: unsigned CBC is refused before decrypting, so the
+		// altered ciphertext is never decrypted (was decryption_failed).
+		$this->assertSame( [ 'unauthenticated_ciphertext' ], $why1 );
 		$this->assertSame( [ 'unsafe_key_transport' ], $why2 );
 		$this->assertSame( [ 'unsafe_signature_transform' ], $why3 );
 		$this->assertSame( $m1, $m2 );
@@ -770,6 +782,11 @@ class SecurityTest extends TestCase {
 		[ , $idp_cert ]       = self::test_keypair();
 		[ $sp_key, $sp_cert ] = self::test_keypair();
 		$good                 = self::encrypt( self::plain_assertion(), $sp_cert );
+
+		// PA-vip-sso-004: unsigned CBC is refused before decrypting by
+		// default. The escape hatch restores the legacy decrypt path, which
+		// still needs this ValueError guard.
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=true' );
 
 		foreach ( range( 0, 255 ) as $last_byte ) {
 			$doc   = new DOMDocument();
@@ -852,8 +869,8 @@ class SecurityTest extends TestCase {
 	 * @dataProvider inner_key_disguises
 	 */
 	public function test_disguised_inner_rsa_1_5_keys_are_refused( string $shape ): void {
-		[ , $idp_cert ]       = self::test_keypair();
-		[ $sp_key, $sp_cert ] = self::test_keypair();
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		[ $sp_key, $sp_cert ]   = self::test_keypair();
 		$inner                = self::encrypt( '<saml:NameID xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">victim@example.com</saml:NameID>', $sp_cert, self::RSA15 );
 
 		if ( 'nested EncryptionMethod' === $shape ) {
@@ -865,7 +882,8 @@ class SecurityTest extends TestCase {
 			$this->assertSame( 1, $n );
 		}
 
-		$response = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion( '<saml:EncryptedID>' . $inner . '</saml:EncryptedID>' ), $sp_cert ) . '</saml:EncryptedAssertion>' );
+		// Outer Response signed (PA-vip-sso-004) so the inner check is reached.
+		$response = self::signed_saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion( '<saml:EncryptedID>' . $inner . '</saml:EncryptedID>' ), $sp_cert ) . '</saml:EncryptedAssertion>', $idp_key, $idp_cert );
 
 		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
 
@@ -883,7 +901,9 @@ class SecurityTest extends TestCase {
 	/**
 	 * A response being forwarded to another site isn't decrypted here:
 	 * "forwarded" vs "refused" would be an oracle on the ciphertext. The
-	 * target site screens it.
+	 * target site screens it. Since PA-vip-sso-004 the ciphertext gate runs
+	 * before forwarding (it decrypts nothing), so an unsigned CBC response
+	 * is refused here, still with zero decryptions.
 	 */
 	public function test_a_forwarded_response_is_not_decrypted_here(): void {
 		[ , $idp_cert ]       = self::test_keypair();
@@ -892,10 +912,12 @@ class SecurityTest extends TestCase {
 		$GLOBALS['__saml_redirect_url'] = 'https://sub.example.com/wp-admin/';
 		$tampered = str_replace( '<xenc:CipherValue>', '<xenc:CipherValue>AAAA', self::encrypt( self::plain_assertion(), $sp_cert ) );
 
+		vip_sso_reset_crypto_calls();
 		[ $refused, , $reasons ] = $this->screen( self::saml_response_with( '<saml:EncryptedAssertion>' . $tampered . '</saml:EncryptedAssertion>' ), $idp_cert, $sp_key, $sp_cert );
 
-		$this->assertFalse( $refused, 'no decryption verdict before forwarding' );
-		$this->assertSame( [], $reasons );
+		$this->assertTrue( $refused, 'unauthenticated ciphertext is refused before forwarding' );
+		$this->assertSame( [ 'unauthenticated_ciphertext' ], $reasons );
+		$this->assertSame( [ 'openssl_private_decrypt' => 0, 'openssl_decrypt' => 0 ], vip_sso_crypto_calls(), 'nothing decrypted here' );
 	}
 
 	/**
@@ -1081,16 +1103,17 @@ class SecurityTest extends TestCase {
 	/**
 	 * VIP_SAML_REQUIRE_AES_GCM: with it on, AES-CBC content encryption is
 	 * refused before decrypting (the CBC timing residual); AES-GCM passes.
-	 * Off (the default), CBC still works.
+	 * Off (the default), Response-signed CBC still works (PA-vip-sso-004:
+	 * unsigned CBC no longer does, so the CBC leg is signed).
 	 */
 	public function test_require_aes_gcm_refuses_cbc_and_accepts_gcm(): void {
-		[ , $idp_cert ]       = self::test_keypair();
-		[ $sp_key, $sp_cert ] = self::test_keypair();
-		$cbc = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert ) . '</saml:EncryptedAssertion>' );
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		[ $sp_key, $sp_cert ]   = self::test_keypair();
+		$cbc = self::signed_saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert ) . '</saml:EncryptedAssertion>', $idp_key, $idp_cert );
 		$gcm = self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert, self::OAEP, \RobRichards\XMLSecLibs\XMLSecurityKey::AES256_GCM ) . '</saml:EncryptedAssertion>' );
 
 		[ $refused ] = $this->screen( $cbc, $idp_cert, $sp_key, $sp_cert );
-		$this->assertFalse( $refused, 'off by default: CBC still accepted' );
+		$this->assertFalse( $refused, 'off by default: Response-signed CBC still accepted' );
 
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM=true' );
 

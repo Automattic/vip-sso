@@ -55,6 +55,7 @@ function config_key_map() {
 		'VIP_SAML_IDP_SLO_URL'           => 'idp_slo_url',
 		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
 		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
+		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => 'allow_unauthenticated_cbc',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
 		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
 		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',

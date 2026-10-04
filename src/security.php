@@ -245,7 +245,17 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
 		}
 
 		$transport->loadKey( $pem, false, false );
-		$session->loadKey( $transport->encryptedCtx->decryptKey( $transport ) );
+		$key = $transport->encryptedCtx->decryptKey( $transport );
+
+		// The unwrapped session key must be exactly the content algorithm's
+		// key size, as php-saml's Utils::decryptElement() insists (its "key
+		// oracle" guard). A wrong-sized key is a plain refusal, never a
+		// decryption attempt with it.
+		if ( ! is_string( $key ) || null === $session->getSymmetricKeySize() || strlen( $key ) !== $session->getSymmetricKeySize() ) {
+			return null;
+		}
+
+		$session->loadKey( $key );
 		$plain = $enc->decryptNode( $session, false );
 	} catch ( \Throwable $e ) {
 		return null;
@@ -281,6 +291,12 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
  * - Key transport other than RSA-OAEP, at both layers: an EncryptedID
  *   inside an assertion the attacker encrypted with OAEP can still carry a
  *   victim's RSA-1.5 key.
+ * - Ciphertext decrypted only when authenticated first (PA-vip-sso-004):
+ *   covered by a verified IdP signature on the Response root, or AES-GCM
+ *   throughout (ciphertext_authentication()). Anything else is refused
+ *   before any private-key or symmetric operation, so altered AES-CBC
+ *   ciphertext never becomes plaintext and no refusal's timing can depend
+ *   on it. Escape hatch: VIP_SAML_ALLOW_UNAUTHENTICATED_CBC.
  * - One uniform refusal for every decryption failure, whatever the cause
  *   (padding, parse, algorithm), so the response doesn't say how far
  *   decryption got. For the same reason, when the response is encrypted,
@@ -351,6 +367,22 @@ function screen_sign_in_response() {
 		refuse_sign_in( 'non_aead_content_encryption' );
 	}
 
+	// Decrypt only authenticated ciphertext (ciphertext_authentication()).
+	// Everything up to here, and the gate itself, runs with no plaintext in
+	// existence, so no refusal so far can depend on what altered ciphertext
+	// would decrypt to. The escape hatch restores the 0.5.x behavior, audited
+	// on every use; VIP_SAML_REQUIRE_AES_GCM above still wins over it.
+	$settings  = $auth->getSettings();
+	$auth_mode = ciphertext_authentication( $dom, (array) $settings->getIdPData(), $detail );
+
+	if ( null === $auth_mode ) {
+		if ( ! allows_unauthenticated_cbc() ) {
+			refuse_sign_in( 'unauthenticated_ciphertext', [ 'detail' => $detail ] );
+		}
+
+		log_event( 'sign_in_response_warning', [ 'reason' => 'unauthenticated_ciphertext_allowed', 'detail' => $detail ] );
+	}
+
 	// A response being forwarded to another site on the network is screened
 	// there. Decrypting here would make pass/fail visible as "forwarded" vs
 	// "refused", an oracle on the ciphertext; the checks above don't depend
@@ -359,7 +391,7 @@ function screen_sign_in_response() {
 		return;
 	}
 
-	$assertion = decrypt_assertion_for_screening( $dom, (string) $auth->getSettings()->getSPkey() );
+	$assertion = decrypt_assertion_for_screening( $dom, (string) $settings->getSPkey() );
 
 	if ( ! $assertion ) {
 		refuse_sign_in( 'decryption_failed' );
@@ -371,6 +403,14 @@ function screen_sign_in_response() {
 
 	if ( $require_gcm && has_non_aead_content_encryption( $assertion ) ) {
 		refuse_sign_in( 'non_aead_content_encryption' );
+	}
+
+	// Authenticated only by GCM: an EncryptedID inside the assertion is
+	// decrypted by php-saml next, so it must be GCM too. Under a covering
+	// Response signature it is already authenticated (it was inside the
+	// signed ciphertext).
+	if ( 'aead' === $auth_mode && has_non_aead_content_encryption( $assertion ) ) {
+		refuse_sign_in( 'unauthenticated_ciphertext', [ 'detail' => 'inner_encryption_not_aead' ] );
 	}
 
 	if ( has_unsafe_signature_transform( $assertion ) ) {
@@ -415,9 +455,10 @@ function refuse_implicit_local_forward() {
  * End a sign-in with the uniform refusal, recording the real reason.
  *
  * @param string $reason Audit reason.
+ * @param array  $data   Extra fixed-vocabulary audit fields, such as `detail`.
  */
-function refuse_sign_in( $reason ) {
-	log_event( 'sign_in_response_refused', [ 'reason' => $reason ] );
+function refuse_sign_in( $reason, array $data = [] ) {
+	log_event( 'sign_in_response_refused', array_merge( [ 'reason' => $reason ], $data ) );
 	wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
 }
 
