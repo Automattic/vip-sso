@@ -8,6 +8,10 @@
  * an actual WordPress admin screen - not skipped, just covered elsewhere.
  */
 
+// Before anything can call xmlseclibs: counts every decryption it performs
+// (CiphertextAuthenticationTest's structural proof). Test-only, never shipped.
+require_once __DIR__ . '/shims/xmlseclibs-crypto-probe.php';
+
 // In-memory option stores, settable from tests.
 $GLOBALS['__wp_options']         = [];
 $GLOBALS['__wp_site_options']    = [];
