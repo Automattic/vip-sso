@@ -2770,6 +2770,40 @@ class PreflightTest extends TestCase {
 		$this->assertStringNotContainsString( 's3cret-sentinel', (string) json_encode( $report ) );
 	}
 
+	/**
+	 * REV-008-6: preflight catches the throw (fail closed, class name only),
+	 * and once the filter stops throwing the next build in the same request
+	 * is whole again: the frame the throw left open is never read.
+	 *
+	 * @dataProvider provide_throwing_config_filters
+	 */
+	public function test_a_build_after_a_throwing_filter_is_whole_again( string $hook ): void {
+		$this->configure_idp_env();
+		$throw = true;
+		add_filter( $hook, function ( $config ) use ( &$throw ) {
+			if ( $throw ) {
+				throw new \LogicException( 's3cret-sentinel' );
+			}
+			return $config;
+		}, 15 );
+
+		$failed = \WPVIP\SSO\Preflight\build_config();
+		$throw  = false;
+		$built  = \WPVIP\SSO\Preflight\build_config();
+
+		$this->assertSame( 'filter_threw', $failed['error_code'] );
+		$this->assertSame( [], $failed['config'] );
+		$this->assertNull( $failed['settings'] );
+		$this->assertStringNotContainsString( 's3cret-sentinel', $failed['error'] );
+
+		$this->assertSame( '', $built['error_code'] );
+		$this->assertSame( '', $built['error'] );
+		$this->assertSame( self::IDP_ENTITY, $built['config']['idp']['entityId'] );
+		$this->assertInstanceOf( \OneLogin\Saml2\Settings::class, $built['settings'] );
+		$this->assertNull( \WPVIP\SSO\Config\signing_overridden_by(), 'no stale layer from the throwing build' );
+		$this->assertSame( 'pass', $this->check( run(), 'config' )['status'] );
+	}
+
 	public static function provide_throwing_config_filters(): array {
 		return [
 			'wpsimplesaml_config'      => [ 'wpsimplesaml_config' ],
