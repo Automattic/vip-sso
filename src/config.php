@@ -19,7 +19,8 @@
  *     enforces strict mode, merges SP certs, applies the kill switch.
  *   - `wpsimplesaml_config` (PHP_INT_MIN, open_build, and PHP_INT_MAX,
  *     observe_final): change nothing; together they audit a filter after
- *     finalize() that turns signing or strict mode off.
+ *     finalize() that turns signing or strict mode off, or that supplies a
+ *     config when finalize() declined to build one.
  *
  * Precedence, highest first: kill switch > env/constants > admin UI.
  */
@@ -280,8 +281,10 @@ function finalize( $config ) {
 	// Request-scoped: every build starts clean, so a long-running WP-CLI
 	// process or a switch_to_blog() build reads only the latest build.
 	set_signing_override( null );
+	set_late_config_supplied( false );
 
 	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		record_build_frame( [ 'declined' => true ] );
 		return [];
 	}
 
@@ -290,7 +293,10 @@ function finalize( $config ) {
 		$env_config = build_from_env();
 
 		if ( null === $env_config ) {
-			return $config; // Nothing configured anywhere; stay inert.
+			// Nothing configured anywhere; stay inert. The record lets
+			// observe_final() see a config a later filter supplies.
+			record_build_frame( [ 'declined' => true ] );
+			return $config;
 		}
 
 		$config = $env_config;
@@ -376,9 +382,17 @@ function finalize( $config ) {
  *   back to what the environment setting decided, `wpsimplesaml_config_late`
  *   otherwise.
  *
- * Does nothing to the audit when finalize() returned early (kill switch,
- * nothing configured) or did not run for this build (it was removed); the
- * accessor is then cleared rather than left stale.
+ * - finalize() declined to build a config (kill switch, nothing
+ *   configured) and the final config is a non-empty array: a filter after
+ *   finalize() supplied its own config, which none of VIP SSO's hardening
+ *   touched. `config_supplied_after_finalize` named
+ *   `wpsimplesaml_config_late`, and late_config_supplied() turns true for
+ *   preflight. No signing or strict mode line: there is no hardened config
+ *   to compare against. With the kill switch on, enforce_kill_switch() and
+ *   the request-level refusal still apply; this is visibility only.
+ *
+ * Does nothing to the audit when finalize() did not run for this build (it
+ * was removed); the accessors are then cleared rather than left stale.
  *
  * This catches configuration mistakes, not hostile code: a callback added
  * later at PHP_INT_MAX, remove_filter() on this callback, or code that
@@ -390,8 +404,21 @@ function finalize( $config ) {
 function observe_final( $config ) {
 	$frame = build_frames( 'close' );
 
+	set_late_config_supplied( false );
+
 	if ( null === $frame ) {
 		set_signing_override( null );
+		return $config;
+	}
+
+	if ( ! empty( $frame['declined'] ) ) {
+		set_signing_override( null );
+
+		if ( is_array( $config ) && ! empty( $config ) ) {
+			set_late_config_supplied( true );
+			log_once( 'config_supplied_after_finalize', 'wpsimplesaml_config_late' );
+		}
+
 		return $config;
 	}
 
@@ -466,7 +493,9 @@ function open_build( $config ) {
  * Record what finalize() decided into the open build. A finalize() call
  * outside a filter run (no open build) records nothing.
  *
- * @param array $frame `decided`, `layer`, `signed`, `strict`.
+ * @param array $frame `decided`, `layer`, `signed`, `strict`, `has_key`; or
+ *                     only `declined` => true when finalize() built no
+ *                     config (kill switch, nothing configured).
  */
 function record_build_frame( array $frame ): void {
 	build_frames( 'record', $frame );
@@ -554,6 +583,47 @@ function signing_override_holder( bool $write = false, ?string $layer = null ): 
 
 	if ( $write ) {
 		$value = $layer;
+	}
+
+	return $value;
+}
+
+/**
+ * Whether, in the latest config build, finalize() declined to build a
+ * config (kill switch, nothing configured) and a `wpsimplesaml_config`
+ * filter after it supplied one of its own, which VIP SSO's hardening never
+ * touched. Set by observe_final(). Read by `wp vip-sso preflight` to warn
+ * in its config check.
+ *
+ * @return bool
+ */
+function late_config_supplied(): bool {
+	return late_config_holder();
+}
+
+/**
+ * Set the value late_config_supplied() returns. finalize() and
+ * observe_final() reset it on every build.
+ *
+ * @param bool $supplied Whether a late filter supplied the config.
+ */
+function set_late_config_supplied( bool $supplied ): void {
+	late_config_holder( true, $supplied );
+}
+
+/**
+ * Request-scoped storage behind late_config_supplied(), kept in one static
+ * so it never leaks into $GLOBALS.
+ *
+ * @param bool $write    Whether to store $supplied.
+ * @param bool $supplied Value to store when $write is true.
+ * @return bool The stored value.
+ */
+function late_config_holder( bool $write = false, bool $supplied = false ): bool {
+	static $value = false;
+
+	if ( $write ) {
+		$value = $supplied;
 	}
 
 	return $value;
@@ -712,7 +782,9 @@ function parse_want_assertions_signed( $value ) {
  * each site, event, and setting: `config_value_ignored` when a configured
  * value was not understood and the secure default applies,
  * `assertion_signing_disabled` when an override turned the requirement off,
- * and `strict_mode_disabled` when the final config has strict mode off.
+ * `strict_mode_disabled` when the final config has strict mode off, and
+ * `config_supplied_after_finalize` when a late filter supplied a config
+ * finalize() declined to build.
  * `wpsimplesaml_config` can run several times in one request (upstream,
  * telemetry, the status ability), so without the guard one setting would
  * write several identical lines. On multisite the line carries `site_id`.
