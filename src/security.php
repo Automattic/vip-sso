@@ -1502,9 +1502,12 @@ const ROOT_SIGNATURE_NAMESPACES = [
  *    with certificate arguments built as php-saml's `Response::isValid()`
  *    builds them (rotation cert in `x509certMulti['signing']` included).
  *
- * Steps 1 to 4 are structural and do no RSA work. The caller must already
- * have refused unsafe signature transforms (has_unsafe_signature_transform()),
- * since step 5 applies them. No filter can relax any step.
+ * Steps 1 to 4 are structural and do no RSA work. Before any of them, a
+ * document carrying a signature transform outside SAFE_SIGNATURE_TRANSFORMS
+ * is refused (`unsafe_transform`): step 5 applies the Reference transforms,
+ * and an XPath transform is attacker-controlled CPU on an unauthenticated
+ * endpoint (has_unsafe_signature_transform()). Callers refuse those earlier
+ * too; the helper no longer relies on it. No filter can relax any step.
  *
  * Reused by PA-vip-sso-004 for the sign-in Response, so the root XPath is a
  * parameter: `/samlp:LogoutRequest/ds:Signature`, `/samlp:Response/ds:Signature`.
@@ -1512,14 +1515,20 @@ const ROOT_SIGNATURE_NAMESPACES = [
  * @param \DOMDocument $dom        Parsed message.
  * @param string       $root_xpath XPath of the root's signature, `/<prefix>:<Root>/ds:Signature`.
  * @param array        $idp_data   php-saml `Settings::getIdPData()`.
- * @param string|null  $failure    Set to the reason on failure: `wrong_root`,
- *                                 `no_root_signature`, `multiple_root_signatures`,
+ * @param string|null  $failure    Set to the reason on failure: `unsafe_transform`,
+ *                                 `wrong_root`, `no_root_signature`, `multiple_root_signatures`,
  *                                 `reference_not_root`, `duplicate_id`, `signature_invalid`.
  * @return \DOMElement|null The verified `ds:Signature` element.
  */
 function verified_root_signature( \DOMDocument $dom, string $root_xpath, array $idp_data, ?string &$failure = null ): ?\DOMElement {
 	$failure = null;
 	$root    = $dom->documentElement;
+
+	// 0. Never hand validateSign() a transform outside the allowlist.
+	if ( has_unsafe_signature_transform( $dom ) ) {
+		$failure = 'unsafe_transform';
+		return null;
+	}
 
 	// 1. The expected root, with an ID.
 	if ( ! preg_match( '#^/([A-Za-z][\w.-]*):([A-Za-z][\w.-]*)/ds:Signature$#', $root_xpath, $m ) || ! isset( ROOT_SIGNATURE_NAMESPACES[ $m[1] ] ) ) {
@@ -1635,6 +1644,139 @@ function child_elements( \DOMElement $parent, $namespace, $local_name ) {
 	}
 
 	return $found;
+}
+
+/** XPath of the IdP signature on a sign-in Response's root (verified_root_signature()). */
+const RESPONSE_SIGNATURE_XPATH = '/samlp:Response/ds:Signature';
+
+/** XML Encryption namespaces: 1.0 (xmlseclibs' XMLSecEnc::XMLENCNS) and 1.1. */
+const XMLENC_NAMESPACES = [
+	'http://www.w3.org/2001/04/xmlenc#',
+	'http://www.w3.org/2009/xmlenc11#',
+];
+
+/**
+ * How an encrypted sign-in response's ciphertext is authenticated, decided
+ * before anything is decrypted, or null when it is not (PA-vip-sso-004,
+ * policy D).
+ *
+ * xmlseclibs 3.1 strips AES-CBC padding without checking it, and CBC has no
+ * integrity of its own, so decrypting attacker-altered CBC ciphertext and
+ * then refusing it leaks, through how long the refusal takes, whether the
+ * altered plaintext still parsed (the XML Encryption CBC attack). php-saml
+ * decrypts before it verifies any signature. The ciphertext is therefore
+ * decrypted only when one of these holds, checked with no plaintext in
+ * existence:
+ *
+ * - `signature`: the IdP signature on the samlp:Response root verifies
+ *   (verified_root_signature(), php-saml's own Utils::validateSign() and
+ *   certificate set, rotation included) and covers the ciphertext and key
+ *   that will be decrypted (encrypted_nodes_outside()). Altered ciphertext
+ *   then fails the signature without being decrypted.
+ * - `aead`: every EncryptedData is AES-GCM, resolved as xmlseclibs resolves
+ *   it (has_non_aead_content_encryption()). GCM checks its tag before
+ *   releasing any plaintext. The caller must hold any EncryptedID found
+ *   after decrypting to the same rule.
+ *
+ * The signature is tried first, so a Response-signed GCM response counts as
+ * `signature`. Relabeling GCM ciphertext as CBC (XML Encryption does not
+ * authenticate the algorithm) lands in neither branch.
+ *
+ * @param \DOMDocument $dom      Parsed SAMLResponse, still encrypted.
+ * @param array        $idp_data php-saml `Settings::getIdPData()`.
+ * @param string|null  $detail   Set when null is returned: `no_response_signature`,
+ *                               `response_signature_invalid`, `signature_not_root_bound`,
+ *                               or `encrypted_data_outside_signature`.
+ * @return string|null `signature`, `aead`, or null.
+ */
+function ciphertext_authentication( \DOMDocument $dom, array $idp_data, ?string &$detail = null ): ?string {
+	$detail    = null;
+	$signature = verified_root_signature( $dom, RESPONSE_SIGNATURE_XPATH, $idp_data, $failure );
+
+	if ( $signature && encrypted_nodes_outside( $dom, $signature ) ) {
+		return 'signature';
+	}
+
+	if ( ! has_non_aead_content_encryption( $dom ) ) {
+		return 'aead';
+	}
+
+	if ( $signature ) {
+		$detail = 'encrypted_data_outside_signature';
+	} elseif ( 'no_root_signature' === $failure ) {
+		$detail = 'no_response_signature';
+	} elseif ( 'signature_invalid' === $failure ) {
+		$detail = 'response_signature_invalid';
+	} else {
+		// wrong_root, multiple_root_signatures, reference_not_root,
+		// duplicate_id, unsafe_transform.
+		$detail = 'signature_not_root_bound';
+	}
+
+	return null;
+}
+
+/**
+ * Whether the ciphertext a verified root signature is meant to protect is
+ * really covered by it: the signature is enveloped over the whole root, so
+ * everything outside the `ds:Signature` element is signed and everything
+ * inside it (ds:Object, ds:KeyInfo) is not.
+ *
+ * - No element in an XML Encryption namespace, and no element whose local
+ *   name starts with `Encrypted` in any namespace, sits inside the
+ *   signature. That covers every node xmlseclibs could resolve: the first
+ *   xenc:EncryptedData (locateEncryptedData()), an EncryptedKey taken by
+ *   local name from KeyInfo, and one reached by RetrievalMethod, which
+ *   xmlseclibs looks up document-wide by `@Id` (staticLocateKeyInfo()).
+ * - The EncryptedData xmlseclibs and php-saml will decrypt, located the way
+ *   they locate it, is the child of the root's saml:EncryptedAssertion.
+ *
+ * @param \DOMDocument $dom       Parsed SAMLResponse.
+ * @param \DOMElement  $signature The verified root `ds:Signature`.
+ * @return bool
+ */
+function encrypted_nodes_outside( \DOMDocument $dom, \DOMElement $signature ): bool {
+	foreach ( $signature->getElementsByTagName( '*' ) as $element ) {
+		if ( in_array( $element->namespaceURI, XMLENC_NAMESPACES, true ) || 0 === strpos( (string) $element->localName, 'Encrypted' ) ) {
+			return false;
+		}
+	}
+
+	try {
+		$data = ( new \RobRichards\XMLSecLibs\XMLSecEnc() )->locateEncryptedData( $dom );
+	} catch ( \Throwable $e ) {
+		return false;
+	}
+
+	$assertion = $data ? $data->parentNode : null;
+
+	return $assertion instanceof \DOMElement
+		&& ROOT_SIGNATURE_NAMESPACES['saml'] === $assertion->namespaceURI
+		&& 'EncryptedAssertion' === $assertion->localName
+		&& $assertion->parentNode instanceof \DOMElement
+		&& $assertion->parentNode->isSameNode( $dom->documentElement );
+}
+
+/**
+ * Whether the escape hatch VIP_SAML_ALLOW_UNAUTHENTICATED_CBC
+ * (`WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC` on VIP) is on: decrypt an
+ * encrypted sign-in response even when its ciphertext is neither covered by
+ * a Response signature nor AES-GCM, the 0.5.x behavior, accepting the CBC
+ * timing residual. Off unless set to exactly `true` (boolean, or the string
+ * `true` or `1`, case and surrounding space ignored): the dangerous value is
+ * the enabled one, so a typo, `yes`, or `on` stays off. Read per request
+ * from the usual setting sources; no filter, no settings-screen control.
+ *
+ * @return bool
+ */
+function allows_unauthenticated_cbc() {
+	$value = env( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
+
+	if ( is_bool( $value ) ) {
+		return $value;
+	}
+
+	return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), [ 'true', '1' ], true );
 }
 
 /**
