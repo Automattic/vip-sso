@@ -1339,6 +1339,105 @@ class ConfigTest extends TestCase {
 	}
 
 	/**
+	 * REV-008-6: a wpsimplesaml_config filter that throws, before finalize()
+	 * (15) or after it (25). On the sign-in path the throw leaves
+	 * apply_filters() (upstream's instance() does not catch it), so no
+	 * config is returned and no SAML instance is built: fail closed. The
+	 * frame open_build() pushed is never closed; the next, clean build in
+	 * the same request still reads its own frame, so the accessor and the
+	 * audit are correct, and the exception's message reaches neither.
+	 *
+	 * @dataProvider provide_throwing_filter_priorities
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_throwing_filter_fails_closed_and_the_next_build_reads_its_own_frame( int $priority ): void {
+		$this->chain( false );
+		$this->observe();
+
+		$throw = true;
+		add_filter( 'wpsimplesaml_config', function ( $config ) use ( &$throw ) {
+			if ( $throw ) {
+				throw new \LogicException( 's3cret-sentinel' );
+			}
+			return $config;
+		}, $priority );
+
+		$thrown = null;
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$thrown, &$config, &$throw ) {
+			try {
+				apply_filters( 'wpsimplesaml_config', [] );
+			} catch ( \LogicException $e ) {
+				$thrown = $e;
+			}
+
+			$throw  = false;
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertInstanceOf( \LogicException::class, $thrown, 'the throw is not swallowed into a config' );
+		$this->assertSame( 'https://ui-idp.example.org/metadata', $config['idp']['entityId'], 'the clean build returns the full config' );
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
+		$this->assertTrue( $config['strict'] );
+		$this->assertSame( 'wpsimplesaml_config', signing_overridden_by(), 'the clean build named its own layer, not a stale frame' );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config"}' ], array_map( [ self::class, 'payload' ], $lines ), 'one line per request, layer name only' );
+		$this->assertStringNotContainsString( 's3cret-sentinel', implode( "\n", $lines ) );
+	}
+
+	public static function provide_throwing_filter_priorities(): array {
+		return [
+			'before finalize()' => [ 15 ],
+			'after finalize()'  => [ 25 ],
+		];
+	}
+
+	/**
+	 * A throwing build followed by a clean one with signing left on: the
+	 * stale frame from the throw (which recorded signing off) is never read.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_stale_frame_from_a_throwing_build_never_names_a_layer_later(): void {
+		$incoming = false;
+		add_filter( 'wpsimplesaml_config', function () use ( &$incoming ) {
+			$ui = $this->ui_config();
+			if ( null !== $incoming ) {
+				$ui['security']['wantAssertionsSigned'] = $incoming;
+			}
+			return $ui;
+		}, 10 );
+		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+		$this->observe();
+
+		$throw = true;
+		add_filter( 'wpsimplesaml_config', function ( $config ) use ( &$throw ) {
+			if ( $throw ) {
+				throw new \LogicException( 's3cret-sentinel' );
+			}
+			return $config;
+		}, 25 );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config, &$throw, &$incoming ) {
+			try {
+				apply_filters( 'wpsimplesaml_config', [] );
+			} catch ( \LogicException $e ) {
+				unset( $e );
+			}
+
+			$throw    = false;
+			$incoming = null;
+			$config   = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertNull( signing_overridden_by(), 'the frame the throw left behind is not read' );
+		$this->assertStringNotContainsString( 's3cret-sentinel', implode( "\n", $lines ) );
+	}
+
+	/**
 	 * PoC J: finalize() removed after an earlier build. The observer finds
 	 * nothing recorded for this build and clears the stale layer.
 	 *

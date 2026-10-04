@@ -447,11 +447,22 @@ shot( 'troubleshoot-sign-in-1-response-already-used', { base: 'base' }, async ( 
 	await second.context.close();
 } );
 
-shot( 'troubleshoot-sign-in-2-invalid-sso-settings', { base: 'killswitch' }, async ( { page } ) => {
-	await page.goto( `${ CFG.killswitch }/sso/login/` );
-	await stabilise( page );
-	await annotate( page, { marks: [ { target: wpDie( page ) } ] } );
-	await shoot( page, 'troubleshoot-sign-in-2-invalid-sso-settings.png', errorBox( page ) );
+shot( 'troubleshoot-sign-in-2-invalid-sso-settings', { base: 'base', e2eOnly: true }, async ( { page } ) => {
+	// A site with SSO on but no IdP configured anywhere. 8095 takes its IdP
+	// only from the pasted metadata (no VIP_SAML_IDP_* constants), so removing
+	// that option leaves no SSO config, for this capture only. Not the kill
+	// switch instance: it refuses every /sso/ request with its own page.
+	wp( 'cli-uiconfig', 'option delete sso_idp_metadata' );
+	try {
+		await page.goto( `${ CFG.base }/sso/login/` );
+		await stabilise( page );
+		await annotate( page, { marks: [ { target: wpDie( page ) } ] } );
+		await shoot( page, 'troubleshoot-sign-in-2-invalid-sso-settings.png', errorBox( page ) );
+	} finally {
+		// Back to the Keycloak metadata that seedE2e() pasted.
+		const descriptor = await ( await page.request.get( `${ KC }/realms/vip-e2e/protocol/saml/descriptor` ) ).text();
+		wp( 'cli-uiconfig', 'option update sso_idp_metadata', descriptor );
+	}
 } );
 
 shot( 'troubleshoot-sign-in-3-could-not-parse', { base: 'base' }, async ( { page, browser } ) => {
