@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **Encrypted assertions are decrypted only when their ciphertext is authenticated (PA-vip-sso-004).** An encrypted sign-in response is now decrypted only when the identity provider signs the whole response (the signature on the `samlp:Response` element, checked against the identity provider's certificates, rotation included, must verify and cover the encrypted assertion and its key) or when every encrypted part is AES-GCM. Anything else is refused before anything is decrypted, with the usual "The sign-in response could not be accepted." and HTTP 400, and an audit line `sign_in_response_refused` with reason `unauthenticated_ciphertext` and a `detail`. This closes the AES-CBC timing residual left open in 0.4.2: altered CBC ciphertext is never decrypted, so how long a refusal takes cannot depend on what it would decrypt to. It also covers AES-GCM ciphertext relabeled as CBC. The checks run before a multisite network forwards a response, so a forwarded response is screened the same way.
+- **`VIP_SAML_ALLOW_UNAUTHENTICATED_CBC`** (`WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC` on VIP, config key `allow_unauthenticated_cbc`, default off) is an escape hatch that decrypts such responses as before, bringing the timing risk back. Only `true` or `1` turns it on. Every use writes a `sign_in_response_warning` audit line. `VIP_SAML_REQUIRE_AES_GCM` still wins over it.
+- The root signature check shared with SOAP logout now refuses unsafe signature transforms itself, and the sign-in screen refuses an unwrapped session key of the wrong size, as the SAML library does.
+
+### Docs
+
+`docs/guides/certificates.md` replaces the AES-CBC "small risk remains" paragraph with the new rule, the identity provider settings that meet it, and the escape hatch. `docs/guides/configuration-reference.md` adds the setting, `docs/guides/audit-log.md` the new reason, details, and `sign_in_response_warning`, `docs/guides/troubleshoot-sign-in.md` the refusal, and `docs/SECURITY-REVIEW.md` records the residual as closed.
+
+### Upgrading
+
+**Identity providers that encrypt assertions with AES-CBC must sign the whole response, or encrypted sign-in fails.** This affects only sites with an SP private key whose identity provider encrypts assertions with a cipher other than AES-GCM and signs only the assertion, which is the usual default of Microsoft Entra ID and AD FS when encryption is on. Every user then sees "The sign-in response could not be accepted.", and the audit log shows `unauthenticated_ciphertext` with `detail` `no_response_signature`. Fix it at the identity provider: turn on response signing (Keycloak **Sign documents**, Entra ID **Sign SAML response and assertion**, AD FS `-SamlResponseSignature MessageAndAssertion`, Okta **Response: Signed**), or encrypt with AES-GCM. As a short-term bridge, set `WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC=true` in the VIP Dashboard (no deploy needed), and remove it once the identity provider is changed. Unencrypted sign-ins, response-signed encrypted sign-ins, and AES-GCM sign-ins are unchanged. Rollback: the escape hatch, or redeploy 0.5.1; nothing to clean up.
+
 ## 0.5.1 - 2026-10-03
 
 ### Security

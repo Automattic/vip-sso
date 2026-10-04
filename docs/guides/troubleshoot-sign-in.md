@@ -53,6 +53,12 @@ The identity provider administrator fixes it by turning on assertion signing in 
 
 When the identity provider encrypts assertions, this refusal shows the general message "The sign-in response could not be accepted." instead. Either way, the audit log records a `sign_in_response_refused` line with `error` set to `no_signed_assertion`.
 
+### The sign-in response could not be accepted. (encrypted assertions)
+
+If every user sees this message after an update to VIP SSO 0.6.0 and the identity provider encrypts assertions, check the [audit log](audit-log.md#audit-events) for a `sign_in_response_refused` line with `reason` set to `unauthenticated_ciphertext`. The identity provider encrypts the assertion with AES-CBC but does not sign the whole response, so the site refuses it before decrypting anything. The `detail` field says why: `no_response_signature` (only the assertion is signed), `response_signature_invalid` (the response signature does not match the identity provider's certificate), or another value listed in the audit log reference.
+
+The identity provider administrator fixes it by turning on response signing, for example **Sign documents** in Keycloak, **Sign SAML response and assertion** in Microsoft Entra ID, or `-SamlResponseSignature MessageAndAssertion` in AD FS, or by encrypting with AES-GCM. Read more in [Encrypted assertions need a signed response or AES-GCM](certificates.md#encrypted-assertions-need-a-signed-response-or-aes-gcm), which also describes a temporary escape hatch.
+
 ### Error: Authentication wasn't completed successfully.
 
 The identity provider did not confirm the sign-in. Start the sign-in again. If the message repeats, contact the identity provider administrator.
