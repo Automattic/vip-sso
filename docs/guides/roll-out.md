@@ -11,6 +11,7 @@ This runbook takes a site from installing **VIP SSO** to requiring single sign-o
 
 - Each environment has its own configuration and needs its own application in the identity provider (IdP). Configuring the develop environment does not configure production.
 - VIP SSO matches a returning user to a WordPress account by email address. An account whose email address differs from the address the identity provider sends is not matched, and a new account is created at the first SSO sign-in.
+- VIP SSO accepts sign-in responses over the SAML HTTP-POST binding only. It does not support the HTTP-Artifact binding. An identity provider that requires artifact binding needs an artifact-capable broker in front of WordPress, such as Keycloak, PingFederate, or Shibboleth, that sends VIP SSO a signed response over HTTP-POST.
 - `wp vip-sso preflight` checks the site's configuration. It does not test a sign-in with the identity provider, so the [test plan](#test-sign-in) is still needed. Preflight sees the settings as WP-CLI builds them. A filter that behaves differently during a real sign-in, for example one that checks for a SAML response in the request, is not visible to it. Review custom `vip_simple_saml_settings` and `wpsimplesaml_config` code for conditions on the request.
 
 ## Who does what
@@ -66,8 +67,9 @@ Settings that should not change by accident, and the secrets, belong in [VIP Das
 
 1. Give the identity provider administrator the service provider (SP) values listed in [Configure the identity provider](configure-identity-provider.md#give-the-service-provider-details-to-the-identity-provider-administrator): the SP metadata URL, SP entity ID, assertion consumer service (ACS) URL, single logout URL, and NameID format.
 2. Ask for the email address, first name, last name, and group attributes in each sign-in response, and confirm their names. Set the **Group attribute** and **Profile attributes** fields if the names differ from the defaults.
-3. Tell the identity provider administrator that the identity provider must sign the assertion in every sign-in response. VIP SSO refuses a sign-in whose assertion is not signed. Signing the response around the assertion as well is recommended as good practice.
-4. Ask for the identity provider metadata XML, and use it in step 1 of the previous section if it was not used yet.
+3. Tell the identity provider administrator that the identity provider must sign the assertion in every sign-in response. VIP SSO refuses a sign-in whose assertion is not signed. If the identity provider encrypts assertions with AES-CBC, it must also sign the response around the assertion, or VIP SSO refuses the sign-in; [Certificates and signing](certificates.md) lists the setting for common identity providers. Signing the response is recommended in every other case too.
+4. Ask whether the identity provider requires the SAML HTTP-Artifact binding for sign-in responses. VIP SSO supports HTTP-POST only (see [Limitations](#limitations)). If artifact binding is required, plan an artifact-capable broker before going further.
+5. Ask for the identity provider metadata XML, and use it in step 1 of the previous section if it was not used yet.
 
 ## Run the preflight
 
