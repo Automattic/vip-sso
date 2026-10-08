@@ -7,19 +7,20 @@
  *
  * All filters attach at priority 20, after upstream's admin-UI callbacks, so
  * the semantics are: env var set -> env wins; env var absent -> the saved
- * settings-screen value decides (force_sso() reads the option itself rather
- * than trusting the value upstream's callback passes in).
+ * settings-screen value decides, and a site's own callback can only add
+ * forcing, never remove it (force_sso() reads the option itself, so a false
+ * from upstream's callback does not lower it).
  *
  * Deliberate non-feature: there is no token/query-string backdoor around
  * forced SSO, and no cookie, header, or other request attribute a client
  * sends turns it off (upstream's debug cookie and proxied-request exemptions
- * are not honored; see force_sso()). The break-glass path is operational,
- * not in-band; flip VIP_SAML_KILL_SWITCH or VIP_SAML_FORCE in the VIP
- * Dashboard, which authenticates independently of WordPress. The one
- * password sign-in left under forced SSO is a VIP Support account through
- * the Automattic proxy, which the site can turn off (src/support.php). An
- * SSO plugin aimed at public sector customers does not get a secret side
- * door. See docs/DESIGN.md.
+ * cannot lower what the saved setting forces; see force_sso()). The
+ * break-glass path is operational, not in-band; flip VIP_SAML_KILL_SWITCH
+ * or VIP_SAML_FORCE in the VIP Dashboard, which authenticates independently
+ * of WordPress. The one password sign-in left under forced SSO is a VIP
+ * Support account through the Automattic proxy, which the site can turn off
+ * (src/support.php). An SSO plugin aimed at public sector customers does
+ * not get a secret side door. See docs/DESIGN.md.
  */
 
 namespace WPVIP\SSO\Security;
@@ -63,17 +64,22 @@ const SLO_OUTGOING_TTL = 3600;
 /**
  * Filter callback for `wpsimplesaml_force`. Kill switch wins over
  * everything; an env var, when present, decides in either direction. With
- * neither, forced SSO is the saved SSO Status (Force Redirect), read from
- * the option, never from the incoming value.
+ * neither, forced SSO is on when the saved SSO Status is Force Redirect
+ * (read from the option) or when an earlier callback already said true; a
+ * false from an earlier callback never turns it off, so a site can only add
+ * forcing, never remove it.
  *
- * The incoming value is ignored on purpose. Upstream's own callback (priority
- * 10) turns it off for any proxied request and for a request with an
- * `sso_debug` cookie while "SSO Debug via Cookies" is ticked. Trusting it
- * let the Automattic proxy or a cookie lift forced SSO, the VIP Support
- * switch, and the application-password lockdown on a site forced from the
- * settings screen.
+ * Upstream's own callback (priority 10) returns false for any proxied
+ * request and for a request with an `sso_debug` cookie while "SSO Debug via
+ * Cookies" is ticked. Taking that false at face value let the Automattic
+ * proxy or a cookie lift forced SSO, the VIP Support switch, and the
+ * application-password lockdown on a site forced from the settings screen,
+ * so the saved status is consulted whatever the incoming value says. An
+ * incoming true is kept, so a site that forces in code with
+ * `add_filter( 'wpsimplesaml_force', '__return_true' )` below priority 20
+ * stays forced.
  *
- * @param bool $force Value decided by earlier callbacks; not used.
+ * @param bool $force Value decided by earlier callbacks; true is kept.
  * @return bool
  */
 function force_sso( $force ) {
@@ -82,7 +88,7 @@ function force_sso( $force ) {
 	}
 
 	if ( null === env( 'VIP_SAML_FORCE' ) ) {
-		return 'force' === saved_sso_status();
+		return (bool) $force || 'force' === saved_sso_status();
 	}
 
 	return env_bool( 'VIP_SAML_FORCE' );
