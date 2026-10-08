@@ -1,0 +1,182 @@
+<?php
+
+use PHPUnit\Framework\TestCase;
+
+use function WPVIP\SSO\Admin\label_upstream_fields;
+use function WPVIP\SSO\Dashboard\store_snapshot;
+
+require_once dirname( __DIR__ ) . '/src/admin.php';
+
+/**
+ * What the settings screen says about values the stored VIP Dashboard
+ * snapshot supplies (PA-vip-sso-029): the lock note and the Environment
+ * overrides row name the snapshot instead of a bare constant, and upstream's
+ * IdP metadata field says it is managed via the VIP Dashboard, in text and
+ * as the textarea's description, without taking the field away.
+ */
+class AdminSnapshotSourceTest extends TestCase {
+
+	private const UPSTREAM_TEXTAREA = '<textarea name="sso_idp_metadata" id="sso_idp_metadata" style="width: 100%; height: 200px"></textarea>';
+
+	protected function setUp(): void {
+		$this->reset();
+
+		$GLOBALS['wp_settings_fields'] = [
+			'general' => [
+				'sso_settings' => [
+					'sso_idp_metadata' => [
+						'id'       => 'sso_idp_metadata',
+						'title'    => 'SSO IdP Metadata',
+						'callback' => static function () {
+							echo self::UPSTREAM_TEXTAREA; // phpcs:ignore WordPress.Security.EscapeOutput
+						},
+						'args'     => [],
+					],
+				],
+			],
+		];
+	}
+
+	protected function tearDown(): void {
+		$this->reset();
+		unset( $GLOBALS['wp_settings_fields'] );
+	}
+
+	private function reset(): void {
+		$GLOBALS['__wp_options']      = [];
+		$GLOBALS['__wp_site_options'] = [];
+		$GLOBALS['__wp_filters']      = [];
+		$GLOBALS['__wp_is_multisite'] = false;
+
+		foreach ( [ 'VIP_SAML_DASHBOARD_SYNC', 'VIP_SAML_DASHBOARD_TOKEN', 'VIP_SAML_DASHBOARD_ORG_ID', 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT', 'VIP_SAML_FORCE' ] as $name ) {
+			putenv( $name );
+		}
+	}
+
+	private function snapshot_supplies_the_idp(): void {
+		store_snapshot( [ 'idp' => [
+			'idp_entity_id' => 'https://idp.example.com/entity',
+			'idp_sso_url'   => 'https://idp.example.com/sso',
+			'idp_cert'      => 'CERT-ONE',
+			'force'         => true,
+		] ] );
+		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10, 2 );
+	}
+
+	private function sync_is_on(): void {
+		putenv( 'VIP_SAML_DASHBOARD_SYNC=true' );
+		putenv( 'VIP_SAML_DASHBOARD_TOKEN=unit-test-token' );
+		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=42' );
+	}
+
+	private function output( callable $fn, ...$args ): string {
+		ob_start();
+		$fn( ...$args );
+
+		return (string) ob_get_clean();
+	}
+
+	private function metadata_field_html(): string {
+		label_upstream_fields();
+
+		return $this->output( $GLOBALS['wp_settings_fields']['general']['sso_settings']['sso_idp_metadata']['callback'], [] );
+	}
+
+	// --- The lock note ---------------------------------------------------
+
+	public function test_the_lock_note_names_the_snapshot_not_a_bare_constant(): void {
+		$this->snapshot_supplies_the_idp();
+
+		$html = $this->output( 'WPVIP\\SSO\\Admin\\locked_note', 'VIP_SAML_IDP_CERT', 'vip-sso-idp-cert-locked' );
+
+		$this->assertStringContainsString( 'id="vip-sso-idp-cert-locked"', $html );
+		$this->assertStringContainsString( 'Locked: managed by the VIP Dashboard snapshot.', $html );
+		$this->assertStringNotContainsString( '<code>', $html );
+		$this->assertStringContainsString( 'VIP Dashboard sync is off, so the snapshot is no longer refreshed.', $html );
+	}
+
+	public function test_the_lock_note_does_not_say_the_sync_is_off_while_it_is_on(): void {
+		$this->snapshot_supplies_the_idp();
+		$this->sync_is_on();
+
+		$html = $this->output( 'WPVIP\\SSO\\Admin\\locked_note', 'VIP_SAML_IDP_CERT' );
+
+		$this->assertStringContainsString( 'Locked: managed by the VIP Dashboard snapshot.', $html );
+		$this->assertStringNotContainsString( 'sync is off', $html );
+	}
+
+	public function test_the_lock_note_for_a_value_set_in_the_environment_is_unchanged(): void {
+		$this->snapshot_supplies_the_idp();
+		putenv( 'VIP_SAML_IDP_CERT=from-env' );
+
+		$this->assertSame(
+			'<p class="description">Locked: managed by <code>VIP_SAML_IDP_CERT</code></p>',
+			$this->output( 'WPVIP\\SSO\\Admin\\locked_note', 'VIP_SAML_IDP_CERT' )
+		);
+	}
+
+	public function test_the_environment_overrides_row_names_the_snapshot(): void {
+		$this->snapshot_supplies_the_idp();
+
+		$html = $this->output( 'WPVIP\\SSO\\Admin\\field_env_status' );
+
+		$this->assertStringContainsString( '<code>VIP_SAML_IDP_CERT (VIP Dashboard snapshot)</code>', $html );
+		$this->assertStringContainsString( '<code>VIP_SAML_FORCE (VIP Dashboard snapshot)</code>', $html );
+		$this->assertStringNotContainsString( 'CERT-ONE', $html, 'names, never values' );
+	}
+
+	// --- Upstream's IdP metadata field -------------------------------------
+
+	public function test_the_metadata_field_is_unchanged_when_the_snapshot_does_not_supply_the_idp(): void {
+		$this->assertSame( self::UPSTREAM_TEXTAREA, $this->metadata_field_html() );
+	}
+
+	public function test_the_metadata_field_says_it_is_managed_via_the_vip_dashboard_and_stays_editable(): void {
+		$this->snapshot_supplies_the_idp();
+
+		$html = $this->metadata_field_html();
+
+		$this->assertStringContainsString( '<textarea aria-describedby="sso_idp_metadata-managed" name="sso_idp_metadata" id="sso_idp_metadata"', $html );
+		$this->assertStringNotContainsString( 'disabled', $html, 'editable, as upstream renders it' );
+		$this->assertMatchesRegularExpression( '/<p class="description" id="sso_idp_metadata-managed">Managed via the VIP Dashboard\. The identity provider comes from the VIP Dashboard snapshot, so metadata pasted here is ignored\./', $html );
+		$this->assertStringContainsString( 'VIP Dashboard sync is off, so the snapshot is no longer refreshed.', $html );
+	}
+
+	public function test_the_metadata_note_does_not_say_the_sync_is_off_while_it_is_on(): void {
+		$this->snapshot_supplies_the_idp();
+		$this->sync_is_on();
+
+		$html = $this->metadata_field_html();
+
+		$this->assertStringContainsString( 'Managed via the VIP Dashboard.', $html );
+		$this->assertStringNotContainsString( 'sync is off', $html );
+	}
+
+	public function test_the_metadata_field_is_unchanged_when_code_supplies_the_idp(): void {
+		$this->snapshot_supplies_the_idp();
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp.example.gov/metadata' );
+		putenv( 'VIP_SAML_IDP_SSO_URL=https://idp.example.gov/sso' );
+		putenv( 'VIP_SAML_IDP_CERT=from-env' );
+
+		$this->assertSame( self::UPSTREAM_TEXTAREA, $this->metadata_field_html() );
+	}
+
+	public function test_wrapping_the_field_twice_does_not_stack_the_note(): void {
+		$this->snapshot_supplies_the_idp();
+
+		label_upstream_fields();
+		$html = $this->metadata_field_html();
+
+		$this->assertSame( 1, substr_count( $html, 'id="sso_idp_metadata-managed"' ) );
+		$this->assertSame( 1, substr_count( $html, '<textarea' ) );
+	}
+
+	public function test_the_decision_is_made_when_the_field_renders_not_when_it_is_registered(): void {
+		label_upstream_fields();
+		$this->snapshot_supplies_the_idp();
+
+		$html = $this->output( $GLOBALS['wp_settings_fields']['general']['sso_settings']['sso_idp_metadata']['callback'], [] );
+
+		$this->assertStringContainsString( 'Managed via the VIP Dashboard.', $html );
+	}
+}

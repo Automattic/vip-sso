@@ -52,6 +52,7 @@ namespace WPVIP\SSO\Dashboard;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\env_json;
+use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\normalize_pem;
 
 const SNAPSHOT_OPTION = 'vip_simple_saml_dashboard_snapshot';
@@ -61,6 +62,9 @@ const DEFAULT_API_URL = 'https://api.wpvip.com/graphql';
 const USER_PAGE_SIZE  = 100;
 const USER_PAGE_LIMIT = 50; // 5,000 users. Refuse to page forever.
 const REQUEST_TIMEOUT = 10;
+
+/** What the settings screen and preflight call a value the stored snapshot supplies. */
+const SNAPSHOT_SOURCE = 'VIP Dashboard snapshot';
 
 /**
  * Config names this module is allowed to supply. Everything else falls
@@ -217,6 +221,47 @@ function config_source( $value, $name ) {
 	}
 
 	return ( '' === $sourced || null === $sourced ) ? null : $sourced;
+}
+
+/**
+ * Whether the stored snapshot is what supplies a setting's value: nothing in
+ * code or the environment does, and the value the site resolves is the
+ * snapshot's. Reads the stored snapshot only, like config_source().
+ *
+ * @param string $name Config constant name, e.g. VIP_SAML_IDP_CERT.
+ * @return bool
+ */
+function supplies( $name ) {
+	if ( null !== env_source( $name ) ) {
+		return false;
+	}
+
+	$sourced = config_source( null, $name );
+
+	return null !== $sourced && env( $name ) === $sourced;
+}
+
+/**
+ * Whether the stored snapshot supplies the site's identity provider: the
+ * entity ID, sign-in URL, and certificate are all set, and the snapshot is
+ * what supplies at least one of them. Pasted IdP metadata is then ignored.
+ *
+ * @return bool
+ */
+function supplies_idp() {
+	$from_snapshot = false;
+
+	foreach ( [ 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT' ] as $name ) {
+		$value = env( $name );
+
+		if ( null === $value || '' === $value ) {
+			return false;
+		}
+
+		$from_snapshot = $from_snapshot || supplies( $name );
+	}
+
+	return $from_snapshot;
 }
 
 /**

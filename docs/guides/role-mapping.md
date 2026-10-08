@@ -38,6 +38,9 @@ While role management is off, VIP SSO does not change roles. A new account recei
 > **Caution**
 > Turning on role management without a role mapping gives every user who signs in with SSO the default role on each sign-in, including existing administrators. Configure the **Role mapping** table or `VIP_SAML_ROLE_MAP` before turning on **SSO Role Management**, and keep at least one local administrator account that does not sign in with SSO.
 
+> **Caution**
+> An identity provider that stops sending the group attribute gives every user who signs in the default role, including administrators, at their next sign-in. VIP SSO finds no group to map, so it falls through to the default role, or to the user's VIP Dashboard role when [VIP Dashboard sync](vip-dashboard-sync.md) supplies one. The usual causes are a renamed attribute, a group claim removed from the identity provider's application, or an application changed to release no groups. VIP SSO does not leave roles untouched when the attribute is absent, because some identity providers, such as Entra ID, omit the attribute for a user who is in no groups. A removed administrator would then keep the role indefinitely. After any change to the application's attributes at the identity provider, sign in with an administrator test account and confirm the role. Keep a local administrator account that does not sign in with SSO.
+
 ## Configure role mapping
 
 1. Open the settings screen. Read more about [how to access the settings](settings.md#access).
@@ -87,7 +90,7 @@ A plain role or list of roles, without a `network` or `sites` key, applies to ev
 - The `vip_sso_network_roles_inline_seconds` filter changes the 3-second budget.
 
 > **Caution**
-> A `sites` mapping removes the user from every network site that the mapping does not list, on every sign-in. Use it only when the mapping lists every site the user needs.
+> A `sites` mapping removes the user from every network site that the mapping does not list, on every sign-in. Use it only when the mapping lists every site the user needs. While **Automatically add SSO users to network sites they visit, using the default role** is on, the default, a user who signs in on an unlisted site is added back to it with that site's default role. Read more in [VIP SSO on multisite](multisite.md#add-users-to-network-sites).
 
 > **Caution**
 > On a multisite network in network mode with role management on, Super Admin follows the mapping on every SSO sign-in. A user whose sign-in resolves to roles without `superadmin`, including the default role and a per-site (`sites`) mapping, loses Super Admin, even if Super Admin was granted by hand. Only a `network` list can grant it. Super Admin is kept only when the sign-in resolves to no role at all and the identity provider did not send the group attribute, or when the role map has a shape VIP SSO does not recognize (neither `network` nor `sites`), which is treated as a configuration mistake rather than a reason to remove every Super Admin. Map every Super Admin's group to `superadmin`, and keep a Super Admin account that does not sign in with SSO.

@@ -76,6 +76,10 @@ class PreflightTest extends TestCase {
 			$this->previous_error_log = null;
 		}
 
+		if ( class_exists( 'Jetpack', false ) ) {
+			\Jetpack::$active_modules = [];
+		}
+
 		$this->clear_env();
 		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'], $GLOBALS['__wp_environment_type'] );
 		$GLOBALS['__wp_filters']      = [];
@@ -487,6 +491,65 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( 'fail', $check['status'] );
 		$this->assertSame( 'VIP_SSO_CONFIG is defined but is not an array; every setting in it is ignored.', $check['message'] );
+	}
+
+	// --- config_sources and the VIP Dashboard snapshot (PA-vip-sso-029) -
+
+	/** A stored snapshot that supplies the IdP and forced SSO, with the filter that makes it effective. */
+	private function store_snapshot_idp(): void {
+		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ] = [
+			'fetched_at'      => time(),
+			'organization_id' => 42,
+			'idp'             => [
+				'idp_entity_id' => self::IDP_ENTITY,
+				'idp_sso_url'   => self::IDP_SSO,
+				'idp_cert'      => self::long_pair()['cert'],
+				'force'         => true,
+			],
+		];
+		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10, 2 );
+	}
+
+	public function test_a_snapshot_in_use_while_the_sync_is_off_warns_and_names_the_settings(): void {
+		$this->store_snapshot_idp();
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP Dashboard sync is off', $check['message'] );
+		$this->assertStringContainsString( 'VIP_SAML_IDP_ENTITY_ID, VIP_SAML_IDP_SSO_URL, VIP_SAML_IDP_CERT, VIP_SAML_FORCE', $check['message'] );
+		$this->assertSame( [ 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT', 'VIP_SAML_FORCE' ], $check['detail']['dashboard_snapshot'] );
+		$this->assertStringNotContainsString( self::IDP_ENTITY, json_encode( $check, JSON_UNESCAPED_SLASHES ), 'names only, never values' );
+	}
+
+	public function test_a_snapshot_in_use_while_the_sync_is_on_does_not_warn(): void {
+		$this->store_snapshot_idp();
+		$this->enable_dashboard();
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'VIP_SAML_IDP_ENTITY_ID', $check['detail']['dashboard_snapshot'][0], 'still listed' );
+	}
+
+	public function test_a_snapshot_value_that_code_or_the_environment_replaces_is_not_reported(): void {
+		$this->store_snapshot_idp();
+		$this->configure_idp_env();
+		$GLOBALS['__vip_env']['WPVIP_SSO_FORCE'] = 'false';
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertArrayNotHasKey( 'dashboard_snapshot', $check['detail'] );
+	}
+
+	public function test_no_snapshot_means_no_snapshot_warning(): void {
+		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertArrayNotHasKey( 'dashboard_snapshot', $check['detail'] );
 	}
 
 	// --- idp_certificate ------------------------------------------------
@@ -2341,6 +2404,126 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'SSO Debug via Cookies is on', $message );
 	}
 
+	// --- jetpack_sso (PA-vip-sso-029) -----------------------------------
+
+	/** Load the Jetpack stand-in and switch its Log in with WordPress.com module on. */
+	private function activate_jetpack_sso(): void {
+		require_once __DIR__ . '/shims/jetpack-stub.php';
+		\Jetpack::$active_modules = [ 'sso' ];
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_jetpack_sso_passes_without_errors_when_jetpack_is_absent(): void {
+		$this->mute_vendor_deprecations_in_child();
+		$this->assertFalse( class_exists( 'Jetpack', false ), 'fixture: no Jetpack in this process' );
+
+		$notices = [];
+		set_error_handler( function ( $no, $message ) use ( &$notices ) {
+			$notices[] = $message;
+			return true;
+		} );
+		$report = run();
+		restore_error_handler();
+
+		$check = $this->check( $report, 'jetpack_sso' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( [ 'module_active' => false ], $check['detail'] );
+		$this->assertSame( [], $notices );
+	}
+
+	public function test_jetpack_sso_passes_when_the_module_is_not_active(): void {
+		require_once __DIR__ . '/shims/jetpack-stub.php';
+
+		$check = $this->check( run(), 'jetpack_sso' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertFalse( $check['detail']['module_active'] );
+	}
+
+	public function test_jetpack_sso_warns_when_the_module_matches_by_email_and_sso_is_not_forced(): void {
+		$this->activate_jetpack_sso();
+		$this->configure_idp_env();
+
+		$report = run();
+		$check  = $this->check( $report, 'jetpack_sso' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'jetpack_sso_match_by_email', $check['message'] );
+		$this->assertStringContainsString( 'WPCC_MATCH_BY_EMAIL', $check['message'] );
+		$this->assertStringContainsString( 'vip_sso_refuse_jetpack_sso', $check['message'] );
+		$this->assertSame( [ 'module_active' => true, 'match_by_email' => true, 'refused' => false ], $check['detail'] );
+		$this->assertTrue( $report['ready'], 'a warning does not make the site unready' );
+	}
+
+	public function test_jetpack_sso_passes_when_email_matching_is_off_by_option_or_filter(): void {
+		$this->activate_jetpack_sso();
+
+		$GLOBALS['__wp_options']['jetpack_sso_match_by_email'] = 0;
+		$check = $this->check( run(), 'jetpack_sso' );
+		$this->assertSame( 'pass', $check['status'], 'the Jetpack setting' );
+		$this->assertFalse( $check['detail']['match_by_email'] );
+
+		unset( $GLOBALS['__wp_options']['jetpack_sso_match_by_email'] );
+		$this->assertSame( 'warn', $this->check( run(), 'jetpack_sso' )['status'], 'guards the guard: default on' );
+
+		add_filter( 'jetpack_sso_match_by_email', '__return_false' );
+		$this->assertSame( 'pass', $this->check( run(), 'jetpack_sso' )['status'], 'the filter' );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_jetpack_sso_reads_the_match_by_email_constant(): void {
+		$this->mute_vendor_deprecations_in_child();
+		$this->activate_jetpack_sso();
+		define( 'WPCC_MATCH_BY_EMAIL', false );
+
+		$check = $this->check( run(), 'jetpack_sso' );
+
+		$this->assertSame( 'pass', $check['status'], 'the constant wins over the option, as in Jetpack' );
+		$this->assertFalse( $check['detail']['match_by_email'] );
+	}
+
+	public function test_jetpack_sso_passes_when_sso_is_forced(): void {
+		$this->activate_jetpack_sso();
+		putenv( 'VIP_SAML_FORCE=true' );
+
+		$check = $this->check( run(), 'jetpack_sso' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( [ 'module_active' => true, 'match_by_email' => true, 'refused' => true ], $check['detail'] );
+	}
+
+	public function test_jetpack_sso_warns_when_forced_sso_is_reopened_for_alternative_sign_in(): void {
+		$this->activate_jetpack_sso();
+		putenv( 'VIP_SAML_FORCE=true' );
+		add_filter( 'vip_sso_allow_alt_auth_when_forced', '__return_true' );
+
+		$this->assertSame( 'warn', $this->check( run(), 'jetpack_sso' )['status'] );
+	}
+
+	public function test_jetpack_sso_passes_when_the_site_opted_in_to_refusing_it(): void {
+		$this->activate_jetpack_sso();
+		add_filter( 'vip_sso_refuse_jetpack_sso', '__return_true' );
+
+		$check = $this->check( run(), 'jetpack_sso' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['refused'] );
+	}
+
+	public function test_jetpack_sso_is_skipped_while_the_kill_switch_is_on(): void {
+		$this->activate_jetpack_sso();
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+
+		$this->assertSame( 'skip', $this->check( run(), 'jetpack_sso' )['status'] );
+	}
+
 	// --- two_factor -----------------------------------------------------
 
 	public function test_only_our_2fa_callback_passes(): void {
@@ -2658,6 +2841,9 @@ class PreflightTest extends TestCase {
 		// pre-refactor bytes. It gets its own assertions below.
 		$crypto = $this->take_check( $golden, 'crypto_posture' );
 
+		// PA-vip-sso-029 added jetpack_sso the same way.
+		$jetpack = $this->take_check( $golden, 'jetpack_sso' );
+
 		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 
 		$this->assertSame( (string) file_get_contents( __DIR__ . '/fixtures/preflight/healthy-report-7e05ba2.json' ), $actual );
@@ -2675,6 +2861,9 @@ class PreflightTest extends TestCase {
 		], $crypto['check']['detail'] );
 		$this->assertSame( [ 'id' => 'crypto_posture', 'status' => 'pass', 'message' => 'Signature and digest algorithms are SHA-256 or stronger.' ], $crypto['row'] );
 		$this->assertSame( 'signature_policy', $golden['report']['checks'][ $crypto['index'] - 1 ]['id'], 'placed directly after signature_policy' );
+
+		$this->assertSame( [ 'id' => 'jetpack_sso', 'status' => 'pass', 'message' => 'Jetpack Log in with WordPress.com is not active.', 'detail' => [ 'module_active' => false ] ], $jetpack['check'] );
+		$this->assertSame( 'force_sso', $golden['report']['checks'][ $jetpack['index'] - 1 ]['id'], 'placed directly after force_sso' );
 	}
 
 	/**
@@ -3306,7 +3495,7 @@ class PreflightTest extends TestCase {
 
 		$ids = array_column( $report['checks'], 'id' );
 		$this->assertSame( array_search( 'signature_policy', $ids, true ) + 1, array_search( 'crypto_posture', $ids, true ), 'directly after signature_policy' );
-		$this->assertCount( 15, CHECK_IDS );
+		$this->assertCount( 16, CHECK_IDS );
 	}
 
 	public static function sha1_settings(): array {
