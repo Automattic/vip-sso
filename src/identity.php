@@ -764,3 +764,46 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 
 	return $user;
 }
+
+/**
+ * `wpsimplesaml_user_created` callback at priority 11: bind an account SSO
+ * has just created to the NameID that created it, so its second sign-in
+ * passes. Priority 11, after role mapping and the creation audit line (10),
+ * because administrator-level is decided by the roles the mapping applied.
+ *
+ * A NameID that cannot be bound (transient, or none) leaves a new
+ * non-administrator account unbound, as at any sign-in. A new account that
+ * role mapping made administrator-level is refused `identity_unbindable`: the
+ * row exists, no session is issued, and the preflight lists it, which is
+ * better than a session now and a lockout on the second sign-in.
+ *
+ * @param \WP_User $user       Newly created user.
+ * @param array    $attributes Unused.
+ */
+function bind_created_account( $user, $attributes = [] ) {
+	if ( ! $user instanceof \WP_User || MODE_OFF === binding_mode() ) {
+		return;
+	}
+
+	$id = (int) $user->ID;
+
+	evaluated_accounts( $id );
+
+	$asserted = asserted_name_id();
+
+	if ( '' === $asserted['hash'] ) {
+		refuse( 'identity_unbindable', $id, [ 'detail' => 'no_name_id' ] );
+	}
+
+	if ( is_transient_format( $asserted['format'] ) ) {
+		if ( is_privileged( $user ) ) {
+			refuse( 'identity_unbindable', $id, [ 'detail' => 'transient' ] );
+		}
+
+		return;
+	}
+
+	if ( ! write_binding( $id, $asserted['hash'], 'created' ) ) {
+		settle_failed_write( $id, $asserted['hash'] );
+	}
+}

@@ -19,6 +19,7 @@ use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\Identity\approve_next_sign_in;
 use function WPVIP\SSO\Identity\asserted_name_id;
+use function WPVIP\SSO\Identity\bind_created_account;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\clear_binding;
 use function WPVIP\SSO\Identity\enforce_binding;
@@ -30,6 +31,7 @@ use function WPVIP\SSO\Identity\refuse;
 use function WPVIP\SSO\Identity\reset_request_state;
 use function WPVIP\SSO\Identity\stored_binding;
 use function WPVIP\SSO\Identity\write_binding;
+use function WPVIP\SSO\Security\index_name_id;
 use function WPVIP\SSO\Security\name_id_hash;
 use function WPVIP\SSO\Security\sign_in_refusal_code;
 
@@ -71,6 +73,7 @@ class IdentityBindingTest extends TestCase {
 		$GLOBALS['__wp_super_admins']    = [];
 		$GLOBALS['__wp_is_multisite']    = false;
 		$GLOBALS['__wp_write_calls']     = [];
+		$GLOBALS['__wp_meta_value_scans'] = 0;
 		$GLOBALS['__wp_roles']           = self::$default_roles ?: $GLOBALS['__wp_roles'];
 		$GLOBALS['__saml_instance']      = false;
 		reset_request_state();
@@ -1010,7 +1013,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assert_passed( $error, $log );
 		$this->assertSame( [], $this->writes(), 'zero meta writes on the normal sign-in' );
 		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'no query over the user table' );
-		$this->assertSame( 0, $GLOBALS['__wp_meta_value_scans'] ?? 0 );
+		$this->assertSame( 0, $GLOBALS['__wp_meta_value_scans'], 'and no by-value meta scan' );
 	}
 
 	public function test_a_different_value_for_a_bound_account_is_refused_and_the_binding_stays(): void {
@@ -1653,5 +1656,238 @@ class IdentityBindingTest extends TestCase {
 		}
 
 		$this->assertGreaterThan( 3, $checked, 'the scan found the binding code\'s log calls' );
+	}
+
+	// --- accounts SSO creates ---------------------------------------------------
+
+	/** Run an action's callbacks in priority order, each with the same arguments, as do_action() does. */
+	private function fire( string $hook, ...$args ): void {
+		$callbacks = $GLOBALS['__wp_filters'][ $hook ] ?? [];
+		ksort( $callbacks );
+
+		foreach ( $callbacks as $group ) {
+			foreach ( $group as $callback ) {
+				$callback( ...$args );
+			}
+		}
+	}
+
+	/** Role mapping and the creation hooks as bootstrap() registers them. */
+	private function install_creation_chain(): void {
+		$registered = self::registered( 'wpsimplesaml_user_created' );
+
+		$GLOBALS['__wp_filters']['wpsimplesaml_user_created'] = array_intersect_key( $registered, array_flip( [ 10, 11 ] ) );
+	}
+
+	/**
+	 * What upstream does when no account holds the address: the match filter
+	 * finds nothing, wp_insert_user() makes the row, then the created hook.
+	 *
+	 * @return array{0: WP_User, 1: ?RuntimeException, 2: string}
+	 */
+	private function sign_in_as_new_user( int $id, string $email, string $name_id, string $format = self::EMAIL_FORMAT, array $roles = [ 'subscriber' ] ): array {
+		reset_request_state();
+		$this->asserting( $name_id, $format );
+		$error = null;
+		$user  = new WP_User( $id, $email );
+
+		$log = self::audit_log_of( function () use ( $email, $name_id, $roles, &$error, &$user ) {
+			try {
+				apply_filters( 'wpsimplesaml_match_user', null, $email, [], $name_id );
+				// The account now exists, with the role the mapping gives it.
+				$GLOBALS['__wp_users'][ $email ] = $user;
+				add_filter( 'wpsimplesaml_map_role', static fn() => $roles );
+				$this->fire( 'wpsimplesaml_user_created', $user, [] );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		return [ $user, $error, $log ];
+	}
+
+	public function test_the_priorities_of_the_creation_hooks_are_10_and_11(): void {
+		$registered = self::registered( 'wpsimplesaml_user_created' );
+
+		$this->assertSame( [ 10, 11 ], array_keys( $registered ) );
+		$this->assertSame( [ 'WPVIP\\SSO\\Users\\on_user_created', 'WPVIP\\SSO\\Security\\audit_user_created' ], $registered[10] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\bind_created_account' ], $registered[11], 'after role mapping' );
+	}
+
+	public function test_a_new_account_is_bound_at_creation_and_its_second_sign_in_passes(): void {
+		$this->install_chain();
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+
+		[ $user, $error, $log ] = $this->sign_in_as_new_user( 20, 'new.person@corp.example', 'opaque-new' );
+
+		$this->assertNull( $error );
+		$this->assertSame( name_id_hash( 'opaque-new', self::EMAIL_FORMAT ), $this->bound_to( 20 ) );
+		$this->assertMatchesRegularExpression( '/^created:\d+$/', $GLOBALS['__wp_user_meta'][20][ '_vip_saml_nid_' . $this->bound_to( 20 ) ] );
+		$this->assertStringContainsString( '"event":"identity_bound","user_id":20,"source":"created"}', $log );
+		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made at the cookie' );
+
+		[ , $error, $log ] = $this->sign_in( 'new.person@corp.example', 'opaque-new' );
+		$this->assert_passed( $error, $log );
+
+		[ , $error, $log ] = $this->sign_in( 'new.person@corp.example', 'opaque-impostor' );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 20 );
+	}
+
+	public function test_binding_runs_after_role_mapping(): void {
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+		$order = [];
+		add_filter( 'wpsimplesaml_map_role', static function () use ( &$order ) {
+			$order[] = 'roles';
+			return [ 'editor' ];
+		} );
+		$this->asserting( 'opaque-new' );
+		$user = new WP_User( 20, 'new.person@corp.example' );
+
+		self::audit_log_of( function () use ( $user ) {
+			$this->fire( 'wpsimplesaml_user_created', $user, [] );
+		} );
+
+		$this->assertSame( [ 'roles' ], $order );
+		$this->assertSame( [ 'editor' ], $user->roles, 'roles were applied first' );
+		$this->assertNotNull( $this->bound_to( 20 ) );
+	}
+
+	public function test_an_account_created_as_an_administrator_by_role_mapping_is_not_locked_out_on_its_second_sign_in(): void {
+		$this->install_chain();
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+
+		[ $user, $error ] = $this->sign_in_as_new_user( 20, 'new.admin@corp.example', 'opaque-admin', self::EMAIL_FORMAT, [ 'administrator' ] );
+		$this->assertNull( $error, 'created and signed in' );
+		$this->assertSame( [ 'administrator' ], $user->roles );
+
+		[ , $error, $log ] = $this->sign_in( 'new.admin@corp.example', 'opaque-admin' );
+
+		$this->assert_passed( $error, $log );
+	}
+
+	public function test_a_transient_name_id_for_a_new_non_administrator_leaves_it_unbound_and_writes_nothing(): void {
+		$this->install_chain();
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+
+		[ , $error ] = $this->sign_in_as_new_user( 20, 'new.person@corp.example', 'session-1', self::TRANSIENT );
+
+		$this->assertNull( $error );
+		$this->assertNull( $this->bound_to( 20 ) );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public function test_a_transient_name_id_for_a_new_account_mapped_to_administrator_is_refused_after_creation(): void {
+		$this->install_chain();
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+
+		[ , $error, $log ] = $this->sign_in_as_new_user( 20, 'new.admin@corp.example', 'session-1', self::TRANSIENT, [ 'administrator' ] );
+
+		$this->assert_refused( $error, $log, 'identity_unbindable', 20, 'transient' );
+		$this->assertNull( $this->bound_to( 20 ) );
+		$this->assertArrayHasKey( 'new.admin@corp.example', $GLOBALS['__wp_users'], 'the row exists; no session follows' );
+	}
+
+	public function test_an_empty_name_id_for_a_new_account_is_refused(): void {
+		$this->install_creation_chain();
+		$this->asserting( '' );
+
+		$error = null;
+		$log   = self::audit_log_of( function () use ( &$error ) {
+			try {
+				bind_created_account( new WP_User( 20, 'new.person@corp.example' ), [] );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		$this->assert_refused( $error, $log, 'identity_unbindable', 20, 'no_name_id' );
+	}
+
+	public function test_first_login_binds_a_new_account_as_created(): void {
+		$this->install_creation_chain();
+		putenv( self::NAME . '=first-login' );
+		$this->asserting( 'opaque-new' );
+
+		self::audit_log_of( function () {
+			bind_created_account( new WP_User( 20, 'new.person@corp.example' ), [] );
+		} );
+
+		$this->assertSame( 'created', stored_binding( 20 )['source'] );
+	}
+
+	public function test_off_binds_nothing_at_creation(): void {
+		putenv( self::NAME . '=off' );
+		$this->asserting( 'opaque-new' );
+
+		bind_created_account( new WP_User( 20, 'new.person@corp.example' ), [] );
+
+		$this->assertSame( [], $this->writes() );
+		$this->assertNull( $this->bound_to( 20 ) );
+	}
+
+	public function test_a_value_that_is_not_a_user_is_ignored(): void {
+		$this->asserting( 'opaque-new' );
+
+		bind_created_account( null, [] );
+		bind_created_account( false, [] );
+
+		$this->assertSame( [], $this->writes() );
+	}
+
+	// --- a whole sign-in: the check, then the cookie ---------------------------------
+
+	/** The check, then Security\index_name_id() as set_logged_in_cookie runs it. */
+	private function sign_in_through_the_cookie( string $email, string $name_id, int $user_id, string $format = self::EMAIL_FORMAT ): array {
+		[ $result, $error, $log ] = $this->sign_in( $email, $name_id, $format );
+
+		if ( ! $error ) {
+			$GLOBALS['vip_simple_saml_authenticating'] = true;
+			index_name_id( 'cookie', 0, 0, $user_id );
+		}
+
+		return [ $result, $error, $log ];
+	}
+
+	public function test_a_first_sign_in_is_two_writes_in_all_and_the_next_is_none(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+
+		$this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
+		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'the same two rows 0.6.0 wrote' );
+
+		$GLOBALS['__wp_write_calls'] = [];
+		$this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
+		$this->assertSame( [], $this->writes(), 'a bound, matching sign-in writes nothing' );
+	}
+
+	public function test_a_refused_sign_in_leaves_the_stored_record_untouched_end_to_end(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'opaque-admin' );
+		$before = $GLOBALS['__wp_user_meta'][3];
+
+		[ , $error ] = $this->sign_in_through_the_cookie( self::ADMIN, 'opaque-impostor', 3 );
+
+		$this->assertNotNull( $error );
+		$this->assertSame( $before, $GLOBALS['__wp_user_meta'][3] );
+	}
+
+	public function test_a_legacy_account_gets_no_new_binding_and_an_index_row_if_it_lacked_one(): void {
+		$this->install_chain();
+		$this->administrator();
+		$hash = name_id_hash( 'opaque-admin', self::EMAIL_FORMAT );
+		$GLOBALS['__wp_user_meta'][3][ self::KEY ] = $hash; // an earlier version, before the indexed key
+
+		[ , $error ] = $this->sign_in_through_the_cookie( self::ADMIN, 'opaque-admin', 3 );
+
+		$this->assertNull( $error );
+		$this->assertSame( $hash, $this->bound_to( 3 ) );
+		$this->assertSame( '1', $GLOBALS['__wp_user_meta'][3][ '_vip_saml_nid_' . $hash ] );
+		$this->assertSame( [ 'add_user_meta' ], $this->writes() );
 	}
 }

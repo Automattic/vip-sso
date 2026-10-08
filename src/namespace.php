@@ -229,6 +229,9 @@ function bootstrap() {
 	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index' );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
+	// An account SSO creates is bound to the NameID that created it, once the
+	// role mapping above has decided whether it is administrator-level.
+	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Identity\\bind_created_account', 11, 2 );
 	// Network-wide roles: skip when unchanged, finish big networks on cron.
 	add_action( Users\FANOUT_HOOK, __NAMESPACE__ . '\\Users\\run_network_roles_job' );
 	add_action( 'wp_initialize_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );

@@ -12,6 +12,7 @@
 
 use PHPUnit\Framework\TestCase;
 
+use function WPVIP\SSO\Identity\write_binding;
 use function WPVIP\SSO\Security\find_user_by_name_id;
 use function WPVIP\SSO\Security\index_name_id;
 use function WPVIP\SSO\Security\migrate_name_id_index;
@@ -35,7 +36,9 @@ class NameIdIndexTest extends TestCase {
 		$GLOBALS['__wp_meta_value_scans'] = 0;
 		$GLOBALS['__wp_current_blog']     = 1;
 		$GLOBALS['__wp_current_user_id']  = 0;
+		$GLOBALS['__wp_write_calls']      = [];
 		unset( $GLOBALS['vip_simple_saml_authenticating'] );
+		putenv( 'VIP_SAML_IDENTITY_BINDING' );
 	}
 
 	protected function tearDown(): void {
@@ -60,11 +63,21 @@ class NameIdIndexTest extends TestCase {
 		$GLOBALS['vip_simple_saml_authenticating'] = true;
 	}
 
+	/**
+	 * The 0.6.0 behavior: VIP_SAML_IDENTITY_BINDING=off, where index_name_id()
+	 * writes the stored hash of every sign-in. The tests below that assert
+	 * that run under it; strict (the default) has its own tests at the end.
+	 */
+	private function binding_off(): void {
+		putenv( 'VIP_SAML_IDENTITY_BINDING=off' );
+	}
+
 	private function complete(): void {
 		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 0, 'done' => true ];
 	}
 
 	public function test_a_sign_in_writes_the_indexed_key(): void {
+		$this->binding_off();
 		$this->signing_in_as( 'opaque-7' );
 		index_name_id( 'cookie', 0, 0, 7 );
 
@@ -74,6 +87,7 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_a_changed_name_id_drops_the_old_key(): void {
+		$this->binding_off();
 		$this->signing_in_as( 'old-id' );
 		index_name_id( 'cookie', 0, 0, 7 );
 		$this->signing_in_as( 'new-id' );
@@ -84,6 +98,7 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_once_migrated_the_lookup_never_scans_by_value(): void {
+		$this->binding_off();
 		$this->complete();
 		$this->user( 7, 'jane@example.com' );
 		$this->signing_in_as( 'opaque-7' );
@@ -149,5 +164,104 @@ class NameIdIndexTest extends TestCase {
 		$this->complete();
 		schedule_name_id_index();
 		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'], 'nothing to do once complete' );
+	}
+
+	// --- strict (the default): index_name_id() never moves a binding -------------
+
+	private function meta_writes(): array {
+		return array_values( array_filter(
+			$GLOBALS['__wp_write_calls'],
+			static fn( $call ) => in_array( $call, [ 'add_user_meta', 'update_user_meta', 'delete_user_meta' ], true )
+		) );
+	}
+
+	public function test_strict_an_account_bound_to_this_name_id_with_its_index_row_is_not_written(): void {
+		$hash = name_id_hash( 'opaque-7', self::EMAIL_FORMAT );
+		write_binding( 7, $hash, 'first_login' );
+		$GLOBALS['__wp_write_calls'] = [];
+
+		$this->signing_in_as( 'opaque-7' );
+		index_name_id( 'cookie', 0, 0, 7 );
+
+		$this->assertSame( [], $this->meta_writes(), 'the sign-in that passed the check writes nothing more' );
+		$this->assertSame( $hash, get_user_meta( 7, '_vip_saml_name_id_hash', true ) );
+	}
+
+	public function test_strict_a_binding_from_before_the_indexed_key_gets_its_index_row_once(): void {
+		$hash = name_id_hash( 'opaque-7', self::EMAIL_FORMAT );
+		update_user_meta( 7, '_vip_saml_name_id_hash', $hash );
+		$GLOBALS['__wp_write_calls'] = [];
+
+		$this->signing_in_as( 'opaque-7' );
+		index_name_id( 'cookie', 0, 0, 7 );
+
+		$this->assertSame( '1', get_user_meta( 7, '_vip_saml_nid_' . $hash, true ), 'read back as legacy' );
+		$this->assertSame( [ 'add_user_meta' ], $this->meta_writes() );
+
+		$GLOBALS['__wp_write_calls'] = [];
+		index_name_id( 'cookie', 0, 0, 7 );
+		$this->assertSame( [], $this->meta_writes(), 'and not again' );
+	}
+
+	public function test_strict_a_different_name_id_neither_replaces_the_binding_nor_drops_its_index_key(): void {
+		$old = name_id_hash( 'old-id', self::EMAIL_FORMAT );
+		$new = name_id_hash( 'new-id', self::EMAIL_FORMAT );
+		write_binding( 7, $old, 'first_login' );
+		$before                      = $GLOBALS['__wp_user_meta'][7];
+		$GLOBALS['__wp_write_calls'] = [];
+
+		$this->signing_in_as( 'new-id' );
+		index_name_id( 'cookie', 0, 0, 7 );
+
+		$this->assertSame( $before, $GLOBALS['__wp_user_meta'][7], 'binding and index row are exactly as they were' );
+		$this->assertArrayNotHasKey( '_vip_saml_nid_' . $new, $GLOBALS['__wp_user_meta'][7] );
+		$this->assertSame( [], $this->meta_writes() );
+	}
+
+	public function test_strict_an_unbound_account_is_not_indexed_here(): void {
+		$this->signing_in_as( 'opaque-7' );
+		index_name_id( 'cookie', 0, 0, 7 );
+
+		$this->assertArrayNotHasKey( 7, $GLOBALS['__wp_user_meta'], 'binding is the sign-in check\'s job' );
+		$this->assertSame( [], $this->meta_writes() );
+	}
+
+	public function test_strict_a_transient_name_id_is_never_indexed(): void {
+		$GLOBALS['__saml_instance'] = new class() {
+			public function getNameId() { return 'session-1'; }
+			public function getNameIdFormat() { return 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient'; }
+		};
+		$GLOBALS['vip_simple_saml_authenticating'] = true;
+		write_binding( 7, name_id_hash( 'session-1', 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient' ), 'first_login' );
+		$GLOBALS['__wp_write_calls'] = [];
+
+		index_name_id( 'cookie', 0, 0, 7 );
+
+		$this->assertSame( [], $this->meta_writes() );
+	}
+
+	public function test_first_login_behaves_like_strict_here(): void {
+		putenv( 'VIP_SAML_IDENTITY_BINDING=first-login' );
+		write_binding( 7, name_id_hash( 'old-id', self::EMAIL_FORMAT ), 'first_login' );
+		$before = $GLOBALS['__wp_user_meta'][7];
+
+		$this->signing_in_as( 'new-id' );
+		index_name_id( 'cookie', 0, 0, 7 );
+
+		$this->assertSame( $before, $GLOBALS['__wp_user_meta'][7] );
+	}
+
+	public function test_off_re_points_the_binding_exactly_as_0_6_0_did(): void {
+		$this->binding_off();
+		$old = name_id_hash( 'old-id', self::EMAIL_FORMAT );
+		$new = name_id_hash( 'new-id', self::EMAIL_FORMAT );
+		$this->signing_in_as( 'old-id' );
+		index_name_id( 'cookie', 0, 0, 7 );
+		$this->signing_in_as( 'new-id' );
+		index_name_id( 'cookie', 0, 0, 7 );
+
+		$this->assertSame( $new, get_user_meta( 7, '_vip_saml_name_id_hash', true ) );
+		$this->assertArrayNotHasKey( '_vip_saml_nid_' . $old, $GLOBALS['__wp_user_meta'][7] );
+		$this->assertSame( '1', get_user_meta( 7, '_vip_saml_nid_' . $new, true ), 'with the 0.6.0 row value' );
 	}
 }

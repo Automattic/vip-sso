@@ -47,6 +47,7 @@ class SecurityTest extends TestCase {
 		putenv( 'VIP_SAML_ALLOWED_HOSTS' );
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
 		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
+		putenv( 'VIP_SAML_IDENTITY_BINDING' );
 		unset( $_ENV['VIP_SAML_ALLOWED_HOSTS'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		unset( $_ENV['VIP_SAML_KILL_SWITCH'] );
@@ -410,6 +411,8 @@ class SecurityTest extends TestCase {
 	// --- NameID persistent index ---
 
 	public function test_a_saml_sign_in_indexes_its_nameid(): void {
+		// The 0.6.0 behavior; strict has its own test below.
+		putenv( 'VIP_SAML_IDENTITY_BINDING=off' );
 		$this->saml_instance( '_x', time() + 300 );
 		$GLOBALS['vip_simple_saml_authenticating'] = true;
 
@@ -419,6 +422,28 @@ class SecurityTest extends TestCase {
 			name_id_hash( 'jane@example.com', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ),
 			get_user_meta( 42, '_vip_saml_name_id_hash', true )
 		);
+	}
+
+	public function test_strict_a_saml_sign_in_keeps_the_binding_the_check_wrote(): void {
+		$this->saml_instance( '_x', time() + 300 );
+		$GLOBALS['vip_simple_saml_authenticating'] = true;
+		$hash                                      = name_id_hash( 'jane@example.com', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' );
+		\WPVIP\SSO\Identity\write_binding( 42, $hash, 'first_login' );
+		$GLOBALS['__wp_write_calls'] = [];
+
+		index_name_id( 'cookie', 0, 0, 42 );
+
+		$this->assertSame( $hash, get_user_meta( 42, '_vip_saml_name_id_hash', true ) );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'nothing more to write' );
+	}
+
+	public function test_strict_a_saml_sign_in_does_not_index_an_account_the_check_did_not_bind(): void {
+		$this->saml_instance( '_x', time() + 300 );
+		$GLOBALS['vip_simple_saml_authenticating'] = true;
+
+		index_name_id( 'cookie', 0, 0, 42 );
+
+		$this->assertSame( '', get_user_meta( 42, '_vip_saml_name_id_hash', true ) );
 	}
 
 	public function test_a_password_sign_in_indexes_nothing(): void {

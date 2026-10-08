@@ -2656,12 +2656,21 @@ function name_id_hash( $name_id, $name_id_format ) {
 }
 
 /**
- * Action callback for `set_logged_in_cookie`. Records which account a
- * NameID belongs to, keyed by hash, so a back-channel logout - no browser,
- * no session to read a stored NameID from - can still find the right
- * account regardless of NameID Format (persistent, transient, unspecified;
- * not just email). Runs after sign-on, while php-saml's Auth instance for
- * this request still holds the NameID that was just verified.
+ * Action callback for `set_logged_in_cookie`. Keeps the persistent
+ * NameID -> account index, keyed by hash, so a back-channel logout - no
+ * browser, no session to read a stored NameID from - can still find the
+ * right account regardless of NameID Format (persistent, transient,
+ * unspecified; not just email). Runs after sign-on, while php-saml's Auth
+ * instance for this request still holds the NameID that was just verified.
+ *
+ * `_vip_saml_name_id_hash` is also the account's binding (src/identity.php),
+ * written by the sign-in check once it has accepted the NameID, so outside
+ * VIP_SAML_IDENTITY_BINDING=off this only makes sure the index row exists for
+ * the NameID the account is already bound to. It never moves a binding and
+ * never deletes an index key: a sign-in that the check did not bind (an
+ * account a late customer matcher chose, or a transient NameID) writes
+ * nothing. With `off` it is the 0.6.0 behavior: the stored hash follows every
+ * sign-in.
  *
  * @param string $logged_in_cookie Unused.
  * @param int    $expire           Unused.
@@ -2680,8 +2689,24 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
 		return;
 	}
 
-	$user_id  = (int) $user_id;
-	$hash     = name_id_hash( $name_id, (string) $auth->getNameIdFormat() );
+	$user_id = (int) $user_id;
+	$format  = (string) $auth->getNameIdFormat();
+	$hash    = name_id_hash( $name_id, $format );
+
+	if ( \WPVIP\SSO\Identity\MODE_OFF !== \WPVIP\SSO\Identity\binding_mode( false ) ) {
+		$bound = (string) get_user_meta( $user_id, NAME_ID_META_KEY, true );
+
+		if ( \WPVIP\SSO\Identity\is_transient_format( $format ) || ! hash_equals( $bound, $hash ) ) {
+			return;
+		}
+
+		if ( '' === (string) get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, true ) ) {
+			add_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, '1', true );
+		}
+
+		return;
+	}
+
 	$previous = (string) get_user_meta( $user_id, NAME_ID_META_KEY, true );
 
 	if ( '' !== $previous && $previous !== $hash ) {
