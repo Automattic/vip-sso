@@ -505,6 +505,7 @@ function sign_in_refusal_code( $message ) {
 		"Error: Authentication wasn't completed successfully."       => 'not_authenticated',
 		'This sign-in response has already been used.'               => 'assertion_replayed',
 		'Single sign-on cannot be used to access a VIP Support account.' => 'saml_into_support_refused',
+		'This sign-in could not be matched to an account.'           => 'identity_refused',
 	];
 
 	foreach ( $fixed as $start => $name ) {

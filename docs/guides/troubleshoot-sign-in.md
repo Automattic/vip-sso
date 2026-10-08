@@ -79,6 +79,17 @@ The site could not create a WordPress account for a first-time user. Contact the
 
 *Example screenshot of the WordPress message shown when a first-time user's username is already taken by another account.*
 
+### This sign-in could not be matched to an account.
+
+The identity provider sent an email address that the database matched to an existing WordPress account, but the two addresses are not the same address once case and surrounding spaces are ignored. For example, the identity provider sends an address with an accented letter, or a character the database treats as equal to a plain one, and the account has the plain address. The site refuses the sign-in with HTTP 400 so that one person cannot sign in as another. On a site with assertion encryption on, the user sees the standard "The sign-in response could not be accepted." message instead, and only the audit log has the reason.
+
+In the audit log, look for an `identity_refused` line with `reason` `email_mismatch`. Its `user_id` is the account the database matched. Neither address is logged. Compare the email address in the identity provider with the email address of that account in **Users**:
+
+- If they differ only by an accent or similar character, correct the address in the identity provider, or in the account, so that both are the same. If the identity provider's address was not meant to differ, find out how it changed: read the requirements in [Requirements for the email address](configure-identity-provider.md#requirements-for-the-email-address).
+- If the address is the same but contains non-ASCII characters (an internationalized address), the site has to opt in with the `vip_sso_allow_non_ascii_email` filter described there.
+
+A difference in capital letters, or spaces before or after the address, does not cause this message.
+
 ### example.com is not a whitelisted cross-network SSO site.
 
 The message template is `%s is not a whitelisted cross-network SSO site.`, where `%s` is the address of the site the user started from. The user started a sign-in on a site in a multisite network, and the network's SSO settings do not allow sign-in responses to be forwarded to that address. Contact the site administrator.
