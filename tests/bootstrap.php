@@ -584,7 +584,76 @@ if ( ! function_exists( 'add_user_meta' ) ) {
 
 if ( ! function_exists( 'update_meta_cache' ) ) {
 	function update_meta_cache( $type, $ids ) {
+		$GLOBALS['__wp_meta_cache_calls'][] = [ $type, array_values( (array) $ids ) ];
 		return [];
+	}
+}
+
+/**
+ * Only what Identity\admin_level_accounts() asks of WP_User_Query: role__in
+ * (the current site's roles) and login__in, each ignored when empty like core,
+ * fields => 'ID', number, count_total. Every query's arguments are recorded in
+ * $GLOBALS['__wp_user_queries'].
+ */
+if ( ! class_exists( 'WP_User_Query' ) ) {
+	class WP_User_Query {
+		private array $results = [];
+		private int $total     = 0;
+
+		public function __construct( array $args = [] ) {
+			$GLOBALS['__wp_user_queries'][] = $args;
+
+			$users = array_values( $GLOBALS['__wp_users'] );
+			usort( $users, fn( $a, $b ) => $a->ID <=> $b->ID );
+
+			$found = [];
+
+			foreach ( $users as $user ) {
+				if ( ! empty( $args['role__in'] ) && ! array_intersect( (array) $user->roles, (array) $args['role__in'] ) ) {
+					continue;
+				}
+				if ( ! empty( $args['login__in'] ) && ! in_array( $user->user_login, (array) $args['login__in'], true ) ) {
+					continue;
+				}
+				$found[] = $user;
+			}
+
+			$this->total   = count( $found );
+			$found         = isset( $args['number'] ) ? array_slice( $found, 0, (int) $args['number'] ) : $found;
+			$this->results = 'ID' === ( $args['fields'] ?? null ) ? array_map( fn( $user ) => (int) $user->ID, $found ) : $found;
+		}
+
+		public function get_results() {
+			return $this->results;
+		}
+
+		public function get_total() {
+			return $this->total;
+		}
+	}
+}
+
+if ( ! function_exists( 'wp_roles' ) ) {
+	function wp_roles() {
+		return new class() {
+			public function get_names() {
+				return array_combine( array_keys( $GLOBALS['__wp_roles'] ), array_map( 'ucfirst', array_keys( $GLOBALS['__wp_roles'] ) ) );
+			}
+		};
+	}
+}
+
+if ( ! function_exists( 'get_super_admins' ) ) {
+	function get_super_admins() {
+		$logins = [];
+
+		foreach ( $GLOBALS['__wp_users'] as $user ) {
+			if ( ! empty( $GLOBALS['__wp_super_admins'][ $user->ID ] ) ) {
+				$logins[] = $user->user_login;
+			}
+		}
+
+		return $logins;
 	}
 }
 

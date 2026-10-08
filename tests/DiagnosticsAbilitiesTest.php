@@ -210,6 +210,15 @@ class DiagnosticsAbilitiesTest extends TestCase {
 
 		$this->assertNotEmpty( $before, 'the reference printed something' );
 
+		// The one deliberate addition since 7e05ba2 besides the kill-switch URL
+		// (PA-vip-sso-026): the identity_binding row, checked on its own in
+		// tests/IdentityCliTest.php. The rest of the output must still match.
+		$keys = array_column( $after[0][2], 'key' );
+		$row  = array_search( 'identity_binding', $keys, true );
+		$this->assertNotFalse( $row, 'status prints the identity_binding row' );
+		$this->assertSame( 'strict (default)', $after[0][2][ $row ]['value'] );
+		array_splice( $after[0][2], $row, 1 );
+
 		if ( 'kill' === $state ) {
 			// The one deliberate change since 7e05ba2 (PA-vip-sso-019).
 			$at = array_search( 'metadata_url', array_column( $before[0][2], 'key' ), true );
