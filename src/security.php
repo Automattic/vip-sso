@@ -752,6 +752,36 @@ function clear_sign_in_flags() {
 }
 
 /**
+ * Whether this site refuses Jetpack's "Log in with WordPress.com": while SSO
+ * is forced (unless the site re-opened alternative sign-in with
+ * `vip_sso_allow_alt_auth_when_forced`), or when the site opted in with
+ * `vip_sso_refuse_jetpack_sso`. Never while the kill switch is on.
+ *
+ * @return bool
+ */
+function jetpack_sso_refused() {
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		return false;
+	}
+
+	if ( ! block_alt_auth_when_forced( true ) ) {
+		return true;
+	}
+
+	/**
+	 * Refuse Jetpack's "Log in with WordPress.com" on this site even when SSO
+	 * is not forced.
+	 *
+	 * Default false: some sites offer it deliberately. Return true to close
+	 * it on a site where users sign in through the identity provider, so a
+	 * WordPress.com account never reaches Jetpack's own account matching.
+	 *
+	 * @param bool $refuse Whether to refuse it. Default false.
+	 */
+	return (bool) apply_filters( 'vip_sso_refuse_jetpack_sso', false );
+}
+
+/**
  * Refuse Jetpack's "Log in with WordPress.com" while SSO is forced.
  *
  * Jetpack SSO handles `wp-login.php?action=jetpack-sso` on `login_init` and
@@ -760,7 +790,8 @@ function clear_sign_in_flags() {
  * Jetpack and leaves the SSO module available to site admins; with it on,
  * any user with a linked WordPress.com account signs in without the IdP,
  * including one the IdP has already offboarded. Same gate, same kill switch
- * and same opt-out filter as application passwords and XML-RPC.
+ * and same opt-out filter as application passwords and XML-RPC; a site that
+ * is not forced can opt in with `vip_sso_refuse_jetpack_sso`.
  *
  * @action login_init 1 (Jetpack's handler runs at 10)
  */
@@ -770,7 +801,7 @@ function block_jetpack_sso_when_forced() {
 	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing only, mirrors wp-login.php.
 	$current = is_string( $action ) ? $action : ( isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '' );
 
-	if ( 'jetpack-sso' !== $current || block_alt_auth_when_forced( true ) ) {
+	if ( 'jetpack-sso' !== $current || ! jetpack_sso_refused() ) {
 		return;
 	}
 

@@ -9,6 +9,7 @@
 use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Security\block_jetpack_sso_when_forced;
+use function WPVIP\SSO\Security\jetpack_sso_refused;
 
 require_once __DIR__ . '/shims/upstream-force-filter.php';
 
@@ -22,6 +23,7 @@ class JetpackSsoForcedTest extends TestCase {
 	protected function tearDown(): void {
 		$GLOBALS['__wp_filters'] = [];
 		unset( $GLOBALS['action'], $GLOBALS['__wp_options']['sso_enabled'], $GLOBALS['__wp_options']['sso_debug'], $_COOKIE['sso_debug'] );
+		putenv( 'VIP_SAML_KILL_SWITCH' );
 		$GLOBALS['__a8c_proxied'] = false;
 	}
 
@@ -85,5 +87,40 @@ class JetpackSsoForcedTest extends TestCase {
 
 		block_jetpack_sso_when_forced();
 		$this->addToAssertionCount( 1 );
+	}
+
+	// --- The opt-in filter (PA-vip-sso-029) ----------------------------------
+
+	public function test_the_opt_in_filter_refuses_it_on_a_site_that_is_not_forced(): void {
+		$GLOBALS['__wp_filters']['vip_sso_refuse_jetpack_sso'][10][] = '__return_true';
+
+		$this->assertTrue( jetpack_sso_refused() );
+
+		$this->expectException( RuntimeException::class );
+		$this->expectExceptionCode( 403 );
+		block_jetpack_sso_when_forced();
+	}
+
+	public function test_it_is_not_refused_by_default_when_sso_is_not_forced(): void {
+		$this->assertFalse( jetpack_sso_refused() );
+	}
+
+	public function test_the_opt_in_filter_does_not_outlive_the_kill_switch(): void {
+		$GLOBALS['__wp_filters']['vip_sso_refuse_jetpack_sso'][10][] = '__return_true';
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+
+		$this->assertFalse( jetpack_sso_refused() );
+
+		block_jetpack_sso_when_forced();
+		$this->addToAssertionCount( 1 );
+	}
+
+	public function test_the_explicit_opt_in_wins_over_reopened_alternative_sign_in(): void {
+		$this->force();
+		$GLOBALS['__wp_filters']['vip_sso_allow_alt_auth_when_forced'][10][] = '__return_true';
+		$this->assertFalse( jetpack_sso_refused(), 'reopened for forced SSO' );
+
+		$GLOBALS['__wp_filters']['vip_sso_refuse_jetpack_sso'][10][] = '__return_true';
+		$this->assertTrue( jetpack_sso_refused(), 'the explicit opt-in wins' );
 	}
 }

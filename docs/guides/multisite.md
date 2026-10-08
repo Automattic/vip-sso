@@ -57,5 +57,8 @@ When a user completes an SSO sign-in on a network site they do not belong to, VI
 
 A network administrator must then add each user to the sites they need. `VIP_SAML_ADD_USERS_TO_SITE` overrides this setting.
 
+> **Caution**
+> This setting overrides a `sites` [role mapping](role-mapping.md#multisite-role-mapping) when a user signs in on a site the mapping leaves out. VIP SSO removes the user from the sites the mapping does not list, and then, while the setting is on (the default), adds them back to the site they sign in on with that site's WordPress **New User Default Role**. On a site whose default role is Administrator, that is an administrator account. To keep the mapping in control of site membership, uncheck **Automatically add SSO users to network sites they visit, using the default role** or set `VIP_SAML_ADD_USERS_TO_SITE` to `false`, and keep each site's **New User Default Role** at the least access that site needs.
+
 > **Note**
 > With role management on, a mapped role that applies to the whole network is set on every network site, which adds the user to every site regardless of this setting. Use `sites` mappings to limit access to specific network sites. Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).

@@ -807,3 +807,143 @@ function bind_created_account( $user, $attributes = [] ) {
 		settle_failed_write( $id, $asserted['hash'] );
 	}
 }
+
+/**
+ * The role slugs on the current site whose definition holds an
+ * administrator-level capability (Preflight\grants_admin()).
+ *
+ * @return string[]
+ */
+function admin_level_roles() {
+	$roles = [];
+
+	foreach ( array_keys( wp_roles()->get_names() ) as $slug ) {
+		if ( grants_admin( [ (string) $slug ] ) ) {
+			$roles[] = (string) $slug;
+		}
+	}
+
+	return $roles;
+}
+
+/**
+ * The administrator-level accounts of the current site: every account that
+ * holds an administrator-level role (admin_level_roles()), plus the Super
+ * Admins on multisite. For the preflight check and `wp vip-sso bindings`
+ * only; never on the sign-in path.
+ *
+ * Two bounded queries at most: one WP_User_Query over those roles (the same
+ * capabilities-row match WordPress runs for the role counts on its Users
+ * screen), capped at MAX_EXAMINED IDs with the true total counted, and one over
+ * the Super Admin logins. No raw SQL and no query over the whole user table.
+ * An empty role list skips its query: WP_User_Query ignores an empty
+ * `role__in`, which would match every user.
+ *
+ * An account that is administrator-level only through a user-level
+ * capability grant, or through a role this site's definitions do not mark
+ * administrator-level, is not found here; `vip_sso_identity_is_privileged`
+ * still binds it by the same rule at sign-in.
+ *
+ * @param int $cap Most role-matched accounts to load, 1 .. MAX_EXAMINED (the
+ *                 default). A parameter so a test can use a small cap.
+ * @return array{ids: int[], total: int, truncated: bool}
+ *         `ids` ascending, at most $cap role-matched accounts plus the Super
+ *         Admins; `total` is the true count of administrator-level accounts;
+ *         `truncated` is true when `ids` is shorter than `total`.
+ */
+function admin_level_accounts( $cap = MAX_EXAMINED ) {
+	$cap   = max( 1, min( MAX_EXAMINED, (int) $cap ) );
+	$ids   = [];
+	$total = 0;
+	$roles = admin_level_roles();
+
+	if ( $roles ) {
+		$query = new \WP_User_Query( [
+			'role__in'    => $roles,
+			'fields'      => 'ID',
+			'orderby'     => 'ID',
+			'order'       => 'ASC',
+			'number'      => $cap,
+			'count_total' => true,
+		] );
+
+		$ids   = array_map( 'intval', (array) $query->get_results() );
+		$total = max( (int) $query->get_total(), count( $ids ) );
+	}
+
+	$found = count( $ids );
+
+	if ( is_multisite() ) {
+		$logins = array_slice( array_values( array_filter( (array) get_super_admins(), 'is_string' ) ), 0, MAX_EXAMINED );
+
+		if ( $logins ) {
+			$query = new \WP_User_Query( [
+				'login__in' => $logins,
+				'fields'    => 'ID',
+				'number'    => MAX_EXAMINED,
+			] );
+
+			$known = array_flip( $ids );
+
+			foreach ( array_map( 'intval', (array) $query->get_results() ) as $id ) {
+				if ( ! isset( $known[ $id ] ) ) {
+					$ids[] = $id;
+					++$total;
+				}
+			}
+		}
+	}
+
+	sort( $ids );
+
+	return [
+		'ids'       => $ids,
+		'total'     => $total,
+		'truncated' => $total > count( $ids ),
+	];
+}
+
+/**
+ * Where each account stands, for a list of account IDs, loading their meta in
+ * chunks of 500 (one query per chunk, not per account) and deciding in PHP.
+ *
+ * `status` is one of:
+ * - `bound`: bound by 0.6.1 (created, first_login, operator, approved);
+ * - `legacy`: bound before account binding existed (the `1` index row);
+ * - `pending`: no binding, and an unexpired approval for its next sign-in;
+ * - `unbound`: no binding and no approval (a duplicate-row conflict counts as
+ *   unbound: the next sign-in clears it).
+ * An account that is bound and also has an approval pending (an operator
+ * replacing the binding) keeps its bound or legacy status, with
+ * `pending_until` set.
+ *
+ * @param int[] $ids Account IDs.
+ * @return array<int, array{status: string, source: string, at: int, pending_until: int}> Keyed by ID, in the order given.
+ */
+function binding_overview( array $ids ) {
+	$overview = [];
+
+	foreach ( array_chunk( array_map( 'intval', $ids ), 500 ) as $chunk ) {
+		update_meta_cache( 'user', $chunk );
+
+		foreach ( $chunk as $id ) {
+			$binding = stored_binding( $id );
+			$pending = pending_approval( $id );
+
+			if ( 'bound' === $binding['state'] ) {
+				$status = 'legacy' === $binding['source'] ? 'legacy' : 'bound';
+			} else {
+				$status = $pending > 0 ? 'pending' : 'unbound';
+			}
+
+			$overview[ $id ] = [
+				'status'        => $status,
+				'source'        => 'bound' === $binding['state'] ? $binding['source'] : '',
+				'at'            => $binding['at'],
+				'pending_until' => $pending,
+			];
+		}
+	}
+
+	return $overview;
+}

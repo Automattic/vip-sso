@@ -138,7 +138,7 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	const CHECK_IDS = [
 		'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints',
-		'sp_keypair', 'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'vip_support', 'two_factor',
+		'sp_keypair', 'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'vip_support', 'two_factor',
 		'dashboard_sync', 'name_id_index',
 	];
 

@@ -436,6 +436,25 @@ function env_source( $name ) {
 }
 
 /**
+ * Where a setting's value comes from, for people: env_source()'s name, or
+ * the VIP Dashboard snapshot's when that supplies the value. env_source()
+ * itself stays null for a sourced value, because callers read null as "not
+ * pinned in code or the environment". Null when neither supplies it.
+ *
+ * @param string $name Setting name.
+ * @return string|null
+ */
+function value_source( $name ) {
+	$source = env_source( $name );
+
+	if ( null !== $source ) {
+		return $source;
+	}
+
+	return Dashboard\supplies( $name ) ? Dashboard\SNAPSHOT_SOURCE : null;
+}
+
+/**
  * Boolean config value. Accepts true/1/yes/on (case-insensitive).
  *
  * @param string $name    Constant / env var name.
