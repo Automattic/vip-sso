@@ -291,6 +291,10 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
  * - Key transport other than RSA-OAEP, at both layers: an EncryptedID
  *   inside an assertion the attacker encrypted with OAEP can still carry a
  *   victim's RSA-1.5 key.
+ * - A SAMLResponse that is not strict base64 (PA-vip-sso-021): the screen
+ *   reads the same slashed bytes php-saml reads and refuses anything a
+ *   lenient decoder could read differently, so the checks below cannot be
+ *   skipped with one crafted byte.
  * - Ciphertext decrypted only when authenticated first (PA-vip-sso-004):
  *   covered by a verified IdP signature on the Response root, or AES-GCM
  *   throughout (ciphertext_authentication()). Anything else is refused
@@ -310,8 +314,14 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
 function screen_sign_in_response() {
 	$GLOBALS['vip_sso_sign_in_verify'] = true;
 
-	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- SAML POST binding; authenticity is the signature, checked downstream.
-	$raw  = isset( $_POST['SAMLResponse'] ) ? (string) wp_unslash( $_POST['SAMLResponse'] ) : '';
+	// Deliberately not wp_unslash()ed: WordPress adds slashes to $_POST
+	// (wp_magic_quotes()), and upstream hands php-saml that slashed value
+	// as is. Unslashing here would turn a backslash and a zero (a NUL
+	// byte as WordPress presents it) back into a real NUL, which a
+	// non-strict base64_decode() drops and the zero it replaced survives
+	// in php-saml's copy, so the two would parse different documents.
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- SAML POST binding; authenticity is the signature, checked downstream, and the bytes must be the ones php-saml reads.
+	$raw  = isset( $_POST['SAMLResponse'] ) ? (string) $_POST['SAMLResponse'] : '';
 	$auth = saml_auth();
 
 	if ( '' === $raw || ! $auth ) {
@@ -329,9 +339,17 @@ function screen_sign_in_response() {
 		return;
 	}
 
+	// Anything that is not strict base64 (a stray byte, a slashed NUL)
+	// is where a lenient decoder and the screen could part ways, so refuse
+	// it here. Whitespace, including the CRLF wrapping IdPs add, is fine.
+	if ( false === base64_decode( $raw, true ) ) { // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML POST binding; must match php-saml.
+		refuse_sign_in( 'invalid_base64' );
+	}
+
 	// Parse exactly as php-saml's Response constructor will (non-strict
 	// base64, Utils::loadXML), so the screen and php-saml always see the
-	// same document. When this fails, php-saml's constructor fails the same
+	// same document. After the strict check above the two decoders agree
+	// byte for byte. When this fails, php-saml's constructor fails the same
 	// way before any crypto or transform runs.
 	try {
 		$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), base64_decode( $raw ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML POST binding; must match php-saml.

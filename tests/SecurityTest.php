@@ -683,7 +683,7 @@ class SecurityTest extends TestCase {
 			unset( $_POST['SAMLResponse'] );
 		}
 
-		preg_match_all( '/"reason":"([a-z_]+)"/', (string) file_get_contents( $log ), $m );
+		preg_match_all( '/"reason":"([a-z0-9_]+)"/', (string) file_get_contents( $log ), $m );
 		unlink( $log );
 
 		return [ $refused, $message, $m[1] ];
@@ -704,6 +704,156 @@ class SecurityTest extends TestCase {
 
 		$this->assertTrue( $refused );
 		$this->assertSame( [ 'unsafe_key_transport' ], $reasons );
+	}
+
+	// --- Sign-in response base64: the screen reads php-saml's bytes (PA-vip-sso-021) ---
+
+	/**
+	 * A response the screen must refuse once it parses it (an XPath
+	 * signature transform), as XML, so a test can shape its base64. The
+	 * optional comment varies the bytes, and $trailing adds whitespace
+	 * after the root element so the base64 ends in the padding a case wants.
+	 */
+	private static function refusable_response_xml( string $comment = '', int $trailing = 0 ): string {
+		$assertion = ( '' === $comment ? '' : '<!--' . $comment . '-->' ) . self::xpath_assertion();
+		return base64_decode( self::saml_response_with( $assertion ) ) . str_repeat( ' ', $trailing );
+	}
+
+	/** The response, as WordPress presents it: magic quotes (addslashes) over the posted value. */
+	private static function as_wordpress_presents( string $posted ): string {
+		return addslashes( $posted );
+	}
+
+	/** The form a NUL byte takes after wp_magic_quotes(): one base64 digit `0` replaced with a real NUL, then slashed. */
+	private static function with_slashed_nul( string $base64 ): string {
+		$at = strpos( $base64, '0' );
+		self::assertNotFalse( $at, 'the fixture has a 0 to replace' );
+		return self::as_wordpress_presents( substr_replace( $base64, "\0", $at, 1 ) );
+	}
+
+	/**
+	 * Finding H-1: wp_unslash() turned backslash-0 back into a NUL that
+	 * the screen's decoder dropped, shifting every sextet after it, while
+	 * php-saml (given the slashed value) kept the 0. The screen then parsed
+	 * nothing and checked nothing. It must now refuse before parsing.
+	 */
+	public function test_a_slashed_nul_in_the_sign_in_response_is_refused_as_invalid_base64(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$value          = self::with_slashed_nul( base64_encode( self::refusable_response_xml() ) );
+
+		// The differential: php-saml reads the intended document from this value.
+		$settings = $this->soap_auth( $idp_cert )->getSettings();
+		$this->assertTrue( \WPVIP\SSO\Security\has_unsafe_signature_transform( ( new \OneLogin\Saml2\Response( $settings, $value ) )->document ), 'php-saml sees the document with the transform' );
+
+		$GLOBALS['__saml_instance'] = $this->soap_auth( $idp_cert );
+		$_POST['SAMLResponse']      = $value;
+		$status                     = null;
+		$message                    = '';
+
+		try {
+			$log = self::audit_log_of( function () use ( &$status, &$message ) {
+				try {
+					screen_sign_in_response();
+				} catch ( RuntimeException $e ) {
+					$status  = $e->getCode();
+					$message = $e->getMessage();
+				}
+			} );
+		} finally {
+			unset( $_POST['SAMLResponse'] );
+		}
+
+		$this->assertSame( 400, $status );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $message, 'the uniform message' );
+		$this->assertSame( 1, preg_match_all( '/vip-sso audit \{"event":"sign_in_response_refused","reason":"invalid_base64"\}$/m', $log ), 'one audit line, only the fixed reason' );
+		$this->assertSame( 1, substr_count( $log, 'vip-sso audit' ), 'no other audit line' );
+		$this->assertArrayNotHasKey( 'vip_sso_encrypted_sign_in', $GLOBALS, 'refused before the response was parsed' );
+	}
+
+	/**
+	 * Strict base64_decode() skips whitespace, so an IdP that wraps its
+	 * base64 at 76 columns with CRLF is accepted exactly as before.
+	 */
+	public function test_base64_wrapped_at_76_columns_with_crlf_is_accepted(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$wrapped        = chunk_split( base64_encode( base64_decode( self::saml_response_with( self::plain_assertion() ) ) ), 76, "\r\n" );
+
+		$this->assertStringContainsString( "\r\n", $wrapped );
+
+		[ $refused, , $reasons ] = $this->screen( self::as_wordpress_presents( $wrapped ), $idp_cert, null, null );
+
+		$this->assertFalse( $refused, 'a wrapped, valid response passes the screen' );
+		$this->assertSame( [], $reasons );
+	}
+
+	public function test_a_wrapped_response_is_still_parsed_and_screened(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$wrapped        = chunk_split( base64_encode( self::refusable_response_xml() ), 76, "\r\n" );
+
+		[ $refused, , $reasons ] = $this->screen( self::as_wordpress_presents( $wrapped ), $idp_cert, null, null );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( [ 'unsafe_signature_transform' ], $reasons, 'parsed (not skipped, not invalid_base64)' );
+	}
+
+	/** RSA-1.5 key transport is still refused when the base64 is wrapped, with no NUL anywhere. */
+	public function test_rsa_1_5_in_a_wrapped_response_is_still_refused_as_unsafe_key_transport(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		[ , $sp_cert ]  = self::test_keypair();
+		$xml            = base64_decode( self::saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert, self::RSA15 ) . '</saml:EncryptedAssertion>' ) );
+		$wrapped        = chunk_split( base64_encode( $xml ), 76, "\r\n" );
+
+		[ $refused, , $reasons ] = $this->screen( self::as_wordpress_presents( $wrapped ), $idp_cert, 'not-a-key', $sp_cert );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( [ 'unsafe_key_transport' ], $reasons );
+	}
+
+	/**
+	 * The parity table: every value is a response whose document php-saml
+	 * reads with the XPath transform in it. The screen must see that same
+	 * document (and refuse it for the transform) or refuse the value as
+	 * invalid_base64 before it parses anything.
+	 *
+	 * @return array<string, array{0: string, 1: string}> value, expected audit reason.
+	 */
+	public static function parity_values(): array {
+		$transform = 'unsafe_signature_transform';
+		$plain     = base64_encode( self::refusable_response_xml() );
+		// '>?' repeated puts both `+` and `/` in the base64, whatever the alignment.
+		$symbols   = base64_encode( self::refusable_response_xml( str_repeat( '>?', 12 ) ) );
+		$one_pad   = base64_encode( self::refusable_response_xml( '', 1 ) );
+		$two_pad   = base64_encode( self::refusable_response_xml( '', 2 ) );
+
+		return [
+			'plain'                        => [ self::as_wordpress_presents( $plain ), $transform ],
+			'wrapped at 76 with CRLF'      => [ self::as_wordpress_presents( chunk_split( $plain, 76, "\r\n" ) ), $transform ],
+			'wrapped at 64 with LF'        => [ self::as_wordpress_presents( chunk_split( $plain, 64, "\n" ) ), $transform ],
+			'plus and slash'               => [ self::as_wordpress_presents( $symbols ), $transform ],
+			'one = of padding'             => [ self::as_wordpress_presents( $one_pad ), $transform ],
+			'two = of padding'             => [ self::as_wordpress_presents( $two_pad ), $transform ],
+			'slashed backslash-0'          => [ self::with_slashed_nul( $plain ), 'invalid_base64' ],
+			'slashed NUL in wrapped input' => [ self::with_slashed_nul( chunk_split( $plain, 76, "\r\n" ) ), 'invalid_base64' ],
+			'a byte outside the alphabet'  => [ substr_replace( $plain, '*', 40, 0 ), 'invalid_base64' ],
+		];
+	}
+
+	/** @dataProvider parity_values */
+	public function test_the_screen_sees_the_document_php_saml_sees_or_has_refused( string $value, string $reason ): void {
+		[ , $idp_cert ] = self::test_keypair();
+
+		$this->assertSame( 1, preg_match( '/^[A-Za-z0-9+\/=\r\n\\\\*]+$/', $value ), 'the fixture is a base64 look-alike' );
+
+		// What php-saml reads from the very same value (non-strict decode).
+		$settings = $this->soap_auth( $idp_cert )->getSettings();
+		$seen_by_php_saml = ( new \OneLogin\Saml2\Response( $settings, $value ) )->document;
+
+		$this->assertTrue( \WPVIP\SSO\Security\has_unsafe_signature_transform( $seen_by_php_saml ), 'php-saml reads the document with the transform for every value' );
+
+		[ $refused, , $reasons ] = $this->screen( $value, $idp_cert, null, null );
+
+		$this->assertTrue( $refused );
+		$this->assertSame( [ $reason ], $reasons, 'the screen saw the same document, or refused the bytes first' );
 	}
 
 	/**
@@ -848,7 +998,9 @@ class SecurityTest extends TestCase {
 		[ $refused, , $reasons ] = $this->screen( $raw, $idp_cert, 'not-a-key', $sp_cert );
 
 		$this->assertTrue( $refused, $shape );
-		$this->assertSame( [ 'unsafe_key_transport' ], $reasons, $shape );
+		// Since PA-vip-sso-021 a stray non-alphabet byte is refused before
+		// any parse; the other shapes still reach the key transport check.
+		$this->assertSame( [ 'non-strict base64' === $shape ? 'invalid_base64' : 'unsafe_key_transport' ], $reasons, $shape );
 	}
 
 	public function parse_differentials(): array {

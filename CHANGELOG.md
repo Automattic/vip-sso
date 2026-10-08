@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The sign-in screen reads the same bytes as the SAML library and refuses anything that is not strict base64 (PA-vip-sso-021).** The screen decoded `wp_unslash( $_POST['SAMLResponse'] )` while the SAML library was handed the value as WordPress presents it (with slashes added), so one NUL byte in the posted base64 (the two characters backslash and `0` after WordPress adds slashes) made the two decoders read different documents. The screen then parsed nothing and skipped every check that runs before the SAML library: the RSA-1.5 key transport refusal, the signature transform allow-list, the ciphertext authentication gate, and the uniform error masking. The IdP signature was still verified afterwards, so this was not a sign-in bypass. The screen now reads the value exactly as the SAML library does, and a response that is not strict base64 is refused with the usual "The sign-in response could not be accepted." and HTTP 400, and an audit line `sign_in_response_refused` with reason `invalid_base64`. Base64 wrapped with CRLF or LF is still accepted. Affects 0.4.1 and later (0.4.1, 0.4.2, and the untagged 0.5.0 to 0.6.0 releases).
+
 ## 0.6.0 - 2026-10-03
 
 ### Security
