@@ -34,7 +34,7 @@ From the next request, any visit to the WordPress login screen, including an una
 
 To force SSO in code instead, set `VIP_SAML_FORCE` to `true`. `VIP_SAML_FORCE` takes precedence over **SSO Status** in both directions: `true` forces SSO whatever the screen says, and `false` prevents it. When [VIP Dashboard sync](vip-dashboard-sync.md) is on and the organization enforces SSO in the VIP Dashboard, SSO is also forced unless `VIP_SAML_FORCE` is `false`.
 
-Forced SSO set from the settings screen holds for every request. A request through the Automattic network does not skip the redirect, and neither does a request that sends a debug cookie. A site can only add forcing, never remove it: a `wpsimplesaml_force` callback that runs after WP Simple SAML's own and returns `true` keeps SSO forced, and no callback, request, or cookie turns forcing off. Only `VIP_SAML_FORCE` set to `false`, or the [kill switch](kill-switch.md), does. The only password sign-in that can follow a forced SSO redirect is [VIP Support access](#vip-support-access).
+Forced SSO set from the settings screen holds for every request. A request through the Automattic network does not skip the redirect, and neither does a request that sends a debug cookie. A request can only add forcing, never remove it: a `wpsimplesaml_force` callback that runs after WP Simple SAML's own and returns `true` keeps SSO forced, and no request, cookie, or callback that runs before VIP SSO's own (priority 20) turns forcing off. Only `VIP_SAML_FORCE` set to `false`, or the [kill switch](kill-switch.md), does. A callback that runs after priority 20 is site code and decides the final value. The only password sign-in that can follow a forced SSO redirect is [VIP Support access](#vip-support-access).
 
 > **Note**
 > The **SSO Debug via Cookies** option in the **SSO Configuration** section is ignored by VIP SSO. It is shown disabled, saving the settings clears it, and `wp vip-sso preflight` warns while it is on.
@@ -75,7 +75,7 @@ Separately, and whatever this setting says, the identity provider can never sign
 
 ## Allow application passwords and XML-RPC under forced SSO
 
-A site with a reviewed need, such as a publishing integration that cannot use SSO, can keep application passwords and XML-RPC open while SSO is forced. Return `true` from the `vip_sso_allow_alt_auth_when_forced` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/).
+A site with a reviewed need, such as a publishing integration that cannot use SSO, can keep application passwords and XML-RPC open while SSO is forced. Return `true` from the `vip_sso_allow_alt_auth_when_forced` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/). The same filter also reopens Jetpack's WordPress.com sign-in, which forced SSO otherwise refuses.
 
 client-mu-plugins/example-file.php
 
@@ -91,10 +91,10 @@ add_filter( 'vip_sso_allow_alt_auth_when_forced', 'my_allow_alt_auth_when_forced
 
 Parameters:
 
-- `$allow` (bool): Whether to keep application passwords and XML-RPC open while SSO is forced. Default `false`.
+- `$allow` (bool): Whether to keep application passwords, XML-RPC, and Jetpack's WordPress.com sign-in open while SSO is forced. Default `false`.
 
 > **Caution**
-> Returning `true` reopens application passwords and XML-RPC for every user on the site. An application password keeps working after the user's identity provider account is disabled, and neither method is covered by the identity provider's multi-factor authentication (MFA). Revoke application passwords when users leave the organization.
+> Returning `true` reopens application passwords, XML-RPC, and Jetpack's WordPress.com sign-in for every user on the site. An application password keeps working after the user's identity provider account is disabled, and neither method is covered by the identity provider's multi-factor authentication (MFA). Revoke application passwords when users leave the organization.
 
 ## Refuse Jetpack's WordPress.com sign-in without forcing SSO
 

@@ -137,7 +137,7 @@ Do this on each environment before anyone signs in with SSO, and again before fo
 
 3. Run the preflight again. `identity_binding` passes when every administrator-level account is bound. List the accounts with `wp vip-sso bindings --status=bound`.
 4. Optional: review accounts that signed in with an earlier version of VIP SSO with `wp vip-sso bindings --status=legacy`. Those versions replaced the stored identity at every sign-in, so a `legacy` binding may belong to the last person who signed in, not the account's owner. `unbind` it or `bind --replace` it for any administrator you doubt.
-5. To defer binding, set `WPVIP_SSO_IDENTITY_BINDING` to `first-login` in the VIP Dashboard so administrators bind at their first sign-in, or to `off` for no binding checks. Both leave `identity_binding_relaxed` audit lines. Remove the variable once the administrators are bound.
+5. To defer binding, set `WPVIP_SSO_IDENTITY_BINDING` to `first-login` in the VIP Dashboard so administrators bind at their first sign-in, or to `off` for no binding checks. Choose to make the change available immediately, or it takes effect at the next deployment. Both leave `identity_binding_relaxed` audit lines. Remove the variable once the administrators are bound.
 
 For administrators, prefer a persistent NameID over the email address NameID: a binding to an email address does not stop a new person who is given the same mailbox. Read more in [Choose the NameID](configure-identity-provider.md#choose-the-nameid).
 

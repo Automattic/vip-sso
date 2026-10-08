@@ -103,7 +103,7 @@ A person sees `This sign-in could not be matched to an account.` with HTTP statu
 
 Read more about every reason in [Identity refusal reasons](audit-log.md#identity-refusal-reasons). A person refused within seconds of a `bind` can try again after a minute: on a site with database replicas, a read right after the write can briefly still see the old state.
 
-To let administrators through while you work, set `WPVIP_SSO_IDENTITY_BINDING` to `first-login` (administrators bind at their first sign-in) or `off` in the VIP Dashboard. That needs no deployment, and the setting leaves `identity_binding_relaxed` audit lines. Remove it afterwards. Nobody who can reach WP-CLI is locked out by binding, because `bind` does not use the WordPress sign-in.
+To let administrators through while you work, set `WPVIP_SSO_IDENTITY_BINDING` to `first-login` (administrators bind at their first sign-in) or `off` in the VIP Dashboard. When you choose to make the change available immediately, that needs no deployment, and the setting leaves `identity_binding_relaxed` audit lines. Remove it afterwards. Nobody who can reach WP-CLI is locked out by binding, because `bind` does not use the WordPress sign-in.
 
 ## Replayed sign-in responses
 

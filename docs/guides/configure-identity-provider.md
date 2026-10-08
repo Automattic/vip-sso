@@ -161,7 +161,7 @@ A refusal changes nothing: no role is applied, no binding is written, and no ses
 ### Recover access
 
 - WP-CLI works with SSO forced and with nobody able to sign in: `vip @example-app.production -- wp vip-sso bind <user> --next-sign-in`, then the person signs in.
-- To let administrators bind themselves for a short time, set `WPVIP_SSO_IDENTITY_BINDING` to `first-login` in the VIP Dashboard, and remove it once they are bound. To stop the check altogether, set it to `off`. Neither needs a deployment, and both leave `identity_binding_relaxed` lines.
+- To let administrators bind themselves for a short time, set `WPVIP_SSO_IDENTITY_BINDING` to `first-login` in the VIP Dashboard, and remove it once they are bound. To stop the check altogether, set it to `off`. Neither needs a deployment when you choose to make the change available immediately, and both leave `identity_binding_relaxed` lines.
 - The [kill switch](kill-switch.md) turns off all SSO and restores the WordPress login form.
 
 ### What binding does not protect
