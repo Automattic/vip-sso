@@ -100,6 +100,15 @@ mapping reads when it switches to a site. They have no posts tables and no
 content: nothing in the sign-in path queries them. The users have no
 posts either.
 
+### Fixture guard
+
+The scripts in `seed/` mint auth cookies and answer as the VIP API, so they do
+nothing unless `VIP_SSO_LOAD` is true. `stack/wp/wp-config.php` defines it for
+the WP-CLI scripts (`cookies.php`, `replay-survivors.php`); `dashboard-mock.php`
+runs standalone, so `stack/docker-compose.yml` gives its container
+`VIP_SSO_LOAD=1`. A new script added to `seed/` needs the same guard in its
+first 40 lines; `tests/StaticGuardsTest.php` fails by file name if it is missing.
+
 ## 4. Run
 
 ```sh

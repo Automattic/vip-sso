@@ -11,8 +11,14 @@
  * tenth member and member otherwise, plus one application role on app 77,
  * so the snapshot carries realistic per-user payload.
  *
- * Test fixture only - never deployed.
+ * Test fixture only - never deployed. It runs standalone (php -S, no
+ * wp-config), so the load stack's compose file hands it VIP_SSO_LOAD=1 in
+ * its container environment; without that it answers nothing.
  */
+
+if ( '1' !== getenv( 'VIP_SSO_LOAD' ) ) {
+	return;
+}
 
 const TOKEN  = 'load-dashboard-token';
 const ORG_ID = 4242;

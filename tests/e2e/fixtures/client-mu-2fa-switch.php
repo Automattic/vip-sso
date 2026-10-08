@@ -10,8 +10,13 @@
  * behind `e2e_2fa_filter_off`. Everything else - the enforcement scope, the
  * capability downgrade, the notice, the SimpleSaml exemption - is the
  * platform's own code. Off by default; 2fa-interplay.spec.js resets it.
- * Test fixture only - never deployed.
+ * Test fixture only - never deployed. Acts only on the e2e stack
+ * (VIP_SSO_E2E, set by run.sh), because it can switch forced 2FA off.
  */
+
+if ( ! defined( 'VIP_SSO_E2E' ) || true !== VIP_SSO_E2E ) {
+	return;
+}
 
 add_filter( 'wpcom_vip_is_two_factor_local_testing', function ( $testing ) {
 	return '1' === get_option( 'e2e_2fa_enforce' ) ? true : $testing;
