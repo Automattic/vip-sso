@@ -33,6 +33,7 @@ use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
 use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
 use function WPVIP\SSO\Dashboard\status as dashboard_status;
 use function WPVIP\SSO\Security\name_id_index_complete;
+use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
 use function WPVIP\SSO\Users\fallback_role;
@@ -1762,27 +1763,38 @@ function grants_admin( array $roles ) {
 }
 
 /**
- * force_sso: forced SSO with VIP Support access off locks VIP Support out.
+ * force_sso: forced SSO with VIP Support access off locks VIP Support out,
+ * and upstream's SSO Debug via Cookies option, which VIP SSO ignores, is
+ * flagged while it is on.
  *
  * @return array
  */
 function check_force_sso() {
 	$forced  = (bool) apply_filters( 'wpsimplesaml_force', false );
 	$support = vip_support_enabled();
+	$debug   = sso_debug_enabled();
 	$detail  = [
 		'forced' => $forced,
 		'source' => force_source(),
 	];
 
+	// Upstream's debug-cookie option used to let a cookie lift forced SSO.
+	// VIP SSO ignores it now, so the option does nothing but mislead.
+	$note = $debug ? ' SSO Debug via Cookies is on in the SSO Configuration settings; VIP SSO ignores it, so turn it off.' : '';
+
+	if ( $debug ) {
+		$detail['sso_debug'] = true;
+	}
+
 	if ( ! $forced ) {
-		return check( 'force_sso', 'pass', 'SSO is not forced; the WordPress login form is still available.', $detail );
+		return check( 'force_sso', $debug ? 'warn' : 'pass', 'SSO is not forced; the WordPress login form is still available.' . $note, $detail );
 	}
 
 	if ( ! $support ) {
-		return check( 'force_sso', 'warn', 'SSO is forced and VIP Support access is off, so VIP Support cannot sign in to this site.', $detail );
+		return check( 'force_sso', 'warn', 'SSO is forced and VIP Support access is off, so VIP Support cannot sign in to this site.' . $note, $detail );
 	}
 
-	return check( 'force_sso', 'pass', 'SSO is forced; VIP Support access is on.', $detail );
+	return check( 'force_sso', $debug ? 'warn' : 'pass', 'SSO is forced; VIP Support access is on.' . $note, $detail );
 }
 
 /**
