@@ -44,6 +44,16 @@ const SLO_REPLAY_PREFIX = 'vip_sso_slo_seen_';
  */
 const SOAP_LOGOUT_REPLAY_TTL = 86400;
 
+/** Record prefix for the LogoutRequests this site sent to the IdP (same row layout as REPLAY_PREFIX). */
+const SLO_OUTGOING_PREFIX = 'vip_sso_slo_out_';
+
+/**
+ * Seconds a LogoutRequest this site sent can still be answered: one hour
+ * (HOUR_IN_SECONDS, written out because Composer loads this file before
+ * WordPress defines its time constants).
+ */
+const SLO_OUTGOING_TTL = 3600;
+
 /**
  * Filter callback for `wpsimplesaml_force`. Upstream's UI (SSO Status =
  * "Force Redirect") arrives as the incoming value; an env var, when present,
@@ -1112,7 +1122,8 @@ function is_replayed_assertion( $id, $expires ) {
 }
 
 /**
- * Whether a back-channel (SOAP) LogoutRequest ID was already accepted, and
+ * Whether a LogoutRequest ID (back-channel SOAP, or the front-channel
+ * HTTP-Redirect request of action_sls_redirect()) was already accepted, and
  * if not, claim it. The is_replayed_assertion() store, with its own prefix:
  * the same atomic add_option() claim through add_replay_row() (timeout row
  * first), on the main site, purged hourly by purge_expired_replay_records().
@@ -1146,6 +1157,48 @@ function is_replayed_logout_request( $id, $not_on_or_after ) {
 }
 
 /**
+ * Remember a LogoutRequest this site sent to the IdP, so the LogoutResponse
+ * that answers it can be recognized (is_outgoing_logout_request()). The
+ * browser has no session by then (single_logout_at_idp() runs on `wp_logout`),
+ * so the key is the request ID itself: the IdP signs it back to us as the
+ * response's InResponseTo. Same row layout and main-site storage as the
+ * replay records, purged hourly with them; the value row holds the expiry,
+ * so one read answers "sent and still answerable".
+ *
+ * @param string $id ID of the LogoutRequest php-saml built.
+ * @return bool True when the record was written.
+ */
+function record_outgoing_logout_request( $id ) {
+	if ( '' === (string) $id ) {
+		return false;
+	}
+
+	$key     = SLO_OUTGOING_PREFIX . md5( $id );
+	$expires = (string) ( time() + SLO_OUTGOING_TTL );
+
+	// Expiry first, as in is_replayed_assertion().
+	add_replay_row( '_transient_timeout_' . $key, $expires );
+
+	return add_replay_row( '_transient_' . $key, $expires );
+}
+
+/**
+ * Whether this site sent a LogoutRequest with this ID and it can still be
+ * answered. Read-only: the answer is claimed separately, so a refused
+ * response writes nothing.
+ *
+ * @param string $id The LogoutResponse's InResponseTo.
+ * @return bool
+ */
+function is_outgoing_logout_request( $id ) {
+	if ( '' === (string) $id ) {
+		return false;
+	}
+
+	return (int) get_replay_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) ) > time();
+}
+
+/**
  * add_option() on the site that holds the replay records: the main site on
  * multisite, so the whole network shares one record of each assertion.
  *
@@ -1169,6 +1222,29 @@ function add_replay_row( $name, $value ) {
 	}
 
 	return $added;
+}
+
+/**
+ * get_option() on the site that holds the replay records (see
+ * add_replay_row()).
+ *
+ * @param string $name Option name.
+ * @return mixed The stored value, null when there is no such row.
+ */
+function get_replay_row( $name ) {
+	$switch = is_multisite() && get_current_blog_id() !== get_main_site_id();
+
+	if ( $switch ) {
+		switch_to_blog( get_main_site_id() );
+	}
+
+	$value = get_option( $name, null );
+
+	if ( $switch ) {
+		restore_current_blog();
+	}
+
+	return $value;
 }
 
 /**
@@ -1371,7 +1447,7 @@ function idp_logout_url( $session ) {
 	}
 
 	try {
-		return (string) $auth->logout(
+		$url = (string) $auth->logout(
 			home_url( '/' ),
 			[],
 			$session['vip_saml_name_id'] ?: null,
@@ -1379,6 +1455,11 @@ function idp_logout_url( $session ) {
 			true,
 			$session['vip_saml_name_id_format'] ?: null
 		);
+
+		// action_sls_redirect() accepts only a response that answers this.
+		record_outgoing_logout_request( (string) $auth->getLastRequestID() );
+
+		return $url;
 	} catch ( \Throwable $e ) {
 		// A fixed code, never php-saml's text, like every other SSO line (SEC-F4).
 		log_event( 'slo_request_failed', [ 'error' => logout_refusal_code( $e ) ] );
@@ -1469,6 +1550,16 @@ function action_sls_redirect( $auth ) {
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
+	// Each verified message is accepted once, and a response only if it
+	// answers a request this site sent. Before processSLO(): php-saml sets
+	// getLastMessageId() only after the delete-session callback has run.
+	$refusal = claim_redirect_logout_message( $auth, $type );
+
+	if ( $refusal ) {
+		log_event( $refusal[0], $refusal[1] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+
 	try {
 		$response_url = $auth->processSLO( false, null, false, function () use ( $auth ) {
 			end_sessions_named_in( $auth );
@@ -1500,6 +1591,95 @@ function action_sls_redirect( $auth ) {
 	// LogoutResponse handled: the SP-initiated logout is complete.
 	wp_safe_redirect( home_url( '/' ) );
 	exit;
+}
+
+/**
+ * The replay and binding checks for a signature-verified HTTP-Redirect
+ * logout message, run before processSLO() so nothing is destroyed by a
+ * message that was already used or that answers nothing this site sent.
+ * Nothing is written for a message that is refused for another reason.
+ *
+ * - LogoutRequest: bounded by IssueInstant when it has no NotOnOrAfter
+ *   (php-saml checks neither), then its ID is claimed, as on the SOAP path.
+ * - LogoutResponse: must carry an InResponseTo that names a LogoutRequest
+ *   this site sent (php-saml skips its own comparison when the attribute is
+ *   absent, and VIP passes it no request ID), and answers it once. The claim
+ *   is on that request ID, so a second, differently identified response to
+ *   the same request is refused too.
+ *
+ * The message is parsed by php-saml's own constructors from the same
+ * `$_GET` bytes processSLO() will read, without wp_unslash(): WordPress
+ * adds slashes to `$_GET`, and php-saml reads it that way.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $type 'SAMLRequest' or 'SAMLResponse', the parameter whose signature was verified.
+ * @return array{0: string, 1: array}|null Audit event and fields when the message is refused, null when it is claimed.
+ */
+function claim_redirect_logout_message( $auth, $type ) {
+	$is_request = 'SAMLRequest' === $type;
+	$event      = $is_request ? 'slo_request_rejected' : 'slo_response_rejected';
+	$raw        = $_GET[ $type ] ?? ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- authenticated by its XML signature; unslashing would change the bytes php-saml reads.
+
+	try {
+		// php-saml builds a fresh message of its own from an empty value.
+		if ( ! is_string( $raw ) || empty( $raw ) ) {
+			throw new \UnexpectedValueException( 'empty' );
+		}
+
+		$settings = $auth->getSettings();
+		$message  = $is_request ? new \OneLogin\Saml2\LogoutRequest( $settings, $raw ) : new \OneLogin\Saml2\LogoutResponse( $settings, $raw );
+		$dom      = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $message->getXML() );
+
+		if ( ! $dom instanceof \DOMDocument ) {
+			throw new \UnexpectedValueException( 'unparsable' );
+		}
+	} catch ( \Throwable $e ) {
+		return [ 'slo_rejected', [ 'error' => logout_refusal_code( $e ) ] ];
+	}
+
+	if ( $is_request ) {
+		$not_on_or_after = logout_request_not_on_or_after( $dom );
+
+		// Before the claim, so a stale request writes no row.
+		if ( ! $not_on_or_after ) {
+			$age_refusal = unbounded_logout_request_age_refusal( $dom );
+
+			if ( $age_refusal ) {
+				return [ $event, [ 'reason' => $age_refusal ] ];
+			}
+		}
+
+		$id = (string) $message->id;
+
+		if ( '' === $id ) {
+			return [ $event, [ 'reason' => 'no_request_id' ] ];
+		}
+
+		if ( is_replayed_logout_request( $id, $not_on_or_after ) ) {
+			return [ $event, [ 'reason' => 'replayed', 'request' => substr( md5( $id ), 0, 12 ) ] ];
+		}
+
+		return null;
+	}
+
+	$in_response_to = (string) $dom->documentElement->getAttribute( 'InResponseTo' );
+
+	if ( '' === $in_response_to ) {
+		return [ $event, [ 'reason' => 'no_in_response_to' ] ];
+	}
+
+	$short = substr( md5( $in_response_to ), 0, 12 );
+
+	if ( ! is_outgoing_logout_request( $in_response_to ) ) {
+		return [ $event, [ 'reason' => 'unknown_request', 'request' => $short ] ];
+	}
+
+	// Prefixed, so an IdP-chosen request ID can never collide with ours.
+	if ( is_replayed_logout_request( 'out:' . $in_response_to, 0 ) ) {
+		return [ $event, [ 'reason' => 'replayed', 'request' => $short ] ];
+	}
+
+	return null;
 }
 
 /**

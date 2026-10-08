@@ -66,7 +66,8 @@ if ( ! function_exists( 'home_url' ) ) {
 if ( ! function_exists( 'get_option' ) ) {
 	function get_option( $name, $default = false ) {
 		$GLOBALS['__wp_option_reads'] = ( $GLOBALS['__wp_option_reads'] ?? 0 ) + 1;
-		return $GLOBALS['__wp_options'][ $name ] ?? $default;
+		// Rows add_option() wrote (per blog) read back too, as in the database.
+		return $GLOBALS['__wp_options'][ $name ] ?? $GLOBALS['__wp_option_rows'][ $GLOBALS['__wp_current_blog'] ][ $name ]['value'] ?? $default;
 	}
 }
 
