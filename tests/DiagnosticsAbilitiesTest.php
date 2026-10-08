@@ -37,6 +37,9 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		putenv( 'VIP_SAML_ROLE_MAP' );
 
+		$GLOBALS['__wp_users']          = [];
+		$GLOBALS['__wp_user_meta']      = [];
+		$GLOBALS['__wp_super_admins']   = [];
 		$GLOBALS['__wp_options']        = [];
 		$GLOBALS['__wp_site_options']   = [];
 		$GLOBALS['__wp_filters']        = [];

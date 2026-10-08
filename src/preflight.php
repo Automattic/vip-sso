@@ -33,6 +33,10 @@ use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
 use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
 use function WPVIP\SSO\Dashboard\status as dashboard_status;
 use function WPVIP\SSO\Dashboard\supplies as snapshot_supplies;
+use function WPVIP\SSO\Identity\admin_level_accounts;
+use function WPVIP\SSO\Identity\binding_mode;
+use function WPVIP\SSO\Identity\binding_overview;
+use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\sso_debug_enabled;
@@ -49,6 +53,10 @@ use function WPVIP\SSO\env_var_name;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
 
+use const WPVIP\SSO\Identity\LIST_CAP;
+use const WPVIP\SSO\Identity\MAX_EXAMINED;
+use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
+use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\VERSION;
 
 /** Days before a certificate's expiry at which it starts to warn. */
@@ -72,10 +80,11 @@ const CHECK_IDS = [
 	'two_factor',
 	'dashboard_sync',
 	'name_id_index',
+	'identity_binding',
 ];
 
 /** Checks that need a built config; skipped when there is none. */
-const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index' ];
+const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding' ];
 
 /**
  * The failure message for a check that threw something other than an
@@ -159,6 +168,7 @@ function run( array $args = [] ) {
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
 	$checks[] = guarded( 'dashboard_sync', fn() => check_dashboard_sync() );
 	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
+	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
 
 	return report( $checks );
 }
@@ -2073,6 +2083,101 @@ function check_name_id_index( array $config ) {
 	}
 
 	return check( 'name_id_index', 'pass', 'The back-channel logout index is complete.' );
+}
+
+/**
+ * identity_binding: which administrator-level accounts an SSO sign-in can reach.
+ *
+ * In strict mode (the default) an administrator-level account that no operator
+ * has bound to its identity provider NameID cannot sign in with SSO, so this
+ * lists exactly who would be refused and names the command that fixes it. In
+ * first-login mode they would bind to whoever signs in first, which warns.
+ * With the setting off no binding is checked, which warns. A requested
+ * transient NameID cannot be bound at all.
+ *
+ * Read only, and only from `wp vip-sso preflight` and the preflight ability,
+ * never on a sign-in: one capped role query, then user meta in chunks of 500
+ * (Identity\admin_level_accounts(), Identity\binding_overview()). The mode is
+ * read without writing its audit lines.
+ *
+ * @param array $config Built config.
+ * @param int   $cap    Most accounts to examine (Identity\MAX_EXAMINED by
+ *                      default); a parameter so a test can use a small cap.
+ * @return array
+ */
+function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
+	$mode   = binding_mode( false );
+	$detail = [ 'mode' => $mode ];
+
+	if ( MODE_OFF === $mode ) {
+		return check( 'identity_binding', 'warn', 'Identity binding is off (VIP_SAML_IDENTITY_BINDING): a sign-in whose email matches an account signs in to it whatever identity provider principal it came from. Remove the setting to restore the default, strict.', $detail );
+	}
+
+	$warns     = [];
+	$requested = is_array( $config['sp'] ?? null ) ? ( $config['sp']['NameIDFormat'] ?? null ) : null;
+	$requested = null === $requested ? env( 'VIP_SAML_NAMEID_FORMAT' ) : $requested;
+
+	$transient                            = is_transient_format( $requested );
+	$detail['requested_nameid_transient'] = $transient;
+
+	if ( $transient ) {
+		$warns[] = 'The service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO. Use a persistent or emailAddress NameID.';
+	}
+
+	$accounts = admin_level_accounts( $cap );
+	$overview = binding_overview( $accounts['ids'] );
+	$unbound  = [];
+	$pending  = 0;
+	$legacy   = 0;
+
+	foreach ( $overview as $id => $row ) {
+		if ( 'unbound' === $row['status'] ) {
+			$unbound[] = $id;
+		} elseif ( 'pending' === $row['status'] ) {
+			++$pending;
+		} elseif ( 'legacy' === $row['status'] ) {
+			++$legacy;
+		}
+	}
+
+	$detail += [
+		'total_admin_level' => $accounts['total'],
+		'examined'          => count( $accounts['ids'] ),
+		'truncated'         => $accounts['truncated'],
+		'unbound_count'     => count( $unbound ),
+		'unbound_ids'       => array_slice( $unbound, 0, LIST_CAP ),
+		'pending_count'     => $pending,
+		'legacy_count'      => $legacy,
+	];
+
+	if ( $unbound ) {
+		$shown = array_slice( $unbound, 0, 10 );
+		$list  = implode( ', ', $shown ) . ( count( $unbound ) > count( $shown ) ? sprintf( ' and %d more (wp vip-sso bindings lists them)', count( $unbound ) - count( $shown ) ) : '' );
+
+		if ( MODE_FIRST_LOGIN === $mode ) {
+			$warns[] = sprintf( 'Identity binding is first-login and %d administrator-level account(s) are not bound: whoever signs in to one first becomes bound to it. Bind them first with wp vip-sso bind <user> --next-sign-in. IDs: %s.', count( $unbound ), $list );
+		} else {
+			$warns[] = sprintf( '%d administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. IDs: %s.', count( $unbound ), $list );
+		}
+	}
+
+	if ( $accounts['truncated'] ) {
+		$warns[] = sprintf( 'Only %d of %d administrator-level accounts were examined; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ), $accounts['total'] );
+	}
+
+	if ( 0 === $accounts['total'] ) {
+		return resolve( 'identity_binding', [], $warns, 'There are no administrator-level accounts to bind.', $detail );
+	}
+
+	return resolve(
+		'identity_binding',
+		[],
+		$warns,
+		$pending
+			? sprintf( 'Every administrator-level account is bound or approved for its next sign-in (%d checked).', count( $accounts['ids'] ) )
+			: sprintf( 'Every administrator-level account is bound (%d checked).', count( $accounts['ids'] ) ),
+		$detail
+	);
 }
 
 /**

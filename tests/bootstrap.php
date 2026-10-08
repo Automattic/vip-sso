@@ -603,6 +603,11 @@ if ( ! class_exists( 'WP_User_Query' ) ) {
 		public function __construct( array $args = [] ) {
 			$GLOBALS['__wp_user_queries'][] = $args;
 
+			// A test arms this to see a failing query.
+			if ( ! empty( $GLOBALS['__wp_user_query_throws'] ) ) {
+				throw new RuntimeException( 'query failed' );
+			}
+
 			$users = array_values( $GLOBALS['__wp_users'] );
 			usort( $users, fn( $a, $b ) => $a->ID <=> $b->ID );
 

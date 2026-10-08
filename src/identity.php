@@ -844,12 +844,15 @@ function admin_level_roles() {
  * administrator-level, is not found here; `vip_sso_identity_is_privileged`
  * still binds it by the same rule at sign-in.
  *
+ * @param int $cap Most role-matched accounts to load, 1 .. MAX_EXAMINED (the
+ *                 default). A parameter so a test can use a small cap.
  * @return array{ids: int[], total: int, truncated: bool}
- *         `ids` ascending, at most MAX_EXAMINED role-matched accounts plus the
- *         Super Admins; `total` is the true count of administrator-level
- *         accounts; `truncated` is true when `ids` is shorter than `total`.
+ *         `ids` ascending, at most $cap role-matched accounts plus the Super
+ *         Admins; `total` is the true count of administrator-level accounts;
+ *         `truncated` is true when `ids` is shorter than `total`.
  */
-function admin_level_accounts() {
+function admin_level_accounts( $cap = MAX_EXAMINED ) {
+	$cap   = max( 1, min( MAX_EXAMINED, (int) $cap ) );
 	$ids   = [];
 	$total = 0;
 	$roles = admin_level_roles();
@@ -860,7 +863,7 @@ function admin_level_accounts() {
 			'fields'      => 'ID',
 			'orderby'     => 'ID',
 			'order'       => 'ASC',
-			'number'      => MAX_EXAMINED,
+			'number'      => $cap,
 			'count_total' => true,
 		] );
 

@@ -41,6 +41,7 @@ class PA003PreflightTest extends TestCase {
 		'two_factor',
 		'dashboard_sync',
 		'name_id_index',
+		'identity_binding',
 	];
 
 	/** Checks that only make sense with a SAML config; skipped under the kill switch. */
@@ -78,7 +79,7 @@ class PA003PreflightTest extends TestCase {
 			putenv( $wpvip );
 			unset( $_ENV[ $wpvip ] );
 		}
-		foreach ( [ '__wp_options', '__wp_site_options', '__wp_filters', '__wp_option_rows', '__wp_site_transients', '__wp_user_meta', '__wp_cron', '__wp_http_requests', '__wp_http_responses', '__vip_env', '__pa003_writes', '__pa003_transients', 'wp_filter' ] as $g ) {
+		foreach ( [ '__wp_options', '__wp_site_options', '__wp_filters', '__wp_option_rows', '__wp_site_transients', '__wp_user_meta', '__wp_users', '__wp_super_admins', '__wp_cron', '__wp_http_requests', '__wp_http_responses', '__vip_env', '__pa003_writes', '__pa003_transients', 'wp_filter' ] as $g ) {
 			$GLOBALS[ $g ] = [];
 		}
 		$GLOBALS['__wp_is_multisite']   = false;
