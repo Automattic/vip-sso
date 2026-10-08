@@ -12,6 +12,7 @@ VIP SSO, the Security Assertion Markup Language (SAML) single sign-on (SSO) plug
 
 - VIP SSO bundles its own copy of the WP Simple SAML plugin and the php-saml library. Do not install WP Simple SAML separately on the same site. Two copies register the same functions and the site fails to load.
 - The `vendor/` directory must be deployed with the plugin. Without it, the plugin writes a message that starts with `vip-sso: upstream plugin missing` to the PHP error log and does nothing else.
+- When committing the plugin into a repository, do not commit its `tests/` directory. It holds test fixtures that are not meant to run on a site.
 
 ## Add the plugin as a regular plugin
 

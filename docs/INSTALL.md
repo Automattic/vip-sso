@@ -53,6 +53,8 @@ VIP deploys what is committed to the branch. Choose one:
 - **Commit vendor (simplest).** On the deploy branch, remove `/vendor/` from this package's `.gitignore` and commit the result of `composer install --no-dev`.
 - **Build step.** If the repo uses a CI build to produce the deployed branch, add `composer install --no-dev --working-dir=client-mu-plugins/vip-sso` to it.
 
+When committing the plugin into a repository, do not commit its `tests/` directory: it holds test fixtures that are not meant to run on a site.
+
 ## 4. Deploy and verify
 
 Deploy to a non-production environment first. Then verify the endpoints respond:

@@ -144,6 +144,8 @@ services:
     command: ["php", "-S", "0.0.0.0:8080", "/mock/dashboard-mock.php"]
     environment:
       LOAD_DASHBOARD_USERS: ${LOAD_DASHBOARD_USERS:-500}
+      # Guard for seed/dashboard-mock.php (see the README, fixture guard).
+      VIP_SSO_LOAD: "1"
     volumes:
       - ../seed/dashboard-mock.php:/mock/dashboard-mock.php:ro
       - ../.keys:/keys:ro

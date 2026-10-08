@@ -7,8 +7,13 @@
  * at priority 10 it issues the auth cookie itself, never reaching
  * wp_authenticate (Jetpack's SSO::handle_login() -> wp_set_auth_cookie()).
  *
- * Test fixture only - never deployed.
+ * Test fixture only - never deployed. It issues an administrator cookie, so
+ * it acts only on the e2e stack (VIP_SSO_E2E, set by run.sh).
  */
+if ( ! defined( 'VIP_SSO_E2E' ) || true !== VIP_SSO_E2E ) {
+	return;
+}
+
 add_action( 'login_form_jetpack-sso', '__return_true' );
 
 add_action( 'login_init', function () {
