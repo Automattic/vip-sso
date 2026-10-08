@@ -36,6 +36,7 @@ class PA003PreflightTest extends TestCase {
 		'crypto_posture',
 		'role_map',
 		'force_sso',
+		'jetpack_sso',
 		'vip_support',
 		'two_factor',
 		'dashboard_sync',
@@ -1001,6 +1002,16 @@ class PA003PreflightTest extends TestCase {
 		$GLOBALS['__wp_options']['vip_simple_saml_settings'] = [ 'allow_vip_support' => false ];
 
 		$this->assert_status( 'warn', $this->preflight(), 'force_sso' );
+	}
+
+	// ------------------------------------------------------------------
+	// jetpack_sso (PA-vip-sso-029): pass or warn, never fail
+	// ------------------------------------------------------------------
+
+	public function test_jetpack_sso_never_fails_and_passes_on_a_site_without_the_module(): void {
+		$check = $this->assert_not_flagged( $this->preflight(), 'jetpack_sso' );
+
+		$this->assertSame( 'pass', $check['status'] );
 	}
 
 	// ------------------------------------------------------------------
