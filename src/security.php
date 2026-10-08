@@ -2484,17 +2484,13 @@ function emit_soap_response( $status, $body ) {
  * @param string $request_xml The (already signature-validated) LogoutRequest XML.
  */
 function end_sessions_named_in_request( $request_xml ) {
-	try {
-		$name_id = (string) \OneLogin\Saml2\LogoutRequest::getNameId( $request_xml );
-	} catch ( \Throwable $e ) {
-		$name_id = '';
-	}
+	[ $name_id, $format ] = logout_request_name_id( $request_xml );
 
 	if ( '' === $name_id ) {
 		return;
 	}
 
-	$user = find_user_by_name_id( $name_id );
+	$user = find_user_by_name_id( $name_id, $format );
 
 	if ( $user && $user->ID ) {
 		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
@@ -2619,19 +2615,23 @@ function soap_fault_response( $code, $message ) {
 function end_sessions_named_in( $auth ) {
 	$xml     = $auth->getLastRequestXML();
 	$name_id = '';
+	$format  = '';
 
 	if ( $xml ) {
-		try {
-			$name_id = (string) \OneLogin\Saml2\LogoutRequest::getNameId( $xml, $auth->getSettings()->getSPkey() );
-		} catch ( \Throwable $e ) {
-			$name_id = '';
-		}
+		[ $name_id, $format ] = logout_request_name_id( $xml, $auth->getSettings()->getSPkey() );
 	}
 
-	$user = ( '' !== $name_id ) ? find_user_by_name_id( $name_id ) : false;
+	$user = ( '' !== $name_id ) ? find_user_by_name_id( $name_id, $format ) : false;
 	$current = current_saml_session();
 
-	if ( ! $user && $current && '' !== $name_id && ( $current['vip_saml_name_id'] ?? '' ) === $name_id ) {
+	// This browser's own record of its NameID. Its Format must agree when the
+	// request names one, like the index lookup: a value is only an identity
+	// together with its Format.
+	if (
+		! $user && $current && '' !== $name_id
+		&& ( $current['vip_saml_name_id'] ?? '' ) === $name_id
+		&& ( '' === $format || ( $current['vip_saml_name_id_format'] ?? '' ) === $format )
+	) {
 		$user = wp_get_current_user();
 	}
 
@@ -2763,19 +2763,23 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
  * back-channel LogoutRequest for an unknown identity ends no session
  * rather than guessing.
  *
- * The Format used for the index lookup is upstream's default
- * (`urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`) plus whatever
- * `VIP_SAML_NAMEID_FORMAT` sets, since a request initiated independently of
- * an active php-saml Auth instance (a bare SOAP call) has no per-request
- * Format to read.
+ * A NameID is its value together with its Format (name_id_hash()), so the
+ * lookup is made under the Format the logout message names: one indexed
+ * key per Format, exact hash match only. The same value under another
+ * Format is another identity and finds nobody. When the message names no
+ * Format, logout_name_id_formats() lists what it can mean.
  *
- * @param string $name_id NameID value from an incoming logout message.
+ * @param string      $name_id NameID value from an incoming logout message.
+ * @param string|null $format  The NameID's Format from that message; null or '' when it has none.
  * @return \WP_User|false
  */
-function find_user_by_name_id( $name_id ) {
-	foreach ( name_id_formats_to_try() as $format ) {
+function find_user_by_name_id( $name_id, $format = null ) {
+	$format  = (string) $format;
+	$formats = logout_name_id_formats( $format );
+
+	foreach ( $formats as $try ) {
 		$users = get_users( [
-			'meta_key' => NAME_ID_KEY_PREFIX . name_id_hash( $name_id, $format ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row.
+			'meta_key' => NAME_ID_KEY_PREFIX . name_id_hash( $name_id, $try ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row.
 			'number'   => 1,
 			'blog_id'  => 0, // user meta is global; avoid a per-site restriction on multisite.
 		] );
@@ -2788,11 +2792,19 @@ function find_user_by_name_id( $name_id ) {
 	// Until every earlier sign-in has its indexed key, also try the old
 	// by-value lookup, so no session is missed during the migration window.
 	if ( ! name_id_index_complete() ) {
-		$legacy = find_user_by_name_id_value( $name_id );
+		$legacy = find_user_by_name_id_value( $name_id, $formats );
 
 		if ( $legacy ) {
 			return $legacy;
 		}
+	}
+
+	// An account that signed in before any index existed has no row to find.
+	// Its address or login is the NameID only where the Format says the value
+	// is one (or says nothing); a persistent or other opaque identifier is
+	// never matched against addresses.
+	if ( '' !== $format && ! in_array( $format, array_merge( name_id_formats_to_try(), [ NAME_ID_FORMAT_UNSPECIFIED ] ), true ) ) {
+		return false;
 	}
 
 	return get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
@@ -2802,11 +2814,12 @@ function find_user_by_name_id( $name_id ) {
  * The lookup by NAME_ID_META_KEY's value that the indexed key replaced.
  * Scans every row with that key; used only while the migration runs.
  *
- * @param string $name_id NameID value.
+ * @param string        $name_id NameID value.
+ * @param string[]|null $formats Formats to try; default name_id_formats_to_try().
  * @return \WP_User|false
  */
-function find_user_by_name_id_value( $name_id ) {
-	foreach ( name_id_formats_to_try() as $format ) {
+function find_user_by_name_id_value( $name_id, $formats = null ) {
+	foreach ( ( $formats ?? name_id_formats_to_try() ) as $format ) {
 		$users = get_users( [
 			'meta_key'   => NAME_ID_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
 			'meta_value' => name_id_hash( $name_id, $format ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
@@ -2820,6 +2833,53 @@ function find_user_by_name_id_value( $name_id ) {
 	}
 
 	return false;
+}
+
+/**
+ * The NameID value and Format of a verified LogoutRequest, as php-saml
+ * exposes them (LogoutRequest::getNameIdData()). A message with no NameID, an
+ * encrypted one this caller has no key for, or one php-saml cannot read gives
+ * an empty value. A NameID with no Format attribute gives an empty Format.
+ *
+ * @param string      $request_xml The (already signature-validated) LogoutRequest XML.
+ * @param string|null $sp_key      The SP private key, to read an encrypted NameID.
+ * @return array{0: string, 1: string} [ value, format ].
+ */
+function logout_request_name_id( $request_xml, $sp_key = null ) {
+	try {
+		$data = \OneLogin\Saml2\LogoutRequest::getNameIdData( $request_xml, $sp_key );
+	} catch ( \Throwable $e ) {
+		return [ '', '' ];
+	}
+
+	return [ (string) ( $data['Value'] ?? '' ), (string) ( $data['Format'] ?? '' ) ];
+}
+
+/**
+ * The Format a SAML NameID with no Format attribute is taken to have
+ * (SAML 2.0 core, section 8.3.1).
+ */
+const NAME_ID_FORMAT_UNSPECIFIED = 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified';
+
+/**
+ * The Formats a logout lookup tries. A message that names a Format gets
+ * that one only. A message that names none gets the Formats a sign-in
+ * under this configuration can have recorded: name_id_formats_to_try(), no
+ * Format at all (an assertion without the attribute, or an account bound
+ * with `--format=none`) and the unspecified default. The account is not
+ * known before the lookup, so a Format recorded for an account cannot be
+ * added to the list; a persistent NameID needs its Format on the message
+ * (or VIP_SAML_NAMEID_FORMAT set to it).
+ *
+ * @param string $format The message's NameID Format, '' when it has none.
+ * @return string[] At most three when VIP_SAML_NAMEID_FORMAT is unset or the email Format, four otherwise.
+ */
+function logout_name_id_formats( $format ) {
+	if ( '' !== (string) $format ) {
+		return [ (string) $format ];
+	}
+
+	return array_values( array_unique( array_merge( name_id_formats_to_try(), [ '', NAME_ID_FORMAT_UNSPECIFIED ] ) ) );
 }
 
 /**

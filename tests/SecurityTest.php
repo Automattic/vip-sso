@@ -190,6 +190,59 @@ class SecurityTest extends TestCase {
 		$this->assertSame( [ 'login' => 1 ], $GLOBALS['__wp_sessions'][9]['other'] );
 	}
 
+	private static function logout_request_xml( string $name_id, ?string $format ): string {
+		$attr = null === $format ? '' : ' Format="' . $format . '"';
+		return '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r1" Version="2.0" IssueInstant="2026-01-01T00:00:00Z"><saml:Issuer>idp</saml:Issuer><saml:NameID' . $attr . '>' . $name_id . '</saml:NameID></samlp:LogoutRequest>';
+	}
+
+	public function test_a_redirect_logout_for_a_persistent_name_id_ends_every_session_of_that_account_only(): void {
+		$this->bound_account_with_sessions( 5, 'jane@example.com', 'opaque-p5', self::PERSISTENT_FORMAT );
+		$this->bound_account_with_sessions( 6, 'bob@example.com', 'opaque-p6', self::PERSISTENT_FORMAT );
+		// This browser belongs to someone else.
+		$GLOBALS['__wp_current_user_id'] = 9;
+		$GLOBALS['__wp_session_token']   = 'other';
+		$GLOBALS['__wp_sessions'][9]['other'] = [ 'login' => 1 ];
+		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo', self::logout_request_xml( 'opaque-p5', self::PERSISTENT_FORMAT ) );
+
+		$log = self::audit_log_of( function () use ( $auth ) {
+			end_sessions_named_in( $auth );
+		} );
+
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5], 'all of the named account\'s sessions' );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][6] );
+		$this->assertSame( [ 'login' => 1 ], $GLOBALS['__wp_sessions'][9]['other'] );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"slo_sessions_ended","user_id":5}', $log );
+	}
+
+	public function test_a_redirect_logout_under_another_format_ends_nothing(): void {
+		$this->bound_account_with_sessions( 5, 'jane@example.com', 'opaque-p5', self::PERSISTENT_FORMAT );
+
+		foreach ( [ 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress', 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified', null ] as $format ) {
+			$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo', self::logout_request_xml( 'opaque-p5', $format ) );
+			$log  = self::audit_log_of( function () use ( $auth ) {
+				end_sessions_named_in( $auth );
+			} );
+
+			$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], 'no session ended: ' . var_export( $format, true ) );
+			$this->assertStringNotContainsString( 'slo_sessions_ended', $log );
+		}
+	}
+
+	public function test_a_redirect_logout_does_not_end_the_current_browser_on_a_value_in_another_format(): void {
+		$GLOBALS['__wp_users']['jane@example.com'] = new WP_User( 5, 'jane@example.com' );
+		$GLOBALS['__wp_current_user_id']           = 5;
+		$GLOBALS['__wp_session_token']             = 'tok';
+		$GLOBALS['__wp_sessions'][5]['tok']        = [ 'vip_saml' => true, 'vip_saml_name_id' => 'opaque-p5', 'vip_saml_name_id_format' => self::PERSISTENT_FORMAT ];
+
+		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo', self::logout_request_xml( 'opaque-p5', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ) );
+		end_sessions_named_in( $auth );
+		$this->assertArrayHasKey( 'tok', $GLOBALS['__wp_sessions'][5], 'the session recorded a persistent NameID; an email-format request is another identity' );
+
+		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo', self::logout_request_xml( 'opaque-p5', self::PERSISTENT_FORMAT ) );
+		end_sessions_named_in( $auth );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5], 'the same Format matches the session\'s own record' );
+	}
+
 	/**
 	 * SEC-P2: an SSO session that existed before the kill switch was flipped
 	 * keeps its session flag, but not the platform 2FA exemption. The answer
@@ -492,9 +545,10 @@ class SecurityTest extends TestCase {
 	private const SOAP_SP_KEY  = '-----BEGIN PRIVATE KEY-----ignored-----END PRIVATE KEY-----';
 
 	/** A SOAP-wrapped, embedded-signed LogoutRequest, signed by the given keypair. */
-	private static function signed_soap_logout_request( string $key, string $cert, string $name_id = 'jane@example.com' ): string {
+	private static function signed_soap_logout_request( string $key, string $cert, string $name_id = 'jane@example.com', ?string $format = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ): string {
 		$id     = '_req-' . bin2hex( random_bytes( 8 ) );
-		$xml    = '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="' . $id . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">' . $name_id . '</saml:NameID></samlp:LogoutRequest>';
+		$attr   = null === $format ? '' : ' Format="' . $format . '"';
+		$xml    = '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="' . $id . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:NameID' . $attr . '>' . $name_id . '</saml:NameID></samlp:LogoutRequest>';
 		$signed = \OneLogin\Saml2\Utils::addSign( $xml, $key, $cert );
 		// Via soap_envelope() itself, not string concatenation: addSign()
 		// returns a full document (its own XML declaration prolog), and a
@@ -556,6 +610,87 @@ class SecurityTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['__wp_sessions'][5], 'every session token ended' );
 		$this->assertStringContainsString( 'LogoutResponse', $body );
 		$this->assertStringContainsString( 'Success', $body );
+	}
+
+	private const PERSISTENT_FORMAT = 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent';
+
+	/** An account the sign-in check bound to a NameID, with two live sessions. */
+	private function bound_account_with_sessions( int $id, string $email, string $name_id, string $format ): void {
+		$GLOBALS['__wp_users'][ $email ] = new WP_User( $id, $email );
+		\WPVIP\SSO\Identity\write_binding( $id, name_id_hash( $name_id, $format ), 'first_login' );
+		$GLOBALS['__wp_sessions'][ $id ] = [ 'tok-a' => [ 'vip_saml' => true ], 'tok-b' => [ 'vip_saml' => true ] ];
+	}
+
+	public function test_a_soap_logout_for_a_persistent_name_id_ends_every_session_and_logs_it(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->bound_account_with_sessions( 5, 'jane@example.com', 'opaque-p5', self::PERSISTENT_FORMAT );
+		$this->bound_account_with_sessions( 6, 'bob@example.com', 'opaque-p6', self::PERSISTENT_FORMAT );
+		$envelope = self::signed_soap_logout_request( $idp_key, $idp_cert, 'opaque-p5', self::PERSISTENT_FORMAT );
+
+		$log = self::audit_log_of( function () use ( $envelope, $idp_cert, &$status ) {
+			[ $status ] = process_soap_logout( $this->soap_auth( $idp_cert ), $envelope );
+		} );
+
+		$this->assertSame( 200, $status );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5], 'every session of the named account' );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][6], 'the other persistent account is untouched' );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"slo_sessions_ended","user_id":5}', $log );
+		$this->assertSame( 1, substr_count( $log, '"event":"slo_sessions_ended"' ) );
+	}
+
+	public function test_a_soap_logout_naming_the_value_under_another_format_ends_nothing(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->bound_account_with_sessions( 5, 'jane@example.com', 'opaque-p5', self::PERSISTENT_FORMAT );
+
+		foreach ( [ 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress', 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified', 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient', null ] as $format ) {
+			$envelope = self::signed_soap_logout_request( $idp_key, $idp_cert, 'opaque-p5', $format );
+
+			$log = self::audit_log_of( function () use ( $envelope, $idp_cert, &$status ) {
+				[ $status ] = process_soap_logout( $this->soap_auth( $idp_cert ), $envelope );
+			} );
+
+			$this->assertSame( 200, $status, 'answered as for any unknown identity: ' . var_export( $format, true ) );
+			$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], 'no session ended: ' . var_export( $format, true ) );
+			$this->assertStringNotContainsString( 'slo_sessions_ended"', $log );
+		}
+	}
+
+	public function test_a_soap_logout_for_an_unknown_persistent_name_id_is_answered_and_ends_nothing(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->bound_account_with_sessions( 5, 'jane@example.com', 'opaque-p5', self::PERSISTENT_FORMAT );
+		$envelope = self::signed_soap_logout_request( $idp_key, $idp_cert, 'nobody-knows-me', self::PERSISTENT_FORMAT );
+
+		[ $status, $body ] = process_soap_logout( $this->soap_auth( $idp_cert ), $envelope );
+
+		$this->assertSame( 200, $status );
+		$this->assertStringContainsString( 'Success', $body );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][5] );
+	}
+
+	public function test_a_soap_logout_without_a_format_ends_the_account_bound_without_one_and_the_email_account(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->bound_account_with_sessions( 5, 'jane@example.com', 'opaque-none', '' );
+		$this->bound_account_with_sessions( 6, 'bob@example.com', 'bob@example.com', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' );
+
+		process_soap_logout( $this->soap_auth( $idp_cert ), self::signed_soap_logout_request( $idp_key, $idp_cert, 'opaque-none', null ) );
+		process_soap_logout( $this->soap_auth( $idp_cert ), self::signed_soap_logout_request( $idp_key, $idp_cert, 'bob@example.com', null ) );
+
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5] );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][6] );
+	}
+
+	public function test_a_soap_logout_for_an_email_format_account_behaves_as_before(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->bound_account_with_sessions( 5, 'jane@example.com', 'jane@example.com', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' );
+		// An account that never signed in under the index: found by its address.
+		$GLOBALS['__wp_users']['old@example.com'] = new WP_User( 6, 'old@example.com' );
+		$GLOBALS['__wp_sessions'][6]              = [ 'tok-a' => [ 'vip_saml' => true ] ];
+
+		process_soap_logout( $this->soap_auth( $idp_cert ), self::signed_soap_logout_request( $idp_key, $idp_cert, 'jane@example.com' ) );
+		process_soap_logout( $this->soap_auth( $idp_cert ), self::signed_soap_logout_request( $idp_key, $idp_cert, 'old@example.com' ) );
+
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5] );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][6] );
 	}
 
 	public function test_a_soap_logout_response_is_signed_when_an_sp_keypair_is_configured(): void {
