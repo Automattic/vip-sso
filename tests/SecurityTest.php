@@ -32,6 +32,11 @@ use function WPVIP\SSO\Security\name_id_hash;
 use function WPVIP\SSO\Security\process_soap_logout;
 use function WPVIP\SSO\Security\extract_soap_body_xml;
 use function WPVIP\SSO\Security\soap_envelope;
+use function WPVIP\SSO\Security\is_outgoing_logout_request;
+use function WPVIP\SSO\Security\record_outgoing_logout_request;
+
+use const WPVIP\SSO\Security\REPLAY_MARGIN;
+use const WPVIP\SSO\Security\SOAP_LOGOUT_REPLAY_TTL;
 
 class SecurityTest extends TestCase {
 
@@ -229,6 +234,7 @@ class SecurityTest extends TestCase {
 			public function getSessionIndex() { return 'idx-1'; }
 			public function getSLOurl() { return $this->slo_url; }
 			public function logout( ...$args ) { $this->logout_args = $args; return $this->slo_url . '?SAMLRequest=abc'; }
+			public function getLastRequestID() { return '_out-sent'; }
 			public function getLastRequestXML() { return $this->request_xml; }
 			public function getSettings() { return new class { public function getSPkey() { return null; } }; }
 		};
@@ -1056,12 +1062,15 @@ class SecurityTest extends TestCase {
 			'something else throws'               => [ new \RuntimeException( "parse failure near $sender" ), [], null, '{"event":"slo_rejected","error":"other"}' ],
 		];
 
-		$request = base64_encode( gzdeflate( '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_x" Version="2.0" IssueInstant="2026-09-28T00:00:00Z"/>' ) );
 		$sig_alg = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
-		$signed  = 'SAMLRequest=' . rawurlencode( $request ) . '&SigAlg=' . rawurlencode( $sig_alg );
-		openssl_sign( $signed, $signature, $idp_key, OPENSSL_ALGO_SHA256 );
 
 		foreach ( $cases as $label => [ $throw, $errors, $last, $expected ] ) {
+			// A fresh, uniquely identified request per case: a stale one is
+			// refused before php-saml, and an ID is accepted once.
+			$request = base64_encode( gzdeflate( '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_x-' . md5( $label ) . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"/>' ) );
+			$signed  = 'SAMLRequest=' . rawurlencode( $request ) . '&SigAlg=' . rawurlencode( $sig_alg );
+			openssl_sign( $signed, $signature, $idp_key, OPENSSL_ALGO_SHA256 );
+
 			$auth = new class( $settings, $throw, $errors, $last ) {
 				public function __construct( private $settings, private $throw, private $errors, private $last ) {}
 				public function getSettings() { return $this->settings->getSettings(); }
@@ -1098,6 +1107,334 @@ class SecurityTest extends TestCase {
 			$this->assertStringNotContainsString( 'sender-chosen', $log, "$label: no php-saml text" );
 			$this->assertStringNotContainsString( 'invalid_signature', $log, "$label: the signature was valid" );
 		}
+	}
+
+	// --- Front-channel (HTTP-Redirect) logout: single use, responses bound (PA-vip-sso-028) ---
+
+	private const SLO_SIG_ALG = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
+
+	/** A real Auth, strict like production, trusting $idp_cert as the IdP. */
+	private function front_channel_auth( string $idp_cert ): \OneLogin\Saml2\Auth {
+		return new \OneLogin\Saml2\Auth( [
+			'strict' => true,
+			'sp'     => [
+				'entityId'                 => 'https://sp.example.com/',
+				'assertionConsumerService' => [ 'url' => 'https://sp.example.com/sso/verify/' ],
+				'singleLogoutService'      => [ 'url' => 'https://sp.example.com/sso/sls' ],
+			],
+			'idp'    => [
+				'entityId'            => 'https://idp.example.com',
+				'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
+				'singleLogoutService' => [ 'url' => 'https://idp.example.com/slo' ],
+				'x509cert'            => $idp_cert,
+			],
+		] );
+	}
+
+	/** An IdP LogoutRequest naming Jane. $issued and $not_on_or_after are offsets from now; null leaves NotOnOrAfter out. */
+	private static function front_channel_request( string $id, int $issued = 0, ?int $not_on_or_after = null ): string {
+		$after = null === $not_on_or_after ? '' : ' NotOnOrAfter="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $not_on_or_after ) . '"';
+
+		return '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="' . $id . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $issued ) . '"' . $after . ' Destination="https://sp.example.com/sso/sls"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">jane@example.com</saml:NameID></samlp:LogoutRequest>';
+	}
+
+	/** A success LogoutResponse from the IdP; a null $in_response_to leaves the attribute out. */
+	private static function front_channel_response( string $id, ?string $in_response_to ): string {
+		$answers = null === $in_response_to ? '' : ' InResponseTo="' . $in_response_to . '"';
+
+		return '<samlp:LogoutResponse xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="' . $id . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"' . $answers . ' Destination="https://sp.example.com/sso/sls"><saml:Issuer>https://idp.example.com</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status></samlp:LogoutResponse>';
+	}
+
+	/**
+	 * Deliver a redirect-binding logout message to action_sls_redirect() with a
+	 * real Auth, signed by $key unless it is null.
+	 *
+	 * @return array{status: ?int, redirect: ?string, log: string}
+	 */
+	private function deliver_front_channel( string $idp_cert, string $type, string $xml, ?string $key ): array {
+		$value = base64_encode( gzdeflate( $xml ) );
+		$query = $type . '=' . rawurlencode( $value ) . '&SigAlg=' . rawurlencode( self::SLO_SIG_ALG );
+		$_GET  = [ $type => $value ];
+
+		if ( null !== $key ) {
+			openssl_sign( $query, $signature, $key, OPENSSL_ALGO_SHA256 );
+			$_GET  += [ 'SigAlg' => self::SLO_SIG_ALG, 'Signature' => base64_encode( $signature ) ];
+			$query .= '&Signature=' . rawurlencode( base64_encode( $signature ) );
+		}
+
+		$server  = $_SERVER;
+		$_SERVER = array_merge( $_SERVER, [ 'HTTP_HOST' => 'sp.example.com', 'HTTPS' => 'on', 'SERVER_PORT' => 443, 'REQUEST_URI' => '/sso/sls?' . $query, 'QUERY_STRING' => $query ] );
+		$outcome = [ 'status' => null, 'redirect' => null ];
+		$auth    = $this->front_channel_auth( $idp_cert );
+
+		try {
+			$outcome['log'] = self::audit_log_of( function () use ( $auth, &$outcome ) {
+				try {
+					action_sls_redirect( $auth );
+				} catch ( RuntimeException $e ) {
+					if ( 0 === strpos( $e->getMessage(), 'redirect:' ) ) {
+						$outcome['redirect'] = substr( $e->getMessage(), 9 );
+					} else {
+						$outcome['status'] = $e->getCode();
+					}
+				}
+			} );
+		} finally {
+			$_GET    = [];
+			$_SERVER = $server;
+		}
+
+		return $outcome;
+	}
+
+	/** The audit lines in $log, decoded. */
+	private static function front_channel_events( string $log ): array {
+		preg_match_all( '/vip-sso audit (\{.*\})/', $log, $m );
+
+		return array_map( static fn( $line ) => json_decode( $line, true ), $m[1] );
+	}
+
+	/** Jane with two sessions, on a browser that belongs to nobody. */
+	private function seed_jane(): void {
+		$GLOBALS['__wp_users']['jane@example.com'] = new WP_User( 5, 'jane@example.com' );
+		$GLOBALS['__wp_sessions'][5]               = [ 'tok-a' => [ 'vip_saml' => true ], 'tok-b' => [ 'login' => 1 ] ];
+	}
+
+	private static function option_rows( int $blog = 1 ): array {
+		return $GLOBALS['__wp_option_rows'][ $blog ] ?? [];
+	}
+
+	/** Expected Output 1: a genuine redirect LogoutRequest ends the sessions once; the same URL again is refused. */
+	public function test_a_signed_redirect_logout_request_is_accepted_once(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$xml                    = self::front_channel_request( '_front-once', 0, 300 );
+		$this->seed_jane();
+
+		$first = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $idp_key );
+		$this->assertNull( $first['status'], $first['log'] );
+		$this->assertStringStartsWith( 'https://idp.example.com/slo?SAMLResponse=', (string) $first['redirect'], 'answered as today' );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5], 'the first delivery ended every session' );
+
+		$this->seed_jane();
+		$second = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $idp_key );
+
+		$this->assertSame( 400, $second['status'] );
+		$this->assertNull( $second['redirect'] );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], 'the replay ended nothing' );
+		$this->assertSame(
+			[ [ 'event' => 'slo_request_rejected', 'reason' => 'replayed', 'request' => substr( md5( '_front-once' ), 0, 12 ) ] ],
+			self::front_channel_events( $second['log'] )
+		);
+	}
+
+	/** Expected Output 2: no NotOnOrAfter is remembered for a day, and bounded by IssueInstant like SOAP. */
+	public function test_a_redirect_request_without_not_on_or_after_is_remembered_for_a_day_and_bounded_by_issue_instant(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_jane();
+
+		$xml = self::front_channel_request( '_front-unbounded' );
+		$this->assertNull( $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $idp_key )['status'] );
+		$this->assertEqualsWithDelta( time() + SOAP_LOGOUT_REPLAY_TTL, (int) self::option_rows()[ '_transient_timeout_vip_sso_slo_seen_' . md5( '_front-unbounded' ) ]['value'], 2 );
+
+		$this->seed_jane();
+		$again = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $idp_key );
+		$this->assertSame( 400, $again['status'] );
+		$this->assertSame( 'replayed', self::front_channel_events( $again['log'] )[0]['reason'] );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][5] );
+
+		// The bound is the SOAP one, and a refusal writes no row.
+		$max_age = SOAP_LOGOUT_REPLAY_TTL - \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT - REPLAY_MARGIN;
+		$cases   = [
+			'stale'             => [ self::front_channel_request( '_front-old', -( $max_age + 5 ) ), 'stale' ],
+			'issued_in_future'  => [ self::front_channel_request( '_front-ahead', 600 ), 'issued_in_future' ],
+			'bad_issue_instant' => [ preg_replace( '/ IssueInstant="[^"]*"/', ' IssueInstant="yesterday"', self::front_channel_request( '_front-garbled' ) ), 'bad_issue_instant' ],
+		];
+
+		foreach ( $cases as $label => [ $refused_xml, $reason ] ) {
+			$rows_before = self::option_rows();
+			$refused     = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $refused_xml, $idp_key );
+
+			$this->assertSame( 400, $refused['status'], $label );
+			$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => $reason ] ], self::front_channel_events( $refused['log'] ), $label );
+			$this->assertSame( $rows_before, self::option_rows(), "$label: no replay record written" );
+			$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], "$label: nothing ended" );
+		}
+
+		// A message dated just inside the bound is still accepted.
+		$inside = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_front-inside', -( $max_age - 30 ) ), $idp_key );
+		$this->assertNull( $inside['status'], $inside['log'] );
+	}
+
+	/** Expected Output 3. */
+	public function test_two_different_redirect_requests_for_the_same_user_are_both_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		foreach ( [ '_front-a', '_front-b' ] as $id ) {
+			$this->seed_jane();
+			$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( $id, 0, 300 ), $idp_key );
+
+			$this->assertNull( $result['status'], $id . ': ' . $result['log'] );
+			$this->assertSame( [], $GLOBALS['__wp_sessions'][5], $id );
+		}
+	}
+
+	/** Expected Output 4: a refusal writes no replay record, so the genuine message with that ID still works. */
+	public function test_a_refused_redirect_request_writes_no_replay_record(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		[ $other_key ]          = self::test_keypair();
+		$xml                    = self::front_channel_request( '_front-refused', 0, 300 );
+		$this->seed_jane();
+
+		$unsigned = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, null );
+		$wrong    = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $other_key );
+
+		$this->assertSame( 400, $unsigned['status'] );
+		$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => 'unsigned' ] ], self::front_channel_events( $unsigned['log'] ) );
+		$this->assertSame( 400, $wrong['status'] );
+		$this->assertSame( [ [ 'event' => 'slo_rejected', 'reason' => 'invalid_signature' ] ], self::front_channel_events( $wrong['log'] ) );
+		$this->assertSame( [], self::option_rows(), 'no replay record' );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][5] );
+
+		$genuine = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $idp_key );
+		$this->assertNull( $genuine['status'], $genuine['log'] );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5] );
+	}
+
+	/** Expected Output 5, 6: the response to a logout this site sent works once; anything else destroys no session. */
+	public function test_a_logout_response_must_answer_a_request_this_site_sent_and_works_once(): void {
+		[ $idp_key, $idp_cert ]     = self::test_keypair();
+		$sender                     = $this->front_channel_auth( $idp_cert );
+		$GLOBALS['__saml_instance'] = $sender;
+		$session                    = [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress', 'vip_saml_session_index' => 'idx-1' ];
+
+		$url = idp_logout_url( $session );
+		$this->assertStringStartsWith( 'https://idp.example.com/slo?SAMLRequest=', (string) $url );
+
+		$sent = (string) $sender->getLastRequestID();
+		$this->assertNotSame( '', $sent );
+		$this->assertArrayHasKey( '_transient_vip_sso_slo_out_' . md5( $sent ), self::option_rows(), 'the request is remembered' );
+		$this->assertEqualsWithDelta( time() + 3600, (int) self::option_rows()[ '_transient_timeout_vip_sso_slo_out_' . md5( $sent ) ]['value'], 2, 'for an hour' );
+
+		// This browser is signed in, so a response accepted by mistake is visible.
+		$signed_in = function () {
+			$GLOBALS['__wp_current_user_id'] = 5;
+			$GLOBALS['__wp_session_token']   = 'tok';
+			$GLOBALS['__wp_sessions'][5]     = [ 'tok' => [ 'login' => 1 ] ];
+			unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
+		};
+		$refused   = function ( array $result, string $reason, string $label ) {
+			$events = self::front_channel_events( $result['log'] );
+
+			$this->assertSame( 400, $result['status'], $label );
+			$this->assertNull( $result['redirect'], $label );
+			$this->assertSame( [ 'slo_response_rejected', $reason ], [ $events[0]['event'], $events[0]['reason'] ], $label );
+			$this->assertSame( [ 'tok' => [ 'login' => 1 ] ], $GLOBALS['__wp_sessions'][5], "$label: no session destroyed" );
+			$this->assertArrayNotHasKey( '__wp_cookie_cleared', $GLOBALS, "$label: cookie kept" );
+			$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS, "$label: session kept" );
+		};
+		$signed_in();
+
+		// No InResponseTo, then one this site never issued: refused, and no row is written for either.
+		$rows = self::option_rows();
+		$refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-none', null ), $idp_key ), 'no_in_response_to', 'no InResponseTo' );
+		$refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-foreign', '_never-sent' ), $idp_key ), 'unknown_request', 'unknown request' );
+		$this->assertSame( $rows, self::option_rows(), 'refused responses write no record' );
+
+		// Unsigned responses are still refused first.
+		$this->assertSame( 400, $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-unsigned', $sent ), null )['status'] );
+		$this->assertSame( $rows, self::option_rows() );
+
+		// The genuine response lands on the home page and ends this browser's session.
+		$genuine = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-1', $sent ), $idp_key );
+		$this->assertNull( $genuine['status'], $genuine['log'] );
+		$this->assertSame( home_url( '/' ), $genuine['redirect'] );
+		$this->assertTrue( $GLOBALS['__wp_current_session_destroyed'] ?? false, 'as today, this browser\'s session ends' );
+		$this->assertTrue( $GLOBALS['__wp_cookie_cleared'] ?? false );
+
+		// The same URL again, and a different response to the same request: refused.
+		$signed_in();
+		$refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-1', $sent ), $idp_key ), 'replayed', 'same response again' );
+		$signed_in();
+		$refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-2', $sent ), $idp_key ), 'replayed', 'another response to the same request' );
+		unset( $GLOBALS['__wp_current_session_destroyed'] );
+	}
+
+	public function test_a_logout_response_after_the_request_expired_is_refused(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		$this->assertTrue( record_outgoing_logout_request( '_out-old' ) );
+		$this->assertTrue( is_outgoing_logout_request( '_out-old' ) );
+		$GLOBALS['__wp_option_rows'][1][ '_transient_vip_sso_slo_out_' . md5( '_out-old' ) ]['value'] = (string) ( time() - 1 );
+
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['__wp_sessions'][5]     = [ 'tok' => [ 'login' => 1 ] ];
+		$result                          = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-late', '_out-old' ), $idp_key );
+
+		$this->assertFalse( is_outgoing_logout_request( '_out-old' ) );
+		$this->assertSame( 400, $result['status'] );
+		$this->assertSame( 'unknown_request', self::front_channel_events( $result['log'] )[0]['reason'] );
+		$this->assertSame( [ 'tok' => [ 'login' => 1 ] ], $GLOBALS['__wp_sessions'][5] );
+		$this->assertFalse( record_outgoing_logout_request( '' ), 'nothing to remember without an ID' );
+		$this->assertFalse( is_outgoing_logout_request( '' ) );
+	}
+
+	/** Expected Output 7: every record is on the main site, wherever the message lands. */
+	public function test_redirect_logout_records_live_on_the_main_site(): void {
+		[ $idp_key, $idp_cert ]       = self::test_keypair();
+		$GLOBALS['__wp_is_multisite'] = true;
+
+		try {
+			$GLOBALS['__wp_current_blog'] = 2;
+			$this->seed_jane();
+			$this->assertNull( $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_front-net', 0, 300 ), $idp_key )['status'] );
+			$this->assertSame( 2, get_current_blog_id(), 'switched back' );
+			$this->assertCount( 2, self::option_rows( 1 ) );
+			$this->assertSame( [], self::option_rows( 2 ) );
+
+			// A different site of the network sees the same record.
+			$GLOBALS['__wp_current_blog'] = 3;
+			$this->seed_jane();
+			$replay = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_front-net', 0, 300 ), $idp_key );
+			$this->assertSame( 400, $replay['status'] );
+			$this->assertSame( 'replayed', self::front_channel_events( $replay['log'] )[0]['reason'] );
+
+			// A logout sent from one site is answered on another.
+			$GLOBALS['__wp_current_blog'] = 2;
+			$GLOBALS['__saml_instance']   = $this->front_channel_auth( $idp_cert );
+			idp_logout_url( [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => '', 'vip_saml_session_index' => '' ] );
+			$sent = $GLOBALS['__saml_instance']->getLastRequestID();
+			$this->assertSame( [], self::option_rows( 2 ) );
+			$this->assertArrayHasKey( '_transient_vip_sso_slo_out_' . md5( $sent ), self::option_rows( 1 ) );
+
+			$GLOBALS['__wp_current_blog'] = 3;
+			$answer                       = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-net', $sent ), $idp_key );
+			$this->assertNull( $answer['status'], $answer['log'] );
+			$this->assertSame( [], self::option_rows( 3 ) );
+		} finally {
+			$GLOBALS['__wp_is_multisite'] = false;
+			$GLOBALS['__wp_current_blog'] = 1;
+			$GLOBALS['__wp_blog_stack']   = [];
+		}
+	}
+
+	/**
+	 * php-saml sets getLastMessageId() only after the delete-session callback
+	 * has run, and reads the message as WordPress left it. The claim therefore
+	 * runs on the verified message before processSLO(), and unslashes nothing.
+	 */
+	public function test_the_redirect_claim_runs_after_the_signature_and_before_processslo_and_does_not_unslash(): void {
+		$code   = (string) file_get_contents( dirname( __DIR__ ) . '/src/security.php' );
+		$start  = strpos( $code, 'function action_sls_redirect(' );
+		$body   = substr( $code, $start, strpos( $code, "\n}\n", $start ) - $start );
+		$claim  = strpos( $code, 'function claim_redirect_logout_message(' );
+		$helper = substr( $code, $claim, strpos( $code, "\n}\n", $claim ) - $claim );
+
+		$this->assertLessThan( strpos( $body, 'claim_redirect_logout_message(' ), strpos( $body, 'validateBinarySign(' ) );
+		$this->assertLessThan( strpos( $body, '->processSLO(' ), strpos( $body, 'claim_redirect_logout_message(' ) );
+		$this->assertStringNotContainsString( '->getLastMessageId(', $code );
+		$this->assertStringNotContainsString( 'wp_unslash', $body . $helper );
+		$this->assertStringContainsString( '$_GET[ $type ]', $helper );
 	}
 
 	/**
