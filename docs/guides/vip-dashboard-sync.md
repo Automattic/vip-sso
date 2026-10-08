@@ -20,7 +20,7 @@ The VIP Dashboard is not an identity provider, and users do not sign in to WordP
 - VIP roles are matched to WordPress accounts by email address.
 - Without `VIP_SAML_DASHBOARD_APP_ID`, only organization roles are read. Application roles for every application are ignored.
 - If the organization has more than one active identity provider, `VIP_SAML_DASHBOARD_IDP_ID` must choose one, or the sync fails.
-- Turning off the sync stops the hourly refresh but does not remove the stored snapshot. The site keeps using the last snapshot until it is deleted.
+- Turning off the sync stops the hourly refresh but does not remove the stored snapshot. The site keeps using the last snapshot until it is deleted, including its identity provider settings and forced SSO. The snapshot is kept on purpose: an expired token would otherwise remove the identity provider's certificate from a site where SSO is forced. Read more in [Name the snapshot as the source](#name-the-snapshot-as-the-source).
 - The organization's identity provider must sign assertions. VIP SSO requires a signed assertion on every site, so if the identity provider signs only the response, every sign-in through VIP Dashboard sync is refused.
 
 ## How the sync behaves
@@ -118,6 +118,14 @@ In both modes, a user with no VIP role is left to the other role sources: the gr
 ![The VIP Dashboard row lists the identity provider, whether the organization enforces SSO, members indexed, last sync, and next sync.](images/vip-dashboard-sync-1-dashboard-row.png)
 
 *Example screenshot of the VIP Dashboard row after a successful sync.*
+
+## Name the snapshot as the source
+
+A value that comes from the stored snapshot is not set in code or in an environment variable, so the settings screen names the snapshot instead of a setting:
+
+- **Environment overrides**: The row for each snapshot value reads, for example, `VIP_SAML_IDP_CERT (VIP Dashboard snapshot)`.
+- **SSO IdP Metadata**: While the snapshot supplies the identity provider, the field says it is managed via the VIP Dashboard. Metadata pasted there is ignored, although the field stays editable.
+- **Sync is off**: Each of these also says that the sync is off and the snapshot is no longer refreshed. Run `wp vip-sso preflight`: its `config_sources` check warns and lists the settings in `detail.dashboard_snapshot`. Read more in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight).
 
 ## Disable VIP Dashboard sync
 

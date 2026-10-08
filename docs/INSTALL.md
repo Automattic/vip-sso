@@ -76,6 +76,8 @@ vip cli @<app>.<env> -- wp rewrite flush
 
 Hand off to [Configure the identity provider](guides/configure-identity-provider.md). The person configuring needs administrator access to wp-admin (or network admin on multisite) and the cooperation of whoever runs the identity provider (Okta, Entra ID, AD FS, etc.).
 
+If the site runs Jetpack with its **Log in with WordPress.com** module, a WordPress.com account can sign in without the identity provider, and by default Jetpack matches it to a user by email address. For a site that uses SSO, turn email matching off (`add_filter( 'jetpack_sso_match_by_email', '__return_false' );`), and either turn the module off or return `true` from the `vip_sso_refuse_jetpack_sso` filter to refuse that sign-in. VIP SSO refuses it already while SSO is forced. `wp vip-sso preflight` reports this in its `jetpack_sso` check.
+
 ## Local development
 
 Use `vip dev-env`. For a test IdP, run a SimpleSAMLphp or Keycloak container next to the dev environment and configure it through the settings screen like a customer would. Upstream also ships `wp simple-saml` WP-CLI commands for parsing test SAML responses.

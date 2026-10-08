@@ -45,7 +45,7 @@ While SSO is forced:
 - **The WordPress login form** is not shown. Visits to the login screen redirect to the identity provider.
 - **Application passwords** are unavailable. The **Application Passwords** section is removed from user profiles, and requests that authenticate with an existing application password, including WordPress REST API requests with Basic authentication, are refused. Existing application passwords are kept and work again when SSO is no longer forced.
 - **XML-RPC** is turned off.
-- **Sign-in with WordPress.com through Jetpack** is refused, so a user with a linked WordPress.com account cannot sign in without the identity provider. The refusal is recorded in the [audit log](audit-log.md) as `jetpack_sso_refused`.
+- **Sign-in with WordPress.com through Jetpack** is refused, so a user with a linked WordPress.com account cannot sign in without the identity provider. The refusal is recorded in the [audit log](audit-log.md) as `jetpack_sso_refused`. A site that is not forced can refuse it too. Read more in [Refuse Jetpack's WordPress.com sign-in without forcing SSO](#refuse-jetpacks-wordpresscom-sign-in-without-forcing-sso).
 
 These methods reopen automatically when the [kill switch](kill-switch.md) is on or SSO is no longer forced.
 
@@ -94,6 +94,25 @@ Parameters:
 
 > **Caution**
 > Returning `true` reopens application passwords and XML-RPC for every user on the site. An application password keeps working after the user's identity provider account is disabled, and neither method is covered by the identity provider's multi-factor authentication (MFA). Revoke application passwords when users leave the organization.
+
+## Refuse Jetpack's WordPress.com sign-in without forcing SSO
+
+On a site that is not forced, Jetpack's **Log in with WordPress.com** module lets a user sign in with a linked WordPress.com account, without the identity provider. By default Jetpack also links a WordPress.com account to the user who has the same email address. Turn that off with the `jetpack_sso_match_by_email` filter or the `WPCC_MATCH_BY_EMAIL` constant, as the `jetpack_sso` check in `wp vip-sso preflight` recommends. To refuse the sign-in altogether, return `true` from the `vip_sso_refuse_jetpack_sso` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/). The refusal is recorded in the [audit log](audit-log.md) as `jetpack_sso_refused`. The filter does nothing while the [kill switch](kill-switch.md) is on.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+add_filter( 'vip_sso_refuse_jetpack_sso', '__return_true' );
+```
+
+Parameters:
+
+- `$refuse` (bool): Whether to refuse Jetpack's WordPress.com sign-in while SSO is not forced. Default `false`.
+
+While SSO is forced, the sign-in is refused without this filter, unless `vip_sso_allow_alt_auth_when_forced` returns `true`, which reopens it with application passwords and XML-RPC. This filter refuses it in that case too.
 
 ## Disable forced SSO
 

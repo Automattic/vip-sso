@@ -32,6 +32,8 @@ use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
 use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
 use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
 use function WPVIP\SSO\Dashboard\status as dashboard_status;
+use function WPVIP\SSO\Dashboard\supplies as snapshot_supplies;
+use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
@@ -65,6 +67,7 @@ const CHECK_IDS = [
 	'crypto_posture',
 	'role_map',
 	'force_sso',
+	'jetpack_sso',
 	'vip_support',
 	'two_factor',
 	'dashboard_sync',
@@ -151,6 +154,7 @@ function run( array $args = [] ) {
 	$checks[] = guarded( 'crypto_posture', fn() => check_crypto_posture( $built['settings'], $config ) );
 	$checks[] = guarded( 'role_map', fn() => check_role_map() );
 	$checks[] = guarded( 'force_sso', fn() => check_force_sso() );
+	$checks[] = guarded( 'jetpack_sso', fn() => check_jetpack_sso() );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
 	$checks[] = guarded( 'dashboard_sync', fn() => check_dashboard_sync() );
@@ -756,8 +760,9 @@ function missing_idp_settings() {
 
 /**
  * config_sources: where each pinned setting comes from (names only, never
- * values), a VIP_SSO_CONFIG that config_value() silently ignores, and legacy
- * VIP_SAML_* server environment variables on a VIP environment.
+ * values), a VIP_SSO_CONFIG that config_value() silently ignores, legacy
+ * VIP_SAML_* server environment variables on a VIP environment, and a stored
+ * VIP Dashboard snapshot that still supplies settings while the sync is off.
  *
  * @return array
  */
@@ -771,10 +776,16 @@ function check_config_sources() {
 		$fails[] = 'VIP_SSO_CONFIG is defined but is not an array; every setting in it is ignored.';
 	}
 
+	$snapshot = [];
+
 	foreach ( array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( config_key_map() ) ) as $name ) {
 		$source = env_source( $name );
 
 		if ( null === $source ) {
+			if ( snapshot_supplies( $name ) ) {
+				$snapshot[] = $name;
+			}
+
 			continue;
 		}
 
@@ -792,10 +803,25 @@ function check_config_sources() {
 		);
 	}
 
+	// A stored snapshot keeps supplying the IdP trust root and the force
+	// setting after the sync is switched off (it is kept on purpose, so an
+	// expired token cannot lock a forced site out), and nothing on the
+	// settings screen says so.
+	if ( $snapshot && ! dashboard_sync_enabled() ) {
+		$warns[] = sprintf(
+			'VIP Dashboard sync is off, but the stored VIP Dashboard snapshot still supplies %s, and it is no longer refreshed. Turn the sync back on, or set these in code or environment variables and then delete the snapshot.',
+			implode( ', ', $snapshot )
+		);
+	}
+
 	$detail = [ 'sources' => $sources ?: new \stdClass() ];
 
 	if ( $legacy ) {
 		$detail['legacy_env'] = $legacy;
+	}
+
+	if ( $snapshot ) {
+		$detail['dashboard_snapshot'] = $snapshot;
 	}
 
 	$pass = $sources
@@ -1816,6 +1842,78 @@ function force_source() {
 	}
 
 	return 'settings screen';
+}
+
+/**
+ * jetpack_sso: Jetpack's "Log in with WordPress.com" signs a user in without
+ * the IdP. VIP SSO refuses it while SSO is forced. Otherwise, when the
+ * module is active and Jetpack matches WordPress.com accounts to local users
+ * by email address, a WordPress.com account with a local user's email
+ * address signs in as that user. Report only: pass or warn.
+ *
+ * @return array
+ */
+function check_jetpack_sso() {
+	$active = jetpack_sso_module_active();
+	$detail = [ 'module_active' => $active ];
+
+	if ( ! $active ) {
+		return check( 'jetpack_sso', 'pass', 'Jetpack Log in with WordPress.com is not active.', $detail );
+	}
+
+	$match   = jetpack_sso_match_by_email();
+	$refused = jetpack_sso_refused();
+
+	$detail['match_by_email'] = $match;
+	$detail['refused']        = $refused;
+
+	if ( $refused ) {
+		return check( 'jetpack_sso', 'pass', 'Jetpack Log in with WordPress.com is active, and VIP SSO refuses it on this site.', $detail );
+	}
+
+	if ( ! $match ) {
+		return check( 'jetpack_sso', 'pass', 'Jetpack Log in with WordPress.com is active, but does not match WordPress.com accounts to users by email address.', $detail );
+	}
+
+	return check(
+		'jetpack_sso',
+		'warn',
+		'Jetpack Log in with WordPress.com is active and matches WordPress.com accounts to users by email address, and SSO is not forced. A WordPress.com account with a user\'s email address can sign in as that user without the identity provider. Turn off email matching (define WPCC_MATCH_BY_EMAIL as false, or return false from the jetpack_sso_match_by_email filter), turn off the module, force SSO, or return true from the vip_sso_refuse_jetpack_sso filter.',
+		$detail
+	);
+}
+
+/**
+ * Whether Jetpack is loaded and its Log in with WordPress.com (sso) module
+ * is active. False, with no error, when Jetpack is absent.
+ *
+ * @return bool
+ */
+function jetpack_sso_module_active() {
+	return class_exists( 'Jetpack', false )
+		&& is_callable( [ 'Jetpack', 'is_module_active' ] )
+		&& (bool) \Jetpack::is_module_active( 'sso' );
+}
+
+/**
+ * Whether Jetpack links a WordPress.com account to the user with the same
+ * email address. Jetpack's own answer when its helper is loaded; otherwise
+ * the same rule: the WPCC_MATCH_BY_EMAIL constant, else the
+ * jetpack_sso_match_by_email option (on by default), then the
+ * jetpack_sso_match_by_email filter.
+ *
+ * @return bool
+ */
+function jetpack_sso_match_by_email() {
+	$helpers = 'Automattic\\Jetpack\\Connection\\SSO\\Helpers';
+
+	if ( class_exists( $helpers ) && is_callable( [ $helpers, 'match_by_email' ] ) ) {
+		return (bool) $helpers::match_by_email();
+	}
+
+	$match = defined( 'WPCC_MATCH_BY_EMAIL' ) ? constant( 'WPCC_MATCH_BY_EMAIL' ) : get_option( 'jetpack_sso_match_by_email', true );
+
+	return (bool) apply_filters( 'jetpack_sso_match_by_email', (bool) $match );
 }
 
 /**
