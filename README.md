@@ -48,7 +48,8 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 - Structured audit logging (logins, JIT provisioning) into VIP logs
 - Network-mode default on multisite (one IdP, one settings screen)
 - Optional VIP Dashboard config source: follow the organization's own SAML identity provider and VIP org/app role assignments instead of configuring the same IdP twice ([docs/guides/vip-dashboard-sync.md](docs/guides/vip-dashboard-sync.md))
-- `wp vip-sso status`, `preflight`, `sync`, and `index-name-ids` diagnostics, secret-free; `wp vip-sso preflight` grades SSO readiness check by check and exits 1 on a failure, so a deploy pipeline can gate on it
+- Account binding: each account is tied to the SHA-256 of the NameID of its first SSO sign-in, and a different NameID is refused. `VIP_SAML_IDENTITY_BINDING` is `strict` by default: an existing administrator-level account must be bound by an operator (`wp vip-sso bind`) before it can sign in with SSO ([docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md#bind-accounts-to-the-identity-provider))
+- `wp vip-sso status`, `preflight`, `sync`, and `index-name-ids` diagnostics, plus `bind`, `unbind`, and `bindings` for account binding, secret-free; `wp vip-sso preflight` grades SSO readiness check by check and exits 1 on a failure, so a deploy pipeline can gate on it
 - `vip-sso/status` and `vip-sso/preflight` read-only abilities (WordPress 6.9+)
 - Hardened defaults: php-saml strict mode always on, debug always off, signed assertions required on every site, signed requests when SP certs exist
 

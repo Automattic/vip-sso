@@ -86,6 +86,25 @@ Add the new certificate by following the steps to [rotate the identity provider 
 
 If the error reads `No Signature found. SAML Response rejected`, the identity provider sends unsigned responses. Ask the identity provider administrator to sign the assertion. A response signed only at the response level is also refused; see [Signature policy options](certificates.md#signature-policy-options).
 
+## A sign-in is refused as not matched to an account
+
+A person sees `This sign-in could not be matched to an account.` with HTTP status 400. The message is the same for every cause, on purpose, so it tells a stranger nothing about the account. On a site with assertion encryption on, the message is "The sign-in response could not be accepted." instead. The reason is only in the audit log.
+
+1. Search the environment's [Runtime Logs](https://docs.wpvip.com/logs/runtime-logs/) for `identity_refused`. The line carries `reason`, an optional `detail`, the `mode`, and the `user_id` of the account the sign-in matched. It never carries the email address or the NameID.
+2. Find the account: `vip @example-app.production -- wp user get <user_id> --fields=ID,roles`.
+3. Use the row for the `reason`:
+
+| `reason` | Fix |
+|---|---|
+| `unbound_privileged` | The account is administrator-level and no operator has bound it. Run `wp vip-sso bind <user_id> --next-sign-in` and have the person sign in at once, or `wp vip-sso bind <user_id> --name-id=<value>` with the exact NameID. With `detail` `approval_expired`, an earlier approval ran out: run the command again. |
+| `identity_mismatch` | The account is bound to a different NameID. Decide whether the person is the account's owner. If the identity provider changed (a new application, or a new NameID format), run `wp vip-sso bind <user_id> --replace --next-sign-in`. If the binding belongs to someone else, run `wp vip-sso unbind <user_id> --yes` and end that account's sessions with `wp user session destroy`. |
+| `identity_unbindable` | The sign-in has no NameID, or an administrator-level account signed in with a transient NameID. Ask the identity provider administrator to send a persistent or email address NameID, and set `VIP_SAML_NAMEID_FORMAT` to match. |
+| `email_mismatch` | The email address differs from the account's address. Read more in [Troubleshoot SSO sign-in](troubleshoot-sign-in.md#this-sign-in-could-not-be-matched-to-an-account). |
+
+Read more about every reason in [Identity refusal reasons](audit-log.md#identity-refusal-reasons). A person refused within seconds of a `bind` can try again after a minute: on a site with database replicas, a read right after the write can briefly still see the old state.
+
+To let administrators through while you work, set `WPVIP_SSO_IDENTITY_BINDING` to `first-login` (administrators bind at their first sign-in) or `off` in the VIP Dashboard. That needs no deployment, and the setting leaves `identity_binding_relaxed` audit lines. Remove it afterwards. Nobody who can reach WP-CLI is locked out by binding, because `bind` does not use the WordPress sign-in.
+
 ## Replayed sign-in responses
 
 A user sees `This sign-in response has already been used. Start the login again.` with an HTTP 403 status, and the log shows an `assertion_replayed` audit line.
@@ -122,6 +141,10 @@ A **Role mapping** row with an empty **IdP group** is skipped without a message.
 | `Error: Could not parse the authentication response, ...` with a destination or audience error | The identity provider's application uses a different ACS URL or SP entity ID than the site. | Compare the identity provider's settings with `acs_url` and `sp_entity_id` from `wp vip-sso status`, or reload the SP metadata into the identity provider. |
 | `Invalid SSO settings. Contact your administrator.` | SSO is not configured, or the configuration is not valid. | Run `wp vip-sso status`. |
 | `Single sign-on is turned off on this site.` | The [kill switch](kill-switch.md) is on. Every `/sso/` path answers with status 503 and writes a `kill_switch_blocked` audit line. | Sign in with a password, or turn off the kill switch. |
+| `wp vip-sso preflight` warns in `identity_binding` | Administrator-level accounts are not bound, binding is `off`, or the service provider requests a transient NameID. | Read the message. Bind the listed accounts with `wp vip-sso bind`. Read more in [Roll out VIP SSO](roll-out.md#bind-existing-administrators-before-enabling-sso). |
+| `wp vip-sso bind` says the account is already bound | A binding exists, and `bind` does not change one without `--replace`. | Run it again with `--replace` if you mean to move the binding. |
+| Everyone is refused as `identity_mismatch` after the identity provider changed | The identity provider sends different NameIDs, or a different NameID format, than before. Bindings compare the format and the value exactly. | Follow [Change the identity provider](configure-identity-provider.md#change-the-identity-provider): rebind the administrators, and unbind everyone else. As a short-term bridge, set `WPVIP_SSO_IDENTITY_BINDING` to `off`. |
+| A user who signed in with an earlier version of VIP SSO is refused as `identity_mismatch` | VIP SSO 0.6.0 and earlier replaced the stored identity at every sign-in, so the binding is whoever signed in last. | `wp vip-sso bindings --status=legacy` lists those accounts. Rebind the ones you doubt. |
 | `<host> is not a whitelisted cross-network SSO site.` | A multisite sign-in started on a host that is not in the delegation allowlist. | Add the host. Read more in [VIP SSO on multisite](multisite.md#allow-sign-ins-on-network-sites). |
 | `Could not create a new user.`, or a message that a username or email address is already used | The username or email address of a new SSO user belongs to an existing account. This often happens when a user's email address changed in the identity provider. | Update the existing account's email address to the new one, then ask the user to sign in again. |
 | Users sign in with the wrong role | Group names do not match exactly, the group attribute name is wrong, or role management is off. | Check **Group attribute**, compare group names including capitalization, and confirm role management is on. Read more in [Map identity provider groups to roles](role-mapping.md). |
