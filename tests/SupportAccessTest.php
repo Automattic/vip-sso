@@ -252,6 +252,28 @@ namespace {
 			$this->assertFalse( $this->unhooked_upstream(), 'not proxied: the IdP redirect stays' );
 		}
 
+		public function test_a_site_filter_that_forces_at_priority_10_gets_the_support_gate_on_a_proxied_request(): void {
+			$GLOBALS['__wp_options']['sso_enabled'] = '';
+			$GLOBALS['__a8c_proxied']               = true;
+			vip_sso_test_force_chain( [ 10 => [ '__return_true' ] ] );
+			allow_vip_support_login();
+
+			$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ), 'the site filter keeps the site forced' );
+			$this->assertTrue( $this->unhooked_upstream(), 'the IdP redirect is stepped aside for the support gate' );
+			$this->assertContains( 'WPVIP\\SSO\\Support\\only_vip_support', $GLOBALS['__wp_filters']['authenticate'][100] ?? [] );
+		}
+
+		public function test_an_incoming_true_forces_a_site_that_is_not_forced_from_the_settings_screen(): void {
+			$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+			$GLOBALS['__wp_options']['sso_debug']   = 1;
+			$_COOKIE['sso_debug']                   = 'not-force';
+			vip_sso_test_force_chain();
+			allow_vip_support_login();
+
+			$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ) );
+			$this->assertFalse( $this->unhooked_upstream(), 'not proxied: the IdP redirect stays' );
+		}
+
 		public function test_a_request_that_is_not_proxied_behaves_as_before(): void {
 			$this->ui_forced();
 			allow_vip_support_login();

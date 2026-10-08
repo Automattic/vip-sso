@@ -2099,13 +2099,58 @@ class SecurityTest extends TestCase {
 		}
 	}
 
-	public function test_the_debug_cookie_cannot_force_a_site_that_is_not_forced(): void {
+	public function test_an_incoming_true_forces_a_site_whose_saved_status_is_not_force(): void {
 		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
 		$GLOBALS['__wp_options']['sso_debug']   = 1;
 		$_COOKIE['sso_debug']                   = 'anything-but-force';
 
 		$this->assertTrue( vip_sso_test_upstream_force_filter(), 'sanity: upstream forces SSO for this cookie' );
-		$this->assertFalse( $this->forced() );
+		$this->assertTrue( $this->forced(), 'a request can only add forcing, never remove it' );
+	}
+
+	public function test_a_site_filter_returning_true_at_priority_10_stays_forced(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = '';
+		vip_sso_test_force_chain( [ 10 => [ '__return_true' ] ] );
+
+		$this->assertFalse( vip_sso_test_upstream_force_filter(), 'sanity: the saved status alone does not force' );
+		$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ) );
+
+		$GLOBALS['__a8c_proxied'] = true;
+		$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ), 'and proxied' );
+	}
+
+	public function test_a_site_filter_returning_true_between_10_and_20_stays_forced(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+		vip_sso_test_force_chain( [ 15 => [ '__return_true' ] ] );
+
+		$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ) );
+	}
+
+	public function test_a_site_filter_returning_false_cannot_turn_off_a_site_forced_from_the_settings_screen(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		vip_sso_test_force_chain( [ 15 => [ '__return_false' ] ] );
+
+		$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ) );
+	}
+
+	public function test_force_sso_returns_the_saved_status_when_the_incoming_value_is_false(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$this->assertTrue( force_sso( false ), 'saved force' );
+
+		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+		$this->assertFalse( force_sso( false ), 'saved not force' );
+		$this->assertTrue( force_sso( true ), 'incoming true' );
+	}
+
+	public function test_env_and_the_kill_switch_still_beat_an_incoming_true(): void {
+		putenv( 'VIP_SAML_FORCE=false' );
+		$this->assertFalse( force_sso( true ), 'env false beats an incoming true' );
+
+		putenv( 'VIP_SAML_FORCE=true' );
+		$this->assertTrue( force_sso( false ), 'env true beats an incoming false' );
+
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+		$this->assertFalse( force_sso( true ), 'the kill switch beats an incoming true' );
 	}
 
 	public function test_network_mode_reads_the_network_option_and_a_single_site_the_site_option(): void {
@@ -2114,7 +2159,7 @@ class SecurityTest extends TestCase {
 		$this->assertTrue( force_sso( false ), 'single site: the site option' );
 
 		$GLOBALS['__wp_filters']['wpsimplesaml_network_activated'][10][] = '__return_true';
-		$this->assertFalse( force_sso( true ), 'network mode: the network option' );
+		$this->assertFalse( force_sso( false ), 'network mode: the network option' );
 
 		$GLOBALS['__wp_site_options']['sso_enabled'] = 'force';
 		$GLOBALS['__wp_options']['sso_enabled']      = '';
@@ -2128,6 +2173,13 @@ class SecurityTest extends TestCase {
 		force_sso( false );
 
 		$this->assertSame( 1, $GLOBALS['__wp_option_reads'] );
+	}
+
+	public function test_an_incoming_true_needs_no_option_read(): void {
+		$GLOBALS['__wp_option_reads'] = 0;
+
+		$this->assertTrue( force_sso( true ) );
+		$this->assertSame( 0, $GLOBALS['__wp_option_reads'] );
 	}
 
 	public function test_force_false_pinned_in_env_wins_for_a_proxied_request(): void {

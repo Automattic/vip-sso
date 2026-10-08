@@ -79,8 +79,8 @@ $required_strings = [
 	"array_map( 'get_site_option', array_keys( \$options )" => 'network-wide SSO settings, including sso_sp_base, are network options (Preflight\\custom_sso_base(), Security\\upstream_option())',
 	"array_map( 'get_option', array_keys( \$options )" => 'single-site SSO settings, including sso_sp_base, are site options (Preflight\\custom_sso_base(), Security\\upstream_option())',
 	"register_setting( \$settings_section, 'sso_sp_base'" => "SSO Base URL stored in option 'sso_sp_base' (Preflight\\custom_sso_base())",
-	// Security\force_sso() computes forced SSO from the saved SSO Status
-	// instead of the value upstream's filter_forced_sso() hands it (upstream
+	// Security\force_sso() computes forced SSO from the saved SSO Status as
+	// well as the value upstream's filter_forced_sso() hands it (upstream
 	// turns that off for proxied requests and the sso_debug cookie), so it
 	// depends on the option name, on 'force' being the Force Redirect value,
 	// and on sso_debug being the cookie option that the settings screen and

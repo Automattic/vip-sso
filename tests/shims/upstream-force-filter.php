@@ -12,8 +12,11 @@
  *
  * Registering it at 10 with VIP SSO's force_sso() at 20 reproduces the
  * chain a real request runs, so a test can show what the proxy flag or the
- * cookie did to the value force_sso() was handed. The e2e suite runs the
- * real upstream callback.
+ * cookie did to the value force_sso() was handed. A site's own callbacks go
+ * in through vip_sso_test_force_chain(); upstream's callback ignores the
+ * value it is handed, so a site callback only reaches force_sso() when it
+ * runs after upstream's (priority 11 to 19, or 10 registered later). The e2e
+ * suite runs the real upstream callback.
  *
  * @package WPVIP\SSO\Tests
  */
@@ -43,11 +46,22 @@ if ( ! function_exists( 'vip_sso_test_force_chain' ) ) {
 	/**
 	 * Register upstream's callback (10) and VIP SSO's (20) on
 	 * `wpsimplesaml_force`, replacing whatever was there.
+	 *
+	 * @param array<int, callable[]> $site Site callbacks by priority, added
+	 *                                     after upstream's within a priority.
 	 */
-	function vip_sso_test_force_chain() {
-		$GLOBALS['__wp_filters']['wpsimplesaml_force'] = [
+	function vip_sso_test_force_chain( array $site = [] ) {
+		$chain = [
 			10 => [ 'vip_sso_test_upstream_force_filter' ],
 			20 => [ 'WPVIP\\SSO\\Security\\force_sso' ],
 		];
+
+		foreach ( $site as $priority => $callbacks ) {
+			foreach ( $callbacks as $callback ) {
+				$chain[ $priority ][] = $callback;
+			}
+		}
+
+		$GLOBALS['__wp_filters']['wpsimplesaml_force'] = $chain;
 	}
 }

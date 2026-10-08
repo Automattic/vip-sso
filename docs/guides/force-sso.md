@@ -33,7 +33,7 @@ From the next request, any visit to the WordPress login screen, including an una
 
 To force SSO in code instead, set `VIP_SAML_FORCE` to `true`. `VIP_SAML_FORCE` takes precedence over **SSO Status** in both directions: `true` forces SSO whatever the screen says, and `false` prevents it. When [VIP Dashboard sync](vip-dashboard-sync.md) is on and the organization enforces SSO in the VIP Dashboard, SSO is also forced unless `VIP_SAML_FORCE` is `false`.
 
-Forced SSO set from the settings screen holds for every request. A request through the Automattic network does not skip the redirect, and neither does a request that sends a debug cookie. The only password sign-in that can follow a forced SSO redirect is [VIP Support access](#vip-support-access).
+Forced SSO set from the settings screen holds for every request. A request through the Automattic network does not skip the redirect, and neither does a request that sends a debug cookie. A site can only add forcing, never remove it: a `wpsimplesaml_force` callback that runs after WP Simple SAML's own and returns `true` keeps SSO forced, and no callback, request, or cookie turns forcing off. Only `VIP_SAML_FORCE` set to `false`, or the [kill switch](kill-switch.md), does. The only password sign-in that can follow a forced SSO redirect is [VIP Support access](#vip-support-access).
 
 > **Note**
 > The **SSO Debug via Cookies** option in the **SSO Configuration** section is ignored by VIP SSO. It is shown disabled, saving the settings clears it, and `wp vip-sso preflight` warns while it is on.

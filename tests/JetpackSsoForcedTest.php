@@ -81,6 +81,26 @@ class JetpackSsoForcedTest extends TestCase {
 		block_jetpack_sso_when_forced();
 	}
 
+	public function test_wordpress_com_sign_in_is_refused_on_a_proxied_request_when_a_site_filter_forces_at_priority_10(): void {
+		$GLOBALS['__a8c_proxied'] = true;
+		vip_sso_test_force_chain( [ 10 => [ '__return_true' ] ] );
+
+		$this->expectException( RuntimeException::class );
+		$this->expectExceptionCode( 403 );
+		block_jetpack_sso_when_forced();
+	}
+
+	public function test_wordpress_com_sign_in_is_refused_when_a_site_filter_forces_and_upstream_says_not_forced(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = '';
+		vip_sso_test_force_chain( [ 15 => [ '__return_true' ] ] );
+
+		$this->assertFalse( vip_sso_test_upstream_force_filter(), 'sanity: upstream alone does not force' );
+
+		$this->expectException( RuntimeException::class );
+		$this->expectExceptionCode( 403 );
+		block_jetpack_sso_when_forced();
+	}
+
 	public function test_a_proxied_request_to_a_site_that_is_not_forced_is_left_alone(): void {
 		$GLOBALS['__a8c_proxied'] = true;
 		vip_sso_test_force_chain();
