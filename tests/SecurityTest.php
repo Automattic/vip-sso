@@ -1300,8 +1300,38 @@ class SecurityTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['__wp_sessions'][5] );
 	}
 
-	/** Expected Output 5, 6: the response to a logout this site sent works once; anything else destroys no session. */
-	public function test_a_logout_response_must_answer_a_request_this_site_sent_and_works_once(): void {
+	/** This browser is signed in, so a response accepted by mistake is visible. */
+	private function signed_in_browser(): void {
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['__wp_sessions'][5]     = [ 'tok' => [ 'login' => 1 ] ];
+		unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
+	}
+
+	/** A response refused with $reason, and nothing of the signed-in browser destroyed. */
+	private function assert_response_refused( array $result, string $reason, string $label ): void {
+		$events = self::front_channel_events( $result['log'] );
+
+		$this->assertSame( 400, $result['status'], $label );
+		$this->assertNull( $result['redirect'], $label );
+		$this->assertSame( [ 'slo_response_rejected', $reason ], [ $events[0]['event'], $events[0]['reason'] ], $label );
+		$this->assertSame( [ 'tok' => [ 'login' => 1 ] ], $GLOBALS['__wp_sessions'][5], "$label: no session destroyed" );
+		$this->assertArrayNotHasKey( '__wp_cookie_cleared', $GLOBALS, "$label: cookie kept" );
+		$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS, "$label: session kept" );
+	}
+
+	/** Expected Output 6: a validly signed response that answers nothing this site sent destroys no session. */
+	public function test_a_signed_logout_response_that_answers_nothing_this_site_sent_destroys_no_session(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->signed_in_browser();
+
+		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-none', null ), $idp_key ), 'no_in_response_to', 'no InResponseTo' );
+		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-foreign', '_never-sent' ), $idp_key ), 'unknown_request', 'unknown request' );
+		$this->assertSame( [], self::option_rows(), 'refused responses write no record' );
+	}
+
+	/** Expected Output 5: the response to a logout this site sent works once. */
+	public function test_a_logout_response_to_a_request_this_site_sent_works_once(): void {
 		[ $idp_key, $idp_cert ]     = self::test_keypair();
 		$sender                     = $this->front_channel_auth( $idp_cert );
 		$GLOBALS['__saml_instance'] = $sender;
@@ -1315,33 +1345,12 @@ class SecurityTest extends TestCase {
 		$this->assertArrayHasKey( '_transient_vip_sso_slo_out_' . md5( $sent ), self::option_rows(), 'the request is remembered' );
 		$this->assertEqualsWithDelta( time() + 3600, (int) self::option_rows()[ '_transient_timeout_vip_sso_slo_out_' . md5( $sent ) ]['value'], 2, 'for an hour' );
 
-		// This browser is signed in, so a response accepted by mistake is visible.
-		$signed_in = function () {
-			$GLOBALS['__wp_current_user_id'] = 5;
-			$GLOBALS['__wp_session_token']   = 'tok';
-			$GLOBALS['__wp_sessions'][5]     = [ 'tok' => [ 'login' => 1 ] ];
-			unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
-		};
-		$refused   = function ( array $result, string $reason, string $label ) {
-			$events = self::front_channel_events( $result['log'] );
-
-			$this->assertSame( 400, $result['status'], $label );
-			$this->assertNull( $result['redirect'], $label );
-			$this->assertSame( [ 'slo_response_rejected', $reason ], [ $events[0]['event'], $events[0]['reason'] ], $label );
-			$this->assertSame( [ 'tok' => [ 'login' => 1 ] ], $GLOBALS['__wp_sessions'][5], "$label: no session destroyed" );
-			$this->assertArrayNotHasKey( '__wp_cookie_cleared', $GLOBALS, "$label: cookie kept" );
-			$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS, "$label: session kept" );
-		};
-		$signed_in();
-
-		// No InResponseTo, then one this site never issued: refused, and no row is written for either.
+		$this->signed_in_browser();
 		$rows = self::option_rows();
-		$refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-none', null ), $idp_key ), 'no_in_response_to', 'no InResponseTo' );
-		$refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-foreign', '_never-sent' ), $idp_key ), 'unknown_request', 'unknown request' );
-		$this->assertSame( $rows, self::option_rows(), 'refused responses write no record' );
 
-		// Unsigned responses are still refused first.
+		// Unsigned, and answering nothing: refused first, and no row is written.
 		$this->assertSame( 400, $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-unsigned', $sent ), null )['status'] );
+		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-foreign', '_never-sent' ), $idp_key ), 'unknown_request', 'unknown request' );
 		$this->assertSame( $rows, self::option_rows() );
 
 		// The genuine response lands on the home page and ends this browser's session.
@@ -1352,10 +1361,9 @@ class SecurityTest extends TestCase {
 		$this->assertTrue( $GLOBALS['__wp_cookie_cleared'] ?? false );
 
 		// The same URL again, and a different response to the same request: refused.
-		$signed_in();
-		$refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-1', $sent ), $idp_key ), 'replayed', 'same response again' );
-		$signed_in();
-		$refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-2', $sent ), $idp_key ), 'replayed', 'another response to the same request' );
+		$this->signed_in_browser();
+		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-1', $sent ), $idp_key ), 'replayed', 'same response again' );
+		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-2', $sent ), $idp_key ), 'replayed', 'another response to the same request' );
 		unset( $GLOBALS['__wp_current_session_destroyed'] );
 	}
 
@@ -1366,15 +1374,11 @@ class SecurityTest extends TestCase {
 		$this->assertTrue( is_outgoing_logout_request( '_out-old' ) );
 		$GLOBALS['__wp_option_rows'][1][ '_transient_vip_sso_slo_out_' . md5( '_out-old' ) ]['value'] = (string) ( time() - 1 );
 
-		$GLOBALS['__wp_current_user_id'] = 5;
-		$GLOBALS['__wp_session_token']   = 'tok';
-		$GLOBALS['__wp_sessions'][5]     = [ 'tok' => [ 'login' => 1 ] ];
-		$result                          = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-late', '_out-old' ), $idp_key );
+		$this->signed_in_browser();
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-late', '_out-old' ), $idp_key );
 
 		$this->assertFalse( is_outgoing_logout_request( '_out-old' ) );
-		$this->assertSame( 400, $result['status'] );
-		$this->assertSame( 'unknown_request', self::front_channel_events( $result['log'] )[0]['reason'] );
-		$this->assertSame( [ 'tok' => [ 'login' => 1 ] ], $GLOBALS['__wp_sessions'][5] );
+		$this->assert_response_refused( $result, 'unknown_request', 'expired' );
 		$this->assertFalse( record_outgoing_logout_request( '' ), 'nothing to remember without an ID' );
 		$this->assertFalse( is_outgoing_logout_request( '' ) );
 	}
