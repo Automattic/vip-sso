@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **Front-channel single logout is single-use, and a logout response must answer a request the site sent (PA-vip-sso-028).** The HTTP-Redirect `/sso/sls` handler accepted the same IdP-signed `LogoutRequest` or `LogoutResponse` URL any number of times: a signed request URL ended every session of the user it named on each replay (forever when the IdP sets no `NotOnOrAfter`, as Keycloak often does), and a success `LogoutResponse` URL signed the opener out, so any IdP user could keep the response to their own sign-out and hand it to anyone as a log-me-out link. Each request `ID` is now accepted once, recorded on the main site as back-channel requests are, and a request with no `NotOnOrAfter` is refused as `stale`, `issued_in_future`, or `bad_issue_instant` by the same `IssueInstant` bound. A replayed request answers HTTP 400 and writes `slo_request_rejected` with reason `replayed` and a short `request` hash. A `LogoutResponse` is accepted only when its `InResponseTo` names a `LogoutRequest` this site sent in the last hour (the site records the request's ID, hashed, when it builds the request) and only once; otherwise it answers HTTP 400 and writes `slo_response_rejected` with reason `no_in_response_to`, `unknown_request`, or `replayed`, and ends no session. Refused messages write no record. An identity provider that omits `InResponseTo` from its logout responses, or takes more than an hour to send one, now shows the user the refusal instead of the home page after sign-out; the WordPress session has already ended. A response URL taken before its first use can still be delivered once within the hour. Affects 0.2.0 and later.
+
 ## 0.6.0 - 2026-10-03
 
 ### Security
