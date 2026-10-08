@@ -23,19 +23,22 @@ test.describe( 'Audit log', () => {
 		await setUserGroups( request, 'audit-user', [ 'CMS-Editors' ] );
 		try { wp( 'cli', `user delete ${ LOGIN } --yes` ); } catch ( e ) { /* first run */ }
 
-		let mine = ( await eventsDuring( 'wordpress', () => loginViaKeycloak( page, 'http://localhost:8090', 'audit-user' ) ) )
-			.filter( ( e ) => e.user_login === LOGIN );
+		const first = await eventsDuring( 'wordpress', () => loginViaKeycloak( page, 'http://localhost:8090', 'audit-user' ) );
+		let mine = first.filter( ( e ) => e.user_login === LOGIN );
 		const id = Number( wp( 'cli', `user get ${ LOGIN } --field=ID` ).trim() );
 
 		expect( mine.map( ( e ) => e.event ) ).toEqual( [ 'user_provisioned', 'login' ] );
+		// PA-vip-sso-026: an account SSO creates is bound at creation. The line carries the user ID and a source, never the NameID or the address.
+		expect( first.filter( ( e ) => e.user_id === id && 'identity_bound' === e.event ), 'bound at creation' ).toEqual( [ { event: 'identity_bound', user_id: id, source: 'created' } ] );
 		expect( mine[ 0 ] ).toEqual( { event: 'user_provisioned', user_id: id, user_login: LOGIN } );
 		expect( mine[ 1 ] ).toEqual( { event: 'login', user_id: id, user_login: LOGIN, forced_sso: false } );
 		expect( JSON.stringify( mine ), 'SAML attributes are never logged' ).not.toContain( 'CMS-Editors' );
 
 		await page.context().clearCookies();
-		mine = ( await eventsDuring( 'wordpress', () => loginViaKeycloak( page, 'http://localhost:8090', 'audit-user' ) ) )
-			.filter( ( e ) => e.user_login === LOGIN );
+		const second = await eventsDuring( 'wordpress', () => loginViaKeycloak( page, 'http://localhost:8090', 'audit-user' ) );
+		mine = second.filter( ( e ) => e.user_login === LOGIN );
 		expect( mine.map( ( e ) => e.event ), 'existing account: no second provisioning' ).toEqual( [ 'login' ] );
+		expect( second.filter( ( e ) => e.user_id === id && String( e.event ).startsWith( 'identity_' ) ), 'a bound account signing in with its NameID writes no identity line' ).toEqual( [] );
 	} );
 
 	test( 'the forced-SSO instance logs forced_sso: true', async ( { page, request } ) => {
@@ -58,7 +61,8 @@ test.describe( 'Audit log', () => {
 		const id = Number( wp( 'cli-multisite', `user get ${ LOGIN } --field=ID` ).trim() );
 		expect( wp( 'cli-multisite', 'super-admin list' ) ).toContain( LOGIN );
 		events = events.filter( ( e ) => e.user_id === id );
-		expect( events.map( ( e ) => e.event ) ).toEqual( [ 'superadmin_granted', 'user_provisioned', 'login' ] );
+		// identity_bound (PA-vip-sso-026) follows role mapping and the creation line, and precedes the login line.
+		expect( events.map( ( e ) => e.event ) ).toEqual( [ 'superadmin_granted', 'user_provisioned', 'identity_bound', 'login' ] );
 
 		await setUserGroups( request, 'audit-super-user', [ 'CMS-Editors' ] );
 		await page.context().clearCookies();

@@ -1,0 +1,1893 @@
+<?php
+/**
+ * PA-vip-sso-026: an account is bound to the NameID that signed in to it
+ * (src/identity.php), strict by default.
+ *
+ * The VIP_SAML_IDENTITY_BINDING setting and its mode parsing, then the
+ * primitives the sign-in check is built from (the NameID, privilege, the
+ * stored binding, writing and clearing it, the refusal).
+ *
+ * Tests that assert on a once-per-request audit line run in a separate
+ * process, because Config\log_once() keeps its guard in a static, and tests
+ * that define a constant do too, because a constant cannot be undone. Every
+ * value below is a literal string.
+ */
+
+use PHPUnit\Framework\TestCase;
+
+use function WPVIP\SSO\config_key_map;
+use function WPVIP\SSO\env;
+use function WPVIP\SSO\Identity\approve_next_sign_in;
+use function WPVIP\SSO\Identity\asserted_name_id;
+use function WPVIP\SSO\Identity\bind_created_account;
+use function WPVIP\SSO\Identity\binding_mode;
+use function WPVIP\SSO\Identity\clear_binding;
+use function WPVIP\SSO\Identity\enforce_binding;
+use function WPVIP\SSO\Identity\is_privileged;
+use function WPVIP\SSO\Identity\is_transient_format;
+use function WPVIP\SSO\Identity\parse_binding_mode;
+use function WPVIP\SSO\Identity\pending_approval;
+use function WPVIP\SSO\Identity\refuse;
+use function WPVIP\SSO\Identity\reset_request_state;
+use function WPVIP\SSO\Identity\stored_binding;
+use function WPVIP\SSO\Identity\write_binding;
+use function WPVIP\SSO\Security\index_name_id;
+use function WPVIP\SSO\Security\name_id_hash;
+use function WPVIP\SSO\Security\sign_in_refusal_code;
+
+class IdentityBindingTest extends TestCase {
+
+	private const NAME         = 'VIP_SAML_IDENTITY_BINDING';
+	private const ALIAS        = 'WPVIP_SSO_IDENTITY_BINDING';
+	private const EMAIL_FORMAT = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress';
+	private const PERSISTENT   = 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent';
+	private const TRANSIENT    = 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient';
+	private const KEY          = '_vip_saml_name_id_hash';
+	private const MESSAGE      = 'This sign-in could not be matched to an account.';
+
+	/** @var array The harness's default role definitions, restored after a test edits them. */
+	private static array $default_roles = [];
+
+	public static function setUpBeforeClass(): void {
+		self::$default_roles = $GLOBALS['__wp_roles'];
+	}
+
+	protected function setUp(): void {
+		$this->reset_state();
+	}
+
+	protected function tearDown(): void {
+		$this->reset_state();
+	}
+
+	private function reset_state(): void {
+		putenv( self::NAME );
+		putenv( self::ALIAS );
+		unset( $_ENV[ self::NAME ], $_ENV[ self::ALIAS ], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['vip_simple_saml_authenticating'] );
+		$GLOBALS['__vip_env']            = [];
+		$GLOBALS['__wp_filters']         = [];
+		$GLOBALS['__wp_current_blog']    = 1;
+		$GLOBALS['__wp_current_user_id'] = 0;
+		$GLOBALS['__wp_users']           = [];
+		$GLOBALS['__wp_user_meta']       = [];
+		$GLOBALS['__wp_super_admins']    = [];
+		$GLOBALS['__wp_is_multisite']    = false;
+		$GLOBALS['__wp_write_calls']     = [];
+		$GLOBALS['__wp_meta_value_scans'] = 0;
+		$GLOBALS['__wp_roles']           = self::$default_roles ?: $GLOBALS['__wp_roles'];
+		$GLOBALS['__saml_instance']      = false;
+		reset_request_state();
+	}
+
+	/** An account the harness can find by email. */
+	private function user( int $id, string $email, array $roles = [] ): WP_User {
+		$user                            = new WP_User( $id, $email );
+		$user->roles                     = $roles;
+		$GLOBALS['__wp_users'][ $email ] = $user;
+
+		return $user;
+	}
+
+	/** php-saml's instance after a response: the NameID and Format it holds. */
+	private function asserting( string $value, ?string $format = self::EMAIL_FORMAT ): void {
+		$GLOBALS['__saml_instance'] = new class( $value, $format ) {
+			public function __construct( private $value, private $format ) {}
+			public function getNameId() { return $this->value; }
+			public function getNameIdFormat() { return $this->format; }
+		};
+	}
+
+	/** Meta write calls since the last reset, by function name. */
+	private function writes(): array {
+		return array_values( array_filter(
+			$GLOBALS['__wp_write_calls'],
+			static fn( $call ) => in_array( $call, [ 'add_user_meta', 'update_user_meta', 'delete_user_meta' ], true )
+		) );
+	}
+
+	/** Run $fn with error_log() pointed at a temp file; return what was logged. */
+	private static function audit_log_of( callable $fn ): string {
+		$log      = (string) tempnam( sys_get_temp_dir(), 'vipsso' );
+		$previous = ini_set( 'error_log', $log );
+
+		try {
+			$fn();
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+
+		$text = (string) file_get_contents( $log );
+		unlink( $log );
+
+		return $text;
+	}
+
+	/** Audit lines of one event in $log. */
+	private static function lines_for( string $log, string $event ): array {
+		return array_values( array_filter(
+			explode( "\n", $log ),
+			static fn( $line ) => false !== strpos( $line, '"event":"' . $event . '"' )
+		) );
+	}
+
+	// --- the setting: parsing -------------------------------------------------
+
+	/** @dataProvider provide_modes */
+	public function test_parse_binding_mode( $raw, ?string $expected ): void {
+		$this->assertSame( $expected, parse_binding_mode( $raw ) );
+	}
+
+	public static function provide_modes(): array {
+		return [
+			'not set'                 => [ null, 'strict' ],
+			'empty'                   => [ '', 'strict' ],
+			'blank'                   => [ "  \t", 'strict' ],
+			'strict'                  => [ 'strict', 'strict' ],
+			'first-login'             => [ 'first-login', 'first-login' ],
+			'off'                     => [ 'off', 'off' ],
+			'upper case'              => [ 'STRICT', 'strict' ],
+			'mixed case'              => [ 'First-Login', 'first-login' ],
+			'padded'                  => [ '  off ', 'off' ],
+			'padded with a newline'   => [ "first-login\n", 'first-login' ],
+			'underscore is not a mode' => [ 'first_login', null ],
+			'typo'                    => [ 'stict', null ],
+			'a boolean word'          => [ 'false', null ],
+			'zero'                    => [ '0', null ],
+			'boolean true'            => [ true, null ],
+			'boolean false'           => [ false, null ],
+			'integer'                 => [ 1, null ],
+			'array'                   => [ [ 'off' ], null ],
+		];
+	}
+
+	public function test_the_default_is_strict(): void {
+		$this->assertSame( 'strict', binding_mode() );
+	}
+
+	public function test_each_mode_is_read_from_the_environment(): void {
+		foreach ( [ 'strict', 'first-login', 'off' ] as $mode ) {
+			putenv( self::NAME . '=' . $mode );
+			$this->assertSame( $mode, binding_mode( false ), $mode );
+		}
+	}
+
+	public function test_the_wpvip_sso_alias_is_read(): void {
+		putenv( self::ALIAS . '=off' );
+
+		$this->assertSame( 'off', binding_mode( false ) );
+	}
+
+	public function test_a_vip_dashboard_environment_variable_is_read(): void {
+		$GLOBALS['__vip_env'][ self::ALIAS ] = 'first-login';
+
+		$this->assertSame( 'first-login', binding_mode( false ) );
+	}
+
+	public function test_a_padded_mixed_case_value_is_understood(): void {
+		putenv( self::NAME . '=  OFF ' );
+
+		$this->assertSame( 'off', binding_mode( false ) );
+	}
+
+	public function test_the_key_is_in_the_config_key_map(): void {
+		$this->assertSame( 'identity_binding', config_key_map()[ self::NAME ] ?? null );
+	}
+
+	public function test_a_config_source_filter_cannot_set_it(): void {
+		// A plugin-added source answers for every other setting name here...
+		add_filter( 'vip_simple_saml_config_source', static fn( $sourced, $name ) => 'off', 10 );
+
+		$this->assertSame( 'off', env( 'VIP_SAML_SOME_OTHER_SETTING' ), 'the filter is live for ordinary settings' );
+		// ...but never for this one: weakening the binding is a downgrade.
+		$this->assertNull( env( self::NAME ) );
+		$this->assertSame( 'strict', binding_mode( false ) );
+	}
+
+	/**
+	 * Separate process: a constant cannot be undone.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_constant_beats_the_environment_variable(): void {
+		putenv( self::ALIAS . '=strict' );
+		define( self::NAME, 'off' );
+
+		$this->assertSame( 'off', binding_mode( false ) );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_vip_sso_config_key_beats_the_constant(): void {
+		define( self::NAME, 'off' );
+		define( 'VIP_SSO_CONFIG', [ 'identity_binding' => 'first-login' ] );
+
+		$this->assertSame( 'first-login', binding_mode( false ) );
+	}
+
+	// --- the setting: audit ---------------------------------------------------
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_unrecognized_value_applies_strict_and_logs_the_name_once(): void {
+		putenv( self::NAME . '=lax-secretish' );
+		$modes = [];
+
+		$log = self::audit_log_of( function () use ( &$modes ) {
+			$modes[] = binding_mode();
+			$modes[] = binding_mode();
+			$modes[] = binding_mode();
+		} );
+
+		$this->assertSame( [ 'strict', 'strict', 'strict' ], $modes );
+		$lines = self::lines_for( $log, 'config_value_ignored' );
+		$this->assertCount( 1, $lines, 'once per request' );
+		$this->assertStringContainsString( '"name":"' . self::NAME . '"', $lines[0] );
+		$this->assertStringNotContainsString( 'secretish', $log, 'the value is never logged' );
+		$this->assertSame( [], self::lines_for( $log, 'identity_binding_relaxed' ), 'strict applies, so nothing is relaxed' );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_read_only_caller_writes_no_audit_line(): void {
+		putenv( self::NAME . '=lax-secretish' );
+
+		$log = self::audit_log_of( function () {
+			binding_mode( false );
+		} );
+
+		$this->assertSame( '', $log );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_off_leaves_one_relaxed_line_per_request(): void {
+		putenv( self::NAME . '=off' );
+
+		$log = self::audit_log_of( function () {
+			binding_mode();
+			binding_mode();
+		} );
+
+		$lines = self::lines_for( $log, 'identity_binding_relaxed' );
+		$this->assertCount( 1, $lines );
+		$this->assertStringContainsString( '"name":"off"', $lines[0] );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_first_login_leaves_one_relaxed_line_per_request(): void {
+		putenv( self::NAME . '=first-login' );
+
+		$log = self::audit_log_of( function () {
+			binding_mode();
+			binding_mode();
+		} );
+
+		$lines = self::lines_for( $log, 'identity_binding_relaxed' );
+		$this->assertCount( 1, $lines );
+		$this->assertStringContainsString( '"name":"first-login"', $lines[0] );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_strict_leaves_no_relaxed_line(): void {
+		putenv( self::NAME . '=strict' );
+
+		$log = self::audit_log_of( function () {
+			binding_mode();
+		} );
+
+		$this->assertSame( '', $log );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_on_multisite_the_relaxed_line_names_the_site(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_current_blog'] = 4;
+		putenv( self::NAME . '=off' );
+
+		$log = self::audit_log_of( function () {
+			binding_mode();
+		} );
+
+		$this->assertStringContainsString( '"site_id":4', $log );
+		$GLOBALS['__wp_is_multisite'] = false;
+	}
+
+	// --- the asserted NameID ----------------------------------------------------
+
+	/** @dataProvider provide_formats */
+	public function test_is_transient_format( $format, bool $expected ): void {
+		$this->assertSame( $expected, is_transient_format( $format ) );
+	}
+
+	public static function provide_formats(): array {
+		return [
+			'transient'               => [ self::TRANSIENT, true ],
+			'transient, other case'   => [ 'URN:OASIS:NAMES:TC:SAML:2.0:NAMEID-FORMAT:Transient', true ],
+			'persistent'              => [ self::PERSISTENT, false ],
+			'email'                   => [ self::EMAIL_FORMAT, false ],
+			'unspecified'             => [ 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified', false ],
+			'empty'                   => [ '', false ],
+			'null'                    => [ null, false ],
+			'array'                   => [ [ self::TRANSIENT ], false ],
+		];
+	}
+
+	public function test_the_asserted_name_id_is_read_from_the_php_saml_instance_and_hashed_like_the_index(): void {
+		$this->asserting( 'opaque-7', self::PERSISTENT );
+
+		$this->assertSame(
+			[ 'value' => 'opaque-7', 'format' => self::PERSISTENT, 'hash' => name_id_hash( 'opaque-7', self::PERSISTENT ) ],
+			asserted_name_id()
+		);
+	}
+
+	public function test_a_missing_format_hashes_as_none(): void {
+		$this->asserting( 'opaque-7', null );
+
+		$this->assertSame( name_id_hash( 'opaque-7', '' ), asserted_name_id()['hash'] );
+		$this->assertSame( hash( 'sha256', '|opaque-7' ), asserted_name_id()['hash'] );
+	}
+
+	public function test_no_instance_or_no_value_is_empty(): void {
+		$this->assertSame( [ 'value' => '', 'format' => '', 'hash' => '' ], asserted_name_id(), 'no php-saml instance' );
+
+		$this->asserting( '', self::EMAIL_FORMAT );
+		$this->assertSame( '', asserted_name_id()['hash'], 'an empty NameID has no hash' );
+	}
+
+	public function test_the_kill_switch_means_no_asserted_name_id(): void {
+		$this->asserting( 'opaque-7' );
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+
+		try {
+			$this->assertSame( '', asserted_name_id()['value'] );
+		} finally {
+			putenv( 'VIP_SAML_KILL_SWITCH' );
+		}
+	}
+
+	// --- privilege --------------------------------------------------------------
+
+	public function test_an_administrator_is_privileged(): void {
+		$this->assertTrue( is_privileged( $this->user( 3, 'a@corp.example', [ 'administrator' ] ) ) );
+	}
+
+	public function test_an_editor_and_a_subscriber_are_not(): void {
+		$this->assertFalse( is_privileged( $this->user( 4, 'e@corp.example', [ 'editor' ] ) ) );
+		$this->assertFalse( is_privileged( $this->user( 5, 's@corp.example', [ 'subscriber' ] ) ) );
+		$this->assertFalse( is_privileged( $this->user( 6, 'n@corp.example', [] ) ), 'no role at all' );
+	}
+
+	public function test_a_custom_role_with_an_administrator_level_capability_is_privileged(): void {
+		$GLOBALS['__wp_roles']['people_ops'] = [ 'read' => true, 'edit_users' => true ];
+
+		$this->assertTrue( is_privileged( $this->user( 7, 'p@corp.example', [ 'people_ops' ] ) ) );
+	}
+
+	/** @dataProvider provide_admin_level_caps */
+	public function test_every_administrator_level_capability_counts( string $cap ): void {
+		$GLOBALS['__wp_roles']['custom'] = [ 'read' => true, $cap => true ];
+
+		$this->assertTrue( is_privileged( $this->user( 7, 'p@corp.example', [ 'custom' ] ) ), $cap );
+	}
+
+	public static function provide_admin_level_caps(): array {
+		return array_map(
+			static fn( $cap ) => [ $cap ],
+			\WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS
+		);
+	}
+
+	public function test_a_user_level_capability_grant_is_privileged(): void {
+		$user       = $this->user( 8, 'g@corp.example', [ 'editor' ] );
+		$user->caps = [ 'manage_options' => true ];
+
+		$this->assertTrue( is_privileged( $user ) );
+	}
+
+	public function test_a_revoked_user_level_grant_is_not(): void {
+		$user       = $this->user( 8, 'g@corp.example', [ 'editor' ] );
+		$user->caps = [ 'manage_options' => false ];
+
+		$this->assertFalse( is_privileged( $user ) );
+	}
+
+	public function test_a_super_admin_is_privileged_on_multisite(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		grant_super_admin( 9 );
+
+		$this->assertTrue( is_privileged( $this->user( 9, 'sa@corp.example', [ 'subscriber' ] ) ) );
+	}
+
+	public function test_super_admin_state_is_not_read_on_a_single_site(): void {
+		grant_super_admin( 9 );
+
+		$this->assertFalse( is_privileged( $this->user( 9, 'sa@corp.example', [ 'subscriber' ] ) ) );
+	}
+
+	public function test_an_administrator_of_another_site_is_privileged_here(): void {
+		$GLOBALS['__wp_is_multisite']                    = true;
+		$GLOBALS['__wp_user_meta'][10]['wp_3_capabilities'] = [ 'administrator' => true ];
+		$GLOBALS['__wp_user_meta'][10]['wp_3_user_level']   = 10;
+
+		$this->assertTrue( is_privileged( $this->user( 10, 'b@corp.example', [ 'subscriber' ] ) ) );
+	}
+
+	public function test_an_administrator_of_the_main_site_is_privileged_on_a_subsite(): void {
+		$GLOBALS['__wp_is_multisite']                  = true;
+		$GLOBALS['__wp_current_blog']                  = 2;
+		$GLOBALS['__wp_user_meta'][10]['wp_capabilities'] = [ 'administrator' => true ];
+
+		$this->assertTrue( is_privileged( $this->user( 10, 'b@corp.example', [ 'subscriber' ] ) ) );
+	}
+
+	public function test_another_sites_custom_role_counts_when_this_site_defines_it_as_administrator_level(): void {
+		$GLOBALS['__wp_is_multisite']                       = true;
+		$GLOBALS['__wp_roles']['people_ops']                = [ 'read' => true, 'promote_users' => true ];
+		$GLOBALS['__wp_user_meta'][10]['wp_3_capabilities'] = [ 'people_ops' => true ];
+
+		$this->assertTrue( is_privileged( $this->user( 10, 'b@corp.example', [] ) ) );
+	}
+
+	public function test_another_sites_administrator_level_capability_grant_counts(): void {
+		$GLOBALS['__wp_is_multisite']                       = true;
+		$GLOBALS['__wp_user_meta'][10]['wp_3_capabilities'] = [ 'editor' => true, 'manage_options' => true ];
+
+		$this->assertTrue( is_privileged( $this->user( 10, 'b@corp.example', [] ) ) );
+	}
+
+	public function test_an_editor_everywhere_and_a_revoked_role_elsewhere_are_not_privileged(): void {
+		$GLOBALS['__wp_is_multisite']                       = true;
+		$GLOBALS['__wp_user_meta'][10]['wp_3_capabilities'] = [ 'editor' => true, 'administrator' => false ];
+		$GLOBALS['__wp_user_meta'][10]['wp_4_capabilities'] = [ 'subscriber' => true ];
+		$GLOBALS['__wp_user_meta'][10]['wp_dashboard_prefs'] = [ 'administrator' => true ]; // not a capabilities key
+
+		$this->assertFalse( is_privileged( $this->user( 10, 'b@corp.example', [ 'editor' ] ) ) );
+	}
+
+	public function test_other_sites_are_not_read_on_a_single_site(): void {
+		$GLOBALS['__wp_user_meta'][10]['wp_3_capabilities'] = [ 'administrator' => true ];
+
+		$this->assertFalse( is_privileged( $this->user( 10, 'b@corp.example', [ 'subscriber' ] ) ) );
+	}
+
+	public function test_a_malformed_capabilities_value_is_ignored(): void {
+		$GLOBALS['__wp_is_multisite']                       = true;
+		$GLOBALS['__wp_user_meta'][10]['wp_3_capabilities'] = 'administrator';
+
+		$this->assertFalse( is_privileged( $this->user( 10, 'b@corp.example', [] ) ) );
+	}
+
+	public function test_the_filter_can_raise_privilege_and_cannot_lower_it(): void {
+		$editor = $this->user( 4, 'e@corp.example', [ 'editor' ] );
+		$admin  = $this->user( 3, 'a@corp.example', [ 'administrator' ] );
+
+		add_filter( 'vip_sso_identity_is_privileged', static fn( $privileged, $user ) => 4 === $user->ID ? true : false, 10 );
+
+		$this->assertTrue( is_privileged( $editor ), 'raised' );
+		$this->assertTrue( is_privileged( $admin ), 'a callback returning false does not lower it' );
+	}
+
+	public function test_a_filter_returning_a_non_boolean_does_not_raise_privilege(): void {
+		add_filter( 'vip_sso_identity_is_privileged', static fn() => 'yes', 10 );
+
+		$this->assertFalse( is_privileged( $this->user( 4, 'e@corp.example', [ 'editor' ] ) ) );
+	}
+
+	// --- the stored binding -----------------------------------------------------
+
+	private function hash( string $value = 'opaque-1', string $format = self::EMAIL_FORMAT ): string {
+		return name_id_hash( $value, $format );
+	}
+
+	public function test_an_account_with_no_binding_is_none(): void {
+		$this->assertSame( [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0 ], stored_binding( 5 ) );
+	}
+
+	public function test_a_binding_from_before_provenance_reads_as_legacy(): void {
+		$hash = $this->hash();
+		update_user_meta( 5, self::KEY, $hash );
+		update_user_meta( 5, '_vip_saml_nid_' . $hash, '1' );
+
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => 'legacy', 'at' => 0 ], stored_binding( 5 ) );
+	}
+
+	public function test_a_binding_with_no_index_row_reads_as_legacy(): void {
+		$hash = $this->hash();
+		update_user_meta( 5, self::KEY, $hash );
+
+		$this->assertSame( 'legacy', stored_binding( 5 )['source'] );
+	}
+
+	/** @dataProvider provide_sources */
+	public function test_provenance_is_read_from_the_index_row( string $source ): void {
+		$hash = $this->hash();
+		update_user_meta( 5, self::KEY, $hash );
+		update_user_meta( 5, '_vip_saml_nid_' . $hash, $source . ':1790000000' );
+
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => $source, 'at' => 1790000000 ], stored_binding( 5 ) );
+	}
+
+	public static function provide_sources(): array {
+		return [ [ 'created' ], [ 'first_login' ], [ 'operator' ], [ 'approved' ] ];
+	}
+
+	/** @dataProvider provide_unparsed_index_values */
+	public function test_an_index_value_that_is_not_provenance_reads_as_legacy( $value ): void {
+		$hash = $this->hash();
+		update_user_meta( 5, self::KEY, $hash );
+		update_user_meta( 5, '_vip_saml_nid_' . $hash, $value );
+
+		$this->assertSame( 'legacy', stored_binding( 5 )['source'] );
+		$this->assertSame( 0, stored_binding( 5 )['at'] );
+	}
+
+	public static function provide_unparsed_index_values(): array {
+		return [
+			'older version'   => [ '1' ],
+			'unknown source'  => [ 'imported:1790000000' ],
+			'no time'         => [ 'operator:' ],
+			'extra'           => [ 'operator:1790000000:x' ],
+			'array'           => [ [ 'operator:1' ] ],
+		];
+	}
+
+	public function test_two_binding_rows_are_a_conflict(): void {
+		add_user_meta( 5, self::KEY, $this->hash( 'a' ) );
+		add_user_meta( 5, self::KEY, $this->hash( 'b' ) );
+
+		$this->assertSame( [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0 ], stored_binding( 5 ) );
+	}
+
+	// --- writing a binding ------------------------------------------------------
+
+	public function test_the_first_binding_is_two_writes_and_one_audit_line(): void {
+		$hash = $this->hash();
+
+		$log = self::audit_log_of( function () use ( $hash, &$won ) {
+			$won = write_binding( 5, $hash, 'first_login' );
+		} );
+
+		$this->assertTrue( $won );
+		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'the binding and its logout index row, as in 0.6.0' );
+		$this->assertSame( $hash, get_user_meta( 5, self::KEY, true ) );
+		$this->assertMatchesRegularExpression( '/^first_login:\d+$/', get_user_meta( 5, '_vip_saml_nid_' . $hash, true ) );
+		$this->assertSame( 'first_login', stored_binding( 5 )['source'] );
+		$this->assertStringContainsString( '"event":"identity_bound","user_id":5,"source":"first_login"}', $log );
+		$this->assertStringNotContainsString( 'replaced', $log, 'only operator and approved bindings say whether they replaced one' );
+		$this->assertStringNotContainsString( $hash, $log, 'the hash is never logged' );
+	}
+
+	/** @dataProvider provide_sources */
+	public function test_every_source_is_accepted( string $source ): void {
+		$this->assertTrue( write_binding( 5, $this->hash(), $source ) );
+		$this->assertSame( $source, stored_binding( 5 )['source'] );
+	}
+
+	public function test_a_binding_never_overwrites_another(): void {
+		$first  = $this->hash( 'first' );
+		$second = $this->hash( 'second' );
+		write_binding( 5, $first, 'first_login' );
+		$GLOBALS['__wp_write_calls'] = [];
+
+		$this->assertFalse( write_binding( 5, $second, 'first_login' ) );
+		$this->assertSame( $first, get_user_meta( 5, self::KEY, true ) );
+		$this->assertArrayNotHasKey( '_vip_saml_nid_' . $second, $GLOBALS['__wp_user_meta'][5] );
+		$this->assertSame( [ 'add_user_meta' ], $this->writes(), 'the refused add is the only call' );
+	}
+
+	public function test_replace_swaps_the_binding_and_its_index_row(): void {
+		$first  = $this->hash( 'first' );
+		$second = $this->hash( 'second' );
+		write_binding( 5, $first, 'first_login' );
+
+		$log = self::audit_log_of( function () use ( $second, &$won ) {
+			$won = write_binding( 5, $second, 'operator', true );
+		} );
+
+		$this->assertTrue( $won );
+		$this->assertSame( $second, get_user_meta( 5, self::KEY, true ) );
+		$this->assertArrayNotHasKey( '_vip_saml_nid_' . $first, $GLOBALS['__wp_user_meta'][5], 'the old index row goes' );
+		$this->assertSame( 'operator', stored_binding( 5 )['source'] );
+		$this->assertStringContainsString( '"event":"identity_bound","user_id":5,"source":"operator","replaced":true}', $log );
+	}
+
+	public function test_replace_on_an_unbound_account_says_it_replaced_nothing(): void {
+		$log = self::audit_log_of( function () {
+			write_binding( 5, $this->hash(), 'approved', true );
+		} );
+
+		$this->assertStringContainsString( '"source":"approved","replaced":false}', $log );
+	}
+
+	public function test_replace_clears_two_conflicting_rows_first(): void {
+		add_user_meta( 5, self::KEY, $this->hash( 'a' ) );
+		add_user_meta( 5, self::KEY, $this->hash( 'b' ) );
+
+		$this->assertTrue( write_binding( 5, $this->hash( 'c' ), 'operator', true ) );
+		$this->assertSame( 'bound', stored_binding( 5 )['state'] );
+		$this->assertSame( $this->hash( 'c' ), stored_binding( 5 )['hash'] );
+	}
+
+	/** @dataProvider provide_bad_binding_arguments */
+	public function test_a_malformed_hash_source_or_account_writes_nothing( $user_id, $hash, $source ): void {
+		$this->assertFalse( write_binding( $user_id, $hash, $source ) );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public static function provide_bad_binding_arguments(): array {
+		$good = hash( 'sha256', 'x' );
+
+		return [
+			'no account'        => [ 0, $good, 'operator' ],
+			'short hash'        => [ 5, 'abc', 'operator' ],
+			'upper case hash'   => [ 5, strtoupper( $good ), 'operator' ],
+			'not a string'      => [ 5, [ $good ], 'operator' ],
+			'unknown source'    => [ 5, $good, 'imported' ],
+			'legacy is not a source to write' => [ 5, $good, 'legacy' ],
+		];
+	}
+
+	public function test_a_competing_binding_that_lands_first_makes_this_one_lose(): void {
+		$mine   = $this->hash( 'mine' );
+		$theirs = $this->hash( 'theirs' );
+		add_user_meta( 5, self::KEY, $theirs );
+
+		$this->assertFalse( write_binding( 5, $mine, 'first_login' ) );
+		$this->assertSame( $theirs, stored_binding( 5 )['hash'] );
+	}
+
+	public function test_a_simultaneous_insert_leaves_two_rows_and_this_one_loses(): void {
+		$mine   = $this->hash( 'mine' );
+		$theirs = $this->hash( 'theirs' );
+		$GLOBALS['__after_add_user_meta'] = [ self::KEY, function () use ( $theirs ) {
+			add_user_meta( 5, self::KEY, $theirs );
+		} ];
+
+		$log = self::audit_log_of( function () use ( $mine, &$won ) {
+			$won = write_binding( 5, $mine, 'first_login' );
+		} );
+
+		$this->assertFalse( $won, 'two rows: nobody won' );
+		$this->assertSame( 'conflict', stored_binding( 5 )['state'] );
+		$this->assertArrayNotHasKey( '_vip_saml_nid_' . $mine, $GLOBALS['__wp_user_meta'][5], 'no index row for a binding that did not win' );
+		$this->assertSame( '', $log, 'and no identity_bound line' );
+	}
+
+	// --- clearing a binding -----------------------------------------------------
+
+	public function test_clearing_removes_the_binding_its_index_row_and_the_approval(): void {
+		$hash = $this->hash();
+		write_binding( 5, $hash, 'operator' );
+		approve_next_sign_in( 5, 15 );
+
+		$this->assertTrue( clear_binding( 5 ) );
+		$this->assertSame( 'none', stored_binding( 5 )['state'] );
+		$this->assertArrayNotHasKey( '_vip_saml_nid_' . $hash, $GLOBALS['__wp_user_meta'][5] ?? [] );
+		$this->assertSame( 0, pending_approval( 5 ) );
+		$this->assertArrayNotHasKey( '_vip_saml_bind_next', $GLOBALS['__wp_user_meta'][5] ?? [] );
+	}
+
+	public function test_clearing_removes_every_conflicting_row_and_each_index_row(): void {
+		$a = $this->hash( 'a' );
+		$b = $this->hash( 'b' );
+		add_user_meta( 5, self::KEY, $a );
+		add_user_meta( 5, self::KEY, $b );
+		update_user_meta( 5, '_vip_saml_nid_' . $a, '1' );
+		update_user_meta( 5, '_vip_saml_nid_' . $b, '1' );
+
+		$this->assertTrue( clear_binding( 5 ) );
+		$this->assertSame( [], array_keys( $GLOBALS['__wp_user_meta'][5] ) );
+	}
+
+	public function test_clearing_only_an_approval_counts(): void {
+		approve_next_sign_in( 5, 15 );
+
+		$this->assertTrue( clear_binding( 5 ) );
+		$this->assertSame( 0, pending_approval( 5 ) );
+	}
+
+	public function test_clearing_an_unbound_account_removes_nothing(): void {
+		$this->assertFalse( clear_binding( 5 ) );
+	}
+
+	public function test_clearing_leaves_another_accounts_binding_alone(): void {
+		write_binding( 5, $this->hash( 'a' ), 'operator' );
+		write_binding( 6, $this->hash( 'b' ), 'operator' );
+
+		clear_binding( 5 );
+
+		$this->assertSame( 'bound', stored_binding( 6 )['state'] );
+	}
+
+	// --- approving the next sign-in ---------------------------------------------
+
+	public function test_an_approval_stores_its_expiry_and_logs_fixed_fields(): void {
+		$before = time();
+
+		$log = self::audit_log_of( function () use ( &$expires ) {
+			$expires = approve_next_sign_in( 5, 15 );
+		} );
+
+		$this->assertEqualsWithDelta( $before + 900, $expires, 2 );
+		$this->assertSame( $expires, get_user_meta( 5, '_vip_saml_bind_next', true ) );
+		$this->assertSame( $expires, pending_approval( 5 ) );
+		$this->assertStringContainsString( '"event":"identity_bind_approved","user_id":5,"expires":' . $expires . ',"window_minutes":15}', $log );
+	}
+
+	/** @dataProvider provide_windows */
+	public function test_the_window_is_clamped( int $asked, int $minutes ): void {
+		$before  = time();
+		$expires = approve_next_sign_in( 5, $asked );
+
+		$this->assertEqualsWithDelta( $before + $minutes * 60, $expires, 2 );
+	}
+
+	public static function provide_windows(): array {
+		return [ 'zero' => [ 0, 1 ], 'negative' => [ -5, 1 ], 'one' => [ 1, 1 ], 'a day' => [ 1440, 1440 ], 'a week' => [ 10080, 1440 ] ];
+	}
+
+	public function test_a_second_approval_replaces_the_first(): void {
+		approve_next_sign_in( 5, 5 );
+		$later = approve_next_sign_in( 5, 60 );
+
+		$this->assertSame( $later, pending_approval( 5 ) );
+	}
+
+	/** @dataProvider provide_unusable_approvals */
+	public function test_an_expired_or_malformed_approval_is_not_pending( $value ): void {
+		update_user_meta( 5, '_vip_saml_bind_next', $value );
+
+		$this->assertSame( 0, pending_approval( 5 ) );
+	}
+
+	public static function provide_unusable_approvals(): array {
+		return [
+			'expired'         => [ time() - 1 ],
+			'expired string'  => [ (string) ( time() - 60 ) ],
+			'text'            => [ 'tomorrow' ],
+			'negative'        => [ '-100' ],
+			'float text'      => [ '1.5e12' ],
+			'array'           => [ [ time() + 600 ] ],
+			'empty'           => [ '' ],
+		];
+	}
+
+	public function test_a_numeric_string_expiry_is_read_as_the_database_returns_it(): void {
+		$expires = time() + 600;
+		update_user_meta( 5, '_vip_saml_bind_next', (string) $expires );
+
+		$this->assertSame( $expires, pending_approval( 5 ) );
+	}
+
+	// --- the refusal ------------------------------------------------------------
+
+	private function refusal_of( string $reason, int $user_id, array $extra = [] ): array {
+		$error = null;
+		$log   = self::audit_log_of( function () use ( &$error, $reason, $user_id, $extra ) {
+			try {
+				refuse( $reason, $user_id, $extra );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		return [ $error, $log ];
+	}
+
+	/** @dataProvider provide_reasons */
+	public function test_every_refusal_is_the_same_400_with_the_same_text( string $reason ): void {
+		[ $error, $log ] = $this->refusal_of( $reason, 7 );
+
+		$this->assertInstanceOf( RuntimeException::class, $error );
+		$this->assertSame( 400, $error->getCode() );
+		$this->assertSame( self::MESSAGE, $error->getMessage() );
+		$this->assertStringContainsString( '"event":"identity_refused","reason":"' . $reason . '","user_id":7,"mode":"strict"}', $log );
+	}
+
+	public static function provide_reasons(): array {
+		return [ [ 'email_mismatch' ], [ 'unbound_privileged' ], [ 'identity_mismatch' ], [ 'identity_unbindable' ] ];
+	}
+
+	public function test_the_refusal_text_maps_to_the_identity_refused_code(): void {
+		[ $error ] = $this->refusal_of( 'identity_mismatch', 7 );
+
+		$this->assertSame( [ 'error' => 'identity_refused' ], sign_in_refusal_code( $error->getMessage() ) );
+	}
+
+	public function test_a_detail_from_the_closed_list_is_kept(): void {
+		foreach ( [ 'approval_expired', 'binding_conflict', 'transient', 'no_name_id' ] as $detail ) {
+			[ , $log ] = $this->refusal_of( 'identity_unbindable', 7, [ 'detail' => $detail ] );
+
+			$this->assertStringContainsString( '"user_id":7,"mode":"strict","detail":"' . $detail . '"}', $log );
+		}
+	}
+
+	public function test_anything_else_in_extra_is_dropped(): void {
+		[ , $log ] = $this->refusal_of( 'identity_mismatch', 7, [
+			'detail'  => 'jane@corp.example',
+			'name_id' => 'opaque-secret',
+			'email'   => 'jane@corp.example',
+		] );
+
+		$this->assertStringNotContainsString( 'corp.example', $log );
+		$this->assertStringNotContainsString( 'opaque-secret', $log );
+		$this->assertStringNotContainsString( 'detail', $log );
+		$this->assertStringContainsString( '"user_id":7,"mode":"strict"}', $log );
+	}
+
+	public function test_the_refusal_line_names_the_mode_in_force(): void {
+		putenv( self::NAME . '=first-login' );
+
+		[ , $log ] = $this->refusal_of( 'identity_mismatch', 7 );
+
+		$this->assertStringContainsString( '"mode":"first-login"', $log );
+	}
+
+	// --- the sign-in check -------------------------------------------------------
+	//
+	// These drive wpsimplesaml_match_user the way a sign-in does: VIP SSO's own
+	// callbacks as bootstrap() registers them, applied through apply_filters().
+	// On a branch without the check nothing refuses, so the refusal tests fail
+	// on their assertions rather than on a missing function.
+
+	private const ADMIN = 'admin@corp.example';
+
+	/**
+	 * VIP SSO's callbacks for a hook as bootstrap() registers them.
+	 *
+	 * @return array<int, string[]> priority => callbacks
+	 */
+	private static function registered( string $hook ): array {
+		$filters                 = $GLOBALS['__wp_filters'];
+		$removed                 = $GLOBALS['__wp_removed_actions'];
+		$GLOBALS['__wp_filters'] = [];
+
+		try {
+			\WPVIP\SSO\bootstrap();
+			$registered = $GLOBALS['__wp_filters'][ $hook ] ?? [];
+		} finally {
+			$GLOBALS['__wp_filters']         = $filters;
+			$GLOBALS['__wp_removed_actions'] = $removed;
+		}
+
+		ksort( $registered );
+
+		return $registered;
+	}
+
+	/** The account-selecting part of the chain: support guard, email check, binding (twice), roles. */
+	private function install_chain(): void {
+		$registered = self::registered( 'wpsimplesaml_match_user' );
+
+		$GLOBALS['__wp_filters']['wpsimplesaml_match_user'] = array_intersect_key( $registered, array_flip( [ 6, 7, 8, 19, 20 ] ) );
+	}
+
+	/** Role re-application on, so a sign-in that gets past the check changes the account. */
+	private function manage_roles_as_editor(): void {
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+		add_filter( 'wpsimplesaml_map_role', static fn() => [ 'editor' ] );
+	}
+
+	/**
+	 * One sign-in request: a fresh request state, php-saml holding this
+	 * NameID, the filter applied.
+	 *
+	 * @return array{0: mixed, 1: ?RuntimeException, 2: string} result, refusal, audit log
+	 */
+	private function sign_in( string $email, string $name_id, string $format = self::EMAIL_FORMAT, array $attributes = [] ): array {
+		reset_request_state();
+		$this->asserting( $name_id, $format );
+		$result = null;
+		$error  = null;
+
+		$log = self::audit_log_of( function () use ( $email, $name_id, $attributes, &$result, &$error ) {
+			try {
+				$result = apply_filters( 'wpsimplesaml_match_user', null, $email, $attributes, $name_id );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		return [ $result, $error, $log ];
+	}
+
+	private function assert_refused( ?RuntimeException $error, string $log, string $reason, int $user_id, ?string $detail = null, string $mode = 'strict' ): void {
+		$this->assertInstanceOf( RuntimeException::class, $error, 'the sign-in ends' );
+		$this->assertSame( 400, $error->getCode() );
+		$this->assertSame( self::MESSAGE, $error->getMessage(), 'one text for every refusal' );
+		$this->assertStringContainsString(
+			'"event":"identity_refused","reason":"' . $reason . '","user_id":' . $user_id . ',"mode":"' . $mode . '"' . ( null === $detail ? '}' : ',"detail":"' . $detail . '"}' ),
+			$log
+		);
+	}
+
+	private function assert_passed( ?RuntimeException $error, string $log ): void {
+		$this->assertNull( $error, 'the sign-in goes on: ' . ( $error ? $error->getMessage() : '' ) );
+		$this->assertSame( [], self::lines_for( $log, 'identity_refused' ) );
+	}
+
+	/** The binding row, read straight from the meta store. */
+	private function bound_to( int $user_id ): ?string {
+		return $GLOBALS['__wp_user_meta'][ $user_id ][ self::KEY ] ?? null;
+	}
+
+	/** Bind an account the way an earlier version, or an operator, left it. */
+	private function bind_raw( int $user_id, string $name_id, string $format = self::EMAIL_FORMAT, string $index = 'operator:1790000000' ): string {
+		$hash = name_id_hash( $name_id, $format );
+		$GLOBALS['__wp_user_meta'][ $user_id ][ self::KEY ]                      = $hash;
+		$GLOBALS['__wp_user_meta'][ $user_id ][ '_vip_saml_nid_' . $hash ] = $index;
+
+		return $hash;
+	}
+
+	private function administrator(): WP_User {
+		return $this->user( 3, self::ADMIN, [ 'administrator' ] );
+	}
+
+	// 1. strict, administrator, unbound
+
+	public function test_strict_refuses_an_unbound_administrator_and_changes_nothing(): void {
+		$this->install_chain();
+		$this->manage_roles_as_editor();
+		$admin = $this->administrator();
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3 );
+		$this->assertArrayNotHasKey( 3, $GLOBALS['__wp_user_meta'], 'no binding row, no index row' );
+		$this->assertSame( [], $this->writes(), 'no meta write at all' );
+		$this->assertSame( 0, $admin->writes, 'and no role change' );
+	}
+
+	public function test_the_refusal_comes_before_role_re_application_and_a_pass_reaches_it(): void {
+		$this->install_chain();
+		$this->manage_roles_as_editor();
+		$admin = $this->administrator();
+		$this->bind_raw( 3, 'opaque-admin' );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertGreaterThan( 0, $admin->writes, 'the same chain re-applies roles for the bound identity' );
+	}
+
+	public function test_an_unbound_administrator_is_refused_on_a_default_install_with_no_setting_at_all(): void {
+		$this->install_chain();
+		$this->administrator();
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3 );
+	}
+
+	// 2. bound accounts
+
+	public function test_the_bound_identity_passes_with_no_write_and_no_user_query(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'opaque-admin' );
+		$GLOBALS['__wp_write_calls']     = [];
+		$GLOBALS['__wp_get_users_calls'] = 0;
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( [], $this->writes(), 'zero meta writes on the normal sign-in' );
+		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'no query over the user table' );
+		$this->assertSame( 0, $GLOBALS['__wp_meta_value_scans'], 'and no by-value meta scan' );
+	}
+
+	public function test_a_different_value_for_a_bound_account_is_refused_and_the_binding_stays(): void {
+		$this->install_chain();
+		$this->administrator();
+		$hash = $this->bind_raw( 3, 'opaque-admin' );
+		$meta = $GLOBALS['__wp_user_meta'][3];
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-impostor' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3 );
+		$this->assertSame( $hash, $this->bound_to( 3 ) );
+		$this->assertSame( $meta, $GLOBALS['__wp_user_meta'][3], 'no index change either' );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public function test_the_same_value_in_another_format_is_a_different_identity(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'opaque-admin', self::EMAIL_FORMAT );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin', self::PERSISTENT );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3 );
+	}
+
+	public function test_a_case_only_difference_in_the_value_is_a_different_identity(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'admin@corp.example', self::EMAIL_FORMAT );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'Admin@Corp.Example', self::EMAIL_FORMAT );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3 );
+	}
+
+	public function test_a_value_with_surrounding_whitespace_is_a_different_identity(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'admin@corp.example' );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'admin@corp.example ' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3 );
+	}
+
+	public function test_a_bound_account_with_no_format_attribute_matches_the_same_none(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'opaque-admin', '' );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin', '' );
+		$this->assert_passed( $error, $log );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin', self::EMAIL_FORMAT );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3 );
+	}
+
+	// 3. an operator's pre-bind
+
+	public function test_an_operator_pre_bind_lets_exactly_that_identity_in(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->assertTrue( write_binding( 3, name_id_hash( 'opaque-admin', self::PERSISTENT ), 'operator' ) );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin', self::PERSISTENT );
+		$this->assert_passed( $error, $log );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'someone-else', self::PERSISTENT );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3 );
+	}
+
+	// 4. an operator's approval of the next sign-in
+
+	private function approve_raw( int $user_id, int $expires ): void {
+		$GLOBALS['__wp_user_meta'][ $user_id ]['_vip_saml_bind_next'] = $expires;
+	}
+
+	public function test_an_approval_binds_whatever_arrives_inside_the_window_and_is_used_up(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->approve_raw( 3, time() + 600 );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin', self::PERSISTENT );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-admin', self::PERSISTENT ), $this->bound_to( 3 ) );
+		$this->assertArrayNotHasKey( '_vip_saml_bind_next', $GLOBALS['__wp_user_meta'][3], 'the approval is used up' );
+		$this->assertMatchesRegularExpression( '/^approved:\d+$/', $GLOBALS['__wp_user_meta'][3][ '_vip_saml_nid_' . $this->bound_to( 3 ) ] );
+		$this->assertStringContainsString( '"event":"identity_bound","user_id":3,"source":"approved","replaced":false}', $log );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-impostor', self::PERSISTENT );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3 );
+	}
+
+	public function test_an_expired_approval_is_refused_as_unbound_and_removed(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->approve_raw( 3, time() - 5 );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3, 'approval_expired' );
+		$this->assertNull( $this->bound_to( 3 ) );
+		$this->assertArrayNotHasKey( '_vip_saml_bind_next', $GLOBALS['__wp_user_meta'][3] ?? [] );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3 );
+	}
+
+	public function test_a_non_numeric_approval_is_ignored(): void {
+		$this->install_chain();
+		$this->administrator();
+		$GLOBALS['__wp_user_meta'][3]['_vip_saml_bind_next'] = 'soon';
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3 );
+		$this->assertNull( $this->bound_to( 3 ) );
+	}
+
+	public function test_an_approval_replaces_an_existing_binding_at_the_next_sign_in(): void {
+		$this->install_chain();
+		$this->administrator();
+		$old = $this->bind_raw( 3, 'old-identity' );
+		$this->approve_raw( 3, time() + 600 );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'new-identity' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'new-identity', self::EMAIL_FORMAT ), $this->bound_to( 3 ) );
+		$this->assertArrayNotHasKey( '_vip_saml_nid_' . $old, $GLOBALS['__wp_user_meta'][3], 'the old index row goes' );
+		$this->assertStringContainsString( '"source":"approved","replaced":true}', $log );
+	}
+
+	public function test_an_approval_does_not_apply_to_another_account(): void {
+		$this->install_chain();
+		$this->administrator();
+		$other = $this->user( 4, 'other.admin@corp.example', [ 'administrator' ] );
+		$this->approve_raw( 4, time() + 600 );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3 );
+		$this->assertSame( 0, $other->writes );
+		$this->assertArrayHasKey( '_vip_saml_bind_next', $GLOBALS['__wp_user_meta'][4], 'the other approval is untouched' );
+	}
+
+	// 5. an account that is not administrator-level binds on its first sign-in
+
+	public function test_a_non_administrator_binds_on_its_first_sign_in_and_a_later_different_identity_is_refused(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-editor', self::EMAIL_FORMAT ), $this->bound_to( 4 ) );
+		$this->assertMatchesRegularExpression( '/^first_login:\d+$/', $GLOBALS['__wp_user_meta'][4][ '_vip_saml_nid_' . $this->bound_to( 4 ) ] );
+		$this->assertStringContainsString( '"event":"identity_bound","user_id":4,"source":"first_login"}', $log );
+		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made' );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
+		$this->assert_passed( $error, $log );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-impostor' );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 4 );
+		$this->assertSame( name_id_hash( 'opaque-editor', self::EMAIL_FORMAT ), $this->bound_to( 4 ), 'never overwritten' );
+	}
+
+	public function test_a_refused_sign_in_binds_nothing_even_for_a_non_administrator_whose_roles_would_change(): void {
+		$this->install_chain();
+		$this->manage_roles_as_editor();
+		$subscriber = $this->user( 5, 'sub@corp.example', [ 'subscriber' ] );
+		$this->bind_raw( 5, 'opaque-sub' );
+
+		[ , $error, $log ] = $this->sign_in( 'sub@corp.example', 'opaque-impostor' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 5 );
+		$this->assertSame( 0, $subscriber->writes, 'a refused sign-in changes no roles' );
+	}
+
+	// 6. transient and empty NameIDs
+
+	public function test_a_transient_name_id_for_an_administrator_is_refused_as_unbindable_in_strict_and_first_login(): void {
+		$this->install_chain();
+		$this->administrator();
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'session-1', self::TRANSIENT );
+		$this->assert_refused( $error, $log, 'identity_unbindable', 3, 'transient' );
+
+		putenv( self::NAME . '=first-login' );
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'session-2', self::TRANSIENT );
+		$this->assert_refused( $error, $log, 'identity_unbindable', 3, 'transient', 'first-login' );
+		$this->assertNull( $this->bound_to( 3 ) );
+	}
+
+	public function test_a_transient_name_id_is_refused_for_a_bound_administrator_too(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'opaque-admin' );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'session-1', self::TRANSIENT );
+
+		$this->assert_refused( $error, $log, 'identity_unbindable', 3, 'transient' );
+	}
+
+	public function test_a_transient_name_id_for_a_non_administrator_signs_in_unbound_and_writes_nothing(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'session-1', self::TRANSIENT );
+
+		$this->assert_passed( $error, $log );
+		$this->assertArrayNotHasKey( 4, $GLOBALS['__wp_user_meta'], 'a per-session value would lock the account out next time' );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public function test_a_transient_name_id_under_off_is_not_checked(): void {
+		$this->install_chain();
+		$this->administrator();
+		putenv( self::NAME . '=off' );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'session-1', self::TRANSIENT );
+
+		$this->assert_passed( $error, $log );
+	}
+
+	public function test_an_empty_name_id_is_refused_as_unbindable(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', '' );
+
+		$this->assert_refused( $error, $log, 'identity_unbindable', 4, 'no_name_id' );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public function test_no_php_saml_instance_is_refused_as_unbindable(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		reset_request_state();
+		$GLOBALS['__saml_instance'] = false;
+		$error                      = null;
+
+		$log = self::audit_log_of( function () use ( &$error ) {
+			try {
+				apply_filters( 'wpsimplesaml_match_user', null, 'editor@corp.example', [], 'x' );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		$this->assert_refused( $error, $log, 'identity_unbindable', 4, 'no_name_id' );
+	}
+
+	// 7. first-login and off
+
+	public function test_first_login_binds_an_unbound_administrator_on_its_first_sign_in(): void {
+		$this->install_chain();
+		$this->administrator();
+		putenv( self::NAME . '=first-login' );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-admin', self::EMAIL_FORMAT ), $this->bound_to( 3 ) );
+		$this->assertStringContainsString( '"source":"first_login"', $log );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-impostor' );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3, null, 'first-login' );
+	}
+
+	public function test_off_runs_no_binding_check_at_all(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->bind_raw( 4, 'opaque-editor' );
+		putenv( self::NAME . '=off' );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+		$this->assert_passed( $error, $log );
+		$this->assertNull( $this->bound_to( 3 ), 'the check binds nothing' );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-impostor' );
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-editor', self::EMAIL_FORMAT ), $this->bound_to( 4 ), 'and refuses nothing' );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public function test_off_does_not_switch_off_the_email_check(): void {
+		$this->install_chain();
+		$this->administrator();
+		putenv( self::NAME . '=off' );
+
+		[ , $error, $log ] = $this->sign_in( 'admín@corp.example', 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'email_mismatch', 3, null, 'off' );
+	}
+
+	public function test_an_unrecognized_value_applies_strict(): void {
+		$this->install_chain();
+		$this->administrator();
+		putenv( self::NAME . '=lax' );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3 );
+	}
+
+	// 9. accounts signed in before binding existed
+
+	public function test_a_legacy_binding_keeps_signing_in_with_the_same_name_id_and_nothing_else(): void {
+		$this->install_chain();
+		$this->administrator();
+		$hash = $this->bind_raw( 3, 'opaque-admin', self::EMAIL_FORMAT, '1' );
+		$GLOBALS['__wp_write_calls'] = [];
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+		$this->assert_passed( $error, $log );
+		$this->assertSame( [], $this->writes() );
+		$this->assertSame( 'legacy', stored_binding( 3 )['source'] );
+		$this->assertSame( $hash, stored_binding( 3 )['hash'] );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-impostor' );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3 );
+	}
+
+	// 10. unbind
+
+	public function test_after_an_unbind_the_account_follows_the_unbound_rules(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'opaque-admin' );
+		$this->approve_raw( 3, time() + 600 );
+
+		$this->assertTrue( clear_binding( 3 ) );
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3 );
+	}
+
+	// 11. order
+
+	public function test_the_priorities_are_1_5_6_7_8_19_20(): void {
+		$registered = self::registered( 'wpsimplesaml_match_user' );
+
+		$this->assertSame( [ 1, 5, 6, 7, 8, 19, 20 ], array_keys( $registered ) );
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[8] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[19] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Users\\reapply_roles_on_login' ], $registered[20] );
+	}
+
+	public function test_a_support_account_gets_the_support_403_before_binding_runs(): void {
+		$this->install_chain();
+		$support = $this->user( 11, 'vip-support+u11@automattic.com', [ 'administrator' ] );
+		$GLOBALS['__wp_user_meta'][11]['_vip_support_user'] = time();
+
+		[ , $error, $log ] = $this->sign_in( $support->user_email, 'opaque-support' );
+
+		$this->assertSame( 403, $error->getCode() );
+		$this->assertSame( [], self::lines_for( $log, 'identity_refused' ) );
+	}
+
+	public function test_the_email_check_refuses_a_look_alike_before_binding_is_consulted(): void {
+		$this->install_chain();
+		$this->administrator();
+
+		[ , $error, $log ] = $this->sign_in( 'admín@corp.example', 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'email_mismatch', 3 );
+		$this->assertCount( 1, self::lines_for( $log, 'identity_refused' ), 'one line, from the first check to refuse' );
+	}
+
+	public function test_an_account_an_earlier_matcher_chose_is_the_one_checked(): void {
+		$this->install_chain();
+		$chosen = new WP_User( 6, 'employee.six@corp.example' );
+		$chosen->roles = [ 'administrator' ];
+		add_filter( 'wpsimplesaml_match_user', static fn() => $chosen, 3 );
+
+		[ , $error, $log ] = $this->sign_in( 'no.account@corp.example', 'employee-six' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 6 );
+	}
+
+	public function test_a_customer_matcher_that_swaps_in_an_unbound_administrator_is_refused_at_19_before_roles(): void {
+		$this->install_chain();
+		$this->manage_roles_as_editor();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$swapped        = new WP_User( 3, 'someone.else@corp.example' );
+		$swapped->roles = [ 'administrator' ];
+		add_filter( 'wpsimplesaml_match_user', static fn() => $swapped, 10 );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-sub' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3 );
+		$this->assertSame( 0, $swapped->writes, 'roles were never applied to the swapped-in account' );
+		$this->assertNull( $this->bound_to( 3 ) );
+	}
+
+	public function test_a_customer_matcher_that_swaps_in_a_bound_account_passes_only_with_its_identity(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$swapped        = new WP_User( 3, 'someone.else@corp.example' );
+		$swapped->roles = [ 'administrator' ];
+		add_filter( 'wpsimplesaml_match_user', static fn() => $swapped, 10 );
+		$this->bind_raw( 3, 'opaque-swapped' );
+
+		// An address no account holds, so only the swapped-in account is in play.
+		[ , $error, $log ] = $this->sign_in( 'employee.three@corp.example', 'opaque-swapped' );
+		$this->assert_passed( $error, $log );
+
+		[ , $error, $log ] = $this->sign_in( 'employee.three@corp.example', 'opaque-other' );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3 );
+	}
+
+	public function test_the_second_registration_does_no_work_for_an_account_already_evaluated(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+
+		$log = self::audit_log_of( function () {
+			reset_request_state();
+			$this->asserting( 'opaque-editor' );
+			apply_filters( 'wpsimplesaml_match_user', null, 'editor@corp.example', [], 'opaque-editor' );
+		} );
+
+		$this->assertCount( 1, self::lines_for( $log, 'identity_bound' ), 'bound once, not once per registration' );
+		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes() );
+	}
+
+	// the callback on its own
+
+	public function test_a_sign_in_that_matches_no_account_is_left_to_account_creation(): void {
+		$this->asserting( 'opaque-new' );
+
+		$this->assertNull( enforce_binding( null, 'new.person@corp.example', [], 'opaque-new' ) );
+		$this->assertFalse( enforce_binding( false, 'new.person@corp.example', [], 'opaque-new' ) );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public function test_an_empty_or_non_string_email_with_no_user_is_left_alone(): void {
+		$this->administrator();
+		$this->asserting( 'opaque-admin' );
+
+		$this->assertNull( enforce_binding( null, '', [], 'x' ) );
+		$this->assertNull( enforce_binding( null, false, [], 'x' ) );
+		$this->assertNull( enforce_binding( null, [ self::ADMIN ], [], 'x' ) );
+		$this->assertNull( enforce_binding( null ) );
+	}
+
+	public function test_the_incoming_value_is_returned_unchanged(): void {
+		$editor = $this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->asserting( 'opaque-editor' );
+
+		$this->assertSame( $editor, enforce_binding( $editor, 'unrelated@corp.example', [], 'x' ) );
+		$this->assertNull( enforce_binding( null, 'editor@corp.example', [], 'x' ), 'the account is looked up, but $user is not replaced' );
+	}
+
+	// 13. concurrent requests
+
+	public function test_a_competing_binding_that_lands_after_the_read_makes_this_sign_in_lose(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$theirs = name_id_hash( 'opaque-theirs', self::EMAIL_FORMAT );
+		$GLOBALS['__meta_race'] = [ self::KEY, function () use ( $theirs ) {
+			add_user_meta( 4, self::KEY, $theirs );
+		} ];
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-mine' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 4 );
+		$this->assertSame( $theirs, $this->bound_to( 4 ), 'their binding is unchanged' );
+		$this->assertSame( [], self::lines_for( $log, 'identity_bound' ) );
+	}
+
+	public function test_a_competing_binding_for_the_same_identity_is_not_a_refusal(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$same = name_id_hash( 'opaque-editor', self::EMAIL_FORMAT );
+		$GLOBALS['__meta_race'] = [ self::KEY, function () use ( $same ) {
+			add_user_meta( 4, self::KEY, $same );
+		} ];
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( $same, $this->bound_to( 4 ) );
+	}
+
+	public function test_two_simultaneous_inserts_are_cleared_and_the_sign_in_is_refused(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$theirs = name_id_hash( 'opaque-theirs', self::EMAIL_FORMAT );
+		$GLOBALS['__after_add_user_meta'] = [ self::KEY, function () use ( $theirs ) {
+			add_user_meta( 4, self::KEY, $theirs );
+		} ];
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-mine' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 4, 'binding_conflict' );
+		$this->assertSame( 'none', stored_binding( 4 )['state'], 'back to unbound, not stuck on either' );
+		$this->assertSame( [], array_filter( array_keys( $GLOBALS['__wp_user_meta'][4] ?? [] ), static fn( $k ) => 0 === strpos( $k, '_vip_saml_nid_' ) ), 'no stray index rows' );
+	}
+
+	public function test_an_approval_claimed_by_a_concurrent_request_is_not_used_twice(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->approve_raw( 3, time() + 600 );
+		$GLOBALS['__meta_race'] = [ '_vip_saml_bind_next', function () {
+			delete_user_meta( 3, '_vip_saml_bind_next' ); // the other request claims it
+		} ];
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 3 );
+		$this->assertNull( $this->bound_to( 3 ) );
+	}
+
+	public function test_two_binding_rows_found_at_the_start_are_cleared_and_refused(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		add_user_meta( 4, self::KEY, name_id_hash( 'a', self::EMAIL_FORMAT ) );
+		add_user_meta( 4, self::KEY, name_id_hash( 'b', self::EMAIL_FORMAT ) );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'a' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 4, 'binding_conflict' );
+		$this->assertSame( 'none', stored_binding( 4 )['state'] );
+	}
+
+	// 14. multisite
+
+	public function test_a_binding_is_one_per_account_across_the_network(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+
+		$GLOBALS['__wp_current_blog'] = 1;
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
+		$this->assert_passed( $error, $log );
+
+		$GLOBALS['__wp_current_blog'] = 2;
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
+		$this->assert_passed( $error, $log );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-impostor' );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 4 );
+	}
+
+	public function test_an_administrator_of_another_site_is_refused_when_unbound_through_a_site_where_it_is_a_subscriber(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_current_blog'] = 2;
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'subscriber' ] );
+		$GLOBALS['__wp_user_meta'][4]['wp_3_capabilities'] = [ 'administrator' => true ];
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 4 );
+		$this->assertNull( $this->bound_to( 4 ) );
+	}
+
+	public function test_a_super_admin_is_refused_when_unbound(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->install_chain();
+		$this->user( 4, 'super@corp.example', [ 'subscriber' ] );
+		grant_super_admin( 4 );
+
+		[ , $error, $log ] = $this->sign_in( 'super@corp.example', 'opaque-super' );
+
+		$this->assert_refused( $error, $log, 'unbound_privileged', 4 );
+	}
+
+	// 15. privacy
+
+	public function test_no_audit_line_carries_the_name_id_the_hash_the_address_or_the_login(): void {
+		$this->install_chain();
+		$this->manage_roles_as_editor();
+
+		$secret_id    = 'SENTINEL-NAMEID-7f3a';
+		$secret_email = 'sentinel.person@corp.example';
+		$admin        = $this->user( 3, $secret_email, [ 'administrator' ] );
+		$admin->user_login = 'sentinel_login';
+		$editor       = $this->user( 4, 'sentinel.editor@corp.example', [ 'editor' ] );
+		$editor->user_login = 'sentinel_editor';
+
+		$logs  = [];
+		$steps = [
+			fn() => $this->sign_in( $secret_email, $secret_id ),                       // unbound administrator
+			fn() => $this->sign_in( $secret_email, $secret_id, self::TRANSIENT ),     // transient administrator
+			fn() => $this->sign_in( $secret_email, '' ),                                // no NameID
+			fn() => $this->sign_in( 'sentinel.editor@corp.example', $secret_id ),     // first bind
+			fn() => $this->sign_in( 'sentinel.editor@corp.example', $secret_id . 'x' ), // mismatch
+			fn() => $this->sign_in( 'sentinel.editor@corp.example', $secret_id ),     // match
+			fn() => $this->sign_in( "sentinel.p\u{00e9}rson@corp.example", $secret_id ), // look-alike
+		];
+
+		foreach ( $steps as $step ) {
+			[ , $error, $log ] = $step();
+			$logs[]            = $log;
+			if ( $error ) {
+				$this->assertSame( self::MESSAGE, $error->getMessage() );
+			}
+		}
+
+		$this->approve_raw( 3, time() + 600 );
+		$logs[] = $this->sign_in( $secret_email, $secret_id )[2];
+		$this->approve_raw( 3, time() - 5 );
+		$logs[] = $this->sign_in( $secret_email, $secret_id . 'y' )[2];
+
+		$all = implode( "\n", $logs );
+		$this->assertStringContainsString( 'identity_refused', $all );
+		$this->assertStringContainsString( 'identity_bound', $all );
+
+		foreach ( [ 'SENTINEL', 'sentinel', 'corp.example', name_id_hash( $secret_id, self::EMAIL_FORMAT ), name_id_hash( $secret_id, self::TRANSIENT ) ] as $needle ) {
+			$this->assertStringNotContainsString( $needle, $all, 'the audit log never carries ' . ( 0 === strpos( $needle, 'S' ) ? 'the NameID' : 'identity data' ) );
+		}
+	}
+
+	/** Static guard: no emitter call in the binding code names a NameID, hash, address or login. */
+	public function test_no_log_call_in_the_binding_code_names_identity_data(): void {
+		$scan    = new ReflectionMethod( SecretHygieneTest::class, 'emitter_calls' );
+		$needles = [ '$email', '$name_id', '$hash', '$asserted', '$value', '$login', 'user_login', 'user_email', 'getNameId', '$rows', '$stored' ];
+		$checked = 0;
+
+		foreach ( [ 'identity.php', 'class-cli.php' ] as $name ) {
+			$file = dirname( __DIR__ ) . '/src/' . $name;
+
+			if ( ! file_exists( $file ) ) {
+				continue;
+			}
+
+			foreach ( $scan->invoke( null, $file ) as $line => $call ) {
+				++$checked;
+				foreach ( $needles as $needle ) {
+					$this->assertStringNotContainsString( $needle, $call, sprintf( '%s:%d logs identity data', $name, $line ) );
+				}
+			}
+		}
+
+		$this->assertGreaterThan( 3, $checked, 'the scan found the binding code\'s log calls' );
+	}
+
+	// --- accounts SSO creates ---------------------------------------------------
+
+	/** Run an action's callbacks in priority order, each with the same arguments, as do_action() does. */
+	private function fire( string $hook, ...$args ): void {
+		$callbacks = $GLOBALS['__wp_filters'][ $hook ] ?? [];
+		ksort( $callbacks );
+
+		foreach ( $callbacks as $group ) {
+			foreach ( $group as $callback ) {
+				$callback( ...$args );
+			}
+		}
+	}
+
+	/** Role mapping and the creation hooks as bootstrap() registers them. */
+	private function install_creation_chain(): void {
+		$registered = self::registered( 'wpsimplesaml_user_created' );
+
+		$GLOBALS['__wp_filters']['wpsimplesaml_user_created'] = array_intersect_key( $registered, array_flip( [ 10, 11 ] ) );
+	}
+
+	/**
+	 * What upstream does when no account holds the address: the match filter
+	 * finds nothing, wp_insert_user() makes the row, then the created hook.
+	 *
+	 * @return array{0: WP_User, 1: ?RuntimeException, 2: string}
+	 */
+	private function sign_in_as_new_user( int $id, string $email, string $name_id, string $format = self::EMAIL_FORMAT, array $roles = [ 'subscriber' ] ): array {
+		reset_request_state();
+		$this->asserting( $name_id, $format );
+		$error = null;
+		$user  = new WP_User( $id, $email );
+
+		$log = self::audit_log_of( function () use ( $email, $name_id, $roles, &$error, &$user ) {
+			try {
+				apply_filters( 'wpsimplesaml_match_user', null, $email, [], $name_id );
+				// The account now exists, with the role the mapping gives it.
+				$GLOBALS['__wp_users'][ $email ] = $user;
+				add_filter( 'wpsimplesaml_map_role', static fn() => $roles );
+				$this->fire( 'wpsimplesaml_user_created', $user, [] );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		return [ $user, $error, $log ];
+	}
+
+	public function test_the_priorities_of_the_creation_hooks_are_10_and_11(): void {
+		$registered = self::registered( 'wpsimplesaml_user_created' );
+
+		$this->assertSame( [ 10, 11 ], array_keys( $registered ) );
+		$this->assertSame( [ 'WPVIP\\SSO\\Users\\on_user_created', 'WPVIP\\SSO\\Security\\audit_user_created' ], $registered[10] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\bind_created_account' ], $registered[11], 'after role mapping' );
+	}
+
+	public function test_a_new_account_is_bound_at_creation_and_its_second_sign_in_passes(): void {
+		$this->install_chain();
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+
+		[ $user, $error, $log ] = $this->sign_in_as_new_user( 20, 'new.person@corp.example', 'opaque-new' );
+
+		$this->assertNull( $error );
+		$this->assertSame( name_id_hash( 'opaque-new', self::EMAIL_FORMAT ), $this->bound_to( 20 ) );
+		$this->assertMatchesRegularExpression( '/^created:\d+$/', $GLOBALS['__wp_user_meta'][20][ '_vip_saml_nid_' . $this->bound_to( 20 ) ] );
+		$this->assertStringContainsString( '"event":"identity_bound","user_id":20,"source":"created"}', $log );
+		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made at the cookie' );
+
+		[ , $error, $log ] = $this->sign_in( 'new.person@corp.example', 'opaque-new' );
+		$this->assert_passed( $error, $log );
+
+		[ , $error, $log ] = $this->sign_in( 'new.person@corp.example', 'opaque-impostor' );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 20 );
+	}
+
+	public function test_binding_runs_after_role_mapping(): void {
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+		$order = [];
+		add_filter( 'wpsimplesaml_map_role', static function () use ( &$order ) {
+			$order[] = 'roles';
+			return [ 'editor' ];
+		} );
+		$this->asserting( 'opaque-new' );
+		$user = new WP_User( 20, 'new.person@corp.example' );
+
+		self::audit_log_of( function () use ( $user ) {
+			$this->fire( 'wpsimplesaml_user_created', $user, [] );
+		} );
+
+		$this->assertSame( [ 'roles' ], $order );
+		$this->assertSame( [ 'editor' ], $user->roles, 'roles were applied first' );
+		$this->assertNotNull( $this->bound_to( 20 ) );
+	}
+
+	public function test_an_account_created_as_an_administrator_by_role_mapping_is_not_locked_out_on_its_second_sign_in(): void {
+		$this->install_chain();
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+
+		[ $user, $error ] = $this->sign_in_as_new_user( 20, 'new.admin@corp.example', 'opaque-admin', self::EMAIL_FORMAT, [ 'administrator' ] );
+		$this->assertNull( $error, 'created and signed in' );
+		$this->assertSame( [ 'administrator' ], $user->roles );
+
+		[ , $error, $log ] = $this->sign_in( 'new.admin@corp.example', 'opaque-admin' );
+
+		$this->assert_passed( $error, $log );
+	}
+
+	public function test_a_transient_name_id_for_a_new_non_administrator_leaves_it_unbound_and_writes_nothing(): void {
+		$this->install_chain();
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+
+		[ , $error ] = $this->sign_in_as_new_user( 20, 'new.person@corp.example', 'session-1', self::TRANSIENT );
+
+		$this->assertNull( $error );
+		$this->assertNull( $this->bound_to( 20 ) );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public function test_a_transient_name_id_for_a_new_account_mapped_to_administrator_is_refused_after_creation(): void {
+		$this->install_chain();
+		$this->install_creation_chain();
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+
+		[ , $error, $log ] = $this->sign_in_as_new_user( 20, 'new.admin@corp.example', 'session-1', self::TRANSIENT, [ 'administrator' ] );
+
+		$this->assert_refused( $error, $log, 'identity_unbindable', 20, 'transient' );
+		$this->assertNull( $this->bound_to( 20 ) );
+		$this->assertArrayHasKey( 'new.admin@corp.example', $GLOBALS['__wp_users'], 'the row exists; no session follows' );
+	}
+
+	public function test_an_empty_name_id_for_a_new_account_is_refused(): void {
+		$this->install_creation_chain();
+		$this->asserting( '' );
+
+		$error = null;
+		$log   = self::audit_log_of( function () use ( &$error ) {
+			try {
+				bind_created_account( new WP_User( 20, 'new.person@corp.example' ), [] );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		$this->assert_refused( $error, $log, 'identity_unbindable', 20, 'no_name_id' );
+	}
+
+	public function test_first_login_binds_a_new_account_as_created(): void {
+		$this->install_creation_chain();
+		putenv( self::NAME . '=first-login' );
+		$this->asserting( 'opaque-new' );
+
+		self::audit_log_of( function () {
+			bind_created_account( new WP_User( 20, 'new.person@corp.example' ), [] );
+		} );
+
+		$this->assertSame( 'created', stored_binding( 20 )['source'] );
+	}
+
+	public function test_off_binds_nothing_at_creation(): void {
+		putenv( self::NAME . '=off' );
+		$this->asserting( 'opaque-new' );
+
+		bind_created_account( new WP_User( 20, 'new.person@corp.example' ), [] );
+
+		$this->assertSame( [], $this->writes() );
+		$this->assertNull( $this->bound_to( 20 ) );
+	}
+
+	public function test_a_value_that_is_not_a_user_is_ignored(): void {
+		$this->asserting( 'opaque-new' );
+
+		bind_created_account( null, [] );
+		bind_created_account( false, [] );
+
+		$this->assertSame( [], $this->writes() );
+	}
+
+	// --- a whole sign-in: the check, then the cookie ---------------------------------
+
+	/** The check, then Security\index_name_id() as set_logged_in_cookie runs it. */
+	private function sign_in_through_the_cookie( string $email, string $name_id, int $user_id, string $format = self::EMAIL_FORMAT ): array {
+		[ $result, $error, $log ] = $this->sign_in( $email, $name_id, $format );
+
+		if ( ! $error ) {
+			$GLOBALS['vip_simple_saml_authenticating'] = true;
+			index_name_id( 'cookie', 0, 0, $user_id );
+		}
+
+		return [ $result, $error, $log ];
+	}
+
+	public function test_a_first_sign_in_is_two_writes_in_all_and_the_next_is_none(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+
+		$this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
+		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'the same two rows 0.6.0 wrote' );
+
+		$GLOBALS['__wp_write_calls'] = [];
+		$this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
+		$this->assertSame( [], $this->writes(), 'a bound, matching sign-in writes nothing' );
+	}
+
+	public function test_a_refused_sign_in_leaves_the_stored_record_untouched_end_to_end(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'opaque-admin' );
+		$before = $GLOBALS['__wp_user_meta'][3];
+
+		[ , $error ] = $this->sign_in_through_the_cookie( self::ADMIN, 'opaque-impostor', 3 );
+
+		$this->assertNotNull( $error );
+		$this->assertSame( $before, $GLOBALS['__wp_user_meta'][3] );
+	}
+
+	public function test_a_legacy_account_gets_no_new_binding_and_an_index_row_if_it_lacked_one(): void {
+		$this->install_chain();
+		$this->administrator();
+		$hash = name_id_hash( 'opaque-admin', self::EMAIL_FORMAT );
+		$GLOBALS['__wp_user_meta'][3][ self::KEY ] = $hash; // an earlier version, before the indexed key
+
+		[ , $error ] = $this->sign_in_through_the_cookie( self::ADMIN, 'opaque-admin', 3 );
+
+		$this->assertNull( $error );
+		$this->assertSame( $hash, $this->bound_to( 3 ) );
+		$this->assertSame( '1', $GLOBALS['__wp_user_meta'][3][ '_vip_saml_nid_' . $hash ] );
+		$this->assertSame( [ 'add_user_meta' ], $this->writes() );
+	}
+}

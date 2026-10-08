@@ -1,10 +1,16 @@
 <?php
 /**
- * WP-CLI diagnostics: `wp vip-sso status` and `wp vip-sso preflight`.
+ * WP-CLI diagnostics: `wp vip-sso status` and `wp vip-sso preflight`, and the
+ * account-binding commands `bind`, `unbind` and `bindings`.
  *
  * Prints configuration state without ever printing secrets. Useful over
  * `vip cli` when a customer says "SSO is broken" and you need to know in
  * thirty seconds whether it is config, certs, or the IdP.
+ *
+ * The binding commands act on the environment's own authority (WP-CLI does not
+ * use WordPress sign-in), which is also why they work while forced SSO has
+ * locked every administrator out. They print account IDs, roles, status and
+ * dates, and never a NameID, email address or login.
  */
 
 namespace WPVIP\SSO;
@@ -49,6 +55,7 @@ class CLI {
 			[ 'key' => 'idp_sso_url', 'value' => Abilities\config_url( $config, [ 'idp', 'singleSignOnService', 'url' ], '-' ) ],
 			[ 'key' => 'sp_cert_configured', 'value' => is_array( $config['sp'] ?? null ) && ! empty( $config['sp']['x509cert'] ) ? 'yes' : 'no' ],
 			[ 'key' => 'role_map_entries', 'value' => (string) count( env_json( 'VIP_SAML_ROLE_MAP' ) ) ],
+			[ 'key' => 'identity_binding', 'value' => $this->identity_binding_label() ],
 			// The metadata endpoint answers 503 while the kill switch is on.
 			[ 'key' => 'metadata_url', 'value' => $kill ? '(kill switch on)' : home_url( '/sso/metadata/' ) ],
 		];
@@ -216,5 +223,540 @@ class CLI {
 		}
 
 		WP_CLI::success( sprintf( 'NameID index complete in %.1f s.', microtime( true ) - $start ) );
+	}
+
+	/**
+	 * Bind an account to the identity provider principal allowed to sign in to it.
+	 *
+	 * With --name-id, binds the account to that exact NameID and format now.
+	 * With --next-sign-in, approves the account's next matching sign-in to bind
+	 * whatever NameID arrives, for a short window. In strict mode (the default)
+	 * an administrator-level account that is not bound cannot sign in with SSO
+	 * at all, so bind it before enabling SSO. Works while forced SSO has locked
+	 * everyone out of wp-admin: WP-CLI does not use WordPress sign-in.
+	 *
+	 * The NameID is compared byte for byte, case included: it must be exactly
+	 * what the identity provider sends. When unsure, use --next-sign-in and have
+	 * the person sign in now. Anyone whose assertion matches the account can use
+	 * the approval until it is used or expires, so keep the window short.
+	 *
+	 * An account that already has a binding needs --replace. Nothing prints the
+	 * NameID, email address or login of any account: the output names the user ID.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <user>
+	 * : User ID, email address, or login.
+	 *
+	 * [--name-id=<value>]
+	 * : The exact NameID the identity provider sends for this person. Use - to
+	 * read it from standard input, which keeps it out of the shell history and
+	 * the process list. 1 to 1024 bytes; whitespace is not trimmed.
+	 *
+	 * [--format=<uri>]
+	 * : The NameID Format the identity provider sends: a URI such as
+	 * urn:oasis:names:tc:SAML:2.0:nameid-format:persistent, or none when the
+	 * assertion has no Format. With --name-id only. Default: VIP_SAML_NAMEID_FORMAT
+	 * when set, else urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress.
+	 * Transient formats cannot be bound.
+	 *
+	 * [--next-sign-in]
+	 * : Approve the account's next matching sign-in to bind whatever NameID arrives.
+	 *
+	 * [--window=<minutes>]
+	 * : How long the approval lasts, 1 to 1440 minutes (default 15). With
+	 * --next-sign-in only.
+	 *
+	 * [--replace]
+	 * : Replace an existing binding.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso bind 12 --next-sign-in
+	 *     wp vip-sso bind 12 --name-id=7c1f0a2e-5d4b-4e1a-9a52-0d5c1e3a9b10 --format=urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
+	 *     printf %s 'person@corp.example' | wp vip-sso bind 12 --name-id=-
+	 *     wp vip-sso bind 12 --replace --next-sign-in --window=30
+	 *
+	 * @subcommand bind
+	 *
+	 * @param array $args       Positional arguments: the user.
+	 * @param array $assoc_args Options.
+	 */
+	public function bind( $args, $assoc_args ) {
+		if ( 1 !== count( $args ) ) {
+			WP_CLI::error( 'Give exactly one user: bind <user> --name-id=<value> or bind <user> --next-sign-in.' );
+		}
+
+		$next    = $this->flag( $assoc_args, 'next-sign-in' );
+		$replace = $this->flag( $assoc_args, 'replace' );
+		$has_id  = array_key_exists( 'name-id', $assoc_args );
+
+		if ( $has_id === $next ) {
+			WP_CLI::error( 'Give exactly one of --name-id=<value> and --next-sign-in.' );
+		}
+
+		if ( ! $next && array_key_exists( 'window', $assoc_args ) ) {
+			WP_CLI::error( '--window applies only with --next-sign-in.' );
+		}
+
+		if ( $next && array_key_exists( 'format', $assoc_args ) ) {
+			WP_CLI::error( '--format applies only with --name-id.' );
+		}
+
+		// The default is applied here, not as a docblock default: WP-CLI would
+		// fill that in and --window could no longer be told from an absent one.
+		$minutes = Identity\DEFAULT_WINDOW_MINUTES;
+
+		if ( $next && array_key_exists( 'window', $assoc_args ) ) {
+			$window = $assoc_args['window'];
+
+			if ( ! is_string( $window ) && ! is_int( $window ) ) {
+				$window = '';
+			}
+
+			$window = (string) $window;
+
+			if ( ! ctype_digit( $window ) || (int) $window < 1 || (int) $window > Identity\MAX_WINDOW_MINUTES ) {
+				WP_CLI::error( sprintf( 'Invalid --window. Use a whole number of minutes from 1 to %d.', Identity\MAX_WINDOW_MINUTES ) );
+			}
+
+			$minutes = (int) $window;
+		}
+
+		$hash = '';
+
+		if ( $has_id ) {
+			$format = $this->bind_format( $assoc_args );
+			$name   = $assoc_args['name-id'];
+
+			if ( '-' === $name ) {
+				$name = $this->read_stdin();
+			}
+
+			if ( ! $this->valid_name_id( $name ) ) {
+				WP_CLI::error( 'Invalid --name-id. Give 1 to 1024 bytes of text with no control characters (UTF-8, whitespace is kept as given).' );
+			}
+
+			$hash = Security\name_id_hash( $name, $format );
+			unset( $name );
+		}
+
+		$user = $this->find_user( (string) $args[0] );
+
+		if ( ! $user ) {
+			WP_CLI::error( 'No user matches that ID, email address or login.' );
+		}
+
+		$id = (int) $user->ID;
+
+		// The sign-in guard refuses a VIP Support account at priority 6, before
+		// any binding is read; a binding on one would never be used.
+		if ( get_user_meta( $id, '_vip_support_user', true ) ) {
+			WP_CLI::error( sprintf( 'User %d is a VIP Support account. Single sign-on cannot be used to access it, so it is not bound.', $id ) );
+		}
+
+		if ( 'none' !== Identity\stored_binding( $id )['state'] && ! $replace ) {
+			WP_CLI::error( sprintf( 'User %d already has a binding. Add --replace to replace it, or run wp vip-sso unbind first.', $id ) );
+		}
+
+		if ( Identity\MODE_OFF === Identity\binding_mode( false ) ) {
+			WP_CLI::warning( 'Identity binding is off (VIP_SAML_IDENTITY_BINDING): the binding is stored but not enforced until the setting is removed or changed.' );
+		}
+
+		if ( $next ) {
+			$expires = Identity\approve_next_sign_in( $id, $minutes );
+
+			WP_CLI::success( sprintf(
+				'Approved the next sign-in for user %d until %s. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.',
+				$id,
+				gmdate( 'Y-m-d\TH:i:s\Z', $expires )
+			) );
+
+			return;
+		}
+
+		if ( ! Identity\write_binding( $id, $hash, 'operator', $replace ) ) {
+			WP_CLI::error( sprintf( 'The binding for user %d could not be written. Check it with wp vip-sso bindings --status=all and run the command again.', $id ) );
+		}
+
+		// An explicit binding supersedes an approval left over from before it.
+		delete_user_meta( $id, Identity\APPROVAL_META );
+
+		WP_CLI::success( sprintf( 'Bound user %d. The next sign-in must present this NameID and format exactly, byte for byte.', $id ) );
+	}
+
+	/**
+	 * Remove the SSO binding of one or more accounts.
+	 *
+	 * Deletes each account's binding, its logout index entry and any pending
+	 * approval. The account then follows the unbound rules at its next sign-in:
+	 * in strict mode an administrator-level account cannot sign in with SSO until
+	 * it is bound again. Sessions already open are not ended (see
+	 * `wp user session destroy`). Use it after an identity provider migration or
+	 * a NameID format change, or to repair a binding that is wrong.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <user>...
+	 * : One or more user IDs, email addresses, or logins.
+	 *
+	 * [--yes]
+	 * : Answer yes to the confirmation prompt.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso unbind 12
+	 *     wp user list --meta_key=_vip_saml_name_id_hash --field=ID | xargs wp vip-sso unbind --yes
+	 *
+	 * @subcommand unbind
+	 *
+	 * @param array $args       Positional arguments: the users.
+	 * @param array $assoc_args Options.
+	 */
+	public function unbind( $args, $assoc_args ) {
+		if ( ! $args ) {
+			WP_CLI::error( 'Give at least one user.' );
+		}
+
+		$ids     = [];
+		$unknown = 0;
+
+		foreach ( $args as $arg ) {
+			$user = $this->find_user( (string) $arg );
+
+			if ( $user ) {
+				$ids[ (int) $user->ID ] = true;
+			} else {
+				++$unknown;
+			}
+		}
+
+		if ( $unknown ) {
+			WP_CLI::error( sprintf( '%d argument(s) did not match a user. Nothing was changed.', $unknown ) );
+		}
+
+		$ids = array_keys( $ids );
+
+		WP_CLI::confirm( sprintf( 'Remove the SSO binding of %d account(s)?', count( $ids ) ), $assoc_args );
+
+		$removed = 0;
+
+		foreach ( $ids as $id ) {
+			if ( Identity\clear_binding( $id ) ) {
+				++$removed;
+				Security\log_event( 'identity_unbound', [ 'user_id' => $id, 'source' => 'operator' ] );
+			}
+		}
+
+		WP_CLI::success( sprintf( 'Removed the binding of %d account(s); %d had none.', $removed, count( $ids ) - $removed ) );
+	}
+
+	/**
+	 * List administrator-level accounts and where each stands with account binding.
+	 *
+	 * Administrator-level means a role that holds an administrator-level
+	 * capability (manage_options, user management, plugin and theme code, the
+	 * network capabilities) and, on multisite, Super Admins. Status is one of
+	 * unbound (cannot sign in with SSO in strict mode until bound), bound,
+	 * legacy (bound before account binding existed, from the 0.6.0 behavior that
+	 * could re-point a binding: review these), or pending (an unexpired
+	 * `bind --next-sign-in` approval). Prints the account ID, roles, status,
+	 * source and dates, never an email address, login or NameID, and always the
+	 * true count.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--status=<status>]
+	 * : unbound, bound, legacy, pending, or all. pending also lists a bound
+	 * account with an approval waiting to replace its binding.
+	 * ---
+	 * default: unbound
+	 * ---
+	 *
+	 * [--limit=<n>]
+	 * : Rows to print, 1 to 1000. The count and ids formats ignore it.
+	 * ---
+	 * default: 100
+	 * ---
+	 *
+	 * [--format=<format>]
+	 * : table, json, csv, ids, or count.
+	 * ---
+	 * default: table
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso bindings
+	 *     wp vip-sso bindings --status=legacy
+	 *     wp vip-sso bindings --status=all --format=json
+	 *     wp vip-sso bindings --format=count
+	 *
+	 * @subcommand bindings
+	 *
+	 * @param array $args       Positional arguments (none).
+	 * @param array $assoc_args Options.
+	 */
+	public function bindings( $args, $assoc_args ) {
+		$status = (string) ( $assoc_args['status'] ?? 'unbound' );
+		$format = (string) ( $assoc_args['format'] ?? 'table' );
+		$limit  = (string) ( $assoc_args['limit'] ?? '100' );
+
+		// Validated here rather than with a docblock `options:` list, whose
+		// own error does not say which values are accepted.
+		if ( ! in_array( $status, [ 'unbound', 'bound', 'legacy', 'pending', 'all' ], true ) ) {
+			WP_CLI::error( 'Invalid --status. Use unbound, bound, legacy, pending, or all.' );
+		}
+
+		if ( ! in_array( $format, [ 'table', 'json', 'csv', 'ids', 'count' ], true ) ) {
+			WP_CLI::error( 'Invalid --format. Use table, json, csv, ids, or count.' );
+		}
+
+		if ( ! ctype_digit( $limit ) || (int) $limit < 1 || (int) $limit > Identity\LIST_CAP ) {
+			WP_CLI::error( sprintf( 'Invalid --limit. Use a whole number from 1 to %d.', Identity\LIST_CAP ) );
+		}
+
+		$accounts = Identity\admin_level_accounts();
+		$overview = Identity\binding_overview( $accounts['ids'] );
+		$matching = [];
+
+		foreach ( $overview as $id => $row ) {
+			if ( $this->status_matches( $row, $status ) ) {
+				$matching[] = $id;
+			}
+		}
+
+		if ( $accounts['truncated'] ) {
+			WP_CLI::warning( sprintf( 'Only %d of %d administrator-level accounts were examined.', count( $accounts['ids'] ), $accounts['total'] ) );
+		}
+
+		if ( 'count' === $format ) {
+			WP_CLI::line( (string) count( $matching ) );
+			return;
+		}
+
+		if ( 'ids' === $format ) {
+			WP_CLI::line( implode( ' ', $matching ) );
+			return;
+		}
+
+		$shown = array_slice( $matching, 0, (int) $limit );
+
+		if ( function_exists( 'cache_users' ) ) {
+			cache_users( $shown );
+		}
+
+		$items = [];
+
+		foreach ( $shown as $id ) {
+			$row     = $overview[ $id ];
+			$items[] = [ 'ID' => $id ] + array_map( 'WPVIP\SSO\Preflight\terminal_safe', [
+				'roles'         => $this->roles_label( $id ),
+				'status'        => $row['status'],
+				'source'        => '' === $row['source'] ? '-' : $row['source'],
+				'bound_at'      => $row['at'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['at'] ) : '-',
+				'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
+			] );
+		}
+
+		WP_CLI\Utils\format_items( $format, $items, [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until' ] );
+
+		if ( 'table' === $format ) {
+			WP_CLI::log( sprintf(
+				'%d account(s) match; showing %d. %d administrator-level account(s) in all.',
+				count( $matching ),
+				count( $shown ),
+				$accounts['total']
+			) );
+		}
+	}
+
+	/**
+	 * Whether a binding_overview() row belongs under a --status filter.
+	 *
+	 * @param array  $row    Overview row.
+	 * @param string $status unbound, bound, legacy, pending, or all.
+	 * @return bool
+	 */
+	private function status_matches( array $row, $status ) {
+		if ( 'all' === $status ) {
+			return true;
+		}
+
+		if ( 'pending' === $status ) {
+			return $row['pending_until'] > 0;
+		}
+
+		return $row['status'] === $status;
+	}
+
+	/**
+	 * The roles column for an account: its roles on this site, and Super Admin
+	 * on multisite. Role slugs are site-controlled text, so the caller escapes
+	 * them for the terminal.
+	 *
+	 * @param int $id Account ID.
+	 * @return string
+	 */
+	private function roles_label( $id ) {
+		$user  = get_userdata( $id );
+		$roles = $user instanceof \WP_User ? array_map( 'strval', (array) $user->roles ) : [];
+
+		if ( is_multisite() && is_super_admin( $id ) ) {
+			$roles[] = 'super-admin';
+		}
+
+		return $roles ? implode( ', ', $roles ) : '-';
+	}
+
+	/**
+	 * A boolean flag as WP-CLI hands it over: present, or given a true value.
+	 *
+	 * @param array  $assoc_args Options.
+	 * @param string $name       Flag name.
+	 * @return bool
+	 */
+	private function flag( array $assoc_args, $name ) {
+		$value = $assoc_args[ $name ] ?? false;
+
+		return true === $value || 1 === $value || in_array( $value, [ '1', 'true' ], true );
+	}
+
+	/**
+	 * The user an argument names: an ID, an email address or a login, as
+	 * `wp user get` resolves it.
+	 *
+	 * @param string $arg Argument.
+	 * @return \WP_User|false
+	 */
+	private function find_user( $arg ) {
+		$arg = trim( $arg );
+
+		if ( '' === $arg ) {
+			return false;
+		}
+
+		if ( ctype_digit( $arg ) ) {
+			$user = get_user_by( 'ID', (int) $arg );
+
+			if ( $user instanceof \WP_User ) {
+				return $user;
+			}
+		}
+
+		if ( false !== strpos( $arg, '@' ) ) {
+			$user = get_user_by( 'email', $arg );
+
+			if ( $user instanceof \WP_User ) {
+				return $user;
+			}
+		}
+
+		$user = get_user_by( 'login', $arg );
+
+		return $user instanceof \WP_User ? $user : false;
+	}
+
+	/**
+	 * The NameID Format `bind --name-id` hashes with: --format, else
+	 * VIP_SAML_NAMEID_FORMAT, else emailAddress. `none` is the empty Format
+	 * (an assertion without the attribute). Ends the command on a value that
+	 * cannot be bound.
+	 *
+	 * @param array $assoc_args Options.
+	 * @return string The Format to hash with; '' for none.
+	 */
+	private function bind_format( array $assoc_args ) {
+		if ( array_key_exists( 'format', $assoc_args ) ) {
+			$format = $assoc_args['format'];
+		} else {
+			$format = env( 'VIP_SAML_NAMEID_FORMAT' );
+			$format = ( is_string( $format ) && '' !== trim( $format ) ) ? trim( $format ) : 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress';
+		}
+
+		if ( ! is_string( $format ) ) {
+			$this->invalid_format();
+		}
+
+		if ( 'none' === $format ) {
+			return '';
+		}
+
+		if ( 1 !== preg_match( '/^[A-Za-z][A-Za-z0-9+.-]*:/', $format ) || 1 === preg_match( '/[\x00-\x1F\x7F]/', $format ) || strlen( $format ) > 1024 ) {
+			$this->invalid_format();
+		}
+
+		if ( Identity\is_transient_format( $format ) ) {
+			WP_CLI::error( 'A transient NameID format cannot be bound: its value changes every sign-in. Have the identity provider send a persistent or emailAddress NameID.' );
+		}
+
+		return $format;
+	}
+
+	/**
+	 * End the command: the --format value is not a URI.
+	 */
+	private function invalid_format() {
+		WP_CLI::error( 'Invalid --format. Use a URI such as urn:oasis:names:tc:SAML:2.0:nameid-format:persistent, or none when the assertion has no Format.' );
+	}
+
+	/**
+	 * Whether a NameID given on the command line can be a binding: 1 to 1024
+	 * bytes of UTF-8 with no control character. Whitespace is part of it.
+	 *
+	 * @param mixed $value Candidate.
+	 * @return bool
+	 */
+	private function valid_name_id( $value ) {
+		return is_string( $value )
+			&& strlen( $value ) >= 1
+			&& strlen( $value ) <= 1024
+			&& 1 !== preg_match( '/[\x00-\x1F\x7F]/', $value )
+			&& 1 === preg_match( '//u', $value );
+	}
+
+	/**
+	 * Standard input, for `--name-id=-`: one trailing line break (what echo
+	 * adds) is dropped; nothing else is trimmed.
+	 *
+	 * @return string
+	 */
+	private function read_stdin() {
+		$text = (string) stream_get_contents( $this->stdin_stream() );
+
+		if ( str_ends_with( $text, "\r\n" ) ) {
+			return substr( $text, 0, -2 );
+		}
+
+		return str_ends_with( $text, "\n" ) ? substr( $text, 0, -1 ) : $text;
+	}
+
+	/**
+	 * The stream `--name-id=-` reads. A method so a test can supply one.
+	 *
+	 * @return resource
+	 */
+	protected function stdin_stream() {
+		return STDIN;
+	}
+
+	/**
+	 * The `identity_binding` status row: the mode, and how it was set.
+	 *
+	 * @return string
+	 */
+	private function identity_binding_label() {
+		$raw  = env( 'VIP_SAML_IDENTITY_BINDING' );
+		$mode = Identity\binding_mode( false );
+
+		if ( null === $raw || ( is_string( $raw ) && '' === trim( $raw ) ) ) {
+			return $mode . ' (default)';
+		}
+
+		if ( null === Identity\parse_binding_mode( $raw ) ) {
+			return $mode . ' (setting not recognized)';
+		}
+
+		return $mode;
 	}
 }

@@ -14,6 +14,7 @@ VIP SSO runs on WordPress only, on single sites and on [WordPress multisite](htt
 |---|---|
 | Sign in with SSO | Users sign in through the identity provider from a button on the WordPress login screen, or are redirected there automatically. |
 | Automatic account creation | A WordPress account is created the first time a user signs in with SSO. |
+| Account binding | An account is tied to the identity provider identity (the NameID) of its first sign-in, and a different identity is refused. Existing administrator-level accounts need an operator to bind them first. |
 | Role mapping | Identity provider groups set each user's WordPress role on every sign-in. |
 | Forced SSO | The WordPress login form, application passwords, and XML-RPC are closed so that every sign-in goes through the identity provider. |
 | Single logout | Signing out of WordPress also ends the identity provider session, and the identity provider can end WordPress sessions. |
@@ -48,9 +49,9 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 
 ## Guides for administrators
 
-- [Roll out VIP SSO](roll-out.md): Take a site from installation to forced SSO: who does what, configuration, the preflight check, a test plan, a kill switch drill, the production cutover, rollback, and moving from another SAML plugin.
+- [Roll out VIP SSO](roll-out.md): Take a site from installation to forced SSO: who does what, configuration, the preflight check, binding existing administrators, a test plan, a kill switch drill, the production cutover, rollback, and moving from another SAML plugin.
 - [Install VIP SSO](install.md): Add the plugin to the site's repository and activate it.
-- [Configure the identity provider](configure-identity-provider.md): Exchange metadata with the identity provider and test the first sign-in.
+- [Configure the identity provider](configure-identity-provider.md): Exchange metadata with the identity provider, choose the NameID, bind accounts to their identity, change the identity provider, and test the first sign-in.
 - [VIP SSO settings](settings.md): Every field in the **SSO Configuration** and **VIP SSO** sections of the settings screen.
 - [Map identity provider groups to roles](role-mapping.md): Role mapping, the default role, and profile attribute mapping.
 - [VIP SSO on multisite](multisite.md): Network mode, cross-site sign-in, and adding users to network sites.
@@ -59,7 +60,7 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 - [Kill switch](kill-switch.md): Turn off SSO from outside WordPress.
 - [Configuration reference](configuration-reference.md): Every configuration constant, the `VIP_SSO_CONFIG` array, and the order in which settings are applied.
 - [VIP Dashboard sync](vip-dashboard-sync.md): Follow the organization's VIP Dashboard identity provider and VIP roles.
-- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, and `wp vip-sso sync`.
+- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, `wp vip-sso sync`, `wp vip-sso index-name-ids`, and `wp vip-sso bind`, `unbind`, and `bindings` for account binding.
 - [VIP SSO status ability](status-ability.md): The read-only `vip-sso/status` ability.
 - [VIP SSO preflight ability](preflight-ability.md): The read-only `vip-sso/preflight` ability, the readiness checks of `wp vip-sso preflight` for agents.
 - [Style the SSO login button](login-button.md): Classes and filters for the button on the login screen.

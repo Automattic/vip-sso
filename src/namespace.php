@@ -56,6 +56,7 @@ function config_key_map() {
 		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
 		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
 		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => 'allow_unauthenticated_cbc',
+		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
 		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
 		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
@@ -180,6 +181,12 @@ function bootstrap() {
 	// be the matched account's address, not merely collate equal to it
 	// (src/identity.php).
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\refuse_email_lookalike', 7, 4 );
+	// Then the NameID must be the one the account is bound to. Twice: at 8 for
+	// the account upstream's own lookup finds, and at 19 for an account a
+	// customer matcher at the default priority swapped in (it does nothing for
+	// an account already evaluated). Both are ahead of role re-application (20).
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 8, 4 );
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 19, 4 );
 
 	// User provisioning and role mapping.
 	add_filter( 'wpsimplesaml_attribute_mapping', __NAMESPACE__ . '\\Users\\attribute_mapping', 20 );
@@ -222,6 +229,9 @@ function bootstrap() {
 	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index' );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
+	// An account SSO creates is bound to the NameID that created it, once the
+	// role mapping above has decided whether it is administrator-level.
+	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Identity\\bind_created_account', 11, 2 );
 	// Network-wide roles: skip when unchanged, finish big networks on cron.
 	add_action( Users\FANOUT_HOOK, __NAMESPACE__ . '\\Users\\run_network_roles_job' );
 	add_action( 'wp_initialize_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
@@ -334,12 +344,14 @@ function env( $name, $default = null ) {
 	 * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is never sourced either: it is a
 	 * security downgrade, so only a constant, VIP_SSO_CONFIG, or an
 	 * environment variable (including a VIP Dashboard one) may turn it on,
-	 * never code a plugin can add at run time.
+	 * never code a plugin can add at run time. VIP_SAML_IDENTITY_BINDING is
+	 * never sourced for the same reason: first-login and off weaken the
+	 * account binding (src/identity.php).
 	 *
 	 * @param mixed  $sourced Value from a config source, or null for none.
 	 * @param string $name    Config constant name being resolved.
 	 */
-	if ( ! in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' ], true ) && function_exists( 'apply_filters' ) ) {
+	if ( ! in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING' ], true ) && function_exists( 'apply_filters' ) ) {
 		$sourced = apply_filters( 'vip_simple_saml_config_source', null, $name );
 
 		if ( null !== $sourced && '' !== $sourced ) {

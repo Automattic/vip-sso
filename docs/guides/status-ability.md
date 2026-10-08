@@ -11,6 +11,7 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 
 - The ability only reports. VIP SSO registers no ability that changes SSO settings, turns SSO on or off, or returns secrets.
 - The ability reads the stored VIP Dashboard sync snapshot. It never calls the VIP Public API.
+- The ability does not include the `identity_binding` row that `wp vip-sso status` shows. The [`vip-sso/preflight` ability](preflight-ability.md) reports the account binding mode and the administrator-level accounts that are not bound, in its `identity_binding` check.
 - While SSO is forced, application passwords are turned off, so an external tool cannot authenticate to the REST API with an application password to run the ability. Read more in [Force SSO](force-sso.md).
 
 ## Ability details

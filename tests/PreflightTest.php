@@ -45,7 +45,12 @@ class PreflightTest extends TestCase {
 		$GLOBALS['__vip_env']             = [];
 		$GLOBALS['__upstream_config']     = [];
 		$GLOBALS['__wp_environment_type'] = 'production';
-		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'] );
+		$GLOBALS['__wp_users']            = [];
+		$GLOBALS['__wp_user_meta']        = [];
+		$GLOBALS['__wp_super_admins']     = [];
+		$GLOBALS['__wp_user_queries']     = [];
+		$GLOBALS['__wp_meta_cache_calls'] = [];
+		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'], $GLOBALS['__wp_user_query_throws'] );
 
 		$GLOBALS['__wp_roles'] = [
 			'administrator' => [ 'manage_options' => true, 'edit_posts' => true, 'read' => true ],
@@ -81,7 +86,10 @@ class PreflightTest extends TestCase {
 		}
 
 		$this->clear_env();
-		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'], $GLOBALS['__wp_environment_type'] );
+		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'], $GLOBALS['__wp_environment_type'], $GLOBALS['__wp_user_query_throws'] );
+		$GLOBALS['__wp_users']        = [];
+		$GLOBALS['__wp_user_meta']    = [];
+		$GLOBALS['__wp_super_admins'] = [];
 		$GLOBALS['__wp_filters']      = [];
 		$GLOBALS['__wp_options']      = [];
 		$GLOBALS['__wp_site_options'] = [];
@@ -280,7 +288,7 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'No SSO configuration', $this->check( $report, 'config' )['message'] );
 		$this->assertFalse( $report['ready'] );
 
-		foreach ( [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'signature_policy', 'name_id_index' ] as $id ) {
+		foreach ( [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'signature_policy', 'name_id_index', 'identity_binding' ] as $id ) {
 			$this->assertSame( 'skip', $this->check( $report, $id )['status'], $id );
 		}
 	}
@@ -1158,18 +1166,18 @@ class PreflightTest extends TestCase {
 		$out    = json_encode( $report ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
 
 		$this->assertStringNotContainsString( 's3cret-sentinel', $out, $base );
-		$this->assertStringNotContainsString( 'admin', $out, $base );
+		$this->assertStringNotContainsString( 'svc-user', $out, $base );
 		$this->assertStringContainsString( '[redacted]', $out, $base );
 		$this->assertFalse( $report['ready'], $base );
 	}
 
 	public static function provide_userinfo_bypass_shapes(): array {
 		return [
-			'leading space'   => [ ' https://admin:s3cret-sentinel@www.customer.example/' ],
-			'scheme-relative' => [ '//admin:s3cret-sentinel@www.customer.example/' ],
-			'backslashes'     => [ 'https:\\\\admin:s3cret-sentinel@www.customer.example/' ],
-			'single slash'    => [ 'https:/admin:s3cret-sentinel@www.customer.example/' ],
-			'no slashes'      => [ 'https:admin:s3cret-sentinel@www.customer.example/' ],
+			'leading space'   => [ ' https://svc-user:s3cret-sentinel@www.customer.example/' ],
+			'scheme-relative' => [ '//svc-user:s3cret-sentinel@www.customer.example/' ],
+			'backslashes'     => [ 'https:\\\\svc-user:s3cret-sentinel@www.customer.example/' ],
+			'single slash'    => [ 'https:/svc-user:s3cret-sentinel@www.customer.example/' ],
+			'no slashes'      => [ 'https:svc-user:s3cret-sentinel@www.customer.example/' ],
 		];
 	}
 
@@ -1189,23 +1197,23 @@ class PreflightTest extends TestCase {
 		$this->assertNotFalse( $out, $base );
 		$this->assertStringNotContainsString( 's3cret', $out, $base );
 		$this->assertStringNotContainsString( 'sentinel', $out, $base );
-		$this->assertStringNotContainsString( 'admin', $out, $base );
+		$this->assertStringNotContainsString( 'svc-user', $out, $base );
 		$this->assertStringContainsString( '[redacted]', $out, $base );
 		$this->assertFalse( $report['ready'], $base );
 	}
 
 	public static function provide_userinfo_residual_shapes(): array {
 		return [
-			'nbsp prefix'           => [ "\xC2\xA0https://admin:s3cret-sentinel@www.customer.example/" ],
-			'bom prefix'            => [ "\xEF\xBB\xBFhttps://admin:s3cret-sentinel@www.customer.example/" ],
-			'zero-width prefix'     => [ "\xE2\x80\x8Bhttps://admin:s3cret-sentinel@www.customer.example/" ],
-			'quote prefix'          => [ '"https://admin:s3cret-sentinel@www.customer.example/' ],
-			'space after scheme'    => [ 'https: //admin:s3cret-sentinel@www.customer.example/' ],
-			'# in password'         => [ 'https://admin:s3cret#sentinel@www.customer.example/' ],
-			'/ in password'         => [ 'https://admin:s3cret/sentinel@www.customer.example/' ],
-			'? in password'         => [ 'https://admin:s3cret?sentinel@www.customer.example/' ],
-			'\\ in password'        => [ 'https://admin:s3cret\\sentinel@www.customer.example/' ],
-			'bom and # in password' => [ "\xEF\xBB\xBFhttps://admin:s3cret#sentinel@www.customer.example/" ],
+			'nbsp prefix'           => [ "\xC2\xA0https://svc-user:s3cret-sentinel@www.customer.example/" ],
+			'bom prefix'            => [ "\xEF\xBB\xBFhttps://svc-user:s3cret-sentinel@www.customer.example/" ],
+			'zero-width prefix'     => [ "\xE2\x80\x8Bhttps://svc-user:s3cret-sentinel@www.customer.example/" ],
+			'quote prefix'          => [ '"https://svc-user:s3cret-sentinel@www.customer.example/' ],
+			'space after scheme'    => [ 'https: //svc-user:s3cret-sentinel@www.customer.example/' ],
+			'# in password'         => [ 'https://svc-user:s3cret#sentinel@www.customer.example/' ],
+			'/ in password'         => [ 'https://svc-user:s3cret/sentinel@www.customer.example/' ],
+			'? in password'         => [ 'https://svc-user:s3cret?sentinel@www.customer.example/' ],
+			'\\ in password'        => [ 'https://svc-user:s3cret\\sentinel@www.customer.example/' ],
+			'bom and # in password' => [ "\xEF\xBB\xBFhttps://svc-user:s3cret#sentinel@www.customer.example/" ],
 		];
 	}
 
@@ -2612,6 +2620,370 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'judged from the status option, never by scanning users' );
 	}
 
+	// --- identity_binding (PA-vip-sso-026) -------------------------------
+
+	private const NAMEID_EMAIL = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress';
+
+	/** An account with these roles on the current site, findable by the harness. */
+	private function binding_account( int $id, array $roles = [ 'administrator' ], string $login = '' ): WP_User {
+		$user                                           = new WP_User( $id, "person{$id}@corp.example" );
+		$user->roles                                    = $roles;
+		$user->user_login                               = '' === $login ? "person{$id}" : $login;
+		$GLOBALS['__wp_users'][ $user->user_email ]     = $user;
+
+		return $user;
+	}
+
+	/** Bind an account the way the CLI does, without the audit line. */
+	private function bind_account( int $id, string $source = 'operator' ): void {
+		$hash = hash( 'sha256', self::NAMEID_EMAIL . '|person' . $id );
+		add_user_meta( $id, '_vip_saml_name_id_hash', $hash, true );
+		update_user_meta( $id, '_vip_saml_nid_' . $hash, '' === $source ? '1' : $source . ':' . time() );
+	}
+
+	public function test_identity_binding_passes_when_every_administrator_is_bound(): void {
+		$this->configure_idp_env();
+		$this->binding_account( 10 );
+		$this->binding_account( 11, [ 'administrator', 'editor' ] );
+		$this->binding_account( 12, [ 'editor' ] );
+		$this->bind_account( 10 );
+		$this->bind_account( 11, 'created' );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'Every administrator-level account is bound (2 checked).', $check['message'] );
+		$this->assertSame( [
+			'mode'                       => 'strict',
+			'requested_nameid_transient' => false,
+			'total_admin_level'          => 2,
+			'examined'                   => 2,
+			'truncated'                  => false,
+			'unbound_count'              => 0,
+			'unbound_ids'                => [],
+			'pending_count'              => 0,
+			'legacy_count'               => 0,
+		], $check['detail'] );
+	}
+
+	public function test_identity_binding_with_no_administrators_passes_and_says_so(): void {
+		$this->configure_idp_env();
+		$this->binding_account( 12, [ 'editor' ] );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'There are no administrator-level accounts to bind.', $check['message'] );
+	}
+
+	public function test_identity_binding_warns_in_strict_mode_with_the_count_ids_and_the_fix(): void {
+		$this->configure_idp_env();
+		$this->binding_account( 12 );
+		$this->binding_account( 15 );
+		$this->binding_account( 16 );
+		$this->bind_account( 16 );
+
+		$report = run();
+		$check  = $this->check( $report, 'identity_binding' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame(
+			'2 administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. IDs: 12, 15.',
+			$check['message']
+		);
+		$this->assertSame( [ 12, 15 ], $check['detail']['unbound_ids'] );
+		$this->assertSame( 2, $check['detail']['unbound_count'] );
+		$this->assertSame( 3, $check['detail']['total_admin_level'] );
+		$this->assertTrue( $report['ready'], 'a warning does not make the site unready' );
+	}
+
+	public function test_identity_binding_lists_ten_ids_in_the_message_and_the_rest_by_count(): void {
+		$this->configure_idp_env();
+
+		for ( $id = 100; $id < 115; $id++ ) {
+			$this->binding_account( $id );
+		}
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertStringContainsString( '15 administrator-level account(s) are not bound', $check['message'] );
+		$this->assertStringContainsString( 'IDs: 100, 101, 102, 103, 104, 105, 106, 107, 108, 109 and 5 more (wp vip-sso bindings lists them).', $check['message'] );
+		$this->assertCount( 15, $check['detail']['unbound_ids'] );
+	}
+
+	public function test_identity_binding_caps_the_listed_ids_but_reports_the_true_count(): void {
+		$this->configure_idp_env();
+
+		for ( $id = 1; $id <= 1005; $id++ ) {
+			$this->binding_account( $id );
+		}
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 1005, $check['detail']['unbound_count'] );
+		$this->assertSame( 1005, $check['detail']['total_admin_level'] );
+		$this->assertCount( 1000, $check['detail']['unbound_ids'], 'the list is capped' );
+		$this->assertStringContainsString( '1005 administrator-level account(s)', $check['message'] );
+	}
+
+	public function test_identity_binding_counts_an_approved_account_separately(): void {
+		$this->configure_idp_env();
+		$this->binding_account( 12 );
+		$this->binding_account( 13 );
+		$this->bind_account( 12 );
+		update_user_meta( 13, '_vip_saml_bind_next', time() + 600 );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'pass', $check['status'], 'an approved account is the operator\'s answer to unbound' );
+		$this->assertSame( 'Every administrator-level account is bound or approved for its next sign-in (2 checked).', $check['message'] );
+		$this->assertSame( 1, $check['detail']['pending_count'] );
+		$this->assertSame( 0, $check['detail']['unbound_count'] );
+
+		update_user_meta( 13, '_vip_saml_bind_next', time() - 1 );
+
+		$expired = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'warn', $expired['status'], 'an expired approval is unbound again' );
+		$this->assertSame( [ 13 ], $expired['detail']['unbound_ids'] );
+	}
+
+	public function test_identity_binding_counts_legacy_bindings_without_warning(): void {
+		$this->configure_idp_env();
+		$this->binding_account( 12 );
+		$this->bind_account( 12, '' );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 1, $check['detail']['legacy_count'] );
+	}
+
+	public function test_identity_binding_first_login_warns_about_unbound_administrators(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDENTITY_BINDING=first-login' );
+		$this->binding_account( 12 );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame(
+			'Identity binding is first-login and 1 administrator-level account(s) are not bound: whoever signs in to one first becomes bound to it. Bind them first with wp vip-sso bind <user> --next-sign-in. IDs: 12.',
+			$check['message']
+		);
+		$this->assertSame( 'first-login', $check['detail']['mode'] );
+
+		$this->bind_account( 12 );
+
+		$this->assertSame( 'pass', $this->check( run(), 'identity_binding' )['status'], 'nothing unbound, nothing to warn about' );
+	}
+
+	public function test_identity_binding_off_warns_and_runs_no_query(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDENTITY_BINDING=off' );
+		$this->binding_account( 12 );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame(
+			'Identity binding is off (VIP_SAML_IDENTITY_BINDING): a sign-in whose email matches an account signs in to it whatever identity provider principal it came from. Remove the setting to restore the default, strict.',
+			$check['message']
+		);
+		$this->assertSame( [ 'mode' => 'off' ], $check['detail'] );
+		$this->assertSame( [], $GLOBALS['__wp_user_queries'], 'off needs no account list' );
+	}
+
+	public function test_identity_binding_reads_the_dashboard_alias(): void {
+		$this->configure_idp_env();
+		putenv( 'WPVIP_SSO_IDENTITY_BINDING=off' );
+
+		$this->assertSame( 'off', $this->check( run(), 'identity_binding' )['detail']['mode'] );
+	}
+
+	public function test_identity_binding_warns_when_the_requested_nameid_is_transient(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_NAMEID_FORMAT=urn:oasis:names:tc:SAML:2.0:nameid-format:transient' );
+		$this->binding_account( 12 );
+		$this->bind_account( 12 );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame(
+			'The service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO. Use a persistent or emailAddress NameID.',
+			$check['message']
+		);
+		$this->assertTrue( $check['detail']['requested_nameid_transient'] );
+
+		$this->binding_account( 13 );
+		$both = $this->check( run(), 'identity_binding' );
+
+		$this->assertStringContainsString( 'requests a transient NameID', $both['message'] );
+		$this->assertStringContainsString( '1 administrator-level account(s) are not bound', $both['message'], 'both findings are reported' );
+	}
+
+	public function test_identity_binding_does_not_mention_a_transient_request_when_off(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDENTITY_BINDING=off' );
+		putenv( 'VIP_SAML_NAMEID_FORMAT=urn:oasis:names:tc:SAML:2.0:nameid-format:transient' );
+
+		$this->assertStringNotContainsString( 'transient', $this->check( run(), 'identity_binding' )['message'] );
+	}
+
+	public function test_identity_binding_applies_strict_to_an_unrecognized_setting_without_logging(): void {
+		$this->configure_idp_env();
+		$this->capture_error_log();
+		putenv( 'VIP_SAML_IDENTITY_BINDING=lenient' );
+		$this->binding_account( 12 );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'strict', $check['detail']['mode'] );
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( '', (string) file_get_contents( (string) ini_get( 'error_log' ) ), 'a read-only check writes no audit line' );
+	}
+
+	public function test_identity_binding_truncates_at_the_cap_and_says_so(): void {
+		$this->configure_idp_env();
+
+		for ( $id = 1; $id <= 5; $id++ ) {
+			$this->binding_account( $id );
+		}
+
+		$check = \WPVIP\SSO\Preflight\check_identity_binding( \WPVIP\SSO\Preflight\build_config()['config'], 3 );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertTrue( $check['detail']['truncated'] );
+		$this->assertSame( 3, $check['detail']['examined'] );
+		$this->assertSame( 5, $check['detail']['total_admin_level'], 'the true total comes from the query, not the cap' );
+		$this->assertSame( 3, $check['detail']['unbound_count'] );
+		$this->assertStringContainsString( 'Only 3 of 5 administrator-level accounts were examined', $check['message'] );
+		$this->assertSame( 3, $GLOBALS['__wp_user_queries'][0]['number'] );
+		$this->assertTrue( $GLOBALS['__wp_user_queries'][0]['count_total'] );
+	}
+
+	public function test_identity_binding_does_not_pass_a_truncated_list(): void {
+		$this->configure_idp_env();
+
+		for ( $id = 1; $id <= 4; $id++ ) {
+			$this->binding_account( $id );
+			$this->bind_account( $id );
+		}
+
+		$check = \WPVIP\SSO\Preflight\check_identity_binding( \WPVIP\SSO\Preflight\build_config()['config'], 2 );
+
+		$this->assertSame( 'warn', $check['status'], 'two bound, two never looked at' );
+		$this->assertSame( 0, $check['detail']['unbound_count'] );
+	}
+
+	public function test_identity_binding_loads_meta_a_chunk_at_a_time_not_per_account(): void {
+		$this->configure_idp_env();
+
+		for ( $id = 1; $id <= 1200; $id++ ) {
+			$this->binding_account( $id );
+		}
+
+		run();
+
+		$sizes = array_map( fn( $call ) => count( $call[1] ), $GLOBALS['__wp_meta_cache_calls'] );
+
+		$this->assertSame( [ 500, 500, 200 ], $sizes );
+		$this->assertSame( 'user', $GLOBALS['__wp_meta_cache_calls'][0][0] );
+	}
+
+	public function test_identity_binding_asks_for_administrator_level_roles_only_and_never_scans_users(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_roles']['site_manager'] = [ 'promote_users' => true, 'read' => true ];
+		$this->binding_account( 12, [ 'editor' ] );
+
+		run();
+
+		$this->assertCount( 1, $GLOBALS['__wp_user_queries'], 'one role query on a single site' );
+		$query = $GLOBALS['__wp_user_queries'][0];
+		$this->assertSame( [ 'administrator', 'site_manager' ], $query['role__in'] );
+		$this->assertSame( 'ID', $query['fields'] );
+		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'no get_users() call' );
+		$this->assertSame( 0, $GLOBALS['__wp_meta_value_scans'] ?? 0, 'no scan by meta value' );
+	}
+
+	public function test_identity_binding_does_not_list_every_user_when_no_role_is_administrator_level(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_roles'] = [ 'subscriber' => [ 'read' => true ] ];
+		$this->binding_account( 12, [ 'subscriber' ] );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( [], $GLOBALS['__wp_user_queries'], 'an empty role list is not sent: WP_User_Query would drop the filter' );
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 0, $check['detail']['total_admin_level'] );
+	}
+
+	public function test_identity_binding_includes_super_admins_on_multisite(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->binding_account( 12 );
+		$this->binding_account( 13, [] );
+		$this->binding_account( 14, [ 'subscriber' ] );
+		grant_super_admin( 13 );
+		grant_super_admin( 12 );
+		$this->bind_account( 12 );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 13 ], $check['detail']['unbound_ids'], 'the Super Admin with no role here is listed once; the one who is also an administrator is bound' );
+		$this->assertSame( 2, $check['detail']['total_admin_level'] );
+		$this->assertCount( 2, $GLOBALS['__wp_user_queries'], 'one role query and one Super Admin query' );
+	}
+
+	public function test_identity_binding_fails_alone_when_the_query_throws(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_user_query_throws'] = true;
+
+		$report = run();
+		$check  = $this->check( $report, 'identity_binding' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( self::GUARD_MESSAGE, $check['message'] );
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ), 'every other check still reports' );
+		$this->assertFalse( $report['ready'] );
+		$this->assertStringNotContainsString( 'query failed', json_encode( $report ), 'the throwable\'s message is not printed' );
+	}
+
+	public function test_identity_binding_is_last_and_skips_without_a_config(): void {
+		$this->assertSame( 'identity_binding', CHECK_IDS[ count( CHECK_IDS ) - 1 ] );
+		$this->assertSame( 'name_id_index', CHECK_IDS[ count( CHECK_IDS ) - 2 ], 'existing checks keep their order' );
+
+		$check = $this->check( run(), 'identity_binding' );
+
+		$this->assertSame( [ 'id' => 'identity_binding', 'status' => 'skip', 'message' => 'No SSO configuration to check.' ], $check );
+		$this->assertSame( [], $GLOBALS['__wp_user_queries'], 'skipped before any query' );
+	}
+
+	public function test_identity_binding_writes_nothing_and_prints_no_identity_data(): void {
+		$this->configure_idp_env();
+		$this->capture_error_log();
+		putenv( 'VIP_SAML_IDENTITY_BINDING=first-login' );
+		$this->binding_account( 12, [ 'administrator' ], 'sentinel_login' );
+		$GLOBALS['__wp_users']['person12@corp.example']->user_email = 'sentinel.person@sentinel-corp.example';
+		$this->binding_account( 13 );
+		$this->bind_account( 13 );
+		$meta_before = $GLOBALS['__wp_user_meta'];
+		$GLOBALS['__wp_write_calls'] = [];
+
+		$report = run();
+		$out    = json_encode( $report ) . json_encode( \WPVIP\SSO\Preflight\table_rows( $report ) );
+
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'read only' );
+		$this->assertSame( $meta_before, $GLOBALS['__wp_user_meta'] );
+		$this->assertSame( '', (string) file_get_contents( (string) ini_get( 'error_log' ) ), 'and no audit line, even in a relaxed mode' );
+
+		foreach ( [ 'sentinel', 'corp.example', hash( 'sha256', self::NAMEID_EMAIL . '|person13' ) ] as $needle ) {
+			$this->assertStringNotContainsString( $needle, $out );
+		}
+	}
+
 	// --- secrets --------------------------------------------------------
 
 	public function test_no_secret_typed_setting_appears_in_the_output(): void {
@@ -2844,6 +3216,9 @@ class PreflightTest extends TestCase {
 		// PA-vip-sso-029 added jetpack_sso the same way.
 		$jetpack = $this->take_check( $golden, 'jetpack_sso' );
 
+		// PA-vip-sso-026 added identity_binding the same way, at the end.
+		$identity = $this->take_check( $golden, 'identity_binding' );
+
 		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 
 		$this->assertSame( (string) file_get_contents( __DIR__ . '/fixtures/preflight/healthy-report-7e05ba2.json' ), $actual );
@@ -2864,6 +3239,13 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( [ 'id' => 'jetpack_sso', 'status' => 'pass', 'message' => 'Jetpack Log in with WordPress.com is not active.', 'detail' => [ 'module_active' => false ] ], $jetpack['check'] );
 		$this->assertSame( 'force_sso', $golden['report']['checks'][ $jetpack['index'] - 1 ]['id'], 'placed directly after force_sso' );
+
+		$this->assertSame( 'pass', $identity['check']['status'] );
+		$this->assertSame( 'There are no administrator-level accounts to bind.', $identity['check']['message'] );
+		$this->assertSame( 'strict', $identity['check']['detail']['mode'] );
+		$this->assertSame( [ 'id' => 'identity_binding', 'status' => 'pass', 'message' => 'There are no administrator-level accounts to bind.' ], $identity['row'] );
+		$this->assertSame( 'name_id_index', $golden['report']['checks'][ $identity['index'] - 1 ]['id'], 'placed directly after name_id_index' );
+		$this->assertSame( count( $golden['report']['checks'] ), $identity['index'], 'and last' );
 	}
 
 	/**
@@ -3495,7 +3877,7 @@ class PreflightTest extends TestCase {
 
 		$ids = array_column( $report['checks'], 'id' );
 		$this->assertSame( array_search( 'signature_policy', $ids, true ) + 1, array_search( 'crypto_posture', $ids, true ), 'directly after signature_policy' );
-		$this->assertCount( 16, CHECK_IDS );
+		$this->assertCount( 17, CHECK_IDS );
 	}
 
 	public static function sha1_settings(): array {

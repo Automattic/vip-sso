@@ -37,6 +37,9 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		putenv( 'VIP_SAML_ROLE_MAP' );
 
+		$GLOBALS['__wp_users']          = [];
+		$GLOBALS['__wp_user_meta']      = [];
+		$GLOBALS['__wp_super_admins']   = [];
 		$GLOBALS['__wp_options']        = [];
 		$GLOBALS['__wp_site_options']   = [];
 		$GLOBALS['__wp_filters']        = [];
@@ -209,6 +212,15 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$after  = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
 
 		$this->assertNotEmpty( $before, 'the reference printed something' );
+
+		// The one deliberate addition since 7e05ba2 besides the kill-switch URL
+		// (PA-vip-sso-026): the identity_binding row, checked on its own in
+		// tests/IdentityCliTest.php. The rest of the output must still match.
+		$keys = array_column( $after[0][2], 'key' );
+		$row  = array_search( 'identity_binding', $keys, true );
+		$this->assertNotFalse( $row, 'status prints the identity_binding row' );
+		$this->assertSame( 'strict (default)', $after[0][2][ $row ]['value'] );
+		array_splice( $after[0][2], $row, 1 );
 
 		if ( 'kill' === $state ) {
 			// The one deliberate change since 7e05ba2 (PA-vip-sso-019).

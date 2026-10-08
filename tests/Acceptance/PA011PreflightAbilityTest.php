@@ -449,7 +449,29 @@ class PA011PreflightAbilityTest extends TestCase {
 
 		( new \WPVIP\SSO\CLI() )->status();
 
-		$this->golden( "cli_status.{$fixture}", $GLOBALS['__pa011_cli'] );
+		// PA-vip-sso-026 added the identity_binding row after this golden was
+		// captured: hold every other row to the 7e05ba2 bytes, and assert the
+		// new one on its own (tests/IdentityCliTest.php covers its modes).
+		$output = $GLOBALS['__pa011_cli'];
+		$seen   = false;
+
+		foreach ( $output as $call => $entry ) {
+			if ( 'format_items' !== $entry[0] ) {
+				continue;
+			}
+
+			$at = array_search( 'identity_binding', array_column( $entry[2], 'key' ), true );
+
+			if ( false !== $at ) {
+				$seen = true;
+				$this->assertSame( 'strict (default)', $entry[2][ $at ]['value'] );
+				array_splice( $output[ $call ][2], $at, 1 );
+			}
+		}
+
+		$this->assertTrue( $seen, 'status prints the identity_binding row' );
+
+		$this->golden( "cli_status.{$fixture}", $output );
 	}
 
 	public static function provide_fixtures(): array {

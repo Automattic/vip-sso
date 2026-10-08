@@ -225,6 +225,7 @@ if ( ! class_exists( 'WP_User' ) ) {
 		public $user_email;
 		public $user_login = '';
 		public $roles  = []; // Roles on the current site, like core.
+		public $caps   = []; // User-level capability grants on the current site, like core.
 		public $writes = 0;  // set_role()/add_role() calls, to assert no-op skips.
 		private $current_site;
 		private $site_roles = [];
@@ -263,6 +264,21 @@ if ( ! class_exists( 'WP_User' ) ) {
 
 		public function roles_on( $site_id ) {
 			return $this->site_roles[ $site_id ] ?? [];
+		}
+
+		/** A user-level grant, or a capability of one of this site's roles ($GLOBALS['__wp_roles']). */
+		public function has_cap( $cap ) {
+			if ( ! empty( $this->caps[ $cap ] ) ) {
+				return true;
+			}
+
+			foreach ( $this->roles as $role ) {
+				if ( ! empty( $GLOBALS['__wp_roles'][ $role ][ $cap ] ) ) {
+					return true;
+				}
+			}
+
+			return false;
 		}
 	}
 }
@@ -437,9 +453,15 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 /**
  * One-shot hook a test arms to land another request's write at the next
  * access to one meta key: $GLOBALS['__meta_race'] = [ key, callable ].
+ * An optional third element skips that many accesses first.
  */
 function vip_sso_test_meta_race( $key ) {
 	if ( isset( $GLOBALS['__meta_race'] ) && $GLOBALS['__meta_race'][0] === $key ) {
+		if ( ( $GLOBALS['__meta_race'][2] ?? 0 ) > 0 ) {
+			$GLOBALS['__meta_race'][2]--;
+			return;
+		}
+
 		$fire = $GLOBALS['__meta_race'][1];
 		unset( $GLOBALS['__meta_race'] );
 		$fire();
@@ -453,11 +475,42 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 	}
 }
 
+/**
+ * Every row of one user meta key, in insertion order, as core's
+ * get_user_meta( $id, $key, false ) returns them. The shim keeps the first
+ * row under the key and any further rows (add_user_meta() without $unique)
+ * under a marker key, so a test that resets $GLOBALS['__wp_user_meta']
+ * resets them too.
+ */
+function vip_sso_test_meta_values( $user_id, $key ) {
+	$meta = $GLOBALS['__wp_user_meta'][ $user_id ] ?? [];
+
+	if ( ! array_key_exists( $key, $meta ) ) {
+		return [];
+	}
+
+	return array_merge( [ $meta[ $key ] ], $meta[ "\0extra\0" . $key ] ?? [] );
+}
+
 if ( ! function_exists( 'get_user_meta' ) ) {
 	function get_user_meta( $user_id, $key = '', $single = false ) {
-		$value = $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? '';
+		// No key: every key with its list of rows, like core.
+		if ( '' === $key ) {
+			$all = [];
+
+			foreach ( array_keys( $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] ) as $meta_key ) {
+				if ( 0 !== strpos( (string) $meta_key, "\0extra\0" ) ) {
+					$all[ $meta_key ] = vip_sso_test_meta_values( $user_id, $meta_key );
+				}
+			}
+
+			return $all;
+		}
+
+		$values = vip_sso_test_meta_values( $user_id, $key );
 		vip_sso_test_meta_race( $key ); // after the read: what the caller saw is now stale
-		return $single ? $value : [ $value ];
+
+		return $single ? ( $values[0] ?? '' ) : $values;
 	}
 }
 
@@ -466,13 +519,35 @@ if ( ! function_exists( 'delete_user_meta' ) ) {
 	function delete_user_meta( $user_id, $key, $value = '' ) {
 		vip_sso_test_record_write( 'delete_user_meta' );
 		vip_sso_test_meta_race( $key ); // before the write
-		if ( ! array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] ) ) {
+		$rows = vip_sso_test_meta_values( $user_id, $key );
+		if ( ! $rows ) {
 			return false;
 		}
-		if ( '' !== $value && maybe_serialize( $value ) !== maybe_serialize( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ) ) {
-			return false;
+		if ( '' !== $value ) {
+			// One row whose value matches goes; none matching deletes nothing.
+			$kept  = [];
+			$match = false;
+			foreach ( $rows as $row ) {
+				if ( ! $match && maybe_serialize( $value ) === maybe_serialize( $row ) ) {
+					$match = true;
+					continue;
+				}
+				$kept[] = $row;
+			}
+			if ( ! $match ) {
+				return false;
+			}
+			$rows = $kept;
+		} else {
+			$rows = [];
 		}
-		unset( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] );
+		unset( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ], $GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ] );
+		if ( $rows ) {
+			$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = array_shift( $rows );
+			if ( $rows ) {
+				$GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ] = $rows;
+			}
+		}
 		return true;
 	}
 }
@@ -486,17 +561,104 @@ if ( ! function_exists( 'maybe_serialize' ) ) {
 if ( ! function_exists( 'add_user_meta' ) ) {
 	function add_user_meta( $user_id, $key, $value, $unique = false ) {
 		vip_sso_test_record_write( 'add_user_meta' );
-		if ( $unique && array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] ) ) {
+		$exists = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
+		if ( $unique && $exists ) {
 			return false;
 		}
+		if ( $exists ) {
+			// Core adds a second row for the same key.
+			$GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ][] = $value;
+			return true;
+		}
 		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
+		// A test lands a simultaneous request's insert right after this one:
+		// $GLOBALS['__after_add_user_meta'] = [ key, callable ], one shot.
+		if ( isset( $GLOBALS['__after_add_user_meta'] ) && $GLOBALS['__after_add_user_meta'][0] === $key ) {
+			$fire = $GLOBALS['__after_add_user_meta'][1];
+			unset( $GLOBALS['__after_add_user_meta'] );
+			$fire();
+		}
 		return true;
 	}
 }
 
 if ( ! function_exists( 'update_meta_cache' ) ) {
 	function update_meta_cache( $type, $ids ) {
+		$GLOBALS['__wp_meta_cache_calls'][] = [ $type, array_values( (array) $ids ) ];
 		return [];
+	}
+}
+
+/**
+ * Only what Identity\admin_level_accounts() asks of WP_User_Query: role__in
+ * (the current site's roles) and login__in, each ignored when empty like core,
+ * fields => 'ID', number, count_total. Every query's arguments are recorded in
+ * $GLOBALS['__wp_user_queries'].
+ */
+if ( ! class_exists( 'WP_User_Query' ) ) {
+	class WP_User_Query {
+		private array $results = [];
+		private int $total     = 0;
+
+		public function __construct( array $args = [] ) {
+			$GLOBALS['__wp_user_queries'][] = $args;
+
+			// A test arms this to see a failing query.
+			if ( ! empty( $GLOBALS['__wp_user_query_throws'] ) ) {
+				throw new RuntimeException( 'query failed' );
+			}
+
+			$users = array_values( $GLOBALS['__wp_users'] );
+			usort( $users, fn( $a, $b ) => $a->ID <=> $b->ID );
+
+			$found = [];
+
+			foreach ( $users as $user ) {
+				if ( ! empty( $args['role__in'] ) && ! array_intersect( (array) $user->roles, (array) $args['role__in'] ) ) {
+					continue;
+				}
+				if ( ! empty( $args['login__in'] ) && ! in_array( $user->user_login, (array) $args['login__in'], true ) ) {
+					continue;
+				}
+				$found[] = $user;
+			}
+
+			$this->total   = count( $found );
+			$found         = isset( $args['number'] ) ? array_slice( $found, 0, (int) $args['number'] ) : $found;
+			$this->results = 'ID' === ( $args['fields'] ?? null ) ? array_map( fn( $user ) => (int) $user->ID, $found ) : $found;
+		}
+
+		public function get_results() {
+			return $this->results;
+		}
+
+		public function get_total() {
+			return $this->total;
+		}
+	}
+}
+
+if ( ! function_exists( 'wp_roles' ) ) {
+	function wp_roles() {
+		return new class() {
+			public function get_names() {
+				return array_combine( array_keys( $GLOBALS['__wp_roles'] ), array_map( 'ucfirst', array_keys( $GLOBALS['__wp_roles'] ) ) );
+			}
+		};
+	}
+}
+
+if ( ! function_exists( 'get_super_admins' ) ) {
+	function get_super_admins() {
+		$logins = [];
+
+		foreach ( $GLOBALS['__wp_users'] as $user ) {
+			if ( ! empty( $GLOBALS['__wp_super_admins'][ $user->ID ] ) ) {
+				$logins[] = $user->user_login;
+			}
+		}
+
+		return $logins;
 	}
 }
 

@@ -47,6 +47,21 @@ namespace {
 				throw new WP_CLI_Recorder_Exit( (string) $message );
 			}
 
+			/**
+			 * Records the question and whether --yes skipped it. A test sets
+			 * $GLOBALS['__wp_cli_confirm_answer'] = false to answer no, which
+			 * ends the command the way a declined prompt does.
+			 */
+			public static function confirm( $question, $assoc_args = [] ) {
+				$skipped = ! empty( $assoc_args['yes'] );
+
+				$GLOBALS['__wp_cli_output'][] = [ 'confirm', $question, $skipped ? 'skipped' : 'asked' ];
+
+				if ( ! $skipped && false === ( $GLOBALS['__wp_cli_confirm_answer'] ?? true ) ) {
+					throw new WP_CLI_Recorder_Exit( 'declined' );
+				}
+			}
+
 			public static function halt( $code ) {
 				$GLOBALS['__wp_cli_output'][] = [ 'halt', $code ];
 				throw new WP_CLI_Recorder_Exit( 'halt ' . (int) $code );
