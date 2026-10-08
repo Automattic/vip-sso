@@ -22,7 +22,7 @@ composer run test:e2e
 
 ## What it actually proves, not just "login works"
 
-43 spec files, eight WordPress instances (config is compile-time PHP constants, so each mode is its own container), one Keycloak realm, and one mock of the VIP Public API.
+44 spec files, eight WordPress instances (config is compile-time PHP constants, so each mode is its own container), one Keycloak realm, and one mock of the VIP Public API.
 
 | Spec | Instance | Proves |
 |---|---|---|
@@ -68,7 +68,8 @@ composer run test:e2e
 | `ui-role-mapping` | 8095 | The role-mapping table driven for real ("Add mapping", "Remove", save, reload) plus the default role; new and cloned rows start on "Select a role", not Administrator, and a group saved without a role is reported, not mapped; with JavaScript off a mapping is added through the spare blank row and removed by clearing its group; real Keycloak logins land on the mapped role and, for a user matching no row, on the default role |
 | `accessibility` | 8090-8098 + `sub.localhost:8094` | WCAG 2.2 AA: `@axe-core/playwright` (tags `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`, `wcag22aa`) finds nothing from plugin UI on every settings variant (locked, editable, kill switch, Dashboard, `VIP_SSO_CONFIG`, Network Settings), `wp-login.php`, the plugin's error pages including the replay 403, and the cross-site delegation page; the two documented false positives (core admin bar, the local-only A8C Debug badge) are excluded by rule and node. Beyond axe: accessible names equal the visible labels for VIP SSO and upstream fields, per-row role-map names, focus after Add and Remove, and save errors (an unassignable role, unusable IdP metadata, on Network Settings too) instead of a bare "Settings saved." |
 | `ui-force-redirect` | 8095 | "Force Redirect" chosen in upstream's SSO Status field forces SSO (`wp-login.php` goes to the IdP, a real login completes), and switching back restores the login form. On the same forced site, a request with the test-only `X-E2E-A8C-Proxied` header (run.sh defines `A8C_PROXIED_REQUEST` from it here, as on 8092) and one with `Cookie: sso_debug=force` do not lift forced SSO: an ordinary account is refused with one answer for a right password, a wrong password, and an unknown user, a VIP Support account signs in, VIP Support access off redirects to the IdP, and application passwords and XML-RPC stay closed |
-| `audit-log` | 8090 + 8092 + 8094 | The `vip-sso audit` lines as they land in the container logs: `user_provisioned` then `login` on a first SSO login, `login` only on the next, `forced_sso: true` on the forced instance, and `superadmin_granted` / `superadmin_revoked` as a network user joins and leaves the super admin group; no SAML attributes in any line |
+| `audit-log` | 8090 + 8092 + 8094 | The `vip-sso audit` lines as they land in the container logs: `user_provisioned`, `identity_bound` (`source` `created`, no NameID or address), then `login` on a first SSO login, `login` only on the next, `forced_sso: true` on the forced instance, and `superadmin_granted` / `superadmin_revoked` as a network user joins and leaves the super admin group; no SAML attributes in any line |
+| `identity-binding` | 8090 (+ WP-CLI sidecar) | Account binding (PA-vip-sso-026) end to end: a local administrator whose email is a Keycloak `CMS-Admins` user is refused by default (400, the uniform message, no auth cookie, no role or binding written, `identity_refused` with `reason` `unbound_privileged` and the account's ID, never the address); after `wp vip-sso bind --name-id` for a different identity the real sign-in is refused as `identity_mismatch` and the stored hash is unchanged, and `bind` without `--replace` refuses to move a binding; `bind --replace --next-sign-in` lets the real sign-in through as an administrator, binds it (`identity_bound`, `source` `approved`), consumes the approval, and `bindings` lists it; a second sign-in with the same NameID passes and writes no binding line; `unbind` returns the account to refused; an approval backdated past its window is refused with `detail` `approval_expired`; `bind --name-id` with the exact email NameID and format signs in; `wp vip-sso preflight` reports `identity_binding` as a warn that names the unbound administrators (the default `e2e-admin` among them) while `ready` stays true, and `wp vip-sso status` shows `identity_binding` as `strict (default)`; no CLI output holds the email address or the NameID |
 
 SOAP logout signature wrapping (a captured IdP-signed assertion wrapped into a forged LogoutRequest, fixed in 0.5.0) has no e2e spec. Its attack coverage is unit-level, on the real vendored php-saml and xmlseclibs: `tests/SoapLogoutWrappingTest.php`. `slo-backchannel` is the end-to-end check that a genuine Keycloak SOAP logout, signed on the LogoutRequest root, is still accepted.
 
@@ -82,7 +83,7 @@ Not covered: the SAML artifact binding (php-saml does not support it).
 
 ## Fixtures
 
-`keycloak/realm-export.json` defines one SAML client per instance (8090, 8092, 8094, 8095, 8096, 8097, 8098; the 8098 client sends a username NameID and the attributes as `mail`/`givenName`/`surname`), four groups, and fifteen test users, all with the password `editor-pass`:
+`keycloak/realm-export.json` defines one SAML client per instance (8090, 8092, 8094, 8095, 8096, 8097, 8098; the 8098 client sends a username NameID and the attributes as `mail`/`givenName`/`surname`), four groups, and sixteen test users, all with the password `editor-pass`:
 
 | Group | Mapped to (per-instance `VIP_SAML_ROLE_MAP` in `run.sh` / compose, or the UI) |
 |---|---|
@@ -108,6 +109,7 @@ Not covered: the SAML artifact binding (php-saml does not support it).
 | `ui-unmapped-user` | none | `ui-role-mapping`, `ui-force-redirect` |
 | `audit-user` | CMS-Editors | `audit-log` |
 | `audit-super-user` | CMS-Super | `audit-log` |
+| `bind-admin-user` | CMS-Admins | `identity-binding` (a local administrator with this email is created per run, so SSO meets a pre-existing administrator) |
 
 Add users/groups here for new test scenarios; keep each test's user distinct from other tests' so runs don't interfere with each other's state.
 
