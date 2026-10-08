@@ -56,6 +56,7 @@ function config_key_map() {
 		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
 		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
 		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => 'allow_unauthenticated_cbc',
+		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
 		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
 		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
@@ -334,12 +335,14 @@ function env( $name, $default = null ) {
 	 * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is never sourced either: it is a
 	 * security downgrade, so only a constant, VIP_SSO_CONFIG, or an
 	 * environment variable (including a VIP Dashboard one) may turn it on,
-	 * never code a plugin can add at run time.
+	 * never code a plugin can add at run time. VIP_SAML_IDENTITY_BINDING is
+	 * never sourced for the same reason: first-login and off weaken the
+	 * account binding (src/identity.php).
 	 *
 	 * @param mixed  $sourced Value from a config source, or null for none.
 	 * @param string $name    Config constant name being resolved.
 	 */
-	if ( ! in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' ], true ) && function_exists( 'apply_filters' ) ) {
+	if ( ! in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING' ], true ) && function_exists( 'apply_filters' ) ) {
 		$sourced = apply_filters( 'vip_simple_saml_config_source', null, $name );
 
 		if ( null !== $sourced && '' !== $sourced ) {

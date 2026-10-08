@@ -31,7 +31,15 @@
 
 namespace WPVIP\SSO\Identity;
 
+use function WPVIP\SSO\Config\log_once;
+use function WPVIP\SSO\Config\setting_audit_name;
+use function WPVIP\SSO\env;
 use function WPVIP\SSO\Security\log_event;
+
+/** VIP_SAML_IDENTITY_BINDING values (src/identity.php binds an account to its NameID). */
+const MODE_STRICT      = 'strict';
+const MODE_FIRST_LOGIN = 'first-login';
+const MODE_OFF         = 'off';
 
 /**
  * An email address as this plugin compares addresses: surrounding whitespace
@@ -118,4 +126,68 @@ function refuse_email_lookalike( $user, $email = '', $attributes = [], $name_id 
 	}
 
 	return $user;
+}
+
+/**
+ * The VIP_SAML_IDENTITY_BINDING value as a mode, with no side effect, so
+ * wp vip-sso preflight and status read the setting exactly as a sign-in
+ * does. Trimmed and case-insensitive. Not set (null, empty, blank) is the
+ * default, strict; a value that is not one of the three modes is null, and
+ * the caller applies strict.
+ *
+ * @param mixed $raw Raw value from env().
+ * @return string|null MODE_STRICT, MODE_FIRST_LOGIN, MODE_OFF, or null when not understood.
+ */
+function parse_binding_mode( $raw ) {
+	if ( null === $raw || '' === $raw ) {
+		return MODE_STRICT;
+	}
+
+	if ( ! is_string( $raw ) ) {
+		return null;
+	}
+
+	$normalized = strtolower( trim( $raw ) );
+
+	if ( '' === $normalized ) {
+		return MODE_STRICT;
+	}
+
+	return in_array( $normalized, [ MODE_STRICT, MODE_FIRST_LOGIN, MODE_OFF ], true ) ? $normalized : null;
+}
+
+/**
+ * The account-binding mode in force: VIP_SAML_IDENTITY_BINDING through env()
+ * (VIP_SSO_CONFIG key identity_binding, the constant, or the
+ * WPVIP_SSO_IDENTITY_BINDING environment variable). Never a
+ * `vip_simple_saml_config_source` value: weakening the binding is a security
+ * downgrade, so env() does not ask that filter for it.
+ *
+ * A value that is not understood applies strict and writes
+ * `config_value_ignored` once per request (the setting name, never the
+ * value). While the mode is first-login or off, `identity_binding_relaxed`
+ * is written once per request, so the weaker posture leaves evidence.
+ * Read-only callers (preflight, status) pass $audit = false to read the
+ * mode without writing either line.
+ *
+ * @param bool $audit Whether to write the audit lines.
+ * @return string MODE_STRICT, MODE_FIRST_LOGIN, or MODE_OFF.
+ */
+function binding_mode( $audit = true ) {
+	$name = 'VIP_SAML_IDENTITY_BINDING';
+	$mode = parse_binding_mode( env( $name ) );
+
+	if ( null === $mode ) {
+		if ( $audit ) {
+			log_once( 'config_value_ignored', setting_audit_name( $name ) );
+		}
+
+		return MODE_STRICT;
+	}
+
+	if ( $audit && MODE_STRICT !== $mode ) {
+		log_once( 'identity_binding_relaxed', $mode );
+	}
+
+	return $mode;
 }
