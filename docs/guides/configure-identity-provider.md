@@ -70,6 +70,34 @@ If the identity provider uses different attribute names, set them in the **Profi
 
 Ask the identity provider administrator for the identity provider's **metadata XML**. It is a public XML document that contains the identity provider's entity ID, sign-in URL, and signing certificate. It contains no secrets.
 
+## Requirements for the email address
+
+An existing WordPress account is matched to a sign-in by the email address in the sign-in response, and nothing else. Whoever the identity provider says has an address signs in to the account that has that address, administrators included. The identity provider administrator must make sure that the email address in the sign-in response is:
+
+- **Unique to one person.** No two identity provider users can have the same address.
+- **Controlled by the organization.** The address is on a domain the organization owns, and the organization decides who holds it.
+- **Not editable by the user.** Turn off self-service editing of the email address, and do not take the address from a profile field that users can change or from self-registration.
+- **Verified.** The identity provider has confirmed that the user can receive mail at the address.
+
+Users who sign in to the identity provider through another provider (a social or OpenID Connect login brokered by Okta Identity Providers, Microsoft Entra External Identities, or Keycloak identity brokering) need extra care. Require the other provider to assert a verified email address (`email_verified` set to true) before the identity provider passes the address on, and do not turn on automatic linking of a brokered identity to an existing identity provider user by email address alone. Otherwise a user who registers with an outside provider using an administrator's address can arrive at the site as that administrator.
+
+VIP SSO adds one check of its own. A sign-in is refused, with HTTP 400 and an `identity_refused` audit line, unless the address in the sign-in response is the matched account's address after lowercasing and trimming whitespace. The database treats some different addresses as equal, such as `admin@example.com` and an address with an accented letter in it, and without this check the second would sign in to the first one's account. Differences in capital letters are not refused: `Admin@Example.com` and `admin@example.com` are the same address. This check does not stop two different identity provider users whose addresses differ only in capital letters, so the requirements above still apply.
+
+Addresses with a non-ASCII character (internationalized addresses) are refused for an existing account unless the site opts in. To accept them, return `true` from the `vip_sso_allow_non_ascii_email` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/). The address still has to equal the account's address after lowercasing and trimming.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+add_filter( 'vip_sso_allow_non_ascii_email', '__return_true' );
+```
+
+Parameters:
+
+- `$allow` (bool): `false` by default. Only a return value of `true` turns it on.
+
 ## Add the identity provider metadata
 
 1. Open the settings screen described in the Access section.

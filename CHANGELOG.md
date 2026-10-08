@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **Sign-ins whose email address only collates to an existing account are refused (PA-vip-sso-025).** Upstream matches an existing account with `get_user_by( 'email' )`, which the database collation makes insensitive to case, accents, and trailing spaces, so an address that differs from an administrator's only by an accent matched the administrator's account. A new `wpsimplesaml_match_user` callback (`src/identity.php`, priority 7, after replay protection and the VIP Support guard, before role re-application) refuses the sign-in unless the asserted address equals the matched account's address after lowercasing (ASCII only) and trimming. A refusal answers HTTP 400, writes an `identity_refused` audit line with `reason` `email_mismatch` and the matched `user_id` (never an address), and applies no roles. Case-only differences and surrounding whitespace still sign in. Non-ASCII addresses that match an account are refused unless the new `vip_sso_allow_non_ascii_email` filter returns `true`. An address that matches no account, and a user an earlier callback already resolved, are unchanged. The documented requirement on the identity provider (the address must be unique, organization-controlled, not user-editable, and verified, with `email_verified` required for brokered logins) is in `docs/guides/configure-identity-provider.md`.
+
 ## 0.6.0 - 2026-10-03
 
 ### Security

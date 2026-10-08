@@ -266,10 +266,42 @@ if ( ! class_exists( 'WP_User' ) ) {
 	}
 }
 
+/**
+ * An email as the database collation compares it: surrounding spaces ignored
+ * (WP_User::get_data_by() trims, and PAD SPACE collations ignore trailing
+ * ones), case-insensitive, accent-insensitive. A small literal table stands in
+ * for utf8mb4_unicode_520_ci; it covers the Latin letters the tests use.
+ */
+function vip_sso_test_collate_email( $email ) {
+	static $fold = [
+		'á' => 'a', 'à' => 'a', 'â' => 'a', 'ä' => 'a', 'ã' => 'a', 'å' => 'a',
+		'é' => 'e', 'è' => 'e', 'ê' => 'e', 'ë' => 'e',
+		'í' => 'i', 'ì' => 'i', 'î' => 'i', 'ï' => 'i',
+		'ó' => 'o', 'ò' => 'o', 'ô' => 'o', 'ö' => 'o', 'õ' => 'o',
+		'ú' => 'u', 'ù' => 'u', 'û' => 'u', 'ü' => 'u',
+		'ý' => 'y', 'ÿ' => 'y', 'ç' => 'c', 'ñ' => 'n',
+	];
+
+	return strtr( mb_strtolower( trim( (string) $email ), 'UTF-8' ), $fold );
+}
+
 if ( ! function_exists( 'get_user_by' ) ) {
 	function get_user_by( $field, $value ) {
 		if ( 'email' === $field ) {
-			return $GLOBALS['__wp_users'][ $value ] ?? false;
+			if ( isset( $GLOBALS['__wp_users'][ $value ] ) ) {
+				return $GLOBALS['__wp_users'][ $value ];
+			}
+
+			// Like WHERE user_email = %s under the database collation.
+			$wanted = vip_sso_test_collate_email( $value );
+
+			foreach ( $GLOBALS['__wp_users'] as $email => $user ) {
+				if ( vip_sso_test_collate_email( $email ) === $wanted ) {
+					return $user;
+				}
+			}
+
+			return false;
 		}
 
 		foreach ( $GLOBALS['__wp_users'] as $user ) {
@@ -887,6 +919,7 @@ require_once dirname( __DIR__ ) . '/src/config.php';
 require_once dirname( __DIR__ ) . '/src/users.php';
 require_once dirname( __DIR__ ) . '/src/security.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
+require_once dirname( __DIR__ ) . '/src/identity.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';
 require_once dirname( __DIR__ ) . '/src/dashboard.php';

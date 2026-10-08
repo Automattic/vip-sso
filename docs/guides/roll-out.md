@@ -175,7 +175,7 @@ Before installing VIP SSO on a site that signs in with another SAML plugin, reco
 
 - **Deploy the switch as one change.** Remove or deactivate the other SAML plugin in the same deployment that activates VIP SSO, on a non-production environment first. Two SAML plugins that both handle the login screen conflict.
 - **Update the identity provider application.** VIP SSO receives sign-in responses at `/sso/verify/`. Give the identity provider administrator the new ACS URL and single logout URL. To keep the existing SP entity ID, set `WPVIP_SSO_SP_ENTITY_ID` to it.
-- **Existing accounts are matched by email address.** Confirm that the identity provider sends the same email addresses that the WordPress accounts have.
+- **Existing accounts are matched by email address.** Confirm that the identity provider sends the same email addresses that the WordPress accounts have. The sign-in is refused unless the address is the account's address, ignoring case and surrounding spaces, and an address that only looks the same to the database, such as one with an accent, is refused. Nothing else ties an identity provider user to the account, so the address must be unique to one person, controlled by the organization, not editable by the user, and verified. Read more about the [requirements for the email address](configure-identity-provider.md#requirements-for-the-email-address).
 - **Roles follow the new mapping.** With role management on, roles are set again at every SSO sign-in. Set the role mapping before the first sign-in, or existing users can get the default role.
 - **Two-factor enforcement may change.** Read [SSO and two-factor authentication](two-factor.md): administrators who sign in with a password can be asked to set up a second factor.
 

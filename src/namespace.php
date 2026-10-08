@@ -176,6 +176,10 @@ function bootstrap() {
 	// support account, right after replay protection.
 	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Support\\allow_vip_support_login', 5 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Support\\refuse_saml_into_support_account', 6, 4 );
+	// Then, still ahead of role re-application (20): the asserted email must
+	// be the matched account's address, not merely collate equal to it
+	// (src/identity.php).
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\refuse_email_lookalike', 7, 4 );
 
 	// User provisioning and role mapping.
 	add_filter( 'wpsimplesaml_attribute_mapping', __NAMESPACE__ . '\\Users\\attribute_mapping', 20 );
