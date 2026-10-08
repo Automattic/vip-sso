@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **Super Admin is revoked when a sign-in resolves to a `sites` mapping (PA-vip-sso-022).** On a multisite network in network mode, a user whose groups no longer grant `superadmin` lost Super Admin only if their new mapping had a `network` part; a mapping with only `sites` (or the nested per-site list form) left `is_super_admin()` true, against `docs/guides/role-mapping.md`. Every recognized mapping shape that does not grant `superadmin` through `network` now revokes it, with one `superadmin_revoked` audit line (reason `mapped roles no longer grant superadmin`; a mapping with both `network` and `sites` still writes one line). A role map with a shape VIP SSO does not recognize, or a `sites` value that is not a map, still revokes nothing, to avoid locking out every administrator after a typo; the queued network-role target is cancelled as before.
+
 ## 0.6.0 - 2026-10-03
 
 ### Security
