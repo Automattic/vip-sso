@@ -316,7 +316,7 @@ A successful `--name-id` bind prints `Success: Bound user 12. The next sign-in m
 
 ### Notes
 
-- A VIP Support account and an unknown user are refused.
+- A VIP Support account and an unknown user are refused. `bind --name-id` also removes an approval left over from an earlier `--next-sign-in`, so a stale approval cannot rebind the account at its next sign-in.
 - Both forms write an [audit log](audit-log.md) line: `identity_bound` with `source` `operator`, or `identity_bind_approved`. At the sign-in that uses an approval, VIP SSO writes `identity_bound` with `source` `approved`.
 - While `VIP_SAML_IDENTITY_BINDING` is `off`, the command still stores the binding and prints a warning that it is not enforced. That lets an operator bind administrators before switching to `strict`.
 - With an email-format NameID, the `--name-id` value must have the same capital letters the identity provider sends. A bind that differs only in capitals makes the person's real sign-in fail as `identity_mismatch`. If you are not sure of the exact value, use `--next-sign-in`.
