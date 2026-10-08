@@ -82,8 +82,7 @@ A comma-separated list of hosts that sign-in responses can be forwarded to on a 
 
 ### SSO Debug via Cookies
 
-> **Caution**
-> Leave **SSO Debug via Cookies** unchecked on every environment that uses **Force Redirect** from this screen. When it is checked, a browser that sends a debug cookie can skip the forced redirect to the identity provider. The `VIP_SAML_FORCE` constant is not affected by this setting.
+VIP SSO ignores this option, and the checkbox is disabled. WP Simple SAML uses it to let a browser that sends a debug cookie skip a forced redirect. VIP SSO does not: forced SSO set with **Force Redirect** holds whether or not the option is on or a request sends the cookie. **Save Changes** clears the option, and `wp vip-sso preflight` warns while it is on.
 
 VIP SSO always turns off the SAML library's own debug output, whatever this field says.
 
@@ -128,7 +127,7 @@ When **Hide the "SSO Login" link on the WordPress login screen** is checked, the
 
 ### VIP Support access
 
-When **Allow WordPress VIP Support to sign in while SSO is forced** is checked, which is the default, WordPress VIP Support can sign in with a password while SSO is forced. Only temporary VIP Support accounts can sign in this way, and only through the Automattic network. Uncheck it to require the identity provider for every sign-in, including VIP Support. This setting has no effect when SSO is not forced. Overridden by `VIP_SAML_ALLOW_VIP_SUPPORT`. Read more in [Force SSO](force-sso.md#vip-support-access).
+When **Allow WordPress VIP Support to sign in while SSO is forced** is checked, which is the default, WordPress VIP Support can sign in with a password while SSO is forced. Only temporary VIP Support accounts can sign in this way, and only through the Automattic network. Uncheck it to require the identity provider for every sign-in, including VIP Support and requests through the Automattic network. This setting has no effect when SSO is not forced. Overridden by `VIP_SAML_ALLOW_VIP_SUPPORT`. Read more in [Force SSO](force-sso.md#vip-support-access).
 
 ### Single logout URL
 

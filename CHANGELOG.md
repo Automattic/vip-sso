@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **A site forced from the settings screen stays forced for proxied requests and for the debug cookie (PA-vip-sso-024).** VIP SSO took forced SSO from the value upstream's filter passed in, and upstream turns that off for any request VIP's edge marks as Automattic-proxied and, while **SSO Debug via Cookies** is checked, for any request that sends `Cookie: sso_debug=force`. On a site forced with **SSO Status** set to **Force Redirect** and no `VIP_SAML_FORCE`, those requests were not sent to the identity provider: any account could sign in with a password, the **Allow WordPress VIP Support to sign in while SSO is forced** switch had no effect, and application passwords, XML-RPC, and sign-in with WordPress.com through Jetpack stayed open. Forced SSO is now the saved **SSO Status** (a network option in network mode), whatever the request carries. Affects every earlier release on a site forced from the settings screen. A site forced with `VIP_SAML_FORCE` or by VIP Dashboard enforcement was not affected and is unchanged, as is the kill switch.
+- **Every refused password sign-in on a forced site gets the same error (PA-vip-sso-024).** The VIP Support gate runs after WordPress checks the password, so an account that is not VIP Support got "Password sign-in is only available to VIP Support." when the password was right and WordPress's incorrect password error when it was wrong. That told anyone with proxy access whether a password was valid, and the fix above makes it reachable. A right password, a wrong password, and an unknown username or email now all get the support-only error. A verified VIP Support account with a wrong password still gets WordPress's own error, and blank fields keep WordPress's messages. Each refusal writes the existing `vip_support_login_refused` line, with `user_id` `0` and an empty `user_login` when no account matched; nothing typed is logged.
+
+### Changed
+
+- **Behavior change: forced SSO set on the settings screen no longer has a proxied exemption or a debug-cookie exemption (PA-vip-sso-024).** Before, a request marked as Automattic-proxied, or one carrying the `sso_debug` cookie while **SSO Debug via Cookies** was on, skipped the redirect to the identity provider on a site forced from the settings screen. Now neither does. The one password sign-in that remains is an active, verified VIP Support account while **Allow WordPress VIP Support to sign in while SSO is forced** is on; with it off, VIP Support is sent to the identity provider like everyone else. Anyone who relied on signing in through the Automattic network with an ordinary account on such a site now gets the support-only error. **SSO Debug via Cookies** is shown disabled with a note that VIP SSO ignores it, **Save Changes** clears it, and `wp vip-sso preflight` warns in its `force_sso` check while it is on. A `wpsimplesaml_force` callback a site adds before priority 20 no longer reaches the result; one at priority 21 or later still does.
+
 ## 0.6.0 - 2026-10-03
 
 ### Security
