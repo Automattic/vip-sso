@@ -61,7 +61,7 @@ $required_strings = [
 	'name="sso_idp_metadata" id="sso_idp_metadata"'           => 'IdP Metadata textarea id (Admin\\label_upstream_fields())',
 	'name="sso_role_management" id="sso_role_management"'     => 'SSO Role Management select id (Admin\\label_upstream_fields())',
 	'name="sso_whitelisted_hosts" id="sso_whitelisted_hosts"' => 'delegation hosts input id (Admin\\label_upstream_fields())',
-	'name="sso_debug" id="sso_debug"'                         => 'SSO Debug checkbox id (Admin\\label_upstream_fields())',
+	"add_settings_field( 'sso_debug'"                         => "SSO Debug via Cookies field id 'sso_debug' (Admin\\label_upstream_fields() swaps its renderer for a disabled one)",
 	// Admin\check_idp_metadata() hooks the option's pre_update filters.
 	"register_setting( \$settings_section, 'sso_idp_metadata' )" => "IdP metadata stored in option 'sso_idp_metadata' (Admin\\check_idp_metadata())",
 	"update_site_option( 'sso_idp_metadata'"                  => "network IdP metadata saved with update_site_option (Admin\\check_idp_metadata())",
@@ -76,9 +76,20 @@ $required_strings = [
 	// upstream stores it in (a network option in network mode, the way
 	// Admin\get_sso_settings() reads it), and Preflight\check_sp_endpoints()
 	// expects the UI builder to put the ACS URL at that base plus sso/verify.
-	"array_map( 'get_site_option', array_keys( \$options )" => 'network-wide SSO settings, including sso_sp_base, are network options (Preflight\\custom_sso_base())',
-	"array_map( 'get_option', array_keys( \$options )" => 'single-site SSO settings, including sso_sp_base, are site options (Preflight\\custom_sso_base())',
+	"array_map( 'get_site_option', array_keys( \$options )" => 'network-wide SSO settings, including sso_sp_base, are network options (Preflight\\custom_sso_base(), Security\\upstream_option())',
+	"array_map( 'get_option', array_keys( \$options )" => 'single-site SSO settings, including sso_sp_base, are site options (Preflight\\custom_sso_base(), Security\\upstream_option())',
 	"register_setting( \$settings_section, 'sso_sp_base'" => "SSO Base URL stored in option 'sso_sp_base' (Preflight\\custom_sso_base())",
+	// Security\force_sso() computes forced SSO from the saved SSO Status
+	// instead of the value upstream's filter_forced_sso() hands it (upstream
+	// turns that off for proxied requests and the sso_debug cookie), so it
+	// depends on the option name, on 'force' being the Force Redirect value,
+	// and on sso_debug being the cookie option that the settings screen and
+	// preflight report as ignored.
+	"register_setting( \$settings_section, 'sso_enabled'" => "SSO Status stored in option 'sso_enabled' (Security\\saved_sso_status())",
+	"update_site_option( 'sso_enabled'"                     => "network SSO Status saved with update_site_option (Security\\saved_sso_status())",
+	"'force' => esc_html__( 'Force Redirect'"               => "'force' is the Force Redirect value of SSO Status (Security\\force_sso())",
+	"register_setting( \$settings_section, 'sso_debug'"     => "SSO Debug via Cookies stored in option 'sso_debug' (Security\\sso_debug_enabled())",
+	"update_site_option( 'sso_debug'"                       => "network SSO Debug via Cookies saved with update_site_option (Security\\sso_debug_enabled())",
 	"'url' => \$sp_base_url . 'verify'" => 'UI builder ACS URL is the SSO Base URL plus sso/verify (Preflight\\check_sp_endpoints())',
 ];
 

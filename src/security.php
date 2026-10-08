@@ -6,14 +6,20 @@
  * and audit logging.
  *
  * All filters attach at priority 20, after upstream's admin-UI callbacks, so
- * the semantics are: env var set -> env wins; env var absent -> whatever the
- * point-and-click UI decided passes through untouched.
+ * the semantics are: env var set -> env wins; env var absent -> the saved
+ * settings-screen value decides (force_sso() reads the option itself rather
+ * than trusting the value upstream's callback passes in).
  *
  * Deliberate non-feature: there is no token/query-string backdoor around
- * forced SSO. The break-glass path is operational, not in-band; flip
- * VIP_SAML_KILL_SWITCH or VIP_SAML_FORCE in the VIP Dashboard, which
- * authenticates independently of WordPress. An SSO plugin aimed at public
- * sector customers does not get a secret side door. See docs/DESIGN.md.
+ * forced SSO, and no cookie, header, or other request attribute a client
+ * sends turns it off (upstream's debug cookie and proxied-request exemptions
+ * are not honored; see force_sso()). The break-glass path is operational,
+ * not in-band; flip VIP_SAML_KILL_SWITCH or VIP_SAML_FORCE in the VIP
+ * Dashboard, which authenticates independently of WordPress. The one
+ * password sign-in left under forced SSO is a VIP Support account through
+ * the Automattic proxy, which the site can turn off (src/support.php). An
+ * SSO plugin aimed at public sector customers does not get a secret side
+ * door. See docs/DESIGN.md.
  */
 
 namespace WPVIP\SSO\Security;
@@ -45,11 +51,19 @@ const SLO_REPLAY_PREFIX = 'vip_sso_slo_seen_';
 const SOAP_LOGOUT_REPLAY_TTL = 86400;
 
 /**
- * Filter callback for `wpsimplesaml_force`. Upstream's UI (SSO Status =
- * "Force Redirect") arrives as the incoming value; an env var, when present,
- * overrides it in either direction. Kill switch wins over everything.
+ * Filter callback for `wpsimplesaml_force`. Kill switch wins over
+ * everything; an env var, when present, decides in either direction. With
+ * neither, forced SSO is the saved SSO Status (Force Redirect), read from
+ * the option, never from the incoming value.
  *
- * @param bool $force Value decided by upstream / the admin UI.
+ * The incoming value is ignored on purpose. Upstream's own callback (priority
+ * 10) turns it off for any proxied request and for a request with an
+ * `sso_debug` cookie while "SSO Debug via Cookies" is ticked. Trusting it
+ * let the Automattic proxy or a cookie lift forced SSO, the VIP Support
+ * switch, and the application-password lockdown on a site forced from the
+ * settings screen.
+ *
+ * @param bool $force Value decided by earlier callbacks; not used.
  * @return bool
  */
 function force_sso( $force ) {
@@ -58,10 +72,49 @@ function force_sso( $force ) {
 	}
 
 	if ( null === env( 'VIP_SAML_FORCE' ) ) {
-		return $force;
+		return 'force' === saved_sso_status();
 	}
 
 	return env_bool( 'VIP_SAML_FORCE' );
+}
+
+/**
+ * The SSO Status saved on the settings screen: 'force' when the admin chose
+ * Force Redirect.
+ *
+ * Read from the option upstream stores it in (a network option in network
+ * mode, a site option otherwise), not through Admin\get_sso_settings(),
+ * which pays for a switch_to_blog() on every call in network mode. One
+ * option read, served from WordPress's option cache after the first.
+ *
+ * @return string The saved value, '' when unset.
+ */
+function saved_sso_status() {
+	$value = upstream_option( 'sso_enabled' );
+
+	return is_string( $value ) ? $value : '';
+}
+
+/**
+ * Whether upstream's "SSO Debug via Cookies" option is ticked. VIP SSO
+ * ignores it (see force_sso()); the settings screen and preflight say so.
+ *
+ * @return bool
+ */
+function sso_debug_enabled() {
+	return (bool) upstream_option( 'sso_debug' );
+}
+
+/**
+ * One of upstream's SSO options, from the scope upstream saves it in.
+ *
+ * @param string $name Option name, one of the SSO Configuration fields.
+ * @return mixed Empty string when unset.
+ */
+function upstream_option( $name ) {
+	return apply_filters( 'wpsimplesaml_network_activated', false )
+		? get_site_option( $name, '' )
+		: get_option( $name, '' );
 }
 
 /**

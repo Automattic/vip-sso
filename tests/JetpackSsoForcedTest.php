@@ -10,6 +10,8 @@ use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Security\block_jetpack_sso_when_forced;
 
+require_once __DIR__ . '/shims/upstream-force-filter.php';
+
 class JetpackSsoForcedTest extends TestCase {
 
 	protected function setUp(): void {
@@ -19,7 +21,8 @@ class JetpackSsoForcedTest extends TestCase {
 
 	protected function tearDown(): void {
 		$GLOBALS['__wp_filters'] = [];
-		unset( $GLOBALS['action'] );
+		unset( $GLOBALS['action'], $GLOBALS['__wp_options']['sso_enabled'], $GLOBALS['__wp_options']['sso_debug'], $_COOKIE['sso_debug'] );
+		$GLOBALS['__a8c_proxied'] = false;
 	}
 
 	private function force(): void {
@@ -50,6 +53,35 @@ class JetpackSsoForcedTest extends TestCase {
 	public function test_the_alt_auth_opt_out_reopens_it(): void {
 		$this->force();
 		$GLOBALS['__wp_filters']['vip_sso_allow_alt_auth_when_forced'][10][] = '__return_true';
+
+		block_jetpack_sso_when_forced();
+		$this->addToAssertionCount( 1 );
+	}
+
+	public function test_wordpress_com_sign_in_is_refused_on_a_proxied_request_to_a_site_forced_from_the_settings_screen(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$GLOBALS['__a8c_proxied']               = true;
+		vip_sso_test_force_chain();
+
+		$this->expectException( RuntimeException::class );
+		$this->expectExceptionCode( 403 );
+		block_jetpack_sso_when_forced();
+	}
+
+	public function test_wordpress_com_sign_in_is_refused_with_the_debug_cookie_on_a_site_forced_from_the_settings_screen(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$GLOBALS['__wp_options']['sso_debug']   = 1;
+		$_COOKIE['sso_debug']                   = 'force';
+		vip_sso_test_force_chain();
+
+		$this->expectException( RuntimeException::class );
+		$this->expectExceptionCode( 403 );
+		block_jetpack_sso_when_forced();
+	}
+
+	public function test_a_proxied_request_to_a_site_that_is_not_forced_is_left_alone(): void {
+		$GLOBALS['__a8c_proxied'] = true;
+		vip_sso_test_force_chain();
 
 		block_jetpack_sso_when_forced();
 		$this->addToAssertionCount( 1 );

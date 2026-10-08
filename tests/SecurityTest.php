@@ -5,8 +5,10 @@ use PHPUnit\Framework\TestCase;
 // refuse_implicit_local_forward() calls Delegation\is_forwarding(); without
 // this, the forward tests passed only when DelegationTest ran first.
 require_once dirname( __DIR__ ) . '/src/delegation.php';
+require_once __DIR__ . '/shims/upstream-force-filter.php';
 
 use function WPVIP\SSO\Security\allowed_hosts;
+use function WPVIP\SSO\Security\block_alt_auth_when_forced;
 use function WPVIP\SSO\Security\force_sso;
 use function WPVIP\SSO\Security\is_fresh_login;
 use function WPVIP\SSO\Security\action_sls_redirect;
@@ -53,6 +55,20 @@ class SecurityTest extends TestCase {
 		$GLOBALS['__wp_users']         = [];
 		$GLOBALS['__wp_user_meta']     = [];
 		$GLOBALS['__wp_status_header'] = null;
+		$this->reset_forced_sso_state();
+	}
+
+	/** State the forced-SSO tests set: options, env, filters, the proxy flag, the cookie. */
+	private function reset_forced_sso_state(): void {
+		foreach ( [ 'sso_enabled', 'sso_debug' ] as $name ) {
+			unset( $GLOBALS['__wp_options'][ $name ], $GLOBALS['__wp_site_options'][ $name ] );
+		}
+		foreach ( [ 'VIP_SAML_FORCE' ] as $name ) {
+			putenv( $name );
+			unset( $_ENV[ $name ] );
+		}
+		unset( $GLOBALS['__vip_env']['WPVIP_SSO_FORCE'], $GLOBALS['__wp_filters']['wpsimplesaml_force'], $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'], $GLOBALS['__wp_filters']['vip_sso_allow_alt_auth_when_forced'], $_COOKIE['sso_debug'] );
+		$GLOBALS['__a8c_proxied'] = false;
 	}
 
 	public function test_platform_2fa_is_enforced_for_a_password_session(): void {
@@ -1544,5 +1560,142 @@ class SecurityTest extends TestCase {
 
 		$this->assertSame( 200, $status );
 		$this->assertSame( [], $GLOBALS['__wp_sessions'][9] );
+	}
+
+	// --- forced SSO from the settings screen (PA-vip-sso-024) ------------
+
+	/** What the chain answers: upstream at 10, VIP SSO at 20. */
+	private function forced(): bool {
+		vip_sso_test_force_chain();
+
+		return (bool) apply_filters( 'wpsimplesaml_force', false );
+	}
+
+	public function test_a_site_forced_from_the_settings_screen_is_forced(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		$this->assertTrue( $this->forced() );
+	}
+
+	public function test_a_proxied_request_does_not_lift_forced_sso(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$GLOBALS['__a8c_proxied']               = true;
+
+		$this->assertFalse( vip_sso_test_upstream_force_filter(), 'sanity: upstream turns forced SSO off for a proxied request' );
+		$this->assertTrue( $this->forced() );
+	}
+
+	public function test_the_debug_cookie_does_not_lift_forced_sso(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$GLOBALS['__wp_options']['sso_debug']   = 1;
+		$_COOKIE['sso_debug']                   = 'force';
+
+		$this->assertFalse( vip_sso_test_upstream_force_filter(), 'sanity: upstream turns forced SSO off for the debug cookie' );
+		$this->assertTrue( $this->forced() );
+	}
+
+	public function test_a_site_that_is_not_forced_is_not_forced_for_any_request(): void {
+		foreach ( [ '', 'link' ] as $status ) {
+			$GLOBALS['__wp_options']['sso_enabled'] = $status;
+
+			$this->assertFalse( $this->forced(), "status '{$status}'" );
+
+			$GLOBALS['__a8c_proxied'] = true;
+			$this->assertFalse( $this->forced(), "status '{$status}', proxied" );
+			$GLOBALS['__a8c_proxied'] = false;
+		}
+	}
+
+	public function test_the_debug_cookie_cannot_force_a_site_that_is_not_forced(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+		$GLOBALS['__wp_options']['sso_debug']   = 1;
+		$_COOKIE['sso_debug']                   = 'anything-but-force';
+
+		$this->assertTrue( vip_sso_test_upstream_force_filter(), 'sanity: upstream forces SSO for this cookie' );
+		$this->assertFalse( $this->forced() );
+	}
+
+	public function test_network_mode_reads_the_network_option_and_a_single_site_the_site_option(): void {
+		$GLOBALS['__wp_options']['sso_enabled']      = 'force';
+		$GLOBALS['__wp_site_options']['sso_enabled'] = '';
+		$this->assertTrue( force_sso( false ), 'single site: the site option' );
+
+		$GLOBALS['__wp_filters']['wpsimplesaml_network_activated'][10][] = '__return_true';
+		$this->assertFalse( force_sso( true ), 'network mode: the network option' );
+
+		$GLOBALS['__wp_site_options']['sso_enabled'] = 'force';
+		$GLOBALS['__wp_options']['sso_enabled']      = '';
+		$this->assertTrue( force_sso( false ), 'network mode: forced from the network settings' );
+	}
+
+	public function test_forced_sso_costs_one_option_read(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$GLOBALS['__wp_option_reads']           = 0;
+
+		force_sso( false );
+
+		$this->assertSame( 1, $GLOBALS['__wp_option_reads'] );
+	}
+
+	public function test_force_false_pinned_in_env_wins_for_a_proxied_request(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$GLOBALS['__a8c_proxied']               = true;
+		putenv( 'VIP_SAML_FORCE=false' );
+
+		$this->assertFalse( $this->forced() );
+	}
+
+	public function test_force_true_pinned_in_env_forces_whatever_the_request_looks_like(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+
+		$GLOBALS['__a8c_proxied'] = true;
+		$this->assertTrue( $this->forced(), 'proxied' );
+
+		$GLOBALS['__a8c_proxied']             = false;
+		$GLOBALS['__wp_options']['sso_debug'] = 1;
+		$_COOKIE['sso_debug']                 = 'force';
+		$this->assertTrue( $this->forced(), 'debug cookie' );
+	}
+
+	public function test_force_from_the_vip_dashboard_decides_either_way(): void {
+		$GLOBALS['__vip_env']['WPVIP_SSO_FORCE'] = 'false';
+		$GLOBALS['__wp_options']['sso_enabled']  = 'force';
+		$this->assertFalse( $this->forced(), 'Dashboard off beats the settings screen' );
+
+		$GLOBALS['__vip_env']['WPVIP_SSO_FORCE'] = 'true';
+		$GLOBALS['__wp_options']['sso_enabled']  = '';
+		$GLOBALS['__a8c_proxied']                = true;
+		$this->assertTrue( $this->forced(), 'Dashboard on, proxied' );
+	}
+
+	public function test_the_kill_switch_beats_a_site_forced_from_the_settings_screen(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+
+		$this->assertFalse( $this->forced() );
+	}
+
+	public function test_application_passwords_and_xml_rpc_stay_closed_on_a_proxied_request(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$GLOBALS['__a8c_proxied']               = true;
+		vip_sso_test_force_chain();
+
+		$this->assertFalse( block_alt_auth_when_forced( true ) );
+	}
+
+	public function test_application_passwords_and_xml_rpc_stay_closed_with_the_debug_cookie(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$GLOBALS['__wp_options']['sso_debug']   = 1;
+		$_COOKIE['sso_debug']                   = 'force';
+		vip_sso_test_force_chain();
+
+		$this->assertFalse( block_alt_auth_when_forced( true ) );
+	}
+
+	public function test_application_passwords_stay_open_when_a_proxied_site_is_not_forced(): void {
+		$GLOBALS['__a8c_proxied'] = true;
+		vip_sso_test_force_chain();
+
+		$this->assertTrue( block_alt_auth_when_forced( true ) );
 	}
 }
