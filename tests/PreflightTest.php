@@ -2293,6 +2293,54 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $check['detail']['forced'] );
 	}
 
+	public function test_a_site_forced_from_the_settings_screen_reports_forced(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		$check = $this->check( run(), 'force_sso' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['forced'] );
+		$this->assertArrayNotHasKey( 'sso_debug', $check['detail'] );
+	}
+
+	public function test_sso_debug_via_cookies_warns_because_vip_sso_ignores_it(): void {
+		$GLOBALS['__wp_options']['sso_debug'] = 1;
+
+		foreach ( [ '' => 'not forced', 'force' => 'forced from the settings screen' ] as $status => $label ) {
+			$GLOBALS['__wp_options']['sso_enabled'] = $status;
+
+			$check = $this->check( run(), 'force_sso' );
+
+			$this->assertSame( 'warn', $check['status'], $label );
+			$this->assertStringContainsString( 'SSO Debug via Cookies is on', $check['message'], $label );
+			$this->assertStringContainsString( 'VIP SSO ignores it', $check['message'], $label );
+			$this->assertTrue( $check['detail']['sso_debug'], $label );
+		}
+	}
+
+	public function test_sso_debug_via_cookies_is_read_from_the_network_option_in_network_mode(): void {
+		$GLOBALS['__wp_is_multisite']                                    = true;
+		$GLOBALS['__wp_filters']['wpsimplesaml_network_activated'][10][] = '__return_true';
+		$GLOBALS['__wp_options']['sso_debug']                            = 1;
+
+		$this->assertSame( 'pass', $this->check( run(), 'force_sso' )['status'], 'the site option is not the network setting' );
+
+		$GLOBALS['__wp_site_options']['sso_debug'] = 1;
+
+		$this->assertSame( 'warn', $this->check( run(), 'force_sso' )['status'] );
+	}
+
+	public function test_sso_debug_via_cookies_adds_to_the_vip_support_warning(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+		putenv( 'VIP_SAML_ALLOW_VIP_SUPPORT=false' );
+		$GLOBALS['__wp_options']['sso_debug'] = 1;
+
+		$message = $this->check( run(), 'force_sso' )['message'];
+
+		$this->assertStringContainsString( 'VIP Support cannot sign in', $message );
+		$this->assertStringContainsString( 'SSO Debug via Cookies is on', $message );
+	}
+
 	// --- two_factor -----------------------------------------------------
 
 	public function test_only_our_2fa_callback_passes(): void {

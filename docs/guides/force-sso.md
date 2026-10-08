@@ -33,8 +33,10 @@ From the next request, any visit to the WordPress login screen, including an una
 
 To force SSO in code instead, set `VIP_SAML_FORCE` to `true`. `VIP_SAML_FORCE` takes precedence over **SSO Status** in both directions: `true` forces SSO whatever the screen says, and `false` prevents it. When [VIP Dashboard sync](vip-dashboard-sync.md) is on and the organization enforces SSO in the VIP Dashboard, SSO is also forced unless `VIP_SAML_FORCE` is `false`.
 
-> **Caution**
-> If **SSO Debug via Cookies** is checked in the **SSO Configuration** section, a browser that sends a debug cookie can skip a forced redirect set from the settings screen. Leave it unchecked, or force SSO with `VIP_SAML_FORCE`.
+Forced SSO set from the settings screen holds for every request. A request through the Automattic network does not skip the redirect, and neither does a request that sends a debug cookie. The only password sign-in that can follow a forced SSO redirect is [VIP Support access](#vip-support-access).
+
+> **Note**
+> The **SSO Debug via Cookies** option in the **SSO Configuration** section is ignored by VIP SSO. It is shown disabled, saving the settings clears it, and `wp vip-sso preflight` warns while it is on.
 
 ## What forced SSO closes
 
@@ -51,11 +53,11 @@ These methods reopen automatically when the [kill switch](kill-switch.md) is on 
 
 WordPress VIP Support engineers sign in to a site with temporary VIP Support accounts. VIP creates these accounts when support needs access and removes them after a single shift. The accounts do not exist in the identity provider, so by default VIP SSO lets them sign in with a password while SSO is forced. All of these conditions apply:
 
-- The request comes through the Automattic network. VIP's infrastructure marks these requests, and a browser cannot mark a request itself. Every other visit to the login screen redirects to the identity provider.
-- The account is an active VIP Support account with a verified Automattic email address. Any other account is refused, even with the correct password, and the error `This site requires single sign-on. Password sign-in is only available to VIP Support.` is shown.
+- The request comes through the Automattic network. VIP's infrastructure marks these requests, and a browser cannot mark a request itself. Every other visit to the login screen redirects to the identity provider. A request through the Automattic network is not otherwise exempt from forced SSO: with VIP Support access turned off, it redirects to the identity provider too.
+- The account is an active VIP Support account with a verified Automattic email address. Any other account is refused, and the error `This site requires single sign-on. Password sign-in is only available to VIP Support.` is shown. The error is the same whether the password is right or wrong and whether or not the account exists, so it does not show which passwords are valid. A VIP Support account with a wrong password gets WordPress's own incorrect password error.
 - Application passwords and XML-RPC stay closed for VIP Support accounts too.
 
-Every VIP Support sign-in is recorded in the [audit log](audit-log.md) as `vip_support_login`, and every refused password sign-in as `vip_support_login_refused`.
+Every VIP Support sign-in is recorded in the [audit log](audit-log.md) as `vip_support_login`, and every refused password sign-in as `vip_support_login_refused`. The refused line names the account when one matched, and carries `user_id` `0` and an empty `user_login` when none did. What was typed is never logged.
 
 To require the identity provider for every sign-in, including VIP Support:
 

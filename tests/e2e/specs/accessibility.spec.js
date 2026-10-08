@@ -185,6 +185,13 @@ test.describe( 'names equal visible labels (axe accepts placeholders)', () => {
 			await expect( page.getByRole( role, { name, exact: true } ), name ).toHaveAttribute( 'id', id );
 		}
 
+		// PA-vip-sso-024: VIP SSO ignores the debug-cookie option, and says so
+		// in visible text that is also the control's description.
+		const debug = page.getByRole( 'checkbox', { name: 'SSO Debug via Cookies', exact: true } );
+		await expect( debug ).toBeDisabled();
+		await expect( debug ).toHaveAccessibleDescription( /VIP SSO ignores this option/ );
+		await expect( page.locator( '#sso_debug-description' ) ).toBeVisible();
+
 		// F1, F9: row controls named per row; the actions column is named.
 		const table = page.locator( '#vip-sso-role-map' );
 		await expect( table.getByRole( 'textbox', { name: 'IdP group, row 1', exact: true } ) ).toBeVisible();

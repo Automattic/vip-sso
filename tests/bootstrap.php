@@ -309,6 +309,9 @@ if ( ! function_exists( 'get_user_by' ) ) {
 			if ( 'ID' === $field && (int) $user->ID === (int) $value ) {
 				return $user;
 			}
+			if ( 'login' === $field && $user->user_login === (string) $value ) {
+				return $user;
+			}
 		}
 
 		return false;

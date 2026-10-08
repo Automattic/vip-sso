@@ -213,8 +213,11 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "
 
+# The same test-only header stands in for the edge here, so ui-force-redirect.spec.js
+# can send proxied requests to a site forced from the settings screen.
 export WORDPRESS_CONFIG_EXTRA_UICONFIG="
 ${VIP_CONFIG}
+define( 'A8C_PROXIED_REQUEST', ! empty( \$_SERVER['HTTP_X_E2E_A8C_PROXIED'] ) );
 "
 
 export WORDPRESS_CONFIG_EXTRA_SIGNED="

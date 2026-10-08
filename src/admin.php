@@ -19,6 +19,7 @@ namespace WPVIP\SSO\Admin;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\setting;
+use function WPVIP\SSO\Security\sso_debug_enabled;
 
 use const WPVIP\SSO\OPTION_NAME;
 
@@ -52,6 +53,9 @@ function admin_bootstrap() {
  * the metadata does not come from a file path (upstream then prints
  * "Managed via code"), so it is labelled only in that case.
  *
+ * "SSO Debug via Cookies" is replaced by a disabled checkbox that says VIP
+ * SSO ignores it: upstream used it to let a cookie turn forced SSO off.
+ *
  * @action admin_init, 99
  */
 function label_upstream_fields() {
@@ -69,6 +73,29 @@ function label_upstream_fields() {
 			$wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['label_for'] = $id;
 		}
 	}
+
+	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_debug'] ) ) {
+		$wp_settings_fields[ $page ]['sso_settings']['sso_debug']['callback'] = __NAMESPACE__ . '\\render_ignored_sso_debug_field';
+	}
+}
+
+/**
+ * Upstream's "SSO Debug via Cookies" control, shown as ignored. Keeps
+ * upstream's id and name, so the label from label_upstream_fields() still
+ * names it. It is disabled and posts nothing, so saving the screen clears
+ * the option. The explanation is visible text and the control's accessible
+ * description.
+ */
+function render_ignored_sso_debug_field() {
+	printf(
+		'<input type="checkbox" name="sso_debug" id="sso_debug" value="1" %s %s aria-describedby="sso_debug-description">',
+		checked( sso_debug_enabled(), true, false ),
+		disabled( true, true, false )
+	);
+	printf(
+		'<p class="description" id="sso_debug-description">%s</p>',
+		esc_html__( 'VIP SSO ignores this option: a debug cookie does not turn off forced SSO. Saving these settings clears it.', 'vip-sso' )
+	);
 }
 
 /**
