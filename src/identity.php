@@ -10,23 +10,31 @@
  * principal who can influence the email they are asserted with could land on
  * another person's row. The assertion is genuinely signed; nothing is forged.
  *
- * This module closes that collation vector and nothing more: the sign-in is
- * refused unless the asserted address equals the matched account's address
- * after lowercasing and trimming, ASCII only. It stores no state. A case-only
- * variant of the address still passes, by design; telling two identities
- * apart is the job of binding the identity provider's NameID to the account,
- * which is a separate layer built on top of this one.
+ * Two layers, both `wpsimplesaml_match_user` callbacks that run before role
+ * re-application (20), so a refused sign-in changes no roles:
  *
- * Two pieces, kept apart on purpose:
+ * 1. Email (priority 7, refuse_email_lookalike()). The sign-in is refused
+ *    unless the asserted address equals the matched account's address after
+ *    lowercasing and trimming, ASCII only. It stores no state. A case-only
+ *    variant of the address still passes, by design. normalize_email() is the
+ *    comparison rule, a pure function with no WordPress dependency.
  *
- * - normalize_email() is the comparison rule, a pure function with no
- *   WordPress dependency. Anything that needs "is this the same address"
- *   (the check below, a later NameID binding) calls it, so there is one rule.
- * - refuse_email_lookalike() is the `wpsimplesaml_match_user` callback at
- *   priority 7. It resolves the account, decides, and either refuses or
- *   passes the incoming value through untouched. A later check in the same
- *   hook (a binding at a higher priority) is a separate callback; this one
- *   does not call it and is not changed by it.
+ * 2. NameID binding (priorities 8 and 19, enforce_binding()). The email does
+ *    not identify the principal; the NameID does. An account is bound to the
+ *    SHA-256 of the format and value of the first NameID accepted for it (the
+ *    existing `_vip_saml_name_id_hash` meta, so every sign-in recorded by an
+ *    earlier version is already a binding). A later sign-in with a different
+ *    NameID is refused. In strict mode (the default) an administrator-level
+ *    account that no operator has bound is refused too, because "first
+ *    accepted" is the attack when an administrator exists locally and SSO is
+ *    switched on: an operator binds it (`wp vip-sso bind`) or approves its
+ *    next sign-in. Accounts SSO creates are bound at creation
+ *    (bind_created_account(), `wpsimplesaml_user_created` at 11, after role
+ *    mapping). VIP_SAML_IDENTITY_BINDING selects strict, first-login or off.
+ *
+ * Every identity refusal is refuse(): HTTP 400, one browser message, one
+ * `identity_refused` audit line with a fixed reason and the user ID, and
+ * never a NameID, hash, or address.
  */
 
 namespace WPVIP\SSO\Identity;
@@ -584,4 +592,175 @@ function refuse( $reason, $user_id, array $extra = [] ) {
 		'',
 		[ 'response' => 400 ]
 	);
+}
+
+/**
+ * Refuse after a binding write that did not win, or return when the account
+ * is bound to this very NameID (another request for the same principal got
+ * there first, which is fine).
+ *
+ * Two rows (both requests inserted) are cleared so the account falls back to
+ * unbound, and the refusal says `binding_conflict`; anything else that is not
+ * a binding to this NameID refuses as a mismatch (fail closed).
+ *
+ * @param int    $user_id Account.
+ * @param string $hash    The NameID hash this request tried to bind.
+ */
+function settle_failed_write( $user_id, $hash ) {
+	$now = stored_binding( $user_id );
+
+	if ( 'bound' === $now['state'] && hash_equals( $now['hash'], $hash ) ) {
+		return;
+	}
+
+	if ( 'conflict' === $now['state'] ) {
+		clear_binding( $user_id );
+		refuse( 'identity_mismatch', $user_id, [ 'detail' => 'binding_conflict' ] );
+	}
+
+	refuse( 'identity_mismatch', $user_id );
+}
+
+/**
+ * Claim an operator's approval of the account's next sign-in, once.
+ *
+ * Claimed with a compare-and-delete on the stored value, which succeeds for
+ * exactly one concurrent caller. An expired approval is removed and reported
+ * through $expired; a value that is not a Unix time is ignored.
+ *
+ * @param int  $user_id Account.
+ * @param bool $expired Set true when an expired approval was found.
+ * @return bool Whether this call claimed a valid approval.
+ */
+function claim_approval( $user_id, &$expired ) {
+	$raw = get_user_meta( (int) $user_id, APPROVAL_META, true );
+
+	if ( ! is_scalar( $raw ) || ! ctype_digit( (string) $raw ) ) {
+		return false;
+	}
+
+	if ( (int) $raw <= time() ) {
+		$expired = true;
+		delete_user_meta( (int) $user_id, APPROVAL_META, $raw );
+
+		return false;
+	}
+
+	return (bool) delete_user_meta( (int) $user_id, APPROVAL_META, $raw );
+}
+
+/**
+ * `wpsimplesaml_match_user` callback at priority 8 and again at 19: the
+ * NameID must be the one the matched account is bound to.
+ *
+ * Priority 8 is after replay protection (5), the VIP Support guard (6) and
+ * the email check (7), before role re-application (20), so a refused sign-in
+ * changes no roles and writes no binding. Priority 19 is the same callback
+ * again for a customer matcher at the default priority 10 that swapped in a
+ * different account: it does nothing for an account already evaluated, so
+ * the usual cost of the second registration is one lookup. A matcher after
+ * 20 is outside the guarantee.
+ *
+ * The account is the one the sign-in will use: an earlier callback's user,
+ * else upstream's own lookup by email. No account means the new-user flow;
+ * bind_created_account() handles that. The decision, in order:
+ *
+ * - Mode off: nothing is checked (index_name_id() keeps its 0.6.0 behavior).
+ * - No NameID (or no php-saml instance): refused, `identity_unbindable`.
+ * - A transient NameID cannot be bound: an administrator-level account is
+ *   refused `identity_unbindable`; any other account signs in unbound and
+ *   nothing is written.
+ * - An unexpired operator approval (`wp vip-sso bind --next-sign-in`) is
+ *   claimed and the account is (re)bound to this NameID.
+ * - Bound to this NameID: passes with no write. Bound to another:
+ *   `identity_mismatch`. Two binding rows: cleared, `identity_mismatch` with
+ *   `binding_conflict`.
+ * - Unbound: in strict mode an administrator-level account is refused
+ *   `unbound_privileged` (`approval_expired` when an expired approval was
+ *   found); every other case binds this NameID now (`first_login`).
+ *
+ * The write is add-unique then read back (write_binding()), and a refusal
+ * returns before any write, so a lost race refuses and a refusal never binds.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback.
+ * @param string              $email      Email from the assertion.
+ * @param array               $attributes Unused.
+ * @param string              $name_id    Unused: the NameID and its Format are read from php-saml.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) {
+	$mode = binding_mode();
+
+	if ( MODE_OFF === $mode ) {
+		return $user;
+	}
+
+	if ( $user instanceof \WP_User ) {
+		$account = $user;
+	} else {
+		$account = ( is_string( $email ) && '' !== $email ) ? get_user_by( 'email', $email ) : false;
+	}
+
+	if ( ! $account instanceof \WP_User ) {
+		return $user;
+	}
+
+	$id = (int) $account->ID;
+
+	if ( isset( evaluated_accounts()[ $id ] ) ) {
+		return $user;
+	}
+
+	evaluated_accounts( $id );
+
+	$asserted = asserted_name_id();
+
+	if ( '' === $asserted['hash'] ) {
+		refuse( 'identity_unbindable', $id, [ 'detail' => 'no_name_id' ] );
+	}
+
+	$privileged = is_privileged( $account );
+
+	if ( is_transient_format( $asserted['format'] ) ) {
+		if ( $privileged ) {
+			refuse( 'identity_unbindable', $id, [ 'detail' => 'transient' ] );
+		}
+
+		return $user;
+	}
+
+	$expired = false;
+
+	if ( claim_approval( $id, $expired ) ) {
+		if ( ! write_binding( $id, $asserted['hash'], 'approved', true ) ) {
+			settle_failed_write( $id, $asserted['hash'] );
+		}
+
+		return $user;
+	}
+
+	$stored = stored_binding( $id );
+
+	if ( 'conflict' === $stored['state'] ) {
+		clear_binding( $id );
+		refuse( 'identity_mismatch', $id, [ 'detail' => 'binding_conflict' ] );
+	}
+
+	if ( 'bound' === $stored['state'] ) {
+		if ( ! hash_equals( $stored['hash'], $asserted['hash'] ) ) {
+			refuse( 'identity_mismatch', $id );
+		}
+
+		return $user;
+	}
+
+	if ( $privileged && MODE_STRICT === $mode ) {
+		refuse( 'unbound_privileged', $id, $expired ? [ 'detail' => 'approval_expired' ] : [] );
+	}
+
+	if ( ! write_binding( $id, $asserted['hash'], 'first_login' ) ) {
+		settle_failed_write( $id, $asserted['hash'] );
+	}
+
+	return $user;
 }

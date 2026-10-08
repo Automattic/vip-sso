@@ -181,6 +181,12 @@ function bootstrap() {
 	// be the matched account's address, not merely collate equal to it
 	// (src/identity.php).
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\refuse_email_lookalike', 7, 4 );
+	// Then the NameID must be the one the account is bound to. Twice: at 8 for
+	// the account upstream's own lookup finds, and at 19 for an account a
+	// customer matcher at the default priority swapped in (it does nothing for
+	// an account already evaluated). Both are ahead of role re-application (20).
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 8, 4 );
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 19, 4 );
 
 	// User provisioning and role mapping.
 	add_filter( 'wpsimplesaml_attribute_mapping', __NAMESPACE__ . '\\Users\\attribute_mapping', 20 );
