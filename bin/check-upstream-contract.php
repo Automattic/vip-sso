@@ -49,7 +49,15 @@ $required_strings = [
 	'function map_user_roles('        => 'HumanMade\\SimpleSaml\\map_user_roles() (removed and replaced by the VIP layer)',
 	// src/support.php unhooks this for proxied VIP Support logins; a rename
 	// would silently lock support out of forced-SSO sites again.
-	"add_action( 'wp_authenticate', __NAMESPACE__ . '\\\\authenticate_with_sso' )" => 'HumanMade\\SimpleSaml\\authenticate_with_sso() on wp_authenticate/10 (Support\\allow_vip_support_login() unhooks it)',
+	"add_action( 'wp_authenticate', __NAMESPACE__ . '\\\\authenticate_with_sso' )" => 'HumanMade\\SimpleSaml\\authenticate_with_sso() on wp_authenticate/10 (Support\\allow_vip_support_login() unhooks it; Security\\start_bound_sign_in_from_forced_login() runs at 9 only while it is hooked)',
+	// src/sign-in-binding.php starts bound sign-ins at priority 9 and stands
+	// down when upstream's login callback is unhooked; a rename would make
+	// has_action() report it gone and quietly disable the binding's start.
+	"add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\\\action_login' )" => 'HumanMade\\SimpleSaml\\action_login() on wpsimplesaml_action_login/10 (Security\\start_bound_sign_in_from_login_action() runs at 9 only while it is hooked)',
+	// Why php-saml's rejectUnsolicitedResponsesWithInResponseTo stays off:
+	// upstream passes no request ID, so the flag would refuse every
+	// SP-initiated sign-in. Revisit if upstream starts passing one.
+	'$saml->processResponse();'        => 'process_response() calls processResponse() with no request ID (src/sign-in-binding.php keeps rejectUnsolicitedResponsesWithInResponseTo off)',
 	"do_action( 'wpsimplesaml_action_' . \$action )" => 'dynamic endpoint dispatch (Security\\action_sls() hooks wpsimplesaml_action_sls)',
 	"'url' => \$sp_base_url . 'sls'"   => 'SP metadata advertises /sso/sls (the endpoint action_sls() serves)',
 	// Admin\label_upstream_fields() sets label_for on these registered

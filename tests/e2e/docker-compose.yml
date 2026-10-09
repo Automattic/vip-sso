@@ -130,6 +130,7 @@ services:
       - *mu-volume
       - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
       - ./fixtures/client-mu-jetpack-sso-stub.php:/var/www/html/wp-content/client-mu-plugins/e2e-jetpack-sso-stub.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     ports:
       - "8092:80"
 
@@ -145,6 +146,7 @@ services:
       - wordpress_data_forced:/var/www/html
       - *plugin-volume
       - *mu-volume
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- Kill-switch instance: VIP_SAML_KILL_SWITCH=true. Used by kill-switch.spec.js.
@@ -195,6 +197,7 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     ports:
       - "8094:80"
 
@@ -211,6 +214,7 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- UI-configured instance: NO env IdP vars at all - IdP metadata pasted

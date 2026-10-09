@@ -39,6 +39,7 @@ use function WPVIP\SSO\Identity\binding_overview;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
+use function WPVIP\SSO\Security\rejects_unsolicited;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
@@ -1492,6 +1493,13 @@ function want_assertions_signed_source( array $config, $effective ) {
  *
  * The encryption algorithms are reported, not judged.
  *
+ * `reject_unsolicited_sign_in` reports VIP_SAML_REJECT_UNSOLICITED. Whether
+ * the identity provider also offers IdP-initiated sign-in (which the
+ * setting turns off) is configured at the identity provider and cannot be
+ * seen from here, so it is reported, not judged. php-saml's own
+ * rejectUnsolicitedResponsesWithInResponseTo warns: with upstream's calls it
+ * refuses every SP-initiated sign-in.
+ *
  * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
  * @param array                         $config   Built config (unused; the
  *                                                validated settings carry
@@ -1515,9 +1523,18 @@ function check_crypto_posture( $settings, array $config = [] ) {
 		'want_name_id_encrypted'       => ! empty( $security['wantNameIdEncrypted'] ),
 		'require_aes_gcm'              => env_bool( 'VIP_SAML_REQUIRE_AES_GCM' ),
 		'reject_unsolicited_responses' => ! empty( $security['rejectUnsolicitedResponsesWithInResponseTo'] ),
+		'reject_unsolicited_sign_in'   => rejects_unsolicited(),
 		'idp_trust'                    => $by_cert ? 'certificate' : 'fingerprint',
 	];
 	$warns    = [];
+
+	// php-saml applies this only when it is given no request ID, and then
+	// refuses every Response that answers one. Upstream never passes the ID,
+	// so the flag refuses SP-initiated sign-in and lets IdP-initiated through
+	// (src/sign-in-binding.php). VIP_SAML_REJECT_UNSOLICITED is the control.
+	if ( $detail['reject_unsolicited_responses'] ) {
+		$warns[] = 'rejectUnsolicitedResponsesWithInResponseTo is on in the final SAML settings, usually by a vip_simple_saml_settings filter. Upstream passes no request ID, so it refuses every SP-initiated sign-in. Turn it off and use VIP_SAML_REJECT_UNSOLICITED instead.';
+	}
 
 	if ( in_array( $signing, [ \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_SHA1, \RobRichards\XMLSecLibs\XMLSecurityKey::DSA_SHA1 ], true ) ) {
 		$warns[] = 'SHA-1 is configured for signing in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
