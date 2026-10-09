@@ -57,6 +57,7 @@ function config_key_map() {
 		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
 		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => 'allow_unauthenticated_cbc',
 		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
+		'VIP_SAML_REJECT_UNSOLICITED'        => 'reject_unsolicited',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
 		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
 		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
@@ -163,6 +164,14 @@ function bootstrap() {
 	// (signature transforms, key transport, decryption) before php-saml
 	// touches it unauthenticated, and keep refusals uniform.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\screen_sign_in_response', 1 );
+	// Opt-in (VIP_SAML_REJECT_UNSOLICITED, src/sign-in-binding.php): refuse
+	// a Response that does not answer a sign-in this browser started. Right
+	// after the screen, still ahead of upstream's handlers (10). Sign-ins
+	// then start through VIP (9, ahead of upstream's 10) so the request ID
+	// can be recorded and bound before the redirect.
+	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\refuse_unsolicited_response', 2 );
+	add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_login_action', 9 );
+	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_forced_login', 9 );
 	// After every verify handler: the flags above scope to this action only.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\clear_sign_in_flags', PHP_INT_MAX );
 	// Every handler wp_die() can pick: an attacker chooses JSON or XML with

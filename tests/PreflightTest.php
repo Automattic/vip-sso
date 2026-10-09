@@ -3232,6 +3232,7 @@ class PreflightTest extends TestCase {
 			'want_name_id_encrypted'       => false,
 			'require_aes_gcm'              => false,
 			'reject_unsolicited_responses' => false,
+			'reject_unsolicited_sign_in'   => false,
 			'idp_trust'                    => 'certificate',
 		], $crypto['check']['detail'] );
 		$this->assertSame( [ 'id' => 'crypto_posture', 'status' => 'pass', 'message' => 'Signature and digest algorithms are SHA-256 or stronger.' ], $crypto['row'] );
@@ -3872,6 +3873,7 @@ class PreflightTest extends TestCase {
 			'want_name_id_encrypted'       => false,
 			'require_aes_gcm'              => false,
 			'reject_unsolicited_responses' => false,
+			'reject_unsolicited_sign_in'   => false,
 			'idp_trust'                    => 'certificate',
 		], $check['detail'] );
 
@@ -3992,6 +3994,31 @@ class PreflightTest extends TestCase {
 
 		$this->assertTrue( $check['detail']['reject_unsolicited_responses'] );
 		$this->assertFalse( $check['detail']['want_name_id_encrypted'] );
+	}
+
+	/** PA-vip-sso-031: the opt-in setting is reported, report-only. */
+	public function test_crypto_posture_reports_reject_unsolicited_sign_in(): void {
+		$this->configure_idp_env();
+		$this->assertFalse( $this->check( run(), 'crypto_posture' )['detail']['reject_unsolicited_sign_in'], 'off by default' );
+
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertTrue( $check['detail']['reject_unsolicited_sign_in'] );
+		$this->assertFalse( $check['detail']['reject_unsolicited_responses'], 'php-saml\'s own flag stays off' );
+		$this->assertSame( 'pass', $check['status'], 'IdP-initiated sign-in is configured at the IdP and cannot be seen here, so no warning' );
+	}
+
+	/** PA-vip-sso-031: php-saml's flag refuses every SP-initiated sign-in under upstream, so it warns. */
+	public function test_crypto_posture_warns_when_php_saml_rejects_unsolicited_responses(): void {
+		$this->configure_idp_env();
+		$this->set_final_setting( 'security.rejectUnsolicitedResponsesWithInResponseTo', true );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'refuses every SP-initiated sign-in', $check['message'] );
+		$this->assertStringContainsString( 'VIP_SAML_REJECT_UNSOLICITED', $check['message'] );
 	}
 
 	/** Expected Output 5, and the no-config skip. */

@@ -159,6 +159,21 @@ if ( ! function_exists( 'remove_action' ) ) {
 	}
 }
 
+if ( ! function_exists( 'has_action' ) ) {
+	// Whether a callback is still hooked: false once remove_action() has
+	// been recorded for it, otherwise its default priority. Upstream's
+	// callbacks are never actually registered with the shim hook API, so
+	// "not removed" is the only state a test can set.
+	function has_action( $hook, $callback = false ) {
+		foreach ( $GLOBALS['__wp_removed_actions'] ?? [] as $removed ) {
+			if ( $removed[0] === $hook && $removed[1] === $callback ) {
+				return false;
+			}
+		}
+		return 10;
+	}
+}
+
 if ( ! function_exists( 'add_action' ) ) {
 	function add_action( $hook, $callback, $priority = 10, $args = 1 ) {
 		if ( is_string( $callback ) ) {
@@ -1084,6 +1099,8 @@ require_once dirname( __DIR__ ) . '/src/namespace.php';
 require_once dirname( __DIR__ ) . '/src/config.php';
 require_once dirname( __DIR__ ) . '/src/users.php';
 require_once dirname( __DIR__ ) . '/src/security.php';
+require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
+require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
