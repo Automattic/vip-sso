@@ -13,8 +13,10 @@ const ORIGINAL_BASE = `${ SUB }/`;
 const PLANTED_BASE = 'http://localhost:8094/';
 const ORIGINAL = '<md:EntityDescriptor entityID="https://idp-a.example.test/"/>';
 const PLANTED = '<md:EntityDescriptor entityID="https://idp-b.example.test/"/>';
+const ERROR_NOTICE = '#setting-error-vip_sso_idp_trust_refused';
 const MESSAGE = 'Only a network administrator can change the identity provider for this site.';
-const SUB_ADMIN = 'idp-trust-sub-admin';
+// Multisite usernames: lowercase letters and digits only.
+const SUB_ADMIN = 'idptrustsubadmin';
 const SUB_ADMIN_PASS = 'idp-trust-sub-admin-pass-047';
 
 /**
@@ -54,7 +56,8 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 
 	test.beforeAll( () => {
 		wp( CLI, `${ SITE } option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_NETWORK_MODE: 'false' } ) }' --format=json` );
-		siteId = Number( wp( CLI, 'site list --field=blog_id --domain=sub.localhost' ).trim() );
+		siteId = Number( wp( CLI, 'site list --field=blog_id --domain=sub.localhost:8094' ).trim() );
+		expect( siteId, 'the subsite was found' ).toBeGreaterThan( 1 );
 		blogname = wp( CLI, `${ SITE } option get blogname` ).trim();
 
 		const existing = wpResult( CLI, `user get ${ SUB_ADMIN } --field=ID` );
@@ -116,7 +119,7 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			await page.waitForLoadState( 'load' );
 		} );
 
-		await expect( page.getByText( MESSAGE ).first() ).toBeVisible();
+		await expect( page.locator( ERROR_NOTICE ) ).toContainText( MESSAGE );
 		expect( storedMetadata(), 'the stored metadata is unchanged' ).toBe( ORIGINAL );
 		expect( storedBase(), 'the stored SSO Base URL is unchanged' ).toBe( ORIGINAL_BASE );
 		expect( wp( CLI, `${ SITE } option get blogname` ).trim(), 'a non-trust field in the same save is stored' ).toBe( 'e2e subsite (047)' );
@@ -139,7 +142,8 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			await page.waitForLoadState( 'load' );
 		} );
 
-		await expect( page.getByText( MESSAGE ) ).toHaveCount( 2 ); // the two field notes only, no error
+		await expect( page.locator( ERROR_NOTICE ), 'no refusal error' ).toHaveCount( 0 );
+		await expect( page.locator( '[id^="vip-sso-idp-trust-note-"]' ).first(), 'the field notes still render' ).toBeVisible();
 		expect( storedMetadata() ).toBe( ORIGINAL );
 		expect( events.filter( ( e ) => String( e.event ).startsWith( 'idp_trust_' ) ) ).toEqual( [] );
 	} );
@@ -157,7 +161,8 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			await page.waitForLoadState( 'load' );
 		} );
 
-		await expect( page.getByText( MESSAGE ) ).toHaveCount( 0 );
+		await expect( page.locator( ERROR_NOTICE ) ).toHaveCount( 0 );
+		await expect( page.locator( '[id^="vip-sso-idp-trust-note-"]' ), 'no read-only notes for a network admin' ).toHaveCount( 0 );
 		expect( storedMetadata() ).toBe( PLANTED );
 		expect( events.filter( ( e ) => 'idp_trust_changed' === e.event ).map( ( e ) => [ e.site_id, e.option ] ) ).toEqual( [ [ siteId, OPTION ] ] );
 	} );
