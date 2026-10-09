@@ -2,7 +2,7 @@
 /**
  * Plugin Name: VIP SSO
  * Description: WordPress VIP integration layer for Human Made's WP Simple SAML. All configuration via environment variables or constants; zero modifications to the upstream plugin.
- * Version: 0.6.0
+ * Version: 0.6.1
  * Author: WordPress VIP
  * License: GPL-3.0-or-later
  * Requires PHP: 8.2
@@ -16,7 +16,7 @@
 
 namespace WPVIP\SSO;
 
-const VERSION    = '0.6.0';
+const VERSION    = '0.6.1';
 const PLUGIN_DIR = __DIR__;
 
 // Detection constant for the Integrations Center: the platform-side
@@ -47,6 +47,7 @@ require_once __DIR__ . '/src/support.php';
 require_once __DIR__ . '/src/login.php';
 require_once __DIR__ . '/src/delegation.php';
 require_once __DIR__ . '/src/users.php';
+require_once __DIR__ . '/src/identity.php';
 require_once __DIR__ . '/src/admin.php';
 require_once __DIR__ . '/src/telemetry.php';
 require_once __DIR__ . '/src/abilities.php';

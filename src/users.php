@@ -427,18 +427,28 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 		unset( $network_roles['sites'] );
 	}
 
-	if ( isset( $network_roles['network'] ) && in_array( 'superadmin', $network_roles['network'], true ) ) {
+	// Only a network-wide list can grant superadmin; a sites map never does.
+	$grants_superadmin = isset( $network_roles['network'] ) && in_array( 'superadmin', $network_roles['network'], true );
+
+	// A result with neither part left (an unrecognized shape, or a sites value
+	// that was not a map and has just been dropped) is a role map mistake. It
+	// revokes nothing: stripping every super admin who signs in because of a
+	// typo would lock the network's administrators out.
+	$recognized_shape = isset( $network_roles['network'] ) || isset( $network_roles['sites'] );
+
+	if ( $grants_superadmin ) {
 		$network_roles['network'] = array_values( array_diff( $network_roles['network'], [ 'superadmin' ] ) );
 
 		if ( ! is_super_admin( $user->ID ) ) {
 			grant_super_admin( $user->ID );
 			error_log( sprintf( 'vip-sso audit {"event":"superadmin_granted","user_id":%d,"reason":"mapped group grants superadmin"}', $user->ID ) );
 		}
-	} elseif ( isset( $network_roles['network'] ) && is_super_admin( $user->ID ) ) {
+	} elseif ( $recognized_shape && is_super_admin( $user->ID ) ) {
 		// The usual way super admin is lost: the user left the granting group
-		// and now maps to an ordinary role. Audited like the explicit-empty
-		// revocation in revoke_superadmin_on_explicit_empty(); before this
-		// line only that rarer path left a trail.
+		// and now maps to an ordinary role, network-wide or per site. Audited
+		// like the explicit-empty revocation in
+		// revoke_superadmin_on_explicit_empty(); before this line only that
+		// rarer path left a trail.
 		revoke_super_admin( $user->ID );
 		error_log( sprintf( 'vip-sso audit {"event":"superadmin_revoked","user_id":%d,"reason":"mapped roles no longer grant superadmin"}', $user->ID ) );
 	}

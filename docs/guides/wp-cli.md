@@ -1,6 +1,6 @@
 # VIP SSO WP-CLI commands
 
-VIP SSO adds the **`wp vip-sso`** WP-CLI command. Its subcommands include `status`, which reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, `preflight`, which checks whether that configuration is ready for users, `sync`, which refreshes the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot, and `index-name-ids`, which finishes the index that back-channel logout uses. None of them prints secrets.
+VIP SSO adds the **`wp vip-sso`** WP-CLI command. Its subcommands include `status`, which reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, `preflight`, which checks whether that configuration is ready for users, `sync`, which refreshes the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot, `index-name-ids`, which finishes the index that back-channel logout uses, and `bind`, `unbind`, and `bindings`, which tie accounts to the identity provider identity that signs in to them. None of them prints secrets, and the account commands never print a NameID or an email address.
 
 On the VIP Platform, run WP-CLI commands [through VIP-CLI](https://docs.wpvip.com/vip-cli/wp-cli-with-vip-cli/). For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` value `develop` are used in the VIP-CLI command examples below. Read more about [how to target environments in VIP-CLI commands](https://docs.wpvip.com/vip-cli/target-environments/).
 
@@ -39,6 +39,7 @@ A table of `key` and `value` rows:
 | `idp_sso_url` | The identity provider sign-in URL, or `-`. |
 | `sp_cert_configured` | `yes` when an SP certificate is set, otherwise `no`. |
 | `role_map_entries` | The number of entries in `VIP_SAML_ROLE_MAP`. Rows in the **Role mapping** table on the settings screen are not counted, so this shows `0` for a site that maps roles only on the settings screen. |
+| `identity_binding` | How accounts are tied to the identity provider identity that signs in to them: `strict (default)` when nothing sets `VIP_SAML_IDENTITY_BINDING`, or `strict`, `first-login`, or `off` when it is set. A value VIP SSO does not understand shows `strict (setting not recognized)`, because strict is what applies. Read more about [`VIP_SAML_IDENTITY_BINDING`](configuration-reference.md#sign-in-behavior). |
 | `metadata_url` | The site's SP metadata URL, or `(kill switch on)` while the kill switch is on, because the metadata endpoint is disabled then. |
 | `dashboard_sync` | `on` or `off`. |
 
@@ -118,7 +119,7 @@ The checks run in this order. While the kill switch is on, every check after `ki
 |---|---|---|
 | `kill_switch` | The [kill switch](kill-switch.md) is on. | Never. |
 | `config` | No SSO configuration exists, no identity provider is configured yet, only some of the identity provider values are set (the message names the missing ones), the php-saml library rejects the configuration, or the bundled WP Simple SAML plugin could not build it. The message includes the reason. When `VIP_SAML_IDP_METADATA_XML_PATH` is set and nothing else configures the identity provider, the message says that no readable file exists at that path, or that the value is not a local file path (a URL or stream wrapper such as `https://`, `ftp://`, or `phar://`, or a value with a control character, a leading space or invisible character, or invalid UTF-8), so it is ignored. | `VIP_SAML_IDP_METADATA_XML_PATH` is set but ignored while SSO works from the other identity provider settings: no readable file exists at that path, or the value is not a local file path. `detail.metadata_file` shows the path. Preflight never opens a `VIP_SAML_IDP_METADATA_XML_PATH` value that is not a local file path. A `wpsimplesaml_idp_metadata_xml_path` filter in site code that returns a URL is still opened by WP Simple SAML when the configuration is built, at sign-in and during preflight; preflight reports it in this check. Also warns when VIP SSO found no configuration of its own and a `wpsimplesaml_config` filter that runs after VIP SSO's (priority above 20) supplied the whole configuration: it did not pass VIP SSO's hardening, so strict mode and the signature settings are as that filter wrote them. `detail.supplied_by` is `wpsimplesaml_config_late`. |
-| `config_sources` | `VIP_SSO_CONFIG` is defined but is not an array, so every setting in it is ignored. | On a VIP Platform environment other than local development, a setting is read from a server environment variable with its `VIP_SAML_*` name instead of the `WPVIP_SSO_*` name. |
+| `config_sources` | `VIP_SSO_CONFIG` is defined but is not an array, so every setting in it is ignored. | On a VIP Platform environment other than local development, a setting is read from a server environment variable with its `VIP_SAML_*` name instead of the `WPVIP_SSO_*` name. Also warns when [VIP Dashboard sync](vip-dashboard-sync.md) is off but the stored VIP Dashboard snapshot still supplies the identity provider settings or forced SSO. The snapshot is no longer refreshed. `detail.dashboard_snapshot` lists the settings. |
 | `idp_certificate` | An identity provider signing certificate does not parse or has expired. Every certificate is checked, including the second certificate of a rotation. With more than one certificate, each message names which one, such as `IdP signing certificate 2 of 2`, counting `VIP_SAML_IDP_CERT` first. | A signing certificate expires within the warning window, or the identity provider is trusted by certificate fingerprint only. |
 | `idp_endpoints` | The identity provider sign-in URL is missing or does not use `https://`. Plain `http://` is allowed on a local development environment. | No single logout URL is configured, or it does not use `https://`. |
 | `sp_endpoints` | The ACS URL is empty, or is neither the `/sso/verify/` URL this plugin serves nor the ACS URL at a custom **SSO Base URL**, or the SP entity ID is empty. A custom **SSO Base URL** also fails when it does not use `https://` outside local development, carries a user name or password or any `@`, or is not an absolute URL. | The ACS URL is at a custom `https://` **SSO Base URL** (`detail.custom_sso_base`, host in `detail.custom_sso_base_host`; the message says when that host is not this site's, because assertions issued to it are accepted here), so the identity provider and the URL's routing to this site need confirming, or the site's home URL does not use `https://`, outside local development. |
@@ -126,11 +127,13 @@ The checks run in this order. While the kill switch is on, every check after `ki
 | `signature_policy` | Strict mode is off in the final settings. The php-saml library checks signed assertions, the destination, the audience, and the conditions of a sign-in response only in strict mode. | The final settings do not require signed assertions (`wantAssertionsSigned` is `false`), or php-saml debug mode is on. |
 | `crypto_posture` | Never. | The final settings use SHA-1 for signing or for digests, usually because of a `vip_simple_saml_settings` filter, or the identity provider is trusted by a SHA-1 certificate fingerprint instead of its signing certificate. Reports the signature and digest algorithms, whether assertions and NameIDs must be encrypted, whether `VIP_SAML_REQUIRE_AES_GCM` is on, whether unsolicited responses are rejected, and how the identity provider is trusted (`certificate` or `fingerprint`, with `fingerprint_algorithm`). |
 | `role_map` | The [role mapping](role-mapping.md) or the default role names a role that does not exist on the site, or `VIP_SAML_ROLE_MAP` is set but is not valid JSON, so it is ignored. With VIP Dashboard sync on, the same applies to `VIP_SAML_DASHBOARD_ROLE_MAP`, and to every role the [VIP Dashboard role map](vip-dashboard-sync.md#default-role-map) can assign, including its defaults (`detail.dashboard_missing_roles`). | A group, or the default role, maps to an administrator-level role (one with `manage_options`, `edit_users`, `promote_users`, a network management capability, or a plugin or theme capability that runs or changes code: `activate_plugins`, `install_plugins`, `upload_plugins`, `edit_plugins`, `install_themes`, or `edit_themes`) or to Super Admin, or a group attribute other than the default `groups` is set while the role mapping is empty. The group attribute warning does not apply while VIP Dashboard sync is on. With VIP Dashboard sync on, a VIP Dashboard role maps to an administrator-level role or to Super Admin, other than the two defaults that map `org:admin` and `app:admin` to `administrator` (`detail.dashboard_privileged`). |
-| `force_sso` | Never. | SSO is forced and [VIP Support access](force-sso.md#vip-support-access) is off. |
+| `force_sso` | Never. | SSO is forced and [VIP Support access](force-sso.md#vip-support-access) is off, or **SSO Debug via Cookies** is on in the **SSO Configuration** settings. VIP SSO ignores that option. `detail.sso_debug` is `true` while it is on. |
+| `jetpack_sso` | Never. | The Jetpack **Log in with WordPress.com** module is active, Jetpack matches WordPress.com accounts to users by email address, and VIP SSO does not refuse that sign-in because SSO is not forced and the `vip_sso_refuse_jetpack_sso` filter does not return `true`. A WordPress.com account with a user's email address can then sign in as that user without the identity provider. Passes when Jetpack or the module is not active, when email matching is off, or when VIP SSO refuses the sign-in. `detail.module_active`, and when the module is active `detail.match_by_email` and `detail.refused`, show which. |
 | `vip_support` | Never. | Never. Reports whether VIP Support access is on and where that comes from. |
 | `two_factor` | Never. | A callback other than VIP SSO's own is attached to the platform's `wpcom_vip_use_custom_sso` filter, which can restore the site-wide [two-factor exemption](two-factor.md), or VIP SSO's own callback is missing. |
 | `dashboard_sync` | Never. | VIP Dashboard sync is on and has never completed, its snapshot is more than 24 hours old, or its role index is truncated. `skip` when the sync is off. |
 | `name_id_index` | Never. | Single logout is configured and the index that back-channel logout uses to find accounts is still being built. `skip` without single logout. |
+| `identity_binding` | Never. | `VIP_SAML_IDENTITY_BINDING` is `off`, so a sign-in whose email matches an account signs in to it whatever identity provider identity it came from. Or one or more administrator-level accounts are not [bound](configure-identity-provider.md#bind-accounts-to-the-identity-provider): with `strict` (the default) they cannot sign in with SSO until an operator binds them, and with `first-login` whoever signs in to one first becomes bound to it. The message prints the count and the first ten user IDs, and names the fix, `wp vip-sso bind <user> --next-sign-in` or `--name-id`. Also warns, unless the setting is `off`, when the service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO (`detail.requested_nameid_transient`), and when more than 20,000 administrator-level accounts exist, so only the first 20,000 were examined. An account with an unexpired `--next-sign-in` approval counts as pending, not as unbound. The check lists accounts that hold a role with an administrator-level capability on the site the command runs on, plus Super Admins on a multisite network, so run it on each network site. An account that is administrator-level only through a capability granted to that user directly is not listed, though a sign-in still refuses it until it is bound. `skip` when no SSO configuration can be built. `detail` holds `mode`, `total_admin_level` (the true count), `examined`, `truncated`, `unbound_count`, `unbound_ids` (at most 1,000), `pending_count`, and `legacy_count`. Passes when every administrator-level account is bound or approved, and when there are none. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso). |
 
 `skip` means a check did not apply, for example `sp_keypair` on a site with no SP certificate and key.
 
@@ -155,11 +158,11 @@ Example output, formatted here across several lines:
 
 ```json
 {
-  "plugin_version": "0.6.0",
+  "plugin_version": "0.6.1",
   "site": "https://example.com",
   "network_mode": false,
   "ready": true,
-  "summary": { "pass": 13, "warn": 1, "fail": 0, "skip": 1 },
+  "summary": { "pass": 14, "warn": 2, "fail": 0, "skip": 1 },
   "checks": [
     { "id": "kill_switch", "status": "pass", "message": "Kill switch is off." },
     { "id": "config", "status": "pass", "message": "The SSO configuration is structurally valid.",
@@ -182,12 +185,16 @@ Example output, formatted here across several lines:
       "detail": { "source": "VIP_SAML_ROLE_MAP", "groups": 2, "default_role": "subscriber", "missing_roles": [], "privileged_groups": [ "CMS-Admins" ], "default_privileged": false } },
     { "id": "force_sso", "status": "pass", "message": "SSO is not forced; the WordPress login form is still available.",
       "detail": { "forced": false, "source": "settings screen" } },
+    { "id": "jetpack_sso", "status": "pass", "message": "Jetpack Log in with WordPress.com is not active.",
+      "detail": { "module_active": false } },
     { "id": "vip_support", "status": "pass", "message": "VIP Support access is on.",
       "detail": { "enabled": true, "source": "settings screen" } },
     { "id": "two_factor", "status": "pass", "message": "The platform two-factor exemption applies to SSO sessions only.",
       "detail": { "narrowing_callback": true, "other_callbacks": [] } },
     { "id": "dashboard_sync", "status": "skip", "message": "VIP Dashboard sync is off." },
-    { "id": "name_id_index", "status": "pass", "message": "The back-channel logout index is complete." }
+    { "id": "name_id_index", "status": "pass", "message": "The back-channel logout index is complete." },
+    { "id": "identity_binding", "status": "warn", "message": "1 administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. IDs: 12.",
+      "detail": { "mode": "strict", "total_admin_level": 3, "examined": 3, "truncated": false, "unbound_count": 1, "unbound_ids": [ 12 ], "pending_count": 0, "legacy_count": 1 } }
   ]
 }
 ```
@@ -266,6 +273,118 @@ Success: NameID index complete in 12.4 s.
 ```
 
 Until the index is complete, `wp vip-sso preflight` reports `name_id_index` as `warn` on a site with single logout configured, and a sign-out started by the identity provider can take longer to find some accounts.
+
+## wp vip-sso bind
+
+Tie an account to the identity provider identity that signs in to it, or approve its next sign-in to bind whatever identity arrives. Use it to bind an existing administrator before SSO is switched on, and to change a binding after the identity provider changes. It works with SSO forced and with nobody able to sign in to WP Admin, because WP-CLI does not use the WordPress sign-in. Read more about what a binding is in [Bind accounts to the identity provider](configure-identity-provider.md#bind-accounts-to-the-identity-provider).
+
+### Usage
+
+```
+wp vip-sso bind <user> [--name-id=<value>] [--format=<uri>] [--next-sign-in] [--window=<minutes>] [--replace]
+```
+
+`<user>` is a user ID, an email address, or a login name. The command prints the user ID only, never the email address, the login name, or the NameID. Give exactly one of `--name-id` and `--next-sign-in`; giving neither or both is an error. `--format` is allowed only with `--name-id`, and `--window` only with `--next-sign-in`.
+
+### Options
+
+| Option | Description |
+|---|---|
+| `--name-id=<value>` | The exact NameID the identity provider sends for this person, for example the persistent identifier shown in the identity provider's console. Binds the account now. The value is compared byte for byte at every sign-in, so capital letters and spaces matter. Use `-` to read the value from standard input, which keeps it out of the shell history and the process list. From 1 to 1,024 bytes, with no control characters. It is not trimmed. |
+| `--format=<uri>` | With `--name-id`, the NameID format the identity provider sends. Default: the `VIP_SAML_NAMEID_FORMAT` setting when it is set, otherwise `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`. Must be a URI such as `urn:oasis:names:tc:SAML:2.0:nameid-format:persistent`, or `none` when the sign-in response carries no format. A transient format is refused with the reason, because a transient NameID changes at every sign-in and cannot be bound. |
+| `--next-sign-in` | Approve the account's next matching sign-in: the NameID that arrives is bound, whatever it is. The approval ends when it is used, when the window passes, or on `unbind`. Anyone whose sign-in response matches this account can use the approval, so ask the person to sign in right away. |
+| `--window=<minutes>` | With `--next-sign-in`, how long the approval lasts. From 1 to 1,440 minutes. Default: `15`. |
+| `--replace` | Replace an existing binding. Without it, `bind` refuses to change an account that is already bound, so a mistaken command cannot move a good binding. `bind --next-sign-in --replace` re-binds an account at its next sign-in. |
+
+### Examples
+
+```
+- Approve the next sign-in of user 12, then ask the person to sign in now.
+$ vip @example-app.production -- wp vip-sso bind 12 --next-sign-in
+
+- Bind user 12 to the exact NameID the identity provider sends, in the default email format.
+$ vip @example-app.production -- wp vip-sso bind 12 --name-id=pat@example.com
+
+- Bind user 12 to a persistent NameID.
+$ vip @example-app.production -- wp vip-sso bind 12 --name-id=7f3c9e2a-41d0 --format=urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
+
+- Move user 12 to a new identity after an identity provider change.
+$ vip @example-app.production -- wp vip-sso bind 12 --replace --next-sign-in
+```
+
+A successful `--name-id` bind prints `Success: Bound user 12. The next sign-in must present this NameID and format exactly, byte for byte.` A successful `--next-sign-in` approval prints `Success: Approved the next sign-in for user 12 until 2026-10-08T14:30:00Z. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.`
+
+### Notes
+
+- A VIP Support account and an unknown user are refused. `bind --name-id` also removes an approval left over from an earlier `--next-sign-in`, so a stale approval cannot rebind the account at its next sign-in.
+- Both forms write an [audit log](audit-log.md) line: `identity_bound` with `source` `operator`, or `identity_bind_approved`. At the sign-in that uses an approval, VIP SSO writes `identity_bound` with `source` `approved`.
+- While `VIP_SAML_IDENTITY_BINDING` is `off`, the command still stores the binding and prints a warning that it is not enforced. That lets an operator bind administrators before switching to `strict`.
+- With an email-format NameID, the `--name-id` value must have the same capital letters the identity provider sends. A bind that differs only in capitals makes the person's real sign-in fail as `identity_mismatch`. If you are not sure of the exact value, use `--next-sign-in`.
+- A person refused within seconds of a `bind` can try again after a minute: on a site with database replicas, a read right after the write can briefly still see the old state.
+
+## wp vip-sso unbind
+
+Remove the binding of one or more accounts, together with the account's logout index entry and any pending approval. At the next sign-in the account follows the rules for an unbound account: an administrator-level account is refused in `strict` mode until it is bound again, and any other account binds to the identity that signs in.
+
+### Usage
+
+```
+wp vip-sso unbind <user>... [--yes]
+```
+
+### Options
+
+| Option | Description |
+|---|---|
+| `<user>...` | One or more user IDs, email addresses, or login names. |
+| `--yes` | Skip the confirmation prompt. |
+
+### Examples
+
+```
+- Unbind user 12.
+$ vip @example-app.production -- wp vip-sso unbind 12 --yes
+
+- List the accounts that have a binding, then unbind them, before an identity provider migration.
+$ vip @example-app.production -- wp user list --meta_key=_vip_saml_name_id_hash --field=ID
+$ vip @example-app.production -- wp vip-sso unbind 3 5 8 12 --yes
+```
+
+On a host where WP-CLI runs directly, the two steps join: `wp user list --meta_key=_vip_saml_name_id_hash --field=ID | xargs wp vip-sso unbind --yes`.
+
+The command prints `Success: Removed the binding of <n> account(s); <m> had none.` and refuses, changing nothing, when an argument matches no user. `unbind` does not end any session. If a binding may belong to the wrong person, also end that account's sessions with `wp user session destroy`. Each unbound account writes an `identity_unbound` [audit log](audit-log.md) line.
+
+## wp vip-sso bindings
+
+List administrator-level accounts and whether each one is bound. The list never includes an email address, a login name, or a NameID. It reads the accounts with one capped role query and loads their meta in chunks, so it is safe on a large site, and it is meant for operators, not for reports.
+
+### Usage
+
+```
+wp vip-sso bindings [--status=<status>] [--limit=<n>] [--format=<format>]
+```
+
+### Options
+
+| Option | Description |
+|---|---|
+| `--status=<status>` | `unbound` (default), `bound`, `legacy`, `pending`, or `all`. `legacy` lists accounts bound by an earlier version of VIP SSO, before bindings were checked. `pending` lists accounts with an unexpired `--next-sign-in` approval. |
+| `--limit=<n>` | The most rows to list. From 1 to 1,000. Default: `100`. The `count` and `ids` formats ignore it. |
+| `--format=<format>` | `table` (default), `json`, `csv`, `ids`, or `count`. |
+
+The columns are `ID`, `roles`, `status`, `source`, `bound_at`, and `pending_until`. `roles` lists the account's roles on this site, with `super-admin` added on a multisite network. `status` is `unbound` (no binding and no approval), `bound`, `legacy`, or `pending` (no binding, and an unexpired approval). An account that is bound and also has an approval waiting to replace its binding keeps its `bound` or `legacy` status, and shows when the approval ends in `pending_until`, so `--status=pending` lists it too. `source` is `created` (the account was created by an SSO sign-in), `first_login`, `operator`, `approved`, or `legacy`. The table ends with a line that gives the number of matching accounts and the number of administrator-level accounts in all, and the command warns when it examined only the first 20,000. Like the preflight check, it lists accounts that hold an administrator-level role on this site, plus Super Admins on a multisite network. An account that is administrator-level only through a capability granted to that user directly is not listed.
+
+### Examples
+
+```
+- List the administrator-level accounts that cannot sign in with SSO yet.
+$ vip @example-app.production -- wp vip-sso bindings
+
+- Review the bindings an earlier version of VIP SSO recorded.
+$ vip @example-app.production -- wp vip-sso bindings --status=legacy
+```
+
+An account bound by VIP SSO 0.6.0 or earlier is `legacy`. Those versions replaced a stored identity at every sign-in, so a `legacy` binding may be the identity of the last person who signed in, not of the account's owner. On a site that suspects a look-alike sign-in, unbind or `bind --replace` the administrators this lists.
 
 ## Related commands
 

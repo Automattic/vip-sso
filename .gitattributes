@@ -1,0 +1,3 @@
+# Keep tests/ out of git archive and composer archive (git-based installs, dist archives).
+# bin/build.sh strips tests/ from the release zip separately.
+/tests export-ignore

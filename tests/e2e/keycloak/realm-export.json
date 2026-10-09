@@ -263,6 +263,24 @@
       "groups": [
         "/CMS-Super"
       ]
+    },
+    {
+      "username": "bind-admin-user",
+      "email": "bind-admin-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Bindy",
+      "lastName": "Admin",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Admins"
+      ]
     }
   ],
   "clients": [

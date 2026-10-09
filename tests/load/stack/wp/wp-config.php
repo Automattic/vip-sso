@@ -64,6 +64,9 @@ define( 'VIP_GO_APP_ENVIRONMENT', 'local' );
 define( 'VIP_GO_ENV', 'local' );
 define( 'WP_ENVIRONMENT_TYPE', 'local' );
 define( 'VIP_JETPACK_SKIP_LOAD', true );
+// Marks this stack: the seed scripts in seed/ do nothing without it, so a copy
+// loaded on any other site stays inert (the e2e stack's VIP_SSO_E2E, same idea).
+define( 'VIP_SSO_LOAD', true );
 // S8: stand-in for VIP's edge marking Automattic-proxy traffic (it is never
 // client-controllable on VIP). Same approach as tests/e2e/run.sh.
 define( 'A8C_PROXIED_REQUEST', ! empty( $_SERVER['HTTP_X_LOAD_A8C_PROXIED'] ) );

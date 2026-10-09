@@ -19,6 +19,7 @@ namespace WPVIP\SSO\Admin;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\setting;
+use function WPVIP\SSO\Security\sso_debug_enabled;
 
 use const WPVIP\SSO\OPTION_NAME;
 
@@ -52,6 +53,9 @@ function admin_bootstrap() {
  * the metadata does not come from a file path (upstream then prints
  * "Managed via code"), so it is labelled only in that case.
  *
+ * "SSO Debug via Cookies" is replaced by a disabled checkbox that says VIP
+ * SSO ignores it: upstream used it to let a cookie turn forced SSO off.
+ *
  * @action admin_init, 99
  */
 function label_upstream_fields() {
@@ -69,6 +73,72 @@ function label_upstream_fields() {
 			$wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['label_for'] = $id;
 		}
 	}
+
+	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_debug'] ) ) {
+		$wp_settings_fields[ $page ]['sso_settings']['sso_debug']['callback'] = __NAMESPACE__ . '\\render_ignored_sso_debug_field';
+	}
+
+	// Decided when the field renders, not here: this runs on every admin
+	// request, and the check reads the stored snapshot.
+	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['args']['vip_sso_wrapped'] ) ) {
+		$original = $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['callback'];
+
+		$wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['args']['vip_sso_wrapped'] = true;
+		$wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['callback']                = function ( $args = [] ) use ( $original ) {
+			render_idp_metadata_field( $original, $args );
+		};
+	}
+}
+
+/**
+ * Upstream's "SSO IdP Metadata" control, with a note when the VIP Dashboard
+ * snapshot supplies the identity provider. Pasted metadata is then ignored,
+ * and the textarea stays editable, so without the note an edit looks like it
+ * should take effect. The note is visible text and the textarea's accessible
+ * description. Upstream's markup is printed unchanged apart from that.
+ *
+ * @param callable $original Upstream's field callback.
+ * @param mixed    $args     The field's arguments, as the Settings API passes them.
+ */
+function render_idp_metadata_field( $original, $args ) {
+	if ( ! \WPVIP\SSO\Dashboard\supplies_idp() ) {
+		call_user_func( $original, $args );
+		return;
+	}
+
+	$note_id = 'sso_idp_metadata-managed';
+
+	ob_start();
+	call_user_func( $original, $args );
+	$html = (string) ob_get_clean();
+
+	echo preg_replace( '/<textarea\b/', '<textarea aria-describedby="' . esc_attr( $note_id ) . '"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
+
+	printf(
+		'<p class="description" id="%s">%s%s</p>',
+		esc_attr( $note_id ),
+		esc_html__( 'Managed via the VIP Dashboard. The identity provider comes from the VIP Dashboard snapshot, so metadata pasted here is ignored.', 'vip-sso' ),
+		\WPVIP\SSO\Dashboard\is_enabled() ? '' : ' ' . esc_html__( 'VIP Dashboard sync is off, so the snapshot is no longer refreshed.', 'vip-sso' )
+	);
+}
+
+/**
+ * Upstream's "SSO Debug via Cookies" control, shown as ignored. Keeps
+ * upstream's id and name, so the label from label_upstream_fields() still
+ * names it. It is disabled and posts nothing, so saving the screen clears
+ * the option. The explanation is visible text and the control's accessible
+ * description.
+ */
+function render_ignored_sso_debug_field() {
+	printf(
+		'<input type="checkbox" name="sso_debug" id="sso_debug" value="1" %s %s aria-describedby="sso_debug-description">',
+		checked( sso_debug_enabled(), true, false ),
+		disabled( true, true, false )
+	);
+	printf(
+		'<p class="description" id="sso_debug-description">%s</p>',
+		esc_html__( 'VIP SSO ignores this option: a debug cookie does not turn off forced SSO. Saving these settings clears it.', 'vip-sso' )
+	);
 }
 
 /**
@@ -240,13 +310,28 @@ function register_settings() {
  * @param string $id       Optional element id, for aria-describedby.
  */
 function locked_note( $env_name, $id = '' ) {
+	$source = \WPVIP\SSO\value_source( $env_name );
+
+	if ( \WPVIP\SSO\Dashboard\SNAPSHOT_SOURCE === $source ) {
+		// Not a constant: say where the value comes from, and that the
+		// snapshot is no longer refreshed when the sync is off.
+		printf(
+			'<p class="description"%s>%s%s</p>',
+			$id ? ' id="' . esc_attr( $id ) . '"' : '',
+			esc_html__( 'Locked: managed by the VIP Dashboard snapshot.', 'vip-sso' ),
+			\WPVIP\SSO\Dashboard\is_enabled() ? '' : ' ' . esc_html__( 'VIP Dashboard sync is off, so the snapshot is no longer refreshed.', 'vip-sso' )
+		);
+
+		return;
+	}
+
 	printf(
 		'<p class="description"%s>%s <code>%s</code></p>',
 		$id ? ' id="' . esc_attr( $id ) . '"' : '',
 		esc_html__( 'Locked: managed by', 'vip-sso' ),
 		// The source that actually supplied it: VIP_SSO_CONFIG, the constant,
 		// or the WPVIP_SSO_* environment variable (VIP Dashboard).
-		esc_html( \WPVIP\SSO\env_source( $env_name ) ?? $env_name )
+		esc_html( $source ?? $env_name )
 	);
 }
 
@@ -715,7 +800,7 @@ function field_env_status() {
 			'<p>%s</p><ul style="list-style:disc;margin-left:1.5em">%s</ul>',
 			esc_html__( 'These values are managed in code or the VIP Dashboard and cannot be changed here:', 'vip-sso' ),
 			implode( '', array_map( function ( $name ) {
-				$source = \WPVIP\SSO\env_source( $name );
+				$source = \WPVIP\SSO\value_source( $name );
 				$label  = ( $source && $source !== $name ) ? $name . ' (' . $source . ')' : $name;
 				return '<li><code>' . esc_html( $label ) . '</code></li>';
 			}, $overrides ) )

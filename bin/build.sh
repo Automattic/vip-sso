@@ -64,13 +64,15 @@ echo "--- stripping dev/CI-only paths from the build copy ---"
 # needs. demo/: this session's recording, not plugin code. bin/: the build
 # and contract-check scripts are dev tooling; check-upstream-contract.php
 # also assumes a repo checkout (argv path, dirname(__DIR__)), not a deployed
-# plugin. composer.lock is kept (see below).
+# plugin. .gitattributes only tells git archive to skip tests/, which this
+# strip already does. composer.lock is kept (see below).
 rm -rf \
 	"$BUILD_DIR/tests" \
 	"$BUILD_DIR/.github" \
 	"$BUILD_DIR/demo" \
 	"$BUILD_DIR/bin" \
 	"$BUILD_DIR/phpunit.xml.dist" \
+	"$BUILD_DIR/.gitattributes" \
 	"$BUILD_DIR/.gitignore"
 
 echo "--- composer install --no-dev --optimize-autoloader (scratch copy only) ---"

@@ -27,7 +27,7 @@ Two surfaces, one precedence rule:
 
 Precedence, highest first: **kill switch > `VIP_SSO_CONFIG` > constants > server env vars > VIP Dashboard sync snapshot > settings screens > defaults.**
 
-`VIP_SAML_KILL_SWITCH=true` (a constant or server environment variable; on VIP, bridge a non-`VIP_`-prefixed Dashboard environment variable to it in `vip-config.php`, see [docs/guides/kill-switch.md](docs/guides/kill-switch.md)) disables all SSO behavior and restores local login. That is the break-glass path; there is deliberately no in-band bypass token.
+`VIP_SAML_KILL_SWITCH=true` (a constant or server environment variable; on VIP, bridge a non-`VIP_`-prefixed Dashboard environment variable to it in `vip-config.php`, see [docs/guides/kill-switch.md](docs/guides/kill-switch.md)) disables all SSO behavior and restores local login. That is the break-glass path; there is deliberately no in-band bypass: no token, query string, header, or cookie a client sends turns forced SSO off, and a site's own `wpsimplesaml_force` callback can only add forcing, never remove it. The one password sign-in under forced SSO is a VIP Support account through the Automattic network, which a site can turn off ([docs/guides/force-sso.md](docs/guides/force-sso.md#vip-support-access)).
 
 ## Why wrap instead of fork
 
@@ -48,7 +48,8 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 - Structured audit logging (logins, JIT provisioning) into VIP logs
 - Network-mode default on multisite (one IdP, one settings screen)
 - Optional VIP Dashboard config source: follow the organization's own SAML identity provider and VIP org/app role assignments instead of configuring the same IdP twice ([docs/guides/vip-dashboard-sync.md](docs/guides/vip-dashboard-sync.md))
-- `wp vip-sso status`, `preflight`, `sync`, and `index-name-ids` diagnostics, secret-free; `wp vip-sso preflight` grades SSO readiness check by check and exits 1 on a failure, so a deploy pipeline can gate on it
+- Account binding: each account is tied to the SHA-256 of the NameID of its first SSO sign-in, and a different NameID is refused. `VIP_SAML_IDENTITY_BINDING` is `strict` by default: an existing administrator-level account must be bound by an operator (`wp vip-sso bind`) before it can sign in with SSO ([docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md#bind-accounts-to-the-identity-provider))
+- `wp vip-sso status`, `preflight`, `sync`, and `index-name-ids` diagnostics, plus `bind`, `unbind`, and `bindings` for account binding, secret-free; `wp vip-sso preflight` grades SSO readiness check by check and exits 1 on a failure, so a deploy pipeline can gate on it
 - `vip-sso/status` and `vip-sso/preflight` read-only abilities (WordPress 6.9+)
 - Hardened defaults: php-saml strict mode always on, debug always off, signed assertions required on every site, signed requests when SP certs exist
 
@@ -57,7 +58,7 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 Two ways to get a working copy onto a site:
 
 - **VIP repo, git-deployed (developers).** [docs/INSTALL.md](docs/INSTALL.md) covers the git + Composer path: clone this repo into `plugins/` or `client-mu-plugins/` on the site's VIP repo, then `composer install --no-dev`. `vendor/` is gitignored on this development branch since `composer.lock` pins everything; on the actual deploy branch, either commit the `composer install --no-dev` output to `vendor/` or produce it in the VIP build step.
-- **Shippable zip (no git, no Composer).** `composer run build` (`bin/build.sh`) produces `dist/vip-sso-<version>.zip`, version read from the plugin header: a clean `composer install --no-dev --optimize-autoloader` in a scratch copy (the working tree's own `vendor/` is never touched), with dev/CI-only paths stripped (`tests/`, `.github/`, `demo/`, `bin/`, `phpunit.xml.dist`, `.gitignore`) and `vendor/` already inside. Upload the zip through wp-admin's Plugins -> Add New -> Upload Plugin, or unzip it into `wp-content/plugins/` directly. `dist/` is gitignored; every run produces a fresh zip.
+- **Shippable zip (no git, no Composer).** `composer run build` (`bin/build.sh`) produces `dist/vip-sso-<version>.zip`, version read from the plugin header: a clean `composer install --no-dev --optimize-autoloader` in a scratch copy (the working tree's own `vendor/` is never touched), with dev/CI-only paths stripped (`tests/`, `.github/`, `demo/`, `bin/`, `phpunit.xml.dist`, `.gitattributes`, `.gitignore`) and `vendor/` already inside. Upload the zip through wp-admin's Plugins -> Add New -> Upload Plugin, or unzip it into `wp-content/plugins/` directly. `dist/` is gitignored; every run produces a fresh zip.
 
 ## Development
 

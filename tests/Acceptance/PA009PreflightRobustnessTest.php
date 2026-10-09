@@ -61,6 +61,9 @@ class PA009PreflightRobustnessTest extends TestCase {
 	protected function setUp(): void {
 		$this->clear_env();
 
+		$GLOBALS['__wp_users']            = [];
+		$GLOBALS['__wp_user_meta']        = [];
+		$GLOBALS['__wp_super_admins']     = [];
 		$GLOBALS['__wp_options']          = [];
 		$GLOBALS['__wp_site_options']     = [];
 		$GLOBALS['__wp_is_multisite']     = false;
@@ -634,6 +637,12 @@ class PA009PreflightRobustnessTest extends TestCase {
 	/** crypto_posture results taken out by normalized(), per golden case, in call order. */
 	private array $crypto_posture = [];
 
+	/** jetpack_sso results taken out by normalized(), per golden case, in call order. */
+	private array $jetpack_sso = [];
+
+	/** identity_binding results taken out by normalized(), per golden case, in call order. */
+	private array $identity_binding = [];
+
 	private function normalized( array $report ): array {
 		$report['plugin_version'] = '<VERSION>';
 
@@ -643,6 +652,22 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$index = array_search( 'crypto_posture', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index ) {
 			$this->crypto_posture[] = $report['checks'][ $index ];
+			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
+			array_splice( $report['checks'], $index, 1 );
+		}
+
+		// Likewise jetpack_sso (PA-vip-sso-029).
+		$index = array_search( 'jetpack_sso', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->jetpack_sso[] = $report['checks'][ $index ];
+			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
+			array_splice( $report['checks'], $index, 1 );
+		}
+
+		// And identity_binding (PA-vip-sso-026).
+		$index = array_search( 'identity_binding', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->identity_binding[] = $report['checks'][ $index ];
 			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
 			array_splice( $report['checks'], $index, 1 );
 		}
@@ -667,6 +692,31 @@ class PA009PreflightRobustnessTest extends TestCase {
 		foreach ( [ 'healthy', 'custom_base' ] as $case ) {
 			$this->assertSame( $golden[ $case ]['json'], $actual[ $case ]['json'], "{$case}: JSON report byte-identical" );
 			$this->assertSame( $golden[ $case ]['table'], $actual[ $case ]['table'], "{$case}: table rows unchanged" );
+		}
+
+		$this->assertCount( 2, $this->jetpack_sso, 'jetpack_sso present in both golden cases' );
+		foreach ( $this->jetpack_sso as $check ) {
+			$this->assertSame( [ 'id' => 'jetpack_sso', 'status' => 'pass', 'message' => 'Jetpack Log in with WordPress.com is not active.', 'detail' => [ 'module_active' => false ] ], $check );
+		}
+
+		$this->assertCount( 2, $this->identity_binding, 'identity_binding present in both golden cases' );
+		foreach ( $this->identity_binding as $check ) {
+			$this->assertSame( [
+				'id'      => 'identity_binding',
+				'status'  => 'pass',
+				'message' => 'There are no administrator-level accounts to bind.',
+				'detail'  => [
+					'mode'                       => 'strict',
+					'requested_nameid_transient' => false,
+					'total_admin_level'          => 0,
+					'examined'                   => 0,
+					'truncated'                  => false,
+					'unbound_count'              => 0,
+					'unbound_ids'                => [],
+					'pending_count'              => 0,
+					'legacy_count'               => 0,
+				],
+			], $check );
 		}
 
 		$this->assertCount( 2, $this->crypto_posture, 'crypto_posture present in both golden cases' );

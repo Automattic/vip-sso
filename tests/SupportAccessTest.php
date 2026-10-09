@@ -35,6 +35,8 @@ namespace {
 	use function WPVIP\SSO\Support\refuse_saml_into_support_account;
 	use function WPVIP\SSO\Support\is_enabled;
 
+	require_once __DIR__ . '/shims/upstream-force-filter.php';
+
 	class SupportAccessTest extends TestCase {
 
 		private const UPSTREAM = 'HumanMade\\SimpleSaml\\authenticate_with_sso';
@@ -48,7 +50,7 @@ namespace {
 				putenv( $name );
 				unset( $_ENV[ $name ] );
 			}
-			unset( $GLOBALS['__wp_filters']['wpsimplesaml_force'], $GLOBALS['__wp_filters']['authenticate'] );
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_force'], $GLOBALS['__wp_filters']['authenticate'], $_COOKIE['sso_debug'] );
 			$GLOBALS['__a8c_proxied']        = false;
 			$GLOBALS['__support_active']     = [];
 			$GLOBALS['__support_verified']   = [];
@@ -180,6 +182,188 @@ namespace {
 
 			$this->assertNull( refuse_saml_into_support_account( null, $user->user_email ) );
 			$this->assertSame( $user, refuse_saml_into_support_account( $user, $user->user_email ) );
+		}
+
+		// --- a site forced from the settings screen (PA-vip-sso-024) -------
+
+		/** A password account that is not VIP Support, findable by login and email. */
+		private function ordinary_user( $id, $login ): WP_User {
+			$user             = new WP_User( $id, "{$login}@customer.example" );
+			$user->user_login = $login;
+			$GLOBALS['__wp_users'][ $user->user_email ] = $user;
+			return $user;
+		}
+
+		/** Upstream's callback at 10, VIP SSO's at 20, and the Force Redirect status saved. */
+		private function ui_forced(): void {
+			$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+			vip_sso_test_force_chain();
+		}
+
+		/** @return array{0: mixed, 1: array} Result of $fn and the audit lines it wrote. */
+		private function with_audit( callable $fn ): array {
+			$file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-support' );
+			$previous = ini_set( 'error_log', $file );
+
+			try {
+				$result = $fn();
+			} finally {
+				ini_set( 'error_log', (string) $previous );
+			}
+
+			$lines = [];
+			foreach ( file( $file ) ?: [] as $line ) {
+				if ( preg_match( '/vip-sso audit (\{.*\})\s*$/', $line, $m ) ) {
+					$lines[] = json_decode( $m[1], true );
+				}
+			}
+			@unlink( $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+			return [ $result, $lines ];
+		}
+
+		public function test_a_proxied_request_to_a_site_forced_from_the_settings_screen_gets_the_support_gate(): void {
+			$this->ui_forced();
+			$GLOBALS['__a8c_proxied'] = true;
+			allow_vip_support_login();
+
+			$this->assertTrue( $this->unhooked_upstream(), 'the IdP redirect is stepped aside for the support gate' );
+			$this->assertContains( 'WPVIP\\SSO\\Support\\only_vip_support', $GLOBALS['__wp_filters']['authenticate'][100] ?? [] );
+		}
+
+		public function test_support_access_off_sends_every_proxied_login_to_the_idp_on_a_site_forced_from_the_settings_screen(): void {
+			$this->ui_forced();
+			$GLOBALS['__a8c_proxied']                           = true;
+			$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'allow_vip_support' => false ];
+			allow_vip_support_login();
+
+			$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ), 'forced, so upstream redirects' );
+			$this->assertFalse( $this->unhooked_upstream(), 'the IdP redirect stays for every account' );
+			$this->assertArrayNotHasKey( 100, $GLOBALS['__wp_filters']['authenticate'] ?? [], 'no password gate either' );
+		}
+
+		public function test_the_debug_cookie_does_not_open_a_password_path_on_a_site_forced_from_the_settings_screen(): void {
+			$this->ui_forced();
+			$GLOBALS['__wp_options']['sso_debug'] = 1;
+			$_COOKIE['sso_debug']                 = 'force';
+			allow_vip_support_login();
+
+			$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ) );
+			$this->assertFalse( $this->unhooked_upstream(), 'not proxied: the IdP redirect stays' );
+		}
+
+		public function test_a_site_filter_that_forces_at_priority_10_gets_the_support_gate_on_a_proxied_request(): void {
+			$GLOBALS['__wp_options']['sso_enabled'] = '';
+			$GLOBALS['__a8c_proxied']               = true;
+			vip_sso_test_force_chain( [ 10 => [ '__return_true' ] ] );
+			allow_vip_support_login();
+
+			$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ), 'the site filter keeps the site forced' );
+			$this->assertTrue( $this->unhooked_upstream(), 'the IdP redirect is stepped aside for the support gate' );
+			$this->assertContains( 'WPVIP\\SSO\\Support\\only_vip_support', $GLOBALS['__wp_filters']['authenticate'][100] ?? [] );
+		}
+
+		public function test_an_incoming_true_forces_a_site_that_is_not_forced_from_the_settings_screen(): void {
+			$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+			$GLOBALS['__wp_options']['sso_debug']   = 1;
+			$_COOKIE['sso_debug']                   = 'not-force';
+			vip_sso_test_force_chain();
+			allow_vip_support_login();
+
+			$this->assertTrue( (bool) apply_filters( 'wpsimplesaml_force', false ) );
+			$this->assertFalse( $this->unhooked_upstream(), 'not proxied: the IdP redirect stays' );
+		}
+
+		public function test_a_request_that_is_not_proxied_behaves_as_before(): void {
+			$this->ui_forced();
+			allow_vip_support_login();
+
+			$this->assertFalse( $this->unhooked_upstream() );
+		}
+
+		public function test_the_password_gate_is_attached_with_the_username_and_password_arguments(): void {
+			$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/support.php' );
+
+			$this->assertStringContainsString( "__NAMESPACE__ . '\\\\only_vip_support', 100, 3 )", $source );
+		}
+
+		public function test_every_refused_password_attempt_gets_the_same_error(): void {
+			$ordinary = $this->ordinary_user( 21, 'editor21' );
+			$wrong    = new WP_Error( 'incorrect_password', 'core: wrong password' );
+
+			[ $cases ] = $this->with_audit( fn() => [
+				'right password'   => only_vip_support( $ordinary, 'editor21', 'right' ),
+				'wrong password'   => only_vip_support( $wrong, 'editor21', 'wrong' ),
+				'wrong, by email'  => only_vip_support( $wrong, 'editor21@customer.example', 'wrong' ),
+				'no such username' => only_vip_support( new WP_Error( 'invalid_username', 'core: unknown user' ), 'nobody-here', 'whatever' ),
+				'no such email'    => only_vip_support( new WP_Error( 'invalid_email', 'core: unknown email' ), 'nobody@here.example', 'whatever' ),
+			] );
+
+			foreach ( $cases as $label => $result ) {
+				$this->assertInstanceOf( WP_Error::class, $result, $label );
+				$this->assertSame( 'vip_sso_support_only', $result->get_error_code(), $label );
+				$this->assertEquals( $cases['right password'], $result, "{$label}: same error in every field" );
+			}
+		}
+
+		public function test_a_support_account_with_a_wrong_password_keeps_the_core_error(): void {
+			$support = $this->support_user( 22 );
+			$GLOBALS['__wp_users'][ $support->user_email ] = $support;
+			$error = new WP_Error( 'incorrect_password', 'core: wrong password' );
+
+			$this->assertSame( $error, only_vip_support( $error, 'support22', 'wrong' ) );
+			$this->assertSame( $error, only_vip_support( $error, $support->user_email, 'wrong' ), 'signing in by email' );
+		}
+
+		public function test_an_inactive_support_account_with_a_wrong_password_gets_the_shared_error(): void {
+			$support                     = $this->support_user( 23 );
+			$GLOBALS['__wp_users'][ $support->user_email ] = $support;
+			$GLOBALS['__support_active'] = [];
+			$error                       = new WP_Error( 'incorrect_password', 'core: wrong password' );
+
+			[ $result ] = $this->with_audit( fn() => only_vip_support( $error, 'support23', 'wrong' ) );
+
+			$this->assertSame( 'vip_sso_support_only', $result->get_error_code() );
+		}
+
+		public function test_blank_fields_keep_the_core_messages(): void {
+			$this->ordinary_user( 24, 'editor24' );
+			$error = new WP_Error( 'empty_password', 'core: blank' );
+
+			$this->assertSame( $error, only_vip_support( $error, 'editor24', '' ) );
+			$this->assertSame( $error, only_vip_support( $error, '', 'x' ) );
+			$this->assertNull( only_vip_support( null, 'editor24', 'x' ) );
+		}
+
+		public function test_the_audit_lines_name_the_account_the_database_holds_and_never_echo_input(): void {
+			$ordinary = $this->ordinary_user( 25, 'editor25' );
+			$wrong    = new WP_Error( 'incorrect_password', 'core: wrong password' );
+			$unknown  = new WP_Error( 'invalid_username', 'core: unknown user' );
+
+			[ , $lines ] = $this->with_audit( function () use ( $ordinary, $wrong, $unknown ) {
+				only_vip_support( $ordinary, 'editor25', 'typed-password-literal' );
+				only_vip_support( $wrong, 'editor25', 'typed-password-literal' );
+				only_vip_support( $unknown, 'typed-name-literal', 'typed-password-literal' );
+			} );
+
+			$this->assertSame(
+				[
+					[ 'event' => 'vip_support_login_refused', 'user_id' => 25, 'user_login' => 'editor25' ],
+					[ 'event' => 'vip_support_login_refused', 'user_id' => 25, 'user_login' => 'editor25' ],
+					[ 'event' => 'vip_support_login_refused', 'user_id' => 0, 'user_login' => '' ],
+				],
+				$lines
+			);
+			$this->assertStringNotContainsString( 'typed-', (string) wp_json_encode( $lines ) );
+		}
+
+		public function test_a_support_sign_in_is_still_logged_as_before(): void {
+			$user = $this->support_user( 26 );
+
+			[ $result, $lines ] = $this->with_audit( fn() => only_vip_support( $user, 'support26', 'right' ) );
+
+			$this->assertSame( $user, $result );
+			$this->assertSame( [ [ 'event' => 'vip_support_login', 'user_id' => 26, 'user_login' => 'support26' ] ], $lines );
 		}
 	}
 }

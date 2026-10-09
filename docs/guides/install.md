@@ -12,6 +12,8 @@ VIP SSO, the Security Assertion Markup Language (SAML) single sign-on (SSO) plug
 
 - VIP SSO bundles its own copy of the WP Simple SAML plugin and the php-saml library. Do not install WP Simple SAML separately on the same site. Two copies register the same functions and the site fails to load.
 - The `vendor/` directory must be deployed with the plugin. Without it, the plugin writes a message that starts with `vip-sso: upstream plugin missing` to the PHP error log and does nothing else.
+- When committing the plugin into a repository, do not commit its `tests/` directory. It holds test fixtures that are not meant to run on a site.
+- If the site runs Jetpack with its **Log in with WordPress.com** module, Jetpack matches a WordPress.com account to a user by email address by default. Turn that off with `add_filter( 'jetpack_sso_match_by_email', '__return_false' );`. `wp vip-sso preflight` reports this in its `jetpack_sso` check. Read more in [Refuse Jetpack's WordPress.com sign-in without forcing SSO](force-sso.md#refuse-jetpacks-wordpresscom-sign-in-without-forcing-sso).
 
 ## Add the plugin as a regular plugin
 
@@ -93,3 +95,5 @@ Next, [configure the identity provider](configure-identity-provider.md).
 ## Update VIP SSO
 
 To update VIP SSO, pull the new version into the plugin directory, run `composer install --no-dev`, and deploy. Do not edit files in the plugin's `vendor/` directory. Changes there are lost on the next update.
+
+Read the Upgrading notes of the new version in the changelog before you deploy. An update from VIP SSO 0.6.0 or earlier to 0.6.1 or later changes two behaviors: forced SSO set on the settings screen no longer has a proxied or debug cookie exemption, and an existing administrator-level account that has never signed in with SSO cannot sign in with SSO until an operator binds it. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso).

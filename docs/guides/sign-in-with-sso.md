@@ -54,6 +54,7 @@ A user does not need a WordPress account before the first SSO sign-in. On the fi
 - **Email address**: The email address sent by the identity provider. WordPress uses this address to recognize the user on every later sign-in.
 - **Username**: The email address sent by the identity provider, or the identity provider's user identifier if no email attribute is sent.
 - **First name** and **Last name**: The names sent by the identity provider.
+- **Identity link**: The account is tied to the identity you signed in with, so a later sign-in with a different identity is refused.
 - **Role**: Assigned by the site's role settings. Read more about how roles are assigned in [SSO roles and access](roles-and-access.md).
 
 ![A WordPress profile after a first SSO sign-in. First Name, Last Name, and Email are filled in from the identity provider.](images/sign-in-with-sso-4-first-sign-in.png)
@@ -63,7 +64,18 @@ A user does not need a WordPress account before the first SSO sign-in. On the fi
 The first name and last name are copied only when the account is created. A later change to the user's name in the identity provider does not update the WordPress profile. A user or a site administrator can update the name on the user's WordPress profile.
 
 > **Caution**
-> WordPress matches returning users by email address. If a user's email address changes in the identity provider, the next SSO sign-in does not match the existing account. WordPress either creates a new account or stops the sign-in with an error if the username is already taken. Ask a site administrator to update the email address on the existing WordPress account before the change takes effect in the identity provider.
+> WordPress finds returning users by email address. If a user's email address changes in the identity provider, the next SSO sign-in does not match the existing account. WordPress either creates a new account or stops the sign-in with an error if the username is already taken. Ask a site administrator to update the email address on the existing WordPress account before the change takes effect in the identity provider.
+
+## Your account is tied to your identity
+
+The first time you sign in, VIP SSO ties your WordPress account to the identity the organization's sign-in page gave it (the NameID). From then on, the account accepts only that identity. If the organization later gives you a different identity, for example after it changes its sign-in system, the site refuses the sign-in with "This sign-in could not be matched to an account." and a site administrator has to update the link.
+
+The same message appears when:
+
+- You have an account with administrator access that existed before SSO was switched on. A site administrator has to link it to your identity first, and then you sign in again. Ask a site administrator to link the account, and sign in right after they tell you to.
+- Someone else's identity carries your email address. The site refuses it, and tells that person nothing about your account.
+
+The message is the same for every cause, and does not say which. Contact a site administrator. Read more in [Troubleshoot SSO sign-in](troubleshoot-sign-in.md#this-sign-in-could-not-be-matched-to-an-account).
 
 ## Sign out
 

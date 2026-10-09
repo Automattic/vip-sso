@@ -10,7 +10,14 @@
  *
  * Prints JSON: [{ "user": id, "cookie": "name=value; name=value" }, ...]
  * with both the logged-in and the wp-admin auth cookie.
+ *
+ * Test fixture only - never deployed. It mints auth cookies, so it acts only
+ * on the load stack (VIP_SSO_LOAD, defined by stack/wp/wp-config.php).
  */
+
+if ( ! defined( 'VIP_SSO_LOAD' ) || true !== VIP_SSO_LOAD ) {
+	return;
+}
 
 $count = (int) ( $args[0] ?? 100 );
 $first = (int) ( $args[1] ?? 1 );

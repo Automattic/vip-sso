@@ -167,9 +167,17 @@ class ConfigTest extends TestCase {
 		$this->assertFalse( force_sso( true ), 'env false beats UI force' );
 	}
 
-	public function test_force_defers_to_ui_when_env_unset(): void {
-		$this->assertTrue( force_sso( true ) );
-		$this->assertFalse( force_sso( false ) );
+	public function test_force_follows_the_saved_sso_status_when_env_unset(): void {
+		$this->assertFalse( force_sso( false ), 'not forced: nothing saved, nothing incoming' );
+		$this->assertTrue( force_sso( true ), 'an incoming true is kept' );
+
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		try {
+			$this->assertTrue( force_sso( false ), 'the saved Force Redirect decides, whatever came in' );
+		} finally {
+			unset( $GLOBALS['__wp_options']['sso_enabled'] );
+		}
 	}
 
 	/**

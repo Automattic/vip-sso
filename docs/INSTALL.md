@@ -53,6 +53,8 @@ VIP deploys what is committed to the branch. Choose one:
 - **Commit vendor (simplest).** On the deploy branch, remove `/vendor/` from this package's `.gitignore` and commit the result of `composer install --no-dev`.
 - **Build step.** If the repo uses a CI build to produce the deployed branch, add `composer install --no-dev --working-dir=client-mu-plugins/vip-sso` to it.
 
+When committing the plugin into a repository, do not commit its `tests/` directory: it holds test fixtures that are not meant to run on a site.
+
 ## 4. Deploy and verify
 
 Deploy to a non-production environment first. Then verify the endpoints respond:
@@ -73,6 +75,8 @@ vip cli @<app>.<env> -- wp rewrite flush
 ## 5. Configure
 
 Hand off to [Configure the identity provider](guides/configure-identity-provider.md). The person configuring needs administrator access to wp-admin (or network admin on multisite) and the cooperation of whoever runs the identity provider (Okta, Entra ID, AD FS, etc.).
+
+If the site runs Jetpack with its **Log in with WordPress.com** module, a WordPress.com account can sign in without the identity provider, and by default Jetpack matches it to a user by email address. For a site that uses SSO, turn email matching off (`add_filter( 'jetpack_sso_match_by_email', '__return_false' );`), and either turn the module off or return `true` from the `vip_sso_refuse_jetpack_sso` filter to refuse that sign-in. VIP SSO refuses it already while SSO is forced. `wp vip-sso preflight` reports this in its `jetpack_sso` check.
 
 ## Local development
 

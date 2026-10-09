@@ -45,12 +45,18 @@ class DashboardEnvVarTest extends TestCase {
 	}
 
 	public function test_the_kill_switch_can_be_flipped_from_the_dashboard(): void {
-		$this->assertTrue( force_sso( true ), 'forced before' );
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
 
-		$GLOBALS['__vip_env']['WPVIP_SSO_KILL_SWITCH'] = 'true';
+		try {
+			$this->assertTrue( force_sso( true ), 'forced before' );
 
-		$this->assertTrue( env_bool( 'VIP_SAML_KILL_SWITCH' ) );
-		$this->assertFalse( force_sso( true ), 'the kill switch wins over force' );
+			$GLOBALS['__vip_env']['WPVIP_SSO_KILL_SWITCH'] = 'true';
+
+			$this->assertTrue( env_bool( 'VIP_SAML_KILL_SWITCH' ) );
+			$this->assertFalse( force_sso( true ), 'the kill switch wins over force' );
+		} finally {
+			unset( $GLOBALS['__wp_options']['sso_enabled'] );
+		}
 	}
 
 	public function test_values_arrive_as_strings_and_are_converted(): void {

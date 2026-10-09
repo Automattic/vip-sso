@@ -79,6 +79,7 @@ class VipSsoIntegration extends Integration {
 		'want_assertions_encrypted' => 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 		'require_aes_gcm'           => 'VIP_SAML_REQUIRE_AES_GCM',
 		'allow_unauthenticated_cbc' => 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC',
+		'identity_binding'      => 'VIP_SAML_IDENTITY_BINDING',
 		'dashboard_sync'        => 'VIP_SAML_DASHBOARD_SYNC',
 		'dashboard_api_url'     => 'VIP_SAML_DASHBOARD_API_URL',
 		'dashboard_token'       => 'VIP_SAML_DASHBOARD_TOKEN',

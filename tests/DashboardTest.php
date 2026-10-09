@@ -3,12 +3,16 @@
 use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\env;
+use function WPVIP\SSO\env_source;
+use function WPVIP\SSO\value_source;
 use function WPVIP\SSO\Dashboard\config_source;
 use function WPVIP\SSO\Dashboard\mapped_roles;
 use function WPVIP\SSO\Dashboard\refresh;
 use function WPVIP\SSO\Dashboard\snapshot;
 use function WPVIP\SSO\Dashboard\status;
 use function WPVIP\SSO\Dashboard\store_snapshot;
+use function WPVIP\SSO\Dashboard\supplies;
+use function WPVIP\SSO\Dashboard\supplies_idp;
 use function WPVIP\SSO\Dashboard\roles_index;
 
 use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
@@ -38,6 +42,8 @@ class DashboardTest extends TestCase {
 
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+		putenv( 'VIP_SAML_IDP_SSO_URL' );
+		putenv( 'VIP_SAML_IDP_CERT' );
 		unset( $_ENV['VIP_SAML_KILL_SWITCH'], $_ENV['VIP_SAML_IDP_ENTITY_ID'] );
 	}
 
@@ -143,6 +149,82 @@ class DashboardTest extends TestCase {
 
 		// The UI layer reaches env() as the $default argument.
 		$this->assertSame( 'from-dashboard', env( 'VIP_SAML_IDP_ENTITY_ID', 'from-settings-screen' ) );
+	}
+
+	// --- Naming the snapshot as the source (PA-vip-sso-029) -----------------
+
+	private function store_idp_snapshot(): void {
+		store_snapshot( [ 'idp' => [
+			'idp_entity_id' => 'https://idp.example.com/entity',
+			'idp_sso_url'   => 'https://idp.example.com/sso',
+			'idp_cert'      => 'CERT-ONE',
+			'force'         => true,
+		] ] );
+		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10, 2 );
+	}
+
+	public function test_a_snapshot_value_is_named_as_such_while_env_source_stays_null(): void {
+		$this->store_idp_snapshot();
+
+		$this->assertTrue( supplies( 'VIP_SAML_IDP_CERT' ) );
+		$this->assertNull( env_source( 'VIP_SAML_IDP_CERT' ), 'callers read null as not pinned in code or the environment' );
+		$this->assertSame( 'VIP Dashboard snapshot', value_source( 'VIP_SAML_IDP_CERT' ) );
+		$this->assertSame( 'VIP Dashboard snapshot', value_source( 'VIP_SAML_FORCE' ) );
+	}
+
+	public function test_the_snapshot_is_named_while_the_sync_is_off(): void {
+		$this->store_idp_snapshot();
+
+		$this->assertFalse( \WPVIP\SSO\Dashboard\is_enabled(), 'fixture: sync is off' );
+		$this->assertSame( 'VIP Dashboard snapshot', value_source( 'VIP_SAML_IDP_ENTITY_ID' ) );
+	}
+
+	public function test_code_and_the_environment_are_named_ahead_of_the_snapshot(): void {
+		$this->store_idp_snapshot();
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=from-env' );
+
+		$this->assertFalse( supplies( 'VIP_SAML_IDP_ENTITY_ID' ) );
+		$this->assertSame( 'VIP_SAML_IDP_ENTITY_ID', value_source( 'VIP_SAML_IDP_ENTITY_ID' ) );
+	}
+
+	public function test_a_setting_the_snapshot_does_not_supply_has_no_source(): void {
+		$this->store_idp_snapshot();
+
+		$this->assertFalse( supplies( 'VIP_SAML_ROLE_MAP' ) );
+		$this->assertNull( value_source( 'VIP_SAML_ROLE_MAP' ) );
+		$this->assertNull( value_source( 'VIP_SAML_IDP_CERT_NEW' ), 'declared, but this snapshot has no value' );
+	}
+
+	public function test_nothing_is_named_without_a_snapshot_or_while_the_kill_switch_is_on(): void {
+		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10, 2 );
+
+		$this->assertNull( value_source( 'VIP_SAML_IDP_CERT' ), 'no snapshot' );
+
+		$this->store_idp_snapshot();
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+
+		$this->assertNull( value_source( 'VIP_SAML_IDP_CERT' ), 'kill switch' );
+	}
+
+	public function test_the_snapshot_supplies_the_idp_only_when_it_is_complete_and_the_snapshot_is_the_source(): void {
+		$this->assertFalse( supplies_idp(), 'nothing stored' );
+
+		$this->store_idp_snapshot();
+		$this->assertTrue( supplies_idp() );
+
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=from-env' );
+		$this->assertTrue( supplies_idp(), 'the snapshot still supplies the other two' );
+
+		putenv( 'VIP_SAML_IDP_SSO_URL=from-env' );
+		putenv( 'VIP_SAML_IDP_CERT=from-env' );
+		$this->assertFalse( supplies_idp(), 'code or the environment supplies all three' );
+
+		foreach ( [ 'ENTITY_ID', 'SSO_URL', 'CERT' ] as $key ) {
+			putenv( 'VIP_SAML_IDP_' . $key );
+		}
+
+		store_snapshot( [ 'idp' => [ 'idp_entity_id' => 'x', 'idp_sso_url' => 'https://idp.example.com/sso' ] ] );
+		$this->assertFalse( supplies_idp(), 'no certificate, so pasted metadata is still what is used' );
 	}
 
 	public function test_force_is_sourced_only_when_the_organization_enforces_sso(): void {

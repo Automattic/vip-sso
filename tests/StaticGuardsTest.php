@@ -120,6 +120,60 @@ class StaticGuardsTest extends TestCase {
 	}
 
 	/**
+	 * Code (comments dropped) of a file's first $lines lines, so a guard named
+	 * only in the docblock does not count.
+	 */
+	private function code_in_first_lines( string $file, int $lines ): string {
+		$code = '';
+		$line = 1;
+		foreach ( token_get_all( (string) file_get_contents( $file ) ) as $token ) {
+			$text = is_array( $token ) ? $token[1] : $token;
+			if ( $line > $lines ) {
+				break;
+			}
+			$line += substr_count( $text, "\n" );
+			if ( is_array( $token ) && in_array( $token[0], [ T_COMMENT, T_DOC_COMMENT ], true ) ) {
+				continue;
+			}
+			$code .= $text;
+		}
+		return $code;
+	}
+
+	/**
+	 * I-12: a test fixture is inert unless it runs in its own stack. The e2e
+	 * mu-plugin fixtures (which set auth cookies, write files, flip security
+	 * switches) return early unless VIP_SSO_E2E is true, which tests/e2e/run.sh
+	 * defines; the load-harness seed scripts do the same on VIP_SSO_LOAD, which
+	 * tests/load/stack/wp/wp-config.php defines (the standalone Dashboard mock
+	 * reads it from its container environment). A new fixture without the
+	 * guard fails here, by name.
+	 */
+	public function test_test_fixtures_are_guarded_to_their_own_stack(): void {
+		$root     = dirname( __DIR__ );
+		$fixtures = array_merge(
+			glob( $root . '/tests/e2e/fixtures/client-mu-*.php' ),
+			glob( $root . '/tests/load/seed/*.php' )
+		);
+
+		$this->assertGreaterThanOrEqual( 6, count( $fixtures ), 'the fixture directories moved; update this test so the guard check still finds them' );
+
+		$unguarded = [];
+
+		foreach ( $fixtures as $file ) {
+			if ( ! preg_match( '/if\s*\(.*?\b(?:VIP_SSO_E2E|VIP_SSO_LOAD)\b.*?\)\s*\{\s*(?:return|exit|die)\b/s', $this->code_in_first_lines( $file, 40 ) ) ) {
+				$unguarded[] = str_replace( $root . '/', '', $file );
+			}
+		}
+
+		$this->assertSame(
+			[],
+			$unguarded,
+			'these fixtures act on any request: return early unless VIP_SSO_E2E (e2e fixtures) or VIP_SSO_LOAD (load seed scripts) is true, within the first 40 lines (I-12)'
+		);
+	}
+
+	/**
 	 * The wordpress.org slug `vip-sso` is unclaimed. Without this header, anyone
 	 * who publishes a plugin under it there would be offered to every install as
 	 * an "update" that replaces this auth layer (the MiniOrange lesson: the slug

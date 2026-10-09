@@ -32,7 +32,14 @@ use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
 use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
 use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
 use function WPVIP\SSO\Dashboard\status as dashboard_status;
+use function WPVIP\SSO\Dashboard\supplies as snapshot_supplies;
+use function WPVIP\SSO\Identity\admin_level_accounts;
+use function WPVIP\SSO\Identity\binding_mode;
+use function WPVIP\SSO\Identity\binding_overview;
+use function WPVIP\SSO\Identity\is_transient_format;
+use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
+use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
 use function WPVIP\SSO\Users\fallback_role;
@@ -46,6 +53,10 @@ use function WPVIP\SSO\env_var_name;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
 
+use const WPVIP\SSO\Identity\LIST_CAP;
+use const WPVIP\SSO\Identity\MAX_EXAMINED;
+use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
+use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\VERSION;
 
 /** Days before a certificate's expiry at which it starts to warn. */
@@ -64,14 +75,16 @@ const CHECK_IDS = [
 	'crypto_posture',
 	'role_map',
 	'force_sso',
+	'jetpack_sso',
 	'vip_support',
 	'two_factor',
 	'dashboard_sync',
 	'name_id_index',
+	'identity_binding',
 ];
 
 /** Checks that need a built config; skipped when there is none. */
-const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index' ];
+const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding' ];
 
 /**
  * The failure message for a check that threw something other than an
@@ -150,10 +163,12 @@ function run( array $args = [] ) {
 	$checks[] = guarded( 'crypto_posture', fn() => check_crypto_posture( $built['settings'], $config ) );
 	$checks[] = guarded( 'role_map', fn() => check_role_map() );
 	$checks[] = guarded( 'force_sso', fn() => check_force_sso() );
+	$checks[] = guarded( 'jetpack_sso', fn() => check_jetpack_sso() );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
 	$checks[] = guarded( 'dashboard_sync', fn() => check_dashboard_sync() );
 	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
+	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
 
 	return report( $checks );
 }
@@ -755,8 +770,9 @@ function missing_idp_settings() {
 
 /**
  * config_sources: where each pinned setting comes from (names only, never
- * values), a VIP_SSO_CONFIG that config_value() silently ignores, and legacy
- * VIP_SAML_* server environment variables on a VIP environment.
+ * values), a VIP_SSO_CONFIG that config_value() silently ignores, legacy
+ * VIP_SAML_* server environment variables on a VIP environment, and a stored
+ * VIP Dashboard snapshot that still supplies settings while the sync is off.
  *
  * @return array
  */
@@ -770,10 +786,16 @@ function check_config_sources() {
 		$fails[] = 'VIP_SSO_CONFIG is defined but is not an array; every setting in it is ignored.';
 	}
 
+	$snapshot = [];
+
 	foreach ( array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( config_key_map() ) ) as $name ) {
 		$source = env_source( $name );
 
 		if ( null === $source ) {
+			if ( snapshot_supplies( $name ) ) {
+				$snapshot[] = $name;
+			}
+
 			continue;
 		}
 
@@ -791,10 +813,25 @@ function check_config_sources() {
 		);
 	}
 
+	// A stored snapshot keeps supplying the IdP trust root and the force
+	// setting after the sync is switched off (it is kept on purpose, so an
+	// expired token cannot lock a forced site out), and nothing on the
+	// settings screen says so.
+	if ( $snapshot && ! dashboard_sync_enabled() ) {
+		$warns[] = sprintf(
+			'VIP Dashboard sync is off, but the stored VIP Dashboard snapshot still supplies %s, and it is no longer refreshed. Turn the sync back on, or set these in code or environment variables and then delete the snapshot.',
+			implode( ', ', $snapshot )
+		);
+	}
+
 	$detail = [ 'sources' => $sources ?: new \stdClass() ];
 
 	if ( $legacy ) {
 		$detail['legacy_env'] = $legacy;
+	}
+
+	if ( $snapshot ) {
+		$detail['dashboard_snapshot'] = $snapshot;
 	}
 
 	$pass = $sources
@@ -1762,27 +1799,38 @@ function grants_admin( array $roles ) {
 }
 
 /**
- * force_sso: forced SSO with VIP Support access off locks VIP Support out.
+ * force_sso: forced SSO with VIP Support access off locks VIP Support out,
+ * and upstream's SSO Debug via Cookies option, which VIP SSO ignores, is
+ * flagged while it is on.
  *
  * @return array
  */
 function check_force_sso() {
 	$forced  = (bool) apply_filters( 'wpsimplesaml_force', false );
 	$support = vip_support_enabled();
+	$debug   = sso_debug_enabled();
 	$detail  = [
 		'forced' => $forced,
 		'source' => force_source(),
 	];
 
+	// Upstream's debug-cookie option used to let a cookie lift forced SSO.
+	// VIP SSO ignores it now, so the option does nothing but mislead.
+	$note = $debug ? ' SSO Debug via Cookies is on in the SSO Configuration settings; VIP SSO ignores it, so turn it off.' : '';
+
+	if ( $debug ) {
+		$detail['sso_debug'] = true;
+	}
+
 	if ( ! $forced ) {
-		return check( 'force_sso', 'pass', 'SSO is not forced; the WordPress login form is still available.', $detail );
+		return check( 'force_sso', $debug ? 'warn' : 'pass', 'SSO is not forced; the WordPress login form is still available.' . $note, $detail );
 	}
 
 	if ( ! $support ) {
-		return check( 'force_sso', 'warn', 'SSO is forced and VIP Support access is off, so VIP Support cannot sign in to this site.', $detail );
+		return check( 'force_sso', 'warn', 'SSO is forced and VIP Support access is off, so VIP Support cannot sign in to this site.' . $note, $detail );
 	}
 
-	return check( 'force_sso', 'pass', 'SSO is forced; VIP Support access is on.', $detail );
+	return check( 'force_sso', $debug ? 'warn' : 'pass', 'SSO is forced; VIP Support access is on.' . $note, $detail );
 }
 
 /**
@@ -1804,6 +1852,78 @@ function force_source() {
 	}
 
 	return 'settings screen';
+}
+
+/**
+ * jetpack_sso: Jetpack's "Log in with WordPress.com" signs a user in without
+ * the IdP. VIP SSO refuses it while SSO is forced. Otherwise, when the
+ * module is active and Jetpack matches WordPress.com accounts to local users
+ * by email address, a WordPress.com account with a local user's email
+ * address signs in as that user. Report only: pass or warn.
+ *
+ * @return array
+ */
+function check_jetpack_sso() {
+	$active = jetpack_sso_module_active();
+	$detail = [ 'module_active' => $active ];
+
+	if ( ! $active ) {
+		return check( 'jetpack_sso', 'pass', 'Jetpack Log in with WordPress.com is not active.', $detail );
+	}
+
+	$match   = jetpack_sso_match_by_email();
+	$refused = jetpack_sso_refused();
+
+	$detail['match_by_email'] = $match;
+	$detail['refused']        = $refused;
+
+	if ( $refused ) {
+		return check( 'jetpack_sso', 'pass', 'Jetpack Log in with WordPress.com is active, and VIP SSO refuses it on this site.', $detail );
+	}
+
+	if ( ! $match ) {
+		return check( 'jetpack_sso', 'pass', 'Jetpack Log in with WordPress.com is active, but does not match WordPress.com accounts to users by email address.', $detail );
+	}
+
+	return check(
+		'jetpack_sso',
+		'warn',
+		'Jetpack Log in with WordPress.com is active and matches WordPress.com accounts to users by email address, and SSO is not forced. A WordPress.com account with a user\'s email address can sign in as that user without the identity provider. Turn off email matching (define WPCC_MATCH_BY_EMAIL as false, or return false from the jetpack_sso_match_by_email filter), turn off the module, force SSO, or return true from the vip_sso_refuse_jetpack_sso filter.',
+		$detail
+	);
+}
+
+/**
+ * Whether Jetpack is loaded and its Log in with WordPress.com (sso) module
+ * is active. False, with no error, when Jetpack is absent.
+ *
+ * @return bool
+ */
+function jetpack_sso_module_active() {
+	return class_exists( 'Jetpack', false )
+		&& is_callable( [ 'Jetpack', 'is_module_active' ] )
+		&& (bool) \Jetpack::is_module_active( 'sso' );
+}
+
+/**
+ * Whether Jetpack links a WordPress.com account to the user with the same
+ * email address. Jetpack's own answer when its helper is loaded; otherwise
+ * the same rule: the WPCC_MATCH_BY_EMAIL constant, else the
+ * jetpack_sso_match_by_email option (on by default), then the
+ * jetpack_sso_match_by_email filter.
+ *
+ * @return bool
+ */
+function jetpack_sso_match_by_email() {
+	$helpers = 'Automattic\\Jetpack\\Connection\\SSO\\Helpers';
+
+	if ( class_exists( $helpers ) && is_callable( [ $helpers, 'match_by_email' ] ) ) {
+		return (bool) $helpers::match_by_email();
+	}
+
+	$match = defined( 'WPCC_MATCH_BY_EMAIL' ) ? constant( 'WPCC_MATCH_BY_EMAIL' ) : get_option( 'jetpack_sso_match_by_email', true );
+
+	return (bool) apply_filters( 'jetpack_sso_match_by_email', (bool) $match );
 }
 
 /**
@@ -1963,6 +2083,101 @@ function check_name_id_index( array $config ) {
 	}
 
 	return check( 'name_id_index', 'pass', 'The back-channel logout index is complete.' );
+}
+
+/**
+ * identity_binding: which administrator-level accounts an SSO sign-in can reach.
+ *
+ * In strict mode (the default) an administrator-level account that no operator
+ * has bound to its identity provider NameID cannot sign in with SSO, so this
+ * lists exactly who would be refused and names the command that fixes it. In
+ * first-login mode they would bind to whoever signs in first, which warns.
+ * With the setting off no binding is checked, which warns. A requested
+ * transient NameID cannot be bound at all.
+ *
+ * Read only, and only from `wp vip-sso preflight` and the preflight ability,
+ * never on a sign-in: one capped role query, then user meta in chunks of 500
+ * (Identity\admin_level_accounts(), Identity\binding_overview()). The mode is
+ * read without writing its audit lines.
+ *
+ * @param array $config Built config.
+ * @param int   $cap    Most accounts to examine (Identity\MAX_EXAMINED by
+ *                      default); a parameter so a test can use a small cap.
+ * @return array
+ */
+function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
+	$mode   = binding_mode( false );
+	$detail = [ 'mode' => $mode ];
+
+	if ( MODE_OFF === $mode ) {
+		return check( 'identity_binding', 'warn', 'Identity binding is off (VIP_SAML_IDENTITY_BINDING): a sign-in whose email matches an account signs in to it whatever identity provider principal it came from. Remove the setting to restore the default, strict.', $detail );
+	}
+
+	$warns     = [];
+	$requested = is_array( $config['sp'] ?? null ) ? ( $config['sp']['NameIDFormat'] ?? null ) : null;
+	$requested = null === $requested ? env( 'VIP_SAML_NAMEID_FORMAT' ) : $requested;
+
+	$transient                            = is_transient_format( $requested );
+	$detail['requested_nameid_transient'] = $transient;
+
+	if ( $transient ) {
+		$warns[] = 'The service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO. Use a persistent or emailAddress NameID.';
+	}
+
+	$accounts = admin_level_accounts( $cap );
+	$overview = binding_overview( $accounts['ids'] );
+	$unbound  = [];
+	$pending  = 0;
+	$legacy   = 0;
+
+	foreach ( $overview as $id => $row ) {
+		if ( 'unbound' === $row['status'] ) {
+			$unbound[] = $id;
+		} elseif ( 'pending' === $row['status'] ) {
+			++$pending;
+		} elseif ( 'legacy' === $row['status'] ) {
+			++$legacy;
+		}
+	}
+
+	$detail += [
+		'total_admin_level' => $accounts['total'],
+		'examined'          => count( $accounts['ids'] ),
+		'truncated'         => $accounts['truncated'],
+		'unbound_count'     => count( $unbound ),
+		'unbound_ids'       => array_slice( $unbound, 0, LIST_CAP ),
+		'pending_count'     => $pending,
+		'legacy_count'      => $legacy,
+	];
+
+	if ( $unbound ) {
+		$shown = array_slice( $unbound, 0, 10 );
+		$list  = implode( ', ', $shown ) . ( count( $unbound ) > count( $shown ) ? sprintf( ' and %d more (wp vip-sso bindings lists them)', count( $unbound ) - count( $shown ) ) : '' );
+
+		if ( MODE_FIRST_LOGIN === $mode ) {
+			$warns[] = sprintf( 'Identity binding is first-login and %d administrator-level account(s) are not bound: whoever signs in to one first becomes bound to it. Bind them first with wp vip-sso bind <user> --next-sign-in. IDs: %s.', count( $unbound ), $list );
+		} else {
+			$warns[] = sprintf( '%d administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. IDs: %s.', count( $unbound ), $list );
+		}
+	}
+
+	if ( $accounts['truncated'] ) {
+		$warns[] = sprintf( 'Only %d of %d administrator-level accounts were examined; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ), $accounts['total'] );
+	}
+
+	if ( 0 === $accounts['total'] ) {
+		return resolve( 'identity_binding', [], $warns, 'There are no administrator-level accounts to bind.', $detail );
+	}
+
+	return resolve(
+		'identity_binding',
+		[],
+		$warns,
+		$pending
+			? sprintf( 'Every administrator-level account is bound or approved for its next sign-in (%d checked).', count( $accounts['ids'] ) )
+			: sprintf( 'Every administrator-level account is bound (%d checked).', count( $accounts['ids'] ) ),
+		$detail
+	);
 }
 
 /**

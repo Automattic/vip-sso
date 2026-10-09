@@ -79,6 +79,21 @@ The site could not create a WordPress account for a first-time user. Contact the
 
 *Example screenshot of the WordPress message shown when a first-time user's username is already taken by another account.*
 
+### This sign-in could not be matched to an account.
+
+The site refused the sign-in because it does not belong to the WordPress account that its email address points to. The message is the same for every cause, on purpose, so that nobody learns whether an account exists or has administrator access from it. The site sends HTTP 400 and changes nothing: no role, no session, and no binding. On a site with assertion encryption on, the user sees the standard "The sign-in response could not be accepted." message instead. Only the audit log has the reason.
+
+Tell the user to contact the site administrator, who can look up the reason in the audit log: an `identity_refused` line whose `user_id` is the account the sign-in matched. It never holds an email address or a NameID. The `reason` field tells which of these applies:
+
+- **`unbound_privileged`:** The account has administrator access and has not been bound to an identity yet. This is expected right after SSO is switched on for an existing administrator. The site administrator runs `wp vip-sso bind <user> --next-sign-in`, and the user signs in again at once. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso).
+- **`identity_mismatch`:** The account is bound to a different identity than the one that signed in. Either another person signed in with the same email address, or the identity provider now sends a different identity for the same person, for example after a change of NameID format or a new application. The site administrator decides which, and rebinds the account with `wp vip-sso bind <user> --replace --next-sign-in` when the person is the owner. Read more in [Change the identity provider](configure-identity-provider.md#change-the-identity-provider).
+- **`identity_unbindable`:** The sign-in carried no NameID, or an account with administrator access signed in with a transient NameID, which changes at every sign-in. The identity provider administrator needs to send a persistent or email address NameID.
+- **`email_mismatch`:** The identity provider sent an email address that the database matched to an existing WordPress account, but the two addresses are not the same address once case and surrounding spaces are ignored. For example, the identity provider sends an address with an accented letter, or a character the database treats as equal to a plain one, and the account has the plain address. Neither address is logged. Compare the email address in the identity provider with the email address of that account in **Users**:
+  - If they differ only by an accent or similar character, correct the address in the identity provider, or in the account, so that both are the same. If the identity provider's address was not meant to differ, find out how it changed: read the requirements in [Requirements for the email address](configure-identity-provider.md#requirements-for-the-email-address).
+  - If the address is the same but contains non-ASCII characters (an internationalized address), the site has to opt in with the `vip_sso_allow_non_ascii_email` filter described there.
+
+A difference in capital letters, or spaces before or after the address, does not cause an `email_mismatch`. Read more about every reason in [Identity refusal reasons](audit-log.md#identity-refusal-reasons).
+
 ### example.com is not a whitelisted cross-network SSO site.
 
 The message template is `%s is not a whitelisted cross-network SSO site.`, where `%s` is the address of the site the user started from. The user started a sign-in on a site in a multisite network, and the network's SSO settings do not allow sign-in responses to be forwarded to that address. Contact the site administrator.

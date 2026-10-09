@@ -10,8 +10,13 @@
  * misread as cross-site, and /sso/verify dies with "not a whitelisted
  * cross-network SSO site". Real VIP hostnames never carry a port. Retries a
  * bare-host lookup with the port appended; the retry carries a port, so the
- * filter passes it straight through (no recursion).
+ * filter passes it straight through (no recursion). Test fixture only -
+ * never deployed; acts only on the e2e stack (VIP_SSO_E2E, set by run.sh).
  */
+
+if ( ! defined( 'VIP_SSO_E2E' ) || true !== VIP_SSO_E2E ) {
+	return;
+}
 
 add_filter( 'pre_get_site_by_path', function ( $site, $domain, $path, $segments ) {
 	if ( false !== strpos( $domain, ':' ) ) {

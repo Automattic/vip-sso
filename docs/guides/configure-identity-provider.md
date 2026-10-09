@@ -12,11 +12,15 @@ Configuring the **identity provider (IdP)** connects a site that uses VIP SSO to
 
 - Each environment has its own settings. Configuring SSO on the develop environment does not configure it on the production environment.
 - The identity provider must sign the assertion. The site rejects a response in which only the response, or nothing, is signed. Read more in [Signature policy options](certificates.md#signature-policy-options).
+- An account is tied to the NameID of its first accepted sign-in, and a later sign-in with a different NameID is refused. In the default `strict` mode, an existing administrator-level account cannot sign in with SSO until an operator binds it. A transient NameID cannot be bound. Read more in [Bind accounts to the identity provider](#bind-accounts-to-the-identity-provider).
 - The site supports the HTTP-POST binding for sign-in responses and the HTTP-Redirect binding for sign-in requests and single logout. Single logout requests from the identity provider can also use the SOAP binding.
+- A single logout request from the identity provider ends the sessions of the account whose NameID matches the request's NameID value and `Format` exactly, over both the SOAP and the HTTP-Redirect binding and for any NameID format, persistent and unspecified included. The same value under a different format is another identity and ends no session. A request whose NameID has no `Format` attribute is matched against the email address format, `VIP_SAML_NAMEID_FORMAT`, no format, and the unspecified format, so for a persistent NameID the identity provider must put the persistent `Format` on the logout request, or `VIP_SAML_NAMEID_FORMAT` must be set to it. A request that names an identity the site does not know ends no session and gets the same reply as any other request.
 - A single logout request sent over the SOAP binding must be signed on the `LogoutRequest` element itself, with one signature that is a direct child of that element and references its `ID`. A signature on the SOAP envelope, or only on an embedded assertion, is refused. Keycloak, for example, signs SOAP single logout requests this way.
 - A single logout request sent over the SOAP binding must carry a plain NameID. A SOAP request with an encrypted NameID, or any other encrypted content, is refused. To encrypt the NameID in single logout requests, use the HTTP-Redirect binding, which accepts encrypted NameIDs when the site has an [SP certificate and key](certificates.md#add-an-sp-certificate-and-key).
 - Every refused SOAP single logout request gets the same SOAP fault. The reason is written to the [audit log](audit-log.md#back-channel-sign-out-refusals).
 - Each back-channel (SOAP) single logout request `ID` is accepted once. A second request with the same `ID`, including an identity provider's retry of a request the site already accepted, gets the SOAP fault. A request without a `NotOnOrAfter` time is remembered for one day, and is refused once its `IssueInstant` is older than that (23 hours 56 minutes, which leaves room for clock drift) or more than three minutes in the future. Keep the identity provider's clock in sync, and send the request when it is issued.
+- The same holds for an HTTP-Redirect single logout request: its `ID` is accepted once, the signed URL cannot be used again, and a request without a `NotOnOrAfter` time is subject to the same `IssueInstant` limits. Refused requests are written to the [audit log](audit-log.md#front-channel-sign-out-refusals).
+- A single logout response from the identity provider must answer a single logout request the site sent, and the response must carry `InResponseTo`. The site remembers each request it sends for one hour and accepts one response to it. A response without `InResponseTo`, one that answers a request the site did not send, and a second delivery of the same response are refused with HTTP 400 instead of landing on the home page. The user's WordPress session has already ended at that point. An identity provider that leaves `InResponseTo` out of its logout responses, or that keeps the user longer than an hour before it responds, shows the user that refusal after every sign-out.
 
 ## Access
 
@@ -51,7 +55,7 @@ The site is the service provider (SP). Give the identity provider administrator 
 | SP entity ID | `https://example.com/` |
 | Assertion consumer service (ACS) URL | `https://example.com/sso/verify` |
 | Single logout service URL | `https://example.com/sso/sls` |
-| NameID format | Email address (`urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`) |
+| NameID format | Email address (`urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`) by default. A persistent NameID is recommended for administrators: read [Choose the NameID](#choose-the-nameid). |
 
 Most identity providers can read every value from the SP metadata URL. The SP metadata URL returns XML only after the identity provider's metadata is added to the site in the next section. Until then, give the values by hand.
 
@@ -69,6 +73,120 @@ Ask the identity provider administrator to send these attributes in each sign-in
 If the identity provider uses different attribute names, set them in the **Profile attributes** and **Group attribute** fields of the **VIP SSO** section.
 
 Ask the identity provider administrator for the identity provider's **metadata XML**. It is a public XML document that contains the identity provider's entity ID, sign-in URL, and signing certificate. It contains no secrets.
+
+## Requirements for the email address
+
+An existing WordPress account is found by the email address in the sign-in response. VIP SSO then checks that the sign-in comes from the identity provider identity (the NameID) the account is [bound to](#bind-accounts-to-the-identity-provider), so the address alone no longer decides who signs in to an account. That check cannot tell two people apart when the NameID is their email address and both present the same address, and an account's first sign-in binds it to whoever makes it, so the address still has to be right. Whoever the identity provider says has an address can sign in to the account that has that address, unless the account is bound to someone else. The identity provider administrator must make sure that the email address in the sign-in response is:
+
+- **Unique to one person.** No two identity provider users can have the same address.
+- **Controlled by the organization.** The address is on a domain the organization owns, and the organization decides who holds it.
+- **Not editable by the user.** Turn off self-service editing of the email address, and do not take the address from a profile field that users can change or from self-registration.
+- **Verified.** The identity provider has confirmed that the user can receive mail at the address.
+
+Users who sign in to the identity provider through another provider (a social or OpenID Connect login brokered by Okta Identity Providers, Microsoft Entra External Identities, or Keycloak identity brokering) need extra care. Require the other provider to assert a verified email address (`email_verified` set to true) before the identity provider passes the address on, and do not turn on automatic linking of a brokered identity to an existing identity provider user by email address alone. Otherwise a user who registers with an outside provider using an administrator's address can arrive at the site as that administrator.
+
+VIP SSO adds one check of its own. A sign-in is refused, with HTTP 400 and an `identity_refused` audit line, unless the address in the sign-in response is the matched account's address after lowercasing and trimming whitespace. The database treats some different addresses as equal, such as `admin@example.com` and an address with an accented letter in it, and without this check the second would sign in to the first one's account. Differences in capital letters are not refused: `Admin@Example.com` and `admin@example.com` are the same address. This check does not stop two different identity provider users whose addresses differ only in capital letters, so the requirements above still apply.
+
+Addresses with a non-ASCII character (internationalized addresses) are refused for an existing account unless the site opts in. To accept them, return `true` from the `vip_sso_allow_non_ascii_email` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/). The address still has to equal the account's address after lowercasing and trimming.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+add_filter( 'vip_sso_allow_non_ascii_email', '__return_true' );
+```
+
+Parameters:
+
+- `$allow` (bool): `false` by default. Only a return value of `true` turns it on.
+
+## Choose the NameID
+
+The **NameID** is the identity provider's name for the person who signed in. VIP SSO ties each WordPress account to the NameID of its first accepted sign-in, so the NameID format decides how well that tie holds. The site requests the format in `VIP_SAML_NAMEID_FORMAT`, which defaults to the email address format. Set the same format in the identity provider's SAML application.
+
+| Format | Value | Binding |
+|---|---|---|
+| Persistent (`urn:oasis:names:tc:SAML:2.0:nameid-format:persistent`) | An opaque identifier the identity provider keeps the same for one person and one application, and does not reuse. | **Recommended for administrators.** A new hire who gets a leaver's mailbox has a different NameID, so the binding refuses them. |
+| Email address (`urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`) | The person's email address. | Works, and is the default. The NameID is the address, so a new person who holds the same address presents the same NameID and signs in to the old person's account. What the binding still catches is a NameID that differs in capital letters, an identity brokered with a differently normalized address, and a change of format. |
+| Unspecified (`urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified`) | Whatever the identity provider decides, often the login name or the email address. | Works when the value is stable and unique to one person. |
+| Transient (`urn:oasis:names:tc:SAML:2.0:nameid-format:transient`) | A new identifier at every sign-in. | **Cannot be bound.** An administrator-level account that signs in with a transient NameID is refused. Any other account signs in without a binding, and nothing is recorded. |
+
+For administrators, ask the identity provider administrator to send a persistent NameID, and set `VIP_SAML_NAMEID_FORMAT` to `urn:oasis:names:tc:SAML:2.0:nameid-format:persistent`. Most identity providers have a **Persistent** option for the NameID in the SAML application. A persistent NameID is not an email address, so the identity provider must also send the email address as an attribute (`email` by default); VIP SSO reads the address from the NameID only when the format is the email address format.
+
+The comparison is exact: the format and the value, byte for byte, with no change of capital letters or spaces. Switching an existing site from email address NameIDs to persistent ones changes the NameID of every bound account, so follow [Change the identity provider](#change-the-identity-provider) before the switch.
+
+Unless the mode is `off`, VIP SSO also does not record a transient NameID in the logout index, so a sign-out started by the identity provider cannot find an account that signed in with one. That affects only an identity provider that sends transient NameIDs.
+
+## Bind accounts to the identity provider
+
+VIP SSO finds an existing WordPress account by the email address in the sign-in response, and decides who may use it by the NameID. The first NameID accepted for an account is stored as a hash of its format and value, and from then on a sign-in for that account with any other NameID is refused. The email address locates the account. The NameID proves who is using it.
+
+An administrator-level account that already exists when SSO is switched on is the dangerous case: if the first sign-in bound it, whoever the identity provider said had its email address first would become that administrator. So in the default `strict` mode an administrator-level account is **not** bound by a sign-in. An operator binds it first, from WP-CLI, which does not depend on signing in to WordPress.
+
+### Modes
+
+Set the mode with `VIP_SAML_IDENTITY_BINDING`, or `WPVIP_SSO_IDENTITY_BINDING` as a VIP Dashboard environment variable. There is no settings screen field, on purpose: a setting that weakens the check should not be one click away for anyone with the Administrator role. Read more in the [configuration reference](configuration-reference.md#sign-in-behavior).
+
+| Mode | Behavior |
+|---|---|
+| `strict` (default) | An account binds to the NameID of its first sign-in, except an administrator-level account, which is refused until an operator binds it. |
+| `first-login` | Every account binds at its first sign-in, administrators included. Use it only while binding the administrators, or where the identity provider is the only way to reach the site. A transient NameID is still refused for an administrator-level account. |
+| `off` | No binding is checked, as in VIP SSO 0.6.0 and earlier. The email address check still applies. `wp vip-sso preflight` warns. |
+
+An unrecognized value applies `strict` and writes a `config_value_ignored` audit line. While the mode is `first-login` or `off`, VIP SSO writes an `identity_binding_relaxed` audit line for every request that runs a sign-in, so the weaker setting leaves evidence.
+
+### Which accounts are administrator-level
+
+An account is administrator-level when it holds any capability that `wp vip-sso preflight` treats as administrator access in its `role_map` check: `manage_options`, `edit_users`, `promote_users`, a network management capability, or a capability that runs or changes code (`activate_plugins`, `install_plugins`, `upload_plugins`, `edit_plugins`, `install_themes`, or `edit_themes`). That includes a custom role or a capability granted to a single user. On a multisite network it also includes Super Admin, and an account that is an administrator on any other network site, because its capabilities are evaluated on the site that completes the sign-in. A site can add more accounts with the `vip_sso_identity_is_privileged` filter, which can only widen the test. `wp vip-sso preflight` and `wp vip-sso bindings` list the accounts that hold such a role on the site they run on, and Super Admins on a network. An account that is administrator-level only through a capability granted to that user directly, or through the filter, is not listed, though a sign-in still refuses it until an operator binds it.
+
+### When an account is bound
+
+| Account | Bound |
+|---|---|
+| Created by an SSO sign-in | At creation, so its second sign-in works, including an administrator that role mapping makes. A new account that role mapping makes an administrator and that signs in with a transient NameID is refused after it is created and has no session. |
+| Already existing, not administrator-level | At its first SSO sign-in. |
+| Already existing, administrator-level | By an operator: [`wp vip-sso bind <user> --next-sign-in`](wp-cli.md#wp-vip-sso-bind) approves the account's next sign-in to bind whatever NameID arrives, or `bind <user> --name-id=<value>` binds an exact NameID. |
+| Signed in with VIP SSO 0.6.0 or earlier | Already. The stored identity counts as the binding, so nobody is locked out by the update. It is listed as `legacy`. Those versions replaced the stored identity at every sign-in, so a `legacy` binding may belong to the last person who signed in. On a site that suspects a look-alike sign-in, review it with `wp vip-sso bindings --status=legacy`. |
+
+`--next-sign-in` is the practical choice when the operator does not know the NameID: run the command, and have the person sign in right away. The approval lasts 15 minutes by default, ends when it is used, and can be used by anyone whose sign-in response matches the account, so keep the window short. `--name-id` never opens such a window, because the operator supplies the identity, but the value must match the identity provider's exactly, capital letters included.
+
+### What you see when a sign-in is refused
+
+The person sees one message for every refusal, "This sign-in could not be matched to an account." with HTTP 400, so a stranger who asserts an administrator's email address learns nothing about whether the account exists, is bound, or has administrator access. The reason is in the [audit log](audit-log.md#identity-refusal-reasons) as an `identity_refused` line with the account's user ID. The operator looks up the reason and fixes it with `bind` or `unbind`. Read more in [Troubleshoot SSO sign-in](troubleshoot-sign-in.md#this-sign-in-could-not-be-matched-to-an-account).
+
+A refusal changes nothing: no role is applied, no binding is written, and no session starts.
+
+### Recover access
+
+- WP-CLI works with SSO forced and with nobody able to sign in: `vip @example-app.production -- wp vip-sso bind <user> --next-sign-in`, then the person signs in.
+- To let administrators bind themselves for a short time, set `WPVIP_SSO_IDENTITY_BINDING` to `first-login` in the VIP Dashboard, and remove it once they are bound. To stop the check altogether, set it to `off`. Neither needs a deployment when you choose to make the change available immediately, and both leave `identity_binding_relaxed` lines.
+- The [kill switch](kill-switch.md) turns off all SSO and restores the WordPress login form.
+
+### What binding does not protect
+
+- **A non-administrator account binds to whoever signs in first.** A look-alike identity that signs in before the real owner takes the account, and the owner is then refused until an operator runs `unbind`. The default accepts that trade-off so that ordinary users need no setup.
+- **A reassigned mailbox passes with email address NameIDs**, as described in [Choose the NameID](#choose-the-nameid).
+- **An identity provider that maps a group to an administrator role creates that administrator.** Binding protects existing accounts. Who may be an administrator is the identity provider's decision, so protect the groups that map to administrator roles.
+- **A compromised identity provider** signs whatever it likes.
+- The stored value is an unsalted SHA-256 hash of the format and the value, so someone who can read the database can confirm a guess of a NameID. Treat database access accordingly.
+
+### Multisite
+
+The binding is stored once for the whole network, with the account. VIP SSO checks it once, on the network site that completes the sign-in, so a sign-in started on a subsite and forwarded from the main site is checked on the subsite. With `VIP_SAML_NETWORK_MODE` set to `false` and a different identity provider for each site, an account that signs in through two identity providers with different NameIDs is refused on the second one. Use `bind --replace` when the account moves, or `off`. Run `wp vip-sso preflight` on each site: it lists Super Admins and the administrator-level accounts of the site it runs on.
+
+## Change the identity provider
+
+A new identity provider, a new SAML application, and a change of NameID format can all change the NameID of every person. A bound account then refuses the new NameID, as designed. Plan the change so the administrators are rebound first:
+
+1. **If the new NameIDs are the same bytes as the old ones**, for example email address NameIDs with the same addresses in the same capitals, nothing changes and nobody is refused.
+2. **Before the cutover, rebind each administrator** to the NameID the new identity provider will send: `wp vip-sso bind <user> --replace --name-id=<new value> --format=<new format>`. The command rebinds at once, so do it just before the switch.
+3. **Or, on the day of the cutover, approve each administrator's first sign-in:** `wp vip-sso bind <user> --replace --next-sign-in`, then the person signs in through the new identity provider. This needs no knowledge of the new NameIDs.
+4. **For everyone else, unbind.** List the accounts that have a binding, then `wp vip-sso unbind <ids> --yes`. Each person binds again at their first sign-in through the new identity provider. Do the administrators first, so they can sign in while the rest are rebinding. A user who signs in to an unbound non-administrator account becomes bound to whoever signs in first, so unbind just before the switch.
+5. Run `wp vip-sso preflight` and `wp vip-sso bindings`, and test an administrator sign-in.
+
+`unbind` and `bind --replace` remove the old logout index entry together with the old binding, so a sign-out started by the identity provider finds the account by its new NameID.
 
 ## Add the identity provider metadata
 
@@ -98,6 +216,8 @@ The identity provider returns the browser to the site, signed in. A WordPress ac
 ![The WordPress login screen with the SSO Login button above the login form marked as step 3.](images/configure-identity-provider-2-test-sign-in.png)
 
 *Example screenshot of the SSO Login button used to test the first sign-in.*
+
+An existing administrator-level account is not bound by this sign-in. If the account already exists locally, the sign-in is refused with "This sign-in could not be matched to an account." until an operator runs [`wp vip-sso bind <user> --next-sign-in`](wp-cli.md#wp-vip-sso-bind). Test with a new account, or bind the administrator first, as described in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso).
 
 If the sign-in fails, read [Troubleshoot VIP SSO](troubleshooting.md).
 

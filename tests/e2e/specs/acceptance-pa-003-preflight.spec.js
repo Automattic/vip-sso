@@ -25,7 +25,7 @@ const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
 
 const IDS = [
 	'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair',
-	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'vip_support', 'two_factor', 'dashboard_sync', 'name_id_index',
+	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'vip_support', 'two_factor', 'dashboard_sync', 'name_id_index', 'identity_binding',
 ];
 const CONFIG_DEPENDENT = [ 'config', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair', 'signature_policy' ];
 
@@ -61,6 +61,20 @@ const check = ( report, id ) => {
  * calls, and outbound HTTP attempts. Reported on stderr as one JSON line.
  * PHP is double-quote only so it survives the shell's single quotes.
  */
+/*
+ * PA-vip-sso-026 (plan 3.2 j): the identity_binding check lists
+ * administrator-level accounts with one capped role query (users joined to
+ * usermeta on the capabilities key) and loads their meta in chunks of 500
+ * (usermeta by user_id). Those are the only user-table queries preflight may
+ * make, they never touch the site tables, and their number does not grow with
+ * the number of users (the multisite scale test below proves it at +500
+ * users). BINDING_QUERIES is a ceiling for them, not a measurement: tighten
+ * it to the measured count after the first full run.
+ */
+const BINDING_QUERIES = 4;
+const BINDING_QUERY = /(capabilities'|\buser_id IN\b)/;
+const otherUserTableQueries = ( m ) => m.user_or_site_table_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) );
+
 const METRICS_EXEC = [
 	'define("SAVEQUERIES", true);',
 	'WP_CLI::add_hook("before_invoke:vip-sso preflight", function () {',
@@ -194,14 +208,15 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		expect( snapshot() ).toEqual( before );
 	} );
 
-	test( 'NFR: under 2 s, at most 20 queries, no user/usermeta/site table query, no outbound HTTP', () => {
+	test( 'NFR: under 2 s, at most 20 queries plus the identity_binding check, no user/usermeta/site table query beyond it, no outbound HTTP', () => {
 		const r = wpSplit( 'cli', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
 		expect( r.code, r.stderr ).toBe( 0 );
 		const m = metrics( r );
 
 		expect( m.seconds ).toBeLessThan( 2 );
-		expect( m.queries ).toBeLessThanOrEqual( 20 );
-		expect( m.user_or_site_table_queries ).toEqual( [] );
+		expect( m.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES );
+		expect( otherUserTableQueries( m ), 'user/usermeta/site table queries other than the identity_binding check' ).toEqual( [] );
+		expect( m.user_or_site_table_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );
 		expect( m.http, 'no IdP metadata fetch, no VIP API call' ).toEqual( [] );
 		expect( m.switch ).toBe( 0 );
 	} );
@@ -275,8 +290,9 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		expect( m.home, 'ran on the main site' ).toBe( m.main );
 		expect( m.off, 'no switch_to_blog to a site other than the main site' ).toBe( 0 );
 		expect( m.switch ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.switch );
-		expect( m.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries );
-		expect( m.user_or_site_table_queries ).toEqual( [] );
+		expect( m.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries + BINDING_QUERIES );
+		expect( otherUserTableQueries( m ), 'user/usermeta/blogs queries other than the identity_binding check' ).toEqual( [] );
+		expect( m.user_or_site_table_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );
 		expect( m.http ).toEqual( [] );
 		expect( m.seconds ).toBeLessThan( 2 );
 	} );
@@ -308,10 +324,11 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 				expect( m.off, `${ k }: switch to a site other than the main site` ).toBe( 0 );
 				expect( m.switch, `${ k }: switch_blog events constant` ).toBe( base.switch );
 				expect( m.queries, `${ k }: queries constant` ).toBe( base.queries );
-				expect( m.user_or_site_table_queries, `${ k }: no users/usermeta/blogs query` ).toEqual( [] );
+				expect( otherUserTableQueries( m ), `${ k }: no users/usermeta/blogs query beyond the identity_binding check` ).toEqual( [] );
+				expect( m.user_or_site_table_queries.length, `${ k }: identity_binding user queries constant` ).toBe( base.user_or_site_table_queries.length );
 			}
 			expect( base.switch ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.switch );
-			expect( base.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries );
+			expect( base.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries + BINDING_QUERIES );
 		} finally {
 			for ( const id of ids( 'site list --field=blog_id' ) ) {
 				if ( ! sitesBefore.includes( id ) ) {

@@ -16,9 +16,15 @@
  * through and nothing else:
  *
  * - the request must arrive through the Automattic proxy (set by VIP's edge,
- *   not by anything a client sends), or the IdP redirect happens as normal;
+ *   not by anything a client sends), or the IdP redirect happens as normal.
+ *   Being proxied does not by itself lift forced SSO: with the setting off,
+ *   or for any account that is not VIP Support, a proxied request is sent
+ *   to the IdP like any other (Security\force_sso() does not trust
+ *   upstream's proxied exemption);
  * - the account that then authenticates with a password must be an active,
- *   verified VIP Support user, or the login is refused;
+ *   verified VIP Support user, or the login is refused, with one error for
+ *   every refused attempt whatever the password and whether or not the
+ *   account exists;
  * - application passwords and XML-RPC stay closed (block_alt_auth_when_forced()
  *   is untouched), and the kill switch and force semantics are unchanged.
  *
@@ -98,33 +104,69 @@ function allow_vip_support_login() {
 	}
 
 	remove_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
-	add_filter( 'authenticate', __NAMESPACE__ . '\\only_vip_support', 100 );
+	add_filter( 'authenticate', __NAMESPACE__ . '\\only_vip_support', 100, 3 );
 }
 
 /**
  * `authenticate` filter at priority 100, after core's password check (20)
  * and spam check (99). Only added by allow_vip_support_login().
  *
- * @param \WP_User|\WP_Error|null $user Result so far.
+ * A verified VIP Support account passes, and keeps core's own error when
+ * its password is wrong. Every other password attempt gets the same error
+ * (refuse_password_login()), whatever the password and whether or not the
+ * account exists: the check runs after core's, so answering "wrong password"
+ * for one and "support only" for another would tell anyone with proxy
+ * access which passwords are right. Blank fields keep core's messages,
+ * which do not depend on the account.
+ *
+ * @param \WP_User|\WP_Error|null $user     Result so far.
+ * @param string|null             $username Submitted username or email.
+ * @param string|null             $password Submitted password.
  * @return \WP_User|\WP_Error|null
  */
-function only_vip_support( $user ) {
-	if ( ! ( $user instanceof \WP_User ) ) {
+function only_vip_support( $user, $username = '', $password = '' ) {
+	if ( $user instanceof \WP_User ) {
+		if ( is_vip_support_user( $user->ID ) ) {
+			log_event( 'vip_support_login', [
+				'user_id'    => (int) $user->ID,
+				'user_login' => $user->user_login,
+			] );
+
+			return $user;
+		}
+
+		return refuse_password_login( $user );
+	}
+
+	if ( ! is_wp_error( $user ) || ! is_string( $username ) || '' === $username || ! is_string( $password ) || '' === $password ) {
 		return $user;
 	}
 
-	if ( is_vip_support_user( $user->ID ) ) {
-		log_event( 'vip_support_login', [
-			'user_id'    => (int) $user->ID,
-			'user_login' => $user->user_login,
-		] );
+	$account = get_user_by( 'login', $username );
 
+	if ( ! $account && false !== strpos( $username, '@' ) ) {
+		$account = get_user_by( 'email', $username );
+	}
+
+	if ( $account instanceof \WP_User && is_vip_support_user( $account->ID ) ) {
 		return $user;
 	}
 
+	return refuse_password_login( $account instanceof \WP_User ? $account : null );
+}
+
+/**
+ * Log and answer a refused password sign-in. The audit line carries the
+ * account when one is known (as the database holds it, never what was
+ * typed) and zeros otherwise; the error is the same object shape either way.
+ *
+ * @param \WP_User|null $account Account the attempt resolved to, if any.
+ * @return \WP_Error
+ */
+function refuse_password_login( $account ) {
 	log_event( 'vip_support_login_refused', [
-		'user_id'    => (int) $user->ID,
-		'user_login' => $user->user_login,
+		'user_id'    => $account ? (int) $account->ID : 0,
+		'user_login' => $account ? $account->user_login : '',
 	] );
 
 	return new \WP_Error(

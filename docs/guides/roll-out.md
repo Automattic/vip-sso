@@ -10,7 +10,8 @@ This runbook takes a site from installing **VIP SSO** to requiring single sign-o
 ## Limitations
 
 - Each environment has its own configuration and needs its own application in the identity provider (IdP). Configuring the develop environment does not configure production.
-- VIP SSO matches a returning user to a WordPress account by email address. An account whose email address differs from the address the identity provider sends is not matched, and a new account is created at the first SSO sign-in.
+- VIP SSO finds a returning user's WordPress account by email address. An account whose email address differs from the address the identity provider sends is not matched, and a new account is created at the first SSO sign-in. VIP SSO then ties the account to the NameID of its first sign-in. An existing administrator-level account cannot sign in with SSO until an operator binds it, as described in [Bind existing administrators before enabling SSO](#bind-existing-administrators-before-enabling-sso).
+- VIP SSO accepts sign-in responses over the SAML HTTP-POST binding only. It does not support the HTTP-Artifact binding. An identity provider that requires artifact binding needs an artifact-capable broker in front of WordPress, such as Keycloak, PingFederate, or Shibboleth, that sends VIP SSO a signed response over HTTP-POST.
 - `wp vip-sso preflight` checks the site's configuration. It does not test a sign-in with the identity provider, so the [test plan](#test-sign-in) is still needed. Preflight sees the settings as WP-CLI builds them. A filter that behaves differently during a real sign-in, for example one that checks for a SAML response in the request, is not visible to it. Review custom `vip_simple_saml_settings` and `wpsimplesaml_config` code for conditions on the request.
 
 ## Who does what
@@ -66,8 +67,9 @@ Settings that should not change by accident, and the secrets, belong in [VIP Das
 
 1. Give the identity provider administrator the service provider (SP) values listed in [Configure the identity provider](configure-identity-provider.md#give-the-service-provider-details-to-the-identity-provider-administrator): the SP metadata URL, SP entity ID, assertion consumer service (ACS) URL, single logout URL, and NameID format.
 2. Ask for the email address, first name, last name, and group attributes in each sign-in response, and confirm their names. Set the **Group attribute** and **Profile attributes** fields if the names differ from the defaults.
-3. Tell the identity provider administrator that the identity provider must sign the assertion in every sign-in response. VIP SSO refuses a sign-in whose assertion is not signed. Signing the response around the assertion as well is recommended as good practice.
-4. Ask for the identity provider metadata XML, and use it in step 1 of the previous section if it was not used yet.
+3. Tell the identity provider administrator that the identity provider must sign the assertion in every sign-in response. VIP SSO refuses a sign-in whose assertion is not signed. If the identity provider encrypts assertions with AES-CBC, it must also sign the response around the assertion, or VIP SSO refuses the sign-in; [Certificates and signing](certificates.md) lists the setting for common identity providers. Signing the response is recommended in every other case too.
+4. Ask whether the identity provider requires the SAML HTTP-Artifact binding for sign-in responses. VIP SSO supports HTTP-POST only (see [Limitations](#limitations)). If artifact binding is required, plan an artifact-capable broker before going further.
+5. Ask for the identity provider metadata XML, and use it in step 1 of the previous section if it was not used yet.
 
 ## Run the preflight
 
@@ -83,7 +85,7 @@ The command ends with `Success: Ready:` when no check failed, or `Error: Not rea
 |---|---|
 | `kill_switch` | Turn off the [kill switch](kill-switch.md#turn-off-the-kill-switch). No other check runs while it is on. |
 | `config` | Fix the reason in the message. `No identity provider is configured yet` means nothing was pasted on the settings screen and no identity provider values are set: complete [Configure the develop environment](#configure-the-develop-environment) first. A message that names missing settings, such as `VIP_SAML_IDP_CERT`, means only some of the identity provider values are set: set the rest, as `WPVIP_SSO_*` VIP Dashboard environment variables (`WPVIP_SSO_IDP_CERT` for `VIP_SAML_IDP_CERT`). `The SSO configuration could not be built: Invalid IdP XML metadata` means the pasted metadata or the metadata file is incomplete or is not valid XML. `The configured IdP metadata file cannot be read` means `VIP_SAML_IDP_METADATA_XML_PATH` (or a `wpsimplesaml_idp_metadata_xml_path` filter) points at a path with no file, or at a file the web server cannot read: fix the path or deploy the file. `The configured IdP metadata file cannot be used` means the value is not a local file path, such as an `https://` or `ftp://` URL: deploy the metadata file with the site's code and set its absolute path. A warning that `VIP_SAML_IDP_METADATA_XML_PATH` is ignored means SSO works from the other identity provider settings, but the file named in `detail.metadata_file` is not in use: deploy the file, or remove the setting so that nobody relies on it. A warning that the configuration was supplied by a `wpsimplesaml_config` filter means site code builds the whole SAML configuration itself, after VIP SSO found none, so VIP SSO's hardening does not apply: configure the identity provider in VIP SSO and remove that filter. |
-| `config_sources` | If `VIP_SSO_CONFIG` is not an array, correct it in `vip-config/vip-config.php`. If a setting comes from a `VIP_SAML_*` server environment variable, set it as a `WPVIP_SSO_*` VIP Dashboard environment variable instead. |
+| `config_sources` | If `VIP_SSO_CONFIG` is not an array, correct it in `vip-config/vip-config.php`. If a setting comes from a `VIP_SAML_*` server environment variable, set it as a `WPVIP_SSO_*` VIP Dashboard environment variable instead. A warning that the stored VIP Dashboard snapshot still supplies settings means [VIP Dashboard sync](vip-dashboard-sync.md) is off, but the snapshot still supplies the identity provider's trust root or forced SSO, and it is no longer refreshed. `detail.dashboard_snapshot` names the settings. Turn the sync back on, or set the values in code or environment variables and [delete the snapshot](vip-dashboard-sync.md#disable-vip-dashboard-sync). Until then, pasted identity provider metadata on the settings screen is ignored. |
 | `idp_certificate` | Ask the identity provider administrator for the current signing certificate. Before a certificate expires, follow [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate). If only a fingerprint is configured, configure the certificate itself. |
 | `idp_endpoints` | Use the `https://` sign-in URL from the identity provider metadata. Set the single logout URL so that signing out of WordPress also ends the identity provider session. |
 | `sp_endpoints` | Confirm that the identity provider has the ACS URL in `detail.acs_url`. A warning about a custom **SSO Base URL** (`detail.custom_sso_base`) means the ACS URL is on that base on purpose: confirm that the identity provider uses that ACS URL and that the URL reaches this site. When the warning says the base is on another host (`detail.custom_sso_base_host`), this site accepts assertions issued to that host, so confirm the host is yours and serves this site. A custom base fails outright when it does not use `https://` (outside local development), carries a user name or password before the host or any `@`, or is not an absolute URL; fix the **SSO Base URL** setting. Do not clear a custom **SSO Base URL** on a site where sign-in works, because that changes the ACS URL and the SP entity ID, and the identity provider then refuses the sign-in. A failure means the ACS URL matches neither this site nor the custom base: give the identity provider the URL in `detail.expected_acs_url`. |
@@ -92,10 +94,52 @@ The command ends with `Success: Ready:` when no check failed, or `Error: Not rea
 | `crypto_posture` | Informational unless it warns. A SHA-1 signing or digest algorithm comes from code in a `vip_simple_saml_settings` filter: remove that change so that the default, SHA-256, applies. A SHA-1 certificate fingerprint means the identity provider is trusted by fingerprint: configure its signing certificate instead. Confirm that the encryption values in `detail` match what was agreed with the identity provider administrator. |
 | `role_map` | If `VIP_SAML_ROLE_MAP` or `VIP_SAML_DASHBOARD_ROLE_MAP` is not valid JSON, correct it: until then it is ignored. Correct each role named in `detail.missing_roles`. Confirm that every group in `detail.privileged_groups` should give administrator access, and that the default role is not an administrator role. With VIP Dashboard sync on, correct each role in `detail.dashboard_missing_roles` in `VIP_SAML_DASHBOARD_ROLE_MAP`, and confirm that every VIP Dashboard role in `detail.dashboard_privileged` should give administrator access. |
 | `force_sso` | Before forcing SSO, decide whether [VIP Support access](force-sso.md#vip-support-access) stays on. With it off, VIP Support cannot sign in while SSO is forced. |
+| `jetpack_sso` | Jetpack's **Log in with WordPress.com** module signs a user in without the identity provider, and by default it matches a WordPress.com account to a user by email address. Turn off email matching: return `false` from the `jetpack_sso_match_by_email` filter with `add_filter( 'jetpack_sso_match_by_email', '__return_false' );`, define `WPCC_MATCH_BY_EMAIL` as `false`, or turn off the email matching option in the Jetpack settings. A user already linked to a WordPress.com account can still sign in that way. To refuse the sign-in on a site that is not forced, return `true` from the `vip_sso_refuse_jetpack_sso` filter, or turn the module off in Jetpack. Forced SSO refuses it already. Read more in [Force SSO](force-sso.md#what-forced-sso-closes). |
 | `vip_support` | Informational. Confirm that the value is the one the site decided on. |
 | `two_factor` | Find the code named in the message. It can give every session, including password sign-ins, an exemption from the platform's two-factor enforcement. Read more in [SSO and two-factor authentication](two-factor.md). |
 | `dashboard_sync` | Run `wp vip-sso sync` and read its error, if any. Read more in [VIP Dashboard sync](vip-dashboard-sync.md#check-the-sync). |
 | `name_id_index` | Wait for the background job to finish, or run [`wp vip-sso index-name-ids`](wp-cli.md#wp-vip-sso-index-name-ids). Until it finishes, sign-outs started by the identity provider can take longer to find some accounts. |
+| `identity_binding` | A warning that administrator-level accounts are not bound lists their user IDs: bind them, as described in [Bind existing administrators before enabling SSO](#bind-existing-administrators-before-enabling-sso). With `strict`, the default, those accounts are refused at the SSO sign-in until you do. A warning that binding is `off` means `VIP_SAML_IDENTITY_BINDING` or `WPVIP_SSO_IDENTITY_BINDING` is set to `off`: remove it unless the site decided to run without binding. A warning that the service provider requests a transient NameID means administrator-level accounts cannot sign in with SSO: ask the identity provider administrator to send a persistent or email address NameID and set `VIP_SAML_NAMEID_FORMAT` to match. Read more in [Choose the NameID](configure-identity-provider.md#choose-the-nameid). |
+
+## Bind existing administrators before enabling SSO
+
+An account that already exists is found by its email address, and then VIP SSO checks that the sign-in comes from the identity the account is bound to. In the default `strict` mode, an administrator-level account is not bound by a sign-in: otherwise, whoever signed in first with its email address would become that administrator. An operator binds each existing administrator first. Accounts that SSO creates are bound when they are created, so a site whose administrators will all be created by SSO needs no step here. Read more in [Bind accounts to the identity provider](configure-identity-provider.md#bind-accounts-to-the-identity-provider).
+
+Do this on each environment before anyone signs in with SSO, and again before forcing SSO.
+
+1. Run the preflight and read the `identity_binding` check:
+
+   ```
+   vip @example-app.develop -- wp vip-sso preflight
+   ```
+
+   While administrator-level accounts are unbound, the check is a warning that lists them:
+
+   ```
+   identity_binding   warn   2 administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. IDs: 1, 12.
+   ```
+
+2. For each listed account, choose one:
+
+   - **Approve the next sign-in.** Run `wp vip-sso bind <user> --next-sign-in`, then ask the person to sign in with SSO right away. The account is bound to whatever NameID arrives. The approval lasts 15 minutes by default (`--window=<minutes>` changes it, up to 1,440) and ends when it is used. Anyone whose sign-in response matches the account can use it, so ask the person first.
+
+     ```
+     vip @example-app.develop -- wp vip-sso bind 12 --next-sign-in
+     ```
+
+   - **Bind an exact NameID.** Run `wp vip-sso bind <user> --name-id=<value>`, with the NameID the identity provider sends for that person, and `--format=<uri>` when it is not the site's `VIP_SAML_NAMEID_FORMAT`. This opens no window for anyone else. The value must match the identity provider's, capital letters included, so use `--next-sign-in` when unsure.
+
+     ```
+     vip @example-app.develop -- wp vip-sso bind 12 --name-id=pat@example.com
+     ```
+
+   `<user>` is a user ID, an email address, or a login name. WP-CLI does not use the WordPress sign-in, so these commands work with SSO forced and with nobody able to sign in to WP Admin.
+
+3. Run the preflight again. `identity_binding` passes when every administrator-level account is bound. List the accounts with `wp vip-sso bindings --status=bound`.
+4. Optional: review accounts that signed in with an earlier version of VIP SSO with `wp vip-sso bindings --status=legacy`. Those versions replaced the stored identity at every sign-in, so a `legacy` binding may belong to the last person who signed in, not the account's owner. `unbind` it or `bind --replace` it for any administrator you doubt.
+5. To defer binding, set `WPVIP_SSO_IDENTITY_BINDING` to `first-login` in the VIP Dashboard so administrators bind at their first sign-in, or to `off` for no binding checks. Choose to make the change available immediately, or it takes effect at the next deployment. Both leave `identity_binding_relaxed` audit lines. Remove the variable once the administrators are bound.
+
+For administrators, prefer a persistent NameID over the email address NameID: a binding to an email address does not stop a new person who is given the same mailbox. Read more in [Choose the NameID](configure-identity-provider.md#choose-the-nameid).
 
 ## Test sign-in
 
@@ -103,7 +147,7 @@ Test with real identity provider accounts, in a private browser window for each 
 
 1. **A non-administrator test account first.** Select **SSO Login** on the login screen and sign in at the identity provider. Confirm that the browser returns to the site signed in, that the account has the expected email address and name, and that it has the role its groups map to.
 2. **Role mapping.** Move the test account to another group in the identity provider, sign in again, and confirm that the role changed. Remove it from every mapped group and confirm that it gets the default role.
-3. **An administrator account.** Sign in with an account in a group mapped to an administrator role, and confirm the role. On a multisite network, confirm Super Admin only for the groups mapped to `superadmin`.
+3. **An administrator account.** Sign in with an account in a group mapped to an administrator role, and confirm the role. If the account already existed before SSO, bind it first, or the sign-in is refused with "This sign-in could not be matched to an account." and an `identity_refused` audit line with `reason` `unbound_privileged`. On a multisite network, confirm Super Admin only for the groups mapped to `superadmin`.
 4. **Sign out.** Select **Log Out** in WordPress. With a single logout URL configured, the identity provider session ends too: a new **SSO Login** asks for credentials again.
 5. **Single logout from the identity provider.** If the identity provider can end sessions from its admin console, end the test account's session there, and confirm that the WordPress session is ended as well.
 6. **The login form still works.** With **Display log-in link**, sign in with a local WordPress account. This is the account used for recovery later.
@@ -131,7 +175,7 @@ Record how long the drill took and who ran it.
 
 ## Force SSO
 
-1. Run the preflight and confirm that no check fails and that every warning is understood.
+1. Run the preflight and confirm that no check fails and that every warning is understood. `identity_binding` should pass: an unbound administrator-level account cannot sign in with SSO once SSO is forced.
 2. Find integrations and scripts that sign in with application passwords or XML-RPC. Forced SSO closes both. Read more in [Force SSO](force-sso.md#what-forced-sso-closes).
 3. Confirm that a person who can turn on the kill switch is available.
 4. Force SSO from the settings screen, or set `WPVIP_SSO_FORCE` to `true`. Read more in [Force SSO](force-sso.md#enable-forced-sso).
@@ -150,6 +194,8 @@ Repeat the installation, configuration, metadata exchange, and test plan on prod
 - [ ] The kill switch drill was run, and a person who can turn on the kill switch is available during the cutover.
 - [ ] A local administrator account exists with a strong, unique password, stored in the team's password manager and never in tickets, chat, or this checklist, and with two-factor authentication set up. Its owner is recorded. It is the account used after turning on the kill switch.
 - [ ] Integrations that use application passwords or XML-RPC have another way in, or are known to stop.
+- [ ] `identity_binding` passes: every administrator-level account is bound, and each administrator signed in with SSO once on production.
+- [ ] `jetpack_sso` passes, or the warning has a recorded decision: Jetpack's **Log in with WordPress.com** is off, matches no accounts by email address, or is refused.
 - [ ] The VIP Support access decision is recorded.
 - [ ] Users know when the change happens and where to get help.
 
@@ -166,6 +212,7 @@ Then follow [Force SSO](#force-sso) on production.
    ```
 
    The settings stay in the database and are used again if the plugin is reactivated.
+4. **Return to VIP SSO 0.6.0** only if you must. Redeploy 0.6.0; no data needs cleaning up. Before 0.6.1, a sign-in replaced an account's stored identity, so 0.6.0 can overwrite the bindings made since. After you upgrade again, run `wp vip-sso bindings --status=all` and `bind --replace` or `unbind` any administrator whose binding no longer matches the identity provider. To get the 0.6.0 behavior without redeploying, set `WPVIP_SSO_IDENTITY_BINDING` to `off`.
 
 ## Move from another SAML plugin
 
@@ -173,7 +220,7 @@ Before installing VIP SSO on a site that signs in with another SAML plugin, reco
 
 - **Deploy the switch as one change.** Remove or deactivate the other SAML plugin in the same deployment that activates VIP SSO, on a non-production environment first. Two SAML plugins that both handle the login screen conflict.
 - **Update the identity provider application.** VIP SSO receives sign-in responses at `/sso/verify/`. Give the identity provider administrator the new ACS URL and single logout URL. To keep the existing SP entity ID, set `WPVIP_SSO_SP_ENTITY_ID` to it.
-- **Existing accounts are matched by email address.** Confirm that the identity provider sends the same email addresses that the WordPress accounts have.
+- **Existing accounts are matched by email address.** Confirm that the identity provider sends the same email addresses that the WordPress accounts have. The sign-in is refused unless the address is the account's address, ignoring case and surrounding spaces, and an address that only looks the same to the database, such as one with an accent, is refused. The first sign-in then binds a non-administrator account to its NameID, and an operator binds each existing administrator-level account first (see [Bind existing administrators before enabling SSO](#bind-existing-administrators-before-enabling-sso)). The address still decides which account a person reaches, so it must be unique to one person, controlled by the organization, not editable by the user, and verified. Read more about the [requirements for the email address](configure-identity-provider.md#requirements-for-the-email-address).
 - **Roles follow the new mapping.** With role management on, roles are set again at every SSO sign-in. Set the role mapping before the first sign-in, or existing users can get the default role.
 - **Two-factor enforcement may change.** Read [SSO and two-factor authentication](two-factor.md): administrators who sign in with a password can be asked to set up a second factor.
 

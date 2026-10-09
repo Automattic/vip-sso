@@ -42,6 +42,7 @@ class NetworkRoleFanoutTest extends TestCase {
 		$GLOBALS['__wp_is_multisite'] = true;
 		$GLOBALS['__wp_switch_count'] = 0;
 		$GLOBALS['__wp_sites']        = range( 1, 5 );
+		$GLOBALS['__wp_super_admins'] = [];
 		unset( $GLOBALS['vip_sso_applying_network_roles'], $GLOBALS['__on_set_role'], $GLOBALS['__meta_race'] );
 
 		$this->user = new WP_User( 7, 'staff@example.com' );
@@ -275,5 +276,127 @@ class NetworkRoleFanoutTest extends TestCase {
 		foreach ( $GLOBALS['__wp_sites'] as $site ) {
 			$this->assertSame( [ 'subscriber' ], $this->user->roles_on( $site ), "site $site ends demoted" );
 		}
+	}
+
+	/**
+	 * Run $fn with PHP's error_log() captured to a temp file; return only the
+	 * superadmin_* audit lines (cancelling a queued fan-out writes its own).
+	 */
+	private function superadmin_audit_lines( callable $fn ): array {
+		$file     = tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $file );
+		try {
+			$fn();
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+		$lines = file( $file, FILE_IGNORE_NEW_LINES ) ?: [];
+		unlink( $file );
+		return array_values( array_filter( $lines, fn( $line ) => str_contains( $line, 'vip-sso audit {"event":"superadmin_' ) ) );
+	}
+
+	/**
+	 * Security review 2026-10-08 (L-6): the revocation lived only in the
+	 * network shape, so a Super Admin whose groups now map to per-site roles
+	 * kept Super Admin.
+	 */
+	public function test_a_sites_mapping_revokes_super_admin_once_and_audits_it(): void {
+		$GLOBALS['__wp_super_admins'][7] = true;
+
+		$lines = $this->superadmin_audit_lines( function () {
+			apply_mapped_network_roles( $this->user, [ 'sites' => [ 2 => [ 'editor' ] ] ] );
+		} );
+
+		$this->assertFalse( is_super_admin( 7 ), 'the sites shape does not grant superadmin, so it is revoked' );
+		$this->assertSame( [ 'editor' ], $this->user->roles_on( 2 ), 'the per-site role is still applied' );
+		$this->assertCount( 1, $lines );
+		$this->assertStringContainsString( '"event":"superadmin_revoked","user_id":7,"reason":"mapped roles no longer grant superadmin"', $lines[0] );
+	}
+
+	public function test_a_flat_per_site_mapping_revokes_super_admin_too(): void {
+		$GLOBALS['__wp_super_admins'][7] = true;
+
+		$lines = $this->superadmin_audit_lines( function () {
+			apply_mapped_network_roles( $this->user, [ [ 'editor' ] ] ); // nested numeric list: per-site definitions
+		} );
+
+		$this->assertFalse( is_super_admin( 7 ) );
+		$this->assertCount( 1, $lines );
+	}
+
+	public function test_network_without_superadmin_plus_sites_revokes_once_not_twice(): void {
+		$GLOBALS['__wp_super_admins'][7] = true;
+
+		$lines = $this->superadmin_audit_lines( function () {
+			apply_mapped_network_roles( $this->user, [ 'network' => [ 'editor' ], 'sites' => [ 2 => [ 'author' ] ] ] );
+		} );
+
+		$this->assertFalse( is_super_admin( 7 ) );
+		$this->assertCount( 1, $lines, 'one audit line, not one per branch' );
+		$this->assertStringContainsString( '"event":"superadmin_revoked"', $lines[0] );
+	}
+
+	public function test_the_network_shape_still_revokes_with_its_one_audit_line(): void {
+		$GLOBALS['__wp_super_admins'][7] = true;
+
+		$lines = $this->superadmin_audit_lines( function () {
+			apply_mapped_network_roles( $this->user, [ 'network' => [ 'editor' ] ] );
+		} );
+
+		$this->assertFalse( is_super_admin( 7 ) );
+		$this->assertCount( 1, $lines );
+		$this->assertStringContainsString( '"reason":"mapped roles no longer grant superadmin"', $lines[0] );
+	}
+
+	public function test_a_mapping_that_grants_superadmin_alongside_sites_keeps_it_silently(): void {
+		$GLOBALS['__wp_super_admins'][7] = true;
+
+		$lines = $this->superadmin_audit_lines( function () {
+			apply_mapped_network_roles( $this->user, [ 'network' => [ 'superadmin' ], 'sites' => [ 2 => [ 'editor' ] ] ] );
+		} );
+
+		$this->assertTrue( is_super_admin( 7 ), 'granted by the network part, so the sites part does not revoke it' );
+		$this->assertSame( [], $lines, 'no revocation line, and no grant line for an existing super admin' );
+	}
+
+	public function test_a_non_super_admin_with_a_sites_mapping_is_untouched(): void {
+		$lines = $this->superadmin_audit_lines( function () {
+			apply_mapped_network_roles( $this->user, [ 'sites' => [ 2 => [ 'editor' ] ] ] );
+		} );
+
+		$this->assertFalse( is_super_admin( 7 ) );
+		$this->assertSame( [ 'editor' ], $this->user->roles_on( 2 ) );
+		$this->assertSame( [], $lines );
+	}
+
+	public static function unrecognized_role_maps(): array {
+		return [
+			'associative, neither network nor sites' => [ [ 'groups' => [ 'editor' ] ] ],
+			'sites is a string'                      => [ [ 'sites' => 'editor' ] ],
+			'sites is a number'                      => [ [ 'sites' => 5 ] ],
+		];
+	}
+
+	/**
+	 * Deliberate (PA-vip-sso-022): a role map of a shape VIP SSO does not
+	 * recognize is a configuration mistake. Revoking on it would strip Super
+	 * Admin from every administrator who signs in after a typo, a lockout, so
+	 * Super Admin is retained. The queued network-role target is still
+	 * cancelled, as it was before.
+	 *
+	 * @dataProvider unrecognized_role_maps
+	 */
+	public function test_an_unrecognized_or_malformed_map_keeps_super_admin(array $roles): void {
+		$this->inline_budget( 0.0 );
+		apply_network_roles( $this->user, [ 'administrator' ] ); // site 1 done, 2-5 queued
+		$GLOBALS['__wp_super_admins'][7] = true;
+
+		$lines = $this->superadmin_audit_lines( function () use ( $roles ) {
+			apply_mapped_network_roles( $this->user, $roles );
+		} );
+
+		$this->assertTrue( is_super_admin( 7 ), 'a map we cannot read revokes nothing' );
+		$this->assertSame( [], $lines, 'and writes no superadmin audit line' );
+		$this->assertSame( '', get_user_meta( 7, FANOUT_PENDING_META, true ), 'the queued network-role target is cancelled' );
 	}
 }

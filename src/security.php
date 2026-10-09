@@ -6,14 +6,21 @@
  * and audit logging.
  *
  * All filters attach at priority 20, after upstream's admin-UI callbacks, so
- * the semantics are: env var set -> env wins; env var absent -> whatever the
- * point-and-click UI decided passes through untouched.
+ * the semantics are: env var set -> env wins; env var absent -> the saved
+ * settings-screen value decides, and a site's own callback can only add
+ * forcing, never remove it (force_sso() reads the option itself, so a false
+ * from upstream's callback does not lower it).
  *
  * Deliberate non-feature: there is no token/query-string backdoor around
- * forced SSO. The break-glass path is operational, not in-band; flip
- * VIP_SAML_KILL_SWITCH or VIP_SAML_FORCE in the VIP Dashboard, which
- * authenticates independently of WordPress. An SSO plugin aimed at public
- * sector customers does not get a secret side door. See docs/DESIGN.md.
+ * forced SSO, and no cookie, header, or other request attribute a client
+ * sends turns it off (upstream's debug cookie and proxied-request exemptions
+ * cannot lower what the saved setting forces; see force_sso()). The
+ * break-glass path is operational, not in-band; flip VIP_SAML_KILL_SWITCH
+ * or VIP_SAML_FORCE in the VIP Dashboard, which authenticates independently
+ * of WordPress. The one password sign-in left under forced SSO is a VIP
+ * Support account through the Automattic proxy, which the site can turn off
+ * (src/support.php). An SSO plugin aimed at public sector customers does
+ * not get a secret side door. See docs/DESIGN.md.
  */
 
 namespace WPVIP\SSO\Security;
@@ -44,12 +51,35 @@ const SLO_REPLAY_PREFIX = 'vip_sso_slo_seen_';
  */
 const SOAP_LOGOUT_REPLAY_TTL = 86400;
 
+/** Record prefix for the LogoutRequests this site sent to the IdP (same row layout as REPLAY_PREFIX). */
+const SLO_OUTGOING_PREFIX = 'vip_sso_slo_out_';
+
 /**
- * Filter callback for `wpsimplesaml_force`. Upstream's UI (SSO Status =
- * "Force Redirect") arrives as the incoming value; an env var, when present,
- * overrides it in either direction. Kill switch wins over everything.
+ * Seconds a LogoutRequest this site sent can still be answered: one hour
+ * (HOUR_IN_SECONDS, written out because Composer loads this file before
+ * WordPress defines its time constants).
+ */
+const SLO_OUTGOING_TTL = 3600;
+
+/**
+ * Filter callback for `wpsimplesaml_force`. Kill switch wins over
+ * everything; an env var, when present, decides in either direction. With
+ * neither, forced SSO is on when the saved SSO Status is Force Redirect
+ * (read from the option) or when an earlier callback already said true; a
+ * false from an earlier callback never turns it off, so a site can only add
+ * forcing, never remove it.
  *
- * @param bool $force Value decided by upstream / the admin UI.
+ * Upstream's own callback (priority 10) returns false for any proxied
+ * request and for a request with an `sso_debug` cookie while "SSO Debug via
+ * Cookies" is ticked. Taking that false at face value let the Automattic
+ * proxy or a cookie lift forced SSO, the VIP Support switch, and the
+ * application-password lockdown on a site forced from the settings screen,
+ * so the saved status is consulted whatever the incoming value says. An
+ * incoming true is kept, so a site that forces in code with
+ * `add_filter( 'wpsimplesaml_force', '__return_true' )` below priority 20
+ * stays forced.
+ *
+ * @param bool $force Value decided by earlier callbacks; true is kept.
  * @return bool
  */
 function force_sso( $force ) {
@@ -58,10 +88,49 @@ function force_sso( $force ) {
 	}
 
 	if ( null === env( 'VIP_SAML_FORCE' ) ) {
-		return $force;
+		return (bool) $force || 'force' === saved_sso_status();
 	}
 
 	return env_bool( 'VIP_SAML_FORCE' );
+}
+
+/**
+ * The SSO Status saved on the settings screen: 'force' when the admin chose
+ * Force Redirect.
+ *
+ * Read from the option upstream stores it in (a network option in network
+ * mode, a site option otherwise), not through Admin\get_sso_settings(),
+ * which pays for a switch_to_blog() on every call in network mode. One
+ * option read, served from WordPress's option cache after the first.
+ *
+ * @return string The saved value, '' when unset.
+ */
+function saved_sso_status() {
+	$value = upstream_option( 'sso_enabled' );
+
+	return is_string( $value ) ? $value : '';
+}
+
+/**
+ * Whether upstream's "SSO Debug via Cookies" option is ticked. VIP SSO
+ * ignores it (see force_sso()); the settings screen and preflight say so.
+ *
+ * @return bool
+ */
+function sso_debug_enabled() {
+	return (bool) upstream_option( 'sso_debug' );
+}
+
+/**
+ * One of upstream's SSO options, from the scope upstream saves it in.
+ *
+ * @param string $name Option name, one of the SSO Configuration fields.
+ * @return mixed Empty string when unset.
+ */
+function upstream_option( $name ) {
+	return apply_filters( 'wpsimplesaml_network_activated', false )
+		? get_site_option( $name, '' )
+		: get_option( $name, '' );
 }
 
 /**
@@ -291,6 +360,10 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
  * - Key transport other than RSA-OAEP, at both layers: an EncryptedID
  *   inside an assertion the attacker encrypted with OAEP can still carry a
  *   victim's RSA-1.5 key.
+ * - A SAMLResponse that is not strict base64 (PA-vip-sso-021): the screen
+ *   reads the same slashed bytes php-saml reads and refuses anything a
+ *   lenient decoder could read differently, so the checks below cannot be
+ *   skipped with one crafted byte.
  * - Ciphertext decrypted only when authenticated first (PA-vip-sso-004):
  *   covered by a verified IdP signature on the Response root, or AES-GCM
  *   throughout (ciphertext_authentication()). Anything else is refused
@@ -310,8 +383,14 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
 function screen_sign_in_response() {
 	$GLOBALS['vip_sso_sign_in_verify'] = true;
 
-	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- SAML POST binding; authenticity is the signature, checked downstream.
-	$raw  = isset( $_POST['SAMLResponse'] ) ? (string) wp_unslash( $_POST['SAMLResponse'] ) : '';
+	// Deliberately not wp_unslash()ed: WordPress adds slashes to $_POST
+	// (wp_magic_quotes()), and upstream hands php-saml that slashed value
+	// as is. Unslashing here would turn a backslash and a zero (a NUL
+	// byte as WordPress presents it) back into a real NUL, which a
+	// non-strict base64_decode() drops and the zero it replaced survives
+	// in php-saml's copy, so the two would parse different documents.
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- SAML POST binding; authenticity is the signature, checked downstream, and the bytes must be the ones php-saml reads.
+	$raw  = isset( $_POST['SAMLResponse'] ) ? (string) $_POST['SAMLResponse'] : '';
 	$auth = saml_auth();
 
 	if ( '' === $raw || ! $auth ) {
@@ -329,9 +408,17 @@ function screen_sign_in_response() {
 		return;
 	}
 
+	// Anything that is not strict base64 (a stray byte, a slashed NUL)
+	// is where a lenient decoder and the screen could part ways, so refuse
+	// it here. Whitespace, including the CRLF wrapping IdPs add, is fine.
+	if ( false === base64_decode( $raw, true ) ) { // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML POST binding; must match php-saml.
+		refuse_sign_in( 'invalid_base64' );
+	}
+
 	// Parse exactly as php-saml's Response constructor will (non-strict
 	// base64, Utils::loadXML), so the screen and php-saml always see the
-	// same document. When this fails, php-saml's constructor fails the same
+	// same document. After the strict check above the two decoders agree
+	// byte for byte. When this fails, php-saml's constructor fails the same
 	// way before any crypto or transform runs.
 	try {
 		$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), base64_decode( $raw ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML POST binding; must match php-saml.
@@ -505,6 +592,7 @@ function sign_in_refusal_code( $message ) {
 		"Error: Authentication wasn't completed successfully."       => 'not_authenticated',
 		'This sign-in response has already been used.'               => 'assertion_replayed',
 		'Single sign-on cannot be used to access a VIP Support account.' => 'saml_into_support_refused',
+		'This sign-in could not be matched to an account.'           => 'identity_refused',
 	];
 
 	foreach ( $fixed as $start => $name ) {
@@ -670,6 +758,36 @@ function clear_sign_in_flags() {
 }
 
 /**
+ * Whether this site refuses Jetpack's "Log in with WordPress.com": while SSO
+ * is forced (unless the site re-opened alternative sign-in with
+ * `vip_sso_allow_alt_auth_when_forced`), or when the site opted in with
+ * `vip_sso_refuse_jetpack_sso`. Never while the kill switch is on.
+ *
+ * @return bool
+ */
+function jetpack_sso_refused() {
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		return false;
+	}
+
+	if ( ! block_alt_auth_when_forced( true ) ) {
+		return true;
+	}
+
+	/**
+	 * Refuse Jetpack's "Log in with WordPress.com" on this site even when SSO
+	 * is not forced.
+	 *
+	 * Default false: some sites offer it deliberately. Return true to close
+	 * it on a site where users sign in through the identity provider, so a
+	 * WordPress.com account never reaches Jetpack's own account matching.
+	 *
+	 * @param bool $refuse Whether to refuse it. Default false.
+	 */
+	return (bool) apply_filters( 'vip_sso_refuse_jetpack_sso', false );
+}
+
+/**
  * Refuse Jetpack's "Log in with WordPress.com" while SSO is forced.
  *
  * Jetpack SSO handles `wp-login.php?action=jetpack-sso` on `login_init` and
@@ -678,7 +796,8 @@ function clear_sign_in_flags() {
  * Jetpack and leaves the SSO module available to site admins; with it on,
  * any user with a linked WordPress.com account signs in without the IdP,
  * including one the IdP has already offboarded. Same gate, same kill switch
- * and same opt-out filter as application passwords and XML-RPC.
+ * and same opt-out filter as application passwords and XML-RPC; a site that
+ * is not forced can opt in with `vip_sso_refuse_jetpack_sso`.
  *
  * @action login_init 1 (Jetpack's handler runs at 10)
  */
@@ -688,7 +807,7 @@ function block_jetpack_sso_when_forced() {
 	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing only, mirrors wp-login.php.
 	$current = is_string( $action ) ? $action : ( isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '' );
 
-	if ( 'jetpack-sso' !== $current || block_alt_auth_when_forced( true ) ) {
+	if ( 'jetpack-sso' !== $current || ! jetpack_sso_refused() ) {
 		return;
 	}
 
@@ -1093,7 +1212,8 @@ function is_replayed_assertion( $id, $expires ) {
 }
 
 /**
- * Whether a back-channel (SOAP) LogoutRequest ID was already accepted, and
+ * Whether a LogoutRequest ID (back-channel SOAP, or the front-channel
+ * HTTP-Redirect request of action_sls_redirect()) was already accepted, and
  * if not, claim it. The is_replayed_assertion() store, with its own prefix:
  * the same atomic add_option() claim through add_replay_row() (timeout row
  * first), on the main site, purged hourly by purge_expired_replay_records().
@@ -1127,6 +1247,48 @@ function is_replayed_logout_request( $id, $not_on_or_after ) {
 }
 
 /**
+ * Remember a LogoutRequest this site sent to the IdP, so the LogoutResponse
+ * that answers it can be recognized (is_outgoing_logout_request()). The
+ * browser has no session by then (single_logout_at_idp() runs on `wp_logout`),
+ * so the key is the request ID itself: the IdP signs it back to us as the
+ * response's InResponseTo. Same row layout and main-site storage as the
+ * replay records, purged hourly with them; the value row holds the expiry,
+ * so one read answers "sent and still answerable".
+ *
+ * @param string $id ID of the LogoutRequest php-saml built.
+ * @return bool True when the record was written.
+ */
+function record_outgoing_logout_request( $id ) {
+	if ( '' === (string) $id ) {
+		return false;
+	}
+
+	$key     = SLO_OUTGOING_PREFIX . md5( $id );
+	$expires = (string) ( time() + SLO_OUTGOING_TTL );
+
+	// Expiry first, as in is_replayed_assertion().
+	add_replay_row( '_transient_timeout_' . $key, $expires );
+
+	return add_replay_row( '_transient_' . $key, $expires );
+}
+
+/**
+ * Whether this site sent a LogoutRequest with this ID and it can still be
+ * answered. Read-only: the answer is claimed separately, so a refused
+ * response writes nothing.
+ *
+ * @param string $id The LogoutResponse's InResponseTo.
+ * @return bool
+ */
+function is_outgoing_logout_request( $id ) {
+	if ( '' === (string) $id ) {
+		return false;
+	}
+
+	return (int) get_replay_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) ) > time();
+}
+
+/**
  * add_option() on the site that holds the replay records: the main site on
  * multisite, so the whole network shares one record of each assertion.
  *
@@ -1150,6 +1312,29 @@ function add_replay_row( $name, $value ) {
 	}
 
 	return $added;
+}
+
+/**
+ * get_option() on the site that holds the replay records (see
+ * add_replay_row()).
+ *
+ * @param string $name Option name.
+ * @return mixed The stored value, null when there is no such row.
+ */
+function get_replay_row( $name ) {
+	$switch = is_multisite() && get_current_blog_id() !== get_main_site_id();
+
+	if ( $switch ) {
+		switch_to_blog( get_main_site_id() );
+	}
+
+	$value = get_option( $name, null );
+
+	if ( $switch ) {
+		restore_current_blog();
+	}
+
+	return $value;
 }
 
 /**
@@ -1352,7 +1537,7 @@ function idp_logout_url( $session ) {
 	}
 
 	try {
-		return (string) $auth->logout(
+		$url = (string) $auth->logout(
 			home_url( '/' ),
 			[],
 			$session['vip_saml_name_id'] ?: null,
@@ -1360,6 +1545,11 @@ function idp_logout_url( $session ) {
 			true,
 			$session['vip_saml_name_id_format'] ?: null
 		);
+
+		// action_sls_redirect() accepts only a response that answers this.
+		record_outgoing_logout_request( (string) $auth->getLastRequestID() );
+
+		return $url;
 	} catch ( \Throwable $e ) {
 		// A fixed code, never php-saml's text, like every other SSO line (SEC-F4).
 		log_event( 'slo_request_failed', [ 'error' => logout_refusal_code( $e ) ] );
@@ -1450,6 +1640,16 @@ function action_sls_redirect( $auth ) {
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
+	// Each verified message is accepted once, and a response only if it
+	// answers a request this site sent. Before processSLO(): php-saml sets
+	// getLastMessageId() only after the delete-session callback has run.
+	$refusal = claim_redirect_logout_message( $auth, $type );
+
+	if ( $refusal ) {
+		log_event( $refusal[0], $refusal[1] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+
 	try {
 		$response_url = $auth->processSLO( false, null, false, function () use ( $auth ) {
 			end_sessions_named_in( $auth );
@@ -1481,6 +1681,95 @@ function action_sls_redirect( $auth ) {
 	// LogoutResponse handled: the SP-initiated logout is complete.
 	wp_safe_redirect( home_url( '/' ) );
 	exit;
+}
+
+/**
+ * The replay and binding checks for a signature-verified HTTP-Redirect
+ * logout message, run before processSLO() so nothing is destroyed by a
+ * message that was already used or that answers nothing this site sent.
+ * Nothing is written for a message that is refused for another reason.
+ *
+ * - LogoutRequest: bounded by IssueInstant when it has no NotOnOrAfter
+ *   (php-saml checks neither), then its ID is claimed, as on the SOAP path.
+ * - LogoutResponse: must carry an InResponseTo that names a LogoutRequest
+ *   this site sent (php-saml skips its own comparison when the attribute is
+ *   absent, and VIP passes it no request ID), and answers it once. The claim
+ *   is on that request ID, so a second, differently identified response to
+ *   the same request is refused too.
+ *
+ * The message is parsed by php-saml's own constructors from the same
+ * `$_GET` bytes processSLO() will read, without wp_unslash(): WordPress
+ * adds slashes to `$_GET`, and php-saml reads it that way.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $type 'SAMLRequest' or 'SAMLResponse', the parameter whose signature was verified.
+ * @return array{0: string, 1: array}|null Audit event and fields when the message is refused, null when it is claimed.
+ */
+function claim_redirect_logout_message( $auth, $type ) {
+	$is_request = 'SAMLRequest' === $type;
+	$event      = $is_request ? 'slo_request_rejected' : 'slo_response_rejected';
+	$raw        = $_GET[ $type ] ?? ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- authenticated by its XML signature; unslashing would change the bytes php-saml reads.
+
+	try {
+		// php-saml builds a fresh message of its own from an empty value.
+		if ( ! is_string( $raw ) || empty( $raw ) ) {
+			throw new \UnexpectedValueException( 'empty' );
+		}
+
+		$settings = $auth->getSettings();
+		$message  = $is_request ? new \OneLogin\Saml2\LogoutRequest( $settings, $raw ) : new \OneLogin\Saml2\LogoutResponse( $settings, $raw );
+		$dom      = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $message->getXML() );
+
+		if ( ! $dom instanceof \DOMDocument ) {
+			throw new \UnexpectedValueException( 'unparsable' );
+		}
+	} catch ( \Throwable $e ) {
+		return [ 'slo_rejected', [ 'error' => logout_refusal_code( $e ) ] ];
+	}
+
+	if ( $is_request ) {
+		$not_on_or_after = logout_request_not_on_or_after( $dom );
+
+		// Before the claim, so a stale request writes no row.
+		if ( ! $not_on_or_after ) {
+			$age_refusal = unbounded_logout_request_age_refusal( $dom );
+
+			if ( $age_refusal ) {
+				return [ $event, [ 'reason' => $age_refusal ] ];
+			}
+		}
+
+		$id = (string) $message->id;
+
+		if ( '' === $id ) {
+			return [ $event, [ 'reason' => 'no_request_id' ] ];
+		}
+
+		if ( is_replayed_logout_request( $id, $not_on_or_after ) ) {
+			return [ $event, [ 'reason' => 'replayed', 'request' => substr( md5( $id ), 0, 12 ) ] ];
+		}
+
+		return null;
+	}
+
+	$in_response_to = (string) $dom->documentElement->getAttribute( 'InResponseTo' );
+
+	if ( '' === $in_response_to ) {
+		return [ $event, [ 'reason' => 'no_in_response_to' ] ];
+	}
+
+	$short = substr( md5( $in_response_to ), 0, 12 );
+
+	if ( ! is_outgoing_logout_request( $in_response_to ) ) {
+		return [ $event, [ 'reason' => 'unknown_request', 'request' => $short ] ];
+	}
+
+	// Prefixed, so an IdP-chosen request ID can never collide with ours.
+	if ( is_replayed_logout_request( 'out:' . $in_response_to, 0 ) ) {
+		return [ $event, [ 'reason' => 'replayed', 'request' => $short ] ];
+	}
+
+	return null;
 }
 
 /**
@@ -2195,17 +2484,13 @@ function emit_soap_response( $status, $body ) {
  * @param string $request_xml The (already signature-validated) LogoutRequest XML.
  */
 function end_sessions_named_in_request( $request_xml ) {
-	try {
-		$name_id = (string) \OneLogin\Saml2\LogoutRequest::getNameId( $request_xml );
-	} catch ( \Throwable $e ) {
-		$name_id = '';
-	}
+	[ $name_id, $format ] = logout_request_name_id( $request_xml );
 
 	if ( '' === $name_id ) {
 		return;
 	}
 
-	$user = find_user_by_name_id( $name_id );
+	$user = find_user_by_name_id( $name_id, $format );
 
 	if ( $user && $user->ID ) {
 		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
@@ -2330,19 +2615,23 @@ function soap_fault_response( $code, $message ) {
 function end_sessions_named_in( $auth ) {
 	$xml     = $auth->getLastRequestXML();
 	$name_id = '';
+	$format  = '';
 
 	if ( $xml ) {
-		try {
-			$name_id = (string) \OneLogin\Saml2\LogoutRequest::getNameId( $xml, $auth->getSettings()->getSPkey() );
-		} catch ( \Throwable $e ) {
-			$name_id = '';
-		}
+		[ $name_id, $format ] = logout_request_name_id( $xml, $auth->getSettings()->getSPkey() );
 	}
 
-	$user = ( '' !== $name_id ) ? find_user_by_name_id( $name_id ) : false;
+	$user = ( '' !== $name_id ) ? find_user_by_name_id( $name_id, $format ) : false;
 	$current = current_saml_session();
 
-	if ( ! $user && $current && '' !== $name_id && ( $current['vip_saml_name_id'] ?? '' ) === $name_id ) {
+	// This browser's own record of its NameID. Its Format must agree when the
+	// request names one, like the index lookup: a value is only an identity
+	// together with its Format.
+	if (
+		! $user && $current && '' !== $name_id
+		&& ( $current['vip_saml_name_id'] ?? '' ) === $name_id
+		&& ( '' === $format || ( $current['vip_saml_name_id_format'] ?? '' ) === $format )
+	) {
 		$user = wp_get_current_user();
 	}
 
@@ -2404,12 +2693,21 @@ function name_id_hash( $name_id, $name_id_format ) {
 }
 
 /**
- * Action callback for `set_logged_in_cookie`. Records which account a
- * NameID belongs to, keyed by hash, so a back-channel logout - no browser,
- * no session to read a stored NameID from - can still find the right
- * account regardless of NameID Format (persistent, transient, unspecified;
- * not just email). Runs after sign-on, while php-saml's Auth instance for
- * this request still holds the NameID that was just verified.
+ * Action callback for `set_logged_in_cookie`. Keeps the persistent
+ * NameID -> account index, keyed by hash, so a back-channel logout - no
+ * browser, no session to read a stored NameID from - can still find the
+ * right account regardless of NameID Format (persistent, transient,
+ * unspecified; not just email). Runs after sign-on, while php-saml's Auth
+ * instance for this request still holds the NameID that was just verified.
+ *
+ * `_vip_saml_name_id_hash` is also the account's binding (src/identity.php),
+ * written by the sign-in check once it has accepted the NameID, so outside
+ * VIP_SAML_IDENTITY_BINDING=off this only makes sure the index row exists for
+ * the NameID the account is already bound to. It never moves a binding and
+ * never deletes an index key: a sign-in that the check did not bind (an
+ * account a late customer matcher chose, or a transient NameID) writes
+ * nothing. With `off` it is the 0.6.0 behavior: the stored hash follows every
+ * sign-in.
  *
  * @param string $logged_in_cookie Unused.
  * @param int    $expire           Unused.
@@ -2428,8 +2726,24 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
 		return;
 	}
 
-	$user_id  = (int) $user_id;
-	$hash     = name_id_hash( $name_id, (string) $auth->getNameIdFormat() );
+	$user_id = (int) $user_id;
+	$format  = (string) $auth->getNameIdFormat();
+	$hash    = name_id_hash( $name_id, $format );
+
+	if ( \WPVIP\SSO\Identity\MODE_OFF !== \WPVIP\SSO\Identity\binding_mode( false ) ) {
+		$bound = (string) get_user_meta( $user_id, NAME_ID_META_KEY, true );
+
+		if ( \WPVIP\SSO\Identity\is_transient_format( $format ) || ! hash_equals( $bound, $hash ) ) {
+			return;
+		}
+
+		if ( '' === (string) get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, true ) ) {
+			add_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, '1', true );
+		}
+
+		return;
+	}
+
 	$previous = (string) get_user_meta( $user_id, NAME_ID_META_KEY, true );
 
 	if ( '' !== $previous && $previous !== $hash ) {
@@ -2449,19 +2763,23 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
  * back-channel LogoutRequest for an unknown identity ends no session
  * rather than guessing.
  *
- * The Format used for the index lookup is upstream's default
- * (`urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`) plus whatever
- * `VIP_SAML_NAMEID_FORMAT` sets, since a request initiated independently of
- * an active php-saml Auth instance (a bare SOAP call) has no per-request
- * Format to read.
+ * A NameID is its value together with its Format (name_id_hash()), so the
+ * lookup is made under the Format the logout message names: one indexed
+ * key per Format, exact hash match only. The same value under another
+ * Format is another identity and finds nobody. When the message names no
+ * Format, logout_name_id_formats() lists what it can mean.
  *
- * @param string $name_id NameID value from an incoming logout message.
+ * @param string      $name_id NameID value from an incoming logout message.
+ * @param string|null $format  The NameID's Format from that message; null or '' when it has none.
  * @return \WP_User|false
  */
-function find_user_by_name_id( $name_id ) {
-	foreach ( name_id_formats_to_try() as $format ) {
+function find_user_by_name_id( $name_id, $format = null ) {
+	$format  = (string) $format;
+	$formats = logout_name_id_formats( $format );
+
+	foreach ( $formats as $try ) {
 		$users = get_users( [
-			'meta_key' => NAME_ID_KEY_PREFIX . name_id_hash( $name_id, $format ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row.
+			'meta_key' => NAME_ID_KEY_PREFIX . name_id_hash( $name_id, $try ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row.
 			'number'   => 1,
 			'blog_id'  => 0, // user meta is global; avoid a per-site restriction on multisite.
 		] );
@@ -2474,11 +2792,19 @@ function find_user_by_name_id( $name_id ) {
 	// Until every earlier sign-in has its indexed key, also try the old
 	// by-value lookup, so no session is missed during the migration window.
 	if ( ! name_id_index_complete() ) {
-		$legacy = find_user_by_name_id_value( $name_id );
+		$legacy = find_user_by_name_id_value( $name_id, $formats );
 
 		if ( $legacy ) {
 			return $legacy;
 		}
+	}
+
+	// An account that signed in before any index existed has no row to find.
+	// Its address or login is the NameID only where the Format says the value
+	// is one (or says nothing); a persistent or other opaque identifier is
+	// never matched against addresses.
+	if ( '' !== $format && ! in_array( $format, array_merge( name_id_formats_to_try(), [ NAME_ID_FORMAT_UNSPECIFIED ] ), true ) ) {
+		return false;
 	}
 
 	return get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
@@ -2488,11 +2814,12 @@ function find_user_by_name_id( $name_id ) {
  * The lookup by NAME_ID_META_KEY's value that the indexed key replaced.
  * Scans every row with that key; used only while the migration runs.
  *
- * @param string $name_id NameID value.
+ * @param string        $name_id NameID value.
+ * @param string[]|null $formats Formats to try; default name_id_formats_to_try().
  * @return \WP_User|false
  */
-function find_user_by_name_id_value( $name_id ) {
-	foreach ( name_id_formats_to_try() as $format ) {
+function find_user_by_name_id_value( $name_id, $formats = null ) {
+	foreach ( ( $formats ?? name_id_formats_to_try() ) as $format ) {
 		$users = get_users( [
 			'meta_key'   => NAME_ID_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
 			'meta_value' => name_id_hash( $name_id, $format ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
@@ -2506,6 +2833,53 @@ function find_user_by_name_id_value( $name_id ) {
 	}
 
 	return false;
+}
+
+/**
+ * The NameID value and Format of a verified LogoutRequest, as php-saml
+ * exposes them (LogoutRequest::getNameIdData()). A message with no NameID, an
+ * encrypted one this caller has no key for, or one php-saml cannot read gives
+ * an empty value. A NameID with no Format attribute gives an empty Format.
+ *
+ * @param string      $request_xml The (already signature-validated) LogoutRequest XML.
+ * @param string|null $sp_key      The SP private key, to read an encrypted NameID.
+ * @return array{0: string, 1: string} [ value, format ].
+ */
+function logout_request_name_id( $request_xml, $sp_key = null ) {
+	try {
+		$data = \OneLogin\Saml2\LogoutRequest::getNameIdData( $request_xml, $sp_key );
+	} catch ( \Throwable $e ) {
+		return [ '', '' ];
+	}
+
+	return [ (string) ( $data['Value'] ?? '' ), (string) ( $data['Format'] ?? '' ) ];
+}
+
+/**
+ * The Format a SAML NameID with no Format attribute is taken to have
+ * (SAML 2.0 core, section 8.3.1).
+ */
+const NAME_ID_FORMAT_UNSPECIFIED = 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified';
+
+/**
+ * The Formats a logout lookup tries. A message that names a Format gets
+ * that one only. A message that names none gets the Formats a sign-in
+ * under this configuration can have recorded: name_id_formats_to_try(), no
+ * Format at all (an assertion without the attribute, or an account bound
+ * with `--format=none`) and the unspecified default. The account is not
+ * known before the lookup, so a Format recorded for an account cannot be
+ * added to the list; a persistent NameID needs its Format on the message
+ * (or VIP_SAML_NAMEID_FORMAT set to it).
+ *
+ * @param string $format The message's NameID Format, '' when it has none.
+ * @return string[] At most three when VIP_SAML_NAMEID_FORMAT is unset or the email Format, four otherwise.
+ */
+function logout_name_id_formats( $format ) {
+	if ( '' !== (string) $format ) {
+		return [ (string) $format ];
+	}
+
+	return array_values( array_unique( array_merge( name_id_formats_to_try(), [ '', NAME_ID_FORMAT_UNSPECIFIED ] ) ) );
 }
 
 /**

@@ -138,8 +138,8 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	const CHECK_IDS = [
 		'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints',
-		'sp_keypair', 'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'vip_support', 'two_factor',
-		'dashboard_sync', 'name_id_index',
+		'sp_keypair', 'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'vip_support', 'two_factor',
+		'dashboard_sync', 'name_id_index', 'identity_binding',
 	];
 
 	/** The JSON report: the one output line that is a JSON object. */
@@ -199,12 +199,26 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 		expect( cron() ).toBe( beforeCron );
 	} );
 
-	test( 'stays inside the query and time budget and never queries users or sites', () => {
+	/*
+	 * PA-vip-sso-026 (plan 3.2 j): the identity_binding check lists
+	 * administrator-level accounts with one capped role query (users joined to
+	 * usermeta on the capabilities key) and loads their meta in chunks of 500
+	 * (usermeta by user_id). Those are the only user-table queries preflight
+	 * may make, they never touch the site tables, and their number does not
+	 * grow with the number of users (the multisite test below proves that at
+	 * +300 users). BINDING_QUERIES is a ceiling for them, not a measurement:
+	 * tighten it to the measured count after the first full run.
+	 */
+	const BINDING_QUERIES = 4;
+	const BINDING_QUERY = /(capabilities'|\buser_id IN\b)/;
+
+	test( 'stays inside the query and time budget and never queries users or sites, except the identity_binding check', () => {
 		const out = wp( 'cli', `eval 'define( "SAVEQUERIES", true ); global $wpdb; $n = count( (array) $wpdb->queries ); $t = microtime( true ); WPVIP\\SSO\\Preflight\\run(); $q = array_slice( (array) $wpdb->queries, $n ); echo wp_json_encode( [ "queries" => count( $q ), "seconds" => microtime( true ) - $t, "user_or_site_queries" => array_values( array_filter( array_column( $q, 0 ), function ( $sql ) { return preg_match( "/(users|usermeta|blogs|site)\\b/", $sql ); } ) ) ] );'` );
 		const m = report( out );
-		expect( m.queries ).toBeLessThanOrEqual( 20 );
+		expect( m.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES );
 		expect( m.seconds ).toBeLessThan( 2 );
-		expect( m.user_or_site_queries ).toEqual( [] );
+		expect( m.user_or_site_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) ), 'user or site queries other than the identity_binding check' ).toEqual( [] );
+		expect( m.user_or_site_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );
 	} );
 
 	/*
@@ -255,9 +269,9 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 		return JSON.parse( line.slice( 'PA003_COST '.length ) );
 	}
 
-	test( 'single site: at most 20 queries and no switch_blog (QA-003-2)', () => {
+	test( 'single site: at most 20 queries, plus the identity_binding check, and no switch_blog (QA-003-2)', () => {
 		const c = cost( 'cli' );
-		expect( c.queries ).toBeLessThanOrEqual( 20 );
+		expect( c.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES );
 		expect( c.switch ).toBe( 0 );
 	} );
 
@@ -290,7 +304,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 
 			const base = at[ sitesBefore.length ];
 			expect( base.switch ).toBeLessThanOrEqual( MULTISITE_MAIN_SWITCH_EVENTS );
-			expect( base.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_QUERIES );
+			expect( base.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_QUERIES + BINDING_QUERIES );
 		} finally {
 			for ( const id of ids( 'site list --field=blog_id' ) ) {
 				if ( ! sitesBefore.includes( id ) ) {
