@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **A config source can keep signed assertions required, never turn them off (PA-vip-sso-030).** `env()` asked the `vip_simple_saml_config_source` filter for `VIP_SAML_WANT_ASSERTIONS_SIGNED` like any other setting, so code a plugin adds at run time could turn the signed-assertion requirement off by returning `false` (the line was audited as `assertion_signing_disabled`, but the downgrade took effect). A value from that filter that reads as false (`false`, `0`, `no`, `off` in any case, boolean `false`, integer or float zero) is now ignored, the requirement stays on, and each request writes one new `config_value_refused` audit line with `name` `VIP_SAML_WANT_ASSERTIONS_SIGNED` and `source` `vip_simple_saml_config_source`, never the value. A value that keeps the requirement on still applies. A constant, `VIP_SSO_CONFIG['want_assertions_signed']`, the `WPVIP_SSO_WANT_ASSERTIONS_SIGNED` environment variable, and the `VIP_SAML_` server variable turn it off exactly as before. `wp vip-sso preflight` warns in its `config_sources` check (`detail.refused_source`), and its `signature_policy` check reports `default (vip_simple_saml_config_source filter value refused)`. Found by the PresAux red-team benchmark of 0.6.0. **Who is affected:** only a site whose own code turns the requirement off from a `vip_simple_saml_config_source` filter; set `WPVIP_SSO_WANT_ASSERTIONS_SIGNED` to `false` instead if that is intended.
+
 ## 0.6.1 - 2026-10-08
 
 **Read before upgrading: this release changes two behaviors.**
