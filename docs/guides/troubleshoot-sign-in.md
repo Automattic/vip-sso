@@ -59,6 +59,18 @@ If every user sees this message after an update to VIP SSO 0.6.0 and the identit
 
 The identity provider administrator fixes it by turning on response signing, for example **Sign documents** in Keycloak, **Sign SAML response and assertion** in Microsoft Entra ID, or `-SamlResponseSignature MessageAndAssertion` in AD FS, or by encrypting with AES-GCM. Read more in [Encrypted assertions need a signed response or AES-GCM](certificates.md#encrypted-assertions-need-a-signed-response-or-aes-gcm), which also describes a temporary escape hatch.
 
+### The sign-in response could not be accepted. (sign-in the site did not start)
+
+On a site with `VIP_SAML_REJECT_UNSOLICITED` on, this message means the sign-in response did not answer a sign-in that the same browser started on the site. The audit log records a `sign_in_response_refused` line with `reason` set to `unsolicited`, `unknown_request`, `replayed`, or `unbound_request`. Common causes:
+
+- The user started at a tile or link in the identity provider's portal. With this setting on, sign-in must start at the site.
+- More than 10 minutes passed between starting the sign-in and returning from the identity provider.
+- The user started a sign-in in a second tab, or on a second site of the same network, in the same browser. Only the newer sign-in can finish.
+- The browser blocks the site's `__Host-vip_sso_sign_in` cookie.
+- The user reloaded the page or used the back button during sign-in. With this setting on, a response that was already used shows this message instead of "This sign-in response has already been used."
+
+The user fixes most of these by going to the site's `/wp-admin/` path and signing in again in one tab. If cookies are blocked for the site, the user allows them. The site administrator can read more in [Refuse sign-in responses the site did not ask for](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) and [Unsolicited sign-in refusals](audit-log.md#unsolicited-sign-in-refusals).
+
 ### Error: Authentication wasn't completed successfully.
 
 The identity provider did not confirm the sign-in. Start the sign-in again. If the message repeats, contact the identity provider administrator.

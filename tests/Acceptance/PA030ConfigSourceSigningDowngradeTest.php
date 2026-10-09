@@ -322,7 +322,7 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 
 	public function test_changelog_unreleased_has_a_security_entry(): void {
 		$log = (string) file_get_contents( dirname( __DIR__, 2 ) . '/CHANGELOG.md' );
-		preg_match( '/^## Unreleased\b.*?(?=^## |\z)/ms', $log, $m );
+		preg_match( '/^## 0\.6\.2 .*?(?=^## |\z)/ms', $log, $m ); // Unreleased until the 0.6.2 release.
 		$section = $m[0] ?? '';
 
 		$this->assertMatchesRegularExpression( '/^### Security$/m', $section );
