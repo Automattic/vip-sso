@@ -156,11 +156,28 @@ if ( false === $match_user_call || false === $user_created_call ) {
 	$missing[] = 'order: wpsimplesaml_match_user now dispatches after wpsimplesaml_user_created - Users\\reapply_roles_on_login() (src/users.php) assumes it fires first, unconditionally, for every login';
 }
 
+// src/upstream-cli.php removes `wp simple-saml response` (its decode
+// subcommand loads pasted XML with a bare loadXML()) by hooking WP-CLI's
+// add_command events for exactly that name. If upstream moves the command
+// file or renames the registration, the hook matches nothing and the command
+// comes back unnoticed, so both are checked by path and by exact call.
+$response_file = rtrim( $upstream, '/' ) . '/inc/class-response-command.php';
+$plugin_file   = rtrim( $upstream, '/' ) . '/plugin.php';
+$plugin        = is_file( $plugin_file ) ? (string) file_get_contents( $plugin_file ) : '';
+
+if ( ! is_file( $response_file ) ) {
+	$missing[] = "cli: {$response_file} is missing - src/upstream-cli.php removes `wp simple-saml response` by name; find where upstream moved that command and update the removal";
+}
+
+if ( ! preg_match( '/WP_CLI::add_command\(\s*\'simple-saml response\',\s*\'HumanMade\\\\\\\\SimpleSaml\\\\\\\\Response_Command\'\s*\)/', $plugin ) ) {
+	$missing[] = "cli: {$plugin_file} no longer calls WP_CLI::add_command( 'simple-saml response', 'HumanMade\\\\SimpleSaml\\\\Response_Command' ) - src/upstream-cli.php hooks before_/after_add_command:simple-saml response and would no longer remove it";
+}
+
 if ( $missing ) {
 	fwrite( STDERR, "Upstream contract BROKEN. Missing:\n  - " . implode( "\n  - ", $missing ) . "\n" );
 	fwrite( STDERR, "Do not patch vendor/. Adapt src/ or contribute the hook back upstream.\n" );
 	exit( 1 );
 }
 
-echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 1 ordering check).\n";
+echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 1 ordering check, 2 CLI removal checks).\n";
 exit( 0 );
