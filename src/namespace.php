@@ -56,6 +56,7 @@ function config_key_map() {
 		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
 		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
 		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => 'allow_unauthenticated_cbc',
+		'VIP_SAML_ALLOW_SHA1'                => 'allow_sha1',
 		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
 		'VIP_SAML_REJECT_UNSOLICITED'        => 'reject_unsolicited',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
@@ -364,6 +365,22 @@ function env( $name, $default = null ) {
 }
 
 /**
+ * Security downgrades added after the list in config_source_value(), kept
+ * apart so each has its own reason. The `vip_simple_saml_config_source`
+ * filter is never asked for these: only a constant, VIP_SSO_CONFIG, or an
+ * environment variable (including a VIP Dashboard one) may turn one on.
+ *
+ * - VIP_SAML_ALLOW_SHA1 (PA-vip-sso-037): lets RSA-SHA1 signatures and
+ *   SHA-1 digests through to signature verification.
+ *
+ * @param string $name Setting name.
+ * @return bool
+ */
+function is_never_sourced_downgrade( $name ) {
+	return 'VIP_SAML_ALLOW_SHA1' === $name;
+}
+
+/**
  * A setting's value from a registered config source, or null when no source
  * supplies one (an empty string counts as none). env() asks this only after
  * VIP_SSO_CONFIG, the constant and the environment variables, and then
@@ -373,6 +390,10 @@ function env( $name, $default = null ) {
  * @return mixed|null
  */
 function config_source_value( $name ) {
+	if ( is_never_sourced_downgrade( $name ) ) {
+		return null;
+	}
+
 	// VIP_SAML_KILL_SWITCH is never sourced: it has to stay flippable from
 	// the environment even when delivered config is itself the failure, and
 	// a remote system that could assert it could also fail to.

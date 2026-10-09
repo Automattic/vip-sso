@@ -370,6 +370,10 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
  *   before any private-key or symmetric operation, so altered AES-CBC
  *   ciphertext never becomes plaintext and no refusal's timing can depend
  *   on it. Escape hatch: VIP_SAML_ALLOW_UNAUTHENTICATED_CBC.
+ * - Signature and digest algorithms outside SAFE_SIGNATURE_METHODS and
+ *   SAFE_DIGEST_METHODS (PA-vip-sso-037), by identifier only, before any
+ *   signature is verified, in the response and inside an encrypted
+ *   assertion. Escape hatch for SHA-1: VIP_SAML_ALLOW_SHA1.
  * - One uniform refusal for every decryption failure, whatever the cause
  *   (padding, parse, algorithm), so the response doesn't say how far
  *   decryption got. For the same reason, when the response is encrypted,
@@ -433,6 +437,9 @@ function screen_sign_in_response() {
 	if ( has_unsafe_signature_transform( $dom ) ) {
 		refuse_sign_in( 'unsafe_signature_transform' );
 	}
+
+	// Before ciphertext_authentication() verifies a Response signature.
+	screen_signature_algorithms( $dom );
 
 	// Anything encrypted, in any namespace: php-saml finds EncryptedAssertion
 	// by name and decrypts the first xenc:EncryptedData it sees.
@@ -503,6 +510,8 @@ function screen_sign_in_response() {
 	if ( has_unsafe_signature_transform( $assertion ) ) {
 		refuse_sign_in( 'unsafe_signature_transform' );
 	}
+
+	screen_signature_algorithms( $assertion );
 }
 
 /**
@@ -1644,6 +1653,9 @@ function action_sls_redirect( $auth ) {
 	}
 	// phpcs:enable
 
+	// Algorithm identifier (SigAlg) only, before the signature is verified.
+	refuse_weak_redirect_signature_algorithm();
+
 	// Verify the detached signature BEFORE processSLO(): in strict mode
 	// php-saml's LogoutRequest::isValid() decrypts an EncryptedID (with
 	// whatever key transport it names, RSA-1.5 included) before it checks
@@ -2135,6 +2147,230 @@ function allows_unauthenticated_cbc() {
 }
 
 /**
+ * Signature algorithms accepted on an inbound SAML message (PA-vip-sso-037):
+ * RSA and ECDSA with SHA-256, SHA-384 or SHA-512. php-saml accepts RSA-SHA1
+ * on every binding (and resolves some unrelated URIs to it), so anything
+ * else is refused by its identifier, before php-saml verifies anything.
+ * Escape hatch for RSA-SHA1 only: VIP_SAML_ALLOW_SHA1 (allows_sha1()).
+ */
+const SAFE_SIGNATURE_METHODS = [
+	'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
+	'http://www.w3.org/2001/04/xmldsig-more#rsa-sha384',
+	'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512',
+	'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256',
+	'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384',
+	'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512',
+];
+
+/** Reference digests accepted on an inbound signed SAML message: SHA-256, SHA-384, SHA-512. */
+const SAFE_DIGEST_METHODS = [
+	'http://www.w3.org/2001/04/xmlenc#sha256',
+	'http://www.w3.org/2001/04/xmldsig-more#sha384',
+	'http://www.w3.org/2001/04/xmlenc#sha512',
+];
+
+/**
+ * The only algorithms VIP_SAML_ALLOW_SHA1 lets through, each with the fixed
+ * name the audit log uses for it. Anything else outside the safe lists
+ * (DSA, HMAC, MD5, an empty or unknown URI) stays refused with the hatch on.
+ */
+const SHA1_ALGORITHMS = [
+	'http://www.w3.org/2000/09/xmldsig#rsa-sha1' => 'rsa_sha1',
+	'http://www.w3.org/2000/09/xmldsig#sha1'     => 'sha1',
+];
+
+/**
+ * Whether the escape hatch VIP_SAML_ALLOW_SHA1 (`WPVIP_SSO_ALLOW_SHA1` on
+ * VIP) is on: let an inbound message signed with RSA-SHA1, or with SHA-1
+ * reference digests, through to php-saml's verification as before 0.8.0.
+ * Same rules as allows_unauthenticated_cbc(): on only for `true` (boolean,
+ * or the string `true` or `1`, case and surrounding space ignored), read per
+ * request from a constant, VIP_SSO_CONFIG, or an environment variable,
+ * never from the `vip_simple_saml_config_source` filter, and no settings
+ * screen control. Every use is audited.
+ *
+ * @return bool
+ */
+function allows_sha1() {
+	$value = env( 'VIP_SAML_ALLOW_SHA1' );
+
+	if ( is_bool( $value ) ) {
+		return $value;
+	}
+
+	return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), [ 'true', '1' ], true );
+}
+
+/**
+ * Judge the algorithm identifiers a message names against the inbound
+ * floor. Reads identifiers only; nothing here verifies or hashes anything.
+ *
+ * @param array<int, array{0: string, 1: mixed}> $found [ kind, URI ] pairs;
+ *        kind is `signature_method` or `digest_method`; a null or empty URI
+ *        counts as missing, anything else that is not a string as unlisted.
+ * @return array{detail: string, algorithm: string, allowed: bool}|null Null
+ *         when every identifier is safe. Otherwise the first offender that
+ *         is not SHA-1 if there is one (the hatch never covers it), else the
+ *         first SHA-1 one; `allowed` is true only when every offender is
+ *         SHA-1 and VIP_SAML_ALLOW_SHA1 is on. `algorithm` is a fixed name
+ *         (`rsa_sha1`, `sha1`, `missing`, `unlisted`), never the URI the
+ *         sender chose.
+ */
+function weak_algorithm_finding( array $found ) {
+	$sha1 = null;
+
+	foreach ( $found as [ $kind, $uri ] ) {
+		$safe = 'digest_method' === $kind ? SAFE_DIGEST_METHODS : SAFE_SIGNATURE_METHODS;
+
+		if ( is_string( $uri ) && in_array( $uri, $safe, true ) ) {
+			continue;
+		}
+
+		// A SHA-1 identifier in the slot it belongs to: rsa-sha1 as a
+		// SignatureMethod, sha1 as a DigestMethod.
+		$name = is_string( $uri ) ? ( SHA1_ALGORITHMS[ $uri ] ?? null ) : null;
+
+		if ( null !== $name && ( 'digest_method' === $kind ) === ( 'sha1' === $name ) ) {
+			$sha1 = $sha1 ?? [ 'detail' => $kind, 'algorithm' => $name ];
+			continue;
+		}
+
+		return [
+			'detail'    => $kind,
+			'algorithm' => ( null === $uri || '' === $uri ) ? 'missing' : 'unlisted',
+			'allowed'   => false,
+		];
+	}
+
+	return null === $sha1 ? null : $sha1 + [ 'allowed' => allows_sha1() ];
+}
+
+/**
+ * Every SignatureMethod and every Reference DigestMethod in a document, as
+ * weak_algorithm_finding() input. By local name in any namespace, so a
+ * look-alike namespace cannot hide one; DigestMethod only under a
+ * Reference, because XML Encryption's RSA-OAEP names its own (mask) digest
+ * in an EncryptionMethod, which is not a signature digest.
+ *
+ * @param \DOMDocument $dom Parsed message (decrypted, if it was encrypted).
+ * @return array<int, array{0: string, 1: string}>
+ */
+function signature_algorithms_in( \DOMDocument $dom ) {
+	$xpath = new \DOMXPath( $dom );
+	$found = [];
+
+	foreach ( $xpath->query( '//*[local-name()="SignatureMethod"]' ) ?: [] as $method ) {
+		$found[] = [ 'signature_method', $method->getAttribute( 'Algorithm' ) ];
+	}
+
+	foreach ( $xpath->query( '//*[local-name()="Reference"]/*[local-name()="DigestMethod"]' ) ?: [] as $method ) {
+		$found[] = [ 'digest_method', $method->getAttribute( 'Algorithm' ) ];
+	}
+
+	return $found;
+}
+
+/**
+ * The sign-in screen's algorithm floor (screen_sign_in_response()): refuse a
+ * document that names a signature or digest algorithm outside the safe
+ * lists, as `weak_algorithm`. Under VIP_SAML_ALLOW_SHA1 a SHA-1-only
+ * document continues to php-saml and writes `sign_in_response_warning`.
+ *
+ * @param \DOMDocument $dom Parsed response, or the decrypted assertion.
+ */
+function screen_signature_algorithms( \DOMDocument $dom ) {
+	$finding = weak_algorithm_finding( signature_algorithms_in( $dom ) );
+
+	if ( null === $finding ) {
+		return;
+	}
+
+	$fields = [ 'detail' => $finding['detail'], 'algorithm' => $finding['algorithm'] ];
+
+	if ( ! $finding['allowed'] ) {
+		refuse_sign_in( 'weak_algorithm', $fields );
+	}
+
+	log_event( 'sign_in_response_warning', [ 'reason' => 'weak_algorithm_allowed' ] + $fields );
+}
+
+/**
+ * The SOAP logout path's algorithm floor (decide_soap_logout()), before the
+ * root-bound signature is verified.
+ *
+ * @param \DOMDocument $dom      Parsed LogoutRequest.
+ * @param int          $warnings Swallowed PHP warnings so far.
+ * @return array{0: int, 1: string}|null The SOAP fault, or null to continue.
+ */
+function soap_logout_algorithm_refusal( \DOMDocument $dom, $warnings ) {
+	$finding = weak_algorithm_finding( signature_algorithms_in( $dom ) );
+
+	if ( null === $finding ) {
+		return null;
+	}
+
+	$fields = [ 'detail' => $finding['detail'], 'algorithm' => $finding['algorithm'], 'binding' => 'soap' ];
+
+	if ( ! $finding['allowed'] ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'weak_algorithm' ] + $fields, $warnings );
+	}
+
+	log_event( 'slo_request_warning', [ 'reason' => 'weak_algorithm_allowed' ] + $fields );
+
+	return null;
+}
+
+/**
+ * The HTTP-Redirect logout path's algorithm floor (action_sls_redirect()),
+ * before the detached signature is verified. The algorithm is the `SigAlg`
+ * parameter. Every `SigAlg` in the raw query string is judged as well as
+ * the parsed one, so a repeated parameter cannot put a different value in
+ * front of php-saml than the one judged here. A missing SigAlg is refused
+ * as `missing`, escape hatch or not: the binding requires the parameter, and
+ * SAML libraries commonly fall back to RSA-SHA1 without it.
+ */
+function refuse_weak_redirect_signature_algorithm() {
+	// phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- SAML HTTP-Redirect binding; only compared against fixed lists, never output or stored.
+	$is_request = isset( $_GET['SAMLRequest'] );
+	$sig_alg    = $_GET['SigAlg'] ?? null;
+	$raw        = isset( $_SERVER['QUERY_STRING'] ) && is_string( $_SERVER['QUERY_STRING'] ) ? $_SERVER['QUERY_STRING'] : '';
+	// phpcs:enable
+
+	$found = [ [ 'signature_method', $sig_alg ] ];
+
+	foreach ( explode( '&', $raw ) as $pair ) {
+		$parts = explode( '=', $pair, 2 );
+
+		if ( 'SigAlg' === urldecode( $parts[0] ) ) {
+			$found[] = [ 'signature_method', urldecode( $parts[1] ?? '' ) ];
+		}
+	}
+
+	$finding = weak_algorithm_finding( $found );
+
+	if ( null === $finding ) {
+		return;
+	}
+
+	$fields = [ 'detail' => $finding['detail'], 'algorithm' => $finding['algorithm'], 'binding' => 'redirect' ];
+
+	// Literal event names, one call each, so the audit-log docs check sees them.
+	if ( $finding['allowed'] && $is_request ) {
+		log_event( 'slo_request_warning', [ 'reason' => 'weak_algorithm_allowed' ] + $fields );
+	} elseif ( $finding['allowed'] ) {
+		log_event( 'slo_response_warning', [ 'reason' => 'weak_algorithm_allowed' ] + $fields );
+	} elseif ( $is_request ) {
+		log_event( 'slo_request_rejected', [ 'reason' => 'weak_algorithm' ] + $fields );
+	} else {
+		log_event( 'slo_response_rejected', [ 'reason' => 'weak_algorithm' ] + $fields );
+	}
+
+	if ( ! $finding['allowed'] ) {
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+}
+
+/**
  * Whether a parsed message carries XML encryption anywhere: any element in
  * the XML Encryption namespaces, or any element named `EncryptedID` in any
  * namespace. The SOAP logout path refuses these outright, before any
@@ -2206,8 +2442,9 @@ function settings_with_message_signature_verified( \OneLogin\Saml2\Settings $set
  * user, and a decryption oracle on the SP key through EncryptedID).
  *
  * Order: extract the body; parse (malformed XML refused); refuse unsafe
- * transforms; refuse any XML encryption (never decrypted here); verify the
- * root-bound signature; refuse unless php-saml holds exactly the verified
+ * transforms; refuse any XML encryption (never decrypted here); refuse a
+ * signature or digest algorithm below the floor
+ * (soap_logout_algorithm_refusal()); verify the root-bound signature; refuse unless php-saml holds exactly the verified
  * bytes (refuse_unless_verified_bytes_processed()), before php-saml's own
  * checks; php-saml's checks; with no NotOnOrAfter, refuse a stale or
  * future IssueInstant (unbounded_logout_request_age_refusal()); refuse a
@@ -2293,6 +2530,13 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	// nothing here touches the SP private key.
 	if ( has_xml_encryption( $dom ) ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'encrypted_name_id' ], $warnings );
+	}
+
+	// Algorithm identifiers only, before the signature is verified.
+	$weak = soap_logout_algorithm_refusal( $dom, $warnings );
+
+	if ( $weak ) {
+		return $weak;
 	}
 
 	$settings = $auth->getSettings();

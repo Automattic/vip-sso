@@ -3374,6 +3374,8 @@ class PreflightTest extends TestCase {
 			'reject_unsolicited_responses' => false,
 			'reject_unsolicited_sign_in'   => false,
 			'idp_trust'                    => 'certificate',
+			// PA-vip-sso-037 added the inbound floor at the end.
+			'inbound_algorithm_floor'      => 'sha256',
 		], $crypto['check']['detail'] );
 		$this->assertSame( [ 'id' => 'crypto_posture', 'status' => 'pass', 'message' => 'Signature and digest algorithms are SHA-256 or stronger.' ], $crypto['row'] );
 		$this->assertSame( 'signature_policy', $golden['report']['checks'][ $crypto['index'] - 1 ]['id'], 'placed directly after signature_policy' );
@@ -4015,6 +4017,7 @@ class PreflightTest extends TestCase {
 			'reject_unsolicited_responses' => false,
 			'reject_unsolicited_sign_in'   => false,
 			'idp_trust'                    => 'certificate',
+			'inbound_algorithm_floor'      => 'sha256',
 		], $check['detail'] );
 
 		$ids = array_column( $report['checks'], 'id' );
