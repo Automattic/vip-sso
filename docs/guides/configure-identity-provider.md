@@ -12,6 +12,7 @@ Configuring the **identity provider (IdP)** connects a site that uses VIP SSO to
 
 - Each environment has its own settings. Configuring SSO on the develop environment does not configure it on the production environment.
 - The identity provider must sign the assertion. The site rejects a response in which only the response, or nothing, is signed. Read more in [Signature policy options](certificates.md#signature-policy-options).
+- Every assertion must name the site as its audience and carry a recipient: an `AudienceRestriction` whose `Audience` is the SP entity ID, and a `Recipient` on the bearer `SubjectConfirmationData` that is the ACS URL. A sign-in that lacks either one is refused with HTTP 400, even when the assertion is signed, because nothing else in it says the identity provider issued it for this site. Read more in [Audience and recipient](#audience-and-recipient).
 - An account is tied to the NameID of its first accepted sign-in, and a later sign-in with a different NameID is refused. In the default `strict` mode, an existing administrator-level account cannot sign in with SSO until an operator binds it. A transient NameID cannot be bound. Read more in [Bind accounts to the identity provider](#bind-accounts-to-the-identity-provider).
 - The site supports the HTTP-POST binding for sign-in responses and the HTTP-Redirect binding for sign-in requests and single logout. Single logout requests from the identity provider can also use the SOAP binding.
 - A single logout request from the identity provider ends the sessions of the account whose NameID matches the request's NameID value and `Format` exactly, over both the SOAP and the HTTP-Redirect binding and for any NameID format, persistent and unspecified included. The same value under a different format is another identity and ends no session. A request whose NameID has no `Format` attribute is matched against the email address format, `VIP_SAML_NAMEID_FORMAT`, no format, and the unspecified format, so for a persistent NameID the identity provider must put the persistent `Format` on the logout request, or `VIP_SAML_NAMEID_FORMAT` must be set to it. A request that names an identity the site does not know ends no session and gets the same reply as any other request.
@@ -73,6 +74,17 @@ Ask the identity provider administrator to send these attributes in each sign-in
 | Groups | `groups` | Optional. Used by [role mapping](role-mapping.md). AD FS usually sends `memberOf`. |
 
 If the identity provider uses different attribute names, set them in the **Profile attributes** and **Group attribute** fields of the **VIP SSO** section.
+
+### Audience and recipient
+
+Each assertion must say which service it is for. Ask the identity provider administrator to make sure every sign-in response carries both:
+
+- An **audience restriction** (`saml:AudienceRestriction`) with an `Audience` equal to the SP entity ID. When an assertion has more than one audience restriction, each one must name the SP entity ID.
+- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL.
+
+Mainstream identity providers, Keycloak included, send both by default. Some generic SAML application templates have an **Audience** or **Recipient** field to fill in: enter the SP entity ID and the ACS URL. A sign-in without an audience is refused with a `sign_in_response_refused` audit line whose `reason` is `missing_audience`, and one without a recipient with `missing_recipient`. The browser shows "The sign-in response could not be accepted."
+
+If the identity provider cannot send them, the escape hatch `VIP_SAML_ALLOW_MISSING_AUDIENCE` (`WPVIP_SSO_ALLOW_MISSING_AUDIENCE` on VIP) accepts such assertions and writes a `sign_in_response_warning` audit line every time. It weakens the site: an assertion the same identity provider issued for another service could then sign in here. Use it only until the identity provider is fixed. Read more in the [configuration reference](configuration-reference.md#service-provider).
 
 Ask the identity provider administrator for the identity provider's **metadata XML**. It is a public XML document that contains the identity provider's entity ID, sign-in URL, and signing certificate. It contains no secrets.
 

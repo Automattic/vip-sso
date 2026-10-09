@@ -38,6 +38,7 @@ use function WPVIP\SSO\Identity\admin_level_accounts;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\binding_overview;
 use function WPVIP\SSO\Identity\is_transient_format;
+use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
@@ -1505,6 +1506,11 @@ function want_assertions_signed_source( array $config, $effective ) {
  * rejectUnsolicitedResponsesWithInResponseTo warns: with upstream's calls it
  * refuses every SP-initiated sign-in.
  *
+ * `allow_missing_audience` reports the escape hatch
+ * VIP_SAML_ALLOW_MISSING_AUDIENCE and warns while it is on, with the fix:
+ * the identity provider should always send an AudienceRestriction and a
+ * bearer Recipient (src/audience-binding.php refuses a sign-in without them).
+ *
  * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
  * @param array                         $config   Built config (unused; the
  *                                                validated settings carry
@@ -1529,6 +1535,7 @@ function check_crypto_posture( $settings, array $config = [] ) {
 		'require_aes_gcm'              => env_bool( 'VIP_SAML_REQUIRE_AES_GCM' ),
 		'reject_unsolicited_responses' => ! empty( $security['rejectUnsolicitedResponsesWithInResponseTo'] ),
 		'reject_unsolicited_sign_in'   => rejects_unsolicited(),
+		'allow_missing_audience'       => allows_missing_audience(),
 		'idp_trust'                    => $by_cert ? 'certificate' : 'fingerprint',
 	];
 	$warns    = [];
@@ -1539,6 +1546,11 @@ function check_crypto_posture( $settings, array $config = [] ) {
 	// (src/sign-in-binding.php). VIP_SAML_REJECT_UNSOLICITED is the control.
 	if ( $detail['reject_unsolicited_responses'] ) {
 		$warns[] = 'rejectUnsolicitedResponsesWithInResponseTo is on in the final SAML settings, usually by a vip_simple_saml_settings filter. Upstream passes no request ID, so it refuses every SP-initiated sign-in. Turn it off and use VIP_SAML_REJECT_UNSOLICITED instead.';
+	}
+
+	// The binding of an assertion to this site (src/audience-binding.php).
+	if ( $detail['allow_missing_audience'] ) {
+		$warns[] = 'VIP_SAML_ALLOW_MISSING_AUDIENCE is on: a sign-in assertion with no Audience naming this site, or no bearer Recipient, is accepted, so an assertion the identity provider issued for another service can sign in here. Configure the identity provider to always send an AudienceRestriction with this SP entity ID and a Recipient with this ACS URL, then remove the setting.';
 	}
 
 	if ( in_array( $signing, [ \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_SHA1, \RobRichards\XMLSecLibs\XMLSecurityKey::DSA_SHA1 ], true ) ) {

@@ -1153,6 +1153,7 @@ require_once dirname( __DIR__ ) . '/src/users.php';
 require_once dirname( __DIR__ ) . '/src/security.php';
 require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
 require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';
+require_once dirname( __DIR__ ) . '/src/audience-binding.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
 require_once dirname( __DIR__ ) . '/src/login.php';

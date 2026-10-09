@@ -156,11 +156,23 @@ if ( false === $match_user_call || false === $user_created_call ) {
 	$missing[] = 'order: wpsimplesaml_match_user now dispatches after wpsimplesaml_user_created - Users\\reapply_roles_on_login() (src/users.php) assumes it fires first, unconditionally, for every login';
 }
 
+// Security\require_assertion_binding() (src/audience-binding.php) and
+// Security\reject_replayed_assertion() read the Response php-saml has just
+// validated, through the instance, from wpsimplesaml_match_user: the filter
+// must be dispatched after processResponse(), never before.
+$process_call = preg_match( '/\$saml->processResponse\s*\(/', $flow, $m3, PREG_OFFSET_CAPTURE ) ? $m3[0][1] : false;
+
+if ( false === $process_call || false === $match_user_call ) {
+	$missing[] = 'order: could not locate both $saml->processResponse() and apply_filters wpsimplesaml_match_user in inc/namespace.php - the ordering the VIP layer depends on can no longer be verified';
+} elseif ( $process_call > $match_user_call ) {
+	$missing[] = 'order: wpsimplesaml_match_user now dispatches before processResponse() - Security\\require_assertion_binding() and Security\\reject_replayed_assertion() read the validated response there';
+}
+
 if ( $missing ) {
 	fwrite( STDERR, "Upstream contract BROKEN. Missing:\n  - " . implode( "\n  - ", $missing ) . "\n" );
 	fwrite( STDERR, "Do not patch vendor/. Adapt src/ or contribute the hook back upstream.\n" );
 	exit( 1 );
 }
 
-echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 1 ordering check).\n";
+echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks).\n";
 exit( 0 );

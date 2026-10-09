@@ -1358,10 +1358,12 @@ class IdentityBindingTest extends TestCase {
 
 	// 11. order
 
-	public function test_the_priorities_are_1_5_6_7_8_19_20(): void {
+	public function test_the_priorities_are_1_2_5_6_7_8_19_20(): void {
 		$registered = self::registered( 'wpsimplesaml_match_user' );
 
-		$this->assertSame( [ 1, 5, 6, 7, 8, 19, 20 ], array_keys( $registered ) );
+		// 2: the Audience and Recipient requirement (PA-vip-sso-038), ahead of replay protection.
+		$this->assertSame( [ 1, 2, 5, 6, 7, 8, 19, 20 ], array_keys( $registered ) );
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[8] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[19] );

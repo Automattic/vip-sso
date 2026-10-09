@@ -72,6 +72,12 @@ On a site with `VIP_SAML_REJECT_UNSOLICITED` on, this message means the sign-in 
 
 The user fixes most of these by going to the site's `/wp-admin/` path and signing in again in one tab. If cookies are blocked for the site, the user allows them. The site administrator can read more in [Refuse sign-in responses the site did not ask for](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) and [Unsolicited sign-in refusals](audit-log.md#unsolicited-sign-in-refusals).
 
+### The sign-in response could not be accepted. (no audience or recipient)
+
+If every user sees this message after an update to VIP SSO 0.8.0, check the [audit log](audit-log.md#audit-events) for a `sign_in_response_refused` line with `reason` set to `missing_audience` or `missing_recipient`. The identity provider signs the assertion but leaves out the `AudienceRestriction` that names the site, or the `Recipient` on the bearer subject confirmation, so nothing in the assertion says it was issued for this site. `wrong_audience` means the assertion has a second audience restriction that names another service.
+
+The identity provider administrator fixes it by setting the audience to the SP entity ID and the recipient to the ACS URL in the SAML application, or by reloading the SP metadata. Read more in [Audience and recipient](configure-identity-provider.md#audience-and-recipient), which also describes a temporary escape hatch.
+
 ### Error: Authentication wasn't completed successfully.
 
 The identity provider did not confirm the sign-in. Start the sign-in again. If the message repeats, contact the identity provider administrator.
