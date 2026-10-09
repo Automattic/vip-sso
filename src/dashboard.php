@@ -113,10 +113,12 @@ function own_keys() {
 /**
  * Hook the module. Called from the plugin bootstrap; safe to call always.
  *
- * The read paths register whenever a snapshot exists, even if syncing has
- * since been switched off: config already in effect must not disappear
- * because someone unset a token. Only the cron refresh is gated on
- * is_enabled().
+ * Both read filters are always registered. The IdP half keeps applying
+ * after syncing is switched off: config already in effect must not
+ * disappear because someone unset a token (a forced site would lose its
+ * certificate). The role half does not: mapped_roles() applies the index
+ * only while is_enabled(), because a role index nothing refreshes keeps
+ * granting whatever a removed org or app admin held at the last sync.
  */
 function bootstrap() {
 	add_filter( 'vip_simple_saml_config_source', __NAMESPACE__ . '\\config_source', 10, 2 );
@@ -294,6 +296,12 @@ function attribute_email( array $attributes ) {
  *   - "authoritative": VIP roles replace the group-mapped result. For orgs
  *     that treat the Dashboard as the single source of who can do what.
  *
+ * Applied only while the sync is on (is_enabled()). With it off, the stored
+ * index is stale by definition, so it contributes nothing, and a sign-in it
+ * would have changed writes one `dashboard_roles_ignored` audit line (user
+ * ID only). The IdP half of the snapshot is not gated this way; see
+ * bootstrap().
+ *
  * A user with no VIP role assignment contributes nothing and falls through to
  * the default role. That is deliberate: absence of a record is not evidence
  * that someone should be demoted, and this filter must never be the thing
@@ -325,6 +333,15 @@ function mapped_roles( $roles, array $attributes, $user_id = 0, $user = null ) {
 	$vip_roles = wp_roles_for_email( $email );
 
 	if ( empty( $vip_roles ) ) {
+		return $roles;
+	}
+
+	if ( ! is_enabled() ) {
+		\WPVIP\SSO\Security\log_event( 'dashboard_roles_ignored', [
+			'reason'  => 'sync_off',
+			'user_id' => (int) ( $user_id ?: ( $user instanceof \WP_User ? $user->ID : 0 ) ),
+		] );
+
 		return $roles;
 	}
 
@@ -422,6 +439,17 @@ function roles_index() {
 	$legacy = snapshot()['roles'] ?? [];
 
 	return is_array( $legacy ) ? $legacy : [];
+}
+
+/**
+ * How many members a role index holds that is stored while the sync is off.
+ * mapped_roles() no longer applies it, but it is still personal data no
+ * longer refreshed, and preflight asks for it to be deleted.
+ *
+ * @return int 0 while the sync is on, or when no index is stored.
+ */
+function stale_roles_count() {
+	return is_enabled() ? 0 : count( roles_index() );
 }
 
 /**

@@ -6,6 +6,7 @@ use function WPVIP\SSO\Preflight\redact_userinfo;
 use function WPVIP\SSO\Preflight\run;
 
 use const WPVIP\SSO\Preflight\CHECK_IDS;
+use const WPVIP\SSO\Dashboard\ROLES_OPTION;
 use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
 use const WPVIP\SSO\Security\NAME_ID_INDEX_OPTION;
 
@@ -2649,6 +2650,45 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'dashboard_sync' );
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertStringContainsString( 'truncated', $check['message'] );
+	}
+
+	public function test_a_role_index_left_behind_while_sync_is_off_warns(): void {
+		// PA-vip-sso-032: it is no longer applied at sign-in, but it is still
+		// stored, and the documented disable steps used to leave it there.
+		$GLOBALS['__wp_options'][ ROLES_OPTION ] = [ 'a@example.com' => [ 'org:admin' ], 'b@example.com' => [ 'org:member' ] ];
+
+		$check = $this->check( run(), 'dashboard_sync' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP Dashboard sync is off', $check['message'] );
+		$this->assertStringContainsString( ROLES_OPTION, $check['message'] );
+		$this->assertStringNotContainsString( 'example.com', $check['message'], 'no member email in the message' );
+		$this->assertSame( 2, $check['detail']['stale_role_index'] );
+	}
+
+	public function test_a_role_index_inside_a_pre_split_snapshot_warns_while_sync_is_off(): void {
+		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ] = [ 'roles' => [ 'a@example.com' => [ 'org:admin' ] ] ];
+
+		$check = $this->check( run(), 'dashboard_sync' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 1, $check['detail']['stale_role_index'] );
+	}
+
+	public function test_an_empty_role_index_while_sync_is_off_still_skips(): void {
+		$GLOBALS['__wp_options'][ ROLES_OPTION ] = [];
+
+		$this->assertSame( 'skip', $this->check( run(), 'dashboard_sync' )['status'] );
+	}
+
+	public function test_a_role_index_while_sync_is_on_is_not_called_stale(): void {
+		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42, 'roles_count' => 1 ] );
+		$GLOBALS['__wp_options'][ ROLES_OPTION ] = [ 'a@example.com' => [ 'org:admin' ] ];
+
+		$check = $this->check( run(), 'dashboard_sync' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertArrayNotHasKey( 'stale_role_index', $check['detail'] );
 	}
 
 	// --- name_id_index --------------------------------------------------

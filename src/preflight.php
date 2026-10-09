@@ -31,6 +31,7 @@ use function WPVIP\SSO\Config\sp_home_url;
 use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
 use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
 use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
+use function WPVIP\SSO\Dashboard\stale_roles_count as dashboard_stale_roles_count;
 use function WPVIP\SSO\Dashboard\status as dashboard_status;
 use function WPVIP\SSO\Dashboard\supplies as snapshot_supplies;
 use function WPVIP\SSO\Identity\admin_level_accounts;
@@ -55,6 +56,7 @@ use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
 use function WPVIP\SSO\source_refused;
 
+use const WPVIP\SSO\Dashboard\ROLES_OPTION as DASHBOARD_ROLES_OPTION;
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
@@ -2073,6 +2075,8 @@ function describe_callback( $function ) {
 
 /**
  * dashboard_sync: when on, the snapshot exists, is fresh, and is complete.
+ * When off, warns if a member role index is still stored: it is no longer
+ * applied at sign-in, but nothing refreshes or removes it either.
  *
  * @return array
  */
@@ -2080,6 +2084,16 @@ function check_dashboard_sync() {
 	$status = dashboard_status();
 
 	if ( ! $status['enabled'] ) {
+		$stale = dashboard_stale_roles_count();
+
+		if ( $stale ) {
+			return check( 'dashboard_sync', 'warn', sprintf(
+				'VIP Dashboard sync is off, but its member role index (%s) is still stored for %d member(s). It is no longer applied at sign-in. Delete it, or turn the sync back on.',
+				DASHBOARD_ROLES_OPTION,
+				$stale
+			), [ 'stale_role_index' => $stale ] );
+		}
+
 		return check( 'dashboard_sync', 'skip', 'VIP Dashboard sync is off.' );
 	}
 
