@@ -11,6 +11,8 @@ const OPTION = 'sso_idp_metadata';
 const BASE_OPTION = 'sso_sp_base';
 const ORIGINAL_BASE = `${ SUB }/`;
 const PLANTED_BASE = 'http://localhost:8094/';
+const SETTINGS_OPTION = 'vip_simple_saml_settings';
+const ATTR_EMAIL = `input[name="${ SETTINGS_OPTION }[attr_email]"]`;
 const ORIGINAL = '<md:EntityDescriptor entityID="https://idp-a.example.test/"/>';
 const PLANTED = '<md:EntityDescriptor entityID="https://idp-b.example.test/"/>';
 const ERROR_NOTICE = '#setting-error-vip_sso_idp_trust_refused';
@@ -97,6 +99,10 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		const base = page.locator( '#sso_sp_base' );
 		await expect( base, 'the SSO Base URL is part of the trust relationship' ).toHaveAttribute( 'readonly', '' );
 		await expect( base ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
+
+		const attr = page.locator( ATTR_EMAIL );
+		await expect( attr, 'the email attribute decides which account a sign-in matches' ).toHaveAttribute( 'readonly', '' );
+		await expect( attr ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
 	} );
 
 	test( 'a sub-site administrator\'s change is refused and audited; the rest of the save stands', async ( { page } ) => {
@@ -112,6 +118,11 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			el.removeAttribute( 'readonly' );
 			/** @type {HTMLInputElement} */ ( el ).value = value;
 		}, PLANTED_BASE );
+		const attrBefore = await page.locator( ATTR_EMAIL ).inputValue();
+		await page.locator( ATTR_EMAIL ).evaluate( ( el ) => {
+			el.removeAttribute( 'readonly' );
+			/** @type {HTMLInputElement} */ ( el ).value = 'nickname';
+		} );
 		await page.locator( '#blogname' ).fill( 'e2e subsite (047)' );
 
 		const events = await eventsDuring( async () => {
@@ -123,12 +134,15 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		expect( storedMetadata(), 'the stored metadata is unchanged' ).toBe( ORIGINAL );
 		expect( storedBase(), 'the stored SSO Base URL is unchanged' ).toBe( ORIGINAL_BASE );
 		expect( wp( CLI, `${ SITE } option get blogname` ).trim(), 'a non-trust field in the same save is stored' ).toBe( 'e2e subsite (047)' );
+		await page.goto( SCREEN );
+		await expect( page.locator( ATTR_EMAIL ), 'the stored email attribute is unchanged' ).toHaveValue( attrBefore );
 
 		const refused = events.filter( ( e ) => 'idp_trust_change_refused' === e.event );
 		const byOption = ( a, b ) => a.option.localeCompare( b.option );
 		expect( [ ...refused ].sort( byOption ), 'one line per option' ).toEqual( [
 			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: BASE_OPTION, fields: BASE_OPTION },
 			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: OPTION, fields: OPTION },
+			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: SETTINGS_OPTION, fields: 'attr_email' },
 		].sort( byOption ) );
 		expect( JSON.stringify( events ), 'no values in the audit trail' ).not.toContain( 'idp-b.example.test' );
 	} );
