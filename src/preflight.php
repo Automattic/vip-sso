@@ -52,6 +52,7 @@ use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\env_var_name;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
+use function WPVIP\SSO\source_refused;
 
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
@@ -771,8 +772,10 @@ function missing_idp_settings() {
 /**
  * config_sources: where each pinned setting comes from (names only, never
  * values), a VIP_SSO_CONFIG that config_value() silently ignores, legacy
- * VIP_SAML_* server environment variables on a VIP environment, and a stored
- * VIP Dashboard snapshot that still supplies settings while the sync is off.
+ * VIP_SAML_* server environment variables on a VIP environment, a stored
+ * VIP Dashboard snapshot that still supplies settings while the sync is off,
+ * and a `vip_simple_saml_config_source` value that env() refuses because it
+ * would turn off signed assertions (warn; detail.refused_source).
  *
  * @return array
  */
@@ -824,7 +827,22 @@ function check_config_sources() {
 		);
 	}
 
+	// A config source can keep signed assertions on, never turn them off:
+	// env() ignores the value, and site code still tried.
+	$refused = source_refused( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) ? [ 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ] : [];
+
+	if ( $refused ) {
+		$warns[] = sprintf(
+			'A vip_simple_saml_config_source filter tried to turn off %s; the value is ignored and signed assertions stay required. Only a constant, VIP_SSO_CONFIG, or an environment variable can turn it off. Remove the filter, or set the value there if turning it off is intended.',
+			implode( ', ', $refused )
+		);
+	}
+
 	$detail = [ 'sources' => $sources ?: new \stdClass() ];
+
+	if ( $refused ) {
+		$detail['refused_source'] = $refused;
+	}
 
 	if ( $legacy ) {
 		$detail['legacy_env'] = $legacy;
@@ -1405,7 +1423,9 @@ function check_signature_policy( $settings, array $config = [] ) {
  *      supplied the value; "<that name> (ignored value)", or "code
  *      (vip_simple_saml_config_source filter, ignored value)", when harden()
  *      does not understand the value, which keeps the requirement on; "default"
- *      with no value and a true result. A value that still disagrees came
+ *      with no value and a true result, or "default
+ *      (vip_simple_saml_config_source filter value refused)" when env()
+ *      refused that filter's false value. A value that still disagrees came
  *      from code nothing recorded: "code (filter)".
  *
  * Read only: preflight's build_config() has already run the config chain,
@@ -1447,6 +1467,10 @@ function want_assertions_signed_source( array $config, $effective ) {
 	}
 
 	if ( null === $env_source ) {
+		if ( $effective && source_refused( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) ) {
+			return 'default (vip_simple_saml_config_source filter value refused)';
+		}
+
 		return $effective ? 'default' : 'code (filter)';
 	}
 
