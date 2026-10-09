@@ -183,6 +183,23 @@ if ( ! function_exists( 'remove_action' ) ) {
 	// first place.
 	function remove_action( $hook, $callback, $priority = 10 ) {
 		$GLOBALS['__wp_removed_actions'][] = [ $hook, $callback, $priority ];
+
+		// A callback the code under test registered itself is unhooked too
+		// (the replay store's per-claim add_option_{$name} capture).
+		foreach ( $GLOBALS['__wp_filters'][ $hook ][ $priority ] ?? [] as $i => $registered ) {
+			if ( $registered === $callback ) {
+				unset( $GLOBALS['__wp_filters'][ $hook ][ $priority ][ $i ] );
+			}
+		}
+
+		if ( isset( $GLOBALS['__wp_filters'][ $hook ][ $priority ] ) && [] === $GLOBALS['__wp_filters'][ $hook ][ $priority ] ) {
+			unset( $GLOBALS['__wp_filters'][ $hook ][ $priority ] );
+		}
+
+		if ( isset( $GLOBALS['__wp_filters'][ $hook ] ) && [] === $GLOBALS['__wp_filters'][ $hook ] ) {
+			unset( $GLOBALS['__wp_filters'][ $hook ] );
+		}
+
 		return true;
 	}
 }
@@ -802,21 +819,60 @@ if ( ! function_exists( 'get_site_transient' ) ) {
 }
 
 // Options-table rows written with add_option(), per blog, as the database
-// holds them. add_option() mirrors core's contract under the unique index on
-// option_name: true only for the call that inserted the row.
+// holds them.
 $GLOBALS['__wp_option_rows']      = [];
 $GLOBALS['__wp_expired_purges']   = [];
 
+// The `$wpdb` stand-in: the INSERT's affected-row count, normal or
+// CLIENT_FOUND_ROWS (PA-vip-sso-040).
+require_once __DIR__ . '/shims/wpdb-found-rows.php';
+
 if ( ! function_exists( 'add_option' ) ) {
+	/**
+	 * Core's add_option(), step for step as the replay store depends on it:
+	 *
+	 * 1. Pre-check: unless the name is in `notoptions`, an existing option
+	 *    returns false before any write. (Core asks get_option(); this reads
+	 *    the stores directly so read counters are unchanged.) A name left in
+	 *    `notoptions` (stale, or a concurrent request's miss) skips the
+	 *    check, exactly as two claims racing past it do.
+	 * 2. INSERT ... ON DUPLICATE KEY UPDATE: a duplicate overwrites the row;
+	 *    $wpdb reports 1 (new), 2 (changed) or 0 (unchanged; 1 with
+	 *    CLIENT_FOUND_ROWS) and add_option() returns false only for 0.
+	 * 3. The name leaves `notoptions`, then `add_option_{$name}` fires.
+	 */
 	function add_option( $name, $value = '', $deprecated = '', $autoload = null ) {
 		vip_sso_test_record_write( 'add_option' );
 		$blog = $GLOBALS['__wp_current_blog'];
-		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
+		$row  = $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ?? null;
+
+		if ( ! isset( $GLOBALS['__wp_notoptions'][ $blog ][ $name ] ) && ( null !== $row || isset( $GLOBALS['__wp_options'][ $name ] ) ) ) {
 			return false;
 		}
+
+		$count = $GLOBALS['wpdb']->insert_on_duplicate_update( null !== $row, null !== $row && $row['value'] !== $value );
+
+		if ( 0 === $count ) {
+			return false;
+		}
+
 		$GLOBALS['__wp_option_rows'][ $blog ][ $name ] = [ 'value' => $value, 'autoload' => $autoload ];
 		unset( $GLOBALS['__wp_notoptions'][ $blog ][ $name ] );
+		do_action( "add_option_{$name}", $name, $value );
 		return true;
+	}
+}
+
+if ( ! function_exists( 'do_action' ) ) {
+	function do_action( $hook, ...$args ) {
+		$callbacks = $GLOBALS['__wp_filters'][ $hook ] ?? [];
+		ksort( $callbacks );
+
+		foreach ( $callbacks as $priority_group ) {
+			foreach ( $priority_group as $callback ) {
+				$callback( ...$args );
+			}
+		}
 	}
 }
 
