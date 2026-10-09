@@ -3373,6 +3373,7 @@ class PreflightTest extends TestCase {
 			'require_aes_gcm'              => false,
 			'reject_unsolicited_responses' => false,
 			'reject_unsolicited_sign_in'   => false,
+			'allow_missing_audience'       => false,
 			'idp_trust'                    => 'certificate',
 		], $crypto['check']['detail'] );
 		$this->assertSame( [ 'id' => 'crypto_posture', 'status' => 'pass', 'message' => 'Signature and digest algorithms are SHA-256 or stronger.' ], $crypto['row'] );
@@ -4014,6 +4015,7 @@ class PreflightTest extends TestCase {
 			'require_aes_gcm'              => false,
 			'reject_unsolicited_responses' => false,
 			'reject_unsolicited_sign_in'   => false,
+			'allow_missing_audience'       => false,
 			'idp_trust'                    => 'certificate',
 		], $check['detail'] );
 
