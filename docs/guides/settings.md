@@ -115,7 +115,7 @@ The role for SSO users whose groups match no row in **Role mapping**. The first 
 
 ### Profile attributes
 
-The SAML attribute names for three profile fields: **Email attribute** (default `email`), **First name attribute** (default `firstName`), and **Last name attribute** (default `lastName`). Leave a field empty to use its default. All three fields are locked when `VIP_SAML_ATTRIBUTE_MAP` is set.
+The SAML attribute names for three profile fields: **Email attribute** (default `email`), **First name attribute** (default `firstName`), and **Last name attribute** (default `lastName`). On a multisite in per-site mode, only a Super Admin can change **Email attribute**, because it decides which account a sign-in matches. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode). Leave a field empty to use its default. All three fields are locked when `VIP_SAML_ATTRIBUTE_MAP` is set.
 
 ### Multisite access
 

@@ -8,15 +8,20 @@
  * site's Settings > General screen (`sso_idp_metadata`, saved by anyone with
  * `manage_options` there), its SSO Base URL (`sso_sp_base`, which sets the
  * SP entity ID and ACS URL, so the audience an assertion must name), and the
- * identity provider fields of VIP SSO's own settings option. Users and the sign-in cookie are network-wide, so a site
- * administrator who points their site at an identity provider they control
- * can sign in there as any account on the network that the binding check
- * lets through, and carry that session to the other sites on a network that
- * shares its cookie. Choosing which identity provider a site trusts is
- * therefore a network administrator's decision.
+ * identity provider fields of VIP SSO's own settings option, plus the email
+ * attribute that decides which account a sign-in matches (`attr_email`).
+ * Users and the sign-in cookie are network-wide, so a site administrator
+ * who points their site at an identity provider they control can sign in
+ * there as any account on the network that the binding check lets through
+ * (or who points `attr_email` at an attribute users edit themselves can
+ * match any unbound account), and carry that session to the other sites
+ * on a network that shares its cookie. Choosing which identity provider a
+ * site trusts, and how it matches accounts, is therefore a network
+ * administrator's decision.
  *
- * In per-site mode on a multisite, a change to any of these trust fields by a user without `manage_network_options` is refused: the stored
- * value is kept, the settings screen shows an error, and one
+ * In per-site mode on a multisite, a change to any of these trust fields by
+ * a user without `manage_network_options` is refused: the stored value is
+ * kept, the settings screen shows an error, and one
  * `idp_trust_change_refused` audit line names the site, the user, the option
  * and the field names (never the values). A network administrator's change
  * is stored and writes `idp_trust_changed`. The refusal runs on two hooks of
@@ -98,23 +103,40 @@ function trust_options() {
 }
 
 /**
- * The identity provider trust fields of VIP SSO's settings option: every key
- * of the config key map that names the identity provider (`idp_*`, and
- * `dashboard_idp_id`, which picks the identity provider VIP Dashboard sync
- * reads). Derived from the map, so a new identity provider key is guarded
- * the moment it is added; tests/IdpTrustTest.php pins the list.
+ * Settings keys that decide WHICH account a sign-in matches. Upstream finds
+ * the account by the email address in the assertion attribute that
+ * `wpsimplesaml_attribute_mapping` names for `user_email`, network-wide, and
+ * Users\attribute_mapping() takes that name from `attr_email`. A site
+ * administrator who points it at an attribute users can edit themselves
+ * could match any unbound account on the network (verify 0.8.0 r2 V-03).
+ * Settings that only shape the account on this site (name attributes, role
+ * attribute, role map, default role) are not here: in per-site mode the
+ * single-site role branch applies and cannot grant Super Admin.
+ * `VIP_SAML_ATTRIBUTE_MAP` and `VIP_SAML_NAMEID_FORMAT` are read from code
+ * and environment only.
+ */
+const MATCH_FIELDS = [ 'attr_email' ];
+
+/**
+ * The trust fields of VIP SSO's settings option: every key of the config
+ * key map that names the identity provider (`idp_*`, and `dashboard_idp_id`,
+ * which picks the identity provider VIP Dashboard sync reads), derived from
+ * the map so a new identity provider key is guarded the moment it is added,
+ * then the account-matching keys (MATCH_FIELDS). tests/IdpTrustTest.php pins
+ * the list, and every setting() key src/ reads must be either here or on its
+ * known non-trust list.
  *
  * @return string[]
  */
 function trust_fields() {
-	return array_values(
-		array_filter(
-			config_key_map(),
-			static function ( $key ) {
-				return false !== strpos( $key, 'idp' );
-			}
-		)
+	$idp = array_filter(
+		config_key_map(),
+		static function ( $key ) {
+			return false !== strpos( $key, 'idp' );
+		}
 	);
+
+	return array_values( array_merge( array_values( $idp ), MATCH_FIELDS ) );
 }
 
 /**

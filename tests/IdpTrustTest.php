@@ -41,6 +41,23 @@ class IdpTrustTest extends TestCase {
 		'idp_cert_new',
 		'idp_slo_url',
 		'dashboard_idp_id',
+		'attr_email', // decides which account a sign-in matches (verify 0.8.0 r2 V-03)
+	];
+
+	/**
+	 * Settings-option keys src/ reads with setting() that are not trust:
+	 * they shape the account on this site only (per-site mode takes the
+	 * single-site role branch), or the site's own login screen.
+	 */
+	private const SETTINGS_NOT_TRUST = [
+		'add_users_to_site',
+		'allow_vip_support',
+		'attr_first_name',
+		'attr_last_name',
+		'default_role',
+		'hide_login_link',
+		'role_attribute',
+		'role_map',
 	];
 
 	/** Upstream settings that are not part of the trust relationship. */
@@ -187,6 +204,36 @@ class IdpTrustTest extends TestCase {
 				$this->assertContains( $pair[2], self::TRUST_FIELDS, "{$pair[1]} names the identity provider and must be guarded" );
 			}
 		}
+	}
+
+	public function test_every_settings_key_src_reads_is_either_guarded_or_known_not_trust(): void {
+		$read = [];
+		foreach ( glob( dirname( __DIR__ ) . '/src/*.php' ) as $file ) {
+			if ( 'admin.php' === basename( $file ) ) {
+				continue; // The screen renders every field; the readers that decide behavior are elsewhere.
+			}
+			preg_match_all( "/\\bsetting\\(\\s*'([a-z_]+)'/", (string) file_get_contents( $file ), $m );
+			$read = array_merge( $read, $m[1] );
+		}
+		$read = array_values( array_unique( $read ) );
+		sort( $read );
+
+		$this->assertContains( 'attr_email', $read, 'the scan found the email attribute reader' );
+		$this->assertSame(
+			[],
+			array_values( array_diff( $read, self::TRUST_FIELDS, self::SETTINGS_NOT_TRUST ) ),
+			'a settings key src/ reads is neither guarded by src/idp-trust.php nor listed as not trust'
+		);
+		$this->assertSame( [], array_values( array_intersect( self::TRUST_FIELDS, self::SETTINGS_NOT_TRUST ) ) );
+	}
+
+	public function test_the_email_attribute_is_what_upstream_matches_accounts_by(): void {
+		// Users\attribute_mapping() takes user_email from attr_email, and upstream
+		// looks the account up by that attribute's value, network-wide.
+		$users = (string) file_get_contents( dirname( __DIR__ ) . '/src/users.php' );
+		$this->assertMatchesRegularExpression( "/'user_email'\\s*=>\\s*setting\\(\\s*'attr_email'/", $users );
+		$upstream = (string) file_get_contents( dirname( __DIR__ ) . '/vendor/humanmade/wp-simple-saml/inc/namespace.php' );
+		$this->assertStringContainsString( "get_user_by( 'email', \$email )", $upstream );
 	}
 
 	public function test_the_upstream_trust_options_are_pinned_against_upstream_settings(): void {
@@ -390,6 +437,29 @@ class IdpTrustTest extends TestCase {
 		$this->assertSame( 'idp_slo_url', $this->audit()[0]['fields'] );
 	}
 
+	public function test_a_network_admin_changes_the_email_attribute(): void {
+		$this->as_network_admin();
+		$this->store( self::SETTINGS, $this->settings( [ 'attr_email' => 'email' ] ) );
+
+		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_email' => 'mail' ] ) );
+
+		$this->assertSame( 'mail', $this->stored( self::SETTINGS )['attr_email'] );
+		$this->assertSame( [ [ 'idp_trust_changed', 'attr_email' ] ], array_map( static function ( $l ) {
+			return [ $l['event'], $l['fields'] ];
+		}, $this->audit() ) );
+	}
+
+	public function test_a_sub_site_admin_still_saves_the_name_and_role_attributes(): void {
+		$this->store( self::SETTINGS, $this->settings( [ 'attr_email' => 'email', 'attr_first_name' => 'givenName', 'attr_last_name' => 'sn', 'role_attribute' => 'groups', 'default_role' => 'subscriber' ] ) );
+
+		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_email' => 'email', 'attr_first_name' => 'first', 'attr_last_name' => 'last', 'role_attribute' => 'roles', 'default_role' => 'editor' ] ) );
+
+		$stored = $this->stored( self::SETTINGS );
+		$this->assertSame( [ 'first', 'last', 'roles', 'editor', 'email' ], [ $stored['attr_first_name'], $stored['attr_last_name'], $stored['role_attribute'], $stored['default_role'], $stored['attr_email'] ] );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit() );
+	}
+
 	public function test_wp_cli_is_an_operator_path(): void {
 		define( 'WP_CLI', true );
 		$this->store( self::META, 'meta-a' );
@@ -502,6 +572,13 @@ class IdpTrustTest extends TestCase {
 
 		$base = \WPVIP\SSO\IdpTrust\read_only_markup( '<input type="text" name="sso_sp_base" id="sso_sp_base" value="https://sub.example.test/">', 'note-4' );
 		$this->assertStringContainsString( '<input type="text" name="sso_sp_base" id="sso_sp_base" value="https://sub.example.test/" aria-describedby="note-4" readonly>', $base, 'the SSO Base URL is a trust control' );
+
+		$attrs = \WPVIP\SSO\IdpTrust\read_only_markup(
+			'<input type="text" name="vip_simple_saml_settings[attr_email]" value="email"><input type="text" name="vip_simple_saml_settings[attr_first_name]" value="givenName">',
+			'note-5'
+		);
+		$this->assertStringContainsString( '<input type="text" name="vip_simple_saml_settings[attr_email]" value="email" aria-describedby="note-5" readonly>', $attrs, 'the email attribute is a trust control' );
+		$this->assertStringContainsString( '<input type="text" name="vip_simple_saml_settings[attr_first_name]" value="givenName">', $attrs, 'the name attribute is not' );
 
 		$plain = '<input type="text" name="vip_simple_saml_settings[role_attribute]" value="groups">';
 		$this->assertSame( $plain, \WPVIP\SSO\IdpTrust\read_only_markup( $plain, 'note-3' ), 'no trust control, no note' );
