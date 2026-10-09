@@ -6,16 +6,16 @@
  * With VIP_SAML_NETWORK_MODE set to false on a multisite, each site has its
  * own identity provider settings: upstream's SSO IdP Metadata field on the
  * site's Settings > General screen (`sso_idp_metadata`, saved by anyone with
- * `manage_options` there), and the identity provider fields of VIP SSO's own
- * settings option. Users and the sign-in cookie are network-wide, so a site
+ * `manage_options` there), its SSO Base URL (`sso_sp_base`, which sets the
+ * SP entity ID and ACS URL, so the audience an assertion must name), and the
+ * identity provider fields of VIP SSO's own settings option. Users and the sign-in cookie are network-wide, so a site
  * administrator who points their site at an identity provider they control
  * can sign in there as any account on the network that the binding check
  * lets through, and carry that session to the other sites on a network that
  * shares its cookie. Choosing which identity provider a site trusts is
  * therefore a network administrator's decision.
  *
- * In per-site mode on a multisite, a change to any identity provider trust
- * field by a user without `manage_network_options` is refused: the stored
+ * In per-site mode on a multisite, a change to any of these trust fields by a user without `manage_network_options` is refused: the stored
  * value is kept, the settings screen shows an error, and one
  * `idp_trust_change_refused` audit line names the site, the user, the option
  * and the field names (never the values). A network administrator's change
@@ -59,6 +59,9 @@ use function WPVIP\SSO\config_key_map;
 /** Upstream's pasted IdP metadata option. */
 const METADATA_OPTION = 'sso_idp_metadata';
 
+/** Upstream's SSO Base URL option: the SP entity ID and ACS URL the site accepts assertions for. */
+const SP_BASE_OPTION = 'sso_sp_base';
+
 /** Ahead of register_setting() sanitizers and Admin\check_idp_metadata() (both 10). */
 const PRIORITY = 1;
 
@@ -72,11 +75,26 @@ const ERROR_CODE = 'vip_sso_idp_trust_refused';
  * Register the gate. Called from vip-sso.php.
  */
 function bootstrap() {
-	add_filter( 'sanitize_option_' . METADATA_OPTION, __NAMESPACE__ . '\\sanitize_metadata', PRIORITY );
-	add_filter( 'pre_update_option_' . METADATA_OPTION, __NAMESPACE__ . '\\pre_update_metadata', PRIORITY, 2 );
+	foreach ( trust_options() as $option ) {
+		add_filter( 'sanitize_option_' . $option, __NAMESPACE__ . '\\sanitize_upstream', PRIORITY, 2 );
+		add_filter( 'pre_update_option_' . $option, __NAMESPACE__ . '\\pre_update_upstream', PRIORITY, 3 );
+	}
 	add_filter( 'sanitize_option_' . OPTION_NAME, __NAMESPACE__ . '\\sanitize_settings', PRIORITY );
 	add_filter( 'pre_update_option_' . OPTION_NAME, __NAMESPACE__ . '\\pre_update_settings', PRIORITY, 2 );
 	add_action( 'admin_init', __NAMESPACE__ . '\\render_read_only', RENDER_PRIORITY );
+}
+
+/**
+ * Upstream's single-value options that are part of the trust relationship:
+ * the pasted IdP metadata, and the SSO Base URL, which sets the SP entity ID
+ * (the audience) and the ACS URL that assertions must name. Each is refused
+ * or passed as a whole. tests/IdpTrustTest.php pins this list against the
+ * settings upstream registers.
+ *
+ * @return string[]
+ */
+function trust_options() {
+	return [ METADATA_OPTION, SP_BASE_OPTION ];
 }
 
 /**
@@ -133,7 +151,7 @@ function may_change_trust() {
 }
 
 /**
- * A metadata value compared as the setting means it: line endings and
+ * A metadata or URL value compared as the setting means it: line endings and
  * surrounding white space do not count, and absent is empty.
  *
  * @param mixed $value Option value.
@@ -148,35 +166,40 @@ function normalize_metadata( $value ) {
 }
 
 /**
- * Filter callback for `sanitize_option_sso_idp_metadata` (priority 1).
+ * Filter callback for `sanitize_option_{$option}` of each trust_options()
+ * option (priority 1).
  *
- * @param mixed $value Value being saved.
+ * @param mixed  $value  Value being saved.
+ * @param string $option Option name.
  * @return mixed
  */
-function sanitize_metadata( $value ) {
-	return gate_metadata( $value, get_option( METADATA_OPTION ) );
+function sanitize_upstream( $value, $option ) {
+	return gate_upstream( $option, $value, get_option( $option ) );
 }
 
 /**
- * Filter callback for `pre_update_option_sso_idp_metadata` (priority 1).
+ * Filter callback for `pre_update_option_{$option}` of each trust_options()
+ * option (priority 1).
  *
- * @param mixed $value     Value being saved.
- * @param mixed $old_value Stored value.
+ * @param mixed  $value     Value being saved.
+ * @param mixed  $old_value Stored value.
+ * @param string $option    Option name.
  * @return mixed
  */
-function pre_update_metadata( $value, $old_value ) {
-	return gate_metadata( $value, $old_value );
+function pre_update_upstream( $value, $old_value, $option ) {
+	return gate_upstream( $option, $value, $old_value );
 }
 
 /**
- * Keep or pass a new `sso_idp_metadata` value.
+ * Keep or pass a new value of one upstream trust option.
  *
- * @param mixed $value     Value being saved.
- * @param mixed $old_value Stored value (false when there is none).
+ * @param string $option    Option name, one of trust_options().
+ * @param mixed  $value     Value being saved.
+ * @param mixed  $old_value Stored value (false when there is none).
  * @return mixed The value to store.
  */
-function gate_metadata( $value, $old_value ) {
-	if ( ! gated() ) {
+function gate_upstream( $option, $value, $old_value ) {
+	if ( ! gated() || ! in_array( $option, trust_options(), true ) ) {
 		return $value;
 	}
 
@@ -184,7 +207,7 @@ function gate_metadata( $value, $old_value ) {
 
 	if ( may_change_trust() ) {
 		if ( ! $same ) {
-			record( 'idp_trust_changed', METADATA_OPTION, [ METADATA_OPTION ] );
+			record( 'idp_trust_changed', $option, [ $option ] );
 		}
 
 		return $value;
@@ -195,7 +218,7 @@ function gate_metadata( $value, $old_value ) {
 		return keep( $old_value );
 	}
 
-	refuse( METADATA_OPTION, [ METADATA_OPTION ] );
+	refuse( $option, [ $option ] );
 
 	return keep( $old_value );
 }
@@ -417,14 +440,15 @@ function render_read_only() {
 }
 
 /**
- * Whether a control name is a trust field: upstream's metadata box or
+ * Whether a control name is a trust field: upstream's metadata box or SSO
+ * Base URL, or
  * `vip_simple_saml_settings[<trust field>]`.
  *
  * @param string $name Control name attribute, decoded.
  * @return bool
  */
 function is_trust_control( $name ) {
-	if ( METADATA_OPTION === $name ) {
+	if ( in_array( $name, trust_options(), true ) ) {
 		return true;
 	}
 
