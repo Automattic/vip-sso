@@ -37,6 +37,7 @@ class PA003PreflightTest extends TestCase {
 		'role_map',
 		'force_sso',
 		'jetpack_sso',
+		'jetpack_connection',
 		'vip_support',
 		'two_factor',
 		'dashboard_sync',
