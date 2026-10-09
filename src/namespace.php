@@ -307,9 +307,13 @@ function no_cache_sso_endpoint() {
  *
  * Below those, a `vip_simple_saml_config_source` filter may supply the value
  * (config_source_value()), except for the security downgrades it is never
- * asked for. For VIP_SAML_WANT_ASSERTIONS_SIGNED a source can keep the
- * requirement on, but never turn it off: a sourced value that reads as false
- * is ignored and the caller's default applies (refuses_source_value()).
+ * asked for. For the settings in ONE_WAY_SOURCE_SETTINGS
+ * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE and
+ * VIP_SAML_REJECT_UNSOLICITED) a source can turn the setting on or keep it
+ * on, but never turn it off: a sourced value that would turn it off is
+ * ignored, the caller's default applies (refuses_source_value()), and one
+ * `config_value_refused` line is written per request
+ * (note_refused_source_value()).
  *
  * @param string $name    Constant / env var name, e.g. VIP_SAML_FORCE.
  * @param mixed  $default Fallback value.
