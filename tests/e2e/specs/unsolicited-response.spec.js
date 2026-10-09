@@ -7,7 +7,7 @@ const FORCED = 'http://localhost:8092';
 const MAIN = 'http://localhost:8094';
 const SUB = 'http://sub.localhost:8094';
 const REFUSED = 'The sign-in response could not be accepted.';
-const COOKIE = 'vip_sso_sign_in';
+const COOKIE = '__Host-vip_sso_sign_in';
 
 /**
  * VIP_SAML_REJECT_UNSOLICITED (PA-vip-sso-031) against a real Keycloak.
@@ -20,6 +20,10 @@ const COOKIE = 'vip_sso_sign_in';
  * IdP-initiated Response is refused with it on and accepted with it off;
  * and a Response minted in one browser context and POSTed from another (the
  * login CSRF) is refused while the browser that started it can still use it.
+ * PA-vip-sso-033: the binding cookie is __Host- prefixed (Path=/, no
+ * Domain), a planted unprefixed cookie with the right nonce does not bind,
+ * and the Path=/ cookie still reaches the sub-site across the multisite
+ * forward.
  */
 test.describe.configure( { mode: 'serial' } );
 
@@ -89,7 +93,8 @@ test( 'setting on: a sign-in from the login link signs in, bound by an HttpOnly 
 	expect( header ).toMatch( /HttpOnly/i );
 	expect( header ).toMatch( /Secure/i );
 	expect( header ).toMatch( /SameSite=None/i );
-	expect( header ).toMatch( /path=\/sso\//i );
+	expect( header, 'Path=/, as __Host- requires' ).toMatch( /path=\/(;|\s|$)/i );
+	expect( header, 'no Domain, as __Host- requires' ).not.toMatch( /domain=/i );
 	expect( ( await page.context().cookies() ).some( ( c ) => c.name === COOKIE ), 'cleared once answered' ).toBe( false );
 	expect( auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' ) ).toEqual( [] );
 } );
@@ -158,6 +163,14 @@ test( 'setting on: a Response minted in one browser and posted from another is r
 		await page.unroute( `${ BASE }/sso/verify**` );
 		expect( captured.SAMLResponse ).toBeTruthy();
 
+		// The browser accepted the __Host- cookie: host-only, Path=/, Secure, HttpOnly.
+		const binding = ( await attacker.cookies( BASE ) ).find( ( c ) => c.name === COOKIE );
+		expect( binding, 'the starting browser holds the __Host- cookie' ).toBeTruthy();
+		expect( binding.path ).toBe( '/' );
+		expect( binding.secure ).toBe( true );
+		expect( binding.httpOnly ).toBe( true );
+		expect( binding.domain ).toBe( 'localhost' );
+
 		// The victim's browser auto-posts it.
 		const before = auditEvents( 'wordpress' ).length;
 		const vpage = await victim.newPage();
@@ -170,6 +183,16 @@ test( 'setting on: a Response minted in one browser and posted from another is r
 		expect( refusals ).toHaveLength( 1 );
 		expect( refusals[ 0 ].reason ).toBe( 'unbound_request' );
 		expect( refusals[ 0 ].request ).toMatch( /^[0-9a-f]{12}$/ );
+
+		// V-02: what a sibling host could plant (an unprefixed cookie carrying
+		// the attacker's own nonce) is ignored.
+		await victim.addCookies( [ { name: 'vip_sso_sign_in', value: binding.value, domain: 'localhost', path: '/', secure: true, httpOnly: true, sameSite: 'None' } ] );
+		const planted = await postFrom( vpage, acs, captured );
+		expect( planted.status() ).toBe( 400 );
+		const plantedRefusals = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( plantedRefusals ).toHaveLength( 2 );
+		expect( plantedRefusals[ 1 ].reason ).toBe( 'unbound_request' );
+		expect( await signedIn( victim ) ).toBe( false );
 
 		// The refusal claimed nothing: the browser that started it signs in.
 		const accepted = await postFrom( page, acs, captured );
@@ -198,7 +221,9 @@ test( 'setting on, subdomain multisite: a sub-site sign-in is forwarded by the m
 	const start = page.waitForResponse( ( r ) => r.url().startsWith( `${ SUB }/sso/login` ) );
 	await page.goto( `${ SUB }/wp-login.php` );
 	await page.locator( '#login-via-sso' ).click();
-	expect( ( await ( await start ).headerValue( 'set-cookie' ) ) || '', 'bound on the sub-site' ).toContain( `${ COOKIE }=` );
+	const subCookie = ( await ( await start ).headerValue( 'set-cookie' ) ) || '';
+	expect( subCookie, 'bound on the sub-site' ).toContain( `${ COOKIE }=` );
+	expect( subCookie, 'host-wide on the sub-site too' ).toMatch( /path=\/(;|\s|$)/i );
 	await keycloakLogin( page );
 	await page.waitForURL( /sub\.localhost:8094\/wp-admin\//, { timeout: 20000 } );
 

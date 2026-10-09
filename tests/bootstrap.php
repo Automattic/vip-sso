@@ -63,11 +63,39 @@ if ( ! function_exists( 'home_url' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_installing' ) ) {
+	/** Core's flag, as a static like core's: get_option() reads the row directly while it is set. */
+	function wp_installing( $is_installing = null ) {
+		static $installing = false;
+
+		if ( null !== $is_installing ) {
+			$old        = $installing;
+			$installing = (bool) $is_installing;
+			return $old;
+		}
+
+		return $installing;
+	}
+}
+
+// Core's `notoptions` cache, per blog: get_option() records every name it
+// found no row for (unless wp_installing()), and add_option() drops the name
+// again. Recorded only, never short-circuited, so no existing test changes.
+$GLOBALS['__wp_notoptions']         = [];
+$GLOBALS['__wp_option_names_read'] = [];
+
 if ( ! function_exists( 'get_option' ) ) {
 	function get_option( $name, $default = false ) {
 		$GLOBALS['__wp_option_reads'] = ( $GLOBALS['__wp_option_reads'] ?? 0 ) + 1;
+		$GLOBALS['__wp_option_names_read'][] = $name;
+		$blog = $GLOBALS['__wp_current_blog'];
+
+		if ( ! isset( $GLOBALS['__wp_options'][ $name ] ) && ! isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) && ! wp_installing() ) {
+			$GLOBALS['__wp_notoptions'][ $blog ][ $name ] = true;
+		}
+
 		// Rows add_option() wrote (per blog) read back too, as in the database.
-		return $GLOBALS['__wp_options'][ $name ] ?? $GLOBALS['__wp_option_rows'][ $GLOBALS['__wp_current_blog'] ][ $name ]['value'] ?? $default;
+		return $GLOBALS['__wp_options'][ $name ] ?? $GLOBALS['__wp_option_rows'][ $blog ][ $name ]['value'] ?? $default;
 	}
 }
 
@@ -770,6 +798,7 @@ if ( ! function_exists( 'add_option' ) ) {
 			return false;
 		}
 		$GLOBALS['__wp_option_rows'][ $blog ][ $name ] = [ 'value' => $value, 'autoload' => $autoload ];
+		unset( $GLOBALS['__wp_notoptions'][ $blog ][ $name ] );
 		return true;
 	}
 }
@@ -934,6 +963,12 @@ if ( ! function_exists( 'absint' ) ) {
 if ( ! function_exists( 'update_option' ) ) {
 	function update_option( $name, $value, $autoload = null ) {
 		vip_sso_test_record_write( 'update_option' );
+		// A row add_option() wrote is updated in place, as in the database.
+		$blog = $GLOBALS['__wp_current_blog'];
+		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
+			$GLOBALS['__wp_option_rows'][ $blog ][ $name ] = [ 'value' => $value, 'autoload' => $autoload ?? $GLOBALS['__wp_option_rows'][ $blog ][ $name ]['autoload'] ];
+			return true;
+		}
 		$GLOBALS['__wp_options'][ $name ] = $value;
 		return true;
 	}
