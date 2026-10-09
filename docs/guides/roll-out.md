@@ -216,6 +216,8 @@ Then follow [Force SSO](#force-sso) on production.
 
    Returning from 0.7.0 to 0.6.1 needs no data cleanup either: 0.6.1 ignores the short-lived sign-in records of `VIP_SAML_REJECT_UNSOLICITED`, which expire after 10 minutes, and the setting has no effect there. Three 0.7.0 protections end with it: the refusal of unsolicited sign-in responses, the rule that a `vip_simple_saml_config_source` filter cannot turn off signed assertions or forced SSO, and the rule that VIP Dashboard roles apply only while the sync is on. Before you return to 0.6.1 on a site where the sync is off, delete the stored role index as described in [Disable VIP Dashboard sync](vip-dashboard-sync.md#disable-vip-dashboard-sync), or 0.6.1 applies it again.
 
+   Returning from 0.7.1 to 0.7.0 needs no data cleanup: 0.7.0 reads the single logout records 0.7.1 writes, which add the signed-out user's ID after the expiry, and they expire within an hour. One 0.7.1 protection ends with it: a single logout response again ends the session of whoever opens it, not only the session of the user who signed out.
+
 ## Move from another SAML plugin
 
 Before installing VIP SSO on a site that signs in with another SAML plugin, record from the current setup: the identity provider application in use, its SP entity ID and ACS URL, the attribute names it sends, and how roles are assigned today.

@@ -1,14 +1,45 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 - 2026-10-09
+
+**Security review.** This release addresses V-04 of the PresAux red-team gate on the 0.7.0 release candidate (2026-10-09) in PA-vip-sso-035. Findings that are not listed here are not changed by this release. `docs/SECURITY-REVIEW.md` records the fix.
 
 ### Security
 
-- **A front-channel logout response ends a session only of the user who signed out (PA-vip-sso-035, red-team V-04, Low).** A `LogoutResponse` from the identity provider, accepted because it answers a `LogoutRequest` this site sent in the last hour and is used for the first time (PA-vip-sso-028), ended whatever WordPress session the opening browser held. That record is not tied to a browser, so an identity provider user could sign out, keep the signed response instead of following it, and send it to someone else as a sign-out link. The site now records the ID of the user who signed out with the request, and the response ends the opening browser's session only when it belongs to that user; anyone else who opens it stays signed in. The normal sign-out is unchanged: WordPress ends the session that started it before the site sends the user to the identity provider, and the user lands on the home page. On a network-activated multisite the response arrives at the main site, so signing out of a site on another host still ends the same browser's main-site session of that user. A request recorded by 0.7.0 holds no user ID, so its response, if it arrives within the hour after the update, ends no session; the WordPress session that started it has already ended. Requests from the identity provider, over either binding, still end every session of the user they name, and the PA-vip-sso-028 refusals are unchanged. Rollback to 0.7.0 reads the new records as before. Affects 0.7.0 and earlier.
+- **A front-channel logout response ends a session only of the user who signed out (PA-vip-sso-035, red-team V-04, Low).** A `LogoutResponse` from the identity provider, accepted because it answers a `LogoutRequest` this site sent in the last hour and is used for the first time (PA-vip-sso-028), ended whatever WordPress session the opening browser held. That record is not tied to a browser, so an identity provider user could sign out, keep the signed response instead of following it, and send it to someone else as a sign-out link. The site now records the ID of the user who signed out with the request, and the response ends the opening browser's session only when it belongs to that user; anyone else who opens it stays signed in and lands on the home page. The normal sign-out is unchanged: WordPress ends the session that started it before the site sends the user to the identity provider, and the user lands on the home page. On a network-activated multisite the response arrives at the main site, so signing out of a site on another host still ends the same browser's main-site session of that user. Requests from the identity provider, over either binding, still end every session of the user they name, and the PA-vip-sso-028 refusals are unchanged. Affects 0.7.0 and earlier.
+
+### Changed
+
+- For developers: the outgoing logout record (`_transient_vip_sso_slo_out_<md5 of the request ID>` on the main site) now holds `<expiry>:<user ID>` instead of the expiry alone; its `_transient_timeout_` row is unchanged. `Security\record_outgoing_logout_request()` and `Security\idp_logout_url()` take an optional `$user_id` (default `0`), and `Security\single_logout_at_idp()` passes the user ID core gives the `wp_logout` action. New internal functions: `Security\outgoing_logout_request_user()` and `Security\end_session_answered_by_response()`. No hook, REST route, ability, setting, audit event or preflight check changed; preflight still reports 17 checks.
+
+### Tests
+
+The unit suite (`composer test:unit`) has 2,614 tests, up from 2,609 at 0.7.0 (counts from `phpunit --list-tests`). `tests/SecurityTest.php` has 146, up 5: a response kept by one user and opened by another signed-in user leaves that user signed in and is refused as `replayed` the second time; a response opened by the user who signed out ends that browser's session; a 0.7.0 record without a user ends no session; a sign-out records the user ID with the expiry still first; the delete-session callback ends nothing for a response with no XML. The PA-vip-sso-028 test of a genuine response, which pinned the old behavior, now asserts that a response to a request recorded with no user ends no session and clears no cookie; its refusal assertions are unchanged.
+
+End-to-end: `tests/e2e/specs/logout.spec.js` gains two cases against Keycloak: a response one user keeps instead of following, opened by another signed-in user, leaves that user signed in; and signing out on `sub.localhost:8094` ends the same browser's `localhost:8094` session.
+
+### Docs
+
+`docs/SECURITY-REVIEW.md` marks V-04 fixed in 0.7.1. `docs/guides/configure-identity-provider.md` says whose session a logout response ends. `docs/guides/roll-out.md` covers returning from 0.7.1 to 0.7.0. `tests/e2e/README.md` describes the new `logout` cases.
+
+### Upgrading
+
+No action needed. There is no migration, no new setting, and no schema change.
+
+- **Behavior change:** a logout response ends only the session of the user who signed out, in the browser that opens it. WordPress has already ended the session that started the sign-out when the response arrives, so on a single site the response normally ends nothing; it ends a session only if the same user is signed in again in that browser, or, on a network-activated multisite, holds a main-site session on another host. Someone else who opens the response stays signed in.
+- **Logout record format:** each logout request the site sends is recorded for one hour as `<expiry>:<user ID>` instead of the expiry alone. A request recorded by 0.7.0 and still outstanding at the update, at most an hour old, holds no user ID, so its response ends no session. The user it answers has already been signed out of the site that started the sign-out; on a network-activated multisite, a main-site session of that user on another host stays signed in until it expires or the user signs out there.
+
+Rollback: redeploy 0.7.0 (the 0.7.0 zip). Data is compatible both ways: 0.7.0 reads the expiry at the start of a 0.7.1 record and ignores the user ID, so outstanding sign-outs complete as they did in 0.7.0, and the records expire within an hour and are purged hourly. Rolling back brings V-04 back. Read more in "Roll back" in `docs/guides/roll-out.md`.
 
 ### Known issues
 
-- The 0.7.0 known issues are unchanged, except that V-04 is fixed (above).
+- A user who keeps the response to their own sign-out can open it in another browser where that same user is signed in and end that session. This is the same user, so it is not a forced sign-out of anyone else.
+- With `VIP_SAML_REJECT_UNSOLICITED` off, the default, login cross-site request forgery is possible (red-team V-06): anyone with an account at the identity provider can have a victim's browser post a response for the attacker's own account. Accepted risk; sites that do not use identity provider-initiated sign-in should turn the setting on.
+- The signature check on HTTP-Redirect logout messages (`Security\action_sls_redirect()` and php-saml `Utils::validateBinarySign()`) was not covered by the red-team gate on the 0.7.0 release candidate and needs a manual review.
+- With `VIP_SAML_REJECT_UNSOLICITED` on: a signed-out client that discards its cookie still writes two short-lived rows per `/sso/login` request (purged hourly); a refusal clears the binding cookie in the browser that posted it, so a hostile page that posts a junk response from a victim's browser mid sign-in makes that sign-in restart; the request is claimed before php-saml validates the response, so a response php-saml then refuses uses up the sign-in and the user starts again; a response must be consumed on the host that started the sign-in, so a multisite whose `siteurl` and `home` differ, or a forward to another host, is refused; and on a site with database read replicas but no persistent object cache, a sign-in that comes back from the identity provider faster than the replica lag is refused and the user starts again (VIP sites have a persistent object cache).
+- A config source can still supply the identity provider's trust root, the forwarding hosts (`VIP_SAML_ALLOWED_HOSTS`), `VIP_SAML_SIGN_REQUESTS`, and the VIP Dashboard API URL and token. `wp vip-sso preflight` labels any config source that forces SSO as "VIP Dashboard".
+- There is no end-to-end test of a sign-in with VIP Dashboard sync off and a stored role index; the unit suite covers it through `Users\map_roles()`.
+- The 0.6.1 known issues are unchanged.
 
 ## 0.7.0 - 2026-10-09
 
