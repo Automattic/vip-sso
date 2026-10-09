@@ -24,6 +24,17 @@ In network mode:
 
 To configure each network site with its own identity provider instead, set `VIP_SAML_NETWORK_MODE` to `false`. Each network site then shows the settings on its own **Settings** > **General** screen and acts as its own service provider. Per-site configuration is uncommon. Read more in the [configuration reference](configuration-reference.md).
 
+## Identity provider trust in per-site mode
+
+Users and sign-in cookies are shared by every site in the network, so the identity provider a site trusts decides who can sign in to accounts that other sites use too. In per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`), only a user with the `manage_network_options` capability, a Super Admin by default, can change a network site's identity provider. That covers the **SSO IdP Metadata** field, the **SSO Base URL** field (it sets the SP entity ID and ACS URL, so it decides which sign-in responses the site accepts), and the identity provider fields of the **VIP SSO** section, such as **Single logout URL**.
+
+- For a site administrator who is not a Super Admin, those fields are read-only on the site's **Settings** > **General** screen, with a note that names who can change them. A change submitted anyway is not saved, the screen shows "Only a network administrator can change the identity provider for this site.", and an [`idp_trust_change_refused`](audit-log.md) audit line is written. Other settings in the same save are saved.
+- A Super Admin changes them on the same **Settings** > **General** screen of that site. Each change writes an `idp_trust_changed` audit line.
+- WP-CLI is not restricted. For example, `wp option update sso_idp_metadata --url=<site URL> < metadata.xml` sets a network site's pasted metadata.
+- Identity provider values set in code (`VIP_SSO_CONFIG`, `VIP_SAML_IDP_*` constants, or environment variables) take precedence over the settings screen, as on any site.
+
+In network mode, and on a site that is not part of a multisite network, nothing changes: the settings are already limited to the top administrator.
+
 ## Allow sign-ins on network sites
 
 List the host of every network site that users sign in to in the delegation allowlist. On a subdirectory network, where every network site shares the main site's host, list the main site's host.
