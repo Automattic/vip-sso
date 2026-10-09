@@ -302,7 +302,7 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 	/**
 	 * The env() docblock itself (not another docblock in the file) states the
 	 * one-way rule and names every setting in ONE_WAY_SOURCE_SETTINGS
-	 * (PA-vip-sso-034 widened it from one name to three; release 0.6.2 item 4).
+	 * (PA-vip-sso-034 widened it from one name to three; release 0.7.0 item 4).
 	 */
 	public function test_ac4_env_docblock_states_the_rule(): void {
 		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/namespace.php' );
@@ -336,7 +336,7 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 
 	public function test_changelog_unreleased_has_a_security_entry(): void {
 		$log = (string) file_get_contents( dirname( __DIR__, 2 ) . '/CHANGELOG.md' );
-		preg_match( '/^## 0\.6\.2 .*?(?=^## |\z)/ms', $log, $m ); // Unreleased until the 0.6.2 release.
+		preg_match( '/^## 0\.7\.0 .*?(?=^## |\z)/ms', $log, $m ); // Unreleased until the 0.7.0 release.
 		$section = $m[0] ?? '';
 
 		$this->assertMatchesRegularExpression( '/^### Security$/m', $section );

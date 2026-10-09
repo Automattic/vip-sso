@@ -244,7 +244,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * get_config_from_db() and filter_forced_sso()). Identical at 2, 10 and
 	 * 40 sites and with 1,001 users.
 	 *
-	 * PA-vip-sso-032 (0.6.2) adds one query: with Dashboard sync off, the
+	 * PA-vip-sso-032 (0.7.0) adds one query: with Dashboard sync off, the
 	 * dashboard_sync check reads the stored member role index
 	 * (vip_simple_saml_dashboard_roles), an uncached sitemeta miss on the
 	 * main site. One read per preflight run, never per sign-in, and constant

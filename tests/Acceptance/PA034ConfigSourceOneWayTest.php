@@ -408,7 +408,7 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 
 	public function test_ac3_changelog_unreleased_folds_this_into_the_pa030_entry(): void {
 		$log = (string) file_get_contents( dirname( __DIR__, 2 ) . '/CHANGELOG.md' );
-		preg_match( '/^## 0\.6\.2 .*?(?=^## |\z)/ms', $log, $m ); // Unreleased until the 0.6.2 release.
+		preg_match( '/^## 0\.7\.0 .*?(?=^## |\z)/ms', $log, $m ); // Unreleased until the 0.7.0 release.
 		$section = $m[0] ?? '';
 		preg_match( '/^- [^\n]*PA-vip-sso-030[^\n]*$/m', $section, $entry );
 		$entry = $entry[0] ?? '';
