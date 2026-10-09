@@ -378,8 +378,11 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 	}
 
 	public function test_ac_replay_helpers_of_the_sign_in_path_are_unchanged(): void {
-		$this->assertSame( 'f6723a12b339f1c2b4dce8d51a54a6970b6cdc930ce4a3537915f330b1a70924', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() unchanged from 7e05ba2' );
-		$this->assertSame( '33c2c4a043a9f621bbbe97a42c589aaae55b4e0454afba5d624df5292a9c812b', self::fingerprint( 'add_replay_row' ), 'add_replay_row() unchanged from 7e05ba2' );
+		// Re-pinned on purpose by PA-vip-sso-040 (0.8.0), which changed both:
+		// a per-claim value and the INSERT's affected-row count decide a claim.
+		// 7e05ba2: is_replayed_assertion f6723a12..., add_replay_row 33c2c4a0...
+		$this->assertSame( 'bca919cd89540be82710fbe8ebbefa97ba06435bd7d72863330b13cc139bb308', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() unchanged since PA-vip-sso-040' );
+		$this->assertSame( 'b6abb89256659dd5afeac579436a87beac6473414391910e29cddc59b027303e', self::fingerprint( 'add_replay_row' ), 'add_replay_row() unchanged since PA-vip-sso-040' );
 		$this->assertSame( 'd801bdfc47e62ac7670e90bdbd9d8c4f7d4653629cbdb73d867ce84cd0fbe5c6', self::fingerprint( 'purge_expired_replay_records' ), 'purge_expired_replay_records() unchanged from 7e05ba2' );
 	}
 

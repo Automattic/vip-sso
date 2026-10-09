@@ -162,6 +162,16 @@ of the run replayed at the end (all must be refused, including after
 memcached evictions), and 100 responses each posted 8 times in parallel (each
 must be accepted exactly once).
 
+To check the replay store on a connection that reports a duplicate insert as
+a found row (PA-vip-sso-040), run S5 again with `bin/set.sh LOAD_FOUND_ROWS=1`
+(which defines `MYSQL_CLIENT_FLAGS` as `MYSQLI_CLIENT_FOUND_ROWS`), then
+`bin/set.sh LOAD_FOUND_ROWS=0` afterwards. The pass condition is the same in
+every mode, with and without it: `summary.md` reports 0 of the 100 race
+responses accepted more than once (no `REPLAY ACCEPTED`) and 100 acceptances
+in total, and all 50 old replays are refused. On 0.7.1 the found-rows run is
+expected to accept duplicates. `wp vip-sso preflight` reports
+`replay_store` `pass` with `detail.client_found_rows` true while it is set.
+
 ## Caveats
 
 - Everything shares one VM and k6 runs on the host: relative numbers only.

@@ -73,6 +73,13 @@ class ReplayEvictionTest extends TestCase {
 		$GLOBALS['__wp_option_rows'][1][ '_transient_vip_sso_seen_' . md5( $id ) ] = [ 'value' => '1', 'autoload' => false ];
 
 		$this->assertTrue( is_replayed_assertion( $id, time() + 300 ) );
+
+		// And when this request also skipped add_option()'s pre-check (its
+		// earlier miss is still in `notoptions`), the INSERT's own count
+		// refuses it (PA-vip-sso-040; ReplayClaimTest covers both drivers).
+		$GLOBALS['__wp_notoptions'][1][ '_transient_vip_sso_seen_' . md5( $id ) ] = true;
+		$this->assertTrue( is_replayed_assertion( $id, time() + 300 ) );
+		unset( $GLOBALS['__wp_notoptions'][1] );
 	}
 
 	public function test_records_are_not_autoloaded(): void {

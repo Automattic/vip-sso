@@ -646,6 +646,9 @@ class PA009PreflightRobustnessTest extends TestCase {
 	/** jetpack_connection results taken out by normalized(), per golden case, in call order. */
 	private array $jetpack_connection = [];
 
+	/** replay_store results taken out by normalized(), per golden case, in call order. */
+	private array $replay_store = [];
+
 	private function normalized( array $report ): array {
 		$report['plugin_version'] = '<VERSION>';
 
@@ -683,6 +686,14 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
+		// And replay_store (PA-vip-sso-040).
+		$index = array_search( 'replay_store', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->replay_store[] = $report['checks'][ $index ];
+			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
+			array_splice( $report['checks'], $index, 1 );
+		}
+
 		return [
 			'json'  => json_encode( $report, JSON_UNESCAPED_SLASHES ),
 			'table' => json_encode( table_rows( $report ), JSON_UNESCAPED_SLASHES ),
@@ -713,6 +724,11 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$this->assertCount( 2, $this->jetpack_connection, 'jetpack_connection present in both golden cases' );
 		foreach ( $this->jetpack_connection as $check ) {
 			$this->assertSame( [ 'id' => 'jetpack_connection', 'status' => 'pass', 'message' => 'Jetpack is not active or not connected to WordPress.com.', 'detail' => [ 'reason' => 'jetpack_inactive' ] ], $check );
+		}
+
+		$this->assertCount( 2, $this->replay_store, 'replay_store present in both golden cases' );
+		foreach ( $this->replay_store as $check ) {
+			$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection decides each claim from the database\'s affected-row count.', 'detail' => [ 'rows_affected' => true, 'client_found_rows' => false ] ], $check );
 		}
 
 		$this->assertCount( 2, $this->identity_binding, 'identity_binding present in both golden cases' );

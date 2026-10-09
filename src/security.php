@@ -1283,10 +1283,13 @@ function saml_time( $value ) {
  *   not all see "not yet recorded". A read-then-write (the site transient
  *   this replaced) lets them; the load harness accepted 62 to 97 of 100
  *   responses more than once (tests/load S5). add_option() inserts with
- *   ON DUPLICATE KEY UPDATE on the options table's unique option_name, and
- *   with a constant value a duplicate affects no row and returns false, so
- *   exactly one concurrent caller gets true. The database arbitrates, not
- *   PHP.
+ *   ON DUPLICATE KEY UPDATE on the options table's unique option_name. Each
+ *   claim writes a value of its own (claim_value()), so the INSERT reports
+ *   one affected row only for the call that created the row and two for a
+ *   duplicate that overwrote it, with or without CLIENT_FOUND_ROWS
+ *   (add_replay_row()). Exactly one concurrent caller wins. The database
+ *   arbitrates, not PHP, and not add_option()'s return value, which a
+ *   FOUND_ROWS connection makes true for a duplicate too (PA-vip-sso-040).
  * - Durable: the row lives in the main site's options table (network-wide,
  *   since the network is one SP), not in the object cache. On VIP a site
  *   transient lives only in memcached, and eviction under memory pressure
@@ -1334,7 +1337,7 @@ function is_replayed_assertion( $id, $expires ) {
 	// one delete_expired_transients() will find.
 	add_replay_row( '_transient_timeout_' . $key, (string) ( time() + $ttl ) );
 
-	return ! add_replay_row( '_transient_' . $key, '1' );
+	return ! add_replay_row( '_transient_' . $key, claim_value( '1' ) );
 }
 
 /**
@@ -1369,7 +1372,7 @@ function is_replayed_logout_request( $id, $not_on_or_after ) {
 	// Expiry first, as in is_replayed_assertion().
 	add_replay_row( '_transient_timeout_' . $key, (string) ( time() + $ttl ) );
 
-	return ! add_replay_row( '_transient_' . $key, '1' );
+	return ! add_replay_row( '_transient_' . $key, claim_value( '1' ) );
 }
 
 /**
@@ -1380,7 +1383,8 @@ function is_replayed_logout_request( $id, $not_on_or_after ) {
  * response's InResponseTo. Same row layout and main-site storage as the
  * replay records, purged hourly with them; the value row holds the expiry,
  * so one read answers "sent and still answerable", then `:` and the ID of
- * the user who signed out (outgoing_logout_request_user()). User IDs are
+ * the user who signed out (outgoing_logout_request_user()), then the claim
+ * token (claim_value()). User IDs are
  * network-wide, so the response can end that user's session in the browser
  * it lands in on another host of a network, and nobody else's.
  *
@@ -1399,13 +1403,15 @@ function record_outgoing_logout_request( $id, $user_id = 0 ) {
 	// Expiry first, as in is_replayed_assertion().
 	add_replay_row( '_transient_timeout_' . $key, $expires );
 
-	return add_replay_row( '_transient_' . $key, $expires . ':' . max( 0, (int) $user_id ) );
+	return add_replay_row( '_transient_' . $key, claim_value( $expires . ':' . max( 0, (int) $user_id ) ) );
 }
 
 /**
  * The user who signed out with the LogoutRequest this site sent with this
  * ID, or 0: unknown ID, a record that has expired, or a record written by
- * 0.7.0, which holds the expiry alone.
+ * 0.7.0, which holds the expiry alone. Reads all three layouts:
+ * `<expiry>` (0.7.0), `<expiry>:<user ID>` (0.7.1) and
+ * `<expiry>:<user ID>:<claim token>` (0.8.0).
  *
  * @param string $id The LogoutResponse's InResponseTo.
  * @return int
@@ -1415,9 +1421,9 @@ function outgoing_logout_request_user( $id ) {
 		return 0;
 	}
 
-	$parts = explode( ':', (string) get_replay_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) ), 2 );
+	$value = (string) get_replay_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) );
 
-	return isset( $parts[1] ) && ctype_digit( $parts[1] ) ? (int) $parts[1] : 0;
+	return 1 === preg_match( '/\A\d+:(\d+)(?::[a-f0-9]{32})?\z/', $value, $m ) ? (int) $m[1] : 0;
 }
 
 /**
@@ -1437,29 +1443,125 @@ function is_outgoing_logout_request( $id ) {
 }
 
 /**
+ * A replay-record value unique to this claim: the given prefix, `:` and 128
+ * random bits in hex. add_replay_row() can tell an insert from a duplicate
+ * only when the duplicate changes the row, so no two claims may write the
+ * same value. Nothing reads the token: the decision is the INSERT's
+ * affected-row count, and the stored value may well be a losing duplicate's.
+ *
+ * @param string $prefix The part of the value that is read (`1`, or the
+ *                       outgoing logout record's `<expiry>:<user ID>`).
+ * @return string
+ */
+function claim_value( $prefix ) {
+	return $prefix . ':' . bin2hex( random_bytes( 16 ) );
+}
+
+/**
  * add_option() on the site that holds the replay records: the main site on
  * multisite, so the whole network shares one record of each assertion.
  *
+ * The answer is the INSERT's own affected-row count, not add_option()'s
+ * return. Core inserts with ON DUPLICATE KEY UPDATE, which reports 1 for a
+ * new row, 2 for a duplicate that changed the row and 0 for one that did
+ * not, except that a connection opened with CLIENT_FOUND_ROWS (a db.php
+ * drop-in, or MYSQL_CLIENT_FLAGS, which core and HyperDB pass to
+ * mysqli_real_connect()) reports 1 for the unchanged duplicate as well, and
+ * add_option() returns true for any count but 0. A duplicate that slips past
+ * add_option()'s own get_option() pre-check (a concurrent claim, or a stale
+ * `notoptions` entry) would then win too. With a value unique to the claim
+ * (claim_value()) a duplicate always changes the row and reports 2, and only
+ * 1 wins, on either kind of connection.
+ *
+ * The count is read from `$wpdb->rows_affected` in the first callback on
+ * `add_option_{$name}`, which core fires right after that INSERT, from
+ * replay_insert_rows_affected(), the plugin's one read of `$wpdb`
+ * (StaticGuardsTest R13 allows exactly that property). When the database
+ * layer does not report a count, the claim falls back to add_option()'s
+ * return, the 0.7.1 behavior, and the request writes one
+ * `replay_store_degraded` audit line (note_replay_store_degraded()).
+ *
  * @param string $name  Option name.
- * @param string $value Option value.
+ * @param string $value Option value; unique to the call (claim_value()) when
+ *                      the answer decides a claim.
  * @return bool True only when this call inserted the row.
  */
 function add_replay_row( $name, $value ) {
 	// Not add_blog_option(): it cannot turn autoload off, and thousands of
 	// autoloaded rows would ride along in the main site's alloptions.
-	$switch = is_multisite() && get_current_blog_id() !== get_main_site_id();
+	$switch   = is_multisite() && get_current_blog_id() !== get_main_site_id();
+	$hook     = 'add_option_' . $name;
+	$affected = null;
+	$capture  = static function () use ( &$affected ) {
+		$affected = replay_insert_rows_affected();
+	};
 
 	if ( $switch ) {
 		switch_to_blog( get_main_site_id() );
 	}
 
-	$added = add_option( $name, $value, '', false );
+	add_action( $hook, $capture, PHP_INT_MIN, 0 );
 
-	if ( $switch ) {
-		restore_current_blog();
+	try {
+		$added = add_option( $name, $value, '', false );
+	} finally {
+		remove_action( $hook, $capture, PHP_INT_MIN );
+
+		if ( $switch ) {
+			restore_current_blog();
+		}
 	}
 
-	return $added;
+	if ( ! $added ) {
+		return false;
+	}
+
+	if ( ! is_int( $affected ) ) {
+		note_replay_store_degraded();
+		return true;
+	}
+
+	return 1 === $affected;
+}
+
+/**
+ * The affected-row count the database layer reported for its last write,
+ * or null when it reports none. The only place the plugin touches `$wpdb`,
+ * and only to read this property; it runs no query (StaticGuardsTest R13).
+ *
+ * @return mixed An int from core's wpdb and from HyperDB.
+ */
+function replay_insert_rows_affected() {
+	global $wpdb;
+
+	return $wpdb->rows_affected ?? null;
+}
+
+/**
+ * Whether the database layer reports affected rows, so replay claims are
+ * decided by the INSERT (add_replay_row()). Read by the preflight
+ * `replay_store` check; runs no query.
+ *
+ * @return bool
+ */
+function replay_store_reports_rows_affected() {
+	return is_int( replay_insert_rows_affected() );
+}
+
+/**
+ * Write the `replay_store_degraded` audit line, once per request: replay
+ * claims are falling back to add_option()'s return because the database
+ * layer reported no affected-row count.
+ */
+function note_replay_store_degraded() {
+	static $noted = false;
+
+	if ( $noted ) {
+		return;
+	}
+
+	$noted = true;
+	log_event( 'replay_store_degraded', [ 'reason' => 'rows_affected_unavailable' ] );
 }
 
 /**

@@ -5,7 +5,11 @@
  *
  *   R13 - no raw $wpdb in the VIP layer (their "$wpdb->prepare() across 19
  *         controllers" ask); this plugin must reach the DB only through
- *         option/user APIs, so a future raw query is caught here.
+ *         option/user APIs, so a future raw query is caught here. One
+ *         exception, approved for PA-vip-sso-040: the replay store reads the
+ *         `rows_affected` property (no query) in
+ *         Security\replay_insert_rows_affected(), and that function must
+ *         stay exactly as allowlisted below.
  *   R14 - no include/require whose path comes from request input (the
  *         MU-plugin file-inclusion blast-radius class).
  *   R15 - exactly two Abilities-API registrations, vip-sso/status and
@@ -42,12 +46,47 @@ class StaticGuardsTest extends TestCase {
 		return $code;
 	}
 
+	/**
+	 * The one allowlisted read (R13 exception, PA-vip-sso-040): the replay
+	 * store's affected-row count. A property read, never a query. Any edit
+	 * to this function, or a second copy, fails the guard.
+	 */
+	private const ALLOWED_WPDB_READ = "function replay_insert_rows_affected() {\n\tglobal \$wpdb;\n\n\treturn \$wpdb->rows_affected ?? null;\n}";
+
 	public function test_the_vip_layer_issues_no_raw_wpdb_queries(): void {
+		$allowed = 0;
+
 		foreach ( $this->layer_files() as $file ) {
+			$code     = $this->source_without_comments( $file );
+			$allowed += substr_count( $code, self::ALLOWED_WPDB_READ );
+
+			if ( 'security.php' === basename( $file ) && dirname( $file ) === dirname( __DIR__ ) . '/src' ) {
+				$code = str_replace( self::ALLOWED_WPDB_READ, '', $code );
+			}
+
 			$this->assertStringNotContainsString(
 				'$wpdb',
-				$this->source_without_comments( $file ),
+				$code,
 				basename( $file ) . ' touches $wpdb directly; the layer must go through WP option/user APIs (R13)'
+			);
+			$this->assertSame(
+				0,
+				preg_match( '/\bwpdb\b[\'"]|[\'"]wpdb\b/', $code ),
+				basename( $file ) . ' reaches $wpdb through $GLOBALS or a variable name (R13)'
+			);
+		}
+
+		$this->assertSame( 1, $allowed, 'the one allowlisted $wpdb read (replay_insert_rows_affected) is present exactly once, unchanged (R13)' );
+	}
+
+	public function test_the_r13_guard_still_refuses_any_other_wpdb_use_in_security_php(): void {
+		$code = str_replace( self::ALLOWED_WPDB_READ, '', $this->source_without_comments( dirname( __DIR__ ) . '/src/security.php' ) );
+
+		foreach ( [ '$wpdb->query( "DELETE" );', '$wpdb->rows_affected;', "\$GLOBALS['wpdb']->get_var( 'x' );", 'global $wpdb;' ] as $smuggled ) {
+			$probe = str_replace( self::ALLOWED_WPDB_READ, '', $code . "\n" . $smuggled );
+			$this->assertTrue(
+				false !== strpos( $probe, '$wpdb' ) || 1 === preg_match( '/\bwpdb\b[\'"]|[\'"]wpdb\b/', $probe ),
+				"the guard would catch: {$smuggled}"
 			);
 		}
 	}
