@@ -24,6 +24,13 @@ define( 'DB_HOST', 'mysql' );
 define( 'DB_CHARSET', 'utf8mb4' );
 define( 'DB_COLLATE', '' );
 
+// S5 with LOAD_FOUND_ROWS=1 (PA-vip-sso-040): connect with CLIENT_FOUND_ROWS,
+// the driver setting under which add_option() reports a duplicate insert as
+// a success. Core's wpdb passes MYSQL_CLIENT_FLAGS to mysqli_real_connect().
+if ( '1' === getenv( 'LOAD_FOUND_ROWS' ) ) {
+	define( 'MYSQL_CLIENT_FLAGS', MYSQLI_CLIENT_FOUND_ROWS );
+}
+
 // Fixed, test-only salts. This stack is local and disposable.
 foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT' ) as $vipsso_load_k ) {
 	define( $vipsso_load_k, 'vip-sso-load-' . $vipsso_load_k );
