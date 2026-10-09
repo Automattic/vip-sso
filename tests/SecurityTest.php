@@ -36,6 +36,8 @@ use function WPVIP\SSO\Security\extract_soap_body_xml;
 use function WPVIP\SSO\Security\soap_envelope;
 use function WPVIP\SSO\Security\is_outgoing_logout_request;
 use function WPVIP\SSO\Security\record_outgoing_logout_request;
+use function WPVIP\SSO\Security\outgoing_logout_request_user;
+use function WPVIP\SSO\Security\single_logout_at_idp;
 
 use const WPVIP\SSO\Security\REPLAY_MARGIN;
 use const WPVIP\SSO\Security\SOAP_LOGOUT_REPLAY_TTL;
@@ -57,7 +59,7 @@ class SecurityTest extends TestCase {
 		$GLOBALS['__saml_instance']      = false;
 		$GLOBALS['__wp_session_token']   = '';
 		$GLOBALS['__wp_sessions']        = [];
-		unset( $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['vip_simple_saml_logout_session'], $GLOBALS['__wp_cookie_cleared'] );
+		unset( $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['vip_simple_saml_logout_session'], $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
 		$GLOBALS['__wp_users']         = [];
 		$GLOBALS['__wp_user_meta']     = [];
 		$GLOBALS['__wp_status_header'] = null;
@@ -1681,18 +1683,154 @@ class SecurityTest extends TestCase {
 		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-foreign', '_never-sent' ), $idp_key ), 'unknown_request', 'unknown request' );
 		$this->assertSame( $rows, self::option_rows() );
 
-		// The genuine response lands on the home page and ends this browser's session.
+		// The genuine response lands on the home page. It ends no session
+		// (PA-vip-sso-035): the browser that logged out has none left.
 		$genuine = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-1', $sent ), $idp_key );
 		$this->assertNull( $genuine['status'], $genuine['log'] );
 		$this->assertSame( home_url( '/' ), $genuine['redirect'] );
-		$this->assertTrue( $GLOBALS['__wp_current_session_destroyed'] ?? false, 'as today, this browser\'s session ends' );
-		$this->assertTrue( $GLOBALS['__wp_cookie_cleared'] ?? false );
+		$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS, 'a LogoutResponse ends no session' );
+		$this->assertArrayNotHasKey( '__wp_cookie_cleared', $GLOBALS );
 
 		// The same URL again, and a different response to the same request: refused.
 		$this->signed_in_browser();
 		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-1', $sent ), $idp_key ), 'replayed', 'same response again' );
 		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-2', $sent ), $idp_key ), 'replayed', 'another response to the same request' );
 		unset( $GLOBALS['__wp_current_session_destroyed'] );
+	}
+
+	/**
+	 * PA-vip-sso-035 (V-04): user A signs out, keeps the IdP's signed
+	 * response instead of following it, and sends it to user B. The response
+	 * is genuine, answers a request this site sent, and is used for the first
+	 * time, so it is accepted; B's session must survive it.
+	 */
+	public function test_a_logout_response_kept_by_another_user_does_not_end_the_openers_session(): void {
+		[ $idp_key, $idp_cert ]     = self::test_keypair();
+		$GLOBALS['__saml_instance'] = $this->front_channel_auth( $idp_cert );
+		idp_logout_url( [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress', 'vip_saml_session_index' => 'idx-1' ], 5 );
+		$sent = (string) $GLOBALS['__saml_instance']->getLastRequestID();
+		$this->assertNotSame( '', $sent );
+		$this->assertSame( 5, outgoing_logout_request_user( $sent ), 'A signed out' );
+
+		// The opener is B (user 9), signed in; A (Jane, user 5) has another session elsewhere.
+		$this->seed_jane();
+		$GLOBALS['__wp_current_user_id']      = 9;
+		$GLOBALS['__wp_session_token']        = 'b-tok';
+		$GLOBALS['__wp_sessions'][9]          = [ 'b-tok' => [ 'vip_saml' => true, 'vip_saml_name_id' => 'bob@example.com' ] ];
+		unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-kept', $sent ), $idp_key );
+
+		$this->assertNull( $result['status'], $result['log'] );
+		$this->assertSame( home_url( '/' ), $result['redirect'], 'handled as today: lands on home' );
+		$this->assertSame( 9, get_current_user_id(), 'B is still the current user' );
+		$this->assertSame( [ 'b-tok' => [ 'vip_saml' => true, 'vip_saml_name_id' => 'bob@example.com' ] ], $GLOBALS['__wp_sessions'][9], 'no session of B destroyed' );
+		$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS, 'this browser\'s session kept' );
+		$this->assertArrayNotHasKey( '__wp_cookie_cleared', $GLOBALS, 'this browser\'s cookie kept' );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], 'a response names nobody, so nobody else is signed out either' );
+		$this->assertSame( [], self::front_channel_events( $result['log'] ), 'no audit line: nothing was refused or ended' );
+
+		// Still claimed once.
+		$again = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-kept', $sent ), $idp_key );
+		$this->assertSame( 400, $again['status'] );
+		$this->assertSame( 'replayed', self::front_channel_events( $again['log'] )[0]['reason'] );
+		$this->assertSame( 9, get_current_user_id() );
+	}
+
+	/** The delete-session callback for a LogoutResponse with nothing to read ends nothing, whoever is signed in. */
+	public function test_the_delete_session_callback_ends_nothing_for_a_logout_response(): void {
+		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo', '' );
+		$this->seed_jane();
+
+		foreach ( [
+			'password session' => [ 'login' => 1 ],
+			'SAML session'     => [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ],
+		] as $label => $session ) {
+			$GLOBALS['__wp_current_user_id'] = 5;
+			$GLOBALS['__wp_session_token']   = 'tok-c';
+			$GLOBALS['__wp_sessions'][5]     = [ 'tok-a' => [ 'vip_saml' => true ], 'tok-c' => $session ];
+			unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
+
+			$log = self::audit_log_of( function () use ( $auth ) {
+				end_sessions_named_in( $auth );
+			} );
+
+			$this->assertSame( 5, get_current_user_id(), "$label: still signed in" );
+			$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], "$label: no session destroyed" );
+			$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS, "$label: session kept" );
+			$this->assertArrayNotHasKey( '__wp_cookie_cleared', $GLOBALS, "$label: cookie kept" );
+			$this->assertStringNotContainsString( 'slo_sessions_ended', $log, $label );
+		}
+	}
+
+	/**
+	 * PA-vip-sso-035 SecUnit ruling: on a network the response lands on the
+	 * main site, where the same browser can hold a separate session of the
+	 * user who signed out on a site on another host. That session still ends.
+	 */
+	public function test_a_logout_response_ends_this_browsers_session_when_it_belongs_to_the_user_who_signed_out(): void {
+		[ $idp_key, $idp_cert ]     = self::test_keypair();
+		$GLOBALS['__saml_instance'] = $this->front_channel_auth( $idp_cert );
+		idp_logout_url( [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => '', 'vip_saml_session_index' => '' ], 5 );
+		$sent = (string) $GLOBALS['__saml_instance']->getLastRequestID();
+
+		// This browser's main-site session of Jane (user 5), and one on another device.
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$GLOBALS['__wp_session_token']   = 'main';
+		$GLOBALS['__wp_sessions'][5]     = [ 'main' => [ 'vip_saml' => true ], 'phone' => [ 'login' => 1 ] ];
+		unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-own', $sent ), $idp_key );
+
+		$this->assertNull( $result['status'], $result['log'] );
+		$this->assertSame( home_url( '/' ), $result['redirect'] );
+		$this->assertTrue( $GLOBALS['__wp_current_session_destroyed'] ?? false, 'this browser\'s session of the user who signed out ends' );
+		$this->assertTrue( $GLOBALS['__wp_cookie_cleared'] ?? false );
+		$this->assertSame( 0, get_current_user_id() );
+		$this->assertArrayHasKey( 'phone', $GLOBALS['__wp_sessions'][5], 'only this browser: not every device' );
+		$this->assertSame( [], self::front_channel_events( $result['log'] ), 'no audit line, as before' );
+	}
+
+	/** A record written by 0.7.0 holds the expiry alone: its response ends no session, even the matching user's. */
+	public function test_a_logout_response_to_a_record_without_a_user_ends_no_session(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		$this->assertTrue( record_outgoing_logout_request( '_out-legacy' ) );
+		$row = '_transient_vip_sso_slo_out_' . md5( '_out-legacy' );
+		$GLOBALS['__wp_option_rows'][1][ $row ]['value'] = (string) ( time() + 3600 ); // The 0.7.0 shape.
+		$this->assertSame( 0, outgoing_logout_request_user( '_out-legacy' ) );
+
+		$this->signed_in_browser(); // User 5.
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-legacy', '_out-legacy' ), $idp_key );
+
+		$this->assertNull( $result['status'], $result['log'] );
+		$this->assertSame( home_url( '/' ), $result['redirect'] );
+		$this->assertSame( 5, get_current_user_id() );
+		$this->assertSame( [ 'tok' => [ 'login' => 1 ] ], $GLOBALS['__wp_sessions'][5] );
+		$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS );
+		$this->assertArrayNotHasKey( '__wp_cookie_cleared', $GLOBALS );
+	}
+
+	/** wp_logout hands single_logout_at_idp() the user who signed out; the record keeps that ID, with the expiry first. */
+	public function test_sp_initiated_logout_records_the_user_who_signed_out(): void {
+		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo' );
+		$GLOBALS['vip_simple_saml_logout_session'] = [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => '', 'vip_saml_session_index' => '' ];
+
+		try {
+			single_logout_at_idp( 5 );
+			$this->fail( 'redirects to the IdP' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 'redirect:https://idp.example.com/slo?SAMLRequest=abc', $e->getMessage() );
+		}
+
+		$value = (string) self::option_rows()[ '_transient_vip_sso_slo_out_' . md5( '_out-sent' ) ]['value'];
+		$this->assertMatchesRegularExpression( '/^\d+:5$/', $value );
+		$this->assertTrue( is_outgoing_logout_request( '_out-sent' ), 'the expiry still reads first' );
+		$this->assertSame( 5, outgoing_logout_request_user( '_out-sent' ) );
+		$this->assertSame( 0, outgoing_logout_request_user( '_never-sent' ) );
+
+		$GLOBALS['__wp_option_rows'][1][ '_transient_vip_sso_slo_out_' . md5( '_out-sent' ) ]['value'] = ( time() - 1 ) . ':5';
+		$this->assertSame( 0, outgoing_logout_request_user( '_out-sent' ), 'expired' );
 	}
 
 	public function test_a_logout_response_after_the_request_expired_is_refused(): void {
