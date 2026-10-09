@@ -2610,16 +2610,25 @@ function soap_fault_response( $code, $message ) {
  * front-channel case. A request naming someone else does not log this
  * browser out.
  *
+ * php-saml calls this for a LogoutResponse too (no request XML): it ends
+ * nothing then. The response closes a logout this site started, and
+ * wp_logout() destroyed that session before single_logout_at_idp() sent
+ * the browser to the IdP, so any session the opener holds now is someone
+ * else's, or a newer one. The response is bound to the request this site
+ * sent, not to the browser (PA-vip-sso-028), so ending the opener's session
+ * would let anyone who kept the response to their own sign-out sign another
+ * user out with it (V-04).
+ *
  * @param \OneLogin\Saml2\Auth $auth Auth instance mid processSLO().
  */
 function end_sessions_named_in( $auth ) {
-	$xml     = $auth->getLastRequestXML();
-	$name_id = '';
-	$format  = '';
+	$xml = $auth->getLastRequestXML();
 
-	if ( $xml ) {
-		[ $name_id, $format ] = logout_request_name_id( $xml, $auth->getSettings()->getSPkey() );
+	if ( ! $xml ) {
+		return;
 	}
+
+	[ $name_id, $format ] = logout_request_name_id( $xml, $auth->getSettings()->getSPkey() );
 
 	$user = ( '' !== $name_id ) ? find_user_by_name_id( $name_id, $format ) : false;
 	$current = current_saml_session();
@@ -2640,11 +2649,10 @@ function end_sessions_named_in( $auth ) {
 		log_event( 'slo_sessions_ended', [ 'user_id' => (int) $user->ID ] );
 	}
 
-	// No request XML means a LogoutResponse (our own logout completing);
-	// end whatever is left of this browser's session in that case too.
+	// This browser's cookie only when it belongs to the user the request names.
 	$named_is_current = $user && (int) $user->ID === (int) get_current_user_id();
 
-	if ( is_user_logged_in() && ( $named_is_current || ! $xml ) ) {
+	if ( is_user_logged_in() && $named_is_current ) {
 		wp_destroy_current_session();
 		wp_clear_auth_cookie();
 		wp_set_current_user( 0 );
