@@ -1216,3 +1216,4 @@ require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';
 require_once dirname( __DIR__ ) . '/src/dashboard.php';
 require_once dirname( __DIR__ ) . '/src/preflight.php';
+require_once dirname( __DIR__ ) . '/src/jetpack.php';
