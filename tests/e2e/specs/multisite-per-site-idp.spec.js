@@ -8,6 +8,9 @@ const CLI = 'cli-multisite';
 const WEB = 'wordpress-multisite';
 const SCREEN = `${ SUB }/wp-admin/options-general.php`;
 const OPTION = 'sso_idp_metadata';
+const BASE_OPTION = 'sso_sp_base';
+const ORIGINAL_BASE = `${ SUB }/`;
+const PLANTED_BASE = 'http://localhost:8094/';
 const ORIGINAL = '<md:EntityDescriptor entityID="https://idp-a.example.test/"/>';
 const PLANTED = '<md:EntityDescriptor entityID="https://idp-b.example.test/"/>';
 const MESSAGE = 'Only a network administrator can change the identity provider for this site.';
@@ -36,6 +39,10 @@ async function eventsDuring( fn ) {
 	return auditEvents( WEB ).slice( before );
 }
 
+function storedBase() {
+	return wp( CLI, `${ SITE } option get ${ BASE_OPTION }` ).trim();
+}
+
 function storedMetadata() {
 	return wp( CLI, `${ SITE } option get ${ OPTION }` ).trim();
 }
@@ -59,12 +66,15 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 
 		// Operator path: WP-CLI sets the site's identity provider.
 		wp( CLI, `${ SITE } option update ${ OPTION } '${ ORIGINAL }'` );
+		wp( CLI, `${ SITE } option update ${ BASE_OPTION } '${ ORIGINAL_BASE }'` );
 		expect( storedMetadata() ).toBe( ORIGINAL );
+		expect( storedBase() ).toBe( ORIGINAL_BASE );
 	} );
 
 	test.afterAll( () => {
 		try { wp( CLI, `${ SITE } option delete e2e_env_overrides` ); } catch ( e ) { /* already absent */ }
 		try { wp( CLI, `${ SITE } option delete ${ OPTION }` ); } catch ( e ) { /* already absent */ }
+		try { wp( CLI, `${ SITE } option delete ${ BASE_OPTION }` ); } catch ( e ) { /* already absent */ }
 		try { wp( CLI, `${ SITE } option update blogname '${ blogname.replace( /'/g, '' ) }'` ); } catch ( e ) { /* best effort */ }
 		try { wp( CLI, `user delete ${ SUB_ADMIN } --network --yes` ); } catch ( e ) { /* already absent */ }
 	} );
@@ -80,6 +90,10 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		expect( noteId, 'aria-describedby names the note' ).toBeTruthy();
 		await expect( page.locator( `#${ noteId }` ) ).toContainText( MESSAGE );
 		await expect( box ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
+
+		const base = page.locator( '#sso_sp_base' );
+		await expect( base, 'the SSO Base URL is part of the trust relationship' ).toHaveAttribute( 'readonly', '' );
+		await expect( base ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
 	} );
 
 	test( 'a sub-site administrator\'s change is refused and audited; the rest of the save stands', async ( { page } ) => {
@@ -91,6 +105,10 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			el.removeAttribute( 'readonly' );
 			/** @type {HTMLTextAreaElement} */ ( el ).value = value;
 		}, PLANTED );
+		await page.locator( '#sso_sp_base' ).evaluate( ( el, value ) => {
+			el.removeAttribute( 'readonly' );
+			/** @type {HTMLInputElement} */ ( el ).value = value;
+		}, PLANTED_BASE );
 		await page.locator( '#blogname' ).fill( 'e2e subsite (047)' );
 
 		const events = await eventsDuring( async () => {
@@ -100,11 +118,16 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 
 		await expect( page.getByText( MESSAGE ).first() ).toBeVisible();
 		expect( storedMetadata(), 'the stored metadata is unchanged' ).toBe( ORIGINAL );
+		expect( storedBase(), 'the stored SSO Base URL is unchanged' ).toBe( ORIGINAL_BASE );
 		expect( wp( CLI, `${ SITE } option get blogname` ).trim(), 'a non-trust field in the same save is stored' ).toBe( 'e2e subsite (047)' );
 
 		const refused = events.filter( ( e ) => 'idp_trust_change_refused' === e.event );
-		expect( refused ).toEqual( [ { event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: OPTION, fields: OPTION } ] );
-		expect( JSON.stringify( events ), 'no metadata in the audit trail' ).not.toContain( 'idp-b.example.test' );
+		const byOption = ( a, b ) => a.option.localeCompare( b.option );
+		expect( [ ...refused ].sort( byOption ), 'one line per option' ).toEqual( [
+			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: BASE_OPTION, fields: BASE_OPTION },
+			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: OPTION, fields: OPTION },
+		].sort( byOption ) );
+		expect( JSON.stringify( events ), 'no values in the audit trail' ).not.toContain( 'idp-b.example.test' );
 	} );
 
 	test( 'saving the screen unchanged is no change: no error, no audit line', async ( { page } ) => {
@@ -116,7 +139,7 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			await page.waitForLoadState( 'load' );
 		} );
 
-		await expect( page.getByText( MESSAGE ) ).toHaveCount( 1 ); // the note only, no error
+		await expect( page.getByText( MESSAGE ) ).toHaveCount( 2 ); // the two field notes only, no error
 		expect( storedMetadata() ).toBe( ORIGINAL );
 		expect( events.filter( ( e ) => String( e.event ).startsWith( 'idp_trust_' ) ) ).toEqual( [] );
 	} );
