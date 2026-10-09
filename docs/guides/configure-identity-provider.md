@@ -183,16 +183,21 @@ By default the site accepts any valid sign-in response from the identity provide
 
 Set `VIP_SAML_REJECT_UNSOLICITED` to `true` (`WPVIP_SSO_REJECT_UNSOLICITED` in the VIP Dashboard) to accept only a response that answers a sign-in the same browser started on the site:
 
-- When a sign-in starts, from the SSO button or from the forced SSO redirect, the site records a hash of the sign-in request's `ID` on the main site of the network for 10 minutes, together with a hash of a random value. It gives the browser that value in a cookie named `vip_sso_sign_in`, which is `HttpOnly`, `Secure`, `SameSite=None`, and limited to the site's `/sso/` path.
-- A response must name that request in `InResponseTo`, arrive within the 10 minutes, come from the browser that holds the cookie, and be the first answer to the request. Anything else is refused with HTTP 400 and "The sign-in response could not be accepted." The reason is in the [audit log](audit-log.md#unsolicited-sign-in-refusals).
+- When a sign-in starts, from the SSO button or from the forced SSO redirect, the site gives the browser a random value in a cookie named `__Host-vip_sso_sign_in`, which is `HttpOnly`, `Secure`, `SameSite=None` and `Path=/`, with no `Domain`. On the main site of the network it records, for 10 minutes, a hash of the sign-in request's `ID` under a hash of that value. A browser has one sign-in in progress at a time: a new start replaces the record of the last one.
+- The `__Host-` prefix means the browser accepts the cookie only from the site's own host, so another host under the same domain, such as a sibling subdomain, cannot plant a value of its own. A cookie named `vip_sso_sign_in` or any other name without the prefix is ignored.
+- A response must come from a browser that holds the cookie, name the sign-in that browser started in `InResponseTo`, arrive within the 10 minutes, and be the first answer to the request. A response posted without the cookie is refused before anything is looked up. Anything else is refused with HTTP 400 and "The sign-in response could not be accepted." The reason is in the [audit log](audit-log.md#unsolicited-sign-in-refusals).
 
 What it costs:
 
 - **Sign-in started from the identity provider stops working.** Users must start at the site. Remove or hide the site's tile in the identity provider's portal, or point it at the site's `/sso/login/` address, which starts a sign-in the site accepts.
 - **A browser that blocks the cookie cannot sign in.** The cookie is set by the site itself, but the identity provider's response arrives from another site, so the cookie must be `SameSite=None`. Browsers send such a cookie with that response unless the user or a policy blocks cookies for the site.
 - **A sign-in must finish within 10 minutes** of starting, including the time spent at the identity provider. After that the user starts again.
+- **One sign-in in progress per browser.** When a user starts a sign-in in two tabs, or on two sites of a subdirectory network, the newer one wins: the response to the older one is refused (`unbound_request`) and the user starts again there.
+- **The cookie is sent with every request to the host** while a sign-in is in progress, because a `__Host-` cookie must use `Path=/`. It is removed when the response arrives, and expires after 10 minutes.
 - **The sign-in must finish on the site that started it.** On a multisite network, the main site forwards a response for another network site to that site, and the check runs there. A response forwarded to a different host than the one that started the sign-in is refused.
 - Only the HTTP-POST binding for responses is supported, as before. The setting does not change single logout.
+
+What it does not stop: a host that can set cookies on this exact host (for example, script injected into the site itself), or an attacker who can read the victim's traffic.
 
 The setting is off by default because it turns off sign-in started from the identity provider. php-saml has a setting with a similar name, `rejectUnsolicitedResponsesWithInResponseTo`. Leave it off: with WP Simple SAML it refuses every sign-in the site starts. `wp vip-sso preflight` reports both settings in `crypto_posture` and warns when the php-saml setting is on.
 

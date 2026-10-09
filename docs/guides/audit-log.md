@@ -157,9 +157,9 @@ While `VIP_SAML_REJECT_UNSOLICITED` is on, a sign-in response must answer a sign
 | `reason` | Meaning |
 |---|---|
 | `unsolicited` | The response has no `InResponseTo`, usually because the sign-in started at the identity provider's portal, or the posted value is not a SAML response that can be read. |
-| `unknown_request` | `InResponseTo` names a sign-in request this site did not send, or one it sent more than 10 minutes ago. |
+| `unknown_request` | The browser's cookie names no sign-in this site started in the last 10 minutes: the sign-in expired, or the cookie value was made up. |
 | `replayed` | The sign-in request was already answered. A second delivery of a response, or a second response to the same request, is refused. |
-| `unbound_request` | The browser that posted the response is not the browser that started the sign-in: it does not hold the matching `vip_sso_sign_in` cookie. This is what a login cross-site request forgery attempt looks like. It is also what a browser that blocks the cookie produces. |
+| `unbound_request` | The browser that posted the response holds no `__Host-vip_sso_sign_in` cookie (checked before anything is looked up), or the sign-in it started is for another request. This is what a login cross-site request forgery attempt looks like. It is also what a browser that blocks the cookie produces, and what the older of two sign-ins started in one browser gets, since the newer one replaced it. |
 
 With `unknown_request`, `replayed`, and `unbound_request`, `request` is the first 12 hexadecimal characters of the MD5 hash of the `InResponseTo` value. The request `ID` and the cookie value are never logged. A refused response writes no record, so it never stops the browser that started the sign-in from finishing it. On a multisite network the line is written by the network site that started the sign-in, after the main site forwards the response to it.
 
