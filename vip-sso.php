@@ -54,6 +54,7 @@ require_once __DIR__ . '/src/telemetry.php';
 require_once __DIR__ . '/src/abilities.php';
 require_once __DIR__ . '/src/dashboard.php';
 require_once __DIR__ . '/src/preflight.php';
+require_once __DIR__ . '/src/jetpack.php';
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	require_once __DIR__ . '/src/class-cli.php';
@@ -66,3 +67,5 @@ Delegation\bootstrap();
 Telemetry\bootstrap();
 Abilities\bootstrap();
 Dashboard\bootstrap();
+// At file load, ahead of Jetpack's first signature check (plugins_loaded 2).
+Jetpack\bootstrap();
