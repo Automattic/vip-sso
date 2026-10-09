@@ -160,11 +160,11 @@ Example output, formatted here across several lines:
 
 ```json
 {
-  "plugin_version": "0.7.1",
+  "plugin_version": "0.8.0",
   "site": "https://example.com",
   "network_mode": false,
   "ready": true,
-  "summary": { "pass": 15, "warn": 2, "fail": 0, "skip": 1 },
+  "summary": { "pass": 16, "warn": 2, "fail": 0, "skip": 1 },
   "checks": [
     { "id": "kill_switch", "status": "pass", "message": "Kill switch is off." },
     { "id": "config", "status": "pass", "message": "The SSO configuration is structurally valid.",
