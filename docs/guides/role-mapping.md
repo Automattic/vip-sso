@@ -113,7 +113,7 @@ VIP SSO reads four profile values from the sign-in response. The defaults suit m
 - First name, last name, and username are set only when the account is created. Later sign-ins do not update them.
 - WordPress matches returning users by email address.
 
-To change the attribute names, enter them in **Email attribute**, **First name attribute**, and **Last name attribute** in the **VIP SSO** section. To set them in code, or to change the username attribute, set `VIP_SAML_ATTRIBUTE_MAP`:
+To change the attribute names, enter them in **Email attribute**, **First name attribute**, and **Last name attribute** in the **VIP SSO** section. On a multisite in per-site mode, only a Super Admin can change **Email attribute** (read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode)). To set them in code, or to change the username attribute, set `VIP_SAML_ATTRIBUTE_MAP`:
 
 vip-config/vip-config.php
 
