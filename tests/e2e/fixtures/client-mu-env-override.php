@@ -13,7 +13,10 @@
  * the environment at request end, so an override never outlives the option.
  * Only VIP_SAML_* names are honored. The default instance mounts it too,
  * so kill-switch.spec.js can turn VIP_SAML_KILL_SWITCH on under a live SSO
- * session. Acts only when VIP_SSO_E2E is defined (run.sh sets it on every
+ * session. The forced and multisite instances mount it so
+ * unsolicited-response.spec.js can turn VIP_SAML_REJECT_UNSOLICITED on (on
+ * multisite the option is per site, so the spec sets it on each site it
+ * uses). Acts only when VIP_SSO_E2E is defined (run.sh sets it on every
  * instance), because an override can turn SSO off. Test fixture only -
  * never deployed.
  */
