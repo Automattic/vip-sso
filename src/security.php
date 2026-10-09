@@ -1253,12 +1253,16 @@ function is_replayed_logout_request( $id, $not_on_or_after ) {
  * so the key is the request ID itself: the IdP signs it back to us as the
  * response's InResponseTo. Same row layout and main-site storage as the
  * replay records, purged hourly with them; the value row holds the expiry,
- * so one read answers "sent and still answerable".
+ * so one read answers "sent and still answerable", then `:` and the ID of
+ * the user who signed out (outgoing_logout_request_user()). User IDs are
+ * network-wide, so the response can end that user's session in the browser
+ * it lands in on another host of a network, and nobody else's.
  *
- * @param string $id ID of the LogoutRequest php-saml built.
+ * @param string $id      ID of the LogoutRequest php-saml built.
+ * @param int    $user_id The user who signed out; 0 when unknown.
  * @return bool True when the record was written.
  */
-function record_outgoing_logout_request( $id ) {
+function record_outgoing_logout_request( $id, $user_id = 0 ) {
 	if ( '' === (string) $id ) {
 		return false;
 	}
@@ -1269,7 +1273,25 @@ function record_outgoing_logout_request( $id ) {
 	// Expiry first, as in is_replayed_assertion().
 	add_replay_row( '_transient_timeout_' . $key, $expires );
 
-	return add_replay_row( '_transient_' . $key, $expires );
+	return add_replay_row( '_transient_' . $key, $expires . ':' . max( 0, (int) $user_id ) );
+}
+
+/**
+ * The user who signed out with the LogoutRequest this site sent with this
+ * ID, or 0: unknown ID, a record that has expired, or a record written by
+ * 0.7.0, which holds the expiry alone.
+ *
+ * @param string $id The LogoutResponse's InResponseTo.
+ * @return int
+ */
+function outgoing_logout_request_user( $id ) {
+	if ( ! is_outgoing_logout_request( $id ) ) {
+		return 0;
+	}
+
+	$parts = explode( ':', (string) get_replay_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) ), 2 );
+
+	return isset( $parts[1] ) && ctype_digit( $parts[1] ) ? (int) $parts[1] : 0;
 }
 
 /**
@@ -1500,7 +1522,7 @@ function single_logout_at_idp( $user_id = 0 ) {
 	$session = $GLOBALS['vip_simple_saml_logout_session'] ?? null;
 	unset( $GLOBALS['vip_simple_saml_logout_session'] );
 
-	$url = idp_logout_url( $session );
+	$url = idp_logout_url( $session, (int) $user_id );
 
 	if ( ! $url ) {
 		return;
@@ -1516,9 +1538,10 @@ function single_logout_at_idp( $user_id = 0 ) {
  * single logout does not apply.
  *
  * @param array|null $session Session data from remember_saml_session_for_logout().
+ * @param int        $user_id The user signing out, recorded with the request.
  * @return string|null
  */
-function idp_logout_url( $session ) {
+function idp_logout_url( $session, $user_id = 0 ) {
 	if ( empty( $session['vip_saml'] ) ) {
 		return null;
 	}
@@ -1547,7 +1570,7 @@ function idp_logout_url( $session ) {
 		);
 
 		// action_sls_redirect() accepts only a response that answers this.
-		record_outgoing_logout_request( (string) $auth->getLastRequestID() );
+		record_outgoing_logout_request( (string) $auth->getLastRequestID(), $user_id );
 
 		return $url;
 	} catch ( \Throwable $e ) {
@@ -1605,10 +1628,10 @@ function action_sls_redirect( $auth ) {
 		wp_die( esc_html__( 'Logout requests must be signed.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
-	// A LogoutResponse ends the current session too (processSLO() runs the
-	// delete-session callback for a response, not only a request), so an
-	// unsigned one is a forgeable forced-logout (CSRF): any link to
-	// /sso/sls?SAMLResponse=<any Success response> would sign the victim out.
+	// processSLO() runs the delete-session callback for a LogoutResponse too,
+	// and that callback can end the session of the user who signed out
+	// (end_session_answered_by_response()), so an unsigned response would be
+	// a forgeable forced logout (CSRF) for that user.
 	// Require the detached signature here, exactly as the request branch does;
 	// php-saml then validates it against the IdP cert.
 	if ( isset( $_GET['SAMLResponse'] ) && empty( $_GET['Signature'] ) ) {
@@ -2610,16 +2633,21 @@ function soap_fault_response( $code, $message ) {
  * front-channel case. A request naming someone else does not log this
  * browser out.
  *
+ * php-saml calls this for a LogoutResponse too (no request XML), already
+ * claimed by claim_redirect_logout_message(): see
+ * end_session_answered_by_response().
+ *
  * @param \OneLogin\Saml2\Auth $auth Auth instance mid processSLO().
  */
 function end_sessions_named_in( $auth ) {
-	$xml     = $auth->getLastRequestXML();
-	$name_id = '';
-	$format  = '';
+	$xml = $auth->getLastRequestXML();
 
-	if ( $xml ) {
-		[ $name_id, $format ] = logout_request_name_id( $xml, $auth->getSettings()->getSPkey() );
+	if ( ! $xml ) {
+		end_session_answered_by_response( (string) $auth->getLastResponseXML() );
+		return;
 	}
+
+	[ $name_id, $format ] = logout_request_name_id( $xml, $auth->getSettings()->getSPkey() );
 
 	$user = ( '' !== $name_id ) ? find_user_by_name_id( $name_id, $format ) : false;
 	$current = current_saml_session();
@@ -2640,11 +2668,45 @@ function end_sessions_named_in( $auth ) {
 		log_event( 'slo_sessions_ended', [ 'user_id' => (int) $user->ID ] );
 	}
 
-	// No request XML means a LogoutResponse (our own logout completing);
-	// end whatever is left of this browser's session in that case too.
+	// This browser's cookie only when it belongs to the user the request names.
 	$named_is_current = $user && (int) $user->ID === (int) get_current_user_id();
 
-	if ( is_user_logged_in() && ( $named_is_current || ! $xml ) ) {
+	if ( is_user_logged_in() && $named_is_current ) {
+		wp_destroy_current_session();
+		wp_clear_auth_cookie();
+		wp_set_current_user( 0 );
+	}
+}
+
+/**
+ * A LogoutResponse closing a logout this site started: end this browser's
+ * session only when it belongs to the user who signed out. wp_logout()
+ * destroyed the session that started the logout before
+ * single_logout_at_idp() sent the browser to the IdP; what the response can
+ * still end is that same user's session on the host it lands on, which on a
+ * network-activated multisite is the main site's (sp_home_url()), when the
+ * sign-out was on a site on another host. The response answers a request
+ * this site sent (PA-vip-sso-028), but not a browser, so it is matched to
+ * the user recorded with the request: someone else who opens a response
+ * kept by the user who signed out stays signed in (V-04). A record without
+ * a user (written by 0.7.0) ends nothing.
+ *
+ * @param string $response_xml The LogoutResponse XML, validated and claimed.
+ */
+function end_session_answered_by_response( $response_xml ) {
+	if ( ! is_user_logged_in() || '' === $response_xml ) {
+		return;
+	}
+
+	$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $response_xml );
+
+	if ( ! $dom instanceof \DOMDocument || ! $dom->documentElement ) {
+		return;
+	}
+
+	$signed_out = outgoing_logout_request_user( (string) $dom->documentElement->getAttribute( 'InResponseTo' ) );
+
+	if ( $signed_out && get_current_user_id() === $signed_out ) {
 		wp_destroy_current_session();
 		wp_clear_auth_cookie();
 		wp_set_current_user( 0 );
