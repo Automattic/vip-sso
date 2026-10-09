@@ -1,6 +1,10 @@
 // @ts-check
+const path = require( 'path' );
+const { execSync } = require( 'child_process' );
 const { test, expect } = require( '@playwright/test' );
 const { loginLocally, wp, wpResult, auditEvents } = require( './helpers' );
+
+const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
 
 const SUB = 'http://sub.localhost:8094';
 const SITE = `--url=${ SUB }/`;
@@ -9,8 +13,9 @@ const WEB = 'wordpress-multisite';
 const SCREEN = `${ SUB }/wp-admin/options-general.php`;
 const OPTION = 'sso_idp_metadata';
 const BASE_OPTION = 'sso_sp_base';
-const ORIGINAL_BASE = `${ SUB }/`;
-const PLANTED_BASE = 'http://localhost:8094/';
+// Upstream's default for a site that never stored sso_sp_base: home_url( '/' ).
+const DEFAULT_BASE = `${ SUB }/`;
+const CHANGED_BASE = `${ SUB }/sso-base/`;
 const SETTINGS_OPTION = 'vip_simple_saml_settings';
 const ATTR_EMAIL = `input[name="${ SETTINGS_OPTION }[attr_email]"]`;
 const ORIGINAL = '<md:EntityDescriptor entityID="https://idp-a.example.test/"/>';
@@ -28,6 +33,11 @@ const SUB_ADMIN_PASS = 'idp-trust-sub-admin-pass-047';
  * network-wide, so which identity provider a site trusts is a network
  * administrator's decision: a sub-site administrator's change is refused and
  * the controls render read-only; a network administrator's change stands.
+ *
+ * The SSO Base URL (`sso_sp_base`) is not gated in 0.8.0 (verify 0.8.0 r3
+ * V-01): a sub-site administrator saves it like any other field, including
+ * from the never-stored state, where upstream renders home_url( '/' ) and
+ * the browser posts it back with every save.
  *
  * The subsite is switched to per-site mode for this spec only, through the
  * e2e env-override fixture (an option on that site the fixture puts into the
@@ -51,12 +61,40 @@ function storedMetadata() {
 	return wp( CLI, `${ SITE } option get ${ OPTION }` ).trim();
 }
 
+/** The option's stored value as JSON, or null when it is absent. */
+function snapshot( option ) {
+	const r = wpResult( CLI, `${ SITE } option get ${ option } --format=json` );
+	return 0 === r.code ? r.out.trim() : null;
+}
+
+/** Put an option back as snapshot() found it (value through stdin, so quotes survive). */
+function restore( option, json ) {
+	if ( null === json ) {
+		wpResult( CLI, `${ SITE } option delete ${ option }` );
+		return;
+	}
+	execSync(
+		`docker compose -f "${ COMPOSE }" exec -T ${ CLI } wp --path=/var/www/html --allow-root ${ SITE } option update ${ option } --format=json`,
+		{ input: json, encoding: 'utf8', stdio: [ 'pipe', 'pipe', 'pipe' ] }
+	);
+}
+
+async function submit( page ) {
+	await page.locator( '#submit' ).click();
+	await page.waitForLoadState( 'load' );
+}
+
 test.describe( 'Per-site mode: identity provider trust is network-admin only', () => {
 	let siteId = 0;
 	let subAdminId = 0;
 	let blogname = '';
+	let previousMetadata = null;
+	let previousBase = null;
 
 	test.beforeAll( () => {
+		previousMetadata = snapshot( OPTION );
+		previousBase = snapshot( BASE_OPTION );
+
 		wp( CLI, `${ SITE } option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_NETWORK_MODE: 'false' } ) }' --format=json` );
 		siteId = Number( wp( CLI, 'site list --field=blog_id --domain=sub.localhost:8094' ).trim() );
 		expect( siteId, 'the subsite was found' ).toBeGreaterThan( 1 );
@@ -71,17 +109,42 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 
 		// Operator path: WP-CLI sets the site's identity provider.
 		wp( CLI, `${ SITE } option update ${ OPTION } '${ ORIGINAL }'` );
-		wp( CLI, `${ SITE } option update ${ BASE_OPTION } '${ ORIGINAL_BASE }'` );
 		expect( storedMetadata() ).toBe( ORIGINAL );
-		expect( storedBase() ).toBe( ORIGINAL_BASE );
 	} );
 
 	test.afterAll( () => {
 		try { wp( CLI, `${ SITE } option delete e2e_env_overrides` ); } catch ( e ) { /* already absent */ }
-		try { wp( CLI, `${ SITE } option delete ${ OPTION }` ); } catch ( e ) { /* already absent */ }
-		try { wp( CLI, `${ SITE } option delete ${ BASE_OPTION }` ); } catch ( e ) { /* already absent */ }
+		// Put back what the site had before this spec (verify 0.8.0 r3 V-03), not a blank slate.
+		try { restore( OPTION, previousMetadata ); } catch ( e ) { /* best effort */ }
+		try { restore( BASE_OPTION, previousBase ); } catch ( e ) { /* best effort */ }
 		try { wp( CLI, `${ SITE } option update blogname '${ blogname.replace( /'/g, '' ) }'` ); } catch ( e ) { /* best effort */ }
 		try { wp( CLI, `user delete ${ SUB_ADMIN } --network --yes` ); } catch ( e ) { /* already absent */ }
+	} );
+
+	test( 'a never-stored SSO Base URL survives a title-only save by a sub-site administrator (verify 0.8.0 r3 V-01)', async ( { page, request } ) => {
+		wpResult( CLI, `${ SITE } option delete ${ BASE_OPTION }` );
+		expect( snapshot( BASE_OPTION ), 'sso_sp_base starts absent' ).toBeNull();
+
+		await loginLocally( page, SUB, SUB_ADMIN, SUB_ADMIN_PASS );
+		await page.goto( SCREEN );
+		await expect( page.locator( '#sso_sp_base' ), 'upstream renders its default' ).toHaveValue( DEFAULT_BASE );
+		await page.locator( '#blogname' ).fill( 'e2e subsite (V-01)' );
+
+		const events = await eventsDuring( () => submit( page ) );
+
+		await expect( page.locator( ERROR_NOTICE ), 'an unchanged SSO Base URL is not refused' ).toHaveCount( 0 );
+		expect( storedBase(), 'the posted default is stored, never an empty value' ).toBe( DEFAULT_BASE );
+		expect( wp( CLI, `${ SITE } option get blogname` ).trim() ).toBe( 'e2e subsite (V-01)' );
+		expect( events.filter( ( e ) => String( e.event ).startsWith( 'idp_trust_' ) ), 'no trust audit line' ).toEqual( [] );
+
+		await page.goto( SCREEN );
+		await expect( page.locator( '#submit' ), 'Settings > General renders to the end' ).toBeVisible();
+		await expect( page.locator( '#sso_sp_base' ) ).toHaveValue( DEFAULT_BASE );
+
+		const metadata = await request.get( `${ SUB }/sso/metadata/` );
+		expect( metadata.status(), '/sso/metadata answers' ).toBe( 200 );
+		const login = await request.get( `${ SUB }/sso/login/`, { maxRedirects: 0 } );
+		expect( login.status(), '/sso/login does not fail' ).toBeLessThan( 500 );
 	} );
 
 	test( 'a sub-site administrator sees the metadata read-only, with the note tied to it', async ( { page } ) => {
@@ -97,15 +160,15 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		await expect( box ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
 
 		const base = page.locator( '#sso_sp_base' );
-		await expect( base, 'the SSO Base URL is part of the trust relationship' ).toHaveAttribute( 'readonly', '' );
-		await expect( base ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
+		await expect( base, 'the SSO Base URL stays editable in 0.8.0' ).not.toHaveAttribute( 'readonly', /.*/ );
+		expect( ( await base.getAttribute( 'aria-describedby' ) ) || '', 'no trust note on the SSO Base URL' ).not.toContain( 'vip-sso-idp-trust-note-' );
 
 		const attr = page.locator( ATTR_EMAIL );
 		await expect( attr, 'the email attribute decides which account a sign-in matches' ).toHaveAttribute( 'readonly', '' );
 		await expect( attr ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
 	} );
 
-	test( 'a sub-site administrator\'s change is refused and audited; the rest of the save stands', async ( { page } ) => {
+	test( 'a sub-site administrator\'s change is refused and audited; the rest of the save, SSO Base URL included, stands', async ( { page } ) => {
 		await loginLocally( page, SUB, SUB_ADMIN, SUB_ADMIN_PASS );
 		await page.goto( SCREEN );
 
@@ -114,10 +177,7 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			el.removeAttribute( 'readonly' );
 			/** @type {HTMLTextAreaElement} */ ( el ).value = value;
 		}, PLANTED );
-		await page.locator( '#sso_sp_base' ).evaluate( ( el, value ) => {
-			el.removeAttribute( 'readonly' );
-			/** @type {HTMLInputElement} */ ( el ).value = value;
-		}, PLANTED_BASE );
+		await page.locator( '#sso_sp_base' ).fill( CHANGED_BASE );
 		const attrBefore = await page.locator( ATTR_EMAIL ).inputValue();
 		await page.locator( ATTR_EMAIL ).evaluate( ( el ) => {
 			el.removeAttribute( 'readonly' );
@@ -132,15 +192,14 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 
 		await expect( page.locator( ERROR_NOTICE ) ).toContainText( MESSAGE );
 		expect( storedMetadata(), 'the stored metadata is unchanged' ).toBe( ORIGINAL );
-		expect( storedBase(), 'the stored SSO Base URL is unchanged' ).toBe( ORIGINAL_BASE );
+		expect( storedBase(), 'the SSO Base URL saves normally' ).toBe( CHANGED_BASE );
 		expect( wp( CLI, `${ SITE } option get blogname` ).trim(), 'a non-trust field in the same save is stored' ).toBe( 'e2e subsite (047)' );
 		await page.goto( SCREEN );
 		await expect( page.locator( ATTR_EMAIL ), 'the stored email attribute is unchanged' ).toHaveValue( attrBefore );
 
 		const refused = events.filter( ( e ) => 'idp_trust_change_refused' === e.event );
 		const byOption = ( a, b ) => a.option.localeCompare( b.option );
-		expect( [ ...refused ].sort( byOption ), 'one line per option' ).toEqual( [
-			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: BASE_OPTION, fields: BASE_OPTION },
+		expect( [ ...refused ].sort( byOption ), 'one line per option, none for the SSO Base URL' ).toEqual( [
 			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: OPTION, fields: OPTION },
 			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: SETTINGS_OPTION, fields: 'attr_email' },
 		].sort( byOption ) );
