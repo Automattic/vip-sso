@@ -57,6 +57,7 @@ function config_key_map() {
 		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
 		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => 'allow_unauthenticated_cbc',
 		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
+		'VIP_SAML_REJECT_UNSOLICITED'        => 'reject_unsolicited',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
 		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
 		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
@@ -163,6 +164,14 @@ function bootstrap() {
 	// (signature transforms, key transport, decryption) before php-saml
 	// touches it unauthenticated, and keep refusals uniform.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\screen_sign_in_response', 1 );
+	// Opt-in (VIP_SAML_REJECT_UNSOLICITED, src/sign-in-binding.php): refuse
+	// a Response that does not answer a sign-in this browser started. Right
+	// after the screen, still ahead of upstream's handlers (10). Sign-ins
+	// then start through VIP (9, ahead of upstream's 10) so the request ID
+	// can be recorded and bound before the redirect.
+	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\refuse_unsolicited_response', 2 );
+	add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_login_action', 9 );
+	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_forced_login', 9 );
 	// After every verify handler: the flags above scope to this action only.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\clear_sign_in_flags', PHP_INT_MAX );
 	// Every handler wp_die() can pick: an attacker chooses JSON or XML with
@@ -296,6 +305,16 @@ function no_cache_sso_endpoint() {
  * (VIP dashboard managed) > default. Matches integration.json's documented
  * precedence, now actually implemented rather than aspirational.
  *
+ * Below those, a `vip_simple_saml_config_source` filter may supply the value
+ * (config_source_value()), except for the security downgrades it is never
+ * asked for. For the settings in ONE_WAY_SOURCE_SETTINGS
+ * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE and
+ * VIP_SAML_REJECT_UNSOLICITED) a source can turn the setting on or keep it
+ * on, but never turn it off: a sourced value that would turn it off is
+ * ignored, the caller's default applies (refuses_source_value()), and one
+ * `config_value_refused` line is written per request
+ * (note_refused_source_value()).
+ *
  * @param string $name    Constant / env var name, e.g. VIP_SAML_FORCE.
  * @param mixed  $default Fallback value.
  * @return mixed
@@ -327,39 +346,182 @@ function env( $name, $default = null ) {
 		return $value;
 	}
 
+	// Last chance before the caller's default (which is usually the
+	// settings screen value): a registered config source may supply it.
+	// config_source_value() documents the filter and the names it is never
+	// asked for; refuses_source_value() the values it may not supply.
+	$sourced = config_source_value( $name );
+
+	if ( null !== $sourced ) {
+		if ( ! refuses_source_value( $name, $sourced ) ) {
+			return $sourced;
+		}
+
+		note_refused_source_value( $name );
+	}
+
+	return $default;
+}
+
+/**
+ * A setting's value from a registered config source, or null when no source
+ * supplies one (an empty string counts as none). env() asks this only after
+ * VIP_SSO_CONFIG, the constant and the environment variables, and then
+ * applies refuses_source_value().
+ *
+ * @param string $name Setting name, e.g. VIP_SAML_IDP_CERT.
+ * @return mixed|null
+ */
+function config_source_value( $name ) {
+	// VIP_SAML_KILL_SWITCH is never sourced: it has to stay flippable from
+	// the environment even when delivered config is itself the failure, and
+	// a remote system that could assert it could also fail to.
+	//
+	// VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is never sourced either: it is a
+	// security downgrade, so only a constant, VIP_SSO_CONFIG, or an
+	// environment variable (including a VIP Dashboard one) may turn it on,
+	// never code a plugin can add at run time. VIP_SAML_IDENTITY_BINDING is
+	// never sourced for the same reason: first-login and off weaken the
+	// account binding (src/identity.php).
+	if ( in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING' ], true ) || ! function_exists( 'apply_filters' ) ) {
+		return null;
+	}
+
 	/**
-	 * Last chance before the caller's default (which is usually the settings
-	 * screen value): a registered config source may supply this value.
+	 * Last chance before env()'s caller default (which is usually the
+	 * settings screen value): a registered config source may supply this
+	 * value.
 	 *
 	 * src/dashboard.php uses this to contribute the organization's own SAML
 	 * identity provider, which is why the documented precedence reads
 	 * kill switch > env/constants > VIP Dashboard > settings screens >
-	 * defaults - a source sits below everything resolved above this line and
-	 * above everything resolved after it.
+	 * defaults - a source sits below everything env() resolves before it
+	 * and above everything resolved after it.
 	 *
-	 * VIP_SAML_KILL_SWITCH is never sourced: it has to stay flippable from
-	 * the environment even when delivered config is itself the failure, and
-	 * a remote system that could assert it could also fail to.
-	 *
-	 * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is never sourced either: it is a
-	 * security downgrade, so only a constant, VIP_SSO_CONFIG, or an
-	 * environment variable (including a VIP Dashboard one) may turn it on,
-	 * never code a plugin can add at run time. VIP_SAML_IDENTITY_BINDING is
-	 * never sourced for the same reason: first-login and off weaken the
-	 * account binding (src/identity.php).
+	 * Never asked for VIP_SAML_KILL_SWITCH, VIP_SAML_ALLOW_UNAUTHENTICATED_CBC
+	 * or VIP_SAML_IDENTITY_BINDING. One way only for the names in
+	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
+	 * VIP_SAML_FORCE and VIP_SAML_REJECT_UNSOLICITED. A source can turn
+	 * them on or keep them on, but never turn them off: env() ignores a
+	 * value that would leave them off (refuses_source_value()) and writes
+	 * `config_value_refused`. Only a constant, VIP_SSO_CONFIG, or an
+	 * environment variable can turn them off.
 	 *
 	 * @param mixed  $sourced Value from a config source, or null for none.
 	 * @param string $name    Config constant name being resolved.
 	 */
-	if ( ! in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING' ], true ) && function_exists( 'apply_filters' ) ) {
-		$sourced = apply_filters( 'vip_simple_saml_config_source', null, $name );
+	$sourced = apply_filters( 'vip_simple_saml_config_source', null, $name );
 
-		if ( null !== $sourced && '' !== $sourced ) {
-			return $sourced;
-		}
+	return ( null === $sourced || '' === $sourced ) ? null : $sourced;
+}
+
+/**
+ * Settings a `vip_simple_saml_config_source` value may turn on or keep on,
+ * never off. Each is a security control whose off state weakens the site, and
+ * a config source is code a plugin can add at run time, below every constant
+ * and environment variable: it may add protection, not remove it. Only a
+ * constant, VIP_SSO_CONFIG, or an environment variable (including a VIP
+ * Dashboard one) can turn these off.
+ *
+ * Kept explicit on purpose: adding a name changes what a config source may
+ * do, so each one needs its own ticket.
+ *
+ * - VIP_SAML_WANT_ASSERTIONS_SIGNED (PA-vip-sso-030).
+ * - VIP_SAML_FORCE (PA-vip-sso-034): a false value from a source would lift
+ *   forcing chosen on the settings screen, and Security\force_sso() promises
+ *   that a site can only add forcing, never remove it. The bundled VIP
+ *   Dashboard source supplies only true (Dashboard\config_source()).
+ * - VIP_SAML_REJECT_UNSOLICITED (PA-vip-sso-034): off is the default, so a
+ *   sourced off changes nothing today; refusing it keeps the rule uniform
+ *   and visible (audit line, preflight).
+ */
+const ONE_WAY_SOURCE_SETTINGS = [
+	'VIP_SAML_WANT_ASSERTIONS_SIGNED',
+	'VIP_SAML_FORCE',
+	'VIP_SAML_REJECT_UNSOLICITED',
+];
+
+/**
+ * Whether env() ignores a config-source value for a setting because it would
+ * downgrade security. Only names in ONE_WAY_SOURCE_SETTINGS are ever refused.
+ *
+ * VIP_SAML_WANT_ASSERTIONS_SIGNED: a source can keep the requirement on,
+ * never turn it off. A value Config\parse_want_assertions_signed() reads as
+ * false (`false`, `0`, `no`, `off`, boolean false, integer or float zero) is
+ * ignored, so the requirement stays on. A value the parse does not
+ * understand is not refused here; it keeps the requirement on and is
+ * reported as `config_value_ignored`, as from any other layer.
+ *
+ * VIP_SAML_FORCE and VIP_SAML_REJECT_UNSOLICITED are read with env_bool(),
+ * where every value other than `true`, `1`, `yes`, `on` (any case) or
+ * boolean true means off. So only such a value applies; anything else,
+ * a typo or a non-scalar included, is ignored and the caller's default
+ * applies (for VIP_SAML_FORCE, the settings screen).
+ *
+ * env() writes `config_value_refused` once per request for a refused value
+ * (note_refused_source_value()). A value that keeps the setting on applies
+ * as before: the VIP Dashboard or another source may legitimately supply it.
+ *
+ * @param string $name  Setting name.
+ * @param mixed  $value Non-null value from config_source_value().
+ * @return bool
+ */
+function refuses_source_value( $name, $value ) {
+	if ( ! in_array( $name, ONE_WAY_SOURCE_SETTINGS, true ) ) {
+		return false;
 	}
 
-	return $default;
+	if ( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ) {
+		// config.php loads right after this file; if the parse is somehow
+		// missing, refuse rather than risk a downgrade.
+		if ( ! function_exists( __NAMESPACE__ . '\\Config\\parse_want_assertions_signed' ) ) {
+			return true;
+		}
+
+		return false === Config\parse_want_assertions_signed( $value );
+	}
+
+	if ( is_bool( $value ) ) {
+		return ! $value;
+	}
+
+	return ! is_scalar( $value ) || ! in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+}
+
+/**
+ * Leave a trace when env() ignores a config-source value: one
+ * `config_value_refused` line per request, site and setting, with the
+ * setting name and the source label, never the value.
+ *
+ * @param string $name Setting name.
+ */
+function note_refused_source_value( $name ) {
+	// config.php and security.php load right after this file; before they
+	// do there is nothing to write with, and the refusal itself still holds.
+	if ( ! function_exists( __NAMESPACE__ . '\\Config\\log_once' ) || ! function_exists( __NAMESPACE__ . '\\Security\\log_event' ) ) {
+		return;
+	}
+
+	Config\log_once( 'config_value_refused', $name, [ 'source' => 'vip_simple_saml_config_source' ] );
+}
+
+/**
+ * Whether env() is refusing a config-source value for this setting right
+ * now: nothing pins the setting (no VIP_SSO_CONFIG key, constant or
+ * environment variable, so the source is asked) and the source's value is
+ * one refuses_source_value() ignores. Read only; writes no audit line.
+ *
+ * @param string $name Setting name, e.g. VIP_SAML_WANT_ASSERTIONS_SIGNED.
+ * @return bool
+ */
+function source_refused( $name ) {
+	if ( null !== env_source( $name ) ) {
+		return false;
+	}
+
+	$sourced = config_source_value( $name );
+
+	return null !== $sourced && refuses_source_value( $name, $sourced );
 }
 
 /**

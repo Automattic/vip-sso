@@ -31,6 +31,7 @@ use function WPVIP\SSO\Config\sp_home_url;
 use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
 use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
 use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
+use function WPVIP\SSO\Dashboard\stale_roles_count as dashboard_stale_roles_count;
 use function WPVIP\SSO\Dashboard\status as dashboard_status;
 use function WPVIP\SSO\Dashboard\supplies as snapshot_supplies;
 use function WPVIP\SSO\Identity\admin_level_accounts;
@@ -39,6 +40,7 @@ use function WPVIP\SSO\Identity\binding_overview;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
+use function WPVIP\SSO\Security\rejects_unsolicited;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
@@ -52,11 +54,14 @@ use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\env_var_name;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
+use function WPVIP\SSO\source_refused;
 
+use const WPVIP\SSO\Dashboard\ROLES_OPTION as DASHBOARD_ROLES_OPTION;
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
+use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\VERSION;
 
 /** Days before a certificate's expiry at which it starts to warn. */
@@ -771,8 +776,12 @@ function missing_idp_settings() {
 /**
  * config_sources: where each pinned setting comes from (names only, never
  * values), a VIP_SSO_CONFIG that config_value() silently ignores, legacy
- * VIP_SAML_* server environment variables on a VIP environment, and a stored
- * VIP Dashboard snapshot that still supplies settings while the sync is off.
+ * VIP_SAML_* server environment variables on a VIP environment, a stored
+ * VIP Dashboard snapshot that still supplies settings while the sync is off,
+ * and a `vip_simple_saml_config_source` value that env() refuses because it
+ * would turn off one of \WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS: signed
+ * assertions, forced SSO, or the unsolicited-response refusal (warn;
+ * detail.refused_source).
  *
  * @return array
  */
@@ -824,7 +833,22 @@ function check_config_sources() {
 		);
 	}
 
+	// A config source can turn the one-way settings on, never off: env()
+	// ignores the value, and site code still tried.
+	$refused = array_values( array_filter( ONE_WAY_SOURCE_SETTINGS, 'WPVIP\\SSO\\source_refused' ) );
+
+	if ( $refused ) {
+		$warns[] = sprintf(
+			'A vip_simple_saml_config_source filter tried to turn off %s; the value is ignored, so the setting stays as the settings screen or the default leaves it (signed assertions stay required, forced SSO set on the settings screen stays forced). Only a constant, VIP_SSO_CONFIG, or an environment variable can turn it off. Remove the filter, or set the value there if turning it off is intended.',
+			implode( ', ', $refused )
+		);
+	}
+
 	$detail = [ 'sources' => $sources ?: new \stdClass() ];
+
+	if ( $refused ) {
+		$detail['refused_source'] = $refused;
+	}
 
 	if ( $legacy ) {
 		$detail['legacy_env'] = $legacy;
@@ -1405,7 +1429,9 @@ function check_signature_policy( $settings, array $config = [] ) {
  *      supplied the value; "<that name> (ignored value)", or "code
  *      (vip_simple_saml_config_source filter, ignored value)", when harden()
  *      does not understand the value, which keeps the requirement on; "default"
- *      with no value and a true result. A value that still disagrees came
+ *      with no value and a true result, or "default
+ *      (vip_simple_saml_config_source filter value refused)" when env()
+ *      refused that filter's false value. A value that still disagrees came
  *      from code nothing recorded: "code (filter)".
  *
  * Read only: preflight's build_config() has already run the config chain,
@@ -1447,6 +1473,10 @@ function want_assertions_signed_source( array $config, $effective ) {
 	}
 
 	if ( null === $env_source ) {
+		if ( $effective && source_refused( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) ) {
+			return 'default (vip_simple_saml_config_source filter value refused)';
+		}
+
 		return $effective ? 'default' : 'code (filter)';
 	}
 
@@ -1467,6 +1497,13 @@ function want_assertions_signed_source( array $config, $effective ) {
  * sha384, or sha512 (Utils::calculateX509Fingerprint()).
  *
  * The encryption algorithms are reported, not judged.
+ *
+ * `reject_unsolicited_sign_in` reports VIP_SAML_REJECT_UNSOLICITED. Whether
+ * the identity provider also offers IdP-initiated sign-in (which the
+ * setting turns off) is configured at the identity provider and cannot be
+ * seen from here, so it is reported, not judged. php-saml's own
+ * rejectUnsolicitedResponsesWithInResponseTo warns: with upstream's calls it
+ * refuses every SP-initiated sign-in.
  *
  * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
  * @param array                         $config   Built config (unused; the
@@ -1491,9 +1528,18 @@ function check_crypto_posture( $settings, array $config = [] ) {
 		'want_name_id_encrypted'       => ! empty( $security['wantNameIdEncrypted'] ),
 		'require_aes_gcm'              => env_bool( 'VIP_SAML_REQUIRE_AES_GCM' ),
 		'reject_unsolicited_responses' => ! empty( $security['rejectUnsolicitedResponsesWithInResponseTo'] ),
+		'reject_unsolicited_sign_in'   => rejects_unsolicited(),
 		'idp_trust'                    => $by_cert ? 'certificate' : 'fingerprint',
 	];
 	$warns    = [];
+
+	// php-saml applies this only when it is given no request ID, and then
+	// refuses every Response that answers one. Upstream never passes the ID,
+	// so the flag refuses SP-initiated sign-in and lets IdP-initiated through
+	// (src/sign-in-binding.php). VIP_SAML_REJECT_UNSOLICITED is the control.
+	if ( $detail['reject_unsolicited_responses'] ) {
+		$warns[] = 'rejectUnsolicitedResponsesWithInResponseTo is on in the final SAML settings, usually by a vip_simple_saml_settings filter. Upstream passes no request ID, so it refuses every SP-initiated sign-in. Turn it off and use VIP_SAML_REJECT_UNSOLICITED instead.';
+	}
 
 	if ( in_array( $signing, [ \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_SHA1, \RobRichards\XMLSecLibs\XMLSecurityKey::DSA_SHA1 ], true ) ) {
 		$warns[] = 'SHA-1 is configured for signing in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
@@ -1847,7 +1893,8 @@ function force_source() {
 		return $source;
 	}
 
-	if ( null !== apply_filters( 'vip_simple_saml_config_source', null, 'VIP_SAML_FORCE' ) ) {
+	// A refused value (one that would lift forcing) supplies nothing.
+	if ( null !== apply_filters( 'vip_simple_saml_config_source', null, 'VIP_SAML_FORCE' ) && ! source_refused( 'VIP_SAML_FORCE' ) ) {
 		return 'VIP Dashboard';
 	}
 
@@ -2032,6 +2079,8 @@ function describe_callback( $function ) {
 
 /**
  * dashboard_sync: when on, the snapshot exists, is fresh, and is complete.
+ * When off, warns if a member role index is still stored: it is no longer
+ * applied at sign-in, but nothing refreshes or removes it either.
  *
  * @return array
  */
@@ -2039,6 +2088,16 @@ function check_dashboard_sync() {
 	$status = dashboard_status();
 
 	if ( ! $status['enabled'] ) {
+		$stale = dashboard_stale_roles_count();
+
+		if ( $stale ) {
+			return check( 'dashboard_sync', 'warn', sprintf(
+				'VIP Dashboard sync is off, but its member role index (%s) is still stored for %d member(s). It is no longer applied at sign-in. Delete it, or turn the sync back on.',
+				DASHBOARD_ROLES_OPTION,
+				$stale
+			), [ 'stale_role_index' => $stale ] );
+		}
+
 		return check( 'dashboard_sync', 'skip', 'VIP Dashboard sync is off.' );
 	}
 

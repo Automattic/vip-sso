@@ -14,7 +14,9 @@ use function WPVIP\SSO\Dashboard\store_snapshot;
 use function WPVIP\SSO\Dashboard\supplies;
 use function WPVIP\SSO\Dashboard\supplies_idp;
 use function WPVIP\SSO\Dashboard\roles_index;
+use function WPVIP\SSO\Users\map_roles;
 
+use const WPVIP\SSO\Dashboard\ROLES_OPTION;
 use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
 
 /**
@@ -283,6 +285,7 @@ class DashboardTest extends TestCase {
 	// --- Role mapping ------------------------------------------------------
 
 	public function test_roles_fill_in_when_the_group_map_matched_nothing(): void {
+		$this->enable();
 		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'org:admin' ] ] ] );
 
 		$user = new WP_User( 5, 'someone@example.com' );
@@ -291,6 +294,7 @@ class DashboardTest extends TestCase {
 	}
 
 	public function test_group_map_keeps_precedence_in_fallback_mode(): void {
+		$this->enable();
 		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'org:admin' ] ] ] );
 
 		$user = new WP_User( 5, 'someone@example.com' );
@@ -299,6 +303,7 @@ class DashboardTest extends TestCase {
 	}
 
 	public function test_authoritative_mode_overrides_the_group_map(): void {
+		$this->enable();
 		putenv( 'VIP_SAML_DASHBOARD_ROLE_SOURCE=authoritative' );
 		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'org:admin' ] ] ] );
 
@@ -308,6 +313,7 @@ class DashboardTest extends TestCase {
 	}
 
 	public function test_unknown_user_changes_nothing_even_when_authoritative(): void {
+		$this->enable();
 		putenv( 'VIP_SAML_DASHBOARD_ROLE_SOURCE=authoritative' );
 		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'org:admin' ] ] ] );
 
@@ -318,6 +324,7 @@ class DashboardTest extends TestCase {
 	}
 
 	public function test_email_from_a_string_attribute_is_not_truncated(): void {
+		$this->enable();
 		// $attributes['email'][0] on a plain string yields "s", not the
 		// address. Upstream hands this over both ways.
 		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'org:admin' ] ] ] );
@@ -327,6 +334,7 @@ class DashboardTest extends TestCase {
 	}
 
 	public function test_email_lookup_is_case_insensitive(): void {
+		$this->enable();
 		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'app:write' ] ] ] );
 
 		$user = new WP_User( 5, 'SomeOne@Example.COM' );
@@ -335,6 +343,7 @@ class DashboardTest extends TestCase {
 	}
 
 	public function test_role_map_is_overridable(): void {
+		$this->enable();
 		putenv( 'VIP_SAML_DASHBOARD_ROLE_MAP={"org:member":"contributor"}' );
 		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'org:member' ] ] ] );
 
@@ -344,6 +353,7 @@ class DashboardTest extends TestCase {
 	}
 
 	public function test_org_and_app_admin_do_not_collide(): void {
+		$this->enable();
 		putenv( 'VIP_SAML_DASHBOARD_ROLE_MAP={"app:admin":"editor"}' );
 		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'app:admin' ] ] ] );
 
@@ -354,6 +364,7 @@ class DashboardTest extends TestCase {
 	}
 
 	public function test_kill_switch_disables_role_contribution(): void {
+		$this->enable();
 		putenv( 'VIP_SAML_KILL_SWITCH=true' );
 		putenv( 'VIP_SAML_DASHBOARD_ROLE_SOURCE=authoritative' );
 		store_snapshot( [ 'roles' => [ 'someone@example.com' => [ 'org:admin' ] ] ] );
@@ -708,5 +719,147 @@ class DashboardTest extends TestCase {
 
 		$this->assertSame( [], roles_index() );
 		$this->assertSame( 0, status()['users_indexed'] );
+	}
+
+	// --- Sync off: the stored role index stops applying (PA-vip-sso-032) ---
+
+	/**
+	 * Audit lines written while $run runs, one string per line.
+	 */
+	private static function audit_lines( callable $run ): array {
+		$log      = tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $log );
+		try {
+			$run();
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+		$lines = file( $log, FILE_IGNORE_NEW_LINES ) ?: [];
+		unlink( $log );
+
+		return array_values( array_filter( $lines, fn( $l ) => false !== strpos( $l, 'vip-sso audit ' ) ) );
+	}
+
+	/** The sync ran while ex-admin@example.com was an org admin. */
+	private function store_index_with_an_org_admin(): void {
+		store_snapshot( [
+			'idp'        => [ 'idp_entity_id' => 'https://idp.example.test', 'idp_sso_url' => 'https://idp.example.test/sso', 'idp_cert' => 'CERT' ],
+			'roles'      => [ 'ex-admin@example.com' => [ 'org:admin' ] ],
+			'fetched_at' => time(),
+		] );
+	}
+
+	public function test_the_role_index_grants_nothing_once_sync_is_off_and_the_snapshot_is_deleted(): void {
+		// Red-team 0.6.2 V-01: the documented disable steps (sync off, delete
+		// the snapshot) left the role index granting administrator.
+		putenv( 'VIP_SAML_DEFAULT_ROLE=subscriber' );
+		add_filter( 'vip_simple_saml_mapped_roles', 'WPVIP\\SSO\\Dashboard\\mapped_roles', 10, 4 );
+		$this->store_index_with_an_org_admin();
+		unset( $GLOBALS['__wp_options'][ SNAPSHOT_OPTION ] );
+
+		$this->assertArrayHasKey( ROLES_OPTION, $GLOBALS['__wp_options'], 'fixture: the role index survives' );
+		$this->assertFalse( \WPVIP\SSO\Dashboard\is_enabled(), 'fixture: sync is off' );
+
+		$user             = new WP_User( 42, 'ex-admin@example.com' );
+		$user->user_email = 'ex-admin@example.com';
+		$attrs            = [ 'email' => [ 'ex-admin@example.com' ], 'groups' => [ 'nothing-mapped' ] ];
+
+		try {
+			$this->assertSame( 'subscriber', map_roles( 'subscriber', $attrs, 42, $user ), 'the fallback role applies, not administrator' );
+		} finally {
+			putenv( 'VIP_SAML_DEFAULT_ROLE' );
+		}
+	}
+
+	public function test_the_role_index_is_ignored_while_sync_is_off_even_with_the_snapshot_kept(): void {
+		$this->store_index_with_an_org_admin();
+		$user = new WP_User( 5, 'ex-admin@example.com' );
+
+		$this->assertSame( [], mapped_roles( [], [], 5, $user ) );
+		$this->assertSame( [], mapped_roles( [], [ 'email' => 'ex-admin@example.com' ], 0, null ) );
+	}
+
+	public function test_the_role_index_is_ignored_in_authoritative_mode_while_sync_is_off(): void {
+		putenv( 'VIP_SAML_DASHBOARD_ROLE_SOURCE=authoritative' );
+		$this->store_index_with_an_org_admin();
+
+		$this->assertSame( [ 'author' ], mapped_roles( [ 'author' ], [], 5, new WP_User( 5, 'ex-admin@example.com' ) ), 'the group map stands' );
+	}
+
+	public function test_the_role_index_is_ignored_when_sync_is_on_but_incomplete(): void {
+		// The opt-in alone is not a working sync: no token, nothing refreshes.
+		putenv( 'VIP_SAML_DASHBOARD_SYNC=true' );
+		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=42' );
+		$this->store_index_with_an_org_admin();
+
+		$this->assertSame( [], mapped_roles( [], [], 5, new WP_User( 5, 'ex-admin@example.com' ) ) );
+	}
+
+	public function test_a_pre_split_snapshot_grants_nothing_while_sync_is_off(): void {
+		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ] = [
+			'idp'   => [ 'idp_entity_id' => 'x' ],
+			'roles' => [ 'ex-admin@example.com' => [ 'org:admin' ] ],
+		];
+
+		$this->assertSame( [], mapped_roles( [], [], 5, new WP_User( 5, 'ex-admin@example.com' ) ) );
+	}
+
+	public function test_an_ignored_stale_index_writes_one_audit_line_with_the_user_id_only(): void {
+		$this->store_index_with_an_org_admin();
+
+		$lines = self::audit_lines( function () {
+			mapped_roles( [], [ 'email' => 'ex-admin@example.com' ], 7, new WP_User( 7, 'ex-admin@example.com' ) );
+		} );
+
+		$this->assertCount( 1, $lines );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"dashboard_roles_ignored","reason":"sync_off","user_id":7}', $lines[0] );
+		$this->assertStringNotContainsString( 'example.com', $lines[0], 'no email in the audit line' );
+	}
+
+	public function test_no_audit_line_when_the_stale_index_has_nothing_for_the_user(): void {
+		$this->store_index_with_an_org_admin();
+
+		$lines = self::audit_lines( function () {
+			mapped_roles( [], [], 8, new WP_User( 8, 'stranger@example.com' ) );
+			mapped_roles( [ 'author' ], [], 5, new WP_User( 5, 'ex-admin@example.com' ) ); // fallback mode: group map won, index never consulted.
+		} );
+
+		$this->assertSame( [], $lines );
+	}
+
+	public function test_sync_on_still_applies_the_index_and_writes_no_ignored_line(): void {
+		$this->enable();
+		$this->store_index_with_an_org_admin();
+
+		$roles = null;
+		$lines = self::audit_lines( function () use ( &$roles ) {
+			$roles = mapped_roles( [], [], 5, new WP_User( 5, 'ex-admin@example.com' ) );
+		} );
+
+		$this->assertSame( [ 'administrator' ], $roles );
+		$this->assertSame( [], $lines );
+	}
+
+	public function test_sync_off_leaves_the_idp_half_of_the_snapshot_in_use(): void {
+		$this->store_index_with_an_org_admin();
+
+		$this->assertFalse( \WPVIP\SSO\Dashboard\is_enabled(), 'fixture: sync is off' );
+		$this->assertSame( 'https://idp.example.test', config_source( null, 'VIP_SAML_IDP_ENTITY_ID' ) );
+		$this->assertSame( 'CERT', config_source( null, 'VIP_SAML_IDP_CERT' ) );
+	}
+
+	public function test_the_disable_steps_delete_both_options(): void {
+		$doc = (string) file_get_contents( dirname( __DIR__ ) . '/docs/guides/vip-dashboard-sync.md' );
+		$at  = strpos( $doc, '## Disable VIP Dashboard sync' );
+		$this->assertNotFalse( $at, 'the guide has a disable section' );
+		$section = substr( $doc, $at );
+		$next    = strpos( $section, "\n## ", 4 );
+		$section = false === $next ? $section : substr( $section, 0, $next );
+
+		foreach ( [ 'wp option delete', 'wp site option delete' ] as $command ) {
+			foreach ( [ SNAPSHOT_OPTION, ROLES_OPTION ] as $option ) {
+				$this->assertStringContainsString( $command . ' ' . $option, $section );
+			}
+		}
 	}
 }

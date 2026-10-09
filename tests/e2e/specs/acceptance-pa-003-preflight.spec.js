@@ -274,8 +274,15 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 * events: 1 from Config\sp_home_url() in sp_endpoints, 4 from upstream
 	 * get_config(), get_config_from_db() and filter_forced_sso()). Identical
 	 * at 2, 10 and 40 sites and with 1,001 users. QA r1 at 7de4ba9: 43 and 36.
+	 *
+	 * PA-vip-sso-032 (0.7.0) adds one read: with Dashboard sync off, the
+	 * dashboard_sync check reads the stored member role index
+	 * (vip_simple_saml_dashboard_roles) to warn when it is still stored, an
+	 * uncached sitemeta miss on the multisite main site. One read per
+	 * preflight run, never per sign-in, and constant as sites and users grow:
+	 * 27 + 1 = 28 (verify 0.6.2 r1 measured 28 + 4 binding = 32).
 	 */
-	const MULTISITE_MAIN_MEASURED = { queries: 27, switch: 20 };
+	const MULTISITE_MAIN_MEASURED = { queries: 28, switch: 20 };
 
 	test( 'Compatibility: multisite main site: network mode, superadmin mapping is a warn not a fail, budget per the restated NFR', () => {
 		const r = wpSplit( 'cli-multisite', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );

@@ -21,6 +21,7 @@ Configuring the **identity provider (IdP)** connects a site that uses VIP SSO to
 - Each back-channel (SOAP) single logout request `ID` is accepted once. A second request with the same `ID`, including an identity provider's retry of a request the site already accepted, gets the SOAP fault. A request without a `NotOnOrAfter` time is remembered for one day, and is refused once its `IssueInstant` is older than that (23 hours 56 minutes, which leaves room for clock drift) or more than three minutes in the future. Keep the identity provider's clock in sync, and send the request when it is issued.
 - The same holds for an HTTP-Redirect single logout request: its `ID` is accepted once, the signed URL cannot be used again, and a request without a `NotOnOrAfter` time is subject to the same `IssueInstant` limits. Refused requests are written to the [audit log](audit-log.md#front-channel-sign-out-refusals).
 - A single logout response from the identity provider must answer a single logout request the site sent, and the response must carry `InResponseTo`. The site remembers each request it sends for one hour and accepts one response to it. A response without `InResponseTo`, one that answers a request the site did not send, and a second delivery of the same response are refused with HTTP 400 instead of landing on the home page. The user's WordPress session has already ended at that point. An identity provider that leaves `InResponseTo` out of its logout responses, or that keeps the user longer than an hour before it responds, shows the user that refusal after every sign-out.
+- Sign-in started from the identity provider (a tile or link in its portal) works only while `VIP_SAML_REJECT_UNSOLICITED` is off, the default. Read more in [Refuse sign-in responses the site did not ask for](#refuse-sign-in-responses-the-site-did-not-ask-for).
 
 ## Access
 
@@ -175,6 +176,30 @@ A refusal changes nothing: no role is applied, no binding is written, and no ses
 ### Multisite
 
 The binding is stored once for the whole network, with the account. VIP SSO checks it once, on the network site that completes the sign-in, so a sign-in started on a subsite and forwarded from the main site is checked on the subsite. With `VIP_SAML_NETWORK_MODE` set to `false` and a different identity provider for each site, an account that signs in through two identity providers with different NameIDs is refused on the second one. Use `bind --replace` when the account moves, or `off`. Run `wp vip-sso preflight` on each site: it lists Super Admins and the administrator-level accounts of the site it runs on.
+
+## Refuse sign-in responses the site did not ask for
+
+By default the site accepts any valid sign-in response from the identity provider, including one it did not ask for. That allows **sign-in started from the identity provider**, where a user selects the site in the identity provider's portal. It also allows **login cross-site request forgery**: anyone with an account at the identity provider can obtain a valid response for their own account and have a web page make a victim's browser post it to the site. The victim is then signed in as the attacker, and anything the victim enters is saved to the attacker's account.
+
+Set `VIP_SAML_REJECT_UNSOLICITED` to `true` (`WPVIP_SSO_REJECT_UNSOLICITED` in the VIP Dashboard) to accept only a response that answers a sign-in the same browser started on the site:
+
+- When a sign-in starts, from the SSO button or from the forced SSO redirect, the site gives the browser a random value in a cookie named `__Host-vip_sso_sign_in`, which is `HttpOnly`, `Secure`, `SameSite=None` and `Path=/`, with no `Domain`. On the main site of the network it records, for 10 minutes, a hash of the sign-in request's `ID` under a hash of that value. A browser has one sign-in in progress at a time: a new start replaces the record of the last one.
+- The `__Host-` prefix means the browser accepts the cookie only from the site's own host, so another host under the same domain, such as a sibling subdomain, cannot plant a value of its own. A cookie named `vip_sso_sign_in` or any other name without the prefix is ignored.
+- A response must come from a browser that holds the cookie, name the sign-in that browser started in `InResponseTo`, arrive within the 10 minutes, and be the first answer to the request. A response posted without the cookie is refused before anything is looked up. Anything else is refused with HTTP 400 and "The sign-in response could not be accepted." The reason is in the [audit log](audit-log.md#unsolicited-sign-in-refusals).
+
+What it costs:
+
+- **Sign-in started from the identity provider stops working.** Users must start at the site. Remove or hide the site's tile in the identity provider's portal, or point it at the site's `/sso/login/` address, which starts a sign-in the site accepts.
+- **A browser that blocks the cookie cannot sign in.** The cookie is set by the site itself, but the identity provider's response arrives from another site, so the cookie must be `SameSite=None`. Browsers send such a cookie with that response unless the user or a policy blocks cookies for the site.
+- **A sign-in must finish within 10 minutes** of starting, including the time spent at the identity provider. After that the user starts again.
+- **One sign-in in progress per browser.** When a user starts a sign-in in two tabs, or on two sites of a subdirectory network, the newer one wins: the response to the older one is refused (`unbound_request`) and the user starts again there.
+- **The cookie is sent with every request to the host** while a sign-in is in progress, because a `__Host-` cookie must use `Path=/`. It is removed when the response arrives, and expires after 10 minutes.
+- **The sign-in must finish on the site that started it.** On a multisite network, the main site forwards a response for another network site to that site, and the check runs there. A response forwarded to a different host than the one that started the sign-in is refused.
+- Only the HTTP-POST binding for responses is supported, as before. The setting does not change single logout.
+
+What it does not stop: a host that can set cookies on this exact host (for example, script injected into the site itself), or an attacker who can read the victim's traffic.
+
+The setting is off by default because it turns off sign-in started from the identity provider. php-saml has a setting with a similar name, `rejectUnsolicitedResponsesWithInResponseTo`. Leave it off: with WP Simple SAML it refuses every sign-in the site starts. `wp vip-sso preflight` reports both settings in `crypto_posture` and warns when the php-saml setting is on.
 
 ## Change the identity provider
 

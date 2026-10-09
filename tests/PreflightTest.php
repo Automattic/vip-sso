@@ -6,6 +6,7 @@ use function WPVIP\SSO\Preflight\redact_userinfo;
 use function WPVIP\SSO\Preflight\run;
 
 use const WPVIP\SSO\Preflight\CHECK_IDS;
+use const WPVIP\SSO\Dashboard\ROLES_OPTION;
 use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
 use const WPVIP\SSO\Security\NAME_ID_INDEX_OPTION;
 
@@ -499,6 +500,93 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( 'fail', $check['status'] );
 		$this->assertSame( 'VIP_SSO_CONFIG is defined but is not an array; every setting in it is ignored.', $check['message'] );
+	}
+
+	// --- config_sources: a refused config-source downgrade (PA-vip-sso-030)
+
+	public function test_config_sources_warns_when_a_config_source_tries_to_turn_off_signed_assertions(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'off' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $check['message'] );
+		$this->assertStringContainsString( 'vip_simple_saml_config_source', $check['message'] );
+		$this->assertSame( [ 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ], $check['detail']['refused_source'] );
+		$this->assertStringNotContainsString( '"off"', json_encode( $check ), 'names only, never values' );
+	}
+
+	public function test_config_sources_does_not_warn_for_a_sourced_true(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'true' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertArrayNotHasKey( 'refused_source', $check['detail'] );
+	}
+
+	public function test_config_sources_does_not_warn_when_the_setting_is_pinned(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'false' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertArrayNotHasKey( 'refused_source', $check['detail'], 'a pinned value is never asked of the source' );
+		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $check['detail']['sources']['VIP_SAML_WANT_ASSERTIONS_SIGNED'] );
+	}
+
+	// --- config_sources: forced SSO and the unsolicited refusal (PA-vip-sso-034)
+
+	public function test_config_sources_lists_every_refused_one_way_setting(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		add_filter( 'vip_simple_saml_config_source', function ( $value, $name ) {
+			$off = [ 'VIP_SAML_FORCE' => 'false', 'VIP_SAML_REJECT_UNSOLICITED' => 0, 'VIP_SAML_WANT_ASSERTIONS_SIGNED' => 'off' ];
+
+			return $off[ $name ] ?? $value;
+		}, 10, 2 );
+
+		$report = run();
+		$check  = $this->check( $report, 'config_sources' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 'VIP_SAML_WANT_ASSERTIONS_SIGNED', 'VIP_SAML_FORCE', 'VIP_SAML_REJECT_UNSOLICITED' ], $check['detail']['refused_source'] );
+		$this->assertStringContainsString( 'VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED', $check['message'] );
+		$this->assertStringContainsString( 'vip_simple_saml_config_source', $check['message'] );
+		$this->assertStringNotContainsString( '"off"', json_encode( $check ), 'names only, never values' );
+
+		// The refused value does not lift forcing, and force_sso does not
+		// credit the source with it.
+		$force = $this->check( $report, 'force_sso' );
+		$this->assertTrue( $force['detail']['forced'] );
+		$this->assertSame( 'settings screen', $force['detail']['source'] );
+	}
+
+	public function test_config_sources_does_not_list_a_sourced_true_force_or_reject(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => in_array( $name, [ 'VIP_SAML_FORCE', 'VIP_SAML_REJECT_UNSOLICITED' ], true ) ? 'true' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertArrayNotHasKey( 'refused_source', $check['detail'] );
+	}
+
+	public function test_config_sources_does_not_list_a_pinned_force(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_FORCE=false' );
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_FORCE' === $name ? 'false' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertArrayNotHasKey( 'refused_source', $check['detail'], 'a pinned value is never asked of the source' );
 	}
 
 	// --- config_sources and the VIP Dashboard snapshot (PA-vip-sso-029) -
@@ -2054,12 +2142,25 @@ class PreflightTest extends TestCase {
 	public function test_signature_policy_labels_a_config_source_value_as_that_filter(): void {
 		$this->capture_error_log();
 		$GLOBALS['__upstream_config'] = $this->ui_config();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'true' : $value, 10 );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'code (vip_simple_saml_config_source filter)', $check['detail']['source'] );
+	}
+
+	/** PA-vip-sso-030: a sourced false is refused; signing stays on and the label says why. */
+	public function test_signature_policy_reports_a_refused_config_source_downgrade(): void {
+		$this->capture_error_log();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
 		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'false' : $value, 10 );
 
 		$check = $this->check( run(), 'signature_policy' );
 
-		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( 'code (vip_simple_saml_config_source filter)', $check['detail']['source'] );
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['want_assertions_signed'] );
+		$this->assertSame( 'default (vip_simple_saml_config_source filter value refused)', $check['detail']['source'] );
 	}
 
 	/**
@@ -2598,6 +2699,45 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'dashboard_sync' );
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertStringContainsString( 'truncated', $check['message'] );
+	}
+
+	public function test_a_role_index_left_behind_while_sync_is_off_warns(): void {
+		// PA-vip-sso-032: it is no longer applied at sign-in, but it is still
+		// stored, and the documented disable steps used to leave it there.
+		$GLOBALS['__wp_options'][ ROLES_OPTION ] = [ 'a@example.com' => [ 'org:admin' ], 'b@example.com' => [ 'org:member' ] ];
+
+		$check = $this->check( run(), 'dashboard_sync' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP Dashboard sync is off', $check['message'] );
+		$this->assertStringContainsString( ROLES_OPTION, $check['message'] );
+		$this->assertStringNotContainsString( 'example.com', $check['message'], 'no member email in the message' );
+		$this->assertSame( 2, $check['detail']['stale_role_index'] );
+	}
+
+	public function test_a_role_index_inside_a_pre_split_snapshot_warns_while_sync_is_off(): void {
+		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ] = [ 'roles' => [ 'a@example.com' => [ 'org:admin' ] ] ];
+
+		$check = $this->check( run(), 'dashboard_sync' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 1, $check['detail']['stale_role_index'] );
+	}
+
+	public function test_an_empty_role_index_while_sync_is_off_still_skips(): void {
+		$GLOBALS['__wp_options'][ ROLES_OPTION ] = [];
+
+		$this->assertSame( 'skip', $this->check( run(), 'dashboard_sync' )['status'] );
+	}
+
+	public function test_a_role_index_while_sync_is_on_is_not_called_stale(): void {
+		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42, 'roles_count' => 1 ] );
+		$GLOBALS['__wp_options'][ ROLES_OPTION ] = [ 'a@example.com' => [ 'org:admin' ] ];
+
+		$check = $this->check( run(), 'dashboard_sync' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertArrayNotHasKey( 'stale_role_index', $check['detail'] );
 	}
 
 	// --- name_id_index --------------------------------------------------
@@ -3232,6 +3372,7 @@ class PreflightTest extends TestCase {
 			'want_name_id_encrypted'       => false,
 			'require_aes_gcm'              => false,
 			'reject_unsolicited_responses' => false,
+			'reject_unsolicited_sign_in'   => false,
 			'idp_trust'                    => 'certificate',
 		], $crypto['check']['detail'] );
 		$this->assertSame( [ 'id' => 'crypto_posture', 'status' => 'pass', 'message' => 'Signature and digest algorithms are SHA-256 or stronger.' ], $crypto['row'] );
@@ -3872,6 +4013,7 @@ class PreflightTest extends TestCase {
 			'want_name_id_encrypted'       => false,
 			'require_aes_gcm'              => false,
 			'reject_unsolicited_responses' => false,
+			'reject_unsolicited_sign_in'   => false,
 			'idp_trust'                    => 'certificate',
 		], $check['detail'] );
 
@@ -3992,6 +4134,31 @@ class PreflightTest extends TestCase {
 
 		$this->assertTrue( $check['detail']['reject_unsolicited_responses'] );
 		$this->assertFalse( $check['detail']['want_name_id_encrypted'] );
+	}
+
+	/** PA-vip-sso-031: the opt-in setting is reported, report-only. */
+	public function test_crypto_posture_reports_reject_unsolicited_sign_in(): void {
+		$this->configure_idp_env();
+		$this->assertFalse( $this->check( run(), 'crypto_posture' )['detail']['reject_unsolicited_sign_in'], 'off by default' );
+
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertTrue( $check['detail']['reject_unsolicited_sign_in'] );
+		$this->assertFalse( $check['detail']['reject_unsolicited_responses'], 'php-saml\'s own flag stays off' );
+		$this->assertSame( 'pass', $check['status'], 'IdP-initiated sign-in is configured at the IdP and cannot be seen here, so no warning' );
+	}
+
+	/** PA-vip-sso-031: php-saml's flag refuses every SP-initiated sign-in under upstream, so it warns. */
+	public function test_crypto_posture_warns_when_php_saml_rejects_unsolicited_responses(): void {
+		$this->configure_idp_env();
+		$this->set_final_setting( 'security.rejectUnsolicitedResponsesWithInResponseTo', true );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'refuses every SP-initiated sign-in', $check['message'] );
+		$this->assertStringContainsString( 'VIP_SAML_REJECT_UNSOLICITED', $check['message'] );
 	}
 
 	/** Expected Output 5, and the no-config skip. */

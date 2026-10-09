@@ -63,11 +63,39 @@ if ( ! function_exists( 'home_url' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_installing' ) ) {
+	/** Core's flag, as a static like core's: get_option() reads the row directly while it is set. */
+	function wp_installing( $is_installing = null ) {
+		static $installing = false;
+
+		if ( null !== $is_installing ) {
+			$old        = $installing;
+			$installing = (bool) $is_installing;
+			return $old;
+		}
+
+		return $installing;
+	}
+}
+
+// Core's `notoptions` cache, per blog: get_option() records every name it
+// found no row for (unless wp_installing()), and add_option() drops the name
+// again. Recorded only, never short-circuited, so no existing test changes.
+$GLOBALS['__wp_notoptions']         = [];
+$GLOBALS['__wp_option_names_read'] = [];
+
 if ( ! function_exists( 'get_option' ) ) {
 	function get_option( $name, $default = false ) {
 		$GLOBALS['__wp_option_reads'] = ( $GLOBALS['__wp_option_reads'] ?? 0 ) + 1;
+		$GLOBALS['__wp_option_names_read'][] = $name;
+		$blog = $GLOBALS['__wp_current_blog'];
+
+		if ( ! isset( $GLOBALS['__wp_options'][ $name ] ) && ! isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) && ! wp_installing() ) {
+			$GLOBALS['__wp_notoptions'][ $blog ][ $name ] = true;
+		}
+
 		// Rows add_option() wrote (per blog) read back too, as in the database.
-		return $GLOBALS['__wp_options'][ $name ] ?? $GLOBALS['__wp_option_rows'][ $GLOBALS['__wp_current_blog'] ][ $name ]['value'] ?? $default;
+		return $GLOBALS['__wp_options'][ $name ] ?? $GLOBALS['__wp_option_rows'][ $blog ][ $name ]['value'] ?? $default;
 	}
 }
 
@@ -156,6 +184,21 @@ if ( ! function_exists( 'remove_action' ) ) {
 	function remove_action( $hook, $callback, $priority = 10 ) {
 		$GLOBALS['__wp_removed_actions'][] = [ $hook, $callback, $priority ];
 		return true;
+	}
+}
+
+if ( ! function_exists( 'has_action' ) ) {
+	// Whether a callback is still hooked: false once remove_action() has
+	// been recorded for it, otherwise its default priority. Upstream's
+	// callbacks are never actually registered with the shim hook API, so
+	// "not removed" is the only state a test can set.
+	function has_action( $hook, $callback = false ) {
+		foreach ( $GLOBALS['__wp_removed_actions'] ?? [] as $removed ) {
+			if ( $removed[0] === $hook && $removed[1] === $callback ) {
+				return false;
+			}
+		}
+		return 10;
 	}
 }
 
@@ -475,6 +518,23 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 	}
 }
 
+// A persistent object cache, per blog and group. Empty unless a test seeds
+// it (as core's add_option() and update_option() would on a persistent
+// cache), so every read falls through to the option shims as before. Each
+// lookup is recorded as [ blog, group, key ].
+$GLOBALS['__wp_object_cache'] = [];
+$GLOBALS['__wp_cache_gets']   = [];
+
+if ( ! function_exists( 'wp_cache_get' ) ) {
+	function wp_cache_get( $key, $group = '', $force = false, &$found = null ) {
+		$blog                         = $GLOBALS['__wp_current_blog'];
+		$GLOBALS['__wp_cache_gets'][] = [ $blog, $group, $key ];
+		$found                        = isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) && array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] );
+
+		return $found ? $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] : false;
+	}
+}
+
 /**
  * Every row of one user meta key, in insertion order, as core's
  * get_user_meta( $id, $key, false ) returns them. The shim keeps the first
@@ -755,6 +815,7 @@ if ( ! function_exists( 'add_option' ) ) {
 			return false;
 		}
 		$GLOBALS['__wp_option_rows'][ $blog ][ $name ] = [ 'value' => $value, 'autoload' => $autoload ];
+		unset( $GLOBALS['__wp_notoptions'][ $blog ][ $name ] );
 		return true;
 	}
 }
@@ -919,6 +980,12 @@ if ( ! function_exists( 'absint' ) ) {
 if ( ! function_exists( 'update_option' ) ) {
 	function update_option( $name, $value, $autoload = null ) {
 		vip_sso_test_record_write( 'update_option' );
+		// A row add_option() wrote is updated in place, as in the database.
+		$blog = $GLOBALS['__wp_current_blog'];
+		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
+			$GLOBALS['__wp_option_rows'][ $blog ][ $name ] = [ 'value' => $value, 'autoload' => $autoload ?? $GLOBALS['__wp_option_rows'][ $blog ][ $name ]['autoload'] ];
+			return true;
+		}
 		$GLOBALS['__wp_options'][ $name ] = $value;
 		return true;
 	}
@@ -1084,6 +1151,8 @@ require_once dirname( __DIR__ ) . '/src/namespace.php';
 require_once dirname( __DIR__ ) . '/src/config.php';
 require_once dirname( __DIR__ ) . '/src/users.php';
 require_once dirname( __DIR__ ) . '/src/security.php';
+require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
+require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
