@@ -6,10 +6,9 @@
  * With VIP_SAML_NETWORK_MODE set to false on a multisite, each site has its
  * own identity provider settings: upstream's SSO IdP Metadata field on the
  * site's Settings > General screen (`sso_idp_metadata`, saved by anyone with
- * `manage_options` there), its SSO Base URL (`sso_sp_base`, which sets the
- * SP entity ID and ACS URL, so the audience an assertion must name), and the
- * identity provider fields of VIP SSO's own settings option, plus the email
- * attribute that decides which account a sign-in matches (`attr_email`).
+ * `manage_options` there), the identity provider fields of VIP SSO's own
+ * settings option, plus the email attribute that decides which account a
+ * sign-in matches (`attr_email`).
  * Users and the sign-in cookie are network-wide, so a site administrator
  * who points their site at an identity provider they control can sign in
  * there as any account on the network that the binding check lets through
@@ -52,6 +51,14 @@
  *
  * For a refused user the trust controls render read-only, with a note that
  * names who can change them, tied to each control with aria-describedby.
+ *
+ * Not guarded in 0.8.0: upstream's SSO Base URL (`sso_sp_base`), which sets
+ * the SP entity ID and ACS URL. Upstream renders it with a default
+ * (home_url('/')) when the option was never stored, and the browser posts
+ * that default back with every save of Settings > General, so a gate on it
+ * read an unchanged save as a change and stored '' (verify 0.8.0 r3 V-01).
+ * It stays editable by site administrators until a follow-up guards it
+ * against upstream's default; see docs/SECURITY-REVIEW.md.
  */
 
 namespace WPVIP\SSO\IdpTrust;
@@ -63,9 +70,6 @@ use function WPVIP\SSO\config_key_map;
 
 /** Upstream's pasted IdP metadata option. */
 const METADATA_OPTION = 'sso_idp_metadata';
-
-/** Upstream's SSO Base URL option: the SP entity ID and ACS URL the site accepts assertions for. */
-const SP_BASE_OPTION = 'sso_sp_base';
 
 /** Ahead of register_setting() sanitizers and Admin\check_idp_metadata() (both 10). */
 const PRIORITY = 1;
@@ -91,15 +95,15 @@ function bootstrap() {
 
 /**
  * Upstream's single-value options that are part of the trust relationship:
- * the pasted IdP metadata, and the SSO Base URL, which sets the SP entity ID
- * (the audience) and the ACS URL that assertions must name. Each is refused
- * or passed as a whole. tests/IdpTrustTest.php pins this list against the
- * settings upstream registers.
+ * the pasted IdP metadata, refused or passed as a whole. The SSO Base URL
+ * (`sso_sp_base`) is deliberately not here in 0.8.0 (see the file header).
+ * tests/IdpTrustTest.php pins this list against the settings upstream
+ * registers.
  *
  * @return string[]
  */
 function trust_options() {
-	return [ METADATA_OPTION, SP_BASE_OPTION ];
+	return [ METADATA_OPTION ];
 }
 
 /**
@@ -462,8 +466,7 @@ function render_read_only() {
 }
 
 /**
- * Whether a control name is a trust field: upstream's metadata box or SSO
- * Base URL, or
+ * Whether a control name is a trust field: upstream's metadata box, or
  * `vip_simple_saml_settings[<trust field>]`.
  *
  * @param string $name Control name attribute, decoded.
