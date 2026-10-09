@@ -28,7 +28,7 @@ Role management is on when any of these is true, checked in this order:
 While role management is on, VIP SSO sets roles on **every** SSO sign-in, for new and existing accounts. On each sign-in, VIP SSO resolves the user's roles in this order:
 
 1. **Group mapping**: Every role mapped to a group the user belongs to. `VIP_SAML_ROLE_MAP` replaces the **Role mapping** table when it is set.
-2. **VIP Dashboard roles**: When [VIP Dashboard sync](vip-dashboard-sync.md) is on, the user's VIP role, either only when no group matched (the default) or in place of the group mapping.
+2. **VIP Dashboard roles**: Only while [VIP Dashboard sync](vip-dashboard-sync.md) is on, the user's VIP role, either only when no group matched (the default) or in place of the group mapping.
 3. **Default role**: When nothing above produced a role: `VIP_SAML_DEFAULT_ROLE`, then the **Default role** field, then the WordPress **New User Default Role** setting.
 
 On a single site, the first resolved role replaces the user's current roles and any further roles are added.
