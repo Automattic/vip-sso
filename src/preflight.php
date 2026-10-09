@@ -41,6 +41,7 @@ use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
+use function WPVIP\SSO\Security\replay_store_reports_rows_affected;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
@@ -86,6 +87,7 @@ const CHECK_IDS = [
 	'dashboard_sync',
 	'name_id_index',
 	'identity_binding',
+	'replay_store',
 ];
 
 /** Checks that need a built config; skipped when there is none. */
@@ -174,6 +176,7 @@ function run( array $args = [] ) {
 	$checks[] = guarded( 'dashboard_sync', fn() => check_dashboard_sync() );
 	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
 	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
+	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
 
 	return report( $checks );
 }
@@ -2142,6 +2145,36 @@ function check_name_id_index( array $config ) {
 	}
 
 	return check( 'name_id_index', 'pass', 'The back-channel logout index is complete.' );
+}
+
+/**
+ * replay_store: whether replay claims (assertions, logout requests, the
+ * answer to a bound sign-in) are decided by the INSERT's own affected-row
+ * count, which holds on every connection, or have fallen back to
+ * add_option()'s return because the database layer reports no count. In
+ * that mode a connection opened with CLIENT_FOUND_ROWS lets a duplicate claim
+ * win (PA-vip-sso-040). Reads one `$wpdb` property through
+ * Security\replay_store_reports_rows_affected(); runs no query.
+ *
+ * @return array
+ */
+function check_replay_store() {
+	$found_rows = defined( 'MYSQL_CLIENT_FLAGS' ) && ( (int) MYSQL_CLIENT_FLAGS & ( defined( 'MYSQLI_CLIENT_FOUND_ROWS' ) ? MYSQLI_CLIENT_FOUND_ROWS : 2 ) );
+	$detail     = [
+		'rows_affected'     => replay_store_reports_rows_affected(),
+		'client_found_rows' => (bool) $found_rows,
+	];
+
+	if ( ! $detail['rows_affected'] ) {
+		return check(
+			'replay_store',
+			'warn',
+			'The database layer reports no affected-row count, so replay protection falls back to add_option()\'s result. On a connection opened with CLIENT_FOUND_ROWS that lets a replayed sign-in or logout through when copies arrive at once. Check the db.php drop-in.',
+			$detail
+		);
+	}
+
+	return check( 'replay_store', 'pass', 'Replay protection decides each claim from the database\'s affected-row count.', $detail );
 }
 
 /**

@@ -3091,9 +3091,9 @@ class PreflightTest extends TestCase {
 		$this->assertStringNotContainsString( 'query failed', json_encode( $report ), 'the throwable\'s message is not printed' );
 	}
 
-	public function test_identity_binding_is_last_and_skips_without_a_config(): void {
-		$this->assertSame( 'identity_binding', CHECK_IDS[ count( CHECK_IDS ) - 1 ] );
-		$this->assertSame( 'name_id_index', CHECK_IDS[ count( CHECK_IDS ) - 2 ], 'existing checks keep their order' );
+	public function test_identity_binding_is_last_of_the_config_checks_and_skips_without_a_config(): void {
+		$this->assertSame( 'identity_binding', CHECK_IDS[ count( CHECK_IDS ) - 2 ], 'only replay_store (PA-vip-sso-040) follows it' );
+		$this->assertSame( 'name_id_index', CHECK_IDS[ count( CHECK_IDS ) - 3 ], 'existing checks keep their order' );
 
 		$check = $this->check( run(), 'identity_binding' );
 
@@ -3356,6 +3356,9 @@ class PreflightTest extends TestCase {
 		// PA-vip-sso-029 added jetpack_sso the same way.
 		$jetpack = $this->take_check( $golden, 'jetpack_sso' );
 
+		// PA-vip-sso-040 added replay_store the same way, after identity_binding.
+		$replay = $this->take_check( $golden, 'replay_store' );
+
 		// PA-vip-sso-026 added identity_binding the same way, at the end.
 		$identity = $this->take_check( $golden, 'identity_binding' );
 
@@ -3387,6 +3390,10 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [ 'id' => 'identity_binding', 'status' => 'pass', 'message' => 'There are no administrator-level accounts to bind.' ], $identity['row'] );
 		$this->assertSame( 'name_id_index', $golden['report']['checks'][ $identity['index'] - 1 ]['id'], 'placed directly after name_id_index' );
 		$this->assertSame( count( $golden['report']['checks'] ), $identity['index'], 'and last' );
+
+		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection decides each claim from the database\'s affected-row count.', 'detail' => [ 'rows_affected' => true, 'client_found_rows' => false ] ], $replay['check'] );
+		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection decides each claim from the database\'s affected-row count.' ], $replay['row'] );
+		$this->assertSame( $identity['index'] + 1, $replay['index'], 'placed directly after identity_binding' );
 	}
 
 	/**
@@ -4019,7 +4026,7 @@ class PreflightTest extends TestCase {
 
 		$ids = array_column( $report['checks'], 'id' );
 		$this->assertSame( array_search( 'signature_policy', $ids, true ) + 1, array_search( 'crypto_posture', $ids, true ), 'directly after signature_policy' );
-		$this->assertCount( 17, CHECK_IDS );
+		$this->assertCount( 18, CHECK_IDS );
 	}
 
 	public static function sha1_settings(): array {

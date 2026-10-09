@@ -42,6 +42,7 @@ class PA003PreflightTest extends TestCase {
 		'dashboard_sync',
 		'name_id_index',
 		'identity_binding',
+		'replay_store',
 	];
 
 	/** Checks that only make sense with a SAML config; skipped under the kill switch. */

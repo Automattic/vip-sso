@@ -1824,7 +1824,7 @@ class SecurityTest extends TestCase {
 		}
 
 		$value = (string) self::option_rows()[ '_transient_vip_sso_slo_out_' . md5( '_out-sent' ) ]['value'];
-		$this->assertMatchesRegularExpression( '/^\d+:5$/', $value );
+		$this->assertMatchesRegularExpression( '/^\d+:5:[a-f0-9]{32}$/', $value, 'expiry, user, then the claim token (PA-vip-sso-040)' );
 		$this->assertTrue( is_outgoing_logout_request( '_out-sent' ), 'the expiry still reads first' );
 		$this->assertSame( 5, outgoing_logout_request_user( '_out-sent' ) );
 		$this->assertSame( 0, outgoing_logout_request_user( '_never-sent' ) );

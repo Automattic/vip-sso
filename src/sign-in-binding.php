@@ -261,7 +261,10 @@ function outstanding_sign_in_request( $nonce ) {
 
 /**
  * Insert or overwrite a sign-in record row on the site that holds the
- * replay records (the main site on multisite), autoload off.
+ * replay records (the main site on multisite), autoload off. Not a claim:
+ * the row is meant to be overwritten by the browser's next start, so the
+ * value carries no claim token, and whenever add_replay_row() does not
+ * report a fresh insert the row is updated in place.
  *
  * @param string $name  Option name.
  * @param string $value Option value.
@@ -445,10 +448,11 @@ function refuse_unsolicited_response() {
 		refuse_unsolicited( 'replayed', $fields );
 	}
 
-	// Atomic: of several copies posted at once, exactly one is answered.
+	// Atomic: of several copies posted at once, exactly one is answered (the
+	// INSERT's own affected-row count decides; see add_replay_row()).
 	add_replay_row( '_transient_timeout_' . SIGN_IN_ANSWERED_PREFIX . md5( $in_response_to ), (string) ( time() + SIGN_IN_REQUEST_TTL ) );
 
-	if ( ! add_replay_row( $answered, '1' ) ) {
+	if ( ! add_replay_row( $answered, claim_value( '1' ) ) ) {
 		refuse_unsolicited( 'replayed', $fields );
 	}
 

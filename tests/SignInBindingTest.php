@@ -283,7 +283,7 @@ class SignInBindingTest extends TestCase {
 
 		$this->assertNull( $answer['status'], 'accepted: upstream processes it next' );
 		$this->assertSame( [], $answer['events'] );
-		$this->assertSame( '1', self::rows()[ self::answered_row( $started['id'] ) ]['value'], 'consumed' );
+		$this->assertMatchesRegularExpression( '/\A1:[a-f0-9]{32}\z/', self::rows()[ self::answered_row( $started['id'] ) ]['value'], 'consumed, with its claim token (PA-vip-sso-040)' );
 		$this->assertSame( '', end( $GLOBALS['__wp_cookies_set'] )['value'], 'the cookie is cleared on the answer' );
 	}
 
@@ -376,6 +376,38 @@ class SignInBindingTest extends TestCase {
 
 		$this->assertSame( [ null, 400, 400 ], $copies );
 		$this->assertSame( [ '_transient_timeout_vip_sso_authn_used_' . md5( $started['id'] ), self::answered_row( $started['id'] ) ], array_values( array_filter( array_keys( self::rows() ), static fn( $k ) => false !== strpos( $k, 'authn_used_' ) ) ), 'timeout row first, then the claim' );
+	}
+
+	/**
+	 * PA-vip-sso-040: two copies posted at once on a connection opened with
+	 * CLIENT_FOUND_ROWS. Copy B reads "not answered", then copy A's claim
+	 * lands (simulated from B's own timeout-row insert, which falls between
+	 * B's read and B's claim), and B's add_option() skips its pre-check (its
+	 * miss is in B's `notoptions`). B's INSERT is a duplicate: it must be
+	 * refused, not accepted on the found-rows count (failed on 1faabda).
+	 */
+	public function test_a_copy_racing_the_answer_on_a_found_rows_connection_is_refused(): void {
+		$started  = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$answered = self::answered_row( $started['id'] );
+		$timeout  = '_transient_timeout_' . substr( $answered, strlen( '_transient_' ) );
+		$GLOBALS['wpdb']->found_rows = true;
+
+		$copy_a = static function () use ( $answered ) {
+			// Copy A's winning claim, as it reached the database.
+			$GLOBALS['__wp_option_rows'][1][ $answered ] = [ 'value' => '1:' . str_repeat( 'a', 32 ), 'autoload' => false ];
+			// B's own request still holds its earlier miss.
+			$GLOBALS['__wp_notoptions'][1][ $answered ] = true;
+		};
+		add_action( 'add_option_' . $timeout, $copy_a, 10 );
+
+		try {
+			$b = $this->deliver( self::response( $started['id'] ), $started['nonce'] );
+		} finally {
+			unset( $GLOBALS['__wp_filters'][ 'add_option_' . $timeout ] );
+			$GLOBALS['wpdb']->reset();
+		}
+
+		$this->assert_refused( $b, 'replayed', 'the duplicate INSERT reported 2 rows, not a win', $started['id'] );
 	}
 
 	// --- Cross-browser binding (the login CSRF itself) -----------------------
