@@ -74,17 +74,13 @@ If `/sso/metadata/` shows `Invalid SSO settings. Contact your administrator.` in
 
 ## Certificate changes and signature errors
 
-Sign-ins fail with an error such as:
+Sign-ins fail with "The sign-in response could not be accepted." and HTTP status 400. The browser never shows the reason, because the Security Assertion Markup Language (SAML) library's text quotes the site's configuration. Search the environment's [Runtime Logs](https://docs.wpvip.com/logs/runtime-logs/) for `sign_in_response_refused`: a signature error is `error` `invalid_signature`. Read more in [Sign-in refusal codes](audit-log.md#sign-in-refusal-codes).
 
-```
-Error: Could not parse the authentication response, please forward this error to your administrator: "invalid_response" ("Signature validation failed. SAML Response rejected")
-```
-
-The identity provider is signing with a certificate the site does not trust, most often because the identity provider rotated its certificate. The Security Assertion Markup Language (SAML) library does not check certificate expiry dates, so an expired certificate does not cause this error by itself. It appears when the identity provider starts signing with a new certificate.
+The identity provider is signing with a certificate the site does not trust, most often because the identity provider rotated its certificate. The SAML library does not check certificate expiry dates, so an expired certificate does not cause this error by itself. It appears when the identity provider starts signing with a new certificate.
 
 Add the new certificate by following the steps to [rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate). If SSO is forced and nobody can sign in, first follow the steps for a lockout.
 
-If the error reads `No Signature found. SAML Response rejected`, the identity provider sends unsigned responses. Ask the identity provider administrator to sign the assertion. A response signed only at the response level is also refused; see [Signature policy options](certificates.md#signature-policy-options).
+If `error` is `no_signature_found`, the identity provider sends unsigned responses. Ask the identity provider administrator to sign the assertion. A response signed only at the response level is also refused; see [Signature policy options](certificates.md#signature-policy-options).
 
 ## A sign-in is refused as not matched to an account
 
@@ -138,15 +134,15 @@ A **Role mapping** row with an empty **IdP group** is skipped without a message.
 
 | Message or symptom | Cause | Fix |
 |---|---|---|
-| `Error: Could not parse the authentication response, ...` with a destination or audience error | The identity provider's application uses a different ACS URL or SP entity ID than the site. | Compare the identity provider's settings with `acs_url` and `sp_entity_id` from `wp vip-sso status`, or reload the SP metadata into the identity provider. |
+| "The sign-in response could not be accepted." with `error` `wrong_destination` or `wrong_audience` in the `sign_in_response_refused` audit line | The identity provider's application uses a different ACS URL or SP entity ID than the site. | Compare the identity provider's settings with `acs_url` and `sp_entity_id` from `wp vip-sso status`, or reload the SP metadata into the identity provider. |
 | `Invalid SSO settings. Contact your administrator.` | SSO is not configured, or the configuration is not valid. | Run `wp vip-sso status`. |
 | `Single sign-on is turned off on this site.` | The [kill switch](kill-switch.md) is on. Every `/sso/` path answers with status 503 and writes a `kill_switch_blocked` audit line. | Sign in with a password, or turn off the kill switch. |
 | `wp vip-sso preflight` warns in `identity_binding` | Administrator-level accounts are not bound, binding is `off`, or the service provider requests a transient NameID. | Read the message. Bind the listed accounts with `wp vip-sso bind`. Read more in [Roll out VIP SSO](roll-out.md#bind-existing-administrators-before-enabling-sso). |
 | `wp vip-sso bind` says the account is already bound | A binding exists, and `bind` does not change one without `--replace`. | Run it again with `--replace` if you mean to move the binding. |
 | Everyone is refused as `identity_mismatch` after the identity provider changed | The identity provider sends different NameIDs, or a different NameID format, than before. Bindings compare the format and the value exactly. | Follow [Change the identity provider](configure-identity-provider.md#change-the-identity-provider): rebind the administrators, and unbind everyone else. As a short-term bridge, set `WPVIP_SSO_IDENTITY_BINDING` to `off`. |
 | A user who signed in with an earlier version of VIP SSO is refused as `identity_mismatch` | VIP SSO 0.6.0 and earlier replaced the stored identity at every sign-in, so the binding is whoever signed in last. | `wp vip-sso bindings --status=legacy` lists those accounts. Rebind the ones you doubt. |
-| `<host> is not a whitelisted cross-network SSO site.` | A multisite sign-in started on a host that is not in the delegation allowlist. | Add the host. Read more in [VIP SSO on multisite](multisite.md#allow-sign-ins-on-network-sites). |
-| `Could not create a new user.`, or a message that a username or email address is already used | The username or email address of a new SSO user belongs to an existing account. This often happens when a user's email address changed in the identity provider. | Update the existing account's email address to the new one, then ask the user to sign in again. |
+| "The sign-in response could not be accepted." with `error` `cross_site_host_refused` in the `sign_in_response_refused` audit line | A multisite sign-in started on a host that is not in the delegation allowlist. | Add the host. Read more in [VIP SSO on multisite](multisite.md#allow-sign-ins-on-network-sites). |
+| "The sign-in response could not be accepted." for a first-time user, with `error` `other` in the `sign_in_response_refused` audit line | The username or email address of a new SSO user belongs to an existing account. This often happens when a user's email address changed in the identity provider. | Update the existing account's email address to the new one, then ask the user to sign in again. |
 | Users sign in with the wrong role | Group names do not match exactly, the group attribute name is wrong, or role management is off. | Check **Group attribute**, compare group names including capitalization, and confirm role management is on. Read more in [Map identity provider groups to roles](role-mapping.md). |
 | Every SSO user, including administrators, has the default role | Role management is on with no matching role mapping, or the identity provider stopped sending the group attribute. | Add role mappings, or ask the identity provider administrator to send the group attribute. |
 | The **SSO Login** button appears even though **SSO Status** is **Disabled** | **Disabled** does not turn off SSO. It only means SSO is not forced. | Check **Hide the "SSO Login" link on the WordPress login screen**, remove the metadata, or use the kill switch. |
