@@ -643,6 +643,9 @@ class PA009PreflightRobustnessTest extends TestCase {
 	/** identity_binding results taken out by normalized(), per golden case, in call order. */
 	private array $identity_binding = [];
 
+	/** jetpack_connection results taken out by normalized(), per golden case, in call order. */
+	private array $jetpack_connection = [];
+
 	private function normalized( array $report ): array {
 		$report['plugin_version'] = '<VERSION>';
 
@@ -660,6 +663,14 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$index = array_search( 'jetpack_sso', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index ) {
 			$this->jetpack_sso[] = $report['checks'][ $index ];
+			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
+			array_splice( $report['checks'], $index, 1 );
+		}
+
+		// And jetpack_connection (PA-vip-sso-045).
+		$index = array_search( 'jetpack_connection', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->jetpack_connection[] = $report['checks'][ $index ];
 			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
 			array_splice( $report['checks'], $index, 1 );
 		}
@@ -697,6 +708,11 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$this->assertCount( 2, $this->jetpack_sso, 'jetpack_sso present in both golden cases' );
 		foreach ( $this->jetpack_sso as $check ) {
 			$this->assertSame( [ 'id' => 'jetpack_sso', 'status' => 'pass', 'message' => 'Jetpack Log in with WordPress.com is not active.', 'detail' => [ 'module_active' => false ] ], $check );
+		}
+
+		$this->assertCount( 2, $this->jetpack_connection, 'jetpack_connection present in both golden cases' );
+		foreach ( $this->jetpack_connection as $check ) {
+			$this->assertSame( [ 'id' => 'jetpack_connection', 'status' => 'pass', 'message' => 'Jetpack is not active or not connected to WordPress.com.', 'detail' => [ 'reason' => 'jetpack_inactive' ] ], $check );
 		}
 
 		$this->assertCount( 2, $this->identity_binding, 'identity_binding present in both golden cases' );

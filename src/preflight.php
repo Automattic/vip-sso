@@ -40,6 +40,7 @@ use function WPVIP\SSO\Identity\binding_overview;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
+use function WPVIP\SSO\Security\block_alt_auth_when_forced;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
@@ -83,6 +84,7 @@ const CHECK_IDS = [
 	'role_map',
 	'force_sso',
 	'jetpack_sso',
+	'jetpack_connection',
 	'vip_support',
 	'two_factor',
 	'dashboard_sync',
@@ -171,6 +173,7 @@ function run( array $args = [] ) {
 	$checks[] = guarded( 'role_map', fn() => check_role_map() );
 	$checks[] = guarded( 'force_sso', fn() => check_force_sso() );
 	$checks[] = guarded( 'jetpack_sso', fn() => check_jetpack_sso() );
+	$checks[] = guarded( 'jetpack_connection', fn() => check_jetpack_connection() );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
 	$checks[] = guarded( 'dashboard_sync', fn() => check_dashboard_sync() );
@@ -1994,6 +1997,171 @@ function jetpack_sso_match_by_email() {
 	$match = defined( 'WPCC_MATCH_BY_EMAIL' ) ? constant( 'WPCC_MATCH_BY_EMAIL' ) : get_option( 'jetpack_sso_match_by_email', true );
 
 	return (bool) apply_filters( 'jetpack_sso_match_by_email', (bool) $match );
+}
+
+/** Jetpack's connection manager, from the jetpack-connection package. */
+const JETPACK_MANAGER = 'Automattic\\Jetpack\\Connection\\Manager';
+
+/**
+ * Logins of the VIP machine accounts that own a Jetpack connection: the
+ * current per-organization account, and the legacy one.
+ */
+const JETPACK_VIP_OWNER_LOGINS = [ 'wpvip-jetpack-connection-owner', 'wpcomvip' ];
+
+/** At most this many linked user IDs go into the jetpack_connection detail. */
+const JETPACK_LINKED_IDS_CAP = 50;
+
+/**
+ * jetpack_connection: WordPress.com signs requests to the site with the
+ * Jetpack connection, and a request signed for a user's linked WordPress.com
+ * account (a user token) acts as that user over the REST API and Jetpack's
+ * XML-RPC methods without the IdP (I-13, PA-vip-sso-043). Warns when users
+ * other than the connection owner hold a user token that VIP SSO does not
+ * refuse, and when the connection owner is not a VIP machine account, which
+ * no SSO setting covers. Report only: pass or warn.
+ *
+ * Cost: the user tokens are read from one Jetpack option, and the only user
+ * looked up is the owner. No WordPress.com request is made. Non-owner users
+ * appear in the detail by ID only, at most JETPACK_LINKED_IDS_CAP of them.
+ *
+ * @return array
+ */
+function check_jetpack_connection() {
+	$manager = jetpack_connection_manager();
+
+	if ( null === $manager || ! $manager->is_connected() ) {
+		return check( 'jetpack_connection', 'pass', 'Jetpack is not active or not connected to WordPress.com.', [ 'reason' => 'jetpack_inactive' ] );
+	}
+
+	$owner_id    = (int) $manager->get_connection_owner_id();
+	$owner       = $owner_id > 0 ? get_userdata( $owner_id ) : false;
+	$owner_login = $owner instanceof \WP_User ? (string) $owner->user_login : '';
+	// Null when the connection has no owner user (blog token only).
+	$owner_vip = '' === $owner_login ? null : in_array( $owner_login, JETPACK_VIP_OWNER_LOGINS, true );
+
+	$refusing = jetpack_user_token_refusal_active();
+	$open     = [];
+	$refused  = 0;
+
+	foreach ( jetpack_linked_user_ids( $manager ) as $user_id ) {
+		if ( $user_id === $owner_id ) {
+			continue;
+		}
+
+		// The per-user exemption from the refusal (PA-vip-sso-044).
+		if ( $refusing && ! apply_filters( 'vip_sso_allow_jetpack_user_token', false, $user_id ) ) {
+			++$refused;
+			continue;
+		}
+
+		$open[] = $user_id;
+	}
+
+	$detail = [
+		'owner_id'      => $owner_id,
+		'owner_is_vip'  => $owner_vip,
+		'refusing'      => $refusing,
+		'linked_users'  => count( $open ),
+		'user_ids'      => array_slice( $open, 0, JETPACK_LINKED_IDS_CAP ),
+		'refused_users' => $refused,
+	];
+
+	$warns = [];
+
+	if ( $open ) {
+		$warns[] = jetpack_linked_users_message( count( $open ), $refusing );
+	}
+
+	if ( false === $owner_vip ) {
+		$detail['owner_login'] = $owner_login;
+		$warns[]               = sprintf( 'The Jetpack connection is owned by %s, not the VIP connection owner account. WordPress.com can act as this administrator on this site without the identity provider, whatever the SSO setting. Ask VIP Support to move the connection to the VIP connection owner.', $owner_login );
+	}
+
+	if ( $warns ) {
+		return check( 'jetpack_connection', 'warn', implode( ' ', $warns ), $detail );
+	}
+
+	$message = $refused
+		? sprintf( 'Jetpack is connected, and VIP SSO refuses the WordPress.com accounts that %d %s linked through Jetpack.', $refused, 1 === $refused ? 'user has' : 'users have' )
+		: 'Jetpack is connected, and no user other than the connection owner has a WordPress.com account linked through Jetpack.';
+
+	return check( 'jetpack_connection', 'pass', $message, $detail );
+}
+
+/**
+ * The warning for users whose linked WordPress.com account VIP SSO does not
+ * refuse, ending with the change that would refuse it here.
+ *
+ * @param int  $count    Users whose link is open.
+ * @param bool $refusing Whether the refusal is active (so the open users are
+ *                       let through by vip_sso_allow_jetpack_user_token).
+ * @return string
+ */
+function jetpack_linked_users_message( $count, $refusing ) {
+	if ( $refusing ) {
+		$fix = 'or stop returning true from the vip_sso_allow_jetpack_user_token filter for them.';
+	} elseif ( apply_filters( 'wpsimplesaml_force', false ) ) {
+		$fix = 'or remove the vip_sso_allow_alt_auth_when_forced filter so that forced SSO refuses it.';
+	} else {
+		$fix = 'or force SSO, which refuses it.';
+	}
+
+	return sprintf(
+		'%1$d %2$s a WordPress.com account linked through Jetpack, and VIP SSO does not refuse it. WordPress.com can act as %3$s on this site through the REST API and Jetpack\'s XML-RPC methods, without the identity provider and without its multi-factor authentication, including after the identity provider has disabled the account. Disconnect users who do not need the link with wp jetpack disconnect user <ID>, %4$s',
+		$count,
+		1 === $count ? 'user has' : 'users have',
+		1 === $count ? 'this user' : 'each of these users',
+		$fix
+	);
+}
+
+/**
+ * Whether VIP SSO refuses Jetpack user-token requests (PA-vip-sso-044): SSO
+ * forced, the kill switch off, and vip_sso_allow_alt_auth_when_forced not
+ * returning true. The same gate as the application password and XML-RPC
+ * lockdown. Per user, vip_sso_allow_jetpack_user_token can still let a
+ * token through.
+ *
+ * @return bool
+ */
+function jetpack_user_token_refusal_active() {
+	return ! env_bool( 'VIP_SAML_KILL_SWITCH' ) && ! block_alt_auth_when_forced( true );
+}
+
+/**
+ * Jetpack's connection manager, or null when the jetpack-connection package
+ * is not loaded.
+ *
+ * @return object|null
+ */
+function jetpack_connection_manager() {
+	if ( ! class_exists( JETPACK_MANAGER ) ) {
+		return null;
+	}
+
+	$class = JETPACK_MANAGER;
+
+	return new $class();
+}
+
+/**
+ * IDs of the users that hold a Jetpack user token. Read from the token store
+ * (one option) rather than Manager::get_connected_users(), which loads every
+ * linked user's WP_User object; only the IDs are needed here. Falls back to
+ * get_connected_users() on a Jetpack without the token store.
+ *
+ * @param object $manager Jetpack's connection manager.
+ * @return int[]
+ */
+function jetpack_linked_user_ids( $manager ) {
+	if ( is_callable( [ $manager, 'get_tokens' ] ) ) {
+		$tokens = $manager->get_tokens()->get_user_tokens();
+		$ids    = is_array( $tokens ) ? array_keys( $tokens ) : [];
+	} else {
+		$ids = array_map( fn( $user ) => $user->ID, (array) $manager->get_connected_users() );
+	}
+
+	return array_values( array_unique( array_filter( array_map( 'intval', $ids ), fn( $id ) => $id > 0 ) ) );
 }
 
 /**

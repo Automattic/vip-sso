@@ -86,6 +86,10 @@ class PreflightTest extends TestCase {
 			\Jetpack::$active_modules = [];
 		}
 
+		if ( class_exists( 'Automattic\\Jetpack\\Connection\\Manager', false ) ) {
+			\Automattic\Jetpack\Connection\Manager::reset();
+		}
+
 		$this->clear_env();
 		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'], $GLOBALS['__wp_environment_type'], $GLOBALS['__wp_user_query_throws'] );
 		$GLOBALS['__wp_users']        = [];
@@ -2633,6 +2637,257 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'skip', $this->check( run(), 'jetpack_sso' )['status'] );
 	}
 
+	// --- jetpack_connection (PA-vip-sso-045) ----------------------------
+
+	private const JETPACK_OWNER_ID = 2;
+
+	private const JETPACK_LINKED_MESSAGE = '3 users have a WordPress.com account linked through Jetpack, and VIP SSO does not refuse it. WordPress.com can act as each of these users on this site through the REST API and Jetpack\'s XML-RPC methods, without the identity provider and without its multi-factor authentication, including after the identity provider has disabled the account. Disconnect users who do not need the link with wp jetpack disconnect user <ID>, ';
+
+	/**
+	 * Load the connection manager stand-in: connected, owned by a user with
+	 * $owner_login, and with user tokens for the owner and $linked users.
+	 *
+	 * @param int[] $linked User IDs other than the owner that hold a token.
+	 */
+	private function connect_jetpack( array $linked, string $owner_login = 'wpvip-jetpack-connection-owner' ): void {
+		require_once __DIR__ . '/shims/jetpack-connection-stub.php';
+
+		$this->binding_account( self::JETPACK_OWNER_ID, [ 'administrator' ], $owner_login );
+		$tokens = [ self::JETPACK_OWNER_ID => 'owner-token-placeholder' ];
+
+		foreach ( $linked as $id ) {
+			$this->binding_account( $id, [ 'editor' ], "linked-person{$id}" );
+			$tokens[ $id ] = 'user-token-placeholder';
+		}
+
+		\Automattic\Jetpack\Connection\Manager::$connected   = true;
+		\Automattic\Jetpack\Connection\Manager::$owner_id    = self::JETPACK_OWNER_ID;
+		\Automattic\Jetpack\Connection\Manager::$user_tokens = $tokens;
+	}
+
+	/** SSO forced, with alternative sign-in reopened: the refusal is off. */
+	private function force_with_refusal_disabled(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+		add_filter( 'vip_sso_allow_alt_auth_when_forced', '__return_true' );
+	}
+
+	/**
+	 * Expected Output 1: forced SSO with the refusal disabled, three linked
+	 * users other than the owner.
+	 */
+	public function test_jetpack_connection_warns_about_linked_users_when_forced_sso_does_not_refuse_them(): void {
+		$this->connect_jetpack( [ 5, 6, 7 ] );
+		$this->force_with_refusal_disabled();
+		$this->configure_idp_env();
+
+		$report = run();
+		$check  = $this->check( $report, 'jetpack_connection' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( self::JETPACK_LINKED_MESSAGE . 'or remove the vip_sso_allow_alt_auth_when_forced filter so that forced SSO refuses it.', $check['message'] );
+		$this->assertSame( [
+			'owner_id'      => self::JETPACK_OWNER_ID,
+			'owner_is_vip'  => true,
+			'refusing'      => false,
+			'linked_users'  => 3,
+			'user_ids'      => [ 5, 6, 7 ],
+			'refused_users' => 0,
+		], $check['detail'] );
+		$this->assertTrue( $report['ready'], 'a warning does not make the site unready' );
+
+		$json = (string) json_encode( $report );
+		$this->assertStringNotContainsString( 'linked-person', $json, 'no login of a non-owner user' );
+		$this->assertStringNotContainsString( '@corp.example', $json, 'no email address' );
+		$this->assertStringNotContainsString( 'token-placeholder', $json, 'no token value' );
+		$this->assertSame( 0, \Automattic\Jetpack\Connection\Manager::$connected_users_calls, 'IDs from the token store, no WP_User per linked user' );
+	}
+
+	public function test_jetpack_connection_caps_the_listed_user_ids_at_50(): void {
+		$this->connect_jetpack( range( 10, 69 ) );
+		$this->force_with_refusal_disabled();
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 60, $check['detail']['linked_users'], 'the true count' );
+		$this->assertSame( range( 10, 59 ), $check['detail']['user_ids'] );
+		$this->assertStringStartsWith( '60 users have', $check['message'] );
+	}
+
+	public function test_jetpack_connection_names_one_linked_user_in_the_singular(): void {
+		$this->connect_jetpack( [ 5 ] );
+		$this->force_with_refusal_disabled();
+
+		$message = $this->check( run(), 'jetpack_connection' )['message'];
+
+		$this->assertStringStartsWith( '1 user has a WordPress.com account linked', $message );
+		$this->assertStringContainsString( 'can act as this user on this site', $message );
+	}
+
+	/** Expected Output 2, for the per-organization and the legacy VIP account. */
+	public function test_jetpack_connection_passes_when_the_owner_is_a_vip_account_and_no_one_else_is_linked(): void {
+		foreach ( [ 'wpvip-jetpack-connection-owner', 'wpcomvip' ] as $login ) {
+			$this->connect_jetpack( [], $login );
+
+			$check = $this->check( run(), 'jetpack_connection' );
+
+			$this->assertSame( 'pass', $check['status'], $login );
+			$this->assertTrue( $check['detail']['owner_is_vip'], $login );
+			$this->assertSame( 0, $check['detail']['linked_users'], 'the owner\'s own token is not counted' );
+			$this->assertArrayNotHasKey( 'owner_login', $check['detail'] );
+		}
+	}
+
+	/** Expected Output 2: an owner that is not a VIP machine account, whatever the SSO mode. */
+	public function test_jetpack_connection_warns_when_the_owner_is_not_the_vip_account(): void {
+		$this->connect_jetpack( [], 'jane-admin' );
+		putenv( 'VIP_SAML_FORCE=true' );
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'The Jetpack connection is owned by jane-admin, not the VIP connection owner account. WordPress.com can act as this administrator on this site without the identity provider, whatever the SSO setting. Ask VIP Support to move the connection to the VIP connection owner.', $check['message'] );
+		$this->assertFalse( $check['detail']['owner_is_vip'] );
+		$this->assertSame( 'jane-admin', $check['detail']['owner_login'] );
+		$this->assertTrue( $check['detail']['refusing'], 'forced, no opt-out' );
+	}
+
+	public function test_jetpack_connection_reports_both_warnings_in_one_message(): void {
+		$this->connect_jetpack( [ 5, 6, 7 ], 'jane-admin' );
+		$this->force_with_refusal_disabled();
+
+		$message = $this->check( run(), 'jetpack_connection' )['message'];
+
+		$this->assertStringStartsWith( self::JETPACK_LINKED_MESSAGE, $message );
+		$this->assertStringEndsWith( 'Ask VIP Support to move the connection to the VIP connection owner.', $message );
+	}
+
+	/** Expected Output 3. */
+	public function test_jetpack_connection_passes_when_jetpack_is_loaded_but_not_connected(): void {
+		$this->connect_jetpack( [ 5, 6, 7 ] );
+		\Automattic\Jetpack\Connection\Manager::$connected = false;
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( [ 'reason' => 'jetpack_inactive' ], $check['detail'] );
+	}
+
+	/**
+	 * Expected Output 3: no Jetpack at all.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_jetpack_connection_passes_without_errors_when_jetpack_is_absent(): void {
+		$this->mute_vendor_deprecations_in_child();
+		$this->assertFalse( class_exists( 'Automattic\\Jetpack\\Connection\\Manager', false ), 'fixture: no Jetpack in this process' );
+
+		$notices = [];
+		set_error_handler( function ( $no, $message ) use ( &$notices ) {
+			$notices[] = $message;
+			return true;
+		} );
+		$report = run();
+		restore_error_handler();
+
+		$check = $this->check( $report, 'jetpack_connection' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( [ 'reason' => 'jetpack_inactive' ], $check['detail'] );
+		$this->assertSame( [], $notices );
+	}
+
+	/** Expected Output 4: Jetpack's Manager throws; the check fails alone. */
+	public function test_jetpack_connection_fails_alone_when_the_manager_throws(): void {
+		$this->configure_idp_env();
+		$this->connect_jetpack( [ 5 ] );
+		\Automattic\Jetpack\Connection\Manager::$throw = new \RuntimeException( 's3cret-sentinel' );
+
+		$report = run();
+		$check  = $this->check( $report, 'jetpack_connection' );
+
+		$this->assertSame( CHECK_IDS, array_column( $report['checks'], 'id' ), 'every other check still reports' );
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( self::GUARD_MESSAGE, $check['message'] );
+		$this->assertSame( [ 'error_class' => 'RuntimeException' ], $check['detail'] );
+		$this->assertStringNotContainsString( 's3cret-sentinel', (string) json_encode( $report ) );
+
+		foreach ( $report['checks'] as $one ) {
+			if ( 'jetpack_connection' !== $one['id'] ) {
+				$this->assertNotSame( 'fail', $one['status'], $one['id'] . ' is unaffected' );
+			}
+		}
+	}
+
+	/** With PA-vip-sso-044's refusal on, linked users are refused and the check passes. */
+	public function test_jetpack_connection_passes_when_forced_sso_refuses_the_linked_users(): void {
+		$this->connect_jetpack( [ 5, 6, 7 ] );
+		putenv( 'VIP_SAML_FORCE=true' );
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'Jetpack is connected, and VIP SSO refuses the WordPress.com accounts that 3 users have linked through Jetpack.', $check['message'] );
+		$this->assertTrue( $check['detail']['refusing'] );
+		$this->assertSame( 0, $check['detail']['linked_users'] );
+		$this->assertSame( [], $check['detail']['user_ids'] );
+		$this->assertSame( 3, $check['detail']['refused_users'] );
+	}
+
+	public function test_jetpack_connection_warns_about_users_let_through_by_the_per_user_filter(): void {
+		$this->connect_jetpack( [ 5, 6, 7 ] );
+		putenv( 'VIP_SAML_FORCE=true' );
+		$seen = [];
+		add_filter( 'vip_sso_allow_jetpack_user_token', function ( $allow, $user_id ) use ( &$seen ) {
+			$seen[] = $user_id;
+			return 6 === $user_id;
+		}, 10, 2 );
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringStartsWith( '1 user has', $check['message'] );
+		$this->assertStringEndsWith( 'or stop returning true from the vip_sso_allow_jetpack_user_token filter for them.', $check['message'] );
+		$this->assertSame( [ 6 ], $check['detail']['user_ids'] );
+		$this->assertSame( 2, $check['detail']['refused_users'] );
+		$this->assertSame( [ 5, 6, 7 ], $seen, 'asked per linked user, never for the owner' );
+	}
+
+	public function test_jetpack_connection_warns_about_linked_users_when_sso_is_not_forced(): void {
+		$this->connect_jetpack( [ 5, 6, 7 ] );
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( self::JETPACK_LINKED_MESSAGE . 'or force SSO, which refuses it.', $check['message'] );
+		$this->assertFalse( $check['detail']['refusing'] );
+	}
+
+	public function test_jetpack_connection_is_skipped_while_the_kill_switch_is_on(): void {
+		$this->connect_jetpack( [ 5 ], 'jane-admin' );
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+
+		$this->assertSame( 'skip', $this->check( run(), 'jetpack_connection' )['status'] );
+	}
+
+	public function test_jetpack_user_token_refusal_follows_the_alternative_sign_in_gate(): void {
+		$active = '\\WPVIP\\SSO\\Preflight\\jetpack_user_token_refusal_active';
+
+		$this->assertFalse( $active(), 'not forced' );
+
+		putenv( 'VIP_SAML_FORCE=true' );
+		$this->assertTrue( $active(), 'forced' );
+
+		add_filter( 'vip_sso_allow_alt_auth_when_forced', '__return_true' );
+		$this->assertFalse( $active(), 'forced, reopened' );
+
+		$GLOBALS['__wp_filters'] = [];
+		add_filter( 'wpsimplesaml_force', 'WPVIP\\SSO\\Security\\force_sso', 20 );
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+		$this->assertFalse( $active(), 'kill switch' );
+	}
+
 	// --- two_factor -----------------------------------------------------
 
 	public function test_only_our_2fa_callback_passes(): void {
@@ -3353,6 +3608,9 @@ class PreflightTest extends TestCase {
 		// pre-refactor bytes. It gets its own assertions below.
 		$crypto = $this->take_check( $golden, 'crypto_posture' );
 
+		// PA-vip-sso-045 added jetpack_connection the same way, after jetpack_sso.
+		$connection = $this->take_check( $golden, 'jetpack_connection' );
+
 		// PA-vip-sso-029 added jetpack_sso the same way.
 		$jetpack = $this->take_check( $golden, 'jetpack_sso' );
 
@@ -3383,6 +3641,10 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( [ 'id' => 'jetpack_sso', 'status' => 'pass', 'message' => 'Jetpack Log in with WordPress.com is not active.', 'detail' => [ 'module_active' => false ] ], $jetpack['check'] );
 		$this->assertSame( 'force_sso', $golden['report']['checks'][ $jetpack['index'] - 1 ]['id'], 'placed directly after force_sso' );
+
+		$this->assertSame( [ 'id' => 'jetpack_connection', 'status' => 'pass', 'message' => 'Jetpack is not active or not connected to WordPress.com.', 'detail' => [ 'reason' => 'jetpack_inactive' ] ], $connection['check'] );
+		$this->assertSame( [ 'id' => 'jetpack_connection', 'status' => 'pass', 'message' => 'Jetpack is not active or not connected to WordPress.com.' ], $connection['row'] );
+		$this->assertSame( $jetpack['index'] + 1, $connection['index'], 'placed directly after jetpack_sso' );
 
 		$this->assertSame( 'pass', $identity['check']['status'] );
 		$this->assertSame( 'There are no administrator-level accounts to bind.', $identity['check']['message'] );
@@ -4024,7 +4286,7 @@ class PreflightTest extends TestCase {
 
 		$ids = array_column( $report['checks'], 'id' );
 		$this->assertSame( array_search( 'signature_policy', $ids, true ) + 1, array_search( 'crypto_posture', $ids, true ), 'directly after signature_policy' );
-		$this->assertCount( 17, CHECK_IDS );
+		$this->assertCount( 18, CHECK_IDS );
 	}
 
 	public static function sha1_settings(): array {
