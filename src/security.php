@@ -2815,7 +2815,7 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'replayed', 'request' => substr( md5( $request_id ), 0, 12 ) ], $warnings );
 	}
 
-	end_sessions_named_in_request( $request->getXML() );
+	end_sessions_named_in_request( $request->getXML(), \WPVIP\SSO\Identity\verified_idp( $settings ) );
 
 	$response = new \OneLogin\Saml2\LogoutResponse( $settings );
 	$response->build( $request->id );
@@ -2968,15 +2968,17 @@ function emit_soap_response( $status, $body ) {
  * and ends sessions directly from it instead.
  *
  * @param string $request_xml The (already signature-validated) LogoutRequest XML.
+ * @param string $idp         entityId of the IdP configuration that verified it
+ *                            (scopes the lookup with per-site SSO configs).
  */
-function end_sessions_named_in_request( $request_xml ) {
+function end_sessions_named_in_request( $request_xml, $idp = '' ) {
 	[ $name_id, $format ] = logout_request_name_id( $request_xml );
 
 	if ( '' === $name_id ) {
 		return;
 	}
 
-	$user = find_user_by_name_id( $name_id, $format );
+	$user = find_user_by_name_id( $name_id, $format, (string) $idp );
 
 	if ( $user && $user->ID ) {
 		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
@@ -3112,16 +3114,19 @@ function end_sessions_named_in( $auth ) {
 
 	[ $name_id, $format ] = logout_request_name_id( $xml, $auth->getSettings()->getSPkey() );
 
-	$user = ( '' !== $name_id ) ? find_user_by_name_id( $name_id, $format ) : false;
+	$idp     = \WPVIP\SSO\Identity\verified_idp( $auth );
+	$user    = ( '' !== $name_id ) ? find_user_by_name_id( $name_id, $format, $idp ) : false;
 	$current = current_saml_session();
 
 	// This browser's own record of its NameID. Its Format must agree when the
 	// request names one, like the index lookup: a value is only an identity
-	// together with its Format.
+	// together with its Format. Its binding's IdP must too, with per-site
+	// SSO configs (the same scope as the lookup).
 	if (
 		! $user && $current && '' !== $name_id
 		&& ( $current['vip_saml_name_id'] ?? '' ) === $name_id
 		&& ( '' === $format || ( $current['vip_saml_name_id_format'] ?? '' ) === $format )
+		&& ! \WPVIP\SSO\Identity\bound_to_other_idp( (int) get_current_user_id(), $idp )
 	) {
 		$user = wp_get_current_user();
 	}
@@ -3195,6 +3200,16 @@ const NAME_ID_META_KEY = '_vip_saml_name_id_hash';
  */
 const NAME_ID_KEY_PREFIX = '_vip_saml_nid_';
 
+/**
+ * The entityId of the identity provider configuration that verified the
+ * sign-in an account's binding was made under (src/identity.php). Read with
+ * the account's other meta, so a sign-in costs no query for it. On a
+ * multisite with per-site SSO configs (VIP_SAML_NETWORK_MODE=false) a sign-in
+ * or a logout message verified by another site's IdP configuration does not
+ * reach the account. The NameID index above is unchanged: this row scopes it.
+ */
+const NAME_ID_IDP_META_KEY = '_vip_saml_name_id_idp';
+
 /** Network option: progress of adding NAME_ID_KEY_PREFIX rows for users indexed before it existed. */
 const NAME_ID_INDEX_OPTION = 'vip_sso_name_id_index';
 
@@ -3232,7 +3247,7 @@ function name_id_hash( $name_id, $name_id_format ) {
  * never deletes an index key: a sign-in that the check did not bind (an
  * account a late customer matcher chose, or a transient NameID) writes
  * nothing. With `off` it is the 0.6.0 behavior: the stored hash follows every
- * sign-in.
+ * sign-in, and so does the IdP it was verified by (NAME_ID_IDP_META_KEY).
  *
  * @param string $logged_in_cookie Unused.
  * @param int    $expire           Unused.
@@ -3277,6 +3292,13 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
 
 	update_user_meta( $user_id, NAME_ID_META_KEY, $hash );
 	update_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, '1' );
+
+	// The IdP follows the sign-in too, so a per-site logout lookup stays scoped.
+	$idp = \WPVIP\SSO\Identity\verified_idp( $auth );
+
+	if ( '' !== $idp ) {
+		update_user_meta( $user_id, NAME_ID_IDP_META_KEY, $idp );
+	}
 }
 
 /**
@@ -3294,20 +3316,39 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
  * Format is another identity and finds nobody. When the message names no
  * Format, logout_name_id_formats() lists what it can mean.
  *
+ * With per-site SSO configs (Identity\idp_scoped()) an account is found only
+ * when its binding was made under the IdP configuration that verified the
+ * message, or records no IdP yet (a binding written before 0.8.0), so one
+ * site's IdP cannot end the sessions of an account bound through another's.
+ *
  * @param string      $name_id NameID value from an incoming logout message.
  * @param string|null $format  The NameID's Format from that message; null or '' when it has none.
+ * @param string|null $idp     entityId of the IdP configuration that verified the message
+ *                             (Identity\verified_idp()); null for an unscoped lookup.
  * @return \WP_User|false
  */
-function find_user_by_name_id( $name_id, $format = null ) {
+function find_user_by_name_id( $name_id, $format = null, $idp = null ) {
 	$format  = (string) $format;
 	$formats = logout_name_id_formats( $format );
 
+	// Per-site SSO configs: only an account bound under the IdP that signed
+	// the message, or one with no IdP recorded yet (bound before 0.8.0).
+	$scope = ( null !== $idp && \WPVIP\SSO\Identity\idp_scoped() ) ? (string) $idp : null;
+
 	foreach ( $formats as $try ) {
-		$users = get_users( [
-			'meta_key' => NAME_ID_KEY_PREFIX . name_id_hash( $name_id, $try ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row.
-			'number'   => 1,
-			'blog_id'  => 0, // user meta is global; avoid a per-site restriction on multisite.
-		] );
+		$key  = NAME_ID_KEY_PREFIX . name_id_hash( $name_id, $try );
+		$args = [
+			'number'  => 1,
+			'blog_id' => 0, // user meta is global; avoid a per-site restriction on multisite.
+		];
+
+		if ( null === $scope ) {
+			$args['meta_key'] = $key; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row.
+		} else {
+			$args['meta_query'] = name_id_idp_scope_query( $key, $scope ); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- driven by the indexed key, one row.
+		}
+
+		$users = get_users( $args );
 
 		if ( $users ) {
 			return $users[0];
@@ -3320,7 +3361,7 @@ function find_user_by_name_id( $name_id, $format = null ) {
 		$legacy = find_user_by_name_id_value( $name_id, $formats );
 
 		if ( $legacy ) {
-			return $legacy;
+			return ( null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $legacy->ID, $scope ) ) ? false : $legacy;
 		}
 	}
 
@@ -3332,7 +3373,43 @@ function find_user_by_name_id( $name_id, $format = null ) {
 		return false;
 	}
 
-	return get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
+	$user = get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
+
+	return ( $user && null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $user->ID, $scope ) ) ? false : $user;
+}
+
+/**
+ * The meta query for one NameID index key, limited to accounts bound under
+ * $idp or with no IdP recorded. The index key drives the query (one row), so
+ * it costs what the unscoped lookup costs: one query. The IdP is compared as
+ * bytes (BINARY): the usermeta collation would otherwise treat two entityIds
+ * that differ only in case, accents or trailing spaces as one.
+ *
+ * @param string $key NAME_ID_KEY_PREFIX row key.
+ * @param string $idp entityId of the IdP configuration that verified the message.
+ * @return array
+ */
+function name_id_idp_scope_query( $key, $idp ) {
+	return [
+		'relation' => 'AND',
+		[
+			'key'     => $key,
+			'compare' => 'EXISTS',
+		],
+		[
+			'relation' => 'OR',
+			[
+				'key'     => NAME_ID_IDP_META_KEY,
+				'value'   => (string) $idp,
+				'compare' => '=',
+				'type'    => 'BINARY',
+			],
+			[
+				'key'     => NAME_ID_IDP_META_KEY,
+				'compare' => 'NOT EXISTS',
+			],
+		],
+	];
 }
 
 /**

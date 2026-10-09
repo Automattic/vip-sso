@@ -32,6 +32,16 @@
  *    (bind_created_account(), `wpsimplesaml_user_created` at 11, after role
  *    mapping). VIP_SAML_IDENTITY_BINDING selects strict, first-login or off.
  *
+ *    The binding also records the entityId of the IdP configuration that
+ *    verified the sign-in (`_vip_saml_name_id_idp`). With per-site SSO configs
+ *    on a multisite (VIP_SAML_NETWORK_MODE=false) each site trusts its own
+ *    IdP, and with the default email NameID two IdPs assert the same value,
+ *    so the NameID alone does not say which IdP's principal it is: a sign-in
+ *    verified by another IdP is refused `identity_mismatch` (`mismatch`
+ *    `idp`), and a logout message from it ends none of the account's
+ *    sessions. With one IdP (network mode, single site) the IdP is recorded
+ *    and kept current but never compared.
+ *
  * Every identity refusal is refuse(): HTTP 400, one browser message, one
  * `identity_refused` audit line with a fixed reason and the user ID, and
  * never a NameID, hash, or address.
@@ -48,6 +58,7 @@ use function WPVIP\SSO\Security\name_id_hash;
 use function WPVIP\SSO\Security\saml_auth;
 
 use const WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS;
+use const WPVIP\SSO\Security\NAME_ID_IDP_META_KEY;
 use const WPVIP\SSO\Security\NAME_ID_KEY_PREFIX;
 use const WPVIP\SSO\Security\NAME_ID_META_KEY;
 
@@ -58,6 +69,13 @@ const MODE_OFF         = 'off';
 
 /** User meta holding an operator's approval of the next sign-in: the Unix time it expires. */
 const APPROVAL_META = '_vip_saml_bind_next';
+
+/**
+ * User meta holding the entityId of the IdP configured on the site where an
+ * operator approved the next sign-in. With per-site SSO configs only a
+ * sign-in verified by that IdP may claim the approval.
+ */
+const APPROVAL_IDP_META = '_vip_saml_bind_next_idp';
 
 /** `wp vip-sso bind --next-sign-in` window, in minutes: the default and the largest allowed. */
 const DEFAULT_WINDOW_MINUTES = 15;
@@ -74,7 +92,10 @@ const TRANSIENT_FORMAT = 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient';
 const SOURCES = [ 'created', 'first_login', 'operator', 'approved' ];
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = [ 'approval_expired', 'binding_conflict', 'transient', 'no_name_id' ];
+const REFUSAL_DETAILS = [ 'approval_expired', 'binding_conflict', 'transient', 'no_name_id', 'idp_unrecorded' ];
+
+/** The `mismatch` values an `identity_refused` line may carry: what did not match. A closed list. */
+const MISMATCH_CLASSES = [ 'idp' ];
 
 /**
  * An email address as this plugin compares addresses: surrounding whitespace
@@ -284,6 +305,122 @@ function asserted_name_id() {
 }
 
 /**
+ * Whether an account's binding is scoped to the IdP it was made under: a
+ * multisite with per-site SSO configs (upstream's
+ * `wpsimplesaml_network_activated` false, which VIP_SAML_NETWORK_MODE=false
+ * gives), where each site can trust a different IdP. Single site and network
+ * mode have one IdP, so there is nothing to tell apart.
+ *
+ * @return bool
+ */
+function idp_scoped() {
+	return is_multisite() && ! apply_filters( 'wpsimplesaml_network_activated', false );
+}
+
+/**
+ * The entityId of the IdP configuration that verified this request's message:
+ * php-saml's IdP settings, the entityId it validated the Issuer against and
+ * whose certificate checked the signature. Never a value read from the
+ * message itself.
+ *
+ * @param object|null $source php-saml Auth or Settings; default this request's Auth (saml_auth()).
+ * @return string '' when there is no configuration to read.
+ */
+function verified_idp( $source = null ) {
+	$source = $source ?? saml_auth();
+
+	if ( is_object( $source ) && method_exists( $source, 'getSettings' ) ) {
+		$source = $source->getSettings();
+	}
+
+	$idp    = ( is_object( $source ) && method_exists( $source, 'getIdPData' ) ) ? $source->getIdPData() : [];
+	$entity = is_array( $idp ) ? ( $idp['entityId'] ?? '' ) : '';
+
+	return is_string( $entity ) ? $entity : '';
+}
+
+/**
+ * The entityId recorded with an account's binding, from its cached user meta.
+ *
+ * @param int $user_id Account.
+ * @return string '' when none is recorded (a binding written before 0.8.0, or none).
+ */
+function bound_idp( $user_id ) {
+	$value = get_user_meta( (int) $user_id, NAME_ID_IDP_META_KEY, true );
+
+	return is_string( $value ) ? $value : '';
+}
+
+/**
+ * Whether an account's binding was made under an IdP other than $idp, where
+ * that matters (idp_scoped()). An account with no IdP recorded is not bound
+ * elsewhere: the logout lookups still find it, and enforce_binding() decides
+ * its sign-in.
+ *
+ * @param int    $user_id Account.
+ * @param string $idp     entityId of the IdP configuration that verified the message.
+ * @return bool
+ */
+function bound_to_other_idp( $user_id, $idp ) {
+	if ( ! idp_scoped() ) {
+		return false;
+	}
+
+	$bound = bound_idp( $user_id );
+
+	return '' !== $bound && ! hash_equals( $bound, (string) $idp );
+}
+
+/**
+ * Record the IdP a binding is made under, once: add-unique then read back,
+ * like the binding itself, so two requests verified by different IdPs cannot
+ * both win.
+ *
+ * @param int    $user_id Account.
+ * @param string $idp     entityId; '' records nothing.
+ * @return bool Whether the account's recorded IdP is now exactly $idp.
+ */
+function record_idp( $user_id, $idp ) {
+	if ( '' === $idp ) {
+		return false;
+	}
+
+	add_user_meta( (int) $user_id, NAME_ID_IDP_META_KEY, $idp, true );
+
+	return bound_idp( $user_id ) === $idp;
+}
+
+/**
+ * After a sign-in the binding accepted: record the verifying IdP with it
+ * when it is not recorded yet, or (one IdP, so never compared) when it has
+ * changed, for example after an IdP migration. No write when it is current.
+ *
+ * With per-site configs the caller has already refused a different recorded
+ * IdP, so this only fills in a binding written before 0.8.0 (a
+ * non-administrator account, see enforce_binding()); a concurrent request
+ * that recorded another IdP first wins and this sign-in is refused.
+ *
+ * @param int    $user_id Account.
+ * @param string $was     The recorded entityId read with the binding.
+ * @param string $idp     The verifying IdP's entityId.
+ */
+function remember_idp( $user_id, $was, $idp ) {
+	if ( '' === $idp || $was === $idp ) {
+		return;
+	}
+
+	if ( ! idp_scoped() ) {
+		update_user_meta( (int) $user_id, NAME_ID_IDP_META_KEY, $idp );
+
+		return;
+	}
+
+	if ( ! record_idp( $user_id, $idp ) ) {
+		refuse( 'identity_mismatch', $user_id, [ 'mismatch' => 'idp' ] );
+	}
+}
+
+/**
  * Whether an account is administrator-level, so SSO may not bind it on
  * first sight in strict mode.
  *
@@ -401,20 +538,23 @@ function binding_rows( $user_id ) {
  * wrote) is `legacy` with `at` 0, so a binding that predates account binding
  * can be listed and reviewed.
  *
+ * `idp` is the entityId of the IdP configuration the binding was made under
+ * (bound_idp()), '' when none is recorded.
+ *
  * @param int $user_id Account.
- * @return array{state: string, hash: string, source: string, at: int}
+ * @return array{state: string, hash: string, source: string, at: int, idp: string}
  *         `state` is 'none', 'bound', or 'conflict' (more than one row);
- *         `hash`, `source` and `at` are empty/0 unless 'bound'.
+ *         `hash`, `source`, `at` and `idp` are empty/0 unless 'bound'.
  */
 function stored_binding( $user_id ) {
 	$rows = binding_rows( $user_id );
 
 	if ( ! $rows ) {
-		return [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0 ];
+		return [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '' ];
 	}
 
 	if ( count( $rows ) > 1 ) {
-		return [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0 ];
+		return [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '' ];
 	}
 
 	$index  = get_user_meta( (int) $user_id, NAME_ID_KEY_PREFIX . $rows[0], true );
@@ -426,7 +566,7 @@ function stored_binding( $user_id ) {
 		$at     = (int) $match[2];
 	}
 
-	return [ 'state' => 'bound', 'hash' => $rows[0], 'source' => $source, 'at' => $at ];
+	return [ 'state' => 'bound', 'hash' => $rows[0], 'source' => $source, 'at' => $at, 'idp' => bound_idp( $user_id ) ];
 }
 
 /**
@@ -458,15 +598,18 @@ function pending_approval( $user_id ) {
  * clears the account on two rows, see enforce_binding().
  *
  * Also writes the logout index row `_vip_saml_nid_<hash>` with the source and
- * the time, and the `identity_bound` audit line.
+ * the time, the IdP the binding is made under (record_idp(), when $idp is
+ * given), and the `identity_bound` audit line. With per-site SSO configs a
+ * lost race for the IdP row fails the write like a lost race for the hash.
  *
  * @param int    $user_id Account.
  * @param string $hash    name_id_hash() of the NameID and Format.
  * @param string $source  One of SOURCES.
- * @param bool   $replace Remove an existing binding (and its index row) first.
+ * @param bool   $replace Remove an existing binding (and its index and IdP rows) first.
+ * @param string $idp     entityId of the IdP configuration (verified_idp()); '' records none.
  * @return bool Whether the account is now bound to exactly $hash by this call.
  */
-function write_binding( $user_id, $hash, $source, $replace = false ) {
+function write_binding( $user_id, $hash, $source, $replace = false, $idp = '' ) {
 	$user_id = (int) $user_id;
 
 	if ( $user_id < 1 || ! is_string( $hash ) || 1 !== preg_match( '/^[0-9a-f]{64}$/', $hash ) || ! in_array( $source, SOURCES, true ) ) {
@@ -491,6 +634,10 @@ function write_binding( $user_id, $hash, $source, $replace = false ) {
 		return false;
 	}
 
+	if ( is_string( $idp ) && '' !== $idp && ! record_idp( $user_id, $idp ) && idp_scoped() ) {
+		return false;
+	}
+
 	update_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, $source . ':' . time() );
 
 	$data = [ 'user_id' => $user_id, 'source' => $source ];
@@ -505,7 +652,7 @@ function write_binding( $user_id, $hash, $source, $replace = false ) {
 }
 
 /**
- * Delete binding rows and the logout index row of each.
+ * Delete binding rows, the logout index row of each, and the recorded IdP.
  *
  * @param int      $user_id Account.
  * @param string[] $rows    Hashes read from the binding rows.
@@ -516,6 +663,7 @@ function remove_binding_rows( $user_id, array $rows ) {
 	}
 
 	delete_user_meta( (int) $user_id, NAME_ID_META_KEY );
+	delete_user_meta( (int) $user_id, NAME_ID_IDP_META_KEY );
 }
 
 /**
@@ -533,6 +681,7 @@ function clear_binding( $user_id ) {
 
 	remove_binding_rows( $user_id, $rows );
 	delete_user_meta( $user_id, APPROVAL_META );
+	delete_user_meta( $user_id, APPROVAL_IDP_META );
 
 	return $rows || $approval;
 }
@@ -543,14 +692,26 @@ function clear_binding( $user_id ) {
  * used or expires, which is why the window is short. Replaces an earlier
  * approval.
  *
- * @param int $user_id Account.
- * @param int $minutes Window; clamped to 1 .. MAX_WINDOW_MINUTES.
+ * With per-site SSO configs the approval is also limited to the IdP the
+ * operator's site trusts ($idp): a sign-in verified by another site's IdP
+ * cannot claim it (claimable_approval()).
+ *
+ * @param int    $user_id Account.
+ * @param int    $minutes Window; clamped to 1 .. MAX_WINDOW_MINUTES.
+ * @param string $idp     entityId of the IdP configured where the approval is given; '' for none.
  * @return int Unix time the approval expires.
  */
-function approve_next_sign_in( $user_id, $minutes ) {
+function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
 	$user_id = (int) $user_id;
 	$minutes = max( 1, min( MAX_WINDOW_MINUTES, (int) $minutes ) );
 	$expires = time() + $minutes * MINUTE_IN_SECONDS;
+
+	// The IdP first, so the approval is never claimable without its scope.
+	if ( is_string( $idp ) && '' !== $idp ) {
+		update_user_meta( $user_id, APPROVAL_IDP_META, $idp );
+	} else {
+		delete_user_meta( $user_id, APPROVAL_IDP_META );
+	}
 
 	update_user_meta( $user_id, APPROVAL_META, $expires );
 	log_event( 'identity_bind_approved', [
@@ -568,12 +729,12 @@ function approve_next_sign_in( $user_id, $minutes ) {
  * so a principal learns nothing about whether an account exists, is
  * privileged, or is bound. The reason is only in the log.
  *
- * Never put a NameID, hash, email or login in $extra: only `detail` from
- * REFUSAL_DETAILS is kept.
+ * Never put a NameID, hash, email, login or entityId in $extra: only
+ * `detail` from REFUSAL_DETAILS and `mismatch` from MISMATCH_CLASSES are kept.
  *
  * @param string $reason  `email_mismatch`, `unbound_privileged`, `identity_mismatch`, or `identity_unbindable`.
  * @param int    $user_id The account the sign-in matched.
- * @param array  $extra   Optional `detail`.
+ * @param array  $extra   Optional `detail` and `mismatch`.
  */
 function refuse( $reason, $user_id, array $extra = [] ) {
 	$data = [
@@ -584,6 +745,10 @@ function refuse( $reason, $user_id, array $extra = [] ) {
 
 	if ( isset( $extra['detail'] ) && in_array( $extra['detail'], REFUSAL_DETAILS, true ) ) {
 		$data['detail'] = $extra['detail'];
+	}
+
+	if ( isset( $extra['mismatch'] ) && in_array( $extra['mismatch'], MISMATCH_CLASSES, true ) ) {
+		$data['mismatch'] = $extra['mismatch'];
 	}
 
 	log_event( 'identity_refused', $data );
@@ -601,15 +766,21 @@ function refuse( $reason, $user_id, array $extra = [] ) {
  *
  * Two rows (both requests inserted) are cleared so the account falls back to
  * unbound, and the refusal says `binding_conflict`; anything else that is not
- * a binding to this NameID refuses as a mismatch (fail closed).
+ * a binding to this NameID refuses as a mismatch (fail closed). With per-site
+ * SSO configs the binding must also record this request's IdP.
  *
  * @param int    $user_id Account.
  * @param string $hash    The NameID hash this request tried to bind.
+ * @param string $idp     The verifying IdP's entityId.
  */
-function settle_failed_write( $user_id, $hash ) {
+function settle_failed_write( $user_id, $hash, $idp = '' ) {
 	$now = stored_binding( $user_id );
 
 	if ( 'bound' === $now['state'] && hash_equals( $now['hash'], $hash ) ) {
+		if ( idp_scoped() && ! hash_equals( $now['idp'], (string) $idp ) ) {
+			refuse( 'identity_mismatch', $user_id, [ 'mismatch' => 'idp' ] );
+		}
+
 		return;
 	}
 
@@ -619,6 +790,28 @@ function settle_failed_write( $user_id, $hash ) {
 	}
 
 	refuse( 'identity_mismatch', $user_id );
+}
+
+/**
+ * Whether this sign-in may claim the account's approval: always with one IdP;
+ * with per-site SSO configs only when it was verified by the IdP the
+ * approval was given for. An approval that names no IdP (given before 0.8.0)
+ * fails closed there, like a binding that records none: the operator gives
+ * it again with --url. An approval for another IdP stays in place for its own
+ * sign-in, and this one is decided as if there were none.
+ *
+ * @param int    $user_id Account.
+ * @param string $idp     The verifying IdP's entityId.
+ * @return bool
+ */
+function claimable_approval( $user_id, $idp ) {
+	if ( ! idp_scoped() ) {
+		return true;
+	}
+
+	$for = get_user_meta( (int) $user_id, APPROVAL_IDP_META, true );
+
+	return is_string( $for ) && '' !== $for && hash_equals( $for, (string) $idp );
 }
 
 /**
@@ -675,6 +868,13 @@ function claim_approval( $user_id, &$expired ) {
  * - Bound to this NameID: passes with no write. Bound to another:
  *   `identity_mismatch`. Two binding rows: cleared, `identity_mismatch` with
  *   `binding_conflict`.
+ * - Per-site SSO configs (idp_scoped()): a binding made under another IdP
+ *   configuration is `identity_mismatch` with `mismatch` `idp`, transient
+ *   NameIDs included. A binding with no IdP recorded (written before 0.8.0)
+ *   refuses an administrator-level account the same way, with `detail`
+ *   `idp_unrecorded` (an operator rebinds it), and records this IdP for any
+ *   other account. With one IdP the IdP is recorded or refreshed, never
+ *   compared.
  * - Unbound: in strict mode an administrator-level account is refused
  *   `unbound_privileged` (`approval_expired` when an expired approval was
  *   found); every other case binds this NameID now (`first_login`).
@@ -720,10 +920,16 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 	}
 
 	$privileged = is_privileged( $account );
+	$idp        = verified_idp();
 
 	if ( is_transient_format( $asserted['format'] ) ) {
 		if ( $privileged ) {
 			refuse( 'identity_unbindable', $id, [ 'detail' => 'transient' ] );
+		}
+
+		// Binds nothing, and does not reach an account bound under another IdP.
+		if ( bound_to_other_idp( $id, $idp ) ) {
+			refuse( 'identity_mismatch', $id, [ 'mismatch' => 'idp' ] );
 		}
 
 		return $user;
@@ -731,9 +937,11 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 
 	$expired = false;
 
-	if ( claim_approval( $id, $expired ) ) {
-		if ( ! write_binding( $id, $asserted['hash'], 'approved', true ) ) {
-			settle_failed_write( $id, $asserted['hash'] );
+	if ( claimable_approval( $id, $idp ) && claim_approval( $id, $expired ) ) {
+		delete_user_meta( $id, APPROVAL_IDP_META );
+
+		if ( ! write_binding( $id, $asserted['hash'], 'approved', true, $idp ) ) {
+			settle_failed_write( $id, $asserted['hash'], $idp );
 		}
 
 		return $user;
@@ -747,9 +955,21 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 	}
 
 	if ( 'bound' === $stored['state'] ) {
+		if ( idp_scoped() ) {
+			if ( '' === $stored['idp'] && $privileged ) {
+				refuse( 'identity_mismatch', $id, [ 'mismatch' => 'idp', 'detail' => 'idp_unrecorded' ] );
+			}
+
+			if ( '' !== $stored['idp'] && ! hash_equals( $stored['idp'], $idp ) ) {
+				refuse( 'identity_mismatch', $id, [ 'mismatch' => 'idp' ] );
+			}
+		}
+
 		if ( ! hash_equals( $stored['hash'], $asserted['hash'] ) ) {
 			refuse( 'identity_mismatch', $id );
 		}
+
+		remember_idp( $id, $stored['idp'], $idp );
 
 		return $user;
 	}
@@ -758,8 +978,8 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 		refuse( 'unbound_privileged', $id, $expired ? [ 'detail' => 'approval_expired' ] : [] );
 	}
 
-	if ( ! write_binding( $id, $asserted['hash'], 'first_login' ) ) {
-		settle_failed_write( $id, $asserted['hash'] );
+	if ( ! write_binding( $id, $asserted['hash'], 'first_login', false, $idp ) ) {
+		settle_failed_write( $id, $asserted['hash'], $idp );
 	}
 
 	return $user;
@@ -803,8 +1023,10 @@ function bind_created_account( $user, $attributes = [] ) {
 		return;
 	}
 
-	if ( ! write_binding( $id, $asserted['hash'], 'created' ) ) {
-		settle_failed_write( $id, $asserted['hash'] );
+	$idp = verified_idp();
+
+	if ( ! write_binding( $id, $asserted['hash'], 'created', false, $idp ) ) {
+		settle_failed_write( $id, $asserted['hash'], $idp );
 	}
 }
 
@@ -915,10 +1137,11 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
  *   unbound: the next sign-in clears it).
  * An account that is bound and also has an approval pending (an operator
  * replacing the binding) keeps its bound or legacy status, with
- * `pending_until` set.
+ * `pending_until` set. `idp` is the entityId recorded with the binding, ''
+ * when none is.
  *
  * @param int[] $ids Account IDs.
- * @return array<int, array{status: string, source: string, at: int, pending_until: int}> Keyed by ID, in the order given.
+ * @return array<int, array{status: string, source: string, at: int, pending_until: int, idp: string}> Keyed by ID, in the order given.
  */
 function binding_overview( array $ids ) {
 	$overview = [];
@@ -941,6 +1164,7 @@ function binding_overview( array $ids ) {
 				'source'        => 'bound' === $binding['state'] ? $binding['source'] : '',
 				'at'            => $binding['at'],
 				'pending_until' => $pending,
+				'idp'           => $binding['idp'],
 			];
 		}
 	}

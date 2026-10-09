@@ -762,6 +762,55 @@ if ( ! function_exists( 'vip_get_env_var' ) ) {
 	}
 }
 
+/**
+ * A meta_query as WP_Meta_Query evaluates it, for one user's meta: nested
+ * AND/OR relations of clauses with key, value and compare =, EXISTS or NOT
+ * EXISTS. Values compare exactly, as a 'BINARY' type does in MySQL (the
+ * shim has no collation to imitate otherwise).
+ */
+function vip_sso_test_meta_query_matches( array $meta, array $query ) {
+	if ( isset( $query['key'] ) ) {
+		$compare = strtoupper( $query['compare'] ?? ( array_key_exists( 'value', $query ) ? '=' : 'EXISTS' ) );
+		$exists  = array_key_exists( $query['key'], $meta );
+
+		if ( 'NOT EXISTS' === $compare ) {
+			return ! $exists;
+		}
+
+		if ( 'EXISTS' === $compare ) {
+			return $exists;
+		}
+
+		if ( '=' === $compare ) {
+			return $exists && in_array( (string) $query['value'], array_map( 'strval', vip_sso_test_meta_values_of( $meta, $query['key'] ) ), true );
+		}
+
+		throw new LogicException( 'meta_query compare not in the shim: ' . $compare );
+	}
+
+	$relation = strtoupper( $query['relation'] ?? 'AND' );
+	$clauses  = array_filter( $query, 'is_array' );
+
+	foreach ( $clauses as $clause ) {
+		$match = vip_sso_test_meta_query_matches( $meta, $clause );
+
+		if ( 'OR' === $relation && $match ) {
+			return true;
+		}
+
+		if ( 'AND' === $relation && ! $match ) {
+			return false;
+		}
+	}
+
+	return 'AND' === $relation;
+}
+
+/** Every row of one key in a user's shim meta array. */
+function vip_sso_test_meta_values_of( array $meta, $key ) {
+	return array_key_exists( $key, $meta ) ? array_merge( [ $meta[ $key ] ], $meta[ "\0extra\0" . $key ] ?? [] ) : [];
+}
+
 if ( ! function_exists( 'get_users' ) ) {
 	/**
 	 * Only what find_user_by_name_id() needs: an exact meta_key/meta_value
@@ -797,6 +846,9 @@ if ( ! function_exists( 'get_users' ) ) {
 				if ( $has_val ? ( $meta[ $key ] ?? null ) !== $value : ! array_key_exists( $key, $meta ) ) {
 					continue;
 				}
+			}
+			if ( isset( $args['meta_query'] ) && ! vip_sso_test_meta_query_matches( $GLOBALS['__wp_user_meta'][ $user->ID ] ?? [], $args['meta_query'] ) ) {
+				continue;
 			}
 			$found[] = 'ID' === ( $args['fields'] ?? null ) ? (int) $user->ID : $user;
 			if ( isset( $args['number'] ) && count( $found ) >= (int) $args['number'] ) {
