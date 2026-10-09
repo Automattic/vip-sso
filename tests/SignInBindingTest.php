@@ -12,7 +12,6 @@
 
 use PHPUnit\Framework\TestCase;
 
-use function WPVIP\SSO\Security\binding_cookie_path;
 use function WPVIP\SSO\Security\outstanding_sign_in_request;
 use function WPVIP\SSO\Security\record_sign_in_request;
 use function WPVIP\SSO\Security\refuse_unsolicited_response;
@@ -41,6 +40,8 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_current_user_id'] = 0;
 		$GLOBALS['__wp_current_blog']    = 1;
 		$GLOBALS['__wp_is_multisite']    = false;
+		$GLOBALS['__wp_notoptions']      = [];
+		$GLOBALS['__wp_option_names_read'] = [];
 		$GLOBALS['__saml_instance']      = self::auth();
 		$_COOKIE                         = [];
 		$_POST                           = [];
@@ -60,6 +61,8 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_current_user_id'] = 0;
 		$GLOBALS['__wp_current_blog']    = 1;
 		$GLOBALS['__wp_is_multisite']    = false;
+		$GLOBALS['__wp_notoptions']      = [];
+		$GLOBALS['__wp_option_names_read'] = [];
 		$GLOBALS['__saml_instance']      = false;
 		$_COOKIE                         = [];
 		$_POST                           = [];
@@ -251,20 +254,22 @@ class SignInBindingTest extends TestCase {
 		$this->assertNotSame( '', $started['id'] );
 		$this->assertMatchesRegularExpression( '/\A[a-f0-9]{64}\z/', $started['nonce'] );
 
-		// The cookie: HttpOnly, Secure, SameSite=None, this site's /sso/ path, ten minutes.
+		// The cookie: __Host- prefixed, HttpOnly, Secure, SameSite=None, Path=/, no Domain, ten minutes (PA-vip-sso-033).
 		$options = $started['cookie']['options'];
 		$this->assertSame( SIGN_IN_BINDING_COOKIE, $started['cookie']['name'] );
+		$this->assertSame( '__Host-vip_sso_sign_in', SIGN_IN_BINDING_COOKIE );
 		$this->assertTrue( $options['httponly'] );
 		$this->assertTrue( $options['secure'] );
 		$this->assertSame( 'None', $options['samesite'] );
-		$this->assertSame( '/sso/', $options['path'] );
+		$this->assertSame( '/', $options['path'] );
+		$this->assertArrayNotHasKey( 'domain', $options );
 		$this->assertEqualsWithDelta( time() + 600, $options['expires'], 2 );
 		$this->assertSame( 600, SIGN_IN_REQUEST_TTL );
 
-		// The record: on the main site, keyed by a hash of the ID, holding a hash of the nonce.
-		$key  = 'vip_sso_authn_req_' . md5( $started['id'] );
+		// The record: on the main site, keyed by a hash of the nonce, holding a hash of the ID (PA-vip-sso-033).
+		$key  = 'vip_sso_authn_req_' . hash( 'sha256', $started['nonce'] );
 		$rows = self::rows();
-		$this->assertSame( time() + 600 . ':' . hash( 'sha256', $started['nonce'] ), $rows[ '_transient_' . $key ]['value'] );
+		$this->assertSame( time() + 600 . ':' . hash( 'sha256', $started['id'] ), $rows[ '_transient_' . $key ]['value'] );
 		$this->assertEqualsWithDelta( time() + 600, (int) $rows[ '_transient_timeout_' . $key ]['value'], 2 );
 		$this->assertFalse( $rows[ '_transient_' . $key ]['autoload'], 'not autoloaded' );
 		$this->assertStringNotContainsString( $started['id'], (string) json_encode( $rows ), 'the ID is not stored in the clear' );
@@ -284,7 +289,7 @@ class SignInBindingTest extends TestCase {
 		$started = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_forced_login' );
 
 		$this->assertStringStartsWith( self::IDP_SSO . '?SAMLRequest=', $started['url'] );
-		$this->assertNotNull( outstanding_sign_in_request( $started['id'] ) );
+		$this->assertSame( hash( 'sha256', $started['id'] ), outstanding_sign_in_request( $started['nonce'] ) );
 		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'] );
 	}
 
@@ -334,7 +339,7 @@ class SignInBindingTest extends TestCase {
 	public function test_a_response_after_the_request_expired_is_refused(): void {
 		$nonce = str_repeat( 'b', 64 );
 		$this->assertTrue( record_sign_in_request( '_old', hash( 'sha256', $nonce ) ) );
-		$GLOBALS['__wp_option_rows'][1][ '_transient_vip_sso_authn_req_' . md5( '_old' ) ]['value'] = ( time() - 1 ) . ':' . hash( 'sha256', $nonce );
+		$GLOBALS['__wp_option_rows'][1][ '_transient_vip_sso_authn_req_' . hash( 'sha256', $nonce ) ]['value'] = ( time() - 1 ) . ':' . hash( 'sha256', '_old' );
 		$rows = self::rows();
 
 		$this->assert_refused( $this->deliver( self::response( '_old' ), $nonce ), 'unknown_request', 'expired', '_old' );
@@ -347,7 +352,8 @@ class SignInBindingTest extends TestCase {
 		$this->assertNull( $this->deliver( self::response( $started['id'], '_resp-1' ), $started['nonce'] )['status'] );
 
 		$this->assert_refused( $this->deliver( self::response( $started['id'], '_resp-1' ), $started['nonce'] ), 'replayed', 'the same response, cookie kept', $started['id'] );
-		$this->assert_refused( $this->deliver( self::response( $started['id'], '_resp-2' ), null ), 'replayed', 'another response to it, cookie gone', $started['id'] );
+		// Without the cookie it is refused before any lookup (PA-vip-sso-033), so as unbound, not replayed.
+		$this->assert_refused( $this->deliver( self::response( $started['id'], '_resp-2' ), null ), 'unbound_request', 'another response to it, cookie gone', $started['id'] );
 	}
 
 	/**
@@ -380,15 +386,30 @@ class SignInBindingTest extends TestCase {
 		$rows     = self::rows();
 
 		$this->assert_refused( $this->deliver( self::response( $attacker['id'] ), null ), 'unbound_request', 'victim holds no cookie', $attacker['id'] );
-		$this->assert_refused( $this->deliver( self::response( $attacker['id'] ), str_repeat( 'c', 64 ) ), 'unbound_request', 'victim holds another nonce', $attacker['id'] );
-		$this->assert_refused( $this->deliver( self::response( $attacker['id'] ), hash( 'sha256', $attacker['nonce'] ) ), 'unbound_request', 'the stored hash is not the nonce', $attacker['id'] );
+		// Records are keyed by the browser's nonce (PA-vip-sso-033): a nonce
+		// this site holds no sign-in for is an unknown request.
+		$this->assert_refused( $this->deliver( self::response( $attacker['id'] ), str_repeat( 'c', 64 ) ), 'unknown_request', 'victim holds a nonce with no sign-in', $attacker['id'] );
+		$this->assert_refused( $this->deliver( self::response( $attacker['id'] ), hash( 'sha256', $attacker['nonce'] ) ), 'unknown_request', 'the stored hash is not the nonce', $attacker['id'] );
+		$this->assertSame( $rows, self::rows(), 'a refusal claims nothing' );
+
+		// The victim is mid sign-in of their own: their nonce names another request.
+		$_COOKIE = [];
+		$victim  = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$rows    = self::rows();
+		$this->assert_refused( $this->deliver( self::response( $attacker['id'] ), $victim['nonce'] ), 'unbound_request', 'victim holds another nonce', $attacker['id'] );
 		$this->assertSame( $rows, self::rows(), 'a refusal claims nothing' );
 
 		// The browser that started it still can.
 		$this->assertNull( $this->deliver( self::response( $attacker['id'] ), $attacker['nonce'] )['status'] );
 	}
 
-	public function test_a_second_tab_keeps_the_first_tabs_binding(): void {
+	/**
+	 * PA-vip-sso-033: one outstanding sign-in per browser nonce. A second
+	 * tab reuses the nonce and its start replaces the first tab's, so the
+	 * newer start wins and the older tab's Response is refused (the user
+	 * starts again there). Documented in configure-identity-provider.md.
+	 */
+	public function test_a_second_tab_reuses_the_nonce_and_the_newer_start_wins(): void {
 		$first           = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
 		$_COOKIE         = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
 		$second          = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
@@ -400,7 +421,8 @@ class SignInBindingTest extends TestCase {
 		$this->assertNotSame( $first['id'], $second['id'] );
 		$this->assertNotSame( 'not-a-nonce', $third['nonce'], 'a malformed one is replaced' );
 		$this->assertMatchesRegularExpression( '/\A[a-f0-9]{64}\z/', $third['nonce'] );
-		$this->assertNull( $this->deliver( self::response( $first['id'] ), $first['nonce'] )['status'] );
+		$this->assert_refused( $this->deliver( self::response( $first['id'] ), $first['nonce'] ), 'unbound_request', 'the older tab', $first['id'] );
+		$this->assertNull( $this->deliver( self::response( $second['id'] ), $second['nonce'] )['status'], 'the newer tab' );
 	}
 
 	// --- Expected Output 4: multisite ----------------------------------------
@@ -419,14 +441,15 @@ class SignInBindingTest extends TestCase {
 		$this->assertSame( 2, get_current_blog_id(), 'switched back' );
 		$this->assertCount( 2, self::rows( 1 ), 'the record is on the main site' );
 		$this->assertSame( [], self::rows( 2 ) );
-		$this->assertSame( '/sub/sso/', $started['cookie']['options']['path'], 'a subdirectory site scopes the cookie to its own /sso/' );
+		$this->assertSame( '/', $started['cookie']['options']['path'], 'the __Host- cookie covers the whole host, sub-site included (PA-vip-sso-033)' );
 
 		// The main site's ACS receives it and forwards it: no check, no claim there.
+		// On a subdirectory network the Path=/ cookie now reaches it too; it is left alone.
 		$GLOBALS['__wp_current_blog'] = 1;
 		$GLOBALS['__wp_home_url']     = 'https://example.com';
 		$GLOBALS['__saml_target_blog'] = 2;
 		$GLOBALS['__wp_cookies_set']  = [];
-		$this->assertNull( $this->deliver( self::response( $started['id'] ), null )['status'], 'forwarding is not refused' );
+		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'], 'forwarding is not refused' );
 		$this->assertSame( [], $GLOBALS['__wp_cookies_set'], 'and touches no cookie' );
 		$this->assertArrayNotHasKey( self::answered_row( $started['id'] ), self::rows( 1 ) );
 
@@ -443,10 +466,26 @@ class SignInBindingTest extends TestCase {
 		$this->assert_refused( $this->deliver( self::response( $started['id'] ), $started['nonce'] ), 'replayed', 'network-wide', $started['id'] );
 	}
 
-	public function test_the_cookie_path_follows_the_site(): void {
-		$this->assertSame( '/sso/', binding_cookie_path() );
-		$GLOBALS['__wp_home_url'] = 'https://example.com/en';
-		$this->assertSame( '/en/sso/', binding_cookie_path() );
+	/**
+	 * PA-vip-sso-033 replaces the per-site /sso/ path: a __Host- cookie must
+	 * be Path=/ with no Domain on every site shape, set and cleared alike.
+	 */
+	public function test_the_cookie_is_host_wide_on_every_site_shape(): void {
+		foreach ( [ 'https://example.com', 'https://example.com/en', 'https://sub.example.com' ] as $home ) {
+			$GLOBALS['__wp_home_url']    = $home;
+			$GLOBALS['__wp_cookies_set'] = [];
+			$_COOKIE                     = [];
+			$started                     = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+			$cleared                     = $this->deliver( self::response( '_other' ), $started['nonce'] );
+
+			foreach ( [ $started['cookie'], end( $GLOBALS['__wp_cookies_set'] ) ] as $cookie ) {
+				$this->assertSame( '__Host-vip_sso_sign_in', $cookie['name'], $home );
+				$this->assertSame( '/', $cookie['options']['path'], $home );
+				$this->assertTrue( $cookie['options']['secure'], $home );
+				$this->assertArrayNotHasKey( 'domain', $cookie['options'], $home );
+			}
+			$this->assertSame( 400, $cleared['status'] );
+		}
 	}
 
 	// --- Expected Output 5: off by default, nothing changes -------------------
@@ -554,5 +593,148 @@ class SignInBindingTest extends TestCase {
 		$config = \WPVIP\SSO\Config\harden( [] );
 
 		$this->assertArrayNotHasKey( 'rejectUnsolicitedResponsesWithInResponseTo', $config['security'], 'it would refuse every SP-initiated sign-in, since upstream passes no request ID' );
+	}
+
+	// --- PA-vip-sso-033: hardening (red-team V-02, V-05) ----------------------
+
+	/** Option names under the sign-in record prefixes that a callable read. */
+	private static function record_reads( callable $fn ): array {
+		$GLOBALS['__wp_option_names_read'] = [];
+		$fn();
+
+		return array_values( array_filter( $GLOBALS['__wp_option_names_read'], static fn( $name ) => false !== strpos( $name, 'vip_sso_authn_' ) ) );
+	}
+
+	/**
+	 * V-02: only the __Host- cookie binds. A sibling host can set a cookie
+	 * named vip_sso_sign_in (or any unprefixed name) for this host, but a
+	 * browser refuses a __Host- cookie that carries a Domain or comes from
+	 * another host, so the old name is never read, at sign-in start or at
+	 * verify.
+	 */
+	public function test_a_cookie_without_the_prefix_is_ignored(): void {
+		$started = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$rows    = self::rows();
+
+		$_POST   = [ 'SAMLResponse' => self::response( $started['id'] ) ];
+		foreach ( [ 'vip_sso_sign_in', 'Host-vip_sso_sign_in', '__Secure-vip_sso_sign_in' ] as $planted ) {
+			$_COOKIE = [ $planted => $started['nonce'] ];
+			$status  = null;
+			try {
+				self::audit_log_of( 'WPVIP\\SSO\\Security\\refuse_unsolicited_response' );
+			} catch ( RuntimeException $e ) {
+				$status = $e->getCode();
+			}
+			$this->assertSame( 400, $status, $planted . ' does not bind' );
+		}
+		$this->assertSame( $rows, self::rows(), 'nothing claimed' );
+
+		// Nor is it adopted as the nonce of a new sign-in.
+		$_POST   = [];
+		$_COOKIE = [ 'vip_sso_sign_in' => $started['nonce'] ];
+		$next    = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$this->assertNotSame( $started['nonce'], $next['nonce'] );
+		$this->assertSame( '__Host-vip_sso_sign_in', $next['cookie']['name'] );
+	}
+
+	/**
+	 * V-05, verify side: a Response posted without a well-formed binding
+	 * cookie is refused as unbound before any record is read, so an
+	 * anonymous POST cannot pick an option name to look up.
+	 */
+	public function test_without_a_well_formed_cookie_nothing_is_looked_up(): void {
+		foreach ( [ null, '', 'not-a-nonce', str_repeat( 'a', 63 ), str_repeat( 'A', 64 ), str_repeat( 'a', 64 ) . "\n" ] as $cookie ) {
+			$label  = var_export( $cookie, true );
+			$result = null;
+			$reads  = self::record_reads( function () use ( &$result, $cookie ) {
+				$result = $this->deliver( self::response( '_attacker-chosen-' . bin2hex( random_bytes( 4 ) ) ), $cookie );
+			} );
+
+			$this->assertSame( [], $reads, $label . ': no record lookup' );
+			$this->assertSame( 400, $result['status'], $label );
+			$this->assertSame( 'unbound_request', $result['events'][0]['reason'] ?? null, $label );
+		}
+
+		$this->assertSame( [], self::rows(), 'and nothing written' );
+		$this->assertSame( [], $GLOBALS['__wp_notoptions'], 'and nothing cached' );
+	}
+
+	/**
+	 * V-05, the lookup itself: a well-formed cookie can still be made up, so
+	 * a record miss must not land in core's single `notoptions` cache entry
+	 * (get_option() records every miss there). The record is read straight
+	 * from the row, on the main site, and wp_installing() is restored.
+	 */
+	public function test_a_record_miss_is_not_cached_in_notoptions(): void {
+		foreach ( [ false, true ] as $multisite ) {
+			$GLOBALS['__wp_is_multisite'] = $multisite;
+			$GLOBALS['__wp_current_blog'] = $multisite ? 2 : 1;
+			$GLOBALS['__wp_notoptions']   = [];
+			$cookie                       = bin2hex( random_bytes( 32 ) );
+			$result                       = null;
+
+			$reads = self::record_reads( function () use ( &$result, $cookie ) {
+				$result = $this->deliver( self::response( '_made-up' ), $cookie );
+			} );
+
+			$this->assertSame( [], $GLOBALS['__wp_notoptions'], 'the miss is not cached on any site' );
+			$this->assertSame( 'unknown_request', $result['events'][0]['reason'] ?? null );
+			$this->assertSame( [ '_transient_vip_sso_authn_req_' . hash( 'sha256', $cookie ) ], $reads, 'one lookup, keyed by the nonce' );
+			$this->assertFalse( wp_installing(), 'restored' );
+			$this->assertSame( $multisite ? 2 : 1, get_current_blog_id(), 'switched back' );
+		}
+
+		// A sign-in that is answered leaves nothing in notoptions either: the
+		// claim's own miss is dropped again by the insert.
+		$GLOBALS['__wp_is_multisite'] = false;
+		$GLOBALS['__wp_current_blog'] = 1;
+		$_COOKIE                      = [];
+		$started                      = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$GLOBALS['__wp_notoptions']   = [];
+		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'] );
+		$this->assertSame( [], array_filter( $GLOBALS['__wp_notoptions'] ), 'nothing left cached' );
+	}
+
+	/**
+	 * V-05, sign-in side: repeated starts from one browser keep one
+	 * outstanding record (one value row and its timeout row), overwritten
+	 * in place, instead of two rows per start.
+	 */
+	public function test_repeated_starts_from_one_browser_keep_one_record(): void {
+		$first = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$ids   = [ $first['id'] ];
+
+		for ( $i = 0; $i < 4; $i++ ) {
+			$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+			$again   = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+			$ids[]   = $again['id'];
+			$this->assertSame( $first['nonce'], $again['nonce'] );
+		}
+		$_COOKIE = [];
+
+		$key = 'vip_sso_authn_req_' . hash( 'sha256', $first['nonce'] );
+		$this->assertSame( [ '_transient_timeout_' . $key, '_transient_' . $key ], array_keys( self::rows() ), 'two rows for five starts' );
+		$this->assertFalse( self::rows()[ '_transient_' . $key ]['autoload'], 'still not autoloaded' );
+		$this->assertSame( hash( 'sha256', end( $ids ) ), outstanding_sign_in_request( $first['nonce'] ), 'the newest start' );
+
+		foreach ( array_slice( $ids, 0, -1 ) as $old ) {
+			$this->assert_refused( $this->deliver( self::response( $old ), $first['nonce'] ), 'unbound_request', 'superseded', $old );
+		}
+		$this->assertNull( $this->deliver( self::response( end( $ids ) ), $first['nonce'] )['status'] );
+	}
+
+	/** Docs: the residual is stated, the two-tab trade-off recorded, the unqualified claim gone. */
+	public function test_the_docs_state_the_residual_and_the_two_tab_trade_off(): void {
+		$root      = dirname( __DIR__ );
+		$reference = (string) file_get_contents( $root . '/docs/guides/configuration-reference.md' );
+		$idp       = (string) file_get_contents( $root . '/docs/guides/configure-identity-provider.md' );
+
+		preg_match( '/^\| `VIP_SAML_REJECT_UNSOLICITED` .*$/m', $reference, $row );
+		$this->assertNotEmpty( $row );
+		$this->assertStringNotContainsStringIgnoringCase( 'stops login cross-site request forgery.', $row[0], 'no unqualified claim' );
+		$this->assertStringContainsString( 'can set cookies on this exact host', $row[0] );
+		$this->assertStringContainsString( 'read the victim', $row[0] );
+		$this->assertStringContainsString( '__Host-vip_sso_sign_in', $idp );
+		$this->assertStringContainsString( 'the newer one wins', $idp );
 	}
 }
