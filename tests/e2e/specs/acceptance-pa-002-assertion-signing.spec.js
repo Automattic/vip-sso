@@ -64,6 +64,22 @@ async function signInUntilVerify( page, base, username = KC_USER ) {
 
 const loggedIn = async ( context ) => ( await context.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) );
 
+/**
+ * PA-vip-sso-036: the refusal body is the uniform message, never php-saml's
+ * text, and php-saml's code is in a sign_in_response_refused audit line.
+ */
+async function expectUniformRefusal( verify, seen ) {
+	const body = await verify.text();
+
+	expect( verify.status() ).toBe( 400 );
+	expect( body ).toContain( UNIFORM );
+	expect( body, 'no php-saml detail in the browser' ).not.toContain( NOT_SIGNED );
+	await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+	const refused = auditEvents( 'wordpress-forced' ).slice( seen ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+	expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ), 'the reason is in the audit line' ).toContain( 'upstream_refusal:no_signed_assertion' );
+	expect( JSON.stringify( refused ), 'never php-saml\'s text' ).not.toContain( NOT_SIGNED );
+}
+
 test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () => {
 	test( 'EO2: anonymous /sso/metadata/ advertises WantAssertionsSigned="true"', async ( { request } ) => {
 		const res = await request.get( `${ FORCED }/sso/metadata/` );
@@ -83,16 +99,16 @@ test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () =
 		expect( await loggedIn( page.context() ) ).toBe( true );
 	} );
 
-	test( 'EO4: IdP signs only the Response: refused with upstream\'s wp_die, no auth cookie, no user created or updated', async ( { page, request } ) => {
+	test( 'EO4: IdP signs only the Response: refused with the uniform 400 (PA-036), no auth cookie, no user created or updated', async ( { page, request } ) => {
 		const before = userSnapshot();
 		const previous = await setClientAttributes( request, FORCED_CLIENT, { 'saml.assertion.signature': 'false', 'saml.server.signature': 'true' } );
+		const seen = auditEvents( 'wordpress-forced' ).length;
 
 		try {
 			const verify = await signInUntilVerify( page, FORCED );
-			const body = await verify.text();
 
-			expect( body, 'upstream wp_die text with php-saml reason' ).toContain( NOT_SIGNED );
-			await expect( page.locator( 'body' ) ).toContainText( NOT_SIGNED );
+			await expectUniformRefusal( verify, seen );
+			await expect( page.locator( 'body' ) ).toContainText( UNIFORM );
 			await expect( page ).not.toHaveURL( /\/wp-admin\// );
 			expect( await loggedIn( page.context() ), 'no auth cookie' ).toBe( false );
 		} finally {
@@ -150,9 +166,10 @@ test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () =
 
 		try {
 			await page.setExtraHTTPHeaders( dashboardEnv( { WPVIP_SSO_WANT_ASSERTIONS_SIGNED: 'flase' } ) );
+			const seen = auditEvents( 'wordpress-forced' ).length;
 			const verify = await signInUntilVerify( page, FORCED );
 
-			expect( await verify.text() ).toContain( NOT_SIGNED );
+			await expectUniformRefusal( verify, seen );
 			expect( await loggedIn( page.context() ) ).toBe( false );
 		} finally {
 			await setClientAttributes( request, FORCED_CLIENT, previous );

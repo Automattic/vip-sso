@@ -5,8 +5,10 @@ const { loginViaKeycloak, setClientAttributes, setUserGroups, wpResult, auditEve
 /**
  * PA-vip-sso-007 acceptance (PresAux QA): a refused sign-in at the ACS URL
  * answers HTTP 400, not core's default 500. Explicit statuses (403 replay)
- * and every message text are unchanged; a wp_die() outside the verify action
- * keeps 500.
+ * are unchanged; a wp_die() outside the verify action keeps 500. Since
+ * PA-vip-sso-036 (I-11) php-saml's text is masked with the uniform message on
+ * unencrypted responses too; the specs that asserted it now assert the
+ * uniform message and php-saml's code in the audit line.
  *
  * Written from the ticket's Expected Output, not the implementation. It
  * lives in its own file so it cannot collide with the developer's edits to
@@ -34,6 +36,12 @@ const LOGIN = `${ USER }@example.test`;
 function wpDieMessage( body ) {
 	const m = body.match( /<div class="wp-die-message">([\s\S]*?)<\/div>/ );
 	return m ? m[ 1 ].replace( /<[^>]+>/g, '' ).trim() : '';
+}
+
+/** PA-vip-sso-036: php-saml's code for the refusals since `before`, by `reason:error`. */
+async function refusalCodes( service, before ) {
+	await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+	return auditEvents( service ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' ).map( ( e ) => `${ e.reason }:${ e.error }` );
 }
 
 async function loggedIn( context ) {
@@ -96,7 +104,7 @@ function tamperSignature( samlResponseB64 ) {
 }
 
 test.describe( 'PA-007 refused sign-ins answer 400', () => {
-	test( 'EO1: response-only signing on the forced keypair-less site is 400 with upstream text, no cookie, no user', async ( { page, request } ) => {
+	test( 'EO1: response-only signing on the forced keypair-less site is 400 with the uniform message, no cookie, no user', async ( { page, request } ) => {
 		await setUserGroups( request, USER, [ 'CMS-Editors' ] );
 		const previous = await setClientAttributes( request, `${ FORCED }/`, { 'saml.assertion.signature': 'false' } );
 
@@ -105,10 +113,13 @@ test.describe( 'PA-007 refused sign-ins answer 400', () => {
 			expect( userSnapshot( 'cli-forced', LOGIN ).exists, 'starts with no WordPress account' ).toBe( false );
 
 			await page.context().clearCookies();
+			const before = auditEvents( 'wordpress-forced' ).length;
 			const acs = await signInToAcs( page, FORCED, USER );
 
 			expect( acs.status(), 'ACS answers 400, not 500' ).toBe( 400 );
-			await expect( page.locator( '.wp-die-message' ) ).toContainText( NOT_SIGNED );
+			await expect( page.locator( '.wp-die-message' ) ).toContainText( UNIFORM );
+			await expect( page.locator( 'body' ), 'PA-vip-sso-036: no php-saml text' ).not.toContainText( NOT_SIGNED );
+			expect( await refusalCodes( 'wordpress-forced', before ), 'the reason is in the audit line' ).toContain( 'upstream_refusal:no_signed_assertion' );
 			expect( await loggedIn( page.context() ), 'no login cookie' ).toBe( false );
 			expect( userSnapshot( 'cli-forced', LOGIN ).exists, 'no WordPress user created' ).toBe( false );
 		} finally {
@@ -143,6 +154,7 @@ test.describe( 'PA-007 refused sign-ins answer 400', () => {
 
 		try {
 			await page.context().clearCookies();
+			const before = auditEvents( 'wordpress-forced' ).length;
 			// Only the ACS POST asks for JSON, so the rest of the flow is a normal browser.
 			await page.context().route( `${ FORCED }/sso/verify**`, ( route ) => route.continue( {
 				headers: { ...route.request().headers(), accept: 'application/json' },
@@ -152,7 +164,9 @@ test.describe( 'PA-007 refused sign-ins answer 400', () => {
 			expect( acs.status(), 'JSON handler: 400' ).toBe( 400 );
 			expect( acs.headers()[ 'content-type' ] || '', 'the JSON handler answered, not the HTML one' ).toMatch( /json/i );
 			const body = await acs.text();
-			expect( body, 'upstream text kept in the JSON body' ).toContain( NOT_SIGNED );
+			expect( body, 'PA-vip-sso-036: the uniform message in the JSON body' ).toContain( UNIFORM );
+			expect( body, 'no php-saml text in the JSON body' ).not.toContain( NOT_SIGNED );
+			expect( await refusalCodes( 'wordpress-forced', before ), 'the reason is in the audit line' ).toContain( 'upstream_refusal:no_signed_assertion' );
 			expect( await loggedIn( page.context() ) ).toBe( false );
 		} finally {
 			await page.context().unrouteAll( { behavior: 'ignoreErrors' } );
@@ -186,16 +200,19 @@ test.describe( 'PA-007 refused sign-ins answer 400', () => {
 		}
 	} );
 
-	test( 'EO3: a tampered signature at the exact ACS URL is 400 and still names the signature', async ( { page, browser } ) => {
+	test( 'EO3: a tampered signature at the exact ACS URL is 400; the audit line names the signature', async ( { page, browser } ) => {
 		const { url, samlResponse, relayState } = await captureRealSamlResponse( page, 'editor-user' );
 		const attacker = await browser.newContext();
 
 		try {
+			const before = auditEvents( 'wordpress' ).length;
 			const response = await attacker.request.post( url, { form: { SAMLResponse: tamperSignature( samlResponse ), RelayState: relayState || '' } } );
 			const body = await response.text();
 
 			expect( response.status() ).toBe( 400 );
-			expect( wpDieMessage( body ) ).toMatch( /signature/i );
+			expect( wpDieMessage( body ), 'PA-vip-sso-036: the uniform message' ).toContain( UNIFORM );
+			expect( wpDieMessage( body ), 'no php-saml text' ).not.toMatch( /signature/i );
+			expect( ( await refusalCodes( 'wordpress', before ) ).join( ' ' ), 'php-saml\'s code names the signature' ).toMatch( /upstream_refusal:\w*signature/ );
 			expect( await loggedIn( attacker ) ).toBe( false );
 		} finally {
 			await attacker.close();

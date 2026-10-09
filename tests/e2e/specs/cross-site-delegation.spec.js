@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { setUserGroups, wp } = require( './helpers' );
+const { setUserGroups, wp, auditEvents } = require( './helpers' );
 
 const MAIN = 'http://localhost:8094';
 const SUB = 'http://sub.localhost:8094';
@@ -51,11 +51,20 @@ test( 'a login started on a subsite is verified at the main site and forwarded t
 test( 'a forwarding target outside the allowlist is refused at the main site', async ( { browser } ) => {
 	expect( captured, 'previous test captured a response' ).toBeTruthy();
 	const ctx = await browser.newContext();
+	const before = auditEvents( 'wordpress-multisite' ).length;
 	const res = await ctx.request.post( `${ MAIN }/sso/verify?redirect_to=${ encodeURIComponent( 'http://evil.localhost:8094/wp-admin/' ) }`, {
 		form: { SAMLResponse: captured.samlResponse, RelayState: 'http://evil.localhost:8094/wp-admin/' },
 	} );
 	const body = await res.text();
-	expect( body ).toContain( 'not a whitelisted cross-network SSO site' );
+	// PA-vip-sso-036: the uniform message, without the host; the reason is
+	// in the audit line.
+	expect( res.status() ).toBe( 400 );
+	expect( body ).toContain( 'The sign-in response could not be accepted.' );
+	expect( body, 'the refused host is not echoed' ).not.toContain( 'evil.localhost' );
+	expect( body ).not.toContain( 'not a whitelisted cross-network SSO site' );
+	await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+	const refused = auditEvents( 'wordpress-multisite' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+	expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ) ).toContain( 'upstream_refusal:cross_site_host_refused' );
 	expect( body, 'no forwarding form is rendered' ).not.toContain( 'id="sso_form"' );
 	expect( ( await ctx.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ) ).toBe( false );
 	await ctx.close();
