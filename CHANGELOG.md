@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **A front-channel logout response no longer signs out the browser that opens it (PA-vip-sso-035, red-team V-04, Low).** A `LogoutResponse` from the identity provider, accepted because it answers a `LogoutRequest` this site sent in the last hour and is used for the first time (PA-vip-sso-028), still ended whatever WordPress session the opening browser held. That record is not tied to a browser, so an identity provider user could sign out, keep the signed response instead of following it, and send it to someone else as a sign-out link. A `LogoutResponse` now ends no session. WordPress has already ended the session that started the logout before the site sends the user to the identity provider, so the normal sign-out is unchanged: the user is signed out and lands on the home page. Requests from the identity provider, over either binding, still end every session of the user they name, and the PA-vip-sso-028 refusals are unchanged. On a network-activated multisite, where the response arrives at the main site, signing out of a site on another host no longer also ends the same browser's separate main-site session. Affects 0.7.0 and earlier.
+
+### Known issues
+
+- The 0.7.0 known issues are unchanged, except that V-04 is fixed (above).
+
 ## 0.7.0 - 2026-10-09
 
 **Read before upgrading: this release changes two behaviors.**
