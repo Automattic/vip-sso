@@ -20,7 +20,7 @@ The VIP Dashboard is not an identity provider, and users do not sign in to WordP
 - VIP roles are matched to WordPress accounts by email address.
 - Without `VIP_SAML_DASHBOARD_APP_ID`, only organization roles are read. Application roles for every application are ignored.
 - If the organization has more than one active identity provider, `VIP_SAML_DASHBOARD_IDP_ID` must choose one, or the sync fails.
-- Turning off the sync stops the hourly refresh but does not remove the stored snapshot. The site keeps using the last snapshot until it is deleted, including its identity provider settings and forced SSO. The snapshot is kept on purpose: an expired token would otherwise remove the identity provider's certificate from a site where SSO is forced. Read more in [Name the snapshot as the source](#name-the-snapshot-as-the-source).
+- Turning off the sync stops the hourly refresh and stops VIP roles from applying at the next sign-in. It does not remove the stored data. The site keeps using the identity provider settings and forced SSO from the last snapshot until the snapshot is deleted. The snapshot is kept on purpose: an expired token would otherwise remove the identity provider's certificate from a site where SSO is forced. The stored role index is not applied while the sync is off, and `wp vip-sso preflight` warns until it is deleted. Read more in [Name the snapshot as the source](#name-the-snapshot-as-the-source) and [Disable VIP Dashboard sync](#disable-vip-dashboard-sync).
 - The organization's identity provider must sign assertions. VIP SSO requires a signed assertion on every site, so if the identity provider signs only the response, every sign-in through VIP Dashboard sync is refused.
 
 ## How the sync behaves
@@ -108,6 +108,8 @@ Override any entry with `VIP_SAML_DASHBOARD_ROLE_MAP`, for example `{"org:member
 
 In both modes, a user with no VIP role is left to the other role sources: the group mapping, then the default role. The sync itself never removes a role because a member is missing from the snapshot. The default role still applies, as it does without the sync.
 
+VIP roles apply only while the sync is on: `VIP_SAML_DASHBOARD_SYNC` is on and both `VIP_SAML_DASHBOARD_ORG_ID` and `VIP_SAML_DASHBOARD_TOKEN` have a value. While the sync is off, sign-ins use the other role sources, even though the role index from the last sync is still stored. A sign-in that the stored index would have changed writes a `dashboard_roles_ignored` line to the [audit log](audit-log.md). Removing the token turns off the sync, so it also stops VIP roles.
+
 ## Check the sync
 
 - **Settings screen**: While the sync is on, the **VIP SSO** section shows a **VIP Dashboard** row with **Identity provider**, **Organization enforces SSO**, **Members indexed**, **Last sync**, and **Next sync**. It warns when the snapshot is over a day old, and when the organization has more members than one sync reads.
@@ -129,17 +131,23 @@ A value that comes from the stored snapshot is not set in code or in an environm
 
 ## Disable VIP Dashboard sync
 
-1. Set `VIP_SAML_DASHBOARD_SYNC` to `false`, or remove it, and deploy. The hourly refresh is unscheduled on the next request.
-2. To stop using the stored snapshot, delete it. On a single site:
+The sync stores two options: `vip_simple_saml_dashboard_snapshot` holds the identity provider settings and forced SSO, and `vip_simple_saml_dashboard_roles` holds the role index, each member's VIP roles by email address.
+
+1. Set `VIP_SAML_DASHBOARD_SYNC` to `false`, or remove it, and deploy. The hourly refresh is unscheduled on the next request, and VIP roles stop applying at the next sign-in.
+2. Delete both options. On a single site:
 
    ```
    vip @example-app.develop -- wp option delete vip_simple_saml_dashboard_snapshot
+   vip @example-app.develop -- wp option delete vip_simple_saml_dashboard_roles
    ```
 
    On a multisite network in network mode:
 
    ```
    vip @example-app.develop -- wp site option delete vip_simple_saml_dashboard_snapshot
+   vip @example-app.develop -- wp site option delete vip_simple_saml_dashboard_roles
    ```
 
-Before deleting the snapshot, confirm that the site has another identity provider configuration, such as pasted metadata. Without one, SSO stops working.
+Before deleting the snapshot, confirm that the site has another identity provider configuration, such as pasted metadata. Without one, SSO stops working. Deleting the role index never affects sign-in.
+
+Until the role index is deleted, the `dashboard_sync` check of `wp vip-sso preflight` warns that it is still stored. Read more in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight).
