@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { KC, loginViaKeycloak } = require( './helpers' );
+const { KC, loginViaKeycloak, setClientAttributes, setUserGroups } = require( './helpers' );
 
 const BASE = 'http://localhost:8090';
 
@@ -42,7 +42,7 @@ test( 'logging out of WordPress also ends the IdP session, and lands on the home
  * the response (its URL is held at the IdP's redirect); user B, signed in
  * in another browser, opens it. It is accepted (genuine, answers a request
  * the site sent, first use) and lands on home as before, but B stays signed
- * in. A's own session already ended at the sign-out itself.
+ * in: the response ends a session only of the user who signed out.
  */
 test( 'a logout response kept by one user does not sign out another user who opens it', async ( { browser } ) => {
 	const contextA = await browser.newContext();
@@ -90,5 +90,54 @@ test( 'a logout response kept by one user does not sign out another user who ope
 	} finally {
 		await contextA.close();
 		await contextB.close();
+	}
+} );
+
+/**
+ * PA-vip-sso-035, SecUnit ruling. On the subdomain multisite (8094, plugin
+ * network-activated) the main site is the network's only SP, so the IdP
+ * answers a sign-out started on sub.localhost at the main site's /sso/sls.
+ * Host-only cookies (COOKIE_DOMAIN '') let the same browser hold a separate
+ * main-site session of the same user; the response ends it, because it
+ * belongs to the user who signed out. Keycloak's 8094 client has no logout
+ * URL in the realm export, so it is set for this test and restored.
+ */
+test( 'signing out on a subsite on another host also ends the same user\'s main-site session in that browser', async ( { page, request } ) => {
+	const MAIN = 'http://localhost:8094';
+	const SUB = 'http://sub.localhost:8094';
+	const previous = await setClientAttributes( request, `${ MAIN }/`, { saml_single_logout_service_url_redirect: `${ MAIN }/sso/sls` } );
+
+	try {
+		await setUserGroups( request, 'editor-user', [ 'CMS-Editors' ] );
+		await page.context().clearCookies();
+
+		// Signed in on the subsite (forwarded from the main-site ACS), then on the main site.
+		await page.goto( `${ SUB }/wp-login.php` );
+		await page.locator( '#login-via-sso' ).click();
+		await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
+		await page.locator( '#username' ).fill( 'editor-user' );
+		await page.locator( '#password' ).fill( 'editor-pass' );
+		await page.locator( '#kc-login' ).click();
+		await page.waitForURL( /sub\.localhost:8094\/wp-admin\//, { timeout: 20000 } );
+		await loginViaKeycloak( page, MAIN, 'editor-user' );
+		await expect( page.locator( '#wpadminbar' ), 'signed in on the main site too' ).toBeVisible();
+		const cookieHosts = ( await page.context().cookies() ).filter( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ).map( ( c ) => c.domain );
+		expect( cookieHosts.sort(), 'two host-only sessions' ).toEqual( [ 'localhost', 'sub.localhost' ] );
+
+		// Sign out on the subsite.
+		await page.goto( `${ SUB }/wp-admin/` );
+		const visited = [];
+		page.on( 'request', ( r ) => visited.push( r.url() ) );
+		const href = await page.locator( '#wp-admin-bar-logout a' ).getAttribute( 'href' );
+		await page.goto( href );
+		await expect( page ).toHaveURL( new RegExp( `^${ MAIN }/?$` ) );
+		expect( visited.some( ( u ) => u.startsWith( `${ MAIN }/sso/sls` ) && u.includes( 'SAMLResponse=' ) ), 'the IdP answered at the main site' ).toBe( true );
+
+		await page.goto( `${ SUB }/wp-admin/` );
+		await expect( page, 'signed out of the subsite' ).toHaveURL( /wp-login\.php/ );
+		await page.goto( `${ MAIN }/wp-admin/` );
+		await expect( page, 'and of the main site' ).toHaveURL( /wp-login\.php/ );
+	} finally {
+		await setClientAttributes( request, `${ MAIN }/`, { saml_single_logout_service_url_redirect: previous.saml_single_logout_service_url_redirect ?? '' } );
 	}
 } );
