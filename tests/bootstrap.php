@@ -518,6 +518,23 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 	}
 }
 
+// A persistent object cache, per blog and group. Empty unless a test seeds
+// it (as core's add_option() and update_option() would on a persistent
+// cache), so every read falls through to the option shims as before. Each
+// lookup is recorded as [ blog, group, key ].
+$GLOBALS['__wp_object_cache'] = [];
+$GLOBALS['__wp_cache_gets']   = [];
+
+if ( ! function_exists( 'wp_cache_get' ) ) {
+	function wp_cache_get( $key, $group = '', $force = false, &$found = null ) {
+		$blog                         = $GLOBALS['__wp_current_blog'];
+		$GLOBALS['__wp_cache_gets'][] = [ $blog, $group, $key ];
+		$found                        = isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) && array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] );
+
+		return $found ? $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] : false;
+	}
+}
+
 /**
  * Every row of one user meta key, in insertion order, as core's
  * get_user_meta( $id, $key, false ) returns them. The shim keeps the first
