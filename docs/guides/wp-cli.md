@@ -134,6 +134,7 @@ The checks run in this order. While the kill switch is on, every check after `ki
 | `dashboard_sync` | Never. | VIP Dashboard sync is on and has never completed, its snapshot is more than 24 hours old, or its role index is truncated. Also warns when the sync is off but its role index (`vip_simple_saml_dashboard_roles`) is still stored: the index is no longer applied at sign-in, and `detail.stale_role_index` is the number of members in it. Otherwise `skip` when the sync is off. |
 | `name_id_index` | Never. | Single logout is configured and the index that back-channel logout uses to find accounts is still being built. `skip` without single logout. |
 | `identity_binding` | Never. | `VIP_SAML_IDENTITY_BINDING` is `off`, so a sign-in whose email matches an account signs in to it whatever identity provider identity it came from. Or one or more administrator-level accounts are not [bound](configure-identity-provider.md#bind-accounts-to-the-identity-provider): with `strict` (the default) they cannot sign in with SSO until an operator binds them, and with `first-login` whoever signs in to one first becomes bound to it. The message prints the count and the first ten user IDs, and names the fix, `wp vip-sso bind <user> --next-sign-in` or `--name-id`. Also warns, unless the setting is `off`, when the service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO (`detail.requested_nameid_transient`), and when more than 20,000 administrator-level accounts exist, so only the first 20,000 were examined. An account with an unexpired `--next-sign-in` approval counts as pending, not as unbound. The check lists accounts that hold a role with an administrator-level capability on the site the command runs on, plus Super Admins on a multisite network, so run it on each network site. An account that is administrator-level only through a capability granted to that user directly is not listed, though a sign-in still refuses it until it is bound. `skip` when no SSO configuration can be built. `detail` holds `mode`, `total_admin_level` (the true count), `examined`, `truncated`, `unbound_count`, `unbound_ids` (at most 1,000), `pending_count`, and `legacy_count`. Passes when every administrator-level account is bound or approved, and when there are none. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso). |
+| `replay_store` | Never. | The database layer (a `db.php` drop-in) does not report how many rows an insert affected (`$wpdb->rows_affected`), so replay protection for sign-in responses and logout requests falls back to `add_option()`'s result. On a connection opened with `CLIENT_FOUND_ROWS` (for example through `MYSQL_CLIENT_FLAGS`) that lets a replayed copy through when several arrive at the same moment. `detail.rows_affected` is whether the count is reported and `detail.client_found_rows` whether `MYSQL_CLIENT_FLAGS` sets `CLIENT_FOUND_ROWS`. The check runs no query. Core WordPress and the VIP Platform's database layer report the count. |
 
 `skip` means a check did not apply, for example `sp_keypair` on a site with no SP certificate and key.
 
@@ -162,7 +163,7 @@ Example output, formatted here across several lines:
   "site": "https://example.com",
   "network_mode": false,
   "ready": true,
-  "summary": { "pass": 14, "warn": 2, "fail": 0, "skip": 1 },
+  "summary": { "pass": 15, "warn": 2, "fail": 0, "skip": 1 },
   "checks": [
     { "id": "kill_switch", "status": "pass", "message": "Kill switch is off." },
     { "id": "config", "status": "pass", "message": "The SSO configuration is structurally valid.",
@@ -194,7 +195,9 @@ Example output, formatted here across several lines:
     { "id": "dashboard_sync", "status": "skip", "message": "VIP Dashboard sync is off." },
     { "id": "name_id_index", "status": "pass", "message": "The back-channel logout index is complete." },
     { "id": "identity_binding", "status": "warn", "message": "1 administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. IDs: 12.",
-      "detail": { "mode": "strict", "total_admin_level": 3, "examined": 3, "truncated": false, "unbound_count": 1, "unbound_ids": [ 12 ], "pending_count": 0, "legacy_count": 1 } }
+      "detail": { "mode": "strict", "total_admin_level": 3, "examined": 3, "truncated": false, "unbound_count": 1, "unbound_ids": [ 12 ], "pending_count": 0, "legacy_count": 1 } },
+    { "id": "replay_store", "status": "pass", "message": "Replay protection decides each claim from the database's affected-row count.",
+      "detail": { "rows_affected": true, "client_found_rows": false } }
   ]
 }
 ```
