@@ -517,25 +517,81 @@ function screen_sign_in_response() {
  * whitelist or VIP_SAML_ALLOWED_HOSTS).
  */
 function refuse_implicit_local_forward() {
-	if ( 'local' === wp_get_environment_type() || ! \WPVIP\SSO\Delegation\is_forwarding() ) {
+	if ( 'local' === wp_get_environment_type() ) {
 		return;
+	}
+
+	$host = implicit_local_forward_host();
+
+	if ( '' !== $host ) {
+		// The host comes from the request (RelayState): cap it at DNS length.
+		log_event( 'sign_in_forward_refused', [ 'host' => substr( $host, 0, 253 ) ] );
+		wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+	}
+}
+
+/**
+ * The `.local` host upstream is about to forward this request's
+ * SAMLResponse to only because of its implicit `.local` allowance, or ''
+ * when it is not forwarding, the target is not `.local`, or the host is
+ * allowed explicitly (the settings screen's whitelist, or the
+ * `wpsimplesaml_allowed_hosts` filter, which VIP_SAML_ALLOWED_HOSTS feeds).
+ * Mirrors cross_site_sso_redirect()'s host test, before its `.local` line.
+ *
+ * @return string
+ */
+function implicit_local_forward_host() {
+	if ( ! \WPVIP\SSO\Delegation\is_forwarding() ) {
+		return '';
 	}
 
 	$url  = \HumanMade\SimpleSaml\get_redirection_url();
 	$host = (string) wp_parse_url( $url, PHP_URL_HOST );
 
 	if ( '.local' !== substr( strtolower( rtrim( $host, '.' ) ), -6 ) ) {
-		return;
+		return '';
 	}
 
 	$whitelist = function_exists( '\\HumanMade\\SimpleSaml\\Admin\\get_sso_settings' ) ? (string) \HumanMade\SimpleSaml\Admin\get_sso_settings( 'sso_whitelisted_hosts' ) : '';
 	$allowed   = apply_filters( 'wpsimplesaml_allowed_hosts', array_map( 'trim', explode( ',', $whitelist ) ), $host, $url );
 
-	if ( ! in_array( $host, (array) $allowed, true ) ) {
-		// The host comes from the request (RelayState): cap it at DNS length.
-		log_event( 'sign_in_forward_refused', [ 'host' => substr( $host, 0, 253 ) ] );
-		wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+	return in_array( $host, (array) $allowed, true ) ? '' : $host;
+}
+
+/**
+ * `wpsimplesaml_action_login` at priority 1: after the kill switch
+ * (PHP_INT_MIN), ahead of the delegation page and the bound sign-in (9)
+ * and upstream's cross_site_sso() and action_login() (10). Refuses every
+ * POSTed SAMLResponse on /sso/login (review I-2).
+ *
+ * Upstream hooks cross_site_sso() on the login action as well as on
+ * verify, so a SAMLResponse POSTed to /sso/login with a redirect_to on
+ * another host was forwarded, unconsumed, to that host, `.local` included,
+ * and the `.local` refusal ran only on verify. No documented flow posts a
+ * response here: the ACS the identity provider is given is /sso/verify
+ * (upstream's admin config and Config\build_from_env() alike),
+ * upstream's forward always targets the other site's /sso/verify, and
+ * upstream's action_login() never reads a response (it starts a new
+ * sign-in). So a response on this endpoint is either a forward nobody
+ * configured or ignored, and refusing it costs no legitimate sign-in.
+ *
+ * Uniform 400. Audit `sign_in_response_refused` with reason
+ * `implicit_local_forward` (plus `host`, capped at DNS length) when it
+ * would have taken upstream's implicit `.local` forward, otherwise
+ * `response_at_login`. Signed-in users too: upstream forwards for them.
+ */
+function refuse_response_at_login() {
+	if ( ! isset( $_POST['SAMLResponse'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only; the value is never read.
+		return;
 	}
+
+	$host = implicit_local_forward_host();
+
+	if ( '' !== $host ) {
+		refuse_sign_in( 'implicit_local_forward', [ 'host' => substr( $host, 0, 253 ) ] );
+	}
+
+	refuse_sign_in( 'response_at_login' );
 }
 
 /**

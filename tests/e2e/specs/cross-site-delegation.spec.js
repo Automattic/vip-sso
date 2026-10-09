@@ -69,3 +69,62 @@ test( 'a forwarding target outside the allowlist is refused at the main site', a
 	expect( ( await ctx.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ) ).toBe( false );
 	await ctx.close();
 } );
+
+/**
+ * PA-vip-sso-039 (review I-2): upstream's cross_site_sso() runs on the login
+ * action too, so a response POSTed to /sso/login with a redirect_to on
+ * another host was forwarded from there, `.local` included, while the
+ * `.local` refusal ran only on /sso/verify. No documented flow posts a
+ * response to /sso/login (the ACS is /sso/verify, and the forward above
+ * targets the subsite's /sso/verify), so every one is refused there.
+ */
+async function postToLogin( browser, redirectTo ) {
+	const ctx = await browser.newContext();
+	const seen = auditEvents( 'wordpress-multisite' ).length;
+	const res = await ctx.request.post( `${ MAIN }/sso/login?redirect_to=${ encodeURIComponent( redirectTo ) }`, {
+		form: { SAMLResponse: captured.samlResponse, RelayState: redirectTo },
+		maxRedirects: 0,
+	} );
+	const result = {
+		status: res.status(),
+		body: await res.text(),
+		location: res.headers().location || '',
+		signedIn: ( await ctx.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ),
+		refusals: auditEvents( 'wordpress-multisite' ).slice( seen ).filter( ( e ) => e.event === 'sign_in_response_refused' ),
+	};
+	await ctx.close();
+	return result;
+}
+
+test( 'a response POSTed to /sso/login for a .local host is refused, not forwarded', async ( { browser } ) => {
+	expect( captured, 'first test captured a response' ).toBeTruthy();
+	const r = await postToLogin( browser, 'https://anything.local/' );
+
+	expect( r.status ).toBe( 400 );
+	expect( r.body ).toContain( 'The sign-in response could not be accepted.' );
+	expect( r.body, 'no forwarding form is rendered' ).not.toContain( 'id="sso_form"' );
+	expect( r.body ).not.toContain( 'anything.local' );
+	expect( r.location ).toBe( '' );
+	expect( r.signedIn ).toBe( false );
+	expect( r.refusals.map( ( e ) => [ e.reason, e.host ] ) ).toEqual( [ [ 'implicit_local_forward', 'anything.local' ] ] );
+} );
+
+test( 'a response POSTed to /sso/login is refused even for the allowlisted subsite', async ( { browser } ) => {
+	expect( captured, 'first test captured a response' ).toBeTruthy();
+	const r = await postToLogin( browser, `${ SUB }/wp-admin/` );
+
+	expect( r.status ).toBe( 400 );
+	expect( r.body ).toContain( 'The sign-in response could not be accepted.' );
+	expect( r.body, 'no forwarding form is rendered' ).not.toContain( 'id="sso_form"' );
+	expect( r.signedIn ).toBe( false );
+	expect( r.refusals.map( ( e ) => e.reason ) ).toEqual( [ 'response_at_login' ] );
+} );
+
+test( 'GET /sso/login still starts an SP-initiated sign-in at the IdP', async ( { browser } ) => {
+	const ctx = await browser.newContext();
+	const res = await ctx.request.get( `${ MAIN }/sso/login/?redirect_to=${ encodeURIComponent( `${ MAIN }/wp-admin/` ) }`, { maxRedirects: 0 } );
+
+	expect( res.status() ).toBe( 302 );
+	expect( res.headers().location ).toMatch( /^http:\/\/localhost:8091\/.*SAMLRequest=/ );
+	await ctx.close();
+} );
