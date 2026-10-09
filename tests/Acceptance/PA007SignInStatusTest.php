@@ -2,8 +2,11 @@
 /**
  * PA-vip-sso-007 acceptance (PresAux QA): every refused sign-in during the
  * /sso/verify action answers 400, not core's default 500, while explicit
- * statuses (403 for a replay or a VIP Support account) and every message
- * text stay as they are.
+ * statuses (403 for a replay or a VIP Support account) stay as they are.
+ * Message text: since PA-vip-sso-036 (I-11) every refusal but the plugin's
+ * and upstream's fixed, value-free ones shows the uniform refusal on
+ * unencrypted responses too; the tests below that asserted the original
+ * text were updated to that contract.
  *
  * Written from the ticket's Expected Output and Acceptance Criteria only,
  * not from the implementation. Rename-robust: the die-handler wrapper is
@@ -230,7 +233,7 @@ class PA007SignInStatusTest extends TestCase {
 		$this->assertSame( 500, $this->last()['status'], 'endpoint() runs before the verify action: still 500' );
 	}
 
-	public function test_ac2_eo1_verify_flag_with_string_message_and_no_args_gives_400_and_original_text(): void {
+	public function test_ac2_eo1_verify_flag_with_string_message_and_no_args_gives_400_and_the_uniform_message(): void {
 		$this->enter_verify_action( null );
 		$handler = $this->capture();
 
@@ -238,7 +241,7 @@ class PA007SignInStatusTest extends TestCase {
 
 		$seen = $this->last();
 		$this->assertSame( 400, $seen['status'], 'refused sign-in answers 400, not 500' );
-		$this->assertSame( self::NOT_SIGNED, $seen['message'], 'upstream text unchanged on unencrypted responses' );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $seen['message'], 'upstream text masked on unencrypted responses too (PA-vip-sso-036)' );
 		$this->assertSame( '', $seen['title'], 'title unchanged' );
 	}
 
@@ -269,7 +272,7 @@ class PA007SignInStatusTest extends TestCase {
 
 		$seen = $this->last();
 		$this->assertSame( 400, $seen['status'] );
-		$this->assertSame( 'Sign-in', $seen['title'], 'title passes through' );
+		$this->assertSame( '', $seen['title'], 'the title of a masked refusal is dropped with its text (PA-vip-sso-036)' );
 		$this->assertIsArray( $seen['args'] );
 		$this->assertTrue( $seen['args']['back_link'] ?? null, 'existing args are kept' );
 		$this->assertSame( 'https://example.com/', $seen['args']['link_url'] ?? null, 'existing args are kept' );
@@ -280,10 +283,10 @@ class PA007SignInStatusTest extends TestCase {
 		$this->enter_verify_action( null );
 		$handler = $this->capture();
 
-		call_user_func( $this->wrap( $handler ), 'This sign-in response has already been used.', '', [ 'response' => $status ] );
+		call_user_func( $this->wrap( $handler ), 'This sign-in response has already been used. Start the login again.', '', [ 'response' => $status ] );
 
 		$this->assertSame( $status, $this->last()['status'], "explicit {$status} is not rewritten" );
-		$this->assertSame( 'This sign-in response has already been used.', $this->last()['message'] );
+		$this->assertSame( 'This sign-in response has already been used. Start the login again.', $this->last()['message'], 'the plugin\'s fixed replay text is kept' );
 	}
 
 	public static function provide_explicit_statuses(): array {
@@ -295,7 +298,7 @@ class PA007SignInStatusTest extends TestCase {
 		];
 	}
 
-	public function test_ac2_verify_flag_with_wp_error_message_keeps_its_text_and_gives_400(): void {
+	public function test_ac2_verify_flag_with_wp_error_message_is_masked_and_gives_400(): void {
 		$this->enter_verify_action( null );
 		$handler = $this->capture();
 		$error   = new WP_Error( 'saml', self::NOT_SIGNED );
@@ -305,7 +308,7 @@ class PA007SignInStatusTest extends TestCase {
 		$seen = $this->last();
 		$this->assertSame( 400, $seen['status'] );
 		$text = $seen['message'] instanceof WP_Error ? $seen['message']->get_error_message() : (string) $seen['message'];
-		$this->assertSame( self::NOT_SIGNED, $text, 'WP_Error text kept' );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $text, 'WP_Error text masked (PA-vip-sso-036)' );
 	}
 
 	/** @dataProvider provide_non_array_args */
@@ -316,7 +319,7 @@ class PA007SignInStatusTest extends TestCase {
 		call_user_func( $this->wrap( $handler ), 'Unparseable response', '', $args );
 
 		$this->assertSame( 400, $this->last()['status'], 'AC: "or $args is not an array" sets 400' );
-		$this->assertSame( 'Unparseable response', $this->last()['message'] );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $this->last()['message'], 'free text masked (PA-vip-sso-036)' );
 	}
 
 	public static function provide_non_array_args(): array {
@@ -344,15 +347,15 @@ class PA007SignInStatusTest extends TestCase {
 		$this->assertSame( 403, $this->last()['status'], 'wp_die( $msg, \'\', 403 ) is an explicit 403' );
 	}
 
-	public function test_ac2_title_and_message_are_never_altered_on_the_verify_only_path(): void {
+	public function test_ac2_free_text_and_its_title_are_masked_on_the_verify_only_path(): void {
 		$this->enter_verify_action( null );
 		$handler = $this->capture();
 		$message = 'Line <strong>with markup</strong> & unicode: caf' . "\u{00E9}" . ' ' . "\u{202E}" . 'rtl';
 
 		call_user_func( $this->wrap( $handler ), $message, 'Custom title' );
 
-		$this->assertSame( $message, $this->last()['message'] );
-		$this->assertSame( 'Custom title', $this->last()['title'] );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $this->last()['message'], 'PA-vip-sso-036: no caller text reaches the client' );
+		$this->assertSame( '', $this->last()['title'] );
 	}
 
 	// ------------------------------------------------------------------

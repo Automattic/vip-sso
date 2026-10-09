@@ -658,23 +658,81 @@ function logout_refusal_code( $e ) {
 }
 
 /**
+ * Refusals a sign-in may show as written: fixed text, from the plugin or
+ * from upstream, that names no configuration value and nothing the sender
+ * chose. Compared whole, after the same decoding sign_in_refusal_code()
+ * applies, so a message that only starts with one of them is not on it.
+ * Upstream's text is matched in English only; a translation of it is
+ * masked like anything else.
+ *
+ * @return string[]
+ */
+function disclosable_sign_in_refusals() {
+	return [
+		refused_sign_in_message(),
+		'Invalid request, did not receive a SAMLResponse to parse.',
+		'Unable to get instance of SAML2 Auth object.',
+		'Unable to get config from SAML plugin.',
+		"Error: Authentication wasn't completed successfully.",
+		__( 'This sign-in response has already been used. Start the login again.', 'vip-sso' ),
+		__( 'Single sign-on cannot be used to access a VIP Support account.', 'vip-sso' ),
+		__( 'This sign-in could not be matched to an account.', 'vip-sso' ),
+	];
+}
+
+/**
+ * Whether a sign-in die may show its own text to the client.
+ *
+ * On an encrypted response only the uniform refusal may; otherwise the
+ * fixed refusals in disclosable_sign_in_refusals(). Anything else, php-saml's
+ * text above all, is masked.
+ *
+ * @param mixed $message   What wp_die() received.
+ * @param bool  $encrypted Whether the sign-in response was encrypted.
+ * @return bool
+ */
+function sign_in_refusal_is_disclosable( $message, $encrypted ) {
+	if ( $message instanceof \WP_Error ) {
+		$message = $message->get_error_message();
+	}
+
+	if ( ! is_scalar( $message ) ) {
+		return false;
+	}
+
+	$text    = trim( wp_strip_all_tags( html_entity_decode( (string) $message, ENT_QUOTES ) ) );
+	$allowed = $encrypted ? [ refused_sign_in_message() ] : disclosable_sign_in_refusals();
+
+	return in_array( $text, $allowed, true );
+}
+
+/**
  * The `wp_die_handler` family (all six filters, see bootstrap), during the
  * sign-in verify action only.
  *
- * - Encrypted response: show upstream's failure (php-saml's specific error
- *   text) as the same uniform refusal screen_sign_in_response() uses, and
- *   log why as a code (sign_in_refusal_code()), never the original text. Otherwise the text tells an attacker that decryption
- *   succeeded and validation failed later, which is the distinction a
- *   ciphertext oracle needs.
- * - Any other verify request: keep the message, and answer 400 when the
- *   caller set no status. Upstream's action_verify() calls wp_die() with no
- *   status for a missing, unparseable, or unsigned response, and core
- *   defaults that to 500, which reads as a server fault to monitoring.
- *   Every one of those is caused by the request. A status the caller chose
- *   (403 for a replay or a VIP Support account, 500 from core's fatal error
- *   handler, an int shorthand, a WP_Error's data['status']) is kept. Each
- *   defaulted refusal is audited as `upstream_refusal`, with a code from
- *   sign_in_refusal_code(), never the text.
+ * Every refusal shows the client the same uniform message unless it is one
+ * of the fixed refusals sign_in_refusal_is_disclosable() allows. php-saml's
+ * text quotes the configuration it compared against (the expected Issuer,
+ * the ACS URL, the SP entityId) next to values the sender chose, so it never
+ * reaches the client, whatever the Accept header. No constant, option or
+ * cookie turns this off; operators read the reason in the audit log.
+ * The reason is in the audit line instead, as a code from
+ * sign_in_refusal_code(), never the text. The masked die's title is dropped
+ * too.
+ *
+ * - Encrypted response: every refusal but the uniform one is masked and
+ *   answers 400, audited as `validation_failed`. Otherwise the text or the
+ *   status tells an attacker that decryption succeeded and validation failed
+ *   later, which is the distinction a ciphertext oracle needs.
+ * - Any other verify request: answer 400 when the caller set no status.
+ *   Upstream's action_verify() calls wp_die() with no status for a missing,
+ *   unparseable, or unsigned response, and core defaults that to 500, which
+ *   reads as a server fault to monitoring. Every one of those is caused by
+ *   the request. A status the caller chose (403 for a replay or a VIP
+ *   Support account, 500 from core's fatal error handler, an int shorthand,
+ *   a WP_Error's data['status']) is kept, with its message masked unless it
+ *   is a fixed refusal. Each defaulted refusal is audited as
+ *   `upstream_refusal`.
  *
  * Upstream's "Invalid SSO settings" die in endpoint() runs before the
  * verify action, so it never sees the flag and stays 500.
@@ -683,25 +741,13 @@ function logout_refusal_code( $e ) {
  * @return callable
  */
 function sign_in_die_handler( $handler ) {
-	if ( ! empty( $GLOBALS['vip_sso_encrypted_sign_in'] ) ) {
-		return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
-			$original = $message instanceof \WP_Error ? $message->get_error_message() : (string) $message;
+	$encrypted = ! empty( $GLOBALS['vip_sso_encrypted_sign_in'] );
 
-			if ( refused_sign_in_message() !== wp_strip_all_tags( html_entity_decode( $original ) ) ) {
-				log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'validation_failed' ], sign_in_refusal_code( $message ) ) );
-				$message = esc_html( refused_sign_in_message() );
-				$args    = array_merge( (array) $args, [ 'response' => 400 ] );
-			}
-
-			call_user_func( $handler, $message, $title, $args );
-		};
-	}
-
-	if ( empty( $GLOBALS['vip_sso_sign_in_verify'] ) ) {
+	if ( ! $encrypted && empty( $GLOBALS['vip_sso_sign_in_verify'] ) ) {
 		return $handler;
 	}
 
-	return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
+	return static function ( $message, $title = '', $args = [] ) use ( $handler, $encrypted ) {
 		// The int shorthands wp_die() accepts: wp_die( $msg, '', 403 ) and
 		// wp_die( $msg, 403 ). wp_die() converts both before this runs; a
 		// direct call to the handler gets the same reading.
@@ -719,24 +765,39 @@ function sign_in_die_handler( $handler ) {
 			$args = $parsed;
 		}
 
-		$args = (array) $args;
+		$args        = (array) $args;
+		$disclosable = sign_in_refusal_is_disclosable( $message, $encrypted );
 
-		// A WP_Error carrying data['status'] is a status the caller chose:
-		// core's _wp_die_process_input() uses it when `response` is empty.
-		if ( empty( $args['response'] ) && $message instanceof \WP_Error ) {
-			$data = $message->get_error_data();
+		if ( $encrypted ) {
+			if ( ! $disclosable ) {
+				log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'validation_failed' ], sign_in_refusal_code( $message ) ) );
+				$args['response'] = 400;
+			}
+		} else {
+			// A WP_Error carrying data['status'] is a status the caller
+			// chose: core's _wp_die_process_input() uses it when `response`
+			// is empty.
+			if ( empty( $args['response'] ) && $message instanceof \WP_Error ) {
+				$data = $message->get_error_data();
 
-			if ( is_array( $data ) && ! empty( $data['status'] ) ) {
-				$args['response'] = (int) $data['status'];
+				if ( is_array( $data ) && ! empty( $data['status'] ) ) {
+					$args['response'] = (int) $data['status'];
+				}
+			}
+
+			// No status (missing, null, 0, ''): the request was refused.
+			// Record that it happened, without the message, which can carry
+			// IdP or user detail; the access log alone no longer shows these
+			// as 5xx.
+			if ( empty( $args['response'] ) ) {
+				$args['response'] = 400;
+				log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'upstream_refusal' ], sign_in_refusal_code( $message ) ) );
 			}
 		}
 
-		// No status (missing, null, 0, ''): the request was refused. Record
-		// that it happened, without the message, which can carry IdP or user
-		// detail; the access log alone no longer shows these as 5xx.
-		if ( empty( $args['response'] ) ) {
-			$args['response'] = 400;
-			log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'upstream_refusal' ], sign_in_refusal_code( $message ) ) );
+		if ( ! $disclosable ) {
+			$message = esc_html( refused_sign_in_message() );
+			$title   = '';
 		}
 
 		call_user_func( $handler, $message, $title, $args );

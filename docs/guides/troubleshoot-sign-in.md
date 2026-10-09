@@ -32,26 +32,27 @@ The site's SSO configuration is missing or invalid. Contact the site administrat
 
 The site administrator has turned off SSO with the kill switch. Sign in with a WordPress username and password, or wait until SSO is turned back on.
 
-### Error: Could not parse the authentication response, please forward this error to your administrator: "..."
+### The sign-in response could not be accepted.
 
-The site rejected the response from the identity provider. The text in quotation marks explains why. Send the full message to the site administrator. Common reasons include:
+The site refused the response from the identity provider. The error page is served with HTTP status 400, and it shows the same message whatever the reason, on purpose: the detailed reason from the Security Assertion Markup Language (SAML) library quotes the site's own configuration, such as the identity provider's expected entity ID or the site's sign-in address, so the site never shows it in the browser. Send the time of the failed sign-in to the site administrator.
 
-- The identity provider signed the response with a certificate the site does not trust, for example after the identity provider changed its certificate.
-- The response was sent to the wrong address, or for a different application.
-- The response has expired or is not valid yet. The message then includes `Check system clock.`
-- The identity provider did not sign the assertion. The message then includes `The Assertion of the Response is not signed and the SP requires it`. See the next section.
+The site administrator finds the reason in the [audit log](audit-log.md#audit-events): a `sign_in_response_refused` line whose `error` field names what refused the response. Common codes:
 
-![A WordPress error page saying the authentication response could not be parsed, with the reason Signature validation failed in quotation marks.](images/troubleshoot-sign-in-3-could-not-parse.png)
+- `invalid_signature`: the identity provider signed the response with a certificate the site does not trust, for example after the identity provider changed its certificate. Read more in [Certificates](certificates.md).
+- `wrong_destination`: the response was sent to another sign-in address than this site's.
+- `wrong_audience`: the response was issued for a different application (SP entity ID).
+- `wrong_issuer`: the response came from an identity provider whose entity ID does not match the one the site is configured with.
+- `assertion_expired` or `assertion_too_early`: the response has expired or is not valid yet, usually because a clock is wrong on the identity provider or the response is stale.
+- `no_signed_assertion`: the identity provider did not sign the assertion. See the next section.
+- `status_code_is_not_success`: the identity provider itself reported that the sign-in failed.
 
-*Example screenshot of the error page shown when the site rejects a response, here because the signature did not match the trusted certificate.*
+Every code is listed in [Sign-in refusal codes](audit-log.md#sign-in-refusal-codes). The site administrator or the identity provider administrator fixes the setting that code names.
 
-### Error: Could not parse the authentication response ... "The Assertion of the Response is not signed and the SP requires it"
+### Every user refused with no_signed_assertion ("The Assertion of the Response is not signed and the SP requires it")
 
-The full message is `Error: Could not parse the authentication response, please forward this error to your administrator: "invalid_response" ("The Assertion of the Response is not signed and the SP requires it")`. The identity provider signed the response but not the assertion inside it, and the site requires a signed assertion. The error page is served with HTTP status 400, a client error, so these refusals do not show up as server errors in monitoring. This usually appears for every user, right after the site is updated to a version of VIP SSO that requires signed assertions on every site, or after the identity provider's SAML application is changed.
+The browser shows "The sign-in response could not be accepted.", and the audit log records a `sign_in_response_refused` line with `error` set to `no_signed_assertion`. The SAML library's own text for this refusal, which the browser no longer shows, is `The Assertion of the Response is not signed and the SP requires it`. The identity provider signed the response but not the assertion inside it, and the site requires a signed assertion. The error page is served with HTTP status 400, a client error, so these refusals do not show up as server errors in monitoring. This usually appears for every user, right after the site is updated to a version of VIP SSO that requires signed assertions on every site, or after the identity provider's SAML application is changed.
 
 The identity provider administrator fixes it by turning on assertion signing in the SAML application for the site, for example **Sign assertions** in Keycloak or **Sign SAML assertion** (or **Sign SAML response and assertion**) in Microsoft Entra ID. The site administrator can read more in [Signature policy options](certificates.md#signature-policy-options).
-
-When the identity provider encrypts assertions, this refusal shows the general message "The sign-in response could not be accepted." instead. Either way, the audit log records a `sign_in_response_refused` line with `error` set to `no_signed_assertion`.
 
 ### The sign-in response could not be accepted. (encrypted assertions)
 
@@ -83,13 +84,9 @@ The site's sign-in address was opened without a sign-in response, for example fr
 
 *Example screenshot of the error page shown when the sign-in address is opened without a sign-in response.*
 
-### Could not create a new user.
+### A first-time user cannot sign in (the account could not be created)
 
-The site could not create a WordPress account for a first-time user. Contact the site administrator. A WordPress message about a username or email address that is already in use can also appear here. It usually means that an existing account uses the same username, or that the user's email address changed in the identity provider.
-
-![A WordPress error page with the message: Sorry, that username already exists!](images/troubleshoot-sign-in-5-username-exists.png)
-
-*Example screenshot of the WordPress message shown when a first-time user's username is already taken by another account.*
+The browser shows "The sign-in response could not be accepted." The site could not create a WordPress account for a first-time user. The audit log records a `sign_in_response_refused` line with `error` set to `other`. It usually means that an existing account uses the same username, or that the user's email address changed in the identity provider. Contact the site administrator.
 
 ### This sign-in could not be matched to an account.
 
@@ -106,13 +103,9 @@ Tell the user to contact the site administrator, who can look up the reason in t
 
 A difference in capital letters, or spaces before or after the address, does not cause an `email_mismatch`. Read more about every reason in [Identity refusal reasons](audit-log.md#identity-refusal-reasons).
 
-### example.com is not a whitelisted cross-network SSO site.
+### A sign-in started on a network site is refused
 
-The message template is `%s is not a whitelisted cross-network SSO site.`, where `%s` is the address of the site the user started from. The user started a sign-in on a site in a multisite network, and the network's SSO settings do not allow sign-in responses to be forwarded to that address. Contact the site administrator.
-
-![A WordPress error page with the message: example.com is not a whitelisted cross-network SSO site.](images/troubleshoot-sign-in-6-not-whitelisted.png)
-
-*Example screenshot of the error page shown when a network site's host is missing from the delegation allowlist.*
+The browser shows "The sign-in response could not be accepted." The user started a sign-in on a site in a multisite network, and the network's SSO settings do not allow sign-in responses to be forwarded to that site's address. The audit log records a `sign_in_response_refused` line with `error` set to `cross_site_host_refused`. Contact the site administrator, who adds the address to the delegation allowlist. Read more in [Allow sign-ins on network sites](multisite.md#allow-sign-ins-on-network-sites).
 
 ### An error or loop on the organization's sign-in page
 
