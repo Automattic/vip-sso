@@ -1628,10 +1628,10 @@ function action_sls_redirect( $auth ) {
 		wp_die( esc_html__( 'Logout requests must be signed.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
-	// A LogoutResponse ends the current session too (processSLO() runs the
-	// delete-session callback for a response, not only a request), so an
-	// unsigned one is a forgeable forced-logout (CSRF): any link to
-	// /sso/sls?SAMLResponse=<any Success response> would sign the victim out.
+	// processSLO() runs the delete-session callback for a LogoutResponse too,
+	// and that callback can end the session of the user who signed out
+	// (end_session_answered_by_response()), so an unsigned response would be
+	// a forgeable forced logout (CSRF) for that user.
 	// Require the detached signature here, exactly as the request branch does;
 	// php-saml then validates it against the IdP cert.
 	if ( isset( $_GET['SAMLResponse'] ) && empty( $_GET['Signature'] ) ) {
