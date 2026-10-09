@@ -37,6 +37,7 @@ use function WPVIP\SSO\Dashboard\supplies as snapshot_supplies;
 use function WPVIP\SSO\Identity\admin_level_accounts;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\binding_overview;
+use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
@@ -2376,7 +2377,11 @@ function check_replay_store() {
  * lists exactly who would be refused and names the command that fixes it. In
  * first-login mode they would bind to whoever signs in first, which warns.
  * With the setting off no binding is checked, which warns. A requested
- * transient NameID cannot be bound at all.
+ * transient NameID cannot be bound at all. With per-site SSO configs on a
+ * multisite, a bound administrator-level account whose binding records no
+ * identity provider (written before 0.8.0) cannot sign in until an operator
+ * binds it again, which warns; the IdP is read from the same cached meta, so
+ * it adds no query.
  *
  * Read only, and only from `wp vip-sso preflight` and the preflight ability,
  * never on a sign-in: one capped role query, then user meta in chunks of 500
@@ -2412,6 +2417,8 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 	$unbound  = [];
 	$pending  = 0;
 	$legacy   = 0;
+	$no_idp   = [];
+	$scoped   = idp_scoped();
 
 	foreach ( $overview as $id => $row ) {
 		if ( 'unbound' === $row['status'] ) {
@@ -2420,6 +2427,10 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 			++$pending;
 		} elseif ( 'legacy' === $row['status'] ) {
 			++$legacy;
+		}
+
+		if ( $scoped && in_array( $row['status'], [ 'bound', 'legacy' ], true ) && '' === $row['idp'] ) {
+			$no_idp[] = $id;
 		}
 	}
 
@@ -2432,6 +2443,21 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		'pending_count'     => $pending,
 		'legacy_count'      => $legacy,
 	];
+
+	// Per-site configs only, so a single-site or network-mode report is unchanged.
+	if ( $scoped ) {
+		$detail['idp_unrecorded_count'] = count( $no_idp );
+	}
+
+	if ( $no_idp ) {
+		$shown   = array_slice( $no_idp, 0, 10 );
+		$warns[] = sprintf(
+			'%d administrator-level account(s) were bound before 0.8.0 and record no identity provider. With per-site SSO configs they cannot sign in with SSO until an operator binds them again on the site whose identity provider they use: wp vip-sso bind <user> --replace --next-sign-in --url=<site>. IDs: %s%s.',
+			count( $no_idp ),
+			implode( ', ', $shown ),
+			count( $no_idp ) > count( $shown ) ? sprintf( ' and %d more', count( $no_idp ) - count( $shown ) ) : ''
+		);
+	}
 
 	if ( $unbound ) {
 		$shown = array_slice( $unbound, 0, 10 );

@@ -187,11 +187,29 @@ A refusal changes nothing: no role is applied, no binding is written, and no ses
 - **A reassigned mailbox passes with email address NameIDs**, as described in [Choose the NameID](#choose-the-nameid).
 - **An identity provider that maps a group to an administrator role creates that administrator.** Binding protects existing accounts. Who may be an administrator is the identity provider's decision, so protect the groups that map to administrator roles.
 - **A compromised identity provider** signs whatever it likes.
+- **With per-site identity providers, the identity provider is identified by its entity ID.** A site whose identity provider settings use another site's entity ID, with its own certificate, is treated as that identity provider. Restrict who can change a site's identity provider settings.
 - The stored value is an unsalted SHA-256 hash of the format and the value, so someone who can read the database can confirm a guess of a NameID. Treat database access accordingly.
 
 ### Multisite
 
-The binding is stored once for the whole network, with the account. VIP SSO checks it once, on the network site that completes the sign-in, so a sign-in started on a subsite and forwarded from the main site is checked on the subsite. With `VIP_SAML_NETWORK_MODE` set to `false` and a different identity provider for each site, an account that signs in through two identity providers with different NameIDs is refused on the second one. Use `bind --replace` when the account moves, or `off`. Run `wp vip-sso preflight` on each site: it lists Super Admins and the administrator-level accounts of the site it runs on.
+The binding is stored once for the whole network, with the account. VIP SSO checks it once, on the network site that completes the sign-in, so a sign-in started on a subsite and forwarded from the main site is checked on the subsite.
+
+With every binding, VIP SSO also records the identity provider it was made under: the entity ID of the identity provider configured on the site that verified the sign-in, or on the site where an operator ran `bind`, in the `_vip_saml_name_id_idp` user meta. It is never taken from the sign-in response itself.
+
+- **In network mode** (the default) and on a single site there is one identity provider, so the recorded entity ID is kept current and never compared. Sign-in and single logout behave as in VIP SSO 0.7.1.
+- **With `VIP_SAML_NETWORK_MODE` set to `false`**, each site trusts its own identity provider, and a NameID alone does not say whose user it is: with the default email address NameID, two identity providers send the same NameID for the same address. So an account bound under one site's identity provider cannot be signed in to through another site's identity provider. The sign-in is refused as `identity_mismatch` with `mismatch` `idp`, transient NameIDs included. A single logout request from another site's identity provider ends none of the account's sessions. A `--next-sign-in` approval can be used only by a sign-in through the identity provider of the site where the operator gave it.
+
+An account signs in through one identity provider. To move it to another, run `wp vip-sso bind <user> --replace --next-sign-in --url=<site>` with the site whose identity provider it should use, or `--name-id` with the new NameID. Two sites whose identity provider settings use the same entity ID count as one identity provider. Run `wp vip-sso preflight` on each site: it lists Super Admins and the administrator-level accounts of the site it runs on.
+
+#### Upgrading to 0.8.0 with per-site identity providers
+
+A binding written by VIP SSO 0.6.1 to 0.7.1 records no identity provider. With `VIP_SAML_NETWORK_MODE` set to `false`, at the account's next sign-in:
+
+- **An administrator-level account is refused** as `identity_mismatch` with `mismatch` `idp` and `detail` `idp_unrecorded`, because which identity provider bound it is not known. Rebind it on the site whose identity provider it uses: `wp vip-sso bind <user> --replace --next-sign-in --url=<site>`, then the person signs in, or `--name-id`. `wp vip-sso preflight` warns with the number of these accounts and their IDs. Rebind before upgrading where you can.
+- **Any other account** records the identity provider of the site it signs in through, and signs in. From then on only that identity provider can sign in to it.
+- A `--next-sign-in` approval given before 0.8.0 names no identity provider and is not used. Give it again with `--url`.
+
+In network mode the identity provider is recorded at the next sign-in, and nobody is refused.
 
 ## Refuse sign-in responses the site did not ask for
 
@@ -228,6 +246,8 @@ A new identity provider, a new SAML application, and a change of NameID format c
 5. Run `wp vip-sso preflight` and `wp vip-sso bindings`, and test an administrator sign-in.
 
 `unbind` and `bind --replace` remove the old logout index entry together with the old binding, so a sign-out started by the identity provider finds the account by its new NameID.
+
+In network mode the recorded identity provider follows the new entity ID at each account's next sign-in, so a new entity ID alone refuses nobody. With `VIP_SAML_NETWORK_MODE` set to `false`, a new entity ID on a site is a new identity provider: every account bound under the old one is refused there until it is rebound (steps 2 and 3, run with `--url` for that site) or unbound (step 4).
 
 ## Add the identity provider metadata
 

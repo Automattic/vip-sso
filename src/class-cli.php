@@ -243,6 +243,13 @@ class CLI {
 	 * An account that already has a binding needs --replace. Nothing prints the
 	 * NameID, email address or login of any account: the output names the user ID.
 	 *
+	 * The binding records the identity provider (its entityId) configured for
+	 * the site the command runs on: with --name-id now, with --next-sign-in at
+	 * that sign-in. With per-site SSO configs on a multisite
+	 * (VIP_SAML_NETWORK_MODE=false) run it with --url for the site whose
+	 * identity provider the person signs in through: a sign-in through another
+	 * site's identity provider is refused, and cannot use the approval.
+	 *
 	 * ## OPTIONS
 	 *
 	 * <user>
@@ -363,8 +370,15 @@ class CLI {
 			WP_CLI::warning( 'Identity binding is off (VIP_SAML_IDENTITY_BINDING): the binding is stored but not enforced until the setting is removed or changed.' );
 		}
 
+		// The IdP configured for this site, as a sign-in here would verify it.
+		$idp = Identity\verified_idp();
+
+		if ( '' === $idp && Identity\idp_scoped() ) {
+			WP_CLI::error( 'This site has no identity provider configured, so the binding cannot record which one it belongs to. Run the command with --url for the site whose identity provider the person signs in through.' );
+		}
+
 		if ( $next ) {
-			$expires = Identity\approve_next_sign_in( $id, $minutes );
+			$expires = Identity\approve_next_sign_in( $id, $minutes, $idp );
 
 			WP_CLI::success( sprintf(
 				'Approved the next sign-in for user %d until %s. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.',
@@ -375,14 +389,19 @@ class CLI {
 			return;
 		}
 
-		if ( ! Identity\write_binding( $id, $hash, 'operator', $replace ) ) {
+		if ( ! Identity\write_binding( $id, $hash, 'operator', $replace, $idp ) ) {
 			WP_CLI::error( sprintf( 'The binding for user %d could not be written. Check it with wp vip-sso bindings --status=all and run the command again.', $id ) );
 		}
 
 		// An explicit binding supersedes an approval left over from before it.
 		delete_user_meta( $id, Identity\APPROVAL_META );
+		delete_user_meta( $id, Identity\APPROVAL_IDP_META );
 
-		WP_CLI::success( sprintf( 'Bound user %d. The next sign-in must present this NameID and format exactly, byte for byte.', $id ) );
+		WP_CLI::success( sprintf(
+			'Bound user %d. The next sign-in must present this NameID and format exactly, byte for byte.%s',
+			$id,
+			'' === $idp ? '' : ' Identity provider: ' . $this->idp_label( $idp ) . '.'
+		) );
 	}
 
 	/**
@@ -462,7 +481,10 @@ class CLI {
 	 * could re-point a binding: review these), or pending (an unexpired
 	 * `bind --next-sign-in` approval). Prints the account ID, roles, status,
 	 * source and dates, never an email address, login or NameID, and always the
-	 * true count.
+	 * true count. The idp column is the entityId of the identity provider the
+	 * binding was made under, or - when none is recorded (a binding written
+	 * before 0.8.0: with per-site SSO configs an administrator-level account
+	 * with none cannot sign in until it is bound again).
 	 *
 	 * ## OPTIONS
 	 *
@@ -556,10 +578,11 @@ class CLI {
 				'source'        => '' === $row['source'] ? '-' : $row['source'],
 				'bound_at'      => $row['at'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['at'] ) : '-',
 				'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
+				'idp'           => '' === $row['idp'] ? '-' : Preflight\redact_userinfo( $row['idp'] ),
 			] );
 		}
 
-		WP_CLI\Utils\format_items( $format, $items, [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until' ] );
+		WP_CLI\Utils\format_items( $format, $items, [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp' ] );
 
 		if ( 'table' === $format ) {
 			WP_CLI::log( sprintf(
@@ -569,6 +592,18 @@ class CLI {
 				$accounts['total']
 			) );
 		}
+	}
+
+	/**
+	 * An IdP entityId as the commands print it: userinfo, query and fragment
+	 * redacted (Preflight\redact_userinfo(), as `wp vip-sso status` shows the
+	 * configured one) and made safe for the terminal.
+	 *
+	 * @param string $idp entityId.
+	 * @return string
+	 */
+	private function idp_label( $idp ) {
+		return Preflight\terminal_safe( Preflight\redact_userinfo( (string) $idp ) );
 	}
 
 	/**

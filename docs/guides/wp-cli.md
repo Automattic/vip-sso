@@ -301,6 +301,7 @@ wp vip-sso bind <user> [--name-id=<value>] [--format=<uri>] [--next-sign-in] [--
 | `--next-sign-in` | Approve the account's next matching sign-in: the NameID that arrives is bound, whatever it is. The approval ends when it is used, when the window passes, or on `unbind`. Anyone whose sign-in response matches this account can use the approval, so ask the person to sign in right away. |
 | `--window=<minutes>` | With `--next-sign-in`, how long the approval lasts. From 1 to 1,440 minutes. Default: `15`. |
 | `--replace` | Replace an existing binding. Without it, `bind` refuses to change an account that is already bound, so a mistaken command cannot move a good binding. `bind --next-sign-in --replace` re-binds an account at its next sign-in. |
+| `--url=<url>` | The WP-CLI global option. On a multisite network with `VIP_SAML_NETWORK_MODE` set to `false`, the site whose identity provider the person signs in through: the binding records that site's identity provider, and only a sign-in through it can use a `--next-sign-in` approval. |
 
 ### Examples
 
@@ -318,10 +319,11 @@ $ vip @example-app.production -- wp vip-sso bind 12 --name-id=7f3c9e2a-41d0 --fo
 $ vip @example-app.production -- wp vip-sso bind 12 --replace --next-sign-in
 ```
 
-A successful `--name-id` bind prints `Success: Bound user 12. The next sign-in must present this NameID and format exactly, byte for byte.` A successful `--next-sign-in` approval prints `Success: Approved the next sign-in for user 12 until 2026-10-08T14:30:00Z. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.`
+A successful `--name-id` bind prints `Success: Bound user 12. The next sign-in must present this NameID and format exactly, byte for byte. Identity provider: https://idp.example.com/realm.`, naming the entity ID of the identity provider configured on the site, with any user name, password, query, or fragment in it redacted. A successful `--next-sign-in` approval prints `Success: Approved the next sign-in for user 12 until 2026-10-08T14:30:00Z. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.`
 
 ### Notes
 
+- The binding records the identity provider configured on the site the command runs on (`--url`), in the `_vip_saml_name_id_idp` user meta. With `VIP_SAML_NETWORK_MODE` set to `false`, a sign-in or a single logout request through another site's identity provider does not reach the account, and the command refuses to run on a site with no identity provider configured. Read more in [Multisite](configure-identity-provider.md#multisite).
 - A VIP Support account and an unknown user are refused. `bind --name-id` also removes an approval left over from an earlier `--next-sign-in`, so a stale approval cannot rebind the account at its next sign-in.
 - Both forms write an [audit log](audit-log.md) line: `identity_bound` with `source` `operator`, or `identity_bind_approved`. At the sign-in that uses an approval, VIP SSO writes `identity_bound` with `source` `approved`.
 - While `VIP_SAML_IDENTITY_BINDING` is `off`, the command still stores the binding and prints a warning that it is not enforced. That lets an operator bind administrators before switching to `strict`.
@@ -330,7 +332,7 @@ A successful `--name-id` bind prints `Success: Bound user 12. The next sign-in m
 
 ## wp vip-sso unbind
 
-Remove the binding of one or more accounts, together with the account's logout index entry and any pending approval. At the next sign-in the account follows the rules for an unbound account: an administrator-level account is refused in `strict` mode until it is bound again, and any other account binds to the identity that signs in.
+Remove the binding of one or more accounts, together with the account's logout index entry, its recorded identity provider, and any pending approval. At the next sign-in the account follows the rules for an unbound account: an administrator-level account is refused in `strict` mode until it is bound again, and any other account binds to the identity that signs in.
 
 ### Usage
 
@@ -378,7 +380,7 @@ wp vip-sso bindings [--status=<status>] [--limit=<n>] [--format=<format>]
 | `--limit=<n>` | The most rows to list. From 1 to 1,000. Default: `100`. The `count` and `ids` formats ignore it. |
 | `--format=<format>` | `table` (default), `json`, `csv`, `ids`, or `count`. |
 
-The columns are `ID`, `roles`, `status`, `source`, `bound_at`, and `pending_until`. `roles` lists the account's roles on this site, with `super-admin` added on a multisite network. `status` is `unbound` (no binding and no approval), `bound`, `legacy`, or `pending` (no binding, and an unexpired approval). An account that is bound and also has an approval waiting to replace its binding keeps its `bound` or `legacy` status, and shows when the approval ends in `pending_until`, so `--status=pending` lists it too. `source` is `created` (the account was created by an SSO sign-in), `first_login`, `operator`, `approved`, or `legacy`. The table ends with a line that gives the number of matching accounts and the number of administrator-level accounts in all, and the command warns when it examined only the first 20,000. Like the preflight check, it lists accounts that hold an administrator-level role on this site, plus Super Admins on a multisite network. An account that is administrator-level only through a capability granted to that user directly is not listed.
+The columns are `ID`, `roles`, `status`, `source`, `bound_at`, `pending_until`, and `idp`. `roles` lists the account's roles on this site, with `super-admin` added on a multisite network. `status` is `unbound` (no binding and no approval), `bound`, `legacy`, or `pending` (no binding, and an unexpired approval). An account that is bound and also has an approval waiting to replace its binding keeps its `bound` or `legacy` status, and shows when the approval ends in `pending_until`, so `--status=pending` lists it too. `source` is `created` (the account was created by an SSO sign-in), `first_login`, `operator`, `approved`, or `legacy`. `idp` is the entity ID of the identity provider the binding was made under, with any user name, password, query, or fragment redacted, or `-` when none is recorded (a binding written before VIP SSO 0.8.0; with `VIP_SAML_NETWORK_MODE` set to `false`, an administrator-level account with none cannot sign in until it is bound again). The table ends with a line that gives the number of matching accounts and the number of administrator-level accounts in all, and the command warns when it examined only the first 20,000. Like the preflight check, it lists accounts that hold an administrator-level role on this site, plus Super Admins on a multisite network. An account that is administrator-level only through a capability granted to that user directly is not listed.
 
 ### Examples
 
