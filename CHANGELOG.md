@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **New opt-in setting `VIP_SAML_REJECT_UNSOLICITED` refuses sign-in responses the site did not ask for (PA-vip-sso-031, finding L-3 of the 0.6.0 independent review).** By default any valid sign-in response is accepted, so anyone with an account at the identity provider could take a response for their own account and have a web page post it from a victim's browser, signing the victim in as the attacker (login cross-site request forgery). With the setting on (`WPVIP_SSO_REJECT_UNSOLICITED` in the VIP Dashboard, `VIP_SSO_CONFIG` key `reject_unsolicited`), VIP SSO starts every sign-in itself, from the SSO button and from the forced SSO redirect, records a hash of the request `ID` on the main site for 10 minutes with the SHA-256 of a random nonce, and gives the browser the nonce in an `HttpOnly`, `Secure`, `SameSite=None` cookie (`vip_sso_sign_in`, limited to the site's `/sso/` path). A response is accepted only when its `InResponseTo` names such a request, the posting browser holds the matching nonce, and the request has not been answered; the answer is claimed with an atomic insert. A server-side record alone is not enough, because anyone signed out can start a sign-in and deliver its response. Every refusal answers HTTP 400 with "The sign-in response could not be accepted." before any account is looked up or role applied, and writes `sign_in_response_refused` with reason `unsolicited`, `unknown_request`, `replayed`, or `unbound_request` and a 12-character `request` hash. On a multisite network the check runs on the site that started the sign-in, after the main site forwards the response. Off by default: turning it on turns off sign-in started from the identity provider's portal, a browser that blocks the cookie cannot sign in, and a sign-in must finish within 10 minutes. With it off, nothing changes. php-saml's own `rejectUnsolicitedResponsesWithInResponseTo` stays off, because WP Simple SAML passes it no request ID and it would then refuse every sign-in the site starts; `wp vip-sso preflight` now warns when a settings filter turns it on, and reports the new setting as `reject_unsolicited_sign_in` in `crypto_posture`.
+
+### Tests
+
+New `tests/SignInBindingTest.php` (23 tests, real php-saml `Auth` objects) and two `crypto_posture` cases in `tests/PreflightTest.php`. New end-to-end spec `tests/e2e/specs/unsolicited-response.spec.js` against Keycloak: sign-in from the login link, from forced SSO, and from a subdomain sub-site through the main-site forward all work with the setting on; an identity provider-initiated response is refused with it on and accepted with it off; a response minted in one browser and posted from another is refused while the browser that started the sign-in can still use it. The forced and multisite e2e instances now mount the env-override fixture.
+
+### Docs
+
+`docs/guides/configure-identity-provider.md` gains "Refuse sign-in responses the site did not ask for" (what it protects, what it costs). `configuration-reference.md`, `audit-log.md` (a new "Unsolicited sign-in refusals" section), `force-sso.md`, `wp-cli.md`, and `docs/SECURITY-REVIEW.md` (L-3) are updated.
+
 ## 0.6.1 - 2026-10-08
 
 **Read before upgrading: this release changes two behaviors.**
