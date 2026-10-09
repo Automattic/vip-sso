@@ -539,6 +539,55 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $check['detail']['sources']['VIP_SAML_WANT_ASSERTIONS_SIGNED'] );
 	}
 
+	// --- config_sources: forced SSO and the unsolicited refusal (PA-vip-sso-034)
+
+	public function test_config_sources_lists_every_refused_one_way_setting(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		add_filter( 'vip_simple_saml_config_source', function ( $value, $name ) {
+			$off = [ 'VIP_SAML_FORCE' => 'false', 'VIP_SAML_REJECT_UNSOLICITED' => 0, 'VIP_SAML_WANT_ASSERTIONS_SIGNED' => 'off' ];
+
+			return $off[ $name ] ?? $value;
+		}, 10, 2 );
+
+		$report = run();
+		$check  = $this->check( $report, 'config_sources' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 'VIP_SAML_WANT_ASSERTIONS_SIGNED', 'VIP_SAML_FORCE', 'VIP_SAML_REJECT_UNSOLICITED' ], $check['detail']['refused_source'] );
+		$this->assertStringContainsString( 'VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED', $check['message'] );
+		$this->assertStringContainsString( 'vip_simple_saml_config_source', $check['message'] );
+		$this->assertStringNotContainsString( '"off"', json_encode( $check ), 'names only, never values' );
+
+		// The refused value does not lift forcing, and force_sso does not
+		// credit the source with it.
+		$force = $this->check( $report, 'force_sso' );
+		$this->assertTrue( $force['detail']['forced'] );
+		$this->assertSame( 'settings screen', $force['detail']['source'] );
+	}
+
+	public function test_config_sources_does_not_list_a_sourced_true_force_or_reject(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => in_array( $name, [ 'VIP_SAML_FORCE', 'VIP_SAML_REJECT_UNSOLICITED' ], true ) ? 'true' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertArrayNotHasKey( 'refused_source', $check['detail'] );
+	}
+
+	public function test_config_sources_does_not_list_a_pinned_force(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_FORCE=false' );
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_FORCE' === $name ? 'false' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertArrayNotHasKey( 'refused_source', $check['detail'], 'a pinned value is never asked of the source' );
+	}
+
 	// --- config_sources and the VIP Dashboard snapshot (PA-vip-sso-029) -
 
 	/** A stored snapshot that supplies the IdP and forced SSO, with the filter that makes it effective. */

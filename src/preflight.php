@@ -59,6 +59,7 @@ use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
+use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\VERSION;
 
 /** Days before a certificate's expiry at which it starts to warn. */
@@ -776,7 +777,9 @@ function missing_idp_settings() {
  * VIP_SAML_* server environment variables on a VIP environment, a stored
  * VIP Dashboard snapshot that still supplies settings while the sync is off,
  * and a `vip_simple_saml_config_source` value that env() refuses because it
- * would turn off signed assertions (warn; detail.refused_source).
+ * would turn off one of \WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS: signed
+ * assertions, forced SSO, or the unsolicited-response refusal (warn;
+ * detail.refused_source).
  *
  * @return array
  */
@@ -828,13 +831,13 @@ function check_config_sources() {
 		);
 	}
 
-	// A config source can keep signed assertions on, never turn them off:
-	// env() ignores the value, and site code still tried.
-	$refused = source_refused( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) ? [ 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ] : [];
+	// A config source can turn the one-way settings on, never off: env()
+	// ignores the value, and site code still tried.
+	$refused = array_values( array_filter( ONE_WAY_SOURCE_SETTINGS, 'WPVIP\\SSO\\source_refused' ) );
 
 	if ( $refused ) {
 		$warns[] = sprintf(
-			'A vip_simple_saml_config_source filter tried to turn off %s; the value is ignored and signed assertions stay required. Only a constant, VIP_SSO_CONFIG, or an environment variable can turn it off. Remove the filter, or set the value there if turning it off is intended.',
+			'A vip_simple_saml_config_source filter tried to turn off %s; the value is ignored, so the setting stays as the settings screen or the default leaves it (signed assertions stay required, forced SSO set on the settings screen stays forced). Only a constant, VIP_SSO_CONFIG, or an environment variable can turn it off. Remove the filter, or set the value there if turning it off is intended.',
 			implode( ', ', $refused )
 		);
 	}
@@ -1888,7 +1891,8 @@ function force_source() {
 		return $source;
 	}
 
-	if ( null !== apply_filters( 'vip_simple_saml_config_source', null, 'VIP_SAML_FORCE' ) ) {
+	// A refused value (one that would lift forcing) supplies nothing.
+	if ( null !== apply_filters( 'vip_simple_saml_config_source', null, 'VIP_SAML_FORCE' ) && ! source_refused( 'VIP_SAML_FORCE' ) ) {
 		return 'VIP Dashboard';
 	}
 
