@@ -48,10 +48,12 @@
  * cookies on this exact host, or an attacker who can read the victim's
  * traffic.
  *
- * WHY THE RECORD IS READ STRAIGHT FROM THE ROW. A nonce can be made up, so
+ * WHY A RECORD MISS IS NEVER CACHED. A nonce can be made up, so
  * a lookup can still miss, and core's get_option() caches every miss in the
  * site's single `notoptions` entry; anonymous POSTs would grow it without
- * bound. peek_sign_in_row() reads the row with core's cache bypass instead.
+ * bound. peek_sign_in_row() asks the persistent object cache first (which
+ * add_option() fills, and which a lagging read replica cannot hide) and on
+ * a miss reads the row with core's cache bypass instead.
  *
  * Multisite: the network's single ACS is on the main site, and upstream
  * forwards a Response for another site to that site's own /sso/verify. The
@@ -290,10 +292,20 @@ function put_sign_in_row( $name, $value ) {
  * without caching a miss. Core's get_option() records every name it finds
  * no row for in the site's single `notoptions` cache entry; the name here
  * comes from a cookie anyone can make up, so a miss must not be cached
- * (PA-vip-sso-033, red-team V-05). While wp_installing() is true,
- * get_option() reads the row straight from the options table and touches
- * no cache; the flag is restored at once. The plugin issues no queries of
- * its own (StaticGuardsTest R13), so this is core's documented path.
+ * (PA-vip-sso-033, red-team V-05).
+ *
+ * The persistent object cache is asked first. add_option() and
+ * update_option() put a non-autoloaded value in the `options` group, so a
+ * record written at sign-in start is there on a persistent cache. That
+ * matters on a database with read replicas (VIP's read/write split): a
+ * direct SELECT in a request that has not written goes to a replica, which
+ * can lag the start's write, and the sign-in would be refused. A cache
+ * lookup never writes `notoptions`, and only a string is trusted.
+ *
+ * On a miss, get_option() runs while wp_installing() is true, which reads
+ * the row straight from the options table and touches no cache; the flag
+ * is restored at once. The plugin issues no queries of its own
+ * (StaticGuardsTest R13), so this is core's documented path.
  *
  * @param string $name Option name.
  * @return string|null The stored value, null when there is no such row.
@@ -305,12 +317,19 @@ function peek_sign_in_row( $name ) {
 		switch_to_blog( get_main_site_id() );
 	}
 
-	$installing = wp_installing( true );
+	$installing = null;
 
 	try {
-		$value = get_option( $name, null );
+		$value = wp_cache_get( $name, 'options' );
+
+		if ( ! is_string( $value ) ) {
+			$installing = wp_installing( true );
+			$value      = get_option( $name, null );
+		}
 	} finally {
-		wp_installing( $installing );
+		if ( null !== $installing ) {
+			wp_installing( $installing );
+		}
 
 		if ( $switch ) {
 			restore_current_blog();

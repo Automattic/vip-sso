@@ -299,10 +299,24 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 
 	// --- AC4: the rule is written down --------------------------------------
 
+	/**
+	 * The env() docblock itself (not another docblock in the file) states the
+	 * one-way rule and names every setting in ONE_WAY_SOURCE_SETTINGS
+	 * (PA-vip-sso-034 widened it from one name to three; release 0.6.2 item 4).
+	 */
 	public function test_ac4_env_docblock_states_the_rule(): void {
 		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/namespace.php' );
 
-		$this->assertMatchesRegularExpression( '/VIP_SAML_WANT_ASSERTIONS_SIGNED[^.]{0,200}(keep|keeps)[^.]{0,80}on[^.]{0,200}never[^.]{0,40}(turn|turns)[^.]{0,20}off/is', $src );
+		$this->assertSame( 1, preg_match( '#/\*\*((?:(?!\*/).)*)\*/\s*function env\(#s', $src, $m ), 'env() has a docblock' );
+		$doc = $m[1];
+
+		$this->assertStringContainsString( 'ONE_WAY_SOURCE_SETTINGS', $doc );
+		foreach ( \WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS as $name ) {
+			$this->assertStringContainsString( $name, $doc, $name . ' is named in the env() docblock' );
+		}
+		$this->assertMatchesRegularExpression( '/(keep|keeps)[^.]{0,80}on[^.]{0,200}never[^.]{0,40}(turn|turns)[^.]{0,20}off/is', $doc );
+		$this->assertStringContainsString( 'config_value_refused', $doc );
+		$this->assertDoesNotMatchRegularExpression( '/For VIP_SAML_WANT_ASSERTIONS_SIGNED a source/', $doc, 'the one-name wording is gone' );
 	}
 
 	public function test_ac4_configuration_reference_states_the_rule(): void {

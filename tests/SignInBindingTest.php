@@ -42,6 +42,8 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_is_multisite']    = false;
 		$GLOBALS['__wp_notoptions']      = [];
 		$GLOBALS['__wp_option_names_read'] = [];
+		$GLOBALS['__wp_object_cache']    = [];
+		$GLOBALS['__wp_cache_gets']      = [];
 		$GLOBALS['__saml_instance']      = self::auth();
 		$_COOKIE                         = [];
 		$_POST                           = [];
@@ -63,6 +65,8 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_is_multisite']    = false;
 		$GLOBALS['__wp_notoptions']      = [];
 		$GLOBALS['__wp_option_names_read'] = [];
+		$GLOBALS['__wp_object_cache']    = [];
+		$GLOBALS['__wp_cache_gets']      = [];
 		$GLOBALS['__saml_instance']      = false;
 		$_COOKIE                         = [];
 		$_POST                           = [];
@@ -646,11 +650,13 @@ class SignInBindingTest extends TestCase {
 		foreach ( [ null, '', 'not-a-nonce', str_repeat( 'a', 63 ), str_repeat( 'A', 64 ), str_repeat( 'a', 64 ) . "\n" ] as $cookie ) {
 			$label  = var_export( $cookie, true );
 			$result = null;
+			$GLOBALS['__wp_cache_gets'] = [];
 			$reads  = self::record_reads( function () use ( &$result, $cookie ) {
 				$result = $this->deliver( self::response( '_attacker-chosen-' . bin2hex( random_bytes( 4 ) ) ), $cookie );
 			} );
 
 			$this->assertSame( [], $reads, $label . ': no record lookup' );
+			$this->assertSame( [], self::record_cache_gets(), $label . ': no object cache lookup either' );
 			$this->assertSame( 400, $result['status'], $label );
 			$this->assertSame( 'unbound_request', $result['events'][0]['reason'] ?? null, $label );
 		}
@@ -721,6 +727,114 @@ class SignInBindingTest extends TestCase {
 			$this->assert_refused( $this->deliver( self::response( $old ), $first['nonce'] ), 'unbound_request', 'superseded', $old );
 		}
 		$this->assertNull( $this->deliver( self::response( end( $ids ) ), $first['nonce'] )['status'] );
+	}
+
+	// --- verify 0.6.2 r1 F-2: object cache first (red on b698578) -----------
+
+	/** The sign-in request record reads among $reads (not the answered-row check). */
+	private static function request_record_reads( array $reads ): array {
+		return array_values( array_filter( $reads, static fn( $name ) => false !== strpos( $name, 'vip_sso_authn_req_' ) ) );
+	}
+
+	/** Object cache lookups of sign-in record names, as [ blog, group, key ]. */
+	private static function record_cache_gets(): array {
+		return array_values( array_filter( $GLOBALS['__wp_cache_gets'], static fn( $get ) => false !== strpos( (string) $get[2], 'vip_sso_authn_' ) ) );
+	}
+
+	/**
+	 * On VIP's read/write split a direct SELECT in a request that has not
+	 * written goes to a replica, which can lag the sign-in start's write.
+	 * add_option() and update_option() put the record in the persistent
+	 * object cache (`options` group, the main site), so a cache hit answers
+	 * without a database read: here the row is not visible at all (a lagging
+	 * replica) and the sign-in still completes. A hit adds nothing to
+	 * `notoptions`, wp_installing() is untouched, and the site is restored.
+	 */
+	public function test_a_record_in_the_object_cache_is_read_without_a_database_read(): void {
+		foreach ( [ false, true ] as $multisite ) {
+			$GLOBALS['__wp_is_multisite'] = $multisite;
+			$GLOBALS['__wp_current_blog'] = $multisite ? 2 : 1;
+			$GLOBALS['__wp_option_rows']  = [];
+			$GLOBALS['__wp_object_cache'] = [];
+			$_COOKIE                      = [];
+			$started                      = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+			$name                         = '_transient_vip_sso_authn_req_' . hash( 'sha256', $started['nonce'] );
+
+			$this->assertArrayHasKey( $name, self::rows( 1 ), 'the record is on the main site' );
+			$GLOBALS['__wp_object_cache'][1]['options'][ $name ] = self::rows( 1 )[ $name ]['value'];
+			unset( $GLOBALS['__wp_option_rows'][1][ $name ] );
+
+			$GLOBALS['__wp_notoptions']  = [];
+			$GLOBALS['__wp_cache_gets']  = [];
+			$result                      = null;
+			$reads                       = self::record_reads( function () use ( &$result, $started ) {
+				$result = $this->deliver( self::response( $started['id'] ), $started['nonce'] );
+			} );
+
+			$this->assertNull( $result['status'], 'accepted from the cache' );
+			$this->assertSame( [], $result['events'] );
+			$this->assertSame( [], self::request_record_reads( $reads ), 'no database read of the record' );
+			$this->assertSame( [ [ 1, 'options', $name ] ], self::record_cache_gets(), 'one cache lookup, on the main site' );
+			$this->assertSame( [], array_filter( $GLOBALS['__wp_notoptions'] ), 'nothing in notoptions' );
+			$this->assertFalse( wp_installing(), 'never set' );
+			$this->assertSame( $multisite ? 2 : 1, get_current_blog_id(), 'switched back' );
+		}
+	}
+
+	/**
+	 * A cache miss (no persistent cache, an evicted entry, or a made-up
+	 * nonce) falls back to the direct row read under wp_installing(), after
+	 * the cache was asked on the main site. Neither path adds anything to
+	 * `notoptions`. A cached value that is not a string is not trusted and
+	 * the row decides.
+	 */
+	public function test_a_record_cache_miss_falls_back_to_the_row(): void {
+		foreach ( [ false, true ] as $multisite ) {
+			$GLOBALS['__wp_is_multisite'] = $multisite;
+			$GLOBALS['__wp_current_blog'] = $multisite ? 2 : 1;
+
+			foreach ( [ 'empty cache' => null, 'non-string entry' => [ 'x' ] ] as $label => $entry ) {
+				$GLOBALS['__wp_option_rows']  = [];
+				$GLOBALS['__wp_object_cache'] = [];
+				$_COOKIE                      = [];
+				$started                      = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+				$name                         = '_transient_vip_sso_authn_req_' . hash( 'sha256', $started['nonce'] );
+
+				if ( null !== $entry ) {
+					$GLOBALS['__wp_object_cache'][1]['options'][ $name ] = $entry;
+				}
+
+				$GLOBALS['__wp_notoptions'] = [];
+				$GLOBALS['__wp_cache_gets'] = [];
+				$result                     = null;
+				$reads                      = self::record_reads( function () use ( &$result, $started ) {
+					$result = $this->deliver( self::response( $started['id'] ), $started['nonce'] );
+				} );
+
+				$this->assertNull( $result['status'], $label . ': accepted from the row' );
+				$this->assertSame( [ $name ], self::request_record_reads( $reads ), $label . ': one direct read' );
+				$this->assertSame( [ [ 1, 'options', $name ] ], self::record_cache_gets(), $label . ': the cache was asked first, on the main site' );
+				$this->assertSame( [], array_filter( $GLOBALS['__wp_notoptions'] ), $label . ': nothing in notoptions' );
+				$this->assertFalse( wp_installing(), $label . ': restored' );
+				$this->assertSame( $multisite ? 2 : 1, get_current_blog_id(), $label . ': switched back' );
+			}
+
+			// A made-up nonce: a miss in the cache and in the table.
+			$GLOBALS['__wp_notoptions'] = [];
+			$GLOBALS['__wp_cache_gets'] = [];
+			$cookie                     = bin2hex( random_bytes( 32 ) );
+			$name                       = '_transient_vip_sso_authn_req_' . hash( 'sha256', $cookie );
+			$result                     = null;
+			$reads                      = self::record_reads( function () use ( &$result, $cookie ) {
+				$result = $this->deliver( self::response( '_made-up' ), $cookie );
+			} );
+
+			$this->assertSame( 'unknown_request', $result['events'][0]['reason'] ?? null );
+			$this->assertSame( [ $name ], self::request_record_reads( $reads ), 'made up: one direct read' );
+			$this->assertSame( [ [ 1, 'options', $name ] ], self::record_cache_gets(), 'made up: one cache lookup' );
+			$this->assertSame( [], $GLOBALS['__wp_notoptions'], 'made up: the miss is not cached on any site' );
+			$this->assertFalse( wp_installing(), 'made up: restored' );
+		}
 	}
 
 	/** Docs: the residual is stated, the two-tab trade-off recorded, the unqualified claim gone. */

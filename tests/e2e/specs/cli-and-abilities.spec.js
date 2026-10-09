@@ -243,9 +243,15 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * Config\sp_home_url() in sp_endpoints; 4 from upstream get_config(),
 	 * get_config_from_db() and filter_forced_sso()). Identical at 2, 10 and
 	 * 40 sites and with 1,001 users.
+	 *
+	 * PA-vip-sso-032 (0.6.2) adds one query: with Dashboard sync off, the
+	 * dashboard_sync check reads the stored member role index
+	 * (vip_simple_saml_dashboard_roles), an uncached sitemeta miss on the
+	 * main site. One read per preflight run, never per sign-in, and constant
+	 * as sites and users grow: 27 + 1 = 28.
 	 */
 	const MULTISITE_MAIN_SWITCH_EVENTS = 20;
-	const MULTISITE_MAIN_QUERIES = 27;
+	const MULTISITE_MAIN_QUERIES = 28;
 
 	// Counts, for the command alone: queries, switch_blog events, and events
 	// that land on a site other than the main site or the site the command
