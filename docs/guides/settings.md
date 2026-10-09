@@ -58,6 +58,8 @@ The base address of the service provider (SP). The site's SP entity ID is this a
 
 Leave this field empty unless the identity provider must address the site by a different domain. A change here must also be made in the identity provider's SAML application, or every sign-in fails. The `VIP_SAML_SP_ENTITY_ID` constant overrides the entity ID only.
 
+On a multisite in per-site mode, a site administrator can change this field in 0.8.0, unlike the other identity provider settings. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode).
+
 ### SSO IdP Metadata
 
 The identity provider's metadata XML, pasted from the identity provider administrator. The metadata supplies the identity provider's entity ID, sign-in URL, signing certificates, and single logout URL.
