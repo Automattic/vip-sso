@@ -60,8 +60,15 @@ class IdpTrustTest extends TestCase {
 		'role_map',
 	];
 
-	/** Upstream settings that are not part of the trust relationship. */
-	private const UPSTREAM_NOT_TRUST = [ 'sso_enabled', 'sso_role_management', 'sso_whitelisted_hosts', 'sso_debug' ];
+	/**
+	 * Upstream settings the gate deliberately does not guard. `sso_sp_base`
+	 * (SSO Base URL) does set the SP entity ID and ACS URL, but it is left
+	 * out in 0.8.0: upstream renders it with home_url('/') when the option
+	 * was never stored, so a gate on it refused unchanged saves and stored ''
+	 * (verify 0.8.0 r3 V-01). Follow-up: guard it against upstream's default
+	 * (vault followups.md, "sso_sp_base per-site gate").
+	 */
+	private const UPSTREAM_NOT_TRUST = [ 'sso_enabled', 'sso_role_management', 'sso_whitelisted_hosts', 'sso_debug', 'sso_sp_base' ];
 
 	/** @var string */
 	private $log_file = '';
@@ -239,18 +246,18 @@ class IdpTrustTest extends TestCase {
 	public function test_the_upstream_trust_options_are_pinned_against_upstream_settings(): void {
 		$this->assertTrue( function_exists( 'WPVIP\\SSO\\IdpTrust\\trust_options' ), 'src/idp-trust.php defines trust_options()' );
 
-		$this->assertSame( [ self::META, self::SP_BASE ], \WPVIP\SSO\IdpTrust\trust_options() );
+		$this->assertSame( [ self::META ], \WPVIP\SSO\IdpTrust\trust_options() );
 
 		// Every setting upstream registers is either guarded or known not to
 		// be trust, so an upstream bump that adds one fails here.
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/vendor/humanmade/wp-simple-saml/inc/admin/namespace.php' );
 		preg_match_all( "/register_setting\\(\\s*\\\$settings_section,\\s*'([a-z_]+)'/", $source, $m );
 		$this->assertContains( self::SP_BASE, $m[1], 'upstream registers sso_sp_base' );
-		$this->assertEqualsCanonicalizing( array_merge( [ self::META, self::SP_BASE ], self::UPSTREAM_NOT_TRUST ), $m[1] );
+		$this->assertEqualsCanonicalizing( array_merge( [ self::META ], self::UPSTREAM_NOT_TRUST ), $m[1] );
 	}
 
 	public function test_the_gate_runs_before_check_idp_metadata_and_the_settings_sanitizer(): void {
-		foreach ( [ 'pre_update_option_' . self::SP_BASE, 'sanitize_option_' . self::SP_BASE, 'pre_update_option_' . self::META, 'sanitize_option_' . self::META, 'pre_update_option_' . self::SETTINGS, 'sanitize_option_' . self::SETTINGS ] as $hook ) {
+		foreach ( [ 'pre_update_option_' . self::META, 'sanitize_option_' . self::META, 'pre_update_option_' . self::SETTINGS, 'sanitize_option_' . self::SETTINGS ] as $hook ) {
 			$priorities = array_keys( array_filter( $GLOBALS['__wp_filters'][ $hook ] ?? [], static function ( $group ) {
 				foreach ( $group as $callback ) {
 					if ( is_string( $callback ) && 0 === strpos( $callback, 'WPVIP\\SSO\\IdpTrust\\' ) ) {
@@ -281,48 +288,78 @@ class IdpTrustTest extends TestCase {
 		);
 	}
 
-	public function test_a_sub_site_admin_cannot_change_the_sso_base_url(): void {
-		$this->store( self::SP_BASE, 'https://sub.example.test/' );
+	public function test_the_gate_does_not_hook_the_sso_base_url(): void {
+		$this->assertNotEmpty( $GLOBALS['__wp_filters'][ 'pre_update_option_' . self::META ] ?? [], 'the gate is bootstrapped' );
 
-		$this->save_option( self::SP_BASE, 'https://main.example.test/' );
+		$gate = [];
+		foreach ( [ 'pre_update_option_' . self::SP_BASE, 'sanitize_option_' . self::SP_BASE ] as $hook ) {
+			foreach ( $GLOBALS['__wp_filters'][ $hook ] ?? [] as $group ) {
+				foreach ( $group as $callback ) {
+					if ( is_string( $callback ) && 0 === strpos( $callback, 'WPVIP\\SSO\\IdpTrust\\' ) ) {
+						$gate[] = "$hook: $callback";
+					}
+				}
+			}
+		}
 
-		$this->assertSame( 'https://sub.example.test/', $this->stored( self::SP_BASE ), 'the stored base URL is unchanged' );
-		$this->assertSame( [ self::MESSAGE ], array_column( $GLOBALS['__settings_errors'], 'message' ) );
-		$this->assertSame(
-			[ [ 'event' => 'idp_trust_change_refused', 'site_id' => self::SITE, 'user_id' => self::SUB_ADMIN, 'option' => self::SP_BASE, 'fields' => self::SP_BASE ] ],
-			$this->audit()
-		);
+		$this->assertSame( [], $gate, 'the SSO Base URL is not gated in 0.8.0 (verify r3 V-01)' );
 	}
 
-	public function test_a_sub_site_admin_cannot_set_the_sso_base_url_on_the_first_save(): void {
-		$this->save_option( self::SP_BASE, 'https://main.example.test/' );
+	/**
+	 * Verify 0.8.0 r3 V-01: the option was never stored, upstream renders
+	 * home_url('/') in the field, and a save of Settings > General that only
+	 * changes the site title posts that default back. It is stored as
+	 * submitted, never '', with no refusal and no audit line.
+	 */
+	public function test_a_never_stored_sso_base_url_saves_as_submitted_for_a_sub_site_admin(): void {
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'the option starts absent' );
 
-		$this->assertSame( '', (string) $this->stored( self::SP_BASE ) );
-		$this->assertSame( [ 'idp_trust_change_refused' ], array_column( $this->audit(), 'event' ) );
+		$this->save_option( self::SP_BASE, 'https://sub.example.test/' );
+
+		$this->assertSame( 'https://sub.example.test/', $this->stored( self::SP_BASE ) );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit() );
 	}
 
-	public function test_a_network_admin_changes_the_sso_base_url_and_it_is_audited_once(): void {
-		$this->as_network_admin();
+	public function test_a_never_stored_sso_base_url_saves_as_submitted_on_a_direct_add_option(): void {
+		$this->add_option_like( self::SP_BASE, 'https://sub.example.test/' );
+
+		$this->assertSame( 'https://sub.example.test/', $this->stored( self::SP_BASE ) );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_sub_site_admin_changes_the_sso_base_url(): void {
 		$this->store( self::SP_BASE, 'https://sub.example.test/' );
 
 		$this->save_option( self::SP_BASE, 'https://sso.example.test/' );
 
 		$this->assertSame( 'https://sso.example.test/', $this->stored( self::SP_BASE ) );
 		$this->assertSame( [], $GLOBALS['__settings_errors'] );
-		$this->assertSame(
-			[ [ 'event' => 'idp_trust_changed', 'site_id' => self::SITE, 'user_id' => self::NET_ADMIN, 'option' => self::SP_BASE, 'fields' => self::SP_BASE ] ],
-			$this->audit()
-		);
+		$this->assertSame( [], $this->audit() );
 	}
 
-	public function test_resubmitting_the_sso_base_url_with_only_white_space_added_is_no_change(): void {
-		$this->store( self::SP_BASE, 'https://sub.example.test/' );
+	public function test_a_network_admin_saves_a_never_stored_sso_base_url_with_no_audit_line(): void {
+		$this->as_network_admin();
 
-		$this->assertFalse( $this->save_option( self::SP_BASE, "  https://sub.example.test/ \r\n" ), 'nothing written' );
+		$this->save_option( self::SP_BASE, 'https://sub.example.test/' );
 
 		$this->assertSame( 'https://sub.example.test/', $this->stored( self::SP_BASE ) );
 		$this->assertSame( [], $GLOBALS['__settings_errors'] );
-		$this->assertSame( [], $this->audit() );
+		$this->assertSame( [], $this->audit(), 'no spurious idp_trust_changed for an unchanged save' );
+	}
+
+	public function test_the_sso_base_url_saves_while_the_metadata_in_the_same_save_is_refused(): void {
+		$this->store( self::META, 'meta-a' );
+
+		$this->save_option( self::META, 'meta-b' );
+		$this->save_option( self::SP_BASE, 'https://sub.example.test/' );
+
+		$this->assertSame( 'meta-a', $this->stored( self::META ) );
+		$this->assertSame( 'https://sub.example.test/', $this->stored( self::SP_BASE ) );
+		$this->assertSame( [ [ self::META, self::META ] ], array_map( static function ( $l ) {
+			return [ $l['option'], $l['fields'] ];
+		}, $this->audit() ), 'only the metadata is refused' );
 	}
 
 	public function test_a_sub_site_admin_cannot_clear_the_metadata(): void {
@@ -570,8 +607,8 @@ class IdpTrustTest extends TestCase {
 		$this->assertStringContainsString( '<input type="url" name="vip_simple_saml_settings[idp_slo_url]" value="https://idp" aria-describedby="help-1 note-2" readonly />', $html );
 		$this->assertStringContainsString( '<input type="text" name="vip_simple_saml_settings[role_attribute]" value="groups">', $html, 'a non-trust control is untouched' );
 
-		$base = \WPVIP\SSO\IdpTrust\read_only_markup( '<input type="text" name="sso_sp_base" id="sso_sp_base" value="https://sub.example.test/">', 'note-4' );
-		$this->assertStringContainsString( '<input type="text" name="sso_sp_base" id="sso_sp_base" value="https://sub.example.test/" aria-describedby="note-4" readonly>', $base, 'the SSO Base URL is a trust control' );
+		$base = '<input type="text" name="sso_sp_base" id="sso_sp_base" value="https://sub.example.test/">';
+		$this->assertSame( $base, \WPVIP\SSO\IdpTrust\read_only_markup( $base, 'note-4' ), 'the SSO Base URL stays editable in 0.8.0 (verify r3 V-01)' );
 
 		$attrs = \WPVIP\SSO\IdpTrust\read_only_markup(
 			'<input type="text" name="vip_simple_saml_settings[attr_email]" value="email"><input type="text" name="vip_simple_saml_settings[attr_first_name]" value="givenName">',
