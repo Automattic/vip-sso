@@ -692,12 +692,23 @@ class ConfigTest extends TestCase {
 	 * @dataProvider non_string_values
 	 */
 	public function test_non_string_override_values( $value, bool $expected ): void {
+		$this->assertSame( $expected, false !== \WPVIP\SSO\Config\parse_want_assertions_signed( $value ) );
+	}
+
+	/**
+	 * The same values from a registered config source: a source can keep
+	 * signing on, never turn it off (PA-vip-sso-030), so every one of them
+	 * builds with signing on.
+	 *
+	 * @dataProvider non_string_values
+	 */
+	public function test_non_string_config_source_values_never_turn_signing_off( $value, bool $expected ): void {
 		$this->configure_idp_env();
 		add_filter( 'vip_simple_saml_config_source', function ( $sourced, $name ) use ( $value ) {
 			return 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? $value : $sourced;
 		}, 10, 2 );
 
-		$this->assertSame( $expected, finalize( [] )['security']['wantAssertionsSigned'] );
+		$this->assertTrue( finalize( [] )['security']['wantAssertionsSigned'] );
 	}
 
 	public static function non_string_values(): array {
@@ -1488,7 +1499,7 @@ class ConfigTest extends TestCase {
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_a_downgrade_from_the_config_source_filter_is_logged_as_that_filter(): void {
+	public function test_a_downgrade_from_the_config_source_filter_is_refused_and_logged_as_that_filter(): void {
 		$this->chain( null );
 		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'false' : $value, 10 );
 
@@ -1497,8 +1508,9 @@ class ConfigTest extends TestCase {
 			$config = apply_filters( 'wpsimplesaml_config', [] );
 		} );
 
-		$this->assertFalse( $config['security']['wantAssertionsSigned'], 'behavior unchanged' );
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_config_source"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		// PA-vip-sso-030: a source can keep the requirement on, never turn it off.
+		$this->assertTrue( $config['security']['wantAssertionsSigned'], 'the sourced downgrade is refused' );
+		$this->assertSame( [ 'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED","source":"vip_simple_saml_config_source"}' ], array_map( [ self::class, 'payload' ], $lines ) );
 	}
 
 	/**

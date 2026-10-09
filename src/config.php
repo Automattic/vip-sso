@@ -32,6 +32,7 @@ use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
+use function WPVIP\SSO\source_refused;
 
 /**
  * Filter callback for `wpsimplesaml_idp_metadata_xml_path` (priority 10).
@@ -714,10 +715,23 @@ function harden( array $config ) {
  * VIP_SSO_CONFIG and Dashboard variables. When an explicit false does turn
  * it off, harden() reports `assertion_signing_disabled` once per request.
  *
+ * Only a constant, VIP_SSO_CONFIG, or an environment variable can turn it
+ * off. A `vip_simple_saml_config_source` value that reads as false is ignored
+ * by env() (\WPVIP\SSO\refuses_source_value()), the requirement stays on,
+ * and `config_value_refused` is written once per request with the setting
+ * name and the source label, never the value.
+ *
  * @return bool
  */
 function want_assertions_signed() {
-	$name   = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
+	$name = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
+
+	// A config source can keep the requirement on, never turn it off: env()
+	// ignored its false value, so the default (on) applies. Leave a trace.
+	if ( source_refused( $name ) ) {
+		log_once( 'config_value_refused', $name, [ 'source' => 'vip_simple_saml_config_source' ] );
+	}
+
 	$parsed = parse_want_assertions_signed( env( $name ) );
 
 	if ( null === $parsed ) {
@@ -782,6 +796,8 @@ function parse_want_assertions_signed( $value ) {
  * each site, event, and setting: `config_value_ignored` when a configured
  * value was not understood and the secure default applies,
  * `assertion_signing_disabled` when an override turned the requirement off,
+ * `config_value_refused` when env() ignored a config-source value that would
+ * have turned it off,
  * `strict_mode_disabled` when the final config has strict mode off, and
  * `config_supplied_after_finalize` when a late filter supplied a config
  * finalize() declined to build.
@@ -791,8 +807,10 @@ function parse_want_assertions_signed( $value ) {
  *
  * @param string $event Audit event name.
  * @param string $name  Setting name. Never pass the value: it may be a secret.
+ * @param array  $extra Further fixed labels for the line, such as `source`.
+ *                      Never a configured value.
  */
-function log_once( $event, $name ) {
+function log_once( $event, $name, array $extra = [] ) {
 	static $logged = [];
 
 	// Per site: one process can build the config for several sites (a
@@ -806,7 +824,7 @@ function log_once( $event, $name ) {
 
 	$logged[ $site ][ $event ][ $name ] = true;
 
-	$data = [ 'name' => $name ];
+	$data = array_merge( [ 'name' => $name ], $extra );
 
 	// Single-site lines keep their shape: there is only one site to name.
 	if ( is_multisite() ) {

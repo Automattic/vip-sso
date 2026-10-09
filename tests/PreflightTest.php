@@ -501,6 +501,44 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'VIP_SSO_CONFIG is defined but is not an array; every setting in it is ignored.', $check['message'] );
 	}
 
+	// --- config_sources: a refused config-source downgrade (PA-vip-sso-030)
+
+	public function test_config_sources_warns_when_a_config_source_tries_to_turn_off_signed_assertions(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'off' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $check['message'] );
+		$this->assertStringContainsString( 'vip_simple_saml_config_source', $check['message'] );
+		$this->assertSame( [ 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ], $check['detail']['refused_source'] );
+		$this->assertStringNotContainsString( '"off"', json_encode( $check ), 'names only, never values' );
+	}
+
+	public function test_config_sources_does_not_warn_for_a_sourced_true(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'true' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertArrayNotHasKey( 'refused_source', $check['detail'] );
+	}
+
+	public function test_config_sources_does_not_warn_when_the_setting_is_pinned(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'false' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'config_sources' );
+
+		$this->assertArrayNotHasKey( 'refused_source', $check['detail'], 'a pinned value is never asked of the source' );
+		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $check['detail']['sources']['VIP_SAML_WANT_ASSERTIONS_SIGNED'] );
+	}
+
 	// --- config_sources and the VIP Dashboard snapshot (PA-vip-sso-029) -
 
 	/** A stored snapshot that supplies the IdP and forced SSO, with the filter that makes it effective. */
@@ -2054,12 +2092,25 @@ class PreflightTest extends TestCase {
 	public function test_signature_policy_labels_a_config_source_value_as_that_filter(): void {
 		$this->capture_error_log();
 		$GLOBALS['__upstream_config'] = $this->ui_config();
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'true' : $value, 10 );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'code (vip_simple_saml_config_source filter)', $check['detail']['source'] );
+	}
+
+	/** PA-vip-sso-030: a sourced false is refused; signing stays on and the label says why. */
+	public function test_signature_policy_reports_a_refused_config_source_downgrade(): void {
+		$this->capture_error_log();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
 		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'false' : $value, 10 );
 
 		$check = $this->check( run(), 'signature_policy' );
 
-		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( 'code (vip_simple_saml_config_source filter)', $check['detail']['source'] );
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['want_assertions_signed'] );
+		$this->assertSame( 'default (vip_simple_saml_config_source filter value refused)', $check['detail']['source'] );
 	}
 
 	/**
