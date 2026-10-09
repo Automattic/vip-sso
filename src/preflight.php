@@ -39,6 +39,7 @@ use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\binding_overview;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Security\allows_missing_audience;
+use function WPVIP\SSO\Security\allows_sha1;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
@@ -1499,6 +1500,10 @@ function want_assertions_signed_source( array $config, $effective ) {
  *
  * The encryption algorithms are reported, not judged.
  *
+ * `inbound_algorithm_floor` is the weakest signature and digest algorithm
+ * accepted from the identity provider: `sha256`, or `sha1` while the
+ * escape hatch VIP_SAML_ALLOW_SHA1 is on, which warns.
+ *
  * `reject_unsolicited_sign_in` reports VIP_SAML_REJECT_UNSOLICITED. Whether
  * the identity provider also offers IdP-initiated sign-in (which the
  * setting turns off) is configured at the identity provider and cannot be
@@ -1537,6 +1542,7 @@ function check_crypto_posture( $settings, array $config = [] ) {
 		'reject_unsolicited_sign_in'   => rejects_unsolicited(),
 		'allow_missing_audience'       => allows_missing_audience(),
 		'idp_trust'                    => $by_cert ? 'certificate' : 'fingerprint',
+		'inbound_algorithm_floor'      => allows_sha1() ? 'sha1' : 'sha256',
 	];
 	$warns    = [];
 
@@ -1559,6 +1565,11 @@ function check_crypto_posture( $settings, array $config = [] ) {
 
 	if ( \RobRichards\XMLSecLibs\XMLSecurityDSig::SHA1 === $digest ) {
 		$warns[] = 'SHA-1 is configured for digests in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
+	}
+
+	// The floor on what the identity provider sends (PA-vip-sso-037).
+	if ( 'sha1' === $detail['inbound_algorithm_floor'] ) {
+		$warns[] = 'VIP_SAML_ALLOW_SHA1 is on, so messages from the identity provider signed with RSA-SHA1 or SHA-1 digests are accepted. Switch the identity provider to SHA-256, then remove it.';
 	}
 
 	if ( ! $by_cert ) {

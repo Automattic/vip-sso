@@ -80,6 +80,7 @@ class VipSsoIntegration extends Integration {
 		'require_aes_gcm'           => 'VIP_SAML_REQUIRE_AES_GCM',
 		'allow_unauthenticated_cbc' => 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC',
 		'allow_missing_audience'    => 'VIP_SAML_ALLOW_MISSING_AUDIENCE',
+		'allow_sha1'                => 'VIP_SAML_ALLOW_SHA1',
 		'identity_binding'      => 'VIP_SAML_IDENTITY_BINDING',
 		'reject_unsolicited'    => 'VIP_SAML_REJECT_UNSOLICITED',
 		'dashboard_sync'        => 'VIP_SAML_DASHBOARD_SYNC',
