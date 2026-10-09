@@ -12,6 +12,7 @@ Configuring the **identity provider (IdP)** connects a site that uses VIP SSO to
 
 - Each environment has its own settings. Configuring SSO on the develop environment does not configure it on the production environment.
 - The identity provider must sign the assertion. The site rejects a response in which only the response, or nothing, is signed. Read more in [Signature policy options](certificates.md#signature-policy-options).
+- The identity provider must sign with SHA-256 or stronger: RSA or ECDSA with SHA-256, SHA-384, or SHA-512, and SHA-256 or stronger digests. Sign-in responses and single logout messages signed with RSA-SHA1 or SHA-1 digests are refused before their signature is checked. Most identity providers default to RSA-SHA256; check older AD FS relying party trusts and Keycloak clients that were set to RSA_SHA1. Read more in [Weak algorithm refusals](audit-log.md#weak-algorithm-refusals).
 - An account is tied to the NameID of its first accepted sign-in, and a later sign-in with a different NameID is refused. In the default `strict` mode, an existing administrator-level account cannot sign in with SSO until an operator binds it. A transient NameID cannot be bound. Read more in [Bind accounts to the identity provider](#bind-accounts-to-the-identity-provider).
 - The site supports the HTTP-POST binding for sign-in responses and the HTTP-Redirect binding for sign-in requests and single logout. Single logout requests from the identity provider can also use the SOAP binding.
 - A single logout request from the identity provider ends the sessions of the account whose NameID matches the request's NameID value and `Format` exactly, over both the SOAP and the HTTP-Redirect binding and for any NameID format, persistent and unspecified included. The same value under a different format is another identity and ends no session. A request whose NameID has no `Format` attribute is matched against the email address format, `VIP_SAML_NAMEID_FORMAT`, no format, and the unspecified format, so for a persistent NameID the identity provider must put the persistent `Format` on the logout request, or `VIP_SAML_NAMEID_FORMAT` must be set to it. A request that names an identity the site does not know ends no session and gets the same reply as any other request.
@@ -73,6 +74,8 @@ Ask the identity provider administrator to send these attributes in each sign-in
 | Groups | `groups` | Optional. Used by [role mapping](role-mapping.md). AD FS usually sends `memberOf`. |
 
 If the identity provider uses different attribute names, set them in the **Profile attributes** and **Group attribute** fields of the **VIP SSO** section.
+
+Ask the identity provider administrator to sign with **RSA-SHA256** (or stronger) and SHA-256 digests, for sign-in responses and for single logout. In Keycloak this is the client's **Signature algorithm**; in AD FS, the relying party trust's **Secure hash algorithm**.
 
 Ask the identity provider administrator for the identity provider's **metadata XML**. It is a public XML document that contains the identity provider's entity ID, sign-in URL, and signing certificate. It contains no secrets.
 
