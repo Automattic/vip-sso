@@ -164,6 +164,9 @@ function bootstrap() {
 	// (signature transforms, key transport, decryption) before php-saml
 	// touches it unauthenticated, and keep refusals uniform.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\screen_sign_in_response', 1 );
+	// No documented flow posts a SAMLResponse to /sso/login, but upstream's
+	// cross_site_sso() (10) forwards one from there too: refuse it first.
+	add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\Security\\refuse_response_at_login', 1 );
 	// Opt-in (VIP_SAML_REJECT_UNSOLICITED, src/sign-in-binding.php): refuse
 	// a Response that does not answer a sign-in this browser started. Right
 	// after the screen, still ahead of upstream's handlers (10). Sign-ins

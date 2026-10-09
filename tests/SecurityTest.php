@@ -15,6 +15,7 @@ use function WPVIP\SSO\Security\action_sls_redirect;
 use function WPVIP\SSO\Security\assertion_valid_until;
 use function WPVIP\SSO\Security\has_unsafe_signature_transform;
 use function WPVIP\SSO\Security\screen_sign_in_response;
+use function WPVIP\SSO\Security\refuse_response_at_login;
 use function WPVIP\SSO\Security\sign_in_die_handler;
 use function WPVIP\SSO\Security\clear_sign_in_flags;
 use function WPVIP\SSO\Security\sign_in_refusal_code;
@@ -1342,6 +1343,167 @@ class SecurityTest extends TestCase {
 		$line = json_decode( $m[1], true );
 		$this->assertSame( 253, strlen( $line['host'] ) );
 		$this->assertSame( substr( $host, 0, 253 ), $line['host'] );
+	}
+
+	// --- PA-vip-sso-039: a SAMLResponse on /sso/login (review I-2) ---------
+
+	/**
+	 * Run refuse_response_at_login() with a POST body, capturing the wp_die
+	 * status (null when it returned) and the audit lines it wrote.
+	 *
+	 * @return array{0: ?int, 1: array<int, array>}
+	 */
+	private static function at_login( array $post ): array {
+		$_POST  = $post;
+		$status = null;
+
+		try {
+			$log = self::audit_log_of( function () use ( &$status ) {
+				try {
+					refuse_response_at_login();
+				} catch ( RuntimeException $e ) {
+					$status = $e->getCode();
+				}
+			} );
+		} finally {
+			$_POST = [];
+		}
+
+		preg_match_all( '/vip-sso audit (\{.*\})/', $log, $m );
+
+		return [ $status, array_map( static fn( $line ) => json_decode( $line, true ), $m[1] ) ];
+	}
+
+	/**
+	 * Expected Output 1: upstream's cross_site_sso() also runs on the login
+	 * action, so a response POSTed to /sso/login with a .local redirect_to
+	 * took the implicit .local forward the verify screen refuses. Refused,
+	 * in every environment (local development included: nothing documented
+	 * posts a response to /sso/login), and for a signed-in user too.
+	 */
+	public function test_a_response_on_the_login_endpoint_for_an_implicit_local_host_is_refused(): void {
+		$GLOBALS['__saml_target_blog']  = 0;
+		$GLOBALS['__saml_redirect_url'] = 'https://anything.local/';
+
+		foreach ( [ 'production' => 0, 'local' => 0, 'production, signed in' => 42 ] as $case => $user ) {
+			$GLOBALS['__wp_environment_type'] = 0 === strpos( $case, 'local' ) ? 'local' : 'production';
+			$GLOBALS['__wp_current_user_id']  = $user;
+
+			[ $status, $lines ] = self::at_login( [ 'SAMLResponse' => 'ZHVtbXk=', 'RelayState' => 'https://anything.local/' ] );
+
+			$this->assertSame( 400, $status, $case );
+			$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'implicit_local_forward', 'host' => 'anything.local' ] ], $lines, $case );
+		}
+	}
+
+	public function test_the_implicit_local_host_on_the_login_endpoint_is_capped_at_253_characters(): void {
+		$host                           = implode( '.', array_fill( 0, 6, str_repeat( 'a', 60 ) ) ) . '.local';
+		$GLOBALS['__saml_target_blog']  = 0;
+		$GLOBALS['__saml_redirect_url'] = 'https://' . $host . '/';
+
+		[ $status, $lines ] = self::at_login( [ 'SAMLResponse' => 'ZHVtbXk=' ] );
+
+		$this->assertSame( 400, $status );
+		$this->assertSame( substr( $host, 0, 253 ), $lines[0]['host'] );
+	}
+
+	/**
+	 * Expected Output 2: every other response on /sso/login matches no
+	 * documented delegation case (the ACS is /sso/verify, and upstream
+	 * forwards to the other site's /sso/verify), so it is refused too:
+	 * a forward to an allowed host, an explicitly allowed .local host, a
+	 * response for this same site (upstream ignored it), and an empty one
+	 * (upstream tests isset(), not empty()).
+	 */
+	public function test_any_other_response_on_the_login_endpoint_is_refused(): void {
+		putenv( 'VIP_SAML_ALLOWED_HOSTS=sub.example.com,lab.local' );
+		add_filter( 'wpsimplesaml_allowed_hosts', 'WPVIP\\SSO\\Security\\allowed_hosts', 20, 3 );
+
+		$cases = [
+			'forward to an allowed host'       => [ 2, 'https://sub.example.com/wp-admin/', 'ZHVtbXk=' ],
+			'forward to an allowed .local'     => [ 2, 'https://lab.local/wp-admin/', 'ZHVtbXk=' ],
+			'this site, no forward'            => [ null, 'https://example.com/wp-admin/', 'ZHVtbXk=' ],
+			'empty response'                   => [ null, 'https://example.com/wp-admin/', '' ],
+		];
+
+		foreach ( $cases as $case => [ $blog, $redirect, $response ] ) {
+			$GLOBALS['__saml_target_blog']  = $blog;
+			$GLOBALS['__saml_redirect_url'] = $redirect;
+			if ( null === $blog ) {
+				unset( $GLOBALS['__saml_target_blog'] );
+			}
+
+			[ $status, $lines ] = self::at_login( [ 'SAMLResponse' => $response ] );
+
+			$this->assertSame( 400, $status, $case );
+			$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'response_at_login' ] ], $lines, $case );
+		}
+	}
+
+	/**
+	 * Expected Output 4: SP-initiated sign-in (a GET, or any request with no
+	 * SAMLResponse) is left to upstream, untouched and unaudited.
+	 */
+	public function test_the_login_endpoint_without_a_response_is_left_to_upstream(): void {
+		$GLOBALS['__saml_target_blog']  = 0;
+		$GLOBALS['__saml_redirect_url'] = 'https://anything.local/';
+
+		foreach ( [ [], [ 'RelayState' => 'https://anything.local/' ], [ 'SAMLRequest' => 'ZHVtbXk=' ] ] as $post ) {
+			[ $status, $lines ] = self::at_login( $post );
+
+			$this->assertNull( $status );
+			$this->assertSame( [], $lines );
+		}
+	}
+
+	/**
+	 * Wiring: bootstrap registers the refusal on the login action at 1,
+	 * after only the kill switch (PHP_INT_MIN) and ahead of everything at 9
+	 * and upstream's cross_site_sso() at 10. Run in priority order with
+	 * upstream's forward standing at 10 as a canary: it is never reached.
+	 */
+	public function test_bootstrap_refuses_a_login_endpoint_response_before_upstream_forwards(): void {
+		$filters                 = $GLOBALS['__wp_filters'] ?? [];
+		$GLOBALS['__wp_filters'] = [];
+
+		try {
+			\WPVIP\SSO\bootstrap();
+			$login = $GLOBALS['__wp_filters']['wpsimplesaml_action_login'] ?? [];
+		} finally {
+			$GLOBALS['__wp_filters'] = $filters;
+		}
+
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\refuse_response_at_login' ], $login[1] ?? null, 'at 1' );
+		ksort( $login );
+		$this->assertSame( [ PHP_INT_MIN, 1 ], array_slice( array_keys( $login ), 0, 2 ), 'only the kill switch runs before it' );
+
+		$forwarded             = false;
+		$login[10][]           = static function () use ( &$forwarded ) {
+			$forwarded = true;
+		};
+		$GLOBALS['__saml_target_blog']  = 0;
+		$GLOBALS['__saml_redirect_url'] = 'https://anything.local/';
+		$_POST                 = [ 'SAMLResponse' => 'ZHVtbXk=' ];
+		$status                = null;
+
+		try {
+			self::audit_log_of( static function () use ( $login, &$status ) {
+				try {
+					foreach ( $login as $callbacks ) {
+						foreach ( $callbacks as $callback ) {
+							$callback();
+						}
+					}
+				} catch ( RuntimeException $e ) {
+					$status = $e->getCode();
+				}
+			} );
+		} finally {
+			$_POST = [];
+		}
+
+		$this->assertSame( 400, $status );
+		$this->assertFalse( $forwarded, 'upstream\'s forward is never reached' );
 	}
 
 	public function test_a_forged_redirect_logout_signature_is_refused_before_php_saml_decrypts(): void {
