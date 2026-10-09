@@ -1,6 +1,6 @@
 # Force SSO
 
-**Forced single sign-on (SSO)** requires every sign-in to a site to go through the identity provider (IdP). The WordPress login form is replaced by a redirect to the identity provider, and VIP SSO closes the sign-in methods that do not reach the identity provider: application passwords and XML-RPC.
+**Forced single sign-on (SSO)** requires every sign-in to a site to go through the identity provider (IdP). The WordPress login form is replaced by a redirect to the identity provider, and VIP SSO closes application passwords, XML-RPC, Jetpack's WordPress.com sign-in, and the Jetpack requests that WordPress.com signs for a user's linked WordPress.com account. Requests that WordPress.com signs for the site itself stay open. Read more in [Jetpack connection requests](#jetpack-connection-requests).
 
 > **Prerequisites**
 > - The identity provider is [configured](configure-identity-provider.md), and a pilot group has signed in successfully with **Display log-in link**.
@@ -9,7 +9,8 @@
 
 ## Limitations
 
-- Forced SSO applies to the WordPress login screen, application passwords, and XML-RPC. It does not end sessions that are already signed in.
+- Forced SSO applies to the WordPress login screen, application passwords, XML-RPC, and Jetpack requests signed for a user's linked WordPress.com account. It does not end sessions that are already signed in.
+- Forced SSO does not apply to requests that WordPress.com signs with the site's Jetpack connection. VIP connects Jetpack on every site through a VIP-owned administrator account, and WordPress.com uses that connection to act on the site. Treat it as part of the VIP platform, like VIP Support access. Read more in [Jetpack connection requests](#jetpack-connection-requests).
 - Accounts that do not exist in the identity provider cannot sign in while SSO is forced, including local administrator accounts. The only exception is [VIP Support access](#vip-support-access).
 - Under the default binding mode, an existing administrator-level account that an operator has not [bound](configure-identity-provider.md#bind-accounts-to-the-identity-provider) is refused at the SSO sign-in. With SSO forced, it has no other way in. Bind every administrator before forcing SSO, as described in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso). `wp vip-sso bind` still works while SSO is forced, because WP-CLI does not use the WordPress sign-in.
 - Application passwords and XML-RPC are closed for every user, including integrations and scripts that use them.
@@ -48,6 +49,7 @@ While SSO is forced:
 - **Application passwords** are unavailable. The **Application Passwords** section is removed from user profiles, and requests that authenticate with an existing application password, including WordPress REST API requests with Basic authentication, are refused. Existing application passwords are kept and work again when SSO is no longer forced.
 - **XML-RPC** is turned off.
 - **Sign-in with WordPress.com through Jetpack** is refused, so a user with a linked WordPress.com account cannot sign in without the identity provider. The refusal is recorded in the [audit log](audit-log.md) as `jetpack_sso_refused`. A site that is not forced can refuse it too. Read more in [Refuse Jetpack's WordPress.com sign-in without forcing SSO](#refuse-jetpacks-wordpresscom-sign-in-without-forcing-sso).
+- **Requests that WordPress.com signs for a user's linked WordPress.com account through Jetpack** are refused, so a user who linked a WordPress.com account cannot edit the site from WordPress.com or the Jetpack app without the identity provider. The refusal is recorded in the [audit log](audit-log.md) as `jetpack_token_refused`. Requests signed for the site itself, and for the VIP account that owns the Jetpack connection, are not affected: that is how VIP runs Jetpack Stats, Activity Log, and Akismet. Read more in [Jetpack connection requests](#jetpack-connection-requests).
 
 These methods reopen automatically when the [kill switch](kill-switch.md) is on or SSO is no longer forced.
 
@@ -76,7 +78,7 @@ Separately, and whatever this setting says, the identity provider can never sign
 
 ## Allow application passwords and XML-RPC under forced SSO
 
-A site with a reviewed need, such as a publishing integration that cannot use SSO, can keep application passwords and XML-RPC open while SSO is forced. Return `true` from the `vip_sso_allow_alt_auth_when_forced` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/). The same filter also reopens Jetpack's WordPress.com sign-in, which forced SSO otherwise refuses.
+A site with a reviewed need, such as a publishing integration that cannot use SSO, can keep application passwords and XML-RPC open while SSO is forced. Return `true` from the `vip_sso_allow_alt_auth_when_forced` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/). The same filter also reopens Jetpack's WordPress.com sign-in and the Jetpack requests signed for users' linked WordPress.com accounts, which forced SSO otherwise refuses.
 
 client-mu-plugins/example-file.php
 
@@ -92,10 +94,43 @@ add_filter( 'vip_sso_allow_alt_auth_when_forced', 'my_allow_alt_auth_when_forced
 
 Parameters:
 
-- `$allow` (bool): Whether to keep application passwords, XML-RPC, and Jetpack's WordPress.com sign-in open while SSO is forced. Default `false`.
+- `$allow` (bool): Whether to keep application passwords, XML-RPC, Jetpack's WordPress.com sign-in, and Jetpack requests signed for users' linked WordPress.com accounts open while SSO is forced. Default `false`.
 
 > **Caution**
-> Returning `true` reopens application passwords, XML-RPC, and Jetpack's WordPress.com sign-in for every user on the site. An application password keeps working after the user's identity provider account is disabled, and neither method is covered by the identity provider's multi-factor authentication (MFA). Revoke application passwords when users leave the organization.
+> Returning `true` reopens application passwords, XML-RPC, Jetpack's WordPress.com sign-in, and Jetpack requests signed for linked WordPress.com accounts for every user on the site. An application password keeps working after the user's identity provider account is disabled, and neither method is covered by the identity provider's multi-factor authentication (MFA). Revoke application passwords when users leave the organization.
+
+## Jetpack connection requests
+
+VIP connects Jetpack on every site. WordPress.com then signs requests to the site with one of two kinds of Jetpack token:
+
+- **The site's own token**, used by WordPress.com and VIP for Jetpack Stats, Activity Log, Akismet, and keeping the connection healthy.
+- **A user's token**, created when a user links a WordPress.com account to their account on the site. A request signed with it acts as that user on the WordPress REST API and Jetpack's XML-RPC methods. It never reaches the identity provider or its multi-factor authentication (MFA), and it keeps working after the identity provider has disabled the account, for as long as the link exists.
+
+While SSO is forced, VIP SSO refuses every request signed with a user's token, except for the account that owns the Jetpack connection, which on VIP is a VIP-owned administrator account. It also refuses a request signed with the site's token that asks Jetpack to act as one of those users through the WordPress.com REST API. Each refusal is recorded in the [audit log](audit-log.md) as `jetpack_token_refused`. Users with a linked WordPress.com account can no longer edit the site from WordPress.com or the Jetpack app while SSO is forced, and WordPress.com features that act on the site as such a user, such as moderating comments from notifications, stop working for them. The refusal lifts with the [kill switch](kill-switch.md) and with the `vip_sso_allow_alt_auth_when_forced` filter.
+
+Requests signed with the site's own token or with the connection owner's token are part of the VIP platform and are not refused. They include WordPress.com's ability to link a user on the site to a WordPress.com account. To remove a user's link, run `wp jetpack disconnect user <ID>`.
+
+To keep a specific user's linked WordPress.com account working while SSO is forced, return `true` for that user from the `vip_sso_allow_jetpack_user_token` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/). Jetpack checks a request's signature before themes load, so the filter must be added from a client-mu-plugin or a plugin, not a theme. The same applies to `vip_sso_allow_alt_auth_when_forced`.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+function my_allow_jetpack_user_token( bool $allow, int $user_id ): bool {
+	return 42 === $user_id ? true : $allow;
+}
+add_filter( 'vip_sso_allow_jetpack_user_token', 'my_allow_jetpack_user_token', 10, 2 );
+```
+
+Parameters:
+
+- `$allow` (bool): Whether to keep Jetpack requests signed for this user's linked WordPress.com account while SSO is forced. Default `false`.
+- `$user_id` (int): The ID of the user on the site that the request acts as.
+
+> **Caution**
+> A user kept with this filter can act on the site through WordPress.com without the identity provider and without its MFA, including after the identity provider has disabled the account. Disconnect the user with `wp jetpack disconnect user <ID>` when they leave the organization.
 
 ## Refuse Jetpack's WordPress.com sign-in without forcing SSO
 
