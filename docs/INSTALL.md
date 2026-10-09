@@ -80,7 +80,7 @@ If the site runs Jetpack with its **Log in with WordPress.com** module, a WordPr
 
 ## Local development
 
-Use `vip dev-env`. For a test IdP, run a SimpleSAMLphp or Keycloak container next to the dev environment and configure it through the settings screen like a customer would. Upstream also ships `wp simple-saml` WP-CLI commands for parsing test SAML responses.
+Use `vip dev-env`. For a test IdP, run a SimpleSAMLphp or Keycloak container next to the dev environment and configure it through the settings screen like a customer would. Upstream also ships `wp simple-saml` WP-CLI commands; VIP SSO removes its `response` command, which parsed pasted SAML responses unsafely (read more in [Related commands](guides/wp-cli.md#related-commands)). Use `wp vip-sso preflight` to check a test configuration.
 
 ## Updating
 

@@ -388,4 +388,4 @@ An account bound by VIP SSO 0.6.0 or earlier is `legacy`. Those versions replace
 
 ## Related commands
 
-The bundled WP Simple SAML plugin also registers the `wp simple-saml` command, which can parse a test SAML response during development.
+The bundled WP Simple SAML plugin also registers the `wp simple-saml` command. VIP SSO keeps its `attribute-mapping` and `metadata` subcommands and removes `wp simple-saml response`, because that command parses a pasted SAML response without refusing a document type declaration (DOCTYPE), so a response from an untrusted party could make the server expand XML entities. There is no replacement: use `wp vip-sso preflight` and `wp vip-sso status` to check a configuration, and the [audit log](audit-log.md) to see what happened at a sign-in. Running `wp simple-saml response` reports that `response` is not a registered subcommand of `simple-saml`.

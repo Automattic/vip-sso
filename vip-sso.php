@@ -38,6 +38,13 @@ if ( ! file_exists( $upstream ) ) {
 	return;
 }
 
+// Before upstream registers its WP-CLI commands: `wp simple-saml response`
+// parses pasted XML unsafely and is removed (src/upstream-cli.php).
+if ( defined( 'WP_CLI' ) && WP_CLI ) {
+	require_once __DIR__ . '/src/upstream-cli.php';
+	UpstreamCli\bootstrap();
+}
+
 require_once $upstream;
 
 require_once __DIR__ . '/src/namespace.php';
