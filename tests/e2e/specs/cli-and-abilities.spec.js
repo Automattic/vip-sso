@@ -138,8 +138,8 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	const CHECK_IDS = [
 		'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints',
-		'sp_keypair', 'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'vip_support', 'two_factor',
-		'dashboard_sync', 'name_id_index', 'identity_binding',
+		'sp_keypair', 'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor',
+		'dashboard_sync', 'name_id_index', 'identity_binding', 'replay_store',
 	];
 
 	/** The JSON report: the one output line that is a JSON object. */
@@ -173,6 +173,15 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 		expect( byId( r, 'idp_certificate' ).detail.not_after ).toMatch( /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/ );
 		expect( byId( r, 'sp_endpoints' ).status ).toBe( 'pass' );
 		expect( byId( r, 'two_factor' ).status ).toBe( 'pass' );
+
+		// PA-vip-sso-040: core's wpdb reports the INSERT's affected rows, so
+		// replay claims are decided by the database, not add_option()'s result.
+		expect( byId( r, 'replay_store' ) ).toEqual( {
+			id: 'replay_store',
+			status: 'pass',
+			message: "Replay protection decides each claim from the database's affected-row count.",
+			detail: { rows_affected: true, client_found_rows: false },
+		} );
 	} );
 
 	test( 'the table output ends with a ready summary', () => {

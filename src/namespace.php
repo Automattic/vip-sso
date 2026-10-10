@@ -56,6 +56,8 @@ function config_key_map() {
 		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
 		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
 		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => 'allow_unauthenticated_cbc',
+		'VIP_SAML_ALLOW_MISSING_AUDIENCE'    => 'allow_missing_audience',
+		'VIP_SAML_ALLOW_SHA1'                => 'allow_sha1',
 		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
 		'VIP_SAML_REJECT_UNSOLICITED'        => 'reject_unsolicited',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
@@ -164,6 +166,9 @@ function bootstrap() {
 	// (signature transforms, key transport, decryption) before php-saml
 	// touches it unauthenticated, and keep refusals uniform.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\screen_sign_in_response', 1 );
+	// No documented flow posts a SAMLResponse to /sso/login, but upstream's
+	// cross_site_sso() (10) forwards one from there too: refuse it first.
+	add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\Security\\refuse_response_at_login', 1 );
 	// Opt-in (VIP_SAML_REJECT_UNSOLICITED, src/sign-in-binding.php): refuse
 	// a Response that does not answer a sign-in this browser started. Right
 	// after the screen, still ahead of upstream's handlers (10). Sign-ins
@@ -211,6 +216,12 @@ function bootstrap() {
 	// Replay protection first (priority 5): a consumed assertion must be
 	// refused before roles are touched or a user is matched/created.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\reject_replayed_assertion', 5, 4 );
+	// Before replay protection, so a refused assertion is never recorded as
+	// consumed: the assertion must name this SP as an Audience and carry a
+	// bearer Recipient (src/audience-binding.php). Upstream applies this
+	// filter only after processResponse() succeeded, on the decrypted
+	// document, and before it matches or creates an account.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\require_assertion_binding', 2, 4 );
 	add_action( Security\REPLAY_PURGE_HOOK, __NAMESPACE__ . '\\Security\\purge_expired_replay_records' );
 	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_replay_purge' );
 	// Platform 2FA: VIP exempts the whole site from forced two-factor when
@@ -364,6 +375,22 @@ function env( $name, $default = null ) {
 }
 
 /**
+ * Security downgrades added after the list in config_source_value(), kept
+ * apart so each has its own reason. The `vip_simple_saml_config_source`
+ * filter is never asked for these: only a constant, VIP_SSO_CONFIG, or an
+ * environment variable (including a VIP Dashboard one) may turn one on.
+ *
+ * - VIP_SAML_ALLOW_SHA1 (PA-vip-sso-037): lets RSA-SHA1 signatures and
+ *   SHA-1 digests through to signature verification.
+ *
+ * @param string $name Setting name.
+ * @return bool
+ */
+function is_never_sourced_downgrade( $name ) {
+	return 'VIP_SAML_ALLOW_SHA1' === $name;
+}
+
+/**
  * A setting's value from a registered config source, or null when no source
  * supplies one (an empty string counts as none). env() asks this only after
  * VIP_SSO_CONFIG, the constant and the environment variables, and then
@@ -373,6 +400,10 @@ function env( $name, $default = null ) {
  * @return mixed|null
  */
 function config_source_value( $name ) {
+	if ( is_never_sourced_downgrade( $name ) ) {
+		return null;
+	}
+
 	// VIP_SAML_KILL_SWITCH is never sourced: it has to stay flippable from
 	// the environment even when delivered config is itself the failure, and
 	// a remote system that could assert it could also fail to.
@@ -382,8 +413,10 @@ function config_source_value( $name ) {
 	// environment variable (including a VIP Dashboard one) may turn it on,
 	// never code a plugin can add at run time. VIP_SAML_IDENTITY_BINDING is
 	// never sourced for the same reason: first-login and off weaken the
-	// account binding (src/identity.php).
-	if ( in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING' ], true ) || ! function_exists( 'apply_filters' ) ) {
+	// account binding (src/identity.php). Nor is
+	// VIP_SAML_ALLOW_MISSING_AUDIENCE: it accepts assertions not bound to
+	// this SP or ACS (src/audience-binding.php).
+	if ( in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE' ], true ) || ! function_exists( 'apply_filters' ) ) {
 		return null;
 	}
 
@@ -398,8 +431,8 @@ function config_source_value( $name ) {
 	 * defaults - a source sits below everything env() resolves before it
 	 * and above everything resolved after it.
 	 *
-	 * Never asked for VIP_SAML_KILL_SWITCH, VIP_SAML_ALLOW_UNAUTHENTICATED_CBC
-	 * or VIP_SAML_IDENTITY_BINDING. One way only for the names in
+	 * Never asked for VIP_SAML_KILL_SWITCH, VIP_SAML_ALLOW_UNAUTHENTICATED_CBC,
+	 * VIP_SAML_IDENTITY_BINDING or VIP_SAML_ALLOW_MISSING_AUDIENCE. One way only for the names in
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
 	 * VIP_SAML_FORCE and VIP_SAML_REJECT_UNSOLICITED. A source can turn
 	 * them on or keep them on, but never turn them off: env() ignores a

@@ -22,7 +22,7 @@ const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
 const SERVICE = 'cli';
 const IDS = [
 	'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair',
-	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'vip_support', 'two_factor', 'dashboard_sync', 'name_id_index', 'identity_binding',
+	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor', 'dashboard_sync', 'name_id_index', 'identity_binding', 'replay_store',
 ];
 
 /** wp-cli with stdout and stderr kept apart and the exit code. */

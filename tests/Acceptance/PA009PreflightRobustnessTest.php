@@ -643,6 +643,12 @@ class PA009PreflightRobustnessTest extends TestCase {
 	/** identity_binding results taken out by normalized(), per golden case, in call order. */
 	private array $identity_binding = [];
 
+	/** jetpack_connection results taken out by normalized(), per golden case, in call order. */
+	private array $jetpack_connection = [];
+
+	/** replay_store results taken out by normalized(), per golden case, in call order. */
+	private array $replay_store = [];
+
 	private function normalized( array $report ): array {
 		$report['plugin_version'] = '<VERSION>';
 
@@ -664,10 +670,26 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
+		// And jetpack_connection (PA-vip-sso-045).
+		$index = array_search( 'jetpack_connection', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->jetpack_connection[] = $report['checks'][ $index ];
+			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
+			array_splice( $report['checks'], $index, 1 );
+		}
+
 		// And identity_binding (PA-vip-sso-026).
 		$index = array_search( 'identity_binding', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index ) {
 			$this->identity_binding[] = $report['checks'][ $index ];
+			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
+			array_splice( $report['checks'], $index, 1 );
+		}
+
+		// And replay_store (PA-vip-sso-040).
+		$index = array_search( 'replay_store', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->replay_store[] = $report['checks'][ $index ];
 			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
 			array_splice( $report['checks'], $index, 1 );
 		}
@@ -699,6 +721,16 @@ class PA009PreflightRobustnessTest extends TestCase {
 			$this->assertSame( [ 'id' => 'jetpack_sso', 'status' => 'pass', 'message' => 'Jetpack Log in with WordPress.com is not active.', 'detail' => [ 'module_active' => false ] ], $check );
 		}
 
+		$this->assertCount( 2, $this->jetpack_connection, 'jetpack_connection present in both golden cases' );
+		foreach ( $this->jetpack_connection as $check ) {
+			$this->assertSame( [ 'id' => 'jetpack_connection', 'status' => 'pass', 'message' => 'Jetpack is not active or not connected to WordPress.com.', 'detail' => [ 'reason' => 'jetpack_inactive' ] ], $check );
+		}
+
+		$this->assertCount( 2, $this->replay_store, 'replay_store present in both golden cases' );
+		foreach ( $this->replay_store as $check ) {
+			$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection decides each claim from the database\'s affected-row count.', 'detail' => [ 'rows_affected' => true, 'client_found_rows' => false ] ], $check );
+		}
+
 		$this->assertCount( 2, $this->identity_binding, 'identity_binding present in both golden cases' );
 		foreach ( $this->identity_binding as $check ) {
 			$this->assertSame( [
@@ -723,7 +755,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 		foreach ( $this->crypto_posture as $check ) {
 			$this->assertSame( 'pass', $check['status'] );
 			$this->assertSame( 'Signature and digest algorithms are SHA-256 or stronger.', $check['message'] );
-			$this->assertSame( [ 'signature_algorithm', 'digest_algorithm', 'want_assertions_encrypted', 'want_name_id_encrypted', 'require_aes_gcm', 'reject_unsolicited_responses', 'reject_unsolicited_sign_in', 'idp_trust' ], array_keys( $check['detail'] ) );
+			$this->assertSame( [ 'signature_algorithm', 'digest_algorithm', 'want_assertions_encrypted', 'want_name_id_encrypted', 'require_aes_gcm', 'reject_unsolicited_responses', 'reject_unsolicited_sign_in', 'allow_missing_audience', 'idp_trust', 'inbound_algorithm_floor' ], array_keys( $check['detail'] ) );
 		}
 	}
 

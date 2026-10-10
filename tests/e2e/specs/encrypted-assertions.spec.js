@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { loginViaKeycloak, setClientAttributes } = require( './helpers' );
+const { loginViaKeycloak, setClientAttributes, auditEvents } = require( './helpers' );
 
 const BASE = 'http://localhost:8096';
 const CLIENT = 'http://localhost:8096/';
@@ -38,6 +38,7 @@ test( 'with encryption required, a plaintext assertion from the same IdP is refu
 	try {
 		const ctx = await browser.newContext();
 		const page = await ctx.newPage();
+		const before = auditEvents( 'wordpress-signed' ).length;
 		await page.goto( `${ BASE }/wp-login.php` );
 		await page.locator( '#login-via-sso' ).click();
 		await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
@@ -47,7 +48,12 @@ test( 'with encryption required, a plaintext assertion from the same IdP is refu
 			await page.locator( '#kc-login' ).click();
 		}
 		await page.waitForURL( /localhost:8096\/sso\/verify/, { timeout: 15000 } );
-		await expect( page.locator( '.wp-die-message' ) ).toContainText( /encrypt/i );
+		// PA-vip-sso-036: the uniform message; php-saml's code in the audit line.
+		await expect( page.locator( '.wp-die-message' ) ).toContainText( 'The sign-in response could not be accepted.' );
+		await expect( page.locator( 'body' ), 'no php-saml text' ).not.toContainText( /not encrypted/i );
+		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+		const refused = auditEvents( 'wordpress-signed' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ), 'refused because the assertion was not encrypted' ).toContain( 'upstream_refusal:no_encrypted_assertion' );
 		expect( ( await ctx.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ) ).toBe( false );
 		await ctx.close();
 	} finally {

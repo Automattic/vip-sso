@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { KC, kcAdminToken, loginViaKeycloak, setUserGroups } = require( './helpers' );
+const { KC, kcAdminToken, loginViaKeycloak, setUserGroups, auditEvents } = require( './helpers' );
 
 const STAGED = 'http://localhost:8090'; // has VIP_SAML_IDP_CERT_NEW = the staged key's cert
 const UNSTAGED = 'http://localhost:8092'; // active cert only
@@ -48,6 +48,7 @@ test( 'rotating the IdP key to a pre-staged cert keeps logins working; an unstag
 
 		const ctx = await browser.newContext();
 		const other = await ctx.newPage();
+		const before = auditEvents( 'wordpress-forced' ).length;
 		await other.goto( `${ UNSTAGED }/wp-login.php` );
 		await other.waitForURL( /localhost:8091/, { timeout: 15000 } );
 		if ( await other.locator( '#username' ).count() ) {
@@ -56,7 +57,12 @@ test( 'rotating the IdP key to a pre-staged cert keeps logins working; an unstag
 			await other.locator( '#kc-login' ).click();
 		}
 		await other.waitForURL( /localhost:8092\/sso\/verify/, { timeout: 15000 } );
-		await expect( other.locator( '.wp-die-message' ), 'instance without the new cert rejects the rotated signature' ).toContainText( /signature/i );
+		// PA-vip-sso-036: the browser sees the uniform message; php-saml's
+		// code in the audit line says it was the signature.
+		await expect( other.locator( '.wp-die-message' ), 'instance without the new cert rejects the rotated signature' ).toContainText( 'The sign-in response could not be accepted.' );
+		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+		const refused = auditEvents( 'wordpress-forced' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ).join( ' ' ), 'refused for the signature' ).toMatch( /upstream_refusal:\w*signature/ );
 		expect( ( await ctx.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ) ).toBe( false );
 		await ctx.close();
 	} finally {

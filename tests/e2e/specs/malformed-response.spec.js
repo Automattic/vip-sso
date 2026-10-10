@@ -1,10 +1,11 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { loginViaKeycloak, setClientAttributes, wpResult } = require( './helpers' );
+const { loginViaKeycloak, setClientAttributes, wpResult, auditEvents } = require( './helpers' );
 
 const BASE = 'http://localhost:8090';
 const FORCED = 'http://localhost:8092'; // no SP keypair
 const NOT_SIGNED = 'The Assertion of the Response is not signed and the SP requires it';
+const UNIFORM = 'The sign-in response could not be accepted.';
 
 /**
  * What happens when the SAMLResponse is not a real, freshly signed, valid
@@ -76,6 +77,7 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 		// Fresh context: the `request` fixture shares cookies with the page
 		// that just legitimately logged in.
 		const attacker = await browser.newContext();
+		const before = auditEvents( 'wordpress' ).length;
 		const verifyResponse = await attacker.request.post( url, {
 			form: { SAMLResponse: tampered, RelayState: relayState || '' },
 		} );
@@ -85,7 +87,13 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 		expect( verifyResponse.status(), 'a refused sign-in is a client error, not a 5xx' ).toBe( 400 );
 		const body = await verifyResponse.text();
 		expect( body, 'must render a real wp_die() error page' ).toContain( 'wp-die-message' );
-		expect( wpDieMessage( body ), 'refused for the signature, not for some unrelated check' ).toMatch( /signature/i );
+		// PA-vip-sso-036: the browser gets the uniform message; the reason,
+		// php-saml's code, is only in the audit line.
+		expect( wpDieMessage( body ) ).toContain( UNIFORM );
+		expect( body, 'no php-saml text in the browser' ).not.toMatch( /Could not parse|Signature validation|SAML Response/i );
+		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+		const refused = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refused.map( ( e ) => e.error ).join( ' ' ), 'refused for the signature, not for some unrelated check' ).toMatch( /signature/ );
 		const cookies = await attacker.cookies();
 		expect( cookies.some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ), 'must not be logged in' ).toBe( false );
 		await attacker.close();
@@ -99,6 +107,20 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 		const body = await response.text();
 		expect( body, 'garbage input must produce a handled wp_die() page, not a crash' ).toContain( 'wp-die-message' );
 		expect( body, 'must not leak a raw PHP stack trace' ).not.toContain( 'Fatal error' );
+		expect( wpDieMessage( body ), 'PA-vip-sso-036: the uniform message' ).toContain( UNIFORM );
+		expect( body, 'no php-saml text' ).not.toContain( 'Could not parse' );
+	} );
+
+	test( 'an XML request for a refused response gets the uniform message too (PA-vip-sso-036)', async ( { request } ) => {
+		const response = await request.post( `${ BASE }/sso/verify/`, {
+			form: { SAMLResponse: Buffer.from( 'this is not a saml response' ).toString( 'base64' ) },
+			headers: { accept: 'text/xml' },
+		} );
+		expect( response.status(), 'the XML die handler answers 400' ).toBe( 400 );
+		const body = await response.text();
+		expect( body ).toContain( '<status>400</status>' );
+		expect( body ).toContain( UNIFORM );
+		expect( body, 'no php-saml text' ).not.toContain( 'Could not parse' );
 	} );
 
 	test( 'a POST with no SAMLResponse is refused with 400 and upstream\'s reason', async ( { request } ) => {
@@ -157,7 +179,8 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 
 			expect( response.status(), 'the JSON die handler answers 400 too' ).toBe( 400 );
 			const json = await response.json();
-			expect( json.message ).toContain( NOT_SIGNED );
+			expect( json.message, 'PA-vip-sso-036: the uniform message' ).toContain( UNIFORM );
+			expect( JSON.stringify( json ), 'no php-saml text in the JSON body' ).not.toContain( NOT_SIGNED );
 			expect( json.data && json.data.status ).toBe( 400 );
 			const cookies = await page.context().cookies();
 			expect( cookies.some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ), 'must not be logged in' ).toBe( false );

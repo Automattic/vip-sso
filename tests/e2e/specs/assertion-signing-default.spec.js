@@ -51,6 +51,18 @@ async function signInToAcs( page, base, username ) {
 	return acs;
 }
 
+/**
+ * PA-vip-sso-036: a refused sign-in shows the uniform message, never
+ * php-saml's text, and the reason is php-saml's code in the audit line.
+ */
+async function expectUniformRefusal( page, container, before, code ) {
+	await expect( page.locator( '.wp-die-message' ) ).toContainText( UNIFORM );
+	await expect( page.locator( 'body' ), 'php-saml\'s text never reaches the browser' ).not.toContainText( NOT_SIGNED );
+	await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+	const refused = auditEvents( container ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+	expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ), 'the reason is in the audit line' ).toContain( `upstream_refusal:${ code }` );
+}
+
 async function loggedIn( page ) {
 	return ( await page.context().cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) );
 }
@@ -100,9 +112,10 @@ test.describe( 'signed assertions by default, without an SP keypair', () => {
 			expect( wpResult( 'cli-forced', `user get ${ LOGIN } --field=ID` ).code, 'starts with no WordPress account' ).not.toBe( 0 );
 
 			await page.context().clearCookies();
+			const beforeRefusal = auditEvents( 'wordpress-forced' ).length;
 			const refused = await signInToAcs( page, FORCED, USER );
 			expect( refused.status(), 'a refused sign-in is a client error, not a 5xx' ).toBe( 400 );
-			await expect( page.locator( '.wp-die-message' ) ).toContainText( NOT_SIGNED );
+			await expectUniformRefusal( page, 'wordpress-forced', beforeRefusal, 'no_signed_assertion' );
 			expect( await loggedIn( page ), 'no auth cookie' ).toBe( false );
 			expect( wpResult( 'cli-forced', `user get ${ LOGIN } --field=ID` ).code, 'no WordPress user created' ).not.toBe( 0 );
 
@@ -141,7 +154,7 @@ test.describe( 'signed assertions by default, without an SP keypair', () => {
 			const before = auditEvents( 'wordpress-forced' ).length;
 			const acs = await signInToAcs( page, FORCED, USER );
 			expect( acs.status(), 'a refused sign-in is a client error, not a 5xx' ).toBe( 400 );
-			await expect( page.locator( '.wp-die-message' ) ).toContainText( NOT_SIGNED );
+			await expectUniformRefusal( page, 'wordpress-forced', before, 'no_signed_assertion' );
 			expect( await loggedIn( page ) ).toBe( false );
 			expect( userSnapshot( 'cli-forced', LOGIN ), 'no WordPress user updated' ).toEqual( account );
 

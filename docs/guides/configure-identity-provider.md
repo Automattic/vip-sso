@@ -12,6 +12,8 @@ Configuring the **identity provider (IdP)** connects a site that uses VIP SSO to
 
 - Each environment has its own settings. Configuring SSO on the develop environment does not configure it on the production environment.
 - The identity provider must sign the assertion. The site rejects a response in which only the response, or nothing, is signed. Read more in [Signature policy options](certificates.md#signature-policy-options).
+- Every assertion must name the site as its audience and carry a recipient: an `AudienceRestriction` whose `Audience` is the SP entity ID, and a `Recipient` on the bearer `SubjectConfirmationData` that is the ACS URL. A sign-in that lacks either one is refused with HTTP 400, even when the assertion is signed, because nothing else in it says the identity provider issued it for this site. Read more in [Audience and recipient](#audience-and-recipient).
+- The identity provider must sign with SHA-256 or stronger: RSA or ECDSA with SHA-256, SHA-384, or SHA-512, and SHA-256 or stronger digests. Sign-in responses and single logout messages signed with RSA-SHA1 or SHA-1 digests are refused before their signature is checked. Most identity providers default to RSA-SHA256; check older AD FS relying party trusts and Keycloak clients that were set to RSA_SHA1. Read more in [Weak algorithm refusals](audit-log.md#weak-algorithm-refusals).
 - An account is tied to the NameID of its first accepted sign-in, and a later sign-in with a different NameID is refused. In the default `strict` mode, an existing administrator-level account cannot sign in with SSO until an operator binds it. A transient NameID cannot be bound. Read more in [Bind accounts to the identity provider](#bind-accounts-to-the-identity-provider).
 - The site supports the HTTP-POST binding for sign-in responses and the HTTP-Redirect binding for sign-in requests and single logout. Single logout requests from the identity provider can also use the SOAP binding.
 - A single logout request from the identity provider ends the sessions of the account whose NameID matches the request's NameID value and `Format` exactly, over both the SOAP and the HTTP-Redirect binding and for any NameID format, persistent and unspecified included. The same value under a different format is another identity and ends no session. A request whose NameID has no `Format` attribute is matched against the email address format, `VIP_SAML_NAMEID_FORMAT`, no format, and the unspecified format, so for a persistent NameID the identity provider must put the persistent `Format` on the logout request, or `VIP_SAML_NAMEID_FORMAT` must be set to it. A request that names an identity the site does not know ends no session and gets the same reply as any other request.
@@ -73,6 +75,19 @@ Ask the identity provider administrator to send these attributes in each sign-in
 | Groups | `groups` | Optional. Used by [role mapping](role-mapping.md). AD FS usually sends `memberOf`. |
 
 If the identity provider uses different attribute names, set them in the **Profile attributes** and **Group attribute** fields of the **VIP SSO** section.
+
+Ask the identity provider administrator to sign with **RSA-SHA256** (or stronger) and SHA-256 digests, for sign-in responses and for single logout. In Keycloak this is the client's **Signature algorithm**; in AD FS, the relying party trust's **Secure hash algorithm**.
+
+### Audience and recipient
+
+Each assertion must say which service it is for. Ask the identity provider administrator to make sure every sign-in response carries both:
+
+- An **audience restriction** (`saml:AudienceRestriction`) with an `Audience` equal to the SP entity ID. When an assertion has more than one audience restriction, each one must name the SP entity ID.
+- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL.
+
+Mainstream identity providers, Keycloak included, send both by default. Some generic SAML application templates have an **Audience** or **Recipient** field to fill in: enter the SP entity ID and the ACS URL. A sign-in without an audience is refused with a `sign_in_response_refused` audit line whose `reason` is `missing_audience`, and one without a recipient with `missing_recipient`. The browser shows "The sign-in response could not be accepted."
+
+If the identity provider cannot send them, the escape hatch `VIP_SAML_ALLOW_MISSING_AUDIENCE` (`WPVIP_SSO_ALLOW_MISSING_AUDIENCE` on VIP) accepts such assertions and writes a `sign_in_response_warning` audit line every time. It weakens the site: an assertion the same identity provider issued for another service could then sign in here. Use it only until the identity provider is fixed. Read more in the [configuration reference](configuration-reference.md#service-provider).
 
 Ask the identity provider administrator for the identity provider's **metadata XML**. It is a public XML document that contains the identity provider's entity ID, sign-in URL, and signing certificate. It contains no secrets.
 
@@ -172,11 +187,29 @@ A refusal changes nothing: no role is applied, no binding is written, and no ses
 - **A reassigned mailbox passes with email address NameIDs**, as described in [Choose the NameID](#choose-the-nameid).
 - **An identity provider that maps a group to an administrator role creates that administrator.** Binding protects existing accounts. Who may be an administrator is the identity provider's decision, so protect the groups that map to administrator roles.
 - **A compromised identity provider** signs whatever it likes.
+- **With per-site identity providers, the identity provider is identified by its entity ID.** A site whose identity provider settings use another site's entity ID, with its own certificate, is treated as that identity provider. Restrict who can change a site's identity provider settings.
 - The stored value is an unsalted SHA-256 hash of the format and the value, so someone who can read the database can confirm a guess of a NameID. Treat database access accordingly.
 
 ### Multisite
 
-The binding is stored once for the whole network, with the account. VIP SSO checks it once, on the network site that completes the sign-in, so a sign-in started on a subsite and forwarded from the main site is checked on the subsite. With `VIP_SAML_NETWORK_MODE` set to `false` and a different identity provider for each site, an account that signs in through two identity providers with different NameIDs is refused on the second one. Use `bind --replace` when the account moves, or `off`. Run `wp vip-sso preflight` on each site: it lists Super Admins and the administrator-level accounts of the site it runs on.
+The binding is stored once for the whole network, with the account. VIP SSO checks it once, on the network site that completes the sign-in, so a sign-in started on a subsite and forwarded from the main site is checked on the subsite.
+
+With every binding, VIP SSO also records the identity provider it was made under: the entity ID of the identity provider configured on the site that verified the sign-in, or on the site where an operator ran `bind`, in the `_vip_saml_name_id_idp` user meta. It is never taken from the sign-in response itself.
+
+- **In network mode** (the default) and on a single site there is one identity provider, so the recorded entity ID is kept current and never compared. Sign-in and single logout behave as in VIP SSO 0.7.1.
+- **With `VIP_SAML_NETWORK_MODE` set to `false`**, each site trusts its own identity provider, and a NameID alone does not say whose user it is: with the default email address NameID, two identity providers send the same NameID for the same address. So an account bound under one site's identity provider cannot be signed in to through another site's identity provider, unless `VIP_SAML_IDENTITY_BINDING` is `off`, which checks no binding. The sign-in is refused as `identity_mismatch` with `mismatch` `idp`, transient NameIDs included. A single logout request from another site's identity provider ends none of the account's sessions. A `--next-sign-in` approval can be used only by a sign-in through the identity provider of the site where the operator gave it.
+
+An account signs in through one identity provider. To move it to another, run `wp vip-sso bind <user> --replace --next-sign-in --url=<site>` with the site whose identity provider it should use, or `--name-id` with the new NameID. Two sites whose identity provider settings use the same entity ID count as one identity provider. Run `wp vip-sso preflight` on each site: it lists Super Admins and the administrator-level accounts of the site it runs on.
+
+#### Upgrading to 0.8.0 with per-site identity providers
+
+A binding written by VIP SSO 0.6.1 to 0.7.1 records no identity provider. With `VIP_SAML_NETWORK_MODE` set to `false`, at the account's next sign-in:
+
+- **An administrator-level account is refused** as `identity_mismatch` with `mismatch` `idp` and `detail` `idp_unrecorded`, because which identity provider bound it is not known. Rebind it on the site whose identity provider it uses: `wp vip-sso bind <user> --replace --next-sign-in --url=<site>`, then the person signs in, or `--name-id`. `wp vip-sso preflight` warns with the number of these accounts and their IDs. Rebind right after the deploy: VIP SSO 0.7.1's `bind` records no identity provider, so rebinding before the upgrade does not help. Before the deploy, `wp vip-sso bindings --status=all` lists the bound administrator-level accounts of each site; every one of them is affected.
+- **Any other account** records the identity provider of the site it signs in through, and signs in. From then on only that identity provider can sign in to it.
+- A `--next-sign-in` approval given before 0.8.0 names no identity provider and is not used. Give it again with `--url`.
+
+In network mode the identity provider is recorded at the next sign-in, and nobody is refused.
 
 ## Refuse sign-in responses the site did not ask for
 
@@ -213,6 +246,8 @@ A new identity provider, a new SAML application, and a change of NameID format c
 5. Run `wp vip-sso preflight` and `wp vip-sso bindings`, and test an administrator sign-in.
 
 `unbind` and `bind --replace` remove the old logout index entry together with the old binding, so a sign-out started by the identity provider finds the account by its new NameID.
+
+In network mode the recorded identity provider follows the new entity ID at each account's next sign-in, so a new entity ID alone refuses nobody. With `VIP_SAML_NETWORK_MODE` set to `false`, a new entity ID on a site is a new identity provider: every account bound under the old one is refused there until it is rebound (steps 2 and 3, run with `--url` for that site) or unbound (step 4).
 
 ## Add the identity provider metadata
 

@@ -183,6 +183,23 @@ if ( ! function_exists( 'remove_action' ) ) {
 	// first place.
 	function remove_action( $hook, $callback, $priority = 10 ) {
 		$GLOBALS['__wp_removed_actions'][] = [ $hook, $callback, $priority ];
+
+		// A callback the code under test registered itself is unhooked too
+		// (the replay store's per-claim add_option_{$name} capture).
+		foreach ( $GLOBALS['__wp_filters'][ $hook ][ $priority ] ?? [] as $i => $registered ) {
+			if ( $registered === $callback ) {
+				unset( $GLOBALS['__wp_filters'][ $hook ][ $priority ][ $i ] );
+			}
+		}
+
+		if ( isset( $GLOBALS['__wp_filters'][ $hook ][ $priority ] ) && [] === $GLOBALS['__wp_filters'][ $hook ][ $priority ] ) {
+			unset( $GLOBALS['__wp_filters'][ $hook ][ $priority ] );
+		}
+
+		if ( isset( $GLOBALS['__wp_filters'][ $hook ] ) && [] === $GLOBALS['__wp_filters'][ $hook ] ) {
+			unset( $GLOBALS['__wp_filters'][ $hook ] );
+		}
+
 		return true;
 	}
 }
@@ -745,6 +762,55 @@ if ( ! function_exists( 'vip_get_env_var' ) ) {
 	}
 }
 
+/**
+ * A meta_query as WP_Meta_Query evaluates it, for one user's meta: nested
+ * AND/OR relations of clauses with key, value and compare =, EXISTS or NOT
+ * EXISTS. Values compare exactly, as a 'BINARY' type does in MySQL (the
+ * shim has no collation to imitate otherwise).
+ */
+function vip_sso_test_meta_query_matches( array $meta, array $query ) {
+	if ( isset( $query['key'] ) ) {
+		$compare = strtoupper( $query['compare'] ?? ( array_key_exists( 'value', $query ) ? '=' : 'EXISTS' ) );
+		$exists  = array_key_exists( $query['key'], $meta );
+
+		if ( 'NOT EXISTS' === $compare ) {
+			return ! $exists;
+		}
+
+		if ( 'EXISTS' === $compare ) {
+			return $exists;
+		}
+
+		if ( '=' === $compare ) {
+			return $exists && in_array( (string) $query['value'], array_map( 'strval', vip_sso_test_meta_values_of( $meta, $query['key'] ) ), true );
+		}
+
+		throw new LogicException( 'meta_query compare not in the shim: ' . $compare );
+	}
+
+	$relation = strtoupper( $query['relation'] ?? 'AND' );
+	$clauses  = array_filter( $query, 'is_array' );
+
+	foreach ( $clauses as $clause ) {
+		$match = vip_sso_test_meta_query_matches( $meta, $clause );
+
+		if ( 'OR' === $relation && $match ) {
+			return true;
+		}
+
+		if ( 'AND' === $relation && ! $match ) {
+			return false;
+		}
+	}
+
+	return 'AND' === $relation;
+}
+
+/** Every row of one key in a user's shim meta array. */
+function vip_sso_test_meta_values_of( array $meta, $key ) {
+	return array_key_exists( $key, $meta ) ? array_merge( [ $meta[ $key ] ], $meta[ "\0extra\0" . $key ] ?? [] ) : [];
+}
+
 if ( ! function_exists( 'get_users' ) ) {
 	/**
 	 * Only what find_user_by_name_id() needs: an exact meta_key/meta_value
@@ -781,6 +847,9 @@ if ( ! function_exists( 'get_users' ) ) {
 					continue;
 				}
 			}
+			if ( isset( $args['meta_query'] ) && ! vip_sso_test_meta_query_matches( $GLOBALS['__wp_user_meta'][ $user->ID ] ?? [], $args['meta_query'] ) ) {
+				continue;
+			}
 			$found[] = 'ID' === ( $args['fields'] ?? null ) ? (int) $user->ID : $user;
 			if ( isset( $args['number'] ) && count( $found ) >= (int) $args['number'] ) {
 				break;
@@ -802,21 +871,60 @@ if ( ! function_exists( 'get_site_transient' ) ) {
 }
 
 // Options-table rows written with add_option(), per blog, as the database
-// holds them. add_option() mirrors core's contract under the unique index on
-// option_name: true only for the call that inserted the row.
+// holds them.
 $GLOBALS['__wp_option_rows']      = [];
 $GLOBALS['__wp_expired_purges']   = [];
 
+// The `$wpdb` stand-in: the INSERT's affected-row count, normal or
+// CLIENT_FOUND_ROWS (PA-vip-sso-040).
+require_once __DIR__ . '/shims/wpdb-found-rows.php';
+
 if ( ! function_exists( 'add_option' ) ) {
+	/**
+	 * Core's add_option(), step for step as the replay store depends on it:
+	 *
+	 * 1. Pre-check: unless the name is in `notoptions`, an existing option
+	 *    returns false before any write. (Core asks get_option(); this reads
+	 *    the stores directly so read counters are unchanged.) A name left in
+	 *    `notoptions` (stale, or a concurrent request's miss) skips the
+	 *    check, exactly as two claims racing past it do.
+	 * 2. INSERT ... ON DUPLICATE KEY UPDATE: a duplicate overwrites the row;
+	 *    $wpdb reports 1 (new), 2 (changed) or 0 (unchanged; 1 with
+	 *    CLIENT_FOUND_ROWS) and add_option() returns false only for 0.
+	 * 3. The name leaves `notoptions`, then `add_option_{$name}` fires.
+	 */
 	function add_option( $name, $value = '', $deprecated = '', $autoload = null ) {
 		vip_sso_test_record_write( 'add_option' );
 		$blog = $GLOBALS['__wp_current_blog'];
-		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
+		$row  = $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ?? null;
+
+		if ( ! isset( $GLOBALS['__wp_notoptions'][ $blog ][ $name ] ) && ( null !== $row || isset( $GLOBALS['__wp_options'][ $name ] ) ) ) {
 			return false;
 		}
+
+		$count = $GLOBALS['wpdb']->insert_on_duplicate_update( null !== $row, null !== $row && $row['value'] !== $value );
+
+		if ( 0 === $count ) {
+			return false;
+		}
+
 		$GLOBALS['__wp_option_rows'][ $blog ][ $name ] = [ 'value' => $value, 'autoload' => $autoload ];
 		unset( $GLOBALS['__wp_notoptions'][ $blog ][ $name ] );
+		do_action( "add_option_{$name}", $name, $value );
 		return true;
+	}
+}
+
+if ( ! function_exists( 'do_action' ) ) {
+	function do_action( $hook, ...$args ) {
+		$callbacks = $GLOBALS['__wp_filters'][ $hook ] ?? [];
+		ksort( $callbacks );
+
+		foreach ( $callbacks as $priority_group ) {
+			foreach ( $priority_group as $callback ) {
+				$callback( ...$args );
+			}
+		}
 	}
 }
 
@@ -1153,9 +1261,11 @@ require_once dirname( __DIR__ ) . '/src/users.php';
 require_once dirname( __DIR__ ) . '/src/security.php';
 require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
 require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';
+require_once dirname( __DIR__ ) . '/src/audience-binding.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';
 require_once dirname( __DIR__ ) . '/src/dashboard.php';
 require_once dirname( __DIR__ ) . '/src/preflight.php';
+require_once dirname( __DIR__ ) . '/src/jetpack.php';

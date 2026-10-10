@@ -22,7 +22,7 @@ foreach ( array_filter( explode( ';', $vip_sso_e2e_env ) ) as $vip_sso_e2e_pair 
 	[ $vip_sso_e2e_name, $vip_sso_e2e_value ] = array_pad( explode( '=', $vip_sso_e2e_pair, 2 ), 2, '' );
 	$vip_sso_e2e_const = 'VIP_ENV_VAR_' . strtoupper( trim( $vip_sso_e2e_name ) );
 
-	if ( preg_match( '/^VIP_ENV_VAR_WPVIP_SSO_[A-Z_]+$/', $vip_sso_e2e_const ) && ! defined( $vip_sso_e2e_const ) ) {
+	if ( preg_match( '/^VIP_ENV_VAR_WPVIP_SSO_[A-Z0-9_]+$/', $vip_sso_e2e_const ) && ! defined( $vip_sso_e2e_const ) ) {
 		define( $vip_sso_e2e_const, trim( $vip_sso_e2e_value ) );
 	}
 }

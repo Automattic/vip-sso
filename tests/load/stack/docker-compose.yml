@@ -22,6 +22,7 @@ x-php: &php
     LOAD_PROBE: ${LOAD_PROBE:-1}
     LOAD_ROLE_SOURCE: ${LOAD_ROLE_SOURCE:-idp}
     LOAD_CRYPTO: ${LOAD_CRYPTO:-0}
+    LOAD_FOUND_ROWS: ${LOAD_FOUND_ROWS:-0}
   volumes:
     - wp_core:/var/www/html
     - probe_logs:/var/log/probe

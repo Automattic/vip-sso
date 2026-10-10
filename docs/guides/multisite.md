@@ -9,8 +9,8 @@ On a [WordPress multisite](https://docs.wpvip.com/wordpress-on-vip/multisites/) 
 ## Limitations
 
 - The identity provider knows one assertion consumer service (ACS) URL, on the main site's domain. Every network site's sign-in passes through that URL.
-- A sign-in response is forwarded only to hosts in the delegation allowlist. Sign-ins that start on a network site whose host is not listed fail with `<host> is not a whitelisted cross-network SSO site.`
-- An account's binding to its identity provider NameID is stored once for the whole network and checked on the network site that completes the sign-in. An account that is an administrator on any network site, and every Super Admin, is administrator-level for the binding and needs an operator to bind it. With `VIP_SAML_NETWORK_MODE` set to `false` and a different identity provider for each site, an account that signs in through two identity providers with different NameIDs is refused on the second. Read more in [Bind accounts to the identity provider](configure-identity-provider.md#bind-accounts-to-the-identity-provider).
+- A sign-in response is forwarded only to hosts in the delegation allowlist. Sign-ins that start on a network site whose host is not listed fail with "The sign-in response could not be accepted." and a `sign_in_response_refused` audit line with `error` set to `cross_site_host_refused`.
+- An account's binding to its identity provider NameID is stored once for the whole network and checked on the network site that completes the sign-in. An account that is an administrator on any network site, and every Super Admin, is administrator-level for the binding and needs an operator to bind it. With `VIP_SAML_NETWORK_MODE` set to `false`, each site trusts its own identity provider, and the binding also records which one: the entity ID of the identity provider configured on the site where the account was bound. A sign-in or a single logout request that another site's identity provider sends for that account is refused or ends no session, even with the same NameID, which is always the case with the default email address NameID (with `VIP_SAML_IDENTITY_BINDING` set to `off`, no binding is checked at sign-in and the recorded identity provider follows each sign-in, so it limits only which identity provider's logout request reaches the account). An account signs in through one identity provider; to move it to another, run `wp vip-sso bind <user> --replace --next-sign-in` with `--url` set to the site whose identity provider it should use. Read more in [Bind accounts to the identity provider](configure-identity-provider.md#bind-accounts-to-the-identity-provider).
 - WordPress sign-in cookies are per domain. Network sites on different domains each need their own SSO sign-in, which usually completes without a credentials prompt while the identity provider session is active.
 
 ## Network mode
@@ -23,6 +23,19 @@ In network mode:
 - The `vip-sso/status` ability and SSO settings require the `manage_network_options` capability. Site administrators of individual network sites cannot see or change them.
 
 To configure each network site with its own identity provider instead, set `VIP_SAML_NETWORK_MODE` to `false`. Each network site then shows the settings on its own **Settings** > **General** screen and acts as its own service provider. Per-site configuration is uncommon. Read more in the [configuration reference](configuration-reference.md).
+
+## Identity provider trust in per-site mode
+
+Users and sign-in cookies are shared by every site in the network, so the identity provider a site trusts, and the attribute it matches accounts by, decide who can sign in to accounts that other sites use too. In per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`), only a user with the `manage_network_options` capability, a Super Admin by default, can change a network site's identity provider. That covers the **SSO IdP Metadata** field, the identity provider fields of the **VIP SSO** section, such as **Single logout URL**, and **Email attribute**, because VIP SSO finds the account to sign in to by the email address in that attribute, across the whole network. Site administrators can still change **First name attribute** and **Last name attribute**, which only name an account when a sign-in creates it, and the role settings (**Group attribute**, **Role mapping**, **Default role**), which in per-site mode set roles on that site only and never grant or remove Super Admin.
+
+Known limitation in 0.8.0: site administrators can still change the **SSO Base URL** field. It sets the SP entity ID and ACS URL, so it decides which sign-in responses the site accepts, but the field shows the site's home URL when it was never saved, and the browser sends that value back with every save of **Settings** > **General**. Guarding it the same way would refuse ordinary saves and break single sign-on on that site. A later release will guard it. Until then, a Super Admin can review a network site's value with `wp option get sso_sp_base --url=<site URL>`.
+
+- For a site administrator who is not a Super Admin, those fields are read-only on the site's **Settings** > **General** screen, with a note that names who can change them. A change submitted anyway is not saved, the screen shows "Only a network administrator can change the identity provider for this site.", and an [`idp_trust_change_refused`](audit-log.md) audit line is written. Other settings in the same save are saved.
+- A Super Admin changes them on the same **Settings** > **General** screen of that site. Each change writes an `idp_trust_changed` audit line.
+- WP-CLI is not restricted. For example, `wp option update sso_idp_metadata --url=<site URL> < metadata.xml` sets a network site's pasted metadata.
+- Identity provider values set in code (`VIP_SSO_CONFIG`, `VIP_SAML_IDP_*` constants, or environment variables) take precedence over the settings screen, as on any site.
+
+In network mode, and on a site that is not part of a multisite network, nothing changes: the settings are already limited to the top administrator.
 
 ## Allow sign-ins on network sites
 
@@ -43,6 +56,8 @@ List the host of every network site that users sign in to in the delegation allo
 To set the hosts in code, set `VIP_SAML_ALLOWED_HOSTS` to a comma-separated list. Those hosts are added to the hosts on the settings screen. A full URL in `VIP_SAML_ALLOWED_HOSTS` is reduced to its host.
 
 Hosts ending in `.local` are no exception. Outside a local development environment, a `.local` host has to be listed like any other host before a sign-in is forwarded to it. Otherwise the sign-in fails with "The sign-in response could not be accepted." `.local` names are resolved by multicast DNS on the local network, so an unlisted one could be answered by any device on that network.
+
+Every host in the delegation allowlist receives sign-in responses that it can use to sign the user in, by design: that is how a sign-in reaches the network site where it started. List only hosts that run sites on this network. Sign-in responses are forwarded only from the ACS URL, `/sso/verify/`. A sign-in response posted to `/sso/login/` is refused with "The sign-in response could not be accepted." and is never forwarded, whatever host it names.
 
 ## Add users to network sites
 

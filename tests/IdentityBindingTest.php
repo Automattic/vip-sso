@@ -519,7 +519,7 @@ class IdentityBindingTest extends TestCase {
 	}
 
 	public function test_an_account_with_no_binding_is_none(): void {
-		$this->assertSame( [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0 ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '' ], stored_binding( 5 ) );
 	}
 
 	public function test_a_binding_from_before_provenance_reads_as_legacy(): void {
@@ -527,7 +527,7 @@ class IdentityBindingTest extends TestCase {
 		update_user_meta( 5, self::KEY, $hash );
 		update_user_meta( 5, '_vip_saml_nid_' . $hash, '1' );
 
-		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => 'legacy', 'at' => 0 ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => 'legacy', 'at' => 0, 'idp' => '' ], stored_binding( 5 ) );
 	}
 
 	public function test_a_binding_with_no_index_row_reads_as_legacy(): void {
@@ -543,7 +543,7 @@ class IdentityBindingTest extends TestCase {
 		update_user_meta( 5, self::KEY, $hash );
 		update_user_meta( 5, '_vip_saml_nid_' . $hash, $source . ':1790000000' );
 
-		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => $source, 'at' => 1790000000 ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => $source, 'at' => 1790000000, 'idp' => '' ], stored_binding( 5 ) );
 	}
 
 	public static function provide_sources(): array {
@@ -574,7 +574,7 @@ class IdentityBindingTest extends TestCase {
 		add_user_meta( 5, self::KEY, $this->hash( 'a' ) );
 		add_user_meta( 5, self::KEY, $this->hash( 'b' ) );
 
-		$this->assertSame( [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0 ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '' ], stored_binding( 5 ) );
 	}
 
 	// --- writing a binding ------------------------------------------------------
@@ -1358,10 +1358,12 @@ class IdentityBindingTest extends TestCase {
 
 	// 11. order
 
-	public function test_the_priorities_are_1_5_6_7_8_19_20(): void {
+	public function test_the_priorities_are_1_2_5_6_7_8_19_20(): void {
 		$registered = self::registered( 'wpsimplesaml_match_user' );
 
-		$this->assertSame( [ 1, 5, 6, 7, 8, 19, 20 ], array_keys( $registered ) );
+		// 2: the Audience and Recipient requirement (PA-vip-sso-038), ahead of replay protection.
+		$this->assertSame( [ 1, 2, 5, 6, 7, 8, 19, 20 ], array_keys( $registered ) );
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[8] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[19] );

@@ -92,6 +92,7 @@ services:
       - ./fixtures/client-mu-telemetry-capture.php:/var/www/html/wp-content/client-mu-plugins/e2e-telemetry-capture.php:ro
       - ./fixtures/client-mu-2fa-switch.php:/var/www/html/wp-content/client-mu-plugins/e2e-2fa-switch.php:ro
       - ./fixtures/client-mu-jetpack-sso-stub.php:/var/www/html/wp-content/client-mu-plugins/e2e-jetpack-sso-stub.php:ro
+      - ./fixtures/client-mu-jetpack-connection-stub.php:/var/www/html/wp-content/client-mu-plugins/e2e-jetpack-connection-stub.php:ro
       - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     ports:
       - "8090:80"
@@ -130,6 +131,7 @@ services:
       - *mu-volume
       - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
       - ./fixtures/client-mu-jetpack-sso-stub.php:/var/www/html/wp-content/client-mu-plugins/e2e-jetpack-sso-stub.php:ro
+      - ./fixtures/client-mu-jetpack-connection-stub.php:/var/www/html/wp-content/client-mu-plugins/e2e-jetpack-connection-stub.php:ro
       - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     ports:
       - "8092:80"

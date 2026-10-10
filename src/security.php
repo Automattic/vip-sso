@@ -370,6 +370,10 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
  *   before any private-key or symmetric operation, so altered AES-CBC
  *   ciphertext never becomes plaintext and no refusal's timing can depend
  *   on it. Escape hatch: VIP_SAML_ALLOW_UNAUTHENTICATED_CBC.
+ * - Signature and digest algorithms outside SAFE_SIGNATURE_METHODS and
+ *   SAFE_DIGEST_METHODS (PA-vip-sso-037), by identifier only, before any
+ *   signature is verified, in the response and inside an encrypted
+ *   assertion. Escape hatch for SHA-1: VIP_SAML_ALLOW_SHA1.
  * - One uniform refusal for every decryption failure, whatever the cause
  *   (padding, parse, algorithm), so the response doesn't say how far
  *   decryption got. For the same reason, when the response is encrypted,
@@ -433,6 +437,9 @@ function screen_sign_in_response() {
 	if ( has_unsafe_signature_transform( $dom ) ) {
 		refuse_sign_in( 'unsafe_signature_transform' );
 	}
+
+	// Before ciphertext_authentication() verifies a Response signature.
+	screen_signature_algorithms( $dom );
 
 	// Anything encrypted, in any namespace: php-saml finds EncryptedAssertion
 	// by name and decrypts the first xenc:EncryptedData it sees.
@@ -503,6 +510,8 @@ function screen_sign_in_response() {
 	if ( has_unsafe_signature_transform( $assertion ) ) {
 		refuse_sign_in( 'unsafe_signature_transform' );
 	}
+
+	screen_signature_algorithms( $assertion );
 }
 
 /**
@@ -517,25 +526,81 @@ function screen_sign_in_response() {
  * whitelist or VIP_SAML_ALLOWED_HOSTS).
  */
 function refuse_implicit_local_forward() {
-	if ( 'local' === wp_get_environment_type() || ! \WPVIP\SSO\Delegation\is_forwarding() ) {
+	if ( 'local' === wp_get_environment_type() ) {
 		return;
+	}
+
+	$host = implicit_local_forward_host();
+
+	if ( '' !== $host ) {
+		// The host comes from the request (RelayState): cap it at DNS length.
+		log_event( 'sign_in_forward_refused', [ 'host' => substr( $host, 0, 253 ) ] );
+		wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+	}
+}
+
+/**
+ * The `.local` host upstream is about to forward this request's
+ * SAMLResponse to only because of its implicit `.local` allowance, or ''
+ * when it is not forwarding, the target is not `.local`, or the host is
+ * allowed explicitly (the settings screen's whitelist, or the
+ * `wpsimplesaml_allowed_hosts` filter, which VIP_SAML_ALLOWED_HOSTS feeds).
+ * Mirrors cross_site_sso_redirect()'s host test, before its `.local` line.
+ *
+ * @return string
+ */
+function implicit_local_forward_host() {
+	if ( ! \WPVIP\SSO\Delegation\is_forwarding() ) {
+		return '';
 	}
 
 	$url  = \HumanMade\SimpleSaml\get_redirection_url();
 	$host = (string) wp_parse_url( $url, PHP_URL_HOST );
 
 	if ( '.local' !== substr( strtolower( rtrim( $host, '.' ) ), -6 ) ) {
-		return;
+		return '';
 	}
 
 	$whitelist = function_exists( '\\HumanMade\\SimpleSaml\\Admin\\get_sso_settings' ) ? (string) \HumanMade\SimpleSaml\Admin\get_sso_settings( 'sso_whitelisted_hosts' ) : '';
 	$allowed   = apply_filters( 'wpsimplesaml_allowed_hosts', array_map( 'trim', explode( ',', $whitelist ) ), $host, $url );
 
-	if ( ! in_array( $host, (array) $allowed, true ) ) {
-		// The host comes from the request (RelayState): cap it at DNS length.
-		log_event( 'sign_in_forward_refused', [ 'host' => substr( $host, 0, 253 ) ] );
-		wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+	return in_array( $host, (array) $allowed, true ) ? '' : $host;
+}
+
+/**
+ * `wpsimplesaml_action_login` at priority 1: after the kill switch
+ * (PHP_INT_MIN), ahead of the delegation page and the bound sign-in (9)
+ * and upstream's cross_site_sso() and action_login() (10). Refuses every
+ * POSTed SAMLResponse on /sso/login (review I-2).
+ *
+ * Upstream hooks cross_site_sso() on the login action as well as on
+ * verify, so a SAMLResponse POSTed to /sso/login with a redirect_to on
+ * another host was forwarded, unconsumed, to that host, `.local` included,
+ * and the `.local` refusal ran only on verify. No documented flow posts a
+ * response here: the ACS the identity provider is given is /sso/verify
+ * (upstream's admin config and Config\build_from_env() alike),
+ * upstream's forward always targets the other site's /sso/verify, and
+ * upstream's action_login() never reads a response (it starts a new
+ * sign-in). So a response on this endpoint is either a forward nobody
+ * configured or ignored, and refusing it costs no legitimate sign-in.
+ *
+ * Uniform 400. Audit `sign_in_response_refused` with reason
+ * `implicit_local_forward` (plus `host`, capped at DNS length) when it
+ * would have taken upstream's implicit `.local` forward, otherwise
+ * `response_at_login`. Signed-in users too: upstream forwards for them.
+ */
+function refuse_response_at_login() {
+	if ( ! isset( $_POST['SAMLResponse'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only; the value is never read.
+		return;
 	}
+
+	$host = implicit_local_forward_host();
+
+	if ( '' !== $host ) {
+		refuse_sign_in( 'implicit_local_forward', [ 'host' => substr( $host, 0, 253 ) ] );
+	}
+
+	refuse_sign_in( 'response_at_login' );
 }
 
 /**
@@ -658,23 +723,81 @@ function logout_refusal_code( $e ) {
 }
 
 /**
+ * Refusals a sign-in may show as written: fixed text, from the plugin or
+ * from upstream, that names no configuration value and nothing the sender
+ * chose. Compared whole, after the same decoding sign_in_refusal_code()
+ * applies, so a message that only starts with one of them is not on it.
+ * Upstream's text is matched in English only; a translation of it is
+ * masked like anything else.
+ *
+ * @return string[]
+ */
+function disclosable_sign_in_refusals() {
+	return [
+		refused_sign_in_message(),
+		'Invalid request, did not receive a SAMLResponse to parse.',
+		'Unable to get instance of SAML2 Auth object.',
+		'Unable to get config from SAML plugin.',
+		"Error: Authentication wasn't completed successfully.",
+		__( 'This sign-in response has already been used. Start the login again.', 'vip-sso' ),
+		__( 'Single sign-on cannot be used to access a VIP Support account.', 'vip-sso' ),
+		__( 'This sign-in could not be matched to an account.', 'vip-sso' ),
+	];
+}
+
+/**
+ * Whether a sign-in die may show its own text to the client.
+ *
+ * On an encrypted response only the uniform refusal may; otherwise the
+ * fixed refusals in disclosable_sign_in_refusals(). Anything else, php-saml's
+ * text above all, is masked.
+ *
+ * @param mixed $message   What wp_die() received.
+ * @param bool  $encrypted Whether the sign-in response was encrypted.
+ * @return bool
+ */
+function sign_in_refusal_is_disclosable( $message, $encrypted ) {
+	if ( $message instanceof \WP_Error ) {
+		$message = $message->get_error_message();
+	}
+
+	if ( ! is_scalar( $message ) ) {
+		return false;
+	}
+
+	$text    = trim( wp_strip_all_tags( html_entity_decode( (string) $message, ENT_QUOTES ) ) );
+	$allowed = $encrypted ? [ refused_sign_in_message() ] : disclosable_sign_in_refusals();
+
+	return in_array( $text, $allowed, true );
+}
+
+/**
  * The `wp_die_handler` family (all six filters, see bootstrap), during the
  * sign-in verify action only.
  *
- * - Encrypted response: show upstream's failure (php-saml's specific error
- *   text) as the same uniform refusal screen_sign_in_response() uses, and
- *   log why as a code (sign_in_refusal_code()), never the original text. Otherwise the text tells an attacker that decryption
- *   succeeded and validation failed later, which is the distinction a
- *   ciphertext oracle needs.
- * - Any other verify request: keep the message, and answer 400 when the
- *   caller set no status. Upstream's action_verify() calls wp_die() with no
- *   status for a missing, unparseable, or unsigned response, and core
- *   defaults that to 500, which reads as a server fault to monitoring.
- *   Every one of those is caused by the request. A status the caller chose
- *   (403 for a replay or a VIP Support account, 500 from core's fatal error
- *   handler, an int shorthand, a WP_Error's data['status']) is kept. Each
- *   defaulted refusal is audited as `upstream_refusal`, with a code from
- *   sign_in_refusal_code(), never the text.
+ * Every refusal shows the client the same uniform message unless it is one
+ * of the fixed refusals sign_in_refusal_is_disclosable() allows. php-saml's
+ * text quotes the configuration it compared against (the expected Issuer,
+ * the ACS URL, the SP entityId) next to values the sender chose, so it never
+ * reaches the client, whatever the Accept header. No constant, option or
+ * cookie turns this off; operators read the reason in the audit log.
+ * The reason is in the audit line instead, as a code from
+ * sign_in_refusal_code(), never the text. The masked die's title is dropped
+ * too.
+ *
+ * - Encrypted response: every refusal but the uniform one is masked and
+ *   answers 400, audited as `validation_failed`. Otherwise the text or the
+ *   status tells an attacker that decryption succeeded and validation failed
+ *   later, which is the distinction a ciphertext oracle needs.
+ * - Any other verify request: answer 400 when the caller set no status.
+ *   Upstream's action_verify() calls wp_die() with no status for a missing,
+ *   unparseable, or unsigned response, and core defaults that to 500, which
+ *   reads as a server fault to monitoring. Every one of those is caused by
+ *   the request. A status the caller chose (403 for a replay or a VIP
+ *   Support account, 500 from core's fatal error handler, an int shorthand,
+ *   a WP_Error's data['status']) is kept, with its message masked unless it
+ *   is a fixed refusal. Each defaulted refusal is audited as
+ *   `upstream_refusal`.
  *
  * Upstream's "Invalid SSO settings" die in endpoint() runs before the
  * verify action, so it never sees the flag and stays 500.
@@ -683,25 +806,13 @@ function logout_refusal_code( $e ) {
  * @return callable
  */
 function sign_in_die_handler( $handler ) {
-	if ( ! empty( $GLOBALS['vip_sso_encrypted_sign_in'] ) ) {
-		return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
-			$original = $message instanceof \WP_Error ? $message->get_error_message() : (string) $message;
+	$encrypted = ! empty( $GLOBALS['vip_sso_encrypted_sign_in'] );
 
-			if ( refused_sign_in_message() !== wp_strip_all_tags( html_entity_decode( $original ) ) ) {
-				log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'validation_failed' ], sign_in_refusal_code( $message ) ) );
-				$message = esc_html( refused_sign_in_message() );
-				$args    = array_merge( (array) $args, [ 'response' => 400 ] );
-			}
-
-			call_user_func( $handler, $message, $title, $args );
-		};
-	}
-
-	if ( empty( $GLOBALS['vip_sso_sign_in_verify'] ) ) {
+	if ( ! $encrypted && empty( $GLOBALS['vip_sso_sign_in_verify'] ) ) {
 		return $handler;
 	}
 
-	return static function ( $message, $title = '', $args = [] ) use ( $handler ) {
+	return static function ( $message, $title = '', $args = [] ) use ( $handler, $encrypted ) {
 		// The int shorthands wp_die() accepts: wp_die( $msg, '', 403 ) and
 		// wp_die( $msg, 403 ). wp_die() converts both before this runs; a
 		// direct call to the handler gets the same reading.
@@ -719,24 +830,39 @@ function sign_in_die_handler( $handler ) {
 			$args = $parsed;
 		}
 
-		$args = (array) $args;
+		$args        = (array) $args;
+		$disclosable = sign_in_refusal_is_disclosable( $message, $encrypted );
 
-		// A WP_Error carrying data['status'] is a status the caller chose:
-		// core's _wp_die_process_input() uses it when `response` is empty.
-		if ( empty( $args['response'] ) && $message instanceof \WP_Error ) {
-			$data = $message->get_error_data();
+		if ( $encrypted ) {
+			if ( ! $disclosable ) {
+				log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'validation_failed' ], sign_in_refusal_code( $message ) ) );
+				$args['response'] = 400;
+			}
+		} else {
+			// A WP_Error carrying data['status'] is a status the caller
+			// chose: core's _wp_die_process_input() uses it when `response`
+			// is empty.
+			if ( empty( $args['response'] ) && $message instanceof \WP_Error ) {
+				$data = $message->get_error_data();
 
-			if ( is_array( $data ) && ! empty( $data['status'] ) ) {
-				$args['response'] = (int) $data['status'];
+				if ( is_array( $data ) && ! empty( $data['status'] ) ) {
+					$args['response'] = (int) $data['status'];
+				}
+			}
+
+			// No status (missing, null, 0, ''): the request was refused.
+			// Record that it happened, without the message, which can carry
+			// IdP or user detail; the access log alone no longer shows these
+			// as 5xx.
+			if ( empty( $args['response'] ) ) {
+				$args['response'] = 400;
+				log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'upstream_refusal' ], sign_in_refusal_code( $message ) ) );
 			}
 		}
 
-		// No status (missing, null, 0, ''): the request was refused. Record
-		// that it happened, without the message, which can carry IdP or user
-		// detail; the access log alone no longer shows these as 5xx.
-		if ( empty( $args['response'] ) ) {
-			$args['response'] = 400;
-			log_event( 'sign_in_response_refused', array_merge( [ 'reason' => 'upstream_refusal' ], sign_in_refusal_code( $message ) ) );
+		if ( ! $disclosable ) {
+			$message = esc_html( refused_sign_in_message() );
+			$title   = '';
 		}
 
 		call_user_func( $handler, $message, $title, $args );
@@ -1157,10 +1283,13 @@ function saml_time( $value ) {
  *   not all see "not yet recorded". A read-then-write (the site transient
  *   this replaced) lets them; the load harness accepted 62 to 97 of 100
  *   responses more than once (tests/load S5). add_option() inserts with
- *   ON DUPLICATE KEY UPDATE on the options table's unique option_name, and
- *   with a constant value a duplicate affects no row and returns false, so
- *   exactly one concurrent caller gets true. The database arbitrates, not
- *   PHP.
+ *   ON DUPLICATE KEY UPDATE on the options table's unique option_name. Each
+ *   claim writes a value of its own (claim_value()), so the INSERT reports
+ *   one affected row only for the call that created the row and two for a
+ *   duplicate that overwrote it, with or without CLIENT_FOUND_ROWS
+ *   (add_replay_row()). Exactly one concurrent caller wins. The database
+ *   arbitrates, not PHP, and not add_option()'s return value, which a
+ *   FOUND_ROWS connection makes true for a duplicate too (PA-vip-sso-040).
  * - Durable: the row lives in the main site's options table (network-wide,
  *   since the network is one SP), not in the object cache. On VIP a site
  *   transient lives only in memcached, and eviction under memory pressure
@@ -1208,7 +1337,7 @@ function is_replayed_assertion( $id, $expires ) {
 	// one delete_expired_transients() will find.
 	add_replay_row( '_transient_timeout_' . $key, (string) ( time() + $ttl ) );
 
-	return ! add_replay_row( '_transient_' . $key, '1' );
+	return ! add_replay_row( '_transient_' . $key, claim_value( '1' ) );
 }
 
 /**
@@ -1243,7 +1372,7 @@ function is_replayed_logout_request( $id, $not_on_or_after ) {
 	// Expiry first, as in is_replayed_assertion().
 	add_replay_row( '_transient_timeout_' . $key, (string) ( time() + $ttl ) );
 
-	return ! add_replay_row( '_transient_' . $key, '1' );
+	return ! add_replay_row( '_transient_' . $key, claim_value( '1' ) );
 }
 
 /**
@@ -1254,7 +1383,8 @@ function is_replayed_logout_request( $id, $not_on_or_after ) {
  * response's InResponseTo. Same row layout and main-site storage as the
  * replay records, purged hourly with them; the value row holds the expiry,
  * so one read answers "sent and still answerable", then `:` and the ID of
- * the user who signed out (outgoing_logout_request_user()). User IDs are
+ * the user who signed out (outgoing_logout_request_user()), then the claim
+ * token (claim_value()). User IDs are
  * network-wide, so the response can end that user's session in the browser
  * it lands in on another host of a network, and nobody else's.
  *
@@ -1273,13 +1403,15 @@ function record_outgoing_logout_request( $id, $user_id = 0 ) {
 	// Expiry first, as in is_replayed_assertion().
 	add_replay_row( '_transient_timeout_' . $key, $expires );
 
-	return add_replay_row( '_transient_' . $key, $expires . ':' . max( 0, (int) $user_id ) );
+	return add_replay_row( '_transient_' . $key, claim_value( $expires . ':' . max( 0, (int) $user_id ) ) );
 }
 
 /**
  * The user who signed out with the LogoutRequest this site sent with this
  * ID, or 0: unknown ID, a record that has expired, or a record written by
- * 0.7.0, which holds the expiry alone.
+ * 0.7.0, which holds the expiry alone. Reads all three layouts:
+ * `<expiry>` (0.7.0), `<expiry>:<user ID>` (0.7.1) and
+ * `<expiry>:<user ID>:<claim token>` (0.8.0).
  *
  * @param string $id The LogoutResponse's InResponseTo.
  * @return int
@@ -1289,9 +1421,9 @@ function outgoing_logout_request_user( $id ) {
 		return 0;
 	}
 
-	$parts = explode( ':', (string) get_replay_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) ), 2 );
+	$value = (string) get_replay_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) );
 
-	return isset( $parts[1] ) && ctype_digit( $parts[1] ) ? (int) $parts[1] : 0;
+	return 1 === preg_match( '/\A\d+:(\d+)(?::[a-f0-9]{32})?\z/', $value, $m ) ? (int) $m[1] : 0;
 }
 
 /**
@@ -1311,29 +1443,125 @@ function is_outgoing_logout_request( $id ) {
 }
 
 /**
+ * A replay-record value unique to this claim: the given prefix, `:` and 128
+ * random bits in hex. add_replay_row() can tell an insert from a duplicate
+ * only when the duplicate changes the row, so no two claims may write the
+ * same value. Nothing reads the token: the decision is the INSERT's
+ * affected-row count, and the stored value may well be a losing duplicate's.
+ *
+ * @param string $prefix The part of the value that is read (`1`, or the
+ *                       outgoing logout record's `<expiry>:<user ID>`).
+ * @return string
+ */
+function claim_value( $prefix ) {
+	return $prefix . ':' . bin2hex( random_bytes( 16 ) );
+}
+
+/**
  * add_option() on the site that holds the replay records: the main site on
  * multisite, so the whole network shares one record of each assertion.
  *
+ * The answer is the INSERT's own affected-row count, not add_option()'s
+ * return. Core inserts with ON DUPLICATE KEY UPDATE, which reports 1 for a
+ * new row, 2 for a duplicate that changed the row and 0 for one that did
+ * not, except that a connection opened with CLIENT_FOUND_ROWS (a db.php
+ * drop-in, or MYSQL_CLIENT_FLAGS, which core and HyperDB pass to
+ * mysqli_real_connect()) reports 1 for the unchanged duplicate as well, and
+ * add_option() returns true for any count but 0. A duplicate that slips past
+ * add_option()'s own get_option() pre-check (a concurrent claim, or a stale
+ * `notoptions` entry) would then win too. With a value unique to the claim
+ * (claim_value()) a duplicate always changes the row and reports 2, and only
+ * 1 wins, on either kind of connection.
+ *
+ * The count is read from `$wpdb->rows_affected` in the first callback on
+ * `add_option_{$name}`, which core fires right after that INSERT, from
+ * replay_insert_rows_affected(), the plugin's one read of `$wpdb`
+ * (StaticGuardsTest R13 allows exactly that property). When the database
+ * layer does not report a count, the claim falls back to add_option()'s
+ * return, the 0.7.1 behavior, and the request writes one
+ * `replay_store_degraded` audit line (note_replay_store_degraded()).
+ *
  * @param string $name  Option name.
- * @param string $value Option value.
+ * @param string $value Option value; unique to the call (claim_value()) when
+ *                      the answer decides a claim.
  * @return bool True only when this call inserted the row.
  */
 function add_replay_row( $name, $value ) {
 	// Not add_blog_option(): it cannot turn autoload off, and thousands of
 	// autoloaded rows would ride along in the main site's alloptions.
-	$switch = is_multisite() && get_current_blog_id() !== get_main_site_id();
+	$switch   = is_multisite() && get_current_blog_id() !== get_main_site_id();
+	$hook     = 'add_option_' . $name;
+	$affected = null;
+	$capture  = static function () use ( &$affected ) {
+		$affected = replay_insert_rows_affected();
+	};
 
 	if ( $switch ) {
 		switch_to_blog( get_main_site_id() );
 	}
 
-	$added = add_option( $name, $value, '', false );
+	add_action( $hook, $capture, PHP_INT_MIN, 0 );
 
-	if ( $switch ) {
-		restore_current_blog();
+	try {
+		$added = add_option( $name, $value, '', false );
+	} finally {
+		remove_action( $hook, $capture, PHP_INT_MIN );
+
+		if ( $switch ) {
+			restore_current_blog();
+		}
 	}
 
-	return $added;
+	if ( ! $added ) {
+		return false;
+	}
+
+	if ( ! is_int( $affected ) ) {
+		note_replay_store_degraded();
+		return true;
+	}
+
+	return 1 === $affected;
+}
+
+/**
+ * The affected-row count the database layer reported for its last write,
+ * or null when it reports none. The only place the plugin touches `$wpdb`,
+ * and only to read this property; it runs no query (StaticGuardsTest R13).
+ *
+ * @return mixed An int from core's wpdb and from HyperDB.
+ */
+function replay_insert_rows_affected() {
+	global $wpdb;
+
+	return $wpdb->rows_affected ?? null;
+}
+
+/**
+ * Whether the database layer reports affected rows, so replay claims are
+ * decided by the INSERT (add_replay_row()). Read by the preflight
+ * `replay_store` check; runs no query.
+ *
+ * @return bool
+ */
+function replay_store_reports_rows_affected() {
+	return is_int( replay_insert_rows_affected() );
+}
+
+/**
+ * Write the `replay_store_degraded` audit line, once per request: replay
+ * claims are falling back to add_option()'s return because the database
+ * layer reported no affected-row count.
+ */
+function note_replay_store_degraded() {
+	static $noted = false;
+
+	if ( $noted ) {
+		return;
+	}
+
+	$noted = true;
+	log_event( 'replay_store_degraded', [ 'reason' => 'rows_affected_unavailable' ] );
 }
 
 /**
@@ -1643,6 +1871,9 @@ function action_sls_redirect( $auth ) {
 		wp_die( esc_html__( 'No logout message received.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 	// phpcs:enable
+
+	// Algorithm identifier (SigAlg) only, before the signature is verified.
+	refuse_weak_redirect_signature_algorithm();
 
 	// Verify the detached signature BEFORE processSLO(): in strict mode
 	// php-saml's LogoutRequest::isValid() decrypts an EncryptedID (with
@@ -2135,6 +2366,230 @@ function allows_unauthenticated_cbc() {
 }
 
 /**
+ * Signature algorithms accepted on an inbound SAML message (PA-vip-sso-037):
+ * RSA and ECDSA with SHA-256, SHA-384 or SHA-512. php-saml accepts RSA-SHA1
+ * on every binding (and resolves some unrelated URIs to it), so anything
+ * else is refused by its identifier, before php-saml verifies anything.
+ * Escape hatch for RSA-SHA1 only: VIP_SAML_ALLOW_SHA1 (allows_sha1()).
+ */
+const SAFE_SIGNATURE_METHODS = [
+	'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
+	'http://www.w3.org/2001/04/xmldsig-more#rsa-sha384',
+	'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512',
+	'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256',
+	'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384',
+	'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512',
+];
+
+/** Reference digests accepted on an inbound signed SAML message: SHA-256, SHA-384, SHA-512. */
+const SAFE_DIGEST_METHODS = [
+	'http://www.w3.org/2001/04/xmlenc#sha256',
+	'http://www.w3.org/2001/04/xmldsig-more#sha384',
+	'http://www.w3.org/2001/04/xmlenc#sha512',
+];
+
+/**
+ * The only algorithms VIP_SAML_ALLOW_SHA1 lets through, each with the fixed
+ * name the audit log uses for it. Anything else outside the safe lists
+ * (DSA, HMAC, MD5, an empty or unknown URI) stays refused with the hatch on.
+ */
+const SHA1_ALGORITHMS = [
+	'http://www.w3.org/2000/09/xmldsig#rsa-sha1' => 'rsa_sha1',
+	'http://www.w3.org/2000/09/xmldsig#sha1'     => 'sha1',
+];
+
+/**
+ * Whether the escape hatch VIP_SAML_ALLOW_SHA1 (`WPVIP_SSO_ALLOW_SHA1` on
+ * VIP) is on: let an inbound message signed with RSA-SHA1, or with SHA-1
+ * reference digests, through to php-saml's verification as before 0.8.0.
+ * Same rules as allows_unauthenticated_cbc(): on only for `true` (boolean,
+ * or the string `true` or `1`, case and surrounding space ignored), read per
+ * request from a constant, VIP_SSO_CONFIG, or an environment variable,
+ * never from the `vip_simple_saml_config_source` filter, and no settings
+ * screen control. Every use is audited.
+ *
+ * @return bool
+ */
+function allows_sha1() {
+	$value = env( 'VIP_SAML_ALLOW_SHA1' );
+
+	if ( is_bool( $value ) ) {
+		return $value;
+	}
+
+	return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), [ 'true', '1' ], true );
+}
+
+/**
+ * Judge the algorithm identifiers a message names against the inbound
+ * floor. Reads identifiers only; nothing here verifies or hashes anything.
+ *
+ * @param array<int, array{0: string, 1: mixed}> $found [ kind, URI ] pairs;
+ *        kind is `signature_method` or `digest_method`; a null or empty URI
+ *        counts as missing, anything else that is not a string as unlisted.
+ * @return array{detail: string, algorithm: string, allowed: bool}|null Null
+ *         when every identifier is safe. Otherwise the first offender that
+ *         is not SHA-1 if there is one (the hatch never covers it), else the
+ *         first SHA-1 one; `allowed` is true only when every offender is
+ *         SHA-1 and VIP_SAML_ALLOW_SHA1 is on. `algorithm` is a fixed name
+ *         (`rsa_sha1`, `sha1`, `missing`, `unlisted`), never the URI the
+ *         sender chose.
+ */
+function weak_algorithm_finding( array $found ) {
+	$sha1 = null;
+
+	foreach ( $found as [ $kind, $uri ] ) {
+		$safe = 'digest_method' === $kind ? SAFE_DIGEST_METHODS : SAFE_SIGNATURE_METHODS;
+
+		if ( is_string( $uri ) && in_array( $uri, $safe, true ) ) {
+			continue;
+		}
+
+		// A SHA-1 identifier in the slot it belongs to: rsa-sha1 as a
+		// SignatureMethod, sha1 as a DigestMethod.
+		$name = is_string( $uri ) ? ( SHA1_ALGORITHMS[ $uri ] ?? null ) : null;
+
+		if ( null !== $name && ( 'digest_method' === $kind ) === ( 'sha1' === $name ) ) {
+			$sha1 = $sha1 ?? [ 'detail' => $kind, 'algorithm' => $name ];
+			continue;
+		}
+
+		return [
+			'detail'    => $kind,
+			'algorithm' => ( null === $uri || '' === $uri ) ? 'missing' : 'unlisted',
+			'allowed'   => false,
+		];
+	}
+
+	return null === $sha1 ? null : $sha1 + [ 'allowed' => allows_sha1() ];
+}
+
+/**
+ * Every SignatureMethod and every Reference DigestMethod in a document, as
+ * weak_algorithm_finding() input. By local name in any namespace, so a
+ * look-alike namespace cannot hide one; DigestMethod only under a
+ * Reference, because XML Encryption's RSA-OAEP names its own (mask) digest
+ * in an EncryptionMethod, which is not a signature digest.
+ *
+ * @param \DOMDocument $dom Parsed message (decrypted, if it was encrypted).
+ * @return array<int, array{0: string, 1: string}>
+ */
+function signature_algorithms_in( \DOMDocument $dom ) {
+	$xpath = new \DOMXPath( $dom );
+	$found = [];
+
+	foreach ( $xpath->query( '//*[local-name()="SignatureMethod"]' ) ?: [] as $method ) {
+		$found[] = [ 'signature_method', $method->getAttribute( 'Algorithm' ) ];
+	}
+
+	foreach ( $xpath->query( '//*[local-name()="Reference"]/*[local-name()="DigestMethod"]' ) ?: [] as $method ) {
+		$found[] = [ 'digest_method', $method->getAttribute( 'Algorithm' ) ];
+	}
+
+	return $found;
+}
+
+/**
+ * The sign-in screen's algorithm floor (screen_sign_in_response()): refuse a
+ * document that names a signature or digest algorithm outside the safe
+ * lists, as `weak_algorithm`. Under VIP_SAML_ALLOW_SHA1 a SHA-1-only
+ * document continues to php-saml and writes `sign_in_response_warning`.
+ *
+ * @param \DOMDocument $dom Parsed response, or the decrypted assertion.
+ */
+function screen_signature_algorithms( \DOMDocument $dom ) {
+	$finding = weak_algorithm_finding( signature_algorithms_in( $dom ) );
+
+	if ( null === $finding ) {
+		return;
+	}
+
+	$fields = [ 'detail' => $finding['detail'], 'algorithm' => $finding['algorithm'] ];
+
+	if ( ! $finding['allowed'] ) {
+		refuse_sign_in( 'weak_algorithm', $fields );
+	}
+
+	log_event( 'sign_in_response_warning', [ 'reason' => 'weak_algorithm_allowed' ] + $fields );
+}
+
+/**
+ * The SOAP logout path's algorithm floor (decide_soap_logout()), before the
+ * root-bound signature is verified.
+ *
+ * @param \DOMDocument $dom      Parsed LogoutRequest.
+ * @param int          $warnings Swallowed PHP warnings so far.
+ * @return array{0: int, 1: string}|null The SOAP fault, or null to continue.
+ */
+function soap_logout_algorithm_refusal( \DOMDocument $dom, $warnings ) {
+	$finding = weak_algorithm_finding( signature_algorithms_in( $dom ) );
+
+	if ( null === $finding ) {
+		return null;
+	}
+
+	$fields = [ 'detail' => $finding['detail'], 'algorithm' => $finding['algorithm'], 'binding' => 'soap' ];
+
+	if ( ! $finding['allowed'] ) {
+		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'weak_algorithm' ] + $fields, $warnings );
+	}
+
+	log_event( 'slo_request_warning', [ 'reason' => 'weak_algorithm_allowed' ] + $fields );
+
+	return null;
+}
+
+/**
+ * The HTTP-Redirect logout path's algorithm floor (action_sls_redirect()),
+ * before the detached signature is verified. The algorithm is the `SigAlg`
+ * parameter. Every `SigAlg` in the raw query string is judged as well as
+ * the parsed one, so a repeated parameter cannot put a different value in
+ * front of php-saml than the one judged here. A missing SigAlg is refused
+ * as `missing`, escape hatch or not: the binding requires the parameter, and
+ * SAML libraries commonly fall back to RSA-SHA1 without it.
+ */
+function refuse_weak_redirect_signature_algorithm() {
+	// phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- SAML HTTP-Redirect binding; only compared against fixed lists, never output or stored.
+	$is_request = isset( $_GET['SAMLRequest'] );
+	$sig_alg    = $_GET['SigAlg'] ?? null;
+	$raw        = isset( $_SERVER['QUERY_STRING'] ) && is_string( $_SERVER['QUERY_STRING'] ) ? $_SERVER['QUERY_STRING'] : '';
+	// phpcs:enable
+
+	$found = [ [ 'signature_method', $sig_alg ] ];
+
+	foreach ( explode( '&', $raw ) as $pair ) {
+		$parts = explode( '=', $pair, 2 );
+
+		if ( 'SigAlg' === urldecode( $parts[0] ) ) {
+			$found[] = [ 'signature_method', urldecode( $parts[1] ?? '' ) ];
+		}
+	}
+
+	$finding = weak_algorithm_finding( $found );
+
+	if ( null === $finding ) {
+		return;
+	}
+
+	$fields = [ 'detail' => $finding['detail'], 'algorithm' => $finding['algorithm'], 'binding' => 'redirect' ];
+
+	// Literal event names, one call each, so the audit-log docs check sees them.
+	if ( $finding['allowed'] && $is_request ) {
+		log_event( 'slo_request_warning', [ 'reason' => 'weak_algorithm_allowed' ] + $fields );
+	} elseif ( $finding['allowed'] ) {
+		log_event( 'slo_response_warning', [ 'reason' => 'weak_algorithm_allowed' ] + $fields );
+	} elseif ( $is_request ) {
+		log_event( 'slo_request_rejected', [ 'reason' => 'weak_algorithm' ] + $fields );
+	} else {
+		log_event( 'slo_response_rejected', [ 'reason' => 'weak_algorithm' ] + $fields );
+	}
+
+	if ( ! $finding['allowed'] ) {
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+}
+
+/**
  * Whether a parsed message carries XML encryption anywhere: any element in
  * the XML Encryption namespaces, or any element named `EncryptedID` in any
  * namespace. The SOAP logout path refuses these outright, before any
@@ -2206,8 +2661,9 @@ function settings_with_message_signature_verified( \OneLogin\Saml2\Settings $set
  * user, and a decryption oracle on the SP key through EncryptedID).
  *
  * Order: extract the body; parse (malformed XML refused); refuse unsafe
- * transforms; refuse any XML encryption (never decrypted here); verify the
- * root-bound signature; refuse unless php-saml holds exactly the verified
+ * transforms; refuse any XML encryption (never decrypted here); refuse a
+ * signature or digest algorithm below the floor
+ * (soap_logout_algorithm_refusal()); verify the root-bound signature; refuse unless php-saml holds exactly the verified
  * bytes (refuse_unless_verified_bytes_processed()), before php-saml's own
  * checks; php-saml's checks; with no NotOnOrAfter, refuse a stale or
  * future IssueInstant (unbounded_logout_request_age_refusal()); refuse a
@@ -2295,6 +2751,13 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'encrypted_name_id' ], $warnings );
 	}
 
+	// Algorithm identifiers only, before the signature is verified.
+	$weak = soap_logout_algorithm_refusal( $dom, $warnings );
+
+	if ( $weak ) {
+		return $weak;
+	}
+
 	$settings = $auth->getSettings();
 
 	if ( ! verified_root_signature( $dom, '/samlp:LogoutRequest/ds:Signature', $settings->getIdPData(), $failure ) ) {
@@ -2352,7 +2815,7 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 		return soap_logout_refused( 'slo_request_rejected', [ 'reason' => 'replayed', 'request' => substr( md5( $request_id ), 0, 12 ) ], $warnings );
 	}
 
-	end_sessions_named_in_request( $request->getXML() );
+	end_sessions_named_in_request( $request->getXML(), \WPVIP\SSO\Identity\verified_idp( $settings ) );
 
 	$response = new \OneLogin\Saml2\LogoutResponse( $settings );
 	$response->build( $request->id );
@@ -2505,15 +2968,17 @@ function emit_soap_response( $status, $body ) {
  * and ends sessions directly from it instead.
  *
  * @param string $request_xml The (already signature-validated) LogoutRequest XML.
+ * @param string $idp         entityId of the IdP configuration that verified it
+ *                            (scopes the lookup with per-site SSO configs).
  */
-function end_sessions_named_in_request( $request_xml ) {
+function end_sessions_named_in_request( $request_xml, $idp = '' ) {
 	[ $name_id, $format ] = logout_request_name_id( $request_xml );
 
 	if ( '' === $name_id ) {
 		return;
 	}
 
-	$user = find_user_by_name_id( $name_id, $format );
+	$user = find_user_by_name_id( $name_id, $format, (string) $idp );
 
 	if ( $user && $user->ID ) {
 		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
@@ -2649,16 +3114,19 @@ function end_sessions_named_in( $auth ) {
 
 	[ $name_id, $format ] = logout_request_name_id( $xml, $auth->getSettings()->getSPkey() );
 
-	$user = ( '' !== $name_id ) ? find_user_by_name_id( $name_id, $format ) : false;
+	$idp     = \WPVIP\SSO\Identity\verified_idp( $auth );
+	$user    = ( '' !== $name_id ) ? find_user_by_name_id( $name_id, $format, $idp ) : false;
 	$current = current_saml_session();
 
 	// This browser's own record of its NameID. Its Format must agree when the
 	// request names one, like the index lookup: a value is only an identity
-	// together with its Format.
+	// together with its Format. Its binding's IdP must too, with per-site
+	// SSO configs (the same scope as the lookup).
 	if (
 		! $user && $current && '' !== $name_id
 		&& ( $current['vip_saml_name_id'] ?? '' ) === $name_id
 		&& ( '' === $format || ( $current['vip_saml_name_id_format'] ?? '' ) === $format )
+		&& ! \WPVIP\SSO\Identity\bound_to_other_idp( (int) get_current_user_id(), $idp )
 	) {
 		$user = wp_get_current_user();
 	}
@@ -2732,6 +3200,16 @@ const NAME_ID_META_KEY = '_vip_saml_name_id_hash';
  */
 const NAME_ID_KEY_PREFIX = '_vip_saml_nid_';
 
+/**
+ * The entityId of the identity provider configuration that verified the
+ * sign-in an account's binding was made under (src/identity.php). Read with
+ * the account's other meta, so a sign-in costs no query for it. On a
+ * multisite with per-site SSO configs (VIP_SAML_NETWORK_MODE=false) a sign-in
+ * or a logout message verified by another site's IdP configuration does not
+ * reach the account. The NameID index above is unchanged: this row scopes it.
+ */
+const NAME_ID_IDP_META_KEY = '_vip_saml_name_id_idp';
+
 /** Network option: progress of adding NAME_ID_KEY_PREFIX rows for users indexed before it existed. */
 const NAME_ID_INDEX_OPTION = 'vip_sso_name_id_index';
 
@@ -2769,7 +3247,7 @@ function name_id_hash( $name_id, $name_id_format ) {
  * never deletes an index key: a sign-in that the check did not bind (an
  * account a late customer matcher chose, or a transient NameID) writes
  * nothing. With `off` it is the 0.6.0 behavior: the stored hash follows every
- * sign-in.
+ * sign-in, and so does the IdP it was verified by (NAME_ID_IDP_META_KEY).
  *
  * @param string $logged_in_cookie Unused.
  * @param int    $expire           Unused.
@@ -2814,6 +3292,13 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
 
 	update_user_meta( $user_id, NAME_ID_META_KEY, $hash );
 	update_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, '1' );
+
+	// The IdP follows the sign-in too, so a per-site logout lookup stays scoped.
+	$idp = \WPVIP\SSO\Identity\verified_idp( $auth );
+
+	if ( '' !== $idp ) {
+		update_user_meta( $user_id, NAME_ID_IDP_META_KEY, $idp );
+	}
 }
 
 /**
@@ -2831,20 +3316,39 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
  * Format is another identity and finds nobody. When the message names no
  * Format, logout_name_id_formats() lists what it can mean.
  *
+ * With per-site SSO configs (Identity\idp_scoped()) an account is found only
+ * when its binding was made under the IdP configuration that verified the
+ * message, or records no IdP yet (a binding written before 0.8.0), so one
+ * site's IdP cannot end the sessions of an account bound through another's.
+ *
  * @param string      $name_id NameID value from an incoming logout message.
  * @param string|null $format  The NameID's Format from that message; null or '' when it has none.
+ * @param string|null $idp     entityId of the IdP configuration that verified the message
+ *                             (Identity\verified_idp()); null for an unscoped lookup.
  * @return \WP_User|false
  */
-function find_user_by_name_id( $name_id, $format = null ) {
+function find_user_by_name_id( $name_id, $format = null, $idp = null ) {
 	$format  = (string) $format;
 	$formats = logout_name_id_formats( $format );
 
+	// Per-site SSO configs: only an account bound under the IdP that signed
+	// the message, or one with no IdP recorded yet (bound before 0.8.0).
+	$scope = ( null !== $idp && \WPVIP\SSO\Identity\idp_scoped() ) ? (string) $idp : null;
+
 	foreach ( $formats as $try ) {
-		$users = get_users( [
-			'meta_key' => NAME_ID_KEY_PREFIX . name_id_hash( $name_id, $try ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row.
-			'number'   => 1,
-			'blog_id'  => 0, // user meta is global; avoid a per-site restriction on multisite.
-		] );
+		$key  = NAME_ID_KEY_PREFIX . name_id_hash( $name_id, $try );
+		$args = [
+			'number'  => 1,
+			'blog_id' => 0, // user meta is global; avoid a per-site restriction on multisite.
+		];
+
+		if ( null === $scope ) {
+			$args['meta_key'] = $key; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row.
+		} else {
+			$args['meta_query'] = name_id_idp_scope_query( $key, $scope ); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- driven by the indexed key, one row.
+		}
+
+		$users = get_users( $args );
 
 		if ( $users ) {
 			return $users[0];
@@ -2857,7 +3361,7 @@ function find_user_by_name_id( $name_id, $format = null ) {
 		$legacy = find_user_by_name_id_value( $name_id, $formats );
 
 		if ( $legacy ) {
-			return $legacy;
+			return ( null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $legacy->ID, $scope ) ) ? false : $legacy;
 		}
 	}
 
@@ -2869,7 +3373,43 @@ function find_user_by_name_id( $name_id, $format = null ) {
 		return false;
 	}
 
-	return get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
+	$user = get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
+
+	return ( $user && null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $user->ID, $scope ) ) ? false : $user;
+}
+
+/**
+ * The meta query for one NameID index key, limited to accounts bound under
+ * $idp or with no IdP recorded. The index key drives the query (one row), so
+ * it costs what the unscoped lookup costs: one query. The IdP is compared as
+ * bytes (BINARY): the usermeta collation would otherwise treat two entityIds
+ * that differ only in case, accents or trailing spaces as one.
+ *
+ * @param string $key NAME_ID_KEY_PREFIX row key.
+ * @param string $idp entityId of the IdP configuration that verified the message.
+ * @return array
+ */
+function name_id_idp_scope_query( $key, $idp ) {
+	return [
+		'relation' => 'AND',
+		[
+			'key'     => $key,
+			'compare' => 'EXISTS',
+		],
+		[
+			'relation' => 'OR',
+			[
+				'key'     => NAME_ID_IDP_META_KEY,
+				'value'   => (string) $idp,
+				'compare' => '=',
+				'type'    => 'BINARY',
+			],
+			[
+				'key'     => NAME_ID_IDP_META_KEY,
+				'compare' => 'NOT EXISTS',
+			],
+		],
+	];
 }
 
 /**

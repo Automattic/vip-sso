@@ -37,10 +37,15 @@ use function WPVIP\SSO\Dashboard\supplies as snapshot_supplies;
 use function WPVIP\SSO\Identity\admin_level_accounts;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\binding_overview;
+use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
+use function WPVIP\SSO\Security\allows_missing_audience;
+use function WPVIP\SSO\Security\allows_sha1;
+use function WPVIP\SSO\Security\block_alt_auth_when_forced;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
+use function WPVIP\SSO\Security\replay_store_reports_rows_affected;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
@@ -81,11 +86,13 @@ const CHECK_IDS = [
 	'role_map',
 	'force_sso',
 	'jetpack_sso',
+	'jetpack_connection',
 	'vip_support',
 	'two_factor',
 	'dashboard_sync',
 	'name_id_index',
 	'identity_binding',
+	'replay_store',
 ];
 
 /** Checks that need a built config; skipped when there is none. */
@@ -169,11 +176,13 @@ function run( array $args = [] ) {
 	$checks[] = guarded( 'role_map', fn() => check_role_map() );
 	$checks[] = guarded( 'force_sso', fn() => check_force_sso() );
 	$checks[] = guarded( 'jetpack_sso', fn() => check_jetpack_sso() );
+	$checks[] = guarded( 'jetpack_connection', fn() => check_jetpack_connection() );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
 	$checks[] = guarded( 'dashboard_sync', fn() => check_dashboard_sync() );
 	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
 	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
+	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
 
 	return report( $checks );
 }
@@ -1498,12 +1507,21 @@ function want_assertions_signed_source( array $config, $effective ) {
  *
  * The encryption algorithms are reported, not judged.
  *
+ * `inbound_algorithm_floor` is the weakest signature and digest algorithm
+ * accepted from the identity provider: `sha256`, or `sha1` while the
+ * escape hatch VIP_SAML_ALLOW_SHA1 is on, which warns.
+ *
  * `reject_unsolicited_sign_in` reports VIP_SAML_REJECT_UNSOLICITED. Whether
  * the identity provider also offers IdP-initiated sign-in (which the
  * setting turns off) is configured at the identity provider and cannot be
  * seen from here, so it is reported, not judged. php-saml's own
  * rejectUnsolicitedResponsesWithInResponseTo warns: with upstream's calls it
  * refuses every SP-initiated sign-in.
+ *
+ * `allow_missing_audience` reports the escape hatch
+ * VIP_SAML_ALLOW_MISSING_AUDIENCE and warns while it is on, with the fix:
+ * the identity provider should always send an AudienceRestriction and a
+ * bearer Recipient (src/audience-binding.php refuses a sign-in without them).
  *
  * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
  * @param array                         $config   Built config (unused; the
@@ -1529,7 +1547,9 @@ function check_crypto_posture( $settings, array $config = [] ) {
 		'require_aes_gcm'              => env_bool( 'VIP_SAML_REQUIRE_AES_GCM' ),
 		'reject_unsolicited_responses' => ! empty( $security['rejectUnsolicitedResponsesWithInResponseTo'] ),
 		'reject_unsolicited_sign_in'   => rejects_unsolicited(),
+		'allow_missing_audience'       => allows_missing_audience(),
 		'idp_trust'                    => $by_cert ? 'certificate' : 'fingerprint',
+		'inbound_algorithm_floor'      => allows_sha1() ? 'sha1' : 'sha256',
 	];
 	$warns    = [];
 
@@ -1541,12 +1561,22 @@ function check_crypto_posture( $settings, array $config = [] ) {
 		$warns[] = 'rejectUnsolicitedResponsesWithInResponseTo is on in the final SAML settings, usually by a vip_simple_saml_settings filter. Upstream passes no request ID, so it refuses every SP-initiated sign-in. Turn it off and use VIP_SAML_REJECT_UNSOLICITED instead.';
 	}
 
+	// The binding of an assertion to this site (src/audience-binding.php).
+	if ( $detail['allow_missing_audience'] ) {
+		$warns[] = 'VIP_SAML_ALLOW_MISSING_AUDIENCE is on: a sign-in assertion with no Audience naming this site, or no bearer Recipient, is accepted, so an assertion the identity provider issued for another service can sign in here. Configure the identity provider to always send an AudienceRestriction with this SP entity ID and a Recipient with this ACS URL, then remove the setting.';
+	}
+
 	if ( in_array( $signing, [ \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_SHA1, \RobRichards\XMLSecLibs\XMLSecurityKey::DSA_SHA1 ], true ) ) {
 		$warns[] = 'SHA-1 is configured for signing in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
 	}
 
 	if ( \RobRichards\XMLSecLibs\XMLSecurityDSig::SHA1 === $digest ) {
 		$warns[] = 'SHA-1 is configured for digests in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
+	}
+
+	// The floor on what the identity provider sends (PA-vip-sso-037).
+	if ( 'sha1' === $detail['inbound_algorithm_floor'] ) {
+		$warns[] = 'VIP_SAML_ALLOW_SHA1 is on, so messages from the identity provider signed with RSA-SHA1 or SHA-1 digests are accepted. Switch the identity provider to SHA-256, then remove it.';
 	}
 
 	if ( ! $by_cert ) {
@@ -1973,6 +2003,171 @@ function jetpack_sso_match_by_email() {
 	return (bool) apply_filters( 'jetpack_sso_match_by_email', (bool) $match );
 }
 
+/** Jetpack's connection manager, from the jetpack-connection package. */
+const JETPACK_MANAGER = 'Automattic\\Jetpack\\Connection\\Manager';
+
+/**
+ * Logins of the VIP machine accounts that own a Jetpack connection: the
+ * current per-organization account, and the legacy one.
+ */
+const JETPACK_VIP_OWNER_LOGINS = [ 'wpvip-jetpack-connection-owner', 'wpcomvip' ];
+
+/** At most this many linked user IDs go into the jetpack_connection detail. */
+const JETPACK_LINKED_IDS_CAP = 50;
+
+/**
+ * jetpack_connection: WordPress.com signs requests to the site with the
+ * Jetpack connection, and a request signed for a user's linked WordPress.com
+ * account (a user token) acts as that user over the REST API and Jetpack's
+ * XML-RPC methods without the IdP (I-13, PA-vip-sso-043). Warns when users
+ * other than the connection owner hold a user token that VIP SSO does not
+ * refuse, and when the connection owner is not a VIP machine account, which
+ * no SSO setting covers. Report only: pass or warn.
+ *
+ * Cost: the user tokens are read from one Jetpack option, and the only user
+ * looked up is the owner. No WordPress.com request is made. Non-owner users
+ * appear in the detail by ID only, at most JETPACK_LINKED_IDS_CAP of them.
+ *
+ * @return array
+ */
+function check_jetpack_connection() {
+	$manager = jetpack_connection_manager();
+
+	if ( null === $manager || ! $manager->is_connected() ) {
+		return check( 'jetpack_connection', 'pass', 'Jetpack is not active or not connected to WordPress.com.', [ 'reason' => 'jetpack_inactive' ] );
+	}
+
+	$owner_id    = (int) $manager->get_connection_owner_id();
+	$owner       = $owner_id > 0 ? get_userdata( $owner_id ) : false;
+	$owner_login = $owner instanceof \WP_User ? (string) $owner->user_login : '';
+	// Null when the connection has no owner user (blog token only).
+	$owner_vip = '' === $owner_login ? null : in_array( $owner_login, JETPACK_VIP_OWNER_LOGINS, true );
+
+	$refusing = jetpack_user_token_refusal_active();
+	$open     = [];
+	$refused  = 0;
+
+	foreach ( jetpack_linked_user_ids( $manager ) as $user_id ) {
+		if ( $user_id === $owner_id ) {
+			continue;
+		}
+
+		// The per-user exemption from the refusal (PA-vip-sso-044).
+		if ( $refusing && ! apply_filters( 'vip_sso_allow_jetpack_user_token', false, $user_id ) ) {
+			++$refused;
+			continue;
+		}
+
+		$open[] = $user_id;
+	}
+
+	$detail = [
+		'owner_id'      => $owner_id,
+		'owner_is_vip'  => $owner_vip,
+		'refusing'      => $refusing,
+		'linked_users'  => count( $open ),
+		'user_ids'      => array_slice( $open, 0, JETPACK_LINKED_IDS_CAP ),
+		'refused_users' => $refused,
+	];
+
+	$warns = [];
+
+	if ( $open ) {
+		$warns[] = jetpack_linked_users_message( count( $open ), $refusing );
+	}
+
+	if ( false === $owner_vip ) {
+		$detail['owner_login'] = $owner_login;
+		$warns[]               = sprintf( 'The Jetpack connection is owned by %s, not the VIP connection owner account. WordPress.com can act as this administrator on this site without the identity provider, whatever the SSO setting. Ask VIP Support to move the connection to the VIP connection owner.', $owner_login );
+	}
+
+	if ( $warns ) {
+		return check( 'jetpack_connection', 'warn', implode( ' ', $warns ), $detail );
+	}
+
+	$message = $refused
+		? sprintf( 'Jetpack is connected, and VIP SSO refuses the WordPress.com accounts that %d %s linked through Jetpack.', $refused, 1 === $refused ? 'user has' : 'users have' )
+		: 'Jetpack is connected, and no user other than the connection owner has a WordPress.com account linked through Jetpack.';
+
+	return check( 'jetpack_connection', 'pass', $message, $detail );
+}
+
+/**
+ * The warning for users whose linked WordPress.com account VIP SSO does not
+ * refuse, ending with the change that would refuse it here.
+ *
+ * @param int  $count    Users whose link is open.
+ * @param bool $refusing Whether the refusal is active (so the open users are
+ *                       let through by vip_sso_allow_jetpack_user_token).
+ * @return string
+ */
+function jetpack_linked_users_message( $count, $refusing ) {
+	if ( $refusing ) {
+		$fix = 'or stop returning true from the vip_sso_allow_jetpack_user_token filter for them.';
+	} elseif ( apply_filters( 'wpsimplesaml_force', false ) ) {
+		$fix = 'or remove the vip_sso_allow_alt_auth_when_forced filter so that forced SSO refuses it.';
+	} else {
+		$fix = 'or force SSO, which refuses it.';
+	}
+
+	return sprintf(
+		'%1$d %2$s a WordPress.com account linked through Jetpack, and VIP SSO does not refuse it. WordPress.com can act as %3$s on this site through the REST API and Jetpack\'s XML-RPC methods, without the identity provider and without its multi-factor authentication, including after the identity provider has disabled the account. Disconnect users who do not need the link with wp jetpack disconnect user <ID>, %4$s',
+		$count,
+		1 === $count ? 'user has' : 'users have',
+		1 === $count ? 'this user' : 'each of these users',
+		$fix
+	);
+}
+
+/**
+ * Whether VIP SSO refuses Jetpack user-token requests (PA-vip-sso-044): SSO
+ * forced, the kill switch off, and vip_sso_allow_alt_auth_when_forced not
+ * returning true. The same gate as the application password and XML-RPC
+ * lockdown. Per user, vip_sso_allow_jetpack_user_token can still let a
+ * token through.
+ *
+ * @return bool
+ */
+function jetpack_user_token_refusal_active() {
+	return ! env_bool( 'VIP_SAML_KILL_SWITCH' ) && ! block_alt_auth_when_forced( true );
+}
+
+/**
+ * Jetpack's connection manager, or null when the jetpack-connection package
+ * is not loaded.
+ *
+ * @return object|null
+ */
+function jetpack_connection_manager() {
+	if ( ! class_exists( JETPACK_MANAGER ) ) {
+		return null;
+	}
+
+	$class = JETPACK_MANAGER;
+
+	return new $class();
+}
+
+/**
+ * IDs of the users that hold a Jetpack user token. Read from the token store
+ * (one option) rather than Manager::get_connected_users(), which loads every
+ * linked user's WP_User object; only the IDs are needed here. Falls back to
+ * get_connected_users() on a Jetpack without the token store.
+ *
+ * @param object $manager Jetpack's connection manager.
+ * @return int[]
+ */
+function jetpack_linked_user_ids( $manager ) {
+	if ( is_callable( [ $manager, 'get_tokens' ] ) ) {
+		$tokens = $manager->get_tokens()->get_user_tokens();
+		$ids    = is_array( $tokens ) ? array_keys( $tokens ) : [];
+	} else {
+		$ids = array_map( fn( $user ) => $user->ID, (array) $manager->get_connected_users() );
+	}
+
+	return array_values( array_unique( array_filter( array_map( 'intval', $ids ), fn( $id ) => $id > 0 ) ) );
+}
+
 /**
  * vip_support: report only.
  *
@@ -2145,6 +2340,36 @@ function check_name_id_index( array $config ) {
 }
 
 /**
+ * replay_store: whether replay claims (assertions, logout requests, the
+ * answer to a bound sign-in) are decided by the INSERT's own affected-row
+ * count, which holds on every connection, or have fallen back to
+ * add_option()'s return because the database layer reports no count. In
+ * that mode a connection opened with CLIENT_FOUND_ROWS lets a duplicate claim
+ * win (PA-vip-sso-040). Reads one `$wpdb` property through
+ * Security\replay_store_reports_rows_affected(); runs no query.
+ *
+ * @return array
+ */
+function check_replay_store() {
+	$found_rows = defined( 'MYSQL_CLIENT_FLAGS' ) && ( (int) MYSQL_CLIENT_FLAGS & ( defined( 'MYSQLI_CLIENT_FOUND_ROWS' ) ? MYSQLI_CLIENT_FOUND_ROWS : 2 ) );
+	$detail     = [
+		'rows_affected'     => replay_store_reports_rows_affected(),
+		'client_found_rows' => (bool) $found_rows,
+	];
+
+	if ( ! $detail['rows_affected'] ) {
+		return check(
+			'replay_store',
+			'warn',
+			'The database layer reports no affected-row count, so replay protection falls back to add_option()\'s result. On a connection opened with CLIENT_FOUND_ROWS that lets a replayed sign-in or logout through when copies arrive at once. Check the db.php drop-in.',
+			$detail
+		);
+	}
+
+	return check( 'replay_store', 'pass', 'Replay protection decides each claim from the database\'s affected-row count.', $detail );
+}
+
+/**
  * identity_binding: which administrator-level accounts an SSO sign-in can reach.
  *
  * In strict mode (the default) an administrator-level account that no operator
@@ -2152,7 +2377,11 @@ function check_name_id_index( array $config ) {
  * lists exactly who would be refused and names the command that fixes it. In
  * first-login mode they would bind to whoever signs in first, which warns.
  * With the setting off no binding is checked, which warns. A requested
- * transient NameID cannot be bound at all.
+ * transient NameID cannot be bound at all. With per-site SSO configs on a
+ * multisite, a bound administrator-level account whose binding records no
+ * identity provider (written before 0.8.0) cannot sign in until an operator
+ * binds it again, which warns; the IdP is read from the same cached meta, so
+ * it adds no query.
  *
  * Read only, and only from `wp vip-sso preflight` and the preflight ability,
  * never on a sign-in: one capped role query, then user meta in chunks of 500
@@ -2188,6 +2417,8 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 	$unbound  = [];
 	$pending  = 0;
 	$legacy   = 0;
+	$no_idp   = [];
+	$scoped   = idp_scoped();
 
 	foreach ( $overview as $id => $row ) {
 		if ( 'unbound' === $row['status'] ) {
@@ -2196,6 +2427,10 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 			++$pending;
 		} elseif ( 'legacy' === $row['status'] ) {
 			++$legacy;
+		}
+
+		if ( $scoped && in_array( $row['status'], [ 'bound', 'legacy' ], true ) && '' === $row['idp'] ) {
+			$no_idp[] = $id;
 		}
 	}
 
@@ -2208,6 +2443,21 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		'pending_count'     => $pending,
 		'legacy_count'      => $legacy,
 	];
+
+	// Per-site configs only, so a single-site or network-mode report is unchanged.
+	if ( $scoped ) {
+		$detail['idp_unrecorded_count'] = count( $no_idp );
+	}
+
+	if ( $no_idp ) {
+		$shown   = array_slice( $no_idp, 0, 10 );
+		$warns[] = sprintf(
+			'%d administrator-level account(s) were bound before 0.8.0 and record no identity provider. With per-site SSO configs they cannot sign in with SSO until an operator binds them again on the site whose identity provider they use: wp vip-sso bind <user> --replace --next-sign-in --url=<site>. IDs: %s%s.',
+			count( $no_idp ),
+			implode( ', ', $shown ),
+			count( $no_idp ) > count( $shown ) ? sprintf( ' and %d more', count( $no_idp ) - count( $shown ) ) : ''
+		);
+	}
 
 	if ( $unbound ) {
 		$shown = array_slice( $unbound, 0, 10 );

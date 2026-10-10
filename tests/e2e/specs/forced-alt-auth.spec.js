@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { wp } = require( './helpers' );
+const { wp, auditEvents } = require( './helpers' );
 
 const FORCED = 'http://localhost:8092';     // VIP_SAML_FORCE=true
 const OPTIONAL = 'http://localhost:8090';   // SSO configured but not forced
@@ -85,4 +85,40 @@ test( 'optional SSO: the same request signs in, proving the stub is a real bypas
 	const res = await request.get( `${ OPTIONAL }/wp-login.php?action=jetpack-sso`, { maxRedirects: 0 } );
 	expect( res.status() ).toBe( 302 );
 	expect( authCookie( res ) ).toBe( true );
+} );
+
+/**
+ * PA-vip-sso-044 (I-13): a request WordPress.com signs with a user's Jetpack
+ * token authenticates as that user on any REST route, never reaching the
+ * IdP. Jetpack isn't loaded here, so fixtures/client-mu-jetpack-connection-stub.php
+ * plays its REST authentication: it runs `jetpack_signature_check_token` on
+ * plugins_loaded 2, as Jetpack's first (memoized) verification does, and
+ * signs the user in when the result is still a user token. No signature is
+ * made; `e2e_jetpack_user` stands for a verified one. There is no connection
+ * owner on this stack, so every user is refused while SSO is forced.
+ */
+function jetpackSigned( base ) {
+	return `${ base }/wp-json/wp/v2/users/me?_for=jetpack&e2e_jetpack_user=e2e-admin`;
+}
+
+test( 'forced SSO: a Jetpack user-token request does not authenticate, and the refusal is audited', async ( { request } ) => {
+	const adminId = Number( wp( 'cli-forced', 'user get e2e-admin --field=ID' ).trim().split( '\n' ).pop() );
+	const before = auditEvents( 'wordpress-forced' ).length;
+
+	const res = await request.get( jetpackSigned( FORCED ) );
+
+	expect( res.status(), 'refused as an unsigned request, as Jetpack answers one' ).toBe( 400 );
+	expect( ( await res.json() ).code ).toBe( 'rest_invalid_signature' );
+
+	const refused = auditEvents( 'wordpress-forced' ).slice( before ).filter( ( e ) => e.event === 'jetpack_token_refused' );
+	expect( refused ).toEqual( [ { event: 'jetpack_token_refused', user_id: adminId, transport: 'rest' } ] );
+} );
+
+test( 'optional SSO: the same Jetpack user-token request authenticates, proving the stub is a real bypass', async ( { request } ) => {
+	const adminId = Number( wp( 'cli', 'user get e2e-admin --field=ID' ).trim().split( '\n' ).pop() );
+
+	const res = await request.get( jetpackSigned( OPTIONAL ) );
+
+	expect( res.status() ).toBe( 200 );
+	expect( ( await res.json() ).id ).toBe( adminId );
 } );
