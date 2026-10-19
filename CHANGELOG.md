@@ -23,6 +23,7 @@
 ### Tests
 
 - End-to-end coverage for the Jetpack refusal on XML-RPC and `jetpack.jsonAPI` (PA-vip-sso-061, follow-up to PA-vip-sso-044): `tests/e2e/specs/jetpack-xmlrpc.spec.js` sends user-token and blog-token requests to `xmlrpc.php?for=jetpack` on a forced and an optional instance through the Jetpack connection stub, and asserts the refusal, the `jetpack_token_refused` audit line, and that blog-token requests are not refused, including with forcing added late by a theme. No WordPress.com traffic.
+- **An empty or unrecognized `VIP_SAML_FORCE` no longer lifts forced SSO (PA-vip-sso-050, red-team 0.8.0 V-05, Info).** An empty variable, or a typo such as `enabled` or `ture`, read as false and turned off forcing chosen on the settings screen, with no audit line, while `VIP_SAML_WANT_ASSERTIONS_SIGNED` failed closed in the same situation. Now only `true`, `1`, `yes`, `on`, `false`, `0`, `no`, and `off` (any case) decide; any other value is ignored as if the setting were not set, so the settings screen still forces, and one `config_value_ignored` line names `VIP_SAML_FORCE` (never the value). The `force_sso` preflight check warns and sets `detail.force_value_ignored`. **Upgrading:** a site that relied on an empty or misspelled `VIP_SAML_FORCE` to turn forcing off now stays forced when **SSO Status** is Force Redirect; set it to `false` to turn forcing off.
 
 ## 0.8.0 - 2026-10-09
 

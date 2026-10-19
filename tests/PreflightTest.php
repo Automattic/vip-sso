@@ -2444,6 +2444,33 @@ class PreflightTest extends TestCase {
 		$this->assertTrue( $this->check( $report, 'vip_support' )['detail']['enabled'] );
 	}
 
+	public function test_an_unrecognized_force_value_warns_and_the_settings_screen_still_forces(): void {
+		$this->capture_error_log();
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		foreach ( [ 'enabled', '' ] as $raw ) {
+			putenv( 'VIP_SAML_FORCE=' . $raw );
+
+			$check = $this->check( run(), 'force_sso' );
+
+			$this->assertSame( 'warn', $check['status'], "'{$raw}'" );
+			$this->assertTrue( $check['detail']['forced'], "'{$raw}': forcing stays on" );
+			$this->assertTrue( $check['detail']['force_value_ignored'] );
+			$this->assertStringContainsString( 'VIP_SAML_FORCE', $check['message'] );
+			$this->assertStringNotContainsString( 'enabled', $check['message'], 'the value is never echoed' );
+		}
+	}
+
+	public function test_a_recognized_force_value_does_not_set_force_value_ignored(): void {
+		foreach ( [ 'true', 'false' ] as $raw ) {
+			putenv( 'VIP_SAML_FORCE=' . $raw );
+
+			$check = $this->check( run(), 'force_sso' );
+
+			$this->assertArrayNotHasKey( 'force_value_ignored', $check['detail'], $raw );
+		}
+	}
+
 	public function test_forced_sso_from_the_vip_dashboard_names_the_dashboard_as_its_source(): void {
 		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42, 'idp' => [ 'force' => true ] ] );
 		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10 );

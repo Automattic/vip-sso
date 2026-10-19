@@ -24,6 +24,7 @@
 namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\Config\is_local_path;
+use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\late_config_supplied;
 use function WPVIP\SSO\Config\signing_overridden_by;
@@ -1890,6 +1891,15 @@ function check_force_sso() {
 		'source' => force_source(),
 	];
 
+	// An empty or unrecognized VIP_SAML_FORCE is ignored (the settings
+	// screen decides), so say so; never the value.
+	$raw_force = env( 'VIP_SAML_FORCE' );
+	$ignored   = null !== $raw_force && null === parse_force( $raw_force );
+
+	if ( $ignored ) {
+		$detail['force_value_ignored'] = true;
+	}
+
 	// Upstream's debug-cookie option used to let a cookie lift forced SSO.
 	// VIP SSO ignores it now, so the option does nothing but mislead.
 	$note = $debug ? ' SSO Debug via Cookies is on in the SSO Configuration settings; VIP SSO ignores it, so turn it off.' : '';
@@ -1898,15 +1908,21 @@ function check_force_sso() {
 		$detail['sso_debug'] = true;
 	}
 
+	if ( $ignored ) {
+		$note = ' VIP_SAML_FORCE is empty or not a recognized value (use true or false) and is ignored; the SSO Status on the settings screen decides.' . $note;
+	}
+
+	$warn = $debug || $ignored;
+
 	if ( ! $forced ) {
-		return check( 'force_sso', $debug ? 'warn' : 'pass', 'SSO is not forced; the WordPress login form is still available.' . $note, $detail );
+		return check( 'force_sso', $warn ? 'warn' : 'pass', 'SSO is not forced; the WordPress login form is still available.' . $note, $detail );
 	}
 
 	if ( ! $support ) {
 		return check( 'force_sso', 'warn', 'SSO is forced and VIP Support access is off, so VIP Support cannot sign in to this site.' . $note, $detail );
 	}
 
-	return check( 'force_sso', $debug ? 'warn' : 'pass', 'SSO is forced; VIP Support access is on.' . $note, $detail );
+	return check( 'force_sso', $warn ? 'warn' : 'pass', 'SSO is forced; VIP Support access is on.' . $note, $detail );
 }
 
 /**

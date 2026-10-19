@@ -51,6 +51,7 @@ class SecurityTest extends TestCase {
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
 		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
 		putenv( 'VIP_SAML_IDENTITY_BINDING' );
+		putenv( 'VIP_SAML_FORCE' );
 		unset( $_ENV['VIP_SAML_ALLOWED_HOSTS'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		unset( $_ENV['VIP_SAML_KILL_SWITCH'] );
@@ -2840,6 +2841,121 @@ class SecurityTest extends TestCase {
 
 		putenv( 'VIP_SAML_KILL_SWITCH=true' );
 		$this->assertFalse( force_sso( true ), 'the kill switch beats an incoming true' );
+	}
+
+	// --- VIP_SAML_FORCE parsing (PA-vip-sso-050, red-team 0.8.0 V-05) ------
+
+	/** @return array<string, array{0: string}> */
+	public static function unreadable_force_values(): array {
+		return [
+			'empty'      => [ '' ],
+			'spaces'     => [ '   ' ],
+			'enabled'    => [ 'enabled' ],
+			'typo'       => [ 'ture' ],
+			'disabled'   => [ 'disabled' ],
+			'two'        => [ '2' ],
+			'null word'  => [ 'null' ],
+		];
+	}
+
+	/**
+	 * @dataProvider unreadable_force_values
+	 */
+	public function test_an_empty_or_unrecognized_force_value_keeps_a_site_forced_from_the_settings_screen( string $raw ): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		putenv( 'VIP_SAML_FORCE=' . $raw );
+
+		$this->assertTrue( force_sso( false ), 'unreadable value, settings screen forces' );
+		$this->assertTrue( $this->forced(), 'and through the filter chain, proxied or not' );
+
+		$GLOBALS['__a8c_proxied'] = true;
+		$this->assertTrue( $this->forced() );
+	}
+
+	/**
+	 * @dataProvider unreadable_force_values
+	 */
+	public function test_an_empty_or_unrecognized_force_value_does_not_force_a_site_that_is_not_forced( string $raw ): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+		putenv( 'VIP_SAML_FORCE=' . $raw );
+
+		$this->assertFalse( force_sso( false ), 'ignored means as if unset, never forced by the typo' );
+		$this->assertTrue( force_sso( true ), 'an incoming true is still kept' );
+	}
+
+	public function test_force_values_that_read_as_false_turn_forcing_off(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		foreach ( [ 'false', '0', 'no', 'off', 'FALSE', ' Off ' ] as $raw ) {
+			putenv( 'VIP_SAML_FORCE=' . $raw );
+			$this->assertFalse( force_sso( true ), "'{$raw}' turns forcing off, as documented" );
+		}
+	}
+
+	public function test_force_values_that_read_as_true_force_sso(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+
+		foreach ( [ 'true', '1', 'yes', 'on', 'TRUE', ' On ' ] as $raw ) {
+			putenv( 'VIP_SAML_FORCE=' . $raw );
+			$this->assertTrue( force_sso( false ), "'{$raw}' forces SSO" );
+		}
+	}
+
+	/**
+	 * One process per value: log_once() keeps its once-per-request state in
+	 * a static.
+	 *
+	 * @dataProvider unreadable_force_values
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_ignored_force_value_writes_one_config_value_ignored_line_without_the_value( string $raw ): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		putenv( 'VIP_SAML_FORCE=' . $raw );
+
+		$log      = tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $log );
+		try {
+			force_sso( false );
+			force_sso( false );
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+		$lines = file( $log, FILE_IGNORE_NEW_LINES ) ?: [];
+		unlink( $log );
+
+		$ignored = array_values( array_filter( $lines, fn( $l ) => false !== strpos( $l, '"config_value_ignored"' ) ) );
+		$this->assertCount( 1, $ignored, 'one line per request' );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"config_value_ignored","name":"VIP_SAML_FORCE"}', $ignored[0] );
+
+		if ( '' !== trim( $raw ) ) {
+			$this->assertStringNotContainsString( $raw, implode( "\n", $lines ), 'the value itself is never logged' );
+		}
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_recognized_force_value_writes_no_config_value_ignored_line(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		$log      = tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $log );
+		try {
+			foreach ( [ 'true', 'false', '0', 'on' ] as $raw ) {
+				putenv( 'VIP_SAML_FORCE=' . $raw );
+				force_sso( false );
+			}
+			putenv( 'VIP_SAML_FORCE' );
+			force_sso( false );
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+		$lines = file( $log, FILE_IGNORE_NEW_LINES ) ?: [];
+		unlink( $log );
+
+		$this->assertSame( [], array_values( array_filter( $lines, fn( $l ) => false !== strpos( $l, '"config_value_ignored"' ) ) ) );
 	}
 
 	public function test_network_mode_reads_the_network_option_and_a_single_site_the_site_option(): void {
