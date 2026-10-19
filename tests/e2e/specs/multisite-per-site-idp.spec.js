@@ -22,6 +22,8 @@ const ORIGINAL = '<md:EntityDescriptor entityID="https://idp-a.example.test/"/>'
 const PLANTED = '<md:EntityDescriptor entityID="https://idp-b.example.test/"/>';
 const ERROR_NOTICE = '#setting-error-vip_sso_idp_trust_refused';
 const MESSAGE = 'Only a network administrator can change the identity provider for this site.';
+// The note on the Email attribute control, and the settings error when it is the refused field (PA-vip-sso-067).
+const MATCH_MESSAGE = 'Only a network administrator can change the identity provider or account-matching settings for this site.';
 // Multisite usernames: lowercase letters and digits only.
 const SUB_ADMIN = 'idptrustsubadmin';
 const SUB_ADMIN_PASS = 'idp-trust-sub-admin-pass-047';
@@ -165,7 +167,7 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 
 		const attr = page.locator( ATTR_EMAIL );
 		await expect( attr, 'the email attribute decides which account a sign-in matches' ).toHaveAttribute( 'readonly', '' );
-		await expect( attr ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
+		await expect( attr ).toHaveAccessibleDescription( new RegExp( MATCH_MESSAGE.replace( /\./g, '\\.' ) ) );
 	} );
 
 	test( 'a sub-site administrator\'s change is refused and audited; the rest of the save, SSO Base URL included, stands', async ( { page } ) => {
@@ -190,7 +192,8 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			await page.waitForLoadState( 'load' );
 		} );
 
-		await expect( page.locator( ERROR_NOTICE ) ).toContainText( MESSAGE );
+		// One settings error per request: the first option refused names itself.
+		await expect( page.locator( ERROR_NOTICE ) ).toContainText( /Only a network administrator can change the identity provider( or account-matching settings)? for this site\./ );
 		expect( storedMetadata(), 'the stored metadata is unchanged' ).toBe( ORIGINAL );
 		expect( storedBase(), 'the SSO Base URL saves normally' ).toBe( CHANGED_BASE );
 		expect( wp( CLI, `${ SITE } option get blogname` ).trim(), 'a non-trust field in the same save is stored' ).toBe( 'e2e subsite (047)' );

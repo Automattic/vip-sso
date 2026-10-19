@@ -31,6 +31,7 @@ class IdpTrustTest extends TestCase {
 	private const SP_BASE   = 'sso_sp_base';
 	private const SETTINGS  = 'vip_simple_saml_settings';
 	private const MESSAGE   = 'Only a network administrator can change the identity provider for this site.';
+	private const MATCH_MSG = 'Only a network administrator can change the identity provider or account-matching settings for this site.';
 
 	/** The trust fields of the settings option, as the ticket lists them. */
 	private const TRUST_FIELDS = [
@@ -406,7 +407,7 @@ class IdpTrustTest extends TestCase {
 		$stored = $this->stored( self::SETTINGS );
 		$this->assertSame( 'value-a', $stored[ $field ], "$field is unchanged" );
 		$this->assertSame( [ 'CMS-Admins' => 'administrator' ], $stored['role_map'], 'the role map in the same save is stored' );
-		$this->assertSame( [ self::MESSAGE ], array_column( $GLOBALS['__settings_errors'], 'message' ) );
+		$this->assertSame( [ 'attr_email' === $field ? self::MATCH_MSG : self::MESSAGE ], array_column( $GLOBALS['__settings_errors'], 'message' ) );
 		$this->assertSame(
 			[ [ 'event' => 'idp_trust_change_refused', 'site_id' => self::SITE, 'user_id' => self::SUB_ADMIN, 'option' => self::SETTINGS, 'fields' => $field ] ],
 			$this->audit()
@@ -484,6 +485,43 @@ class IdpTrustTest extends TestCase {
 		$this->assertSame( [ [ 'idp_trust_changed', 'attr_email' ] ], array_map( static function ( $l ) {
 			return [ $l['event'], $l['fields'] ];
 		}, $this->audit() ) );
+	}
+
+	public function test_a_blank_and_the_default_email_attribute_are_the_same_setting(): void {
+		// Never saved (absent), blank and 'email' all resolve to upstream's default.
+		foreach ( [ [ [], 'email' ], [ [ 'attr_email' => '' ], 'email' ], [ [ 'attr_email' => 'email' ], '' ], [ [ 'attr_email' => ' email ' ], '' ] ] as [ $old, $new ] ) {
+			$this->assertSame( [], \WPVIP\SSO\IdpTrust\changed_fields( $this->settings( [ 'attr_email' => $new ] ), $this->settings( $old ) ), 'no change: ' . json_encode( [ $old, $new ] ) );
+		}
+
+		$this->assertSame( [ 'attr_email' ], \WPVIP\SSO\IdpTrust\changed_fields( $this->settings( [ 'attr_email' => 'mail' ] ), $this->settings( [ 'attr_email' => '' ] ) ), 'a real change from blank is still one' );
+		$this->assertSame( [ 'attr_email' ], \WPVIP\SSO\IdpTrust\changed_fields( $this->settings( [ 'attr_email' => '' ] ), $this->settings( [ 'attr_email' => 'mail' ] ) ), 'blanking a custom value is one too' );
+	}
+
+	public function test_saving_the_default_email_attribute_over_a_blank_one_is_silent(): void {
+		$this->store( self::SETTINGS, $this->settings( [ 'attr_email' => '' ] ) );
+
+		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_email' => 'email', 'role_attribute' => 'roles' ] ) );
+
+		$this->assertSame( [], $GLOBALS['__settings_errors'], 'no refusal notice' );
+		$this->assertSame( [], $this->audit(), 'no audit line' );
+		$this->assertSame( 'roles', $this->stored( self::SETTINGS )['role_attribute'] );
+	}
+
+	public function test_the_refusal_names_account_matching_only_when_attr_email_is_refused(): void {
+		$message = '\WPVIP\SSO\IdpTrust\refusal_message';
+
+		$this->assertSame( self::MESSAGE, $message( [ 'idp_entity_id' ] ) );
+		$this->assertSame( self::MESSAGE, $message() );
+		$this->assertSame( self::MATCH_MSG, $message( [ 'attr_email' ] ) );
+		$this->assertSame( self::MATCH_MSG, $message( [ 'idp_cert', 'attr_email' ] ) );
+	}
+
+	public function test_the_read_only_note_on_the_email_attribute_names_account_matching(): void {
+		$html = \WPVIP\SSO\IdpTrust\read_only_markup( '<input type="text" name="vip_simple_saml_settings[attr_email]" value="email">', 'note-6' );
+		$this->assertStringContainsString( '<p class="description" id="note-6">' . self::MATCH_MSG . ' ', $html );
+
+		$html = \WPVIP\SSO\IdpTrust\read_only_markup( '<input type="text" name="vip_simple_saml_settings[idp_entity_id]" value="x">', 'note-7' );
+		$this->assertStringContainsString( '<p class="description" id="note-7">' . self::MESSAGE . ' ', $html );
 	}
 
 	public function test_a_sub_site_admin_still_saves_the_name_and_role_attributes(): void {

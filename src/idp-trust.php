@@ -122,6 +122,14 @@ function trust_options() {
 const MATCH_FIELDS = [ 'attr_email' ];
 
 /**
+ * What a blank trust field resolves to, where one does. A blank `attr_email`
+ * is dropped by Users\attribute_mapping() and upstream's own default,
+ * `email`, applies, so '' and 'email' are the same setting and saving either
+ * for the other is not a change (verify 0.8.0 r3 V-04, PA-vip-sso-067).
+ */
+const FIELD_DEFAULTS = [ 'attr_email' => 'email' ];
+
+/**
  * The trust fields of VIP SSO's settings option: every key of the config
  * key map that names the identity provider (`idp_*`, and `dashboard_idp_id`,
  * which picks the identity provider VIP Dashboard sync reads), derived from
@@ -367,6 +375,11 @@ function changed_fields( $value, array $old ) {
 		$a = $new[ $field ] ?? '';
 		$b = $old[ $field ] ?? '';
 
+		if ( isset( FIELD_DEFAULTS[ $field ] ) ) {
+			$a = '' === normalize_metadata( $a ) ? FIELD_DEFAULTS[ $field ] : $a;
+			$b = '' === normalize_metadata( $b ) ? FIELD_DEFAULTS[ $field ] : $b;
+		}
+
 		if ( is_scalar( $a ) && is_scalar( $b ) ? normalize_metadata( $a ) !== normalize_metadata( $b ) : $a !== $b ) {
 			$changed[] = $field;
 		}
@@ -384,18 +397,24 @@ function changed_fields( $value, array $old ) {
 function refuse( $option, array $fields ) {
 	if ( function_exists( 'add_settings_error' ) && empty( $GLOBALS['vip_sso_idp_trust_error_added'] ) ) {
 		$GLOBALS['vip_sso_idp_trust_error_added'] = true;
-		add_settings_error( $option, ERROR_CODE, refusal_message(), 'error' );
+		add_settings_error( $option, ERROR_CODE, refusal_message( $fields ), 'error' );
 	}
 
 	record( 'idp_trust_change_refused', $option, $fields );
 }
 
 /**
- * The refusal shown on the settings screen.
+ * The refusal shown on the settings screen. It names the account-matching
+ * settings too when the refused fields include one (`attr_email`).
  *
+ * @param string[] $fields Field names refused or shown read-only.
  * @return string
  */
-function refusal_message() {
+function refusal_message( array $fields = [] ) {
+	if ( array_intersect( $fields, MATCH_FIELDS ) ) {
+		return __( 'Only a network administrator can change the identity provider or account-matching settings for this site.', 'vip-sso' );
+	}
+
 	return __( 'Only a network administrator can change the identity provider for this site.', 'vip-sso' );
 }
 
@@ -495,18 +514,20 @@ function is_trust_control( $name ) {
  * @return string
  */
 function read_only_markup( $html, $note_id ) {
-	$found = false;
+	$found  = false;
+	$fields = [];
 
 	$html = (string) preg_replace_callback(
 		'/<(input|textarea)\b([^>]*)>/i',
-		static function ( $m ) use ( $note_id, &$found ) {
+		static function ( $m ) use ( $note_id, &$found, &$fields ) {
 			$attrs = $m[2];
 
 			if ( ! preg_match( '/\sname=(["\'])(.*?)\1/i', $attrs, $name ) || ! is_trust_control( html_entity_decode( $name[2], ENT_QUOTES ) ) ) {
 				return $m[0];
 			}
 
-			$found  = true;
+			$found    = true;
+			$fields[] = (string) preg_replace( '/^.*\[(.+)\]$/', '$1', html_entity_decode( $name[2], ENT_QUOTES ) );
 			$closed = '/' === substr( rtrim( $attrs ), -1 );
 			$attrs  = $closed ? substr( rtrim( $attrs ), 0, -1 ) : $attrs;
 			$attrs  = rtrim( $attrs );
@@ -541,7 +562,7 @@ function read_only_markup( $html, $note_id ) {
 		'<p class="description" id="%s">%s</p>',
 		esc_attr( $note_id ),
 		esc_html(
-			refusal_message() . ' '
+			refusal_message( $fields ) . ' '
 			. __( 'A network administrator can change it on this screen, with WP-CLI, or in code (VIP_SSO_CONFIG, constants, or environment variables).', 'vip-sso' )
 		)
 	);
