@@ -5,6 +5,9 @@
 ### Security
 
 - **The build zip no longer ships upstream's nested `vendor/` (PA-vip-sso-052, red-team 0.8.0 V-07, Info).** WP Simple SAML 0.5.5 carries its own php-saml 3.0.2 and xmlseclibs 3.0.0 (CVE-2019-3465) under `vendor/humanmade/wp-simple-saml/vendor/`. It was never loaded, because upstream requires it only when `\OneLogin\Saml2\Auth` is missing and VIP SSO loads the root autoloader first, but scanners flagged it. `bin/build.sh` now removes it from the build copy and fails if the finished zip still lists it. Nothing changes at runtime.
+### Tests
+
+- Load harness (PA-vip-sso-064, verify 0.8.0 V-03 and V-04): `tests/load/bin/run.sh` now hands the PHP probe, PHP error and FPM slow logs to `www-data` when it empties them, so the S5 `audit` health check and the probe columns work. The S1, S2 and S5 replay cleanup and row counts use the current replay option names (`_transient_vip_sso_seen_*` and `_transient_timeout_vip_sso_seen_*`, plus the pre-0.6 site transients for cleanup) instead of `_site_transient%vip_saml_seen%`. New `tests/LoadHarnessTest.php` pins both.
 
 ## 0.8.0 - 2026-10-09
 
