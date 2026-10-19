@@ -59,6 +59,7 @@ require_once __DIR__ . '/src/users.php';
 require_once __DIR__ . '/src/identity.php';
 require_once __DIR__ . '/src/admin.php';
 require_once __DIR__ . '/src/idp-trust.php';
+require_once __DIR__ . '/src/settings-fields.php';
 require_once __DIR__ . '/src/telemetry.php';
 require_once __DIR__ . '/src/abilities.php';
 require_once __DIR__ . '/src/dashboard.php';

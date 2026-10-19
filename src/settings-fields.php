@@ -1,0 +1,164 @@
+<?php
+/**
+ * Escaped replacements for two of upstream's settings fields
+ * (PA-vip-sso-071, A1 review packet Q9 and Q15).
+ *
+ * Upstream's "SSO Config validation" field prints php-saml's errors as
+ * unescaped JSON and the config WP_Error message as it is, and its "SSO Base
+ * URL" input puts esc_url_raw() output inside an HTML attribute, which is not
+ * an attribute escaper. Both are administrator-only screens, but a value
+ * that reaches them (a stored base URL, a message that quotes IdP metadata)
+ * should never become markup.
+ *
+ * The callbacks are replaced in $wp_settings_fields after upstream's
+ * settings_fields() (admin_init 10), the same technique Admin\label_upstream_fields()
+ * uses, and before IdpTrust\render_read_only() (admin_init 100), which wraps
+ * whatever callback is registered then. So PA-vip-sso-058's read-only render
+ * for a refused sub-site administrator applies to the replaced input
+ * unchanged: the input keeps upstream's id and name. The field set, titles
+ * and labels are untouched. Nothing under vendor/ is edited.
+ */
+
+namespace WPVIP\SSO\SettingsFields;
+
+use function HumanMade\SimpleSaml\instance;
+use function HumanMade\SimpleSaml\is_sso_enabled_network_wide;
+use function HumanMade\SimpleSaml\Admin\get_sso_settings;
+use function WPVIP\SSO\Admin\settings_page;
+
+/** After upstream's settings_fields() (10), before Admin\label_upstream_fields() (99) and IdpTrust\render_read_only() (100), which both work on the callback registered then. */
+const PRIORITY = 90;
+
+/**
+ * Replace the two field callbacks. Idempotent.
+ *
+ * @action admin_init, 90
+ */
+function replace_upstream_renders() {
+	global $wp_settings_fields;
+
+	$page = settings_page();
+
+	$callbacks = [
+		'sso_sp_base'         => __NAMESPACE__ . '\\render_sp_base_field',
+		'sso_config_validate' => __NAMESPACE__ . '\\render_config_validate_field',
+	];
+
+	foreach ( $callbacks as $id => $callback ) {
+		if ( ! isset( $wp_settings_fields[ $page ]['sso_settings'][ $id ] ) || ! empty( $wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['vip_sso_escaped'] ) ) {
+			continue;
+		}
+
+		$wp_settings_fields[ $page ]['sso_settings'][ $id ]['callback']                    = $callback;
+		$wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['vip_sso_escaped'] = true;
+	}
+}
+
+/**
+ * The SSO Base URL input, upstream's markup with attribute escaping.
+ */
+function render_sp_base_field() {
+	$value   = get_sso_settings( 'sso_sp_base' );
+	$default = is_sso_enabled_network_wide() ? get_home_url( get_main_site_id(), '/' ) : home_url( '/' );
+
+	sp_base_input( $value, $default );
+}
+
+/**
+ * Print the input. A normal URL shows exactly what upstream showed
+ * (esc_url_raw first, as upstream did); esc_attr() is what makes it safe
+ * inside the attribute.
+ *
+ * @param mixed $value   Stored value.
+ * @param mixed $default Placeholder URL.
+ */
+function sp_base_input( $value, $default ) {
+	$value   = is_scalar( $value ) ? esc_url_raw( (string) $value ) : '';
+	$default = is_scalar( $default ) ? esc_url_raw( (string) $default ) : '';
+
+	printf(
+		'<input type="text" name="sso_sp_base" id="sso_sp_base" value="%s" placeholder="%s">',
+		esc_attr( $value ),
+		esc_attr( $default )
+	);
+}
+
+/**
+ * The SSO Config validation block: upstream's facts, every dynamic part escaped.
+ */
+function render_config_validate_field() {
+	$path = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
+
+	if ( $path ) {
+		$xml = true;
+	} else {
+		remove_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db' );
+		$xml = apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db' );
+	}
+
+	$config   = apply_filters( 'wpsimplesaml_config', [] );
+	$instance = instance();
+	$errors   = $instance ? $instance->getErrors() : null;
+
+	config_validate_block( $path, (bool) $xml, $config, (bool) $instance, $errors );
+}
+
+/**
+ * Print the block.
+ *
+ * @param mixed          $path     IdP metadata XML path filter value.
+ * @param bool           $xml      Whether metadata XML is available.
+ * @param array|\WP_Error $config  The php-saml configuration, or the error building it.
+ * @param bool           $instance Whether a php-saml instance exists.
+ * @param mixed          $errors   php-saml's errors, null without an instance.
+ */
+function config_validate_block( $path, $xml, $config, $instance, $errors ) {
+	$yes = esc_html__( 'Yes', 'wp-simple-saml' );
+	$no  = esc_html__( 'No', 'wp-simple-saml' );
+
+	printf(
+		'<strong>%s</strong>: %s',
+		esc_html__( 'XML Path', 'wp-simple-saml' ),
+		$path ? esc_html( (string) $path ) : $no // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above.
+	);
+
+	printf(
+		'<br/><strong>%s</strong>: %s',
+		esc_html__( 'XML', 'wp-simple-saml' ),
+		$xml ? $yes : $no // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above.
+	);
+
+	printf(
+		'<br/><strong>%s</strong>: %s',
+		esc_html__( 'Passed config', 'wp-simple-saml' ),
+		( ! empty( $config ) && ! is_wp_error( $config ) ) ? $yes : $no // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above.
+	);
+
+	if ( $config && $instance ) {
+		$valid = $yes;
+	} elseif ( is_wp_error( $config ) ) {
+		$valid = esc_html( $config->get_error_message() );
+	} else {
+		$valid = $no;
+	}
+
+	printf(
+		'<br/><strong>%s</strong>: %s',
+		esc_html__( 'Valid config', 'wp-simple-saml' ),
+		$valid // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above.
+	);
+
+	printf(
+		'<br/><strong>%s</strong>: %s',
+		esc_html__( 'Errors', 'wp-simple-saml' ),
+		$errors ? sprintf( '<br/><code>%s</code>', esc_html( (string) wp_json_encode( $errors ) ) ) : $no // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above.
+	);
+
+	printf(
+		'<br/><strong>%1$s</strong>: <a href="%2$s">%3$s</a>',
+		esc_html__( 'SP Metadata', 'wp-simple-saml' ),
+		esc_url( home_url( '/sso/metadata' ) ),
+		esc_html( home_url( '/sso/metadata' ) )
+	);
+}
