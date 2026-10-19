@@ -288,7 +288,7 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		expect( storedMetadata() ).toBe( PLANTED );
 		expect( storedBase(), 'the network admin\'s SSO Base URL is stored' ).toBe( CHANGED_BASE );
 		expect( events.filter( ( e ) => 'idp_trust_changed' === e.event ).map( ( e ) => [ e.site_id, e.option ] ).sort( ( a, b ) => a[ 1 ].localeCompare( b[ 1 ] ) ) )
-			.toEqual( [ [ siteId, BASE_OPTION ], [ siteId, OPTION ] ] );
+			.toEqual( [ [ siteId, OPTION ], [ siteId, BASE_OPTION ] ] );
 		expect( ( await request.get( `${ SUB }/sso/metadata/` ) ).status(), 'endpoints follow the new base' ).toBe( 200 );
 	} );
 } );
