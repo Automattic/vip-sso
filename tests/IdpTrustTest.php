@@ -61,15 +61,11 @@ class IdpTrustTest extends TestCase {
 		'role_map',
 	];
 
-	/**
-	 * Upstream settings the gate deliberately does not guard. `sso_sp_base`
-	 * (SSO Base URL) does set the SP entity ID and ACS URL, but it is left
-	 * out in 0.8.0: upstream renders it with home_url('/') when the option
-	 * was never stored, so a gate on it refused unchanged saves and stored ''
-	 * (verify 0.8.0 r3 V-01). Follow-up: guard it against upstream's default
-	 * (vault followups.md, "sso_sp_base per-site gate").
-	 */
-	private const UPSTREAM_NOT_TRUST = [ 'sso_enabled', 'sso_role_management', 'sso_whitelisted_hosts', 'sso_debug', 'sso_sp_base' ];
+	/** Upstream settings that are not part of the trust relationship. */
+	private const UPSTREAM_NOT_TRUST = [ 'sso_enabled', 'sso_role_management', 'sso_whitelisted_hosts', 'sso_debug' ];
+
+	/** Upstream's rendered default for a site that never stored sso_sp_base: home_url( '/' ) in per-site mode. */
+	private const DEFAULT_BASE = 'https://sub.example.test/';
 
 	/** @var string */
 	private $log_file = '';
@@ -88,6 +84,13 @@ class IdpTrustTest extends TestCase {
 			}
 		}
 
+		if ( ! function_exists( 'esc_url_raw' ) ) {
+			function esc_url_raw( $url ) {
+				return trim( (string) $url );
+			}
+		}
+
+		$GLOBALS['__wp_home_url']       = 'https://sub.example.test';
 		$GLOBALS['__wp_filters']        = [];
 		$GLOBALS['__settings_errors']   = [];
 		$GLOBALS['__wp_options']        = [];
@@ -247,18 +250,18 @@ class IdpTrustTest extends TestCase {
 	public function test_the_upstream_trust_options_are_pinned_against_upstream_settings(): void {
 		$this->assertTrue( function_exists( 'WPVIP\\SSO\\IdpTrust\\trust_options' ), 'src/idp-trust.php defines trust_options()' );
 
-		$this->assertSame( [ self::META ], \WPVIP\SSO\IdpTrust\trust_options() );
+		$this->assertSame( [ self::META, self::SP_BASE ], \WPVIP\SSO\IdpTrust\trust_options() );
 
 		// Every setting upstream registers is either guarded or known not to
 		// be trust, so an upstream bump that adds one fails here.
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/vendor/humanmade/wp-simple-saml/inc/admin/namespace.php' );
 		preg_match_all( "/register_setting\\(\\s*\\\$settings_section,\\s*'([a-z_]+)'/", $source, $m );
 		$this->assertContains( self::SP_BASE, $m[1], 'upstream registers sso_sp_base' );
-		$this->assertEqualsCanonicalizing( array_merge( [ self::META ], self::UPSTREAM_NOT_TRUST ), $m[1] );
+		$this->assertEqualsCanonicalizing( array_merge( [ self::META, self::SP_BASE ], self::UPSTREAM_NOT_TRUST ), $m[1] );
 	}
 
 	public function test_the_gate_runs_before_check_idp_metadata_and_the_settings_sanitizer(): void {
-		foreach ( [ 'pre_update_option_' . self::META, 'sanitize_option_' . self::META, 'pre_update_option_' . self::SETTINGS, 'sanitize_option_' . self::SETTINGS ] as $hook ) {
+		foreach ( [ 'pre_update_option_' . self::SP_BASE, 'sanitize_option_' . self::SP_BASE, 'pre_update_option_' . self::META, 'sanitize_option_' . self::META, 'pre_update_option_' . self::SETTINGS, 'sanitize_option_' . self::SETTINGS ] as $hook ) {
 			$priorities = array_keys( array_filter( $GLOBALS['__wp_filters'][ $hook ] ?? [], static function ( $group ) {
 				foreach ( $group as $callback ) {
 					if ( is_string( $callback ) && 0 === strpos( $callback, 'WPVIP\\SSO\\IdpTrust\\' ) ) {
@@ -289,78 +292,300 @@ class IdpTrustTest extends TestCase {
 		);
 	}
 
-	public function test_the_gate_does_not_hook_the_sso_base_url(): void {
-		$this->assertNotEmpty( $GLOBALS['__wp_filters'][ 'pre_update_option_' . self::META ] ?? [], 'the gate is bootstrapped' );
-
-		$gate = [];
-		foreach ( [ 'pre_update_option_' . self::SP_BASE, 'sanitize_option_' . self::SP_BASE ] as $hook ) {
-			foreach ( $GLOBALS['__wp_filters'][ $hook ] ?? [] as $group ) {
-				foreach ( $group as $callback ) {
-					if ( is_string( $callback ) && 0 === strpos( $callback, 'WPVIP\\SSO\\IdpTrust\\' ) ) {
-						$gate[] = "$hook: $callback";
-					}
-				}
-			}
-		}
-
-		$this->assertSame( [], $gate, 'the SSO Base URL is not gated in 0.8.0 (verify r3 V-01)' );
-	}
-
 	/**
-	 * Verify 0.8.0 r3 V-01: the option was never stored, upstream renders
-	 * home_url('/') in the field, and a save of Settings > General that only
-	 * changes the site title posts that default back. It is stored as
-	 * submitted, never '', with no refusal and no audit line.
+	 * PA-vip-sso-058, from the never-saved state (verify 0.8.0 r3 V-01): the
+	 * option is absent, upstream renders home_url('/') in the field, and a
+	 * save of Settings > General posts it back. Red on the base commit, where the option is not gated and the default gets stored.
 	 */
-	public function test_a_never_stored_sso_base_url_saves_as_submitted_for_a_sub_site_admin(): void {
+	public function test_a_never_stored_sso_base_url_posted_as_the_default_is_no_change_and_writes_nothing(): void {
 		$this->assertFalse( $this->stored( self::SP_BASE ), 'the option starts absent' );
 
-		$this->save_option( self::SP_BASE, 'https://sub.example.test/' );
+		$written = $this->save_option( self::SP_BASE, self::DEFAULT_BASE );
 
-		$this->assertSame( 'https://sub.example.test/', $this->stored( self::SP_BASE ) );
+		$this->assertFalse( $written, 'update path: nothing is written' );
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'still absent, never an empty string' );
 		$this->assertSame( [], $GLOBALS['__settings_errors'] );
 		$this->assertSame( [], $this->audit() );
 	}
 
-	public function test_a_never_stored_sso_base_url_saves_as_submitted_on_a_direct_add_option(): void {
-		$this->add_option_like( self::SP_BASE, 'https://sub.example.test/' );
+	public function test_a_never_stored_sso_base_url_posted_as_the_default_with_other_spelling_is_no_change(): void {
+		foreach ( [ 'https://sub.example.test', "  https://sub.example.test/ \r\n" ] as $posted ) {
+			$this->assertFalse( $this->save_option( self::SP_BASE, $posted ), 'nothing written' );
+		}
 
-		$this->assertSame( 'https://sub.example.test/', $this->stored( self::SP_BASE ) );
+		$this->assertFalse( $this->stored( self::SP_BASE ) );
 		$this->assertSame( [], $GLOBALS['__settings_errors'] );
 		$this->assertSame( [], $this->audit() );
 	}
 
-	public function test_a_sub_site_admin_changes_the_sso_base_url(): void {
-		$this->store( self::SP_BASE, 'https://sub.example.test/' );
+	public function test_a_sub_site_admin_cannot_change_a_never_stored_sso_base_url(): void {
+		$this->save_option( self::SP_BASE, 'https://main.example.test/' );
+
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'nothing stored on a refused first save' );
+		$this->assertNotSame( '', $this->stored( self::SP_BASE ) );
+		$this->assertSame( [ self::MESSAGE ], array_column( $GLOBALS['__settings_errors'], 'message' ) );
+		$this->assertSame(
+			[ [ 'event' => 'idp_trust_change_refused', 'site_id' => self::SITE, 'user_id' => self::SUB_ADMIN, 'option' => self::SP_BASE, 'fields' => self::SP_BASE ] ],
+			$this->audit()
+		);
+	}
+
+	public function test_a_direct_add_option_by_a_sub_site_admin_stores_the_effective_default_never_blank(): void {
+		$this->add_option_like( self::SP_BASE, 'https://main.example.test/' );
+
+		$this->assertSame( self::DEFAULT_BASE, $this->stored( self::SP_BASE ) );
+		$this->assertSame( [ 'idp_trust_change_refused' ], array_column( $this->audit(), 'event' ) );
+	}
+
+	public function test_a_sub_site_admin_cannot_change_a_stored_sso_base_url(): void {
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
+
+		$this->save_option( self::SP_BASE, 'https://main.example.test/' );
+
+		$this->assertSame( 'https://custom.example.test/', $this->stored( self::SP_BASE ), 'the stored base URL is unchanged' );
+		$this->assertSame( [ self::MESSAGE ], array_column( $GLOBALS['__settings_errors'], 'message' ) );
+		$this->assertSame(
+			[ [ 'event' => 'idp_trust_change_refused', 'site_id' => self::SITE, 'user_id' => self::SUB_ADMIN, 'option' => self::SP_BASE, 'fields' => self::SP_BASE ] ],
+			$this->audit()
+		);
+	}
+
+	public function test_a_sub_site_admin_cannot_blank_or_reset_a_stored_sso_base_url(): void {
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
+
+		$this->save_option( self::SP_BASE, '' );
+		$this->save_option( self::SP_BASE, self::DEFAULT_BASE );
+
+		$this->assertSame( 'https://custom.example.test/', $this->stored( self::SP_BASE ), 'neither blank nor the default replaces it (A3 Q4)' );
+		$this->assertSame( [ 'idp_trust_change_refused' ], array_column( $this->audit(), 'event' ), 'one line per request' );
+	}
+
+	public function test_resubmitting_the_stored_sso_base_url_with_a_slash_or_white_space_difference_is_no_change(): void {
+		$this->store( self::SP_BASE, 'https://custom.example.test/base/' );
+
+		foreach ( [ 'https://custom.example.test/base', "  https://custom.example.test/base/ \r\n", 'https://custom.example.test/base/' ] as $posted ) {
+			$this->assertFalse( $this->save_option( self::SP_BASE, $posted ), 'nothing written' );
+		}
+
+		$this->assertSame( 'https://custom.example.test/base/', $this->stored( self::SP_BASE ) );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_stored_blank_sso_base_url_counts_as_absent_and_is_never_rewritten_by_a_sub_site_admin(): void {
+		$this->store( self::SP_BASE, '' );
+
+		$this->assertFalse( $this->save_option( self::SP_BASE, self::DEFAULT_BASE ), 'the posted default is no change' );
+		$this->save_option( self::SP_BASE, 'https://main.example.test/' );
+
+		$this->assertSame( '', $this->stored( self::SP_BASE ), 'left as it was, not repaired here' );
+		$this->assertSame( [ 'idp_trust_change_refused' ], array_column( $this->audit(), 'event' ) );
+	}
+
+	public function test_an_sso_base_url_that_was_not_submitted_is_kept_silently(): void {
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
+
+		$this->save_option( self::SP_BASE, null );
+
+		$this->assertSame( 'https://custom.example.test/', $this->stored( self::SP_BASE ) );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_network_admin_saves_a_never_stored_sso_base_url_unchanged_with_no_audit_line(): void {
+		$this->as_network_admin();
+
+		$this->save_option( self::SP_BASE, self::DEFAULT_BASE );
+
+		$this->assertNotSame( '', $this->stored( self::SP_BASE ), 'never blank' );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit(), 'no spurious idp_trust_changed for an unchanged save' );
+	}
+
+	public function test_a_network_admin_changes_the_sso_base_url_and_it_is_audited_once(): void {
+		$this->as_network_admin();
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
 
 		$this->save_option( self::SP_BASE, 'https://sso.example.test/' );
 
 		$this->assertSame( 'https://sso.example.test/', $this->stored( self::SP_BASE ) );
 		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame(
+			[ [ 'event' => 'idp_trust_changed', 'site_id' => self::SITE, 'user_id' => self::NET_ADMIN, 'option' => self::SP_BASE, 'fields' => self::SP_BASE ] ],
+			$this->audit()
+		);
+	}
+
+	public function test_a_network_admin_changing_a_never_stored_sso_base_url_is_audited_once(): void {
+		$this->as_network_admin();
+
+		$this->save_option( self::SP_BASE, 'https://sso.example.test/' );
+
+		$this->assertSame( 'https://sso.example.test/', $this->stored( self::SP_BASE ) );
+		$this->assertSame( [ 'idp_trust_changed' ], array_column( $this->audit(), 'event' ) );
+	}
+
+	public function test_the_sso_base_url_is_not_gated_for_wp_cli(): void {
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
+
+		define( 'WP_CLI', true );
+		$this->save_option( self::SP_BASE, 'https://cli.example.test/' );
+		$this->assertSame( 'https://cli.example.test/', $this->stored( self::SP_BASE ), 'operator path' );
 		$this->assertSame( [], $this->audit() );
 	}
 
-	public function test_a_network_admin_saves_a_never_stored_sso_base_url_with_no_audit_line(): void {
-		$this->as_network_admin();
+	public function test_the_sso_base_url_is_not_gated_on_a_single_site(): void {
+		$GLOBALS['__wp_is_multisite'] = false;
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
 
-		$this->save_option( self::SP_BASE, 'https://sub.example.test/' );
+		$this->save_option( self::SP_BASE, 'https://other.example.test/' );
 
-		$this->assertSame( 'https://sub.example.test/', $this->stored( self::SP_BASE ) );
+		$this->assertSame( 'https://other.example.test/', $this->stored( self::SP_BASE ) );
 		$this->assertSame( [], $GLOBALS['__settings_errors'] );
-		$this->assertSame( [], $this->audit(), 'no spurious idp_trust_changed for an unchanged save' );
+		$this->assertSame( [], $this->audit() );
 	}
 
-	public function test_the_sso_base_url_saves_while_the_metadata_in_the_same_save_is_refused(): void {
+	public function test_the_sso_base_url_is_not_gated_in_network_mode(): void {
+		$this->network_mode( true );
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
+
+		$this->save_option( self::SP_BASE, 'https://other.example.test/' );
+
+		$this->assertSame( 'https://other.example.test/', $this->stored( self::SP_BASE ) );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_network_admin_saving_a_blank_sso_base_url_from_the_never_saved_state_writes_nothing(): void {
+		$this->as_network_admin();
+
+		$this->assertFalse( $this->save_option( self::SP_BASE, '' ), 'nothing written' );
+
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'never an empty string' );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit(), 'blank over no value is no change' );
+	}
+
+	public function test_a_network_admin_saving_a_blank_sso_base_url_over_a_saved_one_deletes_it_and_is_audited_once(): void {
+		$this->as_network_admin();
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
+
+		$this->save_option( self::SP_BASE, '' );
+
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'the default applies again; no empty string is stored' );
+		$this->assertSame( [ 'idp_trust_changed' ], array_column( $this->audit(), 'event' ) );
+	}
+
+	public function test_a_blank_sso_base_url_over_a_stored_blank_removes_the_broken_value(): void {
+		$this->as_network_admin();
+		$this->store( self::SP_BASE, '' );
+
+		$this->save_option( self::SP_BASE, '  ' );
+
+		$this->assertFalse( $this->stored( self::SP_BASE ) );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_blank_direct_add_option_stores_the_default_never_blank(): void {
+		$this->as_network_admin();
+
+		$this->add_option_like( self::SP_BASE, '' );
+
+		$this->assertSame( self::DEFAULT_BASE, $this->stored( self::SP_BASE ) );
+	}
+
+	public function test_a_blank_sso_base_url_is_not_stored_on_a_single_site_or_by_wp_cli(): void {
+		$GLOBALS['__wp_is_multisite'] = false;
+
+		$this->assertFalse( $this->save_option( self::SP_BASE, '' ), 'never saved: nothing written' );
+		$this->assertFalse( $this->stored( self::SP_BASE ) );
+
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
+		$this->save_option( self::SP_BASE, '' );
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'saved: deleted, not blanked' );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_sub_site_admin_blank_sso_base_url_is_refused_from_the_never_saved_state_too(): void {
+		$this->save_option( self::SP_BASE, '' );
+
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'nothing stored' );
+		$this->assertSame( [ 'idp_trust_change_refused' ], array_column( $this->audit(), 'event' ) );
+	}
+
+	/** update_site_option(), in core's order: pre_update_site_option_{$option}, no write when unchanged, add when none. */
+	private function save_site_option( string $option, $value ): bool {
+		$old   = $GLOBALS['__wp_site_options'][ $option ] ?? false;
+		$value = apply_filters( "pre_update_site_option_{$option}", $value, $old, $option, 1 );
+
+		if ( $value === $old ) {
+			return false;
+		}
+
+		if ( false === $old ) {
+			$value = apply_filters( "pre_add_site_option_{$option}", $value, $option );
+		}
+
+		$GLOBALS['__wp_site_options'][ $option ] = $value;
+		return true;
+	}
+
+	public function test_a_blank_network_sso_base_url_from_the_never_saved_state_writes_nothing(): void {
+		$this->network_mode( true );
+		$this->as_network_admin();
+
+		$this->assertFalse( $this->save_site_option( self::SP_BASE, '' ), 'nothing written' );
+
+		$this->assertArrayNotHasKey( self::SP_BASE, $GLOBALS['__wp_site_options'] ?? [], 'never an empty string' );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit(), 'network mode writes no trust audit line for this option' );
+	}
+
+	public function test_a_blank_network_sso_base_url_over_a_saved_one_deletes_it(): void {
+		$this->network_mode( true );
+		$this->as_network_admin();
+		$GLOBALS['__wp_site_options'][ self::SP_BASE ] = 'https://custom.example.test/';
+
+		$this->save_site_option( self::SP_BASE, '' );
+
+		$this->assertArrayNotHasKey( self::SP_BASE, $GLOBALS['__wp_site_options'], 'the default applies again' );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_blank_network_sso_base_url_over_a_stored_blank_removes_it(): void {
+		$this->network_mode( true );
+		$GLOBALS['__wp_site_options'][ self::SP_BASE ] = '';
+
+		$this->save_site_option( self::SP_BASE, '' );
+
+		$this->assertArrayNotHasKey( self::SP_BASE, $GLOBALS['__wp_site_options'] );
+	}
+
+	public function test_a_network_sso_base_url_that_is_not_blank_saves_as_submitted(): void {
+		$this->network_mode( true );
+		$GLOBALS['__wp_site_options'][ self::SP_BASE ] = 'https://custom.example.test/';
+
+		$this->save_site_option( self::SP_BASE, 'https://other.example.test/' );
+		$this->assertSame( 'https://other.example.test/', $GLOBALS['__wp_site_options'][ self::SP_BASE ] );
+	}
+
+	public function test_a_blank_direct_network_add_stores_the_default_never_blank(): void {
+		$this->network_mode( true );
+
+		$this->assertSame( 'https://main.example.com/', apply_filters( 'pre_add_site_option_' . self::SP_BASE, '', self::SP_BASE ) );
+	}
+
+	public function test_the_sso_base_url_is_refused_while_the_metadata_in_the_same_save_is_refused_too(): void {
 		$this->store( self::META, 'meta-a' );
 
 		$this->save_option( self::META, 'meta-b' );
-		$this->save_option( self::SP_BASE, 'https://sub.example.test/' );
+		$this->save_option( self::SP_BASE, 'https://main.example.test/' );
 
 		$this->assertSame( 'meta-a', $this->stored( self::META ) );
-		$this->assertSame( 'https://sub.example.test/', $this->stored( self::SP_BASE ) );
-		$this->assertSame( [ [ self::META, self::META ] ], array_map( static function ( $l ) {
+		$this->assertFalse( $this->stored( self::SP_BASE ) );
+		$this->assertSame( [ [ self::META, self::META ], [ self::SP_BASE, self::SP_BASE ] ], array_map( static function ( $l ) {
 			return [ $l['option'], $l['fields'] ];
-		}, $this->audit() ), 'only the metadata is refused' );
+		}, $this->audit() ), 'one line per option, no values' );
+		$this->assertStringNotContainsString( 'main.example.test', (string) file_get_contents( $this->log_file ) );
 	}
 
 	public function test_a_sub_site_admin_cannot_clear_the_metadata(): void {
@@ -645,8 +870,8 @@ class IdpTrustTest extends TestCase {
 		$this->assertStringContainsString( '<input type="url" name="vip_simple_saml_settings[idp_slo_url]" value="https://idp" aria-describedby="help-1 note-2" readonly />', $html );
 		$this->assertStringContainsString( '<input type="text" name="vip_simple_saml_settings[role_attribute]" value="groups">', $html, 'a non-trust control is untouched' );
 
-		$base = '<input type="text" name="sso_sp_base" id="sso_sp_base" value="https://sub.example.test/">';
-		$this->assertSame( $base, \WPVIP\SSO\IdpTrust\read_only_markup( $base, 'note-4' ), 'the SSO Base URL stays editable in 0.8.0 (verify r3 V-01)' );
+		$base = \WPVIP\SSO\IdpTrust\read_only_markup( '<input type="text" name="sso_sp_base" id="sso_sp_base" value="https://sub.example.test/">', 'note-4' );
+		$this->assertStringContainsString( '<input type="text" name="sso_sp_base" id="sso_sp_base" value="https://sub.example.test/" aria-describedby="note-4" readonly>', $base, 'the SSO Base URL is a trust control and keeps its effective value' );
 
 		$attrs = \WPVIP\SSO\IdpTrust\read_only_markup(
 			'<input type="text" name="vip_simple_saml_settings[attr_email]" value="email"><input type="text" name="vip_simple_saml_settings[attr_first_name]" value="givenName">',
