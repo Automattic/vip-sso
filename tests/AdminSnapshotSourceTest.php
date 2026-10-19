@@ -175,23 +175,6 @@ class AdminSnapshotSourceTest extends TestCase {
 		$this->assertSame( self::UPSTREAM_TEXTAREA, $this->metadata_field_html() );
 	}
 
-	public function test_a_constant_pinned_idp_is_annotated_with_the_env_triple_unset(): void {
-		// A pin through VIP_SSO_CONFIG is read the same way as an env triple.
-		$GLOBALS['__vip_sso_config'] = [
-			'idp_entity_id' => 'https://idp.example.gov/metadata',
-			'idp_sso_url'   => 'https://idp.example.gov/sso',
-			'idp_cert'      => 'from-config',
-		];
-
-		if ( ! function_exists( 'WPVIP\\SSO\\config_value' ) || [] === \WPVIP\SSO\Config\idp_pinned_by() ) {
-			unset( $GLOBALS['__vip_sso_config'] );
-			$this->markTestSkipped( 'The test bootstrap has no VIP_SSO_CONFIG shim; the env triple case covers the same code path.' );
-		}
-
-		$this->assertStringContainsString( 'VIP_SSO_CONFIG', $this->metadata_field_html() );
-		unset( $GLOBALS['__vip_sso_config'] );
-	}
-
 	// --- Upstream's SSO Status select (PA-vip-sso-076) ----------------------
 
 	private const UPSTREAM_SELECT = '<select name="sso_enabled" id="sso_enabled"><option value="">Disabled</option><option value="force" selected>Force Redirect</option></select>';

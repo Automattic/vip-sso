@@ -37,7 +37,7 @@
  * A value stored before this release is left alone: reads are unchanged.
  *
  * Locked SSO Status (PA-vip-sso-076): while VIP_SAML_FORCE decides forced SSO
- * (Config\force_decided_by_setting()), `sso_enabled` is not in effect and the
+ * (Admin\is_field_locked( 'sso_enabled' )), `sso_enabled` is not in effect and the
  * settings screen disables the select. Whatever is submitted then keeps the
  * stored value, checked before the allow-list so a disabled control (which
  * posts nothing, or '' from Network Settings) cannot blank it. A different
@@ -98,7 +98,7 @@ function sanitize( $value, $option = '' ) {
 		return $value;
 	}
 
-	if ( 'sso_enabled' === $option && Config\force_decided_by_setting() ) {
+	if ( 'sso_enabled' === $option && Admin\is_field_locked( 'sso_enabled' ) ) {
 		return keep_locked( $value, $option, $settings[ $option ]['label'] );
 	}
 

@@ -112,7 +112,7 @@ function label_upstream_fields() {
  * @param mixed    $args     The field's arguments, as the Settings API passes them.
  */
 function render_sso_status_field( $original, $args ) {
-	if ( ! \WPVIP\SSO\Config\force_decided_by_setting() ) {
+	if ( ! is_field_locked( 'sso_enabled' ) ) {
 		call_user_func( $original, $args );
 		return;
 	}
@@ -942,6 +942,10 @@ function is_field_locked( $field ) {
 			return null !== env( 'VIP_SAML_IDP_SLO_URL' );
 		case 'role_map':
 			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) );
+		case 'sso_enabled':
+			// Upstream's option, not in the settings array (PA-vip-sso-076):
+			// VIP_SAML_FORCE decides, so the SSO Status select is disabled.
+			return \WPVIP\SSO\Config\force_decided_by_setting();
 	}
 
 	return false;
