@@ -52,7 +52,7 @@ To stop SSO sign-ins entirely, remove the identity provider metadata or use the 
 
 Only these three values are saved. Any other value, from the screen, Network Settings, or WP-CLI (`wp option update sso_enabled`), keeps the value already saved and shows "SSO Status was not changed: unsupported value".
 
-The `VIP_SAML_FORCE` constant overrides this field in both directions. [VIP Dashboard sync](vip-dashboard-sync.md) can also force SSO when the organization enforces SSO in the VIP Dashboard.
+The `VIP_SAML_FORCE` constant overrides this field in both directions. While it is set to a recognized value (`true`, `1`, `yes`, `on`, `false`, `0`, `no`, `off`), including when the VIP Dashboard snapshot supplies it, the select is disabled and a note says "Locked: managed by" the setting that decides and whether Force Redirect is in effect. The select shows the saved choice, which is not used, and saving does not change it: from the screen, Network Settings or WP-CLI, the stored value is kept (a different non-empty value from WP-CLI also shows "SSO Status was not changed" and writes a `config_value_ignored` line). An empty or unrecognized `VIP_SAML_FORCE` is ignored and does not lock the select. [VIP Dashboard sync](vip-dashboard-sync.md) can also force SSO when the organization enforces SSO in the VIP Dashboard.
 
 ### SSO Base URL
 
@@ -68,7 +68,7 @@ The identity provider's metadata XML, pasted from the identity provider administ
 
 If the pasted metadata cannot be used, because it is not well-formed XML, describes no identity provider sign-in URL, or has no signing certificate, **Save Changes** shows an error that says so instead of **Settings saved.**. The metadata is still saved. Read more in [Settings screen errors](troubleshooting.md#settings-screen-errors).
 
-When `VIP_SAML_IDP_METADATA_XML_PATH` names a metadata file, this field shows **Managed via code**. When `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` are all set, their values replace the identity provider details from this field.
+When `VIP_SAML_IDP_METADATA_XML_PATH` names a metadata file, this field shows **Managed via code**. When `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` are all set, their values replace the identity provider details from this field, and the field shows a note that the pinned identity provider is in effect and names the settings that supply it (never their values). The note appears whether they come from `VIP_SSO_CONFIG`, constants or `WPVIP_SSO_*` variables; the box stays editable, but pasted metadata is ignored. When the VIP Dashboard snapshot supplies the identity provider the note says so instead.
 
 ### SSO Role Management
 
@@ -115,13 +115,15 @@ A table that pairs an **IdP group** name with a **WordPress role**. Select **Add
 
 Mapped roles are applied on every SSO sign-in while role management is on, as the field description on screen says. When `VIP_SAML_MANAGE_ROLES` turns role management off, the description says instead that the mappings are not applied. Read more in [Map identity provider groups to roles](role-mapping.md).
 
+**Role mapping and SSO Role Management.** The **SSO Role Management** field in the SSO Configuration section can say **Disabled** while role management is on, because a role mapping (the table or `VIP_SAML_ROLE_MAP`) turns it on. Only `VIP_SAML_MANAGE_ROLES` set to `false` turns it off. The screen does not change the field to show this.
+
 ### Default role
 
 The role for SSO users whose groups match no row in **Role mapping**. The first option, **Site default (Settings > General)**, uses the WordPress **New User Default Role** setting. Used only while role management is on. Overridden by `VIP_SAML_DEFAULT_ROLE`.
 
 ### Profile attributes
 
-The SAML attribute names for three profile fields: **Email attribute** (default `email`), **First name attribute** (default `firstName`), and **Last name attribute** (default `lastName`). On a multisite in per-site mode, only a Super Admin can change **Email attribute**, because it decides which account a sign-in matches. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode). Leave a field empty to use its default. All three fields are locked when `VIP_SAML_ATTRIBUTE_MAP` is set.
+The SAML attribute names for three profile fields: **Email attribute** (default `email`), **First name attribute** (default `firstName`), and **Last name attribute** (default `lastName`). On a multisite in per-site mode, only a Super Admin can change **Email attribute**, because it decides which account a sign-in matches. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode). Leave a field empty to use its default. All three fields are locked when `VIP_SAML_ATTRIBUTE_MAP` is set. The locked fields show the saved values, not the ones in force: the environment map is applied on top of them, key by key, so a key it does not contain still uses the saved or default attribute name.
 
 ### Multisite access
 
