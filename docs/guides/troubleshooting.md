@@ -105,7 +105,7 @@ To let administrators through while you work, set `WPVIP_SSO_IDENTITY_BINDING` t
 
 A user sees `This sign-in response has already been used. Start the login again.` with an HTTP 403 status, and the log shows an `assertion_replayed` audit line.
 
-Each sign-in response is accepted once, and VIP SSO remembers its ID in the database until the response expires, for at least 60 seconds and at most 24 hours. Posting the same response several times at once gets it accepted once; the other copies are refused. A repeat usually comes from the browser's back button, a reloaded tab, or a bookmarked sign-in page, and a fresh sign-in fixes it. Repeated `assertion_replayed` lines for different users with no matching user reports can indicate that captured sign-in responses are being resubmitted. Investigate them as a security event.
+Each sign-in response is accepted once, and VIP SSO remembers its ID in the database until 60 seconds after the response can no longer be accepted, and for at least 60 seconds. There is no upper limit: a response the identity provider made valid for a long time is remembered that long. Posting the same response several times at once gets it accepted once; the other copies are refused. A repeat usually comes from the browser's back button, a reloaded tab, or a bookmarked sign-in page, and a fresh sign-in fixes it. Repeated `assertion_replayed` lines for different users with no matching user reports can indicate that captured sign-in responses are being resubmitted. Investigate them as a security event.
 
 ## Clock differences
 

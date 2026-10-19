@@ -69,6 +69,7 @@
 
 - **Preflight, php-saml debug:** a site whose `vip_simple_saml_settings` filter sets `debug` to `true` now fails `wp vip-sso preflight` (it warned before). Remove that setting, then run preflight again.
 - **Audit log:** search for `sign_in_response_refused` with reason `implicit_local_forward` instead of `sign_in_forward_refused`.
+**Security review.** Placeholder, finalized at release. Red-team 0.8.0 findings: V-03 in PA-vip-sso-048, V-02 in PA-vip-sso-049, V-05 in PA-vip-sso-050, V-10 in PA-vip-sso-051, V-07 in PA-vip-sso-052, V-09 in PA-vip-sso-053, and the V-01 residual (bindings written before 0.8.0 with no identity provider recorded) in PA-vip-sso-055; Jetpack follow-ups in PA-vip-sso-056 and PA-vip-sso-057. Recorded as accepted risks in `docs/SECURITY-REVIEW.md` (PA-vip-sso-068): V-04 and 0.7.0 V-06 (login cross-site request forgery with `VIP_SAML_REJECT_UNSOLICITED` off, re-confirmed 2026-10-16), V-06, `jetpack.remoteProvision` platform trust, and a bound non-administrator accepting a transient NameID from its own identity provider.
 
 ## 0.8.0 - 2026-10-09
 
