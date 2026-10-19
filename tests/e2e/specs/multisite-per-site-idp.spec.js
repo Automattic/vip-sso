@@ -263,9 +263,16 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		await page.goto( SCREEN );
 
 		const box = page.locator( '#sso_idp_metadata' );
-		await expect( box ).not.toHaveAttribute( 'readonly', /.*/ );
+		// The IdP is pinned on this network, so the textarea is readonly for
+		// everyone, a network admin included (PA-vip-sso-076); the SSO Base URL
+		// is the one the network admin can edit. The save is the thing under
+		// test, so post the metadata as a crafted request would.
+		await expect( box, 'pinned IdP: metadata textarea is readonly' ).toHaveAttribute( 'readonly', '' );
 		await expect( page.locator( '#sso_sp_base' ), 'the SSO Base URL is editable for a network admin' ).not.toHaveAttribute( 'readonly', /.*/ );
-		await box.fill( PLANTED );
+		await box.evaluate( ( el, value ) => {
+			el.removeAttribute( 'readonly' );
+			/** @type {HTMLTextAreaElement} */ ( el ).value = value;
+		}, PLANTED );
 		await page.locator( '#sso_sp_base' ).evaluate( ( el, value ) => {
 			el.removeAttribute( 'readonly' );
 			/** @type {HTMLInputElement} */ ( el ).value = value;

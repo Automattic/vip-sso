@@ -83,7 +83,7 @@ Ask the identity provider administrator to sign with **RSA-SHA256** (or stronger
 Each assertion must say which service it is for. Ask the identity provider administrator to make sure every sign-in response carries both:
 
 - An **audience restriction** (`saml:AudienceRestriction`) with an `Audience` equal to the SP entity ID. When an assertion has more than one audience restriction, each one must name the SP entity ID.
-- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL, character for character. A recipient that only contains the ACS URL (a query string or other text added) is refused with `recipient_mismatch`, and the escape hatch below does not accept it.
+- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL, character for character. One trailing slash after the ACS URL is also accepted, because some identity providers normalize the URL that way. A recipient that only contains the ACS URL (a query string, a second slash, or other text added) is refused with `recipient_mismatch`, and the escape hatch below does not accept it.
 
 Mainstream identity providers, Keycloak included, send both by default. Some generic SAML application templates have an **Audience** or **Recipient** field to fill in: enter the SP entity ID and the ACS URL. A sign-in without an audience is refused with a `sign_in_response_refused` audit line whose `reason` is `missing_audience`, and one without a recipient with `missing_recipient`. The browser shows "The sign-in response could not be accepted."
 
