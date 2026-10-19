@@ -2022,8 +2022,12 @@ function action_sls_redirect( $auth ) {
 	// php-saml's LogoutRequest::isValid() decrypts an EncryptedID (with
 	// whatever key transport it names, RSA-1.5 included) before it checks
 	// the signature, which made this unauthenticated endpoint a decryption
-	// oracle. Same inputs php-saml will use (retrieve parameters from the
-	// raw query string), so the two checks can't disagree.
+	// oracle. This check reads the signed string from the raw QUERY_STRING
+	// (the final true argument), and processSLO() below is told to do the
+	// same (its retrieveParametersFromServer argument is true), so both
+	// judge the same bytes. Without that, php-saml would rebuild the string
+	// from $_GET with urlencode(), and an IdP that percent-encodes in
+	// lowercase would pass this check and fail there.
 	$type = isset( $_GET['SAMLRequest'] ) ? 'SAMLRequest' : 'SAMLResponse'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
 	try {
@@ -2048,7 +2052,7 @@ function action_sls_redirect( $auth ) {
 	}
 
 	try {
-		$response_url = $auth->processSLO( false, null, false, function () use ( $auth ) {
+		$response_url = $auth->processSLO( false, null, true, function () use ( $auth ) {
 			end_sessions_named_in( $auth );
 		}, true );
 	} catch ( \Throwable $e ) {
