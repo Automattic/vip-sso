@@ -30,6 +30,11 @@ RUN="$HERE/results/$(date +%Y%m%d-%H%M%S)-$S"
 mkdir -p "$RUN"
 DURATION="${DURATION:-60s}"
 USERS="${USERS:-10000}"
+# The replay store's option rows (src/security.php REPLAY_PREFIX): the claim
+# row `_transient_vip_sso_seen_<md5>` and its expiry row `_transient_timeout_...`.
+# LEGACY_REPLAY_PREFIX rows (`_site_transient_vip_saml_seen_`) are only read, never written.
+REPLAY_CLAIMS="option_name LIKE '\\_transient\\_vip\\_sso\\_seen\\_%'"
+REPLAY_ROWS="$REPLAY_CLAIMS OR option_name LIKE '\\_transient\\_timeout\\_vip\\_sso\\_seen\\_%' OR option_name LIKE '\\_site\\_transient%vip\\_saml\\_seen%'"
 secs() { local d="$1"; case "$d" in *m) echo $(( ${d%m} * 60 ));; *s) echo "${d%s}";; *) echo "$d";; esac; }
 my() { "$B/mysql" -N "$@" 2>/dev/null | tr -d '\r'; }
 fact() { python3 -c 'import json,sys; print(json.dumps(dict(a.split("=",1) for a in sys.argv[1:])))' "$@" >> "$RUN/checkpoints.jsonl"; }
@@ -43,7 +48,10 @@ git -C "$HERE" rev-parse HEAD > "$RUN/commit.txt"
 my -e "SET GLOBAL slow_query_log=OFF;"
 "$B/dc" exec -T mysql sh -c ': > /var/lib/mysql-slow/slow.log'
 my -e "SET GLOBAL slow_query_log=ON; TRUNCATE performance_schema.events_statements_summary_by_digest; FLUSH STATUS;"
-"$B/dc" exec -T php sh -c ': > /var/log/probe/probe.log; : > /var/log/probe/php.log; : > /var/log/fpm-slow/slow.log' || true
+# Created (or kept) owned by www-data before they are emptied: the FPM workers
+# run as www-data and cannot write a root-owned file, so PHP would log to FPM
+# stderr and the health check's `audit` probe would find nothing (verify 0.8.0 V-03).
+"$B/dc" exec -T php sh -c 'for f in /var/log/probe/probe.log /var/log/probe/php.log /var/log/fpm-slow/slow.log; do : > "$f"; chown www-data:www-data "$f"; chmod 0664 "$f"; done' || true
 printf 'stats reset\r\nquit\r\n' | nc -w 2 127.0.0.1 11411 >/dev/null || true
 START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 python3 "$B/sample-metrics.py" "$RUN" 5 2> "$RUN/sampler.err" &
@@ -102,7 +110,7 @@ S1 | S2)
 	for r in "${CPS[@]}"; do
 		mint_login single "$(pool_for "$r")" "$USERS" ${extra[@]+"${extra[@]}"}
 		k6run "$S-$r" single -e SCENARIO=login -e POOL=run-single.txt -e RATE="$r"
-		fact tag="$S-$r" transients="$(my -e "SELECT COUNT(*) FROM wps_options WHERE option_name LIKE '\\_site\\_transient\\_vip\\_saml\\_seen\\_%'")"
+		fact tag="$S-$r" transients="$(my -e "SELECT COUNT(*) FROM wps_options WHERE $REPLAY_CLAIMS")"
 	done
 	[ "$S" = S2 ] && "$B/set.sh" LOAD_CRYPTO=0 >/dev/null
 	;;
@@ -146,7 +154,7 @@ S5)
 			small-cache) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB="${EVICT_MB:-8}" >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
 			no-cache) "$B/set.sh" LOAD_OBJECT_CACHE=0 >/dev/null ;;
 		esac
-		my -e "DELETE FROM wps_options WHERE option_name LIKE '\\_site\\_transient%vip\\_saml\\_seen%'"
+		my -e "DELETE FROM wps_options WHERE $REPLAY_ROWS"
 		mint_login single "$(pool_for "$RATE")" "$USERS"
 		k6run "S5-$mode" single -e SCENARIO=login -e POOL=run-single.txt -e RATE="$RATE"
 		# Assertion IDs of the replay sample, to count their records directly.
@@ -165,7 +173,7 @@ S5)
 		mint_login single 100 "$USERS"
 		cp "$HERE/.pools/run-single.txt" "$HERE/.pools/race.txt"
 		NO_HEALTH_THIS=1 k6run "S5-$mode-race" single -e SCENARIO=race -e POOL=race.txt -e COPIES="${COPIES:-8}" -e RACES=100
-		fact tag="S5-$mode" transient_rows="$(my -e "SELECT COUNT(*) FROM wps_options WHERE option_name LIKE '\\_site\\_transient%vip\\_saml\\_seen%'")" \
+		fact tag="S5-$mode" transient_rows="$(my -e "SELECT COUNT(*) FROM wps_options WHERE $REPLAY_CLAIMS")" \
 			mc_evictions="$(mc_stat evictions)" mc_items="$(mc_stat curr_items)" mc_limit_mb="$(( $(mc_stat limit_maxbytes) / 1048576 ))"
 	done
 	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null

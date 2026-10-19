@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- Load harness (PA-vip-sso-064, verify 0.8.0 V-03 and V-04): `tests/load/bin/run.sh` now hands the PHP probe, PHP error and FPM slow logs to `www-data` when it empties them, so the S5 `audit` health check and the probe columns work. The S1, S2 and S5 replay cleanup and row counts use the current replay option names (`_transient_vip_sso_seen_*` and `_transient_timeout_vip_sso_seen_*`, plus the pre-0.6 site transients for cleanup) instead of `_site_transient%vip_saml_seen%`. New `tests/LoadHarnessTest.php` pins both.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.
