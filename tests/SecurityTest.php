@@ -1310,7 +1310,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * sign_in_forward_refused.host comes from the request (RelayState), so it
+	 * sign_in_response_refused.host (reason implicit_local_forward) comes from the request (RelayState), so it
 	 * is capped at DNS length, 253 characters (PA-012 dev follow-up).
 	 */
 	public function test_the_refused_forward_host_is_capped_at_253_characters(): void {
@@ -1339,8 +1339,10 @@ class SecurityTest extends TestCase {
 		}
 
 		$this->assertSame( 400, $status );
-		$this->assertSame( 1, preg_match( '/vip-sso audit (\{"event":"sign_in_forward_refused".*\})/', $log, $m ), 'one forward refusal line' );
+		$this->assertSame( 1, preg_match( '/vip-sso audit (\{"event":"sign_in_response_refused".*\})/', $log, $m ), 'one forward refusal line' );
+		$this->assertStringNotContainsString( 'sign_in_forward_refused', $log, 'the retired event name is gone (PA-vip-sso-067)' );
 		$line = json_decode( $m[1], true );
+		$this->assertSame( 'implicit_local_forward', $line['reason'], 'the verify path uses the same event and reason as the login path' );
 		$this->assertSame( 253, strlen( $line['host'] ) );
 		$this->assertSame( substr( $host, 0, 253 ), $line['host'] );
 	}

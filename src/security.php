@@ -534,8 +534,9 @@ function refuse_implicit_local_forward() {
 
 	if ( '' !== $host ) {
 		// The host comes from the request (RelayState): cap it at DNS length.
-		log_event( 'sign_in_forward_refused', [ 'host' => substr( $host, 0, 253 ) ] );
-		wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+		// One event for both paths (verify here, login in refuse_response_at_login()),
+		// told apart by reason, as every other sign-in refusal is (PA-vip-sso-067).
+		refuse_sign_in( 'implicit_local_forward', [ 'host' => substr( $host, 0, 253 ) ] );
 	}
 }
 
