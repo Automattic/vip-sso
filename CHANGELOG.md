@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- New e2e spec `audience-recipient-binding` (PA-vip-sso-060): the real Keycloak response carries an `Audience` equal to the SP entity ID and a bearer `Recipient` equal to the ACS URL, and the sign-in is accepted with no refusal or warning in the audit log. Keycloak 26.0.8 cannot omit either element, so no omitting client was added; the `missing_audience` and `missing_recipient` refusals and `VIP_SAML_ALLOW_MISSING_AUDIENCE` stay covered by `tests/AudienceBindingTest.php`.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.
