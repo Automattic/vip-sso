@@ -988,6 +988,68 @@ function block_alt_auth_when_forced( $value ) {
 }
 
 /**
+ * Refuse a password sign-in made by calling core's wp_authenticate() directly
+ * while SSO is forced.
+ *
+ * Forced SSO redirects on the `wp_authenticate` action, which wp_signon()
+ * fires. Code that calls wp_authenticate( $user, $pass ) itself (JWT and
+ * headless authentication plugins) fires only the `authenticate` filter, so
+ * a password sign-in got through without the IdP. This closes it at
+ * priority 1, before core's password check at 20, so every attempt gets the
+ * same error whatever the password and whether or not the account exists.
+ *
+ * Same gate as application passwords and XML-RPC (block_alt_auth_when_forced()):
+ * the kill switch and `vip_sso_allow_alt_auth_when_forced` lift it, and a
+ * site that is not forced is untouched. A blank username and password is
+ * cookie authentication, not a password sign-in, and is left alone. The
+ * VIP Support path (proxied request, setting on) is not refused here; it is
+ * restricted to verified VIP Support accounts by Support\only_vip_support(),
+ * which this adds when the `wp_authenticate` action did not.
+ *
+ * @filter authenticate 1, 3 args
+ *
+ * @param \WP_User|\WP_Error|null $user     Result so far.
+ * @param string|null             $username Submitted username or email.
+ * @param string|null             $password Submitted password.
+ * @return \WP_User|\WP_Error|null
+ */
+function refuse_password_when_forced( $user, $username = '', $password = '' ) {
+	if ( $user instanceof \WP_User || ! is_string( $password ) || '' === $password ) {
+		return $user;
+	}
+
+	if ( block_alt_auth_when_forced( true ) ) {
+		return $user;
+	}
+
+	if ( \WPVIP\SSO\Support\is_enabled() && \WPVIP\SSO\Support\is_proxied_request() ) {
+		$restrict = 'WPVIP\\SSO\\Support\\only_vip_support';
+
+		if ( false === has_filter( 'authenticate', $restrict ) ) {
+			add_filter( 'authenticate', $restrict, 100, 3 );
+		}
+
+		return $user;
+	}
+
+	$account = is_string( $username ) && '' !== $username ? get_user_by( 'login', $username ) : false;
+
+	if ( ! $account && is_string( $username ) && false !== strpos( $username, '@' ) ) {
+		$account = get_user_by( 'email', $username );
+	}
+
+	log_event( 'vip_support_login_refused', [
+		'user_id'    => $account instanceof \WP_User ? (int) $account->ID : 0,
+		'user_login' => '',
+	] );
+
+	return new \WP_Error(
+		'vip_sso_forced',
+		__( 'This site requires single sign-on. Password sign-in is not available.', 'vip-sso' )
+	);
+}
+
+/**
  * Filter callback for `wpsimplesaml_log_in_link` - whether to render the
  * "SSO Login" link on wp-login.php when SSO is not forced. Env overrides
  * the VIP settings checkbox, which overrides upstream's default (show).

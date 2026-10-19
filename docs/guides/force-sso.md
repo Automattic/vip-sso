@@ -49,6 +49,7 @@ While SSO is forced:
 - **The WordPress login form** is not shown. Visits to the login screen redirect to the identity provider.
 - **Application passwords** are unavailable. The **Application Passwords** section is removed from user profiles, and requests that authenticate with an existing application password, including WordPress REST API requests with Basic authentication, are refused. Existing application passwords are kept and work again when SSO is no longer forced.
 - **XML-RPC** is turned off.
+- **Password sign-in through code** is refused. A plugin that signs users in by calling WordPress's `wp_authenticate()` function with a username and password, such as a JWT or headless authentication plugin, gets the error `vip_sso_forced` for every attempt, whatever the password and whether or not the account exists. Each refusal is recorded in the [audit log](audit-log.md) as `vip_support_login_refused`, with the account's ID when one matched. A VIP Support account signing in through the Automattic network is not refused (read [VIP Support access](#vip-support-access)).
 - **Sign-in with WordPress.com through Jetpack** is refused, so a user with a linked WordPress.com account cannot sign in without the identity provider. The refusal is recorded in the [audit log](audit-log.md) as `jetpack_sso_refused`. A site that is not forced can refuse it too. Read more in [Refuse Jetpack's WordPress.com sign-in without forcing SSO](#refuse-jetpacks-wordpresscom-sign-in-without-forcing-sso).
 - **Requests that WordPress.com signs for a user's linked WordPress.com account through Jetpack** are refused, so a user who linked a WordPress.com account cannot edit the site from WordPress.com or the Jetpack app without the identity provider. The refusal is recorded in the [audit log](audit-log.md) as `jetpack_token_refused`. Requests signed for the site itself, and for the VIP account that owns the Jetpack connection, are not affected: that is how VIP runs Jetpack Stats, Activity Log, and Akismet. Read more in [Jetpack connection requests](#jetpack-connection-requests).
 
@@ -79,7 +80,7 @@ Separately, and whatever this setting says, the identity provider can never sign
 
 ## Allow application passwords and XML-RPC under forced SSO
 
-A site with a reviewed need, such as a publishing integration that cannot use SSO, can keep application passwords and XML-RPC open while SSO is forced. Return `true` from the `vip_sso_allow_alt_auth_when_forced` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/). The same filter also reopens Jetpack's WordPress.com sign-in and the Jetpack requests signed for users' linked WordPress.com accounts, which forced SSO otherwise refuses.
+A site with a reviewed need, such as a publishing integration that cannot use SSO, can keep application passwords, XML-RPC, and password sign-in through `wp_authenticate()` open while SSO is forced. Return `true` from the `vip_sso_allow_alt_auth_when_forced` filter in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/). The same filter also reopens Jetpack's WordPress.com sign-in and the Jetpack requests signed for users' linked WordPress.com accounts, which forced SSO otherwise refuses.
 
 client-mu-plugins/example-file.php
 
