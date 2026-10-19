@@ -213,6 +213,9 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "
 
+# Per-site multisite instance (port 8100) and its setup function; see the file.
+. "$SCRIPT_DIR/persite-instance.sh"
+
 # The same test-only header stands in for the edge here, so ui-force-redirect.spec.js
 # can send proxied requests to a site forced from the settings screen.
 export WORDPRESS_CONFIG_EXTRA_UICONFIG="
@@ -263,8 +266,8 @@ define( 'VIP_SSO_CONFIG', array(
 
 echo "--- starting all wordpress instances ---"
 docker compose up -d dashboard-mock
-docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config
-docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config
+docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite
+docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite
 
 # The local administrator is "e2e-admin", not "admin": VIP's security.php
 # refuses logins for the username "admin" outright.
@@ -328,6 +331,8 @@ for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 809
 done
 setup_multisite > "$WORK/setup-cli-multisite.log" 2>&1 &
 pids+=($!); names+=("cli-multisite")
+setup_persite > "$WORK/setup-cli-persite.log" 2>&1 &
+pids+=($!); names+=("cli-persite")
 failed=0
 for i in "${!pids[@]}"; do
 	if ! wait "${pids[$i]}"; then

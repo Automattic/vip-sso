@@ -23,7 +23,14 @@ add_filter( 'pre_get_site_by_path', function ( $site, $domain, $path, $segments 
 		return $site;
 	}
 
-	$with_port = get_site_by_path( $domain . ':8094', $path, $segments );
+	// The port of the network's own domain (localhost:8094 on the multisite
+	// instance, localhost:8100 on the per-site instance); 8094 when unknown.
+	$port = '8094';
+	if ( defined( 'DOMAIN_CURRENT_SITE' ) && 1 === preg_match( '/:(\d+)$/', (string) DOMAIN_CURRENT_SITE, $m ) ) {
+		$port = $m[1];
+	}
+
+	$with_port = get_site_by_path( $domain . ':' . $port, $path, $segments );
 
 	return $with_port ? $with_port : $site;
 }, 10, 4 );

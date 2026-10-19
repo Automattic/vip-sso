@@ -49,6 +49,9 @@
 - Drift test for the Jetpack names `src/jetpack.php` relies on (PA-vip-sso-065, research PA-vip-sso-043 R7). `tests/JetpackHookDriftTest.php` reads the Jetpack source in the pinned mu-plugins checkout (`tests/e2e/.vip-mu-plugins`, fetched by `tests/e2e/run.sh`) and fails, naming the hook, when Jetpack no longer fires a `jetpack_*` hook that `src/jetpack.php` registers a callback on, no longer registers the `jetpack.jsonAPI` XML-RPC method, or loses `get_connection_owner_id()` on the Connection Manager. The hook list is derived from `src/jetpack.php`. It skips with a message when the checkout is absent.
 - `Jetpack\refusal_active()` is the one definition of the Jetpack user-token gate; preflight calls it instead of keeping a second copy (PA-vip-sso-067, PA-vip-sso-044/045 follow-up).
 - `tests/CiphertextAuthenticationTest.php` loads `src/delegation.php`, so it runs on its own (PA-vip-sso-067, verify 0.6.0 I-R2).
+### Tests
+
+- e2e: a per-site multisite instance (`wordpress-persite`, port 8100) with a second Keycloak realm (`tests/e2e/keycloak/realm-export-b.json`, imported alongside the first) proves the cross-identity-provider refusal of PA-vip-sso-046 end to end. `tests/e2e/specs/cross-idp-refusal.spec.js`: an account bound through realm 1 on site A is refused a realm-2 sign-in for the same email on site B (400, the uniform message, `identity_refused` with `identity_mismatch` and `mismatch` `idp`, no address in the log), and realm 2's own SOAP back-channel logout reaches site B and ends none of the account's realm-1 sessions, with a realm-2-only user as the control. A separate case, `PA-vip-sso-055 cert mismatch`, expects `idp_cert_mismatch` for a different certificate under the same entityId and is skipped until PA-vip-sso-055 is merged. The multisite port shim now reads the port from `DOMAIN_CURRENT_SITE`; the instance's setup lives in `tests/e2e/persite-instance.sh` (PA-vip-sso-062).
 
 ## 0.8.0 - 2026-10-09
 
