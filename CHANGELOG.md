@@ -8,6 +8,9 @@
 ### Tests
 
 - Load harness (PA-vip-sso-064, verify 0.8.0 V-03 and V-04): `tests/load/bin/run.sh` now hands the PHP probe, PHP error and FPM slow logs to `www-data` when it empties them, so the S5 `audit` health check and the probe columns work. The S1, S2 and S5 replay cleanup and row counts use the current replay option names (`_transient_vip_sso_seen_*` and `_transient_timeout_vip_sso_seen_*`, plus the pre-0.6 site transients for cleanup) instead of `_site_transient%vip_saml_seen%`. New `tests/LoadHarnessTest.php` pins both.
+### Tests
+
+- Drift test for the Jetpack names `src/jetpack.php` relies on (PA-vip-sso-065, research PA-vip-sso-043 R7). `tests/JetpackHookDriftTest.php` reads the Jetpack source in the pinned mu-plugins checkout (`tests/e2e/.vip-mu-plugins`, fetched by `tests/e2e/run.sh`) and fails, naming the hook, when Jetpack no longer fires a `jetpack_*` hook that `src/jetpack.php` registers a callback on, no longer registers the `jetpack.jsonAPI` XML-RPC method, or loses `get_connection_owner_id()` on the Connection Manager. The hook list is derived from `src/jetpack.php`. It skips with a message when the checkout is absent.
 
 ## 0.8.0 - 2026-10-09
 
