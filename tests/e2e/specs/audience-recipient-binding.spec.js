@@ -5,7 +5,7 @@ const { auditEvents } = require( './helpers' );
 const BASE = 'http://localhost:8090';
 const SERVICE = 'wordpress';
 const SP_ENTITY_ID = `${ BASE }/`;
-const ACS_URL = `${ BASE }/sso/verify/`;
+const ACS_URL = `${ BASE }/sso/verify`; // no trailing slash: it is php-saml's ACS URL byte for byte
 
 /**
  * PA-vip-sso-060 (PA-038 follow-up): Audience and Recipient binding against
