@@ -112,11 +112,18 @@ add_filter( 'xmlrpc_methods', function ( $methods ) {
 		return $methods;
 	}
 
-	$methods['jetpack.e2eEcho'] = 'e2e_jetpack_echo';
+	$verified = $GLOBALS['e2e_jetpack_verified'];
+	$user     = is_array( $verified ) && 'user' === ( $verified['type'] ?? '' ) ? get_user_by( 'id', (int) $verified['user_id'] ) : false;
 
-	$unauthenticated = apply_filters( 'jetpack_xmlrpc_unauthenticated_methods', [ 'jetpack.jsonAPI' => 'e2e_jetpack_json_api' ] );
+	// Like Jetpack's xmlrpc_methods(): the Jetpack methods (here the echo and
+	// jsonAPI stand-ins) go through jetpack_xmlrpc_unauthenticated_methods last,
+	// with ( methods, core methods, user ). The user is false for a blog token.
+	$jetpack_methods = [
+		'jetpack.e2eEcho' => 'e2e_jetpack_echo',
+		'jetpack.jsonAPI' => 'e2e_jetpack_json_api',
+	];
 
-	return array_merge( $methods, $unauthenticated );
+	return array_merge( $methods, apply_filters( 'jetpack_xmlrpc_unauthenticated_methods', $jetpack_methods, $methods, $user ) );
 } );
 
 add_filter( 'determine_current_user', function ( $user ) {

@@ -209,7 +209,10 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			el.removeAttribute( 'readonly' );
 			/** @type {HTMLTextAreaElement} */ ( el ).value = value;
 		}, PLANTED );
-		await page.locator( '#sso_sp_base' ).fill( CHANGED_BASE );
+		await page.locator( '#sso_sp_base' ).evaluate( ( el, value ) => {
+			el.removeAttribute( 'readonly' );
+			/** @type {HTMLInputElement} */ ( el ).value = value;
+		}, CHANGED_BASE );
 		const attrBefore = await page.locator( ATTR_EMAIL ).inputValue();
 		await page.locator( ATTR_EMAIL ).evaluate( ( el ) => {
 			el.removeAttribute( 'readonly' );
@@ -263,7 +266,10 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		await expect( box ).not.toHaveAttribute( 'readonly', /.*/ );
 		await expect( page.locator( '#sso_sp_base' ), 'the SSO Base URL is editable for a network admin' ).not.toHaveAttribute( 'readonly', /.*/ );
 		await box.fill( PLANTED );
-		await page.locator( '#sso_sp_base' ).fill( CHANGED_BASE );
+		await page.locator( '#sso_sp_base' ).evaluate( ( el, value ) => {
+			el.removeAttribute( 'readonly' );
+			/** @type {HTMLInputElement} */ ( el ).value = value;
+		}, CHANGED_BASE );
 
 		const events = await eventsDuring( async () => {
 			await page.locator( '#submit' ).click();
