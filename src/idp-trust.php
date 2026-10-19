@@ -98,6 +98,9 @@ function bootstrap() {
 		add_filter( 'sanitize_option_' . $option, __NAMESPACE__ . '\\sanitize_upstream', PRIORITY, 2 );
 		add_filter( 'pre_update_option_' . $option, __NAMESPACE__ . '\\pre_update_upstream', PRIORITY, 3 );
 	}
+	// Network mode saves the SSO Base URL as a network (site) option, which only network administrators reach: blank means the default, never ''.
+	add_filter( 'pre_update_site_option_' . SP_BASE_OPTION, __NAMESPACE__ . '\\pre_update_network_sp_base', PRIORITY, 3 );
+	add_filter( 'pre_add_site_option_' . SP_BASE_OPTION, __NAMESPACE__ . '\\pre_add_network_sp_base', PRIORITY );
 	add_filter( 'sanitize_option_' . OPTION_NAME, __NAMESPACE__ . '\\sanitize_settings', PRIORITY );
 	add_filter( 'pre_update_option_' . OPTION_NAME, __NAMESPACE__ . '\\pre_update_settings', PRIORITY, 2 );
 	add_action( 'admin_init', __NAMESPACE__ . '\\render_read_only', RENDER_PRIORITY );
@@ -377,6 +380,45 @@ function blank_sp_base_as_default( $value, $old_value, $sanitize ) {
 	}
 
 	return $old_value;
+}
+
+/**
+ * Filter callback for `pre_update_site_option_sso_sp_base` (priority 1):
+ * a blank network SSO Base URL deletes the stored one (the main site's home
+ * URL applies again) and returns the stored value as it was, so nothing is
+ * written; with none stored it returns false, so nothing is written either.
+ * Network mode has no trust gate and no audit line for this option.
+ *
+ * @param mixed  $value     Value being saved.
+ * @param mixed  $old_value Stored value (false when there is none).
+ * @param string $option    Option name.
+ * @return mixed
+ */
+function pre_update_network_sp_base( $value, $old_value, $option = SP_BASE_OPTION ) {
+	if ( null === $value || '' !== normalize_url( $value ) ) {
+		return $value;
+	}
+
+	if ( false !== $old_value ) {
+		delete_site_option( $option );
+	}
+
+	return $old_value;
+}
+
+/**
+ * Filter callback for `pre_add_site_option_sso_sp_base` (priority 1): a
+ * direct add of a blank network SSO Base URL stores the default, never ''.
+ *
+ * @param mixed $value Value being added.
+ * @return mixed
+ */
+function pre_add_network_sp_base( $value ) {
+	if ( null === $value || '' !== normalize_url( $value ) ) {
+		return $value;
+	}
+
+	return get_home_url( get_main_site_id(), '/' );
 }
 
 /**

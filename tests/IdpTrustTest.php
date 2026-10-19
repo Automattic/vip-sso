@@ -512,6 +512,68 @@ class IdpTrustTest extends TestCase {
 		$this->assertSame( [ 'idp_trust_change_refused' ], array_column( $this->audit(), 'event' ) );
 	}
 
+	/** update_site_option(), in core's order: pre_update_site_option_{$option}, no write when unchanged, add when none. */
+	private function save_site_option( string $option, $value ): bool {
+		$old   = $GLOBALS['__wp_site_options'][ $option ] ?? false;
+		$value = apply_filters( "pre_update_site_option_{$option}", $value, $old, $option, 1 );
+
+		if ( $value === $old ) {
+			return false;
+		}
+
+		if ( false === $old ) {
+			$value = apply_filters( "pre_add_site_option_{$option}", $value, $option );
+		}
+
+		$GLOBALS['__wp_site_options'][ $option ] = $value;
+		return true;
+	}
+
+	public function test_a_blank_network_sso_base_url_from_the_never_saved_state_writes_nothing(): void {
+		$this->network_mode( true );
+		$this->as_network_admin();
+
+		$this->assertFalse( $this->save_site_option( self::SP_BASE, '' ), 'nothing written' );
+
+		$this->assertArrayNotHasKey( self::SP_BASE, $GLOBALS['__wp_site_options'] ?? [], 'never an empty string' );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit(), 'network mode writes no trust audit line for this option' );
+	}
+
+	public function test_a_blank_network_sso_base_url_over_a_saved_one_deletes_it(): void {
+		$this->network_mode( true );
+		$this->as_network_admin();
+		$GLOBALS['__wp_site_options'][ self::SP_BASE ] = 'https://custom.example.test/';
+
+		$this->save_site_option( self::SP_BASE, '' );
+
+		$this->assertArrayNotHasKey( self::SP_BASE, $GLOBALS['__wp_site_options'], 'the default applies again' );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_blank_network_sso_base_url_over_a_stored_blank_removes_it(): void {
+		$this->network_mode( true );
+		$GLOBALS['__wp_site_options'][ self::SP_BASE ] = '';
+
+		$this->save_site_option( self::SP_BASE, '' );
+
+		$this->assertArrayNotHasKey( self::SP_BASE, $GLOBALS['__wp_site_options'] );
+	}
+
+	public function test_a_network_sso_base_url_that_is_not_blank_saves_as_submitted(): void {
+		$this->network_mode( true );
+		$GLOBALS['__wp_site_options'][ self::SP_BASE ] = 'https://custom.example.test/';
+
+		$this->save_site_option( self::SP_BASE, 'https://other.example.test/' );
+		$this->assertSame( 'https://other.example.test/', $GLOBALS['__wp_site_options'][ self::SP_BASE ] );
+	}
+
+	public function test_a_blank_direct_network_add_stores_the_default_never_blank(): void {
+		$this->network_mode( true );
+
+		$this->assertSame( 'https://main.example.com/', apply_filters( 'pre_add_site_option_' . self::SP_BASE, '', self::SP_BASE ) );
+	}
+
 	public function test_the_sso_base_url_is_refused_while_the_metadata_in_the_same_save_is_refused_too(): void {
 		$this->store( self::META, 'meta-a' );
 

@@ -30,7 +30,7 @@
 ### Fixed
 
 - `wp vip-sso bindings` prints the `idp` column through the same terminal-safe step `bind` uses (redacted, controls and bidirectional overrides removed) (PA-vip-sso-067).
-- A blank **SSO Base URL** no longer stores an empty value (PA-vip-sso-058). Saving it blank, as a Super Admin, on a single site, or with WP-CLI, now means "use the default": a saved value is deleted and a never-saved site stays unsaved, where the empty value broke the settings screen, `/sso/metadata` and `/sso/login`. A site administrator's blank is still refused in per-site mode.
+- A blank **SSO Base URL** no longer stores an empty value (PA-vip-sso-058). Saving it blank, as a Super Admin, on a single site, or with WP-CLI, now means "use the default": a saved value is deleted and a never-saved site stays unsaved, where the empty value broke the settings screen, `/sso/metadata` and `/sso/login`. A site administrator's blank is still refused in per-site mode. In network mode the network option behaves the same way.
 
 ### Upgrading
 
