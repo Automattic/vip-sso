@@ -1748,7 +1748,7 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $report['ready'] );
 	}
 
-	public function test_debug_mode_turned_on_after_hardening_warns(): void {
+	public function test_debug_mode_turned_on_after_hardening_fails(): void {
 		$this->configure_signing_site();
 		add_filter( 'vip_simple_saml_settings', function ( $config ) {
 			$config['debug'] = true;
@@ -1758,13 +1758,16 @@ class PreflightTest extends TestCase {
 		$report = run();
 		$check  = $this->check( $report, 'signature_policy' );
 
-		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'fail', $check['status'], 'php-saml prints validation text before any die handler (PA-vip-sso-067)' );
 		$this->assertStringStartsWith( 'php-saml debug mode is on', $check['message'] );
+		$this->assertStringContainsString( 'before VIP SSO can replace them', $check['message'] );
 		$this->assertTrue( $check['detail']['debug'] );
 		$this->assertTrue( $check['detail']['strict'] );
+		$this->assertArrayNotHasKey( 'warnings', $check['detail'], 'nothing else to warn about' );
+		$this->assertFalse( $report['ready'], 'a failing check makes the site not ready' );
 	}
 
-	public function test_strict_off_and_debug_on_together_fail_and_keep_the_debug_warning(): void {
+	public function test_strict_off_and_debug_on_together_both_fail(): void {
 		$this->configure_signing_site();
 		add_filter( 'vip_simple_saml_settings', function ( $config ) {
 			$config['strict'] = false;
@@ -1775,8 +1778,23 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'signature_policy' );
 
 		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringStartsWith( 'Strict mode is off', $check['message'] );
+		$this->assertStringContainsString( 'php-saml debug mode is on', $check['message'], 'both reasons are reported' );
+	}
+
+	public function test_debug_mode_with_unsigned_assertions_fails_and_keeps_the_signing_warning(): void {
+		$this->configure_signing_site();
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['debug']                            = true;
+			$config['security']['wantAssertionsSigned'] = false;
+			return $config;
+		} );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'fail', $check['status'] );
 		$this->assertCount( 1, $check['detail']['warnings'] );
-		$this->assertStringStartsWith( 'php-saml debug mode is on', $check['detail']['warnings'][0] );
+		$this->assertStringStartsWith( 'Signed assertions are not required', $check['detail']['warnings'][0] );
 	}
 
 	public function test_the_hardened_settings_pass_with_strict_on_and_debug_off(): void {

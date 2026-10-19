@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Preflight fails when php-saml debug mode is on (PA-vip-sso-067, PA-vip-sso-036 follow-up).** A late `vip_simple_saml_settings` filter that turns debug on makes php-saml print its validation text itself, before any die handler, so the uniform sign-in refusal cannot mask it. The `signature_policy` check of `wp vip-sso preflight` and the `vip-sso/preflight` ability now reports `fail` (it was `warn`) and the site is not ready. Remove the filter that sets `debug`. The check still warns when signed assertions are not required.
+- **`attr_email` blank and `email` are one setting under the per-site gate (PA-vip-sso-067, verify 0.8.0 r3 V-04).** A blank **Email attribute** resolves to upstream's default, `email`, so saving one over the other as a sub-site administrator is no longer refused or audited as an `idp_trust_change_refused` line.
+- **The refusal names account-matching settings when the refused field is `attr_email` (PA-vip-sso-067).** The message reads "Only a network administrator can change the identity provider or account-matching settings for this site." and the read-only note on the **Email attribute** control says the same. Other trust fields keep the 0.8.0 text.
+- **One audit event for a refused `.local` forward (PA-vip-sso-067, PA-vip-sso-039 follow-up).** The sign-in path (`/sso/verify/`) now writes `sign_in_response_refused` with reason `implicit_local_forward` and `host`, as the login path already did. The `sign_in_forward_refused` event is retired. Update any log search or alert that matches it.
+- **`upstream_code` on account-creation refusals (PA-vip-sso-067, PA-vip-sso-036 follow-up).** When an account could not be created, the `sign_in_response_refused` line (`error` `other`) now carries the first error code WordPress raised while creating it, such as `existing_user_login`, taken from the `wp_error_added` action. Only the code is logged, never the message.
+
+### Fixed
+
+- `wp vip-sso bindings` prints the `idp` column through the same terminal-safe step `bind` uses (redacted, controls and bidirectional overrides removed) (PA-vip-sso-067).
+
+### Tests
+
+- `Jetpack\refusal_active()` is the one definition of the Jetpack user-token gate; preflight calls it instead of keeping a second copy (PA-vip-sso-067, PA-vip-sso-044/045 follow-up).
+- `tests/CiphertextAuthenticationTest.php` loads `src/delegation.php`, so it runs on its own (PA-vip-sso-067, verify 0.6.0 I-R2).
+
+### Upgrading
+
+- **Preflight, php-saml debug:** a site whose `vip_simple_saml_settings` filter sets `debug` to `true` now fails `wp vip-sso preflight` (it warned before). Remove that setting, then run preflight again.
+- **Audit log:** search for `sign_in_response_refused` with reason `implicit_local_forward` instead of `sign_in_forward_refused`.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.

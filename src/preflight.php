@@ -1376,7 +1376,7 @@ function key_matches_cert( $key, $cert ) {
  * in strict mode, so strict mode off fails the check whatever the signing
  * settings say. Config\harden() turns strict on and debug off; only code
  * that runs after it, such as a vip_simple_saml_settings filter, can undo
- * that.
+ * that. Either one fails the check (debug: PA-vip-sso-067).
  *
  * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
  * @param array                         $config   Built config.
@@ -1406,8 +1406,11 @@ function check_signature_policy( $settings, array $config = [] ) {
 		$warns[] = 'Signed assertions are not required (wantAssertionsSigned is false): a sign-in response is accepted when only the outer response is signed.';
 	}
 
+	// A fail, not a warning (PA-vip-sso-067, PA-036): with debug on, php-saml
+	// prints its validation text itself while it validates a response, before
+	// any die handler runs, so the uniform sign-in refusal cannot mask it.
 	if ( $detail['debug'] ) {
-		$warns[] = 'php-saml debug mode is on in the final SAML settings, usually set by a vip_simple_saml_settings filter: SAML errors are reported in more detail than production needs.';
+		$fails[] = 'php-saml debug mode is on in the final SAML settings, usually set by a vip_simple_saml_settings filter: php-saml prints its validation errors (such as the expected issuer and audience) to whoever posts a sign-in response, before VIP SSO can replace them with its uniform refusal. Remove the filter that sets debug.';
 	}
 
 	return resolve( 'signature_policy', $fails, $warns, 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.', $detail );
