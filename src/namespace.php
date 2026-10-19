@@ -163,8 +163,9 @@ function bootstrap() {
 	add_filter( 'xmlrpc_enabled', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
 	add_action( 'login_init', __NAMESPACE__ . '\\Security\\block_jetpack_sso_when_forced', 1 );
 	// Code that calls wp_authenticate() directly fires only this filter, never the
-	// action above. Ahead of core's password check (20).
-	add_filter( 'authenticate', __NAMESPACE__ . '\\Security\\refuse_password_when_forced', 1, 3 );
+	// action above. After core's password check (20), so a right password cannot
+	// override the refusal.
+	add_filter( 'authenticate', __NAMESPACE__ . '\\Security\\refuse_password_when_forced', 99, 3 );
 
 	// Ahead of upstream's verify handlers (10): screen the SAMLResponse
 	// (signature transforms, key transport, decryption) before php-saml
