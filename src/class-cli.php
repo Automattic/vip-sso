@@ -578,7 +578,7 @@ class CLI {
 				'source'        => '' === $row['source'] ? '-' : $row['source'],
 				'bound_at'      => $row['at'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['at'] ) : '-',
 				'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
-				'idp'           => '' === $row['idp'] ? '-' : Preflight\redact_userinfo( $row['idp'] ),
+				'idp'           => '' === $row['idp'] ? '-' : $this->idp_label( $row['idp'] ),
 			] );
 		}
 
