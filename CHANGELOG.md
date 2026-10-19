@@ -40,6 +40,11 @@
 ### Upgrading
 
 - A JWT, headless, or other integration that signs users in with a password through `wp_authenticate()` is refused while SSO is forced. Move it to the identity provider, or return `true` from `vip_sso_allow_alt_auth_when_forced` after review (read [Allow application passwords and XML-RPC under forced SSO](docs/guides/force-sso.md#allow-application-passwords-and-xml-rpc-under-forced-sso)).
+- **The bearer Recipient must equal this site's ACS URL exactly (PA-vip-sso-051, red-team 0.8.0 V-10).** php-saml accepts a bearer `SubjectConfirmationData` `Recipient` that merely contains the ACS URL (a substring test), so a Recipient with a prefix or suffix added passed. `Security\require_assertion_binding()` now also refuses, with 400, the uniform message and a `sign_in_response_refused` line with reason `recipient_mismatch`, any bearer Recipient that is not equal to the ACS URL of the php-saml instance that processed the response, which on a multisite is the site that consumes the forwarded response. `VIP_SAML_ALLOW_MISSING_AUDIENCE` still accepts a missing Recipient as in 0.8.0 but never a present, unequal one. The 0.8.0 header and docs wording that php-saml compares the Recipient with the ACS URL is corrected.
+
+### Upgrading
+
+- An identity provider that sends a Recipient with anything added to the ACS URL (for example a query string) is now refused; set the Recipient to the ACS URL from `wp vip-sso status`, character for character. Look for `recipient_mismatch` in the audit log.
 
 ## 0.8.0 - 2026-10-09
 
