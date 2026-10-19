@@ -584,7 +584,7 @@ class CLI {
 				'bound_at'      => $row['at'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['at'] ) : '-',
 				'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
 				'idp'           => '' === $row['idp'] ? '-' : $this->idp_label( $row['idp'] ),
-				'cert'          => '' === $row['cert'] ? '-' : substr( $row['cert'], 0, Identity\CERT_SHORT_LENGTH ),
+				'cert'          => '' === $row['cert'] ? '-' : substr( $row['cert'], 0, Identity\CERT_SHORT_LENGTH ) . ( $row['cert_count'] > 1 ? ' (+' . ( $row['cert_count'] - 1 ) . ')' : '' ),
 			] );
 		}
 

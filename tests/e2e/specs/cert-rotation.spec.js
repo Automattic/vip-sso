@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { KC, kcAdminToken, loginViaKeycloak, setUserGroups, auditEvents } = require( './helpers' );
+const { KC, kcAdminToken, loginViaKeycloak, setUserGroups, auditEvents, wp } = require( './helpers' );
 
 const STAGED = 'http://localhost:8090'; // has VIP_SAML_IDP_CERT_NEW = the staged key's cert
 const UNSTAGED = 'http://localhost:8092'; // active cert only
@@ -11,9 +11,11 @@ const UNSTAGED = 'http://localhost:8092'; // active cert only
  * active) and wires its cert into the default instance as
  * VIP_SAML_IDP_CERT_NEW. This spec promotes the staged key to active at
  * Keycloak, proves the pre-staged instance keeps accepting logins while an
- * instance without the new cert rejects the same IdP, then restores the
- * realm. Restoration runs in `finally` so a failure cannot leave every later
- * spec facing a rotated IdP.
+ * instance without the new cert rejects the same IdP, then rolls the IdP back
+ * to the original key (the site's primary cert must still sign in), then
+ * restores the realm and forgets the account's recorded certificate set.
+ * Restoration runs in `finally` so a failure cannot leave every later spec
+ * facing a rotated IdP or a moved binding.
  */
 async function providers( request, headers ) {
 	const comps = await ( await request.get( `${ KC }/admin/realms/vip-e2e/components?type=org.keycloak.keys.KeyProvider`, { headers } ) ).json();
@@ -65,8 +67,27 @@ test( 'rotating the IdP key to a pre-staged cert keeps logins working; an unstag
 		expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ).join( ' ' ), 'refused for the signature' ).toMatch( /upstream_refusal:\w*signature/ );
 		expect( ( await ctx.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ) ).toBe( false );
 		await ctx.close();
+
+		// Rollback (verify r1 F-03): the IdP goes back to the original key. The binding took the staged cert
+		// at the sign-in above, and the site still configures the original one as VIP_SAML_IDP_CERT, so it
+		// signs in again. The recorded set holds both certificates.
+		await setPriority( request, headers, rotation, 50 );
+		expect( await activeKid( request, headers ), 'Keycloak signs with the original key again' ).toBe( originalKid );
+		await page.context().clearCookies();
+		const refusedBefore = auditEvents( 'wordpress' ).filter( ( e ) => e.reason === 'idp_cert_mismatch' ).length;
+		await loginViaKeycloak( page, STAGED, 'editor-user' );
+		await expect( page.locator( '#wpadminbar' ), 'rolled back to the site\'s primary cert: accepted' ).toBeVisible();
+		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+		expect( auditEvents( 'wordpress' ).filter( ( e ) => e.reason === 'idp_cert_mismatch' ).length, 'no idp_cert_mismatch after the rollback' ).toBe( refusedBefore );
 	} finally {
 		await setPriority( request, headers, rotation, 50 );
+		// Leave no moved state for later specs: forget the recorded certificate set of the user this spec signed in.
+		try {
+			const id = wp( 'cli', 'user get editor-user --field=ID' ).trim().split( '\n' ).pop();
+			if ( /^\d+$/.test( id ) ) {
+				wp( 'cli', `user meta delete ${ id } _vip_saml_name_id_cert` );
+			}
+		} catch ( e ) { /* no such user, or nothing recorded */ }
 	}
 
 	expect( await activeKid( request, headers ), 'realm restored for later specs' ).toBe( originalKid );
