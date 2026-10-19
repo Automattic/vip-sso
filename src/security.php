@@ -1837,6 +1837,11 @@ function attach_saml_session_flag( $session ) {
 
 	$session['vip_saml'] = true;
 
+	// The site whose IdP signed this session in. In per-site mode a forced
+	// site accepts a session only when this is its own ID
+	// (refuse_non_saml_session_on_forced_site()).
+	$session['vip_saml_site'] = (int) get_current_blog_id();
+
 	// What a LogoutRequest to the IdP must name later (single_logout_at_idp()).
 	$auth = saml_auth();
 
@@ -1869,6 +1874,137 @@ function current_saml_session() {
 	$session = \WP_Session_Tokens::get_instance( $user_id )->get( $token );
 
 	return ( $session && ! empty( $session['vip_saml'] ) ) ? $session : null;
+}
+
+/**
+ * Whether the session behind the request's LOGGED_IN cookie must be refused
+ * on this site: per-site multisite mode, this site forces SSO, and the
+ * session was not started by a SAML sign-in on this site (PA-vip-sso-077,
+ * red-team 0.9.1 P-01).
+ *
+ * Forced SSO is otherwise enforced only at login, and the LOGGED_IN cookie
+ * is shared by sibling sites on a subdirectory network and on a subdomain
+ * network with the default cookie domain, so a password session started on
+ * a non-forced sibling reached the forced site without its IdP or MFA.
+ * Cheapest checks first; nothing here queries the database beyond the
+ * session tokens core's cookie validation has already loaded.
+ *
+ * A flag without a site (written before 0.9.1) fails closed: it cannot say
+ * which site's IdP issued it, so it is not accepted on a forced per-site site.
+ *
+ * @param int $user_id The user the request was authenticated as.
+ * @return bool True to refuse.
+ */
+function should_refuse_session_on_forced_site( $user_id ) {
+	if ( ! $user_id || ! is_multisite() || ! empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
+		return false;
+	}
+
+	// Network mode: forcing is network-wide, there is no unforced sibling.
+	if ( apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+		return false;
+	}
+
+	// A request without a LOGGED_IN cookie (WP-CLI, cron, application
+	// passwords, other token auth) has no session to judge.
+	if ( ! function_exists( 'wp_get_session_token' ) || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return false;
+	}
+
+	$token = wp_get_session_token();
+
+	if ( ! $token ) {
+		return false;
+	}
+
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) || ! apply_filters( 'wpsimplesaml_force', false ) ) {
+		return false;
+	}
+
+	/** This filter is documented in block_alt_auth_when_forced(). */
+	if ( apply_filters( 'vip_sso_allow_alt_auth_when_forced', false ) ) {
+		return false;
+	}
+
+	if ( \WPVIP\SSO\Support\is_enabled() && \WPVIP\SSO\Support\is_proxied_request() && \WPVIP\SSO\Support\is_vip_support_user( $user_id ) ) {
+		return false;
+	}
+
+	$session = \WP_Session_Tokens::get_instance( $user_id )->get( $token );
+
+	if ( is_array( $session ) && ! empty( $session['vip_saml'] ) && isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] === (int) get_current_blog_id() ) {
+		return false;
+	}
+
+	note_refused_session( $user_id, (string) $token );
+
+	return true;
+}
+
+/**
+ * One `session_refused` audit line per session per site, and never more than
+ * one per request. Across requests the line is deduplicated through the
+ * object cache for an hour (a persistent cache on VIP; without one it is
+ * once per request). The token is only hashed into the cache key, never
+ * logged.
+ *
+ * @param int    $user_id User ID.
+ * @param string $token   Session token.
+ */
+function note_refused_session( $user_id, $token ) {
+	$site = (int) get_current_blog_id();
+	$key  = hash( 'sha256', $site . '|' . $token );
+
+	// A global rather than a static so a long-running process or a test can reset it.
+	if ( isset( $GLOBALS['vip_sso_refused_sessions'][ $key ] ) ) {
+		return;
+	}
+
+	$GLOBALS['vip_sso_refused_sessions'][ $key ] = true;
+
+	if ( function_exists( 'wp_cache_add' ) && ! wp_cache_add( $key, 1, 'vip_sso_session_refused', 3600 ) ) {
+		return;
+	}
+
+	log_event( 'session_refused', [
+		'reason'  => 'not_saml_on_forced_site',
+		'user_id' => (int) $user_id,
+		'site_id' => $site,
+	] );
+}
+
+/**
+ * Filter callback for `determine_current_user` at priority 99, after core's
+ * cookie check and application passwords (20): a refused session is logged
+ * out on this site only. Nothing is destroyed, so it stays valid on the
+ * sites that do not force SSO.
+ *
+ * @param int|false $user_id User ID decided so far.
+ * @return int|false
+ */
+function refuse_non_saml_session_on_forced_site( $user_id ) {
+	return should_refuse_session_on_forced_site( (int) $user_id ) ? 0 : $user_id;
+}
+
+/**
+ * Action callback for `auth_redirect` at priority 1. auth_redirect() (every
+ * wp-admin request) validates the cookie itself, so without this a refused
+ * session would reach wp-admin as user 0 and get a capability error instead
+ * of a sign-in. Send it to the login screen, which on a forced site goes to
+ * the IdP.
+ *
+ * @param int $user_id User the cookie validated as.
+ */
+function redirect_refused_session_to_sign_in( $user_id ) {
+	if ( ! should_refuse_session_on_forced_site( (int) $user_id ) ) {
+		return;
+	}
+
+	$scheme = is_ssl() ? 'https://' : 'http://';
+	$url    = $scheme . ( $_SERVER['HTTP_HOST'] ?? '' ) . ( $_SERVER['REQUEST_URI'] ?? '' );
+
+	wp_redirect( wp_login_url( $url, true ) );
+	exit;
 }
 
 /**

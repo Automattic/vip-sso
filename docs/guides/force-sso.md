@@ -55,6 +55,16 @@ While SSO is forced:
 
 These methods reopen automatically when the [kill switch](kill-switch.md) is on or SSO is no longer forced.
 
+## Sessions on a forced site in per-site mode
+
+On a multisite with `VIP_SAML_NETWORK_MODE` set to `false`, each site decides for itself whether SSO is forced, and WordPress shares the sign-in cookie between sites that share a cookie domain (always on a subdirectory network, and on a subdomain network with the default cookie domain). A password sign-in on a site that is not forced would otherwise open the forced site as well, without its identity provider or its multi-factor authentication.
+
+Since 0.9.1, a forced site accepts a session only when a SAML sign-in on that same site started it. Any other session, a password session from a sibling site or a SAML session from a sibling site's identity provider, is treated as signed out on the forced site: the visitor is sent to sign in through that site's identity provider, and the session keeps working on the sites that do not force SSO. Nothing is ended network-wide. Each refusal is recorded in the [audit log](audit-log.md) as `session_refused` with reason `not_saml_on_forced_site`.
+
+The rule does not apply in network mode (forcing is network-wide), on a single site, on a site that is not forced, when the [kill switch](kill-switch.md) is on, when `vip_sso_allow_alt_auth_when_forced` returns `true`, to [VIP Support access](#vip-support-access), or to WP-CLI and cron, which carry no sign-in cookie. Sessions that existed before the upgrade carry no site and are refused once; the user signs in through the identity provider again.
+
+Network sites on different domains with their own cookie domains do not share a cookie, so they never reach each other's sessions.
+
 ## VIP Support access
 
 WordPress VIP Support engineers sign in to a site with temporary VIP Support accounts. VIP creates these accounts when support needs access and removes them after a single shift. The accounts do not exist in the identity provider, so by default VIP SSO lets them sign in with a password while SSO is forced. All of these conditions apply:

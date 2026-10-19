@@ -546,6 +546,21 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_cache_add' ) ) {
+	// Add-if-absent into the shim cache, per blog and group (the TTL is ignored).
+	function wp_cache_add( $key, $data, $group = '', $expire = 0 ) {
+		$blog = $GLOBALS['__wp_current_blog'];
+
+		if ( isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) && array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) ) {
+			return false;
+		}
+
+		$GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] = $data;
+
+		return true;
+	}
+}
+
 // A persistent object cache, per blog and group. Empty unless a test seeds
 // it (as core's add_option() and update_option() would on a persistent
 // cache), so every read falls through to the option shims as before. Each

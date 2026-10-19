@@ -106,7 +106,7 @@ class SecurityTest extends TestCase {
 
 		$this->assertNull( note_saml_authentication( null ), 'pass-through' );
 
-		$this->assertSame( [ 'login' => 1, 'vip_saml' => true ], attach_saml_session_flag( [ 'login' => 1 ] ) );
+		$this->assertSame( [ 'login' => 1, 'vip_saml' => true, 'vip_saml_site' => get_current_blog_id() ], attach_saml_session_flag( [ 'login' => 1 ] ) );
 		$this->assertTrue( custom_sso_for_platform_2fa( null ), 'the sign-on request is treated as SAML before the cookie exists' );
 	}
 
