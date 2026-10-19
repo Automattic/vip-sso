@@ -17,6 +17,9 @@
 ### Tests
 
 - e2e: `slo-backchannel.spec.js` drives Keycloak's own SOAP logout with the 8096 client set to RSA-SHA1: the request is refused (`slo_request_rejected`, `weak_algorithm`) and the session survives; with `VIP_SAML_ALLOW_SHA1` on through the env-override fixture (now mounted on the 8096 instance) it is accepted, audited as `slo_request_warning`, and ends the session. The client setting and the override are restored in `finally` (PA-vip-sso-059).
+### Tests
+
+- New e2e spec `audience-recipient-binding` (PA-vip-sso-060): the real Keycloak response carries an `Audience` equal to the SP entity ID and a bearer `Recipient` equal to the ACS URL, and the sign-in is accepted with no refusal or warning in the audit log. Keycloak 26.0.8 cannot omit either element, so no omitting client was added; the `missing_audience` and `missing_recipient` refusals and `VIP_SAML_ALLOW_MISSING_AUDIENCE` stay covered by `tests/AudienceBindingTest.php`.
 
 ## 0.8.0 - 2026-10-09
 
