@@ -465,44 +465,11 @@ shot( 'troubleshoot-sign-in-2-invalid-sso-settings', { base: 'base', e2eOnly: tr
 	}
 } );
 
-shot( 'troubleshoot-sign-in-3-could-not-parse', { base: 'base' }, async ( { page, browser } ) => {
-	const captured = await ssoLoginCapturing( page, CFG.base, CFG.idpUser );
-	// Flip one character of the signature: the response the site gets after
-	// an identity provider changes its signing certificate looks the same.
-	const xml = Buffer.from( captured.SAMLResponse, 'base64' ).toString( 'utf8' );
-	const tampered = xml.replace( /(<(?:[a-zA-Z]+:)?SignatureValue[^>]*>\s*)([A-Za-z0-9+/=])/, ( m, tag, c ) => tag + ( c === 'A' ? 'B' : 'A' ) );
-	const second = await newPage( browser );
-	await browserPost( second.page, captured.url, { SAMLResponse: Buffer.from( tampered ).toString( 'base64' ), RelayState: captured.RelayState } );
-	await stabilise( second.page );
-	await annotate( second.page, { marks: [ { target: wpDie( second.page ) } ] } );
-	await shoot( second.page, 'troubleshoot-sign-in-3-could-not-parse.png', errorBox( second.page ) );
-	await second.context.close();
-} );
-
 shot( 'troubleshoot-sign-in-4-no-samlresponse', { base: 'base' }, async ( { page } ) => {
 	await page.goto( `${ CFG.base }/sso/verify` );
 	await stabilise( page );
 	await annotate( page, { marks: [ { target: wpDie( page ) } ] } );
 	await shoot( page, 'troubleshoot-sign-in-4-no-samlresponse.png', errorBox( page ) );
-} );
-
-shot( 'troubleshoot-sign-in-5-username-exists', { base: 'base', e2eOnly: true }, async ( { page } ) => {
-	await page.goto( `${ CFG.base }/wp-login.php` );
-	await page.locator( '#login-via-sso' ).click();
-	await page.waitForURL( ( u ) => u.host === CFG.idpHost );
-	await fillIdp( page, 'docs-conflict-user' );
-	await page.waitForURL( ( u ) => u.host !== CFG.idpHost );
-	await page.waitForLoadState( 'load' );
-	await stabilise( page );
-	await annotate( page, { marks: [ { target: wpDie( page ) } ] } );
-	await shoot( page, 'troubleshoot-sign-in-5-username-exists.png', errorBox( page ) );
-} );
-
-shot( 'troubleshoot-sign-in-6-not-whitelisted', { base: 'network' }, async ( { page } ) => {
-	await browserPost( page, `${ CFG.network }/sso/verify?redirect_to=${ encodeURIComponent( 'https://example.com/wp-admin/' ) }`, { SAMLResponse: 'ZHVtbXk=', RelayState: '' } );
-	await stabilise( page );
-	await annotate( page, { marks: [ { target: wpDie( page ) } ] } );
-	await shoot( page, 'troubleshoot-sign-in-6-not-whitelisted.png', errorBox( page ) );
 } );
 
 shot( 'troubleshoot-sign-in-7-logout-must-be-signed', { base: 'overrides' }, async ( { page } ) => {

@@ -47,7 +47,6 @@ Point the script at the test app with environment variables. Seeding through Doc
 
 Set any site variable to `skip` to leave out the images that need that site. These images need the e2e seeding and are skipped otherwise:
 
-- The "username already exists" error.
 - The role assigned by SSO on a profile and in the Users list, which sets a role map on 8095 for the capture only.
 - The restyled login button, which copies `tests/docs-screenshots/fixtures/docs-login-button.php` (the two filters from the login button guide) into `client-mu-plugins/` on 8095 and removes it afterwards.
 - The two-factor notice, which switches on the e2e fixture `tests/e2e/fixtures/client-mu-2fa-switch.php` on 8090 for the capture only.

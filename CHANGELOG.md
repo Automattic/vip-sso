@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+**Security review.** Placeholder, finalized at release. Red-team 0.8.0 findings: V-03 in PA-vip-sso-048, V-02 in PA-vip-sso-049, V-05 in PA-vip-sso-050, V-10 in PA-vip-sso-051, V-07 in PA-vip-sso-052, V-09 in PA-vip-sso-053, and the V-01 residual (bindings written before 0.8.0 with no identity provider recorded) in PA-vip-sso-055; Jetpack follow-ups in PA-vip-sso-056 and PA-vip-sso-057. Recorded as accepted risks in `docs/SECURITY-REVIEW.md` (PA-vip-sso-068): V-04 and 0.7.0 V-06 (login cross-site request forgery with `VIP_SAML_REJECT_UNSOLICITED` off, re-confirmed 2026-10-16), V-06, `jetpack.remoteProvision` platform trust, and a bound non-administrator accepting a transient NameID from its own identity provider.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.
