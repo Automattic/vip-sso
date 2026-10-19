@@ -50,7 +50,7 @@ function removeFile( file ) {
 const byId = ( report, id ) => report.checks.find( ( c ) => c.id === id );
 
 test.describe( 'PA-009 preflight robustness on the real runner', () => {
-	test( 'EO1: an object ACS URL exits 1 with one JSON object and all fifteen checks', () => {
+	test( 'EO1: an object ACS URL exits 1 with one JSON object and every check', () => {
 		const file = requireFile( 'pa009-acs-object', "['sp']['assertionConsumerService']['url']", 'new stdClass()' );
 
 		try {
