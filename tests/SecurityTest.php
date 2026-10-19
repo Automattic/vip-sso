@@ -55,6 +55,8 @@ class SecurityTest extends TestCase {
 		unset( $_ENV['VIP_SAML_ALLOWED_HOSTS'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		unset( $_ENV['VIP_SAML_KILL_SWITCH'] );
+		$GLOBALS['__wp_is_multisite'] = false;
+		unset( $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'] );
 		$GLOBALS['__wp_current_user_id'] = 0;
 		$GLOBALS['__wp_site_transients'] = [];
 		$GLOBALS['__wp_option_rows']     = [];
@@ -1457,6 +1459,166 @@ class SecurityTest extends TestCase {
 			$this->assertNull( $status );
 			$this->assertSame( [], $lines );
 		}
+	}
+
+	// --- PA-vip-sso-073: forwarding in per-site mode (review A1-7) ----------
+
+	/**
+	 * Put the request in one of the three modes. Per-site is a multisite with
+	 * VIP_SAML_NETWORK_MODE=false, which the plugin's filter turns into
+	 * `wpsimplesaml_network_activated` false.
+	 */
+	private static function in_mode( string $mode ): void {
+		$GLOBALS['__wp_is_multisite'] = 'single' !== $mode;
+		unset( $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'] );
+
+		if ( 'per-site' === $mode || 'single' === $mode ) {
+			// A single site gets the same "false" from upstream's own detection.
+			add_filter( 'wpsimplesaml_network_activated', '__return_false' );
+		}
+	}
+
+	/** @return array<string, array{0: string, 1: int}> */
+	public static function forward_requests(): array {
+		return [
+			'forward to another host, signed out'  => [ 'https://sub.example.com/wp-admin/', 0 ],
+			'forward to another host, signed in'   => [ 'https://sub.example.com/wp-admin/', 42 ],
+			'forward to a .local host'             => [ 'https://lab.local/wp-admin/', 0 ],
+		];
+	}
+
+	/**
+	 * Expected Output 1, /sso/verify: refused before upstream's forward,
+	 * whatever the environment, with its own reason and no host field.
+	 *
+	 * @dataProvider forward_requests
+	 */
+	public function test_a_forward_on_the_verify_endpoint_is_refused_in_per_site_mode( string $redirect, int $user ): void {
+		[ , $idp_cert ] = self::test_keypair();
+		self::in_mode( 'per-site' );
+		$GLOBALS['__saml_target_blog']  = 2;
+		$GLOBALS['__saml_redirect_url'] = $redirect;
+		$GLOBALS['__wp_current_user_id'] = $user;
+
+		foreach ( [ 'production', 'local' ] as $environment ) {
+			$GLOBALS['__wp_environment_type'] = $environment;
+			[ $refused, , $reasons ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+
+			$this->assertTrue( $refused, $environment );
+			$this->assertSame( [ 'forward_in_per_site_mode' ], $reasons, $environment );
+		}
+	}
+
+	/** The refusal does not wait for a configured SP or a non-empty body: upstream forwards without either. */
+	public function test_a_forward_on_the_verify_endpoint_is_refused_without_a_usable_sp(): void {
+		self::in_mode( 'per-site' );
+		$GLOBALS['__saml_target_blog']  = 2;
+		$GLOBALS['__saml_redirect_url'] = 'https://sub.example.com/wp-admin/';
+		$GLOBALS['__saml_instance']     = false;
+		$_POST['SAMLResponse']          = '';
+		$refused                        = false;
+
+		try {
+			$log = self::audit_log_of( static function () use ( &$refused ) {
+				try {
+					screen_sign_in_response();
+				} catch ( RuntimeException $e ) {
+					$refused = 400 === $e->getCode();
+				}
+			} );
+		} finally {
+			unset( $_POST['SAMLResponse'] );
+		}
+
+		$this->assertTrue( $refused );
+		$this->assertStringContainsString( '"reason":"forward_in_per_site_mode"', $log );
+	}
+
+	/**
+	 * Expected Output 1, /sso/login: the same refusal, named first, for a
+	 * forward to a host in the allowlist, to another blog, or to .local.
+	 *
+	 * @dataProvider forward_requests
+	 */
+	public function test_a_forward_on_the_login_endpoint_is_refused_in_per_site_mode( string $redirect, int $user ): void {
+		self::in_mode( 'per-site' );
+		$GLOBALS['__saml_target_blog']   = 2;
+		$GLOBALS['__saml_redirect_url']  = $redirect;
+		$GLOBALS['__wp_current_user_id'] = $user;
+
+		[ $status, $lines ] = self::at_login( [ 'SAMLResponse' => 'ZHVtbXk=' ] );
+
+		$this->assertSame( 400, $status );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'forward_in_per_site_mode' ] ], $lines );
+	}
+
+	/** Nothing is forwarded: the uniform message, and no host or secret in the audit line. */
+	public function test_the_per_site_forward_refusal_is_uniform(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		self::in_mode( 'per-site' );
+		$GLOBALS['__saml_target_blog']  = 2;
+		$GLOBALS['__saml_redirect_url'] = 'https://sub.example.com/wp-admin/';
+
+		[ , $message ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+
+		$this->assertSame( refused_sign_in_message(), $message );
+	}
+
+	/**
+	 * Expected Output 2: network mode and a single site are unchanged. On
+	 * verify the forward goes on to the existing checks (here an allowed
+	 * host passes the screen); on login the old blanket refusal still names
+	 * response_at_login.
+	 */
+	public function test_a_forward_is_unchanged_in_network_mode_and_on_a_single_site(): void {
+		[ , $idp_cert ] = self::test_keypair();
+
+		foreach ( [ 'network', 'single' ] as $mode ) {
+			self::in_mode( $mode );
+			$GLOBALS['__saml_target_blog']  = 2;
+			$GLOBALS['__saml_redirect_url'] = 'https://sub.example.com/wp-admin/';
+
+			[ $refused, , $reasons ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+			$this->assertFalse( $refused, $mode );
+			$this->assertNotContains( 'forward_in_per_site_mode', $reasons, $mode );
+
+			[ , $lines ] = self::at_login( [ 'SAMLResponse' => 'ZHVtbXk=' ] );
+			$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'response_at_login' ] ], $lines, $mode );
+		}
+	}
+
+	/**
+	 * Expected Output 3: per-site mode with a redirect_to on this same site
+	 * is not a forward, so verify goes on as before.
+	 */
+	public function test_a_same_site_response_is_unchanged_in_per_site_mode(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		self::in_mode( 'per-site' );
+		unset( $GLOBALS['__saml_target_blog'] );
+		$GLOBALS['__saml_redirect_url'] = 'https://example.com/wp-admin/';
+
+		[ $refused, , $reasons ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+
+		$this->assertFalse( $refused );
+		$this->assertNotContains( 'forward_in_per_site_mode', $reasons );
+	}
+
+	/**
+	 * Wiring: the verify refusal runs inside screen_sign_in_response(),
+	 * which is registered at 1, ahead of upstream's cross_site_sso() at 10.
+	 */
+	public function test_bootstrap_screens_verify_ahead_of_upstream_forward(): void {
+		$filters                 = $GLOBALS['__wp_filters'] ?? [];
+		$GLOBALS['__wp_filters'] = [];
+
+		try {
+			\WPVIP\SSO\bootstrap();
+			$verify = $GLOBALS['__wp_filters']['wpsimplesaml_action_verify'] ?? [];
+		} finally {
+			$GLOBALS['__wp_filters'] = $filters;
+		}
+
+		$this->assertContains( 'WPVIP\\SSO\\Security\\screen_sign_in_response', $verify[1] ?? [], 'at 1' );
 	}
 
 	/**

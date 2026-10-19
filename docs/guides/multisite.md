@@ -57,6 +57,8 @@ To set the hosts in code, set `VIP_SAML_ALLOWED_HOSTS` to a comma-separated list
 
 Hosts ending in `.local` are no exception. Outside a local development environment, a `.local` host has to be listed like any other host before a sign-in is forwarded to it. Otherwise the sign-in fails with "The sign-in response could not be accepted." `.local` names are resolved by multicast DNS on the local network, so an unlisted one could be answered by any device on that network.
 
+In per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`), nothing is forwarded at all. Each site is its own service provider, so a sign-in response addressed to a site is never handed to another host or site, whatever the delegation allowlist says. A response that would be forwarded gets "The sign-in response could not be accepted." and a `sign_in_response_refused` audit line with reason `forward_in_per_site_mode`. A sign-in that returns to the same site is unaffected, and so are network mode and single sites.
+
 Every host in the delegation allowlist receives sign-in responses that it can use to sign the user in, by design: that is how a sign-in reaches the network site where it started. List only hosts that run sites on this network. Sign-in responses are forwarded only from the ACS URL, `/sso/verify/`. A sign-in response posted to `/sso/login/` is refused with "The sign-in response could not be accepted." and is never forwarded, whatever host it names.
 
 ## Add users to network sites
