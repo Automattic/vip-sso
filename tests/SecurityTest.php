@@ -1311,7 +1311,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * sign_in_forward_refused.host comes from the request (RelayState), so it
+	 * sign_in_response_refused.host (reason implicit_local_forward) comes from the request (RelayState), so it
 	 * is capped at DNS length, 253 characters (PA-012 dev follow-up).
 	 */
 	public function test_the_refused_forward_host_is_capped_at_253_characters(): void {
@@ -1340,8 +1340,10 @@ class SecurityTest extends TestCase {
 		}
 
 		$this->assertSame( 400, $status );
-		$this->assertSame( 1, preg_match( '/vip-sso audit (\{"event":"sign_in_forward_refused".*\})/', $log, $m ), 'one forward refusal line' );
+		$this->assertSame( 1, preg_match( '/vip-sso audit (\{"event":"sign_in_response_refused".*\})/', $log, $m ), 'one forward refusal line' );
+		$this->assertStringNotContainsString( 'sign_in_forward_refused', $log, 'the retired event name is gone (PA-vip-sso-067)' );
 		$line = json_decode( $m[1], true );
+		$this->assertSame( 'implicit_local_forward', $line['reason'], 'the verify path uses the same event and reason as the login path' );
 		$this->assertSame( 253, strlen( $line['host'] ) );
 		$this->assertSame( substr( $host, 0, 253 ), $line['host'] );
 	}
@@ -2624,6 +2626,83 @@ class SecurityTest extends TestCase {
 			'WP_Error'               => [ new \WP_Error( 'existing_user_login', 'Sorry, that username already exists!' ), [ 'error' => 'other', 'upstream_code' => 'existing_user_login' ] ],
 			'WP_Error long code'     => [ new \WP_Error( str_repeat( 'a', 500 ) . ' <b>', 'x' ), [ 'error' => 'other', 'upstream_code' => str_repeat( 'a', 40 ) ] ],
 		];
+	}
+
+	/**
+	 * Run $test with the hooks bootstrap() registers, then put the filter table back.
+	 */
+	private function with_bootstrap_hooks( callable $test ): void {
+		$filters = $GLOBALS['__wp_filters'] ?? [];
+		$removed = $GLOBALS['__wp_removed_actions'] ?? [];
+		$GLOBALS['__wp_filters'] = [];
+
+		try {
+			\WPVIP\SSO\bootstrap();
+			$test();
+		} finally {
+			$GLOBALS['__wp_filters']         = $filters;
+			$GLOBALS['__wp_removed_actions'] = $removed;
+			unset( $GLOBALS['vip_sso_account_creation'] );
+		}
+	}
+
+	public function test_an_account_creation_refusal_records_the_wordpress_error_code(): void {
+		$this->with_bootstrap_hooks( function (): void {
+			$this->account_creation_refusal_records_the_code();
+		} );
+	}
+
+	private function account_creation_refusal_records_the_code(): void {
+		$GLOBALS['__saml_instance'] = false;
+		$upstream_message           = 'Sorry, that username already exists!';
+
+		// Before the window opens, a stray WordPress error is not attributed.
+		do_action( 'wp_error_added', 'stray_code', 'x', '', null );
+		$this->assertSame( [ 'error' => 'other' ], sign_in_refusal_code( $upstream_message ) );
+
+		$data = apply_filters( 'wpsimplesaml_user_data', [ 'user_login' => 'jane' ], [] );
+		$this->assertSame( [ 'user_login' => 'jane' ], $data, 'the user data passes through untouched' );
+
+		do_action( 'wp_error_added', 'existing_user_login', $upstream_message, '', null );
+		do_action( 'wp_error_added', 'a_second_error', 'later', '', null );
+
+		$this->assertSame(
+			[ 'error' => 'other', 'upstream_code' => 'existing_user_login' ],
+			sign_in_refusal_code( $upstream_message ),
+			'the first code raised during account creation, from the plain message upstream dies with'
+		);
+		$this->assertSame( [ 'error' => 'saml_other' ], sign_in_refusal_code( 'Error: Could not parse the authentication response, please forward this error to your administrator: "x"' ), 'a refusal with its own code is not relabeled' );
+		$this->assertSame( [ 'error' => 'identity_refused' ], sign_in_refusal_code( 'This sign-in could not be matched to an account.' ) );
+
+		clear_sign_in_flags();
+		$this->assertSame( [ 'error' => 'other' ], sign_in_refusal_code( $upstream_message ), 'cleared with the other verify flags' );
+	}
+
+	public function test_the_account_creation_window_closes_when_the_account_exists_and_caps_the_code(): void {
+		$this->with_bootstrap_hooks( function (): void {
+			$this->account_creation_window_closes_and_caps();
+		} );
+	}
+
+	private function account_creation_window_closes_and_caps(): void {
+		$GLOBALS['__saml_instance'] = false;
+
+		apply_filters( 'wpsimplesaml_user_data', [], [] );
+		do_action( 'wp_error_added', str_repeat( 'a', 100 ) . ' <b>', 'x', '', null );
+		$this->assertSame( [ 'error' => 'other', 'upstream_code' => str_repeat( 'a', 40 ) ], sign_in_refusal_code( 'x' ) );
+
+		apply_filters( 'wpsimplesaml_user_data', [], [] );
+		do_action( 'wpsimplesaml_user_created', new \WP_User( 1, 'a@b.test' ), [] );
+		do_action( 'wp_error_added', 'unrelated_after_creation', 'x', '', null );
+		$this->assertSame( [ 'error' => 'other' ], sign_in_refusal_code( 'x' ), 'an error after the account exists is not attributed to creating it' );
+	}
+
+	public function test_bootstrap_registers_the_account_creation_hooks(): void {
+		$this->with_bootstrap_hooks( function (): void {
+			$this->assertSame( [ 'WPVIP\\SSO\\Security\\open_account_creation_window' ], $GLOBALS['__wp_filters']['wpsimplesaml_user_data'][ PHP_INT_MAX ] ?? null, 'window opener at the last priority' );
+			$this->assertNotEmpty( $GLOBALS['__wp_filters']['wp_error_added'] ?? [] );
+			$this->assertNotEmpty( $GLOBALS['__wp_filters']['wpsimplesaml_user_created'] ?? [] );
+		} );
 	}
 
 	public function test_the_verify_flags_are_cleared_after_the_verify_action(): void {

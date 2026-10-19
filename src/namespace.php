@@ -226,6 +226,11 @@ function bootstrap() {
 	// filter only after processResponse() succeeded, on the decrypted
 	// document, and before it matches or creates an account.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\require_assertion_binding', 2, 4 );
+	// Keep WordPress's error code for an account-creation refusal (upstream
+	// dies with the message text only), for the audit line's upstream_code.
+	add_filter( 'wpsimplesaml_user_data', __NAMESPACE__ . '\\Security\\open_account_creation_window', PHP_INT_MAX );
+	add_action( 'wp_error_added', __NAMESPACE__ . '\\Security\\note_account_creation_error' );
+	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\close_account_creation_window', 1 );
 	add_action( Security\REPLAY_PURGE_HOOK, __NAMESPACE__ . '\\Security\\purge_expired_replay_records' );
 	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_replay_purge' );
 	// Platform 2FA: VIP exempts the whole site from forced two-factor when

@@ -42,7 +42,6 @@ use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
-use function WPVIP\SSO\Security\block_alt_auth_when_forced;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
@@ -1433,7 +1432,7 @@ function key_matches_cert( $key, $cert ) {
  * in strict mode, so strict mode off fails the check whatever the signing
  * settings say. Config\harden() turns strict on and debug off; only code
  * that runs after it, such as a vip_simple_saml_settings filter, can undo
- * that.
+ * that. Either one fails the check (debug: PA-vip-sso-067).
  *
  * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
  * @param array                         $config   Built config.
@@ -1463,8 +1462,11 @@ function check_signature_policy( $settings, array $config = [] ) {
 		$warns[] = 'Signed assertions are not required (wantAssertionsSigned is false): a sign-in response is accepted when only the outer response is signed.';
 	}
 
+	// A fail, not a warning (PA-vip-sso-067, PA-036): with debug on, php-saml
+	// prints its validation text itself while it validates a response, before
+	// any die handler runs, so the uniform sign-in refusal cannot mask it.
 	if ( $detail['debug'] ) {
-		$warns[] = 'php-saml debug mode is on in the final SAML settings, usually set by a vip_simple_saml_settings filter: SAML errors are reported in more detail than production needs.';
+		$fails[] = 'php-saml debug mode is on in the final SAML settings, usually set by a vip_simple_saml_settings filter: php-saml prints its validation errors (such as the expected issuer and audience) to whoever posts a sign-in response, before VIP SSO can replace them with its uniform refusal. Remove the filter that sets debug.';
 	}
 
 	return resolve( 'signature_policy', $fails, $warns, 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.', $detail );
@@ -2114,7 +2116,8 @@ function check_jetpack_connection() {
 	// Null when the connection has no owner user (blog token only).
 	$owner_vip = '' === $owner_login ? null : in_array( $owner_login, JETPACK_VIP_OWNER_LOGINS, true );
 
-	$refusing = jetpack_user_token_refusal_active();
+	// One definition of the gate, shared with the runtime refusal (PA-vip-sso-067).
+	$refusing = \WPVIP\SSO\Jetpack\refusal_active();
 	$open     = [];
 	$refused  = 0;
 
@@ -2196,23 +2199,6 @@ function jetpack_linked_users_message( $count, $refusing ) {
 }
 
 /**
- * Whether VIP SSO refuses Jetpack user-token requests (PA-vip-sso-044): SSO
- * forced, the kill switch off, and vip_sso_allow_alt_auth_when_forced not
- * returning true. The same gate as the application password and XML-RPC
- * lockdown. Per user, vip_sso_allow_jetpack_user_token can still let a
- * token through.
- *
- * @return bool
- */
-function jetpack_user_token_refusal_active() {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
-		return false;
-	}
-
-	// Forced, or the opt-in for sites that are not forced (PA-vip-sso-057).
-	return ! block_alt_auth_when_forced( true ) || jetpack_user_token_refusal_opted_in();
-}
-
 /**
  * Whether VIP_SAML_REFUSE_JETPACK_USER_TOKENS is on (PA-vip-sso-057). Reads
  * the setting only; no query.

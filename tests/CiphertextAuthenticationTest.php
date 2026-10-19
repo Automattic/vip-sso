@@ -19,6 +19,9 @@
  * outside what the signature covers); no test alters ciphertext bytes.
  */
 
+// Loaded here so the file runs alone (PA-vip-sso-067); the full suite has it already.
+require_once dirname( __DIR__ ) . '/src/delegation.php';
+
 use PHPUnit\Framework\TestCase;
 use RobRichards\XMLSecLibs\XMLSecEnc;
 use RobRichards\XMLSecLibs\XMLSecurityKey;

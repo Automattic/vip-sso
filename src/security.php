@@ -550,8 +550,9 @@ function refuse_implicit_local_forward() {
 
 	if ( '' !== $host ) {
 		// The host comes from the request (RelayState): cap it at DNS length.
-		log_event( 'sign_in_forward_refused', [ 'host' => substr( $host, 0, 253 ) ] );
-		wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+		// One event for both paths (verify here, login in refuse_response_at_login()),
+		// told apart by reason, as every other sign-in refusal is (PA-vip-sso-067).
+		refuse_sign_in( 'implicit_local_forward', [ 'host' => substr( $host, 0, 253 ) ] );
 	}
 }
 
@@ -645,7 +646,9 @@ function refuse_sign_in( $reason, array $data = [] ) {
  * - a fixed upstream or plugin message: its name from the list below;
  * - anything else, including another locale's translation: `other`.
  *
- * A WP_Error message adds `upstream_code`, its code as a key, capped.
+ * A WP_Error message adds `upstream_code`, its code as a key, capped. So does
+ * an account-creation refusal (upstream passes a string): the first WordPress
+ * error code raised while the account was created (note_account_creation_error()).
  *
  * @param mixed $message What wp_die() received.
  * @return array{error: string, upstream_code?: string}
@@ -686,6 +689,12 @@ function sign_in_refusal_code( $message ) {
 	$suffix = ' is not a whitelisted cross-network SSO site.';
 	if ( strlen( $text ) > strlen( $suffix ) && substr( $text, -strlen( $suffix ) ) === $suffix ) {
 		$fields['error'] = 'cross_site_host_refused';
+	}
+
+	// An account-creation refusal arrives as upstream's plain message text;
+	// the code WordPress raised was kept while the account was created.
+	if ( 'other' === $fields['error'] && ! isset( $fields['upstream_code'] ) && ! empty( $GLOBALS['vip_sso_account_creation'] ) ) {
+		$fields['upstream_code'] = (string) $GLOBALS['vip_sso_account_creation'];
 	}
 
 	return $fields;
@@ -896,7 +905,54 @@ function sign_in_die_handler( $handler ) {
  * @action wpsimplesaml_action_verify PHP_INT_MAX
  */
 function clear_sign_in_flags() {
-	unset( $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['vip_sso_encrypted_sign_in'] );
+	unset( $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_account_creation'] );
+}
+
+/**
+ * Open the account-creation window (PA-vip-sso-067, PA-036 follow-up).
+ * Upstream creates an account with wp_insert_user(), returns its WP_Error,
+ * and then dies with the error's message text alone, so the error code is
+ * gone by the time sign_in_refusal_code() sees the refusal. Between this
+ * filter (the last step before wp_insert_user()) and the account being
+ * created, note_account_creation_error() keeps the first WordPress error
+ * code raised. The value passes through untouched.
+ *
+ * @filter wpsimplesaml_user_data PHP_INT_MAX
+ *
+ * @param mixed $user_data User data about to be inserted.
+ * @return mixed
+ */
+function open_account_creation_window( $user_data ) {
+	$GLOBALS['vip_sso_account_creation'] = '';
+
+	return $user_data;
+}
+
+/**
+ * Keep the first WordPress error code raised while an account is being
+ * created. Only the code (an error key such as `existing_user_login`) is
+ * kept, never its message or data.
+ *
+ * @action wp_error_added
+ *
+ * @param mixed $code Error code of the error just added.
+ */
+function note_account_creation_error( $code ) {
+	if ( ! isset( $GLOBALS['vip_sso_account_creation'] ) || '' !== $GLOBALS['vip_sso_account_creation'] || ! is_scalar( $code ) ) {
+		return;
+	}
+
+	$GLOBALS['vip_sso_account_creation'] = substr( sanitize_key( (string) $code ), 0, 40 );
+}
+
+/**
+ * Close the window once the account exists, so a later, unrelated WordPress
+ * error cannot be attributed to account creation.
+ *
+ * @action wpsimplesaml_user_created
+ */
+function close_account_creation_window() {
+	unset( $GLOBALS['vip_sso_account_creation'] );
 }
 
 /**
