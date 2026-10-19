@@ -14,6 +14,9 @@
 ### Tests
 
 - **`composer contract` fails when an e2e spec's copy of the preflight check ids is stale (PA-vip-sso-063).** Four e2e specs (`cli-and-abilities`, `acceptance-pa-003-preflight`, `acceptance-pa-009-preflight-robustness`, `acceptance-pa-011-preflight-ability`) keep their own list of check ids, so a check added to `src/preflight.php` left them wrong until the e2e suite ran. New `bin/check-e2e-check-ids.php`, called by `bin/check-upstream-contract.php`, reads the `CHECK_IDS` constant from `src/preflight.php` (the list is not copied into the script) and compares it, in order, with every check-id list in `tests/e2e/specs/*.spec.js`; a mismatch names the spec and the missing, extra or reordered ids. Covered by `tests/E2eCheckIdsContractTest.php`. The PA-009 EO1 test title no longer hard-codes a count of checks.
+### Tests
+
+- e2e: `slo-backchannel.spec.js` drives Keycloak's own SOAP logout with the 8096 client set to RSA-SHA1: the request is refused (`slo_request_rejected`, `weak_algorithm`) and the session survives; with `VIP_SAML_ALLOW_SHA1` on through the env-override fixture (now mounted on the 8096 instance) it is accepted, audited as `slo_request_warning`, and ends the session. The client setting and the override are restored in `finally` (PA-vip-sso-059).
 
 ## 0.8.0 - 2026-10-09
 

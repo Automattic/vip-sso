@@ -255,7 +255,8 @@ services:
   # has front-channel logout off with a SOAP back-channel logout URL - none
   # of that affects login, so this one instance also covers encrypted
   # assertions and SOAP back-channel logout. Used by sp-signed-requests.spec.js,
-  # encrypted-assertions.spec.js, slo-backchannel.spec.js.
+  # encrypted-assertions.spec.js, slo-backchannel.spec.js (the env-override
+  # fixture is mounted here for its SHA-1 cases).
   wordpress-signed:
     image: *wp-image
     depends_on: *wp-depends-on-mysql
@@ -269,6 +270,8 @@ services:
       - *mu-volume
       # Per-request WPVIP_SSO_* settings (encrypted-key-transport.spec.js: REQUIRE_AES_GCM).
       - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      # VIP_SAML_ALLOW_SHA1 for a request Keycloak makes itself (slo-backchannel.spec.js).
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     ports:
       - "8096:80"
 
