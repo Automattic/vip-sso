@@ -41,6 +41,7 @@ namespace {
 
 	use function WPVIP\SSO\Security\attach_saml_session_flag;
 	use function WPVIP\SSO\Security\note_saml_authentication;
+	use function WPVIP\SSO\Security\record_authenticating_cookie;
 	use function WPVIP\SSO\Security\redirect_refused_session_to_sign_in;
 	use function WPVIP\SSO\Security\refuse_non_saml_session_on_forced_site;
 
@@ -69,8 +70,23 @@ namespace {
 			$GLOBALS['__wp_current_blog']  = self::SITE_A;
 			$GLOBALS['__wp_filters']['wpsimplesaml_force'][20][] = '__return_true';
 			$GLOBALS['__wp_current_user_id'] = 0; // determine_current_user runs before the user is set.
-			$GLOBALS['__wp_session_token']   = self::TOKEN;
+			$GLOBALS['__wp_session_token']   = '';
 			$GLOBALS['__wp_sessions']        = [ self::USER => [ self::TOKEN => [ 'login' => time() ] ] ];
+			// State other tests leave behind and these tests read (G-01).
+			$GLOBALS['__wp_destroyed_all']   = [];
+			$GLOBALS['__wp_redirects']       = [];
+			unset( $GLOBALS['vip_sso_cookie_tokens'], $GLOBALS['vip_sso_refused_sessions'], $GLOBALS['__wp_current_session_destroyed'], $GLOBALS['__wp_cookie_cleared'] );
+			// Default request: core's cookie check accepted a cookie carrying TOKEN.
+			$this->cookie( self::TOKEN );
+		}
+
+		/** Core's wp_validate_auth_cookie() accepting a cookie (any scheme) with $token for the user. */
+		private function cookie( string $token, string $scheme = 'logged_in', int $user_id = self::USER ): void {
+			$user = new \WP_User( $user_id, 'u@example.test' );
+			record_authenticating_cookie(
+				[ 'username' => 'u', 'expiration' => time() + 100, 'token' => $token, 'hmac' => 'h', 'scheme' => $scheme ],
+				$user
+			);
 		}
 
 		protected function tearDown(): void {
@@ -93,6 +109,8 @@ namespace {
 			$GLOBALS['__wp_current_blog']    = 1;
 			$GLOBALS['__wp_current_user_id'] = 0;
 			$GLOBALS['__wp_session_token']   = '';
+			unset( $GLOBALS['vip_sso_cookie_tokens'] );
+			$GLOBALS['__wp_destroyed_all']   = [];
 			$GLOBALS['__wp_sessions']        = [];
 			$GLOBALS['__wp_object_cache']    = [];
 			$GLOBALS['__wp_redirects']       = [];
@@ -315,7 +333,7 @@ namespace {
 
 		public function test_a_request_without_a_session_cookie_is_not_judged(): void {
 			// WP-CLI, cron, application passwords: a user is set, no LOGGED_IN token.
-			$GLOBALS['__wp_session_token'] = '';
+			unset( $GLOBALS['vip_sso_cookie_tokens'] );
 
 			[ $user, $lines ] = $this->with_audit( fn() => refuse_non_saml_session_on_forced_site( self::USER ) );
 			$this->assertSame( self::USER, $user );
@@ -351,9 +369,9 @@ namespace {
 			} ] ];
 
 			refuse_non_saml_session_on_forced_site( 0 );                 // anonymous
-			$GLOBALS['__wp_session_token'] = '';
+			unset( $GLOBALS['vip_sso_cookie_tokens'] );
 			refuse_non_saml_session_on_forced_site( self::USER );        // no cookie token
-			$GLOBALS['__wp_session_token'] = self::TOKEN;
+			$this->cookie( self::TOKEN );
 			$this->network_mode();
 			refuse_non_saml_session_on_forced_site( self::USER );        // network mode
 			unset( $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'] );
@@ -363,9 +381,93 @@ namespace {
 			$this->assertSame( 0, $calls );
 		}
 
-		public function test_the_gate_is_registered_late_on_determine_current_user_and_on_auth_redirect(): void {
+		/** Which scheme(s) carried the cookie, and which token each held. */
+		public static function cookie_shapes(): array {
+			return [
+				'AUTH only'        => [ [ [ 'auth', 'tok-b' ] ] ],
+				'LOGGED_IN only'   => [ [ [ 'logged_in', 'tok-b' ] ] ],
+				'AUTH + LOGGED_IN' => [ [ [ 'auth', 'tok-b' ], [ 'logged_in', 'tok-b' ] ] ],
+			];
+		}
+
+		/** @dataProvider cookie_shapes */
+		public function test_a_non_saml_session_is_refused_whichever_cookie_authenticated_it( array $cookies ): void {
+			unset( $GLOBALS['vip_sso_cookie_tokens'] );
+			foreach ( $cookies as [ $scheme, $token ] ) {
+				$this->cookie( $token, $scheme );
+			}
+
+			[ $user, $lines ] = $this->with_audit( fn() => refuse_non_saml_session_on_forced_site( self::USER ) );
+
+			$this->assertSame( 0, $user );
+			$this->assertCount( 1, $lines );
+			$this->assertSame( 'not_saml_on_forced_site', $lines[0]['reason'] );
+			$this->assertArrayHasKey( self::TOKEN, $GLOBALS['__wp_sessions'][ self::USER ], 'not destroyed' );
+		}
+
+		/** @dataProvider cookie_shapes */
+		public function test_a_session_flagged_for_the_forced_site_is_accepted_whichever_cookie_authenticated_it( array $cookies ): void {
+			$GLOBALS['__wp_sessions'][ self::USER ][ self::TOKEN ] = $this->saml_session_for_site( self::SITE_A );
+			unset( $GLOBALS['vip_sso_cookie_tokens'] );
+			foreach ( $cookies as [ $scheme, $token ] ) {
+				$this->cookie( $token, $scheme );
+			}
+
+			[ $user, $lines ] = $this->with_audit( fn() => refuse_non_saml_session_on_forced_site( self::USER ) );
+
+			$this->assertSame( self::USER, $user );
+			$this->assertSame( [], $lines );
+		}
+
+		/** @dataProvider cookie_shapes */
+		public function test_auth_redirect_refuses_a_non_saml_session_whichever_cookie_authenticated_it( array $cookies ): void {
+			unset( $GLOBALS['vip_sso_cookie_tokens'] );
+			foreach ( $cookies as [ $scheme, $token ] ) {
+				$this->cookie( $token, $scheme );
+			}
+			$_SERVER['HTTP_HOST']   = 'a.example.test';
+			$_SERVER['REQUEST_URI'] = '/wp-admin/profile.php';
+
+			[ $message ] = $this->with_audit( function () {
+				try {
+					redirect_refused_session_to_sign_in( self::USER );
+				} catch ( \RuntimeException $e ) {
+					return $e->getMessage();
+				}
+				return '';
+			} );
+
+			$this->assertStringStartsWith( 'redirect:https://a.example.test/wp-login.php', $message, 'the request must be sent to sign in' );
+		}
+
+		public function test_a_flagged_cookie_does_not_launder_an_unflagged_one_in_the_same_request(): void {
+			// AUTH carries the password session, LOGGED_IN a SAML session of the same user.
+			$GLOBALS['__wp_sessions'][ self::USER ]['tok-saml'] = $this->saml_session_for_site( self::SITE_A );
+			unset( $GLOBALS['vip_sso_cookie_tokens'] );
+			$this->cookie( 'tok-saml', 'logged_in' );
+			$this->cookie( self::TOKEN, 'auth' );
+
+			$this->with_audit( fn() => $this->assertSame( 0, refuse_non_saml_session_on_forced_site( self::USER ) ) );
+		}
+
+		public function test_a_cookie_with_no_token_to_judge_fails_closed(): void {
+			unset( $GLOBALS['vip_sso_cookie_tokens'] );
+			$this->cookie( '' );
+
+			$this->with_audit( fn() => $this->assertSame( 0, refuse_non_saml_session_on_forced_site( self::USER ) ) );
+		}
+
+		public function test_a_cookie_validated_for_another_user_is_not_judged_against_this_one(): void {
+			unset( $GLOBALS['vip_sso_cookie_tokens'] );
+			$this->cookie( 'someone-else', 'auth', 99 );
+
+			$this->assertSame( self::USER, refuse_non_saml_session_on_forced_site( self::USER ), 'no cookie authenticated this user' );
+		}
+
+		public function test_the_cookie_recorder_is_wired_to_core_s_auth_cookie_valid_before_the_gate_runs(): void {
 			$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/namespace.php' );
 
+			$this->assertStringContainsString( "add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\\\Security\\\\record_authenticating_cookie', 10, 2 );", $source );
 			$this->assertStringContainsString( "add_filter( 'determine_current_user', __NAMESPACE__ . '\\\\Security\\\\refuse_non_saml_session_on_forced_site', 99 );", $source );
 			$this->assertStringContainsString( "add_action( 'auth_redirect', __NAMESPACE__ . '\\\\Security\\\\redirect_refused_session_to_sign_in', 1 );", $source );
 		}
