@@ -27,10 +27,12 @@
  *   non-empty Recipient; one that does not is `missing_recipient`. A
  *   Recipient that is not byte-for-byte equal to this site's ACS URL (the
  *   assertionConsumerService url of the php-saml instance that processed the
- *   response) is `recipient_mismatch` (PA-vip-sso-051, red-team 0.8.0 V-10).
+ *   response), or to that URL plus exactly one trailing slash (some IdPs
+ *   normalize the ACS URL that way; same endpoint, verify r2 G-02), is
+ *   `recipient_mismatch` (PA-vip-sso-051, red-team 0.8.0 V-10).
  *   php-saml's own comparison is a substring test (`strpos( $recipient,
  *   $currentURL )`, Response.php), so a Recipient that merely contains the
- *   address passes it; this check is the exact one. On a multisite network
+ *   address passes it; this check is the exact one (plus the one trailing slash). On a multisite network
  *   the instance is the one on the site that consumes the forwarded
  *   response, so the Recipient is compared with that site's ACS URL.
  * - No php-saml instance, no document, or no assertion in it: refused,
@@ -106,7 +108,7 @@ function require_assertion_binding( $user, $email = '', $attributes = [], $name_
  * @param string $xml       Response document as php-saml validated it (decrypted).
  * @param string      $entity_id This SP's entityId.
  * @param string|null $acs_url   This site's ACS URL. A present Recipient must equal
- *                               it exactly; null skips the comparison.
+ *                               it, or it plus one trailing slash; null skips the comparison.
  * @return string[] Zero or more of `assertion_unreadable`, `wrong_audience`,
  *                  `missing_audience`, `missing_recipient`, `recipient_mismatch`,
  *                  in that order.
@@ -175,8 +177,10 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 
 			if ( empty( $recipient ) ) {
 				$findings[] = 'missing_recipient';
-			} elseif ( null !== $acs_url && $acs_url !== $recipient ) {
+			} elseif ( null !== $acs_url && $acs_url !== $recipient && $acs_url . '/' !== $recipient ) {
 				// php-saml only tests that the Recipient contains the address.
+				// The exact ACS URL, or that URL plus one trailing slash (the
+				// same endpoint), is accepted; nothing else (G-02).
 				$findings[] = 'recipient_mismatch';
 			}
 		}

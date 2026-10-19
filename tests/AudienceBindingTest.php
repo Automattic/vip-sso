@@ -349,6 +349,10 @@ class AudienceBindingTest extends TestCase {
 		foreach ( [
 			'suffix added' => self::ACS . '?next=elsewhere',
 			'prefix added' => 'https://other.test/?r=' . self::ACS,
+			'slash plus text' => self::ACS . '/extra',
+			'two slashes' => self::ACS . '//',
+			'slash then query' => self::ACS . '/?next=elsewhere',
+			'query string' => self::ACS . '?',
 		] as $label => $recipient ) {
 			$auth = $this->accepted_by_php_saml( self::processed( self::assertion( self::restriction( self::SP ), $recipient ) ) );
 
@@ -365,6 +369,41 @@ class AudienceBindingTest extends TestCase {
 
 		$this->assertNull( $status );
 		$this->assertSame( '', $log );
+	}
+
+	/**
+	 * G-02: the real ACS URL has no trailing slash; an IdP that stores it with
+	 * one is pointing at the same endpoint, so the exact URL and the URL plus
+	 * one slash are accepted.
+	 */
+	public function test_a_recipient_with_one_trailing_slash_is_accepted(): void {
+		$acs = 'https://sp.test/sso/verify';
+
+		foreach ( [ $acs, $acs . '/' ] as $recipient ) {
+			$xml = self::response( self::assertion( self::restriction( self::SP ), $recipient ) );
+
+			$this->assertSame( [], assertion_binding_findings( $xml, self::SP, $acs ), $recipient );
+		}
+	}
+
+	/** G-02: anything past the one slash, or any other change, is still refused. */
+	public function test_a_recipient_with_more_than_one_trailing_slash_is_refused(): void {
+		$acs = 'https://sp.test/sso/verify';
+
+		foreach ( [
+			'two slashes'      => $acs . '//',
+			'slash then text'  => $acs . '/extra',
+			'slash then query' => $acs . '/?next=elsewhere',
+			'query string'     => $acs . '?next=elsewhere',
+			'bare query mark'  => $acs . '?',
+			'text'             => $acs . 'x',
+			'prefix'           => 'https://other.test/?r=' . $acs . '/',
+			'shorter'          => 'https://sp.test/sso',
+		] as $label => $recipient ) {
+			$xml = self::response( self::assertion( self::restriction( self::SP ), $recipient ) );
+
+			$this->assertSame( [ 'recipient_mismatch' ], assertion_binding_findings( $xml, self::SP, $acs ), $label );
+		}
 	}
 
 	/** Every bearer confirmation php-saml could pick must carry the exact ACS URL, not just the first. */

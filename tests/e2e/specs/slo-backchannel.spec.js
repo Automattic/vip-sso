@@ -95,14 +95,16 @@ async function endSessionAtIdp( request, username ) {
 }
 
 test( 'an RSA-SHA1 signed SOAP logout request from the IdP is refused and ends nothing', async ( { page, request } ) => {
+	// Sign in first, with the client on its normal algorithm: the sign-in
+	// response is itself refused when signed with SHA-1 (weak_algorithm).
+	await setUserGroups( request, 'editor-user', [ 'CMS-Editors' ] );
+	await page.context().clearCookies();
+	await loginViaKeycloak( page, BASE, 'editor-user' );
+	await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+
 	const previous = await setClientAttributes( request, CLIENT_ID, { 'saml.signature.algorithm': 'RSA_SHA1' } );
 
 	try {
-		await setUserGroups( request, 'editor-user', [ 'CMS-Editors' ] );
-		await page.context().clearCookies();
-		await loginViaKeycloak( page, BASE, 'editor-user' );
-		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
-
 		const before = auditEvents( SERVICE ).length;
 		await endSessionAtIdp( request, 'editor-user' );
 
