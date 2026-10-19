@@ -38,8 +38,8 @@ function admin_bootstrap() {
 	// admin_init has registered them), and an error when its IdP metadata
 	// paste cannot be used. Network mode saves through update_site_option().
 	add_action( 'admin_init', __NAMESPACE__ . '\\label_upstream_fields', 99 );
-	add_filter( 'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata' );
-	add_filter( 'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata' );
+	add_filter( 'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata', 10, 2 );
+	add_filter( 'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata', 10, 2 );
 }
 
 /**
@@ -227,14 +227,27 @@ function render_ignored_sso_debug_field() {
  * the SSO Config validation row. The value is still saved, as upstream
  * does; this only makes the problem visible at the field's own save.
  *
+ * The notice is for a value that is being written. Core runs this filter
+ * before it compares the new value with the stored one, so a save that
+ * leaves the metadata as it was (or that the IdP trust gate, which runs at
+ * priority 1 and hands back the stored value, refused) arrives here equal
+ * to $old_value and says nothing: nothing was saved, and the gate's own
+ * refusal message stands (PA-vip-sso-075).
+ *
  * @filter pre_update_option_sso_idp_metadata
  * @filter pre_update_site_option_sso_idp_metadata
  *
- * @param mixed $value New value.
+ * @param mixed $value     New value.
+ * @param mixed $old_value Stored value; false when none (and when a caller passes no second argument).
  * @return mixed Unchanged.
  */
-function check_idp_metadata( $value ) {
+function check_idp_metadata( $value, $old_value = false ) {
 	if ( ! is_string( $value ) || '' === trim( $value ) ) {
+		return $value;
+	}
+
+	// Same value as stored: core writes nothing, so there is nothing to report.
+	if ( $value === $old_value ) {
 		return $value;
 	}
 
@@ -898,6 +911,43 @@ function field_env_status() {
 }
 
 /**
+ * Whether the environment pins a settings field, so its control renders
+ * disabled and posts nothing.
+ *
+ * Mirrors the lock test each field renderer uses. A locked field is never
+ * stored from a save (see sanitize_settings()): a disabled control posts
+ * nothing, so storing the post would write a stale blank or false that
+ * resurfaces when the lock is removed.
+ *
+ * @param string $field Key in the vip_simple_saml_settings array.
+ * @return bool
+ */
+function is_field_locked( $field ) {
+	switch ( $field ) {
+		case 'role_attribute':
+			return null !== env( 'VIP_SAML_ROLE_ATTRIBUTE' );
+		case 'default_role':
+			return null !== env( 'VIP_SAML_DEFAULT_ROLE' );
+		case 'attr_email':
+		case 'attr_first_name':
+		case 'attr_last_name':
+			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
+		case 'hide_login_link':
+			return null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' );
+		case 'allow_vip_support':
+			return null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
+		case 'add_users_to_site':
+			return null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' );
+		case 'idp_slo_url':
+			return null !== env( 'VIP_SAML_IDP_SLO_URL' );
+		case 'role_map':
+			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) );
+	}
+
+	return false;
+}
+
+/**
  * Sanitize the posted settings array, converting the role-map row pairs into
  * a group => role map.
  *
@@ -921,6 +971,25 @@ function sanitize_settings( $input ) {
 		'role_map'          => [],
 	];
 
+	// A field the environment locks posts nothing (its control is disabled),
+	// so keep whatever is stored, and store nothing if nothing was stored.
+	// Removing the lock later then restores the earlier value or the default,
+	// not a blank or false written while locked.
+	$unset = new \stdClass();
+	foreach ( array_keys( $clean ) as $field ) {
+		if ( 'role_map' === $field || ! is_field_locked( $field ) ) {
+			continue;
+		}
+
+		$stored = \WPVIP\SSO\setting( $field, $unset );
+
+		if ( $unset === $stored ) {
+			unset( $clean[ $field ] );
+		} else {
+			$clean[ $field ] = $stored;
+		}
+	}
+
 	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? [] ) );
 	$map_roles = array_map( 'sanitize_text_field', (array) ( $input['role_map_roles'] ?? [] ) );
 
@@ -941,7 +1010,7 @@ function sanitize_settings( $input ) {
 	// authoritative and stale DB copies would surprise everyone later. The
 	// locked table posts nothing (its controls are disabled), so there is
 	// nothing to report either.
-	if ( ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) ) ) {
+	if ( is_field_locked( 'role_map' ) ) {
 		$clean['role_map'] = (array) \WPVIP\SSO\setting( 'role_map', [] );
 
 		return $clean;

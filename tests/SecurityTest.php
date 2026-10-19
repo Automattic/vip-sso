@@ -1604,6 +1604,46 @@ class SecurityTest extends TestCase {
 		}
 	}
 
+	/**
+	 * PA-vip-sso-072: the signature pre-check reads the raw query string, so
+	 * processSLO() must too (retrieveParametersFromServer = true), or an IdP
+	 * that percent-encodes in lowercase passes one check and fails the other.
+	 */
+	public function test_process_slo_is_told_to_read_the_raw_query_string(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$settings               = $this->soap_auth( $idp_cert );
+		$sig_alg                = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
+		$request                = base64_encode( gzdeflate( '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_x-072" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"/>' ) );
+		$signed                 = 'SAMLRequest=' . rawurlencode( $request ) . '&SigAlg=' . rawurlencode( $sig_alg );
+		openssl_sign( $signed, $signature, $idp_key, OPENSSL_ALGO_SHA256 );
+
+		$auth = new class( $settings ) {
+			public $args = null;
+			public function __construct( private $settings ) {}
+			public function getSettings() { return $this->settings->getSettings(); }
+			public function processSLO( ...$args ) { $this->args = $args; return null; }
+			public function getErrors() { return []; }
+		};
+
+		$_GET                    = [ 'SAMLRequest' => $request, 'SigAlg' => $sig_alg, 'Signature' => base64_encode( $signature ) ];
+		$_SERVER['QUERY_STRING'] = $signed . '&Signature=' . rawurlencode( base64_encode( $signature ) );
+
+		try {
+			try {
+				action_sls_redirect( $auth );
+			} catch ( RuntimeException $e ) {
+				// Whatever follows processSLO() is not under test.
+				unset( $e );
+			}
+		} finally {
+			$_GET = [];
+			unset( $_SERVER['QUERY_STRING'] );
+		}
+
+		$this->assertIsArray( $auth->args, 'a validly signed message reaches processSLO()' );
+		$this->assertTrue( $auth->args[2], 'retrieveParametersFromServer is true' );
+	}
+
 	// --- Front-channel (HTTP-Redirect) logout: single use, responses bound (PA-vip-sso-028) ---
 
 	private const SLO_SIG_ALG = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
