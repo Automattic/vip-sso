@@ -455,6 +455,63 @@ class IdpTrustTest extends TestCase {
 		$this->assertSame( [], $this->audit() );
 	}
 
+	public function test_a_network_admin_saving_a_blank_sso_base_url_from_the_never_saved_state_writes_nothing(): void {
+		$this->as_network_admin();
+
+		$this->assertFalse( $this->save_option( self::SP_BASE, '' ), 'nothing written' );
+
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'never an empty string' );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit(), 'blank over no value is no change' );
+	}
+
+	public function test_a_network_admin_saving_a_blank_sso_base_url_over_a_saved_one_deletes_it_and_is_audited_once(): void {
+		$this->as_network_admin();
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
+
+		$this->save_option( self::SP_BASE, '' );
+
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'the default applies again; no empty string is stored' );
+		$this->assertSame( [ 'idp_trust_changed' ], array_column( $this->audit(), 'event' ) );
+	}
+
+	public function test_a_blank_sso_base_url_over_a_stored_blank_removes_the_broken_value(): void {
+		$this->as_network_admin();
+		$this->store( self::SP_BASE, '' );
+
+		$this->save_option( self::SP_BASE, '  ' );
+
+		$this->assertFalse( $this->stored( self::SP_BASE ) );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_blank_direct_add_option_stores_the_default_never_blank(): void {
+		$this->as_network_admin();
+
+		$this->add_option_like( self::SP_BASE, '' );
+
+		$this->assertSame( self::DEFAULT_BASE, $this->stored( self::SP_BASE ) );
+	}
+
+	public function test_a_blank_sso_base_url_is_not_stored_on_a_single_site_or_by_wp_cli(): void {
+		$GLOBALS['__wp_is_multisite'] = false;
+
+		$this->assertFalse( $this->save_option( self::SP_BASE, '' ), 'never saved: nothing written' );
+		$this->assertFalse( $this->stored( self::SP_BASE ) );
+
+		$this->store( self::SP_BASE, 'https://custom.example.test/' );
+		$this->save_option( self::SP_BASE, '' );
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'saved: deleted, not blanked' );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_sub_site_admin_blank_sso_base_url_is_refused_from_the_never_saved_state_too(): void {
+		$this->save_option( self::SP_BASE, '' );
+
+		$this->assertFalse( $this->stored( self::SP_BASE ), 'nothing stored' );
+		$this->assertSame( [ 'idp_trust_change_refused' ], array_column( $this->audit(), 'event' ) );
+	}
+
 	public function test_the_sso_base_url_is_refused_while_the_metadata_in_the_same_save_is_refused_too(): void {
 		$this->store( self::META, 'meta-a' );
 

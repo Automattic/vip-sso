@@ -244,12 +244,12 @@ function pre_update_upstream( $value, $old_value, $option ) {
  * @return mixed The value to store.
  */
 function gate_upstream( $option, $value, $old_value, $sanitize = false ) {
-	if ( ! gated() || ! in_array( $option, trust_options(), true ) ) {
-		return $value;
+	if ( SP_BASE_OPTION === $option ) {
+		return gated() ? gate_sp_base( $value, $old_value, $sanitize ) : blank_sp_base_as_default( $value, $old_value, $sanitize );
 	}
 
-	if ( SP_BASE_OPTION === $option ) {
-		return gate_sp_base( $value, $old_value, $sanitize );
+	if ( ! gated() || ! in_array( $option, trust_options(), true ) ) {
+		return $value;
 	}
 
 	$same = normalize_metadata( $value ) === normalize_metadata( $old_value );
@@ -318,11 +318,14 @@ function gate_sp_base( $value, $old_value, $sanitize ) {
 	$same      = normalize_url( $value ) === normalize_url( $effective );
 
 	if ( may_change_trust() ) {
-		if ( null !== $value && ! $same ) {
+		// Blank over no value (or over a stored blank) is no change: both mean the default.
+		$blank_over_blank = '' === normalize_url( $value ) && '' === normalize_url( $old_value );
+
+		if ( null !== $value && ! $same && ! $blank_over_blank ) {
 			record( 'idp_trust_changed', SP_BASE_OPTION, [ SP_BASE_OPTION ] );
 		}
 
-		return $value;
+		return blank_sp_base_as_default( $value, $old_value, $sanitize );
 	}
 
 	if ( ! $same && null !== $value ) {
@@ -330,6 +333,50 @@ function gate_sp_base( $value, $old_value, $sanitize ) {
 	}
 
 	return $sanitize ? $effective : $old_value;
+}
+
+/**
+ * A blank SSO Base URL means "use the default", for every user and mode that
+ * saves the per-site option (PA-vip-sso-058): a stored '' breaks the settings
+ * screen, /sso/metadata and /sso/login. Upstream's field renders the default
+ * for an absent option, so blank is the same as no value.
+ *
+ * `sanitize_option_*` sees the blank value: it notes that and hands on the
+ * default, so a direct add_option() stores a valid value, never ''.
+ * `pre_update_option_*` then sees the noted request: it deletes a stored
+ * option (the default applies again) and returns the stored value as it was,
+ * so update_option() writes nothing, or returns false when there is none.
+ * Any other value passes untouched.
+ *
+ * @param mixed $value     Value being saved.
+ * @param mixed $old_value Stored value (false when there is none).
+ * @param bool  $sanitize  True on `sanitize_option_*`.
+ * @return mixed The value to store.
+ */
+function blank_sp_base_as_default( $value, $old_value, $sanitize ) {
+	if ( $sanitize ) {
+		unset( $GLOBALS['vip_sso_sp_base_blank'] );
+
+		if ( null === $value || '' !== normalize_url( $value ) ) {
+			return $value;
+		}
+
+		$GLOBALS['vip_sso_sp_base_blank'] = true;
+
+		return home_url( '/' );
+	}
+
+	if ( empty( $GLOBALS['vip_sso_sp_base_blank'] ) ) {
+		return $value;
+	}
+
+	unset( $GLOBALS['vip_sso_sp_base_blank'] );
+
+	if ( false !== $old_value ) {
+		delete_option( SP_BASE_OPTION );
+	}
+
+	return $old_value;
 }
 
 /**
