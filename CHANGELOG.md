@@ -20,6 +20,9 @@
 ### Tests
 
 - New e2e spec `audience-recipient-binding` (PA-vip-sso-060): the real Keycloak response carries an `Audience` equal to the SP entity ID and a bearer `Recipient` equal to the ACS URL, and the sign-in is accepted with no refusal or warning in the audit log. Keycloak 26.0.8 cannot omit either element, so no omitting client was added; the `missing_audience` and `missing_recipient` refusals and `VIP_SAML_ALLOW_MISSING_AUDIENCE` stay covered by `tests/AudienceBindingTest.php`.
+### Tests
+
+- End-to-end coverage for the Jetpack refusal on XML-RPC and `jetpack.jsonAPI` (PA-vip-sso-061, follow-up to PA-vip-sso-044): `tests/e2e/specs/jetpack-xmlrpc.spec.js` sends user-token and blog-token requests to `xmlrpc.php?for=jetpack` on a forced and an optional instance through the Jetpack connection stub, and asserts the refusal, the `jetpack_token_refused` audit line, and that blog-token requests are not refused, including with forcing added late by a theme. No WordPress.com traffic.
 
 ## 0.8.0 - 2026-10-09
 
