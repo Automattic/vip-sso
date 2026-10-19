@@ -2962,7 +2962,7 @@ class SecurityTest extends TestCase {
 		$this->assertSame( [ 'error' => 'other', 'upstream_code' => str_repeat( 'a', 40 ) ], sign_in_refusal_code( 'x' ) );
 
 		apply_filters( 'wpsimplesaml_user_data', [], [] );
-		do_action( 'wpsimplesaml_user_created', new \WP_User( 1, 'a@b.test' ), [] );
+		\WPVIP\SSO\Security\close_account_creation_window();
 		do_action( 'wp_error_added', 'unrelated_after_creation', 'x', '', null );
 		$this->assertSame( [ 'error' => 'other' ], sign_in_refusal_code( 'x' ), 'an error after the account exists is not attributed to creating it' );
 	}
