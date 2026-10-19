@@ -34,7 +34,7 @@ class JetpackTokenTest extends TestCase {
 
 	protected function setUp(): void {
 		$GLOBALS['__wp_filters'] = [];
-		unset( $GLOBALS['vip_sso_jetpack_token_refused'], $_GET['for'] );
+		unset( $GLOBALS['vip_sso_jetpack_token_refused'], $GLOBALS['vip_sso_jetpack_user_tokens'], $GLOBALS['__wp_current_user_id'], $_GET['for'] );
 		\Automattic\Jetpack\Connection\Manager::$vip_sso_test_owner_id = self::OWNER;
 
 		$this->log_file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-jp-log' );
@@ -48,7 +48,7 @@ class JetpackTokenTest extends TestCase {
 
 	protected function tearDown(): void {
 		$GLOBALS['__wp_filters'] = [];
-		unset( $GLOBALS['vip_sso_jetpack_token_refused'], $_GET['for'], $GLOBALS['__wp_options']['sso_enabled'] );
+		unset( $GLOBALS['vip_sso_jetpack_token_refused'], $GLOBALS['vip_sso_jetpack_user_tokens'], $GLOBALS['__wp_current_user_id'], $_GET['for'], $GLOBALS['__wp_options']['sso_enabled'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		putenv( 'VIP_SAML_FORCE' );
 		\Automattic\Jetpack\Connection\Manager::$vip_sso_test_owner_id = false;
@@ -374,6 +374,230 @@ class JetpackTokenTest extends TestCase {
 		$this->assertNotSame( [ $inner, 'json_api' ], $methods['jetpack.jsonAPI'], 'jsonAPI is guarded' );
 	}
 
+	// --- dispatch re-check (PA-vip-sso-049, red-team 0.8.0 V-02) ---------------
+
+	/** A theme adds forcing after plugins_loaded, the way README.md and DESIGN.md describe. */
+	private function theme_forces(): void {
+		$GLOBALS['__wp_filters']['wpsimplesaml_force'][20] = [ 'WPVIP\\SSO\\Security\\force_sso' ];
+		$GLOBALS['__wp_filters']['wpsimplesaml_force'][15] = [ '__return_true' ];
+	}
+
+	/** The site as plugins_loaded 2 sees it: VIP SSO's callback only, not forced. */
+	private function not_forced_yet(): void {
+		$GLOBALS['__wp_filters']['wpsimplesaml_force'] = [ 20 => [ 'WPVIP\\SSO\\Security\\force_sso' ] ];
+	}
+
+	/** The methods list Jetpack builds at dispatch for this authenticated user (false: blog token). */
+	private static function methods_for( $user, object $inner ): array {
+		return apply_filters(
+			'jetpack_xmlrpc_unauthenticated_methods',
+			[
+				'jetpack.testConnection' => [ $inner, 'json_api' ],
+				'jetpack.jsonAPI'        => [ $inner, 'json_api' ],
+				'jetpack.unlinkUser'     => [ $inner, 'json_api' ],
+			],
+			[],
+			$user
+		);
+	}
+
+	private static function wp_user( int $id ): object {
+		return (object) [ 'ID' => $id ];
+	}
+
+	private static function dispatch_rest() {
+		return apply_filters( 'rest_pre_dispatch', null, null, null );
+	}
+
+	public function test_xmlrpc_user_token_passed_early_is_refused_at_dispatch_when_a_theme_forces_later(): void {
+		$this->not_forced_yet();
+		$_GET['for'] = 'jetpack';
+
+		// plugins_loaded 2: not forced, the user token passes.
+		$this->assertSame( self::user_token( self::USER ), self::check( self::user_token( self::USER ) ) );
+		$this->assertSame( [], $this->refusals() );
+
+		// after_setup_theme, then the XML-RPC server is built with that user.
+		$this->theme_forces();
+		$inner   = self::inner();
+		$methods = self::methods_for( self::wp_user( self::USER ), $inner );
+
+		$this->assertSame( [ 'jetpack.testConnection', 'jetpack.jsonAPI', 'jetpack.unlinkUser' ], array_keys( $methods ), 'every method is answered, none is dropped' );
+		foreach ( $methods as $name => $callback ) {
+			$result = call_user_func( $callback, [] );
+			$this->assertInstanceOf( IXR_Error::class, $result, "$name is refused" );
+			$this->assertSame( 403, $result->code );
+		}
+		$this->assertSame( 0, $inner->calls, 'no Jetpack method ran as the user' );
+		$this->assertSame(
+			[ [ 'event' => 'jetpack_token_refused', 'user_id' => self::USER, 'transport' => 'xmlrpc' ] ],
+			$this->refusals(),
+			'the same audit line the early refusal writes'
+		);
+	}
+
+	public function test_the_dispatch_refusal_callbacks_are_array_callbacks_ixr_server_accepts(): void {
+		$this->theme_forces();
+		$methods = self::methods_for( self::wp_user( self::USER ), self::inner() );
+
+		foreach ( $methods as $callback ) {
+			$this->assertIsArray( $callback );
+			$this->assertNotInstanceOf( Closure::class, $callback[0] );
+			$this->assertTrue( is_callable( $callback ) );
+		}
+	}
+
+	public function test_xmlrpc_dispatch_leaves_a_blog_token_alone(): void {
+		$this->theme_forces();
+		$inner = self::inner();
+
+		$methods = self::methods_for( false, $inner );
+
+		$this->assertSame( [ $inner, 'json_api' ], $methods['jetpack.testConnection'] );
+		$this->assertSame( [ $inner, 'json_api' ], $methods['jetpack.unlinkUser'] );
+		$this->assertSame( [], $this->refusals() );
+	}
+
+	public function test_xmlrpc_dispatch_leaves_the_connection_owner_alone(): void {
+		$this->theme_forces();
+		$inner = self::inner();
+
+		$methods = self::methods_for( self::wp_user( self::OWNER ), $inner );
+
+		$this->assertSame( [ $inner, 'json_api' ], $methods['jetpack.testConnection'] );
+		$this->assertSame( [], $this->refusals() );
+	}
+
+	public function test_xmlrpc_dispatch_leaves_everything_alone_when_sso_is_not_forced(): void {
+		$this->not_forced_yet();
+		$inner = self::inner();
+
+		$methods = self::methods_for( self::wp_user( self::USER ), $inner );
+
+		$this->assertSame( [ $inner, 'json_api' ], $methods['jetpack.testConnection'] );
+		$this->assertSame( [], $this->refusals() );
+	}
+
+	public function test_xmlrpc_dispatch_honors_the_kill_switch_the_alt_auth_filter_and_the_per_user_filter(): void {
+		$this->theme_forces();
+		$inner = self::inner();
+
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+		$this->assertSame( [ $inner, 'json_api' ], self::methods_for( self::wp_user( self::USER ), $inner )['jetpack.testConnection'], 'kill switch' );
+		putenv( 'VIP_SAML_KILL_SWITCH' );
+
+		$GLOBALS['__wp_filters']['vip_sso_allow_jetpack_user_token'][10][] = static function ( $allow, $user_id ) {
+			return self::USER === $user_id;
+		};
+		$this->assertSame( [ $inner, 'json_api' ], self::methods_for( self::wp_user( self::USER ), $inner )['jetpack.testConnection'], 'named user kept' );
+		$this->assertInstanceOf( IXR_Error::class, call_user_func( self::methods_for( self::wp_user( 6 ), $inner )['jetpack.testConnection'], [] ), 'another user refused' );
+
+		$GLOBALS['__wp_filters']['vip_sso_allow_jetpack_user_token'] = [];
+		$GLOBALS['__wp_filters']['vip_sso_allow_alt_auth_when_forced'][10][] = '__return_true';
+		$this->assertSame( [ $inner, 'json_api' ], self::methods_for( self::wp_user( self::USER ), $inner )['jetpack.testConnection'], 'alt auth reopened' );
+	}
+
+	public function test_early_forcing_is_refused_early_and_the_dispatch_check_does_not_write_a_second_line(): void {
+		$this->force();
+		$_GET['for'] = 'jetpack';
+
+		$this->assertFalse( self::check( self::user_token( self::USER ) ), 'refused early, as today' );
+		$this->assertCount( 1, $this->refusals() );
+
+		// Jetpack authenticated nobody, so the dispatch list carries no user.
+		$inner = self::inner();
+		$this->assertSame( [ $inner, 'json_api' ], self::methods_for( false, $inner )['jetpack.testConnection'] );
+		// And even handed the user, the line is written once per user and transport.
+		self::methods_for( self::wp_user( self::USER ), $inner );
+		$this->assertCount( 1, $this->refusals() );
+	}
+
+	public function test_rest_user_token_passed_early_is_refused_at_dispatch_when_a_theme_forces_later(): void {
+		$this->not_forced_yet();
+
+		$this->assertSame( self::user_token( self::USER ), self::check( self::user_token( self::USER ) ) );
+		wp_set_current_user( self::USER );
+		$this->assertNull( self::dispatch_rest(), 'dispatches while not forced' );
+
+		$this->theme_forces();
+		$result = self::dispatch_rest();
+
+		$this->assertInstanceOf( WP_Error::class, $result );
+		$this->assertSame( 'vip_sso_forced', $result->code );
+		$this->assertSame( [ 'status' => 400 ], $result->data );
+		$this->assertSame(
+			[ [ 'event' => 'jetpack_token_refused', 'user_id' => self::USER, 'transport' => 'rest' ] ],
+			$this->refusals()
+		);
+	}
+
+	public function test_rest_dispatch_ignores_a_current_user_who_did_not_authenticate_with_a_jetpack_user_token(): void {
+		$this->theme_forces();
+		wp_set_current_user( self::USER ); // a cookie session, say: no user token verified in this request.
+
+		$this->assertNull( self::dispatch_rest() );
+		$this->assertSame( [], $this->refusals() );
+	}
+
+	public function test_rest_dispatch_leaves_a_blog_token_request_and_the_owner_alone(): void {
+		$this->not_forced_yet();
+		self::check( self::blog_token() );
+		self::check( self::user_token( self::OWNER ) );
+		$this->theme_forces();
+
+		$this->assertNull( self::dispatch_rest(), 'blog token: no current user' );
+		wp_set_current_user( self::OWNER );
+		$this->assertNull( self::dispatch_rest(), 'the connection owner' );
+		$this->assertSame( [], $this->refusals() );
+	}
+
+	public function test_rest_dispatch_leaves_a_user_token_alone_when_sso_is_not_forced(): void {
+		$this->not_forced_yet();
+		self::check( self::user_token( self::USER ) );
+		wp_set_current_user( self::USER );
+
+		$this->assertNull( self::dispatch_rest() );
+		$this->assertSame( [], $this->refusals() );
+	}
+
+	public function test_rest_dispatch_refuses_even_when_an_earlier_filter_already_served_a_response(): void {
+		$this->not_forced_yet();
+		self::check( self::user_token( self::USER ) );
+		wp_set_current_user( self::USER );
+		$this->theme_forces();
+
+		$GLOBALS['__wp_filters']['rest_pre_dispatch'][0][] = static function () {
+			return 'served by an earlier filter';
+		};
+
+		$this->assertInstanceOf( WP_Error::class, self::dispatch_rest() );
+	}
+
+	public function test_the_dispatch_audit_line_carries_no_token_or_signature(): void {
+		$this->not_forced_yet();
+		self::check( self::user_token( self::USER ) );
+		wp_set_current_user( self::USER );
+		$this->theme_forces();
+
+		self::dispatch_rest();
+
+		$this->assertStringNotContainsString( 'key-placeholder', (string) file_get_contents( $this->log_file ) );
+		$this->assertSame( [ 'event', 'user_id', 'transport' ], array_keys( $this->refusals()[0] ?? [] ) );
+	}
+
+	public function test_poc_02_sequence_is_refused_at_dispatch(): void {
+		// reports/redteam-0.8.0-poc/validate/poc-02: plugins_loaded 2 accepts as
+		// user 42 (theme not loaded), then the theme forces. Before 049 the
+		// request ran as user 42; now both dispatch points refuse it.
+		$this->not_forced_yet();
+		$this->assertIsArray( self::check( self::user_token( 42 ) ), 'plugins_loaded 2: accepted, as the PoC shows' );
+		$this->theme_forces();
+		wp_set_current_user( 42 );
+
+		$this->assertInstanceOf( WP_Error::class, self::dispatch_rest(), 'REST' );
+		$this->assertInstanceOf( IXR_Error::class, call_user_func( self::methods_for( self::wp_user( 42 ), self::inner() )['jetpack.testConnection'], [] ), 'XML-RPC' );
+	}
+
 	// --- registration timing ----------------------------------------------------
 
 	public function test_bootstrap_registers_both_filters_last_and_at_once(): void {
@@ -382,8 +606,13 @@ class JetpackTokenTest extends TestCase {
 			$GLOBALS['__wp_filters']['jetpack_signature_check_token'] ?? null
 		);
 		$this->assertSame(
-			[ PHP_INT_MAX => [ 'WPVIP\\SSO\\Jetpack\\guard_json_api' ] ],
-			$GLOBALS['__wp_filters']['jetpack_xmlrpc_unauthenticated_methods'] ?? null
+			[ PHP_INT_MAX => [ 'WPVIP\\SSO\\Jetpack\\guard_json_api', 'WPVIP\\SSO\\Jetpack\\refuse_methods_at_dispatch' ] ],
+			$GLOBALS['__wp_filters']['jetpack_xmlrpc_unauthenticated_methods'] ?? null,
+			'the dispatch re-check runs after the jsonAPI guard'
+		);
+		$this->assertSame(
+			[ 1 => [ 'WPVIP\\SSO\\Jetpack\\refuse_rest_at_dispatch' ] ],
+			$GLOBALS['__wp_filters']['rest_pre_dispatch'] ?? null
 		);
 		$this->assertArrayNotHasKey( 'plugins_loaded', $GLOBALS['__wp_filters'], 'registered directly, not deferred to a later hook' );
 	}

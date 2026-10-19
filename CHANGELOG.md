@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **Forced SSO is checked again at Jetpack XML-RPC and REST dispatch (PA-vip-sso-049, red-team 0.8.0 V-02, Low).** The 0.8.0 Jetpack user-token refusal is decided at Jetpack's first signature check (`plugins_loaded` 2, memoized), so forcing that only a theme adds later (a `wpsimplesaml_force` callback registered on `after_setup_theme` or `init`) was not seen, and XML-RPC with a linked WordPress.com user token kept working on that site. A user token that passed the first check is now checked again where the request is dispatched: for XML-RPC, when Jetpack builds its method list (`jetpack_xmlrpc_unauthenticated_methods`, with the authenticated user as third argument), every method of a refused user answers with the same 403 `IXR_Error` as `jetpack.jsonAPI`; for REST, on `rest_pre_dispatch`, which answers 400 `vip_sso_forced` for a current user whose Jetpack user token passed the first check. Both write the `jetpack_token_refused` line (`user_id`, `transport`), once per user and transport. Forcing from the settings screen, `VIP_SAML_FORCE` or the VIP Dashboard is still refused early; blog-token requests, the connection owner, and sites that are not forced are unchanged. Tests: `tests/JetpackTokenTest.php`.
+
+### Upgrading
+
+- A site that forces SSO only from a theme now refuses Jetpack user-token requests for users other than the connection owner at dispatch, where 0.8.0 let them through. A user who needs to keep them is named with `vip_sso_allow_jetpack_user_token`, which is also read at dispatch now, so a theme can add it too.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.
