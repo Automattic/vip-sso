@@ -41,7 +41,6 @@ use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
-use function WPVIP\SSO\Security\block_alt_auth_when_forced;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
@@ -2043,7 +2042,8 @@ function check_jetpack_connection() {
 	// Null when the connection has no owner user (blog token only).
 	$owner_vip = '' === $owner_login ? null : in_array( $owner_login, JETPACK_VIP_OWNER_LOGINS, true );
 
-	$refusing = jetpack_user_token_refusal_active();
+	// One definition of the gate, shared with the runtime refusal (PA-vip-sso-067).
+	$refusing = \WPVIP\SSO\Jetpack\refusal_active();
 	$open     = [];
 	$refused  = 0;
 
@@ -2117,19 +2117,6 @@ function jetpack_linked_users_message( $count, $refusing ) {
 		1 === $count ? 'this user' : 'each of these users',
 		$fix
 	);
-}
-
-/**
- * Whether VIP SSO refuses Jetpack user-token requests (PA-vip-sso-044): SSO
- * forced, the kill switch off, and vip_sso_allow_alt_auth_when_forced not
- * returning true. The same gate as the application password and XML-RPC
- * lockdown. Per user, vip_sso_allow_jetpack_user_token can still let a
- * token through.
- *
- * @return bool
- */
-function jetpack_user_token_refusal_active() {
-	return ! env_bool( 'VIP_SAML_KILL_SWITCH' ) && ! block_alt_auth_when_forced( true );
 }
 
 /**

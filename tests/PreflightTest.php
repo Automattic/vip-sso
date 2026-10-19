@@ -2872,7 +2872,7 @@ class PreflightTest extends TestCase {
 	}
 
 	public function test_jetpack_user_token_refusal_follows_the_alternative_sign_in_gate(): void {
-		$active = '\\WPVIP\\SSO\\Preflight\\jetpack_user_token_refusal_active';
+		$active = '\\WPVIP\\SSO\\Jetpack\\refusal_active';
 
 		$this->assertFalse( $active(), 'not forced' );
 
