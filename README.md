@@ -54,7 +54,7 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 - `wp vip-sso status`, `preflight`, `sync`, and `index-name-ids` diagnostics, plus `bind`, `unbind`, and `bindings` for account binding, secret-free; `wp vip-sso preflight` grades SSO readiness check by check and exits 1 on a failure, so a deploy pipeline can gate on it
 - `vip-sso/status` and `vip-sso/preflight` read-only abilities (WordPress 6.9+)
 - Hardened defaults: php-saml strict mode always on, debug always off, signed assertions required on every site, signed requests when SP certs exist
-- Every accepted assertion must name this site as its audience and carry a bearer recipient; php-saml checks them only when present. `VIP_SAML_ALLOW_MISSING_AUDIENCE` is an audited, env-only escape hatch ([docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md#audience-and-recipient))
+- Every accepted assertion must name this site as its audience and carry a bearer recipient equal to the ACS URL; php-saml checks them only when present, and its recipient test is a substring match. `VIP_SAML_ALLOW_MISSING_AUDIENCE` is an audited, env-only escape hatch ([docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md#audience-and-recipient))
 
 ## Deployment
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The bearer Recipient must equal this site's ACS URL exactly (PA-vip-sso-051, red-team 0.8.0 V-10).** php-saml accepts a bearer `SubjectConfirmationData` `Recipient` that merely contains the ACS URL (a substring test), so a Recipient with a prefix or suffix added passed. `Security\require_assertion_binding()` now also refuses, with 400, the uniform message and a `sign_in_response_refused` line with reason `recipient_mismatch`, any bearer Recipient that is not equal to the ACS URL of the php-saml instance that processed the response, which on a multisite is the site that consumes the forwarded response. `VIP_SAML_ALLOW_MISSING_AUDIENCE` still accepts a missing Recipient as in 0.8.0 but never a present, unequal one. The 0.8.0 header and docs wording that php-saml compares the Recipient with the ACS URL is corrected.
+
+### Upgrading
+
+- An identity provider that sends a Recipient with anything added to the ACS URL (for example a query string) is now refused; set the Recipient to the ACS URL from `wp vip-sso status`, character for character. Look for `recipient_mismatch` in the audit log.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.

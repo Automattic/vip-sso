@@ -24,8 +24,15 @@
  * - Every SubjectConfirmationData php-saml could accept as the bearer
  *   confirmation (a SubjectConfirmation with no Method or the bearer Method,
  *   its first SubjectConfirmationData, as php-saml selects them) carries a
- *   non-empty Recipient; one that does not is `missing_recipient`. php-saml
- *   then compares a present Recipient against this ACS URL, as before.
+ *   non-empty Recipient; one that does not is `missing_recipient`. A
+ *   Recipient that is not byte-for-byte equal to this site's ACS URL (the
+ *   assertionConsumerService url of the php-saml instance that processed the
+ *   response) is `recipient_mismatch` (PA-vip-sso-051, red-team 0.8.0 V-10).
+ *   php-saml's own comparison is a substring test (`strpos( $recipient,
+ *   $currentURL )`, Response.php), so a Recipient that merely contains the
+ *   address passes it; this check is the exact one. On a multisite network
+ *   the instance is the one on the site that consumes the forwarded
+ *   response, so the Recipient is compared with that site's ACS URL.
  * - No php-saml instance, no document, or no assertion in it: refused,
  *   `assertion_unreadable`. The check cannot be skipped by its own blind spot.
  *
@@ -42,7 +49,8 @@
  * THE ESCAPE HATCH. VIP_SAML_ALLOW_MISSING_AUDIENCE
  * (`WPVIP_SSO_ALLOW_MISSING_AUDIENCE` on VIP) tolerates a missing Audience or
  * Recipient, and writes a `sign_in_response_warning` audit line every time it
- * does. It never tolerates `wrong_audience` or `assertion_unreadable`. Read
+ * does. It never tolerates `wrong_audience`, `recipient_mismatch` or
+ * `assertion_unreadable`: a Recipient that is present must equal the ACS URL. Read
  * from a constant, VIP_SSO_CONFIG, or an environment variable only: env()
  * never asks the `vip_simple_saml_config_source` filter for it.
  */
@@ -68,9 +76,13 @@ const BEARER_METHOD = 'urn:oasis:names:tc:SAML:2.0:cm:bearer';
 function require_assertion_binding( $user, $email = '', $attributes = [], $name_id = '' ) {
 	$auth    = saml_auth();
 	$sp_data = $auth ? (array) $auth->getSettings()->getSPData() : [];
-	$missing = assertion_binding_findings( $auth ? (string) $auth->getLastResponseXML() : '', (string) ( $sp_data['entityId'] ?? '' ) );
+	$missing = assertion_binding_findings(
+		$auth ? (string) $auth->getLastResponseXML() : '',
+		(string) ( $sp_data['entityId'] ?? '' ),
+		(string) ( $sp_data['assertionConsumerService']['url'] ?? '' )
+	);
 
-	foreach ( [ 'assertion_unreadable', 'wrong_audience' ] as $always ) {
+	foreach ( [ 'assertion_unreadable', 'wrong_audience', 'recipient_mismatch' ] as $always ) {
 		if ( in_array( $always, $missing, true ) ) {
 			refuse_sign_in( $always );
 		}
@@ -92,11 +104,14 @@ function require_assertion_binding( $user, $email = '', $attributes = [], $name_
  * this SP. Pure: no WordPress calls, no audit line.
  *
  * @param string $xml       Response document as php-saml validated it (decrypted).
- * @param string $entity_id This SP's entityId.
+ * @param string      $entity_id This SP's entityId.
+ * @param string|null $acs_url   This site's ACS URL. A present Recipient must equal
+ *                               it exactly; null skips the comparison.
  * @return string[] Zero or more of `assertion_unreadable`, `wrong_audience`,
- *                  `missing_audience`, `missing_recipient`, in that order.
+ *                  `missing_audience`, `missing_recipient`, `recipient_mismatch`,
+ *                  in that order.
  */
-function assertion_binding_findings( $xml, $entity_id ) {
+function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 	$dom = new \DOMDocument();
 
 	if ( '' === $xml || ! @$dom->loadXML( $xml, LIBXML_NONET ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- unreadable input is refused below.
@@ -152,13 +167,22 @@ function assertion_binding_findings( $xml, $entity_id ) {
 			// The element php-saml reads: the first by local name.
 			$data = $confirmation->getElementsByTagName( 'SubjectConfirmationData' )->item( 0 );
 
-			if ( $data instanceof \DOMElement && empty( $data->getAttribute( 'Recipient' ) ) ) {
+			if ( ! $data instanceof \DOMElement ) {
+				continue;
+			}
+
+			$recipient = $data->getAttribute( 'Recipient' );
+
+			if ( empty( $recipient ) ) {
 				$findings[] = 'missing_recipient';
+			} elseif ( null !== $acs_url && $acs_url !== $recipient ) {
+				// php-saml only tests that the Recipient contains the address.
+				$findings[] = 'recipient_mismatch';
 			}
 		}
 	}
 
-	$order = [ 'assertion_unreadable', 'wrong_audience', 'missing_audience', 'missing_recipient' ];
+	$order = [ 'assertion_unreadable', 'wrong_audience', 'missing_audience', 'missing_recipient', 'recipient_mismatch' ];
 
 	return array_values( array_intersect( $order, $findings ) );
 }
