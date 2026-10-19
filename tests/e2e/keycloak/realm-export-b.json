@@ -1,0 +1,98 @@
+{
+  "realm": "vip-e2e-b",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "users": [
+    {
+      "username": "xidp-user-b",
+      "email": "xidp-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Xena",
+      "lastName": "Beta",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
+    },
+    {
+      "username": "xidp-b-only",
+      "email": "xidp-b-only@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Bo",
+      "lastName": "Beta",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "http://sub.localhost:8100/",
+      "protocol": "saml",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "redirectUris": [
+        "http://sub.localhost:8100/sso/*"
+      ],
+      "attributes": {
+        "saml.assertion.signature": "true",
+        "saml.server.signature": "true",
+        "saml.client.signature": "false",
+        "saml.authnstatement": "true",
+        "saml_name_id_format": "email",
+        "saml_force_name_id_format": "true",
+        "saml_assertion_consumer_url_post": "http://sub.localhost:8100/sso/verify/",
+        "saml_single_logout_service_url_soap": "http://sub.localhost/sso/sls"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "saml",
+          "protocolMapper": "saml-group-membership-mapper",
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "single": "true",
+            "full.path": "false"
+          }
+        },
+        {
+          "name": "email",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "email",
+            "user.attribute": "email",
+            "friendly.name": "email"
+          }
+        }
+      ],
+      "frontchannelLogout": false
+    }
+  ],
+  "groups": [
+    {
+      "name": "CMS-Editors"
+    },
+    {
+      "name": "CMS-Reviewers"
+    }
+  ]
+}

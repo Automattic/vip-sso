@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- e2e: a per-site multisite instance (`wordpress-persite`, port 8100) with a second Keycloak realm (`tests/e2e/keycloak/realm-export-b.json`, imported alongside the first) proves the cross-identity-provider refusal of PA-vip-sso-046 end to end. `tests/e2e/specs/cross-idp-refusal.spec.js`: an account bound through realm 1 on site A is refused a realm-2 sign-in for the same email on site B (400, the uniform message, `identity_refused` with `identity_mismatch` and `mismatch` `idp`, no address in the log), and realm 2's own SOAP back-channel logout reaches site B and ends none of the account's realm-1 sessions, with a realm-2-only user as the control. A separate case, `PA-vip-sso-055 cert mismatch`, expects `idp_cert_mismatch` for a different certificate under the same entityId and is skipped until PA-vip-sso-055 is merged. The multisite port shim now reads the port from `DOMAIN_CURRENT_SITE`; the instance's setup lives in `tests/e2e/persite-instance.sh` (PA-vip-sso-062).
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.
