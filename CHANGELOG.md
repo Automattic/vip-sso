@@ -34,6 +34,7 @@
 
 - `wp vip-sso bindings` prints the `idp` column through the same terminal-safe step `bind` uses (redacted, controls and bidirectional overrides removed) (PA-vip-sso-067).
 - A blank **SSO Base URL** no longer stores an empty value (PA-vip-sso-058). Saving it blank, as a Super Admin, on a single site, or with WP-CLI, now means "use the default": a saved value is deleted and a never-saved site stays unsaved, where the empty value broke the settings screen, `/sso/metadata` and `/sso/login`. A site administrator's blank is still refused in per-site mode. In network mode the network option behaves the same way.
+- A settings field the environment locks is no longer stored when **Settings** is saved (PA-vip-sso-074, A1 review packet Q10). A disabled control posts nothing, so saving with `VIP_SAML_ADD_USERS_TO_SITE`, `VIP_SAML_ALLOW_VIP_SUPPORT`, `VIP_SAML_HIDE_LOGIN_LINK`, `VIP_SAML_ROLE_ATTRIBUTE`, `VIP_SAML_DEFAULT_ROLE`, `VIP_SAML_ATTRIBUTE_MAP` or `VIP_SAML_IDP_SLO_URL` pinned wrote `false` or a blank into the stored settings, and removing the variable later switched the setting off (or blanked it) without anyone choosing that. A locked field now keeps exactly the value already stored, and stays unsaved if it never was, as the role map already did. Unlocked fields save as before. Tests: `tests/AdminLockedFieldsSaveTest.php`.
 
 ### Upgrading
 
@@ -44,6 +45,7 @@
 - **Preflight, php-saml debug:** a site whose `vip_simple_saml_settings` filter sets `debug` to `true` now fails `wp vip-sso preflight` (it warned before). Remove that setting, then run preflight again.
 - **Audit log:** search for `sign_in_response_refused` with reason `implicit_local_forward` instead of `sign_in_forward_refused`.
 - **Per-site mode only:** a site administrator who is not a Super Admin can no longer change the **SSO Base URL** field, which is read-only for them. Change it as a Super Admin on the site's **Settings** > **General** screen, or with `wp option update sso_sp_base <URL> --url=<site URL>`. A value a site administrator already stored is kept; only new changes are refused. Search the audit log for `idp_trust_change_refused` with `option` `sso_sp_base`. A site where 0.8.0 stored an empty `sso_sp_base` is treated as having none; repair it with `wp option delete sso_sp_base --url=<site URL>`.
+- **Settings saved while a variable pinned them:** a site that saved the settings screen while one of the variables above was set may hold a stale `false` or blank for that field (written by 0.9.0 and earlier). This release does not rewrite it. Before you remove the variable, open **Settings** and confirm the control shows what you want, then save.
 
 ### Tests
 

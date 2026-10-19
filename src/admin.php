@@ -820,6 +820,43 @@ function field_env_status() {
 }
 
 /**
+ * Whether the environment pins a settings field, so its control renders
+ * disabled and posts nothing.
+ *
+ * Mirrors the lock test each field renderer uses. A locked field is never
+ * stored from a save (see sanitize_settings()): a disabled control posts
+ * nothing, so storing the post would write a stale blank or false that
+ * resurfaces when the lock is removed.
+ *
+ * @param string $field Key in the vip_simple_saml_settings array.
+ * @return bool
+ */
+function is_field_locked( $field ) {
+	switch ( $field ) {
+		case 'role_attribute':
+			return null !== env( 'VIP_SAML_ROLE_ATTRIBUTE' );
+		case 'default_role':
+			return null !== env( 'VIP_SAML_DEFAULT_ROLE' );
+		case 'attr_email':
+		case 'attr_first_name':
+		case 'attr_last_name':
+			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
+		case 'hide_login_link':
+			return null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' );
+		case 'allow_vip_support':
+			return null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
+		case 'add_users_to_site':
+			return null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' );
+		case 'idp_slo_url':
+			return null !== env( 'VIP_SAML_IDP_SLO_URL' );
+		case 'role_map':
+			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) );
+	}
+
+	return false;
+}
+
+/**
  * Sanitize the posted settings array, converting the role-map row pairs into
  * a group => role map.
  *
@@ -843,6 +880,25 @@ function sanitize_settings( $input ) {
 		'role_map'          => [],
 	];
 
+	// A field the environment locks posts nothing (its control is disabled),
+	// so keep whatever is stored, and store nothing if nothing was stored.
+	// Removing the lock later then restores the earlier value or the default,
+	// not a blank or false written while locked.
+	$unset = new \stdClass();
+	foreach ( array_keys( $clean ) as $field ) {
+		if ( 'role_map' === $field || ! is_field_locked( $field ) ) {
+			continue;
+		}
+
+		$stored = \WPVIP\SSO\setting( $field, $unset );
+
+		if ( $unset === $stored ) {
+			unset( $clean[ $field ] );
+		} else {
+			$clean[ $field ] = $stored;
+		}
+	}
+
 	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? [] ) );
 	$map_roles = array_map( 'sanitize_text_field', (array) ( $input['role_map_roles'] ?? [] ) );
 
@@ -863,7 +919,7 @@ function sanitize_settings( $input ) {
 	// authoritative and stale DB copies would surprise everyone later. The
 	// locked table posts nothing (its controls are disabled), so there is
 	// nothing to report either.
-	if ( ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) ) ) {
+	if ( is_field_locked( 'role_map' ) ) {
 		$clean['role_map'] = (array) \WPVIP\SSO\setting( 'role_map', [] );
 
 		return $clean;
