@@ -1112,8 +1112,11 @@ function block_alt_auth_when_forced( $value ) {
  * fires. Code that calls wp_authenticate( $user, $pass ) itself (JWT and
  * headless authentication plugins) fires only the `authenticate` filter, so
  * a password sign-in got through without the IdP. This closes it at
- * priority 1, before core's password check at 20, so every attempt gets the
- * same error whatever the password and whether or not the account exists.
+ * priority 99, after core's password check at 20 (which returns a WP_User on
+ * a right password even when an earlier filter returned a WP_Error), and
+ * refuses a WP_User as well as an error. Every attempt gets the same error
+ * whatever the password and whether or not the account exists, so there is
+ * no account or password oracle.
  *
  * Same gate as application passwords and XML-RPC (block_alt_auth_when_forced()):
  * the kill switch and `vip_sso_allow_alt_auth_when_forced` lift it, and a
@@ -1121,9 +1124,10 @@ function block_alt_auth_when_forced( $value ) {
  * cookie authentication, not a password sign-in, and is left alone. The
  * VIP Support path (proxied request, setting on) is not refused here; it is
  * restricted to verified VIP Support accounts by Support\only_vip_support(),
- * which this adds when the `wp_authenticate` action did not.
+ * which this runs itself when the `wp_authenticate` action did not register
+ * it at 100. The audit line is written only for an attempt this refuses.
  *
- * @filter authenticate 1, 3 args
+ * @filter authenticate 99, 3 args
  *
  * @param \WP_User|\WP_Error|null $user     Result so far.
  * @param string|null             $username Submitted username or email.
@@ -1131,7 +1135,7 @@ function block_alt_auth_when_forced( $value ) {
  * @return \WP_User|\WP_Error|null
  */
 function refuse_password_when_forced( $user, $username = '', $password = '' ) {
-	if ( $user instanceof \WP_User || ! is_string( $password ) || '' === $password ) {
+	if ( ! is_string( $password ) || '' === $password ) {
 		return $user;
 	}
 
@@ -1142,14 +1146,19 @@ function refuse_password_when_forced( $user, $username = '', $password = '' ) {
 	if ( \WPVIP\SSO\Support\is_enabled() && \WPVIP\SSO\Support\is_proxied_request() ) {
 		$restrict = 'WPVIP\\SSO\\Support\\only_vip_support';
 
-		if ( false === has_filter( 'authenticate', $restrict ) ) {
-			add_filter( 'authenticate', $restrict, 100, 3 );
+		// The action already registered it at 100: it runs after this.
+		if ( false !== has_filter( 'authenticate', $restrict ) ) {
+			return $user;
 		}
 
-		return $user;
+		return \WPVIP\SSO\Support\only_vip_support( $user, $username, $password );
 	}
 
-	$account = is_string( $username ) && '' !== $username ? get_user_by( 'login', $username ) : false;
+	$account = $user instanceof \WP_User ? $user : false;
+
+	if ( ! $account ) {
+		$account = is_string( $username ) && '' !== $username ? get_user_by( 'login', $username ) : false;
+	}
 
 	if ( ! $account && is_string( $username ) && false !== strpos( $username, '@' ) ) {
 		$account = get_user_by( 'email', $username );

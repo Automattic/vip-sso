@@ -5,8 +5,8 @@
  * Code that calls core's wp_authenticate( $user, $pass ) fires only the
  * `authenticate` filter, never the `wp_authenticate` action forced SSO hooks.
  * The tests run the filter chain the way core does: this plugin's gate at
- * priority 1, a stand-in for core's password check at 20, and the VIP Support
- * restriction at 100 when the `wp_authenticate` action registered it.
+ * priority 99 (after core's), a stand-in for core's password check at 20, and the
+ * VIP Support restriction at 100 when the `wp_authenticate` action registered it.
  *
  * @package WPVIP\SSO\Tests
  */
@@ -65,8 +65,8 @@ namespace {
 		protected function setUp(): void {
 			$GLOBALS['__wp_filters']                           = [];
 			$GLOBALS['__wp_filters']['wpsimplesaml_force'][20][] = '__return_true';
-			$GLOBALS['__wp_filters']['authenticate'][1][]      = self::GATE;
 			$GLOBALS['__wp_filters']['authenticate'][20][]     = [ self::class, 'core_password_check' ];
+			$GLOBALS['__wp_filters']['authenticate'][99][]     = self::GATE;
 			$GLOBALS['__wp_users']                             = [];
 			$GLOBALS['__wp_user_meta']                         = [];
 		}
@@ -156,6 +156,20 @@ namespace {
 			$this->assertStringNotContainsString( 'editor@customer.example', $log );
 		}
 
+		public function test_a_right_and_a_wrong_password_get_the_identical_refusal(): void {
+			$this->account( 7, 'editor' );
+			$right = $this->authenticate( 'editor', 'right-password' );
+			$wrong = $this->authenticate( 'editor', 'wrong-password' );
+			$email = $this->authenticate( 'editor@customer.example', 'right-password' );
+
+			foreach ( [ $right, $wrong, $email ] as $result ) {
+				$this->assertInstanceOf( WP_Error::class, $result );
+				$this->assertSame( 'vip_sso_forced', $result->get_error_code() );
+			}
+			$this->assertSame( $right->get_error_message(), $wrong->get_error_message() );
+			$this->assertEquals( $right, $wrong );
+		}
+
 		public function test_the_refusal_is_the_same_for_a_wrong_password_and_an_unknown_account(): void {
 			$this->account( 7, 'editor' );
 			$known   = $this->authenticate( 'editor', 'wrong-password' );
@@ -206,14 +220,24 @@ namespace {
 		}
 
 		public function test_cookie_authentication_with_blank_credentials_is_left_alone(): void {
-			$this->assertNull( apply_filters( 'authenticate', null, '', '' ) );
+			$gate  = '\\' . self::GATE;
+			$error = new WP_Error( 'empty_username', 'core message' );
+
+			// Core's own result for blank fields comes through unchanged.
+			$this->assertNull( $gate( null, '', '' ) );
+			$this->assertSame( $error, $gate( $error, '', '' ) );
 		}
 
-		public function test_a_user_already_resolved_by_an_earlier_filter_is_passed_through(): void {
+		public function test_a_user_resolved_by_an_earlier_filter_is_refused_too(): void {
 			$user = $this->account( 7, 'editor' );
 			$gate = '\\' . self::GATE;
 
-			$this->assertSame( $user, $gate( $user, 'editor', 'right-password' ) );
+			// Core's check returns the user on a right password; the gate still refuses.
+			$result = $gate( $user, 'editor', 'right-password' );
+
+			$this->assertInstanceOf( WP_Error::class, $result );
+			$this->assertSame( 'vip_sso_forced', $result->get_error_code() );
+			$this->assertSame( $user, $gate( $user, 'editor', '' ) );
 		}
 
 		public function test_a_verified_support_account_on_a_proxied_request_still_signs_in(): void {
@@ -249,7 +273,8 @@ namespace {
 			$this->assertInstanceOf( WP_Error::class, $ordinary );
 			$this->assertSame( 'vip_sso_support_only', $ordinary->get_error_code() );
 			$this->assertSame( $support, $this->authenticate( 'support12', 'right-password' ) );
-			$this->assertCount( 1, array_keys( array_filter( $GLOBALS['__wp_filters']['authenticate'][100] ?? [], fn( $cb ) => self::SUPPORT === $cb ) ) );
+			// Run in place: no second copy is registered for the action to duplicate.
+			$this->assertCount( 0, array_filter( $GLOBALS['__wp_filters']['authenticate'][100] ?? [], fn( $cb ) => self::SUPPORT === $cb ) );
 		}
 
 		public function test_a_proxied_request_with_support_access_off_is_refused(): void {
@@ -275,11 +300,11 @@ namespace {
 			$this->assertSame( 'vip_sso_forced', $result->get_error_code() );
 		}
 
-		public function test_the_gate_is_registered_ahead_of_core_s_password_check(): void {
+		public function test_the_gate_is_registered_after_core_s_password_check(): void {
 			$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/namespace.php' );
 
 			$this->assertMatchesRegularExpression(
-				"/add_filter\\(\\s*'authenticate',\\s*__NAMESPACE__ \\. '\\\\\\\\Security\\\\\\\\refuse_password_when_forced',\\s*1,\\s*3\\s*\\)/",
+				"/add_filter\\(\\s*'authenticate',\\s*__NAMESPACE__ \\. '\\\\\\\\Security\\\\\\\\refuse_password_when_forced',\\s*99,\\s*3\\s*\\)/",
 				$source
 			);
 		}
