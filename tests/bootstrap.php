@@ -106,6 +106,13 @@ if ( ! function_exists( 'get_site_option' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_prime_network_option_caches' ) ) {
+	/** Core 6.6+: one query for several network options. Calls are recorded (PA-vip-sso-066). */
+	function wp_prime_network_option_caches( $network_id, array $options ) {
+		$GLOBALS['__wp_prime_network_calls'][] = [ $network_id, $options ];
+	}
+}
+
 if ( ! function_exists( 'is_multisite' ) ) {
 	function is_multisite() {
 		return $GLOBALS['__wp_is_multisite'];

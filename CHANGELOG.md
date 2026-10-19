@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`wp vip-sso preflight` reads fewer network options on a multisite (PA-vip-sso-066, verify 0.8.0 V-05).** The multisite main-site run measured 32 queries against a 32 ceiling. In network mode it now loads the eight network options it reads (the six WP Simple SAML settings, `vip_simple_saml_settings`, and the stored Dashboard role index) with one query instead of eight, through core's `wp_prime_network_option_caches()`. The report, the checks, and the options read are unchanged. The e2e main-site budget drops from 28 to 21 queries plus the identity binding allowance.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.

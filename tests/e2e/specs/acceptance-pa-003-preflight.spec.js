@@ -292,8 +292,17 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 * uncached sitemeta miss on the multisite main site. One read per
 	 * preflight run, never per sign-in, and constant as sites and users grow:
 	 * 27 + 1 = 28 (verify 0.6.2 r1 measured 28 + 4 binding = 32).
+	 *
+	 * PA-vip-sso-066 (0.9.1, verify 0.8.0 V-05 had no headroom at 32 of 32):
+	 * run() primes the 8 sitemeta options it reads (the 6 upstream
+	 * get_sso_settings() options, vip_simple_saml_settings and the stored
+	 * Dashboard role index) with one wp_prime_network_option_caches() query,
+	 * replacing 8 single-row reads: 8 - 1 = 7 fewer, 28 - 7 = 21. The 20
+	 * DESCRIBE queries (one per switch_blog event) are unchanged. Derived from
+	 * the code, not measured; verify measures it, and a lower measured value
+	 * should tighten this constant.
 	 */
-	const MULTISITE_MAIN_MEASURED = { queries: 28, switch: 20 };
+	const MULTISITE_MAIN_MEASURED = { queries: 21, switch: 20 };
 
 	test( 'Compatibility: multisite main site: network mode, superadmin mapping is a warn not a fail, budget per the restated NFR', () => {
 		const r = wpSplit( 'cli-multisite', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
