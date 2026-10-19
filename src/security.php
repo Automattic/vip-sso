@@ -403,6 +403,11 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
 function screen_sign_in_response() {
 	$GLOBALS['vip_sso_sign_in_verify'] = true;
 
+	// Before the empty and unconfigured exits below: upstream's
+	// cross_site_sso() (10) forwards without needing a usable SP, a
+	// response, or a signed-out user. See refuse_forward_in_per_site_mode().
+	refuse_forward_in_per_site_mode();
+
 	// Deliberately not wp_unslash()ed: WordPress adds slashes to $_POST
 	// (wp_magic_quotes()), and upstream hands php-saml that slashed value
 	// as is. Unslashing here would turn a backslash and a zero (a NUL
@@ -531,6 +536,43 @@ function screen_sign_in_response() {
 }
 
 /**
+ * Whether this is a multisite where each site is its own service provider
+ * (VIP_SAML_NETWORK_MODE=false). Reads the same filter as the settings
+ * screen (Admin\is_network_mode()), defaulting to network mode so that an
+ * unreadable answer never turns the refusal on.
+ *
+ * @return bool
+ */
+function is_per_site_mode() {
+	return is_multisite() && ! apply_filters( 'wpsimplesaml_network_activated', true );
+}
+
+/**
+ * In per-site mode, refuse a sign-in response that upstream's cross-site
+ * delegation is about to forward to another host or blog (PA-vip-sso-073,
+ * review A1-7).
+ *
+ * Each site is its own service provider in this mode, so a response is
+ * addressed to the site it was posted to and forwarding has no legitimate
+ * use. The hosts list that decides where a response may be forwarded
+ * (`sso_whitelisted_hosts`) is editable by a site administrator, who could
+ * otherwise send an unused response, possibly a Super Admin's, to any host.
+ * Runs on `/sso/verify/` (screen_sign_in_response(), priority 1) and
+ * `/sso/login/` (refuse_response_at_login(), priority 1), both ahead of
+ * upstream's cross_site_sso() at 10, in every environment and for signed-in
+ * users too, because upstream forwards for them.
+ *
+ * Uniform 400. Audit `sign_in_response_refused` with reason
+ * `forward_in_per_site_mode`. Network mode, single sites, and a
+ * `redirect_to` on this same site are left alone.
+ */
+function refuse_forward_in_per_site_mode() {
+	if ( is_per_site_mode() && \WPVIP\SSO\Delegation\is_forwarding() ) {
+		refuse_sign_in( 'forward_in_per_site_mode' );
+	}
+}
+
+/**
  * Upstream's cross-site delegation forwards the SAMLResponse, before it is
  * consumed, to any host ending in `.local`, whether or not anyone allowed
  * it (cross_site_sso_redirect(), after the allowed-hosts filter). The
@@ -610,6 +652,9 @@ function refuse_response_at_login() {
 	if ( ! isset( $_POST['SAMLResponse'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only; the value is never read.
 		return;
 	}
+
+	// A forward in per-site mode is named first: it is the broader refusal.
+	refuse_forward_in_per_site_mode();
 
 	$host = implicit_local_forward_host();
 
