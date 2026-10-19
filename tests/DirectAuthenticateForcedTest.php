@@ -151,7 +151,7 @@ namespace {
 			$this->assertInstanceOf( WP_Error::class, $result );
 			$this->assertSame( 'vip_sso_forced', $result->get_error_code() );
 			$this->assertSame( 1, substr_count( $log, 'vip-sso audit ' ) );
-			$this->assertStringContainsString( 'vip-sso audit {"event":"vip_support_login_refused","user_id":' . $user->ID . ',"user_login":""}', $log );
+			$this->assertStringContainsString( 'vip-sso audit {"event":"password_auth_refused","user_id":' . $user->ID . ',"reason":"sso_forced"}', $log );
 			$this->assertStringNotContainsString( 'right-password', $log );
 			$this->assertStringNotContainsString( 'editor@customer.example', $log );
 		}
@@ -171,7 +171,7 @@ namespace {
 				$this->authenticate( 'nobody', 'right-password' );
 			} );
 
-			$this->assertStringContainsString( '"event":"vip_support_login_refused","user_id":0,"user_login":""', $log );
+			$this->assertStringContainsString( '"event":"password_auth_refused","user_id":0,"reason":"sso_forced"', $log );
 		}
 
 		public function test_an_email_address_resolves_to_the_account_id_in_the_audit_line(): void {
@@ -180,7 +180,7 @@ namespace {
 				$this->authenticate( 'editor@customer.example', 'right-password' );
 			} );
 
-			$this->assertStringContainsString( '"user_id":9,"user_login":""', $log );
+			$this->assertStringContainsString( '"user_id":9,"reason":"sso_forced"', $log );
 		}
 
 		public function test_the_kill_switch_returns_the_user_as_today(): void {

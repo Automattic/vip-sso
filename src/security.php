@@ -1038,9 +1038,9 @@ function refuse_password_when_forced( $user, $username = '', $password = '' ) {
 		$account = get_user_by( 'email', $username );
 	}
 
-	log_event( 'vip_support_login_refused', [
-		'user_id'    => $account instanceof \WP_User ? (int) $account->ID : 0,
-		'user_login' => '',
+	log_event( 'password_auth_refused', [
+		'user_id' => $account instanceof \WP_User ? (int) $account->ID : 0,
+		'reason'  => 'sso_forced',
 	] );
 
 	return new \WP_Error(
