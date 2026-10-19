@@ -2891,6 +2891,38 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $check['detail']['refusing'] );
 	}
 
+	public function test_jetpack_connection_reports_the_opt_in_and_passes_when_it_refuses_every_linked_user(): void {
+		$this->connect_jetpack( [ 5, 6, 7 ] );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['refusing'], 'not forced, but opted in' );
+		$this->assertTrue( $check['detail']['opt_in'] );
+		$this->assertSame( 3, $check['detail']['refused_users'] );
+		$this->assertSame( 0, $check['detail']['linked_users'] );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
+	}
+
+	public function test_jetpack_connection_has_no_opt_in_key_when_the_setting_is_off(): void {
+		$this->connect_jetpack( [ 5 ] );
+
+		$this->assertArrayNotHasKey( 'opt_in', $this->check( run(), 'jetpack_connection' )['detail'] );
+	}
+
+	public function test_jetpack_user_token_refusal_follows_the_opt_in_and_the_kill_switch(): void {
+		$active = '\\WPVIP\\SSO\\Preflight\\jetpack_user_token_refusal_active';
+
+		$this->assertFalse( $active(), 'not forced, not opted in' );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+		$this->assertTrue( $active(), 'opted in' );
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+		$this->assertFalse( $active(), 'kill switch' );
+		putenv( 'VIP_SAML_KILL_SWITCH' );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
+	}
+
 	public function test_jetpack_connection_is_skipped_while_the_kill_switch_is_on(): void {
 		$this->connect_jetpack( [ 5 ], 'jane-admin' );
 		putenv( 'VIP_SAML_KILL_SWITCH=true' );

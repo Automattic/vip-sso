@@ -2098,6 +2098,11 @@ function check_jetpack_connection() {
 		'refused_users' => $refused,
 	];
 
+	// Only when on, so the detail of a site that has not opted in is unchanged.
+	if ( jetpack_user_token_refusal_opted_in() ) {
+		$detail['opt_in'] = true;
+	}
+
 	$warns = [];
 
 	if ( $open ) {
@@ -2157,7 +2162,22 @@ function jetpack_linked_users_message( $count, $refusing ) {
  * @return bool
  */
 function jetpack_user_token_refusal_active() {
-	return ! env_bool( 'VIP_SAML_KILL_SWITCH' ) && ! block_alt_auth_when_forced( true );
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+		return false;
+	}
+
+	// Forced, or the opt-in for sites that are not forced (PA-vip-sso-057).
+	return ! block_alt_auth_when_forced( true ) || jetpack_user_token_refusal_opted_in();
+}
+
+/**
+ * Whether VIP_SAML_REFUSE_JETPACK_USER_TOKENS is on (PA-vip-sso-057). Reads
+ * the setting only; no query.
+ *
+ * @return bool
+ */
+function jetpack_user_token_refusal_opted_in() {
+	return env_bool( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
 }
 
 /**

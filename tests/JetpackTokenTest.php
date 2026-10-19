@@ -51,6 +51,8 @@ class JetpackTokenTest extends TestCase {
 		unset( $GLOBALS['vip_sso_jetpack_token_refused'], $_GET['for'], $GLOBALS['__wp_options']['sso_enabled'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		putenv( 'VIP_SAML_FORCE' );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
+		putenv( 'WPVIP_SSO_REFUSE_JETPACK_USER_TOKENS' );
 		\Automattic\Jetpack\Connection\Manager::$vip_sso_test_owner_id = false;
 
 		ini_set( 'error_log', (string) $this->previous_log );
@@ -254,6 +256,102 @@ class JetpackTokenTest extends TestCase {
 		$this->assertSame( self::user_token( self::USER ), self::check( self::user_token( self::USER ) ), 'kept' );
 		$this->assertFalse( self::check( self::user_token( 6 ) ), 'another user is still refused' );
 		$this->assertSame( [ self::USER, 6 ], $seen, 'the filter is handed the user ID' );
+	}
+
+	// --- opt-in refusal on a site that is not forced (PA-vip-sso-057) -----------
+
+	/** Link mode: VIP SSO's own force callback is on the chain but nothing forces. */
+	private function not_forced(): void {
+		$GLOBALS['__wp_filters']['wpsimplesaml_force'][20] = [ 'WPVIP\\SSO\\Security\\force_sso' ];
+		$this->assertSame( self::user_token( self::USER ), self::check( self::user_token( self::USER ) ), 'guard: not forced, nothing refused' );
+	}
+
+	public function test_the_opt_in_refuses_a_user_token_when_sso_is_not_forced(): void {
+		$this->not_forced();
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+
+		$this->assertFalse( self::check( self::user_token( self::USER ) ), 'refused exactly as under forcing' );
+		$this->assertSame(
+			[ [ 'event' => 'jetpack_token_refused', 'user_id' => self::USER, 'transport' => 'rest' ] ],
+			$this->refusals()
+		);
+	}
+
+	public function test_the_opt_in_reads_the_vip_environment_variable_name(): void {
+		$this->not_forced();
+		putenv( 'WPVIP_SSO_REFUSE_JETPACK_USER_TOKENS=true' );
+
+		$this->assertFalse( self::check( self::user_token( self::USER ) ) );
+	}
+
+	public function test_the_opt_in_reads_vip_sso_config(): void {
+		$this->assertTrue( \WPVIP\SSO\config_key_map()['VIP_SAML_REFUSE_JETPACK_USER_TOKENS'] === 'refuse_jetpack_user_tokens' );
+	}
+
+	public function test_the_opt_in_exempts_the_owner_and_the_blog_token(): void {
+		$this->not_forced();
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+		$this->assertRefused( self::USER );
+
+		$this->assertSame( self::user_token( self::OWNER ), self::check( self::user_token( self::OWNER ) ) );
+		$this->assertSame( self::blog_token(), self::check( self::blog_token() ) );
+		$this->assertSame( [], $this->refusals() );
+	}
+
+	public function test_the_opt_in_off_or_absent_leaves_an_unforced_site_unchanged(): void {
+		$this->not_forced();
+
+		foreach ( [ 'false', '0', 'no', 'off', 'nonsense' ] as $value ) {
+			putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=' . $value );
+			$this->assertSame( self::user_token( self::USER ), self::check( self::user_token( self::USER ) ), "value {$value}" );
+		}
+		$this->assertSame( [], $this->refusals() );
+	}
+
+	public function test_the_opt_in_is_lifted_by_the_kill_switch(): void {
+		$this->not_forced();
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+		$this->assertRefused( self::USER );
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+
+		$this->assertSame( self::user_token( self::USER ), self::check( self::user_token( self::USER ) ) );
+	}
+
+	public function test_the_opt_in_keeps_the_per_user_filter(): void {
+		$this->not_forced();
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+		$GLOBALS['__wp_filters']['vip_sso_allow_jetpack_user_token'][10][] = static fn( $allow, $user_id ) => self::USER === $user_id;
+
+		$this->assertSame( self::user_token( self::USER ), self::check( self::user_token( self::USER ) ), 'kept' );
+		$this->assertFalse( self::check( self::user_token( 6 ) ), 'another user is refused' );
+	}
+
+	public function test_the_opt_in_guards_json_api_on_an_unforced_site(): void {
+		$this->not_forced();
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+		$inner = self::inner();
+
+		$result = call_user_func( self::json_api_callback( $inner ), self::json_api_args( [ 'internal', self::USER ] ) );
+
+		$this->assertInstanceOf( IXR_Error::class, $result );
+		$this->assertSame( 0, $inner->calls );
+	}
+
+	public function test_forcing_is_unchanged_with_the_opt_in_on_or_off(): void {
+		$this->force();
+		$this->assertRefused( self::USER );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+		$this->assertRefused( self::USER );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=false' );
+		$this->assertRefused( self::USER );
+	}
+
+	public function test_reopened_alternative_sign_in_does_not_lift_the_opt_in(): void {
+		$this->not_forced();
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+		$GLOBALS['__wp_filters']['vip_sso_allow_alt_auth_when_forced'][10][] = '__return_true';
+
+		$this->assertFalse( self::check( self::user_token( self::USER ) ), 'that filter is a forced-SSO opt-out only' );
 	}
 
 	// --- forced SSO as it reads at plugins_loaded 2 -----------------------------

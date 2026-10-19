@@ -12,7 +12,8 @@
  * to the IdP, so an offboarded user, or one dodging the IdP's MFA, keeps
  * reach through WordPress.com for as long as the link exists.
  *
- * While SSO is forced this refuses, for every user except the Jetpack
+ * While SSO is forced, or while the opt-in `VIP_SAML_REFUSE_JETPACK_USER_TOKENS`
+ * is on (PA-vip-sso-057), this refuses, for every user except the Jetpack
  * connection owner:
  *
  * - a user-token verification, on `jetpack_signature_check_token`, the one
@@ -48,6 +49,8 @@ namespace WPVIP\SSO\Jetpack;
 
 use WPVIP\SSO\Security;
 
+use function WPVIP\SSO\env_bool;
+
 /**
  * Register the refusals. Called from vip-sso.php as the file loads.
  */
@@ -59,13 +62,20 @@ function bootstrap() {
 }
 
 /**
- * Whether forced SSO refuses Jetpack user-token requests at all right now:
- * SSO forced, kill switch off, alternative sign-in not reopened.
+ * Whether Jetpack user-token requests are refused at all right now: SSO
+ * forced, kill switch off, alternative sign-in not reopened; or, on a site
+ * that is not forced, the opt-in VIP_SAML_REFUSE_JETPACK_USER_TOKENS is on
+ * (PA-vip-sso-057) and the kill switch is off. The per-user
+ * `vip_sso_allow_jetpack_user_token` filter applies either way.
  *
  * @return bool
  */
 function refusal_active() {
-	return ! Security\block_alt_auth_when_forced( true );
+	if ( ! Security\block_alt_auth_when_forced( true ) ) {
+		return true;
+	}
+
+	return ! env_bool( 'VIP_SAML_KILL_SWITCH' ) && env_bool( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
 }
 
 /**

@@ -60,6 +60,7 @@ function config_key_map() {
 		'VIP_SAML_ALLOW_SHA1'                => 'allow_sha1',
 		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
 		'VIP_SAML_REJECT_UNSOLICITED'        => 'reject_unsolicited',
+		'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' => 'refuse_jetpack_user_tokens',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
 		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
 		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
@@ -319,8 +320,8 @@ function no_cache_sso_endpoint() {
  * Below those, a `vip_simple_saml_config_source` filter may supply the value
  * (config_source_value()), except for the security downgrades it is never
  * asked for. For the settings in ONE_WAY_SOURCE_SETTINGS
- * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE and
- * VIP_SAML_REJECT_UNSOLICITED) a source can turn the setting on or keep it
+ * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE,
+ * VIP_SAML_REJECT_UNSOLICITED and VIP_SAML_REFUSE_JETPACK_USER_TOKENS) a source can turn the setting on or keep it
  * on, but never turn it off: a sourced value that would turn it off is
  * ignored, the caller's default applies (refuses_source_value()), and one
  * `config_value_refused` line is written per request
@@ -500,7 +501,8 @@ function config_source_value( $name ) {
 	 * Never asked for VIP_SAML_KILL_SWITCH, VIP_SAML_ALLOW_UNAUTHENTICATED_CBC,
 	 * VIP_SAML_IDENTITY_BINDING or VIP_SAML_ALLOW_MISSING_AUDIENCE. One way only for the names in
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
-	 * VIP_SAML_FORCE and VIP_SAML_REJECT_UNSOLICITED. A source can turn
+	 * VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED and
+	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS. A source can turn
 	 * them on or keep them on, but never turn them off: env() ignores a
 	 * value that would leave them off (refuses_source_value()) and writes
 	 * `config_value_refused`. Only a constant, VIP_SSO_CONFIG, or an
@@ -533,11 +535,15 @@ function config_source_value( $name ) {
  * - VIP_SAML_REJECT_UNSOLICITED (PA-vip-sso-034): off is the default, so a
  *   sourced off changes nothing today; refusing it keeps the rule uniform
  *   and visible (audit line, preflight).
+ * - VIP_SAML_REFUSE_JETPACK_USER_TOKENS (PA-vip-sso-057): opt-in refusal of
+ *   Jetpack user-token requests on a site that is not forced; a sourced off
+ *   would lift a protection the site chose.
  */
 const ONE_WAY_SOURCE_SETTINGS = [
 	'VIP_SAML_WANT_ASSERTIONS_SIGNED',
 	'VIP_SAML_FORCE',
 	'VIP_SAML_REJECT_UNSOLICITED',
+	'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
 ];
 
 /**

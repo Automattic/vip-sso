@@ -156,6 +156,12 @@ Parameters:
 
 While SSO is forced, the sign-in is refused without this filter, unless `vip_sso_allow_alt_auth_when_forced` returns `true`, which reopens it with application passwords and XML-RPC. This filter refuses it in that case too.
 
+## Refuse Jetpack user tokens without forcing SSO
+
+A site that uses link mode, with SSO not forced, can still refuse the Jetpack requests that WordPress.com signs for users' linked WordPress.com accounts. Set `VIP_SAML_REFUSE_JETPACK_USER_TOKENS` to `true` (environment variable `WPVIP_SSO_REFUSE_JETPACK_USER_TOKENS` on VIP, or `refuse_jetpack_user_tokens` in `VIP_SSO_CONFIG`). The refusal is the same as under forced SSO: every user except the Jetpack connection owner is refused, a `jetpack.jsonAPI` call that acts as one of them is refused, and each refusal is recorded in the [audit log](audit-log.md) as `jetpack_token_refused`. Requests signed for the site itself and for the connection owner are not affected. The default is off, which changes nothing. While SSO is forced the refusal is already on.
+
+The [kill switch](kill-switch.md) lifts it, and so does the `vip_sso_allow_jetpack_user_token` filter for the users it names. The `vip_sso_allow_alt_auth_when_forced` filter does not, because it applies only while SSO is forced. A `vip_simple_saml_config_source` filter can turn the setting on but never off, so a value from it other than `true`, `1`, `yes`, or `on` is ignored and recorded as `config_value_refused`. Like the filters, the setting is read before themes load. The `jetpack_connection` check of [`wp vip-sso preflight`](wp-cli.md#wp-vip-sso-preflight) reports `opt_in` while the setting is on.
+
 ## Disable forced SSO
 
 1. Open the settings screen.

@@ -29,6 +29,7 @@
 ### Upgrading
 
 - If a `vip_simple_saml_config_source` filter supplies `VIP_SAML_DASHBOARD_API_URL` or `VIP_SAML_DASHBOARD_TOKEN`, it is ignored from this release. Set them as a constant in `vip-config.php`, in `VIP_SSO_CONFIG`, or as an environment variable. Because the sync now uses `wp_safe_remote_post()`, a custom API URL that resolves to a private or loopback address is refused unless the site allows it with the core `http_request_host_is_external` filter; the default VIP Public API is unaffected.
+- **Opt-in refusal of Jetpack user-token requests on a site that is not forced (PA-vip-sso-057).** New setting `VIP_SAML_REFUSE_JETPACK_USER_TOKENS` (`WPVIP_SSO_REFUSE_JETPACK_USER_TOKENS` on VIP, `VIP_SSO_CONFIG['refuse_jetpack_user_tokens']`), default off, on only for `true`, `1`, `yes`, or `on`. While on, Jetpack requests signed for a user's linked WordPress.com account are refused exactly as under forced SSO (connection owner and site-token requests excepted), audited as `jetpack_token_refused`. The kill switch and `vip_sso_allow_jetpack_user_token` apply; `vip_sso_allow_alt_auth_when_forced` does not, since it is a forced-SSO opt-out. A config source can turn it on, never off (added to the one-way list). The `jetpack_connection` preflight check reports `opt_in` in `detail` while it is on; no new query. Forced SSO and sites that leave it off are unchanged.
 
 ## 0.8.0 - 2026-10-09
 
