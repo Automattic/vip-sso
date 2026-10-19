@@ -8,7 +8,7 @@ The **VIP SSO settings** control single sign-on (SSO) over Security Assertion Ma
 
 ## Limitations
 
-- A setting that is also set in code, in the `VIP_SSO_CONFIG` array, in a `VIP_SAML_*` constant, in a `WPVIP_SSO_*` environment variable, or by [VIP Dashboard sync](vip-dashboard-sync.md) is controlled from there, not from this screen. Fields in the **VIP SSO** section show **Locked: managed by** and the name of the constant, `VIP_SSO_CONFIG` key, or environment variable that sets them. Fields in the **SSO Configuration** section are not locked on screen, even when code overrides them. Check the **Environment overrides** row for every value that code controls.
+- A setting that is also set in code, in the `VIP_SSO_CONFIG` array, in a `VIP_SAML_*` constant, in a `WPVIP_SSO_*` environment variable, or by [VIP Dashboard sync](vip-dashboard-sync.md) is controlled from there, not from this screen. Fields in the **VIP SSO** section show **Locked: managed by** and the name of the constant, `VIP_SSO_CONFIG` key, or environment variable that sets them. Fields in the **SSO Configuration** section are not locked on screen, even when code overrides them. Check the **Environment overrides** row for every value that code controls. Saving the screen never stores a value for a locked field: the field keeps whatever was stored before (or stays unsaved), so removing the variable later brings back that earlier value or the default.
 - Settings are stored per environment. Each environment must be configured separately.
 
 ## Access
