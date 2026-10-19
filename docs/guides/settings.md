@@ -58,7 +58,7 @@ The base address of the service provider (SP). The site's SP entity ID is this a
 
 Leave this field empty unless the identity provider must address the site by a different domain. A change here must also be made in the identity provider's SAML application, or every sign-in fails. The `VIP_SAML_SP_ENTITY_ID` constant overrides the entity ID only.
 
-On a multisite in per-site mode, a site administrator can change this field in 0.8.0, unlike the other identity provider settings. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode).
+On a multisite in per-site mode, only a user with `manage_network_options` can change this field, like the other identity provider settings. For anyone else it is read-only and shows the address the site uses now (the home URL when nothing was saved). Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode).
 
 ### SSO IdP Metadata
 

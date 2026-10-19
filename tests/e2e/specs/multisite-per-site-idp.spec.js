@@ -36,10 +36,11 @@ const SUB_ADMIN_PASS = 'idp-trust-sub-admin-pass-047';
  * administrator's decision: a sub-site administrator's change is refused and
  * the controls render read-only; a network administrator's change stands.
  *
- * The SSO Base URL (`sso_sp_base`) is not gated in 0.8.0 (verify 0.8.0 r3
- * V-01): a sub-site administrator saves it like any other field, including
- * from the never-stored state, where upstream renders home_url( '/' ) and
- * the browser posts it back with every save.
+ * The SSO Base URL (`sso_sp_base`) is gated the same way (PA-vip-sso-058),
+ * against its effective value: from the never-stored state upstream renders
+ * home_url( '/' ) and the browser posts it back with every save, which is no
+ * change and writes nothing (verify 0.8.0 r3 V-01). The never-stored cases
+ * come first.
  *
  * The subsite is switched to per-site mode for this spec only, through the
  * e2e env-override fixture (an option on that site the fixture puts into the
@@ -135,7 +136,8 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		const events = await eventsDuring( () => submit( page ) );
 
 		await expect( page.locator( ERROR_NOTICE ), 'an unchanged SSO Base URL is not refused' ).toHaveCount( 0 );
-		expect( storedBase(), 'the posted default is stored, never an empty value' ).toBe( DEFAULT_BASE );
+		const stored = snapshot( BASE_OPTION );
+		expect( [ null, JSON.stringify( DEFAULT_BASE ) ], 'absent or the default, never an empty value' ).toContain( stored );
 		expect( wp( CLI, `${ SITE } option get blogname` ).trim() ).toBe( 'e2e subsite (V-01)' );
 		expect( events.filter( ( e ) => String( e.event ).startsWith( 'idp_trust_' ) ), 'no trust audit line' ).toEqual( [] );
 
@@ -147,6 +149,32 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		expect( metadata.status(), '/sso/metadata answers' ).toBe( 200 );
 		const login = await request.get( `${ SUB }/sso/login/`, { maxRedirects: 0 } );
 		expect( login.status(), '/sso/login does not fail' ).toBeLessThan( 500 );
+	} );
+
+	test( 'a sub-site administrator\'s different SSO Base URL on a never-stored site is refused, nothing is stored, endpoints stay up', async ( { page, request } ) => {
+		wpResult( CLI, `${ SITE } option delete ${ BASE_OPTION }` );
+		expect( snapshot( BASE_OPTION ), 'sso_sp_base starts absent' ).toBeNull();
+
+		await loginLocally( page, SUB, SUB_ADMIN, SUB_ADMIN_PASS );
+		await page.goto( SCREEN );
+		await page.locator( '#sso_sp_base' ).evaluate( ( el, value ) => {
+			el.removeAttribute( 'readonly' );
+			/** @type {HTMLInputElement} */ ( el ).value = value;
+		}, CHANGED_BASE );
+
+		const events = await eventsDuring( () => submit( page ) );
+
+		await expect( page.locator( ERROR_NOTICE ) ).toContainText( MESSAGE );
+		expect( snapshot( BASE_OPTION ), 'still absent, never an empty value' ).toBeNull();
+		const refused = events.filter( ( e ) => 'idp_trust_change_refused' === e.event );
+		expect( refused.map( ( e ) => [ e.option, e.fields ] ) ).toEqual( [ [ BASE_OPTION, BASE_OPTION ] ] );
+		expect( JSON.stringify( events ), 'no values in the audit trail' ).not.toContain( 'sso-base' );
+
+		await page.goto( SCREEN );
+		await expect( page.locator( '#submit' ), 'Settings > General renders to the end' ).toBeVisible();
+		await expect( page.locator( '#sso_sp_base' ) ).toHaveValue( DEFAULT_BASE );
+		expect( ( await request.get( `${ SUB }/sso/metadata/` ) ).status(), '/sso/metadata answers' ).toBe( 200 );
+		expect( ( await request.get( `${ SUB }/sso/login/`, { maxRedirects: 0 } ) ).status(), '/sso/login does not fail' ).toBeLessThan( 500 );
 	} );
 
 	test( 'a sub-site administrator sees the metadata read-only, with the note tied to it', async ( { page } ) => {
@@ -162,15 +190,17 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		await expect( box ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
 
 		const base = page.locator( '#sso_sp_base' );
-		await expect( base, 'the SSO Base URL stays editable in 0.8.0' ).not.toHaveAttribute( 'readonly', /.*/ );
-		expect( ( await base.getAttribute( 'aria-describedby' ) ) || '', 'no trust note on the SSO Base URL' ).not.toContain( 'vip-sso-idp-trust-note-' );
+		await expect( base, 'the SSO Base URL is read-only too (PA-vip-sso-058)' ).toHaveAttribute( 'readonly', '' );
+		await expect( base, 'it shows the effective value' ).toHaveValue( /^http.+\/$/ );
+		await expect( base ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
+		expect( ( await base.getAttribute( 'aria-describedby' ) ) || '', 'the note is tied to the field' ).toContain( 'vip-sso-idp-trust-note-' );
 
 		const attr = page.locator( ATTR_EMAIL );
 		await expect( attr, 'the email attribute decides which account a sign-in matches' ).toHaveAttribute( 'readonly', '' );
 		await expect( attr ).toHaveAccessibleDescription( new RegExp( MATCH_MESSAGE.replace( /\./g, '\\.' ) ) );
 	} );
 
-	test( 'a sub-site administrator\'s change is refused and audited; the rest of the save, SSO Base URL included, stands', async ( { page } ) => {
+	test( 'a sub-site administrator\'s change is refused and audited; the rest of the save stands', async ( { page } ) => {
 		await loginLocally( page, SUB, SUB_ADMIN, SUB_ADMIN_PASS );
 		await page.goto( SCREEN );
 
@@ -195,14 +225,15 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		// One settings error per request: the first option refused names itself.
 		await expect( page.locator( ERROR_NOTICE ) ).toContainText( /Only a network administrator can change the identity provider( or account-matching settings)? for this site\./ );
 		expect( storedMetadata(), 'the stored metadata is unchanged' ).toBe( ORIGINAL );
-		expect( storedBase(), 'the SSO Base URL saves normally' ).toBe( CHANGED_BASE );
+		expect( snapshot( BASE_OPTION ), 'the SSO Base URL is not changed' ).not.toBe( JSON.stringify( CHANGED_BASE ) );
 		expect( wp( CLI, `${ SITE } option get blogname` ).trim(), 'a non-trust field in the same save is stored' ).toBe( 'e2e subsite (047)' );
 		await page.goto( SCREEN );
 		await expect( page.locator( ATTR_EMAIL ), 'the stored email attribute is unchanged' ).toHaveValue( attrBefore );
 
 		const refused = events.filter( ( e ) => 'idp_trust_change_refused' === e.event );
 		const byOption = ( a, b ) => a.option.localeCompare( b.option );
-		expect( [ ...refused ].sort( byOption ), 'one line per option, none for the SSO Base URL' ).toEqual( [
+		expect( [ ...refused ].sort( byOption ), 'one line per option' ).toEqual( [
+			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: BASE_OPTION, fields: BASE_OPTION },
 			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: OPTION, fields: OPTION },
 			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: SETTINGS_OPTION, fields: 'attr_email' },
 		].sort( byOption ) );
@@ -224,13 +255,15 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		expect( events.filter( ( e ) => String( e.event ).startsWith( 'idp_trust_' ) ) ).toEqual( [] );
 	} );
 
-	test( 'a network administrator\'s change is stored and audited', async ( { page } ) => {
+	test( 'a network administrator\'s change is stored and audited', async ( { page, request } ) => {
 		await loginLocally( page, SUB );
 		await page.goto( SCREEN );
 
 		const box = page.locator( '#sso_idp_metadata' );
 		await expect( box ).not.toHaveAttribute( 'readonly', /.*/ );
+		await expect( page.locator( '#sso_sp_base' ), 'the SSO Base URL is editable for a network admin' ).not.toHaveAttribute( 'readonly', /.*/ );
 		await box.fill( PLANTED );
+		await page.locator( '#sso_sp_base' ).fill( CHANGED_BASE );
 
 		const events = await eventsDuring( async () => {
 			await page.locator( '#submit' ).click();
@@ -240,6 +273,9 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		await expect( page.locator( ERROR_NOTICE ) ).toHaveCount( 0 );
 		await expect( page.locator( '[id^="vip-sso-idp-trust-note-"]' ), 'no read-only notes for a network admin' ).toHaveCount( 0 );
 		expect( storedMetadata() ).toBe( PLANTED );
-		expect( events.filter( ( e ) => 'idp_trust_changed' === e.event ).map( ( e ) => [ e.site_id, e.option ] ) ).toEqual( [ [ siteId, OPTION ] ] );
+		expect( storedBase(), 'the network admin\'s SSO Base URL is stored' ).toBe( CHANGED_BASE );
+		expect( events.filter( ( e ) => 'idp_trust_changed' === e.event ).map( ( e ) => [ e.site_id, e.option ] ).sort( ( a, b ) => a[ 1 ].localeCompare( b[ 1 ] ) ) )
+			.toEqual( [ [ siteId, BASE_OPTION ], [ siteId, OPTION ] ] );
+		expect( ( await request.get( `${ SUB }/sso/metadata/` ) ).status(), 'endpoints follow the new base' ).toBe( 200 );
 	} );
 } );

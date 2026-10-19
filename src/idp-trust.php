@@ -52,13 +52,20 @@
  * For a refused user the trust controls render read-only, with a note that
  * names who can change them, tied to each control with aria-describedby.
  *
- * Not guarded in 0.8.0: upstream's SSO Base URL (`sso_sp_base`), which sets
- * the SP entity ID and ACS URL. Upstream renders it with a default
- * (home_url('/')) when the option was never stored, and the browser posts
- * that default back with every save of Settings > General, so a gate on it
- * read an unchanged save as a change and stored '' (verify 0.8.0 r3 V-01).
- * It stays editable by site administrators until a follow-up guards it
- * against upstream's default; see docs/SECURITY-REVIEW.md.
+ * The SSO Base URL (`sso_sp_base`, PA-vip-sso-058) is guarded the same way,
+ * against its effective value. Upstream renders the field with home_url('/')
+ * when the option was never stored, and the browser posts that default back
+ * with every save of Settings > General. A gate that compared the post with
+ * the absent option read that as a change, refused it and stored '' (verify
+ * 0.8.0 r3 V-01), which broke the settings screen, /sso/metadata and
+ * /sso/login. So the effective old value is the stored value, else (absent
+ * or '') home_url('/'); both sides are compared after trim, esc_url_raw and
+ * untrailingslashit; a refused or unchanged save never writes: on
+ * `pre_update_option_*` it returns the stored value as it was (false when
+ * there is none, so update_option() returns before any write), and on
+ * `sanitize_option_*`, which add_option() also reads, it returns the
+ * effective value, never ''. A sub-site administrator may not reset the
+ * field to the default either unless it already is the effective value.
  */
 
 namespace WPVIP\SSO\IdpTrust;
@@ -70,6 +77,9 @@ use function WPVIP\SSO\config_key_map;
 
 /** Upstream's pasted IdP metadata option. */
 const METADATA_OPTION = 'sso_idp_metadata';
+
+/** Upstream's SSO Base URL option: the SP entity ID and ACS URL the site accepts assertions for. */
+const SP_BASE_OPTION = 'sso_sp_base';
 
 /** Ahead of register_setting() sanitizers and Admin\check_idp_metadata() (both 10). */
 const PRIORITY = 1;
@@ -95,15 +105,15 @@ function bootstrap() {
 
 /**
  * Upstream's single-value options that are part of the trust relationship:
- * the pasted IdP metadata, refused or passed as a whole. The SSO Base URL
- * (`sso_sp_base`) is deliberately not here in 0.8.0 (see the file header).
- * tests/IdpTrustTest.php pins this list against the settings upstream
- * registers.
+ * the pasted IdP metadata, refused or passed as a whole, and the SSO Base
+ * URL, which sets the SP entity ID (the audience) and the ACS URL, compared
+ * with its effective value (see the file header). tests/IdpTrustTest.php
+ * pins this list against the settings upstream registers.
  *
  * @return string[]
  */
 function trust_options() {
-	return [ METADATA_OPTION ];
+	return [ METADATA_OPTION, SP_BASE_OPTION ];
 }
 
 /**
@@ -208,7 +218,7 @@ function normalize_metadata( $value ) {
  * @return mixed
  */
 function sanitize_upstream( $value, $option ) {
-	return gate_upstream( $option, $value, get_option( $option ) );
+	return gate_upstream( $option, $value, get_option( $option ), true );
 }
 
 /**
@@ -221,7 +231,7 @@ function sanitize_upstream( $value, $option ) {
  * @return mixed
  */
 function pre_update_upstream( $value, $old_value, $option ) {
-	return gate_upstream( $option, $value, $old_value );
+	return gate_upstream( $option, $value, $old_value, false );
 }
 
 /**
@@ -230,11 +240,16 @@ function pre_update_upstream( $value, $old_value, $option ) {
  * @param string $option    Option name, one of trust_options().
  * @param mixed  $value     Value being saved.
  * @param mixed  $old_value Stored value (false when there is none).
+ * @param bool   $sanitize  True on `sanitize_option_*` (add_option() also reads it), false on `pre_update_option_*`.
  * @return mixed The value to store.
  */
-function gate_upstream( $option, $value, $old_value ) {
+function gate_upstream( $option, $value, $old_value, $sanitize = false ) {
 	if ( ! gated() || ! in_array( $option, trust_options(), true ) ) {
 		return $value;
+	}
+
+	if ( SP_BASE_OPTION === $option ) {
+		return gate_sp_base( $value, $old_value, $sanitize );
 	}
 
 	$same = normalize_metadata( $value ) === normalize_metadata( $old_value );
@@ -255,6 +270,66 @@ function gate_upstream( $option, $value, $old_value ) {
 	refuse( $option, [ $option ] );
 
 	return keep( $old_value );
+}
+
+/**
+ * A URL compared as the SSO Base URL means it: white space and trailing
+ * slashes do not count, and absent is empty.
+ *
+ * @param mixed $value Option value.
+ * @return string
+ */
+function normalize_url( $value ) {
+	$value = normalize_metadata( $value );
+
+	return '' === $value ? '' : untrailingslashit( (string) esc_url_raw( $value ) );
+}
+
+/**
+ * The SSO Base URL the site uses now: the stored value, else upstream's
+ * per-site default, home_url('/'). A stored '' counts as absent, because the
+ * field still renders the default for it and a browser posts that back.
+ *
+ * @param mixed $stored Stored value, false when there is none.
+ * @return string
+ */
+function effective_sp_base( $stored ) {
+	return '' !== normalize_url( $stored ) ? (string) $stored : home_url( '/' );
+}
+
+/**
+ * Keep or pass a new SSO Base URL, compared with its effective value.
+ *
+ * A sub-site administrator's save that is not a change (the posted default of
+ * a never-saved site, a stored value with other white space or a trailing
+ * slash, a field that was not submitted) is kept silently. A different value,
+ * including blank, is refused and audited. Neither ever writes '': a refusal
+ * hands back the stored value as it was on `pre_update_option_*` (false when
+ * there is none, so update_option() writes nothing), and the effective value
+ * on `sanitize_option_*`, which add_option() reads.
+ *
+ * @param mixed $value     Value being saved.
+ * @param mixed $old_value Stored value (false when there is none).
+ * @param bool  $sanitize  True on `sanitize_option_*`.
+ * @return mixed The value to store.
+ */
+function gate_sp_base( $value, $old_value, $sanitize ) {
+	$effective = effective_sp_base( $old_value );
+	$same      = normalize_url( $value ) === normalize_url( $effective );
+
+	if ( may_change_trust() ) {
+		if ( null !== $value && ! $same ) {
+			record( 'idp_trust_changed', SP_BASE_OPTION, [ SP_BASE_OPTION ] );
+		}
+
+		return $value;
+	}
+
+	if ( ! $same && null !== $value ) {
+		refuse( SP_BASE_OPTION, [ SP_BASE_OPTION ] );
+	}
+
+	return $sanitize ? $effective : $old_value;
 }
 
 /**

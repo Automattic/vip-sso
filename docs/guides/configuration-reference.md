@@ -48,7 +48,7 @@ For developers: source 5 is the `vip_simple_saml_config_source` filter, which an
 
 `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` work only as a set. When all three have a value, they replace the identity provider details from pasted metadata, and the site works with no metadata pasted at all. When any of the three is missing, all three and `VIP_SAML_IDP_CERT_NEW` are ignored.
 
-On a multisite in per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`), only a user with `manage_network_options` can change these values and the **SSO IdP Metadata** field on the settings screen. In 0.8.0 the **SSO Base URL** field stays editable by site administrators. Constants, `VIP_SSO_CONFIG`, environment variables, and WP-CLI are not restricted. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode).
+On a multisite in per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`), only a user with `manage_network_options` can change these values and the **SSO IdP Metadata** field on the settings screen. The **SSO Base URL** field is limited the same way. Constants, `VIP_SSO_CONFIG`, environment variables, and WP-CLI are not restricted. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode).
 
 ## Service provider
 
