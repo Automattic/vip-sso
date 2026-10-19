@@ -34,6 +34,7 @@ The **SSO Base URL** field is guarded the same way (since 0.9.1). It sets the SP
 - A Super Admin changes them on the same **Settings** > **General** screen of that site. Each change writes an `idp_trust_changed` audit line.
 - WP-CLI is not restricted. For example, `wp option update sso_idp_metadata --url=<site URL> < metadata.xml` sets a network site's pasted metadata.
 - Identity provider values set in code (`VIP_SSO_CONFIG`, `VIP_SAML_IDP_*` constants, or environment variables) take precedence over the settings screen, as on any site.
+- Site administrators can still change **SSO Status** and **SSO Role Management** for their own site, including turning forced SSO off there. To force SSO on every network site whatever a site administrator chooses, set `VIP_SAML_FORCE` as a constant or the `WPVIP_SSO_FORCE` environment variable, which applies to every site in the environment. The settings screen then disables **SSO Status** on every site.
 
 In network mode, and on a site that is not part of a multisite network, nothing changes: the settings are already limited to the top administrator.
 

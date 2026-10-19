@@ -9,7 +9,7 @@
 
 ## Limitations
 
-- Forced SSO applies to the WordPress login screen, application passwords, XML-RPC, and Jetpack requests signed for a user's linked WordPress.com account. It does not end sessions that are already signed in.
+- Forced SSO applies to the WordPress login screen, password sign-in through WordPress's `wp_authenticate()` function, application passwords, XML-RPC, and Jetpack requests signed for a user's linked WordPress.com account. It does not end sessions that are already signed in.
 - Forced SSO does not apply to requests that WordPress.com signs with the site's Jetpack connection. VIP connects Jetpack on every site through a VIP-owned administrator account, and WordPress.com uses that connection to act on the site. Treat it as part of the VIP platform, like VIP Support access. Read more in [Jetpack connection requests](#jetpack-connection-requests).
 - The refusal of Jetpack requests signed for a user's linked WordPress.com account starts when VIP SSO loads. If code that runs earlier, such as another mu-plugin or, when VIP SSO is loaded by the Integrations Center, a plugin that runs code as it is included, looks up the current user on a Jetpack request (`?_for=jetpack`), Jetpack has already accepted the user's token for that request and VIP SSO does not refuse it. Read more in [Jetpack connection requests](#jetpack-connection-requests).
 - Accounts that do not exist in the identity provider cannot sign in while SSO is forced, including local administrator accounts. The only exception is [VIP Support access](#vip-support-access).
@@ -63,7 +63,7 @@ WordPress VIP Support engineers sign in to a site with temporary VIP Support acc
 - The account is an active VIP Support account with a verified Automattic email address. Any other account is refused, and the error `This site requires single sign-on. Password sign-in is only available to VIP Support.` is shown. The error is the same whether the password is right or wrong and whether or not the account exists, so it does not show which passwords are valid. A VIP Support account with a wrong password gets WordPress's own incorrect password error.
 - Application passwords and XML-RPC stay closed for VIP Support accounts too.
 
-Every VIP Support sign-in is recorded in the [audit log](audit-log.md) as `vip_support_login`, and every refused password sign-in as `vip_support_login_refused`. The refused line names the account when one matched, and carries `user_id` `0` and an empty `user_login` when none did. What was typed is never logged.
+Every VIP Support sign-in is recorded in the [audit log](audit-log.md) as `vip_support_login`, and every password sign-in refused on that path (a request through the Automattic network) as `vip_support_login_refused`. A password sign-in refused anywhere else is `password_auth_refused`. The refused line names the account when one matched, and carries `user_id` `0` and an empty `user_login` when none did. What was typed is never logged.
 
 To require the identity provider for every sign-in, including VIP Support:
 
