@@ -519,7 +519,7 @@ class IdentityBindingTest extends TestCase {
 	}
 
 	public function test_an_account_with_no_binding_is_none(): void {
-		$this->assertSame( [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '' ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
 	}
 
 	public function test_a_binding_from_before_provenance_reads_as_legacy(): void {
@@ -527,7 +527,7 @@ class IdentityBindingTest extends TestCase {
 		update_user_meta( 5, self::KEY, $hash );
 		update_user_meta( 5, '_vip_saml_nid_' . $hash, '1' );
 
-		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => 'legacy', 'at' => 0, 'idp' => '' ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => 'legacy', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
 	}
 
 	public function test_a_binding_with_no_index_row_reads_as_legacy(): void {
@@ -543,7 +543,7 @@ class IdentityBindingTest extends TestCase {
 		update_user_meta( 5, self::KEY, $hash );
 		update_user_meta( 5, '_vip_saml_nid_' . $hash, $source . ':1790000000' );
 
-		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => $source, 'at' => 1790000000, 'idp' => '' ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => $source, 'at' => 1790000000, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
 	}
 
 	public static function provide_sources(): array {
@@ -574,7 +574,7 @@ class IdentityBindingTest extends TestCase {
 		add_user_meta( 5, self::KEY, $this->hash( 'a' ) );
 		add_user_meta( 5, self::KEY, $this->hash( 'b' ) );
 
-		$this->assertSame( [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '' ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
 	}
 
 	// --- writing a binding ------------------------------------------------------
@@ -1708,10 +1708,11 @@ class IdentityBindingTest extends TestCase {
 		return [ $user, $error, $log ];
 	}
 
-	public function test_the_priorities_of_the_creation_hooks_are_10_and_11(): void {
+	public function test_the_priorities_of_the_creation_hooks_are_1_10_and_11(): void {
 		$registered = self::registered( 'wpsimplesaml_user_created' );
 
-		$this->assertSame( [ 10, 11 ], array_keys( $registered ) );
+		$this->assertSame( [ 1, 10, 11 ], array_keys( $registered ) );
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\close_account_creation_window' ], $registered[1], 'PA-067 closes the account-creation window first' );
 		$this->assertSame( [ 'WPVIP\\SSO\\Users\\on_user_created', 'WPVIP\\SSO\\Security\\audit_user_created' ], $registered[10] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\bind_created_account' ], $registered[11], 'after role mapping' );
 	}

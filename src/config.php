@@ -792,6 +792,81 @@ function parse_want_assertions_signed( $value ) {
 }
 
 /**
+ * The strict VIP_SAML_FORCE parse behind Security\force_sso() and the
+ * force_sso preflight check, with no audit side effect.
+ *
+ * Only a recognized value decides: true/1/yes/on (case-insensitive,
+ * surrounding spaces ignored) or boolean true forces; false/0/no/off or
+ * boolean false does not. An empty value or one that is not recognized (a
+ * typo such as `enabled` or `ture`) decides nothing, so forcing chosen
+ * elsewhere (the settings screen) stays in force.
+ *
+ * @param mixed $value Raw value from env().
+ * @return bool|null True or false when the value is understood; null when it
+ *                   is empty or not understood.
+ */
+function parse_force( $value ) {
+	if ( is_bool( $value ) ) {
+		return $value;
+	}
+
+	$normalized = is_scalar( $value ) ? strtolower( trim( (string) $value ) ) : null;
+
+	if ( in_array( $normalized, [ '1', 'true', 'yes', 'on' ], true ) ) {
+		return true;
+	}
+
+	if ( in_array( $normalized, [ '0', 'false', 'no', 'off' ], true ) ) {
+		return false;
+	}
+
+	return null;
+}
+
+/**
+ * Whether `VIP_SAML_FORCE` decides forced SSO, so the SSO Status on the
+ * settings screen is not in effect (PA-vip-sso-076). True only for a value
+ * Security\force_sso() acts on: a recognized one, from code, the environment
+ * or the stored VIP Dashboard snapshot. An empty or unrecognized value
+ * decides nothing, so the screen still does.
+ *
+ * @return bool
+ */
+function force_decided_by_setting() {
+	$raw = env( 'VIP_SAML_FORCE' );
+
+	return null !== $raw && null !== parse_force( $raw );
+}
+
+/**
+ * The names that pin the whole identity provider in code or the environment
+ * (PA-vip-sso-076): the entity ID, sign-in URL and certificate settings,
+ * each with the source that supplies it (VIP_SSO_CONFIG key, constant, or
+ * WPVIP_SSO_* variable). Empty unless all three are set and idp_from_env()
+ * builds an identity provider from them; a value supplied only by the stored
+ * snapshot is not listed (Dashboard\supplies_idp() covers that).
+ *
+ * @return string[] Source names, no values.
+ */
+function idp_pinned_by() {
+	if ( null === idp_from_env() ) {
+		return [];
+	}
+
+	$sources = [];
+
+	foreach ( [ 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT' ] as $name ) {
+		$source = \WPVIP\SSO\env_source( $name );
+
+		if ( null !== $source && ! in_array( $source, $sources, true ) ) {
+			$sources[] = $source;
+		}
+	}
+
+	return $sources;
+}
+
+/**
  * Write a config audit line at most once per request (per PHP process) for
  * each site, event, and setting: `config_value_ignored` when a configured
  * value was not understood and the secure default applies,

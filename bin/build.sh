@@ -82,10 +82,29 @@ composer install \
 	--no-interaction \
 	--working-dir="$BUILD_DIR"
 
+echo "--- stripping upstream's nested vendor/ from the build copy ---"
+# wp-simple-saml 0.5.5 ships its own php-saml 3.0.2 and xmlseclibs 3.0.0
+# (CVE-2019-3465) under its own vendor/. It is dead code: upstream's
+# plugin.php requires that autoloader only when \OneLogin\Saml2\Auth is
+# missing, and vip-sso.php loads the root autoloader first. It still trips
+# scanners, so it does not ship. Only the scratch copy is touched.
+rm -rf "$BUILD_DIR/vendor/humanmade/wp-simple-saml/vendor"
+if [ -e "$BUILD_DIR/vendor/humanmade/wp-simple-saml/vendor" ]; then
+	echo "could not strip vendor/humanmade/wp-simple-saml/vendor from the build copy" >&2
+	exit 1
+fi
+
 echo "--- zipping ---"
 mkdir -p "$DIST_DIR"
 rm -f "$DIST_DIR/$ZIP_NAME"
 ( cd "$SCRATCH" && zip -rq "$DIST_DIR/$ZIP_NAME" "$PKG_NAME" -x '*/.DS_Store' )
+
+echo "--- checking the zip has no nested upstream vendor/ ---"
+ZIP_LISTING=$(unzip -Z1 "$DIST_DIR/$ZIP_NAME")
+if printf '%s\n' "$ZIP_LISTING" | grep -q "^${PKG_NAME}/vendor/humanmade/wp-simple-saml/vendor/"; then
+	echo "the zip still contains ${PKG_NAME}/vendor/humanmade/wp-simple-saml/vendor/" >&2
+	exit 1
+fi
 
 echo "--- done: $DIST_DIR/$ZIP_NAME ---"
 unzip -l "$DIST_DIR/$ZIP_NAME" | tail -5

@@ -38,8 +38,8 @@ function admin_bootstrap() {
 	// admin_init has registered them), and an error when its IdP metadata
 	// paste cannot be used. Network mode saves through update_site_option().
 	add_action( 'admin_init', __NAMESPACE__ . '\\label_upstream_fields', 99 );
-	add_filter( 'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata' );
-	add_filter( 'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata' );
+	add_filter( 'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata', 10, 2 );
+	add_filter( 'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata', 10, 2 );
 }
 
 /**
@@ -78,6 +78,17 @@ function label_upstream_fields() {
 		$wp_settings_fields[ $page ]['sso_settings']['sso_debug']['callback'] = __NAMESPACE__ . '\\render_ignored_sso_debug_field';
 	}
 
+	// SSO Status: disabled with a note while VIP_SAML_FORCE decides (PA-vip-sso-076).
+	// Decided when the field renders, like the metadata box below.
+	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_enabled'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['args']['vip_sso_wrapped'] ) ) {
+		$status = $wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['callback'];
+
+		$wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['args']['vip_sso_wrapped'] = true;
+		$wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['callback']                = function ( $args = [] ) use ( $status ) {
+			render_sso_status_field( $status, $args );
+		};
+	}
+
 	// Decided when the field renders, not here: this runs on every admin
 	// request, and the check reads the stored snapshot.
 	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['args']['vip_sso_wrapped'] ) ) {
@@ -88,6 +99,40 @@ function label_upstream_fields() {
 			render_idp_metadata_field( $original, $args );
 		};
 	}
+}
+
+/**
+ * Upstream's "SSO Status" select. While `VIP_SAML_FORCE` decides forced SSO
+ * the saved choice is not in effect, so the select is disabled and a note
+ * names what decides and what is in effect, tied to the select with
+ * aria-describedby (its label stays). The save side keeps the stored value
+ * (UpstreamSettings\sanitize()). Otherwise upstream's markup is unchanged.
+ *
+ * @param callable $original Upstream's field callback.
+ * @param mixed    $args     The field's arguments, as the Settings API passes them.
+ */
+function render_sso_status_field( $original, $args ) {
+	if ( ! is_field_locked( 'sso_enabled' ) ) {
+		call_user_func( $original, $args );
+		return;
+	}
+
+	ob_start();
+	call_user_func( $original, $args );
+	$html = (string) ob_get_clean();
+
+	echo preg_replace( '/<select\b/', '<select disabled aria-describedby="sso_enabled-locked sso_enabled-effective"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
+
+	locked_note( 'VIP_SAML_FORCE', 'sso_enabled-locked' );
+
+	printf(
+		'<p class="description" id="sso_enabled-effective">%s</p>',
+		esc_html(
+			\WPVIP\SSO\Security\force_sso( false )
+				? __( 'Force Redirect is in effect. The value shown here is the saved choice and is not used.', 'vip-sso' )
+				: __( 'Forced SSO is off. The value shown here is the saved choice and is not used.', 'vip-sso' )
+		)
+	);
 }
 
 /**
@@ -102,6 +147,13 @@ function label_upstream_fields() {
  */
 function render_idp_metadata_field( $original, $args ) {
 	if ( ! \WPVIP\SSO\Dashboard\supplies_idp() ) {
+		$pinned = \WPVIP\SSO\Config\idp_pinned_by();
+
+		if ( $pinned ) {
+			render_pinned_idp_metadata_field( $original, $args, $pinned );
+			return;
+		}
+
 		call_user_func( $original, $args );
 		return;
 	}
@@ -119,6 +171,35 @@ function render_idp_metadata_field( $original, $args ) {
 		esc_attr( $note_id ),
 		esc_html__( 'Managed via the VIP Dashboard. The identity provider comes from the VIP Dashboard snapshot, so metadata pasted here is ignored.', 'vip-sso' ),
 		\WPVIP\SSO\Dashboard\is_enabled() ? '' : ' ' . esc_html__( 'VIP Dashboard sync is off, so the snapshot is no longer refreshed.', 'vip-sso' )
+	);
+}
+
+/**
+ * The metadata control when code or the environment pins the identity
+ * provider (PA-vip-sso-076): the pinned provider is in effect and pasted
+ * metadata is ignored, so the textarea is readonly (not disabled: it stays
+ * focusable and still posts the stored value, which the save keeps). The note
+ * names the sources, never the values, and is the textarea's accessible
+ * description.
+ *
+ * @param callable $original Upstream's field callback.
+ * @param mixed    $args     The field's arguments, as the Settings API passes them.
+ * @param string[] $sources  Names that supply the pinned identity provider.
+ */
+function render_pinned_idp_metadata_field( $original, $args, array $sources ) {
+	$note_id = 'sso_idp_metadata-managed';
+
+	ob_start();
+	call_user_func( $original, $args );
+	$html = (string) ob_get_clean();
+
+	echo preg_replace( '/<textarea\b/', '<textarea readonly aria-describedby="' . esc_attr( $note_id ) . '"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
+
+	printf(
+		'<p class="description" id="%s">%s <code>%s</code></p>',
+		esc_attr( $note_id ),
+		esc_html__( 'Managed via code or the environment. The pinned identity provider is in effect, so metadata pasted here is ignored. Set by', 'vip-sso' ),
+		esc_html( implode( ', ', $sources ) )
 	);
 }
 
@@ -149,14 +230,27 @@ function render_ignored_sso_debug_field() {
  * the SSO Config validation row. The value is still saved, as upstream
  * does; this only makes the problem visible at the field's own save.
  *
+ * The notice is for a value that is being written. Core runs this filter
+ * before it compares the new value with the stored one, so a save that
+ * leaves the metadata as it was (or that the IdP trust gate, which runs at
+ * priority 1 and hands back the stored value, refused) arrives here equal
+ * to $old_value and says nothing: nothing was saved, and the gate's own
+ * refusal message stands (PA-vip-sso-075).
+ *
  * @filter pre_update_option_sso_idp_metadata
  * @filter pre_update_site_option_sso_idp_metadata
  *
- * @param mixed $value New value.
+ * @param mixed $value     New value.
+ * @param mixed $old_value Stored value; false when none (and when a caller passes no second argument).
  * @return mixed Unchanged.
  */
-function check_idp_metadata( $value ) {
+function check_idp_metadata( $value, $old_value = false ) {
 	if ( ! is_string( $value ) || '' === trim( $value ) ) {
+		return $value;
+	}
+
+	// Same value as stored: core writes nothing, so there is nothing to report.
+	if ( $value === $old_value ) {
 		return $value;
 	}
 
@@ -820,6 +914,47 @@ function field_env_status() {
 }
 
 /**
+ * Whether the environment pins a settings field, so its control renders
+ * disabled and posts nothing.
+ *
+ * Mirrors the lock test each field renderer uses. A locked field is never
+ * stored from a save (see sanitize_settings()): a disabled control posts
+ * nothing, so storing the post would write a stale blank or false that
+ * resurfaces when the lock is removed.
+ *
+ * @param string $field Key in the vip_simple_saml_settings array.
+ * @return bool
+ */
+function is_field_locked( $field ) {
+	switch ( $field ) {
+		case 'role_attribute':
+			return null !== env( 'VIP_SAML_ROLE_ATTRIBUTE' );
+		case 'default_role':
+			return null !== env( 'VIP_SAML_DEFAULT_ROLE' );
+		case 'attr_email':
+		case 'attr_first_name':
+		case 'attr_last_name':
+			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
+		case 'hide_login_link':
+			return null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' );
+		case 'allow_vip_support':
+			return null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
+		case 'add_users_to_site':
+			return null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' );
+		case 'idp_slo_url':
+			return null !== env( 'VIP_SAML_IDP_SLO_URL' );
+		case 'role_map':
+			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) );
+		case 'sso_enabled':
+			// Upstream's option, not in the settings array (PA-vip-sso-076):
+			// VIP_SAML_FORCE decides, so the SSO Status select is disabled.
+			return \WPVIP\SSO\Config\force_decided_by_setting();
+	}
+
+	return false;
+}
+
+/**
  * Sanitize the posted settings array, converting the role-map row pairs into
  * a group => role map.
  *
@@ -843,6 +978,25 @@ function sanitize_settings( $input ) {
 		'role_map'          => [],
 	];
 
+	// A field the environment locks posts nothing (its control is disabled),
+	// so keep whatever is stored, and store nothing if nothing was stored.
+	// Removing the lock later then restores the earlier value or the default,
+	// not a blank or false written while locked.
+	$unset = new \stdClass();
+	foreach ( array_keys( $clean ) as $field ) {
+		if ( 'role_map' === $field || ! is_field_locked( $field ) ) {
+			continue;
+		}
+
+		$stored = \WPVIP\SSO\setting( $field, $unset );
+
+		if ( $unset === $stored ) {
+			unset( $clean[ $field ] );
+		} else {
+			$clean[ $field ] = $stored;
+		}
+	}
+
 	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? [] ) );
 	$map_roles = array_map( 'sanitize_text_field', (array) ( $input['role_map_roles'] ?? [] ) );
 
@@ -863,7 +1017,7 @@ function sanitize_settings( $input ) {
 	// authoritative and stale DB copies would surprise everyone later. The
 	// locked table posts nothing (its controls are disabled), so there is
 	// nothing to report either.
-	if ( ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) ) ) {
+	if ( is_field_locked( 'role_map' ) ) {
 		$clean['role_map'] = (array) \WPVIP\SSO\setting( 'role_map', [] );
 
 		return $clean;

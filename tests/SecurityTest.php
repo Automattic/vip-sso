@@ -51,9 +51,12 @@ class SecurityTest extends TestCase {
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
 		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
 		putenv( 'VIP_SAML_IDENTITY_BINDING' );
+		putenv( 'VIP_SAML_FORCE' );
 		unset( $_ENV['VIP_SAML_ALLOWED_HOSTS'] );
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		unset( $_ENV['VIP_SAML_KILL_SWITCH'] );
+		$GLOBALS['__wp_is_multisite'] = false;
+		unset( $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'] );
 		$GLOBALS['__wp_current_user_id'] = 0;
 		$GLOBALS['__wp_site_transients'] = [];
 		$GLOBALS['__wp_option_rows']     = [];
@@ -103,7 +106,7 @@ class SecurityTest extends TestCase {
 
 		$this->assertNull( note_saml_authentication( null ), 'pass-through' );
 
-		$this->assertSame( [ 'login' => 1, 'vip_saml' => true ], attach_saml_session_flag( [ 'login' => 1 ] ) );
+		$this->assertSame( [ 'login' => 1, 'vip_saml' => true, 'vip_saml_site' => get_current_blog_id() ], attach_saml_session_flag( [ 'login' => 1 ] ) );
 		$this->assertTrue( custom_sso_for_platform_2fa( null ), 'the sign-on request is treated as SAML before the cookie exists' );
 	}
 
@@ -1310,7 +1313,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * sign_in_forward_refused.host comes from the request (RelayState), so it
+	 * sign_in_response_refused.host (reason implicit_local_forward) comes from the request (RelayState), so it
 	 * is capped at DNS length, 253 characters (PA-012 dev follow-up).
 	 */
 	public function test_the_refused_forward_host_is_capped_at_253_characters(): void {
@@ -1339,8 +1342,10 @@ class SecurityTest extends TestCase {
 		}
 
 		$this->assertSame( 400, $status );
-		$this->assertSame( 1, preg_match( '/vip-sso audit (\{"event":"sign_in_forward_refused".*\})/', $log, $m ), 'one forward refusal line' );
+		$this->assertSame( 1, preg_match( '/vip-sso audit (\{"event":"sign_in_response_refused".*\})/', $log, $m ), 'one forward refusal line' );
+		$this->assertStringNotContainsString( 'sign_in_forward_refused', $log, 'the retired event name is gone (PA-vip-sso-067)' );
 		$line = json_decode( $m[1], true );
+		$this->assertSame( 'implicit_local_forward', $line['reason'], 'the verify path uses the same event and reason as the login path' );
 		$this->assertSame( 253, strlen( $line['host'] ) );
 		$this->assertSame( substr( $host, 0, 253 ), $line['host'] );
 	}
@@ -1454,6 +1459,166 @@ class SecurityTest extends TestCase {
 			$this->assertNull( $status );
 			$this->assertSame( [], $lines );
 		}
+	}
+
+	// --- PA-vip-sso-073: forwarding in per-site mode (review A1-7) ----------
+
+	/**
+	 * Put the request in one of the three modes. Per-site is a multisite with
+	 * VIP_SAML_NETWORK_MODE=false, which the plugin's filter turns into
+	 * `wpsimplesaml_network_activated` false.
+	 */
+	private static function in_mode( string $mode ): void {
+		$GLOBALS['__wp_is_multisite'] = 'single' !== $mode;
+		unset( $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'] );
+
+		if ( 'per-site' === $mode || 'single' === $mode ) {
+			// A single site gets the same "false" from upstream's own detection.
+			add_filter( 'wpsimplesaml_network_activated', '__return_false' );
+		}
+	}
+
+	/** @return array<string, array{0: string, 1: int}> */
+	public static function forward_requests(): array {
+		return [
+			'forward to another host, signed out'  => [ 'https://sub.example.com/wp-admin/', 0 ],
+			'forward to another host, signed in'   => [ 'https://sub.example.com/wp-admin/', 42 ],
+			'forward to a .local host'             => [ 'https://lab.local/wp-admin/', 0 ],
+		];
+	}
+
+	/**
+	 * Expected Output 1, /sso/verify: refused before upstream's forward,
+	 * whatever the environment, with its own reason and no host field.
+	 *
+	 * @dataProvider forward_requests
+	 */
+	public function test_a_forward_on_the_verify_endpoint_is_refused_in_per_site_mode( string $redirect, int $user ): void {
+		[ , $idp_cert ] = self::test_keypair();
+		self::in_mode( 'per-site' );
+		$GLOBALS['__saml_target_blog']  = 2;
+		$GLOBALS['__saml_redirect_url'] = $redirect;
+		$GLOBALS['__wp_current_user_id'] = $user;
+
+		foreach ( [ 'production', 'local' ] as $environment ) {
+			$GLOBALS['__wp_environment_type'] = $environment;
+			[ $refused, , $reasons ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+
+			$this->assertTrue( $refused, $environment );
+			$this->assertSame( [ 'forward_in_per_site_mode' ], $reasons, $environment );
+		}
+	}
+
+	/** The refusal does not wait for a configured SP or a non-empty body: upstream forwards without either. */
+	public function test_a_forward_on_the_verify_endpoint_is_refused_without_a_usable_sp(): void {
+		self::in_mode( 'per-site' );
+		$GLOBALS['__saml_target_blog']  = 2;
+		$GLOBALS['__saml_redirect_url'] = 'https://sub.example.com/wp-admin/';
+		$GLOBALS['__saml_instance']     = false;
+		$_POST['SAMLResponse']          = '';
+		$refused                        = false;
+
+		try {
+			$log = self::audit_log_of( static function () use ( &$refused ) {
+				try {
+					screen_sign_in_response();
+				} catch ( RuntimeException $e ) {
+					$refused = 400 === $e->getCode();
+				}
+			} );
+		} finally {
+			unset( $_POST['SAMLResponse'] );
+		}
+
+		$this->assertTrue( $refused );
+		$this->assertStringContainsString( '"reason":"forward_in_per_site_mode"', $log );
+	}
+
+	/**
+	 * Expected Output 1, /sso/login: the same refusal, named first, for a
+	 * forward to a host in the allowlist, to another blog, or to .local.
+	 *
+	 * @dataProvider forward_requests
+	 */
+	public function test_a_forward_on_the_login_endpoint_is_refused_in_per_site_mode( string $redirect, int $user ): void {
+		self::in_mode( 'per-site' );
+		$GLOBALS['__saml_target_blog']   = 2;
+		$GLOBALS['__saml_redirect_url']  = $redirect;
+		$GLOBALS['__wp_current_user_id'] = $user;
+
+		[ $status, $lines ] = self::at_login( [ 'SAMLResponse' => 'ZHVtbXk=' ] );
+
+		$this->assertSame( 400, $status );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'forward_in_per_site_mode' ] ], $lines );
+	}
+
+	/** Nothing is forwarded: the uniform message, and no host or secret in the audit line. */
+	public function test_the_per_site_forward_refusal_is_uniform(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		self::in_mode( 'per-site' );
+		$GLOBALS['__saml_target_blog']  = 2;
+		$GLOBALS['__saml_redirect_url'] = 'https://sub.example.com/wp-admin/';
+
+		[ , $message ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+
+		$this->assertSame( refused_sign_in_message(), $message );
+	}
+
+	/**
+	 * Expected Output 2: network mode and a single site are unchanged. On
+	 * verify the forward goes on to the existing checks (here an allowed
+	 * host passes the screen); on login the old blanket refusal still names
+	 * response_at_login.
+	 */
+	public function test_a_forward_is_unchanged_in_network_mode_and_on_a_single_site(): void {
+		[ , $idp_cert ] = self::test_keypair();
+
+		foreach ( [ 'network', 'single' ] as $mode ) {
+			self::in_mode( $mode );
+			$GLOBALS['__saml_target_blog']  = 2;
+			$GLOBALS['__saml_redirect_url'] = 'https://sub.example.com/wp-admin/';
+
+			[ $refused, , $reasons ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+			$this->assertFalse( $refused, $mode );
+			$this->assertNotContains( 'forward_in_per_site_mode', $reasons, $mode );
+
+			[ , $lines ] = self::at_login( [ 'SAMLResponse' => 'ZHVtbXk=' ] );
+			$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'response_at_login' ] ], $lines, $mode );
+		}
+	}
+
+	/**
+	 * Expected Output 3: per-site mode with a redirect_to on this same site
+	 * is not a forward, so verify goes on as before.
+	 */
+	public function test_a_same_site_response_is_unchanged_in_per_site_mode(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		self::in_mode( 'per-site' );
+		unset( $GLOBALS['__saml_target_blog'] );
+		$GLOBALS['__saml_redirect_url'] = 'https://example.com/wp-admin/';
+
+		[ $refused, , $reasons ] = $this->screen( self::saml_response_with( self::plain_assertion() ), $idp_cert, null, null );
+
+		$this->assertFalse( $refused );
+		$this->assertNotContains( 'forward_in_per_site_mode', $reasons );
+	}
+
+	/**
+	 * Wiring: the verify refusal runs inside screen_sign_in_response(),
+	 * which is registered at 1, ahead of upstream's cross_site_sso() at 10.
+	 */
+	public function test_bootstrap_screens_verify_ahead_of_upstream_forward(): void {
+		$filters                 = $GLOBALS['__wp_filters'] ?? [];
+		$GLOBALS['__wp_filters'] = [];
+
+		try {
+			\WPVIP\SSO\bootstrap();
+			$verify = $GLOBALS['__wp_filters']['wpsimplesaml_action_verify'] ?? [];
+		} finally {
+			$GLOBALS['__wp_filters'] = $filters;
+		}
+
+		$this->assertContains( 'WPVIP\\SSO\\Security\\screen_sign_in_response', $verify[1] ?? [], 'at 1' );
 	}
 
 	/**
@@ -1599,6 +1764,46 @@ class SecurityTest extends TestCase {
 			$this->assertStringNotContainsString( 'sender-chosen', $log, "$label: no php-saml text" );
 			$this->assertStringNotContainsString( 'invalid_signature', $log, "$label: the signature was valid" );
 		}
+	}
+
+	/**
+	 * PA-vip-sso-072: the signature pre-check reads the raw query string, so
+	 * processSLO() must too (retrieveParametersFromServer = true), or an IdP
+	 * that percent-encodes in lowercase passes one check and fails the other.
+	 */
+	public function test_process_slo_is_told_to_read_the_raw_query_string(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$settings               = $this->soap_auth( $idp_cert );
+		$sig_alg                = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
+		$request                = base64_encode( gzdeflate( '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_x-072" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"/>' ) );
+		$signed                 = 'SAMLRequest=' . rawurlencode( $request ) . '&SigAlg=' . rawurlencode( $sig_alg );
+		openssl_sign( $signed, $signature, $idp_key, OPENSSL_ALGO_SHA256 );
+
+		$auth = new class( $settings ) {
+			public $args = null;
+			public function __construct( private $settings ) {}
+			public function getSettings() { return $this->settings->getSettings(); }
+			public function processSLO( ...$args ) { $this->args = $args; return null; }
+			public function getErrors() { return []; }
+		};
+
+		$_GET                    = [ 'SAMLRequest' => $request, 'SigAlg' => $sig_alg, 'Signature' => base64_encode( $signature ) ];
+		$_SERVER['QUERY_STRING'] = $signed . '&Signature=' . rawurlencode( base64_encode( $signature ) );
+
+		try {
+			try {
+				action_sls_redirect( $auth );
+			} catch ( RuntimeException $e ) {
+				// Whatever follows processSLO() is not under test.
+				unset( $e );
+			}
+		} finally {
+			$_GET = [];
+			unset( $_SERVER['QUERY_STRING'] );
+		}
+
+		$this->assertIsArray( $auth->args, 'a validly signed message reaches processSLO()' );
+		$this->assertTrue( $auth->args[2], 'retrieveParametersFromServer is true' );
 	}
 
 	// --- Front-channel (HTTP-Redirect) logout: single use, responses bound (PA-vip-sso-028) ---
@@ -1790,6 +1995,74 @@ class SecurityTest extends TestCase {
 		$genuine = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $idp_key );
 		$this->assertNull( $genuine['status'], $genuine['log'] );
 		$this->assertSame( [], $GLOBALS['__wp_sessions'][5] );
+	}
+
+	/**
+	 * Deliver a redirect-binding query with exactly $get to action_sls_redirect().
+	 * Nothing here is signed; the both-keys refusal runs before any signature work.
+	 *
+	 * @return array{status: ?int, redirect: ?string, log: string}
+	 */
+	private function deliver_raw_query( string $idp_cert, array $get ): array {
+		$_GET    = $get;
+		$server  = $_SERVER;
+		$_SERVER = array_merge( $_SERVER, [ 'HTTP_HOST' => 'sp.example.com', 'HTTPS' => 'on', 'SERVER_PORT' => 443, 'REQUEST_URI' => '/sso/sls?' . http_build_query( $get ), 'QUERY_STRING' => http_build_query( $get ) ] );
+		$outcome = [ 'status' => null, 'redirect' => null ];
+		$auth    = $this->front_channel_auth( $idp_cert );
+
+		try {
+			$outcome['log'] = self::audit_log_of( function () use ( $auth, &$outcome ) {
+				try {
+					action_sls_redirect( $auth );
+				} catch ( RuntimeException $e ) {
+					if ( 0 === strpos( $e->getMessage(), 'redirect:' ) ) {
+						$outcome['redirect'] = substr( $e->getMessage(), 9 );
+					} else {
+						$outcome['status'] = $e->getCode();
+					}
+				}
+			} );
+		} finally {
+			$_GET    = [];
+			$_SERVER = $server;
+		}
+
+		return $outcome;
+	}
+
+	/** PA-vip-sso-054: both keys are refused first, with or without a Signature, and nothing is ended or recorded. */
+	public function test_a_redirect_request_carrying_both_messages_is_refused_before_anything_else(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$message        = base64_encode( gzdeflate( '<unsigned/>' ) );
+
+		foreach ( [
+			'without a Signature' => [ 'SAMLRequest' => $message, 'SAMLResponse' => $message ],
+			'with a Signature'    => [ 'SAMLRequest' => $message, 'SAMLResponse' => $message, 'SigAlg' => self::SLO_SIG_ALG, 'Signature' => base64_encode( 'not-a-signature' ) ],
+			'with empty values'   => [ 'SAMLRequest' => '', 'SAMLResponse' => '' ],
+		] as $label => $get ) {
+			$this->seed_jane();
+			$result = $this->deliver_raw_query( $idp_cert, $get );
+
+			$this->assertSame( 400, $result['status'], $label );
+			$this->assertNull( $result['redirect'], $label );
+			$this->assertSame( [ [ 'event' => 'slo_rejected', 'reason' => 'ambiguous_message' ] ], self::front_channel_events( $result['log'] ), $label );
+			$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], "$label: no session ended" );
+			$this->assertSame( [], self::option_rows(), "$label: no record claimed" );
+		}
+	}
+
+	/** PA-vip-sso-054: each key alone keeps today's refusal for an unsigned message, never the new one. */
+	public function test_each_redirect_message_alone_is_unchanged(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$message        = base64_encode( gzdeflate( '<unsigned/>' ) );
+
+		$request  = $this->deliver_raw_query( $idp_cert, [ 'SAMLRequest' => $message ] );
+		$response = $this->deliver_raw_query( $idp_cert, [ 'SAMLResponse' => $message ] );
+
+		$this->assertSame( 400, $request['status'] );
+		$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => 'unsigned' ] ], self::front_channel_events( $request['log'] ) );
+		$this->assertSame( 400, $response['status'] );
+		$this->assertSame( [ [ 'event' => 'slo_response_rejected', 'reason' => 'unsigned' ] ], self::front_channel_events( $response['log'] ) );
 	}
 
 	/** This browser is signed in, so a response accepted by mistake is visible. */
@@ -2625,6 +2898,83 @@ class SecurityTest extends TestCase {
 		];
 	}
 
+	/**
+	 * Run $test with the hooks bootstrap() registers, then put the filter table back.
+	 */
+	private function with_bootstrap_hooks( callable $test ): void {
+		$filters = $GLOBALS['__wp_filters'] ?? [];
+		$removed = $GLOBALS['__wp_removed_actions'] ?? [];
+		$GLOBALS['__wp_filters'] = [];
+
+		try {
+			\WPVIP\SSO\bootstrap();
+			$test();
+		} finally {
+			$GLOBALS['__wp_filters']         = $filters;
+			$GLOBALS['__wp_removed_actions'] = $removed;
+			unset( $GLOBALS['vip_sso_account_creation'] );
+		}
+	}
+
+	public function test_an_account_creation_refusal_records_the_wordpress_error_code(): void {
+		$this->with_bootstrap_hooks( function (): void {
+			$this->account_creation_refusal_records_the_code();
+		} );
+	}
+
+	private function account_creation_refusal_records_the_code(): void {
+		$GLOBALS['__saml_instance'] = false;
+		$upstream_message           = 'Sorry, that username already exists!';
+
+		// Before the window opens, a stray WordPress error is not attributed.
+		do_action( 'wp_error_added', 'stray_code', 'x', '', null );
+		$this->assertSame( [ 'error' => 'other' ], sign_in_refusal_code( $upstream_message ) );
+
+		$data = apply_filters( 'wpsimplesaml_user_data', [ 'user_login' => 'jane' ], [] );
+		$this->assertSame( [ 'user_login' => 'jane' ], $data, 'the user data passes through untouched' );
+
+		do_action( 'wp_error_added', 'existing_user_login', $upstream_message, '', null );
+		do_action( 'wp_error_added', 'a_second_error', 'later', '', null );
+
+		$this->assertSame(
+			[ 'error' => 'other', 'upstream_code' => 'existing_user_login' ],
+			sign_in_refusal_code( $upstream_message ),
+			'the first code raised during account creation, from the plain message upstream dies with'
+		);
+		$this->assertSame( [ 'error' => 'saml_other' ], sign_in_refusal_code( 'Error: Could not parse the authentication response, please forward this error to your administrator: "x"' ), 'a refusal with its own code is not relabeled' );
+		$this->assertSame( [ 'error' => 'identity_refused' ], sign_in_refusal_code( 'This sign-in could not be matched to an account.' ) );
+
+		clear_sign_in_flags();
+		$this->assertSame( [ 'error' => 'other' ], sign_in_refusal_code( $upstream_message ), 'cleared with the other verify flags' );
+	}
+
+	public function test_the_account_creation_window_closes_when_the_account_exists_and_caps_the_code(): void {
+		$this->with_bootstrap_hooks( function (): void {
+			$this->account_creation_window_closes_and_caps();
+		} );
+	}
+
+	private function account_creation_window_closes_and_caps(): void {
+		$GLOBALS['__saml_instance'] = false;
+
+		apply_filters( 'wpsimplesaml_user_data', [], [] );
+		do_action( 'wp_error_added', str_repeat( 'a', 100 ) . ' <b>', 'x', '', null );
+		$this->assertSame( [ 'error' => 'other', 'upstream_code' => str_repeat( 'a', 40 ) ], sign_in_refusal_code( 'x' ) );
+
+		apply_filters( 'wpsimplesaml_user_data', [], [] );
+		\WPVIP\SSO\Security\close_account_creation_window();
+		do_action( 'wp_error_added', 'unrelated_after_creation', 'x', '', null );
+		$this->assertSame( [ 'error' => 'other' ], sign_in_refusal_code( 'x' ), 'an error after the account exists is not attributed to creating it' );
+	}
+
+	public function test_bootstrap_registers_the_account_creation_hooks(): void {
+		$this->with_bootstrap_hooks( function (): void {
+			$this->assertSame( [ 'WPVIP\\SSO\\Security\\open_account_creation_window' ], $GLOBALS['__wp_filters']['wpsimplesaml_user_data'][ PHP_INT_MAX ] ?? null, 'window opener at the last priority' );
+			$this->assertNotEmpty( $GLOBALS['__wp_filters']['wp_error_added'] ?? [] );
+			$this->assertNotEmpty( $GLOBALS['__wp_filters']['wpsimplesaml_user_created'] ?? [] );
+		} );
+	}
+
 	public function test_the_verify_flags_are_cleared_after_the_verify_action(): void {
 		$seen    = [];
 		$handler = self::recording_die_handler( $seen );
@@ -2840,6 +3190,123 @@ class SecurityTest extends TestCase {
 
 		putenv( 'VIP_SAML_KILL_SWITCH=true' );
 		$this->assertFalse( force_sso( true ), 'the kill switch beats an incoming true' );
+	}
+
+	// --- VIP_SAML_FORCE parsing (PA-vip-sso-050, red-team 0.8.0 V-05) ------
+
+	/** @return array<string, array{0: string}> */
+	public static function unreadable_force_values(): array {
+		return [
+			'empty'      => [ '' ],
+			'spaces'     => [ '   ' ],
+			'enabled'    => [ 'enabled' ],
+			'typo'       => [ 'ture' ],
+			'disabled'   => [ 'disabled' ],
+			'two'        => [ '2' ],
+			'null word'  => [ 'null' ],
+		];
+	}
+
+	/**
+	 * @dataProvider unreadable_force_values
+	 */
+	public function test_an_empty_or_unrecognized_force_value_keeps_a_site_forced_from_the_settings_screen( string $raw ): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		putenv( 'VIP_SAML_FORCE=' . $raw );
+
+		$this->assertTrue( force_sso( false ), 'unreadable value, settings screen forces' );
+		$this->assertTrue( $this->forced(), 'and through the filter chain, proxied or not' );
+
+		$GLOBALS['__a8c_proxied'] = true;
+		$this->assertTrue( $this->forced() );
+	}
+
+	/**
+	 * @dataProvider unreadable_force_values
+	 */
+	public function test_an_empty_or_unrecognized_force_value_does_not_force_a_site_that_is_not_forced( string $raw ): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+		putenv( 'VIP_SAML_FORCE=' . $raw );
+
+		$this->assertFalse( force_sso( false ), 'ignored means as if unset, never forced by the typo' );
+		$this->assertTrue( force_sso( true ), 'an incoming true is still kept' );
+	}
+
+	public function test_force_values_that_read_as_false_turn_forcing_off(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		foreach ( [ 'false', '0', 'no', 'off', 'FALSE', ' Off ' ] as $raw ) {
+			putenv( 'VIP_SAML_FORCE=' . $raw );
+			$this->assertFalse( force_sso( true ), "'{$raw}' turns forcing off, as documented" );
+		}
+	}
+
+	public function test_force_values_that_read_as_true_force_sso(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+
+		foreach ( [ 'true', '1', 'yes', 'on', 'TRUE', ' On ' ] as $raw ) {
+			putenv( 'VIP_SAML_FORCE=' . $raw );
+			$this->assertTrue( force_sso( false ), "'{$raw}' forces SSO" );
+		}
+	}
+
+	/**
+	 * One process per value: log_once() keeps its once-per-request state in
+	 * a static.
+	 *
+	 * @dataProvider unreadable_force_values
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_ignored_force_value_writes_one_config_value_ignored_line_without_the_value( string $raw ): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		putenv( 'VIP_SAML_FORCE=' . $raw );
+
+		$log      = tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $log );
+		try {
+			force_sso( false );
+			force_sso( false );
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+		$lines = file( $log, FILE_IGNORE_NEW_LINES ) ?: [];
+		unlink( $log );
+
+		$ignored = array_values( array_filter( $lines, fn( $l ) => false !== strpos( $l, '"config_value_ignored"' ) ) );
+		$this->assertCount( 1, $ignored, 'one line per request' );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"config_value_ignored","name":"VIP_SAML_FORCE"}', $ignored[0] );
+
+		if ( '' !== trim( $raw ) ) {
+			// Assert on the audit JSON only: error_log() prefixes a timestamp (2026 contains "2").
+			$audit = array_map( fn( $l ) => (string) substr( $l, (int) strpos( $l, 'vip-sso audit ' ) ), $lines );
+			$this->assertStringNotContainsString( $raw, implode( "\n", $audit ), 'the value itself is never logged' );
+		}
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_recognized_force_value_writes_no_config_value_ignored_line(): void {
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		$log      = tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $log );
+		try {
+			foreach ( [ 'true', 'false', '0', 'on' ] as $raw ) {
+				putenv( 'VIP_SAML_FORCE=' . $raw );
+				force_sso( false );
+			}
+			putenv( 'VIP_SAML_FORCE' );
+			force_sso( false );
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+		}
+		$lines = file( $log, FILE_IGNORE_NEW_LINES ) ?: [];
+		unlink( $log );
+
+		$this->assertSame( [], array_values( array_filter( $lines, fn( $l ) => false !== strpos( $l, '"config_value_ignored"' ) ) ) );
 	}
 
 	public function test_network_mode_reads_the_network_option_and_a_single_site_the_site_option(): void {

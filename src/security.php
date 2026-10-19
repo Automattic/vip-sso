@@ -28,6 +28,9 @@ namespace WPVIP\SSO\Security;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\setting;
+use function WPVIP\SSO\Config\log_once;
+use function WPVIP\SSO\Config\parse_force;
+use function WPVIP\SSO\Config\setting_audit_name;
 
 /** Replay-record key prefix (the rows are named _transient_<prefix><md5>). */
 const REPLAY_PREFIX = 'vip_sso_seen_';
@@ -63,8 +66,10 @@ const SLO_OUTGOING_TTL = 3600;
 
 /**
  * Filter callback for `wpsimplesaml_force`. Kill switch wins over
- * everything; an env var, when present, decides in either direction. With
- * neither, forced SSO is on when the saved SSO Status is Force Redirect
+ * everything; an env var, when it is a recognized boolean (true/1/yes/on or
+ * false/0/no/off), decides in either direction. With none, or with an empty
+ * or unrecognized value (ignored, and written once as `config_value_ignored`
+ * naming the setting), forced SSO is on when the saved SSO Status is Force Redirect
  * (read from the option) or when an earlier callback already said true; a
  * false from an earlier callback never turns it off, so a site can only add
  * forcing, never remove it.
@@ -87,11 +92,22 @@ function force_sso( $force ) {
 		return false;
 	}
 
-	if ( null === env( 'VIP_SAML_FORCE' ) ) {
-		return (bool) $force || 'force' === saved_sso_status();
+	$raw = env( 'VIP_SAML_FORCE' );
+
+	if ( null !== $raw ) {
+		$parsed = parse_force( $raw );
+
+		if ( null !== $parsed ) {
+			return $parsed;
+		}
+
+		// An empty or unrecognized value decides nothing, as if unset. It
+		// must not lift forcing chosen on the settings screen (red-team
+		// 0.8.0 V-05); say so once per request, naming the setting only.
+		log_once( 'config_value_ignored', setting_audit_name( 'VIP_SAML_FORCE' ) );
 	}
 
-	return env_bool( 'VIP_SAML_FORCE' );
+	return (bool) $force || 'force' === saved_sso_status();
 }
 
 /**
@@ -387,6 +403,11 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
 function screen_sign_in_response() {
 	$GLOBALS['vip_sso_sign_in_verify'] = true;
 
+	// Before the empty and unconfigured exits below: upstream's
+	// cross_site_sso() (10) forwards without needing a usable SP, a
+	// response, or a signed-out user. See refuse_forward_in_per_site_mode().
+	refuse_forward_in_per_site_mode();
+
 	// Deliberately not wp_unslash()ed: WordPress adds slashes to $_POST
 	// (wp_magic_quotes()), and upstream hands php-saml that slashed value
 	// as is. Unslashing here would turn a backslash and a zero (a NUL
@@ -515,6 +536,43 @@ function screen_sign_in_response() {
 }
 
 /**
+ * Whether this is a multisite where each site is its own service provider
+ * (VIP_SAML_NETWORK_MODE=false). Reads the same filter as the settings
+ * screen (Admin\is_network_mode()), defaulting to network mode so that an
+ * unreadable answer never turns the refusal on.
+ *
+ * @return bool
+ */
+function is_per_site_mode() {
+	return is_multisite() && ! apply_filters( 'wpsimplesaml_network_activated', true );
+}
+
+/**
+ * In per-site mode, refuse a sign-in response that upstream's cross-site
+ * delegation is about to forward to another host or blog (PA-vip-sso-073,
+ * review A1-7).
+ *
+ * Each site is its own service provider in this mode, so a response is
+ * addressed to the site it was posted to and forwarding has no legitimate
+ * use. The hosts list that decides where a response may be forwarded
+ * (`sso_whitelisted_hosts`) is editable by a site administrator, who could
+ * otherwise send an unused response, possibly a Super Admin's, to any host.
+ * Runs on `/sso/verify/` (screen_sign_in_response(), priority 1) and
+ * `/sso/login/` (refuse_response_at_login(), priority 1), both ahead of
+ * upstream's cross_site_sso() at 10, in every environment and for signed-in
+ * users too, because upstream forwards for them.
+ *
+ * Uniform 400. Audit `sign_in_response_refused` with reason
+ * `forward_in_per_site_mode`. Network mode, single sites, and a
+ * `redirect_to` on this same site are left alone.
+ */
+function refuse_forward_in_per_site_mode() {
+	if ( is_per_site_mode() && \WPVIP\SSO\Delegation\is_forwarding() ) {
+		refuse_sign_in( 'forward_in_per_site_mode' );
+	}
+}
+
+/**
  * Upstream's cross-site delegation forwards the SAMLResponse, before it is
  * consumed, to any host ending in `.local`, whether or not anyone allowed
  * it (cross_site_sso_redirect(), after the allowed-hosts filter). The
@@ -534,8 +592,9 @@ function refuse_implicit_local_forward() {
 
 	if ( '' !== $host ) {
 		// The host comes from the request (RelayState): cap it at DNS length.
-		log_event( 'sign_in_forward_refused', [ 'host' => substr( $host, 0, 253 ) ] );
-		wp_die( esc_html( refused_sign_in_message() ), '', [ 'response' => 400 ] );
+		// One event for both paths (verify here, login in refuse_response_at_login()),
+		// told apart by reason, as every other sign-in refusal is (PA-vip-sso-067).
+		refuse_sign_in( 'implicit_local_forward', [ 'host' => substr( $host, 0, 253 ) ] );
 	}
 }
 
@@ -594,6 +653,9 @@ function refuse_response_at_login() {
 		return;
 	}
 
+	// A forward in per-site mode is named first: it is the broader refusal.
+	refuse_forward_in_per_site_mode();
+
 	$host = implicit_local_forward_host();
 
 	if ( '' !== $host ) {
@@ -629,7 +691,9 @@ function refuse_sign_in( $reason, array $data = [] ) {
  * - a fixed upstream or plugin message: its name from the list below;
  * - anything else, including another locale's translation: `other`.
  *
- * A WP_Error message adds `upstream_code`, its code as a key, capped.
+ * A WP_Error message adds `upstream_code`, its code as a key, capped. So does
+ * an account-creation refusal (upstream passes a string): the first WordPress
+ * error code raised while the account was created (note_account_creation_error()).
  *
  * @param mixed $message What wp_die() received.
  * @return array{error: string, upstream_code?: string}
@@ -670,6 +734,12 @@ function sign_in_refusal_code( $message ) {
 	$suffix = ' is not a whitelisted cross-network SSO site.';
 	if ( strlen( $text ) > strlen( $suffix ) && substr( $text, -strlen( $suffix ) ) === $suffix ) {
 		$fields['error'] = 'cross_site_host_refused';
+	}
+
+	// An account-creation refusal arrives as upstream's plain message text;
+	// the code WordPress raised was kept while the account was created.
+	if ( 'other' === $fields['error'] && ! isset( $fields['upstream_code'] ) && ! empty( $GLOBALS['vip_sso_account_creation'] ) ) {
+		$fields['upstream_code'] = (string) $GLOBALS['vip_sso_account_creation'];
 	}
 
 	return $fields;
@@ -880,7 +950,54 @@ function sign_in_die_handler( $handler ) {
  * @action wpsimplesaml_action_verify PHP_INT_MAX
  */
 function clear_sign_in_flags() {
-	unset( $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['vip_sso_encrypted_sign_in'] );
+	unset( $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_account_creation'] );
+}
+
+/**
+ * Open the account-creation window (PA-vip-sso-067, PA-036 follow-up).
+ * Upstream creates an account with wp_insert_user(), returns its WP_Error,
+ * and then dies with the error's message text alone, so the error code is
+ * gone by the time sign_in_refusal_code() sees the refusal. Between this
+ * filter (the last step before wp_insert_user()) and the account being
+ * created, note_account_creation_error() keeps the first WordPress error
+ * code raised. The value passes through untouched.
+ *
+ * @filter wpsimplesaml_user_data PHP_INT_MAX
+ *
+ * @param mixed $user_data User data about to be inserted.
+ * @return mixed
+ */
+function open_account_creation_window( $user_data ) {
+	$GLOBALS['vip_sso_account_creation'] = '';
+
+	return $user_data;
+}
+
+/**
+ * Keep the first WordPress error code raised while an account is being
+ * created. Only the code (an error key such as `existing_user_login`) is
+ * kept, never its message or data.
+ *
+ * @action wp_error_added
+ *
+ * @param mixed $code Error code of the error just added.
+ */
+function note_account_creation_error( $code ) {
+	if ( ! isset( $GLOBALS['vip_sso_account_creation'] ) || '' !== $GLOBALS['vip_sso_account_creation'] || ! is_scalar( $code ) ) {
+		return;
+	}
+
+	$GLOBALS['vip_sso_account_creation'] = substr( sanitize_key( (string) $code ), 0, 40 );
+}
+
+/**
+ * Close the window once the account exists, so a later, unrelated WordPress
+ * error cannot be attributed to account creation.
+ *
+ * @action wpsimplesaml_user_created
+ */
+function close_account_creation_window() {
+	unset( $GLOBALS['vip_sso_account_creation'] );
 }
 
 /**
@@ -985,6 +1102,77 @@ function block_alt_auth_when_forced( $value ) {
 	}
 
 	return false;
+}
+
+/**
+ * Refuse a password sign-in made by calling core's wp_authenticate() directly
+ * while SSO is forced.
+ *
+ * Forced SSO redirects on the `wp_authenticate` action, which wp_signon()
+ * fires. Code that calls wp_authenticate( $user, $pass ) itself (JWT and
+ * headless authentication plugins) fires only the `authenticate` filter, so
+ * a password sign-in got through without the IdP. This closes it at
+ * priority 99, after core's password check at 20 (which returns a WP_User on
+ * a right password even when an earlier filter returned a WP_Error), and
+ * refuses a WP_User as well as an error. Every attempt gets the same error
+ * whatever the password and whether or not the account exists, so there is
+ * no account or password oracle.
+ *
+ * Same gate as application passwords and XML-RPC (block_alt_auth_when_forced()):
+ * the kill switch and `vip_sso_allow_alt_auth_when_forced` lift it, and a
+ * site that is not forced is untouched. A blank username and password is
+ * cookie authentication, not a password sign-in, and is left alone. The
+ * VIP Support path (proxied request, setting on) is not refused here; it is
+ * restricted to verified VIP Support accounts by Support\only_vip_support(),
+ * which this runs itself when the `wp_authenticate` action did not register
+ * it at 100. The audit line is written only for an attempt this refuses.
+ *
+ * @filter authenticate 99, 3 args
+ *
+ * @param \WP_User|\WP_Error|null $user     Result so far.
+ * @param string|null             $username Submitted username or email.
+ * @param string|null             $password Submitted password.
+ * @return \WP_User|\WP_Error|null
+ */
+function refuse_password_when_forced( $user, $username = '', $password = '' ) {
+	if ( ! is_string( $password ) || '' === $password ) {
+		return $user;
+	}
+
+	if ( block_alt_auth_when_forced( true ) ) {
+		return $user;
+	}
+
+	if ( \WPVIP\SSO\Support\is_enabled() && \WPVIP\SSO\Support\is_proxied_request() ) {
+		$restrict = 'WPVIP\\SSO\\Support\\only_vip_support';
+
+		// The action already registered it at 100: it runs after this.
+		if ( false !== has_filter( 'authenticate', $restrict ) ) {
+			return $user;
+		}
+
+		return \WPVIP\SSO\Support\only_vip_support( $user, $username, $password );
+	}
+
+	$account = $user instanceof \WP_User ? $user : false;
+
+	if ( ! $account ) {
+		$account = is_string( $username ) && '' !== $username ? get_user_by( 'login', $username ) : false;
+	}
+
+	if ( ! $account && is_string( $username ) && false !== strpos( $username, '@' ) ) {
+		$account = get_user_by( 'email', $username );
+	}
+
+	log_event( 'password_auth_refused', [
+		'user_id' => $account instanceof \WP_User ? (int) $account->ID : 0,
+		'reason'  => 'sso_forced',
+	] );
+
+	return new \WP_Error(
+		'vip_sso_forced',
+		__( 'This site requires single sign-on. Password sign-in is not available.', 'vip-sso' )
+	);
 }
 
 /**
@@ -1658,6 +1846,11 @@ function attach_saml_session_flag( $session ) {
 
 	$session['vip_saml'] = true;
 
+	// The site whose IdP signed this session in. In per-site mode a forced
+	// site accepts a session only when this is its own ID
+	// (refuse_non_saml_session_on_forced_site()).
+	$session['vip_saml_site'] = (int) get_current_blog_id();
+
 	// What a LogoutRequest to the IdP must name later (single_logout_at_idp()).
 	$auth = saml_auth();
 
@@ -1690,6 +1883,168 @@ function current_saml_session() {
 	$session = \WP_Session_Tokens::get_instance( $user_id )->get( $token );
 
 	return ( $session && ! empty( $session['vip_saml'] ) ) ? $session : null;
+}
+
+/**
+ * Action callback for `auth_cookie_valid`: remember the session token of each
+ * cookie core accepted, by user, so the per-site session gate judges the
+ * cookie that really authenticated the request. Core fires this for the
+ * AUTH, SECURE_AUTH and LOGGED_IN schemes alike, with the parsed cookie
+ * (`token` included), so no extra query or cookie parsing is needed.
+ *
+ * @param array    $cookie_elements Parsed cookie: username, expiration, token, hmac, scheme.
+ * @param \WP_User $user            The user the cookie validated as.
+ */
+function record_authenticating_cookie( $cookie_elements, $user ) {
+	$user_id = is_object( $user ) ? (int) ( $user->ID ?? 0 ) : 0;
+	$token   = is_array( $cookie_elements ) ? (string) ( $cookie_elements['token'] ?? '' ) : '';
+
+	if ( $user_id && '' !== $token ) {
+		$GLOBALS['vip_sso_cookie_tokens'][ $user_id ][ $token ] = true;
+	} elseif ( $user_id ) {
+		// Authenticated by a cookie but no token to judge: fail closed.
+		$GLOBALS['vip_sso_cookie_tokens'][ $user_id ][''] = true;
+	}
+}
+
+/**
+ * Whether the session behind the cookie that authenticated this request must
+ * be refused on this site: per-site multisite mode, this site forces SSO, and the
+ * session was not started by a SAML sign-in on this site (PA-vip-sso-077,
+ * red-team 0.9.1 P-01).
+ *
+ * Forced SSO is otherwise enforced only at login, and the LOGGED_IN cookie
+ * is shared by sibling sites on a subdirectory network and on a subdomain
+ * network with the default cookie domain, so a password session started on
+ * a non-forced sibling reached the forced site without its IdP or MFA.
+ * Cheapest checks first; nothing here queries the database beyond the
+ * session tokens core's cookie validation has already loaded.
+ *
+ * A flag without a site (written before 0.9.1) fails closed: it cannot say
+ * which site's IdP issued it, so it is not accepted on a forced per-site site.
+ *
+ * @param int $user_id The user the request was authenticated as.
+ * @return bool True to refuse.
+ */
+function should_refuse_session_on_forced_site( $user_id ) {
+	if ( ! $user_id || ! is_multisite() || ! empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
+		return false;
+	}
+
+	// Network mode: forcing is network-wide, there is no unforced sibling.
+	if ( apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+		return false;
+	}
+
+	// A request that no sign-in cookie authenticated (WP-CLI, cron,
+	// application passwords, other token auth) has no session to judge.
+	// The tokens are the ones core's cookie validation accepted for this
+	// user (AUTH, SECURE_AUTH or LOGGED_IN), recorded by
+	// record_authenticating_cookie(); reading only the LOGGED_IN cookie let a
+	// request carrying the AUTH cookie alone skip the gate.
+	$tokens = $GLOBALS['vip_sso_cookie_tokens'][ (int) $user_id ] ?? [];
+
+	if ( ! $tokens || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return false;
+	}
+
+	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) || ! apply_filters( 'wpsimplesaml_force', false ) ) {
+		return false;
+	}
+
+	/** This filter is documented in block_alt_auth_when_forced(). */
+	if ( apply_filters( 'vip_sso_allow_alt_auth_when_forced', false ) ) {
+		return false;
+	}
+
+	if ( \WPVIP\SSO\Support\is_enabled() && \WPVIP\SSO\Support\is_proxied_request() && \WPVIP\SSO\Support\is_vip_support_user( $user_id ) ) {
+		return false;
+	}
+
+	// Every cookie that authenticated this request must belong to a session
+	// SAML started on this site: a request mixing a flagged cookie with an
+	// unflagged one is judged by the unflagged one.
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
+
+	foreach ( array_keys( $tokens ) as $token ) {
+		$session = $manager->get( (string) $token );
+
+		if ( is_array( $session ) && ! empty( $session['vip_saml'] ) && isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] === (int) get_current_blog_id() ) {
+			continue;
+		}
+
+		note_refused_session( $user_id, (string) $token );
+
+		return true;
+	}
+
+	return false;
+}
+
+/**
+ * One `session_refused` audit line per session per site, and never more than
+ * one per request. Across requests the line is deduplicated through the
+ * object cache for an hour (a persistent cache on VIP; without one it is
+ * once per request). The token is only hashed into the cache key, never
+ * logged.
+ *
+ * @param int    $user_id User ID.
+ * @param string $token   Session token.
+ */
+function note_refused_session( $user_id, $token ) {
+	$site = (int) get_current_blog_id();
+	$key  = hash( 'sha256', $site . '|' . $token );
+
+	// A global rather than a static so a long-running process or a test can reset it.
+	if ( isset( $GLOBALS['vip_sso_refused_sessions'][ $key ] ) ) {
+		return;
+	}
+
+	$GLOBALS['vip_sso_refused_sessions'][ $key ] = true;
+
+	if ( function_exists( 'wp_cache_add' ) && ! wp_cache_add( $key, 1, 'vip_sso_session_refused', 3600 ) ) {
+		return;
+	}
+
+	log_event( 'session_refused', [
+		'reason'  => 'not_saml_on_forced_site',
+		'user_id' => (int) $user_id,
+		'site_id' => $site,
+	] );
+}
+
+/**
+ * Filter callback for `determine_current_user` at priority 99, after core's
+ * cookie check and application passwords (20): a refused session is logged
+ * out on this site only. Nothing is destroyed, so it stays valid on the
+ * sites that do not force SSO.
+ *
+ * @param int|false $user_id User ID decided so far.
+ * @return int|false
+ */
+function refuse_non_saml_session_on_forced_site( $user_id ) {
+	return should_refuse_session_on_forced_site( (int) $user_id ) ? 0 : $user_id;
+}
+
+/**
+ * Action callback for `auth_redirect` at priority 1. auth_redirect() (every
+ * wp-admin request) validates the cookie itself, so without this a refused
+ * session would reach wp-admin as user 0 and get a capability error instead
+ * of a sign-in. Send it to the login screen, which on a forced site goes to
+ * the IdP.
+ *
+ * @param int $user_id User the cookie validated as.
+ */
+function redirect_refused_session_to_sign_in( $user_id ) {
+	if ( ! should_refuse_session_on_forced_site( (int) $user_id ) ) {
+		return;
+	}
+
+	$scheme = is_ssl() ? 'https://' : 'http://';
+	$url    = $scheme . ( $_SERVER['HTTP_HOST'] ?? '' ) . ( $_SERVER['REQUEST_URI'] ?? '' );
+
+	wp_redirect( wp_login_url( $url, true ) );
+	exit;
 }
 
 /**
@@ -1851,6 +2206,15 @@ function action_sls() {
  */
 function action_sls_redirect( $auth ) {
 	// phpcs:disable WordPress.Security.NonceVerification.Recommended -- SAML messages are authenticated by their XML signature, not a nonce.
+	// A request that carries both messages is neither a LogoutRequest nor a
+	// LogoutResponse, and the plugin and the SAML library would pick different
+	// ones. Refuse it first, on key presence alone, whether or not it is signed
+	// (PA-vip-sso-054). No session is ended and nothing is recorded as used.
+	if ( isset( $_GET['SAMLRequest'] ) && isset( $_GET['SAMLResponse'] ) ) {
+		log_event( 'slo_rejected', [ 'reason' => 'ambiguous_message' ] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+
 	if ( isset( $_GET['SAMLRequest'] ) && empty( $_GET['Signature'] ) ) {
 		log_event( 'slo_request_rejected', [ 'reason' => 'unsigned' ] );
 		wp_die( esc_html__( 'Logout requests must be signed.', 'vip-sso' ), '', [ 'response' => 400 ] );
@@ -1879,8 +2243,12 @@ function action_sls_redirect( $auth ) {
 	// php-saml's LogoutRequest::isValid() decrypts an EncryptedID (with
 	// whatever key transport it names, RSA-1.5 included) before it checks
 	// the signature, which made this unauthenticated endpoint a decryption
-	// oracle. Same inputs php-saml will use (retrieve parameters from the
-	// raw query string), so the two checks can't disagree.
+	// oracle. This check reads the signed string from the raw QUERY_STRING
+	// (the final true argument), and processSLO() below is told to do the
+	// same (its retrieveParametersFromServer argument is true), so both
+	// judge the same bytes. Without that, php-saml would rebuild the string
+	// from $_GET with urlencode(), and an IdP that percent-encodes in
+	// lowercase would pass this check and fail there.
 	$type = isset( $_GET['SAMLRequest'] ) ? 'SAMLRequest' : 'SAMLResponse'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
 	try {
@@ -1905,7 +2273,7 @@ function action_sls_redirect( $auth ) {
 	}
 
 	try {
-		$response_url = $auth->processSLO( false, null, false, function () use ( $auth ) {
+		$response_url = $auth->processSLO( false, null, true, function () use ( $auth ) {
 			end_sessions_named_in( $auth );
 		}, true );
 	} catch ( \Throwable $e ) {
@@ -2208,6 +2576,145 @@ function verified_root_signature( \DOMDocument $dom, string $root_xpath, array $
 	}
 
 	return $signature;
+}
+
+/** XPath of the IdP signature on an assertion inside a sign-in Response. */
+const ASSERTION_SIGNATURE_XPATH = '/samlp:Response/saml:Assertion/ds:Signature';
+
+/**
+ * SHA-256 fingerprint of an X.509 certificate: lowercase hex of the DER.
+ * Accepts a PEM or the bare base64 body php-saml also takes.
+ *
+ * @param mixed $cert Certificate as configured.
+ * @return string 64 hex characters, or '' when it is not a decodable certificate.
+ */
+function signing_cert_fingerprint( $cert ): string {
+	if ( ! is_string( $cert ) ) {
+		return '';
+	}
+
+	$body = (string) preg_replace( '/-----(?:BEGIN|END) CERTIFICATE-----|\s+/', '', $cert );
+	$der  = '' === $body ? false : base64_decode( $body, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- certificate body, not obfuscation.
+
+	return ( false === $der || '' === $der ) ? '' : hash( 'sha256', $der );
+}
+
+/**
+ * The IdP signing certificates a Settings object is configured with, in
+ * order: `x509cert` first, then every `x509certMulti['signing']` entry (what
+ * idp_from_env() builds from VIP_SAML_IDP_CERT and VIP_SAML_IDP_CERT_NEW).
+ *
+ * @param array $idp_data php-saml `Settings::getIdPData()`.
+ * @return array<string, string> Fingerprint => certificate as configured, first-seen order, no duplicates.
+ */
+function configured_signing_certs( array $idp_data ): array {
+	$certs = [];
+	$all   = array_merge( [ $idp_data['x509cert'] ?? '' ], (array) ( $idp_data['x509certMulti']['signing'] ?? [] ) );
+
+	foreach ( $all as $cert ) {
+		$fingerprint = signing_cert_fingerprint( $cert );
+
+		if ( '' !== $fingerprint && ! isset( $certs[ $fingerprint ] ) ) {
+			$certs[ $fingerprint ] = $cert;
+		}
+	}
+
+	return $certs;
+}
+
+/**
+ * Which configured IdP certificate verified a sign-in response, without
+ * touching php-saml's verification (PA-vip-sso-055).
+ *
+ * php-saml has already accepted the response; this only labels it. Each
+ * configured certificate is tried alone, through the public
+ * Utils::validateSign() that verified_root_signature() already calls, on
+ * every signature place php-saml accepts (the Response root, through
+ * verified_root_signature(), and the Assertion) in every document given. A
+ * certificate counts only when its own key verifies a signature.
+ *
+ * @param array        $idp_data  php-saml `Settings::getIdPData()` of the verifying configuration.
+ * @param \DOMDocument[] $documents The posted response and the processed (decrypted) one.
+ * @return array{signers: string[], rotation: string[]} `signers`: fingerprints of the configured
+ *         certificates that verify, in configured order. `rotation`: fingerprints of the configured
+ *         certificates after the first (VIP_SAML_IDP_CERT_NEW).
+ */
+function response_signing_certs( array $idp_data, array $documents ): array {
+	$certs    = configured_signing_certs( $idp_data );
+	$rotation = array_slice( array_keys( $certs ), 1 );
+	$signers  = [];
+
+	foreach ( $certs as $fingerprint => $cert ) {
+		$single = [ 'x509cert' => $cert ];
+
+		foreach ( $documents as $dom ) {
+			if ( ! $dom instanceof \DOMDocument ) {
+				continue;
+			}
+
+			if ( null !== verified_root_signature( $dom, RESPONSE_SIGNATURE_XPATH, $single ) || assertion_signature_verifies( $dom, $single ) ) {
+				$signers[] = $fingerprint;
+				break;
+			}
+		}
+	}
+
+	return [ 'signers' => $signers, 'rotation' => $rotation ];
+}
+
+/**
+ * Whether the one signature directly on the Response's Assertion verifies
+ * with the single certificate in $idp_data. A document with a transform
+ * outside the allowlist, or with other than exactly one such signature,
+ * verifies nothing here.
+ *
+ * @param \DOMDocument $dom      Parsed response.
+ * @param array        $idp_data One certificate, no fingerprint.
+ * @return bool
+ */
+function assertion_signature_verifies( \DOMDocument $dom, array $idp_data ): bool {
+	if ( has_unsafe_signature_transform( $dom ) ) {
+		return false;
+	}
+
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'samlp', 'urn:oasis:names:tc:SAML:2.0:protocol' );
+	$xpath->registerNamespace( 'saml', 'urn:oasis:names:tc:SAML:2.0:assertion' );
+	$xpath->registerNamespace( 'ds', XMLDSIG_NS );
+	$found = $xpath->query( ASSERTION_SIGNATURE_XPATH );
+
+	if ( ! $found || 1 !== $found->length ) {
+		return false;
+	}
+
+	try {
+		return true === \OneLogin\Saml2\Utils::validateSign( $dom, $idp_data['x509cert'] ?? null, null, 'sha1', ASSERTION_SIGNATURE_XPATH, null );
+	} catch ( \Throwable $e ) {
+		return false;
+	}
+}
+
+/**
+ * The sign-in response as the browser posted it, parsed the way php-saml
+ * parses it (screen_sign_in_response()), or null.
+ *
+ * @return \DOMDocument|null
+ */
+function posted_response_document(): ?\DOMDocument {
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- SAML POST binding; read-only, same bytes php-saml reads.
+	$raw = isset( $_POST['SAMLResponse'] ) && is_string( $_POST['SAMLResponse'] ) ? $_POST['SAMLResponse'] : '';
+
+	if ( '' === $raw ) {
+		return null;
+	}
+
+	try {
+		$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), base64_decode( $raw ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML POST binding; must match php-saml.
+	} catch ( \Throwable $e ) {
+		return null;
+	}
+
+	return $dom instanceof \DOMDocument ? $dom : null;
 }
 
 /**
@@ -3209,6 +3716,18 @@ const NAME_ID_KEY_PREFIX = '_vip_saml_nid_';
  * reach the account. The NameID index above is unchanged: this row scopes it.
  */
 const NAME_ID_IDP_META_KEY = '_vip_saml_name_id_idp';
+
+/**
+ * SHA-256 fingerprints (lowercase hex of the DER) of the IdP signing
+ * certificates the site configured for the entityId an account's binding was
+ * made under (PA-vip-sso-055), one row each, at most four, oldest dropped. A
+ * 0.9.0 binding's single row is a set of one. Written beside the IdP row,
+ * cleared with the binding. A sign-in verified by a certificate outside the
+ * set is refused unless it is the rotation certificate (VIP_SAML_IDP_CERT_NEW or
+ * the Dashboard secondary certificate), never a metadata extra.
+ * 0.8.0 does not read this key.
+ */
+const NAME_ID_CERT_META_KEY = '_vip_saml_name_id_cert';
 
 /** Network option: progress of adding NAME_ID_KEY_PREFIX rows for users indexed before it existed. */
 const NAME_ID_INDEX_OPTION = 'vip_sso_name_id_index';

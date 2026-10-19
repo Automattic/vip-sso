@@ -106,6 +106,13 @@ if ( ! function_exists( 'get_site_option' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_prime_network_option_caches' ) ) {
+	/** Core 6.6+: one query for several network options. Calls are recorded (PA-vip-sso-066). */
+	function wp_prime_network_option_caches( $network_id, array $options ) {
+		$GLOBALS['__wp_prime_network_calls'][] = [ $network_id, $options ];
+	}
+}
+
 if ( ! function_exists( 'is_multisite' ) ) {
 	function is_multisite() {
 		return $GLOBALS['__wp_is_multisite'];
@@ -503,8 +510,12 @@ if ( ! function_exists( 'status_header' ) ) {
 }
 
 if ( ! function_exists( 'update_user_meta' ) ) {
-	function update_user_meta( $user_id, $key, $value ) {
+	function update_user_meta( $user_id, $key, $value, $prev_value = '' ) {
 		vip_sso_test_record_write( 'update_user_meta' );
+		// Core's compare-and-swap: with a previous value, only that value is replaced.
+		if ( '' !== $prev_value && ( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? null ) !== $prev_value ) {
+			return false;
+		}
 		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
 		return true;
 	}
@@ -531,6 +542,21 @@ function vip_sso_test_meta_race( $key ) {
 if ( ! function_exists( 'wp_cache_delete' ) ) {
 	// No object cache in the shim: user meta reads already see the latest write.
 	function wp_cache_delete( $key, $group = '' ) {
+		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_cache_add' ) ) {
+	// Add-if-absent into the shim cache, per blog and group (the TTL is ignored).
+	function wp_cache_add( $key, $data, $group = '', $expire = 0 ) {
+		$blog = $GLOBALS['__wp_current_blog'];
+
+		if ( isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) && array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) ) {
+			return false;
+		}
+
+		$GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] = $data;
+
 		return true;
 	}
 }
@@ -1152,6 +1178,23 @@ if ( ! function_exists( 'wp_remote_post' ) ) {
 	function wp_remote_post( $url, $args = [] ) {
 		vip_sso_test_record_write( 'wp_remote_post' );
 		$GLOBALS['__wp_http_requests'][] = [ 'url' => $url, 'args' => $args ];
+
+		if ( empty( $GLOBALS['__wp_http_responses'] ) ) {
+			return new WP_Error( 'no_canned_response', 'Test made an unexpected HTTP request.' );
+		}
+
+		return array_shift( $GLOBALS['__wp_http_responses'] );
+	}
+}
+
+if ( ! function_exists( 'wp_safe_remote_post' ) ) {
+	/**
+	 * Dashboard\graphql() posts through this (PA-vip-sso-053). Shares the
+	 * canned-response queue with wp_remote_post(); the URL is not validated.
+	 */
+	function wp_safe_remote_post( $url, $args = [] ) {
+		vip_sso_test_record_write( 'wp_safe_remote_post' );
+		$GLOBALS['__wp_http_requests'][] = [ 'url' => $url, 'args' => $args, 'safe' => true ];
 
 		if ( empty( $GLOBALS['__wp_http_responses'] ) ) {
 			return new WP_Error( 'no_canned_response', 'Test made an unexpected HTTP request.' );

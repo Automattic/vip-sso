@@ -83,7 +83,7 @@ Ask the identity provider administrator to sign with **RSA-SHA256** (or stronger
 Each assertion must say which service it is for. Ask the identity provider administrator to make sure every sign-in response carries both:
 
 - An **audience restriction** (`saml:AudienceRestriction`) with an `Audience` equal to the SP entity ID. When an assertion has more than one audience restriction, each one must name the SP entity ID.
-- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL.
+- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL, character for character. One trailing slash after the ACS URL is also accepted, because some identity providers normalize the URL that way. A recipient that only contains the ACS URL (a query string, a second slash, or other text added) is refused with `recipient_mismatch`, and the escape hatch below does not accept it.
 
 Mainstream identity providers, Keycloak included, send both by default. Some generic SAML application templates have an **Audience** or **Recipient** field to fill in: enter the SP entity ID and the ACS URL. A sign-in without an audience is refused with a `sign_in_response_refused` audit line whose `reason` is `missing_audience`, and one without a recipient with `missing_recipient`. The browser shows "The sign-in response could not be accepted."
 
@@ -187,7 +187,7 @@ A refusal changes nothing: no role is applied, no binding is written, and no ses
 - **A reassigned mailbox passes with email address NameIDs**, as described in [Choose the NameID](#choose-the-nameid).
 - **An identity provider that maps a group to an administrator role creates that administrator.** Binding protects existing accounts. Who may be an administrator is the identity provider's decision, so protect the groups that map to administrator roles.
 - **A compromised identity provider** signs whatever it likes.
-- **With per-site identity providers, the identity provider is identified by its entity ID.** A site whose identity provider settings use another site's entity ID, with its own certificate, is treated as that identity provider. Restrict who can change a site's identity provider settings.
+- **Who may change a site's identity provider settings.** A binding records the identity provider's entity ID and signing certificate, but whoever can change those settings decides which identity provider the site trusts. Restrict that to network administrators.
 - The stored value is an unsalted SHA-256 hash of the format and the value, so someone who can read the database can confirm a guess of a NameID. Treat database access accordingly.
 
 ### Multisite
@@ -199,7 +199,21 @@ With every binding, VIP SSO also records the identity provider it was made under
 - **In network mode** (the default) and on a single site there is one identity provider, so the recorded entity ID is kept current and never compared. Sign-in and single logout behave as in VIP SSO 0.7.1.
 - **With `VIP_SAML_NETWORK_MODE` set to `false`**, each site trusts its own identity provider, and a NameID alone does not say whose user it is: with the default email address NameID, two identity providers send the same NameID for the same address. So an account bound under one site's identity provider cannot be signed in to through another site's identity provider, unless `VIP_SAML_IDENTITY_BINDING` is `off`, which checks no binding. The sign-in is refused as `identity_mismatch` with `mismatch` `idp`, transient NameIDs included. A single logout request from another site's identity provider ends none of the account's sessions. A `--next-sign-in` approval can be used only by a sign-in through the identity provider of the site where the operator gave it.
 
-An account signs in through one identity provider. To move it to another, run `wp vip-sso bind <user> --replace --next-sign-in --url=<site>` with the site whose identity provider it should use, or `--name-id` with the new NameID. Two sites whose identity provider settings use the same entity ID count as one identity provider. Run `wp vip-sso preflight` on each site: it lists Super Admins and the administrator-level accounts of the site it runs on.
+An account signs in through one identity provider. To move it to another, run `wp vip-sso bind <user> --replace --next-sign-in --url=<site>` with the site whose identity provider it should use, or `--name-id` with the new NameID. Two sites whose identity provider settings use the same entity ID and the same signing certificate count as one identity provider. Run `wp vip-sso preflight` on each site: it lists Super Admins and the administrator-level accounts of the site it runs on.
+
+### Bind the identity provider certificate
+
+A binding also records SHA-256 fingerprints of the identity provider signing certificates, in the `_vip_saml_name_id_cert` user meta (one row per fingerprint, at most four, the oldest dropped), next to the entity ID. At every successful sign-in it records every certificate the site configures for that entity ID at that moment (`VIP_SAML_IDP_CERT` and `VIP_SAML_IDP_CERT_NEW`), added to the set it holds. VIP SSO finds which of the configured certificates (`VIP_SAML_IDP_CERT`, and `VIP_SAML_IDP_CERT_NEW` during a rotation) verified the response by checking each alone, after the SAML library has accepted the response. So an identity provider configuration that copies another one's entity ID but signs with its own certificate is not the same identity provider.
+
+- A sign-in verified by a certificate that is not in the recorded set is refused as `idp_cert_mismatch`, unless it is `VIP_SAML_IDP_CERT_NEW`. Then it is accepted and added to the set. Any change to the set writes an `identity_binding_rotated` audit line. If the identity provider rolls back to a certificate the site configured at one of the account's earlier sign-ins, the sign-in is accepted. Read more in [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate).
+- A binding with no fingerprint, written by VIP SSO 0.8.0 or earlier, or by `wp vip-sso bind`, records the set at its next successful sign-in. A single fingerprint recorded by an earlier build is a set of one. Nobody is locked out by the upgrade.
+- If the certificate that verified a sign-in cannot be identified (for example an identity provider set up only by a certificate fingerprint), a binding with no fingerprint still signs in and records none, and a binding with one is refused.
+- On a single site or in network mode, if the identity provider's entity ID itself changes, the recorded set is replaced by the new configuration's certificates, as the recorded entity ID does.
+- `wp vip-sso bind <user> --replace` clears the fingerprint with the binding. `wp vip-sso bindings` shows the first 12 characters of the newest fingerprint in the `cert` column, followed by `(+N)` when the binding holds N others.
+
+#### Upgrading to 0.9.1
+
+The first sign-in after the upgrade records each account's fingerprint. From then on, rotate the identity provider certificate only through `VIP_SAML_IDP_CERT_NEW`. Replacing `VIP_SAML_IDP_CERT` with the new certificate directly refuses every account as `idp_cert_mismatch` until each is rebound.
 
 #### Upgrading to 0.8.0 with per-site identity providers
 

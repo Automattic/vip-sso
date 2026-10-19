@@ -27,12 +27,12 @@ Two surfaces, one precedence rule:
 
 Precedence, highest first: **kill switch > `VIP_SSO_CONFIG` > constants > server env vars > VIP Dashboard sync snapshot > settings screens > defaults.**
 
-`VIP_SAML_KILL_SWITCH=true` (a constant or server environment variable; on VIP, bridge a non-`VIP_`-prefixed Dashboard environment variable to it in `vip-config.php`, see [docs/guides/kill-switch.md](docs/guides/kill-switch.md)) disables all SSO behavior and restores local login. That is the break-glass path; there is deliberately no in-band bypass: no token, query string, header, or cookie a client sends turns forced SSO off, and a site's own `wpsimplesaml_force` callback can only add forcing, never remove it. The one password sign-in under forced SSO is a VIP Support account through the Automattic network, which a site can turn off ([docs/guides/force-sso.md](docs/guides/force-sso.md#vip-support-access)).
+`VIP_SAML_KILL_SWITCH=true` (a constant or server environment variable; on VIP, bridge a non-`VIP_`-prefixed Dashboard environment variable to it in `vip-config.php`, see [docs/guides/kill-switch.md](docs/guides/kill-switch.md)) disables all SSO behavior and restores local login. That is the break-glass path; there is deliberately no in-band bypass: no token, query string, header, or cookie a client sends turns forced SSO off, and a `wpsimplesaml_force` callback that runs before VIP SSO's own (priority 20) cannot remove forcing; a callback that runs after it is site code and decides the final value (see [docs/guides/force-sso.md](docs/guides/force-sso.md)). The one password sign-in under forced SSO is a VIP Support account through the Automattic network, which a site can turn off ([docs/guides/force-sso.md](docs/guides/force-sso.md#vip-support-access)).
 
 ## Why wrap instead of fork
 
 - Upstream is vendored via Composer, pinned in `composer.lock`, and never edited. All VIP behavior attaches through upstream's public `wpsimplesaml_*` filters, after upstream's own admin callbacks so the UI keeps working.
-- `bin/check-upstream-contract.php` fails CI if an upstream bump removes any hook this layer uses; a canary job watches upstream `main`.
+- `bin/check-upstream-contract.php` fails CI if an upstream bump removes any hook this layer uses; a canary job watches upstream `main`. The same check (`bin/check-e2e-check-ids.php`) fails when an e2e spec's copy of the preflight check ids no longer matches `CHECK_IDS` in `src/preflight.php`.
 - Upstream security fixes land as a one-line version bump gated by CI, not a merge festival.
 
 ## Distribution
@@ -54,7 +54,7 @@ This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or 
 - `wp vip-sso status`, `preflight`, `sync`, and `index-name-ids` diagnostics, plus `bind`, `unbind`, and `bindings` for account binding, secret-free; `wp vip-sso preflight` grades SSO readiness check by check and exits 1 on a failure, so a deploy pipeline can gate on it
 - `vip-sso/status` and `vip-sso/preflight` read-only abilities (WordPress 6.9+)
 - Hardened defaults: php-saml strict mode always on, debug always off, signed assertions required on every site, signed requests when SP certs exist
-- Every accepted assertion must name this site as its audience and carry a bearer recipient; php-saml checks them only when present. `VIP_SAML_ALLOW_MISSING_AUDIENCE` is an audited, env-only escape hatch ([docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md#audience-and-recipient))
+- Every accepted assertion must name this site as its audience and carry a bearer recipient equal to the ACS URL (one trailing slash is also accepted); php-saml checks them only when present, and its recipient test is a substring match. `VIP_SAML_ALLOW_MISSING_AUDIENCE` is an audited, env-only escape hatch ([docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md#audience-and-recipient))
 
 ## Deployment
 

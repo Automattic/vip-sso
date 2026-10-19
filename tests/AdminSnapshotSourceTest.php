@@ -152,13 +152,89 @@ class AdminSnapshotSourceTest extends TestCase {
 		$this->assertStringNotContainsString( 'sync is off', $html );
 	}
 
-	public function test_the_metadata_field_is_unchanged_when_code_supplies_the_idp(): void {
+	public function test_the_metadata_field_is_annotated_when_code_pins_the_idp(): void {
 		$this->snapshot_supplies_the_idp();
 		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp.example.gov/metadata' );
 		putenv( 'VIP_SAML_IDP_SSO_URL=https://idp.example.gov/sso' );
 		putenv( 'VIP_SAML_IDP_CERT=from-env' );
 
+		$html = $this->metadata_field_html();
+
+		$this->assertStringContainsString( '<textarea readonly aria-describedby="sso_idp_metadata-managed" name="sso_idp_metadata"', $html );
+		$this->assertMatchesRegularExpression( '/<p class="description" id="sso_idp_metadata-managed">Managed via code or the environment\. The pinned identity provider is in effect, so metadata pasted here is ignored\. Set by <code>[^<]*VIP_SAML_IDP_ENTITY_ID[^<]*<\/code><\/p>/', $html );
+		$this->assertStringNotContainsString( 'idp.example.gov', $html, 'names, never values' );
+		$this->assertStringNotContainsString( 'from-env', $html );
+		$this->assertStringNotContainsString( 'disabled', $html, 'readonly, not disabled: still focusable and posted' );
+		$this->assertStringNotContainsString( 'Managed via the VIP Dashboard', $html );
+	}
+
+	public function test_a_partial_env_triple_does_not_annotate_the_metadata_field(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp.example.gov/metadata' );
+		putenv( 'VIP_SAML_IDP_SSO_URL=https://idp.example.gov/sso' );
+
 		$this->assertSame( self::UPSTREAM_TEXTAREA, $this->metadata_field_html() );
+	}
+
+	// --- Upstream's SSO Status select (PA-vip-sso-076) ----------------------
+
+	private const UPSTREAM_SELECT = '<select name="sso_enabled" id="sso_enabled"><option value="">Disabled</option><option value="force" selected>Force Redirect</option></select>';
+
+	private function status_field_html(): string {
+		$GLOBALS['wp_settings_fields']['general']['sso_settings']['sso_enabled'] = [
+			'id'       => 'sso_enabled',
+			'title'    => 'SSO Status',
+			'callback' => static function () {
+				echo self::UPSTREAM_SELECT; // phpcs:ignore WordPress.Security.EscapeOutput
+			},
+			'args'     => [],
+		];
+
+		label_upstream_fields();
+
+		return $this->output( $GLOBALS['wp_settings_fields']['general']['sso_settings']['sso_enabled']['callback'], [] );
+	}
+
+	public function test_the_status_select_is_unchanged_without_force_in_code(): void {
+		$this->assertSame( self::UPSTREAM_SELECT, $this->status_field_html() );
+	}
+
+	public function test_an_unrecognized_force_value_leaves_the_status_select_alone(): void {
+		putenv( 'VIP_SAML_FORCE=ture' );
+
+		$this->assertSame( self::UPSTREAM_SELECT, $this->status_field_html() );
+	}
+
+	public function test_the_status_select_is_disabled_with_a_note_naming_the_setting_that_decides(): void {
+		putenv( 'VIP_SAML_FORCE=false' );
+
+		$html = $this->status_field_html();
+
+		$this->assertStringContainsString( '<select disabled aria-describedby="sso_enabled-locked sso_enabled-effective" name="sso_enabled" id="sso_enabled">', $html );
+		$this->assertStringContainsString( '<p class="description" id="sso_enabled-locked">Locked: managed by <code>VIP_SAML_FORCE</code></p>', $html );
+		$this->assertStringContainsString( 'id="sso_enabled-effective">Forced SSO is off. The value shown here is the saved choice and is not used.</p>', $html );
+		$this->assertSame( 1, substr_count( $html, '<select' ) );
+	}
+
+	public function test_the_status_note_says_force_redirect_is_in_effect_when_force_is_true(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+
+		$this->assertStringContainsString( 'Force Redirect is in effect.', $this->status_field_html() );
+	}
+
+	public function test_the_status_note_names_the_snapshot_when_it_decides(): void {
+		$this->snapshot_supplies_the_idp();
+
+		$this->assertStringContainsString( 'Locked: managed by the VIP Dashboard snapshot.', $this->status_field_html() );
+	}
+
+	public function test_wrapping_the_status_field_twice_does_not_stack_the_note(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+
+		$this->status_field_html();
+		label_upstream_fields();
+		$html = $this->output( $GLOBALS['wp_settings_fields']['general']['sso_settings']['sso_enabled']['callback'], [] );
+
+		$this->assertSame( 1, substr_count( $html, 'id="sso_enabled-locked"' ) );
 	}
 
 	public function test_wrapping_the_field_twice_does_not_stack_the_note(): void {

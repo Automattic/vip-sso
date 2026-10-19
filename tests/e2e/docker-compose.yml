@@ -64,6 +64,9 @@ services:
       KC_HEALTH_ENABLED: "true"
     volumes:
       - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+      # The second realm, in its own file (--import-realm imports every file in the
+      # directory): the second identity provider of wordpress-persite.
+      - ./keycloak/realm-export-b.json:/opt/keycloak/data/import/realm-export-b.json:ro
     ports:
       - "8091:8080"
     healthcheck:
@@ -255,7 +258,8 @@ services:
   # has front-channel logout off with a SOAP back-channel logout URL - none
   # of that affects login, so this one instance also covers encrypted
   # assertions and SOAP back-channel logout. Used by sp-signed-requests.spec.js,
-  # encrypted-assertions.spec.js, slo-backchannel.spec.js.
+  # encrypted-assertions.spec.js, slo-backchannel.spec.js (the env-override
+  # fixture is mounted here for its SHA-1 cases).
   wordpress-signed:
     image: *wp-image
     depends_on: *wp-depends-on-mysql
@@ -269,6 +273,8 @@ services:
       - *mu-volume
       # Per-request WPVIP_SSO_* settings (encrypted-key-transport.spec.js: REQUIRE_AES_GCM).
       - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      # VIP_SAML_ALLOW_SHA1 for a request Keycloak makes itself (slo-backchannel.spec.js).
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     ports:
       - "8096:80"
 
@@ -320,6 +326,7 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+      - ./fixtures/client-mu-allow-dashboard-mock.php:/var/www/html/wp-content/client-mu-plugins/e2e-allow-dashboard-mock.php:ro
     ports:
       - "8097:80"
 
@@ -336,6 +343,7 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+      - ./fixtures/client-mu-allow-dashboard-mock.php:/var/www/html/wp-content/client-mu-plugins/e2e-allow-dashboard-mock.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- VIP_SSO_CONFIG instance: the single delivered config array alongside
@@ -372,6 +380,48 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Per-site multisite instance: VIP_SAML_NETWORK_MODE=false, so each site
+  # of the network trusts its own identity provider. No IdP constants; the
+  # spec stores each site's metadata: the main site (localhost:8100) trusts
+  # the vip-e2e realm and the subsite (sub.localhost:8100) the vip-e2e-b
+  # realm (keycloak/realm-export-b.json). The sub.localhost network alias is
+  # how Keycloak's SOAP back-channel logout reaches the subsite (its realm-b
+  # client points at http://sub.localhost/sso/sls; the port shim finds the
+  # site by its bare host). Used by cross-idp-refusal.spec.js.
+  wordpress-persite:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_persite_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_PERSITE:-}
+    volumes:
+      - wordpress_data_persite:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+    networks:
+      default:
+        aliases:
+          - sub.localhost
+    ports:
+      - "8100:80"
+
+  cli-persite:
+    image: *cli-image
+    depends_on:
+      - wordpress-persite
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_persite_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_PERSITE:-}
+    volumes:
+      - wordpress_data_persite:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
 volumes:
   wordpress_data:
   wordpress_data_forced:
@@ -381,3 +431,4 @@ volumes:
   wordpress_data_signed:
   wordpress_data_dashboard:
   wordpress_data_config:
+  wordpress_data_persite:

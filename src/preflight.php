@@ -24,6 +24,7 @@
 namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\Config\is_local_path;
+use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\late_config_supplied;
 use function WPVIP\SSO\Config\signing_overridden_by;
@@ -39,9 +40,9 @@ use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\binding_overview;
 use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
+use function WPVIP\SSO\Jetpack\refusal_active;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
-use function WPVIP\SSO\Security\block_alt_auth_when_forced;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
@@ -67,6 +68,7 @@ use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
+use const WPVIP\SSO\REFUSED_CREDENTIAL_SETTINGS;
 use const WPVIP\SSO\VERSION;
 
 /** Days before a certificate's expiry at which it starts to warn. */
@@ -153,6 +155,8 @@ function run( array $args = [] ) {
 
 	$checks[] = check( 'kill_switch', 'pass', 'Kill switch is off.' );
 
+	prime_network_options();
+
 	$built  = build_config();
 	$config = $built['config'];
 
@@ -185,6 +189,50 @@ function run( array $args = [] ) {
 	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
 
 	return report( $checks );
+}
+
+/**
+ * Network options a network-mode run reads, in the order they are first
+ * needed: upstream's get_sso_settings() (six), this plugin's settings, and
+ * the stored Dashboard role index that dashboard_sync reads while the sync is
+ * off.
+ *
+ * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
+ * was an uncached sitemeta read, one query apiece (8 queries). Priming them
+ * together is one query. Reads still go through get_site_option() and its
+ * filters; priming only fills the cache they read from.
+ */
+const NETWORK_OPTIONS_READ = [
+	'vip_simple_saml_settings',
+	'sso_enabled',
+	'sso_debug',
+	'sso_sp_base',
+	'sso_role_management',
+	'sso_whitelisted_hosts',
+	'sso_idp_metadata',
+	// A literal, not Dashboard\ROLES_OPTION: src/dashboard.php is not in the
+	// composer "files" autoload, so a file-scope reference fatals on load.
+	// tests/PreflightLoadSafetyTest.php pins it equal to that constant.
+	'vip_simple_saml_dashboard_roles',
+];
+
+/**
+ * Load the network options a run reads with one query (WordPress 6.6+, the
+ * plugin requires 6.9). Network mode only: per-site mode reads get_option(),
+ * which autoloads. A throwing wpsimplesaml_network_activated filter is left
+ * to the checks that call it; priming is an optimization and never a reason
+ * to stop.
+ */
+function prime_network_options() {
+	try {
+		if ( ! is_network_mode() || ! function_exists( 'wp_prime_network_option_caches' ) ) {
+			return;
+		}
+
+		wp_prime_network_option_caches( null, NETWORK_OPTIONS_READ );
+	} catch ( \Throwable $e ) {
+		return;
+	}
 }
 
 /**
@@ -853,10 +901,21 @@ function check_config_sources() {
 		);
 	}
 
+	// The Dashboard API URL and token are never read from a config source
+	// (PA-vip-sso-053); site code still tried to supply one.
+	$refused_credentials = array_values( array_filter( REFUSED_CREDENTIAL_SETTINGS, 'WPVIP\\SSO\\credential_source_refused' ) );
+
+	if ( $refused_credentials ) {
+		$warns[] = sprintf(
+			'A vip_simple_saml_config_source filter tried to supply %s; the value is ignored. The VIP Dashboard API URL and token are read only from a constant, VIP_SSO_CONFIG, or an environment variable. Remove the filter, or set the value there.',
+			implode( ', ', $refused_credentials )
+		);
+	}
+
 	$detail = [ 'sources' => $sources ?: new \stdClass() ];
 
-	if ( $refused ) {
-		$detail['refused_source'] = $refused;
+	if ( $refused || $refused_credentials ) {
+		$detail['refused_source'] = array_merge( $refused, $refused_credentials );
 	}
 
 	if ( $legacy ) {
@@ -1377,7 +1436,7 @@ function key_matches_cert( $key, $cert ) {
  * in strict mode, so strict mode off fails the check whatever the signing
  * settings say. Config\harden() turns strict on and debug off; only code
  * that runs after it, such as a vip_simple_saml_settings filter, can undo
- * that.
+ * that. Either one fails the check (debug: PA-vip-sso-067).
  *
  * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
  * @param array                         $config   Built config.
@@ -1407,8 +1466,11 @@ function check_signature_policy( $settings, array $config = [] ) {
 		$warns[] = 'Signed assertions are not required (wantAssertionsSigned is false): a sign-in response is accepted when only the outer response is signed.';
 	}
 
+	// A fail, not a warning (PA-vip-sso-067, PA-036): with debug on, php-saml
+	// prints its validation text itself while it validates a response, before
+	// any die handler runs, so the uniform sign-in refusal cannot mask it.
 	if ( $detail['debug'] ) {
-		$warns[] = 'php-saml debug mode is on in the final SAML settings, usually set by a vip_simple_saml_settings filter: SAML errors are reported in more detail than production needs.';
+		$fails[] = 'php-saml debug mode is on in the final SAML settings, usually set by a vip_simple_saml_settings filter: php-saml prints its validation errors (such as the expected issuer and audience) to whoever posts a sign-in response, before VIP SSO can replace them with its uniform refusal. Remove the filter that sets debug.';
 	}
 
 	return resolve( 'signature_policy', $fails, $warns, 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.', $detail );
@@ -1890,6 +1952,15 @@ function check_force_sso() {
 		'source' => force_source(),
 	];
 
+	// An empty or unrecognized VIP_SAML_FORCE is ignored (the settings
+	// screen decides), so say so; never the value.
+	$raw_force = env( 'VIP_SAML_FORCE' );
+	$ignored   = null !== $raw_force && null === parse_force( $raw_force );
+
+	if ( $ignored ) {
+		$detail['force_value_ignored'] = true;
+	}
+
 	// Upstream's debug-cookie option used to let a cookie lift forced SSO.
 	// VIP SSO ignores it now, so the option does nothing but mislead.
 	$note = $debug ? ' SSO Debug via Cookies is on in the SSO Configuration settings; VIP SSO ignores it, so turn it off.' : '';
@@ -1898,15 +1969,21 @@ function check_force_sso() {
 		$detail['sso_debug'] = true;
 	}
 
+	if ( $ignored ) {
+		$note = ' VIP_SAML_FORCE is empty or not a recognized value (use true or false) and is ignored; the SSO Status on the settings screen decides.' . $note;
+	}
+
+	$warn = $debug || $ignored;
+
 	if ( ! $forced ) {
-		return check( 'force_sso', $debug ? 'warn' : 'pass', 'SSO is not forced; the WordPress login form is still available.' . $note, $detail );
+		return check( 'force_sso', $warn ? 'warn' : 'pass', 'SSO is not forced; the WordPress login form is still available.' . $note, $detail );
 	}
 
 	if ( ! $support ) {
 		return check( 'force_sso', 'warn', 'SSO is forced and VIP Support access is off, so VIP Support cannot sign in to this site.' . $note, $detail );
 	}
 
-	return check( 'force_sso', $debug ? 'warn' : 'pass', 'SSO is forced; VIP Support access is on.' . $note, $detail );
+	return check( 'force_sso', $warn ? 'warn' : 'pass', 'SSO is forced; VIP Support access is on.' . $note, $detail );
 }
 
 /**
@@ -2043,7 +2120,8 @@ function check_jetpack_connection() {
 	// Null when the connection has no owner user (blog token only).
 	$owner_vip = '' === $owner_login ? null : in_array( $owner_login, JETPACK_VIP_OWNER_LOGINS, true );
 
-	$refusing = jetpack_user_token_refusal_active();
+	// One definition of the gate, shared with the runtime refusal (PA-vip-sso-067).
+	$refusing = refusal_active();
 	$open     = [];
 	$refused  = 0;
 
@@ -2069,6 +2147,11 @@ function check_jetpack_connection() {
 		'user_ids'      => array_slice( $open, 0, JETPACK_LINKED_IDS_CAP ),
 		'refused_users' => $refused,
 	];
+
+	// Only when on, so the detail of a site that has not opted in is unchanged.
+	if ( jetpack_user_token_refusal_opted_in() ) {
+		$detail['opt_in'] = true;
+	}
 
 	$warns = [];
 
@@ -2120,16 +2203,14 @@ function jetpack_linked_users_message( $count, $refusing ) {
 }
 
 /**
- * Whether VIP SSO refuses Jetpack user-token requests (PA-vip-sso-044): SSO
- * forced, the kill switch off, and vip_sso_allow_alt_auth_when_forced not
- * returning true. The same gate as the application password and XML-RPC
- * lockdown. Per user, vip_sso_allow_jetpack_user_token can still let a
- * token through.
+/**
+ * Whether VIP_SAML_REFUSE_JETPACK_USER_TOKENS is on (PA-vip-sso-057). Reads
+ * the setting only; no query.
  *
  * @return bool
  */
-function jetpack_user_token_refusal_active() {
-	return ! env_bool( 'VIP_SAML_KILL_SWITCH' ) && ! block_alt_auth_when_forced( true );
+function jetpack_user_token_refusal_opted_in() {
+	return env_bool( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
 }
 
 /**

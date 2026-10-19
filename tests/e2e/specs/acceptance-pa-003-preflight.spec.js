@@ -292,8 +292,21 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 * uncached sitemeta miss on the multisite main site. One read per
 	 * preflight run, never per sign-in, and constant as sites and users grow:
 	 * 27 + 1 = 28 (verify 0.6.2 r1 measured 28 + 4 binding = 32).
+	 *
+	 * PA-vip-sso-066 (0.9.1, verify 0.8.0 V-05 had no headroom at 32 of 32):
+	 * run() primes the 8 sitemeta options it reads (the 6 upstream
+	 * get_sso_settings() options, vip_simple_saml_settings and the stored
+	 * Dashboard role index) with one wp_prime_network_option_caches() query,
+	 * replacing 8 single-row reads: 8 - 1 = 7 fewer, 28 - 7 = 21. The 20
+	 * DESCRIBE queries (one per switch_blog event) are unchanged. Derived from
+	 * the code; verify-0.9.1-r1 (F-05) measured 26 on cli-multisite: these 21
+	 * plus 5 identity_binding queries (2 SQL_CALC_FOUND_ROWS, 2 FOUND_ROWS(), 1
+	 * usermeta). The binding allowance on multisite is therefore 5, not the 4 of
+	 * a single site (0.8.0 measured 32 = 27 + 5). The extra FOUND_ROWS() is not
+	 * chased in 0.9.1 (SecUnit ruling).
 	 */
-	const MULTISITE_MAIN_MEASURED = { queries: 28, switch: 20 };
+	const MULTISITE_MAIN_MEASURED = { queries: 21, switch: 20 };
+	const MULTISITE_BINDING_QUERIES = 5;
 
 	test( 'Compatibility: multisite main site: network mode, superadmin mapping is a warn not a fail, budget per the restated NFR', () => {
 		const r = wpSplit( 'cli-multisite', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
@@ -308,7 +321,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		expect( m.home, 'ran on the main site' ).toBe( m.main );
 		expect( m.off, 'no switch_to_blog to a site other than the main site' ).toBe( 0 );
 		expect( m.switch ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.switch );
-		expect( m.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries + BINDING_QUERIES );
+		expect( m.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries + MULTISITE_BINDING_QUERIES );
 		expect( otherUserTableQueries( m ), 'user/usermeta/blogs queries other than the identity_binding check' ).toEqual( [] );
 		expect( m.user_or_site_table_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );
 		expect( m.http ).toEqual( [] );
@@ -346,7 +359,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 				expect( m.user_or_site_table_queries.length, `${ k }: identity_binding user queries constant` ).toBe( base.user_or_site_table_queries.length );
 			}
 			expect( base.switch ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.switch );
-			expect( base.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries + BINDING_QUERIES );
+			expect( base.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries + MULTISITE_BINDING_QUERIES );
 		} finally {
 			for ( const id of ids( 'site list --field=blog_id' ) ) {
 				if ( ! sitesBefore.includes( id ) ) {

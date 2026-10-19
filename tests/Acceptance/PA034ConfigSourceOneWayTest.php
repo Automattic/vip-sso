@@ -24,6 +24,7 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 
 	private const FORCE  = 'VIP_SAML_FORCE';
 	private const REJECT = 'VIP_SAML_REJECT_UNSOLICITED';
+	private const JETPACK = 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS';
 
 	private const ENV_NAMES = [
 		'VIP_SAML_KILL_SWITCH',
@@ -31,6 +32,8 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 		'WPVIP_SSO_FORCE',
 		'VIP_SAML_REJECT_UNSOLICITED',
 		'WPVIP_SSO_REJECT_UNSOLICITED',
+		'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
+		'WPVIP_SSO_REFUSE_JETPACK_USER_TOKENS',
 	];
 
 	private string $log_file = '';
@@ -125,7 +128,7 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 
 	public function test_ac1_the_one_way_names_are_an_explicit_list(): void {
 		$this->assertSame(
-			[ 'VIP_SAML_WANT_ASSERTIONS_SIGNED', 'VIP_SAML_FORCE', 'VIP_SAML_REJECT_UNSOLICITED' ],
+			[ 'VIP_SAML_WANT_ASSERTIONS_SIGNED', 'VIP_SAML_FORCE', 'VIP_SAML_REJECT_UNSOLICITED', 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' ],
 			ONE_WAY_SOURCE_SETTINGS
 		);
 	}
@@ -228,6 +231,35 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 		$this->assertNull( env( self::REJECT ), 'the value is never returned' );
 		$this->assertTrue( source_refused( self::REJECT ) );
 		$this->assertSame( [ self::refused_line( self::REJECT ) ], $this->lines() );
+	}
+
+	/**
+	 * PA-vip-sso-057: the opt-in Jetpack refusal is one way too. A sourced off
+	 * value is ignored and logged once; a sourced on value applies.
+	 *
+	 * @dataProvider off_values
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_057_a_sourced_off_value_for_the_jetpack_refusal_is_refused_and_logged_once( $value ): void {
+		$this->source( self::JETPACK, $value );
+
+		$this->assertNull( env( self::JETPACK ), 'the value is never returned' );
+		$this->assertTrue( source_refused( self::JETPACK ) );
+		$this->assertSame( [ self::refused_line( self::JETPACK ) ], $this->lines() );
+	}
+
+	/**
+	 * @dataProvider on_values
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_057_a_sourced_on_value_for_the_jetpack_refusal_applies( $value ): void {
+		$this->source( self::JETPACK, $value );
+
+		$this->assertSame( $value, env( self::JETPACK ) );
+		$this->assertFalse( source_refused( self::JETPACK ) );
+		$this->assertSame( [], $this->lines() );
 	}
 
 	// --- EO2: a sourced on value applies ------------------------------------
@@ -364,7 +396,9 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 
 	public function test_ac3_filter_docblock_lists_the_one_way_names(): void {
 		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/namespace.php' );
-		preg_match( "/\\/\\*\\*(?:(?!\\*\\/).)*?\\*\\/\\s*\\\$sourced = apply_filters\\( 'vip_simple_saml_config_source'/s", $src, $m );
+		// The documenting docblock sits on config_source_value(); sourced_credential_value() only points at it.
+		$start = (int) strpos( $src, 'function config_source_value(' );
+		preg_match( "/\\/\\*\\*(?:(?!\\*\\/).)*?\\*\\/\\s*\\\$sourced = apply_filters\\( 'vip_simple_saml_config_source'/s", substr( $src, $start ), $m );
 		$doc = $m[0] ?? '';
 
 		foreach ( ONE_WAY_SOURCE_SETTINGS as $name ) {

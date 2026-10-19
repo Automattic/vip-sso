@@ -60,6 +60,7 @@ function config_key_map() {
 		'VIP_SAML_ALLOW_SHA1'                => 'allow_sha1',
 		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
 		'VIP_SAML_REJECT_UNSOLICITED'        => 'reject_unsolicited',
+		'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' => 'refuse_jetpack_user_tokens',
 		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
 		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
 		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
@@ -161,6 +162,10 @@ function bootstrap() {
 	add_filter( 'wp_is_application_passwords_available', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
 	add_filter( 'xmlrpc_enabled', __NAMESPACE__ . '\\Security\\block_alt_auth_when_forced', 20 );
 	add_action( 'login_init', __NAMESPACE__ . '\\Security\\block_jetpack_sso_when_forced', 1 );
+	// Code that calls wp_authenticate() directly fires only this filter, never the
+	// action above. After core's password check (20), so a right password cannot
+	// override the refusal.
+	add_filter( 'authenticate', __NAMESPACE__ . '\\Security\\refuse_password_when_forced', 99, 3 );
 
 	// Ahead of upstream's verify handlers (10): screen the SAMLResponse
 	// (signature transforms, key transport, decryption) before php-saml
@@ -222,12 +227,22 @@ function bootstrap() {
 	// filter only after processResponse() succeeded, on the decrypted
 	// document, and before it matches or creates an account.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\require_assertion_binding', 2, 4 );
+	// Keep WordPress's error code for an account-creation refusal (upstream
+	// dies with the message text only), for the audit line's upstream_code.
+	add_filter( 'wpsimplesaml_user_data', __NAMESPACE__ . '\\Security\\open_account_creation_window', PHP_INT_MAX );
+	add_action( 'wp_error_added', __NAMESPACE__ . '\\Security\\note_account_creation_error' );
+	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\close_account_creation_window', 1 );
 	add_action( Security\REPLAY_PURGE_HOOK, __NAMESPACE__ . '\\Security\\purge_expired_replay_records' );
 	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_replay_purge' );
 	// Platform 2FA: VIP exempts the whole site from forced two-factor when
 	// upstream has a config; narrow that to sessions that came through SAML.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\note_saml_authentication', 1 );
 	add_filter( 'attach_session_information', __NAMESPACE__ . '\\Security\\attach_saml_session_flag' );
+	// Per-site mode: a forced site refuses a session SAML did not start on
+	// that site (PA-vip-sso-077). Late, after core's cookie check at 20.
+	add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\Security\\record_authenticating_cookie', 10, 2 );
+	add_filter( 'determine_current_user', __NAMESPACE__ . '\\Security\\refuse_non_saml_session_on_forced_site', 99 );
+	add_action( 'auth_redirect', __NAMESPACE__ . '\\Security\\redirect_refused_session_to_sign_in', 1 );
 	add_filter( 'wpcom_vip_use_custom_sso', __NAMESPACE__ . '\\Security\\custom_sso_for_platform_2fa' );
 	// Single logout. Upstream advertises /sso/sls in SP metadata but registers
 	// no handler for it; this is that handler (IdP-initiated LogoutRequests,
@@ -274,6 +289,9 @@ function bootstrap() {
 	// VIP platform behavior: the /sso/* endpoints must never be page-cached.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\no_cache_sso_endpoint', 8 );
 
+
+	add_action( 'admin_init', __NAMESPACE__ . '\\SettingsFields\\replace_upstream_renders', 90 ); // PA-vip-sso-071: escaped SSO Base URL and config validation renders.
+
 	// Audit trail (PubSec accountability requirement).
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\audit_user_created', 10, 2 );
 	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\audit_login', 10, 4 );
@@ -319,8 +337,8 @@ function no_cache_sso_endpoint() {
  * Below those, a `vip_simple_saml_config_source` filter may supply the value
  * (config_source_value()), except for the security downgrades it is never
  * asked for. For the settings in ONE_WAY_SOURCE_SETTINGS
- * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE and
- * VIP_SAML_REJECT_UNSOLICITED) a source can turn the setting on or keep it
+ * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE,
+ * VIP_SAML_REJECT_UNSOLICITED and VIP_SAML_REFUSE_JETPACK_USER_TOKENS) a source can turn the setting on or keep it
  * on, but never turn it off: a sourced value that would turn it off is
  * ignored, the caller's default applies (refuses_source_value()), and one
  * `config_value_refused` line is written per request
@@ -391,6 +409,61 @@ function is_never_sourced_downgrade( $name ) {
 }
 
 /**
+ * Settings a `vip_simple_saml_config_source` filter must never supply, and
+ * whose attempt is audited (`config_value_refused`) and shown in the
+ * `config_sources` preflight check (PA-vip-sso-053): the VIP Public API URL
+ * and the token sent to it. Code a plugin can add at run time could otherwise
+ * point the token at a host it controls. Only a constant, VIP_SSO_CONFIG, or
+ * an environment variable (including a VIP Dashboard one) may set them.
+ */
+const REFUSED_CREDENTIAL_SETTINGS = [
+	'VIP_SAML_DASHBOARD_API_URL',
+	'VIP_SAML_DASHBOARD_TOKEN',
+];
+
+/**
+ * Whether a setting is one of REFUSED_CREDENTIAL_SETTINGS.
+ *
+ * @param string $name Setting name.
+ * @return bool
+ */
+function is_refused_credential_setting( $name ) {
+	return in_array( $name, REFUSED_CREDENTIAL_SETTINGS, true );
+}
+
+/**
+ * What a config source offers for a REFUSED_CREDENTIAL_SETTINGS name, which
+ * env() ignores. Null when none offers one. Read only; writes no audit line.
+ *
+ * @param string $name Setting name.
+ * @return mixed|null
+ */
+function sourced_credential_value( $name ) {
+	if ( ! function_exists( 'apply_filters' ) ) {
+		return null;
+	}
+
+	/** This filter is documented in config_source_value(). */
+	$sourced = apply_filters( 'vip_simple_saml_config_source', null, $name );
+
+	return ( null === $sourced || '' === $sourced ) ? null : $sourced;
+}
+
+/**
+ * Whether a config source is offering a value for a REFUSED_CREDENTIAL_SETTINGS
+ * name that env() ignores right now: nothing pins the setting in code or the
+ * environment, so the source would have been asked. Read only.
+ *
+ * @param string $name Setting name.
+ * @return bool
+ */
+function credential_source_refused( $name ) {
+	return is_refused_credential_setting( $name )
+		&& null === env_source( $name )
+		&& null !== sourced_credential_value( $name );
+}
+
+/**
  * A setting's value from a registered config source, or null when no source
  * supplies one (an empty string counts as none). env() asks this only after
  * VIP_SSO_CONFIG, the constant and the environment variables, and then
@@ -401,6 +474,17 @@ function is_never_sourced_downgrade( $name ) {
  */
 function config_source_value( $name ) {
 	if ( is_never_sourced_downgrade( $name ) ) {
+		return null;
+	}
+
+	// The Dashboard API URL and token (PA-vip-sso-053) are never sourced:
+	// the token is sent to the URL as a bearer credential. A source that
+	// supplies either is refused and audited, not used.
+	if ( is_refused_credential_setting( $name ) ) {
+		if ( null !== sourced_credential_value( $name ) ) {
+			note_refused_source_value( $name );
+		}
+
 		return null;
 	}
 
@@ -434,7 +518,8 @@ function config_source_value( $name ) {
 	 * Never asked for VIP_SAML_KILL_SWITCH, VIP_SAML_ALLOW_UNAUTHENTICATED_CBC,
 	 * VIP_SAML_IDENTITY_BINDING or VIP_SAML_ALLOW_MISSING_AUDIENCE. One way only for the names in
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
-	 * VIP_SAML_FORCE and VIP_SAML_REJECT_UNSOLICITED. A source can turn
+	 * VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED and
+	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS. A source can turn
 	 * them on or keep them on, but never turn them off: env() ignores a
 	 * value that would leave them off (refuses_source_value()) and writes
 	 * `config_value_refused`. Only a constant, VIP_SSO_CONFIG, or an
@@ -467,11 +552,15 @@ function config_source_value( $name ) {
  * - VIP_SAML_REJECT_UNSOLICITED (PA-vip-sso-034): off is the default, so a
  *   sourced off changes nothing today; refusing it keeps the rule uniform
  *   and visible (audit line, preflight).
+ * - VIP_SAML_REFUSE_JETPACK_USER_TOKENS (PA-vip-sso-057): opt-in refusal of
+ *   Jetpack user-token requests on a site that is not forced; a sourced off
+ *   would lift a protection the site chose.
  */
 const ONE_WAY_SOURCE_SETTINGS = [
 	'VIP_SAML_WANT_ASSERTIONS_SIGNED',
 	'VIP_SAML_FORCE',
 	'VIP_SAML_REJECT_UNSOLICITED',
+	'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
 ];
 
 /**

@@ -344,6 +344,104 @@ class AudienceBindingTest extends TestCase {
 		$this->assertSame( '', $log );
 	}
 
+	/** PA-vip-sso-051: php-saml accepts a Recipient that merely contains the ACS URL; the exact check refuses it. */
+	public function test_a_recipient_that_only_contains_the_acs_url_is_refused(): void {
+		foreach ( [
+			'suffix added' => self::ACS . '?next=elsewhere',
+			'prefix added' => 'https://other.test/?r=' . self::ACS,
+			'slash plus text' => self::ACS . '/extra',
+			'two slashes' => self::ACS . '//',
+			'slash then query' => self::ACS . '/?next=elsewhere',
+			'query string' => self::ACS . '?',
+		] as $label => $recipient ) {
+			$auth = $this->accepted_by_php_saml( self::processed( self::assertion( self::restriction( self::SP ), $recipient ) ) );
+
+			$this->assert_refused( $auth, 'recipient_mismatch' );
+			$this->assertNotSame( '', $label );
+		}
+	}
+
+	/** Given a Recipient equal to the ACS URL: accepted as before, no audit line. */
+	public function test_a_recipient_equal_to_the_acs_url_is_accepted(): void {
+		$auth = $this->accepted_by_php_saml( self::processed( self::assertion( self::restriction( self::SP ), self::ACS ) ) );
+
+		[ $status, , $log ] = $this->sign_in( $auth );
+
+		$this->assertNull( $status );
+		$this->assertSame( '', $log );
+	}
+
+	/**
+	 * G-02: the real ACS URL has no trailing slash; an IdP that stores it with
+	 * one is pointing at the same endpoint, so the exact URL and the URL plus
+	 * one slash are accepted.
+	 */
+	public function test_a_recipient_with_one_trailing_slash_is_accepted(): void {
+		$acs = 'https://sp.test/sso/verify';
+
+		foreach ( [ $acs, $acs . '/' ] as $recipient ) {
+			$xml = self::response( self::assertion( self::restriction( self::SP ), $recipient ) );
+
+			$this->assertSame( [], assertion_binding_findings( $xml, self::SP, $acs ), $recipient );
+		}
+	}
+
+	/** G-02: anything past the one slash, or any other change, is still refused. */
+	public function test_a_recipient_with_more_than_one_trailing_slash_is_refused(): void {
+		$acs = 'https://sp.test/sso/verify';
+
+		foreach ( [
+			'two slashes'      => $acs . '//',
+			'slash then text'  => $acs . '/extra',
+			'slash then query' => $acs . '/?next=elsewhere',
+			'query string'     => $acs . '?next=elsewhere',
+			'bare query mark'  => $acs . '?',
+			'text'             => $acs . 'x',
+			'prefix'           => 'https://other.test/?r=' . $acs . '/',
+			'shorter'          => 'https://sp.test/sso',
+		] as $label => $recipient ) {
+			$xml = self::response( self::assertion( self::restriction( self::SP ), $recipient ) );
+
+			$this->assertSame( [ 'recipient_mismatch' ], assertion_binding_findings( $xml, self::SP, $acs ), $label );
+		}
+	}
+
+	/** Every bearer confirmation php-saml could pick must carry the exact ACS URL, not just the first. */
+	public function test_a_second_bearer_confirmation_with_a_longer_recipient_is_refused(): void {
+		$later  = gmdate( 'Y-m-d\TH:i:s\Z', time() + 300 );
+		$second = '<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="' . $later . '" Recipient="' . self::ACS . 'x"/></saml:SubjectConfirmation>';
+		$auth   = $this->accepted_by_php_saml( self::processed( self::assertion( self::restriction( self::SP ), self::ACS, $second ) ) );
+
+		$this->assert_refused( $auth, 'recipient_mismatch' );
+	}
+
+	/**
+	 * Cross-site delegation: the response is verified for the site that
+	 * consumes it, so the Recipient is compared with that site's ACS URL (the
+	 * ACS of the php-saml instance that processed it), not with another site's.
+	 */
+	public function test_delegation_compares_the_recipient_with_the_consuming_sites_acs_url(): void {
+		$consuming = 'https://sub.sp.test/sso/verify/';
+		$xml       = self::response( self::assertion( self::restriction( self::SP ), $consuming ) );
+
+		$this->assertSame( [], assertion_binding_findings( $xml, self::SP, $consuming ), 'delegated sign-in still succeeds' );
+		$this->assertSame( [ 'recipient_mismatch' ], assertion_binding_findings( $xml, self::SP, self::ACS ), "another site's ACS URL does not match" );
+		$this->assertSame( [], assertion_binding_findings( $xml, self::SP ), 'no ACS URL given: no comparison (pure helper only)' );
+	}
+
+	/** Escape hatch: a missing Recipient behaves as 0.8.0; a present but unequal one is still refused. */
+	public function test_the_escape_hatch_does_not_tolerate_an_unequal_recipient(): void {
+		putenv( 'VIP_SAML_ALLOW_MISSING_AUDIENCE=true' );
+
+		$auth = $this->accepted_by_php_saml( self::processed( self::assertion( self::restriction( self::SP ), null ) ) );
+		[ $status, , $log ] = $this->sign_in( $auth );
+		$this->assertNull( $status, 'missing Recipient still tolerated' );
+		$this->assertStringContainsString( '"reason":"missing_recipient_allowed"', $log );
+
+		$auth = $this->accepted_by_php_saml( self::processed( self::assertion( self::restriction( self::SP ), self::ACS . '?x=1' ) ) );
+		$this->assert_refused( $auth, 'recipient_mismatch' );
+	}
+
 	/** Both missing: the audience is reported first. */
 	public function test_an_assertion_missing_both_is_refused_as_missing_audience(): void {
 		$auth = $this->accepted_by_php_saml( self::processed( self::assertion( null, null ) ) );

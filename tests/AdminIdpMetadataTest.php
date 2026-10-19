@@ -78,4 +78,38 @@ class AdminIdpMetadataTest extends TestCase {
 
 		$this->assertSame( [], $GLOBALS['__settings_errors'] );
 	}
+
+	public function test_unchanged_unusable_metadata_reports_nothing(): void {
+		$this->assertSame( '<not-metadata/>', check_idp_metadata( '<not-metadata/>', '<not-metadata/>' ) );
+
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+	}
+
+	public function test_value_kept_by_the_trust_gate_reports_nothing(): void {
+		// The gate (priority 1) returns the stored value for a refused user; this filter then sees new == old.
+		$stored = '<truncated';
+
+		$this->assertSame( $stored, check_idp_metadata( $stored, $stored ) );
+		// A first save the gate refused hands back false: not a string, nothing to check.
+		$this->assertFalse( check_idp_metadata( false, false ) );
+
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+	}
+
+	public function test_real_change_to_unusable_metadata_still_reports(): void {
+		check_idp_metadata( '<not-metadata/>', $this->metadata() );
+		$this->assertCount( 1, $GLOBALS['__settings_errors'] );
+		$this->assertStringContainsString( 'was saved, but single sign-on cannot use it', $GLOBALS['__settings_errors'][0]['message'] );
+
+		$GLOBALS['__settings_errors'] = [];
+		check_idp_metadata( '<not-metadata/>', false );
+		$this->assertCount( 1, $GLOBALS['__settings_errors'] );
+	}
+
+	public function test_hook_is_registered_with_the_old_value_argument(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/admin.php' );
+
+		$this->assertStringContainsString( "'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\\\check_idp_metadata', 10, 2", $source );
+		$this->assertStringContainsString( "'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\\\check_idp_metadata', 10, 2", $source );
+	}
 }

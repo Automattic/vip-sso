@@ -1748,7 +1748,7 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $report['ready'] );
 	}
 
-	public function test_debug_mode_turned_on_after_hardening_warns(): void {
+	public function test_debug_mode_turned_on_after_hardening_fails(): void {
 		$this->configure_signing_site();
 		add_filter( 'vip_simple_saml_settings', function ( $config ) {
 			$config['debug'] = true;
@@ -1758,13 +1758,16 @@ class PreflightTest extends TestCase {
 		$report = run();
 		$check  = $this->check( $report, 'signature_policy' );
 
-		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'fail', $check['status'], 'php-saml prints validation text before any die handler (PA-vip-sso-067)' );
 		$this->assertStringStartsWith( 'php-saml debug mode is on', $check['message'] );
+		$this->assertStringContainsString( 'before VIP SSO can replace them', $check['message'] );
 		$this->assertTrue( $check['detail']['debug'] );
 		$this->assertTrue( $check['detail']['strict'] );
+		$this->assertArrayNotHasKey( 'warnings', $check['detail'], 'nothing else to warn about' );
+		$this->assertFalse( $report['ready'], 'a failing check makes the site not ready' );
 	}
 
-	public function test_strict_off_and_debug_on_together_fail_and_keep_the_debug_warning(): void {
+	public function test_strict_off_and_debug_on_together_both_fail(): void {
 		$this->configure_signing_site();
 		add_filter( 'vip_simple_saml_settings', function ( $config ) {
 			$config['strict'] = false;
@@ -1775,8 +1778,23 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'signature_policy' );
 
 		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringStartsWith( 'Strict mode is off', $check['message'] );
+		$this->assertStringContainsString( 'php-saml debug mode is on', $check['message'], 'both reasons are reported' );
+	}
+
+	public function test_debug_mode_with_unsigned_assertions_fails_and_keeps_the_signing_warning(): void {
+		$this->configure_signing_site();
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['debug']                            = true;
+			$config['security']['wantAssertionsSigned'] = false;
+			return $config;
+		} );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'fail', $check['status'] );
 		$this->assertCount( 1, $check['detail']['warnings'] );
-		$this->assertStringStartsWith( 'php-saml debug mode is on', $check['detail']['warnings'][0] );
+		$this->assertStringStartsWith( 'Signed assertions are not required', $check['detail']['warnings'][0] );
 	}
 
 	public function test_the_hardened_settings_pass_with_strict_on_and_debug_off(): void {
@@ -2444,6 +2462,33 @@ class PreflightTest extends TestCase {
 		$this->assertTrue( $this->check( $report, 'vip_support' )['detail']['enabled'] );
 	}
 
+	public function test_an_unrecognized_force_value_warns_and_the_settings_screen_still_forces(): void {
+		$this->capture_error_log();
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		foreach ( [ 'enabled', '' ] as $raw ) {
+			putenv( 'VIP_SAML_FORCE=' . $raw );
+
+			$check = $this->check( run(), 'force_sso' );
+
+			$this->assertSame( 'warn', $check['status'], "'{$raw}'" );
+			$this->assertTrue( $check['detail']['forced'], "'{$raw}': forcing stays on" );
+			$this->assertTrue( $check['detail']['force_value_ignored'] );
+			$this->assertStringContainsString( 'VIP_SAML_FORCE', $check['message'] );
+			$this->assertStringNotContainsString( 'enabled', $check['message'], 'the value is never echoed' );
+		}
+	}
+
+	public function test_a_recognized_force_value_does_not_set_force_value_ignored(): void {
+		foreach ( [ 'true', 'false' ] as $raw ) {
+			putenv( 'VIP_SAML_FORCE=' . $raw );
+
+			$check = $this->check( run(), 'force_sso' );
+
+			$this->assertArrayNotHasKey( 'force_value_ignored', $check['detail'], $raw );
+		}
+	}
+
 	public function test_forced_sso_from_the_vip_dashboard_names_the_dashboard_as_its_source(): void {
 		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42, 'idp' => [ 'force' => true ] ] );
 		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10 );
@@ -2864,6 +2909,38 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $check['detail']['refusing'] );
 	}
 
+	public function test_jetpack_connection_reports_the_opt_in_and_passes_when_it_refuses_every_linked_user(): void {
+		$this->connect_jetpack( [ 5, 6, 7 ] );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['refusing'], 'not forced, but opted in' );
+		$this->assertTrue( $check['detail']['opt_in'] );
+		$this->assertSame( 3, $check['detail']['refused_users'] );
+		$this->assertSame( 0, $check['detail']['linked_users'] );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
+	}
+
+	public function test_jetpack_connection_has_no_opt_in_key_when_the_setting_is_off(): void {
+		$this->connect_jetpack( [ 5 ] );
+
+		$this->assertArrayNotHasKey( 'opt_in', $this->check( run(), 'jetpack_connection' )['detail'] );
+	}
+
+	public function test_jetpack_user_token_refusal_follows_the_opt_in_and_the_kill_switch(): void {
+		$active = '\\WPVIP\\SSO\\Jetpack\\refusal_active'; // One gate since PA-vip-sso-067.
+
+		$this->assertFalse( $active(), 'not forced, not opted in' );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
+		$this->assertTrue( $active(), 'opted in' );
+		putenv( 'VIP_SAML_KILL_SWITCH=true' );
+		$this->assertFalse( $active(), 'kill switch' );
+		putenv( 'VIP_SAML_KILL_SWITCH' );
+		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
+	}
+
 	public function test_jetpack_connection_is_skipped_while_the_kill_switch_is_on(): void {
 		$this->connect_jetpack( [ 5 ], 'jane-admin' );
 		putenv( 'VIP_SAML_KILL_SWITCH=true' );
@@ -2872,7 +2949,7 @@ class PreflightTest extends TestCase {
 	}
 
 	public function test_jetpack_user_token_refusal_follows_the_alternative_sign_in_gate(): void {
-		$active = '\\WPVIP\\SSO\\Preflight\\jetpack_user_token_refusal_active';
+		$active = '\\WPVIP\\SSO\\Jetpack\\refusal_active';
 
 		$this->assertFalse( $active(), 'not forced' );
 
@@ -3561,6 +3638,39 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 0, $cost['single site'][2]['home_url_switches'], 'single site: no switch' );
 		$this->assertGreaterThan( 0, $cost['network subsite'][2]['home_url_switches'], 'guards the guard: a subsite does look up the main site' );
 		$this->assertSame( $cost['network subsite'][2], $cost['network main site'][2], 'main site: same cost as a subsite, every lookup to the main site' );
+	}
+
+	/**
+	 * PA-vip-sso-066 (verify 0.8.0 V-05): a network-mode run primes the
+	 * network options it reads with one call, and a single site or a
+	 * per-site run does not prime.
+	 */
+	public function test_network_mode_run_primes_its_network_options_once(): void {
+		foreach ( [ 'single site' => false, 'network main site' => true ] as $where => $network ) {
+			$this->clear_env();
+			$this->configure_idp_env();
+			$GLOBALS['__wp_filters']             = [];
+			$GLOBALS['__wp_is_multisite']        = $network;
+			$GLOBALS['__wp_current_blog']        = 1;
+			$GLOBALS['__wp_prime_network_calls'] = [];
+
+			add_filter( 'wpsimplesaml_config', fn() => [], 10 );
+			add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+			add_filter( 'wpsimplesaml_network_activated', 'WPVIP\\SSO\\network_mode', 10 );
+
+			run();
+
+			if ( ! $network ) {
+				$this->assertSame( [], $GLOBALS['__wp_prime_network_calls'], "{$where}: nothing to prime" );
+				continue;
+			}
+
+			$this->assertCount( 1, $GLOBALS['__wp_prime_network_calls'], "{$where}: primed once" );
+			$this->assertNull( $GLOBALS['__wp_prime_network_calls'][0][0], "{$where}: current network" );
+			$this->assertSame( \WPVIP\SSO\Preflight\NETWORK_OPTIONS_READ, $GLOBALS['__wp_prime_network_calls'][0][1] );
+			$this->assertContains( 'vip_simple_saml_dashboard_roles', $GLOBALS['__wp_prime_network_calls'][0][1] );
+			$this->assertContains( 'sso_sp_base', $GLOBALS['__wp_prime_network_calls'][0][1] );
+		}
 	}
 
 	// --- output stability (PA-vip-sso-009) -----------------------------

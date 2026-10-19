@@ -337,7 +337,15 @@ test.describe( 'save errors instead of a bare "Settings saved." (F5, F6)', () =>
 		await loginLocally( page, NET );
 		await page.goto( `${ NET }/wp-admin/network/settings.php` );
 		try {
-			await page.getByRole( 'textbox', { name: 'SSO IdP Metadata', exact: true } ).fill( 'garbage' );
+			// The network's IdP is pinned by code, so the textarea is readonly
+			// (PA-vip-sso-076). The server still validates a posted value, so
+			// post one the way a crafted request would.
+			const metadata = page.getByRole( 'textbox', { name: 'SSO IdP Metadata', exact: true } );
+			await expect( metadata, 'readonly under a pinned IdP' ).toHaveAttribute( 'readonly', '' );
+			await metadata.evaluate( ( el ) => {
+				el.removeAttribute( 'readonly' );
+				/** @type {HTMLTextAreaElement} */ ( el ).value = 'garbage';
+			} );
 			await page.locator( '#submit' ).click();
 			await page.waitForURL( /network\/settings\.php/ );
 			await expect( page.locator( '#setting-error-vip_sso_idp_metadata_invalid' ) ).toContainText( 'It is not well-formed XML.' );

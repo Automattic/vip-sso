@@ -42,6 +42,21 @@
  *    sessions. With one IdP (network mode, single site) the IdP is recorded
  *    and kept current but never compared.
  *
+ *    It also records the SHA-256 fingerprints of the IdP signing certificates
+ *    the site configures for that entityId (`_vip_saml_name_id_cert`, one row
+ *    each, at most CERT_SET_MAX, oldest dropped), refreshed at every
+ *    sign-in, so a site configuration that copies an entityId with a
+ *    certificate of its own is not the same IdP. A sign-in verified by a
+ *    certificate outside the set is refused `idp_cert_mismatch`, unless it is
+ *    the rotation certificate (VIP_SAML_IDP_CERT_NEW or the Dashboard
+ *    secondary certificate; never an extra signing certificate from pasted
+ *    metadata). A set that changes is
+ *    audited `identity_binding_rotated`; a rollback to a certificate the
+ *    site configured at an earlier sign-in stays accepted. A 0.9.0 binding's
+ *    single fingerprint is a set of one. A binding with no fingerprint
+ *    (0.8.0 and earlier) records the set at its next sign-in. Which configured certificate
+ *    verified is found by trying each alone (Security\response_signing_certs()).
+ *
  * Every identity refusal is refuse(): HTTP 400, one browser message, one
  * `identity_refused` audit line with a fixed reason and the user ID, and
  * never a NameID, hash, or address.
@@ -52,12 +67,18 @@ namespace WPVIP\SSO\Identity;
 use function WPVIP\SSO\Config\log_once;
 use function WPVIP\SSO\Config\setting_audit_name;
 use function WPVIP\SSO\env;
+use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\Preflight\grants_admin;
+use function WPVIP\SSO\Security\configured_signing_certs;
 use function WPVIP\SSO\Security\log_event;
 use function WPVIP\SSO\Security\name_id_hash;
+use function WPVIP\SSO\Security\posted_response_document;
+use function WPVIP\SSO\Security\response_signing_certs;
 use function WPVIP\SSO\Security\saml_auth;
+use function WPVIP\SSO\Security\signing_cert_fingerprint;
 
 use const WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS;
+use const WPVIP\SSO\Security\NAME_ID_CERT_META_KEY;
 use const WPVIP\SSO\Security\NAME_ID_IDP_META_KEY;
 use const WPVIP\SSO\Security\NAME_ID_KEY_PREFIX;
 use const WPVIP\SSO\Security\NAME_ID_META_KEY;
@@ -76,6 +97,12 @@ const APPROVAL_META = '_vip_saml_bind_next';
  * sign-in verified by that IdP may claim the approval.
  */
 const APPROVAL_IDP_META = '_vip_saml_bind_next_idp';
+
+/** Characters of a certificate fingerprint `wp vip-sso bindings` shows. */
+const CERT_SHORT_LENGTH = 12;
+
+/** Most certificate fingerprints a binding holds; the oldest is dropped past it. */
+const CERT_SET_MAX = 4;
 
 /** `wp vip-sso bind --next-sign-in` window, in minutes: the default and the largest allowed. */
 const DEFAULT_WINDOW_MINUTES = 15;
@@ -421,6 +448,265 @@ function remember_idp( $user_id, $was, $idp ) {
 }
 
 /**
+ * The configured IdP certificates that verified this request's response, and
+ * the rotation one (only VIP_SAML_IDP_CERT_NEW or the Dashboard secondary
+ * certificate, never a metadata extra), as fingerprints, and the primary plus
+ * that rotation certificate, primary first (`configured`: what a binding
+ * records as its set).
+ *
+ * @param object|null $auth php-saml Auth; default this request's (saml_auth()).
+ * @return array{signers: string[], rotation: string[], configured: string[]} Empty lists when nothing can be determined.
+ */
+function verified_certs( $auth = null ): array {
+	$none = [ 'signers' => [], 'rotation' => [], 'configured' => [] ];
+	$auth = $auth ?? saml_auth();
+
+	if ( ! is_object( $auth ) || ! method_exists( $auth, 'getSettings' ) ) {
+		return $none;
+	}
+
+	$settings = $auth->getSettings();
+	$idp_data = ( is_object( $settings ) && method_exists( $settings, 'getIdPData' ) ) ? $settings->getIdPData() : [];
+
+	if ( ! is_array( $idp_data ) || empty( $idp_data ) ) {
+		return $none;
+	}
+
+	$posted    = posted_response_document();
+	$documents = [];
+
+	if ( $posted ) {
+		$documents[] = $posted;
+	}
+
+	$processed = method_exists( $auth, 'getLastResponseXML' ) ? (string) $auth->getLastResponseXML() : '';
+
+	if ( '' !== $processed ) {
+		try {
+			$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $processed );
+		} catch ( \Throwable $e ) {
+			$dom = null;
+		}
+
+		if ( $dom instanceof \DOMDocument ) {
+			$documents[] = $dom;
+		}
+	}
+
+	$found = response_signing_certs( $idp_data, $documents );
+
+	// Only the primary certificate and the operator's rotation certificate
+	// (VIP_SAML_IDP_CERT_NEW, or the VIP Dashboard secondary certificate
+	// behind it) may join a binding's set. Extra signing certificates in
+	// pasted IdP metadata can verify a response but are never auto-accepted
+	// or recorded (verify r2 G-03).
+	$all      = array_keys( configured_signing_certs( $idp_data ) );
+	$primary  = $all ? $all[0] : '';
+	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
+	$new      = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? [ $operator ] : [];
+
+	$found['rotation']   = $new;
+	$found['configured'] = array_values( array_filter( array_merge( [ $primary ], $new ) ) );
+
+	return $found;
+}
+
+/**
+ * The certificate fingerprints recorded with an account's binding: the set of
+ * IdP signing certificates the site configured for the binding's entityId at
+ * its sign-ins, one user meta row each under `_vip_saml_name_id_cert`, oldest
+ * first.
+ *
+ * A single row, the only shape 0.9.0 wrote, is a set of one: no migration is
+ * needed, and 0.8.0 never reads the key. Anything that is not a SHA-256 hex
+ * fingerprint is ignored, duplicate rows count once.
+ *
+ * @param int $user_id Account.
+ * @return string[] Fingerprints, oldest first; empty when none is recorded.
+ */
+function bound_certs( $user_id ) {
+	$values = get_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY, false );
+	$set    = [];
+
+	foreach ( is_array( $values ) ? $values : [] as $value ) {
+		if ( is_string( $value ) && 1 === preg_match( '/^[0-9a-f]{64}$/', $value ) && ! in_array( $value, $set, true ) ) {
+			$set[] = $value;
+		}
+	}
+
+	return $set;
+}
+
+/**
+ * The newest fingerprint of an account's recorded set.
+ *
+ * @param int $user_id Account.
+ * @return string '' when none is recorded (a binding written before 0.9.1, or none).
+ */
+function bound_cert( $user_id ) {
+	$set = bound_certs( $user_id );
+
+	return $set ? $set[ count( $set ) - 1 ] : '';
+}
+
+/**
+ * The fingerprints a verified sign-in records: every certificate the site
+ * configures for the verifying IdP, then the one that signed, last.
+ *
+ * @param array       $certs  verified_certs().
+ * @param string|null $signer The certificate that verified; default the first of $certs['signers'].
+ * @return string[] Empty when no certificate verified.
+ */
+function certs_to_record( array $certs, $signer = null ) {
+	$signer = $signer ?? ( $certs['signers'][0] ?? '' );
+
+	if ( '' === $signer ) {
+		return [];
+	}
+
+	$others = array_diff( (array) ( $certs['configured'] ?? [] ), [ $signer ] );
+
+	return array_values( array_merge( $others, [ $signer ] ) );
+}
+
+/**
+ * Record the certificates a binding is made under, once: the first is added
+ * unique then the rest, so two requests verified by different certificates
+ * cannot both win.
+ *
+ * @param int          $user_id      Account.
+ * @param string|array $fingerprints SHA-256 hex, or a list with the certificate that verified last; empty records nothing.
+ * @return bool Whether this call recorded the set, or the set already holds the certificate that verified (the last one).
+ */
+function record_cert( $user_id, $fingerprints ) {
+	$list = array_values( array_unique( array_filter(
+		(array) $fingerprints,
+		static fn( $fp ) => is_string( $fp ) && 1 === preg_match( '/^[0-9a-f]{64}$/', $fp )
+	) ) );
+
+	if ( ! $list ) {
+		return false;
+	}
+
+	$list = array_slice( $list, -CERT_SET_MAX );
+
+	if ( add_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY, $list[0], true ) ) {
+		foreach ( array_slice( $list, 1 ) as $fingerprint ) {
+			add_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY, $fingerprint, false );
+		}
+	}
+
+	return in_array( $list[ count( $list ) - 1 ], bound_certs( $user_id ), true );
+}
+
+/**
+ * Change an account's recorded set to $kept: delete the rows that left it,
+ * add the new ones. Rows that stay are not touched.
+ *
+ * @param int      $user_id Account.
+ * @param string[] $held    The set as read.
+ * @param string[] $kept    The set to hold.
+ */
+function apply_cert_set( $user_id, array $held, array $kept ) {
+	foreach ( array_diff( $held, $kept ) as $dropped ) {
+		delete_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY, $dropped );
+	}
+
+	foreach ( array_diff( $kept, $held ) as $added ) {
+		add_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY, $added, false );
+	}
+}
+
+/**
+ * Hold a sign-in that the NameID check accepted to the certificates its
+ * binding was made under. Decision, in order (see the file header):
+ *
+ * - No fingerprint recorded: record the configured set, the verifying
+ *   certificate last (nothing when none can be determined).
+ * - The entityId changed (single site or network mode, an IdP migration that
+ *   remember_idp() also accepts): the set follows it.
+ * - No verifying certificate determined: refused `idp_cert_mismatch`.
+ * - A verifying certificate is in the recorded set, or is a rotation
+ *   certificate (VIP_SAML_IDP_CERT_NEW or the Dashboard secondary; never an
+ *   extra signing certificate from pasted metadata): accepted.
+ * - Otherwise refused `idp_cert_mismatch`.
+ *
+ * An accepted sign-in then unions the primary and rotation certificates the site configures now
+ * into the set, capped at CERT_SET_MAX with the oldest dropped; a change to the
+ * set is audited `identity_binding_rotated`. A rollback to a certificate the
+ * site configured at an earlier sign-in is therefore accepted, and a copied
+ * entityId with a certificate the site never configured for the binding is not.
+ *
+ * Refusals return before any write. $write false (a transient NameID on an
+ * account that has a binding) decides the same but writes nothing.
+ *
+ * @param int    $user_id Account.
+ * @param array  $stored  stored_binding() of the account, state 'bound'.
+ * @param string $idp     The verifying IdP's entityId.
+ * @param array  $certs   verified_certs().
+ * @param bool   $write   Whether this sign-in may record or change the set.
+ */
+function enforce_cert( $user_id, array $stored, $idp, array $certs, $write = true ) {
+	$signers = $certs['signers'];
+	$held    = isset( $stored['certs'] ) ? (array) $stored['certs'] : ( '' !== (string) ( $stored['cert'] ?? '' ) ? [ (string) $stored['cert'] ] : [] );
+	$first   = $signers ? $signers[0] : '';
+
+	if ( ! $held ) {
+		if ( ! $write || '' === $first || record_cert( $user_id, certs_to_record( $certs ) ) ) {
+			return;
+		}
+
+		// Another request recorded first: its set must hold a certificate that verified this response.
+		if ( ! array_intersect( $signers, bound_certs( $user_id ) ) ) {
+			refuse( 'idp_cert_mismatch', $user_id );
+		}
+
+		return;
+	}
+
+	$stored_idp = (string) ( $stored['idp'] ?? '' );
+
+	if ( '' !== $stored_idp && '' !== (string) $idp && ! hash_equals( $stored_idp, (string) $idp ) && ! idp_scoped() ) {
+		if ( $write ) {
+			if ( '' === $first ) {
+				delete_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY );
+			} else {
+				apply_cert_set( $user_id, $held, array_slice( certs_to_record( $certs ), -CERT_SET_MAX ) );
+			}
+		}
+
+		return;
+	}
+
+	if ( ! $signers ) {
+		refuse( 'idp_cert_mismatch', $user_id );
+	}
+
+	$accepted = array_values( array_intersect( $signers, $held ) );
+
+	if ( ! $accepted ) {
+		$accepted = array_values( array_intersect( $signers, $certs['rotation'] ) );
+	}
+
+	if ( ! $accepted ) {
+		refuse( 'idp_cert_mismatch', $user_id );
+	}
+
+	if ( ! $write ) {
+		return;
+	}
+
+	// Held entries the configuration no longer names come first, so the cap drops the oldest of them.
+	$wanted = certs_to_record( $certs, $accepted[0] );
+	$kept   = array_slice( array_values( array_merge( array_diff( $held, $wanted ), $wanted ) ), -CERT_SET_MAX );
+
+	if ( array_diff( $kept, $held ) || array_diff( $held, $kept ) ) {
+		apply_cert_set( $user_id, $held, $kept );
+		log_event( 'identity_binding_rotated', [ 'user_id' => (int) $user_id ] );
+	}
+}
+
+/**
  * Whether an account is administrator-level, so SSO may not bind it on
  * first sight in strict mode.
  *
@@ -539,22 +825,24 @@ function binding_rows( $user_id ) {
  * can be listed and reviewed.
  *
  * `idp` is the entityId of the IdP configuration the binding was made under
- * (bound_idp()), '' when none is recorded.
+ * (bound_idp()), '' when none is recorded; `cert` is the SHA-256 fingerprint
+ * of the newest IdP signing certificate recorded (bound_cert()), '' when none, and
+ * `certs` the whole recorded set, oldest first (bound_certs()).
  *
  * @param int $user_id Account.
- * @return array{state: string, hash: string, source: string, at: int, idp: string}
+ * @return array{state: string, hash: string, source: string, at: int, idp: string, cert: string, certs: string[]}
  *         `state` is 'none', 'bound', or 'conflict' (more than one row);
- *         `hash`, `source`, `at` and `idp` are empty/0 unless 'bound'.
+ *         `hash`, `source`, `at`, `idp` and `cert` are empty/0 unless 'bound'.
  */
 function stored_binding( $user_id ) {
 	$rows = binding_rows( $user_id );
 
 	if ( ! $rows ) {
-		return [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '' ];
+		return [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ];
 	}
 
 	if ( count( $rows ) > 1 ) {
-		return [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '' ];
+		return [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ];
 	}
 
 	$index  = get_user_meta( (int) $user_id, NAME_ID_KEY_PREFIX . $rows[0], true );
@@ -566,7 +854,9 @@ function stored_binding( $user_id ) {
 		$at     = (int) $match[2];
 	}
 
-	return [ 'state' => 'bound', 'hash' => $rows[0], 'source' => $source, 'at' => $at, 'idp' => bound_idp( $user_id ) ];
+	$certs = bound_certs( $user_id );
+
+	return [ 'state' => 'bound', 'hash' => $rows[0], 'source' => $source, 'at' => $at, 'idp' => bound_idp( $user_id ), 'cert' => $certs ? $certs[ count( $certs ) - 1 ] : '', 'certs' => $certs ];
 }
 
 /**
@@ -607,9 +897,12 @@ function pending_approval( $user_id ) {
  * @param string $source  One of SOURCES.
  * @param bool   $replace Remove an existing binding (and its index and IdP rows) first.
  * @param string $idp     entityId of the IdP configuration (verified_idp()); '' records none.
+ * @param string|string[] $cert SHA-256 fingerprint of the IdP signing certificate that verified the sign-in, or the
+ *                        set to record with it last (certs_to_record()); '' or [] records none (an operator's
+ *                        `bind --name-id` has no response). A lost race for the cert rows fails the write.
  * @return bool Whether the account is now bound to exactly $hash by this call.
  */
-function write_binding( $user_id, $hash, $source, $replace = false, $idp = '' ) {
+function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $cert = '' ) {
 	$user_id = (int) $user_id;
 
 	if ( $user_id < 1 || ! is_string( $hash ) || 1 !== preg_match( '/^[0-9a-f]{64}$/', $hash ) || ! in_array( $source, SOURCES, true ) ) {
@@ -640,6 +933,11 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '' ) 
 
 	update_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, $source . ':' . time() );
 
+	// After the index row, so a request that wins the hash but loses the cert row still leaves the logout index whole.
+	if ( ! empty( $cert ) && ! record_cert( $user_id, $cert ) ) {
+		return false;
+	}
+
 	$data = [ 'user_id' => $user_id, 'source' => $source ];
 
 	if ( in_array( $source, [ 'operator', 'approved' ], true ) ) {
@@ -652,7 +950,7 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '' ) 
 }
 
 /**
- * Delete binding rows, the logout index row of each, and the recorded IdP.
+ * Delete binding rows, the logout index row of each, the recorded IdP and certificate fingerprint.
  *
  * @param int      $user_id Account.
  * @param string[] $rows    Hashes read from the binding rows.
@@ -664,6 +962,7 @@ function remove_binding_rows( $user_id, array $rows ) {
 
 	delete_user_meta( (int) $user_id, NAME_ID_META_KEY );
 	delete_user_meta( (int) $user_id, NAME_ID_IDP_META_KEY );
+	delete_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY );
 }
 
 /**
@@ -732,7 +1031,7 @@ function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
  * Never put a NameID, hash, email, login or entityId in $extra: only
  * `detail` from REFUSAL_DETAILS and `mismatch` from MISMATCH_CLASSES are kept.
  *
- * @param string $reason  `email_mismatch`, `unbound_privileged`, `identity_mismatch`, or `identity_unbindable`.
+ * @param string $reason  `email_mismatch`, `unbound_privileged`, `identity_mismatch`, `identity_unbindable`, or `idp_cert_mismatch`.
  * @param int    $user_id The account the sign-in matched.
  * @param array  $extra   Optional `detail` and `mismatch`.
  */
@@ -772,13 +1071,18 @@ function refuse( $reason, $user_id, array $extra = [] ) {
  * @param int    $user_id Account.
  * @param string $hash    The NameID hash this request tried to bind.
  * @param string $idp     The verifying IdP's entityId.
+ * @param array  $certs   verified_certs(); the certificate the binding records must be one that verified.
  */
-function settle_failed_write( $user_id, $hash, $idp = '' ) {
+function settle_failed_write( $user_id, $hash, $idp = '', array $certs = [] ) {
 	$now = stored_binding( $user_id );
 
 	if ( 'bound' === $now['state'] && hash_equals( $now['hash'], $hash ) ) {
 		if ( idp_scoped() && ! hash_equals( $now['idp'], (string) $idp ) ) {
 			refuse( 'identity_mismatch', $user_id, [ 'mismatch' => 'idp' ] );
+		}
+
+		if ( $certs ) {
+			enforce_cert( $user_id, $now, (string) $idp, $certs );
 		}
 
 		return;
@@ -921,6 +1225,7 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 
 	$privileged = is_privileged( $account );
 	$idp        = verified_idp();
+	$certs      = verified_certs();
 
 	if ( is_transient_format( $asserted['format'] ) ) {
 		if ( $privileged ) {
@@ -932,6 +1237,13 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 			refuse( 'identity_mismatch', $id, [ 'mismatch' => 'idp' ] );
 		}
 
+		// Nor one bound under another certificate. Writes nothing.
+		$held = stored_binding( $id );
+
+		if ( 'bound' === $held['state'] && '' !== $held['cert'] ) {
+			enforce_cert( $id, $held, $idp, $certs, false );
+		}
+
 		return $user;
 	}
 
@@ -940,8 +1252,8 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 	if ( claimable_approval( $id, $idp ) && claim_approval( $id, $expired ) ) {
 		delete_user_meta( $id, APPROVAL_IDP_META );
 
-		if ( ! write_binding( $id, $asserted['hash'], 'approved', true, $idp ) ) {
-			settle_failed_write( $id, $asserted['hash'], $idp );
+		if ( ! write_binding( $id, $asserted['hash'], 'approved', true, $idp, certs_to_record( $certs ) ) ) {
+			settle_failed_write( $id, $asserted['hash'], $idp, $certs );
 		}
 
 		return $user;
@@ -969,6 +1281,7 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 			refuse( 'identity_mismatch', $id );
 		}
 
+		enforce_cert( $id, $stored, $idp, $certs );
 		remember_idp( $id, $stored['idp'], $idp );
 
 		return $user;
@@ -978,8 +1291,8 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 		refuse( 'unbound_privileged', $id, $expired ? [ 'detail' => 'approval_expired' ] : [] );
 	}
 
-	if ( ! write_binding( $id, $asserted['hash'], 'first_login', false, $idp ) ) {
-		settle_failed_write( $id, $asserted['hash'], $idp );
+	if ( ! write_binding( $id, $asserted['hash'], 'first_login', false, $idp, certs_to_record( $certs ) ) ) {
+		settle_failed_write( $id, $asserted['hash'], $idp, $certs );
 	}
 
 	return $user;
@@ -1023,10 +1336,11 @@ function bind_created_account( $user, $attributes = [] ) {
 		return;
 	}
 
-	$idp = verified_idp();
+	$idp   = verified_idp();
+	$certs = verified_certs();
 
-	if ( ! write_binding( $id, $asserted['hash'], 'created', false, $idp ) ) {
-		settle_failed_write( $id, $asserted['hash'], $idp );
+	if ( ! write_binding( $id, $asserted['hash'], 'created', false, $idp, certs_to_record( $certs ) ) ) {
+		settle_failed_write( $id, $asserted['hash'], $idp, $certs );
 	}
 }
 
@@ -1137,11 +1451,11 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
  *   unbound: the next sign-in clears it).
  * An account that is bound and also has an approval pending (an operator
  * replacing the binding) keeps its bound or legacy status, with
- * `pending_until` set. `idp` is the entityId recorded with the binding, ''
+ * `pending_until` set. `cert` is the certificate fingerprint recorded with it, '' when none. `idp` is the entityId recorded with the binding, ''
  * when none is.
  *
  * @param int[] $ids Account IDs.
- * @return array<int, array{status: string, source: string, at: int, pending_until: int, idp: string}> Keyed by ID, in the order given.
+ * @return array<int, array{status: string, source: string, at: int, pending_until: int, idp: string, cert: string, cert_count: int}> Keyed by ID, in the order given.
  */
 function binding_overview( array $ids ) {
 	$overview = [];
@@ -1165,6 +1479,8 @@ function binding_overview( array $ids ) {
 				'at'            => $binding['at'],
 				'pending_until' => $pending,
 				'idp'           => $binding['idp'],
+				'cert'          => $binding['cert'],
+				'cert_count'    => count( $binding['certs'] ),
 			];
 		}
 	}
