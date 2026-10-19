@@ -38,9 +38,11 @@
  * Timing: Jetpack memoizes the first verification of a request, made by
  * Connection Manager::configure() on `plugins_loaded` priority 2. bootstrap()
  * runs when vip-sso.php loads, so as a plugin or client-mu-plugin the filter
- * is in place before `plugins_loaded` fires at all, and through the
- * Integrations Center (which requires vip-sso.php on `plugins_loaded` 1) one
- * priority ahead of it. The two opt-out filters are read at that point too,
+ * is in place before `plugins_loaded` fires at all. Loading through the
+ * Integrations Center is the planned graduation path, not a current load
+ * mode (see platform/class-vip-sso-integration.php, "Before graduating"):
+ * there vip-sso.php must load before Query Monitor's `plugins_loaded` 1
+ * callback, which looks up the current user. The two opt-out filters are read at that point too,
  * so a site that sets them must do so from a plugin or client-mu-plugin, not
  * a theme.
  *

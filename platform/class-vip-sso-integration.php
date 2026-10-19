@@ -19,6 +19,13 @@
  * config is itself the problem. Constants cannot be unset at runtime; a
  * kill switch you cannot flip during an incident is furniture.
  *
+ * Before graduating: under the Integrations Center, vip-sso.php must be
+ * required before Query Monitor's `wpcom_vip_qm_require` runs (`plugins_loaded`
+ * priority 1, query-monitor.php:115 at vip-go-mu-plugins b40595c), for example
+ * on `muplugins_loaded`. That callback looks up the current user, so a load at
+ * `plugins_loaded` 1 or later lets Jetpack accept a user token before the
+ * Jetpack user-token refusal is registered, and that request is missed.
+ *
  * @package Automattic\VIP\Integrations
  */
 
