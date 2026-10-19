@@ -818,7 +818,7 @@ function graphql( $query, array $variables = [] ) {
 		return new \WP_Error( 'no_token', 'No VIP Dashboard API token is configured.' );
 	}
 
-	$response = wp_remote_post( (string) env( 'VIP_SAML_DASHBOARD_API_URL', DEFAULT_API_URL ), [
+	$response = wp_safe_remote_post( (string) env( 'VIP_SAML_DASHBOARD_API_URL', DEFAULT_API_URL ), [
 		'timeout'     => REQUEST_TIMEOUT,
 		// Zero, not WordPress's default of five. This request carries the
 		// organization's VIP Public API token as a bearer credential, and

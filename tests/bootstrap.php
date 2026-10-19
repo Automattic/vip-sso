@@ -1161,6 +1161,23 @@ if ( ! function_exists( 'wp_remote_post' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_safe_remote_post' ) ) {
+	/**
+	 * Dashboard\graphql() posts through this (PA-vip-sso-053). Shares the
+	 * canned-response queue with wp_remote_post(); the URL is not validated.
+	 */
+	function wp_safe_remote_post( $url, $args = [] ) {
+		vip_sso_test_record_write( 'wp_safe_remote_post' );
+		$GLOBALS['__wp_http_requests'][] = [ 'url' => $url, 'args' => $args, 'safe' => true ];
+
+		if ( empty( $GLOBALS['__wp_http_responses'] ) ) {
+			return new WP_Error( 'no_canned_response', 'Test made an unexpected HTTP request.' );
+		}
+
+		return array_shift( $GLOBALS['__wp_http_responses'] );
+	}
+}
+
 if ( ! function_exists( 'wp_remote_request' ) ) {
 	function wp_remote_request( $url, $args = [] ) {
 		vip_sso_test_record_write( 'wp_remote_request' );

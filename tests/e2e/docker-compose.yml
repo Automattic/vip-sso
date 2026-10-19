@@ -323,6 +323,7 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+      - ./fixtures/client-mu-allow-dashboard-mock.php:/var/www/html/wp-content/client-mu-plugins/e2e-allow-dashboard-mock.php:ro
     ports:
       - "8097:80"
 
@@ -339,6 +340,7 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+      - ./fixtures/client-mu-allow-dashboard-mock.php:/var/www/html/wp-content/client-mu-plugins/e2e-allow-dashboard-mock.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- VIP_SSO_CONFIG instance: the single delivered config array alongside

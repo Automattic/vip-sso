@@ -391,6 +391,61 @@ function is_never_sourced_downgrade( $name ) {
 }
 
 /**
+ * Settings a `vip_simple_saml_config_source` filter must never supply, and
+ * whose attempt is audited (`config_value_refused`) and shown in the
+ * `config_sources` preflight check (PA-vip-sso-053): the VIP Public API URL
+ * and the token sent to it. Code a plugin can add at run time could otherwise
+ * point the token at a host it controls. Only a constant, VIP_SSO_CONFIG, or
+ * an environment variable (including a VIP Dashboard one) may set them.
+ */
+const REFUSED_CREDENTIAL_SETTINGS = [
+	'VIP_SAML_DASHBOARD_API_URL',
+	'VIP_SAML_DASHBOARD_TOKEN',
+];
+
+/**
+ * Whether a setting is one of REFUSED_CREDENTIAL_SETTINGS.
+ *
+ * @param string $name Setting name.
+ * @return bool
+ */
+function is_refused_credential_setting( $name ) {
+	return in_array( $name, REFUSED_CREDENTIAL_SETTINGS, true );
+}
+
+/**
+ * What a config source offers for a REFUSED_CREDENTIAL_SETTINGS name, which
+ * env() ignores. Null when none offers one. Read only; writes no audit line.
+ *
+ * @param string $name Setting name.
+ * @return mixed|null
+ */
+function sourced_credential_value( $name ) {
+	if ( ! function_exists( 'apply_filters' ) ) {
+		return null;
+	}
+
+	/** This filter is documented in config_source_value(). */
+	$sourced = apply_filters( 'vip_simple_saml_config_source', null, $name );
+
+	return ( null === $sourced || '' === $sourced ) ? null : $sourced;
+}
+
+/**
+ * Whether a config source is offering a value for a REFUSED_CREDENTIAL_SETTINGS
+ * name that env() ignores right now: nothing pins the setting in code or the
+ * environment, so the source would have been asked. Read only.
+ *
+ * @param string $name Setting name.
+ * @return bool
+ */
+function credential_source_refused( $name ) {
+	return is_refused_credential_setting( $name )
+		&& null === env_source( $name )
+		&& null !== sourced_credential_value( $name );
+}
+
+/**
  * A setting's value from a registered config source, or null when no source
  * supplies one (an empty string counts as none). env() asks this only after
  * VIP_SSO_CONFIG, the constant and the environment variables, and then
@@ -401,6 +456,17 @@ function is_never_sourced_downgrade( $name ) {
  */
 function config_source_value( $name ) {
 	if ( is_never_sourced_downgrade( $name ) ) {
+		return null;
+	}
+
+	// The Dashboard API URL and token (PA-vip-sso-053) are never sourced:
+	// the token is sent to the URL as a bearer credential. A source that
+	// supplies either is refused and audited, not used.
+	if ( is_refused_credential_setting( $name ) ) {
+		if ( null !== sourced_credential_value( $name ) ) {
+			note_refused_source_value( $name );
+		}
+
 		return null;
 	}
 
