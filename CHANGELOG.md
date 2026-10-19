@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- End-to-end coverage for the Jetpack refusal on XML-RPC and `jetpack.jsonAPI` (PA-vip-sso-061, follow-up to PA-vip-sso-044): `tests/e2e/specs/jetpack-xmlrpc.spec.js` sends user-token and blog-token requests to `xmlrpc.php?for=jetpack` on a forced and an optional instance through the Jetpack connection stub, and asserts the refusal, the `jetpack_token_refused` audit line, and that blog-token requests are not refused, including with forcing added late by a theme. No WordPress.com traffic.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.
