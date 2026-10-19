@@ -48,7 +48,9 @@
  *    sign-in, so a site configuration that copies an entityId with a
  *    certificate of its own is not the same IdP. A sign-in verified by a
  *    certificate outside the set is refused `idp_cert_mismatch`, unless it is
- *    the rotation certificate (VIP_SAML_IDP_CERT_NEW). A set that changes is
+ *    the rotation certificate (VIP_SAML_IDP_CERT_NEW or the Dashboard
+ *    secondary certificate; never an extra signing certificate from pasted
+ *    metadata). A set that changes is
  *    audited `identity_binding_rotated`; a rollback to a certificate the
  *    site configured at an earlier sign-in stays accepted. A 0.9.0 binding's
  *    single fingerprint is a set of one. A binding with no fingerprint
@@ -65,6 +67,7 @@ namespace WPVIP\SSO\Identity;
 use function WPVIP\SSO\Config\log_once;
 use function WPVIP\SSO\Config\setting_audit_name;
 use function WPVIP\SSO\env;
+use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\Preflight\grants_admin;
 use function WPVIP\SSO\Security\configured_signing_certs;
 use function WPVIP\SSO\Security\log_event;
@@ -72,6 +75,7 @@ use function WPVIP\SSO\Security\name_id_hash;
 use function WPVIP\SSO\Security\posted_response_document;
 use function WPVIP\SSO\Security\response_signing_certs;
 use function WPVIP\SSO\Security\saml_auth;
+use function WPVIP\SSO\Security\signing_cert_fingerprint;
 
 use const WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS;
 use const WPVIP\SSO\Security\NAME_ID_CERT_META_KEY;
@@ -445,9 +449,10 @@ function remember_idp( $user_id, $was, $idp ) {
 
 /**
  * The configured IdP certificates that verified this request's response, and
- * the rotation ones, as fingerprints (Security\response_signing_certs()), and
- * every certificate the verifying configuration holds right now, primary
- * first (`configured`: what a binding records as its set).
+ * the rotation one (only VIP_SAML_IDP_CERT_NEW or the Dashboard secondary
+ * certificate, never a metadata extra), as fingerprints, and the primary plus
+ * that rotation certificate, primary first (`configured`: what a binding
+ * records as its set).
  *
  * @param object|null $auth php-saml Auth; default this request's (saml_auth()).
  * @return array{signers: string[], rotation: string[], configured: string[]} Empty lists when nothing can be determined.
@@ -488,8 +493,20 @@ function verified_certs( $auth = null ): array {
 		}
 	}
 
-	$found               = response_signing_certs( $idp_data, $documents );
-	$found['configured'] = array_keys( configured_signing_certs( $idp_data ) );
+	$found = response_signing_certs( $idp_data, $documents );
+
+	// Only the primary certificate and the operator's rotation certificate
+	// (VIP_SAML_IDP_CERT_NEW, or the VIP Dashboard secondary certificate
+	// behind it) may join a binding's set. Extra signing certificates in
+	// pasted IdP metadata can verify a response but are never auto-accepted
+	// or recorded (verify r2 G-03).
+	$all      = array_keys( configured_signing_certs( $idp_data ) );
+	$primary  = $all ? $all[0] : '';
+	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
+	$new      = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? [ $operator ] : [];
+
+	$found['rotation']   = $new;
+	$found['configured'] = array_values( array_filter( array_merge( [ $primary ], $new ) ) );
 
 	return $found;
 }
@@ -610,11 +627,12 @@ function apply_cert_set( $user_id, array $held, array $kept ) {
  *   remember_idp() also accepts): the set follows it.
  * - No verifying certificate determined: refused `idp_cert_mismatch`.
  * - A verifying certificate is in the recorded set, or is a rotation
- *   certificate (VIP_SAML_IDP_CERT_NEW): accepted.
+ *   certificate (VIP_SAML_IDP_CERT_NEW or the Dashboard secondary; never an
+ *   extra signing certificate from pasted metadata): accepted.
  * - Otherwise refused `idp_cert_mismatch`.
  *
- * An accepted sign-in then unions the certificates the site configures now into
- * the set, capped at CERT_SET_MAX with the oldest dropped; a change to the
+ * An accepted sign-in then unions the primary and rotation certificates the site configures now
+ * into the set, capped at CERT_SET_MAX with the oldest dropped; a change to the
  * set is audited `identity_binding_rotated`. A rollback to a certificate the
  * site configured at an earlier sign-in is therefore accepted, and a copied
  * entityId with a certificate the site never configured for the binding is not.
