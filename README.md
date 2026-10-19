@@ -9,6 +9,8 @@ A WordPress VIP integration layer for [WP Simple SAML](https://github.com/humanm
 | [docs/guides/](docs/guides/README.md) | Overview of the user and administrator guides, written to WordPress VIP documentation standards |
 | [docs/guides/sign-in-with-sso.md](docs/guides/sign-in-with-sso.md), [roles-and-access.md](docs/guides/roles-and-access.md), [troubleshoot-sign-in.md](docs/guides/troubleshoot-sign-in.md) | Editors and authors: signing in, roles, troubleshooting |
 | [docs/guides/install.md](docs/guides/install.md) | Developers: adding the plugin to a VIP repository |
+| [docs/guides/hooks.md](docs/guides/hooks.md) | Developers: every filter VIP SSO adds, and how VIP SSO treats each WP Simple SAML hook |
+| [docs/guides/test-locally.md](docs/guides/test-locally.md) | Developers: running VIP SSO against a local identity provider, with the Keycloak test stack or any SAML IdP |
 | [docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md) and the other administrator pages listed in [docs/guides/](docs/guides/README.md) | Site and network administrators: identity provider setup, role mapping, forced SSO, kill switch, configuration reference, WP-CLI, troubleshooting |
 | [docs/INSTALL.md](docs/INSTALL.md) | Developers: original install notes, including local development |
 | [docs/DESIGN.md](docs/DESIGN.md) | Engineers: architecture, update-safety contract, security decisions |
@@ -17,6 +19,53 @@ A WordPress VIP integration layer for [WP Simple SAML](https://github.com/humanm
 | [CHANGELOG.md](CHANGELOG.md) | Everyone: what shipped in each version |
 
 `docs/USER-GUIDE.md` and `docs/CONFIGURATION.md` now point to the pages in `docs/guides/`.
+
+## Getting started
+
+1. **Install.** Add the plugin to the site's repository and run `composer install --no-dev` in its directory, or use the zip from `composer run build`. Read [docs/guides/install.md](docs/guides/install.md).
+2. **Activate.** Activate the plugin from WP Admin or with `wp plugin activate vip-sso` (add `--network` on a multisite network), or load it as a client MU plugin, which needs no activation.
+3. **Configure.** Open **Settings** > **General** (**Network Settings** on a multisite network). In the **SSO Configuration** section, paste the identity provider's metadata XML into **SSO IdP Metadata** and set **SSO Status** to **Display log-in link**. Or set the identity provider in code, as in the next section. Read [docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md).
+4. **Send the service provider metadata to the identity provider.** The SP metadata URL is the site's `/sso/metadata/` path, for example `https://example.com/sso/metadata/`, and the settings screen lists it and the ACS URL too. If the identity provider cannot read the metadata, give its administrator the entity ID, ACS URL, and single logout URL by hand, as listed in the configure guide.
+
+Then test a sign-in, run `wp vip-sso preflight`, and follow [docs/guides/roll-out.md](docs/guides/roll-out.md) to take the site to forced SSO. To try it on your own computer first, read [docs/guides/test-locally.md](docs/guides/test-locally.md).
+
+## Configuration in code
+
+Every setting can be pinned in code instead of the settings screen. On VIP, use a `VIP_SSO_CONFIG` array (or the individual `VIP_SAML_*` constants) in `vip-config/vip-config.php`. Do not commit a secret. This is a minimal working configuration:
+
+```php
+define( 'VIP_SSO_CONFIG', [
+	'idp_entity_id' => 'https://idp.example.com/metadata',
+	'idp_sso_url'   => 'https://idp.example.com/sso',
+	'idp_cert'      => 'MIIC...',
+	'attribute_map' => [
+		'user_login' => 'uid',
+		'user_email' => 'email',
+	],
+	'role_map'      => [
+		'CMS-Editors' => 'editor',
+	],
+] );
+```
+
+Every key is listed in [docs/guides/configuration-reference.md](docs/guides/configuration-reference.md).
+
+WP Simple SAML configures the same things with filters, and VIP SSO keeps them working. The minimal example from the WP Simple SAML README, with a path to the identity provider's metadata file and an attribute mapping, is honored by VIP SSO in a client MU plugin:
+
+```php
+add_filter( 'wpsimplesaml_idp_metadata_xml_path', function () {
+	return __DIR__ . '/idp-metadata.xml';
+} );
+
+add_filter( 'wpsimplesaml_attribute_mapping', function ( array $map ) {
+	return array_merge( $map, [
+		'user_login' => 'uid',
+		'user_email' => 'email',
+	] );
+} );
+```
+
+VIP SSO prefers the constants and `VIP_SSO_CONFIG`. VIP SSO reads them itself and gives them precedence over the settings screen, the settings screen shows a pinned field as locked with its source, and a VIP Dashboard environment variable can supply the same value without a deploy. A filter at a higher priority number than VIP SSO's own callback decides the final value, and some filters are constrained: VIP SSO's `wpsimplesaml_attribute_mapping` callback, at priority 20, applies the **Profile attributes** fields and `VIP_SAML_ATTRIBUTE_MAP` over the mapping a lower-priority filter returns. [docs/guides/hooks.md](docs/guides/hooks.md) lists every VIP SSO filter and how VIP SSO treats each WP Simple SAML hook.
 
 ## How configuration works
 
