@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The VIP Dashboard API URL and token are never read from a config source, and the sync fetches safely (PA-vip-sso-053, red-team 0.8.0 V-09).** `Dashboard\graphql()` sends `VIP_SAML_DASHBOARD_TOKEN` as a bearer credential to `VIP_SAML_DASHBOARD_API_URL`, and a `vip_simple_saml_config_source` filter could supply either, so site code could point the token at a host it controls. Now a value a config source offers for either name is ignored and `config_value_refused` is written (setting name and source only, never the value, at most once per request); a constant, `VIP_SSO_CONFIG`, or an environment variable is used as before. The sync posts with `wp_safe_remote_post()` (redirects stay off). The `config_sources` preflight check warns and lists the refused names in `detail.refused_source`; it runs no new query.
+
+### Upgrading
+
+- If a `vip_simple_saml_config_source` filter supplies `VIP_SAML_DASHBOARD_API_URL` or `VIP_SAML_DASHBOARD_TOKEN`, it is ignored from this release. Set them as a constant in `vip-config.php`, in `VIP_SSO_CONFIG`, or as an environment variable. Because the sync now uses `wp_safe_remote_post()`, a custom API URL that resolves to a private or loopback address is refused unless the site allows it with the core `http_request_host_is_external` filter; the default VIP Public API is unaffected.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.

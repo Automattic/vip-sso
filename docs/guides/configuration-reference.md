@@ -27,7 +27,7 @@ For each setting, VIP SSO uses the first source that has a value, in this order:
 
 Settings from sources 2 to 5 are listed in the **Environment overrides** row of the settings screen. Fields in the **VIP SSO** section that they control are locked.
 
-For developers: source 5 is the `vip_simple_saml_config_source` filter, which any plugin can add to. A value from that filter can turn `VIP_SAML_WANT_ASSERTIONS_SIGNED`, `VIP_SAML_FORCE`, and `VIP_SAML_REJECT_UNSOLICITED` on or keep them on, but never turn them off: a value that would leave one off is ignored, the next source applies, and a [`config_value_refused`](audit-log.md) audit line is written. The filter is never asked for `VIP_SAML_KILL_SWITCH`, `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC`, `VIP_SAML_IDENTITY_BINDING`, `VIP_SAML_ALLOW_SHA1`, or `VIP_SAML_ALLOW_MISSING_AUDIENCE`.
+For developers: source 5 is the `vip_simple_saml_config_source` filter, which any plugin can add to. A value from that filter can turn `VIP_SAML_WANT_ASSERTIONS_SIGNED`, `VIP_SAML_FORCE`, and `VIP_SAML_REJECT_UNSOLICITED` on or keep them on, but never turn them off: a value that would leave one off is ignored, the next source applies, and a [`config_value_refused`](audit-log.md) audit line is written. `VIP_SAML_DASHBOARD_API_URL` and `VIP_SAML_DASHBOARD_TOKEN` are never read from the filter: a value it supplies for either is ignored and a `config_value_refused` audit line (name and source only) is written, because the token is sent to that URL. Set them only as a constant, in `VIP_SSO_CONFIG`, or as an environment variable. The `config_sources` check of `wp vip-sso preflight` lists the names in `detail.refused_source`. The filter is never asked for `VIP_SAML_KILL_SWITCH`, `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC`, `VIP_SAML_IDENTITY_BINDING`, `VIP_SAML_ALLOW_SHA1`, or `VIP_SAML_ALLOW_MISSING_AUDIENCE`.
 
 ## Value formats
 
@@ -98,13 +98,13 @@ Read more in [Map identity provider groups to roles](role-mapping.md).
 | Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |
 |---|---|---|---|---|
 | `VIP_SAML_DASHBOARD_SYNC` | `dashboard_sync` | Boolean | `false` | Turn on VIP Dashboard sync. |
-| `VIP_SAML_DASHBOARD_TOKEN` | `dashboard_token` | String | None | VIP Public API token. Required. Set only from a secret store. |
+| `VIP_SAML_DASHBOARD_TOKEN` | `dashboard_token` | String | None | VIP Public API token. Required. Set only from a secret store. Never read from a `vip_simple_saml_config_source` filter. |
 | `VIP_SAML_DASHBOARD_ORG_ID` | `dashboard_org_id` | Integer | None | VIP organization ID. Required. |
 | `VIP_SAML_DASHBOARD_APP_ID` | `dashboard_app_id` | Integer | None | VIP application ID. Without it, only organization roles are read. |
 | `VIP_SAML_DASHBOARD_IDP_ID` | `dashboard_idp_id` | String | None | Identity provider ID or slug. Required only when the organization has more than one active identity provider. |
 | `VIP_SAML_DASHBOARD_ROLE_MAP` | `dashboard_role_map` | JSON | Built-in map | VIP role to WordPress role, merged over the built-in map key by key. |
 | `VIP_SAML_DASHBOARD_ROLE_SOURCE` | `dashboard_role_source` | `fallback` or `authoritative` | `fallback` | Whether VIP roles apply only when no group matched, or in place of the group mapping. |
-| `VIP_SAML_DASHBOARD_API_URL` | `dashboard_api_url` | URL | `https://api.wpvip.com/graphql` | VIP Public API GraphQL endpoint. |
+| `VIP_SAML_DASHBOARD_API_URL` | `dashboard_api_url` | URL | `https://api.wpvip.com/graphql` | VIP Public API GraphQL endpoint. Never read from a `vip_simple_saml_config_source` filter. |
 
 Read more in [VIP Dashboard sync](vip-dashboard-sync.md).
 

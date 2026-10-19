@@ -67,6 +67,7 @@ use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
+use const WPVIP\SSO\REFUSED_CREDENTIAL_SETTINGS;
 use const WPVIP\SSO\VERSION;
 
 /** Days before a certificate's expiry at which it starts to warn. */
@@ -853,10 +854,21 @@ function check_config_sources() {
 		);
 	}
 
+	// The Dashboard API URL and token are never read from a config source
+	// (PA-vip-sso-053); site code still tried to supply one.
+	$refused_credentials = array_values( array_filter( REFUSED_CREDENTIAL_SETTINGS, 'WPVIP\\SSO\\credential_source_refused' ) );
+
+	if ( $refused_credentials ) {
+		$warns[] = sprintf(
+			'A vip_simple_saml_config_source filter tried to supply %s; the value is ignored. The VIP Dashboard API URL and token are read only from a constant, VIP_SSO_CONFIG, or an environment variable. Remove the filter, or set the value there.',
+			implode( ', ', $refused_credentials )
+		);
+	}
+
 	$detail = [ 'sources' => $sources ?: new \stdClass() ];
 
-	if ( $refused ) {
-		$detail['refused_source'] = $refused;
+	if ( $refused || $refused_credentials ) {
+		$detail['refused_source'] = array_merge( $refused, $refused_credentials );
 	}
 
 	if ( $legacy ) {
