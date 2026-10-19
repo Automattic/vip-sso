@@ -28,6 +28,9 @@ namespace WPVIP\SSO\Security;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\setting;
+use function WPVIP\SSO\Config\log_once;
+use function WPVIP\SSO\Config\parse_force;
+use function WPVIP\SSO\Config\setting_audit_name;
 
 /** Replay-record key prefix (the rows are named _transient_<prefix><md5>). */
 const REPLAY_PREFIX = 'vip_sso_seen_';
@@ -63,8 +66,10 @@ const SLO_OUTGOING_TTL = 3600;
 
 /**
  * Filter callback for `wpsimplesaml_force`. Kill switch wins over
- * everything; an env var, when present, decides in either direction. With
- * neither, forced SSO is on when the saved SSO Status is Force Redirect
+ * everything; an env var, when it is a recognized boolean (true/1/yes/on or
+ * false/0/no/off), decides in either direction. With none, or with an empty
+ * or unrecognized value (ignored, and written once as `config_value_ignored`
+ * naming the setting), forced SSO is on when the saved SSO Status is Force Redirect
  * (read from the option) or when an earlier callback already said true; a
  * false from an earlier callback never turns it off, so a site can only add
  * forcing, never remove it.
@@ -87,11 +92,22 @@ function force_sso( $force ) {
 		return false;
 	}
 
-	if ( null === env( 'VIP_SAML_FORCE' ) ) {
-		return (bool) $force || 'force' === saved_sso_status();
+	$raw = env( 'VIP_SAML_FORCE' );
+
+	if ( null !== $raw ) {
+		$parsed = parse_force( $raw );
+
+		if ( null !== $parsed ) {
+			return $parsed;
+		}
+
+		// An empty or unrecognized value decides nothing, as if unset. It
+		// must not lift forcing chosen on the settings screen (red-team
+		// 0.8.0 V-05); say so once per request, naming the setting only.
+		log_once( 'config_value_ignored', setting_audit_name( 'VIP_SAML_FORCE' ) );
 	}
 
-	return env_bool( 'VIP_SAML_FORCE' );
+	return (bool) $force || 'force' === saved_sso_status();
 }
 
 /**

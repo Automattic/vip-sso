@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **An empty or unrecognized `VIP_SAML_FORCE` no longer lifts forced SSO (PA-vip-sso-050, red-team 0.8.0 V-05, Info).** An empty variable, or a typo such as `enabled` or `ture`, read as false and turned off forcing chosen on the settings screen, with no audit line, while `VIP_SAML_WANT_ASSERTIONS_SIGNED` failed closed in the same situation. Now only `true`, `1`, `yes`, `on`, `false`, `0`, `no`, and `off` (any case) decide; any other value is ignored as if the setting were not set, so the settings screen still forces, and one `config_value_ignored` line names `VIP_SAML_FORCE` (never the value). The `force_sso` preflight check warns and sets `detail.force_value_ignored`. **Upgrading:** a site that relied on an empty or misspelled `VIP_SAML_FORCE` to turn forcing off now stays forced when **SSO Status** is Force Redirect; set it to `false` to turn forcing off.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.
