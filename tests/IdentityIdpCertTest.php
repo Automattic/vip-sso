@@ -79,7 +79,8 @@ class IdentityIdpCertTest extends TestCase {
 
 	private function reset_state(): void {
 		putenv( 'VIP_SAML_IDENTITY_BINDING' );
-		unset( $_ENV['VIP_SAML_IDENTITY_BINDING'], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['__wp_cookie_cleared'] );
+		putenv( 'VIP_SAML_IDP_CERT_NEW' );
+		unset( $_ENV['VIP_SAML_IDENTITY_BINDING'], $_ENV['VIP_SAML_IDP_CERT_NEW'], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['__wp_cookie_cleared'] );
 		$_POST                            = [];
 		$GLOBALS['__vip_env']             = [];
 		$GLOBALS['__wp_filters']          = [];
@@ -205,7 +206,8 @@ class IdentityIdpCertTest extends TestCase {
 	 *
 	 * @param string[] $configured Keypair labels configured on the site, primary first.
 	 */
-	private function verified_by( array $configured, string $xml, string $value = self::USER, ?string $format = self::EMAIL_FORMAT, string $entity = self::IDP ) {
+	private function verified_by( array $configured, string $xml, string $value = self::USER, ?string $format = self::EMAIL_FORMAT, string $entity = self::IDP, bool $operator_new = true ) {
+		$this->set_operator_new( $configured, $operator_new );
 		$_POST['SAMLResponse']      = base64_encode( $xml );
 		$GLOBALS['__saml_instance'] = new class( self::settings( $configured, $entity ), $value, $format, $xml ) {
 			public function __construct( private $settings, private $value, private $format, private $xml ) {}
@@ -219,8 +221,22 @@ class IdentityIdpCertTest extends TestCase {
 		return $GLOBALS['__saml_instance'];
 	}
 
+	/**
+	 * VIP_SAML_IDP_CERT_NEW as the operator sets it: the second configured
+	 * certificate. With $operator_new false the second certificate is a
+	 * metadata extra (pasted IdP metadata), and no operator source names it.
+	 */
+	private function set_operator_new( array $configured, bool $operator_new ): void {
+		putenv( 'VIP_SAML_IDP_CERT_NEW' );
+
+		if ( $operator_new && count( $configured ) > 1 ) {
+			putenv( 'VIP_SAML_IDP_CERT_NEW=' . self::$keys[ $configured[1] ][1] );
+		}
+	}
+
 	/** A sign-in with no response document to inspect (the Auth only reports its Settings and NameID). */
 	private function verified_without_document( array $configured, string $value = self::USER ) {
+		$this->set_operator_new( $configured, true );
 		$GLOBALS['__saml_instance'] = new class( self::settings( $configured ), $value ) {
 			public function __construct( private $settings, private $value ) {}
 			public function getNameId() { return $this->value; }
@@ -582,6 +598,52 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( 400, $code );
 		$this->assertSame( 'idp_cert_mismatch', self::events( $log, 'identity_refused' )[0]['reason'] );
 		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], bound_certs( 7 ), 'a refusal writes nothing' );
+	}
+
+	// --- metadata extras (verify r2 G-03) ---------------------------------------------
+
+	public function test_a_copied_entity_id_with_the_real_cert_and_its_own_in_pasted_metadata_is_refused(): void {
+		$this->per_site_network();
+		$this->bound_user( 7, 'a' );
+		// A sibling site's pasted metadata copies the entityId and lists [real cert A, own cert B]; B signs.
+		// VIP_SAML_IDP_CERT_NEW is not set: B comes only from the metadata.
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assert_refused_for_cert( $code, $log );
+		$this->assertSame( [ self::fp( 'a' ) ], bound_certs( 7 ), 'the set is unchanged' );
+		$this->assertSame( [], self::events( $log, 'identity_binding_rotated' ) );
+	}
+
+	public function test_a_metadata_extra_cert_is_not_recorded_when_the_primary_cert_signs(): void {
+		$this->bound_user( 7, 'a' );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'a', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'a' ) ], bound_certs( 7 ) );
+		$this->assertSame( [], self::events( $log, 'identity_binding_rotated' ) );
+	}
+
+	public function test_the_set_to_record_holds_only_the_primary_cert_when_no_operator_cert_is_set(): void {
+		$this->user( 7, self::USER );
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'a', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+		$certs = verified_certs();
+
+		$this->assertSame( [ self::fp( 'a' ) ], $certs['configured'] );
+		$this->assertSame( [], $certs['rotation'] );
+	}
+
+	public function test_the_operator_cert_is_the_only_rotation_cert_when_metadata_lists_more(): void {
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'b', self::USER ) );
+
+		$certs = verified_certs();
+
+		$this->assertSame( [ self::fp( 'b' ) ], $certs['rotation'] );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], $certs['configured'], 'the third cert is a metadata extra' );
 	}
 
 	public function test_the_set_is_capped_at_four_and_the_oldest_is_dropped(): void {
