@@ -113,6 +113,8 @@ When the identity provider replaces its signing certificate, the site must trust
 1. Set `VIP_SAML_IDP_CERT_NEW` to the new certificate and deploy.
 2. After the identity provider has switched, move the new certificate to `VIP_SAML_IDP_CERT`, remove `VIP_SAML_IDP_CERT_NEW`, and deploy.
 
+**Bindings follow the certificate.** An account's [binding](configure-identity-provider.md#bind-the-identity-provider-certificate) records the fingerprint of the signing certificate that verified its last sign-in. During the rotation, an account that signs in with the new certificate (`VIP_SAML_IDP_CERT_NEW`) moves to it, and VIP SSO writes an `identity_binding_rotated` audit line. Keep `VIP_SAML_IDP_CERT_NEW` in place until the people who sign in have done so with the new certificate. An account that signs in only after you moved the new certificate to `VIP_SAML_IDP_CERT` and removed `VIP_SAML_IDP_CERT_NEW` is refused as `idp_cert_mismatch`: rebind it with `wp vip-sso bind <user> --replace --next-sign-in`. Swapping the certificate with no rotation window refuses every bound account the same way, so always use `VIP_SAML_IDP_CERT_NEW`.
+
 `VIP_SAML_IDP_CERT_NEW` takes effect only when all three of `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` are set. It has no effect on metadata pasted on the settings screen.
 
 **Identity provider followed through [VIP Dashboard sync](vip-dashboard-sync.md):** The sync copies the VIP Dashboard's secondary certificate as the second certificate. Update the certificates in the VIP Dashboard's identity provider settings, then run `wp vip-sso sync` or wait for the next hourly sync.

@@ -510,8 +510,12 @@ if ( ! function_exists( 'status_header' ) ) {
 }
 
 if ( ! function_exists( 'update_user_meta' ) ) {
-	function update_user_meta( $user_id, $key, $value ) {
+	function update_user_meta( $user_id, $key, $value, $prev_value = '' ) {
 		vip_sso_test_record_write( 'update_user_meta' );
+		// Core's compare-and-swap: with a previous value, only that value is replaced.
+		if ( '' !== $prev_value && ( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? null ) !== $prev_value ) {
+			return false;
+		}
 		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
 		return true;
 	}

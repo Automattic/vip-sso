@@ -787,7 +787,7 @@ class IdentityCliTest extends TestCase {
 
 		$this->assertNull( $run['error'] );
 		$this->assertSame( [ 10, 16 ], self::ids_of( $run ) );
-		$this->assertSame( [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp' ], $run['out'][0][3] );
+		$this->assertSame( [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'cert' ], $run['out'][0][3] );
 		$this->assertSame( 'table', $run['out'][0][1] );
 	}
 
