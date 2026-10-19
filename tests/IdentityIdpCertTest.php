@@ -21,6 +21,8 @@ use RobRichards\XMLSecLibs\XMLSecurityKey;
 use function WPVIP\SSO\Identity\approve_next_sign_in;
 use function WPVIP\SSO\Identity\bind_created_account;
 use function WPVIP\SSO\Identity\bound_cert;
+use function WPVIP\SSO\Identity\bound_certs;
+use const WPVIP\SSO\Identity\CERT_SET_MAX;
 use function WPVIP\SSO\Identity\bound_idp;
 use function WPVIP\SSO\Identity\clear_binding;
 use function WPVIP\SSO\Identity\enforce_binding;
@@ -58,7 +60,7 @@ class IdentityIdpCertTest extends TestCase {
 	public static function setUpBeforeClass(): void {
 		self::$default_roles = $GLOBALS['__wp_roles'];
 
-		foreach ( [ 'a', 'b', 'c' ] as $label ) {
+		foreach ( [ 'a', 'b', 'c', 'd', 'e' ] as $label ) {
 			$pkey = openssl_pkey_new( [ 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA ] );
 			$x509 = openssl_csr_sign( openssl_csr_new( [ 'CN' => 'unit-test-idp-' . $label ], $pkey ), null, $pkey, 1 );
 			openssl_x509_export( $x509, $cert );
@@ -361,8 +363,8 @@ class IdentityIdpCertTest extends TestCase {
 	public function test_no_response_document_means_no_signer(): void {
 		$this->verified_without_document( [ 'a', 'b' ] );
 
-		$this->assertSame( [ 'signers' => [], 'rotation' => [ self::fp( 'b' ) ] ], verified_certs() );
-		$this->assertSame( [ 'signers' => [], 'rotation' => [] ], verified_certs( new stdClass() ) );
+		$this->assertSame( [ 'signers' => [], 'rotation' => [ self::fp( 'b' ) ], 'configured' => [ self::fp( 'a' ), self::fp( 'b' ) ] ], verified_certs() );
+		$this->assertSame( [ 'signers' => [], 'rotation' => [], 'configured' => [] ], verified_certs( new stdClass() ) );
 	}
 
 	// --- recording ------------------------------------------------------------------
@@ -380,14 +382,15 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( self::fp( 'a' ), $GLOBALS['__wp_user_meta'][7][ self::CERT_META ] );
 	}
 
-	public function test_with_two_certs_configured_the_one_that_signed_is_recorded(): void {
+	public function test_with_two_certs_configured_both_are_recorded_and_the_one_that_signed_is_the_newest(): void {
 		$this->user( 7, self::USER );
 		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ) );
 
 		[ $code ] = $this->sign_in();
 
 		$this->assertSame( 0, $code );
-		$this->assertSame( self::fp( 'b' ), bound_cert( 7 ), 'not the primary, not both: the one that verified' );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], bound_certs( 7 ) );
+		$this->assertSame( self::fp( 'b' ), bound_cert( 7 ), 'the newest is the one that verified' );
 	}
 
 	public function test_an_account_created_by_sso_is_bound_with_its_cert(): void {
@@ -513,16 +516,103 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertStringNotContainsString( self::fp( 'b' ), $log );
 	}
 
-	public function test_during_the_window_the_old_cert_still_signs_in_and_does_not_rotate(): void {
+	public function test_during_the_window_the_old_cert_still_signs_in_and_the_set_gains_the_rotation_cert(): void {
 		$this->bound_user( 7, 'a' );
 		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'a', self::USER ) );
 
 		[ $code, $log ] = $this->sign_in();
 
 		$this->assertSame( 0, $code );
-		$this->assertSame( self::fp( 'a' ), bound_cert( 7 ) );
-		$this->assertSame( [], self::events( $log, 'identity_binding_rotated' ) );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], bound_certs( 7 ) );
+		$this->assertSame( [ [ 'event' => 'identity_binding_rotated', 'user_id' => 7 ] ], self::events( $log, 'identity_binding_rotated' ) );
+	}
+
+	public function test_a_second_sign_in_with_an_unchanged_set_writes_and_audits_nothing(): void {
+		$this->bound_user( 7, 'a' );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'a', self::USER ) );
+		$this->sign_in();
+		$GLOBALS['__wp_write_calls'] = [];
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
 		$this->assertSame( [], $this->writes() );
+		$this->assertSame( [], self::events( $log, 'identity_binding_rotated' ) );
+	}
+
+	// --- rollback (F-03) ---------------------------------------------------------------
+
+	public function test_a_rollback_to_the_primary_cert_after_the_binding_moved_is_accepted(): void {
+		$this->bound_user( 7, 'a' );
+		// The window: A primary, B rotation; the IdP signs with B and the binding takes B.
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ) );
+		$this->sign_in();
+		$this->assertSame( self::fp( 'b' ), bound_cert( 7 ) );
+
+		// The IdP rolls back: the site still configures A and B, and A signs.
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'a', self::USER ) );
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assertSame( 0, $code, 'the site still trusts the cert that signed' );
+		$this->assertSame( [], self::events( $log, 'identity_refused' ) );
+		$this->assertSame( [], self::events( $log, 'identity_binding_rotated' ), 'the set did not change' );
+	}
+
+	public function test_a_rollback_after_the_rotation_cert_was_dropped_is_accepted_when_the_site_configured_it_at_a_sign_in(): void {
+		$this->bound_user( 7, 'a' );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ) );
+		$this->sign_in();
+
+		// The operator removed VIP_SAML_IDP_CERT_NEW; the IdP rolled back to A.
+		$this->verified_by( [ 'a' ], self::assertion_signed_by( 'a', self::USER ) );
+		[ $code ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+	}
+
+	public function test_a_never_configured_cert_is_still_refused_after_a_rollback(): void {
+		$this->bound_user( 7, 'a' );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ) );
+		$this->sign_in();
+
+		// A copied entityId with a certificate this binding never saw.
+		$this->verified_by( [ 'c' ], self::assertion_signed_by( 'c', self::USER ) );
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assertSame( 400, $code );
+		$this->assertSame( 'idp_cert_mismatch', self::events( $log, 'identity_refused' )[0]['reason'] );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], bound_certs( 7 ), 'a refusal writes nothing' );
+	}
+
+	public function test_the_set_is_capped_at_four_and_the_oldest_is_dropped(): void {
+		$this->bound_user( 7, 'a' );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ) );
+		$this->sign_in();
+		$this->verified_by( [ 'b', 'c' ], self::assertion_signed_by( 'c', self::USER ) );
+		$this->sign_in();
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ), self::fp( 'c' ) ], bound_certs( 7 ) );
+
+		$this->verified_by( [ 'c', 'd' ], self::assertion_signed_by( 'd', self::USER ) );
+		$this->sign_in();
+		$this->verified_by( [ 'd', 'e' ], self::assertion_signed_by( 'e', self::USER ) );
+		[ $code ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( CERT_SET_MAX, count( bound_certs( 7 ) ) );
+		$this->assertSame( [ self::fp( 'b' ), self::fp( 'c' ), self::fp( 'd' ), self::fp( 'e' ) ], bound_certs( 7 ), 'A, the oldest, is gone' );
+	}
+
+	public function test_a_0_9_0_single_fingerprint_reads_as_a_set_of_one_and_grows_at_the_next_sign_in(): void {
+		$this->user( 7, self::USER );
+		write_binding( 7, name_id_hash( self::USER, self::EMAIL_FORMAT ), 'first_login', false, self::IDP );
+		$GLOBALS['__wp_user_meta'][7][ self::CERT_META ] = self::fp( 'a' );
+		$this->assertSame( [ self::fp( 'a' ) ], stored_binding( 7 )['certs'] );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'a', self::USER ) );
+
+		[ $code ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], bound_certs( 7 ) );
 	}
 
 	public function test_after_the_window_a_rotated_account_signs_in_with_the_new_cert_alone(): void {
@@ -717,6 +807,19 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( '-', $rows[12]['cert'], 'a malformed stored value reads as none' );
 		$this->assertStringNotContainsString( self::fp( 'a' ), $run['text'], 'the short form only' );
 		$this->assertStringNotContainsString( "\x1b", $run['text'] );
+	}
+
+	public function test_cli_bindings_shows_the_newest_short_fingerprint_and_the_number_of_others(): void {
+		$this->user( 10, 'a1@corp.example', [ 'administrator' ] );
+		write_binding( 10, name_id_hash( 'a1@corp.example', self::EMAIL_FORMAT ), 'operator', false, self::IDP, [ self::fp( 'a' ), self::fp( 'b' ) ] );
+
+		$run  = $this->run_command( static function () {
+			( new \WPVIP\SSO\CLI() )->bindings( [], [ 'status' => 'all', 'format' => 'json' ] );
+		} );
+		$rows = array_column( $run['out'][0][2], null, 'ID' );
+
+		$this->assertSame( substr( self::fp( 'b' ), 0, 12 ) . ' (+1)', $rows[10]['cert'] );
+		$this->assertStringNotContainsString( self::fp( 'b' ), $run['text'] );
 	}
 
 	public function test_cli_bind_replace_clears_the_fingerprint_and_unbind_clears_it(): void {

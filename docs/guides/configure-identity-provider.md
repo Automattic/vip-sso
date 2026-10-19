@@ -203,13 +203,13 @@ An account signs in through one identity provider. To move it to another, run `w
 
 ### Bind the identity provider certificate
 
-A binding also records the SHA-256 fingerprint of the identity provider signing certificate that verified the sign-in, in the `_vip_saml_name_id_cert` user meta, next to the entity ID. VIP SSO finds which of the configured certificates (`VIP_SAML_IDP_CERT`, and `VIP_SAML_IDP_CERT_NEW` during a rotation) verified the response by checking each alone, after the SAML library has accepted the response. So an identity provider configuration that copies another one's entity ID but signs with its own certificate is not the same identity provider.
+A binding also records SHA-256 fingerprints of the identity provider signing certificates, in the `_vip_saml_name_id_cert` user meta (one row per fingerprint, at most four, the oldest dropped), next to the entity ID. At every successful sign-in it records every certificate the site configures for that entity ID at that moment (`VIP_SAML_IDP_CERT` and `VIP_SAML_IDP_CERT_NEW`), added to the set it holds. VIP SSO finds which of the configured certificates (`VIP_SAML_IDP_CERT`, and `VIP_SAML_IDP_CERT_NEW` during a rotation) verified the response by checking each alone, after the SAML library has accepted the response. So an identity provider configuration that copies another one's entity ID but signs with its own certificate is not the same identity provider.
 
-- A sign-in verified by a different certificate than the one recorded is refused as `idp_cert_mismatch`, unless it is `VIP_SAML_IDP_CERT_NEW`. Then it is accepted and the binding moves to the new certificate (an `identity_binding_rotated` audit line). Read more in [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate).
-- A binding with no fingerprint, written by VIP SSO 0.8.0 or earlier, or by `wp vip-sso bind`, records it at its next successful sign-in. Nobody is locked out by the upgrade.
+- A sign-in verified by a certificate that is not in the recorded set is refused as `idp_cert_mismatch`, unless it is `VIP_SAML_IDP_CERT_NEW`. Then it is accepted and added to the set. Any change to the set writes an `identity_binding_rotated` audit line. If the identity provider rolls back to a certificate the site configured at one of the account's earlier sign-ins, the sign-in is accepted. Read more in [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate).
+- A binding with no fingerprint, written by VIP SSO 0.8.0 or earlier, or by `wp vip-sso bind`, records the set at its next successful sign-in. A single fingerprint recorded by an earlier build is a set of one. Nobody is locked out by the upgrade.
 - If the certificate that verified a sign-in cannot be identified (for example an identity provider set up only by a certificate fingerprint), a binding with no fingerprint still signs in and records none, and a binding with one is refused.
-- On a single site or in network mode, if the identity provider's entity ID itself changes, the recorded fingerprint follows it, as the recorded entity ID does.
-- `wp vip-sso bind <user> --replace` clears the fingerprint with the binding. `wp vip-sso bindings` shows the first 12 characters in the `cert` column.
+- On a single site or in network mode, if the identity provider's entity ID itself changes, the recorded set is replaced by the new configuration's certificates, as the recorded entity ID does.
+- `wp vip-sso bind <user> --replace` clears the fingerprint with the binding. `wp vip-sso bindings` shows the first 12 characters of the newest fingerprint in the `cert` column, followed by `(+N)` when the binding holds N others.
 
 #### Upgrading to 0.9.1
 

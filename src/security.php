@@ -3687,11 +3687,13 @@ const NAME_ID_KEY_PREFIX = '_vip_saml_nid_';
 const NAME_ID_IDP_META_KEY = '_vip_saml_name_id_idp';
 
 /**
- * SHA-256 fingerprint (lowercase hex of the DER) of the IdP signing
- * certificate that verified the sign-in an account's binding was made under
- * (PA-vip-sso-055). Written beside the IdP row, cleared with the binding.
- * A sign-in verified by a different certificate under the same entityId is
- * refused unless it is the rotation certificate (VIP_SAML_IDP_CERT_NEW).
+ * SHA-256 fingerprints (lowercase hex of the DER) of the IdP signing
+ * certificates the site configured for the entityId an account's binding was
+ * made under (PA-vip-sso-055), one row each, at most four, oldest dropped. A
+ * 0.9.0 binding's single row is a set of one. Written beside the IdP row,
+ * cleared with the binding. A sign-in verified by a certificate outside the
+ * set is refused unless it is the rotation certificate (VIP_SAML_IDP_CERT_NEW).
+ * 0.8.0 does not read this key.
  */
 const NAME_ID_CERT_META_KEY = '_vip_saml_name_id_cert';
 
