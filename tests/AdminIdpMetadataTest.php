@@ -109,7 +109,7 @@ class AdminIdpMetadataTest extends TestCase {
 	public function test_hook_is_registered_with_the_old_value_argument(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/admin.php' );
 
-		$this->assertStringContainsString( "'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata', 10, 2", $source );
-		$this->assertStringContainsString( "'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata', 10, 2", $source );
+		$this->assertStringContainsString( "'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\\\check_idp_metadata', 10, 2", $source );
+		$this->assertStringContainsString( "'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\\\check_idp_metadata', 10, 2", $source );
 	}
 }
