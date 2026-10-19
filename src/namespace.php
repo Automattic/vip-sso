@@ -237,6 +237,10 @@ function bootstrap() {
 	// upstream has a config; narrow that to sessions that came through SAML.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\note_saml_authentication', 1 );
 	add_filter( 'attach_session_information', __NAMESPACE__ . '\\Security\\attach_saml_session_flag' );
+	// Per-site mode: a forced site refuses a session SAML did not start on
+	// that site (PA-vip-sso-077). Late, after core's cookie check at 20.
+	add_filter( 'determine_current_user', __NAMESPACE__ . '\\Security\\refuse_non_saml_session_on_forced_site', 99 );
+	add_action( 'auth_redirect', __NAMESPACE__ . '\\Security\\redirect_refused_session_to_sign_in', 1 );
 	add_filter( 'wpcom_vip_use_custom_sso', __NAMESPACE__ . '\\Security\\custom_sso_for_platform_2fa' );
 	// Single logout. Upstream advertises /sso/sls in SP metadata but registers
 	// no handler for it; this is that handler (IdP-initiated LogoutRequests,
