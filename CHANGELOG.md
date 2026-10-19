@@ -35,6 +35,11 @@
 ### Upgrading
 
 - A site that forces SSO only from a theme now refuses Jetpack user-token requests for users other than the connection owner at dispatch, where 0.8.0 let them through. A user who needs to keep them is named with `vip_sso_allow_jetpack_user_token`, which is also read at dispatch now, so a theme can add it too.
+- **Forced SSO refuses a password sign-in made by calling `wp_authenticate()` directly (PA-vip-sso-048, red-team 0.8.0 V-03).** Forced SSO closed `wp_signon()`, application passwords, and XML-RPC, but a plugin that calls core's `wp_authenticate( $user, $pass )` itself (JWT and headless authentication plugins) fires only the `authenticate` filter, so a correct password still signed in without the identity provider. VIP SSO now refuses every such password attempt while SSO is forced, at priority 1 of that filter and before core checks the password, with the error `vip_sso_forced`. The answer is the same whatever the password and whether or not the account exists. Each refusal is a `password_auth_refused` audit line carrying only `user_id` (`0` when no account matched) and `reason` `sso_forced`. The kill switch and `vip_sso_allow_alt_auth_when_forced` lift it; a site that is not forced is unchanged; the VIP Support path (proxied request, VIP Support access on, verified support account) is unchanged and, on a direct call, is now restricted to those accounts as well. A sign-in response completing through the identity provider never calls `wp_authenticate()` with a password and is unaffected.
+
+### Upgrading
+
+- A JWT, headless, or other integration that signs users in with a password through `wp_authenticate()` is refused while SSO is forced. Move it to the identity provider, or return `true` from `vip_sso_allow_alt_auth_when_forced` after review (read [Allow application passwords and XML-RPC under forced SSO](docs/guides/force-sso.md#allow-application-passwords-and-xml-rpc-under-forced-sso)).
 
 ## 0.8.0 - 2026-10-09
 
