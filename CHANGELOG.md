@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- e2e: `slo-backchannel.spec.js` drives Keycloak's own SOAP logout with the 8096 client set to RSA-SHA1: the request is refused (`slo_request_rejected`, `weak_algorithm`) and the session survives; with `VIP_SAML_ALLOW_SHA1` on through the env-override fixture (now mounted on the 8096 instance) it is accepted, audited as `slo_request_warning`, and ends the session. The client setting and the override are restored in `finally` (PA-vip-sso-059).
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.
