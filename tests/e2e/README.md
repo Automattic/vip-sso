@@ -22,7 +22,7 @@ composer run test:e2e
 
 ## What it actually proves, not just "login works"
 
-48 spec files, nine WordPress instances (config is compile-time PHP constants, so each mode is its own container), two Keycloak realms (the second only for the per-site instance), and one mock of the VIP Public API.
+50 spec files, nine WordPress instances (config is compile-time PHP constants, so each mode is its own container), two Keycloak realms (the second only for the per-site instance), and one mock of the VIP Public API.
 
 | Spec | Instance | Proves |
 |---|---|---|
