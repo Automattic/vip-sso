@@ -43,6 +43,20 @@
  * priority ahead of it. The two opt-out filters are read at that point too,
  * so a site that sets them must do so from a plugin or client-mu-plugin, not
  * a theme.
+ *
+ * Dispatch re-check (PA-vip-sso-049, red-team 0.8.0 V-02): forcing a theme adds
+ * on `wpsimplesaml_force` after `plugins_loaded` is not seen by that first,
+ * memoized verification, so a user token that passed it is checked again where
+ * the request is dispatched, when every plugin and the theme have loaded:
+ *
+ * - XML-RPC: `jetpack_xmlrpc_unauthenticated_methods` (built when the XML-RPC
+ *   server is constructed, with the authenticated user as its third argument).
+ *   For a refused user every method is replaced by a refusal.
+ * - REST: `rest_pre_dispatch`, for a current user whose user token passed the
+ *   first verification.
+ *
+ * Both write the same `jetpack_token_refused` line as the early refusal, once
+ * per user and transport.
  */
 
 namespace WPVIP\SSO\Jetpack;
@@ -59,6 +73,10 @@ function bootstrap() {
 	add_filter( 'jetpack_signature_check_token', __NAMESPACE__ . '\\refuse_user_token', PHP_INT_MAX );
 	// Last, after Jetpack (10) has added jetpack.jsonAPI.
 	add_filter( 'jetpack_xmlrpc_unauthenticated_methods', __NAMESPACE__ . '\\guard_json_api', PHP_INT_MAX );
+	// Dispatch re-check (PA-vip-sso-049): after guard_json_api, so the refusal is the last word.
+	add_filter( 'jetpack_xmlrpc_unauthenticated_methods', __NAMESPACE__ . '\\refuse_methods_at_dispatch', PHP_INT_MAX, 3 );
+	// First, so no earlier short-circuit can serve a refused user.
+	add_filter( 'rest_pre_dispatch', __NAMESPACE__ . '\\refuse_rest_at_dispatch', 1, 1 );
 }
 
 /**
@@ -192,6 +210,11 @@ function refuse_user_token( $verified ) {
 	$user_id = isset( $verified['user_id'] ) ? (int) $verified['user_id'] : 0;
 
 	if ( ! refuses_user( $user_id ) ) {
+		// Passed now; forcing added later is checked again at dispatch.
+		if ( $user_id > 0 ) {
+			$GLOBALS['vip_sso_jetpack_user_tokens'][ $user_id ] = true;
+		}
+
 		return $verified;
 	}
 
@@ -227,6 +250,81 @@ function guard_json_api( $methods ) {
 	$methods['jetpack.jsonAPI'] = [ new Json_Api_Guard( $current ), 'serve' ];
 
 	return $methods;
+}
+
+/**
+ * The error a refused XML-RPC call answers with.
+ *
+ * @return \IXR_Error
+ */
+function xmlrpc_refusal() {
+	if ( ! class_exists( 'IXR_Error' ) && defined( 'ABSPATH' ) && defined( 'WPINC' ) ) {
+		require_once ABSPATH . WPINC . '/class-IXR.php';
+	}
+
+	return new \IXR_Error( 403, 'Jetpack: [vip_sso_forced] This site requires single sign-on through your organization.' );
+}
+
+/**
+ * Filter callback for `jetpack_xmlrpc_unauthenticated_methods`, the dispatch
+ * re-check for XML-RPC. Jetpack builds this list when the XML-RPC server is
+ * constructed, after the theme has loaded, with the user the memoized first
+ * verification authenticated as its third argument (false for a blog token).
+ * If that user is refused now, every method becomes a refusal, so nothing runs
+ * as the user. A blog token, the connection owner, and a site that is not
+ * forced pass unchanged.
+ *
+ * @filter jetpack_xmlrpc_unauthenticated_methods PHP_INT_MAX
+ *
+ * @param array|mixed $methods      XML-RPC method name => callback.
+ * @param mixed       $core_methods Core methods (unused).
+ * @param mixed       $user         WP_User Jetpack authenticated, false for a blog token.
+ * @return array|mixed
+ */
+function refuse_methods_at_dispatch( $methods, $core_methods = [], $user = false ) {
+	if ( ! is_array( $methods ) || ! is_object( $user ) || ! isset( $user->ID ) ) {
+		return $methods;
+	}
+
+	$user_id = (int) $user->ID;
+
+	if ( ! refuses_user( $user_id ) ) {
+		return $methods;
+	}
+
+	record_refusal( $user_id, 'xmlrpc' );
+
+	$refusal = [ new Refused_Call(), 'serve' ];
+
+	return array_fill_keys( array_keys( $methods ), $refusal );
+}
+
+/**
+ * Filter callback for `rest_pre_dispatch`, the dispatch re-check for REST. A
+ * current user whose Jetpack user token passed the first verification is
+ * refused here if SSO is forced now. Requests that did not authenticate with a
+ * Jetpack user token, blog-token requests, and cookie sessions never have an
+ * entry, so they pass unchanged.
+ *
+ * @filter rest_pre_dispatch 1
+ *
+ * @param mixed $result Response so far, null to dispatch.
+ * @return mixed
+ */
+function refuse_rest_at_dispatch( $result ) {
+	$user_id = (int) get_current_user_id();
+
+	if ( $user_id <= 0 || empty( $GLOBALS['vip_sso_jetpack_user_tokens'][ $user_id ] ) || ! refuses_user( $user_id ) ) {
+		return $result;
+	}
+
+	record_refusal( $user_id, 'rest' );
+
+	return new \WP_Error(
+		'vip_sso_forced',
+		'This site requires single sign-on through your organization.',
+		[ 'status' => 400 ]
+	);
 }
 
 /**
@@ -275,13 +373,25 @@ final class Json_Api_Guard {
 		if ( refuses_user( $user_id ) ) {
 			record_refusal( $user_id, 'xmlrpc', 'jetpack.jsonAPI' );
 
-			if ( ! class_exists( 'IXR_Error' ) && defined( 'ABSPATH' ) && defined( 'WPINC' ) ) {
-				require_once ABSPATH . WPINC . '/class-IXR.php';
-			}
-
-			return new \IXR_Error( 403, 'Jetpack: [vip_sso_forced] This site requires single sign-on through your organization.' );
+			return xmlrpc_refusal();
 		}
 
 		return call_user_func( $this->inner, $args );
+	}
+}
+
+/**
+ * Stands in for every Jetpack XML-RPC method of a refused user (an array
+ * callback, like Json_Api_Guard, because IXR_Server::call() rejects a
+ * Closure).
+ */
+final class Refused_Call {
+
+	/**
+	 * @param mixed $args XML-RPC arguments (unused).
+	 * @return \IXR_Error
+	 */
+	public function serve( $args = [] ) {
+		return xmlrpc_refusal();
 	}
 }
