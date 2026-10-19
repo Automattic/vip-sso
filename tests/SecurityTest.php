@@ -1795,6 +1795,74 @@ class SecurityTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['__wp_sessions'][5] );
 	}
 
+	/**
+	 * Deliver a redirect-binding query with exactly $get to action_sls_redirect().
+	 * Nothing here is signed; the both-keys refusal runs before any signature work.
+	 *
+	 * @return array{status: ?int, redirect: ?string, log: string}
+	 */
+	private function deliver_raw_query( string $idp_cert, array $get ): array {
+		$_GET    = $get;
+		$server  = $_SERVER;
+		$_SERVER = array_merge( $_SERVER, [ 'HTTP_HOST' => 'sp.example.com', 'HTTPS' => 'on', 'SERVER_PORT' => 443, 'REQUEST_URI' => '/sso/sls?' . http_build_query( $get ), 'QUERY_STRING' => http_build_query( $get ) ] );
+		$outcome = [ 'status' => null, 'redirect' => null ];
+		$auth    = $this->front_channel_auth( $idp_cert );
+
+		try {
+			$outcome['log'] = self::audit_log_of( function () use ( $auth, &$outcome ) {
+				try {
+					action_sls_redirect( $auth );
+				} catch ( RuntimeException $e ) {
+					if ( 0 === strpos( $e->getMessage(), 'redirect:' ) ) {
+						$outcome['redirect'] = substr( $e->getMessage(), 9 );
+					} else {
+						$outcome['status'] = $e->getCode();
+					}
+				}
+			} );
+		} finally {
+			$_GET    = [];
+			$_SERVER = $server;
+		}
+
+		return $outcome;
+	}
+
+	/** PA-vip-sso-054: both keys are refused first, with or without a Signature, and nothing is ended or recorded. */
+	public function test_a_redirect_request_carrying_both_messages_is_refused_before_anything_else(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$message        = base64_encode( gzdeflate( '<unsigned/>' ) );
+
+		foreach ( [
+			'without a Signature' => [ 'SAMLRequest' => $message, 'SAMLResponse' => $message ],
+			'with a Signature'    => [ 'SAMLRequest' => $message, 'SAMLResponse' => $message, 'SigAlg' => self::SLO_SIG_ALG, 'Signature' => base64_encode( 'not-a-signature' ) ],
+			'with empty values'   => [ 'SAMLRequest' => '', 'SAMLResponse' => '' ],
+		] as $label => $get ) {
+			$this->seed_jane();
+			$result = $this->deliver_raw_query( $idp_cert, $get );
+
+			$this->assertSame( 400, $result['status'], $label );
+			$this->assertNull( $result['redirect'], $label );
+			$this->assertSame( [ [ 'event' => 'slo_rejected', 'reason' => 'ambiguous_message' ] ], self::front_channel_events( $result['log'] ), $label );
+			$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], "$label: no session ended" );
+			$this->assertSame( [], self::option_rows(), "$label: no record claimed" );
+		}
+	}
+
+	/** PA-vip-sso-054: each key alone keeps today's refusal for an unsigned message, never the new one. */
+	public function test_each_redirect_message_alone_is_unchanged(): void {
+		[ , $idp_cert ] = self::test_keypair();
+		$message        = base64_encode( gzdeflate( '<unsigned/>' ) );
+
+		$request  = $this->deliver_raw_query( $idp_cert, [ 'SAMLRequest' => $message ] );
+		$response = $this->deliver_raw_query( $idp_cert, [ 'SAMLResponse' => $message ] );
+
+		$this->assertSame( 400, $request['status'] );
+		$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => 'unsigned' ] ], self::front_channel_events( $request['log'] ) );
+		$this->assertSame( 400, $response['status'] );
+		$this->assertSame( [ [ 'event' => 'slo_response_rejected', 'reason' => 'unsigned' ] ], self::front_channel_events( $response['log'] ) );
+	}
+
 	/** This browser is signed in, so a response accepted by mistake is visible. */
 	private function signed_in_browser(): void {
 		$GLOBALS['__wp_current_user_id'] = 5;

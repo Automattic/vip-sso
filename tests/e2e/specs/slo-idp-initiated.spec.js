@@ -31,6 +31,22 @@ test( 'an unsigned LogoutRequest is refused and ends nothing', async ( { page } 
 	await expect( page.locator( '#wpadminbar' ), 'session untouched' ).toBeVisible();
 } );
 
+test( 'a request carrying both SAMLRequest and SAMLResponse is refused and ends nothing', async ( { page } ) => {
+	await loginViaKeycloak( page, A, 'editor-user' );
+
+	const encoded = zlib.deflateRawSync( Buffer.from( '<unsigned/>' ) ).toString( 'base64' );
+	const query = `SAMLRequest=${ encodeURIComponent( encoded ) }&SAMLResponse=${ encodeURIComponent( encoded ) }`;
+
+	for ( const extra of [ '', '&SigAlg=x&Signature=x' ] ) {
+		const res = await page.request.get( `${ A }/sso/sls?${ query }${ extra }`, { maxRedirects: 0 } );
+		expect( res.status() ).toBe( 400 );
+		expect( await res.text() ).toContain( 'Could not process the logout message.' );
+	}
+
+	await page.goto( `${ A }/wp-admin/` );
+	await expect( page.locator( '#wpadminbar' ), 'session untouched' ).toBeVisible();
+} );
+
 test( 'a logout at another SP makes the IdP end the session here too', async ( { page } ) => {
 	await loginViaKeycloak( page, A, 'editor-user' );
 	await loginViaKeycloak( page, B, 'editor-user' ); // same Keycloak session: no credentials asked

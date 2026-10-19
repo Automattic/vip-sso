@@ -1985,6 +1985,15 @@ function action_sls() {
  */
 function action_sls_redirect( $auth ) {
 	// phpcs:disable WordPress.Security.NonceVerification.Recommended -- SAML messages are authenticated by their XML signature, not a nonce.
+	// A request that carries both messages is neither a LogoutRequest nor a
+	// LogoutResponse, and the plugin and the SAML library would pick different
+	// ones. Refuse it first, on key presence alone, whether or not it is signed
+	// (PA-vip-sso-054). No session is ended and nothing is recorded as used.
+	if ( isset( $_GET['SAMLRequest'] ) && isset( $_GET['SAMLResponse'] ) ) {
+		log_event( 'slo_rejected', [ 'reason' => 'ambiguous_message' ] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+
 	if ( isset( $_GET['SAMLRequest'] ) && empty( $_GET['Signature'] ) ) {
 		log_event( 'slo_request_rejected', [ 'reason' => 'unsigned' ] );
 		wp_die( esc_html__( 'Logout requests must be signed.', 'vip-sso' ), '', [ 'response' => 400 ] );
