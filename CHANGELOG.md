@@ -32,11 +32,13 @@
 
 ### Fixed
 
+- **`/sso/sls` judges a front-channel logout message on the same bytes in both signature checks (PA-vip-sso-072, review check A2-5).** The pre-check verified the signature over the raw query string, but `processSLO()` was called with `retrieveParametersFromServer` false, so php-saml re-derived the signed string from `$_GET` with `urlencode()`; the comment above the pre-check wrongly said both used the raw string. An identity provider that percent-encodes in lowercase (AD FS) passed the pre-check and then failed `isValid()`, so its logouts were refused. `Security\action_sls_redirect()` now passes `true`, and the comment is corrected. Every refusal (unsigned, weak algorithm, invalid signature, replay, unknown `InResponseTo`, both parameters) is unchanged. Test: `tests/SecurityTest.php`.
 - `wp vip-sso bindings` prints the `idp` column through the same terminal-safe step `bind` uses (redacted, controls and bidirectional overrides removed) (PA-vip-sso-067).
 - A blank **SSO Base URL** no longer stores an empty value (PA-vip-sso-058). Saving it blank, as a Super Admin, on a single site, or with WP-CLI, now means "use the default": a saved value is deleted and a never-saved site stays unsaved, where the empty value broke the settings screen, `/sso/metadata` and `/sso/login`. A site administrator's blank is still refused in per-site mode. In network mode the network option behaves the same way.
 
 ### Upgrading
 
+- Front-channel logout from an identity provider that percent-encodes in lowercase (AD FS) now works; it was refused as `slo_rejected` before. Nothing to configure.
 - A JWT, headless, or other integration that signs users in with a password through `wp_authenticate()` is refused while SSO is forced. Move it to the identity provider, or return `true` from `vip_sso_allow_alt_auth_when_forced` after review (read [Allow application passwords and XML-RPC under forced SSO](docs/guides/force-sso.md#allow-application-passwords-and-xml-rpc-under-forced-sso)).
 - A site that forces SSO only from a theme now refuses Jetpack user-token requests for users other than the connection owner at dispatch, where 0.8.0 let them through. A user who needs to keep them is named with `vip_sso_allow_jetpack_user_token`, which is also read at dispatch now, so a theme can add it too.
 - An identity provider that sends a Recipient with anything added to the ACS URL (for example a query string) is now refused; set the Recipient to the ACS URL from `wp vip-sso status`, character for character. Look for `recipient_mismatch` in the audit log.
