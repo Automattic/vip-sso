@@ -32,6 +32,7 @@
 
 ### Fixed
 
+- **The "SSO IdP Metadata was saved, but single sign-on cannot use it" notice shows only when the metadata changes (PA-vip-sso-075, verify 0.8.0 r2 V-05, A1 review check 12).** Core runs the `pre_update_option_sso_idp_metadata` filter before it compares the new value with the stored one, and the check ignored the stored value, so every save of **Settings** > **General** (or **Network Settings**) with unusable metadata stored printed the notice, including a save that changed nothing and a save the identity provider trust gate refused, where nothing was saved at all. `Admin\check_idp_metadata()` now takes the stored value as its second argument and says nothing when the new value equals it, which covers the refused case because the gate hands the stored value back at priority 1. A real change to unusable metadata shows the notice as before, and the value is still stored. Tests: `tests/AdminIdpMetadataTest.php`.
 - `wp vip-sso bindings` prints the `idp` column through the same terminal-safe step `bind` uses (redacted, controls and bidirectional overrides removed) (PA-vip-sso-067).
 - A blank **SSO Base URL** no longer stores an empty value (PA-vip-sso-058). Saving it blank, as a Super Admin, on a single site, or with WP-CLI, now means "use the default": a saved value is deleted and a never-saved site stays unsaved, where the empty value broke the settings screen, `/sso/metadata` and `/sso/login`. A site administrator's blank is still refused in per-site mode. In network mode the network option behaves the same way.
 
