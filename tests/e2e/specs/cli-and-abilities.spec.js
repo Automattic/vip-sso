@@ -258,9 +258,16 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * (vip_simple_saml_dashboard_roles), an uncached sitemeta miss on the
 	 * main site. One read per preflight run, never per sign-in, and constant
 	 * as sites and users grow: 27 + 1 = 28.
+	 *
+	 * PA-vip-sso-066 (0.9.1, verify 0.8.0 V-05: 32 measured of a 32 ceiling):
+	 * run() primes the 8 sitemeta options it reads with one
+	 * wp_prime_network_option_caches() query instead of 8 single-row reads,
+	 * 7 fewer: 28 - 7 = 21. The 20 DESCRIBE queries (one per switch_blog
+	 * event) and the 20 events are unchanged. Derived from the code; verify
+	 * measures it.
 	 */
 	const MULTISITE_MAIN_SWITCH_EVENTS = 20;
-	const MULTISITE_MAIN_QUERIES = 28;
+	const MULTISITE_MAIN_QUERIES = 21;
 
 	// Counts, for the command alone: queries, switch_blog events, and events
 	// that land on a site other than the main site or the site the command

@@ -155,6 +155,8 @@ function run( array $args = [] ) {
 
 	$checks[] = check( 'kill_switch', 'pass', 'Kill switch is off.' );
 
+	prime_network_options();
+
 	$built  = build_config();
 	$config = $built['config'];
 
@@ -187,6 +189,47 @@ function run( array $args = [] ) {
 	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
 
 	return report( $checks );
+}
+
+/**
+ * Network options a network-mode run reads, in the order they are first
+ * needed: upstream's get_sso_settings() (six), this plugin's settings, and
+ * the stored Dashboard role index that dashboard_sync reads while the sync is
+ * off.
+ *
+ * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
+ * was an uncached sitemeta read, one query apiece (8 queries). Priming them
+ * together is one query. Reads still go through get_site_option() and its
+ * filters; priming only fills the cache they read from.
+ */
+const NETWORK_OPTIONS_READ = [
+	'vip_simple_saml_settings',
+	'sso_enabled',
+	'sso_debug',
+	'sso_sp_base',
+	'sso_role_management',
+	'sso_whitelisted_hosts',
+	'sso_idp_metadata',
+	DASHBOARD_ROLES_OPTION,
+];
+
+/**
+ * Load the network options a run reads with one query (WordPress 6.6+, the
+ * plugin requires 6.9). Network mode only: per-site mode reads get_option(),
+ * which autoloads. A throwing wpsimplesaml_network_activated filter is left
+ * to the checks that call it; priming is an optimization and never a reason
+ * to stop.
+ */
+function prime_network_options() {
+	try {
+		if ( ! is_network_mode() || ! function_exists( 'wp_prime_network_option_caches' ) ) {
+			return;
+		}
+
+		wp_prime_network_option_caches( null, NETWORK_OPTIONS_READ );
+	} catch ( \Throwable $e ) {
+		return;
+	}
 }
 
 /**

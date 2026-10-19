@@ -3622,6 +3622,39 @@ class PreflightTest extends TestCase {
 		$this->assertSame( $cost['network subsite'][2], $cost['network main site'][2], 'main site: same cost as a subsite, every lookup to the main site' );
 	}
 
+	/**
+	 * PA-vip-sso-066 (verify 0.8.0 V-05): a network-mode run primes the
+	 * network options it reads with one call, and a single site or a
+	 * per-site run does not prime.
+	 */
+	public function test_network_mode_run_primes_its_network_options_once(): void {
+		foreach ( [ 'single site' => false, 'network main site' => true ] as $where => $network ) {
+			$this->clear_env();
+			$this->configure_idp_env();
+			$GLOBALS['__wp_filters']             = [];
+			$GLOBALS['__wp_is_multisite']        = $network;
+			$GLOBALS['__wp_current_blog']        = 1;
+			$GLOBALS['__wp_prime_network_calls'] = [];
+
+			add_filter( 'wpsimplesaml_config', fn() => [], 10 );
+			add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
+			add_filter( 'wpsimplesaml_network_activated', 'WPVIP\\SSO\\network_mode', 10 );
+
+			run();
+
+			if ( ! $network ) {
+				$this->assertSame( [], $GLOBALS['__wp_prime_network_calls'], "{$where}: nothing to prime" );
+				continue;
+			}
+
+			$this->assertCount( 1, $GLOBALS['__wp_prime_network_calls'], "{$where}: primed once" );
+			$this->assertNull( $GLOBALS['__wp_prime_network_calls'][0][0], "{$where}: current network" );
+			$this->assertSame( \WPVIP\SSO\Preflight\NETWORK_OPTIONS_READ, $GLOBALS['__wp_prime_network_calls'][0][1] );
+			$this->assertContains( 'vip_simple_saml_dashboard_roles', $GLOBALS['__wp_prime_network_calls'][0][1] );
+			$this->assertContains( 'sso_sp_base', $GLOBALS['__wp_prime_network_calls'][0][1] );
+		}
+	}
+
 	// --- output stability (PA-vip-sso-009) -----------------------------
 
 	/** Fixed clock for the golden report: the certificate's dates and day counts never move. */

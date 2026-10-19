@@ -45,6 +45,9 @@
 ### Upgrading
 
 - An identity provider that sends a Recipient with anything added to the ACS URL (for example a query string) is now refused; set the Recipient to the ACS URL from `wp vip-sso status`, character for character. Look for `recipient_mismatch` in the audit log.
+### Changed
+
+- **`wp vip-sso preflight` reads fewer network options on a multisite (PA-vip-sso-066, verify 0.8.0 V-05).** The multisite main-site run measured 32 queries against a 32 ceiling. In network mode it now loads the eight network options it reads (the six WP Simple SAML settings, `vip_simple_saml_settings`, and the stored Dashboard role index) with one query instead of eight, through core's `wp_prime_network_option_caches()`. The report, the checks, and the options read are unchanged. The e2e main-site budget drops from 28 to 21 queries plus the identity binding allowance.
 
 ## 0.8.0 - 2026-10-09
 
