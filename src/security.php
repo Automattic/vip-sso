@@ -2210,6 +2210,145 @@ function verified_root_signature( \DOMDocument $dom, string $root_xpath, array $
 	return $signature;
 }
 
+/** XPath of the IdP signature on an assertion inside a sign-in Response. */
+const ASSERTION_SIGNATURE_XPATH = '/samlp:Response/saml:Assertion/ds:Signature';
+
+/**
+ * SHA-256 fingerprint of an X.509 certificate: lowercase hex of the DER.
+ * Accepts a PEM or the bare base64 body php-saml also takes.
+ *
+ * @param mixed $cert Certificate as configured.
+ * @return string 64 hex characters, or '' when it is not a decodable certificate.
+ */
+function signing_cert_fingerprint( $cert ): string {
+	if ( ! is_string( $cert ) ) {
+		return '';
+	}
+
+	$body = (string) preg_replace( '/-----(?:BEGIN|END) CERTIFICATE-----|\s+/', '', $cert );
+	$der  = '' === $body ? false : base64_decode( $body, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- certificate body, not obfuscation.
+
+	return ( false === $der || '' === $der ) ? '' : hash( 'sha256', $der );
+}
+
+/**
+ * The IdP signing certificates a Settings object is configured with, in
+ * order: `x509cert` first, then every `x509certMulti['signing']` entry (what
+ * idp_from_env() builds from VIP_SAML_IDP_CERT and VIP_SAML_IDP_CERT_NEW).
+ *
+ * @param array $idp_data php-saml `Settings::getIdPData()`.
+ * @return array<string, string> Fingerprint => certificate as configured, first-seen order, no duplicates.
+ */
+function configured_signing_certs( array $idp_data ): array {
+	$certs = [];
+	$all   = array_merge( [ $idp_data['x509cert'] ?? '' ], (array) ( $idp_data['x509certMulti']['signing'] ?? [] ) );
+
+	foreach ( $all as $cert ) {
+		$fingerprint = signing_cert_fingerprint( $cert );
+
+		if ( '' !== $fingerprint && ! isset( $certs[ $fingerprint ] ) ) {
+			$certs[ $fingerprint ] = $cert;
+		}
+	}
+
+	return $certs;
+}
+
+/**
+ * Which configured IdP certificate verified a sign-in response, without
+ * touching php-saml's verification (PA-vip-sso-055).
+ *
+ * php-saml has already accepted the response; this only labels it. Each
+ * configured certificate is tried alone, through the public
+ * Utils::validateSign() that verified_root_signature() already calls, on
+ * every signature place php-saml accepts (the Response root, through
+ * verified_root_signature(), and the Assertion) in every document given. A
+ * certificate counts only when its own key verifies a signature.
+ *
+ * @param array        $idp_data  php-saml `Settings::getIdPData()` of the verifying configuration.
+ * @param \DOMDocument[] $documents The posted response and the processed (decrypted) one.
+ * @return array{signers: string[], rotation: string[]} `signers`: fingerprints of the configured
+ *         certificates that verify, in configured order. `rotation`: fingerprints of the configured
+ *         certificates after the first (VIP_SAML_IDP_CERT_NEW).
+ */
+function response_signing_certs( array $idp_data, array $documents ): array {
+	$certs    = configured_signing_certs( $idp_data );
+	$rotation = array_slice( array_keys( $certs ), 1 );
+	$signers  = [];
+
+	foreach ( $certs as $fingerprint => $cert ) {
+		$single = [ 'x509cert' => $cert ];
+
+		foreach ( $documents as $dom ) {
+			if ( ! $dom instanceof \DOMDocument ) {
+				continue;
+			}
+
+			if ( null !== verified_root_signature( $dom, RESPONSE_SIGNATURE_XPATH, $single ) || assertion_signature_verifies( $dom, $single ) ) {
+				$signers[] = $fingerprint;
+				break;
+			}
+		}
+	}
+
+	return [ 'signers' => $signers, 'rotation' => $rotation ];
+}
+
+/**
+ * Whether the one signature directly on the Response's Assertion verifies
+ * with the single certificate in $idp_data. A document with a transform
+ * outside the allowlist, or with other than exactly one such signature,
+ * verifies nothing here.
+ *
+ * @param \DOMDocument $dom      Parsed response.
+ * @param array        $idp_data One certificate, no fingerprint.
+ * @return bool
+ */
+function assertion_signature_verifies( \DOMDocument $dom, array $idp_data ): bool {
+	if ( has_unsafe_signature_transform( $dom ) ) {
+		return false;
+	}
+
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'samlp', 'urn:oasis:names:tc:SAML:2.0:protocol' );
+	$xpath->registerNamespace( 'saml', 'urn:oasis:names:tc:SAML:2.0:assertion' );
+	$xpath->registerNamespace( 'ds', XMLDSIG_NS );
+	$found = $xpath->query( ASSERTION_SIGNATURE_XPATH );
+
+	if ( ! $found || 1 !== $found->length ) {
+		return false;
+	}
+
+	try {
+		return true === \OneLogin\Saml2\Utils::validateSign( $dom, $idp_data['x509cert'] ?? null, null, 'sha1', ASSERTION_SIGNATURE_XPATH, null );
+	} catch ( \Throwable $e ) {
+		return false;
+	}
+}
+
+/**
+ * The sign-in response as the browser posted it, parsed the way php-saml
+ * parses it (screen_sign_in_response()), or null.
+ *
+ * @return \DOMDocument|null
+ */
+function posted_response_document(): ?\DOMDocument {
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- SAML POST binding; read-only, same bytes php-saml reads.
+	$raw = isset( $_POST['SAMLResponse'] ) && is_string( $_POST['SAMLResponse'] ) ? $_POST['SAMLResponse'] : '';
+
+	if ( '' === $raw ) {
+		return null;
+	}
+
+	try {
+		$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), base64_decode( $raw ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML POST binding; must match php-saml.
+	} catch ( \Throwable $e ) {
+		return null;
+	}
+
+	return $dom instanceof \DOMDocument ? $dom : null;
+}
+
 /**
  * The element children of $parent with the given namespace and local name.
  *
@@ -3209,6 +3348,15 @@ const NAME_ID_KEY_PREFIX = '_vip_saml_nid_';
  * reach the account. The NameID index above is unchanged: this row scopes it.
  */
 const NAME_ID_IDP_META_KEY = '_vip_saml_name_id_idp';
+
+/**
+ * SHA-256 fingerprint (lowercase hex of the DER) of the IdP signing
+ * certificate that verified the sign-in an account's binding was made under
+ * (PA-vip-sso-055). Written beside the IdP row, cleared with the binding.
+ * A sign-in verified by a different certificate under the same entityId is
+ * refused unless it is the rotation certificate (VIP_SAML_IDP_CERT_NEW).
+ */
+const NAME_ID_CERT_META_KEY = '_vip_saml_name_id_cert';
 
 /** Network option: progress of adding NAME_ID_KEY_PREFIX rows for users indexed before it existed. */
 const NAME_ID_INDEX_OPTION = 'vip_sso_name_id_index';

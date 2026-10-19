@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **An account's binding records the identity provider's signing certificate (PA-vip-sso-055, 0.8.0 ruling on PA-vip-sso-046).** A binding recorded only the identity provider's entity ID, so a site configuration that copied another site's entity ID and brought its own certificate counted as that identity provider. A binding now also records the SHA-256 fingerprint of the signing certificate that verified the sign-in (`_vip_saml_name_id_cert`), found by checking each configured certificate alone after the SAML library accepted the response. A sign-in verified by a different certificate is refused (`identity_refused` with `reason` `idp_cert_mismatch`), unless it is `VIP_SAML_IDP_CERT_NEW` during a rotation: it is accepted and the binding moves to it (`identity_binding_rotated`). A binding with no fingerprint (VIP SSO 0.8.0 and earlier) records it at its next successful sign-in, so nobody is locked out.
+
+### Changed
+
+- `wp vip-sso bindings` gains a `cert` column (the first 12 characters of the fingerprint, `-` when none). `wp vip-sso bind --replace` and `unbind` clear the fingerprint with the binding.
+- **Upgrading:** rotate the identity provider certificate only through `VIP_SAML_IDP_CERT_NEW`, and keep it until the people who sign in have done so with the new certificate. Swapping `VIP_SAML_IDP_CERT` directly refuses every bound account as `idp_cert_mismatch` until each is rebound with `wp vip-sso bind <user> --replace --next-sign-in`.
+
 ## 0.8.0 - 2026-10-09
 
 **This release changes default behavior. Read "Upgrading" before deploying.** Sign-ins signed with SHA-1, or whose assertion does not name the site as its audience and recipient, are refused; every refused sign-in shows one message; a sign-in response posted to `/sso/login/` is refused; `wp simple-saml response` is removed; and while SSO is forced, WordPress.com can no longer act on the site as a user through that user's linked WordPress.com account. On a multisite with a separate identity provider per site (`VIP_SAML_NETWORK_MODE` set to `false`), an account belongs to the identity provider it was bound under, administrator-level accounts bound before 0.8.0 must be bound again, and only a network administrator can change which identity provider a site trusts and which attribute matches accounts.

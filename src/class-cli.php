@@ -275,7 +275,9 @@ class CLI {
 	 * --next-sign-in only.
 	 *
 	 * [--replace]
-	 * : Replace an existing binding.
+	 * : Replace an existing binding. The recorded identity provider and signing
+	 * certificate fingerprint are cleared with it; the person's next sign-in
+	 * records them again.
 	 *
 	 * ## EXAMPLES
 	 *
@@ -484,7 +486,10 @@ class CLI {
 	 * true count. The idp column is the entityId of the identity provider the
 	 * binding was made under, or - when none is recorded (a binding written
 	 * before 0.8.0: with per-site SSO configs an administrator-level account
-	 * with none cannot sign in until it is bound again).
+	 * with none cannot sign in until it is bound again). The cert column is the
+	 * first 12 characters of the SHA-256 fingerprint of the identity provider
+	 * signing certificate the binding was made under, or - when none is
+	 * recorded yet (the person's next sign-in records it).
 	 *
 	 * ## OPTIONS
 	 *
@@ -579,10 +584,11 @@ class CLI {
 				'bound_at'      => $row['at'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['at'] ) : '-',
 				'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
 				'idp'           => '' === $row['idp'] ? '-' : Preflight\redact_userinfo( $row['idp'] ),
+				'cert'          => '' === $row['cert'] ? '-' : substr( $row['cert'], 0, Identity\CERT_SHORT_LENGTH ),
 			] );
 		}
 
-		WP_CLI\Utils\format_items( $format, $items, [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp' ] );
+		WP_CLI\Utils\format_items( $format, $items, [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'cert' ] );
 
 		if ( 'table' === $format ) {
 			WP_CLI::log( sprintf(
