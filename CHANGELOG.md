@@ -11,6 +11,9 @@
 ### Tests
 
 - Drift test for the Jetpack names `src/jetpack.php` relies on (PA-vip-sso-065, research PA-vip-sso-043 R7). `tests/JetpackHookDriftTest.php` reads the Jetpack source in the pinned mu-plugins checkout (`tests/e2e/.vip-mu-plugins`, fetched by `tests/e2e/run.sh`) and fails, naming the hook, when Jetpack no longer fires a `jetpack_*` hook that `src/jetpack.php` registers a callback on, no longer registers the `jetpack.jsonAPI` XML-RPC method, or loses `get_connection_owner_id()` on the Connection Manager. The hook list is derived from `src/jetpack.php`. It skips with a message when the checkout is absent.
+### Tests
+
+- **`composer contract` fails when an e2e spec's copy of the preflight check ids is stale (PA-vip-sso-063).** Four e2e specs (`cli-and-abilities`, `acceptance-pa-003-preflight`, `acceptance-pa-009-preflight-robustness`, `acceptance-pa-011-preflight-ability`) keep their own list of check ids, so a check added to `src/preflight.php` left them wrong until the e2e suite ran. New `bin/check-e2e-check-ids.php`, called by `bin/check-upstream-contract.php`, reads the `CHECK_IDS` constant from `src/preflight.php` (the list is not copied into the script) and compares it, in order, with every check-id list in `tests/e2e/specs/*.spec.js`; a mismatch names the spec and the missing, extra or reordered ids. Covered by `tests/E2eCheckIdsContractTest.php`. The PA-009 EO1 test title no longer hard-codes a count of checks.
 
 ## 0.8.0 - 2026-10-09
 

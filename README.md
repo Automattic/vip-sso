@@ -32,7 +32,7 @@ Precedence, highest first: **kill switch > `VIP_SSO_CONFIG` > constants > server
 ## Why wrap instead of fork
 
 - Upstream is vendored via Composer, pinned in `composer.lock`, and never edited. All VIP behavior attaches through upstream's public `wpsimplesaml_*` filters, after upstream's own admin callbacks so the UI keeps working.
-- `bin/check-upstream-contract.php` fails CI if an upstream bump removes any hook this layer uses; a canary job watches upstream `main`.
+- `bin/check-upstream-contract.php` fails CI if an upstream bump removes any hook this layer uses; a canary job watches upstream `main`. The same check (`bin/check-e2e-check-ids.php`) fails when an e2e spec's copy of the preflight check ids no longer matches `CHECK_IDS` in `src/preflight.php`.
 - Upstream security fixes land as a one-line version bump gated by CI, not a merge festival.
 
 ## Distribution

@@ -185,11 +185,22 @@ if ( ! preg_match( '/WP_CLI::add_command\(\s*\'simple-saml response\',\s*\'Human
 	$missing[] = "cli: {$plugin_file} no longer calls WP_CLI::add_command( 'simple-saml response', 'HumanMade\\\\SimpleSaml\\\\Response_Command' ) - src/upstream-cli.php hooks before_/after_add_command:simple-saml response and would no longer remove it";
 }
 
+// The e2e specs keep their own copies of the preflight check ids; a check
+// added to src/preflight.php must reach them. The sibling script reads the
+// list from src/preflight.php, so nothing here needs updating with a new check.
+$e2e_output = [];
+$e2e_status = 0;
+exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/check-e2e-check-ids.php' ) . ' 2>&1', $e2e_output, $e2e_status );
+
+if ( 0 !== $e2e_status ) {
+	$missing[] = 'e2e: ' . trim( implode( "\n    ", $e2e_output ) );
+}
+
 if ( $missing ) {
 	fwrite( STDERR, "Upstream contract BROKEN. Missing:\n  - " . implode( "\n  - ", $missing ) . "\n" );
 	fwrite( STDERR, "Do not patch vendor/. Adapt src/ or contribute the hook back upstream.\n" );
 	exit( 1 );
 }
 
-echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 2 CLI removal checks).\n";
+echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 2 CLI removal checks, e2e check ids in sync).\n";
 exit( 0 );
