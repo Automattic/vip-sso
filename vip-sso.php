@@ -60,6 +60,7 @@ require_once __DIR__ . '/src/identity.php';
 require_once __DIR__ . '/src/admin.php';
 require_once __DIR__ . '/src/idp-trust.php';
 require_once __DIR__ . '/src/settings-fields.php';
+require_once __DIR__ . '/src/upstream-settings.php';
 require_once __DIR__ . '/src/telemetry.php';
 require_once __DIR__ . '/src/abilities.php';
 require_once __DIR__ . '/src/dashboard.php';
@@ -74,6 +75,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 bootstrap();
 Admin\admin_bootstrap();
 IdpTrust\bootstrap();
+UpstreamSettings\bootstrap();
 Delegation\bootstrap();
 Telemetry\bootstrap();
 Abilities\bootstrap();

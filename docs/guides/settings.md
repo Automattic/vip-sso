@@ -50,6 +50,8 @@ Sets how users reach SSO.
 
 To stop SSO sign-ins entirely, remove the identity provider metadata or use the [kill switch](kill-switch.md). Selecting **Disabled** does not stop them.
 
+Only these three values are saved. Any other value, from the screen, Network Settings, or WP-CLI (`wp option update sso_enabled`), keeps the value already saved and shows "SSO Status was not changed: unsupported value".
+
 The `VIP_SAML_FORCE` constant overrides this field in both directions. [VIP Dashboard sync](vip-dashboard-sync.md) can also force SSO when the organization enforces SSO in the VIP Dashboard.
 
 ### SSO Base URL
@@ -75,6 +77,8 @@ Sets whether VIP SSO sets user roles on each SSO sign-in.
 - **Disabled**: The default. Roles are not changed on sign-in, unless a role mapping exists.
 - **Enabled, fails gracefully**: Roles are set on every SSO sign-in.
 - **Enabled, forced**: Roles are set on every SSO sign-in. With VIP SSO, this option behaves the same as **Enabled, fails gracefully**.
+
+Only these three values are saved. Any other value keeps the value already saved and shows "SSO Role Management was not changed: unsupported value".
 
 VIP SSO turns role management on automatically when a role mapping exists, either in the **Role mapping** table or in `VIP_SAML_ROLE_MAP`, whatever this field says. The `VIP_SAML_MANAGE_ROLES` constant overrides both this field and that automatic behavior: `true` turns role management on, and `false` turns it off even when a role mapping exists. Read more in [Map identity provider groups to roles](role-mapping.md).
 
