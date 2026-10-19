@@ -38,8 +38,8 @@ function admin_bootstrap() {
 	// admin_init has registered them), and an error when its IdP metadata
 	// paste cannot be used. Network mode saves through update_site_option().
 	add_action( 'admin_init', __NAMESPACE__ . '\\label_upstream_fields', 99 );
-	add_filter( 'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata' );
-	add_filter( 'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata' );
+	add_filter( 'pre_update_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata', 10, 2 );
+	add_filter( 'pre_update_site_option_sso_idp_metadata', __NAMESPACE__ . '\\check_idp_metadata', 10, 2 );
 }
 
 /**
@@ -149,14 +149,27 @@ function render_ignored_sso_debug_field() {
  * the SSO Config validation row. The value is still saved, as upstream
  * does; this only makes the problem visible at the field's own save.
  *
+ * The notice is for a value that is being written. Core runs this filter
+ * before it compares the new value with the stored one, so a save that
+ * leaves the metadata as it was (or that the IdP trust gate, which runs at
+ * priority 1 and hands back the stored value, refused) arrives here equal
+ * to $old_value and says nothing: nothing was saved, and the gate's own
+ * refusal message stands (PA-vip-sso-075).
+ *
  * @filter pre_update_option_sso_idp_metadata
  * @filter pre_update_site_option_sso_idp_metadata
  *
- * @param mixed $value New value.
+ * @param mixed $value     New value.
+ * @param mixed $old_value Stored value; false when none (and when a caller passes no second argument).
  * @return mixed Unchanged.
  */
-function check_idp_metadata( $value ) {
+function check_idp_metadata( $value, $old_value = false ) {
 	if ( ! is_string( $value ) || '' === trim( $value ) ) {
+		return $value;
+	}
+
+	// Same value as stored: core writes nothing, so there is nothing to report.
+	if ( $value === $old_value ) {
 		return $value;
 	}
 
