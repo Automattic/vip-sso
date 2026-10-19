@@ -240,6 +240,7 @@ function bootstrap() {
 	add_filter( 'attach_session_information', __NAMESPACE__ . '\\Security\\attach_saml_session_flag' );
 	// Per-site mode: a forced site refuses a session SAML did not start on
 	// that site (PA-vip-sso-077). Late, after core's cookie check at 20.
+	add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\Security\\record_authenticating_cookie', 10, 2 );
 	add_filter( 'determine_current_user', __NAMESPACE__ . '\\Security\\refuse_non_saml_session_on_forced_site', 99 );
 	add_action( 'auth_redirect', __NAMESPACE__ . '\\Security\\redirect_refused_session_to_sign_in', 1 );
 	add_filter( 'wpcom_vip_use_custom_sso', __NAMESPACE__ . '\\Security\\custom_sso_for_platform_2fa' );

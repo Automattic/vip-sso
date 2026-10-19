@@ -1886,8 +1886,30 @@ function current_saml_session() {
 }
 
 /**
- * Whether the session behind the request's LOGGED_IN cookie must be refused
- * on this site: per-site multisite mode, this site forces SSO, and the
+ * Action callback for `auth_cookie_valid`: remember the session token of each
+ * cookie core accepted, by user, so the per-site session gate judges the
+ * cookie that really authenticated the request. Core fires this for the
+ * AUTH, SECURE_AUTH and LOGGED_IN schemes alike, with the parsed cookie
+ * (`token` included), so no extra query or cookie parsing is needed.
+ *
+ * @param array    $cookie_elements Parsed cookie: username, expiration, token, hmac, scheme.
+ * @param \WP_User $user            The user the cookie validated as.
+ */
+function record_authenticating_cookie( $cookie_elements, $user ) {
+	$user_id = is_object( $user ) ? (int) ( $user->ID ?? 0 ) : 0;
+	$token   = is_array( $cookie_elements ) ? (string) ( $cookie_elements['token'] ?? '' ) : '';
+
+	if ( $user_id && '' !== $token ) {
+		$GLOBALS['vip_sso_cookie_tokens'][ $user_id ][ $token ] = true;
+	} elseif ( $user_id ) {
+		// Authenticated by a cookie but no token to judge: fail closed.
+		$GLOBALS['vip_sso_cookie_tokens'][ $user_id ][''] = true;
+	}
+}
+
+/**
+ * Whether the session behind the cookie that authenticated this request must
+ * be refused on this site: per-site multisite mode, this site forces SSO, and the
  * session was not started by a SAML sign-in on this site (PA-vip-sso-077,
  * red-team 0.9.1 P-01).
  *
@@ -1914,15 +1936,15 @@ function should_refuse_session_on_forced_site( $user_id ) {
 		return false;
 	}
 
-	// A request without a LOGGED_IN cookie (WP-CLI, cron, application
-	// passwords, other token auth) has no session to judge.
-	if ( ! function_exists( 'wp_get_session_token' ) || ! class_exists( 'WP_Session_Tokens' ) ) {
-		return false;
-	}
+	// A request that no sign-in cookie authenticated (WP-CLI, cron,
+	// application passwords, other token auth) has no session to judge.
+	// The tokens are the ones core's cookie validation accepted for this
+	// user (AUTH, SECURE_AUTH or LOGGED_IN), recorded by
+	// record_authenticating_cookie(); reading only the LOGGED_IN cookie let a
+	// request carrying the AUTH cookie alone skip the gate.
+	$tokens = $GLOBALS['vip_sso_cookie_tokens'][ (int) $user_id ] ?? [];
 
-	$token = wp_get_session_token();
-
-	if ( ! $token ) {
+	if ( ! $tokens || ! class_exists( 'WP_Session_Tokens' ) ) {
 		return false;
 	}
 
@@ -1939,15 +1961,24 @@ function should_refuse_session_on_forced_site( $user_id ) {
 		return false;
 	}
 
-	$session = \WP_Session_Tokens::get_instance( $user_id )->get( $token );
+	// Every cookie that authenticated this request must belong to a session
+	// SAML started on this site: a request mixing a flagged cookie with an
+	// unflagged one is judged by the unflagged one.
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
 
-	if ( is_array( $session ) && ! empty( $session['vip_saml'] ) && isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] === (int) get_current_blog_id() ) {
-		return false;
+	foreach ( array_keys( $tokens ) as $token ) {
+		$session = $manager->get( (string) $token );
+
+		if ( is_array( $session ) && ! empty( $session['vip_saml'] ) && isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] === (int) get_current_blog_id() ) {
+			continue;
+		}
+
+		note_refused_session( $user_id, (string) $token );
+
+		return true;
 	}
 
-	note_refused_session( $user_id, (string) $token );
-
-	return true;
+	return false;
 }
 
 /**
