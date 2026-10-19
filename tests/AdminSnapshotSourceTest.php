@@ -160,11 +160,11 @@ class AdminSnapshotSourceTest extends TestCase {
 
 		$html = $this->metadata_field_html();
 
-		$this->assertStringContainsString( '<textarea aria-describedby="sso_idp_metadata-managed" name="sso_idp_metadata"', $html );
+		$this->assertStringContainsString( '<textarea readonly aria-describedby="sso_idp_metadata-managed" name="sso_idp_metadata"', $html );
 		$this->assertMatchesRegularExpression( '/<p class="description" id="sso_idp_metadata-managed">Managed via code or the environment\. The pinned identity provider is in effect, so metadata pasted here is ignored\. Set by <code>[^<]*VIP_SAML_IDP_ENTITY_ID[^<]*<\/code><\/p>/', $html );
 		$this->assertStringNotContainsString( 'idp.example.gov', $html, 'names, never values' );
 		$this->assertStringNotContainsString( 'from-env', $html );
-		$this->assertStringNotContainsString( 'disabled', $html, 'editable, as upstream renders it' );
+		$this->assertStringNotContainsString( 'disabled', $html, 'readonly, not disabled: still focusable and posted' );
 		$this->assertStringNotContainsString( 'Managed via the VIP Dashboard', $html );
 	}
 

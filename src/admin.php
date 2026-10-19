@@ -177,7 +177,10 @@ function render_idp_metadata_field( $original, $args ) {
 /**
  * The metadata control when code or the environment pins the identity
  * provider (PA-vip-sso-076): the pinned provider is in effect and pasted
- * metadata is ignored. The note names the sources, never the values.
+ * metadata is ignored, so the textarea is readonly (not disabled: it stays
+ * focusable and still posts the stored value, which the save keeps). The note
+ * names the sources, never the values, and is the textarea's accessible
+ * description.
  *
  * @param callable $original Upstream's field callback.
  * @param mixed    $args     The field's arguments, as the Settings API passes them.
@@ -190,7 +193,7 @@ function render_pinned_idp_metadata_field( $original, $args, array $sources ) {
 	call_user_func( $original, $args );
 	$html = (string) ob_get_clean();
 
-	echo preg_replace( '/<textarea\b/', '<textarea aria-describedby="' . esc_attr( $note_id ) . '"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
+	echo preg_replace( '/<textarea\b/', '<textarea readonly aria-describedby="' . esc_attr( $note_id ) . '"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
 
 	printf(
 		'<p class="description" id="%s">%s <code>%s</code></p>',
