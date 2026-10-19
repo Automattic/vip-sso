@@ -396,7 +396,9 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 
 	public function test_ac3_filter_docblock_lists_the_one_way_names(): void {
 		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/namespace.php' );
-		preg_match( "/\\/\\*\\*(?:(?!\\*\\/).)*?\\*\\/\\s*\\\$sourced = apply_filters\\( 'vip_simple_saml_config_source'/s", $src, $m );
+		// The documenting docblock sits on config_source_value(); sourced_credential_value() only points at it.
+		$start = (int) strpos( $src, 'function config_source_value(' );
+		preg_match( "/\\/\\*\\*(?:(?!\\*\\/).)*?\\*\\/\\s*\\\$sourced = apply_filters\\( 'vip_simple_saml_config_source'/s", substr( $src, $start ), $m );
 		$doc = $m[0] ?? '';
 
 		foreach ( ONE_WAY_SOURCE_SETTINGS as $name ) {
