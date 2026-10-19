@@ -42,6 +42,7 @@ class AdminSsoDebugFieldTest extends TestCase {
 				'sso_settings' => [
 					'sso_debug'   => [ 'id' => 'sso_debug', 'title' => 'SSO Debug via Cookies', 'callback' => 'upstream_callback', 'args' => [] ],
 					'sso_enabled' => [ 'id' => 'sso_enabled', 'title' => 'SSO Status', 'callback' => 'upstream_callback', 'args' => [] ],
+					'sso_sp_base' => [ 'id' => 'sso_sp_base', 'title' => 'SSO Base URL', 'callback' => 'upstream_callback', 'args' => [] ],
 				],
 			],
 		];
@@ -94,7 +95,11 @@ class AdminSsoDebugFieldTest extends TestCase {
 	public function test_other_upstream_fields_keep_their_own_renderer(): void {
 		label_upstream_fields();
 
-		$this->assertSame( 'upstream_callback', $GLOBALS['wp_settings_fields']['general']['sso_settings']['sso_enabled']['callback'] );
+		$fields = $GLOBALS['wp_settings_fields']['general']['sso_settings'];
+
+		$this->assertSame( 'upstream_callback', $fields['sso_sp_base']['callback'], 'a field VIP SSO only labels keeps upstream renderer' );
+		// PA-076 wraps SSO Status (and the IdP metadata box) to decide at render time.
+		$this->assertInstanceOf( \Closure::class, $fields['sso_enabled']['callback'] );
 	}
 
 	public function test_a_screen_without_the_field_is_left_alone(): void {

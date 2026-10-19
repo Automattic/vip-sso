@@ -3278,7 +3278,9 @@ class SecurityTest extends TestCase {
 		$this->assertStringContainsString( 'vip-sso audit {"event":"config_value_ignored","name":"VIP_SAML_FORCE"}', $ignored[0] );
 
 		if ( '' !== trim( $raw ) ) {
-			$this->assertStringNotContainsString( $raw, implode( "\n", $lines ), 'the value itself is never logged' );
+			// Assert on the audit JSON only: error_log() prefixes a timestamp (2026 contains "2").
+			$audit = array_map( fn( $l ) => (string) substr( $l, (int) strpos( $l, 'vip-sso audit ' ) ), $lines );
+			$this->assertStringNotContainsString( $raw, implode( "\n", $audit ), 'the value itself is never logged' );
 		}
 	}
 
