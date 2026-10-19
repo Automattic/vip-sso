@@ -1708,10 +1708,11 @@ class IdentityBindingTest extends TestCase {
 		return [ $user, $error, $log ];
 	}
 
-	public function test_the_priorities_of_the_creation_hooks_are_10_and_11(): void {
+	public function test_the_priorities_of_the_creation_hooks_are_1_10_and_11(): void {
 		$registered = self::registered( 'wpsimplesaml_user_created' );
 
-		$this->assertSame( [ 10, 11 ], array_keys( $registered ) );
+		$this->assertSame( [ 1, 10, 11 ], array_keys( $registered ) );
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\close_account_creation_window' ], $registered[1], 'PA-067 closes the account-creation window first' );
 		$this->assertSame( [ 'WPVIP\\SSO\\Users\\on_user_created', 'WPVIP\\SSO\\Security\\audit_user_created' ], $registered[10] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\bind_created_account' ], $registered[11], 'after role mapping' );
 	}

@@ -58,7 +58,7 @@ class SettingsFieldsEscapingTest extends TestCase {
 		$this->assertStringContainsString( '<strong>Passed config</strong>: Yes', $html );
 		$this->assertStringContainsString( '<br/><strong>Valid config</strong>: Yes', $html );
 		$this->assertStringContainsString( '<br/><strong>Errors</strong>: No', $html );
-		$this->assertStringContainsString( '<br/><strong>XML Path</strong>: No', $html );
+		$this->assertStringStartsWith( '<strong>XML Path</strong>: No', $html, 'XML Path is the first line, as upstream prints it, with no leading <br/>' );
 	}
 
 	public function test_a_base_url_with_quote_and_angle_bracket_stays_inside_the_attribute(): void {

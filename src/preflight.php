@@ -40,6 +40,7 @@ use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\binding_overview;
 use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
+use function WPVIP\SSO\Jetpack\refusal_active;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
@@ -2120,7 +2121,7 @@ function check_jetpack_connection() {
 	$owner_vip = '' === $owner_login ? null : in_array( $owner_login, JETPACK_VIP_OWNER_LOGINS, true );
 
 	// One definition of the gate, shared with the runtime refusal (PA-vip-sso-067).
-	$refusing = \WPVIP\SSO\Jetpack\refusal_active();
+	$refusing = refusal_active();
 	$open     = [];
 	$refused  = 0;
 

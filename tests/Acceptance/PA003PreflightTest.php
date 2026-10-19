@@ -825,7 +825,7 @@ class PA003PreflightTest extends TestCase {
 	/**
 	 * Added at verify r1. Security SEC-1 (routed by SecUnit in fix round 1)
 	 * extends the ticket table: strict mode off in the final settings fails,
-	 * php-saml debug on warns. The "never fails" test below still holds for
+	 * php-saml debug on fails (PA-067, SecUnit ruling). The "never fails" test below still holds for
 	 * the ticket's own condition, wantAssertionsSigned false.
 	 */
 	public function test_signature_policy_fail_when_a_later_filter_turns_strict_mode_off_sec_1(): void {
@@ -839,14 +839,14 @@ class PA003PreflightTest extends TestCase {
 		$this->assertStringContainsStringIgnoringCase( 'strict', $check['message'] );
 	}
 
-	public function test_signature_policy_warn_when_a_later_filter_turns_php_saml_debug_on_sec_1(): void {
+	public function test_signature_policy_fail_when_a_later_filter_turns_php_saml_debug_on_sec_1(): void {
 		$this->sp_keypair();
 		add_filter( 'vip_simple_saml_settings', function ( $c ) {
 			$c['debug'] = true;
 			return $c;
 		} );
 
-		$check = $this->assert_status( 'warn', $this->preflight(), 'signature_policy' );
+		$check = $this->assert_status( 'fail', $this->preflight(), 'signature_policy' );
 		$this->assertStringContainsStringIgnoringCase( 'debug', $check['message'] );
 	}
 
