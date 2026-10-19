@@ -209,7 +209,10 @@ const NETWORK_OPTIONS_READ = [
 	'sso_role_management',
 	'sso_whitelisted_hosts',
 	'sso_idp_metadata',
-	DASHBOARD_ROLES_OPTION,
+	// A literal, not Dashboard\ROLES_OPTION: src/dashboard.php is not in the
+	// composer "files" autoload, so a file-scope reference fatals on load.
+	// tests/PreflightLoadSafetyTest.php pins it equal to that constant.
+	'vip_simple_saml_dashboard_roles',
 ];
 
 /**
