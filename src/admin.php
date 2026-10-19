@@ -78,6 +78,17 @@ function label_upstream_fields() {
 		$wp_settings_fields[ $page ]['sso_settings']['sso_debug']['callback'] = __NAMESPACE__ . '\\render_ignored_sso_debug_field';
 	}
 
+	// SSO Status: disabled with a note while VIP_SAML_FORCE decides (PA-vip-sso-076).
+	// Decided when the field renders, like the metadata box below.
+	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_enabled'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['args']['vip_sso_wrapped'] ) ) {
+		$status = $wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['callback'];
+
+		$wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['args']['vip_sso_wrapped'] = true;
+		$wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['callback']                = function ( $args = [] ) use ( $status ) {
+			render_sso_status_field( $status, $args );
+		};
+	}
+
 	// Decided when the field renders, not here: this runs on every admin
 	// request, and the check reads the stored snapshot.
 	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['args']['vip_sso_wrapped'] ) ) {
@@ -88,6 +99,40 @@ function label_upstream_fields() {
 			render_idp_metadata_field( $original, $args );
 		};
 	}
+}
+
+/**
+ * Upstream's "SSO Status" select. While `VIP_SAML_FORCE` decides forced SSO
+ * the saved choice is not in effect, so the select is disabled and a note
+ * names what decides and what is in effect, tied to the select with
+ * aria-describedby (its label stays). The save side keeps the stored value
+ * (UpstreamSettings\sanitize()). Otherwise upstream's markup is unchanged.
+ *
+ * @param callable $original Upstream's field callback.
+ * @param mixed    $args     The field's arguments, as the Settings API passes them.
+ */
+function render_sso_status_field( $original, $args ) {
+	if ( ! \WPVIP\SSO\Config\force_decided_by_setting() ) {
+		call_user_func( $original, $args );
+		return;
+	}
+
+	ob_start();
+	call_user_func( $original, $args );
+	$html = (string) ob_get_clean();
+
+	echo preg_replace( '/<select\b/', '<select disabled aria-describedby="sso_enabled-locked sso_enabled-effective"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
+
+	locked_note( 'VIP_SAML_FORCE', 'sso_enabled-locked' );
+
+	printf(
+		'<p class="description" id="sso_enabled-effective">%s</p>',
+		esc_html(
+			\WPVIP\SSO\Security\force_sso( false )
+				? __( 'Force Redirect is in effect. The value shown here is the saved choice and is not used.', 'vip-sso' )
+				: __( 'Forced SSO is off. The value shown here is the saved choice and is not used.', 'vip-sso' )
+		)
+	);
 }
 
 /**
@@ -102,6 +147,13 @@ function label_upstream_fields() {
  */
 function render_idp_metadata_field( $original, $args ) {
 	if ( ! \WPVIP\SSO\Dashboard\supplies_idp() ) {
+		$pinned = \WPVIP\SSO\Config\idp_pinned_by();
+
+		if ( $pinned ) {
+			render_pinned_idp_metadata_field( $original, $args, $pinned );
+			return;
+		}
+
 		call_user_func( $original, $args );
 		return;
 	}
@@ -119,6 +171,32 @@ function render_idp_metadata_field( $original, $args ) {
 		esc_attr( $note_id ),
 		esc_html__( 'Managed via the VIP Dashboard. The identity provider comes from the VIP Dashboard snapshot, so metadata pasted here is ignored.', 'vip-sso' ),
 		\WPVIP\SSO\Dashboard\is_enabled() ? '' : ' ' . esc_html__( 'VIP Dashboard sync is off, so the snapshot is no longer refreshed.', 'vip-sso' )
+	);
+}
+
+/**
+ * The metadata control when code or the environment pins the identity
+ * provider (PA-vip-sso-076): the pinned provider is in effect and pasted
+ * metadata is ignored. The note names the sources, never the values.
+ *
+ * @param callable $original Upstream's field callback.
+ * @param mixed    $args     The field's arguments, as the Settings API passes them.
+ * @param string[] $sources  Names that supply the pinned identity provider.
+ */
+function render_pinned_idp_metadata_field( $original, $args, array $sources ) {
+	$note_id = 'sso_idp_metadata-managed';
+
+	ob_start();
+	call_user_func( $original, $args );
+	$html = (string) ob_get_clean();
+
+	echo preg_replace( '/<textarea\b/', '<textarea aria-describedby="' . esc_attr( $note_id ) . '"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
+
+	printf(
+		'<p class="description" id="%s">%s <code>%s</code></p>',
+		esc_attr( $note_id ),
+		esc_html__( 'Managed via code or the environment. The pinned identity provider is in effect, so metadata pasted here is ignored. Set by', 'vip-sso' ),
+		esc_html( implode( ', ', $sources ) )
 	);
 }
 

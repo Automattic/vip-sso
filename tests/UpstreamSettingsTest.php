@@ -64,6 +64,8 @@ class UpstreamSettingsTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
+		putenv( 'VIP_SAML_FORCE' );
+
 		if ( $this->log_file && file_exists( $this->log_file ) ) {
 			unlink( $this->log_file );
 		}
@@ -235,5 +237,61 @@ class UpstreamSettingsTest extends TestCase {
 		$main = (string) file_get_contents( dirname( __DIR__ ) . '/vip-sso.php' );
 		$this->assertStringContainsString( "/src/upstream-settings.php'", $main );
 		$this->assertStringContainsString( 'UpstreamSettings\\bootstrap();', $main );
+	}
+
+	// --- Locked SSO Status (PA-vip-sso-076) --------------------------------
+
+	public function test_a_locked_sso_status_keeps_the_stored_value_for_a_disabled_control(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+
+		// A disabled select posts nothing (null) or '' from Network Settings.
+		$this->assertSame( 'link', $this->save_option( 'sso_enabled', null ) );
+		$this->assertSame( 'link', $this->save_option( 'sso_enabled', '' ) );
+		$this->assertSame( [], $GLOBALS['__settings_errors'], 'quiet: nothing was attempted' );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_locked_sso_status_refuses_a_different_valid_value_and_says_so(): void {
+		putenv( 'VIP_SAML_FORCE=false' );
+		$GLOBALS['__wp_options']['sso_enabled'] = 'link';
+
+		$this->assertSame( 'link', $this->save_option( 'sso_enabled', 'force' ) );
+		$this->assertCount( 1, $GLOBALS['__settings_errors'] );
+		$this->assertStringContainsString( 'SSO Status was not changed', $GLOBALS['__settings_errors'][0]['message'] );
+		$this->assertStringContainsString( 'VIP_SAML_FORCE', $GLOBALS['__settings_errors'][0]['message'] );
+
+		$lines = $this->audit();
+		$this->assertCount( 1, $lines );
+		$this->assertSame( 'config_value_ignored', $lines[0]['event'] );
+		$this->assertSame( 'sso_enabled', $lines[0]['name'] );
+		$this->assertStringNotContainsString( 'force"', (string) json_encode( $lines[0] ) . '"', 'never the value' );
+	}
+
+	public function test_a_locked_sso_status_with_nothing_stored_stays_empty(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+
+		$this->assertSame( '', $this->save_option( 'sso_enabled', 'force' ) );
+	}
+
+	public function test_a_locked_sso_status_keeps_the_network_option_in_network_mode(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+		$this->network_mode( true );
+		$GLOBALS['__wp_site_options']['sso_enabled'] = 'force';
+
+		$this->assertSame( 'force', $this->save_site_option( 'sso_enabled', '' ) );
+		$this->assertSame( 'force', $this->save_site_option( 'sso_enabled', 'link' ) );
+	}
+
+	public function test_an_unrecognized_force_value_does_not_lock_the_status(): void {
+		putenv( 'VIP_SAML_FORCE=ture' );
+
+		$this->assertSame( 'force', $this->save_option( 'sso_enabled', 'force' ) );
+	}
+
+	public function test_the_lock_does_not_touch_role_management(): void {
+		putenv( 'VIP_SAML_FORCE=true' );
+
+		$this->assertSame( 'enabled', $this->save_option( 'sso_role_management', 'enabled' ) );
 	}
 }

@@ -35,6 +35,16 @@
  * when nothing is stored, plus one settings error and one
  * `config_value_ignored` audit line naming the option (never the value).
  * A value stored before this release is left alone: reads are unchanged.
+ *
+ * Locked SSO Status (PA-vip-sso-076): while VIP_SAML_FORCE decides forced SSO
+ * (Config\force_decided_by_setting()), `sso_enabled` is not in effect and the
+ * settings screen disables the select. Whatever is submitted then keeps the
+ * stored value, checked before the allow-list so a disabled control (which
+ * posts nothing, or '' from Network Settings) cannot blank it. A different
+ * non-empty string, as from WP-CLI or a crafted post, also shows one settings
+ * error and one `config_value_ignored` line naming the option. This is the
+ * "field is locked, do not store" rule of PA-vip-sso-074 for an upstream
+ * option, which is not in VIP's settings array.
  */
 
 namespace WPVIP\SSO\UpstreamSettings;
@@ -88,6 +98,10 @@ function sanitize( $value, $option = '' ) {
 		return $value;
 	}
 
+	if ( 'sso_enabled' === $option && Config\force_decided_by_setting() ) {
+		return keep_locked( $value, $option, $settings[ $option ]['label'] );
+	}
+
 	if ( is_string( $value ) && in_array( $value, $settings[ $option ]['values'], true ) ) {
 		return $value;
 	}
@@ -95,6 +109,30 @@ function sanitize( $value, $option = '' ) {
 	refuse( $option, $settings[ $option ]['label'] );
 
 	return stored( $option );
+}
+
+/**
+ * A locked option keeps its stored value. Quiet for the submissions a
+ * disabled control makes (null, '', or the stored value itself).
+ *
+ * @param mixed  $value  Submitted value.
+ * @param string $option Option name.
+ * @param string $label  Field label shown in the message.
+ * @return string The stored value.
+ */
+function keep_locked( $value, $option, $label ) {
+	$stored = stored( $option );
+
+	if ( null !== $value && '' !== $value && $value !== $stored ) {
+		Admin\report_setting_error(
+			'vip_sso_' . $option . '_locked',
+			sprintf( '%s was not changed: it is managed by VIP_SAML_FORCE', $label )
+		);
+
+		Config\log_once( 'config_value_ignored', $option );
+	}
+
+	return $stored;
 }
 
 /**
