@@ -1,0 +1,540 @@
+# VIP SSO hooks reference
+
+VIP SSO adds a small set of WordPress filters for developers, and it keeps most of the hooks of the bundled WP Simple SAML plugin working. This page lists both: every filter VIP SSO adds, with its signature, default, and security notes, and every WP Simple SAML hook, with how VIP SSO treats it and what to use instead.
+
+> **Prerequisites**
+> - The code examples on this page go in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/), or in a plugin.
+> - Familiarity with WordPress [filters and actions](https://developer.wordpress.org/plugins/hooks/).
+
+## Limitations
+
+- Most settings need no code. Use the [settings screen](settings.md), the [configuration constants](configuration-reference.md), or `VIP_SSO_CONFIG` first, and a hook only for what they do not cover. A constant, `VIP_SSO_CONFIG` key, or environment variable is applied by VIP SSO itself, so it is easier to review and cannot be removed by code that runs later.
+- VIP SSO adds filters only. It adds no actions.
+- Register every hook on this page from a client-mu-plugin or a plugin, not from a theme. Some of them are read before themes load. For example, Jetpack checks the signature of a request at `plugins_loaded` priority 2, and a callback that a theme adds on `after_setup_theme` or later is too late for it. The page for [forced SSO](force-sso.md#jetpack-connection-requests) describes the same rule.
+- The [kill switch](kill-switch.md) refuses every `/sso/` request before any of the sign-in hooks run, so none of them can bring SSO back while it is on.
+- This page covers the hooks of WP Simple SAML version 0.5.5, the version VIP SSO bundles. The WP Simple SAML [Hooks wiki](https://github.com/humanmade/wp-simple-saml/wiki/Hooks) can describe other versions.
+
+## Hooks that VIP SSO adds
+
+| Filter | Purpose | Related |
+|---|---|---|
+| [`vip_simple_saml_settings`](#vip_simple_saml_settings) | Change the final php-saml settings array. | [Configuration reference](configuration-reference.md#customize-the-final-saml-settings) |
+| [`vip_simple_saml_config_source`](#vip_simple_saml_config_source) | Supply a setting from a source other than a constant or environment variable. | [Configuration reference](configuration-reference.md) |
+| [`vip_simple_saml_mapped_roles`](#vip_simple_saml_mapped_roles) | Add a source of WordPress roles to role mapping. | [Map identity provider groups to roles](role-mapping.md) |
+| [`vip_sso_allow_alt_auth_when_forced`](#vip_sso_allow_alt_auth_when_forced) | Keep password-based sign-in paths open while SSO is forced. | [Force SSO](force-sso.md#allow-application-passwords-and-xml-rpc-under-forced-sso) |
+| [`vip_sso_allow_jetpack_user_token`](#vip_sso_allow_jetpack_user_token) | Keep one user's Jetpack requests working while they are refused. | [Force SSO](force-sso.md#jetpack-connection-requests) |
+| [`vip_sso_refuse_jetpack_sso`](#vip_sso_refuse_jetpack_sso) | Refuse Jetpack's WordPress.com sign-in on a site that is not forced. | [Force SSO](force-sso.md#refuse-jetpacks-wordpresscom-sign-in-without-forcing-sso) |
+| [`vip_sso_allow_non_ascii_email`](#vip_sso_allow_non_ascii_email) | Accept non-ASCII email addresses from the identity provider. | [Configure the identity provider](configure-identity-provider.md#requirements-for-the-email-address) |
+| [`vip_sso_identity_is_privileged`](#vip_sso_identity_is_privileged) | Mark more accounts as administrator-level for account binding. | [Configure the identity provider](configure-identity-provider.md#which-accounts-are-administrator-level) |
+| [`vip_sso_network_roles_inline_seconds`](#vip_sso_network_roles_inline_seconds) | Change how long a sign-in spends applying network-wide roles. | [Map identity provider groups to roles](role-mapping.md) |
+| [`vip_sso_login_button_classes`](#vip_sso_login_button_classes) | Change the classes of the SSO login button. | [Style the SSO login button](login-button.md) |
+
+### vip_simple_saml_settings
+
+```php
+apply_filters( 'vip_simple_saml_settings', array $settings ): array
+```
+
+- **Default:** the php-saml settings array that VIP SSO built from every source and hardened: strict mode on, debug off, signed assertions required, and the service provider certificate pair when one is set.
+- **When it runs:** each time VIP SSO builds the SSO configuration, which includes sign-in, the SP metadata page, and WP-CLI commands. It runs last in VIP SSO's own `wpsimplesaml_config` callback, at priority 20.
+- **Example:** see [Customize the final SAML settings](configuration-reference.md#customize-the-final-saml-settings).
+- **Security notes:** the filter has the last word on the php-saml options. It is not one-way. Turning off signed assertions writes an [`assertion_signing_disabled`](audit-log.md) audit line and turning off strict mode writes a `strict_mode_disabled` line. Turning on debug makes the `signature_policy` check of [`wp vip-sso preflight`](wp-cli.md#wp-vip-sso-preflight) fail. Leave `strict` and `debug` alone. Do not make the callback depend on the request: preflight does not see request-dependent behavior.
+
+### vip_simple_saml_config_source
+
+```php
+apply_filters( 'vip_simple_saml_config_source', mixed $value, string $name ): mixed
+```
+
+- **Default:** `null`, meaning no source has a value.
+- **When it runs:** when VIP SSO reads a setting that no `VIP_SSO_CONFIG` key, constant, or environment variable pins. A value from this filter is used before the settings screen value and after those three. VIP Dashboard sync uses this filter to supply the organization's identity provider.
+- **Parameters:**
+  - `$value` (mixed): The value an earlier callback supplied, or `null`. Return it unchanged when it is not `null`.
+  - `$name` (string): The setting, by its `VIP_SAML_*` constant name, such as `VIP_SAML_DEFAULT_ROLE`.
+- **Return:** a value for the setting, or `null` for none. An empty string counts as none.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+function my_config_source( $value, string $name ) {
+	if ( null !== $value ) {
+		return $value;
+	}
+
+	if ( 'VIP_SAML_DEFAULT_ROLE' === $name ) {
+		return 'subscriber';
+	}
+
+	return null;
+}
+add_filter( 'vip_simple_saml_config_source', 'my_config_source', 10, 2 );
+```
+
+- **Security notes:** a config source can add protection but not remove it.
+  - The filter is never asked for `VIP_SAML_KILL_SWITCH`, `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC`, `VIP_SAML_IDENTITY_BINDING`, `VIP_SAML_ALLOW_MISSING_AUDIENCE`, or `VIP_SAML_ALLOW_SHA1`. Only a constant, `VIP_SSO_CONFIG`, or an environment variable can set them.
+  - It can turn on `VIP_SAML_WANT_ASSERTIONS_SIGNED`, `VIP_SAML_FORCE`, `VIP_SAML_REJECT_UNSOLICITED`, and `VIP_SAML_REFUSE_JETPACK_USER_TOKENS`, or keep them on, but never turn them off. A value that would leave one off is ignored and a [`config_value_refused`](audit-log.md) audit line is written.
+  - A value for `VIP_SAML_DASHBOARD_API_URL` or `VIP_SAML_DASHBOARD_TOKEN` is never used. It is ignored and a `config_value_refused` audit line is written.
+  - The `config_sources` check of [`wp vip-sso preflight`](wp-cli.md#wp-vip-sso-preflight) reports refused values.
+  - The filter runs during every configuration build, including sign-in. Keep the callback fast and make no remote request in it.
+  - Register it from a client-mu-plugin or a plugin, because settings such as `VIP_SAML_REFUSE_JETPACK_USER_TOKENS` are read before themes load.
+- **Related:** [Configuration reference](configuration-reference.md) lists the order in which sources apply.
+
+### vip_simple_saml_mapped_roles
+
+```php
+apply_filters( 'vip_simple_saml_mapped_roles', array $roles, array $attributes, int $user_id, ?WP_User $user ): array
+```
+
+- **Default:** the WordPress roles that the identity provider group map gave this user, which can be empty.
+- **When it runs:** while role mapping applies roles, at account creation and at every later sign-in, after the group map and before the default role. It runs only while role management is on, which it is when a role map exists or `VIP_SAML_MANAGE_ROLES` is `true`. A group mapped with the multisite `network` and `sites` syntax is returned as it is, without the filter. VIP Dashboard sync uses this filter to add the user's VIP organization and application roles.
+- **Parameters:**
+  - `$roles` (array): Role slugs from the group map. May be empty.
+  - `$attributes` (array): The SAML attributes of this sign-in.
+  - `$user_id` (int): The user's ID, or `0` when there is no account.
+  - `$user` (WP_User|null): The user. Check it before use.
+- **Return:** a flat list of role slugs. An empty list falls through to the default role. A value in the multisite `network` and `sites` shape is passed on untouched, not flattened.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+function my_mapped_roles( array $roles, array $attributes ): array {
+	$departments = isset( $attributes['department'] ) ? (array) $attributes['department'] : array();
+
+	if ( in_array( 'Newsroom', $departments, true ) ) {
+		$roles[] = 'author';
+	}
+
+	return $roles;
+}
+add_filter( 'vip_simple_saml_mapped_roles', 'my_mapped_roles', 10, 2 );
+```
+
+- **Security notes:** the roles returned are applied to the account on every sign-in. Return only roles the site defines, and never build a role from a value the identity provider sends without checking it against a list you own. An administrator-level role granted here counts when VIP SSO decides whether a new account is administrator-level for [account binding](configure-identity-provider.md#bind-accounts-to-the-identity-provider).
+- **Related:** [Map identity provider groups to roles](role-mapping.md), [VIP Dashboard sync](vip-dashboard-sync.md).
+
+### vip_sso_allow_alt_auth_when_forced
+
+```php
+apply_filters( 'vip_sso_allow_alt_auth_when_forced', bool $allow ): bool
+```
+
+- **Default:** `false`.
+- **When it runs:** whenever VIP SSO decides whether to close a non-SSO way in while SSO is forced: application passwords, XML-RPC, a password sign-in through `wp_authenticate()`, Jetpack's WordPress.com sign-in, Jetpack requests signed for a user's linked WordPress.com account, and the per-site check that a forced site accepts only sessions that a SAML sign-in on that site started. It is asked only while SSO is forced and the kill switch is off.
+- **Example:** see [Allow application passwords and XML-RPC under forced SSO](force-sso.md#allow-application-passwords-and-xml-rpc-under-forced-sso).
+- **Security notes:** any truthy value reopens all of those paths for every user on the site, and none of them goes through the identity provider or its multi-factor authentication. It does not apply when SSO is not forced. Register it from a client-mu-plugin or a plugin.
+
+### vip_sso_allow_jetpack_user_token
+
+```php
+apply_filters( 'vip_sso_allow_jetpack_user_token', bool $allow, int $user_id ): bool
+```
+
+- **Default:** `false`.
+- **When it runs:** for each Jetpack request signed for a user's linked WordPress.com account, while those requests are refused (SSO is forced, or `VIP_SAML_REFUSE_JETPACK_USER_TOKENS` is on). It is not asked for the Jetpack connection owner or for requests signed for the site itself. The `jetpack_connection` check of preflight asks it too, to list the users that stay allowed.
+- **Parameters:** `$allow` (bool) is whether to keep the user's requests, and `$user_id` (int) is the user the request acts as.
+- **Example:** see [Jetpack connection requests](force-sso.md#jetpack-connection-requests).
+- **Security notes:** a user kept by this filter can act on the site through WordPress.com without the identity provider and without its multi-factor authentication, including after the identity provider disables the account. Register it from a client-mu-plugin or a plugin.
+
+### vip_sso_refuse_jetpack_sso
+
+```php
+apply_filters( 'vip_sso_refuse_jetpack_sso', bool $refuse ): bool
+```
+
+- **Default:** `false`.
+- **When it runs:** when a visitor starts Jetpack's **Log in with WordPress.com** sign-in on the login screen (`wp-login.php?action=jetpack-sso`), and when preflight checks the `jetpack_sso` setting. While SSO is forced, the sign-in is already refused and the filter is not asked, unless `vip_sso_allow_alt_auth_when_forced` reopened it.
+- **Example:** see [Refuse Jetpack's WordPress.com sign-in without forcing SSO](force-sso.md#refuse-jetpacks-wordpresscom-sign-in-without-forcing-sso).
+- **Security notes:** returning `true` can only add a refusal. It does nothing while the kill switch is on. The refusal is recorded as `jetpack_sso_refused`.
+
+### vip_sso_allow_non_ascii_email
+
+```php
+apply_filters( 'vip_sso_allow_non_ascii_email', bool $allow ): bool
+```
+
+- **Default:** `false`.
+- **When it runs:** at sign-in, when the email address in the response matches an existing account in the database. An address with a non-ASCII character is accepted only when the filter returns exactly `true`, and only if it is also the account's address once case and surrounding spaces are ignored. Otherwise the sign-in is refused with the `email_mismatch` reason.
+- **Example:** see [Requirements for the email address](configure-identity-provider.md#requirements-for-the-email-address).
+- **Security notes:** only the boolean `true` opens it. Without it, an address with a non-ASCII character is refused for an existing account, because the database can treat such an address as equal to a plain one. With it, the address must still equal the account's address after lowercasing and trimming. Turn it on only when the identity provider sends internationalized addresses.
+
+### vip_sso_identity_is_privileged
+
+```php
+apply_filters( 'vip_sso_identity_is_privileged', bool $privileged, WP_User $user ): bool
+```
+
+- **Default:** the built-in test of whether the account is administrator-level: it holds an administrator-level capability on the current site, is a Super Admin on a multisite, or holds an administrator role on another site.
+- **When it runs:** each time account binding asks whether an account is administrator-level, which decides whether an unbound account must be bound by an operator first.
+- **Parameters:** `$privileged` (bool) is the built-in result, and `$user` (WP_User) is the account.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+function my_identity_is_privileged( bool $privileged, WP_User $user ): bool {
+	return $privileged || in_array( 'site_publisher', (array) $user->roles, true );
+}
+add_filter( 'vip_sso_identity_is_privileged', 'my_identity_is_privileged', 10, 2 );
+```
+
+- **Security notes:** one-way. The filter can add accounts to the administrator-level set (for a custom role VIP SSO does not recognize) but not remove any. A callback that returns `false` is ignored and only the boolean `true` counts, so a mistake cannot let an administrator bind on first sight.
+- **Related:** [Which accounts are administrator-level](configure-identity-provider.md#which-accounts-are-administrator-level), `VIP_SAML_IDENTITY_BINDING` in the [configuration reference](configuration-reference.md).
+
+### vip_sso_network_roles_inline_seconds
+
+```php
+apply_filters( 'vip_sso_network_roles_inline_seconds', float $seconds ): float
+```
+
+- **Default:** `3.0`.
+- **When it runs:** on a multisite network in network mode, when a sign-in applies network-wide roles to sites. The sign-in applies roles to sites in order for up to this many seconds, and WordPress cron finishes the rest. A value below `0` counts as `0`.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+function my_network_roles_inline_seconds( float $seconds ): float {
+	return 1.0;
+}
+add_filter( 'vip_sso_network_roles_inline_seconds', 'my_network_roles_inline_seconds' );
+```
+
+- **Security notes:** none beyond timing. A longer budget slows the sign-in, and a shorter one leaves more sites to cron, so a user's roles on those sites arrive later. Each deferral is recorded as `network_roles_deferred`.
+- **Related:** [Map identity provider groups to roles](role-mapping.md), [VIP SSO on multisite](multisite.md).
+
+### vip_sso_login_button_classes
+
+```php
+apply_filters( 'vip_sso_login_button_classes', string[] $classes ): string[]
+```
+
+- **Default:** `button`, `button-large`, and `vip-sso-login-button`.
+- **When it runs:** when the login screen renders the SSO login button. Each class is passed through `sanitize_html_class()`.
+- **Example:** see [Change the button classes](login-button.md#change-the-button-classes).
+- **Security notes:** none. The filter changes only the classes of the button.
+
+## WP Simple SAML hooks
+
+VIP SSO bundles WP Simple SAML without modifying it and attaches to its public hooks. Every `wpsimplesaml_*` hook that WP Simple SAML applies or fires is listed below, with one of these treatments:
+
+- **Honored:** your callback works as it does in WP Simple SAML. Where VIP SSO also acts on the hook, the entry says how.
+- **Extended:** your callback works, and VIP SSO adds a callback of its own that adds to the result.
+- **Overridden:** VIP SSO's callback replaces or constrains what your callback returns, at the priority shown. A callback of yours at a higher priority number runs after it and decides the final value.
+- **Refused:** VIP SSO refuses the behavior the hook would otherwise allow, in the cases shown.
+
+In every row, "prefer" names what to use on VIP, which is easier to review than a filter.
+
+| Hook | Type | Treatment | Prefer |
+|---|---|---|---|
+| [`wpsimplesaml_idp_metadata_xml_path`](#wpsimplesaml_idp_metadata_xml_path) | Filter | Honored; a configured path wins | `VIP_SAML_IDP_METADATA_XML_PATH` |
+| [`wpsimplesaml_idp_metadata_xml`](#wpsimplesaml_idp_metadata_xml) | Filter | Honored; VIP SSO fills it from `VIP_SAML_IDP_*` when empty | The **SSO IdP Metadata** field, or `VIP_SAML_IDP_*` |
+| [`wpsimplesaml_idp_metadata`](#wpsimplesaml_idp_metadata) | Filter | Overridden by `VIP_SAML_IDP_*` (10) | `VIP_SAML_IDP_*` |
+| [`wpsimplesaml_config`](#wpsimplesaml_config) | Filter | Honored, then hardened (20) | `VIP_SAML_*` settings, then `vip_simple_saml_settings` |
+| [`wpsimplesaml_force`](#wpsimplesaml_force) | Filter | Overridden, add-only (20) | `VIP_SAML_FORCE`, or **SSO Status** |
+| [`wpsimplesaml_log_in_link`](#wpsimplesaml_log_in_link) | Filter | Overridden (20) | **Login screen**, or `VIP_SAML_HIDE_LOGIN_LINK` |
+| [`wpsimplesaml_log_in_text`](#wpsimplesaml_log_in_text) | Filter | Honored | This filter |
+| [`wpsimplesaml_network_activated`](#wpsimplesaml_network_activated) | Filter | Overridden on multisite (10) | `VIP_SAML_NETWORK_MODE` |
+| [`wpsimplesaml_attribute_mapping`](#wpsimplesaml_attribute_mapping) | Filter | Overridden for three fields (20) | **Profile attributes**, or `VIP_SAML_ATTRIBUTE_MAP` |
+| [`wpsimplesaml_manage_roles`](#wpsimplesaml_manage_roles) | Filter | Overridden (20) | **Role mapping**, or `VIP_SAML_MANAGE_ROLES` |
+| [`wpsimplesaml_map_role`](#wpsimplesaml_map_role) | Filter | Overridden (20); your value becomes the fallback | **Role mapping**, or `VIP_SAML_ROLE_MAP` |
+| [`wpsimplesaml_add_users_to_site`](#wpsimplesaml_add_users_to_site) | Filter | Overridden (20) | **Multisite access**, or `VIP_SAML_ADD_USERS_TO_SITE` |
+| [`wpsimplesaml_match_user`](#wpsimplesaml_match_user) | Filter | Honored between VIP SSO's checks | Account binding, which needs no code |
+| [`wpsimplesaml_user_data`](#wpsimplesaml_user_data) | Filter | Honored | This filter |
+| [`wpsimplesaml_user_created`](#wpsimplesaml_user_created) | Action | Honored; upstream's own role callback is removed | **Role mapping** |
+| [`wpsimplesaml_allowed_hosts`](#wpsimplesaml_allowed_hosts) | Filter | Extended (20); forwarding refused in per-site mode | `VIP_SAML_ALLOWED_HOSTS` |
+| [`wpsimplesaml_redirection_url`](#wpsimplesaml_redirection_url) | Filter | Honored | This filter |
+| [`wpsimplesaml_action_{action}`](#wpsimplesaml_action_action) | Action | Honored; VIP SSO adds callbacks to four endpoints | None |
+| [`wpsimplesaml_invalid_endpoint`](#wpsimplesaml_invalid_endpoint) | Action | Honored | None |
+| [`wpsimplesaml_cross_sso_form_inputs`](#wpsimplesaml_cross_sso_form_inputs) | Action | Extended | None |
+
+WP Simple SAML also fires `rri_flush_rules` when it flushes rewrite rules. That is a VIP platform hook, not a VIP SSO or WP Simple SAML setting, and VIP SSO does nothing with it.
+
+### Identity provider and SAML configuration
+
+#### wpsimplesaml_idp_metadata_xml_path
+
+```php
+apply_filters( 'wpsimplesaml_idp_metadata_xml_path', string $path ): string
+```
+
+- **Treatment:** honored. WP Simple SAML reads the identity provider metadata from the file the filter returns. VIP SSO's callback, at priority 10, replaces the value with the path in `VIP_SAML_IDP_METADATA_XML_PATH` (or `VIP_SSO_CONFIG['idp_metadata_xml_path']`) when that path is an existing local file, and otherwise returns your value. A callback at a higher priority number than 10 decides the final value. While a path is set, the settings screen shows **Managed via code** in place of the **SSO IdP Metadata** field.
+- **Prefer:** `VIP_SAML_IDP_METADATA_XML_PATH`, or the `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` constants.
+- **Security notes:** a path that is a URL or a stream wrapper (`https://`, `phar://`, and similar) in `VIP_SAML_IDP_METADATA_XML_PATH` is ignored. A path your own callback returns is not checked that way, so return only a path to a file in the repository.
+- **Related:** [Configuration reference](configuration-reference.md), [Configure the identity provider](configure-identity-provider.md).
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+function my_idp_metadata_xml_path( string $path ): string {
+	return __DIR__ . '/idp-metadata.xml';
+}
+add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'my_idp_metadata_xml_path' );
+```
+
+#### wpsimplesaml_idp_metadata_xml
+
+```php
+apply_filters( 'wpsimplesaml_idp_metadata_xml', string $xml ): string
+```
+
+- **Treatment:** honored. WP Simple SAML uses it when no path is set. Its own callback returns the XML pasted in the **SSO IdP Metadata** field. VIP SSO's callback, at priority 10, returns a non-empty value unchanged, and when the value is empty builds a minimal metadata document from the `VIP_SAML_IDP_*` settings, if they are set.
+- **Prefer:** the **SSO IdP Metadata** field, or the `VIP_SAML_IDP_*` settings.
+- **Related:** [Configure the identity provider](configure-identity-provider.md), [Configuration reference](configuration-reference.md).
+
+#### wpsimplesaml_idp_metadata
+
+```php
+apply_filters( 'wpsimplesaml_idp_metadata', array $settings ): array
+```
+
+- **Treatment:** overridden. WP Simple SAML passes the parsed metadata through it. VIP SSO's callback, at priority 10, replaces the `idp` part with the values of `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` (and `VIP_SAML_IDP_CERT_NEW` during a rotation) when they are set, keeping the single logout URL from pasted metadata when the settings carry none. When they are not set, the parsed metadata is used, with a configured `VIP_SAML_IDP_SLO_URL` filling in a missing single logout URL. A callback at a higher priority number than 10 decides the final value.
+- **Prefer:** `VIP_SAML_IDP_*`.
+- **Related:** [Configuration reference](configuration-reference.md), [Signing, encryption, and certificate rotation](certificates.md).
+
+#### wpsimplesaml_config
+
+```php
+apply_filters( 'wpsimplesaml_config', array $config ): array|WP_Error
+```
+
+- **Treatment:** honored, then hardened. WP Simple SAML's own callback, at priority 10, builds the php-saml settings from the settings screen and replaces whatever an earlier callback returned. VIP SSO then acts by priority:
+
+  | Priority | What happens |
+  |---|---|
+  | Below 10, or 10 registered before WP Simple SAML's | Replaced by WP Simple SAML's own build. |
+  | 10 registered after WP Simple SAML's, and 11 to 19 | Used as the input to VIP SSO's hardening. |
+  | 20 | VIP SSO's `finalize` callback. It builds the whole configuration from the `VIP_SAML_*` settings when the settings screen is empty. It sets strict mode on and debug off, applies the service provider identity, the SP certificate pair, and the signature policy, then runs `vip_simple_saml_settings`. A `security` key in the incoming configuration wins over the signature defaults, and turning signing off that way is audited. |
+  | Above 20 | Used as written. VIP SSO's hardening does not apply to it. Turning off signed assertions or strict mode here writes an audit line named `wpsimplesaml_config_late`. |
+
+  With the kill switch on, VIP SSO's last callback, at `PHP_INT_MAX`, returns an empty configuration, and every `/sso/` request is refused before any configuration is built.
+- **Prefer:** the `VIP_SAML_*` settings, then [`vip_simple_saml_settings`](#vip_simple_saml_settings) for php-saml options no setting covers. Use `wpsimplesaml_config` only to read the configuration.
+- **Security notes:** a configuration supplied above priority 20 when VIP SSO built none is not hardened. VIP SSO writes one [`config_supplied_after_finalize`](audit-log.md) audit line, and the `config` check of preflight warns. Strict mode off and signed assertions off are recorded as `strict_mode_disabled` and `assertion_signing_disabled`.
+- **Related:** [Configuration reference](configuration-reference.md), [Roll out VIP SSO](roll-out.md).
+
+### Sign-in and login screen
+
+#### wpsimplesaml_force
+
+```php
+apply_filters( 'wpsimplesaml_force', bool $force ): bool
+```
+
+- **Treatment:** overridden, and add-only. VIP SSO's callback runs at priority 20. The kill switch returns `false`. A recognized `VIP_SAML_FORCE` value (`true`, `1`, `yes`, `on`, `false`, `0`, `no`, `off`) decides in either direction. Otherwise SSO is forced when an earlier callback returned `true` or when **SSO Status** is **Force Redirect**, and a `false` from an earlier callback never turns forcing off. A callback at a higher priority number than 20 decides the final value. WP Simple SAML's own callback returns `false` for a proxied request or for a request with an `sso_debug` cookie. VIP SSO ignores that, so neither lifts forcing.
+- **Prefer:** `VIP_SAML_FORCE`, or **SSO Status** on the settings screen.
+- **Security notes:** forced SSO closes more than the login form. It also closes application passwords, XML-RPC, password sign-in through `wp_authenticate()`, and Jetpack user-token requests, and every one of those checks asks this filter. A callback that returns `false` late can turn all of that off, so review such a callback as a security change. The kill switch overrides a late callback.
+- **Related:** [Force SSO](force-sso.md), [Kill switch](kill-switch.md).
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+add_filter( 'wpsimplesaml_force', '__return_true' );
+```
+
+#### wpsimplesaml_log_in_link
+
+```php
+apply_filters( 'wpsimplesaml_log_in_link', bool $show ): bool
+```
+
+- **Treatment:** overridden. VIP SSO replaces WP Simple SAML's link with its own button and asks this filter before rendering it. VIP SSO's callback, at priority 20, returns `false` while the kill switch is on. A `VIP_SAML_HIDE_LOGIN_LINK` value decides next, then the **Login screen** setting, and otherwise your value stands. A callback at a higher priority number than 20 decides the final value.
+- **Prefer:** the **Login screen** setting, or `VIP_SAML_HIDE_LOGIN_LINK`.
+- **Related:** [VIP SSO settings](settings.md), [Style the SSO login button](login-button.md).
+
+#### wpsimplesaml_log_in_text
+
+```php
+apply_filters( 'wpsimplesaml_log_in_text', string $text ): string
+```
+
+- **Treatment:** honored. VIP SSO's button uses the filter's result as its label, with the default `SSO Login`.
+- **Related:** [Change the button label](login-button.md#change-the-button-label).
+
+#### wpsimplesaml_redirection_url
+
+```php
+apply_filters( 'wpsimplesaml_redirection_url', string $redirect ): string
+```
+
+- **Treatment:** honored. VIP SSO adds no callback. WP Simple SAML uses the result as the page the user lands on after signing in, and VIP SSO's login button and its cross-site checks read the same value. WordPress's safe redirect rules apply to where the user is sent after sign-in, and a host other than the current site also needs to be allowed for cross-site forwarding (see [`wpsimplesaml_allowed_hosts`](#wpsimplesaml_allowed_hosts)).
+- **Related:** [VIP SSO on multisite](multisite.md).
+
+#### wpsimplesaml_network_activated
+
+```php
+apply_filters( 'wpsimplesaml_network_activated', bool $network ): bool
+```
+
+- **Treatment:** overridden on a multisite. VIP SSO's callback, at priority 10, ignores the incoming value and returns `VIP_SAML_NETWORK_MODE`, which defaults to `true`. On a single site it returns the incoming value. WP Simple SAML's README suggests `add_filter( 'wpsimplesaml_network_activated', '__return_true' )` for a plugin activated in code. VIP SSO does not need it, because a multisite is in network mode by default.
+- **Prefer:** `VIP_SAML_NETWORK_MODE`.
+- **Security notes:** VIP SSO asks this filter in many places, including the per-site checks on the identity provider settings and the cross-site forwarding refusal. A callback that changes the value after VIP SSO's changes how all of them behave. Use `VIP_SAML_NETWORK_MODE` instead.
+- **Related:** [VIP SSO on multisite](multisite.md).
+
+### Accounts, attributes, and roles
+
+#### wpsimplesaml_attribute_mapping
+
+```php
+apply_filters( 'wpsimplesaml_attribute_mapping', array $map ): array
+```
+
+- **Treatment:** overridden for three keys. The default map is `user_login` and `user_email` from `email`, `first_name` from `firstName`, and `last_name` from `lastName`. VIP SSO's callback, at priority 20, merges the **Email attribute**, **First name attribute**, and **Last name attribute** fields over the incoming map, and then `VIP_SAML_ATTRIBUTE_MAP` over that. For those keys, your callback at a lower priority number than 20 is replaced when the setting is set. A callback at a higher priority number than 20 decides the final map.
+- **Prefer:** the **Profile attributes** fields, or `VIP_SAML_ATTRIBUTE_MAP`.
+- **Security notes:** `user_email` decides which account a sign-in matches. On a multisite in per-site mode, only a Super Admin can change the **Email attribute** field.
+- **Related:** [Map identity provider groups to roles](role-mapping.md#map-profile-attributes), [VIP SSO settings](settings.md).
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+function my_attribute_mapping( array $map ): array {
+	$map['user_login'] = 'uid';
+	$map['user_email'] = 'email';
+
+	return $map;
+}
+add_filter( 'wpsimplesaml_attribute_mapping', 'my_attribute_mapping' );
+```
+
+#### wpsimplesaml_manage_roles
+
+```php
+apply_filters( 'wpsimplesaml_manage_roles', bool $manage, WP_User $user ): bool
+```
+
+- **Treatment:** overridden. VIP SSO's callback, at priority 20, returns `VIP_SAML_MANAGE_ROLES` when it is set. Otherwise it returns `true` when a role map exists, and your value stands when it does not. Role mapping applies roles at account creation and on every later sign-in only while this is true.
+- **Prefer:** the **Role mapping** table, or `VIP_SAML_MANAGE_ROLES` and `VIP_SAML_ROLE_MAP`.
+- **Related:** [Map identity provider groups to roles](role-mapping.md).
+
+#### wpsimplesaml_map_role
+
+```php
+apply_filters( 'wpsimplesaml_map_role', string|array $default, array $attributes, int $user_id, WP_User $user ): string|array
+```
+
+- **Treatment:** overridden, with your value as the fallback. VIP SSO's callback, at priority 20, builds the roles from the role map, passes them through [`vip_simple_saml_mapped_roles`](#vip_simple_saml_mapped_roles), and uses the result when it is not empty. Otherwise it returns `VIP_SAML_DEFAULT_ROLE`, then the default role from the settings screen, then the incoming `$default` that your earlier callbacks set. A callback at a higher priority number than 20 decides the final roles.
+- **Prefer:** the **Role mapping** table and **Default role**, or `VIP_SAML_ROLE_MAP` and `VIP_SAML_DEFAULT_ROLE`. To add a role source in code, use `vip_simple_saml_mapped_roles`.
+- **Security notes:** the roles that this filter returns are applied to the account. A callback after priority 20 bypasses the role map.
+- **Related:** [Map identity provider groups to roles](role-mapping.md).
+
+#### wpsimplesaml_add_users_to_site
+
+```php
+apply_filters( 'wpsimplesaml_add_users_to_site', bool $add, WP_User $user ): bool
+```
+
+- **Treatment:** overridden. This filter decides whether a user who signs in on a network site they do not belong to is added to it with the default role. VIP SSO's callback, at priority 20, returns `VIP_SAML_ADD_USERS_TO_SITE` when it is set, then the **Multisite access** setting when it is saved, and otherwise your value. A callback at a higher priority number than 20 decides the final value.
+- **Prefer:** the **Multisite access** setting, or `VIP_SAML_ADD_USERS_TO_SITE`.
+- **Related:** [VIP SSO on multisite](multisite.md#add-users-to-network-sites).
+
+#### wpsimplesaml_match_user
+
+```php
+apply_filters( 'wpsimplesaml_match_user', null|false|WP_User $user, string $email, array $attributes, string $name_id ): null|false|WP_User
+```
+
+- **Treatment:** honored, between VIP SSO's own checks. WP Simple SAML applies the filter after the response is verified and before it looks an account up by email or creates one. A callback that returns a user matches the sign-in to that account. VIP SSO's callbacks run around yours:
+
+  | Priority | Check |
+  |---|---|
+  | 1 | Notes that the sign-in went through SAML, for the platform's two-factor enforcement. |
+  | 2 | The assertion must name this site as its audience and carry a bearer recipient equal to the ACS URL. |
+  | 5 | A response already used is refused (replay protection). |
+  | 6 | A sign-in to a VIP Support account is refused. |
+  | 7 | The email address must be the matched account's address. |
+  | 8 | Account binding for the account upstream's own lookup finds. |
+  | 10 | Your callback, at the default priority. |
+  | 19 | Account binding again, for an account that a callback at priority 10 swapped in. |
+  | 20 | Role mapping is applied again for an existing account. |
+
+- **Security notes:** the audience and recipient check and replay protection judge the response, not the account, so a matcher cannot skip them. Account binding runs again at priority 19, so it also covers an account that your callback returns. The VIP Support refusal (6) and the email check (7) run before your callback and test the account that an earlier callback returned, or the one WP Simple SAML finds by email, so they do not test an account that your callback at priority 10 returns. A matcher must therefore never return an account the asserted identity does not own. A matcher above priority 20 is outside the binding guarantee, so do not add one. Each refusal is an [audit log](audit-log.md) line.
+- **Related:** [Configure the identity provider](configure-identity-provider.md#bind-accounts-to-the-identity-provider), [Troubleshoot SSO sign-in](troubleshoot-sign-in.md).
+
+#### wpsimplesaml_user_data
+
+```php
+apply_filters( 'wpsimplesaml_user_data', array $user_data, array $attributes ): array
+```
+
+- **Treatment:** honored. It filters the data WP Simple SAML passes to `wp_insert_user()` for a new account. VIP SSO's callback, at the last priority, changes nothing: it marks the start of account creation, so that the first error WordPress raises is recorded as `upstream_code` on a refused account creation.
+- **Security notes:** the data creates an account that can sign in. A callback that changes `user_email` or `user_login` changes which account is created and what later sign-ins match, so keep both as the identity provider sent them.
+- **Related:** [VIP SSO audit log and Tracks events](audit-log.md).
+
+#### wpsimplesaml_user_created
+
+```php
+do_action( 'wpsimplesaml_user_created', WP_User $user, array $attributes )
+```
+
+- **Treatment:** honored. The action fires after SSO creates an account. WP Simple SAML's own callback that maps roles is removed, and VIP SSO's callbacks run at these priorities:
+
+  | Priority | Callback |
+  |---|---|
+  | 1 | Closes the account-creation error window. |
+  | 10 | Applies role mapping. Records the account creation in the audit log. |
+  | 11 | Binds the new account to the identity provider identity that created it. Whether the account is administrator-level is decided here, from the roles the mapping applied. |
+  | 20 | Records the Tracks usage event. |
+
+- **Prefer:** the **Role mapping** table for roles. Use this action for your own post-creation work.
+- **Security notes:** a role you grant after priority 11 is not part of the administrator-level decision for the new account. Grant roles through role mapping instead.
+- **Related:** [Map identity provider groups to roles](role-mapping.md), [VIP SSO audit log and Tracks events](audit-log.md).
+
+### Endpoints and multisite forwarding
+
+#### wpsimplesaml_allowed_hosts
+
+```php
+apply_filters( 'wpsimplesaml_allowed_hosts', string[] $allowed_hosts, string $host, string $url ): string[]
+```
+
+- **Treatment:** extended. On a multisite network, WP Simple SAML forwards a sign-in response to the host named in the redirect, if the host is allowed. VIP SSO's callback, at priority 20, adds the hosts of `VIP_SAML_ALLOWED_HOSTS` to the list. Two refusals apply before and around the filter:
+  - With `VIP_SAML_NETWORK_MODE` set to `false` (per-site mode), VIP SSO refuses every forward of a sign-in response to another site or host, whatever this filter returns.
+  - Outside local development, a host that ends in `.local` is no longer allowed implicitly. It must be listed by this filter, `VIP_SAML_ALLOWED_HOSTS`, or the settings screen.
+  Both refusals answer with the uniform 400 sign-in refusal and a `sign_in_response_refused` audit line.
+- **Prefer:** `VIP_SAML_ALLOWED_HOSTS`.
+- **Security notes:** a host on this list can receive a valid sign-in response that has not been used yet. Allow only hosts that belong to the same SSO deployment.
+- **Related:** [VIP SSO on multisite](multisite.md).
+
+#### wpsimplesaml_action_{action}
+
+```php
+do_action( 'wpsimplesaml_action_' . $action )
+```
+
+- **Treatment:** honored. WP Simple SAML serves `/sso/<action>/` by firing the action of that name: `login`, `verify`, and `metadata` are its own, and VIP SSO adds the `sls` single logout handler. VIP SSO also hooks `login` and `verify` before and after WP Simple SAML's own handlers (priority 10), to screen and refuse bad requests and, for the kill switch, first of all. A callback you add at the default priority runs after the screening. You can add your own `<action>` the same way.
+- **Security notes:** with the kill switch on, every `/sso/` request is refused first, including an action you added. A callback at the default priority on `verify` runs after VIP SSO has screened the sign-in response.
+- **Related:** [Kill switch](kill-switch.md), [Troubleshoot VIP SSO](troubleshooting.md).
+
+#### wpsimplesaml_invalid_endpoint
+
+```php
+do_action( 'wpsimplesaml_invalid_endpoint', string $action )
+```
+
+- **Treatment:** honored. WP Simple SAML fires it when no callback handled the `/sso/<action>/` request, just before it redirects to the home page. VIP SSO adds no callback.
+
+#### wpsimplesaml_cross_sso_form_inputs
+
+```php
+do_action( 'wpsimplesaml_cross_sso_form_inputs' )
+```
+
+- **Treatment:** extended. It fires inside the auto-submitting form that forwards a sign-in response to another site on a network. VIP SSO's callback adds a visible status line and a **Continue** button, so a visitor whose browser does not run the script can still continue. VIP SSO also wraps the page in a full HTML document with a language and a title. A callback you add can add more form inputs.
+- **Related:** [VIP SSO on multisite](multisite.md).

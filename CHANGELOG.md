@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Docs
+
+- **Developer documentation to parity with WP Simple SAML.** New `docs/guides/hooks.md` lists the ten filters VIP SSO adds (`vip_simple_saml_settings`, `vip_simple_saml_config_source`, `vip_simple_saml_mapped_roles`, `vip_sso_allow_alt_auth_when_forced`, `vip_sso_allow_jetpack_user_token`, `vip_sso_refuse_jetpack_sso`, `vip_sso_allow_non_ascii_email`, `vip_sso_identity_is_privileged`, `vip_sso_network_roles_inline_seconds`, `vip_sso_login_button_classes`) with signature, default, when each runs, an example, and security notes, and how VIP SSO treats each of the twenty `wpsimplesaml_*` hooks WP Simple SAML applies or fires (honored, extended, or overridden, and by what priority), with the constant or `VIP_SSO_CONFIG` key to prefer. New `docs/guides/test-locally.md` covers the Keycloak end-to-end stack (`bash tests/e2e/run.sh --keep` or `--no-tests`, ports, realm users), a minimal path with the VIP Local Development Environment or `wp-env` and any SAML identity provider, and running `wp vip-sso preflight` against either. The repository `README.md` gains "Getting started" and "Configuration in code" sections, and `docs/guides/README.md` a "Guides for developers" list. No code changes.
+
 ## 0.9.1 - 2026-10-19
 
 **This release changes behavior. Read "Upgrading" before deploying.** While SSO is forced, a plugin that signs users in with a password through `wp_authenticate()` is refused, and Jetpack user-token requests are refused at dispatch too, so forcing added late by a theme now holds. An empty or misspelled `VIP_SAML_FORCE` no longer turns forcing off. A bearer `Recipient` must equal the ACS URL exactly. An account's binding records the identity provider's signing certificate, so certificates must be rotated through `VIP_SAML_IDP_CERT_NEW`. The settings screen stores only supported values, never stores a field the environment locks, and disables **SSO Status** while `VIP_SAML_FORCE` decides. On a multisite in per-site mode, sign-in responses are never forwarded to another site, and only a network administrator can change the **SSO Base URL**.

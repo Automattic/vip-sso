@@ -67,3 +67,8 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 - [VIP SSO audit log and Tracks events](audit-log.md): The log lines and events the plugin records.
 - [SSO and two-factor authentication](two-factor.md): How VIP SSO works with the VIP Platform's two-factor authentication enforcement.
 - [Troubleshoot VIP SSO](troubleshooting.md): Recovery from a lockout and fixes for common configuration errors.
+
+## Guides for developers
+
+- [VIP SSO hooks reference](hooks.md): Every filter VIP SSO adds, with its signature, default, and security notes, and how VIP SSO treats each WP Simple SAML hook.
+- [Test VIP SSO locally](test-locally.md): Run VIP SSO against the repository's Keycloak test stack or any local SAML identity provider, and run `wp vip-sso preflight` against it.
