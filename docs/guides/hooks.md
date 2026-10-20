@@ -461,10 +461,11 @@ apply_filters( 'wpsimplesaml_match_user', null|false|WP_User $user, string $emai
   | 7 | The email address must be the matched account's address. |
   | 8 | Account binding for the account upstream's own lookup finds. |
   | 10 | Your callback, at the default priority. |
-  | 19 | Account binding again, for an account that a callback at priority 10 swapped in. |
+  | 18 | The VIP Support refusal runs again for an account that your callback at priority 10 returned. An account the check at 6 already cleared is not tested twice. |
+| 19 | Account binding again, for an account that a callback at priority 10 swapped in. |
   | 20 | Role mapping is applied again for an existing account. |
 
-- **Security notes:** the audience and recipient check and replay protection judge the response, not the account, so a matcher cannot skip them. Account binding runs again at priority 19, so it also covers an account that your callback returns. The VIP Support refusal (6) and the email check (7) run before your callback and test the account that an earlier callback returned, or the one WP Simple SAML finds by email, so they do not test an account that your callback at priority 10 returns. A matcher must therefore never return an account the asserted identity does not own. A matcher above priority 20 is outside the binding guarantee, so do not add one. Each refusal is an [audit log](audit-log.md) line.
+- **Security notes:** the audience and recipient check and replay protection judge the response, not the account, so a matcher cannot skip them. The VIP Support refusal (6) and the email check (7) run before your callback. If your callback at priority 10 returns an account the early checks did not clear, the VIP Support refusal runs again for it at priority 18, with the same refusal and audit line as at 6, and account binding runs again at 19. A callback that returns the account the early checks already cleared adds no second audit line and no extra queries. The email check (7) is not run again: it guards the collation of WP Simple SAML's own email lookup, so a matcher that selects by another key, such as an employee ID or a NameID, may return an account whose email differs from the asserted one. The email check does not test an account that a callback returned, so a matcher must never return an account the asserted identity does not own. A matcher above priority 20 is outside these guarantees, so do not add one. Each refusal is an [audit log](audit-log.md) line.
 - **Related:** [Configure the identity provider](configure-identity-provider.md#bind-accounts-to-the-identity-provider), [Troubleshoot SSO sign-in](troubleshoot-sign-in.md).
 
 #### wpsimplesaml_user_data
