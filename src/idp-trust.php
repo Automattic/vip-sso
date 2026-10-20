@@ -317,6 +317,8 @@ function effective_sp_base( $stored ) {
  * @return mixed The value to store.
  */
 function gate_sp_base( $value, $old_value, $sanitize ) {
+	// The stored value as saved: the read filter (PA-vip-sso-081) shows a stored '' as the default, which would make a blank save over it look like a change.
+	$old_value = \WPVIP\SSO\Config\stored_sp_base( false );
 	$effective = effective_sp_base( $old_value );
 	$same      = normalize_url( $value ) === normalize_url( $effective );
 

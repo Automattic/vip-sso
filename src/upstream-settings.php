@@ -80,6 +80,10 @@ function bootstrap() {
 	foreach ( array_keys( settings() ) as $option ) {
 		add_filter( 'sanitize_option_' . $option, __NAMESPACE__ . '\\sanitize', PRIORITY, 2 );
 	}
+
+	// A stored empty SSO Base URL reads as the default (PA-vip-sso-081).
+	add_filter( 'option_sso_sp_base', 'WPVIP\\SSO\\Config\\default_blank_sp_base', PRIORITY );
+	add_filter( 'site_option_sso_sp_base', 'WPVIP\\SSO\\Config\\default_blank_sp_base', PRIORITY );
 }
 
 /**

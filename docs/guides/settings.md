@@ -58,7 +58,7 @@ The `VIP_SAML_FORCE` constant overrides this field in both directions. While it 
 
 The base address of the service provider (SP). The site's SP entity ID is this address, and its assertion consumer service (ACS) URL is this address followed by `sso/verify`. The default is the site's home URL, or the main site's home URL on a multisite network in network mode.
 
-Saving it blank means the default (the main site's home URL in network mode): no empty value is stored, and a saved address is removed. Leave this field empty unless the identity provider must address the site by a different domain. A change here must also be made in the identity provider's SAML application, or every sign-in fails. The `VIP_SAML_SP_ENTITY_ID` constant overrides the entity ID only.
+A value stored as empty (a leftover of 0.8.0) is read as the default too, so sign-in keeps working until someone clears it; `wp vip-sso preflight` warns about it in `sp_endpoints`. Saving it blank means the default (the main site's home URL in network mode): no empty value is stored, and a saved address is removed. Leave this field empty unless the identity provider must address the site by a different domain. A change here must also be made in the identity provider's SAML application, or every sign-in fails. The `VIP_SAML_SP_ENTITY_ID` constant overrides the entity ID only.
 
 On a multisite in per-site mode, only a user with `manage_network_options` can change this field, like the other identity provider settings. For anyone else it is read-only and shows the address the site uses now (the home URL when nothing was saved). Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode).
 
