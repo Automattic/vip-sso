@@ -136,6 +136,42 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 			}
 		}
 
+		// When no matched group contributes a recognized value, the map is
+		// mistaken, and a mistake must revoke nothing (PA-vip-sso-092, verify
+		// r2 R2-02, R2-03). A non-empty associative value with neither
+		// `network` nor `sites` (a typo such as {"foo":["editor"]}) is returned
+		// untouched, first in role-map order, so the result does not depend on
+		// the IdP's group order; otherwise all-empty groups return [], as 0.9.1
+		// did. Neither reaches the filter, the default role or the multisite
+		// apply step as a list. Any recognized group wins and the rest are ignored.
+		$unknown = null;
+		$empty   = false;
+		$known   = false;
+
+		foreach ( $map as $key => $mapped ) {
+			if ( ! isset( $matched[ $key ] ) ) {
+				continue;
+			}
+
+			if ( ! is_array( $mapped ) || is_numeric( key( $mapped ) ) || array_key_exists( 'network', $mapped ) || array_key_exists( 'sites', $mapped ) ) {
+				$known = true;
+			} elseif ( empty( $mapped ) ) {
+				$empty = true;
+			} elseif ( null === $unknown ) {
+				$unknown = $mapped;
+			}
+		}
+
+		if ( ! $known ) {
+			if ( null !== $unknown ) {
+				return $unknown;
+			}
+
+			if ( $empty ) {
+				return [];
+			}
+		}
+
 		$roles = combine_group_roles( $map, $matched );
 	}
 
@@ -194,7 +230,6 @@ function combine_group_roles( array $map, array $matched ) {
 	$flat    = [];
 	$network = null;
 	$sites   = null;
-	$other   = null;
 
 	foreach ( $map as $key => $mapped ) {
 		if ( ! isset( $matched[ $key ] ) ) {
@@ -223,18 +258,12 @@ function combine_group_roles( array $map, array $matched ) {
 			}
 		}
 
-		if ( ! array_key_exists( 'network', $mapped ) && ! array_key_exists( 'sites', $mapped ) && null === $other ) {
-			$other = $mapped; // A shape we do not recognize; handed on as before.
-		}
+		// A shape we do not recognize (neither `network` nor `sites`) adds nothing here.
 	}
 
 	$flat = array_filter( $flat );
 
 	if ( null === $network && null === $sites ) {
-		if ( empty( $flat ) && null !== $other ) {
-			return $other;
-		}
-
 		return array_values( array_unique( $flat ) );
 	}
 

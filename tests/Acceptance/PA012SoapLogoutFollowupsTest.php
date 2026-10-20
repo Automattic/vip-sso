@@ -455,6 +455,8 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 
 	public function test_eo11_a_request_processed_on_a_subsite_is_recorded_on_the_main_site_and_refused_network_wide(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
+		// Network mode: the victim is unbound, and per-site mode (PA-vip-sso-088) leaves an unbound account's non-site sessions alone (verify r2 R2-01).
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
 		$request = self::genuine( time() + 300 );
 		$key     = self::PREFIX . md5( self::id_of( $request ) );
 
