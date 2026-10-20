@@ -20,8 +20,8 @@
  *    comparison rule, a pure function with no WordPress dependency.
  *
  *    A site callback at priority 10 can return a different account, so
- *    recheck_swapped_account() (18) re-runs the VIP Support guard and this
- *    check for an account the early checks did not clear.
+ *    recheck_swapped_account() (18) re-runs the VIP Support guard (not this
+ *    email check) for an account the early checks did not clear.
  *
  * 2. NameID binding (priorities 8 and 19, enforce_binding()). The email does
  *    not identify the principal; the NameID does. An account is bound to the
@@ -231,8 +231,7 @@ function email_differs( \WP_User $account, $email ) {
 }
 
 /**
- * The IDs of accounts the VIP Support guard (6) and the email check (7) have
- * already cleared this request. Static, so one request.
+ * The IDs of accounts the VIP Support guard (6) has already cleared this request. Static, so one request.
  *
  * @param int  $mark  An account ID to record as cleared.
  * @param bool $reset Forget every account (tests; a long-running WP-CLI command).
@@ -256,15 +255,16 @@ function approved_accounts( $mark = 0, $reset = false ) {
  * `wpsimplesaml_match_user` callback at priority 18: after a site callback at
  * the default priority (10), before the second binding pass (19).
  *
- * The VIP Support guard (6) and the email check (7) test the account upstream
- * would find or an earlier callback returned. A callback at 10 can return a
- * different account, so this re-runs both for it. An account the early checks
+ * The VIP Support guard (6) tests the account upstream would find or an
+ * earlier callback returned. A callback at 10 can return a different account,
+ * so this re-runs that guard for it, with the same refusal and audit line
+ * (Support\refuse_saml_into_support_account()). An account the early checks
  * already cleared is passed through at once: no second audit line, no extra
- * queries. A refusal is the same as at 6 (Support\refuse_saml_into_support_account())
- * or 7 (`identity_refused`, `email_mismatch`).
+ * queries.
  *
- * The email rule applies to the swapped account only when the assertion
- * carries an address, as at 7.
+ * The email check (7) is not re-run. It guards the collation of upstream's
+ * own email lookup; a site matcher that selects by another key (an employee
+ * ID, a NameID) may return an account whose email differs.
  *
  * @param \WP_User|null|false $user       User resolved by an earlier callback.
  * @param string              $email      Email from the assertion.
@@ -278,10 +278,6 @@ function recheck_swapped_account( $user, $email = '', $attributes = [], $name_id
 	}
 
 	\WPVIP\SSO\Support\refuse_saml_into_support_account( $user, $email, $attributes, $name_id );
-
-	if ( is_string( $email ) && '' !== $email && email_differs( $user, $email ) ) {
-		refuse( 'email_mismatch', (int) $user->ID );
-	}
 
 	approved_accounts( (int) $user->ID );
 

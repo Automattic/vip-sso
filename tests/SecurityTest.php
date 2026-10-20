@@ -1846,22 +1846,26 @@ class SecurityTest extends TestCase {
 	 * Deliver a redirect-binding logout message to action_sls_redirect() with a
 	 * real Auth, signed by $key unless it is null.
 	 *
-	 * @return array{status: ?int, redirect: ?string, log: string}
+	 * @return array{status: ?int, redirect: ?string, log: string, query: string}
 	 */
-	private function deliver_front_channel( string $idp_cert, string $type, string $xml, ?string $key ): array {
-		$value = base64_encode( gzdeflate( $xml ) );
-		$query = $type . '=' . rawurlencode( $value ) . '&SigAlg=' . rawurlencode( self::SLO_SIG_ALG );
+	private function deliver_front_channel( string $idp_cert, string $type, string $xml, ?string $key, bool $lowercase_encoding = false ): array {
+		$encode = static fn( string $raw ): string => $lowercase_encoding
+			? preg_replace_callback( '/%[0-9A-F]{2}/', static fn( $m ) => strtolower( $m[0] ), rawurlencode( $raw ) )
+			: rawurlencode( $raw );
+		$value  = base64_encode( gzdeflate( $xml ) );
+		$query  = $type . '=' . $encode( $value ) . '&SigAlg=' . $encode( self::SLO_SIG_ALG );
 		$_GET  = [ $type => $value ];
 
 		if ( null !== $key ) {
 			openssl_sign( $query, $signature, $key, OPENSSL_ALGO_SHA256 );
 			$_GET  += [ 'SigAlg' => self::SLO_SIG_ALG, 'Signature' => base64_encode( $signature ) ];
-			$query .= '&Signature=' . rawurlencode( base64_encode( $signature ) );
+			$query .= '&Signature=' . $encode( base64_encode( $signature ) );
 		}
 
+		$outcome_query = $query;
 		$server  = $_SERVER;
 		$_SERVER = array_merge( $_SERVER, [ 'HTTP_HOST' => 'sp.example.com', 'HTTPS' => 'on', 'SERVER_PORT' => 443, 'REQUEST_URI' => '/sso/sls?' . $query, 'QUERY_STRING' => $query ] );
-		$outcome = [ 'status' => null, 'redirect' => null ];
+		$outcome = [ 'status' => null, 'redirect' => null, 'query' => $outcome_query ];
 		$auth    = $this->front_channel_auth( $idp_cert );
 
 		try {
@@ -1922,6 +1926,55 @@ class SecurityTest extends TestCase {
 			[ [ 'event' => 'slo_request_rejected', 'reason' => 'replayed', 'request' => substr( md5( '_front-once' ), 0, 12 ) ] ],
 			self::front_channel_events( $second['log'] )
 		);
+	}
+
+	/**
+	 * PA-vip-sso-085: AD FS percent-encodes in lowercase (%2b, %2f, %3d). The
+	 * IdP signs the query string it sends, so the signed bytes are lowercase
+	 * too; the plugin must verify the string as received, not a rebuilt one.
+	 * A message signed with the repo's own test IdP key, encoded both ways,
+	 * is accepted by the handler; the uppercase form is unchanged.
+	 */
+	public function test_a_redirect_logout_request_signed_over_lowercase_percent_encoding_is_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		foreach ( [ 'uppercase' => false, 'lowercase' => true ] as $label => $lowercase ) {
+			$id = '_front-case-' . $label;
+			$this->seed_jane();
+
+			$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( $id, 0, 300 ), $idp_key, $lowercase );
+
+			if ( $lowercase ) {
+				$this->assertSame( 1, preg_match( '/%[0-9a-f]{2}/', $result['query'] ), 'the fixture carries percent escapes' );
+				$this->assertSame( 0, preg_match( '/%[0-9A-F]*[A-F][0-9A-F]?/', $result['query'] ) , 'and none of them is uppercase' );
+				$this->assertSame( 1, preg_match( '/%[23][bdf]/', $result['query'] ), 'including the base64 characters + / =' );
+			}
+
+			$this->assertNull( $result['status'], "$label: " . $result['log'] );
+			$this->assertStringStartsWith( 'https://idp.example.com/slo?SAMLResponse=', (string) $result['redirect'], $label );
+			$this->assertSame( [], $GLOBALS['__wp_sessions'][5], "$label: every session ended" );
+		}
+	}
+
+	/** PA-vip-sso-085: the same for the LogoutResponse that closes a logout this site started. */
+	public function test_a_redirect_logout_response_signed_over_lowercase_percent_encoding_is_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$session                = [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress', 'vip_saml_session_index' => 'idx-1' ];
+
+		foreach ( [ 'uppercase' => false, 'lowercase' => true ] as $label => $lowercase ) {
+			$sender                     = $this->front_channel_auth( $idp_cert );
+			$GLOBALS['__saml_instance'] = $sender;
+			$this->assertNotNull( idp_logout_url( $session ), $label );
+			$sent = (string) $sender->getLastRequestID();
+			$this->signed_in_browser();
+
+			$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-case-' . $label, $sent ), $idp_key, $lowercase );
+
+			$this->assertNull( $result['status'], "$label: " . $result['log'] );
+			$this->assertSame( home_url( '/' ), $result['redirect'], $label );
+		}
+
+		unset( $GLOBALS['__wp_current_session_destroyed'], $GLOBALS['__wp_cookie_cleared'] );
 	}
 
 	/** Expected Output 2: no NotOnOrAfter is remembered for a day, and bounded by IssueInstant like SOAP. */

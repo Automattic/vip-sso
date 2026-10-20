@@ -15,6 +15,9 @@
 
 use PHPUnit\Framework\TestCase;
 
+// The static guard below reflects on SecretHygieneTest; load it so this file runs alone.
+require_once __DIR__ . '/SecretHygieneTest.php';
+
 use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\Identity\approve_next_sign_in;
@@ -894,11 +897,11 @@ class IdentityBindingTest extends TestCase {
 		return $registered;
 	}
 
-	/** The account-selecting part of the chain: support guard, email check, binding (twice), roles. */
+	/** The account-selecting part of the chain: support guard, email check, support re-check, binding (twice), roles. */
 	private function install_chain(): void {
 		$registered = self::registered( 'wpsimplesaml_match_user' );
 
-		$GLOBALS['__wp_filters']['wpsimplesaml_match_user'] = array_intersect_key( $registered, array_flip( [ 6, 7, 8, 19, 20 ] ) );
+		$GLOBALS['__wp_filters']['wpsimplesaml_match_user'] = array_intersect_key( $registered, array_flip( [ 6, 7, 8, 18, 19, 20 ] ) );
 	}
 
 	/** Role re-application on, so a sign-in that gets past the check changes the account. */

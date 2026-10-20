@@ -1,11 +1,13 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { loginViaKeycloak, loginLocally, setUserGroups, wp, wpResult } = require( './helpers' );
+const { loginViaKeycloak, loginLocally, setUserGroups, wp, wpResult, auditEvents } = require( './helpers' );
 
 const BASE = 'http://localhost:8097';
 const CLI = 'cli-dashboard';
 const MOCK = 'http://localhost:8099';
 const SNAPSHOT = 'vip_simple_saml_dashboard_snapshot';
+const ROLES_INDEX = 'vip_simple_saml_dashboard_roles';
+const SERVICE = 'wordpress-dashboard';
 const TOKEN = 'e2e-dashboard-token';
 
 /** Replace the per-request env overrides (fixtures/client-mu-env-override.php); {} clears them. */
@@ -217,6 +219,43 @@ test.describe( 'VIP Dashboard config source', () => {
 
 		await loginViaKeycloak( page, BASE, 'dash-nobody-user' );
 		expect( roles( 'dash-nobody-user@example.test' ) ).toEqual( [ 'subscriber' ] );
+	} );
+
+	test( 'sync off: a stored role index is ignored at sign-in, and dashboard_roles_ignored is logged (PA-vip-sso-032)', async ( { page, request } ) => {
+		const login = 'dash-grouped-user';
+		const email = 'dash-grouped-user@example.test';
+
+		// Sync once with it on, so the role index is stored and says org:admin.
+		wp( CLI, 'vip-sso sync' );
+		const index = JSON.parse( wp( CLI, `option get ${ ROLES_INDEX } --format=json` ) );
+		expect( index[ email ], 'the stored index lists the org admin' ).toContain( 'org:admin' );
+
+		// No IdP group match, and a fresh account: the role comes from the map or the default only.
+		await setUserGroups( request, login, [] );
+		try { wp( CLI, `user delete ${ email } --yes` ); } catch ( e ) { /* first run */ }
+
+		const before = auditEvents( SERVICE ).length;
+		// Turn the sync off the way a customer does (per request, through the env-override fixture).
+		setEnvOverrides( { VIP_SAML_DASHBOARD_SYNC: 'false' } );
+		try {
+			expect( wp( CLI, 'vip-sso status' ), 'sync is off' ).toMatch( /dashboard_sync\s+off/ );
+			expect( wp( CLI, `option get ${ ROLES_INDEX } --format=json` ), 'the stale index is still stored' ).toContain( email );
+
+			await loginViaKeycloak( page, BASE, login );
+			await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+			expect( roles( email ), 'the stale org:admin index grants nothing' ).toEqual( [ 'subscriber' ] );
+
+			await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+			const ignored = auditEvents( SERVICE ).slice( before ).filter( ( e ) => e.event === 'dashboard_roles_ignored' );
+			expect( ignored.length ).toBeGreaterThanOrEqual( 1 );
+			expect( ignored[ 0 ].reason ).toBe( 'sync_off' );
+			expect( ignored[ 0 ].user_id ).toBe( parseInt( wp( CLI, `user get ${ email } --field=ID` ).trim(), 10 ) );
+			expect( JSON.stringify( ignored ), 'the line carries no email' ).not.toContain( email );
+		} finally {
+			setEnvOverrides( {} );
+			await page.context().clearCookies();
+			try { wp( CLI, `user delete ${ email } --yes` ); } catch ( e ) { /* already gone */ }
+		}
 	} );
 
 	test( 'an API outage fails the sync (http_500), keeps the snapshot, and logins keep working', async ( { page, request } ) => {

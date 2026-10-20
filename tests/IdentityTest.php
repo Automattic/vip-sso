@@ -169,48 +169,19 @@ class IdentityTest extends TestCase {
 		$this->assertSame( 1, substr_count( $log, 'saml_into_support_refused' ), 'one audit line' );
 	}
 
-	public function test_a_site_matcher_returning_an_account_with_another_email_is_refused_as_at_priority_7(): void {
+	public function test_a_site_matcher_returning_an_account_with_another_email_is_accepted(): void {
+		// A matcher that selects by employee ID or NameID: the email check (7) is not re-run.
 		$this->admin();
 		$other = new WP_User( 4, 'jane.doe@corp.example' );
 		$this->chain_with_site_matcher( $other );
-		$error = null;
+		$result = null;
 
-		$log = self::audit_log_of( function () use ( &$error ) {
-			try {
-				apply_filters( 'wpsimplesaml_match_user', null, self::ADMIN, [], 'name-id' );
-			} catch ( RuntimeException $e ) {
-				$error = $e;
-			}
+		$log = self::audit_log_of( function () use ( &$result ) {
+			$result = apply_filters( 'wpsimplesaml_match_user', null, self::ADMIN, [], 'name-id' );
 		} );
 
-		$this->assertInstanceOf( RuntimeException::class, $error );
-		$this->assertSame( 400, $error->getCode() );
-		$this->assertStringContainsString( '"event":"identity_refused","reason":"email_mismatch","user_id":4', $log );
-		$this->assertStringNotContainsString( 'corp.example', $log, 'no address is logged' );
-	}
-
-	public function test_a_site_matcher_returning_an_account_with_the_same_email_in_another_case_proceeds(): void {
-		$this->admin();
-		$other = new WP_User( 4, 'Jane.Doe@Corp.Example' );
-		$this->chain_with_site_matcher( $other );
-
-		$result = apply_filters( 'wpsimplesaml_match_user', null, 'jane.doe@corp.example', [], 'name-id' );
-
 		$this->assertSame( $other, $result );
-	}
-
-	public function test_a_non_ascii_email_on_a_swapped_account_follows_the_opt_in(): void {
-		$accent = new WP_User( 5, self::ADMIN_ACCENT );
-
-		try {
-			recheck_swapped_account( $accent, self::ADMIN_ACCENT, [], '' );
-			$this->fail( 'non-ASCII is refused without the opt-in' );
-		} catch ( RuntimeException $e ) {
-			$this->assertSame( 400, $e->getCode() );
-		}
-
-		$this->allow_non_ascii();
-		$this->assertSame( $accent, recheck_swapped_account( $accent, self::ADMIN_ACCENT, [], '' ) );
+		$this->assertSame( '', $log, 'no audit line' );
 	}
 
 	public function test_a_matcher_returning_the_account_the_early_checks_cleared_costs_nothing_more(): void {
@@ -219,9 +190,8 @@ class IdentityTest extends TestCase {
 		// The early checks clear the account upstream finds.
 		$this->assertNull( refuse_email_lookalike( null, self::ADMIN, [], 'name-id' ) );
 
-		// If the re-check evaluated it again, these changes would refuse it.
+		// If the re-check evaluated it again, this would refuse it.
 		$GLOBALS['__wp_user_meta'][3]['_vip_support_user'] = time();
-		$admin->user_email                                  = 'changed@corp.example';
 		$result                                             = null;
 
 		$log = self::audit_log_of( function () use ( &$result, $admin ) {
