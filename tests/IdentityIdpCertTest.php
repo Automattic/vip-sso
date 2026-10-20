@@ -646,6 +646,74 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], $certs['configured'], 'the third cert is a metadata extra' );
 	}
 
+	public function test_a_first_bind_signed_by_a_metadata_cert_records_it_with_the_primary_and_no_other_extra(): void {
+		$this->user( 7, self::USER );
+		// Pasted metadata lists [A, B, C]; no operator rotation cert; C signs the first bind.
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'c', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+		[ $code ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'c' ) ], bound_certs( 7 ), 'primary and the signer; the unused metadata extra B is not recorded' );
+	}
+
+	public function test_a_first_bind_records_the_primary_and_the_operator_rotation_cert_with_a_metadata_signer_last(): void {
+		$this->user( 7, self::USER );
+		// VIP_SAML_IDP_CERT_NEW is B; C is a metadata extra and signs.
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'c', self::USER ) );
+
+		[ $code ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ), self::fp( 'c' ) ], bound_certs( 7 ) );
+		$this->assertSame( self::fp( 'c' ), bound_cert( 7 ), 'the signer is the newest' );
+	}
+
+	public function test_a_first_bind_never_records_an_unused_metadata_extra_when_the_primary_signs(): void {
+		$this->user( 7, self::USER );
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'a', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+		[ $code ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'a' ) ], bound_certs( 7 ) );
+	}
+
+	public function test_an_entity_id_change_on_a_single_site_records_the_primary_and_the_signer_only(): void {
+		$this->bound_user( 7, 'a', self::USER, self::IDP );
+		// The new IdP's pasted metadata lists [A, B, C] and no operator cert; C signs.
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'c', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP_MOVED, false );
+
+		[ $code ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( self::IDP_MOVED, bound_idp( 7 ) );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'c' ) ], bound_certs( 7 ), 'no other metadata extra joins the replacement set' );
+	}
+
+	public function test_an_entity_id_change_in_network_mode_follows_the_same_rule(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true', 10 );
+		$this->bound_user( 7, 'a', self::USER, self::IDP );
+		$this->assertFalse( \WPVIP\SSO\Identity\idp_scoped(), 'network mode: one IdP for every site' );
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'c', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP_MOVED, false );
+
+		[ $code ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'c' ) ], bound_certs( 7 ) );
+	}
+
+	public function test_an_entity_id_change_keeps_the_operator_rotation_cert_and_no_metadata_extra(): void {
+		$this->bound_user( 7, 'a', self::USER, self::IDP );
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'b', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP_MOVED );
+
+		[ $code ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], bound_certs( 7 ), 'primary and operator cert; the metadata extra C is not recorded' );
+	}
+
 	public function test_the_set_is_capped_at_four_and_the_oldest_is_dropped(): void {
 		$this->bound_user( 7, 'a' );
 		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ) );
