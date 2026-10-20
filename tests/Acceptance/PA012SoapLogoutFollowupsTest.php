@@ -480,9 +480,9 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 
 	public function test_rev2_secret_hygiene_regex_is_widened(): void {
 		$this->assertStringContainsString(
-			"'/\\b(error_log|log_event|log_once|soap_logout_refused)\\s*\\(/'",
+			"'/\\b(error_log|log_event|log_once|soap_logout_refused|refuse_sign_in)\\s*\\(/'",
 			(string) file_get_contents( dirname( __DIR__ ) . '/SecretHygieneTest.php' ),
-			'tests/SecretHygieneTest.php scans log_once and soap_logout_refused call sites too'
+			'tests/SecretHygieneTest.php scans log_once, soap_logout_refused and refuse_sign_in call sites too'
 		);
 	}
 
@@ -492,7 +492,7 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 
 		foreach ( glob( dirname( __DIR__, 2 ) . '/src/*.php' ) as $file ) {
 			foreach ( file( $file ) as $n => $line ) {
-				if ( ! preg_match( '/\b(error_log|log_event|log_once|soap_logout_refused)\s*\(/', $line, $m ) ) {
+				if ( ! preg_match( '/\b(error_log|log_event|log_once|soap_logout_refused|refuse_sign_in)\s*\(/', $line, $m ) ) {
 					continue;
 				}
 				if ( isset( $scanned[ $m[1] ] ) ) {

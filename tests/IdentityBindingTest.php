@@ -15,6 +15,9 @@
 
 use PHPUnit\Framework\TestCase;
 
+// The static guard below reflects on SecretHygieneTest; load it so this file runs alone.
+require_once __DIR__ . '/SecretHygieneTest.php';
+
 use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\Identity\approve_next_sign_in;
