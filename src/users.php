@@ -153,7 +153,11 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 				continue;
 			}
 
-			if ( ! is_array( $mapped ) || is_numeric( key( $mapped ) ) || array_key_exists( 'network', $mapped ) || array_key_exists( 'sites', $mapped ) ) {
+			if ( is_bare_site_map( $mapped ) ) {
+				// Wrapped so apply_mapped_network_roles() sees an unrecognized
+				// shape instead of reading the bare site IDs as a `sites` map.
+				$unknown = $unknown ?? [ 'unrecognized' => $mapped ];
+			} elseif ( ! is_array( $mapped ) || is_numeric( key( $mapped ) ) || array_key_exists( 'network', $mapped ) || array_key_exists( 'sites', $mapped ) ) {
 				$known = true;
 			} elseif ( empty( $mapped ) ) {
 				$empty = true;
@@ -208,6 +212,20 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 }
 
 /**
+ * Whether a role map value is keyed by bare site IDs without `sites`, such as
+ * {"2":["editor"]} (PA-vip-sso-093, verify r3 R3-01). Same test as the
+ * numeric-key branch of apply_mapped_network_roles(), which would read it as a
+ * `sites` map. role-mapping.md documents only the `sites` key, so VIP SSO
+ * treats the bare form as an unrecognized shape: no change, nothing revoked.
+ *
+ * @param mixed $mapped One role map value.
+ * @return bool
+ */
+function is_bare_site_map( $mapped ) {
+	return is_array( $mapped ) && ! empty( $mapped ) && is_numeric( key( $mapped ) ) && is_array( current( $mapped ) );
+}
+
+/**
  * Combine the roles of every matched group, independent of the order the IdP
  * lists them (PA-vip-sso-087, red-team 0.9.2 PR-01).
  *
@@ -233,6 +251,11 @@ function combine_group_roles( array $map, array $matched ) {
 
 	foreach ( $map as $key => $mapped ) {
 		if ( ! isset( $matched[ $key ] ) ) {
+			continue;
+		}
+
+		if ( is_bare_site_map( $mapped ) ) {
+			// Contributes nothing: array_merge would renumber the site IDs.
 			continue;
 		}
 
