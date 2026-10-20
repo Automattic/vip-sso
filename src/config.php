@@ -962,6 +962,68 @@ function sp_home_url( $path = '/' ) {
 }
 
 /**
+ * Whether the SSO Base URL filter is switched off for a raw read.
+ *
+ * @param bool|null $set True or false to change it; null to read it.
+ * @return bool
+ */
+function sp_base_raw_mode( $set = null ) {
+	static $raw = false;
+
+	if ( null !== $set ) {
+		$raw = (bool) $set;
+	}
+
+	return $raw;
+}
+
+/**
+ * Read filter for upstream's SSO Base URL (`option_sso_sp_base` per site,
+ * `site_option_sso_sp_base` in network mode), PA-vip-sso-081.
+ *
+ * Version 0.8.0 could store '' in `sso_sp_base`. Upstream's get_sso_settings()
+ * passes its default (the home URL) as the get_option() default, which only
+ * applies when the option is absent, so a stored '' built the SP entity ID and
+ * ACS URL from nothing and broke the settings screen, /sso/metadata and
+ * /sso/login. A stored empty value (or white space only) now reads as the
+ * default. Nothing is written on read; a blank save or `wp option delete`
+ * clears the row. Any other value, and anything that is not a string, passes
+ * unchanged.
+ *
+ * @param mixed $value Stored value.
+ * @return mixed
+ */
+function default_blank_sp_base( $value ) {
+	if ( ! is_string( $value ) || '' !== trim( $value ) || sp_base_raw_mode() ) {
+		return $value;
+	}
+
+	return sp_home_url( '/' );
+}
+
+/**
+ * The stored SSO Base URL exactly as saved, past the read filter; $default
+ * when none is stored. Same store and same cached read as upstream's, so no
+ * query of its own.
+ *
+ * @param mixed $default Returned when the option is absent.
+ * @return mixed
+ */
+function stored_sp_base( $default = '' ) {
+	$was = sp_base_raw_mode();
+
+	sp_base_raw_mode( true );
+
+	try {
+		return is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
+			? get_site_option( 'sso_sp_base', $default )
+			: get_option( 'sso_sp_base', $default );
+	} finally {
+		sp_base_raw_mode( $was );
+	}
+}
+
+/**
  * Explicit IdP settings from env, or null when not (fully) configured.
  *
  * @return array|null

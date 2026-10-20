@@ -29,6 +29,7 @@ use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\late_config_supplied;
 use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\sp_home_url;
+use function WPVIP\SSO\Config\stored_sp_base;
 use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
 use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
 use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
@@ -1122,7 +1123,10 @@ function check_sp_endpoints( array $config ) {
 	$fails    = [];
 	$warns    = [];
 
-	$custom_base = custom_sso_base( $base );
+	// The stored value, read once past the blank-as-default filter (false when none): a stored '' is a warn below.
+	$stored_base = stored_sp_base( false );
+	$custom_base = custom_sso_base( $base, $stored_base );
+	$blank_base  = is_string( $stored_base ) && '' === trim( $stored_base );
 	$custom_host = '';
 
 	// URLs from settings can carry user:pass@ or a query token; never echo them.
@@ -1167,6 +1171,10 @@ function check_sp_endpoints( array $config ) {
 		} else {
 			$fails[] = sprintf( 'The ACS URL %s is not the one this plugin serves, %s.', $shown_acs, $expected );
 		}
+	}
+
+	if ( $blank_base ) {
+		$warns[] = 'The SSO Base URL is stored as an empty value. It is read as the default, this site\'s home URL (the main site\'s in network mode), so sign-in works. Saving the field blank, or wp option delete sso_sp_base (wp site option delete sso_sp_base in network mode), clears the stored row.';
 	}
 
 	if ( null === $entity ) {
@@ -1312,12 +1320,16 @@ function authority_has_escape( $value ) {
  * get_home_url( main site ), a switch_to_blog() on every call. An unset
  * option means the default, which is the SP root, so '' is equivalent.
  *
+ * The value comes from Config\stored_sp_base(), past the read filter that
+ * turns a stored '' into the default (PA-vip-sso-081), so a stored blank is
+ * '' here too.
+ *
  * @param string $sp_root The SP's own home URL, Config\sp_home_url( '/' ).
+ * @param mixed  $stored  The stored value, already read; false when none.
  * @return string
  */
-function custom_sso_base( $sp_root ) {
-	$base = is_network_mode() ? get_site_option( 'sso_sp_base', '' ) : get_option( 'sso_sp_base', '' );
-	$base = is_string( $base ) ? trim( $base ) : '';
+function custom_sso_base( $sp_root, $stored = false ) {
+	$base = is_string( $stored ) ? trim( $stored ) : '';
 
 	if ( '' === $base || untrailingslashit( $base ) === untrailingslashit( $sp_root ) ) {
 		return '';
