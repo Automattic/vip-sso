@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Tests
+
+- **e2e: a sign-in with the VIP Dashboard sync off ignores stale roles (PA-vip-sso-084).** `tests/e2e/specs/dashboard-config-source.spec.js` syncs once so the role index is stored, turns the sync off, signs in an indexed org admin through Keycloak, and asserts the Dashboard role is not applied (default role `subscriber`) and that `dashboard_roles_ignored` is logged without an email. Covers the PA-vip-sso-032 behavior on the real stack; the override and the account are restored in `finally`. No code changes.
+
 ### Docs
 
 - **Developer documentation to parity with WP Simple SAML.** New `docs/guides/hooks.md` lists the ten filters VIP SSO adds (`vip_simple_saml_settings`, `vip_simple_saml_config_source`, `vip_simple_saml_mapped_roles`, `vip_sso_allow_alt_auth_when_forced`, `vip_sso_allow_jetpack_user_token`, `vip_sso_refuse_jetpack_sso`, `vip_sso_allow_non_ascii_email`, `vip_sso_identity_is_privileged`, `vip_sso_network_roles_inline_seconds`, `vip_sso_login_button_classes`) with signature, default, when each runs, an example, and security notes, and how VIP SSO treats each of the twenty `wpsimplesaml_*` hooks WP Simple SAML applies or fires (honored, extended, or overridden, and by what priority), with the constant or `VIP_SSO_CONFIG` key to prefer. New `docs/guides/test-locally.md` covers the Keycloak end-to-end stack (`bash tests/e2e/run.sh --keep` or `--no-tests`, ports, realm users), a minimal path with the VIP Local Development Environment or `wp-env` and any SAML identity provider, and running `wp vip-sso preflight` against either. The repository `README.md` gains "Getting started" and "Configuration in code" sections, and `docs/guides/README.md` a "Guides for developers" list. No code changes.
