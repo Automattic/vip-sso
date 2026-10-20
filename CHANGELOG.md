@@ -10,6 +10,7 @@
 ### Fixed
 
 - **The certificate set recorded at a first bind and at an entity ID change is stated and tested as one rule (PA-vip-sso-079, verify 0.9.1 r3 H-02 and r4 I-9).** When an account has no fingerprint, or its identity provider's entity ID changed in network mode or on a single site, the set recorded is the primary certificate, the rotation certificate if one is configured (`VIP_SAML_IDP_CERT_NEW` or the Dashboard secondary certificate), and the certificate that signed that sign-in. A certificate from pasted metadata is recorded only because it signed; no other metadata certificate is. Existing bindings are unchanged, with no migration, and rotation and rollback behave as in 0.9.1. `docs/guides/certificates.md` states the rule. No product code changed: `certs_to_record()` already built exactly this set, because `verified_certs()` limits `configured` to the primary and operator certificates (PA-vip-sso-055). Tests: `tests/IdentityIdpCertTest.php`.
+- **Per-site SOAP logout delivery is tested end to end (PA-vip-sso-083, verify 0.9.1 r1 F-04).** Keycloak could not reach the sub-site because `sub.localhost` is loopback inside its container, so the two SOAP cases in `cross-idp-refusal.spec.js` were skipped. The `keycloak` compose service now pins `sub.localhost` to the Docker host (`extra_hosts` `host-gateway`) and realm b's client posts to `http://sub.localhost:8100/sso/sls`, the published port. Both cases run. Test harness only.
 
 ### Docs
 

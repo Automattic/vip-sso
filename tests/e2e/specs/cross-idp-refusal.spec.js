@@ -63,7 +63,6 @@ const ROTATION_EMAIL = 'xidp-rot-user@example.test';
 const PASSWORD = 'editor-pass';
 
 const UNIFORM = 'This sign-in could not be matched to an account.';
-const SOAP_SKIP = 'Follow-up: per-site SOAP delivery (test network). Keycloak cannot reach sub.localhost from its container.';
 const IDP_META = '_vip_saml_name_id_idp';
 
 test.describe.configure( { mode: 'serial' } );
@@ -348,11 +347,11 @@ test.describe( 'Per-site mode: a binding made through one realm refuses the othe
 		}
 	} );
 
-	// Realm b's client posts the SOAP LogoutRequest to http://sub.localhost/sso/sls.
-	// Inside the Keycloak container sub.localhost is loopback, so it never reaches
-	// site B. A test-network limit, not a product fault.
+	// Realm b's client posts the SOAP LogoutRequest to
+	// http://sub.localhost:8100/sso/sls. The keycloak service pins sub.localhost
+	// to the Docker host (extra_hosts host-gateway) in docker-compose.yml, where
+	// wordpress-persite publishes 8100, so the request reaches site B.
 	test( 'control: the SOAP logout from realm 2 ends the realm-2-only user\'s session on site B', async ( { browser, request } ) => {
-		test.skip( true, SOAP_SKIP );
 		const ctx = await browser.newContext();
 		try {
 			const page = await ctx.newPage();
@@ -405,7 +404,6 @@ test.describe( 'Per-site mode: a binding made through one realm refuses the othe
 	} );
 
 	test( 'realm 2 ending its session for that address (SOAP) reaches site B and ends none of the realm-1 sessions', async ( { request } ) => {
-		test.skip( true, SOAP_SKIP );
 		// The refused sign-in above left a realm-2 session for USER_2 at Keycloak
 		// (it authenticated the user before the site refused the account).
 		const before = auditEvents( WEB ).length;
