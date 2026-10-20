@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Tests
+
+- **End-to-end proof of the per-site session origin gate (PA-vip-sso-082).** A new `wordpress-sharedcookie` e2e instance (port 8101) is a subdirectory multisite in per-site mode, where the main site and a forced site at `/forced/` share the sign-in cookies (the subdomain per-site instance on 8100 shares none, so PA-vip-sso-077 had unit coverage only). `tests/e2e/specs/persite-session-origin.spec.js` signs in with a password on the non-forced site and shows the forced site's wp-admin refused with a redirect to its sign-in for the auth cookie alone, the logged-in cookie alone and both, while a SAML sign-in on the forced site is accepted. Tests only; no plugin code changed.
+
 ### Docs
 
 - **Developer documentation to parity with WP Simple SAML.** New `docs/guides/hooks.md` lists the ten filters VIP SSO adds (`vip_simple_saml_settings`, `vip_simple_saml_config_source`, `vip_simple_saml_mapped_roles`, `vip_sso_allow_alt_auth_when_forced`, `vip_sso_allow_jetpack_user_token`, `vip_sso_refuse_jetpack_sso`, `vip_sso_allow_non_ascii_email`, `vip_sso_identity_is_privileged`, `vip_sso_network_roles_inline_seconds`, `vip_sso_login_button_classes`) with signature, default, when each runs, an example, and security notes, and how VIP SSO treats each of the twenty `wpsimplesaml_*` hooks WP Simple SAML applies or fires (honored, extended, or overridden, and by what priority), with the constant or `VIP_SSO_CONFIG` key to prefer. New `docs/guides/test-locally.md` covers the Keycloak end-to-end stack (`bash tests/e2e/run.sh --keep` or `--no-tests`, ports, realm users), a minimal path with the VIP Local Development Environment or `wp-env` and any SAML identity provider, and running `wp vip-sso preflight` against either. The repository `README.md` gains "Getting started" and "Configuration in code" sections, and `docs/guides/README.md` a "Guides for developers" list. No code changes.

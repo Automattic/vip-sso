@@ -380,6 +380,44 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Shared-cookie per-site instance (PA-vip-sso-082): a SUBDIRECTORY
+  # multisite in per-site mode (VIP_SAML_NETWORK_MODE=false). The main site
+  # (localhost:8101/) is never forced; the site at localhost:8101/forced/
+  # is. WordPress does not set COOKIE_DOMAIN on a subdirectory network and
+  # both sites share the cookie path, so a sign-in on one site is a valid
+  # LOGGED_IN and auth cookie on the other: the red-team 0.9.1 P-01 setup that
+  # the subdomain per-site instance (wordpress-persite, COOKIE_DOMAIN empty)
+  # cannot reach. Used by persite-session-origin.spec.js.
+  wordpress-sharedcookie:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_sharedck_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SHAREDCOOKIE:-}
+    volumes:
+      - wordpress_data_sharedcookie:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+    ports:
+      - "8101:80"
+
+  cli-sharedcookie:
+    image: *cli-image
+    depends_on:
+      - wordpress-sharedcookie
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_sharedck_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SHAREDCOOKIE:-}
+    volumes:
+      - wordpress_data_sharedcookie:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
   # --- Per-site multisite instance: VIP_SAML_NETWORK_MODE=false, so each site
   # of the network trusts its own identity provider. No IdP constants; the
   # spec stores each site's metadata: the main site (localhost:8100) trusts
@@ -431,4 +469,5 @@ volumes:
   wordpress_data_signed:
   wordpress_data_dashboard:
   wordpress_data_config:
+  wordpress_data_sharedcookie:
   wordpress_data_persite:
