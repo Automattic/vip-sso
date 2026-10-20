@@ -90,7 +90,7 @@ apply_filters( 'vip_simple_saml_mapped_roles', array $roles, array $attributes, 
 ```
 
 - **Default:** the WordPress roles that the identity provider group map gave this user, which can be empty.
-- **When it runs:** while role mapping applies roles, at account creation and at every later sign-in, after the group map and before the default role. It runs only while role management is on, which it is when a role map exists or `VIP_SAML_MANAGE_ROLES` is `true`. The roles of all of the user's groups are combined first, in role-mapping order, so the filter does not depend on the order the identity provider lists the groups. When a group uses the multisite `network` and `sites` syntax, `$roles` is the combined value in that shape instead of a flat list. VIP Dashboard sync uses this filter to add the user's VIP organization and application roles.
+- **When it runs:** while role mapping applies roles, at account creation and at every later sign-in, after the group map and before the default role. It runs only while role management is on, which it is when a role map exists or `VIP_SAML_MANAGE_ROLES` is `true`. The roles of all of the user's groups are combined first, in role-mapping order, so the filter does not depend on the order the identity provider lists the groups. When a group uses the multisite `network` and `sites` syntax, `$roles` is the combined value in that shape instead of a flat list. When none of the user's matched groups has a mapping VIP SSO recognizes (each is an object with neither a `network` nor a `sites` key, or an empty list), that value is returned without the filter, as before. VIP Dashboard sync uses this filter to add the user's VIP organization and application roles.
 - **Parameters:**
   - `$roles` (array): Role slugs from the group map. May be empty. When any matched group uses the multisite syntax, an array with a `network` list and/or a `sites` map (site ID to role slugs).
   - `$attributes` (array): The SAML attributes of this sign-in.
@@ -105,6 +105,11 @@ client-mu-plugins/example-file.php
 declare( strict_types = 1 );
 
 function my_mapped_roles( array $roles, array $attributes ): array {
+	// The multisite network/sites shape: this callback does not handle it, so leave it unchanged.
+	if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
+		return $roles;
+	}
+
 	$departments = isset( $attributes['department'] ) ? (array) $attributes['department'] : array();
 
 	if ( in_array( 'Newsroom', $departments, true ) ) {

@@ -160,7 +160,7 @@ Example output, formatted here across several lines:
 
 ```json
 {
-  "plugin_version": "0.9.1",
+  "plugin_version": "0.9.2",
   "site": "https://example.com",
   "network_mode": false,
   "ready": true,
