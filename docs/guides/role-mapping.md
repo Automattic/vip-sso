@@ -27,7 +27,7 @@ Role management is on when any of these is true, checked in this order:
 
 While role management is on, VIP SSO sets roles on **every** SSO sign-in, for new and existing accounts. On each sign-in, VIP SSO resolves the user's roles in this order:
 
-1. **Group mapping**: Every role mapped to a group the user belongs to. `VIP_SAML_ROLE_MAP` replaces the **Role mapping** table when it is set.
+1. **Group mapping**: Every role mapped to a group the user belongs to, combined across all of the user's groups. The order in which the identity provider lists the groups never changes the result. `VIP_SAML_ROLE_MAP` replaces the **Role mapping** table when it is set.
 2. **VIP Dashboard roles**: Only while [VIP Dashboard sync](vip-dashboard-sync.md) is on, the user's VIP role, either only when no group matched (the default) or in place of the group mapping.
 3. **Default role**: When nothing above produced a role: `VIP_SAML_DEFAULT_ROLE`, then the **Default role** field, then the WordPress **New User Default Role** setting.
 
@@ -81,6 +81,15 @@ On a multisite network in network mode, a mapping value can also be an object wi
 - `{"Site-Two-Editors":{"sites":{"2":["editor"]}}}` sets the Editor role on the network site with ID `2` only.
 
 A plain role or list of roles, without a `network` or `sites` key, applies to every site in the network, the same as a `network` list. The default role does too.
+
+### When a user belongs to several groups
+
+VIP SSO combines every group the user belongs to, whatever order the identity provider lists them in. Groups are read in the order they appear in the role mapping, so a list of roles also keeps that order.
+
+- **Network-wide roles**: Plain roles and `network` lists from all matched groups are merged. If any matched group's `network` list includes `superadmin`, the user is a Super Admin.
+- **Per-site roles**: The `sites` mappings of all matched groups are merged by site ID. A user receives every role that any matched group gives them on that site; for example, `editor` from one group and `administrator` from another on site `2` give both roles on site `2`. To give a user only one role on a site, map that role in one group only.
+- **Network-wide roles and a `sites` mapping together**: When a user's groups give both, the `sites` mapping decides the roles on each site, and the network-wide roles are not applied, apart from `superadmin`. This is how one group that has both keys already behaved.
+- **VIP Dashboard roles**: The combined result is the group mapping that [VIP Dashboard sync](vip-dashboard-sync.md) uses. With the `authoritative` role source, a member who has a VIP role gets it in place of the combined group mapping, including a `network` or `sites` mapping.
 
 ### How network-wide roles reach every site
 

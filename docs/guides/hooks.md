@@ -89,9 +89,9 @@ apply_filters( 'vip_simple_saml_mapped_roles', array $roles, array $attributes, 
 ```
 
 - **Default:** the WordPress roles that the identity provider group map gave this user, which can be empty.
-- **When it runs:** while role mapping applies roles, at account creation and at every later sign-in, after the group map and before the default role. It runs only while role management is on, which it is when a role map exists or `VIP_SAML_MANAGE_ROLES` is `true`. A group mapped with the multisite `network` and `sites` syntax is returned as it is, without the filter. VIP Dashboard sync uses this filter to add the user's VIP organization and application roles.
+- **When it runs:** while role mapping applies roles, at account creation and at every later sign-in, after the group map and before the default role. It runs only while role management is on, which it is when a role map exists or `VIP_SAML_MANAGE_ROLES` is `true`. The roles of all of the user's groups are combined first, in role-mapping order, so the filter does not depend on the order the identity provider lists the groups. When a group uses the multisite `network` and `sites` syntax, `$roles` is the combined value in that shape instead of a flat list. VIP Dashboard sync uses this filter to add the user's VIP organization and application roles.
 - **Parameters:**
-  - `$roles` (array): Role slugs from the group map. May be empty.
+  - `$roles` (array): Role slugs from the group map. May be empty. When any matched group uses the multisite syntax, an array with a `network` list and/or a `sites` map (site ID to role slugs).
   - `$attributes` (array): The SAML attributes of this sign-in.
   - `$user_id` (int): The user's ID, or `0` when there is no account.
   - `$user` (WP_User|null): The user. Check it before use.
