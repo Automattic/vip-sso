@@ -45,6 +45,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		$GLOBALS['__wp_is_multisite'] = false;
 		$GLOBALS['__wp_user_meta']    = [];
 		$GLOBALS['__wp_cron']         = [];
+		$GLOBALS['__wp_blogs_of_user'] = [];
 	}
 
 	private function resolve( array $groups ) {
@@ -161,6 +162,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		$GLOBALS['__wp_sites']                      = [ 1, 2, 3 ];
 		$GLOBALS['__wp_is_multisite']               = true;
 		grant_super_admin( 5 );
+		$GLOBALS['__wp_blogs_of_user'][5] = [ 1 => true, 2 => true, 3 => true ];
 		foreach ( [ 1, 2, 3 ] as $site_id ) {
 			$user->for_site( $site_id );
 			$user->add_role( 'editor' );
@@ -177,6 +179,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		}
 
 		$this->assertSame( $expected_super, is_super_admin( 5 ) );
+		$this->assertSame( [ 1, 2, 3 ], array_keys( get_blogs_of_user( 5 ) ), 'no membership removed' );
 		$this->assertSame( [ 'editor' ], $user->roles_on( 1 ) );
 		$this->assertSame( [ 'editor' ], $user->roles_on( 2 ) );
 		$this->assertSame( [ 'editor' ], $user->roles_on( 3 ) );
@@ -244,6 +247,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		$GLOBALS['__wp_sites']                      = [ 1, 2, 3 ];
 		$GLOBALS['__wp_is_multisite']               = true;
 		grant_super_admin( 5 );
+		$GLOBALS['__wp_blogs_of_user'][5] = [ 1 => true, 2 => true, 3 => true ];
 		foreach ( [ 1, 2, 3 ] as $site_id ) {
 			$user->for_site( $site_id );
 			$user->add_role( 'editor' );
@@ -256,9 +260,83 @@ class RoleMapGroupOrderTest extends TestCase {
 
 		// An unknown shape changes nothing; all-empty is the 0.9.1 [] result (Super Admin revoked only).
 		$this->assertSame( [] !== $expected, is_super_admin( 5 ) );
+		$this->assertSame( [ 1, 2, 3 ], array_keys( get_blogs_of_user( 5 ) ), 'no membership removed' );
 		foreach ( [ 1, 2, 3 ] as $site_id ) {
 			$this->assertSame( [ 'editor' ], $user->roles_on( $site_id ) );
 		}
+	}
+
+	/** @return array<string,array{0:array}> */
+	public static function lone_nothing_values(): array {
+		return [
+			'unknown associative key' => [ [ 'foo' => [ 'editor' ] ] ],
+			'empty array'             => [ [] ],
+			'bare site IDs'           => [ [ '2' => [ 'editor' ] ] ],
+		];
+	}
+
+	public function test_a_value_keyed_by_bare_site_ids_is_an_unrecognized_shape(): void {
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Odd' => [ '2' => [ 'editor' ] ], 'Good' => 'author' ] ) );
+		putenv( 'VIP_SAML_DEFAULT_ROLE=subscriber' );
+
+		$result = $this->resolve( [ 'Odd' ] );
+
+		$this->assertArrayNotHasKey( 'sites', $result );
+		$this->assertArrayNotHasKey( 'network', $result );
+		$this->assertNotSame( [], $result, 'not the empty result that revokes Super Admin' );
+		$this->assertSame( [ 'author' ], $this->resolve( [ 'Odd', 'Good' ] ), 'a recognized group wins' );
+		$this->assertSame( [ 'author' ], $this->resolve( [ 'Good', 'Odd' ] ) );
+	}
+
+	public function test_bare_site_ids_never_pass_through_array_merge(): void {
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Odd' => [ '2' => [ 'editor' ] ], 'Sites' => [ 'sites' => [ '3' => [ 'author' ] ] ] ] ) );
+
+		$this->assertSame( [ 'sites' => [ 3 => [ 'author' ] ] ], $this->resolve( [ 'Odd', 'Sites' ] ) );
+		$this->assertSame( [ 'sites' => [ 3 => [ 'author' ] ] ], $this->resolve( [ 'Sites', 'Odd' ] ) );
+	}
+
+	public function test_a_value_keyed_by_bare_site_ids_revokes_and_removes_nothing_on_multisite(): void {
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Odd' => [ '2' => [ 'editor' ] ] ] ) );
+
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_sites']                      = [ 1, 2, 3 ];
+		$GLOBALS['__wp_is_multisite']               = true;
+		grant_super_admin( 5 );
+		$GLOBALS['__wp_blogs_of_user'][5] = [ 1 => true, 2 => true, 3 => true ];
+		foreach ( [ 1, 2, 3 ] as $site_id ) {
+			$user->for_site( $site_id );
+			$user->add_role( 'editor' );
+		}
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
+
+		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
+
+		$this->assertTrue( is_super_admin( 5 ) );
+		$this->assertSame( [ 1, 2, 3 ], array_keys( get_blogs_of_user( 5 ) ) );
+		foreach ( [ 1, 2, 3 ] as $site_id ) {
+			$this->assertSame( [ 'editor' ], $user->roles_on( $site_id ) );
+		}
+	}
+
+	/**
+	 * @dataProvider lone_nothing_values
+	 */
+	public function test_a_lone_value_that_maps_nothing_demotes_nobody_on_a_single_site( array $value ): void {
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Odd' => $value ] ) );
+		putenv( 'VIP_SAML_DEFAULT_ROLE=subscriber' );
+
+		$user = new WP_User( 5, 'staff@example.com' );
+		$user->add_role( 'administrator' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
+
+		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
+
+		$this->assertSame( [ 'administrator' ], $user->roles_on( $GLOBALS['__wp_current_blog'] ) );
 	}
 
 	public function test_a_recognized_group_beats_unknown_and_empty_ones_in_any_order(): void {
