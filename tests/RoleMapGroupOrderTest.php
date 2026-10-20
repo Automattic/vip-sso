@@ -132,6 +132,65 @@ class RoleMapGroupOrderTest extends TestCase {
 		$this->assertSame( [ 'network' => [] ], $this->resolve( [ 'Nobody' ] ) );
 	}
 
+	/** @return array<string,array{0:mixed}> */
+	public static function unrecognized_values(): array {
+		return [
+			'unknown associative key' => [ [ 'foo' => [ 'editor' ] ] ],
+			'empty array'             => [ [] ],
+		];
+	}
+
+	/**
+	 * @dataProvider unrecognized_values
+	 */
+	public function test_one_group_with_an_unrecognized_value_returns_it_untouched_as_before_087( $value ): void {
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Odd' => $value ] ) );
+		putenv( 'VIP_SAML_DEFAULT_ROLE=subscriber' );
+
+		$this->assertSame( $value, $this->resolve( [ 'Odd' ] ), 'same value as 0.9.1, not a list, not the default role' );
+	}
+
+	/**
+	 * @dataProvider unrecognized_values
+	 */
+	public function test_an_unrecognized_value_revokes_nothing_on_multisite( $value ): void {
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Odd' => $value ] ) );
+
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_sites']                      = [ 1, 2, 3 ];
+		$GLOBALS['__wp_is_multisite']               = true;
+		grant_super_admin( 5 );
+		foreach ( [ 1, 2, 3 ] as $site_id ) {
+			$user->for_site( $site_id );
+			$user->add_role( 'editor' );
+		}
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
+
+		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
+
+		$expected_super = true;
+		if ( [] === $value ) {
+			$expected_super = false; // 0.9.1: an empty array revokes Super Admin only.
+		}
+
+		$this->assertSame( $expected_super, is_super_admin( 5 ) );
+		$this->assertSame( [ 'editor' ], $user->roles_on( 1 ) );
+		$this->assertSame( [ 'editor' ], $user->roles_on( 2 ) );
+		$this->assertSame( [ 'editor' ], $user->roles_on( 3 ) );
+	}
+
+	public function test_an_unrecognized_value_in_one_of_several_groups_is_ignored(): void {
+		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Odd' => [ 'foo' => [ 'editor' ] ], 'Empty' => [], 'CMS-Authors' => 'author' ] ) );
+
+		$this->assertSame( [ 'author' ], $this->resolve( [ 'Odd', 'CMS-Authors' ] ) );
+		$this->assertSame( [ 'author' ], $this->resolve( [ 'CMS-Authors', 'Odd' ] ) );
+		$this->assertSame( [ 'author' ], $this->resolve( [ 'Empty', 'CMS-Authors' ] ) );
+		$this->assertSame( [ 'author' ], $this->resolve( [ 'CMS-Authors', 'Empty' ] ) );
+	}
+
 	public function test_empty_and_absent_group_attribute_are_unchanged(): void {
 		$this->assertSame( 'subscriber', map_roles( 'subscriber', [] ), 'attribute absent: default role' );
 		$this->assertSame( 'subscriber', $this->resolve( [] ), 'attribute empty: default role' );

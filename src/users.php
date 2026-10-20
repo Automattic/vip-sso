@@ -136,6 +136,19 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 			}
 		}
 
+		// One matched group whose value is an associative array with neither
+		// `network` nor `sites` (a typo such as {"foo":["editor"]}, or an empty
+		// array) is returned untouched, as before PA-vip-sso-087: it changes
+		// nothing and reaches neither the filter nor the multisite apply step
+		// as a list (PA-vip-sso-092, verify r2 R2-02, R2-03).
+		if ( 1 === count( $matched ) ) {
+			$only = $map[ (string) array_key_first( $matched ) ] ?? null;
+
+			if ( is_array( $only ) && ! is_numeric( key( $only ) ) && ! array_key_exists( 'network', $only ) && ! array_key_exists( 'sites', $only ) ) {
+				return $only;
+			}
+		}
+
 		$roles = combine_group_roles( $map, $matched );
 	}
 
@@ -194,7 +207,6 @@ function combine_group_roles( array $map, array $matched ) {
 	$flat    = [];
 	$network = null;
 	$sites   = null;
-	$other   = null;
 
 	foreach ( $map as $key => $mapped ) {
 		if ( ! isset( $matched[ $key ] ) ) {
@@ -223,18 +235,12 @@ function combine_group_roles( array $map, array $matched ) {
 			}
 		}
 
-		if ( ! array_key_exists( 'network', $mapped ) && ! array_key_exists( 'sites', $mapped ) && null === $other ) {
-			$other = $mapped; // A shape we do not recognize; handed on as before.
-		}
+		// A shape we do not recognize (neither `network` nor `sites`) adds nothing here.
 	}
 
 	$flat = array_filter( $flat );
 
 	if ( null === $network && null === $sites ) {
-		if ( empty( $flat ) && null !== $other ) {
-			return $other;
-		}
-
 		return array_values( array_unique( $flat ) );
 	}
 
