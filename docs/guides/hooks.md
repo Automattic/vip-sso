@@ -461,10 +461,11 @@ apply_filters( 'wpsimplesaml_match_user', null|false|WP_User $user, string $emai
   | 7 | The email address must be the matched account's address. |
   | 8 | Account binding for the account upstream's own lookup finds. |
   | 10 | Your callback, at the default priority. |
-  | 19 | Account binding again, for an account that a callback at priority 10 swapped in. |
+  | 18 | The VIP Support refusal and the email check run again for an account that your callback at priority 10 returned. An account the checks at 6 and 7 already cleared is not tested twice. |
+| 19 | Account binding again, for an account that a callback at priority 10 swapped in. |
   | 20 | Role mapping is applied again for an existing account. |
 
-- **Security notes:** the audience and recipient check and replay protection judge the response, not the account, so a matcher cannot skip them. Account binding runs again at priority 19, so it also covers an account that your callback returns. The VIP Support refusal (6) and the email check (7) run before your callback and test the account that an earlier callback returned, or the one WP Simple SAML finds by email, so they do not test an account that your callback at priority 10 returns. A matcher must therefore never return an account the asserted identity does not own. A matcher above priority 20 is outside the binding guarantee, so do not add one. Each refusal is an [audit log](audit-log.md) line.
+- **Security notes:** the audience and recipient check and replay protection judge the response, not the account, so a matcher cannot skip them. The VIP Support refusal (6) and the email check (7) run before your callback. If your callback at priority 10 returns an account that those checks did not clear, they run again for it at priority 18, with the same refusal and the same audit line as at 6 and 7, and account binding runs again at 19. A callback that returns the account the early checks already cleared adds no second audit line and no extra queries. So a priority 10 matcher must return an account whose email is the asserted email (case and surrounding spaces aside), or the sign-in is refused `email_mismatch`; match by another attribute at a priority below 7 if the emails differ. The email check does not test an account that a callback returned below priority 7. A matcher above priority 20 is outside these guarantees, so do not add one. Each refusal is an [audit log](audit-log.md) line.
 - **Related:** [Configure the identity provider](configure-identity-provider.md#bind-accounts-to-the-identity-provider), [Troubleshoot SSO sign-in](troubleshoot-sign-in.md).
 
 #### wpsimplesaml_user_data

@@ -200,6 +200,9 @@ function bootstrap() {
 	// be the matched account's address, not merely collate equal to it
 	// (src/identity.php).
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\refuse_email_lookalike', 7, 4 );
+	// A customer matcher at the default priority (10) can return another
+	// account: re-run the VIP Support guard and the email check for it, at 18.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\recheck_swapped_account', 18, 4 );
 	// Then the NameID must be the one the account is bound to. Twice: at 8 for
 	// the account upstream's own lookup finds, and at 19 for an account a
 	// customer matcher at the default priority swapped in (it does nothing for
