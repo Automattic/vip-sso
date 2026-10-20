@@ -107,9 +107,12 @@ function manage_roles( $manage, $user = null ) {
  *
  * The role attribute (default "groups") names the SAML attribute carrying
  * IdP group names. The role map pairs IdP groups with WP roles; values may
- * also use upstream's multisite syntax (network/sites arrays), passed
- * through untouched. When no group matches, falls back to the configured
- * default role, then to whatever upstream provided.
+ * also use upstream's multisite syntax (network/sites arrays). The roles of
+ * every matched group are combined by combine_group_roles(), so the result
+ * does not depend on the order the IdP lists the groups, and the combined
+ * value is offered to `vip_simple_saml_mapped_roles` like any other group
+ * result. When no group matches, falls back to the configured default role,
+ * then to whatever upstream provided.
  *
  * @param string|array $default    Role(s) from earlier filters / WP default.
  * @param array        $attributes SAML attributes.
@@ -125,25 +128,15 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 		$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
 		$groups    = isset( $attributes[ $attribute ] ) ? (array) $attributes[ $attribute ] : [];
 
+		$matched = [];
+
 		foreach ( $groups as $group ) {
-			if ( ! isset( $map[ $group ] ) ) {
-				continue;
+			if ( isset( $map[ $group ] ) ) {
+				$matched[ $group ] = true;
 			}
-
-			$mapped = $map[ $group ];
-
-			// Multisite syntax (associative array) wins outright; do not
-			// merge, and do not offer it to the filter below: the
-			// network/sites shape is upstream's contract for this one value,
-			// not a list another source can contribute to.
-			if ( is_array( $mapped ) && ! is_numeric( key( $mapped ) ) ) {
-				return $mapped;
-			}
-
-			$roles = array_merge( $roles, (array) $mapped );
 		}
 
-		$roles = array_values( array_unique( array_filter( $roles ) ) );
+		$roles = combine_group_roles( $map, $matched );
 	}
 
 	/**
@@ -176,6 +169,86 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 	}
 
 	return fallback_role( $default );
+}
+
+/**
+ * Combine the roles of every matched group, independent of the order the IdP
+ * lists them (PA-vip-sso-087, red-team 0.9.2 PR-01).
+ *
+ * Groups are read in role-map order (the operator's order), not the IdP's:
+ *
+ * - Flat roles and every `network` list are network-wide and are merged.
+ *   `superadmin` in any of them grants Super Admin.
+ * - Every `sites` map is merged per site id: the union of the roles each
+ *   matched group gives that site.
+ * - With no multisite-shaped group the result is a flat list. Otherwise it is
+ *   [ 'network' => [...], 'sites' => [ id => [...] ] ] with a key present when
+ *   any group supplied it. When both exist the `sites` map wins in
+ *   apply_mapped_network_roles(), as it does for one value.
+ *
+ * @param array $map     IdP group => role(s) / multisite value.
+ * @param array $matched Keys of $map the user belongs to.
+ * @return array Flat role list, or the network/sites shape.
+ */
+function combine_group_roles( array $map, array $matched ) {
+	$flat    = [];
+	$network = null;
+	$sites   = null;
+	$other   = null;
+
+	foreach ( $map as $key => $mapped ) {
+		if ( ! isset( $matched[ $key ] ) ) {
+			continue;
+		}
+
+		if ( ! is_array( $mapped ) || is_numeric( key( $mapped ) ) ) {
+			$flat = array_merge( $flat, (array) $mapped );
+			continue;
+		}
+
+		if ( array_key_exists( 'network', $mapped ) ) {
+			$network = array_values( array_unique( array_merge( $network ?? [], role_list( $mapped['network'] ) ) ) );
+		}
+
+		if ( array_key_exists( 'sites', $mapped ) ) {
+			if ( is_array( $mapped['sites'] ) ) {
+				$sites = is_array( $sites ) ? $sites : [];
+
+				foreach ( $mapped['sites'] as $site_id => $site_roles ) {
+					$sites[ $site_id ] = array_values( array_unique( array_merge( $sites[ $site_id ] ?? [], role_list( $site_roles ) ) ) );
+				}
+			} elseif ( null === $sites ) {
+				// Not a site_id => roles map: kept so apply_mapped_network_roles() logs and drops it as before.
+				$sites = $mapped['sites'];
+			}
+		}
+
+		if ( ! array_key_exists( 'network', $mapped ) && ! array_key_exists( 'sites', $mapped ) && null === $other ) {
+			$other = $mapped; // A shape we do not recognize; handed on as before.
+		}
+	}
+
+	$flat = array_filter( $flat );
+
+	if ( null === $network && null === $sites ) {
+		if ( empty( $flat ) && null !== $other ) {
+			return $other;
+		}
+
+		return array_values( array_unique( $flat ) );
+	}
+
+	$combined = [];
+
+	if ( null !== $network || ! empty( $flat ) ) {
+		$combined['network'] = array_values( array_unique( array_merge( $network ?? [], role_list( array_values( $flat ) ) ) ) );
+	}
+
+	if ( null !== $sites ) {
+		$combined['sites'] = $sites;
+	}
+
+	return $combined;
 }
 
 /**

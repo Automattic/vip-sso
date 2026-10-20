@@ -307,7 +307,8 @@ function attribute_email( array $attributes ) {
  * that someone should be demoted, and this filter must never be the thing
  * that strips an account's roles because a sync was stale.
  *
- * @param array    $roles      Roles resolved from the IdP group map.
+ * @param array    $roles      Roles resolved from the IdP group map: a flat list, or
+ *                             the network/sites shape when a matched group uses it.
  * @param array    $attributes SAML attributes for this login.
  * @param int      $user_id    User ID (0 for not-yet-created users).
  * @param \WP_User $user       User object, when there is one.
