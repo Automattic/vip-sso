@@ -201,5 +201,13 @@ function refuse_saml_into_support_account( $user, $email = '', $attributes = [],
 		);
 	}
 
+	// Record the account this guard actually tested and cleared, so the
+	// re-check at priority 18 skips exactly that one. A later callback that
+	// swaps in another account is not on the record, whatever its priority
+	// or registration order.
+	if ( $target instanceof \WP_User ) {
+		\WPVIP\SSO\Identity\approved_accounts( (int) $target->ID );
+	}
+
 	return $user;
 }

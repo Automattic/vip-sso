@@ -21,7 +21,8 @@
  *
  *    A site callback at priority 10 can return a different account, so
  *    recheck_swapped_account() (18) re-runs the VIP Support guard (not this
- *    email check) for an account the early checks did not clear.
+ *    email check) for every account except the one the guard at 6 tested and
+ *    cleared, whatever priority or order the matcher that returned it used.
  *
  * 2. NameID binding (priorities 8 and 19, enforce_binding()). The email does
  *    not identify the principal; the NameID does. An account is bound to the
@@ -181,11 +182,11 @@ function has_non_ascii( $normalized ) {
  */
 function refuse_email_lookalike( $user, $email = '', $attributes = [], $name_id = '' ) {
 	if ( $user instanceof \WP_User ) {
-		// An earlier callback matched this account and the VIP Support guard
-		// (6) cleared it. Remember that, so recheck_swapped_account() (18)
-		// tests only an account a later callback swaps in.
-		approved_accounts( (int) $user->ID );
-
+		// An earlier callback matched this account. This callback approves
+		// nothing for it: only the VIP Support guard (6) records an account
+		// it tested, so a matcher that runs after 6 and returns another
+		// account (priority 6 registered later, priority 7 registered before
+		// this callback) is still tested by recheck_swapped_account() (18).
 		return $user;
 	}
 
@@ -231,7 +232,10 @@ function email_differs( \WP_User $account, $email ) {
 }
 
 /**
- * The IDs of accounts the VIP Support guard (6) has already cleared this request. Static, so one request.
+ * The IDs of accounts already tested for VIP Support this request: the one the guard (6) tested and cleared
+ * (Support\refuse_saml_into_support_account() records it), and the one the email lookup (7) matched, which is the
+ * same address the guard looked up. Nothing else is recorded, so an account a later callback returns is tested at 18.
+ * Static, so one request.
  *
  * @param int  $mark  An account ID to record as cleared.
  * @param bool $reset Forget every account (tests; a long-running WP-CLI command).
