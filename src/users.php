@@ -136,16 +136,39 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 			}
 		}
 
-		// One matched group whose value is an associative array with neither
-		// `network` nor `sites` (a typo such as {"foo":["editor"]}, or an empty
-		// array) is returned untouched, as before PA-vip-sso-087: it changes
-		// nothing and reaches neither the filter nor the multisite apply step
-		// as a list (PA-vip-sso-092, verify r2 R2-02, R2-03).
-		if ( 1 === count( $matched ) ) {
-			$only = $map[ (string) array_key_first( $matched ) ] ?? null;
+		// When no matched group contributes a recognized value, the map is
+		// mistaken, and a mistake must revoke nothing (PA-vip-sso-092, verify
+		// r2 R2-02, R2-03). A non-empty associative value with neither
+		// `network` nor `sites` (a typo such as {"foo":["editor"]}) is returned
+		// untouched, first in role-map order, so the result does not depend on
+		// the IdP's group order; otherwise all-empty groups return [], as 0.9.1
+		// did. Neither reaches the filter, the default role or the multisite
+		// apply step as a list. Any recognized group wins and the rest are ignored.
+		$unknown = null;
+		$empty   = false;
+		$known   = false;
 
-			if ( is_array( $only ) && ! is_numeric( key( $only ) ) && ! array_key_exists( 'network', $only ) && ! array_key_exists( 'sites', $only ) ) {
-				return $only;
+		foreach ( $map as $key => $mapped ) {
+			if ( ! isset( $matched[ $key ] ) ) {
+				continue;
+			}
+
+			if ( ! is_array( $mapped ) || is_numeric( key( $mapped ) ) || array_key_exists( 'network', $mapped ) || array_key_exists( 'sites', $mapped ) ) {
+				$known = true;
+			} elseif ( empty( $mapped ) ) {
+				$empty = true;
+			} elseif ( null === $unknown ) {
+				$unknown = $mapped;
+			}
+		}
+
+		if ( ! $known ) {
+			if ( null !== $unknown ) {
+				return $unknown;
+			}
+
+			if ( $empty ) {
+				return [];
 			}
 		}
 
