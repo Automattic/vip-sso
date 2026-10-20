@@ -581,6 +581,137 @@ class IdentityIdpScopeTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['__wp_sessions'][7], 'the bound IdP ends them' );
 	}
 
+	// --- PA-vip-sso-088 (red-team 0.9.2 C-02): which sessions a verified logout ends ----
+
+	private const PW_ADMIN = 'superadmin@network.example';
+
+	/** An account no SAML sign-in ever bound, with a password session and SAML sessions from sites 2, 3 and a pre-0.9.1 one. */
+	private function unbound_super_admin(): WP_User {
+		$user                        = $this->user( 9, self::PW_ADMIN, [ 'administrator' ], true );
+		$GLOBALS['__wp_sessions'][9] = [
+			'pw'       => [ 'login' => 1 ],
+			'saml-2'   => [ 'vip_saml' => true, 'vip_saml_site' => 2 ],
+			'saml-2b'  => [ 'vip_saml' => true, 'vip_saml_site' => 2 ],
+			'saml-3'   => [ 'vip_saml' => true, 'vip_saml_site' => 3 ],
+			'saml-old' => [ 'vip_saml' => true ],
+		];
+
+		return $user;
+	}
+
+	private static function redirect_logout_xml( string $idp, string $name_id ): string {
+		return '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r88" Version="2.0" IssueInstant="2026-01-01T00:00:00Z"><saml:Issuer>' . $idp . '</saml:Issuer><saml:NameID Format="' . self::EMAIL_FORMAT . '">' . $name_id . '</saml:NameID></samlp:LogoutRequest>';
+	}
+
+	public function test_c02_soap_logout_from_a_site_idp_ends_only_that_sites_saml_sessions_of_an_unbound_account(): void {
+		$this->per_site_network();
+		$this->unbound_super_admin();
+		$GLOBALS['__wp_current_blog'] = 2;
+
+		[ $result, $log ] = $this->soap_logout_on( self::IDP_B, self::soap_logout_from( self::IDP_B, self::PW_ADMIN ) );
+
+		$this->assertSame( 200, $result[0] );
+		$this->assertSame( [ 'pw', 'saml-3', 'saml-old' ], array_keys( $GLOBALS['__wp_sessions'][9] ), 'the password session, site 3 and the unflagged one survive' );
+		$this->assertSame(
+			[ [ 'event' => 'slo_sessions_ended', 'user_id' => 9, 'scope' => 'site', 'count' => 2 ] ],
+			self::events( $log, 'slo_sessions_ended' ),
+			'count and user id only, no address'
+		);
+		$this->assertStringNotContainsString( self::PW_ADMIN, $log );
+	}
+
+	public function test_c02_soap_logout_leaves_a_password_only_account_alone_when_it_has_no_saml_session_on_the_site(): void {
+		$this->per_site_network();
+		$this->unbound_super_admin();
+		$GLOBALS['__wp_current_blog'] = 4;
+
+		[ , $log ] = $this->soap_logout_on( self::IDP_B, self::soap_logout_from( self::IDP_B, self::PW_ADMIN ) );
+
+		$this->assertCount( 5, $GLOBALS['__wp_sessions'][9] );
+		$this->assertSame( 0, self::events( $log, 'slo_sessions_ended' )[0]['count'] );
+	}
+
+	public function test_c02_redirect_logout_ends_only_that_sites_saml_sessions_of_an_unbound_account(): void {
+		$this->per_site_network();
+		$this->unbound_super_admin();
+		$GLOBALS['__wp_current_blog'] = 2;
+		// The Super Admin's own browser, on a password session.
+		$GLOBALS['__wp_current_user_id'] = 9;
+		$GLOBALS['__wp_session_token']   = 'pw';
+		$xml                             = self::redirect_logout_xml( self::IDP_B, self::PW_ADMIN );
+
+		$log = self::audit_log_of( function () use ( $xml ) {
+			end_sessions_named_in( $this->verified_by( self::IDP_B, self::PW_ADMIN, self::EMAIL_FORMAT, $xml ) );
+		} );
+
+		$this->assertSame( [ 'pw', 'saml-3', 'saml-old' ], array_keys( $GLOBALS['__wp_sessions'][9] ) );
+		$this->assertSame( 2, self::events( $log, 'slo_sessions_ended' )[0]['count'] );
+		$this->assertArrayNotHasKey( '__wp_cookie_cleared', $GLOBALS, 'the surviving password session keeps its cookie' );
+	}
+
+	public function test_c02_redirect_logout_clears_the_cookie_of_a_saml_session_it_ended(): void {
+		$this->per_site_network();
+		$this->unbound_super_admin();
+		$GLOBALS['__wp_current_blog']    = 2;
+		$GLOBALS['__wp_current_user_id'] = 9;
+		$GLOBALS['__wp_session_token']   = 'saml-2';
+		$xml                             = self::redirect_logout_xml( self::IDP_B, self::PW_ADMIN );
+
+		self::audit_log_of( function () use ( $xml ) {
+			end_sessions_named_in( $this->verified_by( self::IDP_B, self::PW_ADMIN, self::EMAIL_FORMAT, $xml ) );
+		} );
+
+		$this->assertArrayNotHasKey( 'saml-2', $GLOBALS['__wp_sessions'][9] );
+		$this->assertTrue( $GLOBALS['__wp_cookie_cleared'] );
+	}
+
+	public function test_c02_an_account_bound_under_the_verifying_idp_still_loses_every_session_by_soap_and_redirect(): void {
+		$this->per_site_network();
+		$this->victim_bound_under_a();
+
+		[ , $log ] = $this->soap_logout_on( self::IDP_A, self::soap_logout_from( self::IDP_A, self::VICTIM ) );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][7] );
+		$this->assertSame( [ [ 'event' => 'slo_sessions_ended', 'user_id' => 7 ] ], self::events( $log, 'slo_sessions_ended' ), 'line unchanged' );
+
+		$GLOBALS['__wp_sessions'][7] = [ 'pw' => [ 'login' => 1 ], 'saml' => [ 'vip_saml' => true, 'vip_saml_site' => 3 ] ];
+		$xml                         = self::redirect_logout_xml( self::IDP_A, self::VICTIM );
+		self::audit_log_of( function () use ( $xml ) {
+			end_sessions_named_in( $this->verified_by( self::IDP_A, self::VICTIM, self::EMAIL_FORMAT, $xml ) );
+		} );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][7] );
+	}
+
+	public function test_c02_network_mode_and_single_site_logout_end_every_session_of_an_unbound_account(): void {
+		foreach ( [ 'network', 'single' ] as $mode ) {
+			$this->reset_state();
+			'network' === $mode ? $this->network_mode() : null;
+			$this->unbound_super_admin();
+			$GLOBALS['__wp_current_blog'] = 2;
+
+			[ , $log ] = $this->soap_logout_on( self::IDP_B, self::soap_logout_from( self::IDP_B, self::PW_ADMIN ) );
+
+			$this->assertSame( [], $GLOBALS['__wp_sessions'][9], $mode );
+			$this->assertSame( [ [ 'event' => 'slo_sessions_ended', 'user_id' => 9 ] ], self::events( $log, 'slo_sessions_ended' ), $mode );
+
+			$GLOBALS['__wp_sessions'][9] = [ 'pw' => [ 'login' => 1 ], 'saml' => [ 'vip_saml' => true, 'vip_saml_site' => 3 ] ];
+			$xml                         = self::redirect_logout_xml( self::IDP_B, self::PW_ADMIN );
+			self::audit_log_of( function () use ( $xml ) {
+				end_sessions_named_in( $this->verified_by( self::IDP_B, self::PW_ADMIN, self::EMAIL_FORMAT, $xml ) );
+			} );
+			$this->assertSame( [], $GLOBALS['__wp_sessions'][9], $mode . ' redirect' );
+		}
+	}
+
+	public function test_c02_an_account_bound_under_another_idp_is_still_scoped_out_of_the_lookup(): void {
+		$this->per_site_network();
+		$this->victim_bound_under_a();
+		$GLOBALS['__wp_current_blog'] = 2;
+
+		$this->soap_logout_on( self::IDP_B, self::soap_logout_from( self::IDP_B, self::VICTIM ) );
+
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][7] );
+	}
+
 	public function test_the_scoped_lookup_finds_the_account_bound_under_the_verifying_idp_when_two_share_a_name_id(): void {
 		$this->per_site_network();
 		$this->user( 20, 'a@corp.example' );
