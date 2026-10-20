@@ -5,6 +5,7 @@
 ### Tests
 
 - **e2e: a sign-in with the VIP Dashboard sync off ignores stale roles (PA-vip-sso-084).** `tests/e2e/specs/dashboard-config-source.spec.js` syncs once so the role index is stored, turns the sync off, signs in an indexed org admin through Keycloak, and asserts the Dashboard role is not applied (default role `subscriber`) and that `dashboard_roles_ignored` is logged without an email. Covers the PA-vip-sso-032 behavior on the real stack; the override and the account are restored in `finally`. No code changes.
+- **Front-channel logout signed over lowercase percent-encoding is covered (PA-vip-sso-085).** `tests/SecurityTest.php` now delivers a LogoutRequest and a LogoutResponse whose signed query string uses lowercase percent-encoding (`%2b`, `%2f`, `%3d`, the way AD FS encodes it), signed with the repo's own test IdP key, and asserts `action_sls_redirect()` accepts both; the uppercase form is asserted alongside and unchanged. A fixture only, no code change.
 
 ### Docs
 
