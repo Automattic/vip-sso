@@ -3488,9 +3488,96 @@ function end_sessions_named_in_request( $request_xml, $idp = '' ) {
 	$user = find_user_by_name_id( $name_id, $format, (string) $idp );
 
 	if ( $user && $user->ID ) {
-		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
-		log_event( 'slo_sessions_ended', [ 'user_id' => (int) $user->ID ] );
+		end_logout_sessions( $user, (string) $idp );
 	}
+}
+
+/**
+ * Which of an account's sessions a verified LogoutRequest ends, and ending
+ * them (PA-vip-sso-088, red-team 0.9.2 C-02).
+ *
+ * Every session, unless per-site SSO configs are in play (Identity\idp_scoped())
+ * and the account is not bound under the IdP that verified the message. That
+ * IdP's operator can name any account by email or login, so for an account
+ * bound under no IdP (a password-only Super Admin, say) or recorded under no
+ * IdP yet, the message ends only the sessions a SAML sign-in on this site
+ * started (the `vip_saml_site` flag, PA-vip-sso-077): password sessions and
+ * sessions from other sites survive. A session flagged before 0.9.1 has no
+ * site and is left alone. An unknown IdP ('') narrows too. Network mode and
+ * single sites, and an account bound under the verifying IdP, are unchanged.
+ *
+ * @param \WP_User $user The account the NameID resolved to.
+ * @param string   $idp  entityId of the IdP configuration that verified the message.
+ * @return int|null Sessions ended when narrowed; null when every session ended.
+ */
+function end_logout_sessions( $user, $idp ) {
+	$user_id = (int) $user->ID;
+	$idp     = (string) $idp;
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
+
+	if ( ! \WPVIP\SSO\Identity\idp_scoped() || ( '' !== $idp && hash_equals( \WPVIP\SSO\Identity\bound_idp( $user_id ), $idp ) ) ) {
+		$manager->destroy_all();
+		log_event( 'slo_sessions_ended', [ 'user_id' => $user_id ] );
+
+		return null;
+	}
+
+	$ended = end_site_saml_sessions( $manager, (int) get_current_blog_id() );
+
+	log_event(
+		'slo_sessions_ended',
+		[
+			'user_id' => $user_id,
+			'scope'   => 'site',
+			'count'   => $ended,
+		]
+	);
+
+	return $ended;
+}
+
+/**
+ * End the sessions a SAML sign-in on one site started, leaving every other
+ * session of the account. Works on the session handler's own storage
+ * (get_sessions() and update_sessions(), which every handler implements, keyed
+ * by token verifier), because WP_Session_Tokens has no public call to end a
+ * subset. Fails closed: a handler that cannot be read ends nothing.
+ *
+ * @param \WP_Session_Tokens $manager The account's session manager.
+ * @param int                $site_id Site whose SAML sessions end.
+ * @return int Sessions ended.
+ */
+function end_site_saml_sessions( $manager, $site_id ) {
+	try {
+		$read  = new \ReflectionMethod( $manager, 'get_sessions' );
+		$write = new \ReflectionMethod( $manager, 'update_sessions' );
+
+		$sessions = $read->invoke( $manager );
+	} catch ( \Throwable $e ) {
+		return 0;
+	}
+
+	if ( ! is_array( $sessions ) ) {
+		return 0;
+	}
+
+	$kept = [];
+
+	foreach ( $sessions as $key => $session ) {
+		if ( is_array( $session ) && ! empty( $session['vip_saml'] ) && isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] === $site_id ) {
+			continue;
+		}
+
+		$kept[ $key ] = $session;
+	}
+
+	$ended = count( $sessions ) - count( $kept );
+
+	if ( $ended > 0 ) {
+		$write->invoke( $manager, $kept );
+	}
+
+	return $ended;
 }
 
 /**
@@ -3639,12 +3726,14 @@ function end_sessions_named_in( $auth ) {
 	}
 
 	if ( $user && $user->ID ) {
-		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
-		log_event( 'slo_sessions_ended', [ 'user_id' => (int) $user->ID ] );
+		end_logout_sessions( $user, (string) $idp );
 	}
 
-	// This browser's cookie only when it belongs to the user the request names.
-	$named_is_current = $user && (int) $user->ID === (int) get_current_user_id();
+	// This browser's cookie only when it belongs to the user the request names
+	// and its own session was one the request could end (a password session
+	// the narrowed per-site logout left alone keeps its cookie).
+	$named_is_current = $user && (int) $user->ID === (int) get_current_user_id()
+		&& null === \WP_Session_Tokens::get_instance( (int) $user->ID )->get( wp_get_session_token() );
 
 	if ( is_user_logged_in() && $named_is_current ) {
 		wp_destroy_current_session();

@@ -1039,6 +1039,13 @@ if ( ! class_exists( 'WP_Session_Tokens' ) ) {
 			$GLOBALS['__wp_sessions'][ $this->user_id ] = [];
 			$GLOBALS['__wp_destroyed_all'][]            = $this->user_id;
 		}
+		// The storage pair every real handler implements (protected in core).
+		protected function get_sessions() {
+			return $GLOBALS['__wp_sessions'][ $this->user_id ] ?? [];
+		}
+		protected function update_sessions( $sessions ) {
+			$GLOBALS['__wp_sessions'][ $this->user_id ] = $sessions;
+		}
 	}
 }
 

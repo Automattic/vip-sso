@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Security
+
+- **Per-site mode: a logout request from a site's identity provider ends only the SAML sessions that site started for an account not bound to it (PA-vip-sso-088, red-team 0.9.2 C-02, Low).** With `VIP_SAML_NETWORK_MODE` false, a signed LogoutRequest (front channel or SOAP) from any site's identity provider that named an account by email or login ended every session of an account never bound to a provider, a password-only Super Admin included, because an account with no recorded provider counts as bound nowhere. Now, for an account that is not bound under the provider that verified the message, only its sessions started by a SAML sign-in on this site (the `vip_saml_site` flag, PA-vip-sso-077) end; password sessions, sessions from other sites, and sessions flagged before 0.9.1 (no site) are left alone, and this browser's cookie is cleared only if its own session ended. An account bound under the verifying provider, network mode and a single site are unchanged. The `slo_sessions_ended` line for the narrowed case carries `user_id`, `scope` `site` and `count` (no address); see `docs/guides/audit-log.md`. Signature verification is not changed. Tests: `tests/IdentityIdpScopeTest.php`.
+
+### Upgrading
+
+- **Per-site multisite only:** a logout from one site's identity provider no longer signs an unbound account out of password sessions or other sites. If you relied on that to sign someone out everywhere, end their sessions with `wp user session destroy`. Network mode and single sites behave as before.
+
 ### Tests
 
 - **e2e: a sign-in with the VIP Dashboard sync off ignores stale roles (PA-vip-sso-084).** `tests/e2e/specs/dashboard-config-source.spec.js` syncs once so the role index is stored, turns the sync off, signs in an indexed org admin through Keycloak, and asserts the Dashboard role is not applied (default role `subscriber`) and that `dashboard_roles_ignored` is logged without an email. Covers the PA-vip-sso-032 behavior on the real stack; the override and the account are restored in `finally`. No code changes.
