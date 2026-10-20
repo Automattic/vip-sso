@@ -128,7 +128,7 @@ class SecretHygieneTest extends TestCase {
 				continue;
 			}
 			$name = substr( (string) strrchr( '\\' . $tokens[ $i ][1], '\\' ), 1 );
-			if ( ! preg_match( '/\b(error_log|log_event|log_once|soap_logout_refused)\s*\(/', $name . '(' ) ) {
+			if ( ! preg_match( '/\b(error_log|log_event|log_once|soap_logout_refused|refuse_sign_in)\s*\(/', $name . '(' ) ) {
 				continue;
 			}
 
@@ -166,9 +166,10 @@ class SecretHygieneTest extends TestCase {
 
 	/**
 	 * Static guard: no audit-log emitter in src/ interpolates a secret. Every
-	 * error_log(), log_event(), log_once(), and soap_logout_refused() call
-	 * (the SOAP logout refusal path) is read in full through its closing
-	 * parenthesis, including calls whose arguments span several lines;
+	 * error_log(), log_event(), log_once(), soap_logout_refused() (the SOAP
+	 * logout refusal path), and refuse_sign_in() (the sign-in refusal path)
+	 * call is read in full through its closing parenthesis, including calls
+	 * whose arguments span several lines;
 	 * assert none names a secret-bearing variable or the SP private key field.
 	 */
 	public function test_no_log_emitter_references_a_secret(): void {
@@ -176,10 +177,14 @@ class SecretHygieneTest extends TestCase {
 		$dir        = dirname( __DIR__ ) . '/src';
 		$calls      = 0;
 		$multi_line = 0;
+		$refusals   = 0;
 
 		foreach ( glob( $dir . '/*.php' ) as $file ) {
 			foreach ( self::emitter_calls( $file ) as $line => $call ) {
 				++$calls;
+				if ( 0 === strpos( $call, 'refuse_sign_in' ) ) {
+					++$refusals;
+				}
 				if ( false !== strpos( $call, "\n" ) ) {
 					++$multi_line;
 				}
@@ -195,6 +200,7 @@ class SecretHygieneTest extends TestCase {
 
 		$this->assertGreaterThan( 0, $calls, 'emitter calls were found' );
 		$this->assertGreaterThan( 0, $multi_line, 'multi-line emitter calls are read in full' );
+		$this->assertGreaterThan( 10, $refusals, 'refuse_sign_in call sites are in scope (non-vacuous)' );
 	}
 
 	/**
