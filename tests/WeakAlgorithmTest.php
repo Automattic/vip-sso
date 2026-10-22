@@ -525,7 +525,12 @@ class WeakAlgorithmTest extends TestCase {
 		];
 	}
 
-	/** A second SigAlg in the raw query string cannot sit behind the parsed one. */
+	/**
+	 * A second SigAlg in the raw query string cannot sit behind the parsed one.
+	 * Since PA-vip-sso-094 the parameter parity guard refuses a second spelling
+	 * first (`ambiguous_message`); the per-copy judgment in
+	 * refuse_weak_redirect_signature_algorithm() stays as a second line.
+	 */
 	public function test_a_repeated_sig_alg_is_judged_in_every_copy(): void {
 		$value = base64_encode( gzdeflate( '<samlp:LogoutRequest/>' ) );
 		$raw   = 'SAMLRequest=' . rawurlencode( $value ) . '&SigAlg=' . rawurlencode( self::RSA_SHA1 ) . '&Sig%41lg=' . rawurlencode( self::RSA_SHA256 ) . '&Signature=AAAA';
@@ -533,7 +538,8 @@ class WeakAlgorithmTest extends TestCase {
 		$out = $this->redirect( 'SAMLRequest', self::RSA_SHA256, $raw );
 
 		$this->assertSame( 400, $out['status'] );
-		$this->assertSame( 'weak_algorithm', $out['events'][0]['reason'] );
+		$this->assertSame( 'slo_rejected', $out['events'][0]['event'] );
+		$this->assertSame( 'ambiguous_message', $out['events'][0]['reason'] );
 		$this->assertSame( 0, $out['auth']->settings_reads );
 	}
 

@@ -2236,6 +2236,11 @@ function action_sls_redirect( $auth ) {
 	}
 	// phpcs:enable
 
+	// The signature is checked over the raw query string and the message is
+	// parsed from $_GET. Refuse any query where those two can differ, before
+	// either is read (PA-vip-sso-094).
+	refuse_ambiguous_redirect_parameters();
+
 	// Algorithm identifier (SigAlg) only, before the signature is verified.
 	refuse_weak_redirect_signature_algorithm();
 
@@ -3044,6 +3049,84 @@ function soap_logout_algorithm_refusal( \DOMDocument $dom, $warnings ) {
 	log_event( 'slo_request_warning', [ 'reason' => 'weak_algorithm_allowed' ] + $fields );
 
 	return null;
+}
+
+/**
+ * The HTTP-Redirect logout path's parameter parity check (action_sls_redirect()),
+ * before anything is judged. The detached signature is verified over the raw
+ * query string, at the first occurrence of each parameter, while the message
+ * is parsed from `$_GET`, where PHP decodes key names and keeps the last
+ * occurrence. One IdP-signed message could otherwise carry a different,
+ * unsigned one under a second spelling of the name (`SAML%52equest`) and have
+ * that one acted on. For SAMLRequest, SAMLResponse, RelayState, SigAlg and
+ * Signature, the query is refused unless:
+ *
+ * - no key in it decodes to one of those names unless it is spelled literally
+ *   (no percent escapes, no `+`, no leading space, no array brackets), and
+ * - the first raw occurrence of each, URL-decoded, is exactly the value in
+ *   `$_GET`, which also refuses a literal name repeated with a different value,
+ *   and a name present in `$_GET` that the raw string does not spell.
+ *
+ * A legitimate message, in upper or lower case percent-encoding, passes: the
+ * values are compared after decoding, never as bytes. Refused as
+ * `slo_rejected` with `reason` `ambiguous_message`, the same 400 as every
+ * other refusal here, before the signature check and before any session or
+ * record changes. The SOAP path reads a POST body and has no query parameters.
+ */
+function refuse_ambiguous_redirect_parameters() {
+	// phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- SAML HTTP-Redirect binding; compared only, never output or stored.
+	$raw = isset( $_SERVER['QUERY_STRING'] ) && is_string( $_SERVER['QUERY_STRING'] ) ? $_SERVER['QUERY_STRING'] : '';
+	$get = is_array( $_GET ) ? $_GET : [];
+	// phpcs:enable
+
+	$names     = [ 'SAMLRequest', 'SAMLResponse', 'RelayState', 'SigAlg', 'Signature' ];
+	$first     = [];
+	$ambiguous = false;
+
+	foreach ( explode( '&', $raw ) as $pair ) {
+		$parts = explode( '=', $pair, 2 );
+		// PHP drops leading spaces from a name, stops at a NUL, and takes an
+		// array key's name from before the first bracket.
+		$key  = ltrim( urldecode( $parts[0] ), ' ' );
+		$stop = strcspn( $key, "\0[" );
+		$base = substr( $key, 0, $stop );
+
+		if ( ! in_array( $base, $names, true ) ) {
+			continue;
+		}
+
+		if ( $parts[0] !== $base ) {
+			$ambiguous = true;
+			break;
+		}
+
+		if ( ! isset( $first[ $base ] ) ) {
+			$first[ $base ] = (string) ( $parts[1] ?? '' );
+		}
+	}
+
+	if ( ! $ambiguous ) {
+		foreach ( $names as $name ) {
+			if ( ! array_key_exists( $name, $get ) ) {
+				continue;
+			}
+
+			$value = $get[ $name ];
+
+			if (
+				! is_string( $value ) || ! isset( $first[ $name ] )
+				|| ! ( urldecode( $first[ $name ] ) === $value || urldecode( $first[ $name ] ) === wp_unslash( $value ) )
+			) {
+				$ambiguous = true;
+				break;
+			}
+		}
+	}
+
+	if ( $ambiguous ) {
+		log_event( 'slo_rejected', [ 'reason' => 'ambiguous_message' ] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
 }
 
 /**
