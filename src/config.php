@@ -236,9 +236,11 @@ const MAX_METADATA_BYTES = 5242880;
  * the same precedence: a metadata file (`wpsimplesaml_idp_metadata_xml_path`,
  * which VIP_SAML_IDP_METADATA_XML_PATH feeds, from a constant, the
  * environment, VIP_SSO_CONFIG or the Dashboard) when one exists, else the
- * XML (`wpsimplesaml_idp_metadata_xml`: pasted metadata, network or per
- * site, or the minimal document idp_metadata_xml() builds from individual
- * VIP_SAML_IDP_* settings, which never lists a SOAP service). So the answer
+ * pasted metadata (the `sso_idp_metadata` option, read directly in the scope
+ * upstream's get_config_from_db() uses: the network's in network mode, the
+ * site's otherwise; the XML filter chain is not applied, because upstream's
+ * callback switches blogs on a multisite, R6-01). Individual VIP_SAML_IDP_*
+ * settings carry no document and never list a SOAP service. So the answer
  * is per site in per-site mode and per network in network mode, exactly as
  * the trust root is.
  *
@@ -276,13 +278,21 @@ function soap_logout_advertisement() {
 		return soap_advertisement_from_xml( is_string( $xml ) ? $xml : '', $source );
 	}
 
-	$xml = apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
+	// Pasted metadata, read straight from the option in the scope upstream's
+	// get_config_from_db() uses. Not through the wpsimplesaml_idp_metadata_xml
+	// filter: upstream's callback calls get_sso_settings(), which switches
+	// blogs on a multisite (R6-01), and the only other thing that filter adds
+	// is the carrier idp_metadata_xml() builds from VIP_SAML_IDP_* settings,
+	// which never lists a SOAP service.
+	$xml = is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
+		? get_site_option( 'sso_idp_metadata', '' )
+		: get_option( 'sso_idp_metadata', '' );
 
 	if ( ! is_string( $xml ) || '' === trim( $xml ) ) {
 		return soap_advertisement( false, '', null !== idp_from_env() ? 'settings_only' : 'no_metadata' );
 	}
 
-	return soap_advertisement_from_xml( $xml, 'metadata XML' );
+	return soap_advertisement_from_xml( $xml, 'pasted metadata' );
 }
 
 /**
@@ -349,11 +359,7 @@ function soap_advertisement_from_xml( $xml, $source ) {
 		return soap_advertisement( true, $source, 'advertised' );
 	}
 
-	// A document built from individual VIP_SAML_IDP_* settings can never
-	// list a SOAP service; say so rather than blaming the IdP's metadata.
-	$reason = null !== idp_from_env() && 'metadata XML' === $source ? 'settings_only' : 'no_soap_binding';
-
-	return soap_advertisement( false, $source, $reason );
+	return soap_advertisement( false, $source, 'no_soap_binding' );
 }
 
 /**

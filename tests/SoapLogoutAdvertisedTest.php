@@ -82,9 +82,9 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		return '<md:SingleLogoutService Binding="' . self::SOAP . '" Location="' . $location . '"/>';
 	}
 
-	/** The XML filter as upstream's paste box feeds it (priority 10). */
+	/** Pasted metadata: the sso_idp_metadata option, which is where the paste box stores it. */
 	private function paste( string $xml ): void {
-		add_filter( 'wpsimplesaml_idp_metadata_xml', fn() => $xml, 10 );
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = $xml;
 	}
 
 	private function file( string $contents ): string {
@@ -261,38 +261,39 @@ class SoapLogoutAdvertisedTest extends TestCase {
 	// --- per-site vs network resolution ------------------------------------
 
 	/**
-	 * Stand-in for upstream's Admin\get_config_from_db() (priority 10), which
-	 * reads sso_idp_metadata from the site's options, or from the network's
-	 * when the plugin is network-active. Upstream itself is not loaded here;
-	 * the shimmed option stores model its two scopes.
+	 * Upstream's Admin\get_config_from_db() stand-in on the XML filter. It
+	 * switches blogs the way upstream's get_sso_settings() does on a
+	 * multisite (get_home_url( main )), so a reader that applies the filter
+	 * shows up in __wp_switch_count; the reader under test must not.
 	 */
-	private function upstream_paste_box( bool $network ): void {
-		add_filter( 'wpsimplesaml_idp_metadata_xml', static function ( $default ) use ( $network ) {
-			$blog  = $GLOBALS['__wp_current_blog'];
-			$value = $network
-				? ( $GLOBALS['__wp_site_options']['sso_idp_metadata'] ?? '' )
-				: ( $GLOBALS['__wp_option_rows'][ $blog ]['sso_idp_metadata']['value'] ?? '' );
+	private function upstream_filter_that_switches(): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml', static function ( $default ) {
+			switch_to_blog( 1 );
+			restore_current_blog();
 
-			return $value ? $value : $default;
+			return $default;
 		}, 10 );
 	}
 
-	public function test_per_site_mode_each_site_follows_its_own_metadata(): void {
+	public function test_per_site_mode_each_site_follows_its_own_metadata_with_no_blog_switch(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
 		$GLOBALS['__wp_option_rows']  = [
 			1 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::soap_slo() ) ] ],
 			2 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::redirect_slo() ) ] ],
 		];
-		$this->upstream_paste_box( false );
+		$this->upstream_filter_that_switches();
+		$before = $GLOBALS['__wp_switch_count'] ?? 0;
 
 		try {
 			$this->assertTrue( soap_logout_advertisement()['advertised'], 'site 1 lists SOAP' );
 
-			switch_to_blog( 2 );
+			$GLOBALS['__wp_current_blog'] = 2;
 			$this->assertSame( 'no_soap_binding', soap_logout_advertisement()['reason'], 'site 2 does not, though site 1 does' );
 
-			switch_to_blog( 3 );
+			$GLOBALS['__wp_current_blog'] = 3;
 			$this->assertSame( 'no_metadata', soap_logout_advertisement()['reason'], 'site 3 has none' );
+
+			$this->assertSame( $before, $GLOBALS['__wp_switch_count'] ?? 0, 'zero switch_to_blog calls (R6-01)' );
 		} finally {
 			$GLOBALS['__wp_current_blog'] = 1;
 			$GLOBALS['__wp_blog_stack']   = [];
@@ -300,26 +301,43 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		}
 	}
 
-	public function test_network_mode_every_site_follows_the_network_metadata(): void {
+	public function test_network_mode_every_site_follows_the_network_metadata_with_no_blog_switch(): void {
 		$GLOBALS['__wp_is_multisite']                      = true;
 		$GLOBALS['__wp_site_options']['sso_idp_metadata'] = self::metadata( self::soap_slo() );
 		// A site-level value is ignored in network mode.
 		$GLOBALS['__wp_option_rows'] = [ 2 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::redirect_slo() ) ] ] ];
-		$this->upstream_paste_box( true );
+		add_filter( 'wpsimplesaml_network_activated', '__return_true', 10 );
+		$this->upstream_filter_that_switches();
+		$before = $GLOBALS['__wp_switch_count'] ?? 0;
 
 		try {
 			$this->assertTrue( soap_logout_advertisement()['advertised'] );
 
-			switch_to_blog( 2 );
+			$GLOBALS['__wp_current_blog'] = 2;
 			$this->assertTrue( soap_logout_advertisement()['advertised'], 'a sub-site follows the network, not its own option' );
 
 			$GLOBALS['__wp_site_options']['sso_idp_metadata'] = self::metadata( self::redirect_slo() );
 			$this->assertSame( 'no_soap_binding', soap_logout_advertisement()['reason'], 'and flips with it' );
+
+			$this->assertSame( $before, $GLOBALS['__wp_switch_count'] ?? 0, 'zero switch_to_blog calls (R6-01)' );
 		} finally {
 			$GLOBALS['__wp_current_blog'] = 1;
 			$GLOBALS['__wp_blog_stack']   = [];
 			$GLOBALS['__wp_is_multisite'] = false;
 		}
+	}
+
+	public function test_pasted_metadata_without_soap_is_labeled_from_the_document_even_with_settings_set(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp.example.gov/metadata' );
+		putenv( 'VIP_SAML_IDP_SSO_URL=https://idp.example.gov/sso' );
+		putenv( 'VIP_SAML_IDP_CERT=MIIB' );
+		$this->paste( self::metadata( self::redirect_slo() ) );
+
+		$found = soap_logout_advertisement();
+
+		$this->assertFalse( $found['advertised'] );
+		$this->assertSame( 'no_soap_binding', $found['reason'], 'R6-02: a document exists and lacks SOAP; not settings_only' );
+		$this->assertSame( 'pasted metadata', $found['source'] );
 	}
 
 	// --- the gate ----------------------------------------------------------
