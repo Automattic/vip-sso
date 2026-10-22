@@ -220,6 +220,142 @@ function build_idp_metadata_xml( array $idp ) {
 	return $dom->saveXML();
 }
 
+/** SAML 2.0 SOAP binding URN, as an IdP lists it on a SingleLogoutService. */
+const SOAP_BINDING = 'urn:oasis:names:tc:SAML:2.0:bindings:SOAP';
+
+/** Largest IdP metadata file read to look for a SOAP logout service (bytes). */
+const MAX_METADATA_BYTES = 5242880;
+
+/**
+ * Whether the IdP uses back-channel (SOAP) logout, read from the IdP
+ * metadata the plugin already holds (PA-vip-sso-097, ASR-02).
+ *
+ * php-saml settings keep one singleLogoutService (IdPMetadataParser prefers
+ * HTTP-Redirect), so the SOAP binding is not in the built config. It is read
+ * from the same document upstream's Admin\get_config() feeds its parser, by
+ * the same precedence: a metadata file (`wpsimplesaml_idp_metadata_xml_path`,
+ * which VIP_SAML_IDP_METADATA_XML_PATH feeds, from a constant, the
+ * environment, VIP_SSO_CONFIG or the Dashboard) when one exists, else the
+ * XML (`wpsimplesaml_idp_metadata_xml`: pasted metadata, network or per
+ * site, or the minimal document idp_metadata_xml() builds from individual
+ * VIP_SAML_IDP_* settings, which never lists a SOAP service). So the answer
+ * is per site in per-site mode and per network in network mode, exactly as
+ * the trust root is.
+ *
+ * Reads only values already loaded for the config and one local file the
+ * config already reads; never a remote document. Called lazily: by the
+ * unauthenticated SOAP branch of /sso/sls once per request, and by
+ * preflight. The sign-in path never calls it, so it adds no queries there.
+ *
+ * @return array { advertised: bool, source: string, reason: string }
+ *     reason: advertised | no_soap_binding | settings_only | no_metadata |
+ *     unreadable_metadata. source names where the document came from (or ''
+ *     when there is none).
+ */
+function soap_logout_advertisement() {
+	$path = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
+
+	if ( is_string( $path ) && '' !== trim( $path ) ) {
+		$source = metadata_xml_path_setting() === $path ? 'VIP_SAML_IDP_METADATA_XML_PATH' : 'the wpsimplesaml_idp_metadata_xml_path filter';
+
+		// Upstream parses the file only when it exists, and never falls back
+		// to the XML filter once a path is set. Same here. A path that is not
+		// a local file (a URL or stream wrapper) is never opened.
+		if ( ! is_local_path( $path ) || ! is_file( $path ) || ! is_readable( $path ) ) {
+			return soap_advertisement( false, $source, 'unreadable_metadata' );
+		}
+
+		$size = filesize( $path );
+
+		if ( false === $size || $size > MAX_METADATA_BYTES ) {
+			return soap_advertisement( false, $source, 'unreadable_metadata' );
+		}
+
+		$xml = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- a local file, the same one upstream's parser reads.
+
+		return soap_advertisement_from_xml( is_string( $xml ) ? $xml : '', $source );
+	}
+
+	$xml = apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
+
+	if ( ! is_string( $xml ) || '' === trim( $xml ) ) {
+		return soap_advertisement( false, '', null !== idp_from_env() ? 'settings_only' : 'no_metadata' );
+	}
+
+	return soap_advertisement_from_xml( $xml, 'metadata XML' );
+}
+
+/**
+ * @param bool   $advertised Whether a SOAP SingleLogoutService is listed.
+ * @param string $source     Where the document came from.
+ * @param string $reason     Reason code.
+ * @return array
+ */
+function soap_advertisement( $advertised, $source, $reason ) {
+	return [
+		'advertised' => (bool) $advertised,
+		'source'     => (string) $source,
+		'reason'     => (string) $reason,
+	];
+}
+
+/**
+ * Read one metadata document for an IDPSSODescriptor SingleLogoutService on
+ * the SOAP binding with a Location. Same first descriptor
+ * IdPMetadataParser::parseXML() takes. Parsed with php-saml's loader (no
+ * DOCTYPE, no network), which is operator-supplied metadata, never request
+ * input.
+ *
+ * @param string $xml    Metadata document.
+ * @param string $source Where it came from.
+ * @return array soap_advertisement() shape.
+ */
+function soap_advertisement_from_xml( $xml, $source ) {
+	$previous = libxml_use_internal_errors( true );
+	$found    = null;
+
+	try {
+		$dom = '' === trim( $xml ) ? false : \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $xml );
+
+		if ( $dom ) {
+			$xpath = new \DOMXPath( $dom );
+			$xpath->registerNamespace( 'md', 'urn:oasis:names:tc:SAML:2.0:metadata' );
+
+			$descriptor = $xpath->query( '//md:EntityDescriptor/md:IDPSSODescriptor' )->item( 0 );
+
+			if ( $descriptor ) {
+				$found = false;
+
+				foreach ( $xpath->query( './md:SingleLogoutService', $descriptor ) as $service ) {
+					if ( SOAP_BINDING === $service->getAttribute( 'Binding' ) && '' !== trim( $service->getAttribute( 'Location' ) ) ) {
+						$found = true;
+						break;
+					}
+				}
+			}
+		}
+	} catch ( \Throwable $e ) {
+		$found = null;
+	}
+
+	libxml_clear_errors();
+	libxml_use_internal_errors( $previous );
+
+	if ( null === $found ) {
+		return soap_advertisement( false, $source, 'unreadable_metadata' );
+	}
+
+	if ( $found ) {
+		return soap_advertisement( true, $source, 'advertised' );
+	}
+
+	// A document built from individual VIP_SAML_IDP_* settings can never
+	// list a SOAP service; say so rather than blaming the IdP's metadata.
+	$reason = null !== idp_from_env() && 'metadata XML' === $source ? 'settings_only' : 'no_soap_binding';
+
+	return soap_advertisement( false, $source, $reason );
+}
+
 /**
  * Filter callback for `wpsimplesaml_idp_metadata` (priority 10). Overrides
  * the parsed IdP section when explicit env values are configured.

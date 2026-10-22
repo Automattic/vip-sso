@@ -649,6 +649,9 @@ class PA009PreflightRobustnessTest extends TestCase {
 	/** replay_store results taken out by normalized(), per golden case, in call order. */
 	private array $replay_store = [];
 
+	/** back_channel_logout results taken out by normalized(), per golden case, in call order. */
+	private array $back_channel_logout = [];
+
 	private function normalized( array $report ): array {
 		$report['plugin_version'] = '<VERSION>';
 
@@ -694,6 +697,14 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
+		// And back_channel_logout (PA-vip-sso-097).
+		$index = array_search( 'back_channel_logout', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->back_channel_logout[] = $report['checks'][ $index ];
+			$report['summary'][ $report['checks'][ $index ]['status'] ]--;
+			array_splice( $report['checks'], $index, 1 );
+		}
+
 		return [
 			'json'  => json_encode( $report, JSON_UNESCAPED_SLASHES ),
 			'table' => json_encode( table_rows( $report ), JSON_UNESCAPED_SLASHES ),
@@ -724,6 +735,13 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$this->assertCount( 2, $this->jetpack_connection, 'jetpack_connection present in both golden cases' );
 		foreach ( $this->jetpack_connection as $check ) {
 			$this->assertSame( [ 'id' => 'jetpack_connection', 'status' => 'pass', 'message' => 'Jetpack is not active or not connected to WordPress.com.', 'detail' => [ 'reason' => 'jetpack_inactive' ] ], $check );
+		}
+
+		$this->assertCount( 2, $this->back_channel_logout, 'back_channel_logout present in both golden cases' );
+		foreach ( $this->back_channel_logout as $check ) {
+			$this->assertSame( 'back_channel_logout', $check['id'] );
+			$this->assertSame( 'pass', $check['status'] );
+			$this->assertFalse( $check['detail']['enabled'], 'the golden configs list no SOAP logout service' );
 		}
 
 		$this->assertCount( 2, $this->replay_store, 'replay_store present in both golden cases' );

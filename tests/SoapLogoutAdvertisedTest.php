@@ -1,0 +1,398 @@
+<?php
+/**
+ * PA-vip-sso-097 (ASR-02): the unauthenticated SOAP logout parser is reachable
+ * only on a site whose identity provider advertises a SOAP SingleLogoutService.
+ *
+ * Config\soap_logout_advertisement() reads the IdP metadata document the
+ * plugin already holds (a metadata file, or the XML filter: pasted metadata or
+ * the minimal document built from individual VIP_SAML_IDP_* settings). The
+ * gate, Security\dispatch_soap_logout(), runs before the envelope is parsed.
+ * Front-channel logout and sign-in never call it.
+ */
+
+use PHPUnit\Framework\TestCase;
+
+use function WPVIP\SSO\Config\soap_logout_advertisement;
+use function WPVIP\SSO\Security\dispatch_soap_logout;
+use function WPVIP\SSO\Security\process_soap_logout;
+
+use const WPVIP\SSO\Security\SOAP_LOGOUT_REFUSED;
+
+class SoapLogoutAdvertisedTest extends TestCase {
+
+	private const SOAP = 'urn:oasis:names:tc:SAML:2.0:bindings:SOAP';
+
+	/** @var string */
+	private $log_file;
+
+	/** @var string|false */
+	private $previous_log;
+
+	/** @var string[] */
+	private $tmp = [];
+
+	protected function setUp(): void {
+		$this->log_file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-097-log' );
+		$this->previous_log = ini_set( 'error_log', $this->log_file );
+		$GLOBALS['__wp_filters']      = [];
+		$GLOBALS['__wp_options']      = [];
+		$GLOBALS['__wp_site_options'] = [];
+		$GLOBALS['__wp_option_rows']  = [];
+		$this->clear_env();
+	}
+
+	protected function tearDown(): void {
+		ini_set( 'error_log', (string) $this->previous_log );
+		@unlink( $this->log_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+		foreach ( $this->tmp as $path ) {
+			@unlink( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+
+		$this->tmp                   = [];
+		$GLOBALS['__wp_filters']     = [];
+		$GLOBALS['__wp_option_rows'] = [];
+		$this->clear_env();
+	}
+
+	private function clear_env(): void {
+		foreach ( [ 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT', 'VIP_SAML_IDP_SLO_URL', 'VIP_SAML_IDP_METADATA_XML_PATH' ] as $name ) {
+			foreach ( [ $name, \WPVIP\SSO\env_var_name( $name ) ] as $var ) {
+				putenv( $var );
+				unset( $_ENV[ $var ] );
+			}
+		}
+	}
+
+	/** Metadata with the given SingleLogoutService elements inside the IDPSSODescriptor. */
+	private static function metadata( string $slo_services ): string {
+		return '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="https://idp.example.gov/metadata">'
+			. '<md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">'
+			. '<md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIIB</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>'
+			. $slo_services
+			. '<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.gov/sso"/>'
+			. '</md:IDPSSODescriptor></md:EntityDescriptor>';
+	}
+
+	private static function redirect_slo(): string {
+		return '<md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.gov/slo"/>';
+	}
+
+	private static function soap_slo( string $location = 'https://idp.example.gov/soap-slo' ): string {
+		return '<md:SingleLogoutService Binding="' . self::SOAP . '" Location="' . $location . '"/>';
+	}
+
+	/** The XML filter as upstream's paste box feeds it (priority 10). */
+	private function paste( string $xml ): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml', fn() => $xml, 10 );
+	}
+
+	private function file( string $contents ): string {
+		$path        = (string) tempnam( sys_get_temp_dir(), 'vip-sso-097-md' );
+		$this->tmp[] = $path;
+		file_put_contents( $path, $contents );
+
+		return $path;
+	}
+
+	private function audit(): array {
+		$lines = [];
+
+		foreach ( (array) file( $this->log_file, FILE_IGNORE_NEW_LINES ) as $line ) {
+			if ( preg_match( '/vip-sso audit (\{.*\})\s*$/', $line, $m ) ) {
+				$lines[] = json_decode( $m[1], true );
+			}
+		}
+
+		return $lines;
+	}
+
+	private function audit_events( string $event ): array {
+		return array_values( array_filter( $this->audit(), static fn( $l ) => ( $l['event'] ?? '' ) === $event ) );
+	}
+
+	// --- where the flag comes from, per config source --------------------
+
+	public function test_pasted_metadata_with_a_soap_logout_service_is_advertised(): void {
+		$this->paste( self::metadata( self::redirect_slo() . self::soap_slo() ) );
+
+		$found = soap_logout_advertisement();
+
+		$this->assertTrue( $found['advertised'] );
+		$this->assertSame( 'advertised', $found['reason'] );
+	}
+
+	public function test_the_keycloak_descriptor_the_e2e_stack_serves_is_advertised(): void {
+		// Fetched from the pinned Keycloak 26.0.8 image's realm descriptor
+		// (tests/e2e/docker-compose.yml): it lists HTTP-POST, HTTP-Redirect,
+		// HTTP-Artifact and SOAP SingleLogoutService entries.
+		$xml = (string) file_get_contents( __DIR__ . '/fixtures/idp-metadata/keycloak-26.0.8-vip-e2e-descriptor.xml' );
+		$this->paste( $xml );
+
+		$this->assertTrue( soap_logout_advertisement()['advertised'], 'slo-backchannel and cross-idp-refusal stay enabled' );
+
+		// And the same descriptor with its SOAP entry removed is not.
+		$GLOBALS['__wp_filters'] = [];
+		$this->paste( (string) preg_replace( '#<md:SingleLogoutService Binding="' . preg_quote( self::SOAP, '#' ) . '"[^>]*/?>(</md:SingleLogoutService>)?#', '', $xml, -1, $removed ) );
+
+		$this->assertSame( 1, $removed );
+		$this->assertSame( 'no_soap_binding', soap_logout_advertisement()['reason'] );
+	}
+
+	public function test_metadata_without_a_soap_logout_service_is_not_advertised(): void {
+		$this->paste( self::metadata( self::redirect_slo() ) );
+
+		$found = soap_logout_advertisement();
+
+		$this->assertFalse( $found['advertised'] );
+		$this->assertSame( 'no_soap_binding', $found['reason'] );
+	}
+
+	public function test_a_soap_service_with_no_location_does_not_count(): void {
+		$this->paste( self::metadata( '<md:SingleLogoutService Binding="' . self::SOAP . '"/>' ) );
+
+		$this->assertFalse( soap_logout_advertisement()['advertised'] );
+	}
+
+	public function test_a_soap_service_outside_the_idp_descriptor_does_not_count(): void {
+		$xml = '<md:EntitiesDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata"><md:EntityDescriptor entityID="https://sp.example.gov">'
+			. '<md:SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">' . self::soap_slo() . '</md:SPSSODescriptor></md:EntityDescriptor>'
+			. self::metadata( self::redirect_slo() ) . '</md:EntitiesDescriptor>';
+		$this->paste( $xml );
+
+		$this->assertFalse( soap_logout_advertisement()['advertised'], 'an SP descriptor\'s SOAP service is not the IdP\'s' );
+	}
+
+	public function test_a_metadata_file_is_read_and_names_its_source(): void {
+		$path = $this->file( self::metadata( self::soap_slo() ) );
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $path );
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'WPVIP\\SSO\\Config\\idp_metadata_xml_path', 10 );
+
+		$found = soap_logout_advertisement();
+
+		$this->assertTrue( $found['advertised'] );
+		$this->assertSame( 'VIP_SAML_IDP_METADATA_XML_PATH', $found['source'] );
+		$this->assertStringNotContainsString( $path, json_encode( $found ), 'the path is never reported' );
+	}
+
+	public function test_a_metadata_file_without_a_soap_service_is_not_advertised(): void {
+		$path = $this->file( self::metadata( self::redirect_slo() ) );
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', fn() => $path, 10 );
+
+		$found = soap_logout_advertisement();
+
+		$this->assertFalse( $found['advertised'] );
+		$this->assertSame( 'no_soap_binding', $found['reason'] );
+		$this->assertSame( 'the wpsimplesaml_idp_metadata_xml_path filter', $found['source'] );
+	}
+
+	public function test_a_path_wins_over_pasted_xml_as_it_does_for_upstream(): void {
+		$path = $this->file( self::metadata( self::redirect_slo() ) );
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', fn() => $path, 10 );
+		$this->paste( self::metadata( self::soap_slo() ) );
+
+		$this->assertFalse( soap_logout_advertisement()['advertised'], 'upstream parses the file and never the XML once a path is set' );
+	}
+
+	/**
+	 * @dataProvider unusable_paths
+	 */
+	public function test_an_unreadable_or_non_local_metadata_path_is_not_advertised_and_never_opened( string $path ): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', fn() => $path, 10 );
+		$this->paste( self::metadata( self::soap_slo() ) );
+
+		$found = soap_logout_advertisement();
+
+		$this->assertFalse( $found['advertised'] );
+		$this->assertSame( 'unreadable_metadata', $found['reason'] );
+		$this->assertSame( [], $GLOBALS['__wp_http_requests'] ?? [], 'no outbound request' );
+	}
+
+	public static function unusable_paths(): array {
+		return [
+			'missing file'       => [ '/nonexistent/vip-sso-097/metadata.xml' ],
+			'a directory'        => [ sys_get_temp_dir() ],
+			'https URL'          => [ 'https://idp.example.gov/metadata.xml' ],
+			'stream wrapper'     => [ 'data:text/xml,<x/>' ],
+			'upper-case wrapper' => [ 'FTP://idp.example.gov/metadata.xml' ],
+		];
+	}
+
+	public function test_malformed_metadata_and_a_doctype_are_not_advertised_and_expand_nothing(): void {
+		$this->paste( '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata"><md:IDPSSODescriptor>' );
+		$this->assertSame( 'unreadable_metadata', soap_logout_advertisement()['reason'] );
+
+		$canary = 'XXE_CANARY_' . uniqid();
+		$GLOBALS['__wp_filters'] = [];
+		$this->paste( '<?xml version="1.0"?><!DOCTYPE md:EntityDescriptor [ <!ENTITY x "' . $canary . '"> ]>' . self::metadata( self::soap_slo( 'https://idp.example.gov/&x;' ) ) );
+
+		$found = soap_logout_advertisement();
+
+		$this->assertFalse( $found['advertised'], 'a DOCTYPE is refused outright, as php-saml refuses it' );
+		$this->assertStringNotContainsString( $canary, json_encode( $found ) );
+	}
+
+	public function test_settings_only_config_has_no_metadata_to_read(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp.example.gov/metadata' );
+		putenv( 'VIP_SAML_IDP_SSO_URL=https://idp.example.gov/sso' );
+		putenv( 'VIP_SAML_IDP_CERT=MIIB' );
+		putenv( 'VIP_SAML_IDP_SLO_URL=https://idp.example.gov/slo' );
+
+		// With the plugin's own carrier document (production registers it).
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+
+		$found = soap_logout_advertisement();
+
+		$this->assertFalse( $found['advertised'] );
+		$this->assertSame( 'settings_only', $found['reason'], 'the built document lists an HTTP-Redirect service only' );
+
+		// And without it.
+		$GLOBALS['__wp_filters'] = [];
+
+		$this->assertSame( 'settings_only', soap_logout_advertisement()['reason'] );
+	}
+
+	public function test_no_metadata_at_all_is_not_advertised(): void {
+		$found = soap_logout_advertisement();
+
+		$this->assertSame( [ 'advertised' => false, 'source' => '', 'reason' => 'no_metadata' ], $found );
+	}
+
+	// --- per-site vs network resolution ------------------------------------
+
+	/**
+	 * Stand-in for upstream's Admin\get_config_from_db() (priority 10), which
+	 * reads sso_idp_metadata from the site's options, or from the network's
+	 * when the plugin is network-active. Upstream itself is not loaded here;
+	 * the shimmed option stores model its two scopes.
+	 */
+	private function upstream_paste_box( bool $network ): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml', static function ( $default ) use ( $network ) {
+			$blog  = $GLOBALS['__wp_current_blog'];
+			$value = $network
+				? ( $GLOBALS['__wp_site_options']['sso_idp_metadata'] ?? '' )
+				: ( $GLOBALS['__wp_option_rows'][ $blog ]['sso_idp_metadata']['value'] ?? '' );
+
+			return $value ? $value : $default;
+		}, 10 );
+	}
+
+	public function test_per_site_mode_each_site_follows_its_own_metadata(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_option_rows']  = [
+			1 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::soap_slo() ) ] ],
+			2 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::redirect_slo() ) ] ],
+		];
+		$this->upstream_paste_box( false );
+
+		try {
+			$this->assertTrue( soap_logout_advertisement()['advertised'], 'site 1 lists SOAP' );
+
+			switch_to_blog( 2 );
+			$this->assertSame( 'no_soap_binding', soap_logout_advertisement()['reason'], 'site 2 does not, though site 1 does' );
+
+			switch_to_blog( 3 );
+			$this->assertSame( 'no_metadata', soap_logout_advertisement()['reason'], 'site 3 has none' );
+		} finally {
+			$GLOBALS['__wp_current_blog'] = 1;
+			$GLOBALS['__wp_blog_stack']   = [];
+			$GLOBALS['__wp_is_multisite'] = false;
+		}
+	}
+
+	public function test_network_mode_every_site_follows_the_network_metadata(): void {
+		$GLOBALS['__wp_is_multisite']                      = true;
+		$GLOBALS['__wp_site_options']['sso_idp_metadata'] = self::metadata( self::soap_slo() );
+		// A site-level value is ignored in network mode.
+		$GLOBALS['__wp_option_rows'] = [ 2 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::redirect_slo() ) ] ] ];
+		$this->upstream_paste_box( true );
+
+		try {
+			$this->assertTrue( soap_logout_advertisement()['advertised'] );
+
+			switch_to_blog( 2 );
+			$this->assertTrue( soap_logout_advertisement()['advertised'], 'a sub-site follows the network, not its own option' );
+
+			$GLOBALS['__wp_site_options']['sso_idp_metadata'] = self::metadata( self::redirect_slo() );
+			$this->assertSame( 'no_soap_binding', soap_logout_advertisement()['reason'], 'and flips with it' );
+		} finally {
+			$GLOBALS['__wp_current_blog'] = 1;
+			$GLOBALS['__wp_blog_stack']   = [];
+			$GLOBALS['__wp_is_multisite'] = false;
+		}
+	}
+
+	// --- the gate ----------------------------------------------------------
+
+	public function test_a_soap_post_to_a_site_that_does_not_advertise_it_gets_the_uniform_refusal_before_any_parse(): void {
+		$this->paste( self::metadata( self::redirect_slo() ) );
+
+		// An entity bomb and no real message: if anything parsed it, the
+		// parse would log slo_request_rejected (malformed_xml/no_message).
+		$envelope = '<?xml version="1.0"?><!DOCTYPE soap:Envelope [ <!ENTITY a "aaaa"> ]><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>&a;&a;&a;</soap:Body></soap:Envelope>';
+
+		[ $status, $body ] = dispatch_soap_logout( null, $envelope );
+
+		$this->assertSame( 400, $status );
+		$this->assertStringContainsString( '<faultcode>soap:Client</faultcode>', $body );
+		$this->assertStringContainsString( SOAP_LOGOUT_REFUSED, $body );
+
+		$this->assertSame( [ [ 'event' => 'slo_rejected', 'reason' => 'soap_not_advertised', 'metadata' => 'no_soap_binding' ] ], $this->audit(), 'exactly one audit line, and no parse-stage line' );
+	}
+
+	public function test_the_refusal_is_byte_identical_to_a_parse_stage_refusal(): void {
+		$this->paste( self::metadata( self::soap_slo() ) );
+		$parsed = dispatch_soap_logout( null, '' ); // advertised: reaches the parse, refuses no_message.
+
+		$GLOBALS['__wp_filters'] = [];
+		$this->paste( self::metadata( self::redirect_slo() ) );
+		$gated = dispatch_soap_logout( null, '' );
+
+		$this->assertSame( $parsed, $gated, 'a caller cannot tell the gate from any other refusal' );
+	}
+
+	public function test_an_advertising_site_handles_the_post_exactly_as_before(): void {
+		$this->paste( self::metadata( self::soap_slo() ) );
+
+		$result = dispatch_soap_logout( null, '' );
+
+		$this->assertSame( process_soap_logout( null, '' ), $result );
+		$this->assertSame( [], $this->audit_events( 'slo_rejected' ), 'the gate logged nothing' );
+		$this->assertNotEmpty( $this->audit_events( 'slo_request_rejected' ), 'the request reached the parse stage' );
+	}
+
+	public function test_the_flag_is_read_only_by_the_soap_branch_and_preflight(): void {
+		$callers = [];
+
+		foreach ( glob( __DIR__ . '/../src/*.php' ) as $file ) {
+			$source = (string) file_get_contents( $file );
+
+			if ( false !== strpos( $source, 'soap_logout_advertisement(' ) ) {
+				$callers[] = basename( $file );
+			}
+		}
+
+		sort( $callers );
+
+		$this->assertSame( [ 'config.php', 'preflight.php', 'security.php' ], $callers, 'sign-in, front-channel logout and the config filters never read it' );
+
+		$security = (string) file_get_contents( __DIR__ . '/../src/security.php' );
+
+		$this->assertSame( 1, substr_count( $security, 'soap_logout_advertisement()' ), 'one call in security.php (dispatch_soap_logout)' );
+		$this->assertLessThan(
+			strpos( $security, 'return process_soap_logout( $auth, $envelope );' ),
+			strpos( $security, '$advertised = soap_logout_advertisement();' ),
+			'policy before parsing'
+		);
+	}
+
+	public function test_action_sls_still_dispatches_on_the_cheap_envelope_marker_and_the_redirect_path_is_untouched(): void {
+		$security = (string) file_get_contents( __DIR__ . '/../src/security.php' );
+
+		$this->assertMatchesRegularExpression( '/function action_sls\(\) \{.*?stripos\( \(string\) \$raw_body, \':Envelope\' \).*?action_sls_soap\( \$auth, \(string\) \$raw_body \);.*?action_sls_redirect\( \$auth \);/s', $security );
+		preg_match( '/function action_sls_redirect\(.*?\n}\n/s', $security, $redirect );
+
+		$this->assertNotEmpty( $redirect, 'the front-channel function was found' );
+		$this->assertStringNotContainsString( 'soap', strtolower( $redirect[0] ), 'front-channel logout never touches the SOAP gate' );
+	}
+}

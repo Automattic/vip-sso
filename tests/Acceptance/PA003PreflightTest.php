@@ -44,6 +44,7 @@ class PA003PreflightTest extends TestCase {
 		'name_id_index',
 		'identity_binding',
 		'replay_store',
+		'back_channel_logout',
 	];
 
 	/** Checks that only make sense with a SAML config; skipped under the kill switch. */

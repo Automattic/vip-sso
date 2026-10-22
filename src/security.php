@@ -31,6 +31,7 @@ use function WPVIP\SSO\setting;
 use function WPVIP\SSO\Config\log_once;
 use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\setting_audit_name;
+use function WPVIP\SSO\Config\soap_logout_advertisement;
 
 /** Replay-record key prefix (the rows are named _transient_<prefix><md5>). */
 const REPLAY_PREFIX = 'vip_sso_seen_';
@@ -2178,7 +2179,10 @@ function idp_logout_url( $session, $user_id = 0 ) {
  *   on the home page.
  *
  * This is an unauthenticated endpoint that terminates sessions, which is
- * why an unsigned request is refused before php-saml sees it.
+ * why an unsigned request is refused before php-saml sees it. A SOAP
+ * (back-channel) POST is further limited to a site whose identity provider
+ * metadata lists a SOAP SingleLogoutService (dispatch_soap_logout(),
+ * PA-vip-sso-097); the cheap ':Envelope' marker below only routes.
  */
 function action_sls() {
 	$auth = saml_auth();
@@ -2447,8 +2451,36 @@ function claim_redirect_logout_message( $auth, $type ) {
  * @param string                $envelope Raw SOAP request body.
  */
 function action_sls_soap( $auth, $envelope ) {
-	[ $status, $body ] = process_soap_logout( $auth, $envelope );
+	[ $status, $body ] = dispatch_soap_logout( $auth, $envelope );
 	emit_soap_response( $status, $body );
+}
+
+/**
+ * The SOAP branch's policy gate, then its decision logic. The gate runs
+ * first and reads only the IdP metadata the site already holds (policy
+ * before parsing, PA-vip-sso-097 / ASR-02): a site whose identity provider
+ * does not list a SOAP SingleLogoutService never reaches the envelope parse,
+ * the transform screen or the signature check. It answers with the same
+ * SOAP fault as every other refusal, so the reply tells a caller nothing
+ * about which check refused it; the reason goes to the audit log only.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $envelope Raw SOAP request body.
+ * @return array{0: int, 1: string} HTTP status and response body.
+ */
+function dispatch_soap_logout( $auth, $envelope ) {
+	$advertised = soap_logout_advertisement();
+
+	if ( ! $advertised['advertised'] ) {
+		log_event( 'slo_rejected', [
+			'reason'   => 'soap_not_advertised',
+			'metadata' => $advertised['reason'],
+		] );
+
+		return soap_fault_response( 'Client', SOAP_LOGOUT_REFUSED );
+	}
+
+	return process_soap_logout( $auth, $envelope );
 }
 
 /**
