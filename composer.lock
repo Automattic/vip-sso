@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ff2c00593f099f2b709699e391c63fc2",
+    "content-hash": "235fa7c23028bb1e144d279aabe8eb9e",
     "packages": [
         {
             "name": "humanmade/wp-simple-saml",
