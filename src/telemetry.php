@@ -13,7 +13,6 @@
 
 namespace WPVIP\SSO\Telemetry;
 
-use function WPVIP\SSO\env_bool;
 
 const EVENT_PREFIX = 'vip_simple_saml_';
 
@@ -112,6 +111,6 @@ function track_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
 
 	record_as_user( $user_id, 'login', [
 		'forced_sso'  => (bool) apply_filters( 'wpsimplesaml_force', false ),
-		'kill_switch' => env_bool( 'VIP_SAML_KILL_SWITCH' ),
+		'kill_switch' => \WPVIP\SSO\kill_switch_on(),
 	] );
 }

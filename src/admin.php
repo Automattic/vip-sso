@@ -336,7 +336,7 @@ function settings_page() {
  * spends an afternoon debugging a feature that is deliberately off.
  */
 function kill_switch_notice() {
-	if ( ! env_bool( 'VIP_SAML_KILL_SWITCH' ) || ! current_user_can( 'manage_options' ) ) {
+	if ( ! \WPVIP\SSO\kill_switch_on() || ! current_user_can( 'manage_options' ) ) {
 		return;
 	}
 
@@ -346,7 +346,7 @@ function kill_switch_notice() {
 		sprintf(
 			/* translators: %s: the constant or environment variable that turned the kill switch on */
 			esc_html__( 'All SAML SSO behavior is disabled and local login is active. Managed by %s.', 'vip-sso' ),
-			'<code>' . esc_html( \WPVIP\SSO\env_source( 'VIP_SAML_KILL_SWITCH' ) ?? 'VIP_SAML_KILL_SWITCH' ) . '</code>'
+			'<code>' . esc_html( implode( ', ', \WPVIP\SSO\kill_switch_sources() ) ) . '</code>'
 		)
 	);
 }
@@ -885,7 +885,8 @@ function field_env_status() {
 	$overrides = array_filter(
 		array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( \WPVIP\SSO\config_key_map() ) ),
 		function ( $name ) {
-			return null !== env( $name );
+			// The kill switch is on if any source says so (PA-vip-sso-096).
+			return 'VIP_SAML_KILL_SWITCH' === $name ? \WPVIP\SSO\kill_switch_on() : null !== env( $name );
 		}
 	);
 
@@ -894,7 +895,7 @@ function field_env_status() {
 			'<p>%s</p><ul style="list-style:disc;margin-left:1.5em">%s</ul>',
 			esc_html__( 'These values are managed in code or the VIP Dashboard and cannot be changed here:', 'vip-sso' ),
 			implode( '', array_map( function ( $name ) {
-				$source = \WPVIP\SSO\value_source( $name );
+				$source = 'VIP_SAML_KILL_SWITCH' === $name ? implode( ', ', \WPVIP\SSO\kill_switch_sources() ) : \WPVIP\SSO\value_source( $name );
 				$label  = ( $source && $source !== $name ) ? $name . ' (' . $source . ')' : $name;
 				return '<li><code>' . esc_html( $label ) . '</code></li>';
 			}, $overrides ) )

@@ -8,7 +8,7 @@ The VIP SSO **kill switch** turns off all single sign-on (SSO) behavior on an en
 ## Limitations
 
 - VIP SSO reads the kill switch from the `WPVIP_SSO_KILL_SWITCH` VIP Dashboard environment variable, or from the `VIP_SAML_KILL_SWITCH` PHP constant. It is never read from the settings screen, the `VIP_SSO_CONFIG` array, or [VIP Dashboard sync](vip-dashboard-sync.md), so a broken configuration cannot block it.
-- A `VIP_SAML_KILL_SWITCH` constant defined in code takes precedence over the environment variable.
+- The kill switch is on when any source turns it on: the `VIP_SAML_KILL_SWITCH` constant, the `WPVIP_SSO_KILL_SWITCH` variable, or a plain `VIP_SAML_KILL_SWITCH` server environment variable. A constant defined as `false` or empty does not hide the Dashboard variable, so flipping the variable during an incident always works. The reverse also holds: to turn the kill switch off, every source must be off or unset, including a constant in code. `wp vip-sso status`, `wp vip-sso preflight` and the WP Admin notice name the source that turned it on.
 - The kill switch applies to one environment. Each environment needs its own environment variable.
 - Turning on the kill switch does not sign out users who are already signed in. Their SSO sessions lose the platform's two-factor exemption, so an administrator who signed in with SSO and has not set up a second factor is restricted until the kill switch is off or a second factor is set up.
 

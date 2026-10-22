@@ -140,11 +140,11 @@ function run( array $args = [] ) {
 	$now       = isset( $args['now'] ) ? (int) $args['now'] : time();
 	$checks    = [];
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		// SSO is off whatever else is configured; grading the rest would
 		// describe a state the site is not in.
 		$checks[] = check( 'kill_switch', 'fail', 'Kill switch is on: SSO is off and the WordPress login form is active.', [
-			'source' => env_source( 'VIP_SAML_KILL_SWITCH' ),
+			'source' => implode( ', ', \WPVIP\SSO\kill_switch_sources() ),
 		] );
 
 		foreach ( array_slice( CHECK_IDS, 1 ) as $id ) {
@@ -548,7 +548,7 @@ function build_config() {
 	$late_config    = false;
 	$settings       = null;
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return [
 			'config'         => [],
 			'error'          => $error,
@@ -856,7 +856,7 @@ function check_config_sources() {
 	$snapshot = [];
 
 	foreach ( array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( config_key_map() ) ) as $name ) {
-		$source = env_source( $name );
+		$source = 'VIP_SAML_KILL_SWITCH' === $name ? ( implode( ', ', \WPVIP\SSO\kill_switch_sources() ) ?: null ) : env_source( $name );
 
 		if ( null === $source ) {
 			if ( snapshot_supplies( $name ) ) {

@@ -144,7 +144,7 @@ const SIGN_IN_BINDING_COOKIE = '__Host-vip_sso_sign_in';
  * @return bool
  */
 function rejects_unsolicited() {
-	return ! env_bool( 'VIP_SAML_KILL_SWITCH' ) && env_bool( 'VIP_SAML_REJECT_UNSOLICITED' );
+	return ! \WPVIP\SSO\kill_switch_on() && env_bool( 'VIP_SAML_REJECT_UNSOLICITED' );
 }
 
 /**

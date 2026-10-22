@@ -1811,7 +1811,17 @@ class SecurityTest extends TestCase {
 	private const SLO_SIG_ALG = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
 
 	/** A real Auth, strict like production, trusting $idp_cert as the IdP. */
-	private function front_channel_auth( string $idp_cert ): \OneLogin\Saml2\Auth {
+	private function front_channel_auth( string $idp_cert, bool $idp_slo = true ): \OneLogin\Saml2\Auth {
+		$idp = [
+			'entityId'            => 'https://idp.example.com',
+			'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
+			'x509cert'            => $idp_cert,
+		];
+
+		if ( $idp_slo ) {
+			$idp['singleLogoutService'] = [ 'url' => 'https://idp.example.com/slo' ];
+		}
+
 		return new \OneLogin\Saml2\Auth( [
 			'strict' => true,
 			'sp'     => [
@@ -1819,12 +1829,7 @@ class SecurityTest extends TestCase {
 				'assertionConsumerService' => [ 'url' => 'https://sp.example.com/sso/verify/' ],
 				'singleLogoutService'      => [ 'url' => 'https://sp.example.com/sso/sls' ],
 			],
-			'idp'    => [
-				'entityId'            => 'https://idp.example.com',
-				'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
-				'singleLogoutService' => [ 'url' => 'https://idp.example.com/slo' ],
-				'x509cert'            => $idp_cert,
-			],
+			'idp'    => $idp,
 		] );
 	}
 
@@ -1848,7 +1853,7 @@ class SecurityTest extends TestCase {
 	 *
 	 * @return array{status: ?int, redirect: ?string, log: string, query: string}
 	 */
-	private function deliver_front_channel( string $idp_cert, string $type, string $xml, ?string $key, bool $lowercase_encoding = false ): array {
+	private function deliver_front_channel( string $idp_cert, string $type, string $xml, ?string $key, bool $lowercase_encoding = false, bool $idp_slo = true, ?string $post_relay_state = null ): array {
 		$encode = static fn( string $raw ): string => $lowercase_encoding
 			? preg_replace_callback( '/%[0-9A-F]{2}/', static fn( $m ) => strtolower( $m[0] ), rawurlencode( $raw ) )
 			: rawurlencode( $raw );
@@ -1866,7 +1871,11 @@ class SecurityTest extends TestCase {
 		$server  = $_SERVER;
 		$_SERVER = array_merge( $_SERVER, [ 'HTTP_HOST' => 'sp.example.com', 'HTTPS' => 'on', 'SERVER_PORT' => 443, 'REQUEST_URI' => '/sso/sls?' . $query, 'QUERY_STRING' => $query ] );
 		$outcome = [ 'status' => null, 'redirect' => null, 'query' => $outcome_query ];
-		$auth    = $this->front_channel_auth( $idp_cert );
+		$auth    = $this->front_channel_auth( $idp_cert, $idp_slo );
+		$request = $_REQUEST;
+
+		// PHP's request_order "GP": a POST RelayState overrides the GET one.
+		$_REQUEST = null === $post_relay_state ? $_GET : array_merge( $_GET, [ 'RelayState' => $post_relay_state ] );
 
 		try {
 			$outcome['log'] = self::audit_log_of( function () use ( $auth, &$outcome ) {
@@ -1881,8 +1890,9 @@ class SecurityTest extends TestCase {
 				}
 			} );
 		} finally {
-			$_GET    = [];
-			$_SERVER = $server;
+			$_GET     = [];
+			$_REQUEST = $request;
+			$_SERVER  = $server;
 		}
 
 		return $outcome;
@@ -1926,6 +1936,64 @@ class SecurityTest extends TestCase {
 			[ [ 'event' => 'slo_request_rejected', 'reason' => 'replayed', 'request' => substr( md5( '_front-once' ), 0, 12 ) ] ],
 			self::front_channel_events( $second['log'] )
 		);
+	}
+
+	/**
+	 * PA-vip-sso-096 (ASR-03): with no IdP single logout URL, a verified
+	 * LogoutRequest ends the named sessions but is never answered by a
+	 * redirect to RelayState, signed or POSTed. It lands on home and writes
+	 * slo_response_not_sent. With a URL configured, unchanged.
+	 */
+	public function test_a_logout_request_with_no_idp_slo_url_never_redirects_to_relay_state(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		$cases = [
+			'no POST RelayState'  => null,
+			'attacker POST value' => 'https://attacker.example.net/landing',
+			'same-site POST value' => 'https://sp.example.com/wp-admin/',
+		];
+
+		foreach ( $cases as $label => $post_relay ) {
+			$this->seed_jane();
+			$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_noslo-' . md5( $label ), 0, 300 ), $idp_key, false, false, $post_relay );
+
+			$this->assertNull( $result['status'], "$label: " . $result['log'] );
+			$this->assertSame( home_url( '/' ), $result['redirect'], "$label: lands on home, never RelayState" );
+			$this->assertSame( [], $GLOBALS['__wp_sessions'][5], "$label: the named sessions still ended" );
+			$this->assertContains(
+				[ 'event' => 'slo_response_not_sent', 'reason' => 'no_idp_slo_url' ],
+				self::front_channel_events( $result['log'] ),
+				$label
+			);
+		}
+	}
+
+	public function test_the_no_idp_slo_url_guard_hides_relay_state_only_around_process_slo(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_jane();
+
+		// The guard unsets RelayState before processSLO() and puts it back.
+		$code  = (string) file_get_contents( dirname( __DIR__ ) . '/src/security.php' );
+		$start = strpos( $code, 'function action_sls_redirect(' );
+		$body  = substr( $code, $start, strpos( $code, "\n}\n", $start ) - $start );
+
+		$this->assertStringContainsString( "\$_REQUEST['RelayState'] = \$saved_relay;", $body );
+		$this->assertLessThan( strpos( $body, '->processSLO(' ), strpos( $body, "unset( \$_REQUEST['RelayState'] )" ) );
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_noslo-restore', 0, 300 ), $idp_key, false, false, 'https://attacker.example.net/x' );
+		$this->assertSame( home_url( '/' ), $result['redirect'] );
+	}
+
+	public function test_a_logout_request_with_an_idp_slo_url_is_answered_there_whatever_relay_state_is_posted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_jane();
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_withslo-1', 0, 300 ), $idp_key, false, true, 'https://attacker.example.net/landing' );
+
+		$this->assertNull( $result['status'], $result['log'] );
+		$this->assertStringStartsWith( 'https://idp.example.com/slo?SAMLResponse=', (string) $result['redirect'] );
+		$this->assertStringNotContainsString( 'attacker', (string) $result['redirect'] );
+		$this->assertNotContains( 'slo_response_not_sent', array_column( self::front_channel_events( $result['log'] ), 'event' ) );
 	}
 
 	/**

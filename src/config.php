@@ -284,7 +284,7 @@ function finalize( $config ) {
 	set_signing_override( null );
 	set_late_config_supplied( false );
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		record_build_frame( [ 'declined' => true ] );
 		return [];
 	}
@@ -474,7 +474,7 @@ function observe_final( $config ) {
  * @return mixed The config, or [] while the kill switch is on.
  */
 function enforce_kill_switch( $config ) {
-	return env_bool( 'VIP_SAML_KILL_SWITCH' ) ? [] : $config;
+	return \WPVIP\SSO\kill_switch_on() ? [] : $config;
 }
 
 /**
