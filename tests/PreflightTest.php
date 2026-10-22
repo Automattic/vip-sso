@@ -293,7 +293,7 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'No SSO configuration', $this->check( $report, 'config' )['message'] );
 		$this->assertFalse( $report['ready'] );
 
-		foreach ( [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'signature_policy', 'name_id_index', 'identity_binding' ] as $id ) {
+		foreach ( [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'signature_policy', 'name_id_index', 'identity_binding', 'back_channel_logout' ] as $id ) {
 			$this->assertSame( 'skip', $this->check( $report, $id )['status'], $id );
 		}
 	}
@@ -888,6 +888,80 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertStringContainsString( 'single logout URL is not configured', $check['message'] );
+	}
+
+	// --- back_channel_logout (PA-vip-sso-097) ----------------------------
+
+	private static function soap_metadata( bool $soap ): string {
+		return '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://ui-idp.example.org/metadata"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">'
+			. ( $soap ? '<md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:SOAP" Location="https://ui-idp.example.org/soap"/>' : '' )
+			. '<md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://ui-idp.example.org/slo"/>'
+			. '</md:IDPSSODescriptor></md:EntityDescriptor>';
+	}
+
+	/** Pasted metadata, through upstream's own paste-box callback (tests/shims/upstream-paste-box.php). */
+	private function paste_box( string $xml ): void {
+		require_once __DIR__ . '/shims/upstream-paste-box.php';
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = $xml;
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db', 10 );
+	}
+
+	public function test_back_channel_logout_is_on_when_the_idp_metadata_lists_a_soap_service(): void {
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		$this->paste_box( self::soap_metadata( true ) );
+
+		$check = $this->check( run(), 'back_channel_logout' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertStringStartsWith( 'Back-channel (SOAP) logout is on:', $check['message'] );
+		$this->assertSame( [ 'enabled' => true, 'reason' => 'advertised', 'source' => 'metadata XML' ], $check['detail'] );
+	}
+
+	public function test_back_channel_logout_is_off_when_the_idp_metadata_lists_none(): void {
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		$this->paste_box( self::soap_metadata( false ) );
+
+		$check = $this->check( run(), 'back_channel_logout' );
+
+		$this->assertSame( 'pass', $check['status'], 'off is the normal state, not a finding' );
+		$this->assertStringStartsWith( 'Back-channel (SOAP) logout is off:', $check['message'] );
+		$this->assertStringContainsString( 'lists no SOAP single logout service', $check['message'] );
+		$this->assertSame( [ 'enabled' => false, 'reason' => 'no_soap_binding', 'source' => 'metadata XML' ], $check['detail'] );
+	}
+
+	public function test_back_channel_logout_is_off_for_a_site_configured_by_individual_settings_and_says_how_to_turn_it_on(): void {
+		$this->configure_idp_env();
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+
+		$check = $this->check( run(), 'back_channel_logout' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( [ 'enabled' => false, 'reason' => 'settings_only', 'source' => '' ], $check['detail'] );
+		$this->assertStringContainsString( 'individual settings, which carry no metadata document', $check['message'] );
+		$this->assertStringContainsString( 'VIP_SAML_IDP_METADATA_XML_PATH', $check['message'] );
+	}
+
+	public function test_back_channel_logout_reads_a_metadata_file_without_printing_its_path(): void {
+		$path = (string) tempnam( sys_get_temp_dir(), 'vip-sso-097-pf' );
+		file_put_contents( $path, self::soap_metadata( true ) );
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', fn() => $path, 10 );
+
+		$report = run();
+		@unlink( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+		$check = $this->check( $report, 'back_channel_logout' );
+
+		$this->assertTrue( $check['detail']['enabled'] );
+		$this->assertStringNotContainsString( $path, json_encode( $check ) );
+	}
+
+	public function test_back_channel_logout_skips_without_a_config_and_writes_nothing(): void {
+		$report = run();
+
+		$this->assertSame( [ 'id' => 'back_channel_logout', 'status' => 'skip', 'message' => 'No SSO configuration to check.' ], $this->check( $report, 'back_channel_logout' ) );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+		$this->assertSame( [], $GLOBALS['__wp_http_requests'], 'no outbound request' );
 	}
 
 	// --- sp_endpoints ---------------------------------------------------
@@ -3424,8 +3498,8 @@ class PreflightTest extends TestCase {
 	}
 
 	public function test_identity_binding_is_last_of_the_config_checks_and_skips_without_a_config(): void {
-		$this->assertSame( 'identity_binding', CHECK_IDS[ count( CHECK_IDS ) - 2 ], 'only replay_store (PA-vip-sso-040) follows it' );
-		$this->assertSame( 'name_id_index', CHECK_IDS[ count( CHECK_IDS ) - 3 ], 'existing checks keep their order' );
+		$this->assertSame( 'identity_binding', CHECK_IDS[ count( CHECK_IDS ) - 3 ], 'only replay_store (PA-vip-sso-040) and back_channel_logout (PA-vip-sso-097) follow it' );
+		$this->assertSame( 'name_id_index', CHECK_IDS[ count( CHECK_IDS ) - 4 ], 'existing checks keep their order' );
 
 		$check = $this->check( run(), 'identity_binding' );
 
@@ -3724,6 +3798,9 @@ class PreflightTest extends TestCase {
 		// PA-vip-sso-029 added jetpack_sso the same way.
 		$jetpack = $this->take_check( $golden, 'jetpack_sso' );
 
+		// PA-vip-sso-097 added back_channel_logout the same way, at the end.
+		$back_channel = $this->take_check( $golden, 'back_channel_logout' );
+
 		// PA-vip-sso-040 added replay_store the same way, after identity_binding.
 		$replay = $this->take_check( $golden, 'replay_store' );
 
@@ -3769,6 +3846,11 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection decides each claim from the database\'s affected-row count.', 'detail' => [ 'rows_affected' => true, 'client_found_rows' => false ] ], $replay['check'] );
 		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection decides each claim from the database\'s affected-row count.' ], $replay['row'] );
 		$this->assertSame( $identity['index'] + 1, $replay['index'], 'placed directly after identity_binding' );
+
+		$this->assertSame( 'back_channel_logout', $back_channel['check']['id'] );
+		$this->assertSame( 'pass', $back_channel['check']['status'] );
+		$this->assertSame( [ 'enabled' => false, 'reason' => 'settings_only', 'source' => '' ], $back_channel['check']['detail'] );
+		$this->assertSame( $replay['index'] + 1, $back_channel['index'], 'placed directly after replay_store' );
 	}
 
 	/**
@@ -4403,7 +4485,7 @@ class PreflightTest extends TestCase {
 
 		$ids = array_column( $report['checks'], 'id' );
 		$this->assertSame( array_search( 'signature_policy', $ids, true ) + 1, array_search( 'crypto_posture', $ids, true ), 'directly after signature_policy' );
-		$this->assertCount( 19, CHECK_IDS );
+		$this->assertCount( 20, CHECK_IDS );
 	}
 
 	public static function sha1_settings(): array {

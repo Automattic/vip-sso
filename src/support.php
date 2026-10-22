@@ -95,7 +95,7 @@ function is_vip_support_user( $user_id ) {
  * login that follows to VIP Support accounts.
  */
 function allow_vip_support_login() {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) || ! apply_filters( 'wpsimplesaml_force', false ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() || ! apply_filters( 'wpsimplesaml_force', false ) ) {
 		return;
 	}
 
@@ -199,6 +199,14 @@ function refuse_saml_into_support_account( $user, $email = '', $attributes = [],
 			'',
 			[ 'response' => 403 ]
 		);
+	}
+
+	// Record the account this guard actually tested and cleared, so the
+	// re-check at priority 18 skips exactly that one. A later callback that
+	// swaps in another account is not on the record, whatever its priority
+	// or registration order.
+	if ( $target instanceof \WP_User ) {
+		\WPVIP\SSO\Identity\approved_accounts( (int) $target->ID );
 	}
 
 	return $user;

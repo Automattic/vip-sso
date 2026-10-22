@@ -30,9 +30,11 @@ WORK=$(mktemp -d)
 VIP_MU_PLUGINS_REPO=https://github.com/Automattic/vip-go-mu-plugins-built.git
 VIP_MU_PLUGINS_REF=b40595c94866ca57a043be03b440c41e2524c2f9
 VIP_MU_PLUGINS_DIR="$SCRIPT_DIR/.vip-mu-plugins" # fixed path: docker-compose.yml mounts ./.vip-mu-plugins
+SIGNED_DESCRIPTOR="$SCRIPT_DIR/.idp-descriptor-signed.xml" # mounted with the plugin (../../) into wordpress-signed
 cleanup() {
 	rm -rf "$WORK"
 	if [ "$KEEP" -eq 0 ]; then
+		rm -f "$SIGNED_DESCRIPTOR"
 		echo "--- tearing down ---"
 		( cd "$SCRIPT_DIR" && docker compose down -v --remove-orphans >/dev/null 2>&1 ) || true
 	fi
@@ -84,6 +86,7 @@ echo "--- extracting IdP settings (active + staged signing certs, SSO URL) ---"
 # interpolation into Python source.
 kc_api "$KC/admin/realms/$REALM/keys" > "$WORK/keys.json"
 curl -sf "$KC/realms/$REALM/protocol/saml/descriptor" > "$WORK/descriptor.xml"
+cp "$WORK/descriptor.xml" "$SIGNED_DESCRIPTOR"
 IDP_CERT=$(python3 - "$WORK/keys.json" active << 'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -216,6 +219,9 @@ define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 # Per-site multisite instance (port 8100) and its setup function; see the file.
 . "$SCRIPT_DIR/persite-instance.sh"
 
+# Shared-cookie per-site instance (port 8101), a subdirectory network; see the file.
+. "$SCRIPT_DIR/sharedcookie-instance.sh"
+
 # The same test-only header stands in for the edge here, so ui-force-redirect.spec.js
 # can send proxied requests to a site forced from the settings screen.
 export WORDPRESS_CONFIG_EXTRA_UICONFIG="
@@ -223,12 +229,17 @@ ${VIP_CONFIG}
 define( 'A8C_PROXIED_REQUEST', ! empty( \$_SERVER['HTTP_X_E2E_A8C_PROXIED'] ) );
 "
 
+# PA-vip-sso-097: SOAP back-channel logout (slo-backchannel.spec.js) needs IdP
+# metadata that lists a SOAP SingleLogoutService. The IdP itself stays the
+# VIP_SAML_IDP_* constants (idp_metadata() replaces the parsed IdP section
+# with them); the metadata file only carries the SOAP advertisement.
 export WORDPRESS_CONFIG_EXTRA_SIGNED="
 ${VIP_CONFIG}
 ${IDP_CONFIG}
 define( 'VIP_SAML_SP_CERT', '${SP_CERT_BODY}' );
 define( 'VIP_SAML_SP_KEY', '${SP_KEY_BODY}' );
 define( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', true );
+define( 'VIP_SAML_IDP_METADATA_XML_PATH', '/var/www/html/wp-content/plugins/vip-sso/tests/e2e/.idp-descriptor-signed.xml' );
 "
 
 # Dashboard config source instance: nothing IdP-related in config at all.
@@ -266,8 +277,8 @@ define( 'VIP_SSO_CONFIG', array(
 
 echo "--- starting all wordpress instances ---"
 docker compose up -d dashboard-mock
-docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite
-docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite
+docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie
+docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie
 
 # The local administrator is "e2e-admin", not "admin": VIP's security.php
 # refuses logins for the username "admin" outright.
@@ -333,6 +344,8 @@ setup_multisite > "$WORK/setup-cli-multisite.log" 2>&1 &
 pids+=($!); names+=("cli-multisite")
 setup_persite > "$WORK/setup-cli-persite.log" 2>&1 &
 pids+=($!); names+=("cli-persite")
+setup_sharedcookie > "$WORK/setup-cli-sharedcookie.log" 2>&1 &
+pids+=($!); names+=("cli-sharedcookie")
 failed=0
 for i in "${!pids[@]}"; do
 	if ! wait "${pids[$i]}"; then

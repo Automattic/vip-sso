@@ -29,7 +29,7 @@ class CLI {
 	 * @subcommand status
 	 */
 	public function status() {
-		$kill = env_bool( 'VIP_SAML_KILL_SWITCH' );
+		$kill = kill_switch_on();
 
 		// Upstream's builder returns WP_Error when the pasted metadata is
 		// missing or unparseable and nothing in env rescues it - the exact

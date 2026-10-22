@@ -19,6 +19,11 @@
  *    variant of the address still passes, by design. normalize_email() is the
  *    comparison rule, a pure function with no WordPress dependency.
  *
+ *    A site callback at priority 10 can return a different account, so
+ *    recheck_swapped_account() (18) re-runs the VIP Support guard (not this
+ *    email check) for every account except the one the guard at 6 tested and
+ *    cleared, whatever priority or order the matcher that returned it used.
+ *
  * 2. NameID binding (priorities 8 and 19, enforce_binding()). The email does
  *    not identify the principal; the NameID does. An account is bound to the
  *    SHA-256 of the format and value of the first NameID accepted for it (the
@@ -176,7 +181,16 @@ function has_non_ascii( $normalized ) {
  * @return \WP_User|null|false Unchanged from $user.
  */
 function refuse_email_lookalike( $user, $email = '', $attributes = [], $name_id = '' ) {
-	if ( $user instanceof \WP_User || ! is_string( $email ) || '' === $email ) {
+	if ( $user instanceof \WP_User ) {
+		// An earlier callback matched this account. This callback approves
+		// nothing for it: only the VIP Support guard (6) records an account
+		// it tested, so a matcher that runs after 6 and returns another
+		// account (priority 6 registered later, priority 7 registered before
+		// this callback) is still tested by recheck_swapped_account() (18).
+		return $user;
+	}
+
+	if ( ! is_string( $email ) || '' === $email ) {
 		return $user;
 	}
 
@@ -186,6 +200,24 @@ function refuse_email_lookalike( $user, $email = '', $attributes = [], $name_id 
 		return $user;
 	}
 
+	if ( email_differs( $matched, $email ) ) {
+		refuse( 'email_mismatch', (int) $matched->ID );
+	}
+
+	approved_accounts( (int) $matched->ID );
+
+	return $user;
+}
+
+/**
+ * Whether an asserted address is not the account's address under the
+ * normalize_email() rule, with the non-ASCII opt-in applied.
+ *
+ * @param \WP_User $account Matched account.
+ * @param string   $email   Email from the assertion.
+ * @return bool True when the sign-in must be refused.
+ */
+function email_differs( \WP_User $account, $email ) {
 	$asserted = normalize_email( $email );
 
 	/**
@@ -196,9 +228,62 @@ function refuse_email_lookalike( $user, $email = '', $attributes = [], $name_id 
 	 */
 	$non_ascii_ok = true === apply_filters( 'vip_sso_allow_non_ascii_email', false );
 
-	if ( ( has_non_ascii( $asserted ) && ! $non_ascii_ok ) || normalize_email( $matched->user_email ) !== $asserted ) {
-		refuse( 'email_mismatch', (int) $matched->ID );
+	return ( has_non_ascii( $asserted ) && ! $non_ascii_ok ) || normalize_email( $account->user_email ) !== $asserted;
+}
+
+/**
+ * The IDs of accounts already tested for VIP Support this request: the one the guard (6) tested and cleared
+ * (Support\refuse_saml_into_support_account() records it), and the one the email lookup (7) matched, which is the
+ * same address the guard looked up. Nothing else is recorded, so an account a later callback returns is tested at 18.
+ * Static, so one request.
+ *
+ * @param int  $mark  An account ID to record as cleared.
+ * @param bool $reset Forget every account (tests; a long-running WP-CLI command).
+ * @return array<int, true> Cleared account IDs as keys.
+ */
+function approved_accounts( $mark = 0, $reset = false ) {
+	static $approved = [];
+
+	if ( $reset ) {
+		$approved = [];
 	}
+
+	if ( $mark > 0 ) {
+		$approved[ (int) $mark ] = true;
+	}
+
+	return $approved;
+}
+
+/**
+ * `wpsimplesaml_match_user` callback at priority 18: after a site callback at
+ * the default priority (10), before the second binding pass (19).
+ *
+ * The VIP Support guard (6) tests the account upstream would find or an
+ * earlier callback returned. A callback at 10 can return a different account,
+ * so this re-runs that guard for it, with the same refusal and audit line
+ * (Support\refuse_saml_into_support_account()). An account the early checks
+ * already cleared is passed through at once: no second audit line, no extra
+ * queries.
+ *
+ * The email check (7) is not re-run. It guards the collation of upstream's
+ * own email lookup; a site matcher that selects by another key (an employee
+ * ID, a NameID) may return an account whose email differs.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback.
+ * @param string              $email      Email from the assertion.
+ * @param array               $attributes Unused.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function recheck_swapped_account( $user, $email = '', $attributes = [], $name_id = '' ) {
+	if ( ! $user instanceof \WP_User || isset( approved_accounts()[ (int) $user->ID ] ) ) {
+		return $user;
+	}
+
+	\WPVIP\SSO\Support\refuse_saml_into_support_account( $user, $email, $attributes, $name_id );
+
+	approved_accounts( (int) $user->ID );
 
 	return $user;
 }
@@ -295,6 +380,7 @@ function evaluated_accounts( $mark = 0, $reset = false ) {
  */
 function reset_request_state() {
 	evaluated_accounts( 0, true );
+	approved_accounts( 0, true );
 }
 
 /**

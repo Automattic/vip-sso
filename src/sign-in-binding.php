@@ -57,9 +57,28 @@
  *
  * Multisite: the network's single ACS is on the main site, and upstream
  * forwards a Response for another site to that site's own /sso/verify. The
- * record lives on the main site so every site sees it; the check runs on
- * the site that consumes the Response (the one that started the sign-in and
- * holds the cookie), never on the main site while it is only forwarding.
+ * record lives on the main site so every site sees it. The full check
+ * (cookie, record, claim) runs on the site that consumes the Response, the
+ * one that started the sign-in and holds the cookie. The main site, while it
+ * only forwards, runs a lighter one first (PA-vip-sso-095): RelayState
+ * chooses forwarding and the sender controls it, so a Response with no
+ * InResponseTo, or one that names no live, unanswered sign-in, is refused
+ * there and never forwarded. That check needs no cookie (the forwarding host
+ * may not be the one that set it), so it reads the by-request-ID index row
+ * written beside the nonce row, and it claims nothing: the consuming site
+ * claims. Forwarding itself signs nobody in. Upstream's cross_site_sso()
+ * (10, hooked ahead of action_verify() on the same action) prints the
+ * forwarding form and exits, or wp_die()s on a host that is not allowed.
+ *
+ * THE ASSERTION MUST NAME THE REQUEST TOO (PA-vip-sso-095). The root
+ * InResponseTo is outside the signature when only the assertion is signed
+ * (the default), so alone it binds nothing: anyone holding a signed
+ * assertion could wrap it in a Response that names an outstanding request.
+ * With the setting on, the bearer SubjectConfirmationData inside the signed
+ * assertion must carry an InResponseTo equal to the root one
+ * (assertion_is_bound_to_request(), called from require_assertion_binding()
+ * after php-saml verified the signature and decrypted the assertion). An
+ * identity provider that leaves it out is refused (`unbound_assertion`).
  *
  * WHY php-saml's rejectUnsolicitedResponsesWithInResponseTo STAYS OFF.
  * php-saml applies it only when processResponse() is called without a
@@ -86,6 +105,13 @@ const SIGN_IN_REQUEST_PREFIX = 'vip_sso_authn_req_';
 
 /** Record prefix for an AuthnRequest that has been answered. */
 const SIGN_IN_ANSWERED_PREFIX = 'vip_sso_authn_used_';
+
+/**
+ * Record prefix for the by-request-ID index of an outstanding AuthnRequest,
+ * read by the multisite forwarding site, which holds no cookie for the
+ * browser (PA-vip-sso-095).
+ */
+const SIGN_IN_INDEX_PREFIX = 'vip_sso_authn_id_';
 
 /**
  * Seconds a sign-in this site started can still be answered, and the
@@ -118,7 +144,7 @@ const SIGN_IN_BINDING_COOKIE = '__Host-vip_sso_sign_in';
  * @return bool
  */
 function rejects_unsolicited() {
-	return ! env_bool( 'VIP_SAML_KILL_SWITCH' ) && env_bool( 'VIP_SAML_REJECT_UNSOLICITED' );
+	return ! \WPVIP\SSO\kill_switch_on() && env_bool( 'VIP_SAML_REJECT_UNSOLICITED' );
 }
 
 /**
@@ -237,6 +263,13 @@ function record_sign_in_request( $id, $nonce_hash ) {
 	$key     = SIGN_IN_REQUEST_PREFIX . $nonce_hash;
 	$expires = time() + SIGN_IN_REQUEST_TTL;
 
+	// The by-request-ID index, for the forwarding site (no cookie there).
+	// Stands on its own: nothing but its existence and expiry is read.
+	$index = SIGN_IN_INDEX_PREFIX . hash( 'sha256', (string) $id );
+
+	put_sign_in_row( '_transient_timeout_' . $index, (string) $expires );
+	put_sign_in_row( '_transient_' . $index, (string) $expires );
+
 	put_sign_in_row( '_transient_timeout_' . $key, (string) $expires );
 
 	return put_sign_in_row( '_transient_' . $key, $expires . ':' . hash( 'sha256', (string) $id ) );
@@ -257,6 +290,29 @@ function outstanding_sign_in_request( $nonce ) {
 	}
 
 	return $m[2];
+}
+
+/**
+ * Whether a sign-in this site started under this request ID can still be
+ * answered, and has not been. Read-only, for the multisite forwarding site:
+ * no cookie, no claim. The ID is the sender's choice here, so both rows are
+ * read through peek_sign_in_row(), which never caches a miss.
+ *
+ * @param string $in_response_to The Response's InResponseTo.
+ * @return string Empty when answerable, else the audit reason (`unknown_request`, `replayed`).
+ */
+function forwardable_sign_in_problem( $in_response_to ) {
+	$index = (string) peek_sign_in_row( '_transient_' . SIGN_IN_INDEX_PREFIX . hash( 'sha256', $in_response_to ) );
+
+	if ( 1 !== preg_match( '/\A\d+\z/', $index ) || (int) $index <= time() ) {
+		return 'unknown_request';
+	}
+
+	if ( null !== peek_sign_in_row( '_transient_' . SIGN_IN_ANSWERED_PREFIX . md5( $in_response_to ) ) ) {
+		return 'replayed';
+	}
+
+	return '';
 }
 
 /**
@@ -385,6 +441,10 @@ function send_binding_cookie( $value, $max_age ) {
  *   in the last SIGN_IN_REQUEST_TTL seconds;
  * - `replayed`: the request was already answered.
  *
+ * On the multisite forwarding site only `unsolicited`, `unknown_request` and
+ * `replayed` apply, from the by-request-ID index and the answered row, with
+ * no cookie read and nothing claimed (refuse_unanswerable_forward()).
+ *
  * The answer is claimed only after every check passes, so a refusal writes
  * nothing. The cookie is cleared on the answer and on every refusal.
  * Nothing here runs while the setting is off.
@@ -403,9 +463,11 @@ function refuse_unsolicited_response() {
 		return;
 	}
 
-	// Checked where the Response is consumed: the site upstream forwards it
-	// to, which started the sign-in and holds the cookie.
+	// The site that is only forwarding (RelayState, the sender's choice, names
+	// another site) checks what it can without the browser's cookie, before
+	// anything is forwarded; the site that consumes the Response does the rest.
 	if ( \WPVIP\SSO\Delegation\is_forwarding() ) {
+		refuse_unanswerable_forward( response_in_response_to( $raw ) );
 		return;
 	}
 
@@ -457,6 +519,90 @@ function refuse_unsolicited_response() {
 	}
 
 	send_binding_cookie( '', 0 );
+}
+
+/**
+ * On the forwarding site: refuse a Response that is not an answer to a live,
+ * unanswered sign-in, before upstream forwards it. Claims nothing and reads
+ * no cookie (the receiving site does both), so it also writes no cookie.
+ * Runs for a signed-in user too: upstream forwards for them.
+ *
+ * @param string|null $in_response_to The Response's InResponseTo, null when none.
+ */
+function refuse_unanswerable_forward( $in_response_to ) {
+	if ( null === $in_response_to ) {
+		refuse_sign_in( 'unsolicited' );
+	}
+
+	$problem = forwardable_sign_in_problem( $in_response_to );
+
+	if ( '' !== $problem ) {
+		refuse_sign_in( $problem, [ 'request' => substr( md5( $in_response_to ), 0, 12 ) ] );
+	}
+}
+
+/**
+ * Whether the signed assertion names the request it answers: every bearer
+ * SubjectConfirmationData php-saml could accept (the selection
+ * assertion_binding_findings() uses) carries an InResponseTo equal to the
+ * Response's, which is not empty, and each assertion has at least one. Pure.
+ * Anything unreadable is not bound.
+ *
+ * @param string $xml Response document as php-saml validated it (decrypted).
+ * @return bool
+ */
+function assertion_is_bound_to_request( $xml ) {
+	$dom = new \DOMDocument();
+
+	if ( '' === $xml || ! @$dom->loadXML( $xml, LIBXML_NONET ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- unreadable input is not bound.
+		return false;
+	}
+
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'samlp', 'urn:oasis:names:tc:SAML:2.0:protocol' );
+	$xpath->registerNamespace( 'saml', 'urn:oasis:names:tc:SAML:2.0:assertion' );
+
+	$roots = $xpath->query( '/samlp:Response' );
+	$root  = $roots && 1 === $roots->length ? $roots->item( 0 ) : null;
+	$want  = $root instanceof \DOMElement ? $root->getAttribute( 'InResponseTo' ) : '';
+
+	if ( '' === $want ) {
+		return false;
+	}
+
+	$assertions = $xpath->query( '/samlp:Response/saml:Assertion' );
+
+	if ( ! $assertions || 0 === $assertions->length ) {
+		return false;
+	}
+
+	foreach ( $assertions as $assertion ) {
+		$bearer = 0;
+
+		foreach ( $xpath->query( 'saml:Subject/saml:SubjectConfirmation', $assertion ) ?: [] as $confirmation ) {
+			if ( $confirmation->hasAttribute( 'Method' ) && BEARER_METHOD !== $confirmation->getAttribute( 'Method' ) ) {
+				continue;
+			}
+
+			$data = $confirmation->getElementsByTagName( 'SubjectConfirmationData' )->item( 0 );
+
+			if ( ! $data instanceof \DOMElement ) {
+				continue;
+			}
+
+			++$bearer;
+
+			if ( $data->getAttribute( 'InResponseTo' ) !== $want ) {
+				return false;
+			}
+		}
+
+		if ( 0 === $bearer ) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 /**

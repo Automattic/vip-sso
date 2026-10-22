@@ -235,3 +235,52 @@ test( 'setting on, subdomain multisite: a sub-site sign-in is forwarded by the m
 	expect( ( await page.context().cookies( SUB ) ).some( ( c ) => c.name === COOKIE ) ).toBe( false );
 	expect( auditEvents( 'wordpress-multisite' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' ) ).toEqual( [] );
 } );
+
+test( 'setting on, subdomain multisite: the main site refuses a Response for no live sign-in instead of forwarding it (PA-vip-sso-095)', async ( { browser } ) => {
+	// A real Response for a sign-in this network never recorded: start it with
+	// the setting off (no record is written), keep the Response, then turn the
+	// setting on and post it to the main-site ACS, with the RelayState that
+	// would make the main site forward it to the sub-site.
+	setReject( 'cli-multisite', false, `${ MAIN }/` );
+	setReject( 'cli-multisite', false, `${ SUB }/` );
+	const context = await browser.newContext();
+
+	try {
+		const page = await context.newPage();
+		let captured = null;
+		let acs = '';
+		await page.route( `${ MAIN }/sso/verify**`, async ( route ) => {
+			if ( route.request().method() === 'POST' && ! captured ) {
+				captured = Object.fromEntries( new URLSearchParams( route.request().postData() || '' ) );
+				acs = route.request().url();
+				await route.abort();
+				return;
+			}
+			await route.continue();
+		} );
+		await page.goto( `${ SUB }/wp-login.php` );
+		await page.locator( '#login-via-sso' ).click();
+		await keycloakLogin( page );
+		await expect.poll( () => captured, { timeout: 15000 } ).toBeTruthy();
+		await page.unroute( `${ MAIN }/sso/verify**` );
+		expect( captured.SAMLResponse ).toBeTruthy();
+		expect( captured.RelayState, 'the sender chooses forwarding through RelayState' ).toBeTruthy();
+
+		setReject( 'cli-multisite', true, `${ MAIN }/` );
+		setReject( 'cli-multisite', true, `${ SUB }/` );
+		const before = auditEvents( 'wordpress-multisite' ).length;
+		const refused = await postFrom( page, acs, captured );
+
+		expect( refused.status() ).toBe( 400 );
+		expect( await refused.text() ).toContain( REFUSED );
+		expect( await refused.text() ).not.toContain( 'id="sso_form"' );
+		const refusals = auditEvents( 'wordpress-multisite' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refusals ).toHaveLength( 1 );
+		expect( refusals[ 0 ].reason ).toBe( 'unknown_request' );
+		expect( await signedIn( context ) ).toBe( false );
+	} finally {
+		setReject( 'cli-multisite', false, `${ MAIN }/` );
+		setReject( 'cli-multisite', false, `${ SUB }/` );
+		await context.close();
+	}
+} );

@@ -23,12 +23,16 @@
 
 namespace WPVIP\SSO\Preflight;
 
+use function WPVIP\SSO\kill_switch_on;
+use function WPVIP\SSO\kill_switch_sources;
 use function WPVIP\SSO\Config\is_local_path;
 use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\late_config_supplied;
 use function WPVIP\SSO\Config\signing_overridden_by;
+use function WPVIP\SSO\Config\soap_logout_advertisement;
 use function WPVIP\SSO\Config\sp_home_url;
+use function WPVIP\SSO\Config\stored_sp_base;
 use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
 use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
 use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
@@ -95,10 +99,11 @@ const CHECK_IDS = [
 	'name_id_index',
 	'identity_binding',
 	'replay_store',
+	'back_channel_logout',
 ];
 
 /** Checks that need a built config; skipped when there is none. */
-const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding' ];
+const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding', 'back_channel_logout' ];
 
 /**
  * The failure message for a check that threw something other than an
@@ -139,11 +144,11 @@ function run( array $args = [] ) {
 	$now       = isset( $args['now'] ) ? (int) $args['now'] : time();
 	$checks    = [];
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( kill_switch_on() ) {
 		// SSO is off whatever else is configured; grading the rest would
 		// describe a state the site is not in.
 		$checks[] = check( 'kill_switch', 'fail', 'Kill switch is on: SSO is off and the WordPress login form is active.', [
-			'source' => env_source( 'VIP_SAML_KILL_SWITCH' ),
+			'source' => implode( ', ', kill_switch_sources() ),
 		] );
 
 		foreach ( array_slice( CHECK_IDS, 1 ) as $id ) {
@@ -187,6 +192,7 @@ function run( array $args = [] ) {
 	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
 	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
 	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
+	$checks[] = $no_config['back_channel_logout'] ?? guarded( 'back_channel_logout', fn() => check_back_channel_logout() );
 
 	return report( $checks );
 }
@@ -547,7 +553,7 @@ function build_config() {
 	$late_config    = false;
 	$settings       = null;
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( kill_switch_on() ) {
 		return [
 			'config'         => [],
 			'error'          => $error,
@@ -855,7 +861,7 @@ function check_config_sources() {
 	$snapshot = [];
 
 	foreach ( array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( config_key_map() ) ) as $name ) {
-		$source = env_source( $name );
+		$source = 'VIP_SAML_KILL_SWITCH' === $name ? ( implode( ', ', kill_switch_sources() ) ?: null ) : env_source( $name );
 
 		if ( null === $source ) {
 			if ( snapshot_supplies( $name ) ) {
@@ -1122,7 +1128,10 @@ function check_sp_endpoints( array $config ) {
 	$fails    = [];
 	$warns    = [];
 
-	$custom_base = custom_sso_base( $base );
+	// The stored value, read once past the blank-as-default filter (false when none): a stored '' is a warn below.
+	$stored_base = stored_sp_base( false );
+	$custom_base = custom_sso_base( $base, $stored_base );
+	$blank_base  = is_string( $stored_base ) && '' === trim( $stored_base );
 	$custom_host = '';
 
 	// URLs from settings can carry user:pass@ or a query token; never echo them.
@@ -1167,6 +1176,10 @@ function check_sp_endpoints( array $config ) {
 		} else {
 			$fails[] = sprintf( 'The ACS URL %s is not the one this plugin serves, %s.', $shown_acs, $expected );
 		}
+	}
+
+	if ( $blank_base ) {
+		$warns[] = 'The SSO Base URL is stored as an empty value. It is read as the default, this site\'s home URL (the main site\'s in network mode), so sign-in works. Saving the field blank, or wp option delete sso_sp_base (wp site option delete sso_sp_base in network mode), clears the stored row.';
 	}
 
 	if ( null === $entity ) {
@@ -1312,12 +1325,16 @@ function authority_has_escape( $value ) {
  * get_home_url( main site ), a switch_to_blog() on every call. An unset
  * option means the default, which is the SP root, so '' is equivalent.
  *
+ * The value comes from Config\stored_sp_base(), past the read filter that
+ * turns a stored '' into the default (PA-vip-sso-081), so a stored blank is
+ * '' here too.
+ *
  * @param string $sp_root The SP's own home URL, Config\sp_home_url( '/' ).
+ * @param mixed  $stored  The stored value, already read; false when none.
  * @return string
  */
-function custom_sso_base( $sp_root ) {
-	$base = is_network_mode() ? get_site_option( 'sso_sp_base', '' ) : get_option( 'sso_sp_base', '' );
-	$base = is_string( $base ) ? trim( $base ) : '';
+function custom_sso_base( $sp_root, $stored = false ) {
+	$base = is_string( $stored ) ? trim( $stored ) : '';
 
 	if ( '' === $base || untrailingslashit( $base ) === untrailingslashit( $sp_root ) ) {
 		return '';
@@ -2448,6 +2465,46 @@ function check_replay_store() {
 	}
 
 	return check( 'replay_store', 'pass', 'Replay protection decides each claim from the database\'s affected-row count.', $detail );
+}
+
+/**
+ * back_channel_logout: whether POST /sso/sls accepts a SOAP (back-channel)
+ * logout request, and why (PA-vip-sso-097). It does only when the IdP
+ * metadata the site holds lists a SOAP SingleLogoutService; otherwise the
+ * request is refused before its body is parsed. Never a warning or failure:
+ * off is the default for a site whose IdP does not use back-channel logout.
+ * Reads values already loaded for the config and at most one local file;
+ * runs no query of its own beyond the option reads the metadata filters do.
+ *
+ * @return array
+ */
+function check_back_channel_logout() {
+	$found  = soap_logout_advertisement();
+	$source = '' === $found['source'] ? '' : ' (' . $found['source'] . ')';
+	$detail = [
+		'enabled' => $found['advertised'],
+		'reason'  => $found['reason'],
+		'source'  => $found['source'],
+	];
+
+	switch ( $found['reason'] ) {
+		case 'advertised':
+			$message = sprintf( 'Back-channel (SOAP) logout is on: the IdP metadata%s lists a SOAP single logout service, so /sso/sls accepts signed SOAP logout requests.', $source );
+			break;
+		case 'settings_only':
+			$message = 'Back-channel (SOAP) logout is off: the identity provider is set by individual settings, which carry no metadata document, so /sso/sls refuses SOAP logout requests before parsing them. To use it, supply the IdP metadata that lists the SOAP service (VIP_SAML_IDP_METADATA_XML_PATH or pasted metadata). Front-channel logout is unaffected.';
+			break;
+		case 'no_soap_binding':
+			$message = sprintf( 'Back-channel (SOAP) logout is off: the IdP metadata%s lists no SOAP single logout service, so /sso/sls refuses SOAP logout requests before parsing them. Front-channel logout is unaffected.', $source );
+			break;
+		case 'unreadable_metadata':
+			$message = sprintf( 'Back-channel (SOAP) logout is off: the IdP metadata%s could not be read for a SOAP single logout service, so /sso/sls refuses SOAP logout requests before parsing them. Front-channel logout is unaffected.', $source );
+			break;
+		default:
+			$message = 'Back-channel (SOAP) logout is off: there is no IdP metadata document that lists a SOAP single logout service, so /sso/sls refuses SOAP logout requests before parsing them. Front-channel logout is unaffected.';
+	}
+
+	return check( 'back_channel_logout', 'pass', $message, $detail );
 }
 
 /**

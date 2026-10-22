@@ -1811,7 +1811,17 @@ class SecurityTest extends TestCase {
 	private const SLO_SIG_ALG = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
 
 	/** A real Auth, strict like production, trusting $idp_cert as the IdP. */
-	private function front_channel_auth( string $idp_cert ): \OneLogin\Saml2\Auth {
+	private function front_channel_auth( string $idp_cert, bool $idp_slo = true ): \OneLogin\Saml2\Auth {
+		$idp = [
+			'entityId'            => 'https://idp.example.com',
+			'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
+			'x509cert'            => $idp_cert,
+		];
+
+		if ( $idp_slo ) {
+			$idp['singleLogoutService'] = [ 'url' => 'https://idp.example.com/slo' ];
+		}
+
 		return new \OneLogin\Saml2\Auth( [
 			'strict' => true,
 			'sp'     => [
@@ -1819,20 +1829,15 @@ class SecurityTest extends TestCase {
 				'assertionConsumerService' => [ 'url' => 'https://sp.example.com/sso/verify/' ],
 				'singleLogoutService'      => [ 'url' => 'https://sp.example.com/sso/sls' ],
 			],
-			'idp'    => [
-				'entityId'            => 'https://idp.example.com',
-				'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
-				'singleLogoutService' => [ 'url' => 'https://idp.example.com/slo' ],
-				'x509cert'            => $idp_cert,
-			],
+			'idp'    => $idp,
 		] );
 	}
 
 	/** An IdP LogoutRequest naming Jane. $issued and $not_on_or_after are offsets from now; null leaves NotOnOrAfter out. */
-	private static function front_channel_request( string $id, int $issued = 0, ?int $not_on_or_after = null ): string {
+	private static function front_channel_request( string $id, int $issued = 0, ?int $not_on_or_after = null, string $name_id = 'jane@example.com' ): string {
 		$after = null === $not_on_or_after ? '' : ' NotOnOrAfter="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $not_on_or_after ) . '"';
 
-		return '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="' . $id . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $issued ) . '"' . $after . ' Destination="https://sp.example.com/sso/sls"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">jane@example.com</saml:NameID></samlp:LogoutRequest>';
+		return '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="' . $id . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $issued ) . '"' . $after . ' Destination="https://sp.example.com/sso/sls"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">' . $name_id . '</saml:NameID></samlp:LogoutRequest>';
 	}
 
 	/** A success LogoutResponse from the IdP; a null $in_response_to leaves the attribute out. */
@@ -1846,23 +1851,31 @@ class SecurityTest extends TestCase {
 	 * Deliver a redirect-binding logout message to action_sls_redirect() with a
 	 * real Auth, signed by $key unless it is null.
 	 *
-	 * @return array{status: ?int, redirect: ?string, log: string}
+	 * @return array{status: ?int, redirect: ?string, log: string, query: string}
 	 */
-	private function deliver_front_channel( string $idp_cert, string $type, string $xml, ?string $key ): array {
-		$value = base64_encode( gzdeflate( $xml ) );
-		$query = $type . '=' . rawurlencode( $value ) . '&SigAlg=' . rawurlencode( self::SLO_SIG_ALG );
+	private function deliver_front_channel( string $idp_cert, string $type, string $xml, ?string $key, bool $lowercase_encoding = false, bool $idp_slo = true, ?string $post_relay_state = null ): array {
+		$encode = static fn( string $raw ): string => $lowercase_encoding
+			? preg_replace_callback( '/%[0-9A-F]{2}/', static fn( $m ) => strtolower( $m[0] ), rawurlencode( $raw ) )
+			: rawurlencode( $raw );
+		$value  = base64_encode( gzdeflate( $xml ) );
+		$query  = $type . '=' . $encode( $value ) . '&SigAlg=' . $encode( self::SLO_SIG_ALG );
 		$_GET  = [ $type => $value ];
 
 		if ( null !== $key ) {
 			openssl_sign( $query, $signature, $key, OPENSSL_ALGO_SHA256 );
 			$_GET  += [ 'SigAlg' => self::SLO_SIG_ALG, 'Signature' => base64_encode( $signature ) ];
-			$query .= '&Signature=' . rawurlencode( base64_encode( $signature ) );
+			$query .= '&Signature=' . $encode( base64_encode( $signature ) );
 		}
 
+		$outcome_query = $query;
 		$server  = $_SERVER;
 		$_SERVER = array_merge( $_SERVER, [ 'HTTP_HOST' => 'sp.example.com', 'HTTPS' => 'on', 'SERVER_PORT' => 443, 'REQUEST_URI' => '/sso/sls?' . $query, 'QUERY_STRING' => $query ] );
-		$outcome = [ 'status' => null, 'redirect' => null ];
-		$auth    = $this->front_channel_auth( $idp_cert );
+		$outcome = [ 'status' => null, 'redirect' => null, 'query' => $outcome_query ];
+		$auth    = $this->front_channel_auth( $idp_cert, $idp_slo );
+		$request = $_REQUEST;
+
+		// PHP's request_order "GP": a POST RelayState overrides the GET one.
+		$_REQUEST = null === $post_relay_state ? $_GET : array_merge( $_GET, [ 'RelayState' => $post_relay_state ] );
 
 		try {
 			$outcome['log'] = self::audit_log_of( function () use ( $auth, &$outcome ) {
@@ -1877,8 +1890,9 @@ class SecurityTest extends TestCase {
 				}
 			} );
 		} finally {
-			$_GET    = [];
-			$_SERVER = $server;
+			$_GET     = [];
+			$_REQUEST = $request;
+			$_SERVER  = $server;
 		}
 
 		return $outcome;
@@ -1922,6 +1936,113 @@ class SecurityTest extends TestCase {
 			[ [ 'event' => 'slo_request_rejected', 'reason' => 'replayed', 'request' => substr( md5( '_front-once' ), 0, 12 ) ] ],
 			self::front_channel_events( $second['log'] )
 		);
+	}
+
+	/**
+	 * PA-vip-sso-096 (ASR-03): with no IdP single logout URL, a verified
+	 * LogoutRequest ends the named sessions but is never answered by a
+	 * redirect to RelayState, signed or POSTed. It lands on home and writes
+	 * slo_response_not_sent. With a URL configured, unchanged.
+	 */
+	public function test_a_logout_request_with_no_idp_slo_url_never_redirects_to_relay_state(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		$cases = [
+			'no POST RelayState'  => null,
+			'attacker POST value' => 'https://attacker.example.net/landing',
+			'same-site POST value' => 'https://sp.example.com/wp-admin/',
+		];
+
+		foreach ( $cases as $label => $post_relay ) {
+			$this->seed_jane();
+			$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_noslo-' . md5( $label ), 0, 300 ), $idp_key, false, false, $post_relay );
+
+			$this->assertNull( $result['status'], "$label: " . $result['log'] );
+			$this->assertSame( home_url( '/' ), $result['redirect'], "$label: lands on home, never RelayState" );
+			$this->assertSame( [], $GLOBALS['__wp_sessions'][5], "$label: the named sessions still ended" );
+			$this->assertContains(
+				[ 'event' => 'slo_response_not_sent', 'reason' => 'no_idp_slo_url' ],
+				self::front_channel_events( $result['log'] ),
+				$label
+			);
+		}
+	}
+
+	public function test_the_no_idp_slo_url_guard_hides_relay_state_only_around_process_slo(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_jane();
+
+		// The guard unsets RelayState before processSLO() and puts it back.
+		$code  = (string) file_get_contents( dirname( __DIR__ ) . '/src/security.php' );
+		$start = strpos( $code, 'function action_sls_redirect(' );
+		$body  = substr( $code, $start, strpos( $code, "\n}\n", $start ) - $start );
+
+		$this->assertStringContainsString( "\$_REQUEST['RelayState'] = \$saved_relay;", $body );
+		$this->assertLessThan( strpos( $body, '->processSLO(' ), strpos( $body, "unset( \$_REQUEST['RelayState'] )" ) );
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_noslo-restore', 0, 300 ), $idp_key, false, false, 'https://attacker.example.net/x' );
+		$this->assertSame( home_url( '/' ), $result['redirect'] );
+	}
+
+	public function test_a_logout_request_with_an_idp_slo_url_is_answered_there_whatever_relay_state_is_posted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_jane();
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_withslo-1', 0, 300 ), $idp_key, false, true, 'https://attacker.example.net/landing' );
+
+		$this->assertNull( $result['status'], $result['log'] );
+		$this->assertStringStartsWith( 'https://idp.example.com/slo?SAMLResponse=', (string) $result['redirect'] );
+		$this->assertStringNotContainsString( 'attacker', (string) $result['redirect'] );
+		$this->assertNotContains( 'slo_response_not_sent', array_column( self::front_channel_events( $result['log'] ), 'event' ) );
+	}
+
+	/**
+	 * PA-vip-sso-085: AD FS percent-encodes in lowercase (%2b, %2f, %3d). The
+	 * IdP signs the query string it sends, so the signed bytes are lowercase
+	 * too; the plugin must verify the string as received, not a rebuilt one.
+	 * A message signed with the repo's own test IdP key, encoded both ways,
+	 * is accepted by the handler; the uppercase form is unchanged.
+	 */
+	public function test_a_redirect_logout_request_signed_over_lowercase_percent_encoding_is_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+
+		foreach ( [ 'uppercase' => false, 'lowercase' => true ] as $label => $lowercase ) {
+			$id = '_front-case-' . $label;
+			$this->seed_jane();
+
+			$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( $id, 0, 300 ), $idp_key, $lowercase );
+
+			if ( $lowercase ) {
+				$this->assertSame( 1, preg_match( '/%[0-9a-f]{2}/', $result['query'] ), 'the fixture carries percent escapes' );
+				$this->assertSame( 0, preg_match( '/%[0-9A-F]*[A-F][0-9A-F]?/', $result['query'] ) , 'and none of them is uppercase' );
+				$this->assertSame( 1, preg_match( '/%[23][bdf]/', $result['query'] ), 'including the base64 characters + / =' );
+			}
+
+			$this->assertNull( $result['status'], "$label: " . $result['log'] );
+			$this->assertStringStartsWith( 'https://idp.example.com/slo?SAMLResponse=', (string) $result['redirect'], $label );
+			$this->assertSame( [], $GLOBALS['__wp_sessions'][5], "$label: every session ended" );
+		}
+	}
+
+	/** PA-vip-sso-085: the same for the LogoutResponse that closes a logout this site started. */
+	public function test_a_redirect_logout_response_signed_over_lowercase_percent_encoding_is_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$session                = [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress', 'vip_saml_session_index' => 'idx-1' ];
+
+		foreach ( [ 'uppercase' => false, 'lowercase' => true ] as $label => $lowercase ) {
+			$sender                     = $this->front_channel_auth( $idp_cert );
+			$GLOBALS['__saml_instance'] = $sender;
+			$this->assertNotNull( idp_logout_url( $session ), $label );
+			$sent = (string) $sender->getLastRequestID();
+			$this->signed_in_browser();
+
+			$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-case-' . $label, $sent ), $idp_key, $lowercase );
+
+			$this->assertNull( $result['status'], "$label: " . $result['log'] );
+			$this->assertSame( home_url( '/' ), $result['redirect'], $label );
+		}
+
+		unset( $GLOBALS['__wp_current_session_destroyed'], $GLOBALS['__wp_cookie_cleared'] );
 	}
 
 	/** Expected Output 2: no NotOnOrAfter is remembered for a day, and bounded by IssueInstant like SOAP. */
@@ -2049,6 +2170,151 @@ class SecurityTest extends TestCase {
 			$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], "$label: no session ended" );
 			$this->assertSame( [], self::option_rows(), "$label: no record claimed" );
 		}
+	}
+
+	/**
+	 * Deliver a raw redirect query string the way PHP receives it: $_GET is
+	 * parse_str() of the string (key names decoded, last occurrence wins) and
+	 * QUERY_STRING is the string as sent.
+	 *
+	 * @return array{status: ?int, redirect: ?string, log: string}
+	 */
+	private function deliver_query_string( string $idp_cert, string $query ): array {
+		parse_str( $query, $_GET );
+		$server  = $_SERVER;
+		$_SERVER = array_merge( $_SERVER, [ 'HTTP_HOST' => 'sp.example.com', 'HTTPS' => 'on', 'SERVER_PORT' => 443, 'REQUEST_URI' => '/sso/sls?' . $query, 'QUERY_STRING' => $query ] );
+		$outcome = [ 'status' => null, 'redirect' => null ];
+		$auth    = $this->front_channel_auth( $idp_cert );
+
+		try {
+			$outcome['log'] = self::audit_log_of( function () use ( $auth, &$outcome ) {
+				try {
+					action_sls_redirect( $auth );
+				} catch ( RuntimeException $e ) {
+					if ( 0 === strpos( $e->getMessage(), 'redirect:' ) ) {
+						$outcome['redirect'] = substr( $e->getMessage(), 9 );
+					} else {
+						$outcome['status'] = $e->getCode();
+					}
+				}
+			} );
+		} finally {
+			$_GET    = [];
+			$_SERVER = $server;
+		}
+
+		return $outcome;
+	}
+
+	/** A signed redirect query for $xml as the IdP would send it: `<type>=...&SigAlg=...&Signature=...`. */
+	private static function signed_redirect_query( string $type, string $xml, string $key ): string {
+		$query = $type . '=' . rawurlencode( base64_encode( gzdeflate( $xml ) ) ) . '&SigAlg=' . rawurlencode( self::SLO_SIG_ALG );
+		openssl_sign( $query, $signature, $key, OPENSSL_ALGO_SHA256 );
+
+		return $query . '&Signature=' . rawurlencode( base64_encode( $signature ) );
+	}
+
+	/** Two bound accounts: the attacker (Jane, whose own signed message the IdP issued) and the victim, two sessions each. */
+	private function seed_jane_and_victim(): void {
+		$email_format = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress';
+
+		$this->bound_account_with_sessions( 5, 'jane@example.com', 'jane@example.com', $email_format );
+		$this->bound_account_with_sessions( 8, 'victim@example.com', 'victim@example.com', $email_format );
+	}
+
+	/**
+	 * PA-vip-sso-094 (human review 0.9.2 B-02): the signature is checked over the
+	 * raw first `SAMLRequest=` while PHP parses the LAST occurrence of any name
+	 * that decodes to `SAMLRequest`. One IdP-signed message (the attacker's own)
+	 * must not carry a different, unsigned one. Before the guard this ended the
+	 * victim's sessions; now it is refused 400 with nothing ended or claimed.
+	 */
+	public function test_a_second_spelling_of_the_signed_parameter_cannot_swap_the_message(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$signed_a               = self::signed_redirect_query( 'SAMLRequest', self::front_channel_request( '_swap-a', 0, 300 ), $idp_key );
+		$message_b              = rawurlencode( base64_encode( gzdeflate( self::front_channel_request( '_swap-b', 0, 300, 'victim@example.com' ) ) ) );
+		$this->seed_jane_and_victim();
+
+		$result = $this->deliver_query_string( $idp_cert, $signed_a . '&SAML%52equest=' . $message_b );
+
+		$this->assertSame( 400, $result['status'], 'the swapped message is refused: ' . $result['log'] );
+		$this->assertNull( $result['redirect'] );
+		$this->assertSame( [ [ 'event' => 'slo_rejected', 'reason' => 'ambiguous_message' ] ], self::front_channel_events( $result['log'] ) );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][8], 'the victim keeps every session' );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], 'so does the signer' );
+		$this->assertSame( [], self::option_rows(), 'nothing claimed' );
+	}
+
+	/** Control for the test above: the signed message A alone is accepted and ends Jane's sessions only. */
+	public function test_the_signed_message_alone_is_accepted_and_names_only_its_own_user(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->seed_jane_and_victim();
+
+		$result = $this->deliver_query_string( $idp_cert, self::signed_redirect_query( 'SAMLRequest', self::front_channel_request( '_swap-control', 0, 300 ), $idp_key ) );
+
+		$this->assertNull( $result['status'], $result['log'] );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5] );
+		$this->assertCount( 2, $GLOBALS['__wp_sessions'][8] );
+	}
+
+	/** The same split for each of the five names the signature and the parser both read. */
+	public function test_a_second_spelling_of_any_signed_redirect_parameter_is_refused(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$junk                   = rawurlencode( base64_encode( gzdeflate( '<other/>' ) ) );
+		$request                = self::signed_redirect_query( 'SAMLRequest', self::front_channel_request( '_spell-req', 0, 300 ), $idp_key );
+		$response               = self::signed_redirect_query( 'SAMLResponse', self::front_channel_response( '_spell-resp', null ), $idp_key );
+
+		foreach ( [
+			'SAMLRequest'  => [ $request, '&SAML%52equest=' . $junk ],
+			'SAMLResponse' => [ $response, '&SAML%52esponse=' . $junk ],
+			'RelayState'   => [ $request, '&Rela%79State=x' ],
+			'SigAlg'       => [ $request, '&SigAl%67=' . rawurlencode( self::SLO_SIG_ALG ) ],
+			'Signature'    => [ $request, '&Signatur%65=' . rawurlencode( base64_encode( 'not-the-signature' ) ) ],
+		] as $name => [ $signed, $extra ] ) {
+			$this->seed_jane_and_victim();
+			$result = $this->deliver_query_string( $idp_cert, $signed . $extra );
+
+			$this->assertSame( 400, $result['status'], "$name: " . $result['log'] );
+			$this->assertNull( $result['redirect'], $name );
+			$this->assertSame( [ [ 'event' => 'slo_rejected', 'reason' => 'ambiguous_message' ] ], self::front_channel_events( $result['log'] ), $name );
+			$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], "$name: nothing ended" );
+			$this->assertCount( 2, $GLOBALS['__wp_sessions'][8], "$name: nothing ended" );
+			$this->assertSame( [], self::option_rows(), "$name: nothing claimed" );
+		}
+	}
+
+	/** A repeated literal name whose first value is not the one PHP keeps, and a key written as an array, are refused the same way. */
+	public function test_a_repeated_or_array_redirect_parameter_is_refused(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$signed_a               = self::signed_redirect_query( 'SAMLRequest', self::front_channel_request( '_rep-a', 0, 300 ), $idp_key );
+		$message_b              = rawurlencode( base64_encode( gzdeflate( self::front_channel_request( '_rep-b', 0, 300, 'victim@example.com' ) ) ) );
+
+		foreach ( [
+			'repeated literal name'  => $signed_a . '&SAMLRequest=' . $message_b,
+			'array key'              => $signed_a . '&SAMLRequest[]=' . $message_b,
+			'array key, keyed'       => $signed_a . '&SAMLRequest[x]=' . $message_b,
+			'encoded bracket'        => $signed_a . '&SAMLRequest%5B%5D=' . $message_b,
+			'leading space in name'  => $signed_a . '&%20SAMLRequest=' . $message_b,
+			'plus-spelled name'      => $signed_a . '&+SAMLRequest=' . $message_b,
+		] as $label => $query ) {
+			$this->seed_jane_and_victim();
+			$result = $this->deliver_query_string( $idp_cert, $query );
+
+			$this->assertSame( 400, $result['status'], "$label: " . $result['log'] );
+			$this->assertSame( [ [ 'event' => 'slo_rejected', 'reason' => 'ambiguous_message' ] ], self::front_channel_events( $result['log'] ), $label );
+			$this->assertCount( 2, $GLOBALS['__wp_sessions'][8], "$label: the victim keeps every session" );
+		}
+	}
+
+	/** The guard runs before the algorithm floor and the signature check. */
+	public function test_the_parameter_parity_guard_runs_before_the_algorithm_floor_and_the_signature(): void {
+		$code  = (string) file_get_contents( dirname( __DIR__ ) . '/src/security.php' );
+		$start = strpos( $code, 'function action_sls_redirect(' );
+		$body  = substr( $code, $start, strpos( $code, "\n}\n", $start ) - $start );
+
+		$this->assertNotFalse( strpos( $body, 'refuse_ambiguous_redirect_parameters(' ) );
+		$this->assertLessThan( strpos( $body, 'refuse_weak_redirect_signature_algorithm(' ), strpos( $body, 'refuse_ambiguous_redirect_parameters(' ) );
+		$this->assertLessThan( strpos( $body, 'validateBinarySign(' ), strpos( $body, 'refuse_ambiguous_redirect_parameters(' ) );
 	}
 
 	/** PA-vip-sso-054: each key alone keeps today's refusal for an unsigned message, never the new one. */

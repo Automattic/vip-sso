@@ -31,6 +31,7 @@ use function WPVIP\SSO\setting;
 use function WPVIP\SSO\Config\log_once;
 use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\setting_audit_name;
+use function WPVIP\SSO\Config\soap_logout_advertisement;
 
 /** Replay-record key prefix (the rows are named _transient_<prefix><md5>). */
 const REPLAY_PREFIX = 'vip_sso_seen_';
@@ -88,7 +89,7 @@ const SLO_OUTGOING_TTL = 3600;
  * @return bool
  */
 function force_sso( $force ) {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -1009,7 +1010,7 @@ function close_account_creation_window() {
  * @return bool
  */
 function jetpack_sso_refused() {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -1081,7 +1082,7 @@ function block_jetpack_sso_when_forced() {
  * @return bool
  */
 function block_alt_auth_when_forced( $value ) {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return $value;
 	}
 
@@ -1184,7 +1185,7 @@ function refuse_password_when_forced( $user, $username = '', $password = '' ) {
  * @return bool
  */
 function show_login_link( $show ) {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -1258,7 +1259,7 @@ const KILL_SWITCH_ACTIONS = [ 'login', 'verify', 'sls', 'metadata' ];
  * @param \WP|mixed $wp The request.
  */
 function block_sso_request_when_killed( $wp ) {
-	if ( ! env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( ! \WPVIP\SSO\kill_switch_on() ) {
 		return;
 	}
 
@@ -1281,7 +1282,7 @@ function block_sso_request_when_killed( $wp ) {
  * @param string $action Action name, one of KILL_SWITCH_ACTIONS.
  */
 function block_sso_action_when_killed( $action ) {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		refuse_sso_while_killed( $action );
 	}
 }
@@ -1303,7 +1304,7 @@ function block_sso_action_when_killed( $action ) {
  * @param string|null $password The posted password, '' on a plain view.
  */
 function block_sso_login_redirect_when_killed( $username = '', $password = '' ) {
-	if ( ! env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( ! \WPVIP\SSO\kill_switch_on() ) {
 		return;
 	}
 
@@ -1349,7 +1350,7 @@ function refuse_sso_while_killed( $action ) {
  * @return \OneLogin\Saml2\Auth|false
  */
 function saml_auth() {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -1948,7 +1949,7 @@ function should_refuse_session_on_forced_site( $user_id ) {
 		return false;
 	}
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) || ! apply_filters( 'wpsimplesaml_force', false ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() || ! apply_filters( 'wpsimplesaml_force', false ) ) {
 		return false;
 	}
 
@@ -2066,7 +2067,7 @@ function is_saml_session() {
 function custom_sso_for_platform_2fa( $use_custom_sso ) {
 	// No SSO exemption without SSO: the kill switch revokes it for every
 	// session, whatever an earlier callback decided.
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -2131,7 +2132,7 @@ function idp_logout_url( $session, $user_id = 0 ) {
 
 	// No LogoutRequest to an IdP while the kill switch is on, even when a
 	// late filter supplied a config: the WordPress session still ends.
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		log_event( 'kill_switch_blocked', [ 'action' => 'idp_logout' ] );
 		return null;
 	}
@@ -2178,7 +2179,10 @@ function idp_logout_url( $session, $user_id = 0 ) {
  *   on the home page.
  *
  * This is an unauthenticated endpoint that terminates sessions, which is
- * why an unsigned request is refused before php-saml sees it.
+ * why an unsigned request is refused before php-saml sees it. A SOAP
+ * (back-channel) POST is further limited to a site whose identity provider
+ * metadata lists a SOAP SingleLogoutService (dispatch_soap_logout(),
+ * PA-vip-sso-097); the cheap ':Envelope' marker below only routes.
  */
 function action_sls() {
 	$auth = saml_auth();
@@ -2236,6 +2240,11 @@ function action_sls_redirect( $auth ) {
 	}
 	// phpcs:enable
 
+	// The signature is checked over the raw query string and the message is
+	// parsed from $_GET. Refuse any query where those two can differ, before
+	// either is read (PA-vip-sso-094).
+	refuse_ambiguous_redirect_parameters();
+
 	// Algorithm identifier (SigAlg) only, before the signature is verified.
 	refuse_weak_redirect_signature_algorithm();
 
@@ -2272,13 +2281,42 @@ function action_sls_redirect( $auth ) {
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
+	// A verified LogoutRequest is answered at the IdP's SLO (response) URL
+	// only. php-saml's redirectTo() falls back to $_REQUEST['RelayState']
+	// when that URL is empty, and a POST value overrides the signed GET one,
+	// so with no URL configured the redirect target would be attacker
+	// chosen. Hide RelayState from it for the call and fail closed after
+	// (PA-vip-sso-096, ASR-03). The sessions the request names still end.
+	$no_response_url = isset( $_GET['SAMLRequest'] ) && '' === trim( (string) $auth->getSettings()->getIdPSLOResponseUrl() ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	$had_relay_state = array_key_exists( 'RelayState', $_REQUEST );
+	$saved_relay     = $had_relay_state ? $_REQUEST['RelayState'] : null;
+
+	if ( $no_response_url ) {
+		unset( $_REQUEST['RelayState'] );
+	}
+
+	$sessions_ended = false;
+
 	try {
-		$response_url = $auth->processSLO( false, null, true, function () use ( $auth ) {
+		$response_url = $auth->processSLO( false, null, true, function () use ( $auth, &$sessions_ended ) {
 			end_sessions_named_in( $auth );
+			$sessions_ended = true;
 		}, true );
 	} catch ( \Throwable $e ) {
-		log_event( 'slo_rejected', [ 'error' => logout_refusal_code( $e ) ] );
-		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+		// With no URL to go to, php-saml's redirect step throws (an Error, or
+		// an AssertionError or TypeError for the null URL, by PHP settings)
+		// after the callback has ended the sessions and before it records
+		// any error. Anything thrown before that is a refusal as before.
+		if ( $no_response_url && $sessions_ended && ! $auth->getErrors() ) {
+			$response_url = '';
+		} else {
+			log_event( 'slo_rejected', [ 'error' => logout_refusal_code( $e ) ] );
+			wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+		}
+	} finally {
+		if ( $no_response_url && $had_relay_state ) {
+			$_REQUEST['RelayState'] = $saved_relay;
+		}
 	}
 
 	if ( $auth->getErrors() ) {
@@ -2292,6 +2330,14 @@ function action_sls_redirect( $auth ) {
 			]
 		);
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+
+	if ( $no_response_url ) {
+		// LogoutRequest handled, nowhere to send the LogoutResponse: land on
+		// home. Never the RelayState.
+		log_event( 'slo_response_not_sent', [ 'reason' => 'no_idp_slo_url' ] );
+		wp_safe_redirect( home_url( '/' ) );
+		exit;
 	}
 
 	if ( $response_url ) {
@@ -2405,8 +2451,36 @@ function claim_redirect_logout_message( $auth, $type ) {
  * @param string                $envelope Raw SOAP request body.
  */
 function action_sls_soap( $auth, $envelope ) {
-	[ $status, $body ] = process_soap_logout( $auth, $envelope );
+	[ $status, $body ] = dispatch_soap_logout( $auth, $envelope );
 	emit_soap_response( $status, $body );
+}
+
+/**
+ * The SOAP branch's policy gate, then its decision logic. The gate runs
+ * first and reads only the IdP metadata the site already holds (policy
+ * before parsing, PA-vip-sso-097 / ASR-02): a site whose identity provider
+ * does not list a SOAP SingleLogoutService never reaches the envelope parse,
+ * the transform screen or the signature check. It answers with the same
+ * SOAP fault as every other refusal, so the reply tells a caller nothing
+ * about which check refused it; the reason goes to the audit log only.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $envelope Raw SOAP request body.
+ * @return array{0: int, 1: string} HTTP status and response body.
+ */
+function dispatch_soap_logout( $auth, $envelope ) {
+	$advertised = soap_logout_advertisement();
+
+	if ( ! $advertised['advertised'] ) {
+		log_event( 'slo_rejected', [
+			'reason'   => 'soap_not_advertised',
+			'metadata' => $advertised['reason'],
+		] );
+
+		return soap_fault_response( 'Client', SOAP_LOGOUT_REFUSED );
+	}
+
+	return process_soap_logout( $auth, $envelope );
 }
 
 /**
@@ -3047,6 +3121,84 @@ function soap_logout_algorithm_refusal( \DOMDocument $dom, $warnings ) {
 }
 
 /**
+ * The HTTP-Redirect logout path's parameter parity check (action_sls_redirect()),
+ * before anything is judged. The detached signature is verified over the raw
+ * query string, at the first occurrence of each parameter, while the message
+ * is parsed from `$_GET`, where PHP decodes key names and keeps the last
+ * occurrence. One IdP-signed message could otherwise carry a different,
+ * unsigned one under a second spelling of the name (`SAML%52equest`) and have
+ * that one acted on. For SAMLRequest, SAMLResponse, RelayState, SigAlg and
+ * Signature, the query is refused unless:
+ *
+ * - no key in it decodes to one of those names unless it is spelled literally
+ *   (no percent escapes, no `+`, no leading space, no array brackets), and
+ * - the first raw occurrence of each, URL-decoded, is exactly the value in
+ *   `$_GET`, which also refuses a literal name repeated with a different value,
+ *   and a name present in `$_GET` that the raw string does not spell.
+ *
+ * A legitimate message, in upper or lower case percent-encoding, passes: the
+ * values are compared after decoding, never as bytes. Refused as
+ * `slo_rejected` with `reason` `ambiguous_message`, the same 400 as every
+ * other refusal here, before the signature check and before any session or
+ * record changes. The SOAP path reads a POST body and has no query parameters.
+ */
+function refuse_ambiguous_redirect_parameters() {
+	// phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- SAML HTTP-Redirect binding; compared only, never output or stored.
+	$raw = isset( $_SERVER['QUERY_STRING'] ) && is_string( $_SERVER['QUERY_STRING'] ) ? $_SERVER['QUERY_STRING'] : '';
+	$get = is_array( $_GET ) ? $_GET : [];
+	// phpcs:enable
+
+	$names     = [ 'SAMLRequest', 'SAMLResponse', 'RelayState', 'SigAlg', 'Signature' ];
+	$first     = [];
+	$ambiguous = false;
+
+	foreach ( explode( '&', $raw ) as $pair ) {
+		$parts = explode( '=', $pair, 2 );
+		// PHP drops leading spaces from a name, stops at a NUL, and takes an
+		// array key's name from before the first bracket.
+		$key  = ltrim( urldecode( $parts[0] ), ' ' );
+		$stop = strcspn( $key, "\0[" );
+		$base = substr( $key, 0, $stop );
+
+		if ( ! in_array( $base, $names, true ) ) {
+			continue;
+		}
+
+		if ( $parts[0] !== $base ) {
+			$ambiguous = true;
+			break;
+		}
+
+		if ( ! isset( $first[ $base ] ) ) {
+			$first[ $base ] = (string) ( $parts[1] ?? '' );
+		}
+	}
+
+	if ( ! $ambiguous ) {
+		foreach ( $names as $name ) {
+			if ( ! array_key_exists( $name, $get ) ) {
+				continue;
+			}
+
+			$value = $get[ $name ];
+
+			if (
+				! is_string( $value ) || ! isset( $first[ $name ] )
+				|| ! ( urldecode( $first[ $name ] ) === $value || urldecode( $first[ $name ] ) === wp_unslash( $value ) )
+			) {
+				$ambiguous = true;
+				break;
+			}
+		}
+	}
+
+	if ( $ambiguous ) {
+		log_event( 'slo_rejected', [ 'reason' => 'ambiguous_message' ] );
+		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+}
+
+/**
  * The HTTP-Redirect logout path's algorithm floor (action_sls_redirect()),
  * before the detached signature is verified. The algorithm is the `SigAlg`
  * parameter. Every `SigAlg` in the raw query string is judged as well as
@@ -3488,9 +3640,96 @@ function end_sessions_named_in_request( $request_xml, $idp = '' ) {
 	$user = find_user_by_name_id( $name_id, $format, (string) $idp );
 
 	if ( $user && $user->ID ) {
-		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
-		log_event( 'slo_sessions_ended', [ 'user_id' => (int) $user->ID ] );
+		end_logout_sessions( $user, (string) $idp );
 	}
+}
+
+/**
+ * Which of an account's sessions a verified LogoutRequest ends, and ending
+ * them (PA-vip-sso-088, red-team 0.9.2 C-02).
+ *
+ * Every session, unless per-site SSO configs are in play (Identity\idp_scoped())
+ * and the account is not bound under the IdP that verified the message. That
+ * IdP's operator can name any account by email or login, so for an account
+ * bound under no IdP (a password-only Super Admin, say) or recorded under no
+ * IdP yet, the message ends only the sessions a SAML sign-in on this site
+ * started (the `vip_saml_site` flag, PA-vip-sso-077): password sessions and
+ * sessions from other sites survive. A session flagged before 0.9.1 has no
+ * site and is left alone. An unknown IdP ('') narrows too. Network mode and
+ * single sites, and an account bound under the verifying IdP, are unchanged.
+ *
+ * @param \WP_User $user The account the NameID resolved to.
+ * @param string   $idp  entityId of the IdP configuration that verified the message.
+ * @return int|null Sessions ended when narrowed; null when every session ended.
+ */
+function end_logout_sessions( $user, $idp ) {
+	$user_id = (int) $user->ID;
+	$idp     = (string) $idp;
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
+
+	if ( ! \WPVIP\SSO\Identity\idp_scoped() || ( '' !== $idp && hash_equals( \WPVIP\SSO\Identity\bound_idp( $user_id ), $idp ) ) ) {
+		$manager->destroy_all();
+		log_event( 'slo_sessions_ended', [ 'user_id' => $user_id ] );
+
+		return null;
+	}
+
+	$ended = end_site_saml_sessions( $manager, (int) get_current_blog_id() );
+
+	log_event(
+		'slo_sessions_ended',
+		[
+			'user_id' => $user_id,
+			'scope'   => 'site',
+			'count'   => $ended,
+		]
+	);
+
+	return $ended;
+}
+
+/**
+ * End the sessions a SAML sign-in on one site started, leaving every other
+ * session of the account. Works on the session handler's own storage
+ * (get_sessions() and update_sessions(), which every handler implements, keyed
+ * by token verifier), because WP_Session_Tokens has no public call to end a
+ * subset. Fails closed: a handler that cannot be read ends nothing.
+ *
+ * @param \WP_Session_Tokens $manager The account's session manager.
+ * @param int                $site_id Site whose SAML sessions end.
+ * @return int Sessions ended.
+ */
+function end_site_saml_sessions( $manager, $site_id ) {
+	try {
+		$read  = new \ReflectionMethod( $manager, 'get_sessions' );
+		$write = new \ReflectionMethod( $manager, 'update_sessions' );
+
+		$sessions = $read->invoke( $manager );
+	} catch ( \Throwable $e ) {
+		return 0;
+	}
+
+	if ( ! is_array( $sessions ) ) {
+		return 0;
+	}
+
+	$kept = [];
+
+	foreach ( $sessions as $key => $session ) {
+		if ( is_array( $session ) && ! empty( $session['vip_saml'] ) && isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] === $site_id ) {
+			continue;
+		}
+
+		$kept[ $key ] = $session;
+	}
+
+	$ended = count( $sessions ) - count( $kept );
+
+	if ( $ended > 0 ) {
+		$write->invoke( $manager, $kept );
+	}
+
+	return $ended;
 }
 
 /**
@@ -3639,12 +3878,14 @@ function end_sessions_named_in( $auth ) {
 	}
 
 	if ( $user && $user->ID ) {
-		\WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
-		log_event( 'slo_sessions_ended', [ 'user_id' => (int) $user->ID ] );
+		end_logout_sessions( $user, (string) $idp );
 	}
 
-	// This browser's cookie only when it belongs to the user the request names.
-	$named_is_current = $user && (int) $user->ID === (int) get_current_user_id();
+	// This browser's cookie only when it belongs to the user the request names
+	// and its own session was one the request could end (a password session
+	// the narrowed per-site logout left alone keeps its cookie).
+	$named_is_current = $user && (int) $user->ID === (int) get_current_user_id()
+		&& null === \WP_Session_Tokens::get_instance( (int) $user->ID )->get( wp_get_session_token() );
 
 	if ( is_user_logged_in() && $named_is_current ) {
 		wp_destroy_current_session();

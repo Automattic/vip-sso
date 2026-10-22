@@ -58,7 +58,7 @@ The `VIP_SAML_FORCE` constant overrides this field in both directions. While it 
 
 The base address of the service provider (SP). The site's SP entity ID is this address, and its assertion consumer service (ACS) URL is this address followed by `sso/verify`. The default is the site's home URL, or the main site's home URL on a multisite network in network mode.
 
-Saving it blank means the default (the main site's home URL in network mode): no empty value is stored, and a saved address is removed. Leave this field empty unless the identity provider must address the site by a different domain. A change here must also be made in the identity provider's SAML application, or every sign-in fails. The `VIP_SAML_SP_ENTITY_ID` constant overrides the entity ID only.
+A value stored as empty (a leftover of 0.8.0) is read as the default too, so sign-in keeps working until someone clears it; `wp vip-sso preflight` warns about it in `sp_endpoints`. Saving it blank means the default (the main site's home URL in network mode): no empty value is stored, and a saved address is removed. Leave this field empty unless the identity provider must address the site by a different domain. A change here must also be made in the identity provider's SAML application, or every sign-in fails. The `VIP_SAML_SP_ENTITY_ID` constant overrides the entity ID only.
 
 On a multisite in per-site mode, only a user with `manage_network_options` can change this field, like the other identity provider settings. For anyone else it is read-only and shows the address the site uses now (the home URL when nothing was saved). Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode).
 
@@ -141,7 +141,7 @@ When **Allow WordPress VIP Support to sign in while SSO is forced** is checked, 
 
 The identity provider's single logout URL, for the HTTP-Redirect binding, for example `https://idp.example.com/slo`. Needed only when the pasted identity provider metadata does not include a single logout URL. When pasted metadata includes one, the metadata's URL is used. Overridden by `VIP_SAML_IDP_SLO_URL`.
 
-With a single logout URL, signing out of WordPress also ends the identity provider session. The site accepts sign-out requests from the identity provider at `/sso/sls` whether or not this field is set. Read more about [signing out](sign-in-with-sso.md#sign-out).
+With a single logout URL, signing out of WordPress also ends the identity provider session. The site accepts sign-out requests from the identity provider at `/sso/sls` whether or not this field is set. Without a single logout URL, a sign-out request from the identity provider still ends the sessions it names, and the browser lands on the site's home page with no sign-out response sent. Read more about [signing out](sign-in-with-sso.md#sign-out).
 
 ![The Login screen row with an unchecked option to hide the SSO Login link, and an empty Single logout URL field that shows an example address as a hint.](images/settings-4-login-screen-slo.png)
 

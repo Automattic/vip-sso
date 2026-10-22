@@ -194,7 +194,7 @@ function config_source( $value, $name ) {
 		return null;
 	}
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return null;
 	}
 
@@ -307,7 +307,8 @@ function attribute_email( array $attributes ) {
  * that someone should be demoted, and this filter must never be the thing
  * that strips an account's roles because a sync was stale.
  *
- * @param array    $roles      Roles resolved from the IdP group map.
+ * @param array    $roles      Roles resolved from the IdP group map: a flat list, or
+ *                             the network/sites shape when a matched group uses it.
  * @param array    $attributes SAML attributes for this login.
  * @param int      $user_id    User ID (0 for not-yet-created users).
  * @param \WP_User $user       User object, when there is one.
@@ -316,7 +317,7 @@ function attribute_email( array $attributes ) {
 function mapped_roles( $roles, array $attributes, $user_id = 0, $user = null ) {
 	$roles = (array) $roles;
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return $roles;
 	}
 
@@ -538,7 +539,7 @@ function cron_refresh() {
  * @return array|\WP_Error The stored snapshot on success.
  */
 function refresh() {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return new \WP_Error( 'kill_switch', 'Kill switch is on; refusing to sync.' );
 	}
 

@@ -13,7 +13,10 @@ use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Identity\has_non_ascii;
 use function WPVIP\SSO\Identity\normalize_email;
+use function WPVIP\SSO\Identity\recheck_swapped_account;
+use function WPVIP\SSO\Support\refuse_saml_into_support_account;
 use function WPVIP\SSO\Identity\refuse_email_lookalike;
+use function WPVIP\SSO\Identity\reset_request_state;
 use function WPVIP\SSO\Security\sign_in_die_handler;
 use function WPVIP\SSO\Security\sign_in_refusal_code;
 
@@ -22,7 +25,12 @@ class IdentityTest extends TestCase {
 	private const ADMIN        = 'admin@corp.example';
 	private const ADMIN_ACCENT = 'admín@corp.example';
 
+	protected function setUp(): void {
+		reset_request_state();
+	}
+
 	protected function tearDown(): void {
+		reset_request_state();
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'] );
 		$GLOBALS['__wp_filters']         = [];
 		$GLOBALS['__wp_users']           = [];
@@ -107,6 +115,233 @@ class IdentityTest extends TestCase {
 		$this->assertFalse( has_non_ascii( 'admin@corp.example' ) );
 		$this->assertTrue( has_non_ascii( 'admín@corp.example' ) );
 		$this->assertTrue( has_non_ascii( 'admin@corp.exämple' ) );
+	}
+
+	// --- PA-vip-sso-080: a site matcher at priority 10 is re-checked at 18 ----
+
+	private function support_account(): WP_User {
+		$user                                          = new WP_User( 11, 'vip-support+u11@automattic.com' );
+		$GLOBALS['__wp_users'][ $user->user_email ]    = $user;
+		$GLOBALS['__wp_user_meta'][11]['_vip_support_user'] = time();
+
+		return $user;
+	}
+
+	/** VIP SSO's early checks (6, 7), a site matcher at 10 returning $swap, and the re-check (18). */
+	private function chain_with_site_matcher( ?WP_User $swap ): void {
+		$registered = self::registered_match_user_callbacks();
+
+		$GLOBALS['__wp_filters']['wpsimplesaml_match_user'] = [
+			6  => $registered[6],
+			7  => $registered[7],
+			10 => [
+				static function () use ( $swap ) {
+					return $swap;
+				},
+			],
+			18 => $registered[18],
+		];
+	}
+
+	public function test_the_recheck_runs_after_the_site_matcher_and_before_the_second_binding_pass(): void {
+		$registered = self::registered_match_user_callbacks();
+
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\recheck_swapped_account' ], $registered[18] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[19] );
+	}
+
+	public function test_a_site_matcher_returning_a_support_account_is_refused_as_at_priority_6(): void {
+		$this->admin();
+		$support = $this->support_account();
+		$this->chain_with_site_matcher( $support );
+		$error = null;
+
+		$log = self::audit_log_of( function () use ( &$error ) {
+			try {
+				apply_filters( 'wpsimplesaml_match_user', null, self::ADMIN, [], 'name-id' );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		$this->assertInstanceOf( RuntimeException::class, $error, 'the sign-in ends' );
+		$this->assertSame( 403, $error->getCode(), 'the VIP Support refusal' );
+		$this->assertStringContainsString( '"event":"saml_into_support_refused","user_id":11', $log );
+		$this->assertSame( 1, substr_count( $log, 'saml_into_support_refused' ), 'one audit line' );
+	}
+
+	public function test_a_site_matcher_returning_an_account_with_another_email_is_accepted(): void {
+		// A matcher that selects by employee ID or NameID: the email check (7) is not re-run.
+		$this->admin();
+		$other = new WP_User( 4, 'jane.doe@corp.example' );
+		$this->chain_with_site_matcher( $other );
+		$result = null;
+
+		$log = self::audit_log_of( function () use ( &$result ) {
+			$result = apply_filters( 'wpsimplesaml_match_user', null, self::ADMIN, [], 'name-id' );
+		} );
+
+		$this->assertSame( $other, $result );
+		$this->assertSame( '', $log, 'no audit line' );
+	}
+
+	public function test_a_matcher_returning_the_account_the_early_checks_cleared_costs_nothing_more(): void {
+		$admin = $this->admin();
+
+		// The early checks clear the account upstream finds.
+		$this->assertNull( refuse_email_lookalike( null, self::ADMIN, [], 'name-id' ) );
+
+		// If the re-check evaluated it again, this would refuse it.
+		$GLOBALS['__wp_user_meta'][3]['_vip_support_user'] = time();
+		$result                                             = null;
+
+		$log = self::audit_log_of( function () use ( &$result, $admin ) {
+			$result = recheck_swapped_account( $admin, self::ADMIN, [], 'name-id' );
+		} );
+
+		$this->assertSame( $admin, $result );
+		$this->assertSame( '', $log, 'no second audit line' );
+	}
+
+	public function test_an_account_an_earlier_callback_returned_and_the_support_guard_cleared_is_not_rechecked(): void {
+		$matched = new WP_User( 6, 'employee-6@corp.example' );
+
+		// The guard (6) tests and records the account; priority 7 does not test its email.
+		$this->assertSame( $matched, refuse_saml_into_support_account( $matched, self::ADMIN, [], 'name-id' ) );
+		$this->assertSame( $matched, refuse_email_lookalike( $matched, self::ADMIN, [], 'name-id' ) );
+
+		// If the re-check evaluated it again, this would refuse it.
+		$GLOBALS['__wp_user_meta'][6]['_vip_support_user'] = time();
+		$this->assertSame( $matched, recheck_swapped_account( $matched, self::ADMIN, [], 'name-id' ) );
+	}
+
+	// --- PA-vip-sso-091 (verify 0.9.2 r1 V-02): matcher order cannot skip the re-check ---
+
+	/** The real 6, 7 and 18 callbacks, keyed by priority, each a list as registered. */
+	private function vip_support_chain(): array {
+		$registered = self::registered_match_user_callbacks();
+
+		return [
+			6  => $registered[6],
+			7  => $registered[7],
+			18 => $registered[18],
+		];
+	}
+
+	/** @return int|null The refusal code, or null when the chain did not end the sign-in. */
+	private function refusal_code_of_chain( array $chain, &$result = null ): ?int {
+		ksort( $chain );
+		$GLOBALS['__wp_filters']['wpsimplesaml_match_user'] = $chain;
+
+		try {
+			$result = apply_filters( 'wpsimplesaml_match_user', null, self::ADMIN, [], 'name-id' );
+		} catch ( RuntimeException $e ) {
+			return $e->getCode();
+		}
+
+		return null;
+	}
+
+	public function test_a_priority_6_matcher_registered_after_the_guard_returning_a_support_account_is_refused(): void {
+		$this->admin();
+		$support    = $this->support_account();
+		$chain      = $this->vip_support_chain();
+		$chain[6][] = static function () use ( $support ) {
+			return $support;
+		};
+		$code = null;
+
+		$log = self::audit_log_of( function () use ( &$code, $chain ) {
+			$code = $this->refusal_code_of_chain( $chain );
+		} );
+
+		$this->assertSame( 403, $code, 'refused' );
+		$this->assertSame( 1, substr_count( $log, '"event":"saml_into_support_refused","user_id":11' ), 'one audit line' );
+	}
+
+	public function test_a_priority_7_matcher_registered_before_vip_returning_a_support_account_is_refused(): void {
+		$this->admin();
+		$support = $this->support_account();
+		$chain   = $this->vip_support_chain();
+		array_unshift( $chain[7], static function () use ( $support ) {
+			return $support;
+		} );
+		$code = null;
+
+		$log = self::audit_log_of( function () use ( &$code, $chain ) {
+			$code = $this->refusal_code_of_chain( $chain );
+		} );
+
+		$this->assertSame( 403, $code, 'refused' );
+		$this->assertSame( 1, substr_count( $log, '"event":"saml_into_support_refused","user_id":11' ), 'one audit line' );
+	}
+
+	public function test_a_priority_10_matcher_returning_a_support_account_is_still_refused(): void {
+		$this->admin();
+		$support = $this->support_account();
+		$chain   = $this->vip_support_chain();
+		$chain[10] = [
+			static function () use ( $support ) {
+				return $support;
+			},
+		];
+
+		$this->assertSame( 403, $this->refusal_code_of_chain( $chain ) );
+	}
+
+	public function test_a_non_support_account_from_a_late_or_early_matcher_is_accepted(): void {
+		$this->admin();
+		$other = new WP_User( 4, 'jane.doe@corp.example' );
+
+		foreach ( [ 'p6 after the guard' => [ 6, false ], 'p7 before VIP' => [ 7, true ] ] as $label => [ $priority, $first ] ) {
+			reset_request_state();
+			$chain    = $this->vip_support_chain();
+			$callback = static function () use ( $other ) {
+				return $other;
+			};
+			if ( $first ) {
+				array_unshift( $chain[ $priority ], $callback );
+			} else {
+				$chain[ $priority ][] = $callback;
+			}
+			$result = null;
+			$code   = $this->refusal_code_of_chain( $chain, $result );
+
+			$this->assertNull( $code, $label );
+			$this->assertSame( $other, $result, $label );
+		}
+	}
+
+	public function test_the_account_the_guard_tested_and_cleared_gets_no_second_refusal_or_query(): void {
+		$admin = $this->admin();
+		$this->assertNull( refuse_saml_into_support_account( null, self::ADMIN, [], 'name-id' ), 'the guard clears the account it looked up' );
+
+		// If the re-check evaluated it again, this would refuse it.
+		$GLOBALS['__wp_user_meta'][3]['_vip_support_user'] = time();
+		$result                                             = null;
+
+		$log = self::audit_log_of( function () use ( &$result, $admin ) {
+			$result = recheck_swapped_account( $admin, self::ADMIN, [], 'name-id' );
+		} );
+
+		$this->assertSame( $admin, $result );
+		$this->assertSame( '', $log, 'no second audit line' );
+	}
+
+	public function test_priority_7_approves_nothing_for_an_account_a_callback_returned(): void {
+		$matched = new WP_User( 6, 'employee-6@corp.example' );
+		$GLOBALS['__wp_user_meta'][6]['_vip_support_user'] = time();
+
+		$this->assertSame( $matched, refuse_email_lookalike( $matched, self::ADMIN, [], 'name-id' ) );
+
+		$this->expectException( RuntimeException::class );
+		$this->expectExceptionCode( 403 );
+		recheck_swapped_account( $matched, self::ADMIN, [], 'name-id' );
+	}
+
+	public function test_the_recheck_ignores_a_value_that_is_not_an_account(): void {
+		$this->assertNull( recheck_swapped_account( null, self::ADMIN, [], '' ) );
+		$this->assertFalse( recheck_swapped_account( false, self::ADMIN, [], '' ) );
 	}
 
 	// --- the callback --------------------------------------------------------

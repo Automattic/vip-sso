@@ -220,6 +220,202 @@ function build_idp_metadata_xml( array $idp ) {
 	return $dom->saveXML();
 }
 
+/** SAML 2.0 SOAP binding URN, as an IdP lists it on a SingleLogoutService. */
+const SOAP_BINDING = 'urn:oasis:names:tc:SAML:2.0:bindings:SOAP';
+
+/** Largest IdP metadata file read to look for a SOAP logout service (bytes). */
+const MAX_METADATA_BYTES = 5242880;
+
+/**
+ * Whether the IdP uses back-channel (SOAP) logout, read from the IdP
+ * metadata the plugin already holds (PA-vip-sso-097, ASR-02).
+ *
+ * php-saml settings keep one singleLogoutService (IdPMetadataParser prefers
+ * HTTP-Redirect), so the SOAP binding is not in the built config. It is read
+ * from the same document upstream's Admin\get_config() feeds its parser, by
+ * the same precedence: a metadata file (`wpsimplesaml_idp_metadata_xml_path`,
+ * which VIP_SAML_IDP_METADATA_XML_PATH feeds, from a constant, the
+ * environment, VIP_SSO_CONFIG or the Dashboard) when one exists, else the
+ * XML filter chain (`wpsimplesaml_idp_metadata_xml`: pasted metadata, any
+ * customer callback, and the carrier idp_metadata_xml() builds from
+ * VIP_SAML_IDP_* settings, which never lists a SOAP service), with
+ * upstream's paste-box callback swapped for a direct option read so a
+ * multisite makes no blog switch (apply_filters_with_direct_paste_box()). So the answer
+ * is per site in per-site mode and per network in network mode, exactly as
+ * the trust root is.
+ *
+ * Reads only values already loaded for the config and one local file the
+ * config already reads; never a remote document. Called lazily: by the
+ * unauthenticated SOAP branch of /sso/sls once per request, and by
+ * preflight. The sign-in path never calls it, so it adds no queries there.
+ *
+ * @return array { advertised: bool, source: string, reason: string }
+ *     reason: advertised | no_soap_binding | settings_only | no_metadata |
+ *     unreadable_metadata. source names where the document came from (or ''
+ *     when there is none).
+ */
+function soap_logout_advertisement() {
+	$path = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
+
+	if ( is_string( $path ) && '' !== trim( $path ) ) {
+		$source = metadata_xml_path_setting() === $path ? 'VIP_SAML_IDP_METADATA_XML_PATH' : 'the wpsimplesaml_idp_metadata_xml_path filter';
+
+		// Upstream parses the file only when it exists, and never falls back
+		// to the XML filter once a path is set. Same here. A path that is not
+		// a local file (a URL or stream wrapper) is never opened.
+		if ( ! is_local_path( $path ) || ! is_file( $path ) || ! is_readable( $path ) ) {
+			return soap_advertisement( false, $source, 'unreadable_metadata' );
+		}
+
+		$size = filesize( $path );
+
+		if ( false === $size || $size > MAX_METADATA_BYTES ) {
+			return soap_advertisement( false, $source, 'unreadable_metadata' );
+		}
+
+		$xml = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- a local file, the same one upstream's parser reads.
+
+		return soap_advertisement_from_xml( is_string( $xml ) ? $xml : '', $source );
+	}
+
+	// The XML upstream trusts: the whole wpsimplesaml_idp_metadata_xml chain,
+	// customer callbacks included, trimmed as Admin\get_config() trims it.
+	$xml = trim( (string) apply_filters_with_direct_paste_box( 'wpsimplesaml_idp_metadata_xml', '' ) );
+
+	$idp = idp_from_env();
+
+	// Nothing, or only the carrier idp_metadata_xml() builds from the
+	// individual settings: no metadata document exists (R6-02). A real
+	// document that lacks SOAP is labeled from the document instead.
+	if ( '' === $xml ) {
+		return soap_advertisement( false, '', null !== $idp ? 'settings_only' : 'no_metadata' );
+	}
+
+	if ( null !== $idp && trim( build_idp_metadata_xml( $idp ) ) === $xml ) {
+		return soap_advertisement( false, '', 'settings_only' );
+	}
+
+	return soap_advertisement_from_xml( $xml, 'metadata XML' );
+}
+
+/**
+ * The upstream callback that supplies pasted metadata to the XML filter.
+ */
+const UPSTREAM_PASTE_BOX = 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db';
+
+/**
+ * Apply the metadata XML filter chain with upstream's paste-box callback
+ * swapped for one that reads the same option directly (R6-01, R7-01).
+ *
+ * Upstream's Admin\get_config_from_db() reads it through get_sso_settings(),
+ * which computes the SP base with get_home_url( main site ) and so switches
+ * blogs on a multisite, a cost the preflight budget does not allow. The
+ * replacement runs at the same priority with the same contract (the option
+ * when it is non-empty, else the incoming value), so every other callback in
+ * the chain, customer ones included, sees and may replace what upstream's
+ * would have given it. Upstream's callback is put back in a `finally`, and is
+ * not added when it was never hooked. Restoring appends it after other
+ * callbacks at that priority, which only changes the order for a later
+ * application of the same filter in this request; the replacement and
+ * upstream's return the same value.
+ *
+ * @param string $hook    Filter name.
+ * @param string $initial Initial value.
+ * @return mixed
+ */
+function apply_filters_with_direct_paste_box( $hook, $initial ) {
+	$priority = has_filter( $hook, UPSTREAM_PASTE_BOX );
+
+	if ( false === $priority ) {
+		return apply_filters( $hook, $initial );
+	}
+
+	$direct = static function ( $default ) {
+		$value = is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
+			? get_site_option( 'sso_idp_metadata', '' )
+			: get_option( 'sso_idp_metadata', '' );
+
+		return $value ? $value : $default;
+	};
+
+	remove_filter( $hook, UPSTREAM_PASTE_BOX, $priority );
+	add_filter( $hook, $direct, $priority );
+
+	try {
+		return apply_filters( $hook, $initial );
+	} finally {
+		remove_filter( $hook, $direct, $priority );
+		add_filter( $hook, UPSTREAM_PASTE_BOX, $priority );
+	}
+}
+
+/**
+ * @param bool   $advertised Whether a SOAP SingleLogoutService is listed.
+ * @param string $source     Where the document came from.
+ * @param string $reason     Reason code.
+ * @return array
+ */
+function soap_advertisement( $advertised, $source, $reason ) {
+	return [
+		'advertised' => (bool) $advertised,
+		'source'     => (string) $source,
+		'reason'     => (string) $reason,
+	];
+}
+
+/**
+ * Read one metadata document for an IDPSSODescriptor SingleLogoutService on
+ * the SOAP binding with a Location. Same first descriptor
+ * IdPMetadataParser::parseXML() takes. Parsed with php-saml's loader (no
+ * DOCTYPE, no network), which is operator-supplied metadata, never request
+ * input.
+ *
+ * @param string $xml    Metadata document.
+ * @param string $source Where it came from.
+ * @return array soap_advertisement() shape.
+ */
+function soap_advertisement_from_xml( $xml, $source ) {
+	$previous = libxml_use_internal_errors( true );
+	$found    = null;
+
+	try {
+		$dom = '' === trim( $xml ) ? false : \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $xml );
+
+		if ( $dom ) {
+			$xpath = new \DOMXPath( $dom );
+			$xpath->registerNamespace( 'md', 'urn:oasis:names:tc:SAML:2.0:metadata' );
+
+			$descriptor = $xpath->query( '//md:EntityDescriptor/md:IDPSSODescriptor' )->item( 0 );
+
+			if ( $descriptor ) {
+				$found = false;
+
+				foreach ( $xpath->query( './md:SingleLogoutService', $descriptor ) as $service ) {
+					if ( SOAP_BINDING === $service->getAttribute( 'Binding' ) && '' !== trim( $service->getAttribute( 'Location' ) ) ) {
+						$found = true;
+						break;
+					}
+				}
+			}
+		}
+	} catch ( \Throwable $e ) {
+		$found = null;
+	}
+
+	libxml_clear_errors();
+	libxml_use_internal_errors( $previous );
+
+	if ( null === $found ) {
+		return soap_advertisement( false, $source, 'unreadable_metadata' );
+	}
+
+	if ( $found ) {
+		return soap_advertisement( true, $source, 'advertised' );
+	}
+
+	return soap_advertisement( false, $source, 'no_soap_binding' );
+}
+
 /**
  * Filter callback for `wpsimplesaml_idp_metadata` (priority 10). Overrides
  * the parsed IdP section when explicit env values are configured.
@@ -284,7 +480,7 @@ function finalize( $config ) {
 	set_signing_override( null );
 	set_late_config_supplied( false );
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		record_build_frame( [ 'declined' => true ] );
 		return [];
 	}
@@ -474,7 +670,7 @@ function observe_final( $config ) {
  * @return mixed The config, or [] while the kill switch is on.
  */
 function enforce_kill_switch( $config ) {
-	return env_bool( 'VIP_SAML_KILL_SWITCH' ) ? [] : $config;
+	return \WPVIP\SSO\kill_switch_on() ? [] : $config;
 }
 
 /**
@@ -959,6 +1155,68 @@ function sp_home_url( $path = '/' ) {
 	}
 
 	return home_url( $path );
+}
+
+/**
+ * Whether the SSO Base URL filter is switched off for a raw read.
+ *
+ * @param bool|null $set True or false to change it; null to read it.
+ * @return bool
+ */
+function sp_base_raw_mode( $set = null ) {
+	static $raw = false;
+
+	if ( null !== $set ) {
+		$raw = (bool) $set;
+	}
+
+	return $raw;
+}
+
+/**
+ * Read filter for upstream's SSO Base URL (`option_sso_sp_base` per site,
+ * `site_option_sso_sp_base` in network mode), PA-vip-sso-081.
+ *
+ * Version 0.8.0 could store '' in `sso_sp_base`. Upstream's get_sso_settings()
+ * passes its default (the home URL) as the get_option() default, which only
+ * applies when the option is absent, so a stored '' built the SP entity ID and
+ * ACS URL from nothing and broke the settings screen, /sso/metadata and
+ * /sso/login. A stored empty value (or white space only) now reads as the
+ * default. Nothing is written on read; a blank save or `wp option delete`
+ * clears the row. Any other value, and anything that is not a string, passes
+ * unchanged.
+ *
+ * @param mixed $value Stored value.
+ * @return mixed
+ */
+function default_blank_sp_base( $value ) {
+	if ( ! is_string( $value ) || '' !== trim( $value ) || sp_base_raw_mode() ) {
+		return $value;
+	}
+
+	return sp_home_url( '/' );
+}
+
+/**
+ * The stored SSO Base URL exactly as saved, past the read filter; $default
+ * when none is stored. Same store and same cached read as upstream's, so no
+ * query of its own.
+ *
+ * @param mixed $default Returned when the option is absent.
+ * @return mixed
+ */
+function stored_sp_base( $default = '' ) {
+	$was = sp_base_raw_mode();
+
+	sp_base_raw_mode( true );
+
+	try {
+		return is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
+			? get_site_option( 'sso_sp_base', $default )
+			: get_option( 'sso_sp_base', $default );
+	} finally {
+		sp_base_raw_mode( $was );
+	}
 }
 
 /**

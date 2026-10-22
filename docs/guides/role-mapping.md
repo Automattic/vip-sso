@@ -27,7 +27,7 @@ Role management is on when any of these is true, checked in this order:
 
 While role management is on, VIP SSO sets roles on **every** SSO sign-in, for new and existing accounts. On each sign-in, VIP SSO resolves the user's roles in this order:
 
-1. **Group mapping**: Every role mapped to a group the user belongs to. `VIP_SAML_ROLE_MAP` replaces the **Role mapping** table when it is set.
+1. **Group mapping**: Every role mapped to a group the user belongs to, combined across all of the user's groups. The order in which the identity provider lists the groups never changes the result. `VIP_SAML_ROLE_MAP` replaces the **Role mapping** table when it is set.
 2. **VIP Dashboard roles**: Only while [VIP Dashboard sync](vip-dashboard-sync.md) is on, the user's VIP role, either only when no group matched (the default) or in place of the group mapping.
 3. **Default role**: When nothing above produced a role: `VIP_SAML_DEFAULT_ROLE`, then the **Default role** field, then the WordPress **New User Default Role** setting.
 
@@ -82,6 +82,16 @@ On a multisite network in network mode, a mapping value can also be an object wi
 
 A plain role or list of roles, without a `network` or `sites` key, applies to every site in the network, the same as a `network` list. The default role does too.
 
+### When a user belongs to several groups
+
+VIP SSO combines every group the user belongs to, whatever order the identity provider lists them in. Groups are read in the order they appear in the role mapping, so a list of roles also keeps that order.
+
+- **Network-wide roles**: Plain roles and `network` lists from all matched groups are merged. If any matched group's `network` list includes `superadmin`, the user is a Super Admin.
+- **Per-site roles**: The `sites` mappings of all matched groups are merged by site ID. A user receives every role that any matched group gives them on that site; for example, `editor` from one group and `administrator` from another on site `2` give both roles on site `2`. To give a user only one role on a site, map that role in one group only.
+- **Network-wide roles and a `sites` mapping together**: When a user's groups give both, the `sites` mapping decides the roles on each site, and the network-wide roles are not applied, apart from `superadmin`. This is how one group that has both keys already behaved.
+- **VIP Dashboard roles**: The combined result is the group mapping that [VIP Dashboard sync](vip-dashboard-sync.md) uses. With the `authoritative` role source, a member who has a VIP role gets it in place of the combined group mapping, including a `network` or `sites` mapping.
+- **A mapping VIP SSO does not recognize, or an empty one**: A group mapped to an object with neither a `network` nor a `sites` key (usually a typo), or to an empty list (`[]`), adds nothing when another of the user's groups has a mapping VIP SSO recognizes: the recognized groups decide the roles. Before 0.9.2, such a group listed first decided the result on its own and the user's other groups were ignored. When none of the user's groups has one, the sign-in resolves as it did before VIP SSO combined groups, and never falls through to the default role. An unrecognized object whose values are lists changes no role and keeps Super Admin. On a single site, or on a multisite in per-site mode, an unrecognized key with a plain string value (for example `{"foo":"editor"}`) still sets that role, as in 0.9.1. An empty list leaves the user's roles as they are; on a multisite network in network mode it also removes Super Admin, as an empty list always has. A user in one group gets the same result as before.
+
 ### How network-wide roles reach every site
 
 - A sign-in updates the network's sites in order for up to 3 seconds. On most networks that covers every site, and the roles are in place when the sign-in finishes.
@@ -93,7 +103,7 @@ A plain role or list of roles, without a `network` or `sites` key, applies to ev
 > A `sites` mapping removes the user from every network site that the mapping does not list, on every sign-in. Use it only when the mapping lists every site the user needs. While **Automatically add SSO users to network sites they visit, using the default role** is on, the default, a user who signs in on an unlisted site is added back to it with that site's default role. Read more in [VIP SSO on multisite](multisite.md#add-users-to-network-sites).
 
 > **Caution**
-> On a multisite network in network mode with role management on, Super Admin follows the mapping on every SSO sign-in. A user whose sign-in resolves to roles without `superadmin`, including the default role and a per-site (`sites`) mapping, loses Super Admin, even if Super Admin was granted by hand. Only a `network` list can grant it. Super Admin is kept only when the sign-in resolves to no role at all and the identity provider did not send the group attribute, or when the role map has a shape VIP SSO does not recognize (neither `network` nor `sites`), which is treated as a configuration mistake rather than a reason to remove every Super Admin. Map every Super Admin's group to `superadmin`, and keep a Super Admin account that does not sign in with SSO.
+> On a multisite network in network mode with role management on, Super Admin follows the mapping on every SSO sign-in. A user whose sign-in resolves to roles without `superadmin`, including the default role and a per-site (`sites`) mapping, loses Super Admin, even if Super Admin was granted by hand. Only a `network` list can grant it. Super Admin is kept only when the sign-in resolves to no role at all and the identity provider did not send the group attribute, or when the role map has a shape VIP SSO does not recognize (neither `network` nor `sites`, including a value keyed by bare site IDs such as `{"2":["editor"]}`; write it as `{"sites":{"2":["editor"]}}`), which is treated as a configuration mistake rather than a reason to remove every Super Admin. Map every Super Admin's group to `superadmin`, and keep a Super Admin account that does not sign in with SSO.
 
 VIP SSO writes a `superadmin_granted` line to the [audit log](audit-log.md) when a sign-in grants Super Admin, and a `superadmin_revoked` line when a sign-in removes it. The `reason` field of a `superadmin_revoked` line shows whether the user's roles no longer include `superadmin` or the identity provider sent groups and none matched.
 

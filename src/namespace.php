@@ -200,6 +200,9 @@ function bootstrap() {
 	// be the matched account's address, not merely collate equal to it
 	// (src/identity.php).
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\refuse_email_lookalike', 7, 4 );
+	// A customer matcher at the default priority (10) can return another
+	// account: re-run the VIP Support guard (not the email check) for it, at 18.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\recheck_swapped_account', 18, 4 );
 	// Then the NameID must be the one the account is bound to. Twice: at 8 for
 	// the account upstream's own lookup finds, and at 19 for an account a
 	// customer matcher at the default priority swapped in (it does nothing for
@@ -691,6 +694,68 @@ function dashboard_env_var( $name ) {
 	$value = getenv( $env_name );
 
 	return ( false !== $value && '' !== $value ) ? (string) $value : null;
+}
+
+/**
+ * Whether a raw kill switch value reads as on: env_bool()'s rule.
+ *
+ * @param mixed $value Constant, Dashboard variable or environment value.
+ * @return bool
+ */
+function kill_switch_value_is_on( $value ) {
+	if ( is_bool( $value ) ) {
+		return $value;
+	}
+
+	return null !== $value && in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+}
+
+/**
+ * Every source that turns the kill switch on, in reading order: the
+ * VIP_SAML_KILL_SWITCH constant, the WPVIP_SSO_KILL_SWITCH Dashboard
+ * variable, then a bare VIP_SAML_KILL_SWITCH environment variable.
+ *
+ * The switch is one-way on across sources, like VIP_SAML_FORCE (PA-vip-sso-096):
+ * a constant defined false or '' (a legacy vip-config.php bridge writes one
+ * whatever the variable holds) must not shadow the Dashboard variable an
+ * operator flips during an incident. VIP_SSO_CONFIG and the settings screen
+ * are never read.
+ *
+ * @return string[] Names of the sources that read true; empty when off.
+ */
+function kill_switch_sources() {
+	$name    = 'VIP_SAML_KILL_SWITCH';
+	$sources = [];
+
+	if ( defined( $name ) && kill_switch_value_is_on( constant( $name ) ) ) {
+		$sources[] = $name;
+	}
+
+	if ( kill_switch_value_is_on( dashboard_env_var( $name ) ) ) {
+		$sources[] = (string) env_var_name( $name );
+	}
+
+	$value = getenv( $name );
+
+	if ( false === $value && isset( $_ENV[ $name ] ) ) {
+		$value = $_ENV[ $name ];
+	}
+
+	if ( false !== $value && kill_switch_value_is_on( $value ) && ! in_array( $name, $sources, true ) ) {
+		$sources[] = $name;
+	}
+
+	return $sources;
+}
+
+/**
+ * The one answer every kill switch consumer reads: true when any source
+ * turns it on. See kill_switch_sources().
+ *
+ * @return bool
+ */
+function kill_switch_on() {
+	return array() !== kill_switch_sources();
 }
 
 /**
