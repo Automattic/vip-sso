@@ -37,6 +37,10 @@
  *   response, so the Recipient is compared with that site's ACS URL.
  * - No php-saml instance, no document, or no assertion in it: refused,
  *   `assertion_unreadable`. The check cannot be skipped by its own blind spot.
+ * - Only with VIP_SAML_REJECT_UNSOLICITED on, and after the checks above: the
+ *   assertion's bearer SubjectConfirmationData must carry an InResponseTo
+ *   equal to the Response's, or the refusal is `unbound_assertion`
+ *   (assertion_is_bound_to_request(), src/sign-in-binding.php).
  *
  * A refusal is refuse_sign_in(): HTTP 400, the uniform sign-in message, and a
  * `sign_in_response_refused` audit line with the reason. It runs on
@@ -78,8 +82,9 @@ const BEARER_METHOD = 'urn:oasis:names:tc:SAML:2.0:cm:bearer';
 function require_assertion_binding( $user, $email = '', $attributes = [], $name_id = '' ) {
 	$auth    = saml_auth();
 	$sp_data = $auth ? (array) $auth->getSettings()->getSPData() : [];
+	$xml     = $auth ? (string) $auth->getLastResponseXML() : '';
 	$missing = assertion_binding_findings(
-		$auth ? (string) $auth->getLastResponseXML() : '',
+		$xml,
 		(string) ( $sp_data['entityId'] ?? '' ),
 		(string) ( $sp_data['assertionConsumerService']['url'] ?? '' )
 	);
@@ -96,6 +101,13 @@ function require_assertion_binding( $user, $email = '', $attributes = [], $name_
 		}
 
 		log_event( 'sign_in_response_warning', [ 'reason' => $reason . '_allowed' ] );
+	}
+
+	// With VIP_SAML_REJECT_UNSOLICITED on, the signed assertion itself must
+	// name the request it answers (src/sign-in-binding.php, PA-vip-sso-095).
+	// Last, so every audience and recipient refusal keeps its own reason.
+	if ( rejects_unsolicited() && ! assertion_is_bound_to_request( $xml ) ) {
+		refuse_sign_in( 'unbound_assertion' );
 	}
 
 	return $user;

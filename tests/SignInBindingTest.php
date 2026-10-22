@@ -12,6 +12,7 @@
 
 use PHPUnit\Framework\TestCase;
 
+use function WPVIP\SSO\Security\assertion_is_bound_to_request;
 use function WPVIP\SSO\Security\outstanding_sign_in_request;
 use function WPVIP\SSO\Security\record_sign_in_request;
 use function WPVIP\SSO\Security\refuse_unsolicited_response;
@@ -197,6 +198,11 @@ class SignInBindingTest extends TestCase {
 
 	private static function rows( int $blog = 1 ): array {
 		return $GLOBALS['__wp_option_rows'][ $blog ] ?? [];
+	}
+
+	/** Rows whose name contains $part, in insertion order. */
+	private static function rows_named( string $part, int $blog = 1 ): array {
+		return array_filter( self::rows( $blog ), static fn( $name ) => false !== strpos( $name, $part ), ARRAY_FILTER_USE_KEY );
 	}
 
 	private static function answered_row( string $id ): string {
@@ -475,7 +481,8 @@ class SignInBindingTest extends TestCase {
 		$started = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
 
 		$this->assertSame( 2, get_current_blog_id(), 'switched back' );
-		$this->assertCount( 2, self::rows( 1 ), 'the record is on the main site' );
+		$this->assertCount( 2, self::rows_named( 'authn_req_', 1 ), 'the record is on the main site' );
+		$this->assertCount( 2, self::rows_named( 'authn_id_', 1 ), 'and so is its by-request-ID index' );
 		$this->assertSame( [], self::rows( 2 ) );
 		$this->assertSame( '/', $started['cookie']['options']['path'], 'the __Host- cookie covers the whole host, sub-site included (PA-vip-sso-033)' );
 
@@ -751,7 +758,8 @@ class SignInBindingTest extends TestCase {
 		$_COOKIE = [];
 
 		$key = 'vip_sso_authn_req_' . hash( 'sha256', $first['nonce'] );
-		$this->assertSame( [ '_transient_timeout_' . $key, '_transient_' . $key ], array_keys( self::rows() ), 'two rows for five starts' );
+		$this->assertSame( [ '_transient_timeout_' . $key, '_transient_' . $key ], array_keys( self::rows_named( 'authn_req_' ) ), 'two rows for five starts' );
+		$this->assertCount( 10, self::rows_named( 'authn_id_' ), 'the index keeps one row pair per request ID, purged hourly with the rest' );
 		$this->assertFalse( self::rows()[ '_transient_' . $key ]['autoload'], 'still not autoloaded' );
 		$this->assertSame( hash( 'sha256', end( $ids ) ), outstanding_sign_in_request( $first['nonce'] ), 'the newest start' );
 
@@ -867,6 +875,276 @@ class SignInBindingTest extends TestCase {
 			$this->assertSame( [], $GLOBALS['__wp_notoptions'], 'made up: the miss is not cached on any site' );
 			$this->assertFalse( wp_installing(), 'made up: restored' );
 		}
+	}
+
+	// --- PA-vip-sso-095 Q2: the forwarding site checks too ---------------------
+
+	/** Make the next deliver() run on the main site, forwarding to blog 2. */
+	private function as_forwarding_main_site(): void {
+		$GLOBALS['__wp_is_multisite']  = true;
+		$GLOBALS['__wp_current_blog']  = 1;
+		$GLOBALS['__wp_home_url']      = 'https://example.com';
+		$GLOBALS['__saml_target_blog'] = 2;
+	}
+
+	/** Start a sign-in on sub-site 2 and return to the main site as the forwarder. */
+	private function started_on_sub_site(): array {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_current_blog'] = 2;
+		$GLOBALS['__wp_home_url']     = 'https://example.com/sub';
+		$started                      = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$GLOBALS['__wp_cookies_set']  = [];
+		$this->as_forwarding_main_site();
+
+		return $started;
+	}
+
+	/** Q2: red on 57d9c96, where a forwarded Response with no InResponseTo went through. */
+	public function test_the_forwarding_site_refuses_a_response_with_no_in_response_to(): void {
+		$this->as_forwarding_main_site();
+
+		$result = $this->deliver( self::response( null ), null );
+
+		$this->assertSame( 400, $result['status'] );
+		$this->assertSame( self::REFUSED, $result['message'] );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'unsolicited' ] ], $result['events'] );
+		$this->assertSame( [], $GLOBALS['__wp_cookies_set'], 'no cookie read or written on the forwarder' );
+		$this->assertSame( [], self::rows( 1 ) );
+	}
+
+	/** Q2: red on 57d9c96. A made-up or expired InResponseTo names no live sign-in. */
+	public function test_the_forwarding_site_refuses_a_response_that_names_no_live_sign_in(): void {
+		$started = $this->started_on_sub_site();
+
+		$unknown = $this->deliver( self::response( '_never-sent' ), null );
+		$this->assertSame( 400, $unknown['status'] );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'unknown_request', 'request' => substr( md5( '_never-sent' ), 0, 12 ) ] ], $unknown['events'] );
+
+		// Expired: the index row is past its expiry.
+		$index = '_transient_vip_sso_authn_id_' . hash( 'sha256', $started['id'] );
+		$GLOBALS['__wp_option_rows'][1][ $index ]['value'] = (string) ( time() - 1 );
+		$expired = $this->deliver( self::response( $started['id'] ), null );
+		$this->assertSame( 'unknown_request', $expired['events'][0]['reason'] ?? null );
+		$this->assertSame( [], $GLOBALS['__wp_cookies_set'], 'no cookie touched' );
+	}
+
+	/** Q2: red on 57d9c96. An answered sign-in is not forwarded again. */
+	public function test_the_forwarding_site_refuses_an_answered_sign_in(): void {
+		$started = $this->started_on_sub_site();
+
+		// The sub-site consumes it once.
+		$GLOBALS['__wp_current_blog'] = 2;
+		unset( $GLOBALS['__saml_target_blog'] );
+		$GLOBALS['__wp_home_url'] = 'https://example.com/sub';
+		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'] );
+
+		$this->as_forwarding_main_site();
+		$result = $this->deliver( self::response( $started['id'] ), null );
+
+		$this->assertSame( 400, $result['status'] );
+		$this->assertSame( 'replayed', $result['events'][0]['reason'] ?? null );
+	}
+
+	/** Q2: a live sign-in is forwarded without a cookie, and the forwarder claims and writes nothing. */
+	public function test_the_forwarding_site_passes_a_live_sign_in_without_a_cookie_and_claims_nothing(): void {
+		$started = $this->started_on_sub_site();
+		$before  = self::rows( 1 );
+
+		foreach ( [ 0, 5 ] as $user ) {
+			$GLOBALS['__wp_current_user_id'] = $user;
+			$result                          = $this->deliver( self::response( $started['id'] ), null );
+			$this->assertNull( $result['status'], 'forwarded (user ' . $user . ')' );
+			$this->assertSame( [], $result['events'] );
+		}
+
+		$this->assertSame( $before, self::rows( 1 ), 'no row written: the receiving site claims' );
+		$this->assertSame( [], $GLOBALS['__wp_cookies_set'] );
+
+		// The receiving site still does the full cookie-bound check and claim.
+		$GLOBALS['__wp_current_user_id'] = 0;
+		$GLOBALS['__wp_current_blog']    = 2;
+		unset( $GLOBALS['__saml_target_blog'] );
+		$GLOBALS['__wp_home_url'] = 'https://example.com/sub';
+		$this->assert_refused( $this->deliver( self::response( $started['id'] ), null ), 'unbound_request', 'no cookie at the receiving site', $started['id'] );
+		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'] );
+		$this->assertArrayHasKey( self::answered_row( $started['id'] ), self::rows( 1 ) );
+	}
+
+	/** The forwarder's lookups name an id the sender chose: no miss may reach notoptions. */
+	public function test_the_forwarding_site_caches_no_miss(): void {
+		$this->as_forwarding_main_site();
+		$GLOBALS['__wp_notoptions'] = [];
+
+		$this->deliver( self::response( '_made-up-' . bin2hex( random_bytes( 4 ) ) ), null );
+
+		$this->assertSame( [], array_filter( $GLOBALS['__wp_notoptions'] ) );
+		$this->assertFalse( wp_installing() );
+		$this->assertSame( 1, get_current_blog_id() );
+	}
+
+	public function test_the_forwarding_site_does_nothing_with_the_setting_off(): void {
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED=false' );
+		$this->as_forwarding_main_site();
+
+		$result = $this->deliver( self::response( null ), null );
+
+		$this->assertNull( $result['status'] );
+		$this->assertSame( [], $result['events'] );
+		$this->assertSame( [], self::rows( 1 ) );
+	}
+
+	/**
+	 * Q2, "does anything sign in on the forwarding site": read from the
+	 * vendored upstream as it is today. cross_site_sso() is hooked ahead of
+	 * action_verify() on the same action and priority, ends in
+	 * cross_site_sso_redirect() (form, then exit; wp_die on a host that is
+	 * not allowed), and signon() is called from action_verify() only.
+	 */
+	public function test_upstream_forwarding_never_signs_anyone_in(): void {
+		$src = (string) file_get_contents( dirname( __DIR__ ) . '/vendor/humanmade/wp-simple-saml/inc/namespace.php' );
+
+		$forward = strpos( $src, "add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\\\cross_site_sso' );" );
+		$verify  = strpos( $src, "add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\\\action_verify' );" );
+		$this->assertNotFalse( $forward );
+		$this->assertLessThan( $verify, $forward, 'the forward is hooked first, at the same priority' );
+
+		preg_match( '/function cross_site_sso\(\) \{.*?\n\}/s', $src, $a );
+		preg_match( '/function cross_site_sso_redirect\( \$url \) \{.*?\n\}/s', $src, $b );
+		$this->assertNotEmpty( $a );
+		$this->assertNotEmpty( $b );
+		$this->assertStringNotContainsString( 'signon(', $a[0] . $b[0] );
+		$this->assertStringNotContainsString( 'wp_set_auth_cookie', $a[0] . $b[0] );
+		$this->assertStringContainsString( "exit;\n}", $b[0], 'the forward ends the request' );
+		$this->assertSame( 1, substr_count( $src, 'signon( $user );' ), 'one call site' );
+
+		preg_match( '/function action_verify\(\) \{.*?\n\}/s', $src, $c );
+		$this->assertStringContainsString( 'signon( $user );', $c[0], 'and it is action_verify()' );
+	}
+
+	// --- PA-vip-sso-095 Q1: the signed assertion names the request --------------
+
+	/** A Response whose assertion's bearer SubjectConfirmationData carries $scd_attrs. */
+	private static function assertion_xml( ?string $root_irt, string $scd_attrs, string $extra_confirmation = '' ): string {
+		$irt = null === $root_irt ? '' : ' InResponseTo="' . $root_irt . '"';
+
+		return '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r" Version="2.0" IssueInstant="2026-10-22T00:00:00Z"' . $irt . '>'
+			. '<saml:Assertion ID="_a" Version="2.0" IssueInstant="2026-10-22T00:00:00Z"><saml:Issuer>https://idp.example.com</saml:Issuer>'
+			. '<saml:Subject><saml:NameID>jane@corp.test</saml:NameID>'
+			. '<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData ' . $scd_attrs . '/></saml:SubjectConfirmation>'
+			. $extra_confirmation
+			. '</saml:Subject></saml:Assertion></samlp:Response>';
+	}
+
+	public function test_an_assertion_is_bound_only_when_it_names_the_responses_request(): void {
+		$scd = 'Recipient="https://example.com/sso/verify/"';
+
+		$this->assertTrue( assertion_is_bound_to_request( self::assertion_xml( '_req1', $scd . ' InResponseTo="_req1"' ) ), 'SP-initiated, Keycloak-shaped' );
+		$this->assertFalse( assertion_is_bound_to_request( self::assertion_xml( '_req1', $scd ) ), 'no InResponseTo in the signed part' );
+		$this->assertFalse( assertion_is_bound_to_request( self::assertion_xml( '_req1', $scd . ' InResponseTo=""' ) ), 'empty' );
+		$this->assertFalse( assertion_is_bound_to_request( self::assertion_xml( '_req1', $scd . ' InResponseTo="_other"' ) ), 'a different request than the root names' );
+		$this->assertFalse( assertion_is_bound_to_request( self::assertion_xml( null, $scd . ' InResponseTo="_req1"' ) ), 'no root InResponseTo' );
+		$this->assertFalse( assertion_is_bound_to_request( self::assertion_xml( '_req1', $scd . ' InResponseTo="_REQ1"' ) ), 'byte for byte' );
+		$this->assertFalse( assertion_is_bound_to_request( '' ), 'unreadable' );
+		$this->assertFalse( assertion_is_bound_to_request( '<not-xml' ), 'unreadable' );
+		$this->assertFalse( assertion_is_bound_to_request( '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" InResponseTo="_r"/>' ), 'no assertion' );
+	}
+
+	public function test_every_bearer_confirmation_must_be_bound_and_other_methods_are_ignored(): void {
+		$bound  = 'Recipient="https://example.com/sso/verify/" InResponseTo="_req1"';
+		$second = '<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData Recipient="https://example.com/sso/verify/"/></saml:SubjectConfirmation>';
+		$holder = '<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:holder-of-key"><saml:SubjectConfirmationData/></saml:SubjectConfirmation>';
+		$none   = '<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"/>';
+
+		$this->assertFalse( assertion_is_bound_to_request( self::assertion_xml( '_req1', $bound, $second ) ), 'a second bearer confirmation that is unbound' );
+		$this->assertTrue( assertion_is_bound_to_request( self::assertion_xml( '_req1', $bound, $holder ) ), 'holder-of-key is not a bearer confirmation' );
+		$this->assertTrue( assertion_is_bound_to_request( self::assertion_xml( '_req1', $bound, $none ) ), 'no data element, nothing php-saml reads' );
+	}
+
+	/** A stand-in for the php-saml instance after processResponse(): the filter reads only these two. */
+	private static function validated( string $xml ): object {
+		return new class( $xml ) {
+			public function __construct( private string $xml ) {}
+
+			public function getLastResponseXML(): string {
+				return $this->xml;
+			}
+
+			public function getSettings(): object {
+				return new class() {
+					public function getSPData(): array {
+						return [ 'entityId' => 'https://example.com/', 'assertionConsumerService' => [ 'url' => 'https://example.com/sso/verify/' ] ];
+					}
+				};
+			}
+		};
+	}
+
+	private function match_user_with( string $xml ): array {
+		$GLOBALS['__saml_instance'] = self::validated( $xml );
+		$status                     = null;
+		$log                        = self::audit_log_of( static function () use ( &$status ) {
+			try {
+				\WPVIP\SSO\Security\require_assertion_binding( null );
+			} catch ( RuntimeException $e ) {
+				$status = $e->getCode();
+			}
+		} );
+		preg_match_all( '/vip-sso audit (\{.*\})/', $log, $m );
+
+		return [ $status, array_map( static fn( $line ) => json_decode( $line, true ), $m[1] ) ];
+	}
+
+	/** Q1: red on 57d9c96 (an assertion with no InResponseTo was accepted). */
+	public function test_with_the_setting_on_an_unbound_assertion_is_refused_after_the_audience_checks(): void {
+		$audience = '<saml:Conditions><saml:AudienceRestriction><saml:Audience>https://example.com/</saml:Audience></saml:AudienceRestriction></saml:Conditions>';
+		$xml      = static fn( string $scd ) => str_replace( '</saml:Subject>', '</saml:Subject>' . $audience, self::assertion_xml( '_req1', $scd ) );
+		$recipient = 'Recipient="https://example.com/sso/verify/"';
+
+		[ $status, $events ] = $this->match_user_with( $xml( $recipient ) );
+		$this->assertSame( 400, $status );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'unbound_assertion' ] ], $events );
+
+		[ $status, $events ] = $this->match_user_with( $xml( $recipient . ' InResponseTo="_other"' ) );
+		$this->assertSame( 400, $status, 'must equal the root InResponseTo' );
+		$this->assertSame( 'unbound_assertion', $events[0]['reason'] ?? null );
+
+		[ $status, $events ] = $this->match_user_with( $xml( $recipient . ' InResponseTo="_req1"' ) );
+		$this->assertNull( $status, 'a bound assertion passes' );
+		$this->assertSame( [], $events );
+
+		// An audience or recipient failure keeps its own reason.
+		[ , $events ] = $this->match_user_with( $xml( 'InResponseTo="_req1"' ) );
+		$this->assertSame( 'missing_recipient', $events[0]['reason'] ?? null );
+	}
+
+	public function test_with_the_setting_off_an_unbound_assertion_is_unchanged(): void {
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED=false' );
+		$xml = str_replace( '</saml:Subject>', '</saml:Subject><saml:Conditions><saml:AudienceRestriction><saml:Audience>https://example.com/</saml:Audience></saml:AudienceRestriction></saml:Conditions>', self::assertion_xml( null, 'Recipient="https://example.com/sso/verify/"' ) );
+
+		[ $status, $events ] = $this->match_user_with( $xml );
+
+		$this->assertNull( $status );
+		$this->assertSame( [], $events );
+	}
+
+	public function test_the_assertion_check_runs_inside_the_registered_audience_callback(): void {
+		$src = (string) file_get_contents( dirname( __DIR__ ) . '/src/audience-binding.php' );
+
+		$this->assertStringContainsString( 'rejects_unsolicited() && ! assertion_is_bound_to_request( $xml )', $src );
+		$this->assertStringContainsString( "add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\\\Security\\\\require_assertion_binding', 2, 4 );", (string) file_get_contents( dirname( __DIR__ ) . '/src/namespace.php' ), 'priority 2, ahead of replay protection (5): nothing is recorded as consumed' );
+	}
+
+	public function test_the_docs_and_changelog_describe_the_new_checks(): void {
+		$root = dirname( __DIR__ );
+		$log  = (string) file_get_contents( $root . '/docs/guides/audit-log.md' );
+		$idp  = (string) file_get_contents( $root . '/docs/guides/configure-identity-provider.md' );
+		$roll = (string) file_get_contents( $root . '/docs/guides/roll-out.md' );
+		$chg  = (string) file_get_contents( $root . '/CHANGELOG.md' );
+
+		$this->assertStringContainsString( '| `unbound_assertion` |', $log );
+		$this->assertStringContainsString( 'SubjectConfirmationData', $idp );
+		$this->assertStringContainsString( 'InResponseTo', $roll );
+		$this->assertStringContainsString( 'PA-vip-sso-095', $chg );
 	}
 
 	/** Docs: the residual is stated, the two-tab trade-off recorded, the unqualified claim gone. */
