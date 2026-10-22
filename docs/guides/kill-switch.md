@@ -65,5 +65,5 @@ While the kill switch is on:
 ## Turn off the kill switch
 
 1. Fix the cause of the outage, for example by updating the identity provider certificate.
-2. Set `WPVIP_SSO_KILL_SWITCH` to `false`, or remove the environment variable, and apply the change immediately.
+2. Set `WPVIP_SSO_KILL_SWITCH` to `false`, or remove the environment variable, and apply the change immediately. If the `VIP_SAML_KILL_SWITCH` constant is defined as `true` in code, or a server `VIP_SAML_KILL_SWITCH` variable is on, remove it too: the kill switch stays on while any source turns it on.
 3. Run `wp vip-sso status` and confirm that `kill_switch` shows `off` and `config_valid` shows `yes`.

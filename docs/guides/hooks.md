@@ -273,7 +273,7 @@ WP Simple SAML also fires `rri_flush_rules` when it flushes rewrite rules. That 
 apply_filters( 'wpsimplesaml_idp_metadata_xml_path', string $path ): string
 ```
 
-- **Treatment:** honored. WP Simple SAML reads the identity provider metadata from the file the filter returns. VIP SSO's callback, at priority 10, replaces the value with the path in `VIP_SAML_IDP_METADATA_XML_PATH` (or `VIP_SSO_CONFIG['idp_metadata_xml_path']`) when that path is an existing local file, and otherwise returns your value. A callback at a higher priority number than 10 decides the final value. While a path is set, the settings screen shows **Managed via code** in place of the **SSO IdP Metadata** field.
+- **Treatment:** honored. WP Simple SAML reads the identity provider metadata from the file the filter returns. VIP SSO's callback, at priority 10, replaces the value with the path in `VIP_SAML_IDP_METADATA_XML_PATH` (or `VIP_SSO_CONFIG['idp_metadata_xml_path']`) when that path is an existing local file, and otherwise returns your value. A callback at a higher priority number than 10 decides the final value. While a path is set, the settings screen shows **Managed via code** in place of the **SSO IdP Metadata** field. The file at the final path also decides whether `/sso/sls` accepts back-channel (SOAP) logout: only when it lists a SOAP `SingleLogoutService`.
 - **Prefer:** `VIP_SAML_IDP_METADATA_XML_PATH`, or the `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` constants.
 - **Security notes:** a path that is a URL or a stream wrapper (`https://`, `phar://`, and similar) in `VIP_SAML_IDP_METADATA_XML_PATH` is ignored. A path your own callback returns is not checked that way, so return only a path to a file in the repository.
 - **Related:** [Configuration reference](configuration-reference.md), [Configure the identity provider](configure-identity-provider.md).
@@ -296,8 +296,9 @@ add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'my_idp_metadata_xml_path' );
 apply_filters( 'wpsimplesaml_idp_metadata_xml', string $xml ): string
 ```
 
-- **Treatment:** honored. WP Simple SAML uses it when no path is set. Its own callback returns the XML pasted in the **SSO IdP Metadata** field. VIP SSO's callback, at priority 10, returns a non-empty value unchanged, and when the value is empty builds a minimal metadata document from the `VIP_SAML_IDP_*` settings, if they are set.
+- **Treatment:** honored. WP Simple SAML uses it when no path is set. Its own callback returns the XML pasted in the **SSO IdP Metadata** field. VIP SSO's callback, at priority 10, returns a non-empty value unchanged, and when the value is empty builds a minimal metadata document from the `VIP_SAML_IDP_*` settings, if they are set. The final XML also decides whether `/sso/sls` accepts back-channel (SOAP) logout: only when it lists a SOAP `SingleLogoutService`. The minimal document built from the settings never does.
 - **Prefer:** the **SSO IdP Metadata** field, or the `VIP_SAML_IDP_*` settings.
+- **Security notes:** on a site with pasted metadata, register a callback that replaces a non-empty value at a priority other than 10. A callback at priority 10 that is added after `plugins_loaded`, for example from a theme or on `init`, can make the back-channel logout check read the pasted metadata while sign-in uses the callback's (a known issue in 0.9.2). Signature verification always uses the metadata sign-in uses.
 - **Related:** [Configure the identity provider](configure-identity-provider.md), [Configuration reference](configuration-reference.md).
 
 #### wpsimplesaml_idp_metadata
