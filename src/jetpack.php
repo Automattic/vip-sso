@@ -95,7 +95,7 @@ function refusal_active() {
 		return true;
 	}
 
-	return ! env_bool( 'VIP_SAML_KILL_SWITCH' ) && env_bool( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
+	return ! \WPVIP\SSO\kill_switch_on() && env_bool( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' );
 }
 
 /**

@@ -697,6 +697,68 @@ function dashboard_env_var( $name ) {
 }
 
 /**
+ * Whether a raw kill switch value reads as on: env_bool()'s rule.
+ *
+ * @param mixed $value Constant, Dashboard variable or environment value.
+ * @return bool
+ */
+function kill_switch_value_is_on( $value ) {
+	if ( is_bool( $value ) ) {
+		return $value;
+	}
+
+	return null !== $value && in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+}
+
+/**
+ * Every source that turns the kill switch on, in reading order: the
+ * VIP_SAML_KILL_SWITCH constant, the WPVIP_SSO_KILL_SWITCH Dashboard
+ * variable, then a bare VIP_SAML_KILL_SWITCH environment variable.
+ *
+ * The switch is one-way on across sources, like VIP_SAML_FORCE (PA-vip-sso-096):
+ * a constant defined false or '' (a legacy vip-config.php bridge writes one
+ * whatever the variable holds) must not shadow the Dashboard variable an
+ * operator flips during an incident. VIP_SSO_CONFIG and the settings screen
+ * are never read.
+ *
+ * @return string[] Names of the sources that read true; empty when off.
+ */
+function kill_switch_sources() {
+	$name    = 'VIP_SAML_KILL_SWITCH';
+	$sources = [];
+
+	if ( defined( $name ) && kill_switch_value_is_on( constant( $name ) ) ) {
+		$sources[] = $name;
+	}
+
+	if ( kill_switch_value_is_on( dashboard_env_var( $name ) ) ) {
+		$sources[] = (string) env_var_name( $name );
+	}
+
+	$value = getenv( $name );
+
+	if ( false === $value && isset( $_ENV[ $name ] ) ) {
+		$value = $_ENV[ $name ];
+	}
+
+	if ( false !== $value && kill_switch_value_is_on( $value ) && ! in_array( $name, $sources, true ) ) {
+		$sources[] = $name;
+	}
+
+	return $sources;
+}
+
+/**
+ * The one answer every kill switch consumer reads: true when any source
+ * turns it on. See kill_switch_sources().
+ *
+ * @return bool
+ */
+function kill_switch_on() {
+	return array() !== kill_switch_sources();
+}
+
+/**
  * Where a setting's value comes from, for the settings screen: the
  * VIP_SSO_CONFIG key, the constant, or the environment variable name that
  * supplied it, in env()'s order. Null when none of them does.

@@ -88,7 +88,7 @@ const SLO_OUTGOING_TTL = 3600;
  * @return bool
  */
 function force_sso( $force ) {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -1009,7 +1009,7 @@ function close_account_creation_window() {
  * @return bool
  */
 function jetpack_sso_refused() {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -1081,7 +1081,7 @@ function block_jetpack_sso_when_forced() {
  * @return bool
  */
 function block_alt_auth_when_forced( $value ) {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return $value;
 	}
 
@@ -1184,7 +1184,7 @@ function refuse_password_when_forced( $user, $username = '', $password = '' ) {
  * @return bool
  */
 function show_login_link( $show ) {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -1258,7 +1258,7 @@ const KILL_SWITCH_ACTIONS = [ 'login', 'verify', 'sls', 'metadata' ];
  * @param \WP|mixed $wp The request.
  */
 function block_sso_request_when_killed( $wp ) {
-	if ( ! env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( ! \WPVIP\SSO\kill_switch_on() ) {
 		return;
 	}
 
@@ -1281,7 +1281,7 @@ function block_sso_request_when_killed( $wp ) {
  * @param string $action Action name, one of KILL_SWITCH_ACTIONS.
  */
 function block_sso_action_when_killed( $action ) {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		refuse_sso_while_killed( $action );
 	}
 }
@@ -1303,7 +1303,7 @@ function block_sso_action_when_killed( $action ) {
  * @param string|null $password The posted password, '' on a plain view.
  */
 function block_sso_login_redirect_when_killed( $username = '', $password = '' ) {
-	if ( ! env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( ! \WPVIP\SSO\kill_switch_on() ) {
 		return;
 	}
 
@@ -1349,7 +1349,7 @@ function refuse_sso_while_killed( $action ) {
  * @return \OneLogin\Saml2\Auth|false
  */
 function saml_auth() {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -1948,7 +1948,7 @@ function should_refuse_session_on_forced_site( $user_id ) {
 		return false;
 	}
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) || ! apply_filters( 'wpsimplesaml_force', false ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() || ! apply_filters( 'wpsimplesaml_force', false ) ) {
 		return false;
 	}
 
@@ -2066,7 +2066,7 @@ function is_saml_session() {
 function custom_sso_for_platform_2fa( $use_custom_sso ) {
 	// No SSO exemption without SSO: the kill switch revokes it for every
 	// session, whatever an earlier callback decided.
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return false;
 	}
 
@@ -2131,7 +2131,7 @@ function idp_logout_url( $session, $user_id = 0 ) {
 
 	// No LogoutRequest to an IdP while the kill switch is on, even when a
 	// late filter supplied a config: the WordPress session still ends.
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		log_event( 'kill_switch_blocked', [ 'action' => 'idp_logout' ] );
 		return null;
 	}
@@ -2277,13 +2277,42 @@ function action_sls_redirect( $auth ) {
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
 	}
 
+	// A verified LogoutRequest is answered at the IdP's SLO (response) URL
+	// only. php-saml's redirectTo() falls back to $_REQUEST['RelayState']
+	// when that URL is empty, and a POST value overrides the signed GET one,
+	// so with no URL configured the redirect target would be attacker
+	// chosen. Hide RelayState from it for the call and fail closed after
+	// (PA-vip-sso-096, ASR-03). The sessions the request names still end.
+	$no_response_url = isset( $_GET['SAMLRequest'] ) && '' === trim( (string) $auth->getSettings()->getIdPSLOResponseUrl() ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	$had_relay_state = array_key_exists( 'RelayState', $_REQUEST );
+	$saved_relay     = $had_relay_state ? $_REQUEST['RelayState'] : null;
+
+	if ( $no_response_url ) {
+		unset( $_REQUEST['RelayState'] );
+	}
+
+	$sessions_ended = false;
+
 	try {
-		$response_url = $auth->processSLO( false, null, true, function () use ( $auth ) {
+		$response_url = $auth->processSLO( false, null, true, function () use ( $auth, &$sessions_ended ) {
 			end_sessions_named_in( $auth );
+			$sessions_ended = true;
 		}, true );
 	} catch ( \Throwable $e ) {
-		log_event( 'slo_rejected', [ 'error' => logout_refusal_code( $e ) ] );
-		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+		// With no URL to go to, php-saml's redirect step throws (an Error, or
+		// an AssertionError or TypeError for the null URL, by PHP settings)
+		// after the callback has ended the sessions and before it records
+		// any error. Anything thrown before that is a refusal as before.
+		if ( $no_response_url && $sessions_ended && ! $auth->getErrors() ) {
+			$response_url = '';
+		} else {
+			log_event( 'slo_rejected', [ 'error' => logout_refusal_code( $e ) ] );
+			wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+		}
+	} finally {
+		if ( $no_response_url && $had_relay_state ) {
+			$_REQUEST['RelayState'] = $saved_relay;
+		}
 	}
 
 	if ( $auth->getErrors() ) {
@@ -2297,6 +2326,14 @@ function action_sls_redirect( $auth ) {
 			]
 		);
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', [ 'response' => 400 ] );
+	}
+
+	if ( $no_response_url ) {
+		// LogoutRequest handled, nowhere to send the LogoutResponse: land on
+		// home. Never the RelayState.
+		log_event( 'slo_response_not_sent', [ 'reason' => 'no_idp_slo_url' ] );
+		wp_safe_redirect( home_url( '/' ) );
+		exit;
 	}
 
 	if ( $response_url ) {

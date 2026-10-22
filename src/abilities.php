@@ -16,7 +16,6 @@
 namespace WPVIP\SSO\Abilities;
 
 use function WPVIP\SSO\env;
-use function WPVIP\SSO\env_bool;
 
 /**
  * Hook ability registration. Called from bootstrap; no-ops when the
@@ -262,7 +261,7 @@ function status() {
 		$dashboard['idp_entity_id'] = redacted_url( $dashboard['idp_entity_id'] );
 	}
 
-	$kill = env_bool( 'VIP_SAML_KILL_SWITCH' );
+	$kill = \WPVIP\SSO\kill_switch_on();
 
 	return [
 		'configured'    => ! empty( $config ),

@@ -95,7 +95,7 @@ function is_vip_support_user( $user_id ) {
  * login that follows to VIP Support accounts.
  */
 function allow_vip_support_login() {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) || ! apply_filters( 'wpsimplesaml_force', false ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() || ! apply_filters( 'wpsimplesaml_force', false ) ) {
 		return;
 	}
 

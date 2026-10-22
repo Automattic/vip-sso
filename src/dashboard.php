@@ -194,7 +194,7 @@ function config_source( $value, $name ) {
 		return null;
 	}
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return null;
 	}
 
@@ -317,7 +317,7 @@ function attribute_email( array $attributes ) {
 function mapped_roles( $roles, array $attributes, $user_id = 0, $user = null ) {
 	$roles = (array) $roles;
 
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return $roles;
 	}
 
@@ -539,7 +539,7 @@ function cron_refresh() {
  * @return array|\WP_Error The stored snapshot on success.
  */
 function refresh() {
-	if ( env_bool( 'VIP_SAML_KILL_SWITCH' ) ) {
+	if ( \WPVIP\SSO\kill_switch_on() ) {
 		return new \WP_Error( 'kill_switch', 'Kill switch is on; refusing to sync.' );
 	}
 
