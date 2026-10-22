@@ -171,6 +171,32 @@ if ( ! function_exists( 'add_filter' ) ) {
 	}
 }
 
+if ( ! function_exists( 'has_filter' ) ) {
+	// Core's has_filter(): the priority a callback is registered at, or false.
+	function has_filter( $hook, $callback = false ) {
+		foreach ( $GLOBALS['__wp_filters'][ $hook ] ?? [] as $priority => $callbacks ) {
+			if ( in_array( $callback, $callbacks, true ) ) {
+				return $priority;
+			}
+		}
+
+		return false;
+	}
+}
+
+if ( ! function_exists( 'remove_filter' ) ) {
+	function remove_filter( $hook, $callback, $priority = 10 ) {
+		foreach ( $GLOBALS['__wp_filters'][ $hook ][ $priority ] ?? [] as $i => $registered ) {
+			if ( $registered === $callback ) {
+				unset( $GLOBALS['__wp_filters'][ $hook ][ $priority ][ $i ] );
+				return true;
+			}
+		}
+
+		return false;
+	}
+}
+
 if ( ! function_exists( '__return_false' ) ) {
 	function __return_false() {
 		return false;

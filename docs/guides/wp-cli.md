@@ -202,8 +202,8 @@ Example output, formatted here across several lines:
       "detail": { "mode": "strict", "total_admin_level": 3, "examined": 3, "truncated": false, "unbound_count": 1, "unbound_ids": [ 12 ], "pending_count": 0, "legacy_count": 1 } },
     { "id": "replay_store", "status": "pass", "message": "Replay protection decides each claim from the database's affected-row count.",
       "detail": { "rows_affected": true, "client_found_rows": false } },
-    { "id": "back_channel_logout", "status": "pass", "message": "Back-channel (SOAP) logout is off: the IdP metadata (pasted metadata) lists no SOAP single logout service, so /sso/sls refuses SOAP logout requests before parsing them. Front-channel logout is unaffected.",
-      "detail": { "enabled": false, "reason": "no_soap_binding", "source": "pasted metadata" } }
+    { "id": "back_channel_logout", "status": "pass", "message": "Back-channel (SOAP) logout is off: the IdP metadata (metadata XML) lists no SOAP single logout service, so /sso/sls refuses SOAP logout requests before parsing them. Front-channel logout is unaffected.",
+      "detail": { "enabled": false, "reason": "no_soap_binding", "source": "metadata XML" } }
   ]
 }
 ```

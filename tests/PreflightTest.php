@@ -899,27 +899,34 @@ class PreflightTest extends TestCase {
 			. '</md:IDPSSODescriptor></md:EntityDescriptor>';
 	}
 
+	/** Pasted metadata, through upstream's own paste-box callback (tests/shims/upstream-paste-box.php). */
+	private function paste_box( string $xml ): void {
+		require_once __DIR__ . '/shims/upstream-paste-box.php';
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = $xml;
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db', 10 );
+	}
+
 	public function test_back_channel_logout_is_on_when_the_idp_metadata_lists_a_soap_service(): void {
 		$GLOBALS['__upstream_config'] = $this->ui_config();
-		$GLOBALS['__wp_options']['sso_idp_metadata'] = self::soap_metadata( true );
+		$this->paste_box( self::soap_metadata( true ) );
 
 		$check = $this->check( run(), 'back_channel_logout' );
 
 		$this->assertSame( 'pass', $check['status'] );
 		$this->assertStringStartsWith( 'Back-channel (SOAP) logout is on:', $check['message'] );
-		$this->assertSame( [ 'enabled' => true, 'reason' => 'advertised', 'source' => 'pasted metadata' ], $check['detail'] );
+		$this->assertSame( [ 'enabled' => true, 'reason' => 'advertised', 'source' => 'metadata XML' ], $check['detail'] );
 	}
 
 	public function test_back_channel_logout_is_off_when_the_idp_metadata_lists_none(): void {
 		$GLOBALS['__upstream_config'] = $this->ui_config();
-		$GLOBALS['__wp_options']['sso_idp_metadata'] = self::soap_metadata( false );
+		$this->paste_box( self::soap_metadata( false ) );
 
 		$check = $this->check( run(), 'back_channel_logout' );
 
 		$this->assertSame( 'pass', $check['status'], 'off is the normal state, not a finding' );
 		$this->assertStringStartsWith( 'Back-channel (SOAP) logout is off:', $check['message'] );
 		$this->assertStringContainsString( 'lists no SOAP single logout service', $check['message'] );
-		$this->assertSame( [ 'enabled' => false, 'reason' => 'no_soap_binding', 'source' => 'pasted metadata' ], $check['detail'] );
+		$this->assertSame( [ 'enabled' => false, 'reason' => 'no_soap_binding', 'source' => 'metadata XML' ], $check['detail'] );
 	}
 
 	public function test_back_channel_logout_is_off_for_a_site_configured_by_individual_settings_and_says_how_to_turn_it_on(): void {

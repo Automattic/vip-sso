@@ -12,6 +12,8 @@
 
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/shims/upstream-paste-box.php';
+
 use function WPVIP\SSO\Config\soap_logout_advertisement;
 use function WPVIP\SSO\Security\dispatch_soap_logout;
 use function WPVIP\SSO\Security\process_soap_logout;
@@ -34,7 +36,7 @@ class SoapLogoutAdvertisedTest extends TestCase {
 	protected function setUp(): void {
 		$this->log_file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-097-log' );
 		$this->previous_log = ini_set( 'error_log', $this->log_file );
-		$GLOBALS['__wp_filters']      = [];
+		$this->reset_filters();
 		$GLOBALS['__wp_options']      = [];
 		$GLOBALS['__wp_site_options'] = [];
 		$GLOBALS['__wp_option_rows']  = [];
@@ -53,6 +55,12 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		$GLOBALS['__wp_filters']     = [];
 		$GLOBALS['__wp_option_rows'] = [];
 		$this->clear_env();
+	}
+
+	/** No filters but upstream's own paste-box callback, hooked as Admin\admin_bootstrap() does. */
+	private function reset_filters(): void {
+		$GLOBALS['__wp_filters'] = [];
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db', 10 );
 	}
 
 	private function clear_env(): void {
@@ -132,7 +140,7 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		$this->assertTrue( soap_logout_advertisement()['advertised'], 'slo-backchannel and cross-idp-refusal stay enabled' );
 
 		// And the same descriptor with its SOAP entry removed is not.
-		$GLOBALS['__wp_filters'] = [];
+		$this->reset_filters();
 		$this->paste( (string) preg_replace( '#<md:SingleLogoutService Binding="' . preg_quote( self::SOAP, '#' ) . '"[^>]*/?>(</md:SingleLogoutService>)?#', '', $xml, -1, $removed ) );
 
 		$this->assertSame( 1, $removed );
@@ -223,7 +231,7 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		$this->assertSame( 'unreadable_metadata', soap_logout_advertisement()['reason'] );
 
 		$canary = 'XXE_CANARY_' . uniqid();
-		$GLOBALS['__wp_filters'] = [];
+		$this->reset_filters();
 		$this->paste( '<?xml version="1.0"?><!DOCTYPE md:EntityDescriptor [ <!ENTITY x "' . $canary . '"> ]>' . self::metadata( self::soap_slo( 'https://idp.example.gov/&x;' ) ) );
 
 		$found = soap_logout_advertisement();
@@ -247,7 +255,7 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		$this->assertSame( 'settings_only', $found['reason'], 'the built document lists an HTTP-Redirect service only' );
 
 		// And without it.
-		$GLOBALS['__wp_filters'] = [];
+		$this->reset_filters();
 
 		$this->assertSame( 'settings_only', soap_logout_advertisement()['reason'] );
 	}
@@ -260,28 +268,12 @@ class SoapLogoutAdvertisedTest extends TestCase {
 
 	// --- per-site vs network resolution ------------------------------------
 
-	/**
-	 * Upstream's Admin\get_config_from_db() stand-in on the XML filter. It
-	 * switches blogs the way upstream's get_sso_settings() does on a
-	 * multisite (get_home_url( main )), so a reader that applies the filter
-	 * shows up in __wp_switch_count; the reader under test must not.
-	 */
-	private function upstream_filter_that_switches(): void {
-		add_filter( 'wpsimplesaml_idp_metadata_xml', static function ( $default ) {
-			switch_to_blog( 1 );
-			restore_current_blog();
-
-			return $default;
-		}, 10 );
-	}
-
 	public function test_per_site_mode_each_site_follows_its_own_metadata_with_no_blog_switch(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
 		$GLOBALS['__wp_option_rows']  = [
 			1 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::soap_slo() ) ] ],
 			2 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::redirect_slo() ) ] ],
 		];
-		$this->upstream_filter_that_switches();
 		$before = $GLOBALS['__wp_switch_count'] ?? 0;
 
 		try {
@@ -307,7 +299,6 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		// A site-level value is ignored in network mode.
 		$GLOBALS['__wp_option_rows'] = [ 2 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::redirect_slo() ) ] ] ];
 		add_filter( 'wpsimplesaml_network_activated', '__return_true', 10 );
-		$this->upstream_filter_that_switches();
 		$before = $GLOBALS['__wp_switch_count'] ?? 0;
 
 		try {
@@ -337,7 +328,97 @@ class SoapLogoutAdvertisedTest extends TestCase {
 
 		$this->assertFalse( $found['advertised'] );
 		$this->assertSame( 'no_soap_binding', $found['reason'], 'R6-02: a document exists and lacks SOAP; not settings_only' );
-		$this->assertSame( 'pasted metadata', $found['source'] );
+		$this->assertSame( 'metadata XML', $found['source'] );
+	}
+
+	// --- the whole filter chain (R7-01, R7-02) -----------------------------
+
+	public function test_a_customer_callback_supplying_soap_metadata_is_advertised(): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml', fn() => self::metadata( self::soap_slo() ), 20 );
+
+		$this->assertTrue( soap_logout_advertisement()['advertised'] );
+	}
+
+	public function test_a_later_callback_replacing_pasted_soap_metadata_with_a_non_soap_document_is_not_advertised(): void {
+		$this->paste( self::metadata( self::soap_slo() ) );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', fn() => self::metadata( self::redirect_slo() ), 20 );
+
+		$found = soap_logout_advertisement();
+
+		$this->assertFalse( $found['advertised'], 'the gate judges the document upstream will parse' );
+		$this->assertSame( 'no_soap_binding', $found['reason'] );
+	}
+
+	public function test_a_later_callback_sees_the_pasted_document_as_it_would_from_upstream(): void {
+		$this->paste( self::metadata( self::soap_slo() ) );
+		$seen = null;
+		add_filter( 'wpsimplesaml_idp_metadata_xml', function ( $xml ) use ( &$seen ) {
+			$seen = $xml;
+			return $xml;
+		}, 20 );
+
+		soap_logout_advertisement();
+
+		$this->assertSame( self::metadata( self::soap_slo() ), $seen );
+	}
+
+	public function test_leading_whitespace_before_the_xml_declaration_is_trimmed_as_upstream_does(): void {
+		$this->paste( "\n \t" . '<?xml version="1.0"?>' . self::metadata( self::soap_slo() ) . "\n" );
+
+		$this->assertTrue( soap_logout_advertisement()['advertised'] );
+	}
+
+	public function test_the_upstream_paste_box_is_not_run_and_no_blog_is_switched_on_a_multisite(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->paste( self::metadata( self::soap_slo() ) );
+		$before = $GLOBALS['__wp_switch_count'] ?? 0;
+
+		try {
+			$this->assertTrue( soap_logout_advertisement()['advertised'] );
+			$this->assertSame( $before, $GLOBALS['__wp_switch_count'] ?? 0, 'upstream\'s switching callback never ran (R6-01)' );
+
+			// Control: the stub does switch when it does run.
+			apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
+			$this->assertSame( $before + 1, $GLOBALS['__wp_switch_count'] ?? 0, 'the stub switches like upstream' );
+		} finally {
+			$GLOBALS['__wp_is_multisite'] = false;
+			$GLOBALS['__wp_blog_stack']   = [];
+		}
+	}
+
+	public function test_upstreams_callback_is_back_where_it_was_after_the_call_and_after_a_throw(): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml', fn() => self::metadata( self::redirect_slo() ), 5 );
+		$upstream = 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db';
+
+		soap_logout_advertisement();
+
+		$this->assertSame( 10, has_filter( 'wpsimplesaml_idp_metadata_xml', $upstream ) );
+		$this->assertSame( 1, count( array_filter( $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'][10], fn( $c ) => $c === $upstream ) ), 'once, not duplicated' );
+		$this->assertCount( 1, $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'][10], 'the direct reader is gone' );
+
+		add_filter( 'wpsimplesaml_idp_metadata_xml', function () {
+			throw new \RuntimeException( 'customer callback failed' );
+		}, 20 );
+
+		try {
+			soap_logout_advertisement();
+			$this->fail( 'the exception propagates (fails closed)' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'customer callback failed', $e->getMessage() );
+		}
+
+		$this->assertSame( 10, has_filter( 'wpsimplesaml_idp_metadata_xml', $upstream ), 'restored after a throw' );
+		$this->assertCount( 1, $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'][10] );
+	}
+
+	public function test_upstreams_callback_is_not_added_when_it_was_never_hooked(): void {
+		$GLOBALS['__wp_filters'] = [];
+		$this->paste( self::metadata( self::soap_slo() ) );
+
+		soap_logout_advertisement();
+
+		$this->assertFalse( has_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db' ) );
+		$this->assertSame( [], $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] ?? [] );
 	}
 
 	// --- the gate ----------------------------------------------------------
@@ -362,7 +443,7 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		$this->paste( self::metadata( self::soap_slo() ) );
 		$parsed = dispatch_soap_logout( null, '' ); // advertised: reaches the parse, refuses no_message.
 
-		$GLOBALS['__wp_filters'] = [];
+		$this->reset_filters();
 		$this->paste( self::metadata( self::redirect_slo() ) );
 		$gated = dispatch_soap_logout( null, '' );
 
