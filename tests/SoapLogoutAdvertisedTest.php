@@ -258,6 +258,70 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		$this->assertSame( [ 'advertised' => false, 'source' => '', 'reason' => 'no_metadata' ], $found );
 	}
 
+	// --- per-site vs network resolution ------------------------------------
+
+	/**
+	 * Stand-in for upstream's Admin\get_config_from_db() (priority 10), which
+	 * reads sso_idp_metadata from the site's options, or from the network's
+	 * when the plugin is network-active. Upstream itself is not loaded here;
+	 * the shimmed option stores model its two scopes.
+	 */
+	private function upstream_paste_box( bool $network ): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml', static function ( $default ) use ( $network ) {
+			$blog  = $GLOBALS['__wp_current_blog'];
+			$value = $network
+				? ( $GLOBALS['__wp_site_options']['sso_idp_metadata'] ?? '' )
+				: ( $GLOBALS['__wp_option_rows'][ $blog ]['sso_idp_metadata']['value'] ?? '' );
+
+			return $value ? $value : $default;
+		}, 10 );
+	}
+
+	public function test_per_site_mode_each_site_follows_its_own_metadata(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_option_rows']  = [
+			1 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::soap_slo() ) ] ],
+			2 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::redirect_slo() ) ] ],
+		];
+		$this->upstream_paste_box( false );
+
+		try {
+			$this->assertTrue( soap_logout_advertisement()['advertised'], 'site 1 lists SOAP' );
+
+			switch_to_blog( 2 );
+			$this->assertSame( 'no_soap_binding', soap_logout_advertisement()['reason'], 'site 2 does not, though site 1 does' );
+
+			switch_to_blog( 3 );
+			$this->assertSame( 'no_metadata', soap_logout_advertisement()['reason'], 'site 3 has none' );
+		} finally {
+			$GLOBALS['__wp_current_blog'] = 1;
+			$GLOBALS['__wp_blog_stack']   = [];
+			$GLOBALS['__wp_is_multisite'] = false;
+		}
+	}
+
+	public function test_network_mode_every_site_follows_the_network_metadata(): void {
+		$GLOBALS['__wp_is_multisite']                      = true;
+		$GLOBALS['__wp_site_options']['sso_idp_metadata'] = self::metadata( self::soap_slo() );
+		// A site-level value is ignored in network mode.
+		$GLOBALS['__wp_option_rows'] = [ 2 => [ 'sso_idp_metadata' => [ 'value' => self::metadata( self::redirect_slo() ) ] ] ];
+		$this->upstream_paste_box( true );
+
+		try {
+			$this->assertTrue( soap_logout_advertisement()['advertised'] );
+
+			switch_to_blog( 2 );
+			$this->assertTrue( soap_logout_advertisement()['advertised'], 'a sub-site follows the network, not its own option' );
+
+			$GLOBALS['__wp_site_options']['sso_idp_metadata'] = self::metadata( self::redirect_slo() );
+			$this->assertSame( 'no_soap_binding', soap_logout_advertisement()['reason'], 'and flips with it' );
+		} finally {
+			$GLOBALS['__wp_current_blog'] = 1;
+			$GLOBALS['__wp_blog_stack']   = [];
+			$GLOBALS['__wp_is_multisite'] = false;
+		}
+	}
+
 	// --- the gate ----------------------------------------------------------
 
 	public function test_a_soap_post_to_a_site_that_does_not_advertise_it_gets_the_uniform_refusal_before_any_parse(): void {
