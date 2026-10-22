@@ -30,6 +30,7 @@ use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\late_config_supplied;
 use function WPVIP\SSO\Config\signing_overridden_by;
+use function WPVIP\SSO\Config\soap_logout_advertisement;
 use function WPVIP\SSO\Config\sp_home_url;
 use function WPVIP\SSO\Config\stored_sp_base;
 use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
@@ -98,10 +99,11 @@ const CHECK_IDS = [
 	'name_id_index',
 	'identity_binding',
 	'replay_store',
+	'back_channel_logout',
 ];
 
 /** Checks that need a built config; skipped when there is none. */
-const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding' ];
+const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding', 'back_channel_logout' ];
 
 /**
  * The failure message for a check that threw something other than an
@@ -190,6 +192,7 @@ function run( array $args = [] ) {
 	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
 	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
 	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
+	$checks[] = $no_config['back_channel_logout'] ?? guarded( 'back_channel_logout', fn() => check_back_channel_logout() );
 
 	return report( $checks );
 }
@@ -2462,6 +2465,46 @@ function check_replay_store() {
 	}
 
 	return check( 'replay_store', 'pass', 'Replay protection decides each claim from the database\'s affected-row count.', $detail );
+}
+
+/**
+ * back_channel_logout: whether POST /sso/sls accepts a SOAP (back-channel)
+ * logout request, and why (PA-vip-sso-097). It does only when the IdP
+ * metadata the site holds lists a SOAP SingleLogoutService; otherwise the
+ * request is refused before its body is parsed. Never a warning or failure:
+ * off is the default for a site whose IdP does not use back-channel logout.
+ * Reads values already loaded for the config and at most one local file;
+ * runs no query of its own beyond the option reads the metadata filters do.
+ *
+ * @return array
+ */
+function check_back_channel_logout() {
+	$found  = soap_logout_advertisement();
+	$source = '' === $found['source'] ? '' : ' (' . $found['source'] . ')';
+	$detail = [
+		'enabled' => $found['advertised'],
+		'reason'  => $found['reason'],
+		'source'  => $found['source'],
+	];
+
+	switch ( $found['reason'] ) {
+		case 'advertised':
+			$message = sprintf( 'Back-channel (SOAP) logout is on: the IdP metadata%s lists a SOAP single logout service, so /sso/sls accepts signed SOAP logout requests.', $source );
+			break;
+		case 'settings_only':
+			$message = 'Back-channel (SOAP) logout is off: the identity provider is set by individual settings, which carry no metadata document, so /sso/sls refuses SOAP logout requests before parsing them. To use it, supply the IdP metadata that lists the SOAP service (VIP_SAML_IDP_METADATA_XML_PATH or pasted metadata). Front-channel logout is unaffected.';
+			break;
+		case 'no_soap_binding':
+			$message = sprintf( 'Back-channel (SOAP) logout is off: the IdP metadata%s lists no SOAP single logout service, so /sso/sls refuses SOAP logout requests before parsing them. Front-channel logout is unaffected.', $source );
+			break;
+		case 'unreadable_metadata':
+			$message = sprintf( 'Back-channel (SOAP) logout is off: the IdP metadata%s could not be read for a SOAP single logout service, so /sso/sls refuses SOAP logout requests before parsing them. Front-channel logout is unaffected.', $source );
+			break;
+		default:
+			$message = 'Back-channel (SOAP) logout is off: there is no IdP metadata document that lists a SOAP single logout service, so /sso/sls refuses SOAP logout requests before parsing them. Front-channel logout is unaffected.';
+	}
+
+	return check( 'back_channel_logout', 'pass', $message, $detail );
 }
 
 /**
