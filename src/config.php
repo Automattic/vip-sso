@@ -305,19 +305,27 @@ const UPSTREAM_PASTE_BOX = 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db';
 
 /**
  * Apply the metadata XML filter chain with upstream's paste-box callback
- * swapped for one that reads the same option directly (R6-01, R7-01).
+ * swapped for one that reads the same option directly (R6-01, R7-01, R8-01).
  *
  * Upstream's Admin\get_config_from_db() reads it through get_sso_settings(),
  * which computes the SP base with get_home_url( main site ) and so switches
  * blogs on a multisite, a cost the preflight budget does not allow. The
- * replacement runs at the same priority with the same contract (the option
- * when it is non-empty, else the incoming value), so every other callback in
- * the chain, customer ones included, sees and may replace what upstream's
- * would have given it. Upstream's callback is put back in a `finally`, and is
- * not added when it was never hooked. Restoring appends it after other
- * callbacks at that priority, which only changes the order for a later
- * application of the same filter in this request; the replacement and
- * upstream's return the same value.
+ * replacement has the same contract (the option when it is non-empty, else
+ * the incoming value) and takes upstream's place IN PLACE: the `function` of
+ * upstream's entry in core's registry is replaced, keeping its priority slot,
+ * its key and its position among the callbacks at that priority. So every
+ * other callback, customer ones at the same priority included, runs before or
+ * after it exactly as it does in upstream's own chain, and sees and may
+ * replace what upstream's would have given it. A `finally` puts upstream's
+ * function back in the same entry, so the order at that priority is
+ * byte-identical before and after, also after a throw, and a later
+ * application of the filter in the request is unchanged.
+ *
+ * When upstream's callback is not hooked the chain is applied as is. When
+ * the registry is not core's WP_Hook shape the callback is removed and added
+ * back at the same priority instead (the order is then not kept). A nested
+ * application of the filter during the swap finds upstream's function not
+ * there and runs the chain as it stands, with the direct reader in place.
  *
  * @param string $hook    Filter name.
  * @param string $initial Initial value.
@@ -337,6 +345,34 @@ function apply_filters_with_direct_paste_box( $hook, $initial ) {
 
 		return $value ? $value : $default;
 	};
+
+	$registry = $GLOBALS['wp_filter'][ $hook ] ?? null;
+
+	if ( is_object( $registry ) && isset( $registry->callbacks ) && is_array( $registry->callbacks ) ) {
+		$id = null;
+
+		foreach ( $registry->callbacks[ $priority ] ?? [] as $key => $entry ) {
+			if ( is_array( $entry ) && isset( $entry['function'] ) && UPSTREAM_PASTE_BOX === $entry['function'] ) {
+				$id = $key;
+				break;
+			}
+		}
+
+		if ( null === $id ) {
+			// Already swapped by an enclosing call: run the chain as it stands.
+			return apply_filters( $hook, $initial );
+		}
+
+		$registry->callbacks[ $priority ][ $id ]['function'] = $direct;
+
+		try {
+			return apply_filters( $hook, $initial );
+		} finally {
+			if ( isset( $registry->callbacks[ $priority ][ $id ] ) && $direct === $registry->callbacks[ $priority ][ $id ]['function'] ) {
+				$registry->callbacks[ $priority ][ $id ]['function'] = UPSTREAM_PASTE_BOX;
+			}
+		}
+	}
 
 	remove_filter( $hook, UPSTREAM_PASTE_BOX, $priority );
 	add_filter( $hook, $direct, $priority );

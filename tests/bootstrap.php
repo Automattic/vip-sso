@@ -12,6 +12,9 @@
 // (CiphertextAuthenticationTest's structural proof). Test-only, never shipped.
 require_once __DIR__ . '/shims/xmlseclibs-crypto-probe.php';
 
+// Core's WP_Hook order model, used by a hook only when a test opts it in.
+require_once __DIR__ . '/shims/wp-hook-model.php';
+
 // In-memory option stores, settable from tests.
 $GLOBALS['__wp_options']         = [];
 $GLOBALS['__wp_site_options']    = [];
@@ -151,6 +154,10 @@ if ( ! function_exists( 'apply_filters' ) ) {
 	// Just enough of the hook API for the code under test: registered
 	// test callbacks run in priority order, mimicking the upstream chain.
 	function apply_filters( $hook, $value, ...$args ) {
+		if ( ( $GLOBALS['wp_filter'][ $hook ] ?? null ) instanceof VipSsoTestWpHook ) {
+			return $GLOBALS['wp_filter'][ $hook ]->run( $value, $args );
+		}
+
 		$callbacks = $GLOBALS['__wp_filters'][ $hook ] ?? [];
 		ksort( $callbacks );
 
@@ -166,6 +173,11 @@ if ( ! function_exists( 'apply_filters' ) ) {
 
 if ( ! function_exists( 'add_filter' ) ) {
 	function add_filter( $hook, $callback, $priority = 10 ) {
+		if ( ( $GLOBALS['wp_filter'][ $hook ] ?? null ) instanceof VipSsoTestWpHook ) {
+			$GLOBALS['wp_filter'][ $hook ]->add( $callback, $priority );
+			return true;
+		}
+
 		$GLOBALS['__wp_filters'][ $hook ][ $priority ][] = $callback;
 		return true;
 	}
@@ -174,6 +186,10 @@ if ( ! function_exists( 'add_filter' ) ) {
 if ( ! function_exists( 'has_filter' ) ) {
 	// Core's has_filter(): the priority a callback is registered at, or false.
 	function has_filter( $hook, $callback = false ) {
+		if ( ( $GLOBALS['wp_filter'][ $hook ] ?? null ) instanceof VipSsoTestWpHook && false !== $callback ) {
+			return $GLOBALS['wp_filter'][ $hook ]->priority_of( $callback );
+		}
+
 		foreach ( $GLOBALS['__wp_filters'][ $hook ] ?? [] as $priority => $callbacks ) {
 			if ( in_array( $callback, $callbacks, true ) ) {
 				return $priority;
@@ -186,6 +202,10 @@ if ( ! function_exists( 'has_filter' ) ) {
 
 if ( ! function_exists( 'remove_filter' ) ) {
 	function remove_filter( $hook, $callback, $priority = 10 ) {
+		if ( ( $GLOBALS['wp_filter'][ $hook ] ?? null ) instanceof VipSsoTestWpHook ) {
+			return $GLOBALS['wp_filter'][ $hook ]->remove( $callback, $priority );
+		}
+
 		foreach ( $GLOBALS['__wp_filters'][ $hook ][ $priority ] ?? [] as $i => $registered ) {
 			if ( $registered === $callback ) {
 				unset( $GLOBALS['__wp_filters'][ $hook ][ $priority ][ $i ] );

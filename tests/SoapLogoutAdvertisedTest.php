@@ -54,6 +54,7 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		$this->tmp                   = [];
 		$GLOBALS['__wp_filters']     = [];
 		$GLOBALS['__wp_option_rows'] = [];
+		unset( $GLOBALS['wp_filter'] );
 		$this->clear_env();
 	}
 
@@ -61,6 +62,30 @@ class SoapLogoutAdvertisedTest extends TestCase {
 	private function reset_filters(): void {
 		$GLOBALS['__wp_filters'] = [];
 		add_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db', 10 );
+	}
+
+	private const HOOK     = 'wpsimplesaml_idp_metadata_xml';
+	private const UPSTREAM = 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db';
+
+	/**
+	 * Model core's registry for the XML filter (tests/shims/wp-hook-model.php):
+	 * $wp_filter[ hook ] is a WP_Hook, callbacks keyed by id, new ones appended
+	 * to the end of their priority. Hooked in WordPress order: another plugin's
+	 * priority 10 callback on plugins_loaded, upstream's own on plugins_loaded
+	 * (Admin\admin_bootstrap), and whatever a test adds afterwards, as a theme
+	 * or `init` callback would.
+	 */
+	private function use_wp_hook_model(): void {
+		$GLOBALS['__wp_filters'] = [];
+		$GLOBALS['wp_filter']    = [ self::HOOK => new VipSsoTestWpHook() ];
+
+		add_filter( self::HOOK, static fn( $xml ) => $xml, 10 ); // the VIP carrier, ahead of upstream's.
+		add_filter( self::HOOK, self::UPSTREAM, 10 );
+	}
+
+	/** The registry's callbacks, keys and order included, for a byte-identical comparison. */
+	private function callbacks(): array {
+		return $GLOBALS['wp_filter'][ self::HOOK ]->callbacks;
 	}
 
 	private function clear_env(): void {
@@ -419,6 +444,143 @@ class SoapLogoutAdvertisedTest extends TestCase {
 
 		$this->assertFalse( has_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db' ) );
 		$this->assertSame( [], $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] ?? [] );
+	}
+
+	// --- R8-01: the swap keeps upstream's place in the chain ------------------
+
+	public function test_a_late_priority_10_callback_that_ignores_its_input_wins_over_the_paste_as_it_does_for_upstream_soap_pasted_none_in_filter(): void {
+		$this->use_wp_hook_model();
+		$this->paste( self::metadata( self::soap_slo() ) );
+		$customer = self::metadata( self::redirect_slo() );
+		add_filter( self::HOOK, static fn() => $customer, 10 ); // after upstream, as a theme or init callback.
+
+		$trust_root = \WPVIP\SSO\Config\soap_advertisement_from_xml( trim( (string) apply_filters( self::HOOK, '' ) ), 'metadata XML' );
+		$gate       = soap_logout_advertisement();
+
+		$this->assertFalse( $trust_root['advertised'], 'control: upstream\'s own chain yields the customer\'s document' );
+		$this->assertSame( $trust_root['advertised'], $gate['advertised'] );
+		$this->assertSame( 'no_soap_binding', $gate['reason'] );
+	}
+
+	public function test_a_late_priority_10_callback_that_ignores_its_input_wins_over_the_paste_as_it_does_for_upstream_non_soap_pasted_soap_in_filter(): void {
+		$this->use_wp_hook_model();
+		$this->paste( self::metadata( self::redirect_slo() ) );
+		$customer = self::metadata( self::soap_slo() );
+		add_filter( self::HOOK, static fn() => $customer, 10 );
+
+		$trust_root = \WPVIP\SSO\Config\soap_advertisement_from_xml( trim( (string) apply_filters( self::HOOK, '' ) ), 'metadata XML' );
+		$gate       = soap_logout_advertisement();
+
+		$this->assertTrue( $trust_root['advertised'], 'control: upstream\'s own chain yields the customer\'s document' );
+		$this->assertTrue( $gate['advertised'], 'back-channel logout is not lost' );
+		$this->assertSame( 'advertised', $gate['reason'] );
+	}
+
+	public function test_upstreams_chain_after_the_gate_yields_the_document_it_did_before_the_gate(): void {
+		$this->use_wp_hook_model();
+		$this->paste( self::metadata( self::soap_slo() ) );
+		$customer = self::metadata( self::redirect_slo() );
+		add_filter( self::HOOK, static fn() => $customer, 10 );
+
+		$before = apply_filters( self::HOOK, '' );
+		soap_logout_advertisement();
+		$after = apply_filters( self::HOOK, '' );
+
+		$this->assertSame( $customer, $before );
+		$this->assertSame( $before, $after, 'the trust root built later in the request is unchanged' );
+	}
+
+	public function test_the_callbacks_at_the_priority_are_byte_identical_before_and_after_the_call_and_after_a_throw(): void {
+		$this->use_wp_hook_model();
+		$this->paste( self::metadata( self::soap_slo() ) );
+		add_filter( self::HOOK, static fn( $xml ) => $xml, 10 );
+		add_filter( self::HOOK, static fn( $xml ) => $xml, 5 );
+		$before = $this->callbacks();
+
+		soap_logout_advertisement();
+
+		$this->assertSame( $before, $this->callbacks(), 'same keys, same order, same functions' );
+		$this->assertSame( array_keys( $before[10] ), array_keys( $this->callbacks()[10] ) );
+		$this->assertSame( self::UPSTREAM, array_values( $this->callbacks()[10] )[1]['function'], 'upstream keeps its place, second at priority 10' );
+
+		add_filter( self::HOOK, static function () {
+			throw new \RuntimeException( 'customer callback failed' );
+		}, 10 );
+		$before = $this->callbacks();
+
+		try {
+			soap_logout_advertisement();
+			$this->fail( 'the exception propagates (fails closed)' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'customer callback failed', $e->getMessage() );
+		}
+
+		$this->assertSame( $before, $this->callbacks(), 'restored in place after a throw' );
+		$this->assertSame( 10, has_filter( self::HOOK, self::UPSTREAM ) );
+	}
+
+	public function test_the_direct_reader_stands_at_upstreams_position_while_the_chain_runs(): void {
+		$this->use_wp_hook_model();
+		$this->paste( self::metadata( self::soap_slo() ) );
+		$seen = null;
+		add_filter( self::HOOK, function () use ( &$seen ) {
+			$seen = array_map( static fn( $entry ) => $entry['function'] instanceof \Closure ? 'closure' : $entry['function'], array_values( $this->callbacks()[10] ) );
+			return '';
+		}, 10 );
+
+		soap_logout_advertisement();
+
+		$this->assertCount( 3, $seen, 'one entry per callback, nothing added' );
+		$this->assertSame( 'closure', $seen[1], 'the second entry, where upstream\'s is, is the direct reader' );
+		$this->assertNotContains( self::UPSTREAM, $seen );
+	}
+
+	public function test_a_re_entrant_application_of_the_filter_from_a_customer_callback_still_works(): void {
+		$this->use_wp_hook_model();
+		$this->paste( self::metadata( self::soap_slo() ) );
+		$inner  = null;
+		$nested = false;
+		add_filter( self::HOOK, function ( $xml ) use ( &$inner, &$nested ) {
+			if ( ! $nested ) {
+				$nested = true;
+				$inner  = apply_filters( self::HOOK, '' ); // a nested gate-style application.
+				$this->assertTrue( soap_logout_advertisement()['advertised'], 'a nested gate call' );
+			}
+			return $xml;
+		}, 20 );
+		$before = $this->callbacks();
+
+		$found = soap_logout_advertisement();
+
+		$this->assertTrue( $found['advertised'] );
+		$this->assertSame( self::metadata( self::soap_slo() ), $inner, 'the nested call sees the same document' );
+		$this->assertSame( $before, $this->callbacks(), 'one restore, no duplicate and no loss' );
+	}
+
+	public function test_no_blog_is_switched_and_upstreams_callback_never_runs_with_the_registry_model(): void {
+		$this->use_wp_hook_model();
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->paste( self::metadata( self::soap_slo() ) );
+		$before = $GLOBALS['__wp_switch_count'] ?? 0;
+
+		try {
+			$this->assertTrue( soap_logout_advertisement()['advertised'] );
+			$this->assertSame( $before, $GLOBALS['__wp_switch_count'] ?? 0 );
+		} finally {
+			$GLOBALS['__wp_is_multisite'] = false;
+			$GLOBALS['__wp_blog_stack']   = [];
+		}
+	}
+
+	public function test_nothing_changes_with_the_registry_model_when_upstreams_callback_was_never_hooked(): void {
+		$this->use_wp_hook_model();
+		$GLOBALS['wp_filter'][ self::HOOK ] = new VipSsoTestWpHook();
+		$this->paste( self::metadata( self::soap_slo() ) );
+
+		soap_logout_advertisement();
+
+		$this->assertSame( [], $this->callbacks() );
+		$this->assertFalse( has_filter( self::HOOK, self::UPSTREAM ) );
 	}
 
 	// --- the gate ----------------------------------------------------------

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.3 - 2026-10-22
+
+One fix, no new features and no data migrations. The back-channel (SOAP) logout check now reads identity provider metadata through the same callbacks, in the same order, as sign-in, which closes the 0.9.2 known issue R8-01 (PA-vip-sso-098). No setting, stored data, hook signature or audit line changes, so there is no Upgrading section: a site without a `wpsimplesaml_idp_metadata_xml` callback at priority 10 added after `plugins_loaded` sees no difference, and on a site with one, the check now judges the document sign-in trusts, as 0.9.2 intended. The 0.9.2 workaround, registering such a callback at another priority, keeps working and can stay.
+
+### Fixed
+
+- **The back-channel logout gate judges the same document as the trust root when a customer `wpsimplesaml_idp_metadata_xml` callback shares upstream's priority (PA-vip-sso-098, verify 0.9.2 r8 R8-01, Low).** The gate swapped upstream's paste-box callback for a direct reader by removing and adding it, which put the reader, and later upstream's callback again, at the end of priority 10. A callback at priority 10 added after `plugins_loaded` (a theme or `init`) that ignores its input then ran before the gate's reader but after upstream's callback in the trust root's chain, so the gate and the trust root could read different documents, and upstream's callback stayed behind the customer's for the rest of the request. The swap now replaces the `function` of upstream's entry in place, keeping its priority slot, key and position, and restores it in a `finally`, so the callback order is identical before and after, also after a throw. Documented in the `apply_filters_with_direct_paste_box()` docblock. Tests: `tests/SoapLogoutAdvertisedTest.php`, which models core's `WP_Hook` order (`tests/shims/wp-hook-model.php`).
+
+### Tests
+
+The unit suite (`composer test:unit`) has 3,361 tests, up from 3,353 at 0.9.2 (counts from `vendor/bin/phpunit --list-tests`). PA-vip-sso-098 adds eight tests to `tests/SoapLogoutAdvertisedTest.php` and one new file, the test-only shim `tests/shims/wp-hook-model.php`, which models core's `WP_Hook` insertion order for a hook a test opts in; `tests/bootstrap.php` routes `add_filter`, `remove_filter`, `has_filter` and `apply_filters` to it for those hooks. No e2e spec changed.
+
+### Docs
+
+- **`hooks.md` checked against the 0.9.3 code (PA-vip-sso-098).** The `wpsimplesaml_idp_metadata_xml` security note no longer tells sites with pasted metadata to avoid priority 10: the back-channel logout check and sign-in now read the document the same callbacks decide, and the 0.9.2 workaround is described as still working but no longer needed. The `wp vip-sso preflight` example output in `wp-cli.md` shows `plugin_version` `0.9.3`.
+
+### Known issues
+
+- The 0.9.2 known issues are unchanged, except the back-channel check and a late metadata callback at priority 10 (R8-01), fixed above.
+
 ## 0.9.2 - 2026-10-22
 
 Security fixes; no new features and no data migrations. **0.9.1 is affected by a forged front-channel logout; upgrade from 0.9.1.** In 0.9.1 (PA-vip-sso-072), `/sso/sls` checked the signature of the first `SAMLRequest` in a query string but acted on a later, differently spelled one, so one LogoutRequest the identity provider had signed could carry a second, unsigned message that ended the sessions of any user it named (human review 0.9.2 B-02, fixed by PA-vip-sso-094). 0.9.2 also accepts back-channel (SOAP) logout only when the identity provider metadata lists it (PA-vip-sso-097), keeps the kill switch on when any source turns it on and stops `/sso/sls` redirecting to RelayState (PA-vip-sso-096), and makes `VIP_SAML_REJECT_UNSOLICITED` check the signed assertion and forwarded sign-ins (PA-vip-sso-095). Behavior changes that need a look before deploying are under Upgrading: back-channel logout needs metadata that lists a SOAP single logout service (PA-vip-sso-097), front-channel logout query strings with oddly spelled or conflicting parameter names are refused (PA-vip-sso-094), the kill switch sources and single logout with no identity provider single logout URL (PA-vip-sso-096), role mapping for users in several groups (PA-vip-sso-087, PA-vip-sso-093), single logout for accounts not bound to the identity provider in per-site multisite mode (PA-vip-sso-088), and, only with `VIP_SAML_REJECT_UNSOLICITED` on, identity providers that omit `InResponseTo` from the assertion's `SubjectConfirmationData` (PA-vip-sso-095).
