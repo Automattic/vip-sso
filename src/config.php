@@ -236,11 +236,11 @@ const MAX_METADATA_BYTES = 5242880;
  * the same precedence: a metadata file (`wpsimplesaml_idp_metadata_xml_path`,
  * which VIP_SAML_IDP_METADATA_XML_PATH feeds, from a constant, the
  * environment, VIP_SSO_CONFIG or the Dashboard) when one exists, else the
- * pasted metadata (the `sso_idp_metadata` option, read directly in the scope
- * upstream's get_config_from_db() uses: the network's in network mode, the
- * site's otherwise; the XML filter chain is not applied, because upstream's
- * callback switches blogs on a multisite, R6-01). Individual VIP_SAML_IDP_*
- * settings carry no document and never list a SOAP service. So the answer
+ * XML filter chain (`wpsimplesaml_idp_metadata_xml`: pasted metadata, any
+ * customer callback, and the carrier idp_metadata_xml() builds from
+ * VIP_SAML_IDP_* settings, which never lists a SOAP service), with
+ * upstream's paste-box callback swapped for a direct option read so a
+ * multisite makes no blog switch (apply_filters_with_direct_paste_box()). So the answer
  * is per site in per-site mode and per network in network mode, exactly as
  * the trust root is.
  *
@@ -278,21 +278,75 @@ function soap_logout_advertisement() {
 		return soap_advertisement_from_xml( is_string( $xml ) ? $xml : '', $source );
 	}
 
-	// Pasted metadata, read straight from the option in the scope upstream's
-	// get_config_from_db() uses. Not through the wpsimplesaml_idp_metadata_xml
-	// filter: upstream's callback calls get_sso_settings(), which switches
-	// blogs on a multisite (R6-01), and the only other thing that filter adds
-	// is the carrier idp_metadata_xml() builds from VIP_SAML_IDP_* settings,
-	// which never lists a SOAP service.
-	$xml = is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
-		? get_site_option( 'sso_idp_metadata', '' )
-		: get_option( 'sso_idp_metadata', '' );
+	// The XML upstream trusts: the whole wpsimplesaml_idp_metadata_xml chain,
+	// customer callbacks included, trimmed as Admin\get_config() trims it.
+	$xml = trim( (string) apply_filters_with_direct_paste_box( 'wpsimplesaml_idp_metadata_xml', '' ) );
 
-	if ( ! is_string( $xml ) || '' === trim( $xml ) ) {
-		return soap_advertisement( false, '', null !== idp_from_env() ? 'settings_only' : 'no_metadata' );
+	$idp = idp_from_env();
+
+	// Nothing, or only the carrier idp_metadata_xml() builds from the
+	// individual settings: no metadata document exists (R6-02). A real
+	// document that lacks SOAP is labeled from the document instead.
+	if ( '' === $xml ) {
+		return soap_advertisement( false, '', null !== $idp ? 'settings_only' : 'no_metadata' );
 	}
 
-	return soap_advertisement_from_xml( $xml, 'pasted metadata' );
+	if ( null !== $idp && trim( build_idp_metadata_xml( $idp ) ) === $xml ) {
+		return soap_advertisement( false, '', 'settings_only' );
+	}
+
+	return soap_advertisement_from_xml( $xml, 'metadata XML' );
+}
+
+/**
+ * The upstream callback that supplies pasted metadata to the XML filter.
+ */
+const UPSTREAM_PASTE_BOX = 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db';
+
+/**
+ * Apply the metadata XML filter chain with upstream's paste-box callback
+ * swapped for one that reads the same option directly (R6-01, R7-01).
+ *
+ * Upstream's Admin\get_config_from_db() reads it through get_sso_settings(),
+ * which computes the SP base with get_home_url( main site ) and so switches
+ * blogs on a multisite, a cost the preflight budget does not allow. The
+ * replacement runs at the same priority with the same contract (the option
+ * when it is non-empty, else the incoming value), so every other callback in
+ * the chain, customer ones included, sees and may replace what upstream's
+ * would have given it. Upstream's callback is put back in a `finally`, and is
+ * not added when it was never hooked. Restoring appends it after other
+ * callbacks at that priority, which only changes the order for a later
+ * application of the same filter in this request; the replacement and
+ * upstream's return the same value.
+ *
+ * @param string $hook    Filter name.
+ * @param string $initial Initial value.
+ * @return mixed
+ */
+function apply_filters_with_direct_paste_box( $hook, $initial ) {
+	$priority = has_filter( $hook, UPSTREAM_PASTE_BOX );
+
+	if ( false === $priority ) {
+		return apply_filters( $hook, $initial );
+	}
+
+	$direct = static function ( $default ) {
+		$value = is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
+			? get_site_option( 'sso_idp_metadata', '' )
+			: get_option( 'sso_idp_metadata', '' );
+
+		return $value ? $value : $default;
+	};
+
+	remove_filter( $hook, UPSTREAM_PASTE_BOX, $priority );
+	add_filter( $hook, $direct, $priority );
+
+	try {
+		return apply_filters( $hook, $initial );
+	} finally {
+		remove_filter( $hook, $direct, $priority );
+		add_filter( $hook, UPSTREAM_PASTE_BOX, $priority );
+	}
 }
 
 /**
