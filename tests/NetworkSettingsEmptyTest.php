@@ -224,6 +224,34 @@ class NetworkSettingsEmptyTest extends TestCase {
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
+	public function test_the_warn_case_adds_no_blog_switch_over_a_run_without_site_settings(): void {
+		// Upstream's callback on this filter reads get_sso_settings(), whose
+		// sso_sp_base default is get_home_url( main ): a core switch_to_blog().
+		add_filter( 'wpsimplesaml_idp_metadata_xml', function ( $xml ) {
+			get_home_url( get_main_site_id(), '/' );
+			return $xml;
+		}, 10 );
+		// As upstream answers an empty network: the parse error check_config() reads.
+		$GLOBALS['__upstream_config'] = new WP_Error( 'invalid-idp-metadata', 'Invalid IdP XML metadata' );
+
+		$GLOBALS['__wp_get_home_url_calls'] = [];
+		$this->assertNotSame( 'warn', $this->check( run(), 'config_sources' )['status'] );
+		// get_home_url( $id ) is a core switch_to_blog(); the bootstrap stub records each call.
+		$without = count( $GLOBALS['__wp_get_home_url_calls'] );
+
+		$this->assertGreaterThan( 0, $without, 'the stand-in switches, so the count can see an extra call' );
+
+		$this->site_metadata();
+		$GLOBALS['__wp_get_home_url_calls'] = [];
+		$this->assertSame( 'warn', $this->check( run(), 'config_sources' )['status'] );
+
+		$this->assertSame( $without, count( $GLOBALS['__wp_get_home_url_calls'] ), 'the warning adds 0 switches' );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
 	public function test_preflight_reads_only_the_current_site(): void {
 		$this->site_metadata();
 		$GLOBALS['__wp_current_blog'] = 2;

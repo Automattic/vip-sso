@@ -168,8 +168,21 @@ function run( array $args = [] ) {
 	$built  = build_config();
 	$config = $built['config'];
 
-	$checks[] = guarded( 'config', fn() => check_config( $built ) );
-	$checks[] = guarded( 'config_sources', fn() => check_config_sources( $config ) );
+	// idp_metadata_supplied() applies wpsimplesaml_idp_metadata_xml, and
+	// upstream's callback on it reads get_home_url( main ), a switch_to_blog()
+	// on multisite. Two checks need the answer: ask once, and only if one does.
+	$supplied = static function () {
+		static $answer = null;
+
+		if ( null === $answer ) {
+			$answer = idp_metadata_supplied();
+		}
+
+		return $answer;
+	};
+
+	$checks[] = guarded( 'config', fn() => check_config( $built, $supplied ) );
+	$checks[] = guarded( 'config_sources', fn() => check_config_sources( $config, $supplied ) );
 
 	$no_config = [];
 
@@ -625,10 +638,14 @@ function build_config() {
 /**
  * config: a config was built and php-saml accepts it.
  *
- * @param array $built build_config() result.
+ * @param array         $built    build_config() result.
+ * @param callable|null $supplied Returns idp_metadata_supplied(), computed once
+ *                                per run. Default: call it.
  * @return array
  */
-function check_config( array $built ) {
+function check_config( array $built, ?callable $supplied = null ) {
+	$supplied = $supplied ?? static fn() => idp_metadata_supplied();
+
 	if ( 'filter_threw' === $built['error_code'] ) {
 		return check( 'config', 'fail', sprintf( 'The SSO configuration could not be built: %s', $built['error'] ) );
 	}
@@ -664,7 +681,7 @@ function check_config( array $built ) {
 		// Upstream parses an empty metadata string as invalid XML, so a site
 		// with nothing configured yet reports "Invalid IdP XML metadata".
 		// Say what is actually wrong, keeping upstream's text.
-		if ( 'invalid-idp-metadata' === $built['error_code'] && ! idp_metadata_supplied() ) {
+		if ( 'invalid-idp-metadata' === $built['error_code'] && ! $supplied() ) {
 			$missing = missing_idp_settings();
 
 			return check( 'config', 'fail', $missing
@@ -851,11 +868,15 @@ function missing_idp_settings() {
  * configuration built, WP Simple SAML settings stored on this site that the
  * empty network settings hide (warn; detail.site_settings, PA-vip-sso-101).
  *
- * @param array $config Built config. The site-settings warning applies only
- *                      when it is empty. Default [].
+ * @param array         $config   Built config. The site-settings warning applies
+ *                                only when it is empty. Default [].
+ * @param callable|null $supplied Returns idp_metadata_supplied(), computed once
+ *                                per run. Default: call it.
  * @return array
  */
-function check_config_sources( $config = [] ) {
+function check_config_sources( $config = [], ?callable $supplied = null ) {
+	$supplied = $supplied ?? static fn() => idp_metadata_supplied();
+
 	$fails   = [];
 	$warns   = [];
 	$sources = [];
@@ -934,7 +955,7 @@ function check_config_sources( $config = [] ) {
 	// blogs.
 	$site_settings = empty( $config ) ? ignored_site_settings() : [];
 
-	if ( $site_settings && ! idp_metadata_supplied() ) {
+	if ( $site_settings && ! $supplied() ) {
 		$warns[] = sprintf(
 			'Network mode is on, so SSO reads the network settings, which are empty, but this site has its own SSO settings (%s) that are ignored. Every sign-in answers "Invalid SSO settings". Set VIP_SAML_NETWORK_MODE=false (WPVIP_SSO_NETWORK_MODE on VIP) to use the per-site settings, or move the settings to Network Settings. Read more: docs/guides/migrate-from-wp-simple-saml.md#settings-that-carry-over',
 			implode( ', ', $site_settings )
