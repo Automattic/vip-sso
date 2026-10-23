@@ -1,14 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.9.5 - 2026-10-23
+
+A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.
 
 ### Added
 
-- **Preflight warns when network mode would ignore per-site WP Simple SAML settings (PA-vip-sso-101).** On a multisite in network mode, a network moved from WP Simple SAML activated per site keeps `sso_idp_metadata` (and `sso_enabled`) in each site's options, while SSO reads the empty network settings and every sign-in answers "Invalid SSO settings". The `config_sources` check of `wp vip-sso preflight` now warns when no configuration was built, the network IdP metadata is empty, no identity provider comes from code, a path, or the VIP Dashboard, and the current site's own `sso_idp_metadata` is set (`detail.site_settings` names the options, never values). The fix it names is `VIP_SAML_NETWORK_MODE=false` (`WPVIP_SSO_NETWORK_MODE` on VIP) or moving the settings to Network Settings. It adds no check id, no blog switch, and no read at all when a configuration was built; it reads only the current site. A failing `/sso/*` request in the same situation writes one `sign_in_response_refused` audit line with reason `network_settings_empty_site_settings_present` (option names and `site_id`), at most once per site and request, with one site option read on a request that is failing already. The response is unchanged.
+- **Preflight warns when network mode would ignore per-site WP Simple SAML settings (PA-vip-sso-101).** On a multisite in network mode, a network moved from WP Simple SAML activated per site keeps `sso_idp_metadata` (and `sso_enabled`) in each site's options, while SSO reads the empty network settings and every sign-in answers "Invalid SSO settings". The `config_sources` check of `wp vip-sso preflight` now warns when no configuration was built, the network IdP metadata is empty, no identity provider comes from code, a path, or the VIP Dashboard, and the current site's own `sso_idp_metadata` is set (`detail.site_settings` names the options, never values). The fix it names is `VIP_SAML_NETWORK_MODE=false` (`WPVIP_SSO_NETWORK_MODE` on VIP) or moving the settings to Network Settings. It adds no check id, no blog switch, and no read at all when a configuration was built; it reads only the current site. A failing `/sso/*` request in the same situation writes one `sign_in_response_refused` audit line with reason `network_settings_empty_site_settings_present` (option names and `site_id`), at most once per site and request, reading the site's `sso_idp_metadata` option (and `sso_enabled` when that is set) only on a request that is failing already. The response is unchanged.
 
 ### Docs
 
 - **Migration guide from WP Simple SAML (PA-vip-sso-100).** New `docs/guides/migrate-from-wp-simple-saml.md` for a site that runs `humanmade/wp-simple-saml` on its own. It states that VIP SSO is not a drop-in replacement, lists what to record before the switch, which stored `sso_*` settings VIP SSO reads unchanged (and that a multisite whose settings are stored per site needs `VIP_SAML_NETWORK_MODE` set to `false`), and which endpoints stay the same. It then lists, with links, what changes (signed assertions, SHA-1, audience and recipient, encrypted assertions, replay protection, account binding, forced SSO, VIP Support access, roles at every sign-in, single logout, multisite), the deployment order for a plugin, a client MU plugin, a Composer requirement and a network, the SSO Status to use for the first deployment (a stored `force` forces SSO from the first request), the preflight, administrator binding and test steps, a checklist for the site's own `wpsimplesaml_*` code, and a rollback with the data VIP SSO leaves behind. `docs/guides/README.md`, `README.md` and the "From the WP Simple SAML plugin" section of `roll-out.md` link to it. Docs only: no code, setting, or stored data changes.
+- **Guides checked against the 0.9.5 code at release.** `audit-log.md` and this entry said the `network_settings_empty_site_settings_present` audit reads one site option; it reads the site's `sso_idp_metadata` and, when that is set, `sso_enabled`. A sentence in `migrate-from-wp-simple-saml.md` (Settings that carry over) is punctuated so the "unless the identity provider is set in code" clause reads as part of it. The `wp vip-sso preflight` example output in `wp-cli.md` shows `plugin_version` `0.9.5`.
+
+### Upgrading
+
+Nothing to do. The `config_sources` warning, its `detail.site_settings` field and the `network_settings_empty_site_settings_present` audit reason are additive: they appear only on a multisite in network mode where no SSO configuration can be built and the site has its own `sso_idp_metadata`, a site on which every sign-in already fails. A log pipeline or script that matches `sign_in_response_refused` reasons by an exact list sees one new value. `config_sources` gains no fail, so `ready` is unchanged.
+
+### Tests
+
+The unit suite (`composer test:unit`) has 3,401 tests, up from 3,388 at 0.9.4 (counts from `vendor/bin/phpunit --list-tests`). PA-vip-sso-101 adds one new file, `tests/NetworkSettingsEmptyTest.php` (thirteen tests: the warning, with and without `sso_enabled` stored on the site; no warning when the network has metadata, in per-site mode, on a single site, when the site has no settings, or when the identity provider comes from code; only the current site is read; one audit line with the fixed reason on a failing `/sso/*` request, and none outside the endpoint, when the network has metadata, in per-site mode or with a configuration built, or on a single site). No check id changed, so no preflight golden and no e2e spec changed. PA-vip-sso-100 is docs only and adds no test.
+
+### Known issues
+
+- The preflight warning and the audit line read only the current site's options. PA-vip-sso-101 asked for the main site too; reading another site's options would cost a blog switch, so it was left out. Run `wp vip-sso preflight --url=<site>` for each site that kept its own settings.
+- The audit line is written only on `/sso/*` requests. The browser still gets WP Simple SAML's "Invalid SSO settings. Contact your administrator." with its status unchanged.
+- The 0.9.4 known issues are unchanged.
 
 ## 0.9.4 - 2026-10-23
 
