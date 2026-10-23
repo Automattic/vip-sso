@@ -1725,7 +1725,11 @@ function encryption_posture( $settings, array &$detail ) {
 
 	if ( $detail['allow_unauthenticated_cbc'] ) {
 		$detail['allow_unauthenticated_cbc_source'] = (string) env_source( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
+	}
 
+	// With no SP keypair nothing is decrypted, so the hatch lowers nothing:
+	// the note below is all it gets (V1-02).
+	if ( $detail['allow_unauthenticated_cbc'] && $keypair ) {
 		$warn = 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is on: an encrypted sign-in response whose AES-CBC content is not covered by a Response signature is decrypted, which restores the timing risk of altered ciphertext. Have the identity provider sign the whole Response or encrypt with AES-GCM, then remove the setting.';
 
 		if ( $detail['require_aes_gcm'] ) {
@@ -1736,7 +1740,16 @@ function encryption_posture( $settings, array &$detail ) {
 	}
 
 	if ( env_bool( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' ) && ! $detail['want_assertions_encrypted'] ) {
-		$warns[] = 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED is on but encrypted assertions are not being required: VIP SSO applies it only with the SP certificate and key from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY. Set both.';
+		// Worded by cause (V1-01): no keypair, a keypair only a filter
+		// supplied, or a keypair from the settings and code that turned
+		// the requirement off after VIP SSO built it.
+		if ( ! $keypair ) {
+			$warns[] = 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED is on but encrypted assertions are not being required: VIP SSO applies it only with the SP certificate and key from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY. Set both.';
+		} elseif ( ! $env_set ) {
+			$warns[] = 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED is on but encrypted assertions are not being required: the SP keypair comes from a filter, and VIP SSO applies the setting only with the SP certificate and key from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY. Set both.';
+		} else {
+			$warns[] = 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED is on and the SP keypair is set, but the final SAML settings do not require encrypted assertions: code that runs after VIP SSO, such as a wpsimplesaml_config filter at PHP_INT_MAX, turned it off, and VIP SSO cannot put it back. Find and remove that filter.';
+		}
 	}
 
 	if ( ! $keypair ) {

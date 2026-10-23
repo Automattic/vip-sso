@@ -4711,16 +4711,52 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'VIP_SAML_SP_CERT and VIP_SAML_SP_KEY', $check['detail']['notes'][0] );
 	}
 
-	/** E2: the hatch without a keypair warns (E1) and is also noted as inert. */
-	public function test_crypto_posture_notes_an_inert_cbc_hatch_besides_the_e1_warning(): void {
+	/** V1-02: the hatch without a keypair lowers nothing: the note only, no E1 warning. */
+	public function test_crypto_posture_notes_an_inert_cbc_hatch_without_the_e1_warning(): void {
 		$this->configure_idp_env();
 		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=true' );
 
 		$check = $this->check( run(), 'crypto_posture' );
 
-		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['allow_unauthenticated_cbc'], 'still reported' );
 		$this->assertCount( 1, $check['detail']['notes'] );
 		$this->assertStringContainsString( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is set but has no effect', $check['detail']['notes'][0] );
+		$this->assertStringNotContainsString( 'timing risk', $check['message'] );
+	}
+
+	/** V1-01: keypair from the settings, encryption turned off by code at PHP_INT_MAX: blame the filter. */
+	public function test_crypto_posture_blames_the_late_filter_not_the_keypair(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+		add_filter( 'wpsimplesaml_config', function ( $config ) {
+			$config['security']['wantAssertionsEncrypted'] = false;
+			return $config;
+		}, PHP_INT_MAX );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertFalse( $check['detail']['want_assertions_encrypted'] );
+		$this->assertStringContainsString( 'the SP keypair is set', $check['message'] );
+		$this->assertStringContainsString( 'PHP_INT_MAX', $check['message'] );
+		$this->assertStringContainsString( 'Find and remove that filter', $check['message'] );
+		$this->assertStringNotContainsString( 'Set both', $check['message'] );
+	}
+
+	/** V1-01: a keypair only a filter supplied is named as such. */
+	public function test_crypto_posture_says_when_the_keypair_came_only_from_a_filter(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+		$sp = self::long_pair();
+		$this->set_final_setting( 'sp.x509cert', $sp['cert'] );
+		$this->set_final_setting( 'sp.privateKey', $sp['key'] );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'the SP keypair comes from a filter', $check['message'] );
 	}
 
 	/** E3: a vip_simple_saml_settings filter turns encryption off; it stays on and the layer is named. */
