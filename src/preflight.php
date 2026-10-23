@@ -25,6 +25,7 @@ namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\kill_switch_on;
 use function WPVIP\SSO\kill_switch_sources;
+use function WPVIP\SSO\Config\ignored_site_settings;
 use function WPVIP\SSO\Config\is_local_path;
 use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
@@ -168,7 +169,7 @@ function run( array $args = [] ) {
 	$config = $built['config'];
 
 	$checks[] = guarded( 'config', fn() => check_config( $built ) );
-	$checks[] = guarded( 'config_sources', fn() => check_config_sources() );
+	$checks[] = guarded( 'config_sources', fn() => check_config_sources( $config ) );
 
 	$no_config = [];
 
@@ -846,11 +847,15 @@ function missing_idp_settings() {
  * and a `vip_simple_saml_config_source` value that env() refuses because it
  * would turn off one of \WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS: signed
  * assertions, forced SSO, or the unsolicited-response refusal (warn;
- * detail.refused_source).
+ * detail.refused_source), and, on a multisite in network mode with no
+ * configuration built, WP Simple SAML settings stored on this site that the
+ * empty network settings hide (warn; detail.site_settings, PA-vip-sso-101).
  *
+ * @param array $config Built config. The site-settings warning applies only
+ *                      when it is empty. Default [].
  * @return array
  */
-function check_config_sources() {
+function check_config_sources( $config = [] ) {
 	$fails   = [];
 	$warns   = [];
 	$sources = [];
@@ -920,7 +925,29 @@ function check_config_sources() {
 		);
 	}
 
+	// A network moved from WP Simple SAML activated per site keeps its
+	// settings in each site's options, and network mode reads the network's
+	// (PA-vip-sso-101). Nothing built, nothing supplied in code, a path, or
+	// the Dashboard, and the settings sit on this site: say why SSO is empty.
+	// Only reads options when no config was built, so a working run pays
+	// nothing; only this site, since reading the main site's would switch
+	// blogs.
+	$site_settings = empty( $config ) ? ignored_site_settings() : [];
+
+	if ( $site_settings && ! idp_metadata_supplied() ) {
+		$warns[] = sprintf(
+			'Network mode is on, so SSO reads the network settings, which are empty, but this site has its own SSO settings (%s) that are ignored. Every sign-in answers "Invalid SSO settings". Set VIP_SAML_NETWORK_MODE=false (WPVIP_SSO_NETWORK_MODE on VIP) to use the per-site settings, or move the settings to Network Settings. Read more: docs/guides/migrate-from-wp-simple-saml.md#settings-that-carry-over',
+			implode( ', ', $site_settings )
+		);
+	} else {
+		$site_settings = [];
+	}
+
 	$detail = [ 'sources' => $sources ?: new \stdClass() ];
+
+	if ( $site_settings ) {
+		$detail['site_settings'] = $site_settings;
+	}
 
 	if ( $refused || $refused_credentials ) {
 		$detail['refused_source'] = array_merge( $refused, $refused_credentials );

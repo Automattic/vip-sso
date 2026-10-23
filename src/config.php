@@ -675,6 +675,8 @@ function observe_final( $config ) {
 		if ( is_array( $config ) && ! empty( $config ) ) {
 			set_late_config_supplied( true );
 			log_once( 'config_supplied_after_finalize', 'wpsimplesaml_config_late' );
+		} else {
+			audit_ignored_site_settings();
 		}
 
 		return $config;
@@ -712,6 +714,100 @@ function observe_final( $config ) {
 	}
 
 	return $config;
+}
+
+/**
+ * Whether a settings option holds a value. A stored empty string, 0, or
+ * empty array is the same as nothing stored.
+ *
+ * @param mixed $value Option value.
+ * @return bool
+ */
+function option_filled( $value ): bool {
+	return is_string( $value ) ? '' !== trim( $value ) : ! empty( $value );
+}
+
+/**
+ * The WP Simple SAML settings stored on the current site that network mode
+ * ignores (PA-vip-sso-101). On a multisite in network mode SSO reads the
+ * network (sitemeta) settings; a network moved from WP Simple SAML
+ * activated per site, or as an mu-plugin, keeps `sso_idp_metadata` and
+ * `sso_enabled` in each site's own options, so the network settings are
+ * empty and every sign-in answers "Invalid SSO settings".
+ *
+ * Reports `sso_idp_metadata` when the network value is empty and the
+ * current site's own is not, and `sso_enabled` alongside it under the same
+ * test. The network reads come from the cache (get_site_option(), primed by
+ * preflight, read by upstream on any sign-in); the site reads happen only
+ * once the network IdP metadata is empty, so a configured network pays
+ * nothing. Only the current site is read: switching to the main site would
+ * cost a switch_to_blog() (a DESCRIBE query on VIP) per call, so a run on a
+ * subsite does not look at the main site's options.
+ *
+ * Callers decide whether an IdP set in code, a path, or the Dashboard makes
+ * the settings moot; this reads options only.
+ *
+ * @return string[] Option names, [] when there is nothing to report.
+ */
+function ignored_site_settings(): array {
+	if ( ! is_multisite() || ! apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+		return [];
+	}
+
+	if ( option_filled( get_site_option( 'sso_idp_metadata', '' ) ) || ! option_filled( get_option( 'sso_idp_metadata', '' ) ) ) {
+		return [];
+	}
+
+	$found = [ 'sso_idp_metadata' ];
+
+	if ( ! option_filled( get_site_option( 'sso_enabled', '' ) ) && option_filled( get_option( 'sso_enabled', '' ) ) ) {
+		$found[] = 'sso_enabled';
+	}
+
+	return $found;
+}
+
+/**
+ * Audit a sign-in that cannot work because the settings are on the site and
+ * the network reads the network (PA-vip-sso-101). Called by observe_final()
+ * when no config was built; writes one `sign_in_response_refused` line per
+ * site and request, reason `network_settings_empty_site_settings_present`,
+ * naming the option names (never values). Upstream answers these requests
+ * with its own "Invalid SSO settings" die, which is left as it is.
+ *
+ * Does nothing outside the /sso/* endpoints, with the kill switch on, or
+ * when there is no stored site setting. The one added read, the site's
+ * `sso_idp_metadata` option, happens only on a request that is failing
+ * already, never on a working sign-in or an ordinary page.
+ */
+function audit_ignored_site_settings(): void {
+	static $logged = [];
+
+	$query = $GLOBALS['wp_query'] ?? null;
+
+	if ( ! is_object( $query ) || ! isset( $query->query_vars['sso'] ) || \WPVIP\SSO\kill_switch_on() ) {
+		return;
+	}
+
+	$site = get_current_blog_id();
+
+	if ( isset( $logged[ $site ] ) ) {
+		return;
+	}
+
+	$settings = ignored_site_settings();
+
+	if ( ! $settings ) {
+		return;
+	}
+
+	$logged[ $site ] = true;
+
+	\WPVIP\SSO\Security\log_event( 'sign_in_response_refused', [
+		'reason'   => 'network_settings_empty_site_settings_present',
+		'settings' => $settings,
+		'site_id'  => $site,
+	] );
 }
 
 /**
