@@ -239,7 +239,7 @@ Then continue from [Configure the develop environment](#configure-the-develop-en
 
 ### From the WP Simple SAML plugin
 
-VIP SSO bundles the WP Simple SAML plugin by Human Made (`humanmade/wp-simple-saml`) and configures it. A site that uses WP Simple SAML directly moves to VIP SSO like this:
+VIP SSO bundles the WP Simple SAML plugin by Human Made (`humanmade/wp-simple-saml`) and configures it. A site that uses WP Simple SAML directly moves to VIP SSO like this. Read [Migrate from WP Simple SAML](migrate-from-wp-simple-saml.md) first: it lists what carries over (including the multisite case, where the settings can be stored per site), what behaves differently, the order of the deployment, and how to roll back.
 
 1. Remove WP Simple SAML from the repository, including its Composer requirement and any loader file in `client-mu-plugins/`, in the same change that adds VIP SSO. The two cannot run together: both define the same functions, and the site fails to load.
 2. Deploy to a non-production environment. VIP SSO reads the same **SSO Configuration** settings that WP Simple SAML saved, including the pasted identity provider metadata and **SSO Status**, so the existing configuration carries over.

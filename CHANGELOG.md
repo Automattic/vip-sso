@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Docs
+
+- **Migration guide from WP Simple SAML (PA-vip-sso-100).** New `docs/guides/migrate-from-wp-simple-saml.md` for a site that runs `humanmade/wp-simple-saml` on its own. It states that VIP SSO is not a drop-in replacement, lists what to record before the switch, which stored `sso_*` settings VIP SSO reads unchanged (and that a multisite whose settings are stored per site needs `VIP_SAML_NETWORK_MODE` set to `false`), and which endpoints stay the same. It then lists, with links, what changes (signed assertions, SHA-1, audience and recipient, encrypted assertions, replay protection, account binding, forced SSO, VIP Support access, roles at every sign-in, single logout, multisite), the deployment order for a plugin, a client MU plugin, a Composer requirement and a network, the SSO Status to use for the first deployment (a stored `force` forces SSO from the first request), the preflight, administrator binding and test steps, a checklist for the site's own `wpsimplesaml_*` code, and a rollback with the data VIP SSO leaves behind. `docs/guides/README.md`, `README.md` and the "From the WP Simple SAML plugin" section of `roll-out.md` link to it. Docs only: no code, setting, or stored data changes.
+
 ## 0.9.4 - 2026-10-23
 
 Fixes from the encryption and signing settings review (PA-vip-sso-099); no new features and no data migrations. `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` and `VIP_SAML_WANT_MESSAGES_SIGNED`, once on, can no longer be turned off by site code (E3), and `wp vip-sso preflight` warns on the AES-CBC escape hatch and on encryption settings that are set but not applied (E1, E2). No stored data, option, user meta or hook signature changes. One behavior change needs a look before deploying, under Upgrading: site code that turns either requirement off while the matching setting is on is now overridden.
