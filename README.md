@@ -9,6 +9,7 @@ A WordPress VIP integration layer for [WP Simple SAML](https://github.com/humanm
 | [docs/guides/](docs/guides/README.md) | Overview of the user and administrator guides, written to WordPress VIP documentation standards |
 | [docs/guides/sign-in-with-sso.md](docs/guides/sign-in-with-sso.md), [roles-and-access.md](docs/guides/roles-and-access.md), [troubleshoot-sign-in.md](docs/guides/troubleshoot-sign-in.md) | Editors and authors: signing in, roles, troubleshooting |
 | [docs/guides/install.md](docs/guides/install.md) | Developers: adding the plugin to a VIP repository |
+| [docs/guides/migrate-from-wp-simple-saml.md](docs/guides/migrate-from-wp-simple-saml.md) | Developers and administrators: moving a site from the standalone WP Simple SAML plugin to VIP SSO |
 | [docs/guides/hooks.md](docs/guides/hooks.md) | Developers: every filter VIP SSO adds, and how VIP SSO treats each WP Simple SAML hook |
 | [docs/guides/test-locally.md](docs/guides/test-locally.md) | Developers: running VIP SSO against a local identity provider, with the Keycloak test stack or any SAML IdP |
 | [docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md) and the other administrator pages listed in [docs/guides/](docs/guides/README.md) | Site and network administrators: identity provider setup, role mapping, forced SSO, kill switch, configuration reference, WP-CLI, troubleshooting |

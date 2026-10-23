@@ -50,6 +50,7 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 ## Guides for administrators
 
 - [Roll out VIP SSO](roll-out.md): Take a site from installation to forced SSO: who does what, configuration, the preflight check, binding existing administrators, a test plan, a kill switch drill, the production cutover, rollback, and moving from another SAML plugin.
+- [Migrate from WP Simple SAML](migrate-from-wp-simple-saml.md): Move a site from the standalone WP Simple SAML plugin: what to record first, what carries over, what behaves differently, the order of the deployment, how to roll back, and what to check in the site's own code.
 - [Install VIP SSO](install.md): Add the plugin to the site's repository and activate it.
 - [Configure the identity provider](configure-identity-provider.md): Exchange metadata with the identity provider, choose the NameID, bind accounts to their identity, change the identity provider, and test the first sign-in.
 - [VIP SSO settings](settings.md): Every field in the **SSO Configuration** and **VIP SSO** sections of the settings screen.
