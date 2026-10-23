@@ -28,6 +28,7 @@ use function WPVIP\SSO\kill_switch_sources;
 use function WPVIP\SSO\Config\is_local_path;
 use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
+use function WPVIP\SSO\Config\refused_security;
 use function WPVIP\SSO\Config\late_config_supplied;
 use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\soap_logout_advertisement;
@@ -47,6 +48,7 @@ use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Jetpack\refusal_active;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
+use function WPVIP\SSO\Security\allows_unauthenticated_cbc;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
@@ -1483,6 +1485,15 @@ function check_signature_policy( $settings, array $config = [] ) {
 		$warns[] = 'Signed assertions are not required (wantAssertionsSigned is false): a sign-in response is accepted when only the outer response is signed.';
 	}
 
+	// E3: VIP_SAML_WANT_MESSAGES_SIGNED is one-way. A layer that tried to
+	// turn it off was refused; name it so the code can be removed.
+	$refused = refused_security()['VIP_SAML_WANT_MESSAGES_SIGNED'] ?? null;
+
+	if ( null !== $refused ) {
+		$detail['want_messages_signed_refused_by'] = $refused;
+		$warns[]                                   = sprintf( 'A %s filter tried to turn off wantMessagesSigned, which VIP_SAML_WANT_MESSAGES_SIGNED requires. VIP SSO kept it on and wrote a config_value_refused audit line. Remove that code.', $refused );
+	}
+
 	// A fail, not a warning (PA-vip-sso-067, PA-036): with debug on, php-saml
 	// prints its validation text itself while it validates a response, before
 	// any die handler runs, so the uniform sign-in refusal cannot mask it.
@@ -1597,6 +1608,13 @@ function want_assertions_signed_source( array $config, $effective ) {
  * rejectUnsolicitedResponsesWithInResponseTo warns: with upstream's calls it
  * refuses every SP-initiated sign-in.
  *
+ * `allow_unauthenticated_cbc` reports the escape hatch
+ * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC (PA-vip-sso-099, E1) and warns while it
+ * is on, with `allow_unauthenticated_cbc_source` naming where it was set
+ * (a Dashboard variable lowers this protection without a deploy). See
+ * encryption_posture() for it, the settings that are set but not applied
+ * (E2), and the E3 refusals.
+ *
  * `allow_missing_audience` reports the escape hatch
  * VIP_SAML_ALLOW_MISSING_AUDIENCE and warns while it is on, with the fix:
  * the identity provider should always send an AudienceRestriction and a
@@ -1627,6 +1645,7 @@ function check_crypto_posture( $settings, array $config = [] ) {
 		'reject_unsolicited_responses' => ! empty( $security['rejectUnsolicitedResponsesWithInResponseTo'] ),
 		'reject_unsolicited_sign_in'   => rejects_unsolicited(),
 		'allow_missing_audience'       => allows_missing_audience(),
+		'allow_unauthenticated_cbc'    => allows_unauthenticated_cbc(),
 		'idp_trust'                    => $by_cert ? 'certificate' : 'fingerprint',
 		'inbound_algorithm_floor'      => allows_sha1() ? 'sha1' : 'sha256',
 	];
@@ -1644,6 +1663,8 @@ function check_crypto_posture( $settings, array $config = [] ) {
 	if ( $detail['allow_missing_audience'] ) {
 		$warns[] = 'VIP_SAML_ALLOW_MISSING_AUDIENCE is on: a sign-in assertion with no Audience naming this site, or no bearer Recipient, is accepted, so an assertion the identity provider issued for another service can sign in here. Configure the identity provider to always send an AudienceRestriction with this SP entity ID and a Recipient with this ACS URL, then remove the setting.';
 	}
+
+	$warns = array_merge( $warns, encryption_posture( $settings, $detail ) );
 
 	if ( in_array( $signing, [ \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_SHA1, \RobRichards\XMLSecLibs\XMLSecurityKey::DSA_SHA1 ], true ) ) {
 		$warns[] = 'SHA-1 is configured for signing in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
@@ -1669,6 +1690,91 @@ function check_crypto_posture( $settings, array $config = [] ) {
 	}
 
 	return resolve( 'crypto_posture', [], $warns, 'Signature and digest algorithms are SHA-256 or stronger.', $detail );
+}
+
+/**
+ * The encryption half of crypto_posture (PA-vip-sso-099): adds to $detail
+ * and returns the warnings.
+ *
+ * - E1: VIP_SAML_ALLOW_UNAUTHENTICATED_CBC on warns with the fix, and says
+ *   so when VIP_SAML_REQUIRE_AES_GCM is also on, because GCM wins and the
+ *   hatch then has no effect. `allow_unauthenticated_cbc_source` names the
+ *   constant, VIP_SSO_CONFIG key, or environment variable.
+ * - E2: VIP_SAML_WANT_ASSERTIONS_ENCRYPTED is on but the final settings do
+ *   not require encrypted assertions (Config\harden() applies it only with
+ *   the SP keypair from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY): warn. A
+ *   REQUIRE_AES_GCM or ALLOW_UNAUTHENTICATED_CBC setting with no SP keypair
+ *   at all is inert (nothing is decrypted): an entry in `detail.notes`, not
+ *   a warning.
+ * - E3: a layer that tried to turn off `wantAssertionsEncrypted` was
+ *   refused: `want_assertions_encrypted_refused_by` and a warning.
+ *
+ * The settings are read from the environment and the final settings; no
+ * option is read.
+ *
+ * @param \OneLogin\Saml2\Settings $settings Validated settings.
+ * @param array                     $detail   crypto_posture detail; extended.
+ * @return string[] Warnings.
+ */
+function encryption_posture( $settings, array &$detail ) {
+	$warns   = [];
+	$notes   = [];
+	$sp      = $settings->getSPData();
+	$env_set = normalize_pem( env( 'VIP_SAML_SP_CERT' ) ) && normalize_pem( env( 'VIP_SAML_SP_KEY' ) );
+	$keypair = $env_set || ( '' !== (string) config_text( $sp['x509cert'] ?? '' ) && '' !== (string) config_text( $sp['privateKey'] ?? '' ) );
+
+	if ( $detail['allow_unauthenticated_cbc'] ) {
+		$detail['allow_unauthenticated_cbc_source'] = (string) env_source( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
+	}
+
+	// With no SP keypair nothing is decrypted, so the hatch lowers nothing:
+	// the note below is all it gets (V1-02).
+	if ( $detail['allow_unauthenticated_cbc'] && $keypair ) {
+		$warn = 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is on: an encrypted sign-in response whose AES-CBC content is not covered by a Response signature is decrypted, which restores the timing risk of altered ciphertext. Have the identity provider sign the whole Response or encrypt with AES-GCM, then remove the setting.';
+
+		if ( $detail['require_aes_gcm'] ) {
+			$warn .= ' VIP_SAML_REQUIRE_AES_GCM is also on and wins, so the setting has no effect.';
+		}
+
+		$warns[] = $warn;
+	}
+
+	if ( env_bool( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' ) && ! $detail['want_assertions_encrypted'] ) {
+		// Worded by cause (V1-01): no keypair, a keypair only a filter
+		// supplied, or a keypair from the settings and code that turned
+		// the requirement off after VIP SSO built it.
+		if ( ! $keypair ) {
+			$warns[] = 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED is on but encrypted assertions are not being required: VIP SSO applies it only with the SP certificate and key from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY. Set both.';
+		} elseif ( ! $env_set ) {
+			$warns[] = 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED is on but encrypted assertions are not being required: the SP keypair comes from a filter, and VIP SSO applies the setting only with the SP certificate and key from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY. Set both.';
+		} else {
+			$warns[] = 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED is on and the SP keypair is set, but the final SAML settings do not require encrypted assertions: code that runs after VIP SSO, such as a wpsimplesaml_config filter at PHP_INT_MAX, turned it off, and VIP SSO cannot put it back. Find and remove that filter.';
+		}
+	}
+
+	if ( ! $keypair ) {
+		foreach ( [
+			'VIP_SAML_REQUIRE_AES_GCM'           => $detail['require_aes_gcm'],
+			'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => $detail['allow_unauthenticated_cbc'],
+		] as $name => $on ) {
+			if ( $on ) {
+				$notes[] = sprintf( '%s is set but has no effect: without the SP certificate and key (VIP_SAML_SP_CERT and VIP_SAML_SP_KEY) no assertion is decrypted.', $name );
+			}
+		}
+	}
+
+	$refused = refused_security()['VIP_SAML_WANT_ASSERTIONS_ENCRYPTED'] ?? null;
+
+	if ( null !== $refused ) {
+		$detail['want_assertions_encrypted_refused_by'] = $refused;
+		$warns[]                                        = sprintf( 'A %s filter tried to turn off wantAssertionsEncrypted, which VIP_SAML_WANT_ASSERTIONS_ENCRYPTED requires. VIP SSO kept it on and wrote a config_value_refused audit line. Remove that code.', $refused );
+	}
+
+	if ( $notes ) {
+		$detail['notes'] = $notes;
+	}
+
+	return $warns;
 }
 
 /**

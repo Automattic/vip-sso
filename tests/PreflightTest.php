@@ -3822,6 +3822,8 @@ class PreflightTest extends TestCase {
 			'reject_unsolicited_responses' => false,
 			'reject_unsolicited_sign_in'   => false,
 			'allow_missing_audience'       => false,
+			// PA-vip-sso-099 (E1) added the CBC escape hatch after it.
+			'allow_unauthenticated_cbc'    => false,
 			'idp_trust'                    => 'certificate',
 			// PA-vip-sso-037 added the inbound floor at the end.
 			'inbound_algorithm_floor'      => 'sha256',
@@ -4479,6 +4481,8 @@ class PreflightTest extends TestCase {
 			'reject_unsolicited_responses' => false,
 			'reject_unsolicited_sign_in'   => false,
 			'allow_missing_audience'       => false,
+			// PA-vip-sso-099 (E1) added the CBC escape hatch after it.
+			'allow_unauthenticated_cbc'    => false,
 			'idp_trust'                    => 'certificate',
 			'inbound_algorithm_floor'      => 'sha256',
 		], $check['detail'] );
@@ -4586,10 +4590,228 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'Signature and digest algorithms are SHA-256 or stronger.', $check['message'] );
 		$this->assertTrue( $check['detail']['want_assertions_encrypted'] );
 		$this->assertFalse( $check['detail']['require_aes_gcm'] );
-		$this->assertStringNotContainsStringIgnoringCase( 'cbc', (string) json_encode( $check ) );
+		// PA-vip-sso-099 (E1) added the escape hatch's own detail key, so the
+		// message is what carries no AES-CBC policy.
+		$this->assertStringNotContainsStringIgnoringCase( 'cbc', $check['message'] );
 
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM=true' );
 		$this->assertTrue( $this->check( run(), 'crypto_posture' )['detail']['require_aes_gcm'] );
+	}
+
+	// --- PA-vip-sso-099: encryption x signing review (E1, E2, E3) ---------
+
+	private function set_sp_keypair_env(): void {
+		$sp = self::long_pair();
+		putenv( 'VIP_SAML_SP_CERT=' . $sp['cert'] );
+		putenv( 'VIP_SAML_SP_KEY=' . $sp['key'] );
+	}
+
+	/** E1: off, no warning, detail false, no source. */
+	public function test_crypto_posture_cbc_escape_hatch_off_reports_false_and_does_not_warn(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertFalse( $check['detail']['allow_unauthenticated_cbc'] );
+		$this->assertArrayNotHasKey( 'allow_unauthenticated_cbc_source', $check['detail'] );
+		$this->assertArrayNotHasKey( 'notes', $check['detail'] );
+	}
+
+	/** E1: on from an environment variable: reported with its source, warned with the fix. */
+	public function test_crypto_posture_warns_while_the_cbc_escape_hatch_is_on(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=true' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertTrue( $check['detail']['allow_unauthenticated_cbc'] );
+		$this->assertSame( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', $check['detail']['allow_unauthenticated_cbc_source'] );
+		$this->assertStringContainsString( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is on', $check['message'] );
+		$this->assertStringContainsString( 'sign the whole Response or encrypt with AES-GCM, then remove the setting', $check['message'] );
+		$this->assertStringNotContainsString( 'wins', $check['message'], 'GCM is off, so nothing to say about it' );
+	}
+
+	/** E1, E6: a VIP Dashboard variable turns it on without a deploy; the source says so. */
+	public function test_crypto_posture_names_the_dashboard_variable_as_the_source_of_the_hatch(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+		$GLOBALS['__vip_env']['WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC'] = 'true';
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 'WPVIP_SSO_ALLOW_UNAUTHENTICATED_CBC', $check['detail']['allow_unauthenticated_cbc_source'] );
+	}
+
+	/** E1, E4: with REQUIRE_AES_GCM also on, the warning says GCM wins and the hatch has no effect. */
+	public function test_crypto_posture_says_gcm_wins_when_both_are_on(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=true' );
+		putenv( 'VIP_SAML_REQUIRE_AES_GCM=true' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP_SAML_REQUIRE_AES_GCM is also on and wins, so the setting has no effect', $check['message'] );
+	}
+
+	/** E1: only `true` or `1` turns the hatch on, so a typo is not reported as on. */
+	public function test_crypto_posture_does_not_report_a_mistyped_hatch_as_on(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=yes' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertFalse( $check['detail']['allow_unauthenticated_cbc'] );
+	}
+
+	/** E2: encryption required by setting, no keypair: not applied, and the warning says why. */
+	public function test_crypto_posture_warns_when_encryption_is_required_without_an_sp_keypair(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertFalse( $check['detail']['want_assertions_encrypted'] );
+		$this->assertStringContainsString( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED is on but encrypted assertions are not being required', $check['message'] );
+		$this->assertStringContainsString( 'Set both', $check['message'] );
+		$this->assertStringContainsString( 'VIP_SAML_SP_CERT and VIP_SAML_SP_KEY', $check['message'] );
+	}
+
+	/** E2: with the keypair set, the same setting is applied and nothing warns. */
+	public function test_crypto_posture_does_not_warn_when_encryption_is_required_with_a_keypair(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['want_assertions_encrypted'] );
+	}
+
+	/** E2: REQUIRE_AES_GCM without a keypair is inert: a note in the detail, not a warning. */
+	public function test_crypto_posture_notes_an_inert_aes_gcm_setting_without_warning(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_REQUIRE_AES_GCM=true' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertCount( 1, $check['detail']['notes'] );
+		$this->assertStringContainsString( 'VIP_SAML_REQUIRE_AES_GCM is set but has no effect', $check['detail']['notes'][0] );
+		$this->assertStringContainsString( 'VIP_SAML_SP_CERT and VIP_SAML_SP_KEY', $check['detail']['notes'][0] );
+	}
+
+	/** V1-02: the hatch without a keypair lowers nothing: the note only, no E1 warning. */
+	public function test_crypto_posture_notes_an_inert_cbc_hatch_without_the_e1_warning(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=true' );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertTrue( $check['detail']['allow_unauthenticated_cbc'], 'still reported' );
+		$this->assertCount( 1, $check['detail']['notes'] );
+		$this->assertStringContainsString( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is set but has no effect', $check['detail']['notes'][0] );
+		$this->assertStringNotContainsString( 'timing risk', $check['message'] );
+	}
+
+	/** V1-01: keypair from the settings, encryption turned off by code at PHP_INT_MAX: blame the filter. */
+	public function test_crypto_posture_blames_the_late_filter_not_the_keypair(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+		add_filter( 'wpsimplesaml_config', function ( $config ) {
+			$config['security']['wantAssertionsEncrypted'] = false;
+			return $config;
+		}, PHP_INT_MAX );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertFalse( $check['detail']['want_assertions_encrypted'] );
+		$this->assertStringContainsString( 'the SP keypair is set', $check['message'] );
+		$this->assertStringContainsString( 'PHP_INT_MAX', $check['message'] );
+		$this->assertStringContainsString( 'Find and remove that filter', $check['message'] );
+		$this->assertStringNotContainsString( 'Set both', $check['message'] );
+	}
+
+	/** V1-01: a keypair only a filter supplied is named as such. */
+	public function test_crypto_posture_says_when_the_keypair_came_only_from_a_filter(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+		$sp = self::long_pair();
+		$this->set_final_setting( 'sp.x509cert', $sp['cert'] );
+		$this->set_final_setting( 'sp.privateKey', $sp['key'] );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'the SP keypair comes from a filter', $check['message'] );
+	}
+
+	/** E3: a vip_simple_saml_settings filter turns encryption off; it stays on and the layer is named. */
+	public function test_crypto_posture_names_the_layer_that_tried_to_turn_encryption_off(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+		$this->set_final_setting( 'security.wantAssertionsEncrypted', false );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertTrue( $check['detail']['want_assertions_encrypted'], 'php-saml still requires it' );
+		$this->assertSame( 'vip_simple_saml_settings', $check['detail']['want_assertions_encrypted_refused_by'] );
+		$this->assertStringContainsString( 'A vip_simple_saml_settings filter tried to turn off wantAssertionsEncrypted', $check['message'] );
+	}
+
+	/** E3: a late wpsimplesaml_config filter, and an incoming security key, are named the same way. */
+	public function test_signature_policy_names_the_layer_that_tried_to_turn_message_signing_off(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_MESSAGES_SIGNED=true' );
+		$GLOBALS['__upstream_config'] = $this->ui_config() + [ 'security' => [ 'wantMessagesSigned' => false ] ];
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertTrue( $check['detail']['want_messages_signed'] );
+		$this->assertSame( 'wpsimplesaml_config', $check['detail']['want_messages_signed_refused_by'] );
+		$this->assertStringContainsString( 'A wpsimplesaml_config filter tried to turn off wantMessagesSigned', $check['message'] );
+
+		// A filter after VIP SSO's own, at priority 30.
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		add_filter( 'wpsimplesaml_config', function ( $config ) {
+			unset( $config['security']['wantMessagesSigned'] );
+			return $config;
+		}, 30 );
+
+		$check = $this->check( run(), 'signature_policy' );
+
+		$this->assertTrue( $check['detail']['want_messages_signed'] );
+		$this->assertSame( 'wpsimplesaml_config_late', $check['detail']['want_messages_signed_refused_by'] );
+	}
+
+	/** E3: nothing refused, no extra detail keys. */
+	public function test_nothing_is_added_to_the_detail_when_no_layer_was_refused(): void {
+		$this->configure_idp_env();
+		$this->set_sp_keypair_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+		putenv( 'VIP_SAML_WANT_MESSAGES_SIGNED=true' );
+
+		$report = run();
+
+		$this->assertArrayNotHasKey( 'want_assertions_encrypted_refused_by', $this->check( $report, 'crypto_posture' )['detail'] );
+		$this->assertArrayNotHasKey( 'want_messages_signed_refused_by', $this->check( $report, 'signature_policy' )['detail'] );
+		$this->assertSame( 'pass', $this->check( $report, 'signature_policy' )['status'] );
 	}
 
 	public function test_crypto_posture_reports_reject_unsolicited_responses_and_name_id_encryption(): void {

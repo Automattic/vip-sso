@@ -126,7 +126,8 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\finalize', 20 );
 	// First and last: open a build for finalize() to record into, then audit
 	// a later filter that turns signing or strict mode off. Neither changes
-	// the config.
+	// the config, except that the last puts back encryption and message
+	// signing when VIP's settings turned them on and a filter turned them off.
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\open_build', PHP_INT_MIN );
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\observe_final', PHP_INT_MAX );
 

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.4 - 2026-10-23
+
+Fixes from the encryption and signing settings review (PA-vip-sso-099); no new features and no data migrations. `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` and `VIP_SAML_WANT_MESSAGES_SIGNED`, once on, can no longer be turned off by site code (E3), and `wp vip-sso preflight` warns on the AES-CBC escape hatch and on encryption settings that are set but not applied (E1, E2). No stored data, option, user meta or hook signature changes. One behavior change needs a look before deploying, under Upgrading: site code that turns either requirement off while the matching setting is on is now overridden.
+
+### Security
+
+- **`VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` and `VIP_SAML_WANT_MESSAGES_SIGNED` are one-way once on (PA-vip-sso-099, human review E3).** A `security` key in a `wpsimplesaml_config` filter's configuration, a `vip_simple_saml_settings` callback, or a `wpsimplesaml_config` callback above priority 20 could turn off `wantAssertionsEncrypted` or `wantMessagesSigned` that the settings had turned on, with no trace. VIP SSO now puts the key back, so the settings php-saml uses keep it true, and writes a `config_value_refused` audit line with the setting `name` and the `layer` (`wpsimplesaml_config`, `vip_simple_saml_settings`, or `wpsimplesaml_config_late`), never a value, at most once per request. A layer may still turn either on. `wantAssertionsSigned` is unchanged: a layer can still turn it off, which writes `assertion_signing_disabled`. A callback that runs after VIP SSO's last one at `PHP_INT_MAX` still bypasses this, as it does the other `wpsimplesaml_config` audits.
+
+### Changed
+
+- **`wp vip-sso preflight` reports and warns on the encryption settings (PA-vip-sso-099, human review E1, E2).** `crypto_posture` reports `allow_unauthenticated_cbc`, adds `allow_unauthenticated_cbc_source` while the escape hatch is on, and warns with the fix (have the identity provider sign the whole response or encrypt with AES-GCM, then remove it; with `VIP_SAML_REQUIRE_AES_GCM` also on, it says the hatch has no effect). It warns when `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` is on but not applied for lack of the SP certificate and key. `VIP_SAML_REQUIRE_AES_GCM` or `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` set without a keypair is listed in `detail.notes`, without a warning: with no keypair nothing is decrypted, so the escape hatch lowers nothing and does not get the escape hatch warning either. The warning for `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` names its cause: no keypair, a keypair only a filter supplied, or code at `PHP_INT_MAX` that turned encryption off after VIP SSO built the settings. A refused downgrade (E3) is named in `want_assertions_encrypted_refused_by` (`crypto_posture`) or `want_messages_signed_refused_by` (`signature_policy`), each with a warning. The healthy `crypto_posture` detail gains `allow_unauthenticated_cbc` (false).
+
+### Upgrading
+
+- **Code can no longer turn off encryption or message signing that a VIP setting turned on (PA-vip-sso-099, E3).** On a site where `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` (with `VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY`) or `VIP_SAML_WANT_MESSAGES_SIGNED` is on, and the site's own `wpsimplesaml_config` or `vip_simple_saml_settings` code sets `security.wantAssertionsEncrypted` or `security.wantMessagesSigned` to false or removes it, 0.9.4 keeps the requirement on and writes a `config_value_refused` audit line with the setting `name` and the `layer`. Sign-in then requires encrypted assertions, or signed messages, as the setting says: an identity provider that does not encrypt, or does not sign whole messages, is refused. Before deploying, run `wp vip-sso preflight` on 0.9.4 in a non-production environment and look for `want_assertions_encrypted_refused_by` in `crypto_posture` or `want_messages_signed_refused_by` in `signature_policy`. To keep the requirement off, unset the VIP setting (the constant, the `VIP_SSO_CONFIG` key, or the `WPVIP_SSO_*` environment variable) instead of overriding it in code, then remove that code. Sites where no code changes these keys see no difference.
+
+### Tests
+
+The unit suite (`composer test:unit`) has 3,388 tests, up from 3,361 at 0.9.3 (counts from `vendor/bin/phpunit --list-tests`). PA-vip-sso-099 adds eight tests to `tests/ConfigTest.php` (E3 enforcement per layer, turning on still allowed, `wantAssertionsSigned` unchanged), twelve to `tests/PreflightTest.php` (E1, E2 and the E3 refusal fields), and one new file, `tests/EncryptionSigningDocsTest.php` (five tests holding the guides to E3 to E7). One existing golden in `tests/Acceptance/PA009PreflightRobustnessTest.php` gains `allow_unauthenticated_cbc` in the healthy `crypto_posture` detail. No e2e spec changed.
+
+### Docs
+
+- **Encryption and signing settings documented as reviewed (PA-vip-sso-099, human review E4 to E7).** `certificates.md` and `configuration-reference.md` state that `VIP_SAML_REQUIRE_AES_GCM` wins over `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC`, that an unsigned CBC response decrypted under the hatch is still refused when assertion signing is off (the same uniform 400), that the hatch can be turned on from the VIP Dashboard environment variable without a deploy, so access to Dashboard environment variables should be treated accordingly, and that a forwarded sign-in is never decrypted on the forwarding site. `configuration-reference.md` and `hooks.md` document the one-way rule for `wpsimplesaml_config` and `vip_simple_saml_settings`.
+- **Guides checked against the 0.9.4 code at release.** `audit-log.md`: the `config_value_refused` row now says that preflight reports a `source` refusal in `config_sources` and a `layer` refusal in `crypto_posture` or `signature_policy` (it said `config_sources` for both), and a sentence fragment left by an earlier edit is restored to name the Jetpack user-token refusal in its place. `wp-cli.md`: an inert `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` gets a `detail.notes` entry and still the escape-hatch warning (it said no warning). The `wp vip-sso preflight` example output shows `plugin_version` `0.9.4`.
+
+### Known issues
+
+- The E3 enforcement runs in VIP SSO's own `wpsimplesaml_config` callbacks. A callback added after VIP SSO's last one at `PHP_INT_MAX`, `remove_filter()` on VIP SSO's callbacks, or code that builds php-saml settings on its own still bypasses it, as it does the other `wpsimplesaml_config` audits.
+- `VIP_SAML_WANT_ASSERTIONS_SIGNED` stays audit-only for code, by design: a `wpsimplesaml_config` or `vip_simple_saml_settings` callback can still turn it off, which writes `assertion_signing_disabled` and warns in `signature_policy`.
+- The 0.9.3 known issues are unchanged.
+
 ## 0.9.3 - 2026-10-22
 
 One fix, no new features and no data migrations. The back-channel (SOAP) logout check now reads identity provider metadata through the same callbacks, in the same order, as sign-in, which closes the 0.9.2 known issue R8-01 (PA-vip-sso-098). No setting, stored data, hook signature or audit line changes, so there is no Upgrading section: a site without a `wpsimplesaml_idp_metadata_xml` callback at priority 10 added after `plugins_loaded` sees no difference, and on a site with one, the check now judges the document sign-in trusts, as 0.9.2 intended. The 0.9.2 workaround, registering such a callback at another priority, keeps working and can stay.
