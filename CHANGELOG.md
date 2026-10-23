@@ -18,7 +18,7 @@ Fixes from the encryption and signing settings review (PA-vip-sso-099); no new f
 
 ### Tests
 
-The unit suite (`composer test:unit`) has 3,386 tests, up from 3,361 at 0.9.3 (counts from `vendor/bin/phpunit --list-tests`). PA-vip-sso-099 adds eight tests to `tests/ConfigTest.php` (E3 enforcement per layer, turning on still allowed, `wantAssertionsSigned` unchanged), twelve to `tests/PreflightTest.php` (E1, E2 and the E3 refusal fields), and one new file, `tests/EncryptionSigningDocsTest.php` (five tests holding the guides to E3 to E7). One existing golden in `tests/Acceptance/PA009PreflightRobustnessTest.php` gains `allow_unauthenticated_cbc` in the healthy `crypto_posture` detail. No e2e spec changed.
+The unit suite (`composer test:unit`) has 3,388 tests, up from 3,361 at 0.9.3 (counts from `vendor/bin/phpunit --list-tests`). PA-vip-sso-099 adds eight tests to `tests/ConfigTest.php` (E3 enforcement per layer, turning on still allowed, `wantAssertionsSigned` unchanged), twelve to `tests/PreflightTest.php` (E1, E2 and the E3 refusal fields), and one new file, `tests/EncryptionSigningDocsTest.php` (five tests holding the guides to E3 to E7). One existing golden in `tests/Acceptance/PA009PreflightRobustnessTest.php` gains `allow_unauthenticated_cbc` in the healthy `crypto_posture` detail. No e2e spec changed.
 
 ### Docs
 
