@@ -3,6 +3,7 @@
 use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Config\finalize;
+use function WPVIP\SSO\Config\refused_security;
 use function WPVIP\SSO\Config\set_signing_override;
 use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\idp_metadata;
@@ -1792,5 +1793,268 @@ class ConfigTest extends TestCase {
 		} );
 
 		$this->assertSame( [], $lines, 'a missing local file is not an ignored value' );
+	}
+
+	// --- E3: encryption and message signing are one-way (PA-vip-sso-099) -----
+
+	/** VIP's settings turn both requirements on: the SP keypair, and both flags. */
+	private function require_encryption_and_message_signing(): void {
+		$this->configure_idp_env();
+		[ $cert, $key ] = self::keypair();
+		putenv( 'VIP_SAML_SP_CERT=' . $cert );
+		putenv( 'VIP_SAML_SP_KEY=' . $key );
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+		putenv( 'VIP_SAML_WANT_MESSAGES_SIGNED=true' );
+	}
+
+	/** Filter at `$priority` that sets, or with null removes, one php-saml security key. */
+	private function late_security( string $key, ?bool $value, int $priority = 30 ): void {
+		add_filter( 'wpsimplesaml_config', function ( $config ) use ( $key, $value ) {
+			if ( null === $value ) {
+				unset( $config['security'][ $key ] );
+			} else {
+				$config['security'][ $key ] = $value;
+			}
+
+			return $config;
+		}, $priority );
+	}
+
+	/** The `config_value_refused` payloads of a run, in order. */
+	private static function refused_lines( array $lines ): array {
+		return array_map( [ self::class, 'payload' ], self::lines_for( $lines, 'config_value_refused' ) );
+	}
+
+	/**
+	 * E3, layer 1: a `security` key in the incoming config cannot turn off
+	 * what the settings turned on. The audit line names the setting and the
+	 * layer, never a value.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_incoming_security_key_cannot_turn_off_encryption_or_message_signing(): void {
+		$this->require_encryption_and_message_signing();
+		$ui                                         = $this->ui_config();
+		$ui['security']['wantAssertionsEncrypted']  = false;
+		$ui['security']['wantMessagesSigned']       = false;
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( $ui, &$config ) {
+			$config = finalize( $ui );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsEncrypted'] );
+		$this->assertTrue( $config['security']['wantMessagesSigned'] );
+		$this->assertSame(
+			[
+				'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_ASSERTIONS_ENCRYPTED","layer":"wpsimplesaml_config"}',
+				'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_MESSAGES_SIGNED","layer":"wpsimplesaml_config"}',
+			],
+			self::refused_lines( $lines )
+		);
+		$this->assertSame(
+			[
+				'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'wpsimplesaml_config',
+				'VIP_SAML_WANT_MESSAGES_SIGNED'      => 'wpsimplesaml_config',
+			],
+			refused_security()
+		);
+	}
+
+	/**
+	 * E3, layer 2: vip_simple_saml_settings, which runs last in finalize(),
+	 * sets either key false or removes it.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_vip_simple_saml_settings_cannot_turn_off_or_remove_either_requirement(): void {
+		$this->require_encryption_and_message_signing();
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['security']['wantAssertionsEncrypted'] = false;
+			unset( $config['security']['wantMessagesSigned'] );
+			return $config;
+		} );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = finalize( $this->ui_config() );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsEncrypted'] );
+		$this->assertTrue( $config['security']['wantMessagesSigned'] );
+		$this->assertSame(
+			[
+				'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_ASSERTIONS_ENCRYPTED","layer":"vip_simple_saml_settings"}',
+				'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_MESSAGES_SIGNED","layer":"vip_simple_saml_settings"}',
+			],
+			self::refused_lines( $lines )
+		);
+	}
+
+	/**
+	 * E3, layer 3: any filter after finalize() (here priority 30), seen by
+	 * the closing observer. The key is put back in the config php-saml gets.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_late_wpsimplesaml_config_filter_cannot_turn_off_either_requirement(): void {
+		$this->require_encryption_and_message_signing();
+		$this->chain( null );
+		$this->observe();
+		$this->late_security( 'wantAssertionsEncrypted', false );
+		$this->late_security( 'wantMessagesSigned', null, 31 );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertTrue( $config['security']['wantAssertionsEncrypted'] );
+		$this->assertTrue( $config['security']['wantMessagesSigned'] );
+		$this->assertSame(
+			[
+				'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_ASSERTIONS_ENCRYPTED","layer":"wpsimplesaml_config_late"}',
+				'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_MESSAGES_SIGNED","layer":"wpsimplesaml_config_late"}',
+			],
+			self::refused_lines( $lines )
+		);
+	}
+
+	/**
+	 * One line per setting per request, however many layers try and however
+	 * many times the config is built; the first layer is the one named.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_refusal_is_audited_once_per_request(): void {
+		$this->require_encryption_and_message_signing();
+		$this->chain( null );
+		$this->observe();
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['security']['wantMessagesSigned'] = false;
+			return $config;
+		} );
+		$this->late_security( 'wantMessagesSigned', false );
+
+		$lines = self::audit_lines( function () {
+			apply_filters( 'wpsimplesaml_config', [] );
+			apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertSame(
+			[ 'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_MESSAGES_SIGNED","layer":"vip_simple_saml_settings"}' ],
+			self::refused_lines( $lines )
+		);
+		$this->assertSame( [ 'VIP_SAML_WANT_MESSAGES_SIGNED' => 'vip_simple_saml_settings' ], refused_security() );
+	}
+
+	/**
+	 * A layer may still turn either requirement ON, and when no setting
+	 * turned it on, a layer may leave it off: nothing is refused.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_layer_may_turn_either_requirement_on_and_nothing_is_refused(): void {
+		$this->configure_idp_env();
+		[ $cert, $key ] = self::keypair();
+		putenv( 'VIP_SAML_SP_CERT=' . $cert );
+		putenv( 'VIP_SAML_SP_KEY=' . $key );
+		$ui                                        = $this->ui_config();
+		$ui['security']['wantMessagesSigned']      = true;
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['security']['wantAssertionsEncrypted'] = true;
+			return $config;
+		} );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( $ui, &$config ) {
+			$config = finalize( $ui );
+		} );
+
+		$this->assertTrue( $config['security']['wantMessagesSigned'] );
+		$this->assertTrue( $config['security']['wantAssertionsEncrypted'] );
+		$this->assertSame( [], self::refused_lines( $lines ) );
+		$this->assertSame( [], refused_security() );
+	}
+
+	/**
+	 * Only what VIP's settings turned on is held. A turned-on layer is that
+	 * layer's own choice, and encryption needs the SP keypair, so without it
+	 * the setting is not applied and a layer sets what it likes.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_only_what_the_settings_turned_on_is_held(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED=true' );
+		$ui                                        = $this->ui_config();
+		$ui['security']['wantMessagesSigned']      = true;
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['security']['wantMessagesSigned'] = false;
+			return $config;
+		} );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( $ui, &$config ) {
+			$config = finalize( $ui );
+		} );
+
+		$this->assertFalse( $config['security']['wantMessagesSigned'], 'a layer turned it on, so a later layer may turn it off' );
+		$this->assertArrayNotHasKey( 'wantAssertionsEncrypted', $config['security'], 'no keypair: the setting is not applied' );
+		$this->assertSame( [], self::refused_lines( $lines ) );
+	}
+
+	/**
+	 * wantAssertionsSigned is not part of this: a layer can still turn it
+	 * off, audited as assertion_signing_disabled, with both requirements held.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_want_assertions_signed_stays_audit_only(): void {
+		$this->require_encryption_and_message_signing();
+		add_filter( 'vip_simple_saml_settings', function ( $config ) {
+			$config['security']['wantAssertionsSigned']    = false;
+			$config['security']['wantAssertionsEncrypted'] = false;
+			return $config;
+		} );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = finalize( $this->ui_config() );
+		} );
+
+		$this->assertFalse( $config['security']['wantAssertionsSigned'], 'still the filter\'s call' );
+		$this->assertTrue( $config['security']['wantAssertionsEncrypted'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_settings"}' ], array_map( [ self::class, 'payload' ], self::lines_for( $lines, 'assertion_signing_disabled' ) ) );
+		$this->assertCount( 1, self::refused_lines( $lines ) );
+	}
+
+	/**
+	 * Every build starts clean: refused_security() reads the latest build.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_refused_layer_is_request_scoped_to_the_latest_build(): void {
+		$this->require_encryption_and_message_signing();
+		$ui                                   = $this->ui_config();
+		$ui['security']['wantMessagesSigned'] = false;
+
+		self::audit_lines( function () use ( $ui ) {
+			finalize( $ui );
+		} );
+		$this->assertSame( [ 'VIP_SAML_WANT_MESSAGES_SIGNED' => 'wpsimplesaml_config' ], refused_security() );
+
+		self::audit_lines( function () {
+			finalize( $this->ui_config() );
+		} );
+		$this->assertSame( [], refused_security() );
 	}
 }

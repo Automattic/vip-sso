@@ -773,7 +773,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 		foreach ( $this->crypto_posture as $check ) {
 			$this->assertSame( 'pass', $check['status'] );
 			$this->assertSame( 'Signature and digest algorithms are SHA-256 or stronger.', $check['message'] );
-			$this->assertSame( [ 'signature_algorithm', 'digest_algorithm', 'want_assertions_encrypted', 'want_name_id_encrypted', 'require_aes_gcm', 'reject_unsolicited_responses', 'reject_unsolicited_sign_in', 'allow_missing_audience', 'idp_trust', 'inbound_algorithm_floor' ], array_keys( $check['detail'] ) );
+			$this->assertSame( [ 'signature_algorithm', 'digest_algorithm', 'want_assertions_encrypted', 'want_name_id_encrypted', 'require_aes_gcm', 'reject_unsolicited_responses', 'reject_unsolicited_sign_in', 'allow_missing_audience', 'allow_unauthenticated_cbc', 'idp_trust', 'inbound_algorithm_floor' ], array_keys( $check['detail'] ) );
 		}
 	}
 

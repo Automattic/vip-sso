@@ -18,9 +18,12 @@
  *     Falls back to a fully env-built config when the UI is unconfigured,
  *     enforces strict mode, merges SP certs, applies the kill switch.
  *   - `wpsimplesaml_config` (PHP_INT_MIN, open_build, and PHP_INT_MAX,
- *     observe_final): change nothing; together they audit a filter after
- *     finalize() that turns signing or strict mode off, or that supplies a
- *     config when finalize() declined to build one.
+ *     observe_final): together they audit a filter after finalize() that
+ *     turns signing or strict mode off, or that supplies a config when
+ *     finalize() declined to build one. They change nothing, with one
+ *     exception: observe_final() puts back `wantAssertionsEncrypted` and
+ *     `wantMessagesSigned` when VIP's settings turned them on and a later
+ *     layer turned them off (see enforce_required_security()).
  *
  * Precedence, highest first: kill switch > env/constants > admin UI.
  */
@@ -515,6 +518,8 @@ function finalize( $config ) {
 	// process or a switch_to_blog() build reads only the latest build.
 	set_signing_override( null );
 	set_late_config_supplied( false );
+	set_refused_security( [] );
+	set_required_security( [] );
 
 	if ( \WPVIP\SSO\kill_switch_on() ) {
 		record_build_frame( [ 'declined' => true ] );
@@ -542,6 +547,7 @@ function finalize( $config ) {
 		&& array_key_exists( 'wantAssertionsSigned', $config['security'] );
 
 	$hardened        = harden( $config );
+	$required        = required_security();
 	$hardened_signed = ! empty( $hardened['security']['wantAssertionsSigned'] );
 	$layer           = null;
 
@@ -574,6 +580,14 @@ function finalize( $config ) {
 		}
 	}
 
+	// Encryption and message signing, when VIP's settings turned them on,
+	// stay on whatever vip_simple_saml_settings did (E3). wantAssertionsSigned
+	// is not part of this: a layer may still turn it off, and the comparison
+	// above and below audits that.
+	if ( is_array( $final ) ) {
+		$final = enforce_required_security( $final, $required, 'vip_simple_saml_settings' );
+	}
+
 	// (c) Code that ends where the environment setting started overrode
 	// nothing, so there is nothing to name. Any audit line already written
 	// stays: the downgrade happened, even if a later layer undid it.
@@ -586,11 +600,12 @@ function finalize( $config ) {
 	// What observe_final() at PHP_INT_MAX compares a late filter against.
 	record_build_frame(
 		[
-			'decided' => $decided,
-			'layer'   => $layer,
-			'signed'  => $final_signed,
-			'strict'  => is_array( $final ) ? ! empty( $final['strict'] ) : true,
-			'has_key' => is_array( $final ) && isset( $final['security']['wantAssertionsSigned'] ),
+			'decided'  => $decided,
+			'layer'    => $layer,
+			'signed'   => $final_signed,
+			'strict'   => is_array( $final ) ? ! empty( $final['strict'] ) : true,
+			'has_key'  => is_array( $final ) && isset( $final['security']['wantAssertionsSigned'] ),
+			'required' => $required,
 		]
 	);
 
@@ -600,8 +615,9 @@ function finalize( $config ) {
 /**
  * Filter callback for `wpsimplesaml_config` at PHP_INT_MAX: audits what a
  * filter that runs after finalize() (priority above 20) did to the config
- * finalize() returned. It never changes the
- * config; it only writes audit lines and updates signing_overridden_by().
+ * finalize() returned. It writes audit lines and updates
+ * signing_overridden_by(); its only change to the config is the E3
+ * enforcement below.
  *
  * - wantAssertionsSigned turned from true to false after finalize():
  *   `assertion_signing_disabled` named `wpsimplesaml_config_late`.
@@ -624,15 +640,23 @@ function finalize( $config ) {
  *   to compare against. With the kill switch on, enforce_kill_switch() and
  *   the request-level refusal still apply; this is visibility only.
  *
+ * - wantAssertionsEncrypted or wantMessagesSigned turned off or removed
+ *   after finalize(), when VIP's settings turned it on: put back, and
+ *   `config_value_refused` named for the setting with layer
+ *   `wpsimplesaml_config_late` (enforce_required_security()). This is the
+ *   one change observe_final() makes to the config.
+ *
  * Does nothing to the audit when finalize() did not run for this build (it
  * was removed); the accessors are then cleared rather than left stale.
  *
  * This catches configuration mistakes, not hostile code: a callback added
  * later at PHP_INT_MAX, remove_filter() on this callback, or code that
- * builds php-saml settings on its own all bypass it.
+ * builds php-saml settings on its own all bypass it. The same holds for
+ * the enforcement.
  *
  * @param mixed $config Final config.
- * @return mixed The config, unchanged.
+ * @return mixed The config; encryption and message signing put back when a
+ *               later filter turned off what VIP's settings turned on.
  */
 function observe_final( $config ) {
 	$frame = build_frames( 'close' );
@@ -641,6 +665,7 @@ function observe_final( $config ) {
 
 	if ( null === $frame ) {
 		set_signing_override( null );
+		set_refused_security( [] );
 		return $config;
 	}
 
@@ -660,9 +685,10 @@ function observe_final( $config ) {
 		return $config;
 	}
 
-	$late  = 'wpsimplesaml_config_late';
-	$layer = $frame['layer'];
-	$final = ! empty( $config['security']['wantAssertionsSigned'] );
+	$late   = 'wpsimplesaml_config_late';
+	$config = enforce_required_security( $config, $frame['required'] ?? [], $late );
+	$layer  = $frame['layer'];
+	$final  = ! empty( $config['security']['wantAssertionsSigned'] );
 
 	if ( $final !== $frame['signed'] ) {
 		$layer = $final === $frame['decided'] ? null : $late;
@@ -777,6 +803,138 @@ function build_frames( string $op, ?array $frame = null ): ?array {
 }
 
 /**
+ * Put back an encryption or message-signing requirement VIP's settings
+ * turned on and a later layer turned off or removed (E3).
+ *
+ * `wantAssertionsEncrypted` (VIP_SAML_WANT_ASSERTIONS_ENCRYPTED with the SP
+ * keypair) and `wantMessagesSigned` (VIP_SAML_WANT_MESSAGES_SIGNED) are
+ * one-way: a layer may turn either on, never off. A downgrade is written as
+ * `config_value_refused` (the setting name and the layer, never a value),
+ * once per request, and refused_security() names the layer for preflight.
+ * `wantAssertionsSigned` is deliberately not handled here: a layer may still
+ * turn it off, and finalize() and observe_final() audit that as
+ * `assertion_signing_disabled`.
+ *
+ * @param array  $config   php-saml settings.
+ * @param array  $required php-saml security keys VIP's settings turned on.
+ * @param string $layer    `wpsimplesaml_config`, `vip_simple_saml_settings`,
+ *                         or `wpsimplesaml_config_late`.
+ * @return array The settings, with the required keys true.
+ */
+function enforce_required_security( array $config, array $required, string $layer ): array {
+	foreach ( $required as $key ) {
+		if ( ! empty( $config['security'][ $key ] ) ) {
+			continue;
+		}
+
+		if ( ! isset( $config['security'] ) || ! is_array( $config['security'] ) ) {
+			$config['security'] = [];
+		}
+
+		$config['security'][ $key ] = true;
+
+		$name = REQUIRED_SECURITY_SETTINGS[ $key ] ?? $key;
+
+		$refused = refused_security();
+
+		if ( ! isset( $refused[ $name ] ) ) {
+			$refused[ $name ] = $layer;
+			set_refused_security( $refused );
+		}
+
+		log_once( 'config_value_refused', $name, [ 'layer' => $layer ] );
+	}
+
+	return $config;
+}
+
+/**
+ * The setting behind each php-saml security key enforce_required_security()
+ * holds on, for the audit line and preflight.
+ */
+const REQUIRED_SECURITY_SETTINGS = [
+	'wantAssertionsEncrypted' => 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+	'wantMessagesSigned'      => 'VIP_SAML_WANT_MESSAGES_SIGNED',
+];
+
+/**
+ * The php-saml security keys VIP's settings turned on in the latest config
+ * build (see harden()).
+ *
+ * @return string[]
+ */
+function required_security(): array {
+	return required_security_holder();
+}
+
+/**
+ * Set the value required_security() returns. harden() sets it; finalize()
+ * clears it on every build.
+ *
+ * @param string[] $keys php-saml security keys.
+ */
+function set_required_security( array $keys ): void {
+	required_security_holder( true, $keys );
+}
+
+/**
+ * Request-scoped storage behind required_security().
+ *
+ * @param bool     $write Whether to store $keys.
+ * @param string[] $keys  Value to store when $write is true.
+ * @return string[] The stored value.
+ */
+function required_security_holder( bool $write = false, array $keys = [] ): array {
+	static $value = [];
+
+	if ( $write ) {
+		$value = $keys;
+	}
+
+	return $value;
+}
+
+/**
+ * Which code layer, in the latest config build, tried to turn off a
+ * requirement VIP's settings turned on and was refused, by setting name:
+ * [ 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'vip_simple_saml_settings' ].
+ * The first layer to try is named. Empty when none did. Read by
+ * `wp vip-sso preflight`.
+ *
+ * @return array<string, string>
+ */
+function refused_security(): array {
+	return refused_security_holder();
+}
+
+/**
+ * Set the value refused_security() returns. finalize() clears it on every
+ * build; tests use it to seed or clear the value.
+ *
+ * @param array<string, string> $refused Layer by setting name.
+ */
+function set_refused_security( array $refused ): void {
+	refused_security_holder( true, $refused );
+}
+
+/**
+ * Request-scoped storage behind refused_security().
+ *
+ * @param bool                  $write   Whether to store $refused.
+ * @param array<string, string> $refused Value to store when $write is true.
+ * @return array<string, string> The stored value.
+ */
+function refused_security_holder( bool $write = false, array $refused = [] ): array {
+	static $value = [];
+
+	if ( $write ) {
+		$value = $refused;
+	}
+
+	return $value;
+}
+
+/**
  * Which code layer, in the latest config build, left wantAssertionsSigned
  * different from what VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default)
  * decided: `wpsimplesaml_config` (a `security` key in the incoming config,
@@ -873,8 +1031,11 @@ function late_config_holder( bool $write = false, bool $supplied = false ): bool
  * assertions (needs it to decrypt) stay behind the keypair.
  *
  * An explicit `security` key already in the incoming config wins over these
- * defaults. `vip_simple_saml_settings` runs after this function (see
- * finalize()), so it always has the last word.
+ * defaults, with one limit: it may turn `wantAssertionsEncrypted` and
+ * `wantMessagesSigned` on, never off when VIP_SAML_WANT_ASSERTIONS_ENCRYPTED
+ * (with the SP keypair) or VIP_SAML_WANT_MESSAGES_SIGNED turned them on
+ * (enforce_required_security()). `vip_simple_saml_settings` runs after this
+ * function (see finalize()) under the same limit.
  *
  * @param array $config php-saml settings array.
  * @return array
@@ -922,7 +1083,18 @@ function harden( array $config ) {
 		);
 	}
 
+	// What VIP's settings turned on. A later layer may add to these, never
+	// take one away (E3); finalize() and observe_final() hold the later layers
+	// to the same list.
+	$required = array_keys( array_filter( [
+		'wantAssertionsEncrypted' => ! empty( $security['wantAssertionsEncrypted'] ),
+		'wantMessagesSigned'      => ! empty( $security['wantMessagesSigned'] ),
+	] ) );
+
+	set_required_security( $required );
+
 	$config['security'] = array_merge( $security, $config['security'] ?? [] );
+	$config             = enforce_required_security( $config, $required, 'wpsimplesaml_config' );
 
 	// An override that turns the requirement off is a security downgrade, so
 	// leave a trace of it. Only when the override is what turned it off: an
