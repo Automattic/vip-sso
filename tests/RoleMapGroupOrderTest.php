@@ -339,6 +339,41 @@ class RoleMapGroupOrderTest extends TestCase {
 		$this->assertSame( [ 'administrator' ], $user->roles_on( $GLOBALS['__wp_current_blog'] ) );
 	}
 
+	public function test_an_unknown_object_with_a_string_value_changes_no_role_on_a_single_site(): void {
+		foreach ( [ [ 'foo' => 'editor' ], [ 'foo' => 'editor', 'bar' => 'author' ] ] as $value ) {
+			$this->reset();
+			putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Odd' => $value ] ) );
+			putenv( 'VIP_SAML_DEFAULT_ROLE=subscriber' );
+
+			$user = new WP_User( 5, 'staff@example.com' );
+			$user->add_role( 'administrator' );
+			$GLOBALS['__wp_users']['staff@example.com'] = $user;
+			add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+			add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
+
+			reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
+
+			$this->assertSame( [ 'administrator' ], $user->roles_on( $GLOBALS['__wp_current_blog'] ), json_encode( $value ) );
+		}
+	}
+
+	public function test_a_plain_role_and_a_network_object_still_set_roles_on_a_single_site(): void {
+		foreach ( [ 'editor', [ 'editor' ], [ 'network' => [ 'editor' ] ] ] as $value ) {
+			$this->reset();
+			putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Good' => $value ] ) );
+
+			$user = new WP_User( 5, 'staff@example.com' );
+			$user->add_role( 'subscriber' );
+			$GLOBALS['__wp_users']['staff@example.com'] = $user;
+			add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+			add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
+
+			reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Good' ] ], 'name-id' );
+
+			$this->assertSame( [ 'editor' ], $user->roles_on( $GLOBALS['__wp_current_blog'] ), json_encode( $value ) );
+		}
+	}
+
 	public function test_a_recognized_group_beats_unknown_and_empty_ones_in_any_order(): void {
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'Odd' => [ 'foo' => [ 'editor' ] ], 'Empty' => [], 'Good' => 'author' ] ) );
 

@@ -431,8 +431,13 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 		// set_role() an array.
 		if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
 			$roles = role_list( $roles['network'] ?? [] );
-		} else {
+		} elseif ( is_numeric( key( $roles ) ) ) {
 			$roles = role_list( $roles );
+		} else {
+			// An associative value with neither key (a typo such as
+			// {"foo":"editor"}) changes no role, the same as on multisite.
+			// Its values are not role slugs (PA-vip-sso-103).
+			return;
 		}
 
 		if ( empty( $roles ) ) {

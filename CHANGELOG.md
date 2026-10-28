@@ -21,6 +21,11 @@ A site with a custom role that holds one of these capabilities must bind those a
 - **Preflight names the real forced-SSO source (PA-vip-sso-112).** `detail.source` of the `force_sso` check said `VIP Dashboard` for any `vip_simple_saml_config_source` filter that supplied `VIP_SAML_FORCE`. It now says `VIP Dashboard` only when the Dashboard snapshot supplied it, `vip_simple_saml_config_source filter` for any other filter, and `constant VIP_SAML_FORCE` for a constant (a `VIP_SSO_CONFIG` key, an environment variable name and `settings screen` are unchanged). No check id, status or other field changes.
 
 - **Small cleanups (PA-vip-sso-115).** `wp vip-sso unbind` without `--yes` and without a terminal now stops with a message instead of exiting silently. The migration guide states the proxied-request exemption correctly. The docs check also blocks a staff name (seeded with one removed from the CVE playbook). The unused `TRANSIENT_FORMAT` constant is gone.
+### Fixed
+
+- **A role map value that VIP SSO does not recognize changes no role on a single site (PA-vip-sso-103).** On a single site (or a multisite in per-site mode), a matched group mapped to an object with neither a `network` nor a `sites` key and a plain string value, for example `{"foo":"editor"}`, used to set that role. It now changes no role, the same as on a multisite in network mode and as an object whose values are lists already did. `wp vip-sso preflight` (`role_map`) now warns for each group mapped to a value it does not recognize: an unknown object, an empty list, an object keyed by bare site IDs, or a non-string entry, on a single site and on a multisite (the warning names the groups, never the values; no new `detail` key). No query or blog switch is added.
+
+- A site that relied on `{"key":"role"}` to set a role must write the plain role (`"key":"role"` in place of the object). Nothing else changes.
 
 ## 0.9.5 - 2026-10-23
 

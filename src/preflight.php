@@ -1838,13 +1838,14 @@ function encryption_posture( $settings, array &$detail ) {
  * @return array
  */
 function check_role_map() {
-	$map        = effective_role_map();
-	$env_map    = ! empty( json_setting( 'VIP_SAML_ROLE_MAP' ) );
-	$dashboard  = dashboard_sync_enabled();
-	$missing    = [];
-	$privileged = [];
-	$fails      = [];
-	$warns      = [];
+	$map          = effective_role_map();
+	$env_map      = ! empty( json_setting( 'VIP_SAML_ROLE_MAP' ) );
+	$dashboard    = dashboard_sync_enabled();
+	$missing      = [];
+	$privileged   = [];
+	$unrecognized = [];
+	$fails        = [];
+	$warns        = [];
 
 	// env_json() logs bad JSON and returns [], so effective_role_map() falls
 	// back quietly. At cutover that is every user on the wrong role.
@@ -1871,6 +1872,10 @@ function check_role_map() {
 		if ( $parsed['superadmin'] || grants_admin( $parsed['roles'] ) ) {
 			$privileged[] = (string) $group;
 		}
+
+		if ( ! is_recognized_role_map_value( $value ) ) {
+			$unrecognized[] = (string) $group;
+		}
 	}
 
 	$default            = fallback_role( get_option( 'default_role' ) );
@@ -1896,6 +1901,10 @@ function check_role_map() {
 
 	if ( $privileged ) {
 		$warns[] = sprintf( 'Groups mapped to an administrator-level role (one with manage_options, or a user, network, plugin, or theme management capability) or to Super Admin: %s.', implode( ', ', $privileged ) );
+	}
+
+	if ( $unrecognized ) {
+		$warns[] = sprintf( 'Groups mapped to a value VIP SSO does not recognize, so signing in with them changes no role (use a role slug, a list of role slugs, or an object with a network or sites key): %s.', implode( ', ', $unrecognized ) );
 	}
 
 	if ( ! empty( $dashboard_roles['privileged'] ) ) {
@@ -1937,6 +1946,60 @@ function check_role_map() {
 		: 'No role map; every user gets the default role.';
 
 	return resolve( 'role_map', $fails, $warns, $pass, $detail );
+}
+
+/**
+ * Whether one role map value is a shape the role mapping applies: a role
+ * slug, a non-empty list of role slugs, or an object with a `network` list
+ * and/or a `sites` map of site ID to such a list. Anything else (an unknown
+ * object, an empty list, a bare site-ID object, a non-string entry) changes
+ * no role at sign-in (PA-vip-sso-103).
+ *
+ * @param mixed $value One role map value.
+ * @return bool
+ */
+function is_recognized_role_map_value( $value ) {
+	$slugs = static function ( $list ) {
+		$list = is_string( $list ) ? [ $list ] : $list;
+
+		if ( ! is_array( $list ) || ! array_is_list( $list ) || empty( $list ) ) {
+			return false;
+		}
+
+		foreach ( $list as $role ) {
+			if ( ! is_string( $role ) || '' === trim( $role ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	};
+
+	if ( ! is_array( $value ) || array_is_list( $value ) ) {
+		return $slugs( $value );
+	}
+
+	if ( ! array_key_exists( 'network', $value ) && ! array_key_exists( 'sites', $value ) ) {
+		return false;
+	}
+
+	if ( array_key_exists( 'network', $value ) && ! $slugs( $value['network'] ) ) {
+		return false;
+	}
+
+	if ( array_key_exists( 'sites', $value ) ) {
+		if ( ! is_array( $value['sites'] ) || empty( $value['sites'] ) ) {
+			return false;
+		}
+
+		foreach ( $value['sites'] as $site_roles ) {
+			if ( ! $slugs( $site_roles ) ) {
+				return false;
+			}
+		}
+	}
+
+	return true;
 }
 
 /**
@@ -2038,9 +2101,11 @@ function mapped_roles( $value ) {
 		foreach ( is_array( $value['sites'] ?? null ) ? $value['sites'] : [] as $site_roles ) {
 			$lists[] = $site_roles;
 		}
-	} else {
+	} elseif ( ! is_array( $value ) || array_is_list( $value ) ) {
 		$lists[] = $value;
 	}
+
+	// Any other associative value changes no role at sign-in, so it names none.
 
 	foreach ( $lists as $list ) {
 		foreach ( is_array( $list ) ? $list : [ $list ] as $role ) {

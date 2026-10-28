@@ -2389,6 +2389,51 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [ 'CMS-Super' ], $check['detail']['privileged_groups'] );
 	}
 
+	/**
+	 * @dataProvider unrecognized_role_map_values
+	 */
+	public function test_a_role_map_value_that_is_not_recognized_warns_with_the_group_name( string $json, bool $multisite ): void {
+		$GLOBALS['__wp_is_multisite'] = $multisite;
+		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","Odd-Group":' . $json . '}' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'does not recognize', $check['message'] );
+		$this->assertStringContainsString( 'Odd-Group.', $check['message'] );
+		$this->assertStringNotContainsString( 'CMS-Editors', $check['message'] );
+		$this->assertStringNotContainsString( 'secretvalue', json_encode( $check ) );
+	}
+
+	/** @return array<string,array{0:string,1:bool}> */
+	public static function unrecognized_role_map_values(): array {
+		$cases = [
+			'unknown object'      => '{"foo":"secretvalue"}',
+			'empty list'          => '[]',
+			'bare site-ID object' => '{"2":["editor"]}',
+			'non-string entry'    => '["editor",5]',
+			'nested entry'        => '[["editor"]]',
+			'empty network list'  => '{"network":[]}',
+			'sites not a map'     => '{"sites":"editor"}',
+		];
+		$out   = [];
+
+		foreach ( $cases as $name => $json ) {
+			$out[ $name . ', single site' ] = [ $json, false ];
+			$out[ $name . ', multisite' ]   = [ $json, true ];
+		}
+
+		return $out;
+	}
+
+	public function test_recognized_role_map_values_do_not_warn_as_unrecognized(): void {
+		putenv( 'VIP_SAML_ROLE_MAP={"A":"editor","B":["editor","author"],"C":{"network":["author"]},"D":{"sites":{"2":["editor"]}},"E":{"network":"author","sites":{"3":"editor"}}}' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'] );
+	}
+
 	public function test_a_privileged_or_missing_default_role_is_reported(): void {
 		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor"}' );
 		putenv( 'VIP_SAML_DEFAULT_ROLE=administrator' );
