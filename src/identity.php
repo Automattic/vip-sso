@@ -1148,7 +1148,7 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 	$written = store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, name_id_key( $scope, $hash ) );
 
 	if ( ! $written ) {
-		release_lost_claim( $user_id, $hash );
+		release_lost_claim( $user_id, $hash, $scope );
 	}
 
 	return $written;
@@ -1319,24 +1319,31 @@ function stale_claim( $owner_id, $hash ) {
 }
 
 /**
- * After a write that took a claim and did not bind: give the claim back,
- * unless the account now holds the NameID (a write that failed on a later row
- * still binds the hash, and the binding keeps its claim). The claim of any
- * binding the account holds stays.
+ * After a write that took a claim and did not bind: give back that claim, and
+ * only that one, unless the account now holds the NameID (a write that failed
+ * on a later row still binds the hash, and the binding keeps its claim).
+ *
+ * The release is exact: the key this request took (scope and hash), bound to
+ * the account that took it. It never reads the account's other bindings and
+ * never releases account-wide. A concurrent first sign-in by the same account
+ * with another NameID may have won and not written its binding rows (or its
+ * IdP) where this request can see them yet; deriving a key to keep from those
+ * rows deleted the winner's claim (verify V1-03, red team F-03).
  *
  * @param int    $user_id Account.
  * @param string $hash    The NameID hash the failed write claimed.
+ * @param string $scope   claim_scope() the claim was taken under.
  */
-function release_lost_claim( $user_id, $hash ) {
-	$rows = binding_rows( $user_id );
+function release_lost_claim( $user_id, $hash, $scope = '' ) {
+	$user_id = (int) $user_id;
+	$rows    = binding_rows( $user_id );
 
 	if ( 1 === count( $rows ) && $hash === $rows[0] ) {
 		return;
 	}
 
-	$keep = 1 === count( $rows ) ? name_id_key( claim_scope( bound_idp( $user_id ) ), $rows[0] ) : '';
-
-	release_user( (int) $user_id, $keep );
+	// A cutoff in the future: the row this request just took is "older" than it, and no other row is touched.
+	release_stale_name_id( (string) $scope, (string) $hash, $user_id, time() + 1 );
 }
 
 /**

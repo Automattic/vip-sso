@@ -30,7 +30,10 @@ use function WPVIP\SSO\Identity\clear_binding;
 use function WPVIP\SSO\Identity\enforce_binding;
 use function WPVIP\SSO\Identity\is_privileged;
 use function WPVIP\SSO\Identity\last_write_failure;
+use function WPVIP\SSO\Identity\idp_scoped;
+use function WPVIP\SSO\Identity\record_idp;
 use function WPVIP\SSO\Identity\release_deleted_user_claims;
+use function WPVIP\SSO\Identity\release_lost_claim;
 use function WPVIP\SSO\Identity\stale_claim;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Identity\parse_binding_mode;
@@ -2190,6 +2193,60 @@ class IdentityBindingTest extends TestCase {
 		$this->assertNull( $this->claim_owner( $two ), 'the lost write holds no claim' );
 		$this->assertSame( 5, $this->claim_owner( $one ), 'the binding keeps its claim' );
 		$this->assertSame( $one, $this->bound_to( 5 ) );
+	}
+
+	/**
+	 * PA-vip-sso-132 (verify 0.11.0 V1-03). The loser's request cannot see the winner's user meta (its cache was primed
+	 * before the winner wrote), so it reads no binding rows. The old release deleted every claim the account held,
+	 * the winner's included. Red on b9b6ab1: the winner's claim is gone.
+	 */
+	public function test_a_lost_claim_by_the_same_account_releases_only_its_own_key_when_no_meta_is_visible(): void {
+		$winner = name_id_hash( 'opaque-winner', self::EMAIL_FORMAT );
+		$loser  = name_id_hash( 'opaque-loser', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $winner, 77 ) );
+		$this->assertSame( CLAIMED, claim_name_id( '', $loser, 77 ) );
+
+		release_lost_claim( 77, $loser );
+
+		$this->assertNull( $this->claim_owner( $loser ), 'the loser gave its claim back' );
+		$this->assertSame( 77, $this->claim_owner( $winner ), 'the winner keeps its claim' );
+	}
+
+	/**
+	 * Red-team 0.11.0 F-03 (poc-03), per-site mode. Request 1 holds K(X,H1) and has inserted its binding row, but has
+	 * not recorded the IdP yet, so bound_idp() is still empty. Request 2 (H2) loses the unique insert. The old release
+	 * derived the claim to keep from that empty IdP and deleted request 1's claim. Red on b9b6ab1.
+	 */
+	public function test_per_site_a_losing_first_login_of_the_same_account_keeps_the_winner_s_claim(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->user( 7, 'pat@corp.example', [ 'subscriber' ] );
+		$idp = 'https://idp.corp.example/x';
+		$h1  = name_id_hash( 'opaque-h1', self::EMAIL_FORMAT );
+		$h2  = name_id_hash( 'opaque-h2', self::EMAIL_FORMAT );
+		$this->assertTrue( idp_scoped() );
+
+		// Request 1, frozen between add_user_meta() and record_idp().
+		$this->assertSame( CLAIMED, claim_name_id( $idp, $h1, 7 ) );
+		add_user_meta( 7, self::KEY, $h1, true );
+
+		$this->assertFalse( write_binding( 7, $h2, 'first_login', false, $idp ), 'request 2 loses the unique insert' );
+
+		$this->assertNull( $this->claim_owner( $h2, $idp ), 'the loser gave its claim back' );
+		$this->assertSame( 7, $this->claim_owner( $h1, $idp ), 'the winner keeps its claim' );
+		$this->assertSame( $h1, $this->bound_to( 7 ) );
+
+		// Request 1 finishes: the account is bound to H1 and exactly one claim stands behind it.
+		record_idp( 7, $idp );
+		$this->assertSame( 1, count( $GLOBALS['wpdb']->name_id ), 'S10 shape A: exactly one claim row for the account' );
+	}
+
+	public function test_a_lost_claim_release_never_touches_another_account_s_claim_on_the_same_identity(): void {
+		$hash = name_id_hash( 'opaque-shared', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ) );
+
+		release_lost_claim( 5, $hash );
+
+		$this->assertSame( 4, $this->claim_owner( $hash ), 'a release for account 5 cannot free the claim account 4 holds' );
 	}
 
 	public function test_two_rows_from_a_simultaneous_insert_leave_no_claim_once_the_binding_is_cleared(): void {
