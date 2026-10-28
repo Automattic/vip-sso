@@ -930,7 +930,7 @@ function check_config_sources( $config = [], ?callable $supplied = null ) {
 
 	if ( $refused ) {
 		$warns[] = sprintf(
-			'A vip_simple_saml_config_source filter tried to turn off %s; the value is ignored, so the setting stays as the settings screen or the default leaves it (signed assertions stay required, forced SSO set on the settings screen stays forced). Only a constant, VIP_SSO_CONFIG, or an environment variable can turn it off. Remove the filter, or set the value there if turning it off is intended.',
+			'A vip_simple_saml_config_source filter tried to lower the protection of %s (turn it off; for VIP_SAML_ALLOW_VIP_SUPPORT, turn it on); the value is ignored, so the setting stays as the settings screen or the default leaves it (signed assertions stay required, forced SSO set on the settings screen stays forced). Only a constant, VIP_SSO_CONFIG, or an environment variable can change it that way. Remove the filter, or set the value there if that is intended.',
 			implode( ', ', $refused )
 		);
 	}
