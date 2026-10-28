@@ -348,12 +348,16 @@ namespace {
 
 			$this->assertSame(
 				[
-					[ 'event' => 'vip_support_login_refused', 'user_id' => 25, 'user_login' => 'editor25' ],
-					[ 'event' => 'vip_support_login_refused', 'user_id' => 25, 'user_login' => 'editor25' ],
-					[ 'event' => 'vip_support_login_refused', 'user_id' => 0, 'user_login' => '' ],
+					[ 'event' => 'vip_support_login_refused', 'user_id' => 25 ],
+					[ 'event' => 'vip_support_login_refused', 'user_id' => 25 ],
+					[ 'event' => 'vip_support_login_refused', 'user_id' => 0 ],
 				],
 				$lines
 			);
+			foreach ( $lines as $line ) {
+				$this->assertArrayNotHasKey( 'user_login', $line, 'the refused line never carries a login' );
+			}
+			$this->assertStringNotContainsString( 'editor25', (string) wp_json_encode( $lines ) );
 			$this->assertStringNotContainsString( 'typed-', (string) wp_json_encode( $lines ) );
 		}
 

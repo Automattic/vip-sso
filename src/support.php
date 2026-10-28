@@ -157,16 +157,15 @@ function only_vip_support( $user, $username = '', $password = '' ) {
 
 /**
  * Log and answer a refused password sign-in. The audit line carries the
- * account when one is known (as the database holds it, never what was
- * typed) and zeros otherwise; the error is the same object shape either way.
+ * account ID when one is known (as the database holds it, never what was
+ * typed, and never the login) and zero otherwise; the error is the same object shape either way.
  *
  * @param \WP_User|null $account Account the attempt resolved to, if any.
  * @return \WP_Error
  */
 function refuse_password_login( $account ) {
 	log_event( 'vip_support_login_refused', [
-		'user_id'    => $account ? (int) $account->ID : 0,
-		'user_login' => $account ? $account->user_login : '',
+		'user_id' => $account ? (int) $account->ID : 0,
 	] );
 
 	return new \WP_Error(
