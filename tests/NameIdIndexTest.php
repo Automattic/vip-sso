@@ -35,6 +35,7 @@ class NameIdIndexTest extends TestCase {
 		$GLOBALS['__wp_user_meta']        = [];
 		$GLOBALS['__wp_site_options']     = [];
 		$GLOBALS['__wp_cron']             = [];
+		$GLOBALS['__wp_filters']          = [];
 		$GLOBALS['__wp_meta_value_scans'] = 0;
 		$GLOBALS['__wp_current_blog']     = 1;
 		$GLOBALS['__wp_current_user_id']  = 0;
@@ -155,6 +156,8 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_the_migration_is_started_on_the_main_site_only(): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml', static fn() => '<EntityDescriptor/>' );
+
 		$GLOBALS['__wp_current_blog'] = 2;
 		schedule_name_id_index();
 		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
@@ -167,6 +170,22 @@ class NameIdIndexTest extends TestCase {
 		$this->complete();
 		schedule_name_id_index();
 		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'], 'nothing to do once complete' );
+	}
+
+	// PA-vip-sso-113 (ASR-04).
+
+	public function test_the_migration_is_not_started_while_no_identity_provider_is_configured(): void {
+		schedule_name_id_index();
+
+		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
+	}
+
+	public function test_an_unfinished_migration_continues_without_a_configuration(): void {
+		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 40 ];
+
+		schedule_name_id_index();
+
+		$this->assertArrayHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'], 'a stored cursor means rows are left to index' );
 	}
 
 	// --- strict (the default): index_name_id() never moves a binding -------------
