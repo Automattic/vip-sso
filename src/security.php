@@ -1589,7 +1589,9 @@ function is_replayed_logout_response( $in_response_to ) {
  * migration are kept scheduled: one read of the autoloaded cron option, no
  * query. They are no-ops anywhere else (schedule_replay_purge() and
  * schedule_name_id_index() act on the main site only), so a claim on a
- * sub-site schedules nothing and switches no site.
+ * sub-site schedules nothing and switches no site. The purge does not rely
+ * on this: the installer and the main site's init book it too (see
+ * schedule_replay_purge()).
  *
  * @param int    $kind       A Store\KIND_* constant.
  * @param string $id         The value that must be used once (never logged).
@@ -1791,15 +1793,26 @@ function purge_expired_replay_records() {
 /**
  * Keep purge_expired_replay_records() scheduled, on the main site only (the
  * option records live there, and the claims are purged by the same job).
- * Called when a claim is won or an option record is written (claim_replay(),
- * put_record_row()), and by the table installer, never from `init`: nothing
- * to purge exists until one of those has run. Asking "is an identity
- * provider configured here" instead missed a per-site network whose main
- * site has none while a sub-site does (PA-vip-sso-119, red-team V96-01), and
- * cost a settings read on every request of a site without a persistent
- * object cache (verify V1-05). An event that is already scheduled is left
- * alone, so a request that writes pays one read of the autoloaded cron
- * option.
+ * The booking does not depend on which site wins claims (PA-vip-sso-133,
+ * verify 0.11.0 V1-04, red-team F-01; third attempt after PA-vip-sso-119).
+ * It is made from three places, all on the main site:
+ *
+ * - the table installer, once the tables exist (install_store(), switched to
+ *   the main site), which covers activation, WP-CLI and the cron self-heal;
+ * - the main site's `init` scheduler while the schema marker is current
+ *   (schedule_store_install_when_missing()), which re-books it if the event
+ *   is lost and covers installs that never ran the installer here;
+ * - a won claim or a written option record (claim_replay(),
+ *   put_record_row()).
+ *
+ * A request on a sub-site or on a site with no identity provider books
+ * nothing and reads nothing for it: the sub-site returns at is_main_site(),
+ * and the main site pays one read of the autoloaded cron option, no query.
+ * Asking "is an identity provider configured here" instead missed a per-site
+ * network whose main site has none while a sub-site does (PA-vip-sso-119,
+ * red-team V96-01), and cost a settings read on every request of a site
+ * without a persistent object cache (verify V1-05). An event that is already
+ * scheduled is left alone.
  */
 function schedule_replay_purge() {
 	if ( ! is_main_site() || wp_next_scheduled( REPLAY_PURGE_HOOK ) ) {
