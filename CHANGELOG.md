@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The per-site session gate also judges a cookie session when the current user is set, and a user resolved before VIP SSO hooked (PA-vip-sso-105, item 7A, red-team 0.9.2 PR-05).** The 0.9.1 gate ran only on `determine_current_user` (priority 99) and `auth_redirect`, so a request whose current user was resolved earlier (an earlier mu-plugin calling `wp_get_current_user()`) was not judged on REST, `admin-ajax.php`, `admin-post.php` or front end requests. A `set_current_user` callback (priority 99) now runs the same in-memory check for sessions recorded from the auth cookie, logging the request out on that site (`wp_set_current_user( 0 )`, with a guard against recursion) with the same `session_refused` audit line, and an `init` callback (priority 0) judges a user that was resolved before the gate was hooked, after re-validating the sign-in cookie core already accepted so its token is recorded. A decision made at `determine_current_user` is not repeated. Token-auth users (no recorded cookie) are not judged; non-forced sites, network mode and single sites are unchanged; no new queries. Code that acts as the early user before `init` still does so. Tests: `tests/SetCurrentUserGateTest.php`. This updates the 0.9.2 known issue (PA-vip-sso-089, PR-05) for per-site mode, in `CHANGELOG.md`, `multisite.md` and `force-sso.md`.
+
 ## 0.9.5 - 2026-10-23
 
 A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.

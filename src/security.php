@@ -2024,7 +2024,100 @@ function note_refused_session( $user_id, $token ) {
  * @return int|false
  */
 function refuse_non_saml_session_on_forced_site( $user_id ) {
-	return should_refuse_session_on_forced_site( (int) $user_id ) ? 0 : $user_id;
+	// Remember that this request's user was resolved with the gate in place;
+	// judge_user_resolved_before_hooks() only acts when it was not.
+	$GLOBALS['vip_sso_determine_ran'] = true;
+
+	if ( should_refuse_session_on_forced_site( (int) $user_id ) ) {
+		return 0;
+	}
+
+	// Judged and kept: set_current_user, which fires right after this filter,
+	// need not decide the same request twice.
+	if ( $user_id ) {
+		$GLOBALS['vip_sso_session_kept'][ (int) $user_id ] = true;
+	}
+
+	return $user_id;
+}
+
+/**
+ * Action callback for `set_current_user` (PA-vip-sso-105, item 7A): judge a
+ * cookie session again whenever the current user is set, so a user set by
+ * code that never ran `determine_current_user` at priority 99 (a later
+ * wp_set_current_user() for a session cookie) is refused exactly as there.
+ *
+ * Only sessions VIP SSO recorded from the auth cookie are judged, so a user
+ * set by token auth (application passwords, Jetpack tokens, WP-CLI) is not.
+ * The check is the in-memory should_refuse_session_on_forced_site(); the
+ * recorded-token test stops the common request before it. Refusing calls
+ * wp_set_current_user( 0 ), which fires this action again: the guard stops
+ * that recursion.
+ *
+ * @action set_current_user
+ */
+function refuse_non_saml_session_when_user_set() {
+	if ( ! empty( $GLOBALS['vip_sso_judging_current_user'] ) ) {
+		return;
+	}
+
+	$user_id = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
+
+	if ( ! $user_id || empty( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ) || isset( $GLOBALS['vip_sso_session_kept'][ $user_id ] ) ) {
+		return;
+	}
+
+	$GLOBALS['vip_sso_judging_current_user'] = true;
+
+	try {
+		if ( should_refuse_session_on_forced_site( $user_id ) ) {
+			wp_set_current_user( 0 );
+		}
+	} finally {
+		unset( $GLOBALS['vip_sso_judging_current_user'] );
+	}
+}
+
+/**
+ * Action callback for `init` at priority 0 (PA-vip-sso-105, item 7A): the
+ * catch-up for a request whose current user was resolved before VIP SSO
+ * hooked `determine_current_user` (an earlier mu-plugin called
+ * wp_get_current_user()). Neither the gate nor the cookie recorder saw that
+ * resolution, and WordPress does not resolve the user again, so nothing would
+ * ever judge it. Re-validate the sign-in cookie core already accepted (the
+ * user and its session tokens are loaded already, so no new query), which
+ * records its token, then judge it as set_current_user does.
+ *
+ * Does nothing when the gate ran for this request, when no user is set yet
+ * (reading $current_user directly: wp_get_current_user() would resolve the
+ * user now, before other plugins hooked their auth filters), or when there is
+ * no sign-in cookie to judge (token auth).
+ *
+ * @action init
+ */
+function judge_user_resolved_before_hooks() {
+	if ( ! empty( $GLOBALS['vip_sso_determine_ran'] ) || ! is_multisite() ) {
+		return;
+	}
+
+	$current = $GLOBALS['current_user'] ?? null;
+	$user_id = is_object( $current ) ? (int) ( $current->ID ?? 0 ) : 0;
+
+	if ( ! $user_id ) {
+		return;
+	}
+
+	if (
+		empty( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] )
+		&& defined( 'LOGGED_IN_COOKIE' )
+		&& ! empty( $_COOKIE[ LOGGED_IN_COOKIE ] ) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		&& function_exists( 'wp_validate_auth_cookie' )
+	) {
+		// Fires auth_cookie_valid, which record_authenticating_cookie() reads.
+		wp_validate_auth_cookie( wp_unslash( $_COOKIE[ LOGGED_IN_COOKIE ] ), 'logged_in' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+	}
+
+	refuse_non_saml_session_when_user_set();
 }
 
 /**
