@@ -58,7 +58,7 @@ mkdir -p "$BUILD_DIR"
 git ls-files -z | rsync -a --files-from=- --from0 "$ROOT/" "$BUILD_DIR/"
 
 echo "--- stripping dev/CI-only paths from the build copy ---"
-# tests/, .github/, phpunit.xml.dist, .gitignore: no use to an installed
+# tests/, .github/, phpunit.xml.dist, .phpcs.xml.dist, .gitignore: no use to an installed
 # plugin, and tests/e2e/ alone (a live Keycloak + six WordPress containers)
 # would otherwise ship megabytes of fixtures nobody installing the plugin
 # needs. demo/: this session's recording, not plugin code. bin/: the build
@@ -72,6 +72,7 @@ rm -rf \
 	"$BUILD_DIR/demo" \
 	"$BUILD_DIR/bin" \
 	"$BUILD_DIR/phpunit.xml.dist" \
+	"$BUILD_DIR/.phpcs.xml.dist" \
 	"$BUILD_DIR/.gitattributes" \
 	"$BUILD_DIR/.gitignore"
 

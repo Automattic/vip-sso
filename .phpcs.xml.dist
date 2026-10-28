@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<ruleset name="VIP SSO" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/squizlabs/PHP_CodeSniffer/master/phpcs.xsd">
+	<description>PHPCS ruleset for the VIP SSO plugin: WordPress VIP Go plus WordPress Extra.</description>
+
+	<!-- What to scan. Upstream (vendor/), tests, bin and docs tooling are not plugin runtime code. -->
+	<file>vip-sso.php</file>
+	<file>src</file>
+	<file>platform</file>
+
+	<arg name="extensions" value="php"/>
+	<arg name="basepath" value="./"/>
+	<arg name="parallel" value="8"/>
+	<arg name="colors"/>
+	<arg value="ps"/>
+
+	<!-- The plugin floor (composer.json: php >=8.2). -->
+	<config name="testVersion" value="8.2-"/>
+	<config name="minimum_wp_version" value="6.5"/>
+
+	<rule ref="WordPress-VIP-Go"/>
+	<rule ref="WordPress-Extra"/>
+
+	<!-- Text domain used in every translatable string. -->
+	<rule ref="WordPress.WP.I18n">
+		<properties>
+			<property name="text_domain" type="array">
+				<element value="vip-sso"/>
+			</property>
+		</properties>
+	</rule>
+
+	<!-- Global-namespace names the plugin may declare must start with these. -->
+	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
+		<properties>
+			<property name="prefixes" type="array">
+				<element value="WPVIP\SSO"/>
+				<element value="vip_sso"/>
+				<element value="VIP_SSO"/>
+				<element value="vip_simple_saml"/>
+				<element value="VIP_SAML"/>
+			</property>
+		</properties>
+	</rule>
+</ruleset>
