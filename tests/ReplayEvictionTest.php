@@ -39,6 +39,12 @@ class ReplayEvictionTest extends TestCase {
 		$GLOBALS['__wp_current_blog']    = 1;
 		$GLOBALS['__wp_blog_stack']      = [];
 		$GLOBALS['__wp_cron']            = [];
+		$GLOBALS['__wp_filters']         = [];
+		$GLOBALS['__wp_option_reads']    = 0;
+	}
+
+	private function configure_idp(): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml', static fn() => '<EntityDescriptor/>' );
 	}
 
 	protected function tearDown(): void {
@@ -128,6 +134,8 @@ class ReplayEvictionTest extends TestCase {
 	}
 
 	public function test_the_purge_is_scheduled_on_the_main_site_only(): void {
+		$this->configure_idp();
+
 		$GLOBALS['__wp_current_blog'] = 4;
 		schedule_replay_purge();
 		$this->assertArrayNotHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
@@ -135,6 +143,29 @@ class ReplayEvictionTest extends TestCase {
 		$GLOBALS['__wp_current_blog'] = 1;
 		schedule_replay_purge();
 		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
+	}
+
+	// PA-vip-sso-113 (ASR-04).
+
+	public function test_nothing_is_scheduled_while_no_identity_provider_is_configured(): void {
+		schedule_replay_purge();
+		$this->assertArrayNotHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
+	}
+
+	public function test_a_metadata_file_path_counts_as_configured(): void {
+		add_filter( 'wpsimplesaml_idp_metadata_xml_path', static fn() => '/srv/idp.xml' );
+		schedule_replay_purge();
+		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
+	}
+
+	public function test_an_event_that_is_already_scheduled_is_left_alone_when_unconfigured(): void {
+		$GLOBALS['__wp_cron'][ REPLAY_PURGE_HOOK ] = 123;
+		$GLOBALS['__wp_option_reads']              = 0;
+
+		schedule_replay_purge();
+
+		$this->assertSame( 123, $GLOBALS['__wp_cron'][ REPLAY_PURGE_HOOK ], 'not cleared, not rescheduled' );
+		$this->assertSame( 0, $GLOBALS['__wp_option_reads'], 'and no configuration read: a scheduled site pays nothing' );
 	}
 
 	public function test_an_empty_assertion_id_still_fails_closed(): void {

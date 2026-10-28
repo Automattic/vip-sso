@@ -1790,13 +1790,30 @@ function purge_expired_replay_records() {
 }
 
 /**
+ * Whether any identity provider metadata reaches upstream's parser, so the
+ * background jobs below have something to clean up after (PA-vip-sso-113).
+ * Reads no stored data beyond what the metadata filters read themselves
+ * (the same answer the preflight asks), and is only asked when a job is not
+ * scheduled yet, so a configured site pays nothing after its first request.
+ *
+ * @return bool
+ */
+function sso_configured_for_jobs() {
+	return \WPVIP\SSO\Preflight\idp_metadata_supplied();
+}
+
+/**
  * Keep purge_expired_replay_records() scheduled, on the main site only (the
- * records live there).
+ * records live there), and only once an identity provider is configured:
+ * no sign-in can have left a record before that. An event that is already
+ * scheduled is left alone, even if the configuration is later removed: it
+ * cleans up the records an earlier configuration left, and clearing it
+ * would put a cron write on a path that has no reason to write.
  *
  * @action init
  */
 function schedule_replay_purge() {
-	if ( ! is_main_site() || wp_next_scheduled( REPLAY_PURGE_HOOK ) ) {
+	if ( ! is_main_site() || wp_next_scheduled( REPLAY_PURGE_HOOK ) || ! sso_configured_for_jobs() ) {
 		return;
 	}
 
@@ -4323,12 +4340,21 @@ function run_name_id_index_step() {
 
 /**
  * Start the migration if it has not finished. Main site only: user meta is
- * network-wide.
+ * network-wide. Not started on a site with no identity provider and no
+ * stored migration state (PA-vip-sso-113).
  *
  * @action init
  */
 function schedule_name_id_index() {
 	if ( ! is_main_site() || name_id_index_complete() || wp_next_scheduled( NAME_ID_INDEX_HOOK ) ) {
+		return;
+	}
+
+	// Nothing to index until an identity provider is configured, unless a
+	// pass already started (a stored state means rows exist to finish).
+	$state = get_site_option( NAME_ID_INDEX_OPTION, [] );
+
+	if ( ( ! is_array( $state ) || ! $state ) && ! sso_configured_for_jobs() ) {
 		return;
 	}
 

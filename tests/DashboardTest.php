@@ -8,6 +8,7 @@ use function WPVIP\SSO\value_source;
 use function WPVIP\SSO\Dashboard\config_source;
 use function WPVIP\SSO\Dashboard\mapped_roles;
 use function WPVIP\SSO\Dashboard\refresh;
+use function WPVIP\SSO\Dashboard\schedule;
 use function WPVIP\SSO\Dashboard\snapshot;
 use function WPVIP\SSO\Dashboard\status;
 use function WPVIP\SSO\Dashboard\store_snapshot;
@@ -16,6 +17,7 @@ use function WPVIP\SSO\Dashboard\supplies_idp;
 use function WPVIP\SSO\Dashboard\roles_index;
 use function WPVIP\SSO\Users\map_roles;
 
+use const WPVIP\SSO\Dashboard\CRON_HOOK;
 use const WPVIP\SSO\Dashboard\ROLES_OPTION;
 use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
 
@@ -861,5 +863,20 @@ class DashboardTest extends TestCase {
 				$this->assertStringContainsString( $command . ' ' . $option, $section );
 			}
 		}
+	}
+
+	// PA-vip-sso-113 (ASR-04): syncing is its own opt-in and is how an IdP
+	// arrives from the Dashboard, so the gate is is_enabled(), not "an IdP
+	// is already configured" (which would never become true).
+
+	public function test_nothing_is_scheduled_on_a_site_with_no_configuration(): void {
+		schedule();
+		$this->assertArrayNotHasKey( CRON_HOOK, $GLOBALS['__wp_cron'] );
+	}
+
+	public function test_the_refresh_is_scheduled_once_syncing_is_configured(): void {
+		$this->enable();
+		schedule();
+		$this->assertArrayHasKey( CRON_HOOK, $GLOBALS['__wp_cron'] );
 	}
 }
