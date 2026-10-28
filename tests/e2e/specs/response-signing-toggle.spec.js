@@ -134,7 +134,7 @@ test( 'response signing off, hatch on, assertion signing off too: still refused,
 
 		const lines = await auditSince( seen );
 		const refused = lines.filter( ( e ) => e.event === 'sign_in_response_refused' );
-		expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ), 'the signed-assertion requirement still holds' ).toContain( 'upstream_refusal:no_signed_assertion' );
+		expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ), 'the signed-assertion requirement still holds' ).toContain( 'validation_failed:no_signed_assertion' );
 		expect( refused.map( ( e ) => e.reason ), 'the ciphertext gate was the one lifted' ).not.toContain( 'unauthenticated_ciphertext' );
 	} finally {
 		hatchOff();
