@@ -9,7 +9,8 @@
  *   switch_blog        H1  network-role fan-out (switch_to_blog calls)
  *   role_writes        H1  capability writes (set_role / add_role)
  *   saml_config_builds H7  wpsimplesaml_config pipeline runs (metadata parse)
- *   transient_sets     H3  site transients written (replay store)
+ *   transient_sets     H3  site transients written (the 0.10.0 replay store; 0 once claims are table rows)
+ *   replay_claims      H3  INSERT IGNORE statements on the plugin's replay table (0.11.0 replay store)
  *   usermeta_scans     H2  get_users() meta_value lookups
  * k6 tags each request with X-Load-Tag (scenario:checkpoint) so
  * bin/analyze.py can join the probe to latency.
@@ -41,6 +42,7 @@ $GLOBALS['vipsso_probe'] = array(
 	'role_writes'        => 0,
 	'saml_config_builds' => 0,
 	'transient_sets'     => 0,
+	'replay_claims'      => 0,
 	'usermeta_scans'     => 0,
 );
 
@@ -60,6 +62,9 @@ add_filter(
 	'query',
 	static function ( $sql ) {
 		++$GLOBALS['vipsso_probe']['queries'];
+		if ( 0 === strncasecmp( ltrim( $sql ), 'INSERT IGNORE', 13 ) && false !== strpos( $sql, 'vip_sso_replay' ) ) {
+			++$GLOBALS['vipsso_probe']['replay_claims'];
+		}
 		return $sql;
 	}
 );

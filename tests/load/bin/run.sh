@@ -6,11 +6,19 @@
 #   bin/run.sh S2 [checkpoints...]    S1 with SP certs + encrypted assertions
 #   bin/run.sh S3 [checkpoints...]    multisite network roles, sites (default 1 100 1000 5000)
 #   bin/run.sh S4 [checkpoints...]    SOAP back-channel logout, users (default 1000 10000 100000 1000000)
-#   bin/run.sh S5                     replay store: growth, eviction, concurrent duplicates
+#   bin/run.sh S5                     replay table: growth, eviction, concurrent duplicates, forced purge
+#                                     (modes: S5_MODES="cache small-cache no-cache found-rows")
 #   bin/run.sh S6 [checkpoints...]    Dashboard org size (default 50 500 5000)
 #   bin/run.sh S7 [checkpoints...]    signed-in browsing, req/s, plugin on vs off (default 10 50 100)
 #   bin/run.sh S8                     VIP Support access alongside an S1 storm
 #   bin/run.sh S9                     soak (SOAK=45m, SOAK_RATE, BROWSE_RATE)
+#   bin/run.sh S10                    two-principal binding races (V1-10): shape B, one NameID for four
+#                                     accounts, and shape A, one account for four NameIDs, 100 groups each
+#                                     (S10_MODES="single-cache single-nocache multi-cache multi-nocache
+#                                     single-foundrows", S10_SHAPES="B A", S10_GROUPS=100, S10_COPIES=4)
+#   bin/run.sh P1 [admin counts...]   `wp vip-sso preflight` timing on a large site (default 50 25000;
+#                                     P1_USERS=1000000, P1_SITES="single multi", P1_REPLAY=200000,
+#                                     P1_MULTI_SITES=100, P1_RESEED=1 to ignore the recorded seed state)
 #
 # Tunables (env): DURATION (per checkpoint, default 60s), USERS (seeded users
 # for S1/S2/S5/S7/S8, default 10000), HEALTH=0 to skip the health check.
@@ -19,22 +27,33 @@
 #   <tag>.k6.json      k6 summary per checkpoint
 #   probe.jsonl        server-side probe lines for the whole run (tagged)
 #   health.jsonl       health check results per checkpoint
-#   checkpoints.jsonl  per-checkpoint facts (DB rows, memcached, sync times)
+#   checkpoints.jsonl  per-checkpoint facts (DB rows, memcached, sync times, S5/S10 verdicts)
+#   p1.jsonl           P1: one row per preflight run, then a verdict row per cell
+#   p1-explain-<site>-<admins>.txt   P1: EXPLAIN of the user and store table queries
+#   purge-<mode>.txt   S5: seconds the forced purge took
 #   containers.csv fpm.csv memcached.csv mysql.csv   saturation samples (5s)
 #   mysql-slow.log  digests.tsv  php.log  summary.md (bin/analyze.py)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 B="$HERE/bin"
-S="${1:?scenario (S1..S9)}"; shift || true
+S="${1:?scenario (S1..S10, P1)}"; shift || true
 RUN="$HERE/results/$(date +%Y%m%d-%H%M%S)-$S"
 mkdir -p "$RUN"
 DURATION="${DURATION:-60s}"
 USERS="${USERS:-10000}"
-# The replay store's option rows (src/security.php REPLAY_PREFIX): the claim
-# row `_transient_vip_sso_seen_<md5>` and its expiry row `_transient_timeout_...`.
-# LEGACY_REPLAY_PREFIX rows (`_site_transient_vip_saml_seen_`) are only read, never written.
-REPLAY_CLAIMS="option_name LIKE '\\_transient\\_vip\\_sso\\_seen\\_%'"
-REPLAY_ROWS="$REPLAY_CLAIMS OR option_name LIKE '\\_transient\\_timeout\\_vip\\_sso\\_seen\\_%' OR option_name LIKE '\\_site\\_transient%vip\\_saml\\_seen%'"
+# The plugin's replay table and NameID claim table (src/store.php, on base_prefix:
+# wps_ for the single site, wpm_ for the multisite). The harness counts
+# assertion claims by kind and fills the table with filler of its own kind;
+# neither is ever a kind the plugin writes (Store\KIND_*).
+REPLAY_TABLE=wps_vip_sso_replay
+NAME_ID_TABLE=wps_vip_sso_name_id
+KIND_ASSERTION=1
+KIND_FILLER=254
+REPLAY_CLAIMS="kind = $KIND_ASSERTION"
+# S10 accounts (seed/generate.py UNBOUND_FIRST_ID); seeded users are below it.
+FIRST_UNBOUND_ID=5000001
+LAST_USER_ID=4999999
+pfx() { [ "$1" = multi ] && echo wpm_ || echo wps_; }
 secs() { local d="$1"; case "$d" in *m) echo $(( ${d%m} * 60 ));; *s) echo "${d%s}";; *) echo "$d";; esac; }
 my() { "$B/mysql" -N "$@" 2>/dev/null | tr -d '\r'; }
 fact() { python3 -c 'import json,sys; print(json.dumps(dict(a.split("=",1) for a in sys.argv[1:])))' "$@" >> "$RUN/checkpoints.jsonl"; }
@@ -94,9 +113,45 @@ mint_login() { # site count users [extra minter args]
 }
 
 ensure_users() { # site count
-	local p=wps_; [ "$1" = multi ] && p=wpm_
-	local have; have=$(my -e "SELECT COUNT(*) FROM ${p}users WHERE ID >= 1001")
+	local p; p=$(pfx "$1")
+	local have; have=$(my -e "SELECT COUNT(*) FROM ${p}users WHERE ID BETWEEN 1001 AND $LAST_USER_ID")
 	[ "$have" = "$2" ] || "$B/seed.sh" users "$1" "$2"
+}
+
+# Messages the SP accepted in one k6 step: sign-ins sent minus the ones that failed a check.
+k6_metric() { # tag metric -> count (0 when k6 recorded none)
+	python3 -c 'import json,sys; m=json.load(open(sys.argv[1])).get("metrics",{}).get(sys.argv[2],{}).get("values",{}); print(int(m.get("count",0)))' "$RUN/$1.k6.json" "$2" 2>/dev/null || echo 0
+}
+k6_accepted() { echo $(( $(k6_metric "$1" sso_signin_ms) - $(k6_metric "$1" sso_refused) )); }
+
+# InnoDB lock evidence for a window: row lock waits (a global counter, so a
+# difference), the time of the longest wait, and MySQL deadlocks (the stack
+# runs with innodb_print_all_deadlocks, which writes each one to the server log).
+lock_facts() {
+	local waits maxms dead
+	waits=$(my -e "SHOW GLOBAL STATUS LIKE 'Innodb_row_lock_waits'" | awk '{print $2}')
+	maxms=$(my -e "SHOW GLOBAL STATUS LIKE 'Innodb_row_lock_time_max'" | awk '{print $2}')
+	dead=$("$B/dc" logs --no-color mysql 2>&1 | grep -ci 'deadlock' || true)
+	echo "${waits:-0} ${maxms:-0} ${dead:-0}"
+}
+lock_delta() { # before after -> key=value facts
+	set -- $1 $2
+	echo "row_lock_waits=$(( $4 - $1 )) row_lock_time_max_ms=$5 deadlocks=$(( $6 - $3 ))"
+}
+
+# The php container's audit/error log, by line, so a step can read only its own lines.
+php_log_lines() { "$B/dc" exec -T php sh -c 'wc -l < /var/log/probe/php.log' | tr -d ' \r'; }
+php_log_since() { "$B/dc" exec -T php tail -n "+$(( $1 + 1 ))" /var/log/probe/php.log | tr -d '\r'; }
+
+# Run the plugin's purge once, after N seconds, as cron would: the hook
+# callback, timed. Result in $RUN/purge-<label>.txt.
+force_purge_at() { # seconds label
+	sleep "$1"
+	local t0 t1
+	t0=$(python3 -c 'import time; print(time.time())')
+	SITE=single "$B/wp" eval 'do_action( \WPVIP\SSO\Security\REPLAY_PURGE_HOOK );' >/dev/null 2>&1 || true
+	t1=$(python3 -c 'import time; print(time.time())')
+	python3 -c "print(round($t1 - $t0, 2))" > "$RUN/purge-$2.txt"
 }
 
 pool_for() { echo $(( $1 * $(secs "$DURATION") * 11 / 10 + 20 )); } # rate -> messages with headroom
@@ -110,7 +165,7 @@ S1 | S2)
 	for r in "${CPS[@]}"; do
 		mint_login single "$(pool_for "$r")" "$USERS" ${extra[@]+"${extra[@]}"}
 		k6run "$S-$r" single -e SCENARIO=login -e POOL=run-single.txt -e RATE="$r"
-		fact tag="$S-$r" transients="$(my -e "SELECT COUNT(*) FROM wps_options WHERE $REPLAY_CLAIMS")"
+		fact tag="$S-$r" replay_rows="$(my -e "SELECT COUNT(*) FROM $REPLAY_TABLE WHERE $REPLAY_CLAIMS")"
 	done
 	[ "$S" = S2 ] && "$B/set.sh" LOAD_CRYPTO=0 >/dev/null
 	;;
@@ -148,24 +203,37 @@ S4)
 S5)
 	RATE="${RATE:-20}"
 	ensure_users single "$USERS"
-	for mode in cache small-cache no-cache; do
+	for mode in ${S5_MODES:-cache small-cache no-cache found-rows}; do
 		case "$mode" in
-			cache) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
-			small-cache) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB="${EVICT_MB:-8}" >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
-			no-cache) "$B/set.sh" LOAD_OBJECT_CACHE=0 >/dev/null ;;
+			cache) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
+			small-cache) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB="${EVICT_MB:-8}" LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
+			no-cache) "$B/set.sh" LOAD_OBJECT_CACHE=0 LOAD_FOUND_ROWS=0 >/dev/null ;;
+			# A connection that reports a duplicate insert as a found row (PA-vip-sso-040). INSERT IGNORE counts 0 or 1 whatever the flag says.
+			found-rows) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=1 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
 		esac
-		my -e "DELETE FROM wps_options WHERE $REPLAY_ROWS"
+		# Start from an empty table, then give the purge expired rows to remove: filler of its own kind
+		# that expired an hour ago, so the claims of the run stay countable by kind.
+		my -e "DELETE FROM $REPLAY_TABLE"
+		"$B/seed.sh" store single --replay "${PURGE_ROWS:-100000}" --expired-share 1 --kind "$KIND_FILLER" >/dev/null
+		lock0=$(lock_facts)
 		mint_login single "$(pool_for "$RATE")" "$USERS"
+		# The purge runs halfway through the load, so its range delete overlaps live INSERT IGNOREs.
+		force_purge_at $(( $(secs "$DURATION") / 2 )) "$mode" &
+		purge_pid=$!
 		k6run "S5-$mode" single -e SCENARIO=login -e POOL=run-single.txt -e RATE="$RATE"
+		wait "$purge_pid" || true
+		accepted_load=$(k6_accepted "S5-$mode")
+		rows_load=$(my -e "SELECT COUNT(*) FROM $REPLAY_TABLE WHERE $REPLAY_CLAIMS")
 		# Assertion IDs of the replay sample, to count their records directly.
 		python3 -c 'import base64,re,sys; [print(re.search(r"<saml:Assertion[^>]* ID=\"([^\"]+)\"", base64.b64decode(l).decode()).group(1)) for l in open(sys.argv[1]) if l.strip()]' \
 			<(head -50 "$HERE/.pools/run-single.txt") > "$HERE/.pools/replay-ids.txt"
 		before=$("$B/wp" eval-file /seed/replay-survivors.php 2>/dev/null)
 		# Memory pressure: on the small cache, push enough filler through
-		# memcached that the LRU evicts the run's replay records.
+		# memcached that the LRU evicts whatever the run cached. The claims are
+		# rows in the database, so none may be lost.
 		[ "$mode" = small-cache ] && python3 "$B/mc-fill.py" "${FILL_MB:-64}"
 		after=$("$B/wp" eval-file /seed/replay-survivors.php 2>/dev/null)
-		fact tag="S5-$mode-records" replay_records_before_fill="$before" replay_records_after_fill="$after"
+		fact tag="S5-$mode-records" replay_claims_before_fill="$before" replay_claims_after_fill="$after"
 		# Old replays: re-post the first 50 messages of the run. All must be refused.
 		head -50 "$HERE/.pools/run-single.txt" > "$HERE/.pools/replay-old.txt"
 		NO_HEALTH_THIS=1 STEP_DURATION=10s k6run "S5-$mode-oldreplay" single -e SCENARIO=login -e POOL=replay-old.txt -e RATE=5 -e ITERATIONS=50
@@ -173,10 +241,20 @@ S5)
 		mint_login single 100 "$USERS"
 		cp "$HERE/.pools/run-single.txt" "$HERE/.pools/race.txt"
 		NO_HEALTH_THIS=1 k6run "S5-$mode-race" single -e SCENARIO=race -e POOL=race.txt -e COPIES="${COPIES:-8}" -e RACES=100
-		fact tag="S5-$mode" transient_rows="$(my -e "SELECT COUNT(*) FROM wps_options WHERE $REPLAY_CLAIMS")" \
+		race_accepted=$(k6_metric "S5-$mode-race" sso_race_accepted)
+		rows=$(my -e "SELECT COUNT(*) FROM $REPLAY_TABLE WHERE $REPLAY_CLAIMS")
+		# One claim per accepted sign-in, and the health check's own sign-in is one more.
+		health_signins=0; [ "${HEALTH:-1}" = "1" ] && health_signins=1
+		expected=$(( accepted_load + health_signins + race_accepted ))
+		expired_left=$(my -e "SELECT COUNT(*) FROM $REPLAY_TABLE WHERE expires_at < UNIX_TIMESTAMP()")
+		lock1=$(lock_facts)
+		fact tag="S5-$mode" replay_rows_after_load="$rows_load" replay_rows="$rows" accepted_signins="$accepted_load" race_accepted="$race_accepted" expected_rows="$expected" \
+			rows_match="$([ "$rows" = "$expected" ] && echo yes || echo NO)" \
+			expired_rows_left="$expired_left" purge_expired_emptied="$([ "$expired_left" = 0 ] && echo yes || echo NO)" purge_seconds="$(cat "$RUN/purge-$mode.txt" 2>/dev/null || echo na)" \
+			$(lock_delta "$lock0" "$lock1") \
 			mc_evictions="$(mc_stat evictions)" mc_items="$(mc_stat curr_items)" mc_limit_mb="$(( $(mc_stat limit_maxbytes) / 1048576 ))"
 	done
-	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null
+	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null
 	;;
 
 S6)
@@ -232,6 +310,83 @@ S9)
 	kill "$HEALTH_LOOP" 2>/dev/null || true
 	;;
 
+S10)
+	# Two principals, one binding (PA-vip-sso-127, V1-10). A "principal" is an IdP subject, a NameID.
+	# Shape B: one NameID presented for several accounts. Shape A: several NameIDs presented for one account.
+	# Every group is posted at once; the groups run one after another.
+	n_groups="${S10_GROUPS:-100}"; n_copies="${S10_COPIES:-4}"
+	for mode in ${S10_MODES:-single-cache single-nocache multi-cache multi-nocache single-foundrows}; do
+		site="${mode%%-*}"; variant="${mode#*-}"; p=$(pfx "$site")
+		case "$variant" in
+			cache) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null ;;
+			nocache) "$B/set.sh" LOAD_OBJECT_CACHE=0 LOAD_FOUND_ROWS=0 >/dev/null ;;
+			foundrows) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=1 >/dev/null ;;
+			*) echo "unknown S10 mode $mode (<single|multi>-<cache|nocache|foundrows>)" >&2; exit 2 ;;
+		esac
+		"$B/dc" up -d --force-recreate memcached >/dev/null
+		for shape in ${S10_SHAPES:-B A}; do
+			tag="S10-$mode-$shape"
+			"$B/seed.sh" unbound "$site" "$shape" --groups "$n_groups" --copies "$n_copies" >/dev/null
+			"$B/mint.sh" --kind=login --site="$site" --out="/pools/bind-$shape.txt" --pairs="/seed/out/pairs-$shape.tsv" --name-id-format=persistent
+			lock0=$(lock_facts); log0=$(php_log_lines)
+			NO_HEALTH_THIS=1 k6run "$tag" "$site" -e SCENARIO=bindrace -e POOL="bind-$shape.txt" -e GROUP="$n_copies" -e RACE_GROUPS="$n_groups" -e SHAPE="$shape"
+			lock1=$(lock_facts)
+			not_one=$(k6_metric "$tag" sso_bind_groups_not_one); doubles=$(k6_metric "$tag" sso_bind_double_accept)
+			duplicate_lines=$(php_log_since "$log0" | grep '"event":"identity_refused"' | grep -c 'binding_duplicate' || true)
+			ok=yes
+			[ "$not_one" = 0 ] || ok=NO
+			# What the database holds for the race accounts: one binding per group, whichever way the group raced.
+			bound=$(my -e "SELECT COUNT(DISTINCT user_id) FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key = '_vip_saml_name_id_hash'")
+			rebound=$(my -e "SELECT COUNT(*) FROM (SELECT user_id FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key = '_vip_saml_name_id_hash' GROUP BY user_id HAVING COUNT(*) > 1) t")
+			nid_rows=$(my -e "SELECT COUNT(*) FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key LIKE '\\_vip\\_saml\\_nid\\_%'")
+			nid_shared=$(my -e "SELECT COUNT(*) FROM (SELECT meta_key FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key LIKE '\\_vip\\_saml\\_nid\\_%' GROUP BY meta_key HAVING COUNT(*) > 1) t")
+			[ "$bound" = "$n_groups" ] && [ "$rebound" = 0 ] && [ "$nid_rows" = "$n_groups" ] && [ "$nid_shared" = 0 ] || ok=NO
+			claims=absent; claim_users_over_one=na; claims_matching=na
+			if [ -n "$(my -e "SHOW TABLES LIKE '${p}vip_sso_name_id'")" ]; then
+				claims=$(my -e "SELECT COUNT(*) FROM ${p}vip_sso_name_id WHERE user_id >= $FIRST_UNBOUND_ID")
+				claim_users_over_one=$(my -e "SELECT COUNT(*) FROM (SELECT user_id FROM ${p}vip_sso_name_id WHERE user_id >= $FIRST_UNBOUND_ID GROUP BY user_id HAVING COUNT(*) > 1) t")
+				# A claim is the right one when it is the claim key of the hash its owner is bound to (unscoped: sha256('nid::' + hash)).
+				claims_matching=$(my -e "SELECT COUNT(*) FROM ${p}vip_sso_name_id n JOIN ${p}usermeta m ON m.user_id = n.user_id AND m.meta_key = '_vip_saml_name_id_hash' WHERE n.user_id >= $FIRST_UNBOUND_ID AND n.claim_key = UNHEX(SHA2(CONCAT('nid::', m.meta_value), 256))")
+				[ "$claims" = "$n_groups" ] && [ "$claim_users_over_one" = 0 ] && [ "$claims_matching" = "$n_groups" ] || ok=NO
+			fi
+			facts=$(lock_delta "$lock0" "$lock1")
+			[ "$(echo "$facts" | sed -n 's/.*deadlocks=\([0-9]*\).*/\1/p')" = 0 ] || ok=NO
+			# Shape B: every loser is told binding_duplicate.
+			[ "$shape" = B ] && { [ "$duplicate_lines" = $(( n_groups * (n_copies - 1) )) ] || ok=NO; }
+			fact tag="$tag" shape="$shape" groups="$n_groups" per_group="$n_copies" groups_not_exactly_one_accepted="$not_one" double_binds="$doubles" \
+				bound_accounts="$bound" accounts_with_two_bindings="$rebound" nid_index_rows="$nid_rows" nid_index_keys_on_two_accounts="$nid_shared" \
+				name_id_claims="$claims" accounts_with_two_claims="$claim_users_over_one" claims_matching_binding="$claims_matching" \
+				binding_duplicate_refusals="$duplicate_lines" $facts verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
+		done
+	done
+	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null
+	;;
+
+P1)
+	# `wp vip-sso preflight` on a large site (PLAN 0.11.0 section 7.3). Needs the object cache and nothing else running.
+	CPS=("${@:-50 25000}"); CPS=(${CPS[*]})
+	p1_users="${P1_USERS:-1000000}"
+	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null
+	for admins in "${CPS[@]}"; do
+		for site in ${P1_SITES:-single multi}; do
+			p=$(pfx "$site")
+			[ "$site" = multi ] && "$B/seed.sh" sites "${P1_MULTI_SITES:-100}"
+			# Seed the cell unless the recorded seed state already is it (seed.sh writes seed/out/state-<site>.env).
+			state="$HERE/seed/out/state-$site.env"
+			rec() { sed -n "s/^$1=//p" "$state" 2>/dev/null | tail -1; }
+			if [ "${P1_RESEED:-0}" = 1 ] || [ "$(rec users)" != "$p1_users" ] || [ "$(rec admins)" != "$admins" ]; then
+				"$B/seed.sh" users "$site" "$p1_users" --admins "$admins"
+				"$B/seed.sh" store "$site" --replay "${P1_REPLAY:-200000}" --expired-share 0.5 --name-id
+			fi
+			if [ "$site" = multi ]; then budget="${P1_QUERY_BUDGET_MULTI:-27}"; switch_args=(${P1_SWITCH_BUDGET_MULTI:+--switch-budget "$P1_SWITCH_BUDGET_MULTI"}); else budget="${P1_QUERY_BUDGET_SINGLE:-25}"; switch_args=(); fi
+			fact tag="P1-$site-$admins" users="$(my -e "SELECT COUNT(*) FROM ${p}users WHERE ID BETWEEN 1001 AND $LAST_USER_ID")" administrators="$admins" \
+				replay_rows="$(my -e "SELECT COUNT(*) FROM ${p}vip_sso_replay")" name_id_claims="$(my -e "SELECT COUNT(*) FROM ${p}vip_sso_name_id")" \
+				sites="$([ "$site" = multi ] && my -e "SELECT COUNT(*) FROM wpm_blogs" || echo 1)" query_budget="$budget"
+			python3 "$B/p1.py" "$site" "$admins" "$RUN" --query-budget "$budget" ${switch_args[@]+"${switch_args[@]}"} || echo "P1 bars not met: $site, $admins administrators (see summary.md)"
+		done
+	done
+	;;
+
 *)
-	sed -n '2,24p' "$0"; exit 2 ;;
+	sed -n '2,/^# Output:/{/^# Output:/!p;}' "$0"; exit 2 ;;
 esac
