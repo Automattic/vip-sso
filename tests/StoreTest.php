@@ -192,7 +192,7 @@ class StoreTest extends TestCase {
 
 	public function test_a_name_id_claim_is_taken_once_and_is_idempotent_for_its_owner(): void {
 		$this->assertSame( Store\CLAIMED, Store\claim_name_id( '', 'hash-a', 11 ) );
-		$this->assertSame( Store\CLAIMED, Store\claim_name_id( '', 'hash-a', 11 ), 'the owner claiming again is a success' );
+		$this->assertSame( Store\ALREADY_OWNED, Store\claim_name_id( '', 'hash-a', 11 ), 'the owner claiming again is a success that inserted nothing' );
 		$this->assertSame( Store\DUPLICATE, Store\claim_name_id( '', 'hash-a', 12 ), 'another account loses' );
 		$this->assertCount( 1, $this->db->name_id );
 	}

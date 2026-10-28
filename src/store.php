@@ -42,6 +42,7 @@ const KIND_LOGOUT_RESPONSE = 3;
 const KIND_SIGN_IN_ANSWER  = 4;
 const KIND_SELF_TEST       = 255;
 const CLAIMED              = 'claimed';
+const ALREADY_OWNED        = 'owned';
 const DUPLICATE            = 'duplicate';
 const UNAVAILABLE          = 'unavailable';
 
@@ -184,12 +185,17 @@ function is_claimed( int $kind, string $id ): ?bool {
 }
 
 /**
- * Claim a NameID for one user. A row this user already owns counts as claimed.
+ * Claim a NameID for one user.
+ *
+ * CLAIMED means this call inserted the row, and only that. ALREADY_OWNED means
+ * the row exists and this user holds it: a success for the caller, but this
+ * call took nothing, so it has nothing to give back. A caller that releases a
+ * claim on failure releases only after CLAIMED.
  *
  * @param string $scope   IdP scope ('' unless per-site identity providers).
  * @param string $hash    The NameID hash; never empty.
  * @param int    $user_id The account taking the claim; positive.
- * @return string CLAIMED, DUPLICATE (another account holds it, or the owner could not be read) or UNAVAILABLE.
+ * @return string CLAIMED (this call inserted the row), ALREADY_OWNED (this user already held it), DUPLICATE (another account holds it, or the owner could not be read) or UNAVAILABLE.
  */
 function claim_name_id( string $scope, string $hash, int $user_id ): string {
 	global $wpdb;
@@ -211,12 +217,13 @@ function claim_name_id( string $scope, string $hash, int $user_id ): string {
 		return UNAVAILABLE;
 	}
 
-	// The row exists. Held by this user already is a success; held by anyone
-	// else, or not readable now (replica lag, a release in between), refuses.
+	// The row exists. Held by this user already is a success that inserted
+	// nothing; held by anyone else, or not readable now (replica lag, a
+	// release in between), refuses.
 	$owner = name_id_owner( $scope, $hash );
 
 	if ( null !== $owner && $owner['user_id'] === $user_id ) {
-		return CLAIMED;
+		return ALREADY_OWNED;
 	}
 
 	return DUPLICATE;
