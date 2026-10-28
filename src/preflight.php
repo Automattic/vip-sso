@@ -224,9 +224,10 @@ function run( array $args = array() ) {
 
 /**
  * Network options a network-mode run reads, in the order they are first
- * needed: upstream's get_sso_settings() (six), this plugin's settings, and
- * the stored Dashboard role index that dashboard_sync reads while the sync is
- * off.
+ * needed: upstream's get_sso_settings() (six), this plugin's settings, the
+ * stored Dashboard role index that dashboard_sync reads while the sync is
+ * off, and the NameID index state that name_id_index_complete() reads
+ * (PA-vip-sso-123, verify 0.9.6 r2 R2-02).
  *
  * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
  * was an uncached sitemeta read, one query apiece (8 queries). Priming them
@@ -245,6 +246,12 @@ const NETWORK_OPTIONS_READ = array(
 	// composer "files" autoload, so a file-scope reference fatals on load.
 	// tests/PreflightLoadSafetyTest.php pins it equal to that constant.
 	'vip_simple_saml_dashboard_roles',
+	// Security\NAME_ID_INDEX_OPTION, a literal like the one above so this list
+	// stays self-contained at file scope.
+	// Preflight's own name_id_index_complete() reads it. Since PA-vip-sso-119
+	// no WP-CLI request warms it at init, so unprimed it was a 27th query.
+	// tests/PreflightPrimesNameIdIndexTest.php pins it equal to that constant.
+	'vip_sso_name_id_index',
 );
 
 /**
