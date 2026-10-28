@@ -71,15 +71,19 @@ function register() {
 		'output_schema'       => [
 			'type'       => 'object',
 			'properties' => [
-				'configured'    => [ 'type' => 'boolean' ],
-				'valid'         => [ 'type' => 'boolean' ],
-				'forced'        => [ 'type' => 'boolean' ],
-				'kill_switch'   => [ 'type' => 'boolean' ],
-				'idp_entity_id' => [ 'type' => 'string' ],
-				'sp_entity_id'  => [ 'type' => 'string' ],
-				'acs_url'       => [ 'type' => 'string' ],
-				'metadata_url'  => [ 'type' => 'string' ],
-				'error'         => [ 'type' => 'string' ],
+				'configured'       => [ 'type' => 'boolean' ],
+				'valid'            => [ 'type' => 'boolean' ],
+				'forced'           => [ 'type' => 'boolean' ],
+				'kill_switch'      => [ 'type' => 'boolean' ],
+				'idp_entity_id'    => [ 'type' => 'string' ],
+				'sp_entity_id'     => [ 'type' => 'string' ],
+				'acs_url'          => [ 'type' => 'string' ],
+				'metadata_url'     => [ 'type' => 'string' ],
+				'error'            => [ 'type' => 'string' ],
+				'identity_binding' => [
+					'type'        => 'string',
+					'description' => 'Account binding mode (strict, first-login or off) and how it was set, as the identity_binding row of wp vip-sso status shows it, such as "strict (default)". A mode name only, never an identity.',
+				],
 				'dashboard'     => [
 					'type'        => 'object',
 					'description' => 'VIP Dashboard config source state: whether this site follows the organization\'s own identity provider, and how fresh that snapshot is.',
@@ -264,20 +268,42 @@ function status() {
 	$kill = \WPVIP\SSO\kill_switch_on();
 
 	return [
-		'configured'    => ! empty( $config ),
-		'valid'         => null !== $built['settings'],
-		'forced'        => (bool) apply_filters( 'wpsimplesaml_force', false ),
-		'kill_switch'   => $kill,
-		'idp_entity_id' => config_url( $config, [ 'idp', 'entityId' ], '' ),
-		'sp_entity_id'  => config_url( $config, [ 'sp', 'entityId' ], '' ),
-		'acs_url'       => config_url( $config, [ 'sp', 'assertionConsumerService', 'url' ], '' ),
+		'configured'        => ! empty( $config ),
+		'valid'             => null !== $built['settings'],
+		'forced'            => (bool) apply_filters( 'wpsimplesaml_force', false ),
+		'kill_switch'       => $kill,
+		'idp_entity_id'     => config_url( $config, [ 'idp', 'entityId' ], '' ),
+		'sp_entity_id'      => config_url( $config, [ 'sp', 'entityId' ], '' ),
+		'acs_url'           => config_url( $config, [ 'sp', 'assertionConsumerService', 'url' ], '' ),
 		// '' while the kill switch is on: the endpoint answers 503 then.
-		'metadata_url'  => $kill ? '' : home_url( '/sso/metadata/' ),
-		'error'         => $built['error'],
+		'metadata_url'      => $kill ? '' : home_url( '/sso/metadata/' ),
+		'error'             => $built['error'],
+		'identity_binding'  => identity_binding_label(),
 		// Snapshot-only, like everything else here: reporting status must not
 		// be the thing that calls the Public API.
-		'dashboard'     => $dashboard,
+		'dashboard'         => $dashboard,
 	];
+}
+
+/**
+ * The `identity_binding` status value: the mode, and how it was set. Shared by
+ * the status ability and `wp vip-sso status`, so the two never differ.
+ *
+ * @return string
+ */
+function identity_binding_label() {
+	$raw  = env( 'VIP_SAML_IDENTITY_BINDING' );
+	$mode = \WPVIP\SSO\Identity\binding_mode( false );
+
+	if ( null === $raw || ( is_string( $raw ) && '' === trim( $raw ) ) ) {
+		return $mode . ' (default)';
+	}
+
+	if ( null === \WPVIP\SSO\Identity\parse_binding_mode( $raw ) ) {
+		return $mode . ' (setting not recognized)';
+	}
+
+	return $mode;
 }
 
 /**

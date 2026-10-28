@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The `vip-sso/status` ability reports `identity_binding` (PA-vip-sso-111).** The same string the `identity_binding` row of `wp vip-sso status` prints (for example `strict (default)`), shared through `Abilities\identity_binding_label()`; the output schema declares it. A mode name only, no identity.
+
 ## 0.9.5 - 2026-10-23
 
 A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.
