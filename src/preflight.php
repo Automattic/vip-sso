@@ -227,7 +227,8 @@ function run( array $args = array() ) {
  * needed: upstream's get_sso_settings() (six), this plugin's settings, the
  * stored Dashboard role index that dashboard_sync reads while the sync is
  * off, and the NameID index state that name_id_index_complete() reads
- * (PA-vip-sso-123, verify 0.9.6 r2 R2-02).
+ * (PA-vip-sso-123, verify 0.9.6 r2 R2-02), and the installer self-test result
+ * that Store\status() reads (PA-vip-sso-135, verify 0.11.0 r2 V2-02).
  *
  * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
  * was an uncached sitemeta read, one query apiece (8 queries). Priming them
@@ -252,6 +253,12 @@ const NETWORK_OPTIONS_READ = array(
 	// no WP-CLI request warms it at init, so unprimed it was a 27th query.
 	// tests/PreflightPrimesNameIdIndexTest.php pins it equal to that constant.
 	'vip_sso_name_id_index',
+	// Store\SELF_TEST_OPTION, a literal for the same reason (src/store.php is
+	// not in the composer "files" autoload). Store\status() reads it through
+	// get_site_option(); unprimed it was a 28th query on a multisite main site
+	// without a persistent object cache (verify 0.11.0 r2 V2-02).
+	// tests/PreflightPrimesStoreSelfTestTest.php pins it equal to that constant.
+	'vip_sso_store_self_test',
 );
 
 /**
