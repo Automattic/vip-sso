@@ -271,6 +271,12 @@ function bootstrap() {
 	// migration (also `wp vip-sso index-name-ids`).
 	add_action( Security\NAME_ID_INDEX_HOOK, __NAMESPACE__ . '\\Security\\run_name_id_index_step' );
 	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index_when_idle' );
+	// The replay and NameID claim tables (src/store.php) are created out of
+	// band: activation, `wp vip-sso install-tables`, and this cron event, which
+	// the main site's init and a claim that finds a table missing schedule.
+	// No request that handles a sign-in runs DDL (PA-vip-sso-125).
+	add_action( Store\INSTALL_HOOK, __NAMESPACE__ . '\\run_scheduled_store_install' );
+	add_action( 'init', __NAMESPACE__ . '\\schedule_store_install_when_missing' );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	// An account SSO creates is bound to the NameID that created it, once the
@@ -310,6 +316,134 @@ function bootstrap() {
 	// Audit trail (PubSec accountability requirement).
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\audit_user_created', 10, 2 );
 	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\audit_login', 10, 4 );
+}
+
+/**
+ * Seconds before a failed table install is tried again by cron. Without it a
+ * database user that may not CREATE would be retried on every request.
+ */
+const STORE_INSTALL_RETRY = 300;
+
+/**
+ * Whether the claim tables are recorded as installed at the current schema.
+ * The marker lives on the main site and is autoloaded, so on the main site
+ * this costs no query. It does not prove the tables exist: only a claim or
+ * preflight finds that out.
+ *
+ * @return bool
+ */
+function store_install_is_current() {
+	$switch = is_multisite() && ! is_main_site();
+
+	if ( $switch ) {
+		switch_to_blog( get_main_site_id() );
+	}
+
+	$version = get_option( Store\VERSION_OPTION );
+
+	if ( $switch ) {
+		restore_current_blog();
+	}
+
+	return Store\SCHEMA_VERSION === (int) $version;
+}
+
+/**
+ * Ask cron to install the claim tables now. One due-now event at a time; the
+ * claim path calls this when a table is missing. Nothing here touches the
+ * database beyond the cron option.
+ */
+function schedule_store_install() {
+	if ( wp_next_scheduled( Store\INSTALL_HOOK ) ) {
+		return;
+	}
+
+	wp_schedule_single_event( time(), Store\INSTALL_HOOK );
+}
+
+/**
+ * Start the install when the main site's marker is not current: a
+ * client-mu-plugins deploy never fires the activation hook, so the first
+ * request of any kind to the main site starts it. Main site only (the tables
+ * are network-wide) and never while WordPress itself is installing.
+ *
+ * @action init
+ */
+function schedule_store_install_when_missing() {
+	if ( ! is_main_site() || wp_installing() || store_install_is_current() ) {
+		return;
+	}
+
+	schedule_store_install();
+}
+
+/**
+ * Create the claim tables and write the audit line. The one place the plugin
+ * calls the store's installer; activation, cron and WP-CLI all come here.
+ *
+ * @param string        $trigger   `activation`, `cron` or `cli`.
+ * @param bool          $force     Run the table definitions again even when the marker is current.
+ * @param callable|null $installer Test seam. Production leaves it null: Store\install().
+ * @return array{ok:bool, reason:string, ran:bool} `ran` is false when the marker was current and nothing was asked of the database.
+ */
+function install_store( $trigger, $force = false, $installer = null ) {
+	$ran       = $force || ! store_install_is_current();
+	$installer = $installer ?? __NAMESPACE__ . '\\Store\\install';
+	$result    = $installer( (bool) $force );
+	$ok        = is_array( $result ) && ! empty( $result['ok'] );
+	$reason    = is_array( $result ) && isset( $result['reason'] ) ? (string) $result['reason'] : 'create_failed';
+
+	if ( ! $ok ) {
+		Security\log_event(
+			'store_install_failed',
+			array(
+				'reason'  => $reason,
+				'trigger' => (string) $trigger,
+			)
+		);
+	} elseif ( $ran ) {
+		Security\log_event(
+			'store_installed',
+			array(
+				'schema_version' => Store\SCHEMA_VERSION,
+				'trigger'        => (string) $trigger,
+			)
+		);
+	}
+
+	return array(
+		'ok'     => $ok,
+		'reason' => $reason,
+		'ran'    => $ran,
+	);
+}
+
+/**
+ * Plugin activation (`register_activation_hook()` in vip-sso.php). Network
+ * activation runs it once, which is enough: the tables are network-wide.
+ * Forced, so activating again repairs a table dropped by hand. A failure does
+ * not block activation; the main site's init retries through cron.
+ */
+function activate() {
+	install_store( 'activation', true );
+}
+
+/**
+ * The cron event `vip_sso_install_tables`: the self-heal. Forced, because it
+ * also runs when the marker is current but a claim found a table gone. A
+ * failed attempt schedules the next one STORE_INSTALL_RETRY seconds out.
+ *
+ * @action vip_sso_install_tables
+ *
+ * @param \Closure|null $installer Test seam; cron passes nothing.
+ */
+function run_scheduled_store_install( $installer = null ) {
+	// Only a closure counts as the seam: a hook argument never names a function to call.
+	$result = install_store( 'cron', true, $installer instanceof \Closure ? $installer : null );
+
+	if ( ! $result['ok'] && ! wp_next_scheduled( Store\INSTALL_HOOK ) ) {
+		wp_schedule_single_event( time() + STORE_INSTALL_RETRY, Store\INSTALL_HOOK );
+	}
 }
 
 /**

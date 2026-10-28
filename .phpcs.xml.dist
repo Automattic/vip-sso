@@ -4,6 +4,7 @@
 
 	<!-- What to scan. Upstream (vendor/), tests, bin and docs tooling are not plugin runtime code. -->
 	<file>vip-sso.php</file>
+	<file>uninstall.php</file>
 	<file>src</file>
 	<file>platform</file>
 

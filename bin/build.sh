@@ -107,5 +107,16 @@ if printf '%s\n' "$ZIP_LISTING" | grep -q "^${PKG_NAME}/vendor/humanmade/wp-simp
 	exit 1
 fi
 
+echo "--- checking the zip ships the table installer and uninstaller ---"
+# src/store.php creates the replay and NameID claim tables; uninstall.php drops
+# them when the plugin is deleted from wp-admin. Both are tracked files, so the
+# copy above ships them; this fails the build if a future strip rule loses one.
+for REQUIRED in uninstall.php src/store.php; do
+	if ! printf '%s\n' "$ZIP_LISTING" | grep -qx "${PKG_NAME}/${REQUIRED}"; then
+		echo "the zip is missing ${PKG_NAME}/${REQUIRED}" >&2
+		exit 1
+	fi
+done
+
 echo "--- done: $DIST_DIR/$ZIP_NAME ---"
 unzip -l "$DIST_DIR/$ZIP_NAME" | tail -5

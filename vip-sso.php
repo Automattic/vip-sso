@@ -73,6 +73,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	\WP_CLI::add_command( 'vip-sso', __NAMESPACE__ . '\\CLI' );
 }
 
+// Creates the replay and NameID claim tables (src/store.php). Not enough on
+// its own: a client-mu-plugins install never fires it, so the main site's
+// init and `wp vip-sso install-tables` cover that (PA-vip-sso-125).
+register_activation_hook( __FILE__, __NAMESPACE__ . '\\activate' );
+
 bootstrap();
 Admin\admin_bootstrap();
 IdpTrust\bootstrap();

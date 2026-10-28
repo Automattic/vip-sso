@@ -216,6 +216,16 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "
 
+# Table install instance (port 8102, PA-vip-sso-125): the spec drops the claim
+# tables and heals them through cron, so cron is off and runs only when told.
+export WORDPRESS_CONFIG_EXTRA_STORE="
+${VIP_CONFIG}
+${IDP_CONFIG}
+define( 'DISABLE_WP_CRON', true );
+define( 'VIP_SAML_ROLE_MAP', '{\"CMS-Editors\":\"editor\"}' );
+define( 'VIP_SAML_MANAGE_ROLES', true );
+"
+
 # Per-site multisite instance (port 8100) and its setup function; see the file.
 . "$SCRIPT_DIR/persite-instance.sh"
 
@@ -277,8 +287,8 @@ define( 'VIP_SSO_CONFIG', array(
 
 echo "--- starting all wordpress instances ---"
 docker compose up -d dashboard-mock
-docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie
-docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie
+docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store
+docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store
 
 # The local administrator is "e2e-admin", not "admin": VIP's security.php
 # refuses logins for the username "admin" outright.
@@ -335,7 +345,7 @@ setup_multisite() {
 echo "--- installing WordPress + activating the plugin on every instance (in parallel) ---"
 pids=()
 names=()
-for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 8095" "cli-signed 8096" "cli-dashboard 8097" "cli-config 8098"; do
+for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 8095" "cli-signed 8096" "cli-dashboard 8097" "cli-config 8098" "cli-store 8102"; do
 	set -- $pair
 	setup_single_site "$1" "$2" > "$WORK/setup-$1.log" 2>&1 &
 	pids+=($!); names+=("$1")
@@ -361,7 +371,7 @@ echo "--- verifying SP metadata endpoints respond ---"
 # endpoint only works once ui-configured-idp.spec.js configures it. 8097
 # (dashboard) likewise has no IdP until dashboard-config-source.spec.js runs
 # its first `wp vip-sso sync`.
-for port in 8090 8092 8094 8096 8098; do
+for port in 8090 8092 8094 8096 8098 8102; do
 	curl -sf "http://localhost:${port}/sso/metadata/" | grep -q 'EntityDescriptor' \
 		&& echo "SP metadata OK on ${port}" \
 		|| { echo "SP metadata endpoint did not respond as expected on ${port}" >&2; exit 1; }

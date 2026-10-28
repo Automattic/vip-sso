@@ -288,6 +288,60 @@ class CLI {
 	}
 
 	/**
+	 * Create the replay and NameID claim tables.
+	 *
+	 * The tables hold sign-in replay protection and first-login NameID
+	 * bindings. Activating the plugin creates them; run this once per
+	 * environment after installing through client-mu-plugins or the
+	 * Integrations Center, where activation never fires. Safe to repeat: when
+	 * the tables are already recorded as installed it does nothing and sends
+	 * the database no CREATE or ALTER.
+	 *
+	 * Sign-ins are refused, not allowed through unprotected, while a table is
+	 * missing. After dropping one by hand, run this with --force.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--force]
+	 * : Run the table definitions again even when the tables are recorded as installed.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso install-tables
+	 *     wp vip-sso install-tables --force
+	 *
+	 * @subcommand install-tables
+	 *
+	 * @param array $args       Positional arguments (none).
+	 * @param array $assoc_args Options.
+	 */
+	public function install_tables( $args, $assoc_args ) {
+		$result = install_store( 'cli', $this->flag( $assoc_args, 'force' ), $this->store_installer() );
+
+		if ( ! $result['ok'] ) {
+			$hints = array(
+				'create_failed'    => 'A table could not be created or was not found afterward. Check that the database user may create tables.',
+				'self_test_failed' => 'The tables exist but a test claim did not behave. Check that both tables use InnoDB.',
+			);
+
+			WP_CLI::error(
+				sprintf(
+					'Could not install the VIP SSO tables (%1$s). %2$s',
+					Preflight\terminal_safe( $result['reason'] ),
+					$hints[ $result['reason'] ] ?? ''
+				)
+			);
+		}
+
+		if ( ! $result['ran'] ) {
+			WP_CLI::success( sprintf( 'The VIP SSO tables are already installed (schema %d). Nothing to do; use --force to run the definitions again.', Store\SCHEMA_VERSION ) );
+			return;
+		}
+
+		WP_CLI::success( sprintf( 'Installed the VIP SSO tables (schema %d).', Store\SCHEMA_VERSION ) );
+	}
+
+	/**
 	 * Bind an account to the identity provider principal allowed to sign in to it.
 	 *
 	 * With --name-id, binds the account to that exact NameID and format now.
@@ -755,6 +809,16 @@ class CLI {
 		}
 
 		return $roles ? implode( ', ', $roles ) : '-';
+	}
+
+	/**
+	 * The callable that creates the tables; null is the store's own
+	 * installer. A test subclass supplies a double.
+	 *
+	 * @return callable|null
+	 */
+	protected function store_installer() {
+		return null;
 	}
 
 	/**
