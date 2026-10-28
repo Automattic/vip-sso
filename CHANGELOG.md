@@ -27,6 +27,8 @@ A site with a custom role that holds one of these capabilities must bind those a
 
 - A site that relied on `{"key":"role"}` to set a role must write the plain role (`"key":"role"` in place of the object). Nothing else changes.
 
+- **Four more settings are one-way for a config source (PA-vip-sso-104, human review item 6).** A `vip_simple_saml_config_source` value can turn `VIP_SAML_SIGN_REQUESTS`, `VIP_SAML_WANT_MESSAGES_SIGNED` and `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` on or keep them on, never off, and can turn `VIP_SAML_ALLOW_VIP_SUPPORT` off, never on. A value that would lower one is ignored, the next source applies, and one `config_value_refused` audit line is written; preflight `config_sources` lists the name in `detail.refused_source`. A source that supplied `VIP_SAML_ALLOW_VIP_SUPPORT` as true no longer re-opens VIP Support password access over an unticked box. `docs/SECURITY-REVIEW.md` records that `VIP_SAML_IDP_*`, `VIP_SAML_ALLOWED_HOSTS`, `VIP_SAML_DEFAULT_ROLE` and `VIP_SAML_MANAGE_ROLES` from that filter are accepted as trusted code.
+
 ## 0.9.5 - 2026-10-23
 
 A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.

@@ -342,8 +342,10 @@ function no_cache_sso_endpoint() {
  * (config_source_value()), except for the security downgrades it is never
  * asked for. For the settings in ONE_WAY_SOURCE_SETTINGS
  * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE,
- * VIP_SAML_REJECT_UNSOLICITED and VIP_SAML_REFUSE_JETPACK_USER_TOKENS) a source can turn the setting on or keep it
- * on, but never turn it off: a sourced value that would turn it off is
+ * VIP_SAML_REJECT_UNSOLICITED, VIP_SAML_REFUSE_JETPACK_USER_TOKENS,
+ * VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED and
+ * VIP_SAML_WANT_ASSERTIONS_ENCRYPTED) a source can turn the setting on or keep it
+ * on, but never turn it off (VIP_SAML_ALLOW_VIP_SUPPORT: off only, never on): a sourced value that would turn it off is
  * ignored, the caller's default applies (refuses_source_value()), and one
  * `config_value_refused` line is written per request
  * (note_refused_source_value()).
@@ -523,8 +525,10 @@ function config_source_value( $name ) {
 	 * VIP_SAML_IDENTITY_BINDING or VIP_SAML_ALLOW_MISSING_AUDIENCE. One way only for the names in
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
 	 * VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED and
-	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS. A source can turn
-	 * them on or keep them on, but never turn them off: env() ignores a
+	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS, VIP_SAML_SIGN_REQUESTS,
+	 * VIP_SAML_WANT_MESSAGES_SIGNED and VIP_SAML_WANT_ASSERTIONS_ENCRYPTED.
+	 * A source can turn them on or keep them on, but never turn them off
+	 * (VIP_SAML_ALLOW_VIP_SUPPORT is the reverse: off only, never on): env() ignores a
 	 * value that would leave them off (refuses_source_value()) and writes
 	 * `config_value_refused`. Only a constant, VIP_SSO_CONFIG, or an
 	 * environment variable can turn them off.
@@ -559,12 +563,23 @@ function config_source_value( $name ) {
  * - VIP_SAML_REFUSE_JETPACK_USER_TOKENS (PA-vip-sso-057): opt-in refusal of
  *   Jetpack user-token requests on a site that is not forced; a sourced off
  *   would lift a protection the site chose.
+ * - VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED and
+ *   VIP_SAML_WANT_ASSERTIONS_ENCRYPTED (PA-vip-sso-104): on only, like the
+ *   others; a sourced off would drop request signing or a message or
+ *   encryption requirement.
+ * - VIP_SAML_ALLOW_VIP_SUPPORT (PA-vip-sso-104): the other direction. Its
+ *   safe state is off (the VIP Support password path closed), so a source
+ *   may turn it off but never on; a sourced on is refused.
  */
 const ONE_WAY_SOURCE_SETTINGS = [
 	'VIP_SAML_WANT_ASSERTIONS_SIGNED',
 	'VIP_SAML_FORCE',
 	'VIP_SAML_REJECT_UNSOLICITED',
 	'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
+	'VIP_SAML_SIGN_REQUESTS',
+	'VIP_SAML_WANT_MESSAGES_SIGNED',
+	'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+	'VIP_SAML_ALLOW_VIP_SUPPORT',
 ];
 
 /**
@@ -578,7 +593,10 @@ const ONE_WAY_SOURCE_SETTINGS = [
  * understand is not refused here; it keeps the requirement on and is
  * reported as `config_value_ignored`, as from any other layer.
  *
- * VIP_SAML_FORCE and VIP_SAML_REJECT_UNSOLICITED are read with env_bool(),
+ * VIP_SAML_ALLOW_VIP_SUPPORT is the reverse: only a value that reads as off
+ * applies, and a value that reads as true is refused (PA-vip-sso-104).
+ *
+ * The other settings are read with env_bool(),
  * where every value other than `true`, `1`, `yes`, `on` (any case) or
  * boolean true means off. So only such a value applies; anything else,
  * a typo or a non-scalar included, is ignored and the caller's default
@@ -605,6 +623,16 @@ function refuses_source_value( $name, $value ) {
 		}
 
 		return false === Config\parse_want_assertions_signed( $value );
+	}
+
+	// Off only: on is the refused direction. Anything env_bool() would read as
+	// true is refused; every other value reads as off and applies.
+	if ( 'VIP_SAML_ALLOW_VIP_SUPPORT' === $name ) {
+		if ( is_bool( $value ) ) {
+			return $value;
+		}
+
+		return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
 	}
 
 	if ( is_bool( $value ) ) {
