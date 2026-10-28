@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **A NameID binds one account even when two sign-ins race (PA-vip-sso-127, verify 0.9.6 V1-10).** `write_binding()` checked that no other account held the NameID, then wrote the user meta, and user meta has no unique key, so two accounts signing in with the same persistent NameID at the same moment could both pass the check and both bind. The write now also takes a claim on the NameID in the plugin's own table (`Store\claim_name_id()`, a unique key decides), after the existing check, which stays. The account that loses the claim is refused with `identity_refused`, `reason` `identity_mismatch`, `detail` `binding_duplicate`, even before the winner has written its user meta. A claim that cannot be taken or checked (table missing, query failed, owner unreadable) refuses with the new `detail` `store_unavailable`; bound accounts never touch the table. Claims are released when a write fails without binding, when a binding is removed (`wp vip-sso unbind`, `binding_conflict` cleanup, a replace) and when the account is deleted (`deleted_user`, only if the account no longer exists on multisite). A claim older than five minutes whose owner is gone or does not hold the NameID is repaired in place. `wp vip-sso bind --name-id` reports a lost claim with the existing "already bound" message. Tests: `tests/IdentityBindingTest.php` (forced interleaving: both accounts bind on 0.10.0, one on this version).
+
 ## 0.10.0 - 2026-10-28
 
 Cleanup release from the 2026-10-28 review walk of the open follow-ups (PA-vip-sso-102 to PA-vip-sso-115, with the verify and red-team fix batches PA-vip-sso-117 to PA-vip-sso-123). The red-team gate on the release candidate found 0 critical, 0 high and 0 medium issues (3 low, 2 info); its two new findings, V96-01 and V96-02, are fixed in this release. PHPCS (WordPress-VIP-Go and WordPress-Extra) is now a gate: `composer lint` runs it, and the plugin code is clean under it. No option, user meta key, table, check id or hook signature is added or removed. The behavior and API changes are listed under Upgrading.

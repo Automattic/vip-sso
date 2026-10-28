@@ -81,12 +81,20 @@ use function WPVIP\SSO\Security\posted_response_document;
 use function WPVIP\SSO\Security\response_signing_certs;
 use function WPVIP\SSO\Security\saml_auth;
 use function WPVIP\SSO\Security\signing_cert_fingerprint;
+use function WPVIP\SSO\Store\claim_name_id;
+use function WPVIP\SSO\Store\name_id_key;
+use function WPVIP\SSO\Store\name_id_owner;
+use function WPVIP\SSO\Store\release_stale_name_id;
+use function WPVIP\SSO\Store\release_user;
 
 use const WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS;
 use const WPVIP\SSO\Security\NAME_ID_CERT_META_KEY;
 use const WPVIP\SSO\Security\NAME_ID_IDP_META_KEY;
 use const WPVIP\SSO\Security\NAME_ID_KEY_PREFIX;
 use const WPVIP\SSO\Security\NAME_ID_META_KEY;
+use const WPVIP\SSO\Store\CLAIMED;
+use const WPVIP\SSO\Store\DUPLICATE;
+use const WPVIP\SSO\Store\UNAVAILABLE;
 
 /** VIP_SAML_IDENTITY_BINDING values (src/identity.php binds an account to its NameID). */
 const MODE_STRICT      = 'strict';
@@ -121,7 +129,15 @@ const LIST_CAP     = 1000;
 const SOURCES = array( 'created', 'first_login', 'operator', 'approved' );
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded' );
+const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable' );
+
+/**
+ * Seconds a NameID claim is trusted before it can be repaired. A claim whose
+ * owner does not hold the binding (the write that took it died before it
+ * wrote the user meta) is released only once it is older than this, so a
+ * slow but live write is never cut off. See claim_binding().
+ */
+const NAME_ID_CLAIM_GRACE = 300;
 
 /** The `mismatch` values an `identity_refused` line may carry: what did not match. A closed list. */
 const MISMATCH_CLASSES = array( 'idp' );
@@ -406,6 +422,7 @@ function reset_request_state() {
 	evaluated_accounts( 0, true );
 	deferred_binding( null, true );
 	approved_accounts( 0, true );
+	last_write_failure( '' );
 }
 
 /**
@@ -1071,12 +1088,19 @@ function binding_held_by_other( $user_id, $hash, $idp = '' ) {
 /**
  * Bind an account to a NameID hash.
  *
- * The write is add-unique then verify: add_user_meta() with $unique does
- * not hold a database constraint (usermeta has none), so after the insert the
- * rows are read back, and exactly one row equal to $hash means this call won.
- * A binding another request wrote first, or two rows from a simultaneous
- * insert, returns false and the caller refuses (fail closed); the caller
- * clears the account on two rows, see enforce_binding().
+ * Three guards, in order. The held check (binding_held_by_other()) refuses a
+ * NameID another account's user meta already holds. The claim
+ * (claim_binding()) is the atomic one: a unique-key row per NameID in
+ * the plugin's own table, so of two accounts racing past the held check
+ * exactly one proceeds and the other returns false with last_write_failure()
+ * `duplicate`. A claim that cannot be taken or checked refuses with
+ * `store_unavailable`. Then the write is add-unique then verify:
+ * add_user_meta() with $unique does not hold a database constraint (usermeta
+ * has none), so after the insert the rows are read back, and exactly one row
+ * equal to $hash means this call won. Two rows from a simultaneous insert
+ * return false and the caller refuses (fail closed); the caller clears the
+ * account on two rows, see enforce_binding(). A write that fails after it
+ * took the claim gives the claim back unless the account holds the hash.
  *
  * Also writes the logout index row `_vip_saml_nid_<hash>` with the source and
  * the time, the IdP the binding is made under (record_idp(), when $idp is
@@ -1097,21 +1121,59 @@ function binding_held_by_other( $user_id, $hash, $idp = '' ) {
 function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $cert = '' ) {
 	$user_id = (int) $user_id;
 
+	last_write_failure( '' );
+
 	if ( $user_id < 1 || ! is_string( $hash ) || 1 !== preg_match( '/^[0-9a-f]{64}$/', $hash ) || ! in_array( $source, SOURCES, true ) ) {
 		return false;
 	}
 
-	// Before anything is removed, so a refused duplicate leaves the account as it was.
+	// Before anything is removed, so a refused duplicate leaves the account as it was. The check stays: it also
+	// covers a binding no claim row records (off mode's index, a row written outside the plugin).
 	if ( binding_held_by_other( $user_id, $hash, (string) $idp ) ) {
+		last_write_failure( 'duplicate' );
+
 		return false;
 	}
 
+	// The check above and the write below are not atomic. The claim is: one row per NameID, decided by a unique key.
+	$scope  = claim_scope( $idp );
+	$failed = claim_binding( $user_id, $hash, $scope );
+
+	if ( '' !== $failed ) {
+		last_write_failure( $failed );
+
+		return false;
+	}
+
+	$written = store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, name_id_key( $scope, $hash ) );
+
+	if ( ! $written ) {
+		release_lost_claim( $user_id, $hash );
+	}
+
+	return $written;
+}
+
+/**
+ * The part of write_binding() that runs once this request holds the NameID's
+ * claim: replace the old binding if asked, write the rows, read them back.
+ *
+ * @param int             $user_id Account.
+ * @param string          $hash    name_id_hash() of the NameID and Format.
+ * @param string          $source  One of SOURCES.
+ * @param bool            $replace Remove an existing binding first.
+ * @param string          $idp     entityId of the IdP configuration; '' records none.
+ * @param string|string[] $cert    Certificate fingerprint(s) to record; '' or [] records none.
+ * @param string          $claim   The claim key this request holds, which a replace must not release.
+ * @return bool Whether the account is now bound to exactly $hash by this call.
+ */
+function store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, $claim ) {
 	$replaced = false;
 
 	if ( $replace ) {
 		$old      = binding_rows( $user_id );
 		$replaced = (bool) $old;
-		remove_binding_rows( $user_id, $old );
+		remove_binding_rows( $user_id, $old, $claim );
 	}
 
 	if ( ! add_user_meta( $user_id, NAME_ID_META_KEY, $hash, true ) ) {
@@ -1150,12 +1212,165 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 }
 
 /**
+ * Why this request's last write_binding() returned false, when the answer is
+ * not in the user meta: `duplicate` (another account holds, or is claiming,
+ * the NameID) or `store_unavailable` (the claim table could not decide).
+ * settle_failed_write() reads it. Reset at the start of every write_binding().
+ *
+ * @param string|null $set A reason to record, '' to clear; null reads.
+ * @return string '' when the last write failed for no recorded reason or did not fail.
+ */
+function last_write_failure( $set = null ) {
+	static $reason = '';
+
+	if ( is_string( $set ) ) {
+		$reason = in_array( $set, array( 'duplicate', 'store_unavailable' ), true ) ? $set : '';
+	}
+
+	return $reason;
+}
+
+/**
+ * The scope a NameID claim is keyed under: the verifying IdP's entityId when
+ * bindings are per IdP (idp_scoped()), else none, as binding_held_by_other()
+ * tells identities apart.
+ *
+ * @param string $idp entityId of the IdP configuration; '' for none.
+ * @return string
+ */
+function claim_scope( $idp ) {
+	return ( idp_scoped() && is_string( $idp ) ) ? $idp : '';
+}
+
+/**
+ * Take the claim on a NameID for an account: the atomic part of binding it.
+ *
+ * - Claimed, or already this account's: go on.
+ * - Held by another account: refuse (`duplicate`), unless the claim is a
+ *   leftover (stale_claim()), which is released and taken once more.
+ * - The store cannot decide (table missing, query failed, an unexpected
+ *   answer) or the owner cannot be read (replica lag): refuse. A claim that
+ *   cannot be checked never lets a binding through.
+ *
+ * @param int    $user_id Account.
+ * @param string $hash    name_id_hash() of the NameID and Format.
+ * @param string $scope   claim_scope().
+ * @return string '' when the claim is held; `duplicate` or `store_unavailable` when not.
+ */
+function claim_binding( $user_id, $hash, $scope ) {
+	$result = claim_name_id( $scope, $hash, $user_id );
+
+	if ( CLAIMED === $result ) {
+		return '';
+	}
+
+	if ( DUPLICATE !== $result ) {
+		return 'store_unavailable';
+	}
+
+	$owner = name_id_owner( $scope, $hash );
+
+	if ( ! is_array( $owner ) || ! isset( $owner['user_id'], $owner['created_at'] ) ) {
+		return 'duplicate';
+	}
+
+	$owner_id = (int) $owner['user_id'];
+
+	if ( $owner_id === (int) $user_id ) {
+		return '';
+	}
+
+	$before = time() - NAME_ID_CLAIM_GRACE;
+
+	if ( (int) $owner['created_at'] >= $before || ! stale_claim( $owner_id, $hash ) ) {
+		return 'duplicate';
+	}
+
+	if ( ! release_stale_name_id( $scope, $hash, $owner_id, $before ) ) {
+		return 'duplicate';
+	}
+
+	$again = claim_name_id( $scope, $hash, $user_id );
+
+	if ( CLAIMED === $again ) {
+		return '';
+	}
+
+	return UNAVAILABLE === $again ? 'store_unavailable' : 'duplicate';
+}
+
+/**
+ * Whether the account that owns a claim no longer stands behind it: it was
+ * deleted, or its stored binding is not this NameID. The caller has already
+ * required the claim to be older than NAME_ID_CLAIM_GRACE (a deleted owner
+ * too, so a replica that has not seen a new account yet cannot release its
+ * claim). Reads the account's cached user meta, no query of its own.
+ *
+ * @param int    $owner_id The account the claim names.
+ * @param string $hash     name_id_hash() of the NameID and Format.
+ * @return bool
+ */
+function stale_claim( $owner_id, $hash ) {
+	if ( ! get_userdata( (int) $owner_id ) ) {
+		return true;
+	}
+
+	return ! in_array( $hash, binding_rows( (int) $owner_id ), true );
+}
+
+/**
+ * After a write that took a claim and did not bind: give the claim back,
+ * unless the account now holds the NameID (a write that failed on a later row
+ * still binds the hash, and the binding keeps its claim). The claim of any
+ * binding the account holds stays.
+ *
+ * @param int    $user_id Account.
+ * @param string $hash    The NameID hash the failed write claimed.
+ */
+function release_lost_claim( $user_id, $hash ) {
+	$rows = binding_rows( $user_id );
+
+	if ( 1 === count( $rows ) && $hash === $rows[0] ) {
+		return;
+	}
+
+	$keep = 1 === count( $rows ) ? name_id_key( claim_scope( bound_idp( $user_id ) ), $rows[0] ) : '';
+
+	release_user( (int) $user_id, $keep );
+}
+
+/**
+ * `deleted_user` callback: free the NameID claims of an account that is gone.
+ * Only when the account no longer exists: on multisite wp_delete_user() fires
+ * the action when it removes a user from one site, and that user keeps the
+ * binding (user meta is global).
+ *
+ * @param int $user_id The deleted account.
+ */
+function release_deleted_user_claims( $user_id ) {
+	$user_id = (int) $user_id;
+
+	if ( $user_id < 1 || get_userdata( $user_id ) ) {
+		return;
+	}
+
+	release_user( $user_id );
+}
+
+/**
  * Delete binding rows, the logout index row of each, the recorded IdP and certificate fingerprint.
  *
- * @param int      $user_id Account.
- * @param string[] $rows    Hashes read from the binding rows.
+ * Also releases the account's NameID claims (the claim table is what makes a
+ * binding atomic, so an unbound NameID must be free to claim), except
+ * $keep_claim: a replace passes the claim the new binding was written under.
+ * Run after the meta rows are gone, so a claim that outlives a failed
+ * release only refuses until claim_binding() repairs it.
+ *
+ * @param int      $user_id    Account.
+ * @param string[] $rows       Hashes read from the binding rows.
+ * @param string   $keep_claim Claim key to leave in place; '' keeps none.
  */
-function remove_binding_rows( $user_id, array $rows ) {
+function remove_binding_rows( $user_id, array $rows, $keep_claim = '' ) {
 	foreach ( $rows as $row ) {
 		delete_user_meta( (int) $user_id, NAME_ID_KEY_PREFIX . $row );
 	}
@@ -1163,6 +1378,8 @@ function remove_binding_rows( $user_id, array $rows ) {
 	delete_user_meta( (int) $user_id, NAME_ID_META_KEY );
 	delete_user_meta( (int) $user_id, NAME_ID_IDP_META_KEY );
 	delete_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY );
+
+	release_user( (int) $user_id, (string) $keep_claim );
 }
 
 /**
@@ -1296,8 +1513,16 @@ function settle_failed_write( $user_id, $hash, $idp = '', array $certs = array()
 		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_conflict' ) );
 	}
 
-	// Not a lost race: another account already holds this NameID.
-	if ( binding_held_by_other( $user_id, $hash, (string) $idp ) ) {
+	$failure = last_write_failure();
+
+	// The claim table could not decide: nothing was written, and no one is told why.
+	if ( 'store_unavailable' === $failure ) {
+		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'store_unavailable' ) );
+	}
+
+	// Not a lost race: another account already holds, or is claiming, this NameID. A claim can be ahead of the
+	// winner's user meta, which the held check alone would not see.
+	if ( 'duplicate' === $failure || binding_held_by_other( $user_id, $hash, (string) $idp ) ) {
 		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_duplicate' ) );
 	}
 

@@ -19,6 +19,9 @@ use function WPVIP\SSO\Identity\pending_approval;
 use function WPVIP\SSO\Identity\reset_request_state;
 use function WPVIP\SSO\Identity\stored_binding;
 use function WPVIP\SSO\Identity\write_binding;
+use function WPVIP\SSO\Store\claim_name_id;
+use function WPVIP\SSO\Store\name_id_owner;
+use function WPVIP\SSO\Store\release_user;
 use function WPVIP\SSO\Security\name_id_hash;
 
 require_once __DIR__ . '/shims/wp-cli-recorder.php';
@@ -73,6 +76,11 @@ class IdentityCliTest extends TestCase {
 	}
 
 	private function reset_state(): void {
+		// PA-vip-sso-127: NameID claims outlive a test.
+		foreach ( range( 11, 14 ) as $account ) {
+			release_user( $account );
+		}
+
 		foreach ( [ self::NAME, self::ALIAS, self::FORMAT_ENV ] as $name ) {
 			putenv( $name );
 			unset( $_ENV[ $name ] );
@@ -375,6 +383,43 @@ class IdentityCliTest extends TestCase {
 		$this->assertStringContainsString( 'User 13 is already bound to that NameID', (string) $run['error'] );
 		$this->assertSame( 'none', stored_binding( 12 )['state'] );
 		$this->assertSame( 'bound', stored_binding( 13 )['state'] );
+	}
+
+	public function test_bind_name_id_reports_a_claim_another_account_holds_before_it_has_written_its_binding(): void {
+		$this->admin();
+		$hash = name_id_hash( 'racing', self::EMAIL_FORMAT );
+		$this->assertSame( 'claimed', claim_name_id( '', $hash, 13 ) );
+
+		$run = $this->bind( [ '12' ], [ 'name-id' => 'racing' ] );
+
+		$this->assertStringContainsString( 'Another account is already bound to that NameID and format', (string) $run['error'] );
+		$this->assertSame( 'none', stored_binding( 12 )['state'] );
+		$this->assertSame( 13, name_id_owner( '', $hash )['user_id'] );
+	}
+
+	public function test_bind_name_id_says_when_the_claim_table_is_not_available(): void {
+		$this->admin();
+		$GLOBALS['__store_up_wpdb'] = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb']            = new class() {
+			public $base_prefix = 'wp_';
+			public $prefix      = 'wp_';
+			public function prepare( $query, ...$args ) { return $query; }
+			public function query( $query ) { return false; }
+			public function get_var( $query = null ) { return null; }
+			public function get_row( $query = null, $output = 'OBJECT', $y = 0 ) { return null; }
+			public function get_results( $query = null, $output = 'OBJECT' ) { return null; }
+			public function get_charset_collate() { return ''; }
+		};
+
+		try {
+			$run = $this->bind( [ '12' ], [ 'name-id' => 'anyone' ] );
+		} finally {
+			$GLOBALS['wpdb'] = $GLOBALS['__store_up_wpdb'];
+			unset( $GLOBALS['__store_up_wpdb'] );
+		}
+
+		$this->assertStringContainsString( 'table that makes bindings unique is not available', (string) $run['error'] );
+		$this->assertSame( 'none', stored_binding( 12 )['state'] );
 	}
 
 	public function test_a_bound_account_needs_replace(): void {

@@ -276,6 +276,8 @@ function bootstrap() {
 	// An account SSO creates is bound to the NameID that created it, once the
 	// role mapping above has decided whether it is administrator-level.
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Identity\\bind_created_account', 11, 2 );
+	// A deleted account's NameID claims are freed, so the identity can be bound again.
+	add_action( 'deleted_user', __NAMESPACE__ . '\\Identity\\release_deleted_user_claims' );
 	// Network-wide roles: skip when unchanged, finish big networks on cron.
 	add_action( Users\FANOUT_HOOK, __NAMESPACE__ . '\\Users\\run_network_roles_job' );
 	add_action( 'wp_initialize_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
