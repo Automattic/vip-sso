@@ -435,12 +435,16 @@ function install( bool $force = false ): array {
 	$charset_collate = $wpdb->get_charset_collate();
 
 	// The statements are pinned byte for byte by StaticGuardsTest. The body
-	// stays at column 0 so the source text is the SQL.
+	// stays at column 0 so the source text is the SQL. The integer columns
+	// carry the display widths MariaDB and MySQL 5.7 report from DESCRIBE
+	// (tinyint(3), int(10), bigint(20)); dbDelta() compares that text
+	// verbatim and would otherwise ALTER intact tables on every forced run.
+	// MySQL 8.0.17+ drops the widths and dbDelta() ignores that difference.
 	$replay_sql = <<<SQL
 CREATE TABLE {$replay} (
   claim_key binary(32) NOT NULL,
-  kind tinyint unsigned NOT NULL,
-  expires_at int unsigned NOT NULL,
+  kind tinyint(3) unsigned NOT NULL,
+  expires_at int(10) unsigned NOT NULL,
   PRIMARY KEY  (claim_key),
   KEY expires_at (expires_at)
 ) ENGINE=InnoDB {$charset_collate};
@@ -449,8 +453,8 @@ SQL;
 	$name_id_sql = <<<SQL
 CREATE TABLE {$name_id} (
   claim_key binary(32) NOT NULL,
-  user_id bigint unsigned NOT NULL,
-  created_at int unsigned NOT NULL,
+  user_id bigint(20) unsigned NOT NULL,
+  created_at int(10) unsigned NOT NULL,
   PRIMARY KEY  (claim_key),
   KEY user_id (user_id)
 ) ENGINE=InnoDB {$charset_collate};
