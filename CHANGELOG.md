@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A role map value that VIP SSO does not recognize changes no role on a single site (PA-vip-sso-103).** On a single site (or a multisite in per-site mode), a matched group mapped to an object with neither a `network` nor a `sites` key and a plain string value, for example `{"foo":"editor"}`, used to set that role. It now changes no role, the same as on a multisite in network mode and as an object whose values are lists already did. `wp vip-sso preflight` (`role_map`) now warns for each group mapped to a value it does not recognize: an unknown object, an empty list, an object keyed by bare site IDs, or a non-string entry, on a single site and on a multisite (the warning names the groups, never the values; no new `detail` key). No query or blog switch is added.
+
+### Upgrading
+
+- A site that relied on `{"key":"role"}` to set a role must write the plain role (`"key":"role"` in place of the object). Nothing else changes.
+
 ## 0.9.5 - 2026-10-23
 
 A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.
