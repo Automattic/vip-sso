@@ -21,7 +21,6 @@ use function WPVIP\SSO\Identity\stored_binding;
 use function WPVIP\SSO\Identity\write_binding;
 use function WPVIP\SSO\Store\claim_name_id;
 use function WPVIP\SSO\Store\name_id_owner;
-use function WPVIP\SSO\Store\release_user;
 use function WPVIP\SSO\Security\name_id_hash;
 
 require_once __DIR__ . '/shims/wp-cli-recorder.php';
@@ -67,20 +66,21 @@ class IdentityCliTest extends TestCase {
 		self::$default_roles = $GLOBALS['__wp_roles'];
 	}
 
+	/** @var mixed The `$wpdb` before the test; the store's stand-in is installed for its length (PA-vip-sso-127). */
+	private $saved_wpdb;
+
 	protected function setUp(): void {
+		$this->saved_wpdb = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb']  = new VIP_SSO_Test_Store_Wpdb();
 		$this->reset_state();
 	}
 
 	protected function tearDown(): void {
 		$this->reset_state();
+		$GLOBALS['wpdb'] = $this->saved_wpdb;
 	}
 
 	private function reset_state(): void {
-		// PA-vip-sso-127: NameID claims outlive a test.
-		foreach ( range( 11, 14 ) as $account ) {
-			release_user( $account );
-		}
-
 		foreach ( [ self::NAME, self::ALIAS, self::FORMAT_ENV ] as $name ) {
 			putenv( $name );
 			unset( $_ENV[ $name ] );
@@ -399,24 +399,9 @@ class IdentityCliTest extends TestCase {
 
 	public function test_bind_name_id_says_when_the_claim_table_is_not_available(): void {
 		$this->admin();
-		$GLOBALS['__store_up_wpdb'] = $GLOBALS['wpdb'] ?? null;
-		$GLOBALS['wpdb']            = new class() {
-			public $base_prefix = 'wp_';
-			public $prefix      = 'wp_';
-			public function prepare( $query, ...$args ) { return $query; }
-			public function query( $query ) { return false; }
-			public function get_var( $query = null ) { return null; }
-			public function get_row( $query = null, $output = 'OBJECT', $y = 0 ) { return null; }
-			public function get_results( $query = null, $output = 'OBJECT' ) { return null; }
-			public function get_charset_collate() { return ''; }
-		};
+		$GLOBALS['wpdb']->fault = 'false';
 
-		try {
-			$run = $this->bind( [ '12' ], [ 'name-id' => 'anyone' ] );
-		} finally {
-			$GLOBALS['wpdb'] = $GLOBALS['__store_up_wpdb'];
-			unset( $GLOBALS['__store_up_wpdb'] );
-		}
+		$run = $this->bind( [ '12' ], [ 'name-id' => 'anyone' ] );
 
 		$this->assertStringContainsString( 'table that makes bindings unique is not available', (string) $run['error'] );
 		$this->assertSame( 'none', stored_binding( 12 )['state'] );

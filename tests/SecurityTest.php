@@ -46,6 +46,9 @@ use const WPVIP\SSO\Security\SOAP_LOGOUT_REPLAY_TTL;
 class SecurityTest extends TestCase {
 
 	protected function tearDown(): void {
+		if ( isset( $GLOBALS['wpdb'] ) && method_exists( $GLOBALS['wpdb'], 'reset_store' ) ) {
+			$GLOBALS['wpdb']->reset_store(); // PA-vip-sso-127: NameID claims start empty.
+		}
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $GLOBALS['__wp_environment_type'] );
 		putenv( 'VIP_SAML_ALLOWED_HOSTS' );
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
