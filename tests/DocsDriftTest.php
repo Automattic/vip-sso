@@ -327,6 +327,13 @@ class DocsDriftTest extends TestCase {
 		$this->assertNotContains( 'docs/guides/images/readme-1-sso-login.png', $files, 'binary files are skipped' );
 
 		foreach ( $files as $path ) {
+			// composer.lock holds third-party package metadata, author names included
+			// (PA-vip-sso-108: a PHPCS author's name collides with a denylist hash);
+			// the packages this plugin requires are named in composer.json, which is scanned.
+			if ( 'composer.lock' === $path ) {
+				continue;
+			}
+
 			$lines = file( self::root() . '/' . $path );
 			$this->assertIsArray( $lines, "$path is not readable" );
 

@@ -151,7 +151,7 @@ class UpstreamResponseCommandTest extends TestCase {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/vip-sso.php' );
 
 		$hooks    = strpos( $source, 'UpstreamCli\\bootstrap();' );
-		$upstream = strpos( $source, 'require_once $upstream;' );
+		$upstream = strpos( $source, 'require_once $vip_sso_upstream;' );
 
 		$this->assertNotFalse( $hooks, 'vip-sso.php calls UpstreamCli\\bootstrap()' );
 		$this->assertNotFalse( $upstream, 'vip-sso.php loads upstream' );

@@ -117,7 +117,8 @@ Two ways to get a working copy onto a site:
 
 ```bash
 composer install
-composer lint       # php -l over the layer
+composer lint       # php -l over the layer, then PHPCS (WordPress-VIP-Go + WordPress-Extra, .phpcs.xml.dist)
+composer cs-fix     # phpcbf: apply PHPCS's automatic fixes
 composer contract   # upstream hook contract check
 composer drift      # upstream drift: php-saml allows xmlseclibs ^4, new wp-simple-saml tag (network)
 composer test:unit  # phpunit (fast, no infrastructure)
