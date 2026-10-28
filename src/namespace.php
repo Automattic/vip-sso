@@ -238,7 +238,7 @@ function bootstrap() {
 	add_action( 'wp_error_added', __NAMESPACE__ . '\\Security\\note_account_creation_error' );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\close_account_creation_window', 1 );
 	add_action( Security\REPLAY_PURGE_HOOK, __NAMESPACE__ . '\\Security\\purge_expired_replay_records' );
-	// Scheduled by the first record written (Security\add_replay_row()), not at init.
+	// Scheduled by the first claim won or record written (Security\claim_replay(), put_record_row()), not at init.
 	// Platform 2FA: VIP exempts the whole site from forced two-factor when
 	// upstream has a config; narrow that to sessions that came through SAML.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\note_saml_authentication', 1 );

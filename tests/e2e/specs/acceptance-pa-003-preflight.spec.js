@@ -82,7 +82,9 @@ const check = ( report, id ) => {
 const BINDING_QUERIES = 2;
 const MULTISITE_BINDING_USER_QUERIES = 3;
 // The restated NFR's total (20 plus the check's own allowance of 4) is unchanged by the tightening above.
-const SINGLE_SITE_TOTAL_QUERIES = 20 + 4;
+// PA-vip-sso-126 (0.11.0): replay_store runs one query, Store\status() (the oldest expiry and a probe of both claim tables), so the total is 20 + 4 + 1. Verify reports the measured value.
+const REPLAY_STORE_QUERIES = 1;
+const SINGLE_SITE_TOTAL_QUERIES = 20 + 4 + REPLAY_STORE_QUERIES;
 const BINDING_QUERY = /(capabilities'|\buser_id IN\b)/;
 const otherUserTableQueries = ( m ) => m.user_or_site_table_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) );
 
@@ -316,7 +318,8 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 * a single site (0.8.0 measured 32 = 27 + 5). The extra FOUND_ROWS() is not
 	 * chased in 0.9.1 (SecUnit ruling).
 	 */
-	const MULTISITE_MAIN_MEASURED = { queries: 21, switch: 20 };
+	// PA-vip-sso-126 (0.11.0): +1 for replay_store's Store\status() query (21 + 1 = 22; 27 with the 5 binding queries). The 20 switch events are unchanged: the claim tables are network-wide, so the check switches no site.
+	const MULTISITE_MAIN_MEASURED = { queries: 21 + REPLAY_STORE_QUERIES, switch: 20 };
 	const MULTISITE_BINDING_QUERIES = 5;
 
 	test( 'Compatibility: multisite main site: network mode, superadmin mapping is a warn not a fail, budget per the restated NFR', () => {

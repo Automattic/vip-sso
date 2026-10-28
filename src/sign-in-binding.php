@@ -99,12 +99,12 @@
 namespace WPVIP\SSO\Security;
 
 use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\Store\is_claimed;
 
-/** Record prefix for an outstanding AuthnRequest (same row layout as REPLAY_PREFIX). */
+use const WPVIP\SSO\Store\KIND_SIGN_IN_ANSWER;
+
+/** Record prefix for an outstanding AuthnRequest (an option pair, see Security\put_record_row()). */
 const SIGN_IN_REQUEST_PREFIX = 'vip_sso_authn_req_';
-
-/** Record prefix for an AuthnRequest that has been answered. */
-const SIGN_IN_ANSWERED_PREFIX = 'vip_sso_authn_used_';
 
 /**
  * Record prefix for the by-request-ID index of an outstanding AuthnRequest,
@@ -267,12 +267,12 @@ function record_sign_in_request( $id, $nonce_hash ) {
 	// Stands on its own: nothing but its existence and expiry is read.
 	$index = SIGN_IN_INDEX_PREFIX . hash( 'sha256', (string) $id );
 
-	put_sign_in_row( '_transient_timeout_' . $index, (string) $expires );
-	put_sign_in_row( '_transient_' . $index, (string) $expires );
+	put_record_row( '_transient_timeout_' . $index, (string) $expires );
+	put_record_row( '_transient_' . $index, (string) $expires );
 
-	put_sign_in_row( '_transient_timeout_' . $key, (string) $expires );
+	put_record_row( '_transient_timeout_' . $key, (string) $expires );
 
-	return put_sign_in_row( '_transient_' . $key, $expires . ':' . hash( 'sha256', (string) $id ) );
+	return put_record_row( '_transient_' . $key, $expires . ':' . hash( 'sha256', (string) $id ) );
 }
 
 /**
@@ -308,7 +308,10 @@ function forwardable_sign_in_problem( $in_response_to ) {
 		return 'unknown_request';
 	}
 
-	if ( null !== peek_sign_in_row( '_transient_' . SIGN_IN_ANSWERED_PREFIX . md5( $in_response_to ) ) ) {
+	// Advisory: a read that can hit a lagging replica, and null (the store
+	// could not say) does not refuse. The consuming site's claim is the
+	// authority, so at worst a replayed forward reaches it and is refused there.
+	if ( true === is_claimed( KIND_SIGN_IN_ANSWER, $in_response_to ) ) {
 		return 'replayed';
 	}
 
@@ -316,38 +319,7 @@ function forwardable_sign_in_problem( $in_response_to ) {
 }
 
 /**
- * Insert or overwrite a sign-in record row on the site that holds the
- * replay records (the main site on multisite), autoload off. Not a claim:
- * the row is meant to be overwritten by the browser's next start, so the
- * value carries no claim token, and whenever add_replay_row() does not
- * report a fresh insert the row is updated in place.
- *
- * @param string $name  Option name.
- * @param string $value Option value.
- * @return bool True when the row now holds $value.
- */
-function put_sign_in_row( $name, $value ) {
-	if ( add_replay_row( $name, $value ) ) {
-		return true;
-	}
-
-	$switch = is_multisite() && get_current_blog_id() !== get_main_site_id();
-
-	if ( $switch ) {
-		switch_to_blog( get_main_site_id() );
-	}
-
-	$updated = update_option( $name, $value, false );
-
-	if ( $switch ) {
-		restore_current_blog();
-	}
-
-	return $updated;
-}
-
-/**
- * Read a sign-in record row on the site that holds the replay records,
+ * Read a sign-in record row on the site that holds the plugin's records,
  * without caching a miss. Core's get_option() records every name it finds
  * no row for in the site's single `notoptions` cache entry; the name here
  * comes from a cookie anyone can make up, so a miss must not be cached
@@ -363,8 +335,8 @@ function put_sign_in_row( $name, $value ) {
  *
  * On a miss, get_option() runs while wp_installing() is true, which reads
  * the row straight from the options table and touches no cache; the flag
- * is restored at once. The plugin issues no queries of its own
- * (StaticGuardsTest R13), so this is core's documented path.
+ * is restored at once. Outside src/store.php the plugin issues no queries
+ * of its own (StaticGuardsTest R13), so this is core's documented path.
  *
  * @param string $name Option name.
  * @return string|null The stored value, null when there is no such row.
@@ -442,7 +414,7 @@ function send_binding_cookie( $value, $max_age ) {
  * - `replayed`: the request was already answered.
  *
  * On the multisite forwarding site only `unsolicited`, `unknown_request` and
- * `replayed` apply, from the by-request-ID index and the answered row, with
+ * `replayed` apply, from the by-request-ID index and the answered claim, with
  * no cookie read and nothing claimed (refuse_unanswerable_forward()).
  *
  * The answer is claimed only after every check passes, so a refusal writes
@@ -501,20 +473,11 @@ function refuse_unsolicited_response() {
 		refuse_unsolicited( 'unbound_request', $fields );
 	}
 
-	// Reached only for the request this browser's live record names, so the
-	// name is not the poster's choice; a miss here is dropped from
-	// `notoptions` again by the claim's insert below.
-	$answered = '_transient_' . SIGN_IN_ANSWERED_PREFIX . md5( $in_response_to );
-
-	if ( null !== get_replay_row( $answered ) ) {
-		refuse_unsolicited( 'replayed', $fields );
-	}
-
 	// Atomic: of several copies posted at once, exactly one is answered (the
-	// INSERT's own affected-row count decides; see add_replay_row()).
-	add_replay_row( '_transient_timeout_' . SIGN_IN_ANSWERED_PREFIX . md5( $in_response_to ), (string) ( time() + SIGN_IN_REQUEST_TTL ) );
-
-	if ( ! add_replay_row( $answered, claim_value( '1' ) ) ) {
+	// replay table's primary key decides; see Security\claim_replay()). Reached
+	// only for the request this browser's live record names. A store that
+	// cannot say refuses like a replay, with its own audit line.
+	if ( ! claim_replay( KIND_SIGN_IN_ANSWER, $in_response_to, time() + SIGN_IN_REQUEST_TTL ) ) {
 		refuse_unsolicited( 'replayed', $fields );
 	}
 

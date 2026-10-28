@@ -37,10 +37,12 @@ use function WPVIP\SSO\Security\refuse_unless_verified_bytes_processed;
 use function WPVIP\SSO\Security\settings_with_message_signature_verified;
 use function WPVIP\SSO\Security\soap_envelope;
 use function WPVIP\SSO\Security\verified_root_signature;
+use function WPVIP\SSO\Store\replay_key;
 
 use const WPVIP\SSO\Security\SOAP_LOGOUT_REFUSED;
 use const WPVIP\SSO\Security\REPLAY_MARGIN;
 use const WPVIP\SSO\Security\SOAP_LOGOUT_REPLAY_TTL;
+use const WPVIP\SSO\Store\KIND_LOGOUT_REQUEST;
 
 class SoapLogoutWrappingTest extends TestCase {
 
@@ -63,9 +65,10 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->previous_log  = ini_set( 'error_log', $this->log_file );
 		$this->server_backup = $_SERVER;
 		unset( $_GET['Signature'] );
-		// Logout replay records (PA-vip-sso-012) persist in the options shim;
-		// start every test with none.
+		// Logout replay claims (PA-vip-sso-012) persist in the replay-table
+		// stand-in (PA-vip-sso-126); start every test with none.
 		$GLOBALS['__wp_option_rows'] = [];
+		$GLOBALS['wpdb']->reset();
 		self::$current_pair          = null;
 	}
 
@@ -78,6 +81,7 @@ class SoapLogoutWrappingTest extends TestCase {
 		putenv( 'VIP_SAML_SP_CERT' );
 		putenv( 'VIP_SAML_SP_KEY' );
 		$GLOBALS['__wp_option_rows']  = [];
+		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__wp_is_multisite'] = false;
 		$GLOBALS['__wp_current_blog'] = 1;
 		$GLOBALS['__wp_blog_stack']   = [];
@@ -1052,13 +1056,9 @@ XML;
 		return ' NotOnOrAfter="' . gmdate( 'Y-m-d\TH:i:s\Z', time() + $seconds ) . '"';
 	}
 
-	/** The replay-record rows on one site, keyed by option name. */
-	private static function replay_rows( int $blog = 1 ): array {
-		return array_filter(
-			$GLOBALS['__wp_option_rows'][ $blog ] ?? [],
-			static fn( $name ) => false !== strpos( $name, 'vip_sso_slo_seen_' ),
-			ARRAY_FILTER_USE_KEY
-		);
+	/** The logout-request claims in the replay table, keyed by hex key: [ kind, expires_at ]. */
+	private static function replay_rows(): array {
+		return $GLOBALS['wpdb']->replay_rows( KIND_LOGOUT_REQUEST );
 	}
 
 	/** Expected Output 7. */
@@ -1080,14 +1080,13 @@ XML;
 		);
 		$this->assertCount( 1, $this->audit_events( 'slo_sessions_ended_via_soap' ), 'only the first was accepted' );
 
-		// The record holds a hash of the ID only, and lives until
-		// REPLAY_MARGIN past NotOnOrAfter.
-		$key  = 'vip_sso_slo_seen_' . md5( '_once' );
+		// One row in the replay table, keyed by a hash of the kind and ID
+		// only, kept until REPLAY_MARGIN past NotOnOrAfter.
 		$rows = self::replay_rows();
-		$this->assertSame( [ '_transient_timeout_' . $key, '_transient_' . $key ], array_keys( $rows ), 'timeout row first' );
-		$this->assertEqualsWithDelta( time() + 300 + 60, (int) $rows[ '_transient_timeout_' . $key ]['value'], 2 );
-		$this->assertFalse( $rows[ '_transient_' . $key ]['autoload'] );
-		$this->assertStringNotContainsString( '_once', json_encode( $GLOBALS['__wp_option_rows'] ) );
+		$this->assertSame( [ replay_key( KIND_LOGOUT_REQUEST, '_once' ) ], array_keys( $rows ) );
+		$this->assertEqualsWithDelta( time() + 300 + 60, $rows[ replay_key( KIND_LOGOUT_REQUEST, '_once' ) ][1], 2 );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'no option rows' );
+		$this->assertStringNotContainsString( '_once', json_encode( $GLOBALS['wpdb']->rows ) );
 	}
 
 	/** Expected Output 8. */
@@ -1116,8 +1115,8 @@ XML;
 		$this->assertSame( [ 'replayed' ], array_column( $this->audit_events( 'slo_request_rejected' ), 'reason' ) );
 
 		$this->assertSame( 86400, SOAP_LOGOUT_REPLAY_TTL );
-		$timeout = self::replay_rows()[ '_transient_timeout_vip_sso_slo_seen_' . md5( '_nobound' ) ]['value'];
-		$this->assertEqualsWithDelta( time() + SOAP_LOGOUT_REPLAY_TTL, (int) $timeout, 2 );
+		$expires = $GLOBALS['wpdb']->replay_row( KIND_LOGOUT_REQUEST, '_nobound' )[1];
+		$this->assertEqualsWithDelta( time() + SOAP_LOGOUT_REPLAY_TTL, $expires, 2 );
 	}
 
 	/**
@@ -1146,16 +1145,16 @@ XML;
 			$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $xml ) ), $label );
 		}
 		$this->assertRefused( process_soap_logout( $this->strict_soap_auth( $idp_cert ), '' ), 'empty' );
-		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'no refusal wrote a row' );
+		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows(), 'no refusal wrote a row' );
 		$this->assertSame( [ 'tok-v' => [ 'vip_saml' => true ] ], $this->victim_sessions() );
 
 		[ $status, $body ] = process_soap_logout( $this->strict_soap_auth( $idp_cert ), $this->wrap_soap( $genuine ) );
 		$this->assertSame( 200, $status, $body );
-		$this->assertCount( 2, self::replay_rows() );
+		$this->assertCount( 1, self::replay_rows(), 'the genuine request claimed its ID once' );
 	}
 
-	/** Expected Output 11: the record is on the main site, shared by the network. */
-	public function test_on_multisite_the_record_is_on_the_main_site(): void {
+	/** Expected Output 11: the claim is network-wide (the replay table), shared by every site, with no site switch. */
+	public function test_on_multisite_the_claim_is_network_wide(): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
 		$envelope = $this->wrap_soap( self::sign_root( self::logout_request( '_net', self::name_id(), self::not_on_or_after( 300 ) ), $idp_key, $idp_cert ) );
 		$GLOBALS['__wp_is_multisite'] = true;
@@ -1164,8 +1163,8 @@ XML;
 		$this->seed_victim();
 		$this->assertSame( 200, process_soap_logout( $this->strict_soap_auth( $idp_cert ), $envelope )[0] );
 		$this->assertSame( 2, get_current_blog_id(), 'switched back' );
-		$this->assertCount( 2, self::replay_rows( 1 ) );
-		$this->assertSame( [], self::replay_rows( 2 ) );
+		$this->assertCount( 1, self::replay_rows() );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'a table row, never an option on any site' );
 
 		$GLOBALS['__wp_current_blog'] = 3;
 		$this->seed_victim();
@@ -1345,7 +1344,7 @@ XML;
 	/** An empty ID is refused as no_request_id, never claimed. */
 	public function test_an_empty_request_id_is_never_claimed(): void {
 		$this->assertTrue( is_replayed_logout_request( '', time() + 300 ) );
-		$this->assertSame( [], $GLOBALS['__wp_option_rows'] );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries, 'asks the store nothing' );
 
 		$this->assertFalse( is_replayed_logout_request( '_fresh', time() + 300 ) );
 		$this->assertTrue( is_replayed_logout_request( '_fresh', time() + 300 ) );

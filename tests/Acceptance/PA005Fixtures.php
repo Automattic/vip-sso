@@ -63,8 +63,9 @@ trait PA005Fixtures {
 		PA005CountingSettings::$sp_key_reads = 0;
 		$GLOBALS['__wp_users']       = [];
 		$GLOBALS['__wp_sessions']    = [];
-		// Logout replay records (PA-vip-sso-012): no request ID carries over.
+		// Logout replay claims (PA-vip-sso-012): no request ID carries over.
 		$GLOBALS['__wp_option_rows'] = [];
+		$GLOBALS['wpdb']->reset();
 	}
 
 	protected function tearDown(): void {

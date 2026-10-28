@@ -22,7 +22,7 @@ composer run test:e2e
 
 ## What it actually proves, not just "login works"
 
-53 spec files, ten WordPress instances (config is compile-time PHP constants, so each mode is its own container), two Keycloak realms (the second only for the per-site instance), and one mock of the VIP Public API.
+54 spec files, ten WordPress instances (config is compile-time PHP constants, so each mode is its own container), two Keycloak realms (the second only for the per-site instance), and one mock of the VIP Public API.
 
 | Spec | Instance | Proves |
 |---|---|---|
@@ -31,6 +31,7 @@ composer run test:e2e
 | `settings-ui` | 8090 | The real `src/admin.php` screen: env-locked vs editable fields (a locked role map disables its Remove and Add mapping buttons too), the section description names SSO Configuration where it renders, real Settings API save + reload, `hide_login_link` changes `wp-login.php` |
 | `malformed-response` | 8090 | A captured real Keycloak response with a flipped signature byte is refused for its signature (posted to the exact ACS URL; the page shows `The sign-in response could not be accepted.` and the `sign_in_response_refused` audit line names the signature); garbage input renders a handled `wp_die()` page with the same uniform message, also for an `Accept: text/xml` request; a consumed response replayed to the exact ACS URL is refused with 403 by the plugin's own assertion-ID tracking (php-saml and upstream have none) |
 | `replay-race` | 8090 | One genuine Keycloak response, captured unused, posted 8 times at once from separate contexts: exactly one signs in and the other 7 are refused as replays (the atomic replay store) |
+| `replay-store` | 8090 default + 8094 network | PA-vip-sso-126: a real Keycloak sign-in writes exactly one row of kind 1 to `{base_prefix}vip_sso_replay` and no `_transient_vip_sso_seen_` option row, on a single site and on the network main site; activation created both claim tables on the network-wide prefix and none per site; the `replay_store` preflight check passes and reports `installed`, `oldest_expires_at` and `reason` |
 | `kill-switch` | 8093 + 8090 | No SSO link, `/sso/login` does not redirect, local login still works, admin banner renders; with a late `wpsimplesaml_config` and `wpsimplesaml_force` filter in site code (QA-050-1), `/sso/login`, a genuine signed IdP-initiated response at the ACS, single logout over both bindings, metadata, and `?sso=` all answer 503 with a `kill_switch_blocked` line naming the action only, no session or account is created, and password login still works; on 8090, with the switch flipped at runtime by the env-override fixture, a live SAML administrator session is exempt from VIP's real forced 2FA, downgraded with the platform notice once the switch is on (SEC-P2), and exempt again once it is off |
 | `force-mode` | 8092 | `wp-login.php` redirects to the IdP with no local form; a real login completes; a direct credential POST never lands |
 | `dashboard-env-vars` | 8092 | VIP Dashboard environment variables through the real `vip_get_env_var()` (the `e2e-dashboard-env` fixture defines `VIP_ENV_VAR_*` constants from a request header, as the platform does): `WPVIP_SSO_KILL_SWITCH=true` turns forced SSO off without a deploy; `WPVIP_SSO_FORCE=false` does not outrank a `VIP_SAML_FORCE` constant |

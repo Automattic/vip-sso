@@ -42,6 +42,8 @@ use function WPVIP\SSO\Security\single_logout_at_idp;
 
 use const WPVIP\SSO\Security\REPLAY_MARGIN;
 use const WPVIP\SSO\Security\SOAP_LOGOUT_REPLAY_TTL;
+use const WPVIP\SSO\Store\KIND_ASSERTION;
+use const WPVIP\SSO\Store\KIND_LOGOUT_REQUEST;
 
 class SecurityTest extends TestCase {
 
@@ -63,6 +65,7 @@ class SecurityTest extends TestCase {
 		$GLOBALS['__wp_current_user_id'] = 0;
 		$GLOBALS['__wp_site_transients'] = [];
 		$GLOBALS['__wp_option_rows']     = [];
+		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__saml_instance']      = false;
 		$GLOBALS['__wp_session_token']   = '';
 		$GLOBALS['__wp_sessions']        = [];
@@ -328,8 +331,8 @@ class SecurityTest extends TestCase {
 
 	public function test_the_record_outlives_the_acceptance_window(): void {
 		$ttl = static function ( $id ) {
-			$row = $GLOBALS['__wp_option_rows'][1][ '_transient_timeout_vip_sso_seen_' . md5( $id ) ];
-			return (int) $row['value'] - time();
+			$row = $GLOBALS['wpdb']->replay_row( KIND_ASSERTION, $id );
+			return (int) $row[1] - time();
 		};
 
 		is_replayed_assertion( '_abc123', time() + 900 );
@@ -344,7 +347,7 @@ class SecurityTest extends TestCase {
 
 	public function test_an_unbounded_assertion_fails_closed(): void {
 		$this->assertTrue( is_replayed_assertion( '_forever', 0 ), 'php-saml accepts it forever; no finite record protects it' );
-		$this->assertArrayNotHasKey( '_transient_timeout_vip_sso_seen_' . md5( '_forever' ), $GLOBALS['__wp_option_rows'][1] ?? [] );
+		$this->assertNull( $GLOBALS['wpdb']->replay_row( KIND_ASSERTION, '_forever' ), 'and no row is written' );
 	}
 
 	private static function response_with_conditions( $not_on_or_after ) {
@@ -394,8 +397,8 @@ class SecurityTest extends TestCase {
 		// php-saml accepts this until $now + 300 + drift; the record must not be purgeable before then.
 		$this->saml_instance( '_late', $now + 300 );
 		$this->assertFalse( is_replayed_assertion( '_late', assertion_valid_until( $GLOBALS['__saml_instance'] ) ) );
-		$row = $GLOBALS['__wp_option_rows'][1][ '_transient_timeout_vip_sso_seen_' . md5( '_late' ) ];
-		$this->assertGreaterThan( $now + 300 + \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT, (int) $row['value'], 'record outlives php-saml acceptance' );
+		$row = $GLOBALS['wpdb']->replay_row( KIND_ASSERTION, '_late' );
+		$this->assertGreaterThan( $now + 300 + \OneLogin\Saml2\Constants::ALLOWED_CLOCK_DRIFT, (int) $row[1], 'record outlives php-saml acceptance' );
 	}
 
 	public function test_an_empty_assertion_id_fails_closed(): void {
@@ -422,6 +425,23 @@ class SecurityTest extends TestCase {
 		} catch ( RuntimeException $e ) {
 			$this->assertSame( 403, $e->getCode() );
 			$this->assertStringContainsString( 'already been used', $e->getMessage() );
+		}
+	}
+
+	/** PA-vip-sso-126: replay protection that cannot decide refuses, with the replay's status and text. */
+	public function test_the_filter_dies_with_the_same_403_when_the_replay_store_is_unavailable(): void {
+		$this->saml_instance( '_never_claimed', time() + 300 );
+		$GLOBALS['wpdb']->mode = 'query_failed';
+		$previous              = ini_set( 'error_log', '/dev/null' );
+
+		try {
+			reject_replayed_assertion( null, 'x@example.com', [], 'nid' );
+			$this->fail( 'an assertion the store cannot vouch for must die' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 403, $e->getCode() );
+			$this->assertStringContainsString( 'already been used', $e->getMessage(), 'uniform text: nothing tells a caller the store is down' );
+		} finally {
+			ini_set( 'error_log', (string) $previous );
 		}
 	}
 
@@ -2055,7 +2075,7 @@ class SecurityTest extends TestCase {
 
 		$xml = self::front_channel_request( '_front-unbounded' );
 		$this->assertNull( $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $idp_key )['status'] );
-		$this->assertEqualsWithDelta( time() + SOAP_LOGOUT_REPLAY_TTL, (int) self::option_rows()[ '_transient_timeout_vip_sso_slo_seen_' . md5( '_front-unbounded' ) ]['value'], 2 );
+		$this->assertEqualsWithDelta( time() + SOAP_LOGOUT_REPLAY_TTL, (int) $GLOBALS['wpdb']->replay_row( KIND_LOGOUT_REQUEST, '_front-unbounded' )[1], 2 );
 
 		$this->seed_jane();
 		$again = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $idp_key );
@@ -2072,12 +2092,12 @@ class SecurityTest extends TestCase {
 		];
 
 		foreach ( $cases as $label => [ $refused_xml, $reason ] ) {
-			$rows_before = self::option_rows();
+			$rows_before = $GLOBALS['wpdb']->replay_rows();
 			$refused     = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $refused_xml, $idp_key );
 
 			$this->assertSame( 400, $refused['status'], $label );
 			$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => $reason ] ], self::front_channel_events( $refused['log'] ), $label );
-			$this->assertSame( $rows_before, self::option_rows(), "$label: no replay record written" );
+			$this->assertSame( $rows_before, $GLOBALS['wpdb']->replay_rows(), "$label: no replay record written" );
 			$this->assertCount( 2, $GLOBALS['__wp_sessions'][5], "$label: nothing ended" );
 		}
 
@@ -2113,7 +2133,7 @@ class SecurityTest extends TestCase {
 		$this->assertSame( [ [ 'event' => 'slo_request_rejected', 'reason' => 'unsigned' ] ], self::front_channel_events( $unsigned['log'] ) );
 		$this->assertSame( 400, $wrong['status'] );
 		$this->assertSame( [ [ 'event' => 'slo_rejected', 'reason' => 'invalid_signature' ] ], self::front_channel_events( $wrong['log'] ) );
-		$this->assertSame( [], self::option_rows(), 'no replay record' );
+		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows(), 'no replay record' );
 		$this->assertCount( 2, $GLOBALS['__wp_sessions'][5] );
 
 		$genuine = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $xml, $idp_key );
@@ -2528,7 +2548,7 @@ class SecurityTest extends TestCase {
 		}
 
 		$value = (string) self::option_rows()[ '_transient_vip_sso_slo_out_' . md5( '_out-sent' ) ]['value'];
-		$this->assertMatchesRegularExpression( '/^\d+:5:[a-f0-9]{32}$/', $value, 'expiry, user, then the claim token (PA-vip-sso-040)' );
+		$this->assertMatchesRegularExpression( '/^\d+:5$/', $value, 'expiry, then the user (no claim token: a record is not a claim, PA-vip-sso-126)' );
 		$this->assertTrue( is_outgoing_logout_request( '_out-sent' ), 'the expiry still reads first' );
 		$this->assertSame( 5, outgoing_logout_request_user( '_out-sent' ) );
 		$this->assertSame( 0, outgoing_logout_request_user( '_never-sent' ) );
@@ -2563,10 +2583,11 @@ class SecurityTest extends TestCase {
 			$this->seed_jane();
 			$this->assertNull( $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_front-net', 0, 300 ), $idp_key )['status'] );
 			$this->assertSame( 2, get_current_blog_id(), 'switched back' );
-			$this->assertCount( 2, self::option_rows( 1 ) );
+			$this->assertSame( [], self::option_rows( 1 ), 'the claim is a table row, not an option' );
+			$this->assertNotNull( $GLOBALS['wpdb']->replay_row( KIND_LOGOUT_REQUEST, '_front-net' ), 'network-wide: one claim, wherever the message lands' );
 			$this->assertSame( [], self::option_rows( 2 ) );
 
-			// A different site of the network sees the same record.
+			// A different site of the network sees the same claim.
 			$GLOBALS['__wp_current_blog'] = 3;
 			$this->seed_jane();
 			$replay = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', self::front_channel_request( '_front-net', 0, 300 ), $idp_key );

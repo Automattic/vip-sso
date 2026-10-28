@@ -89,6 +89,7 @@ class PA003PreflightTest extends TestCase {
 		$GLOBALS['__wp_current_blog']   = 1;
 		$GLOBALS['__wp_blog_stack']     = [];
 		$GLOBALS['__wp_switch_count']   = 0;
+		$GLOBALS['wpdb']->reset();
 		unset( $GLOBALS['__wp_environment_type'], $GLOBALS['__wp_home_url'] );
 	}
 
