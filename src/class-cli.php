@@ -55,7 +55,7 @@ class CLI {
 			[ 'key' => 'idp_sso_url', 'value' => Abilities\config_url( $config, [ 'idp', 'singleSignOnService', 'url' ], '-' ) ],
 			[ 'key' => 'sp_cert_configured', 'value' => is_array( $config['sp'] ?? null ) && ! empty( $config['sp']['x509cert'] ) ? 'yes' : 'no' ],
 			[ 'key' => 'role_map_entries', 'value' => (string) count( env_json( 'VIP_SAML_ROLE_MAP' ) ) ],
-			[ 'key' => 'identity_binding', 'value' => $this->identity_binding_label() ],
+			[ 'key' => 'identity_binding', 'value' => Abilities\identity_binding_label() ],
 			// The metadata endpoint answers 503 while the kill switch is on.
 			[ 'key' => 'metadata_url', 'value' => $kill ? '(kill switch on)' : home_url( '/sso/metadata/' ) ],
 		];
@@ -779,25 +779,5 @@ class CLI {
 	 */
 	protected function stdin_stream() {
 		return STDIN;
-	}
-
-	/**
-	 * The `identity_binding` status row: the mode, and how it was set.
-	 *
-	 * @return string
-	 */
-	private function identity_binding_label() {
-		$raw  = env( 'VIP_SAML_IDENTITY_BINDING' );
-		$mode = Identity\binding_mode( false );
-
-		if ( null === $raw || ( is_string( $raw ) && '' === trim( $raw ) ) ) {
-			return $mode . ' (default)';
-		}
-
-		if ( null === Identity\parse_binding_mode( $raw ) ) {
-			return $mode . ' (setting not recognized)';
-		}
-
-		return $mode;
 	}
 }

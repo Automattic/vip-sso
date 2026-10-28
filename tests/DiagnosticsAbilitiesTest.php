@@ -36,6 +36,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	protected function setUp(): void {
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		putenv( 'VIP_SAML_ROLE_MAP' );
+		putenv( 'VIP_SAML_IDENTITY_BINDING' );
 
 		$GLOBALS['__wp_users']          = [];
 		$GLOBALS['__wp_user_meta']      = [];
@@ -54,6 +55,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	protected function tearDown(): void {
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		putenv( 'VIP_SAML_ROLE_MAP' );
+		putenv( 'VIP_SAML_IDENTITY_BINDING' );
 		$GLOBALS['__wp_filters']      = [];
 		$GLOBALS['__wp_options']      = [];
 		$GLOBALS['__wp_site_options'] = [];
@@ -150,6 +152,18 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		add_filter( 'wpsimplesaml_force', fn() => $force, 10 );
 	}
 
+	/**
+	 * The status ability output minus the identity_binding key
+	 * (PA-vip-sso-111), the one addition since 7e05ba2; the key is checked on
+	 * its own below.
+	 */
+	private static function status_without_binding(): array {
+		$status = \WPVIP\SSO\Abilities\status();
+		unset( $status['identity_binding'] );
+
+		return $status;
+	}
+
 	/** Everything a CLI method printed, in order. */
 	private static function cli_output( callable $command ): array {
 		$GLOBALS['__wp_cli_output'] = [];
@@ -199,7 +213,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 			$expected['metadata_url'] = '';
 		}
 
-		$this->assertSame( $expected, \WPVIP\SSO\Abilities\status() );
+		$this->assertSame( $expected, self::status_without_binding() );
 	}
 
 	/**
@@ -230,6 +244,40 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		}
 
 		$this->assertSame( $before, $after );
+	}
+
+	// --- identity_binding (PA-vip-sso-111) ---------------------------------
+
+	public function test_status_ability_reports_identity_binding_like_the_cli_row(): void {
+		foreach ( [ null, '', 'strict', 'first-login', 'off', ' OFF ', 'lenient' ] as $setting ) {
+			putenv( null === $setting ? 'VIP_SAML_IDENTITY_BINDING' : 'VIP_SAML_IDENTITY_BINDING=' . $setting );
+
+			$output = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
+			$rows   = array_column( $output[0][2], 'value', 'key' );
+			$status = \WPVIP\SSO\Abilities\status();
+
+			$this->assertSame( $rows['identity_binding'], $status['identity_binding'], var_export( $setting, true ) );
+		}
+	}
+
+	public function test_status_ability_identity_binding_values(): void {
+		$this->assertSame( 'strict (default)', \WPVIP\SSO\Abilities\status()['identity_binding'] );
+
+		putenv( 'VIP_SAML_IDENTITY_BINDING=first-login' );
+		$this->assertSame( 'first-login', \WPVIP\SSO\Abilities\status()['identity_binding'] );
+
+		putenv( 'VIP_SAML_IDENTITY_BINDING=lenient' );
+		$status = \WPVIP\SSO\Abilities\status();
+		$this->assertSame( 'strict (setting not recognized)', $status['identity_binding'] );
+		$this->assertStringNotContainsString( 'lenient', (string) json_encode( $status ), 'the unrecognized value is not echoed' );
+	}
+
+	public function test_status_output_schema_declares_identity_binding_as_a_string(): void {
+		$this->register_all();
+		$props = $GLOBALS['__wp_abilities']['vip-sso/status']['output_schema']['properties'];
+
+		$this->assertSame( 'string', $props['identity_binding']['type'] );
+		$this->assertArrayHasKey( 'description', $props['identity_binding'] );
 	}
 
 	/** The equality above is not vacuous: the states really differ. */
@@ -380,7 +428,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	public function test_an_empty_non_array_config_is_still_plain_no_config( $value ): void {
 		add_filter( 'wpsimplesaml_config', fn() => $value, 10 );
 
-		$this->assertSame( \WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2(), \WPVIP\SSO\Abilities\status() );
+		$this->assertSame( \WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2(), self::status_without_binding() );
 		$this->assertSame( '', \WPVIP\SSO\Abilities\status()['error'] );
 		$this->assertSame( '', \WPVIP\SSO\Preflight\build_config()['error_code'] );
 	}

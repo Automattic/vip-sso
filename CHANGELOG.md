@@ -13,6 +13,7 @@
 ### Upgrading
 
 A site with a custom role that holds one of these capabilities must bind those accounts before they sign in under strict binding: `wp vip-sso bindings` lists them, and `wp vip-sso bind --next-sign-in` approves one.
+- **The `vip-sso/status` ability reports `identity_binding` (PA-vip-sso-111).** The same string the `identity_binding` row of `wp vip-sso status` prints (for example `strict (default)`), shared through `Abilities\identity_binding_label()`; the output schema declares it. A mode name only, no identity.
 
 ## 0.9.5 - 2026-10-23
 
