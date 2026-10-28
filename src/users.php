@@ -155,16 +155,17 @@ function map_roles( $fallback, array $attributes, $user_id = 0, $user = null ) {
 				continue;
 			}
 
-			if ( is_bare_site_map( $mapped ) ) {
-				// Wrapped so apply_mapped_network_roles() sees an unrecognized
-				// shape instead of reading the bare site IDs as a `sites` map.
-				$unknown = $unknown ?? array( 'unrecognized' => $mapped );
-			} elseif ( ! is_array( $mapped ) || is_numeric( key( $mapped ) ) || array_key_exists( 'network', $mapped ) || array_key_exists( 'sites', $mapped ) ) {
+			$kind = role_map_value_kind( $mapped );
+
+			if ( ROLE_MAP_FLAT === $kind || ROLE_MAP_MULTISITE === $kind ) {
 				$known = true;
-			} elseif ( empty( $mapped ) ) {
+			} elseif ( ROLE_MAP_EMPTY === $kind ) {
 				$empty = true;
 			} elseif ( null === $unknown ) {
-				$unknown = $mapped;
+				// A numeric-keyed object is wrapped so apply_mapped_network_roles()
+				// sees an unrecognized shape instead of reading the bare keys as
+				// site IDs.
+				$unknown = is_bare_site_map( $mapped ) ? array( 'unrecognized' => $mapped ) : $mapped;
 			}
 		}
 
@@ -213,18 +214,61 @@ function map_roles( $fallback, array $attributes, $user_id = 0, $user = null ) {
 	return fallback_role( $fallback );
 }
 
+const ROLE_MAP_FLAT         = 'flat';
+const ROLE_MAP_MULTISITE    = 'multisite';
+const ROLE_MAP_EMPTY        = 'empty';
+const ROLE_MAP_UNRECOGNIZED = 'unrecognized';
+
 /**
- * Whether a role map value is keyed by bare site IDs without `sites`, such as
- * {"2":["editor"]} (PA-vip-sso-093, verify r3 R3-01). Same test as the
- * numeric-key branch of apply_mapped_network_roles(), which would read it as a
- * `sites` map. role-mapping.md documents only the `sites` key, so VIP SSO
- * treats the bare form as an unrecognized shape: no change, nothing revoked.
+ * The one recognizer for the shape of a role map value (PA-vip-sso-118, verify
+ * 0.9.6 r1 V1-04). Sign-in (map_roles(), combine_group_roles(),
+ * apply_mapped_roles()) and the preflight `role_map` check both ask it, so
+ * they cannot disagree about a shape again.
+ *
+ * - flat: a role slug, or a JSON list (array_is_list()).
+ * - multisite: an object with a `network` and/or `sites` key.
+ * - empty: an empty array.
+ * - unrecognized: any other object, including one keyed by bare site IDs such
+ *   as {"2":"administrator"}. It changes no role.
+ *
+ * Whether the entries are valid role slugs is a separate question, answered
+ * by role_list() at sign-in and by the preflight check.
+ *
+ * @param mixed $mapped One role map value.
+ * @return string One of the ROLE_MAP_* constants.
+ */
+function role_map_value_kind( $mapped ) {
+	if ( ! is_array( $mapped ) ) {
+		return ROLE_MAP_FLAT;
+	}
+
+	if ( empty( $mapped ) ) {
+		return ROLE_MAP_EMPTY;
+	}
+
+	if ( array_is_list( $mapped ) ) {
+		return ROLE_MAP_FLAT;
+	}
+
+	if ( array_key_exists( 'network', $mapped ) || array_key_exists( 'sites', $mapped ) ) {
+		return ROLE_MAP_MULTISITE;
+	}
+
+	return ROLE_MAP_UNRECOGNIZED;
+}
+
+/**
+ * Whether a role map value is an unrecognized object keyed by bare site IDs,
+ * such as {"2":["editor"]} or {"2":"editor"} (PA-vip-sso-093, verify r3 R3-01;
+ * PA-vip-sso-118). apply_mapped_network_roles() would read its numeric key as
+ * a flat list or a `sites` map, so map_roles() wraps it. role-mapping.md
+ * documents only the `sites` key: no change, nothing revoked.
  *
  * @param mixed $mapped One role map value.
  * @return bool
  */
 function is_bare_site_map( $mapped ) {
-	return is_array( $mapped ) && ! empty( $mapped ) && is_numeric( key( $mapped ) ) && is_array( current( $mapped ) );
+	return ROLE_MAP_UNRECOGNIZED === role_map_value_kind( $mapped ) && is_numeric( key( $mapped ) );
 }
 
 /**
@@ -256,12 +300,15 @@ function combine_group_roles( array $map, array $matched ) {
 			continue;
 		}
 
-		if ( is_bare_site_map( $mapped ) ) {
-			// Contributes nothing: array_merge would renumber the site IDs.
+		$kind = role_map_value_kind( $mapped );
+
+		if ( ROLE_MAP_UNRECOGNIZED === $kind ) {
+			// Contributes nothing: array_merge would renumber the site IDs and
+			// read the values of a stray object as role slugs.
 			continue;
 		}
 
-		if ( ! is_array( $mapped ) || is_numeric( key( $mapped ) ) ) {
+		if ( ROLE_MAP_MULTISITE !== $kind ) {
 			$flat = array_merge( $flat, (array) $mapped );
 			continue;
 		}
@@ -417,6 +464,9 @@ function on_user_created( $user, array $attributes = array() ) {
  */
 function apply_mapped_roles( \WP_User $user, array $attributes ) {
 	$roles = (array) apply_filters( 'wpsimplesaml_map_role', get_option( 'default_role' ), $attributes, $user->ID, $user );
+	// Read before array_filter() and array_unique() drop entries and leave
+	// gaps in the keys of a plain list (PA-vip-sso-118).
+	$is_list = array_is_list( $roles );
 	// No array_values(): the multisite branch needs the 'network'/'sites'
 	// string keys. SORT_REGULAR: the default comparison string-casts nested
 	// arrays to "Array" and dedups them together, losing a 'sites' key or
@@ -435,12 +485,13 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 		// set_role() an array.
 		if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
 			$roles = role_list( $roles['network'] ?? array() );
-		} elseif ( is_numeric( key( $roles ) ) ) {
+		} elseif ( $is_list ) {
 			$roles = role_list( $roles );
 		} else {
 			// An associative value with neither key (a typo such as
-			// {"foo":"editor"}) changes no role, the same as on multisite.
-			// Its values are not role slugs (PA-vip-sso-103).
+			// {"foo":"editor"}, or bare site IDs such as {"2":"administrator"})
+			// changes no role, the same as on multisite. Its values are not
+			// role slugs (PA-vip-sso-103, PA-vip-sso-118).
 			return;
 		}
 
