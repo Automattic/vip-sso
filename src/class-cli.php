@@ -391,6 +391,12 @@ class CLI {
 			return;
 		}
 
+		$holder = Identity\binding_held_by_other( $id, $hash, $idp );
+
+		if ( $holder ) {
+			WP_CLI::error( sprintf( 'User %d is already bound to that NameID and format. One identity maps to one account: run wp vip-sso unbind %d first if that binding is wrong.', $holder, $holder ) );
+		}
+
 		if ( ! Identity\write_binding( $id, $hash, 'operator', $replace, $idp ) ) {
 			WP_CLI::error( sprintf( 'The binding for user %d could not be written. Check it with wp vip-sso bindings --status=all and run the command again.', $id ) );
 		}

@@ -358,6 +358,18 @@ class IdentityCliTest extends TestCase {
 		$this->assertSame( 0, pending_approval( 12 ) );
 	}
 
+	public function test_bind_name_id_refuses_an_identity_another_account_holds(): void {
+		$this->admin();
+		$this->user( 13, 'other@corp.example', [ 'editor' ] );
+		write_binding( 13, name_id_hash( 'shared', self::EMAIL_FORMAT ), 'operator' );
+
+		$run = $this->bind( [ '12' ], [ 'name-id' => 'shared' ] );
+
+		$this->assertStringContainsString( 'User 13 is already bound to that NameID', (string) $run['error'] );
+		$this->assertSame( 'none', stored_binding( 12 )['state'] );
+		$this->assertSame( 'bound', stored_binding( 13 )['state'] );
+	}
+
 	public function test_a_bound_account_needs_replace(): void {
 		$this->admin();
 		write_binding( 12, name_id_hash( 'first', self::EMAIL_FORMAT ), 'operator' );

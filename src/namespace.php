@@ -205,10 +205,11 @@ function bootstrap() {
 	// account: re-run the VIP Support guard (not the email check) for it, at 18.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\recheck_swapped_account', 18, 4 );
 	// Then the NameID must be the one the account is bound to. Twice: at 8 for
-	// the account upstream's own lookup finds, and at 19 for an account a
-	// customer matcher at the default priority swapped in (it does nothing for
-	// an account already evaluated). Both are ahead of role re-application (20).
-	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 8, 4 );
+	// the account upstream's own lookup finds (refuses, but defers the
+	// first-login write), and at 19, after any customer matcher, where the
+	// deferred binding is written to the account the sign-in will use and a
+	// swapped-in account is judged. Both are ahead of role re-application (20).
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding_early', 8, 4 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 19, 4 );
 
 	// User provisioning and role mapping.

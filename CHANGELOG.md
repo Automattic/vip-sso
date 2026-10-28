@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **First-login bindings are written at priority 19, against the final account, and one NameID binds one account (PA-vip-sso-110).** `Identity\enforce_binding_early()` at priority 8 refuses as before but defers the first-login write; `Identity\enforce_binding()` at 19 writes it only if the account upstream will use is still the email-matched one. A site `wpsimplesaml_match_user` callback at 9 to 18 that swaps the account no longer leaves the email-matched account bound; the swapped-in account is judged and bound at 19. Any binding write (first login, created, approved, operator) now refuses when another account already holds the NameID and format (with per-site identity providers, under the same one): `identity_refused` with `reason` `identity_mismatch` and the new `detail` `binding_duplicate`; `wp vip-sso bind --name-id` names the holder. The check is one indexed lookup, only when a binding is written. Existing duplicates are not migrated or warned about.
+
 ## 0.9.5 - 2026-10-23
 
 A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.
