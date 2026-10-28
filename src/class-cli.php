@@ -42,36 +42,96 @@ class CLI {
 		$valid  = null !== $built['settings'];
 		$error  = $built['error'];
 
-		$rows = [
-			[ 'key' => 'kill_switch', 'value' => $kill ? 'ON (SSO disabled)' : 'off' ],
-			[ 'key' => 'config_present', 'value' => empty( $config ) ? 'no' : 'yes' ],
-			[ 'key' => 'config_valid', 'value' => $valid ? 'yes' : ( $error ? 'NO: ' . $error : 'no' ) ],
-			[ 'key' => 'force_sso', 'value' => apply_filters( 'wpsimplesaml_force', false ) ? 'yes' : 'no' ],
+		$rows = array(
+			array(
+				'key'   => 'kill_switch',
+				'value' => $kill ? 'ON (SSO disabled)' : 'off',
+			),
+			array(
+				'key'   => 'config_present',
+				'value' => empty( $config ) ? 'no' : 'yes',
+			),
+			array(
+				'key'   => 'config_valid',
+				'value' => $valid ? 'yes' : ( $error ? 'NO: ' . $error : 'no' ),
+			),
+			array(
+				'key'   => 'force_sso',
+				'value' => apply_filters( 'wpsimplesaml_force', false ) ? 'yes' : 'no',
+			),
 			// URLs from settings can carry user:pass@; redacted as in preflight.
 			// A non-text value shows its type only, never its __toString().
-			[ 'key' => 'sp_entity_id', 'value' => Abilities\config_url( $config, [ 'sp', 'entityId' ], '-' ) ],
-			[ 'key' => 'acs_url', 'value' => Abilities\config_url( $config, [ 'sp', 'assertionConsumerService', 'url' ], '-' ) ],
-			[ 'key' => 'idp_entity_id', 'value' => Abilities\config_url( $config, [ 'idp', 'entityId' ], '-' ) ],
-			[ 'key' => 'idp_sso_url', 'value' => Abilities\config_url( $config, [ 'idp', 'singleSignOnService', 'url' ], '-' ) ],
-			[ 'key' => 'sp_cert_configured', 'value' => is_array( $config['sp'] ?? null ) && ! empty( $config['sp']['x509cert'] ) ? 'yes' : 'no' ],
-			[ 'key' => 'role_map_entries', 'value' => (string) count( env_json( 'VIP_SAML_ROLE_MAP' ) ) ],
-			[ 'key' => 'identity_binding', 'value' => Abilities\identity_binding_label() ],
+			array(
+				'key'   => 'sp_entity_id',
+				'value' => Abilities\config_url( $config, array( 'sp', 'entityId' ), '-' ),
+			),
+			array(
+				'key'   => 'acs_url',
+				'value' => Abilities\config_url( $config, array( 'sp', 'assertionConsumerService', 'url' ), '-' ),
+			),
+			array(
+				'key'   => 'idp_entity_id',
+				'value' => Abilities\config_url( $config, array( 'idp', 'entityId' ), '-' ),
+			),
+			array(
+				'key'   => 'idp_sso_url',
+				'value' => Abilities\config_url( $config, array( 'idp', 'singleSignOnService', 'url' ), '-' ),
+			),
+			array(
+				'key'   => 'sp_cert_configured',
+				'value' => is_array( $config['sp'] ?? null ) && ! empty( $config['sp']['x509cert'] ) ? 'yes' : 'no',
+			),
+			array(
+				'key'   => 'role_map_entries',
+				'value' => (string) count( env_json( 'VIP_SAML_ROLE_MAP' ) ),
+			),
+			array(
+				'key'   => 'identity_binding',
+				'value' => Abilities\identity_binding_label(),
+			),
 			// The metadata endpoint answers 503 while the kill switch is on.
-			[ 'key' => 'metadata_url', 'value' => $kill ? '(kill switch on)' : home_url( '/sso/metadata/' ) ],
-		];
+			array(
+				'key'   => 'metadata_url',
+				'value' => $kill ? '(kill switch on)' : home_url( '/sso/metadata/' ),
+			),
+		);
 
 		$dashboard = Dashboard\status();
 
-		$rows[] = [ 'key' => 'dashboard_sync', 'value' => $dashboard['enabled'] ? 'on' : 'off' ];
+		$rows[] = array(
+			'key'   => 'dashboard_sync',
+			'value' => $dashboard['enabled'] ? 'on' : 'off',
+		);
 
 		if ( $dashboard['enabled'] || $dashboard['last_sync'] ) {
-			$rows[] = [ 'key' => 'dashboard_org_id', 'value' => (string) $dashboard['organization_id'] ?: '-' ];
-			$rows[] = [ 'key' => 'dashboard_app_id', 'value' => (string) $dashboard['application_id'] ?: '-' ];
-			$rows[] = [ 'key' => 'dashboard_idp', 'value' => $dashboard['idp_name'] ?: '-' ];
-			$rows[] = [ 'key' => 'dashboard_enforce_sso', 'value' => $dashboard['enforce_sso'] ? 'yes' : 'no' ];
-			$rows[] = [ 'key' => 'dashboard_users_indexed', 'value' => (string) $dashboard['users_indexed'] ];
-			$rows[] = [ 'key' => 'dashboard_last_sync', 'value' => $dashboard['last_sync'] ?: 'never' ];
-			$rows[] = [ 'key' => 'dashboard_next_sync', 'value' => $dashboard['next_sync'] ?: '-' ];
+			$rows[] = array(
+				'key'   => 'dashboard_org_id',
+				'value' => (string) $dashboard['organization_id'] ?: '-',
+			);
+			$rows[] = array(
+				'key'   => 'dashboard_app_id',
+				'value' => (string) $dashboard['application_id'] ?: '-',
+			);
+			$rows[] = array(
+				'key'   => 'dashboard_idp',
+				'value' => $dashboard['idp_name'] ?: '-',
+			);
+			$rows[] = array(
+				'key'   => 'dashboard_enforce_sso',
+				'value' => $dashboard['enforce_sso'] ? 'yes' : 'no',
+			);
+			$rows[] = array(
+				'key'   => 'dashboard_users_indexed',
+				'value' => (string) $dashboard['users_indexed'],
+			);
+			$rows[] = array(
+				'key'   => 'dashboard_last_sync',
+				'value' => $dashboard['last_sync'] ?: 'never',
+			);
+			$rows[] = array(
+				'key'   => 'dashboard_next_sync',
+				'value' => $dashboard['next_sync'] ?: '-',
+			);
 		}
 
 		// Values can carry text a filter or the VIP Dashboard supplied (an
@@ -82,7 +142,7 @@ class CLI {
 		}
 		unset( $row );
 
-		WP_CLI\Utils\format_items( 'table', $rows, [ 'key', 'value' ] );
+		WP_CLI\Utils\format_items( 'table', $rows, array( 'key', 'value' ) );
 
 		if ( $kill ) {
 			WP_CLI::warning( 'Kill switch is on: SSO is fully disabled and local login is active.' );
@@ -141,7 +201,7 @@ class CLI {
 
 		// Validated here rather than with a docblock `options:` list, whose
 		// own error does not say which formats are accepted.
-		if ( ! in_array( $format, [ 'table', 'json' ], true ) ) {
+		if ( ! in_array( $format, array( 'table', 'json' ), true ) ) {
 			WP_CLI::error( sprintf( 'Invalid format "%s". Use table or json.', $format ) );
 		}
 
@@ -149,7 +209,7 @@ class CLI {
 			WP_CLI::error( sprintf( 'Invalid --expiry-warn-days "%s". Use a whole number of days, 0 or more.', $days ) );
 		}
 
-		$report = Preflight\run( [ 'expiry_warn_days' => (int) $days ] );
+		$report = Preflight\run( array( 'expiry_warn_days' => (int) $days ) );
 
 		if ( 'json' === $format ) {
 			WP_CLI::line( (string) wp_json_encode( $report, JSON_UNESCAPED_SLASHES ) );
@@ -157,7 +217,7 @@ class CLI {
 		}
 
 		// Messages carry admin-controlled text; strip terminal controls.
-		WP_CLI\Utils\format_items( 'table', Preflight\table_rows( $report ), [ 'id', 'status', 'message' ] );
+		WP_CLI\Utils\format_items( 'table', Preflight\table_rows( $report ), array( 'id', 'status', 'message' ) );
 
 		$summary = sprintf(
 			'%d passed, %d warning(s), %d failed, %d skipped.',
@@ -194,13 +254,15 @@ class CLI {
 			WP_CLI::error( sprintf( '%s (%s)', $result->get_error_message(), $result->get_error_code() ) );
 		}
 
-		WP_CLI::success( sprintf(
-			'Synced organization %d: identity provider "%s", %d member(s) indexed.%s',
-			(int) $result['organization_id'],
-			$result['idp']['idp_name'] ?? '',
-			count( $result['roles'] ),
-			! empty( $result['roles_truncated'] ) ? ' Membership was truncated at the page cap.' : ''
-		) );
+		WP_CLI::success(
+			sprintf(
+				'Synced organization %d: identity provider "%s", %d member(s) indexed.%s',
+				(int) $result['organization_id'],
+				$result['idp']['idp_name'] ?? '',
+				count( $result['roles'] ),
+				! empty( $result['roles_truncated'] ) ? ' Membership was truncated at the page cap.' : ''
+			) 
+		);
 	}
 
 	/**
@@ -218,7 +280,7 @@ class CLI {
 		$start = microtime( true );
 
 		while ( ! Security\migrate_name_id_index( 30.0 ) ) {
-			$state = get_site_option( Security\NAME_ID_INDEX_OPTION, [] );
+			$state = get_site_option( Security\NAME_ID_INDEX_OPTION, array() );
 			WP_CLI::log( sprintf( 'Indexed through user ID %d...', (int) ( $state['cursor'] ?? 0 ) ) );
 		}
 
@@ -382,11 +444,13 @@ class CLI {
 		if ( $next ) {
 			$expires = Identity\approve_next_sign_in( $id, $minutes, $idp );
 
-			WP_CLI::success( sprintf(
-				'Approved the next sign-in for user %d until %s. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.',
-				$id,
-				gmdate( 'Y-m-d\TH:i:s\Z', $expires )
-			) );
+			WP_CLI::success(
+				sprintf(
+					'Approved the next sign-in for user %d until %s. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.',
+					$id,
+					gmdate( 'Y-m-d\TH:i:s\Z', $expires )
+				) 
+			);
 
 			return;
 		}
@@ -405,11 +469,13 @@ class CLI {
 		delete_user_meta( $id, Identity\APPROVAL_META );
 		delete_user_meta( $id, Identity\APPROVAL_IDP_META );
 
-		WP_CLI::success( sprintf(
-			'Bound user %d. The next sign-in must present this NameID and format exactly, byte for byte.%s',
-			$id,
-			'' === $idp ? '' : ' Identity provider: ' . $this->idp_label( $idp ) . '.'
-		) );
+		WP_CLI::success(
+			sprintf(
+				'Bound user %d. The next sign-in must present this NameID and format exactly, byte for byte.%s',
+				$id,
+				'' === $idp ? '' : ' Identity provider: ' . $this->idp_label( $idp ) . '.'
+			) 
+		);
 	}
 
 	/**
@@ -445,7 +511,7 @@ class CLI {
 			WP_CLI::error( 'Give at least one user.' );
 		}
 
-		$ids     = [];
+		$ids     = array();
 		$unknown = 0;
 
 		foreach ( $args as $arg ) {
@@ -478,7 +544,13 @@ class CLI {
 		foreach ( $ids as $id ) {
 			if ( Identity\clear_binding( $id ) ) {
 				++$removed;
-				Security\log_event( 'identity_unbound', [ 'user_id' => $id, 'source' => 'operator' ] );
+				Security\log_event(
+					'identity_unbound',
+					array(
+						'user_id' => $id,
+						'source'  => 'operator',
+					) 
+				);
 			}
 		}
 
@@ -544,11 +616,11 @@ class CLI {
 
 		// Validated here rather than with a docblock `options:` list, whose
 		// own error does not say which values are accepted.
-		if ( ! in_array( $status, [ 'unbound', 'bound', 'legacy', 'pending', 'all' ], true ) ) {
+		if ( ! in_array( $status, array( 'unbound', 'bound', 'legacy', 'pending', 'all' ), true ) ) {
 			WP_CLI::error( 'Invalid --status. Use unbound, bound, legacy, pending, or all.' );
 		}
 
-		if ( ! in_array( $format, [ 'table', 'json', 'csv', 'ids', 'count' ], true ) ) {
+		if ( ! in_array( $format, array( 'table', 'json', 'csv', 'ids', 'count' ), true ) ) {
 			WP_CLI::error( 'Invalid --format. Use table, json, csv, ids, or count.' );
 		}
 
@@ -558,7 +630,7 @@ class CLI {
 
 		$accounts = Identity\admin_level_accounts();
 		$overview = Identity\binding_overview( $accounts['ids'] );
-		$matching = [];
+		$matching = array();
 
 		foreach ( $overview as $id => $row ) {
 			if ( $this->status_matches( $row, $status ) ) {
@@ -586,30 +658,35 @@ class CLI {
 			cache_users( $shown );
 		}
 
-		$items = [];
+		$items = array();
 
 		foreach ( $shown as $id ) {
 			$row     = $overview[ $id ];
-			$items[] = [ 'ID' => $id ] + array_map( 'WPVIP\SSO\Preflight\terminal_safe', [
-				'roles'         => $this->roles_label( $id ),
-				'status'        => $row['status'],
-				'source'        => '' === $row['source'] ? '-' : $row['source'],
-				'bound_at'      => $row['at'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['at'] ) : '-',
-				'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
-				'idp'           => '' === $row['idp'] ? '-' : $this->idp_label( $row['idp'] ),
-				'cert'          => '' === $row['cert'] ? '-' : substr( $row['cert'], 0, Identity\CERT_SHORT_LENGTH ) . ( $row['cert_count'] > 1 ? ' (+' . ( $row['cert_count'] - 1 ) . ')' : '' ),
-			] );
+			$items[] = array( 'ID' => $id ) + array_map(
+				'WPVIP\SSO\Preflight\terminal_safe',
+				array(
+					'roles'         => $this->roles_label( $id ),
+					'status'        => $row['status'],
+					'source'        => '' === $row['source'] ? '-' : $row['source'],
+					'bound_at'      => $row['at'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['at'] ) : '-',
+					'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
+					'idp'           => '' === $row['idp'] ? '-' : $this->idp_label( $row['idp'] ),
+					'cert'          => '' === $row['cert'] ? '-' : substr( $row['cert'], 0, Identity\CERT_SHORT_LENGTH ) . ( $row['cert_count'] > 1 ? ' (+' . ( $row['cert_count'] - 1 ) . ')' : '' ),
+				) 
+			);
 		}
 
-		WP_CLI\Utils\format_items( $format, $items, [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'cert' ] );
+		WP_CLI\Utils\format_items( $format, $items, array( 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'cert' ) );
 
 		if ( 'table' === $format ) {
-			WP_CLI::log( sprintf(
-				'%d account(s) match; showing %d. %d administrator-level account(s) in all.',
-				count( $matching ),
-				count( $shown ),
-				$accounts['total']
-			) );
+			WP_CLI::log(
+				sprintf(
+					'%d account(s) match; showing %d. %d administrator-level account(s) in all.',
+					count( $matching ),
+					count( $shown ),
+					$accounts['total']
+				) 
+			);
 		}
 	}
 
@@ -654,7 +731,7 @@ class CLI {
 	 */
 	private function roles_label( $id ) {
 		$user  = get_userdata( $id );
-		$roles = $user instanceof \WP_User ? array_map( 'strval', (array) $user->roles ) : [];
+		$roles = $user instanceof \WP_User ? array_map( 'strval', (array) $user->roles ) : array();
 
 		if ( is_multisite() && is_super_admin( $id ) ) {
 			$roles[] = 'super-admin';
@@ -673,7 +750,7 @@ class CLI {
 	private function flag( array $assoc_args, $name ) {
 		$value = $assoc_args[ $name ] ?? false;
 
-		return true === $value || 1 === $value || in_array( $value, [ '1', 'true' ], true );
+		return true === $value || 1 === $value || in_array( $value, array( '1', 'true' ), true );
 	}
 
 	/**

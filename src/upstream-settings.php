@@ -61,16 +61,16 @@ const PRIORITY = 20;
  * @return array<string, array{values: string[], label: string}>
  */
 function settings() {
-	return [
-		'sso_enabled'         => [
-			'values' => [ '', 'link', 'force' ],
+	return array(
+		'sso_enabled'         => array(
+			'values' => array( '', 'link', 'force' ),
 			'label'  => 'SSO Status',
-		],
-		'sso_role_management' => [
-			'values' => [ '', 'enabled', 'forced' ],
+		),
+		'sso_role_management' => array(
+			'values' => array( '', 'enabled', 'forced' ),
 			'label'  => 'SSO Role Management',
-		],
-	];
+		),
+	);
 }
 
 /**

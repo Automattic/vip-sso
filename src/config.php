@@ -187,7 +187,7 @@ function build_idp_metadata_xml( array $idp ) {
 	$idp_descriptor->setAttribute( 'protocolSupportEnumeration', 'urn:oasis:names:tc:SAML:2.0:protocol' );
 	$entity_descriptor->appendChild( $idp_descriptor );
 
-	$certs = [ $idp['x509cert'] ];
+	$certs = array( $idp['x509cert'] );
 
 	if ( ! empty( $idp['x509certMulti']['signing'][1] ) ) {
 		$certs[] = $idp['x509certMulti']['signing'][1];
@@ -358,7 +358,7 @@ function apply_filters_with_direct_paste_box( $hook, $initial ) {
 	if ( is_object( $registry ) && isset( $registry->callbacks ) && is_array( $registry->callbacks ) ) {
 		$id = null;
 
-		foreach ( $registry->callbacks[ $priority ] ?? [] as $key => $entry ) {
+		foreach ( $registry->callbacks[ $priority ] ?? array() as $key => $entry ) {
 			if ( is_array( $entry ) && isset( $entry['function'] ) && UPSTREAM_PASTE_BOX === $entry['function'] ) {
 				$id = $key;
 				break;
@@ -399,11 +399,11 @@ function apply_filters_with_direct_paste_box( $hook, $initial ) {
  * @return array
  */
 function soap_advertisement( $advertised, $source, $reason ) {
-	return [
+	return array(
 		'advertised' => (bool) $advertised,
 		'source'     => (string) $source,
 		'reason'     => (string) $reason,
-	];
+	);
 }
 
 /**
@@ -470,7 +470,7 @@ function idp_metadata( $settings ) {
 	$idp = idp_from_env();
 
 	if ( $idp ) {
-		$settings        = is_array( $settings ) ? $settings : [];
+		$settings = is_array( $settings ) ? $settings : array();
 		if ( empty( $idp['singleLogoutService'] ) && ! empty( $settings['idp']['singleLogoutService'] ) ) {
 			$idp['singleLogoutService'] = $settings['idp']['singleLogoutService']; // from pasted metadata
 		}
@@ -488,10 +488,10 @@ function idp_metadata( $settings ) {
 	$slo_url = idp_slo_url_setting();
 
 	if ( $slo_url && is_array( $settings ) && ! empty( $settings['idp'] ) && empty( $settings['idp']['singleLogoutService'] ) ) {
-		$settings['idp']['singleLogoutService'] = [
+		$settings['idp']['singleLogoutService'] = array(
 			'url'     => $slo_url,
 			'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect',
-		];
+		);
 	}
 
 	return $settings;
@@ -522,12 +522,12 @@ function finalize( $config ) {
 	// process or a switch_to_blog() build reads only the latest build.
 	set_signing_override( null );
 	set_late_config_supplied( false );
-	set_refused_security( [] );
-	set_required_security( [] );
+	set_refused_security( array() );
+	set_required_security( array() );
 
 	if ( \WPVIP\SSO\kill_switch_on() ) {
-		record_build_frame( [ 'declined' => true ] );
-		return [];
+		record_build_frame( array( 'declined' => true ) );
+		return array();
 	}
 
 	// UI unconfigured (or broken) but env fully specifies an IdP: build from env.
@@ -537,7 +537,7 @@ function finalize( $config ) {
 		if ( null === $env_config ) {
 			// Nothing configured anywhere; stay inert. The record lets
 			// observe_final() see a config a later filter supplies.
-			record_build_frame( [ 'declined' => true ] );
+			record_build_frame( array( 'declined' => true ) );
 			return $config;
 		}
 
@@ -603,14 +603,14 @@ function finalize( $config ) {
 
 	// What observe_final() at PHP_INT_MAX compares a late filter against.
 	record_build_frame(
-		[
+		array(
 			'decided'  => $decided,
 			'layer'    => $layer,
 			'signed'   => $final_signed,
 			'strict'   => is_array( $final ) ? ! empty( $final['strict'] ) : true,
 			'has_key'  => is_array( $final ) && isset( $final['security']['wantAssertionsSigned'] ),
 			'required' => $required,
-		]
+		)
 	);
 
 	return $final;
@@ -669,7 +669,7 @@ function observe_final( $config ) {
 
 	if ( null === $frame ) {
 		set_signing_override( null );
-		set_refused_security( [] );
+		set_refused_security( array() );
 		return $config;
 	}
 
@@ -692,7 +692,7 @@ function observe_final( $config ) {
 	}
 
 	$late   = 'wpsimplesaml_config_late';
-	$config = enforce_required_security( $config, $frame['required'] ?? [], $late );
+	$config = enforce_required_security( $config, $frame['required'] ?? array(), $late );
 	$layer  = $frame['layer'];
 	$final  = ! empty( $config['security']['wantAssertionsSigned'] );
 
@@ -755,14 +755,14 @@ function option_filled( $value ): bool {
  */
 function ignored_site_settings(): array {
 	if ( ! is_multisite() || ! apply_filters( 'wpsimplesaml_network_activated', false ) ) {
-		return [];
+		return array();
 	}
 
 	if ( option_filled( get_site_option( 'sso_idp_metadata', '' ) ) || ! option_filled( get_option( 'sso_idp_metadata', '' ) ) ) {
-		return [];
+		return array();
 	}
 
-	$found = [ 'sso_idp_metadata' ];
+	$found = array( 'sso_idp_metadata' );
 
 	if ( ! option_filled( get_site_option( 'sso_enabled', '' ) ) && option_filled( get_option( 'sso_enabled', '' ) ) ) {
 		$found[] = 'sso_enabled';
@@ -785,7 +785,7 @@ function ignored_site_settings(): array {
  * already, never on a working sign-in or an ordinary page.
  */
 function audit_ignored_site_settings(): void {
-	static $logged = [];
+	static $logged = array();
 
 	$query = $GLOBALS['wp_query'] ?? null;
 
@@ -807,11 +807,14 @@ function audit_ignored_site_settings(): void {
 
 	$logged[ $site ] = true;
 
-	\WPVIP\SSO\Security\log_event( 'sign_in_response_refused', [
-		'reason'   => 'network_settings_empty_site_settings_present',
-		'settings' => $settings,
-		'site_id'  => $site,
-	] );
+	\WPVIP\SSO\Security\log_event(
+		'sign_in_response_refused',
+		array(
+			'reason'   => 'network_settings_empty_site_settings_present',
+			'settings' => $settings,
+			'site_id'  => $site,
+		) 
+	);
 }
 
 /**
@@ -832,7 +835,7 @@ function audit_ignored_site_settings(): void {
  * @return mixed The config, or [] while the kill switch is on.
  */
 function enforce_kill_switch( $config ) {
-	return \WPVIP\SSO\kill_switch_on() ? [] : $config;
+	return \WPVIP\SSO\kill_switch_on() ? array() : $config;
 }
 
 /**
@@ -877,7 +880,7 @@ function record_build_frame( array $frame ): void {
  *                    nothing was recorded.
  */
 function build_frames( string $op, ?array $frame = null ): ?array {
-	static $frames = [];
+	static $frames = array();
 
 	if ( 'open' === $op ) {
 		if ( count( $frames ) >= 32 ) {
@@ -928,7 +931,7 @@ function enforce_required_security( array $config, array $required, string $laye
 		}
 
 		if ( ! isset( $config['security'] ) || ! is_array( $config['security'] ) ) {
-			$config['security'] = [];
+			$config['security'] = array();
 		}
 
 		$config['security'][ $key ] = true;
@@ -942,7 +945,7 @@ function enforce_required_security( array $config, array $required, string $laye
 			set_refused_security( $refused );
 		}
 
-		log_once( 'config_value_refused', $name, [ 'layer' => $layer ] );
+		log_once( 'config_value_refused', $name, array( 'layer' => $layer ) );
 	}
 
 	return $config;
@@ -952,10 +955,10 @@ function enforce_required_security( array $config, array $required, string $laye
  * The setting behind each php-saml security key enforce_required_security()
  * holds on, for the audit line and preflight.
  */
-const REQUIRED_SECURITY_SETTINGS = [
+const REQUIRED_SECURITY_SETTINGS = array(
 	'wantAssertionsEncrypted' => 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 	'wantMessagesSigned'      => 'VIP_SAML_WANT_MESSAGES_SIGNED',
-];
+);
 
 /**
  * The php-saml security keys VIP's settings turned on in the latest config
@@ -984,8 +987,8 @@ function set_required_security( array $keys ): void {
  * @param string[] $keys  Value to store when $write is true.
  * @return string[] The stored value.
  */
-function required_security_holder( bool $write = false, array $keys = [] ): array {
-	static $value = [];
+function required_security_holder( bool $write = false, array $keys = array() ): array {
+	static $value = array();
 
 	if ( $write ) {
 		$value = $keys;
@@ -1024,8 +1027,8 @@ function set_refused_security( array $refused ): void {
  * @param array<string, string> $refused Value to store when $write is true.
  * @return array<string, string> The stored value.
  */
-function refused_security_holder( bool $write = false, array $refused = [] ): array {
-	static $value = [];
+function refused_security_holder( bool $write = false, array $refused = array() ): array {
+	static $value = array();
 
 	if ( $write ) {
 		$value = $refused;
@@ -1161,39 +1164,43 @@ function harden( array $config ) {
 
 	$want_signed = want_assertions_signed();
 
-	$security = [
+	$security = array(
 		'wantAssertionsSigned' => $want_signed,
 		'wantMessagesSigned'   => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
-	];
+	);
 
 	if ( $sp_cert && $sp_key ) {
 		$config['sp']['x509cert']   = $sp_cert;
 		$config['sp']['privateKey'] = $sp_key;
 
 		$security = array_merge(
-			[
+			array(
 				'authnRequestsSigned'  => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
 				'logoutRequestSigned'  => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
 				'logoutResponseSigned' => env_bool( 'VIP_SAML_SIGN_REQUESTS', true ),
-			],
+			),
 			$security,
-			[
+			array(
 				'wantAssertionsEncrypted' => env_bool( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', false ),
-			]
+			)
 		);
 	}
 
 	// What VIP's settings turned on. A later layer may add to these, never
 	// take one away (E3); finalize() and observe_final() hold the later layers
 	// to the same list.
-	$required = array_keys( array_filter( [
-		'wantAssertionsEncrypted' => ! empty( $security['wantAssertionsEncrypted'] ),
-		'wantMessagesSigned'      => ! empty( $security['wantMessagesSigned'] ),
-	] ) );
+	$required = array_keys(
+		array_filter(
+			array(
+				'wantAssertionsEncrypted' => ! empty( $security['wantAssertionsEncrypted'] ),
+				'wantMessagesSigned'      => ! empty( $security['wantMessagesSigned'] ),
+			) 
+		) 
+	);
 
 	set_required_security( $required );
 
-	$config['security'] = array_merge( $security, $config['security'] ?? [] );
+	$config['security'] = array_merge( $security, $config['security'] ?? array() );
 	$config             = enforce_required_security( $config, $required, 'wpsimplesaml_config' );
 
 	// An override that turns the requirement off is a security downgrade, so
@@ -1233,7 +1240,7 @@ function want_assertions_signed() {
 	// A config source can keep the requirement on, never turn it off: env()
 	// ignored its false value, so the default (on) applies. Leave a trace.
 	if ( source_refused( $name ) ) {
-		log_once( 'config_value_refused', $name, [ 'source' => 'vip_simple_saml_config_source' ] );
+		log_once( 'config_value_refused', $name, array( 'source' => 'vip_simple_saml_config_source' ) );
 	}
 
 	$parsed = parse_want_assertions_signed( env( $name ) );
@@ -1284,11 +1291,11 @@ function parse_want_assertions_signed( $value ) {
 
 	$normalized = is_scalar( $value ) ? strtolower( trim( (string) $value ) ) : null;
 
-	if ( in_array( $normalized, [ '0', 'false', 'no', 'off' ], true ) ) {
+	if ( in_array( $normalized, array( '0', 'false', 'no', 'off' ), true ) ) {
 		return false;
 	}
 
-	if ( in_array( $normalized, [ '1', 'true', 'yes', 'on' ], true ) ) {
+	if ( in_array( $normalized, array( '1', 'true', 'yes', 'on' ), true ) ) {
 		return true;
 	}
 
@@ -1316,11 +1323,11 @@ function parse_force( $value ) {
 
 	$normalized = is_scalar( $value ) ? strtolower( trim( (string) $value ) ) : null;
 
-	if ( in_array( $normalized, [ '1', 'true', 'yes', 'on' ], true ) ) {
+	if ( in_array( $normalized, array( '1', 'true', 'yes', 'on' ), true ) ) {
 		return true;
 	}
 
-	if ( in_array( $normalized, [ '0', 'false', 'no', 'off' ], true ) ) {
+	if ( in_array( $normalized, array( '0', 'false', 'no', 'off' ), true ) ) {
 		return false;
 	}
 
@@ -1354,12 +1361,12 @@ function force_decided_by_setting() {
  */
 function idp_pinned_by() {
 	if ( null === idp_from_env() ) {
-		return [];
+		return array();
 	}
 
-	$sources = [];
+	$sources = array();
 
-	foreach ( [ 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT' ] as $name ) {
+	foreach ( array( 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT' ) as $name ) {
 		$source = \WPVIP\SSO\env_source( $name );
 
 		if ( null !== $source && ! in_array( $source, $sources, true ) ) {
@@ -1389,8 +1396,8 @@ function idp_pinned_by() {
  * @param array  $extra Further fixed labels for the line, such as `source`.
  *                      Never a configured value.
  */
-function log_once( $event, $name, array $extra = [] ) {
-	static $logged = [];
+function log_once( $event, $name, array $extra = array() ) {
+	static $logged = array();
 
 	// Per site: one process can build the config for several sites (a
 	// multisite switch_to_blog(), a long-running WP-CLI command), and each
@@ -1403,7 +1410,7 @@ function log_once( $event, $name, array $extra = [] ) {
 
 	$logged[ $site ][ $event ][ $name ] = true;
 
-	$data = array_merge( [ 'name' => $name ], $extra );
+	$data = array_merge( array( 'name' => $name ), $extra );
 
 	// Single-site lines keep their shape: there is only one site to name.
 	if ( is_multisite() ) {
@@ -1428,24 +1435,24 @@ function build_from_env() {
 		return null;
 	}
 
-	return [
+	return array(
 		'baseurl' => sp_home_url( '/sso/' ),
-		'sp'      => [
+		'sp'      => array(
 			'entityId'                 => env( 'VIP_SAML_SP_ENTITY_ID', sp_home_url( '/' ) ),
-			'singleLogoutService'      => [
+			'singleLogoutService'      => array(
 				'url' => sp_home_url( '/sso/sls' ), // handled by Security\action_sls()
-			],
-			'assertionConsumerService' => [
+			),
+			'assertionConsumerService' => array(
 				'url'     => sp_home_url( '/sso/verify/' ),
 				'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST',
-			],
+			),
 			'NameIDFormat'             => env(
 				'VIP_SAML_NAMEID_FORMAT',
 				'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'
 			),
-		],
+		),
 		'idp'     => $idp,
-	];
+	);
 }
 
 /**
@@ -1541,14 +1548,14 @@ function idp_from_env() {
 		return null;
 	}
 
-	$idp = [
+	$idp = array(
 		'entityId'            => $entity_id,
-		'singleSignOnService' => [
+		'singleSignOnService' => array(
 			'url'     => $sso_url,
 			'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect',
-		],
+		),
 		'x509cert'            => $cert,
-	];
+	);
 
 	// Single logout: php-saml only speaks the HTTP-Redirect binding for SLO.
 	// Settings-screen value is the fallback, same precedence as every other
@@ -1556,19 +1563,19 @@ function idp_from_env() {
 	$slo_url = idp_slo_url_setting();
 
 	if ( $slo_url ) {
-		$idp['singleLogoutService'] = [
+		$idp['singleLogoutService'] = array(
 			'url'     => $slo_url,
 			'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect',
-		];
+		);
 	}
 
 	// Second cert during IdP certificate rotation windows.
 	$cert_new = normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) );
 
 	if ( $cert_new ) {
-		$idp['x509certMulti'] = [
-			'signing' => [ $cert, $cert_new ],
-		];
+		$idp['x509certMulti'] = array(
+			'signing' => array( $cert, $cert_new ),
+		);
 	}
 
 	return $idp;

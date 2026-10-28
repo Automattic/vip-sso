@@ -57,9 +57,9 @@ function effective_role_map() {
 		return $map;
 	}
 
-	$map = setting( 'role_map', [] );
+	$map = setting( 'role_map', array() );
 
-	return is_array( $map ) ? $map : [];
+	return is_array( $map ) ? $map : array();
 }
 
 /**
@@ -72,11 +72,13 @@ function effective_role_map() {
  * @return array
  */
 function attribute_mapping( $map ) {
-	$ui = array_filter( [
-		'user_email' => setting( 'attr_email' ),
-		'first_name' => setting( 'attr_first_name' ),
-		'last_name'  => setting( 'attr_last_name' ),
-	] );
+	$ui = array_filter(
+		array(
+			'user_email' => setting( 'attr_email' ),
+			'first_name' => setting( 'attr_first_name' ),
+			'last_name'  => setting( 'attr_last_name' ),
+		) 
+	);
 
 	return array_merge( (array) $map, $ui, env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
 }
@@ -122,13 +124,13 @@ function manage_roles( $manage, $user = null ) {
  */
 function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 	$map   = effective_role_map();
-	$roles = [];
+	$roles = array();
 
 	if ( ! empty( $map ) ) {
 		$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
-		$groups    = isset( $attributes[ $attribute ] ) ? (array) $attributes[ $attribute ] : [];
+		$groups    = isset( $attributes[ $attribute ] ) ? (array) $attributes[ $attribute ] : array();
 
-		$matched = [];
+		$matched = array();
 
 		foreach ( $groups as $group ) {
 			if ( isset( $map[ $group ] ) ) {
@@ -156,7 +158,7 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 			if ( is_bare_site_map( $mapped ) ) {
 				// Wrapped so apply_mapped_network_roles() sees an unrecognized
 				// shape instead of reading the bare site IDs as a `sites` map.
-				$unknown = $unknown ?? [ 'unrecognized' => $mapped ];
+				$unknown = $unknown ?? array( 'unrecognized' => $mapped );
 			} elseif ( ! is_array( $mapped ) || is_numeric( key( $mapped ) ) || array_key_exists( 'network', $mapped ) || array_key_exists( 'sites', $mapped ) ) {
 				$known = true;
 			} elseif ( empty( $mapped ) ) {
@@ -172,7 +174,7 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 			}
 
 			if ( $empty ) {
-				return [];
+				return array();
 			}
 		}
 
@@ -245,7 +247,7 @@ function is_bare_site_map( $mapped ) {
  * @return array Flat role list, or the network/sites shape.
  */
 function combine_group_roles( array $map, array $matched ) {
-	$flat    = [];
+	$flat    = array();
 	$network = null;
 	$sites   = null;
 
@@ -265,15 +267,15 @@ function combine_group_roles( array $map, array $matched ) {
 		}
 
 		if ( array_key_exists( 'network', $mapped ) ) {
-			$network = array_values( array_unique( array_merge( $network ?? [], role_list( $mapped['network'] ) ) ) );
+			$network = array_values( array_unique( array_merge( $network ?? array(), role_list( $mapped['network'] ) ) ) );
 		}
 
 		if ( array_key_exists( 'sites', $mapped ) ) {
 			if ( is_array( $mapped['sites'] ) ) {
-				$sites = is_array( $sites ) ? $sites : [];
+				$sites = is_array( $sites ) ? $sites : array();
 
 				foreach ( $mapped['sites'] as $site_id => $site_roles ) {
-					$sites[ $site_id ] = array_values( array_unique( array_merge( $sites[ $site_id ] ?? [], role_list( $site_roles ) ) ) );
+					$sites[ $site_id ] = array_values( array_unique( array_merge( $sites[ $site_id ] ?? array(), role_list( $site_roles ) ) ) );
 				}
 			} elseif ( null === $sites ) {
 				// Not a site_id => roles map: kept so apply_mapped_network_roles() logs and drops it as before.
@@ -290,10 +292,10 @@ function combine_group_roles( array $map, array $matched ) {
 		return array_values( array_unique( $flat ) );
 	}
 
-	$combined = [];
+	$combined = array();
 
 	if ( null !== $network || ! empty( $flat ) ) {
-		$combined['network'] = array_values( array_unique( array_merge( $network ?? [], role_list( array_values( $flat ) ) ) ) );
+		$combined['network'] = array_values( array_unique( array_merge( $network ?? array(), role_list( array_values( $flat ) ) ) ) );
 	}
 
 	if ( null !== $sites ) {
@@ -386,7 +388,7 @@ function reapply_roles_on_login( $user, $email, array $attributes, $name_id ) {
  * @param \WP_User $user       Newly created user.
  * @param array    $attributes SAML attributes.
  */
-function on_user_created( $user, array $attributes = [] ) {
+function on_user_created( $user, array $attributes = array() ) {
 	if ( ! $user instanceof \WP_User ) {
 		return;
 	}
@@ -430,7 +432,7 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 		// the 'network' list as the closest meaning rather than hand
 		// set_role() an array.
 		if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
-			$roles = role_list( $roles['network'] ?? [] );
+			$roles = role_list( $roles['network'] ?? array() );
 		} elseif ( is_numeric( key( $roles ) ) ) {
 			$roles = role_list( $roles );
 		} else {
@@ -506,15 +508,15 @@ function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes 
  */
 function role_list( $value ) {
 	if ( is_string( $value ) ) {
-		$value = [ $value ];
+		$value = array( $value );
 	}
 
 	if ( ! is_array( $value ) ) {
 		error_log( 'vip-sso: role map value is neither a role slug nor a list of them; ignoring.' );
-		return [];
+		return array();
 	}
 
-	$clean = [];
+	$clean = array();
 
 	foreach ( $value as $role ) {
 		if ( is_string( $role ) && '' !== trim( $role ) ) {
@@ -541,7 +543,7 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 	} elseif ( is_numeric( key( $roles ) ) ) {
 		// Flat array (numeric keys): nested = per-site definitions, else
 		// network-wide roles. Matches upstream's get_user_roles_from_sso().
-		$network_roles = is_array( current( $roles ) ) ? [ 'sites' => $roles ] : [ 'network' => $roles ];
+		$network_roles = is_array( current( $roles ) ) ? array( 'sites' => $roles ) : array( 'network' => $roles );
 	} else {
 		cancel_network_roles( $user->ID );
 		return; // Associative but neither key present: nothing we recognize.
@@ -567,7 +569,7 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 	$recognized_shape = isset( $network_roles['network'] ) || isset( $network_roles['sites'] );
 
 	if ( $grants_superadmin ) {
-		$network_roles['network'] = array_values( array_diff( $network_roles['network'], [ 'superadmin' ] ) );
+		$network_roles['network'] = array_values( array_diff( $network_roles['network'], array( 'superadmin' ) ) );
 
 		if ( ! is_super_admin( $user->ID ) ) {
 			grant_super_admin( $user->ID );
@@ -646,7 +648,11 @@ function apply_network_roles( \WP_User $user, array $roles ) {
 	// A new target (first sign-in, changed groups, sites added or removed)
 	// starts over; the same target resumes where it stopped.
 	if ( ! is_array( $pending ) || ( $pending['signature'] ?? '' ) !== $signature ) {
-		$pending = [ 'signature' => $signature, 'roles' => $roles, 'offset' => 0 ];
+		$pending = array(
+			'signature' => $signature,
+			'roles'     => $roles,
+			'offset'    => 0,
+		);
 
 		// Claim it before applying anything: a cron job still working on the
 		// previous target checks this before every site and stops.
@@ -670,21 +676,23 @@ function continue_network_roles( \WP_User $user, array $pending, $budget ) {
 
 	$start    = microtime( true );
 	$offset   = (int) ( $pending['offset'] ?? 0 );
-	$roles    = role_list( $pending['roles'] ?? [] );
+	$roles    = role_list( $pending['roles'] ?? array() );
 	$complete = false;
 
 	// Our own role writes must not invalidate the signature being earned.
 	$GLOBALS['vip_sso_applying_network_roles'] = true;
 
 	while ( true ) {
-		$page = (array) get_sites( [
-			'network_id' => get_current_network_id(),
-			'fields'     => 'ids',
-			'number'     => FANOUT_PAGE,
-			'offset'     => $offset,
-			'orderby'    => 'id',
-			'order'      => 'ASC',
-		] );
+		$page = (array) get_sites(
+			array(
+				'network_id' => get_current_network_id(),
+				'fields'     => 'ids',
+				'number'     => FANOUT_PAGE,
+				'offset'     => $offset,
+				'orderby'    => 'id',
+				'order'      => 'ASC',
+			) 
+		);
 
 		foreach ( $page as $site_id ) {
 			if ( ! owns_network_roles_target( $user_id, $pending['signature'] ) ) {
@@ -734,8 +742,8 @@ function continue_network_roles( \WP_User $user, array $pending, $budget ) {
 
 	delete_user_meta( $user_id, FANOUT_DONE_META );
 
-	if ( ! wp_next_scheduled( FANOUT_HOOK, [ (int) $user_id ] ) ) {
-		wp_schedule_single_event( time(), FANOUT_HOOK, [ (int) $user_id ] );
+	if ( ! wp_next_scheduled( FANOUT_HOOK, array( (int) $user_id ) ) ) {
+		wp_schedule_single_event( time(), FANOUT_HOOK, array( (int) $user_id ) );
 	}
 
 	error_log( sprintf( 'vip-sso audit {"event":"network_roles_deferred","user_id":%d,"sites_done":%d}', $user_id, $offset ) );

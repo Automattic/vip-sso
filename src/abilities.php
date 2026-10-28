@@ -37,10 +37,13 @@ function register_category() {
 		return;
 	}
 
-	wp_register_ability_category( 'vip-sso', [
-		'label'       => __( 'VIP SSO', 'vip-sso' ),
-		'description' => __( 'SAML single sign-on diagnostics.', 'vip-sso' ),
-	] );
+	wp_register_ability_category(
+		'vip-sso',
+		array(
+			'label'       => __( 'VIP SSO', 'vip-sso' ),
+			'description' => __( 'SAML single sign-on diagnostics.', 'vip-sso' ),
+		) 
+	);
 }
 
 /**
@@ -51,101 +54,107 @@ function register() {
 		return;
 	}
 
-	wp_register_ability( 'vip-sso/status', [
-		'label'               => __( 'SAML SSO status', 'vip-sso' ),
-		'category'            => 'vip-sso',
-		'description'         => __( 'Reports the SAML single sign-on configuration state for this site: whether SSO is configured and valid, whether it is forced, which IdP is connected, and the SP endpoints. Contains no secrets.', 'vip-sso' ),
-		'input_schema'        => [
-			'type'                 => 'object',
-			// No arguments. No `properties` key: core's validator indexes
-			// `properties` as an array, so an object there (the old
-			// `new \stdClass()`) was a fatal for any non-empty input, before
-			// the permission check, so anonymous callers got a 500
-			// (011-R2-1). Any key is now refused with core's 400.
-			'additionalProperties' => false,
-			// Core passes this when the caller sends no input at all (a REST
-			// run with no body), so the call validates instead of failing
-			// with "input is not of type object".
-			'default'              => [],
-		],
-		'output_schema'       => [
-			'type'       => 'object',
-			'properties' => [
-				'configured'       => [ 'type' => 'boolean' ],
-				'valid'            => [ 'type' => 'boolean' ],
-				'forced'           => [ 'type' => 'boolean' ],
-				'kill_switch'      => [ 'type' => 'boolean' ],
-				'idp_entity_id'    => [ 'type' => 'string' ],
-				'sp_entity_id'     => [ 'type' => 'string' ],
-				'acs_url'          => [ 'type' => 'string' ],
-				'metadata_url'     => [ 'type' => 'string' ],
-				'error'            => [ 'type' => 'string' ],
-				'identity_binding' => [
-					'type'        => 'string',
-					'description' => 'Account binding mode (strict, first-login or off) and how it was set, as the identity_binding row of wp vip-sso status shows it, such as "strict (default)". A mode name only, never an identity.',
-				],
-				'dashboard'     => [
-					'type'        => 'object',
-					'description' => 'VIP Dashboard config source state: whether this site follows the organization\'s own identity provider, and how fresh that snapshot is.',
-					'properties'  => [
-						'enabled'         => [ 'type' => 'boolean' ],
-						'organization_id' => [ 'type' => 'integer' ],
-						'application_id'  => [ 'type' => 'integer' ],
-						'idp_name'        => [ 'type' => 'string' ],
-						'idp_entity_id'   => [ 'type' => 'string' ],
-						'enforce_sso'     => [ 'type' => 'boolean' ],
-						'users_indexed'   => [ 'type' => 'integer' ],
-						'roles_truncated' => [ 'type' => 'boolean' ],
-						'last_sync'       => [ 'type' => 'string' ],
-						'age_seconds'     => [ 'type' => [ 'integer', 'null' ] ],
-						'next_sync'       => [ 'type' => 'string' ],
-					],
-				],
-			],
-		],
-		'execute_callback'    => __NAMESPACE__ . '\\status',
-		'permission_callback' => __NAMESPACE__ . '\\can_read_sso_diagnostics',
-		'meta'                => [
-			'show_in_rest' => true,
-		],
-	] );
+	wp_register_ability(
+		'vip-sso/status',
+		array(
+			'label'               => __( 'SAML SSO status', 'vip-sso' ),
+			'category'            => 'vip-sso',
+			'description'         => __( 'Reports the SAML single sign-on configuration state for this site: whether SSO is configured and valid, whether it is forced, which IdP is connected, and the SP endpoints. Contains no secrets.', 'vip-sso' ),
+			'input_schema'        => array(
+				'type'                 => 'object',
+				// No arguments. No `properties` key: core's validator indexes
+				// `properties` as an array, so an object there (the old
+				// `new \stdClass()`) was a fatal for any non-empty input, before
+				// the permission check, so anonymous callers got a 500
+				// (011-R2-1). Any key is now refused with core's 400.
+				'additionalProperties' => false,
+				// Core passes this when the caller sends no input at all (a REST
+				// run with no body), so the call validates instead of failing
+				// with "input is not of type object".
+				'default'              => array(),
+			),
+			'output_schema'       => array(
+				'type'       => 'object',
+				'properties' => array(
+					'configured'       => array( 'type' => 'boolean' ),
+					'valid'            => array( 'type' => 'boolean' ),
+					'forced'           => array( 'type' => 'boolean' ),
+					'kill_switch'      => array( 'type' => 'boolean' ),
+					'idp_entity_id'    => array( 'type' => 'string' ),
+					'sp_entity_id'     => array( 'type' => 'string' ),
+					'acs_url'          => array( 'type' => 'string' ),
+					'metadata_url'     => array( 'type' => 'string' ),
+					'error'            => array( 'type' => 'string' ),
+					'identity_binding' => array(
+						'type'        => 'string',
+						'description' => 'Account binding mode (strict, first-login or off) and how it was set, as the identity_binding row of wp vip-sso status shows it, such as "strict (default)". A mode name only, never an identity.',
+					),
+					'dashboard'        => array(
+						'type'        => 'object',
+						'description' => 'VIP Dashboard config source state: whether this site follows the organization\'s own identity provider, and how fresh that snapshot is.',
+						'properties'  => array(
+							'enabled'         => array( 'type' => 'boolean' ),
+							'organization_id' => array( 'type' => 'integer' ),
+							'application_id'  => array( 'type' => 'integer' ),
+							'idp_name'        => array( 'type' => 'string' ),
+							'idp_entity_id'   => array( 'type' => 'string' ),
+							'enforce_sso'     => array( 'type' => 'boolean' ),
+							'users_indexed'   => array( 'type' => 'integer' ),
+							'roles_truncated' => array( 'type' => 'boolean' ),
+							'last_sync'       => array( 'type' => 'string' ),
+							'age_seconds'     => array( 'type' => array( 'integer', 'null' ) ),
+							'next_sync'       => array( 'type' => 'string' ),
+						),
+					),
+				),
+			),
+			'execute_callback'    => __NAMESPACE__ . '\\status',
+			'permission_callback' => __NAMESPACE__ . '\\can_read_sso_diagnostics',
+			'meta'                => array(
+				'show_in_rest' => true,
+			),
+		) 
+	);
 
-	wp_register_ability( 'vip-sso/preflight', [
-		'label'               => __( 'SAML SSO preflight', 'vip-sso' ),
-		'category'            => 'vip-sso',
-		'description'         => __( 'Checks whether this site is ready for SAML single sign-on, one check at a time: certificates, endpoints, role mapping, VIP Support access, two-factor, config sources, VIP Dashboard sync, and the logout index. Each check is pass, warn, fail, or skip with the reason; ready is false when any check fails. The same report as wp vip-sso preflight --format=json. Read-only: writes nothing and sends no request. Contains no secrets.', 'vip-sso' ),
-		// Only the warning window. run()'s `now` argument exists for tests
-		// and is never accepted from a caller: additionalProperties refuses it.
-		'input_schema'        => [
-			'type'                 => 'object',
-			'properties'           => [
-				'expiry_warn_days' => [
-					'type'        => 'integer',
-					'description' => 'Warn when a certificate expires within this many days.',
-					'minimum'     => 0,
-					'maximum'     => 3650,
-					'default'     => \WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS,
-				],
-			],
-			'additionalProperties' => false,
-			// Core passes this when the caller sends no input at all, so a
-			// no-argument run gets the defaults instead of a type error.
-			'default'              => [],
-		],
-		'output_schema'       => preflight_output_schema(),
-		'execute_callback'    => __NAMESPACE__ . '\\preflight',
-		'permission_callback' => __NAMESPACE__ . '\\can_read_sso_diagnostics',
-		'meta'                => [
-			// Read-only lives here, not in a top-level arg: core reads it to
-			// serve the run endpoint over GET.
-			'annotations'  => [
-				'readonly'    => true,
-				'destructive' => false,
-				'idempotent'  => true,
-			],
-			'show_in_rest' => true,
-		],
-	] );
+	wp_register_ability(
+		'vip-sso/preflight',
+		array(
+			'label'               => __( 'SAML SSO preflight', 'vip-sso' ),
+			'category'            => 'vip-sso',
+			'description'         => __( 'Checks whether this site is ready for SAML single sign-on, one check at a time: certificates, endpoints, role mapping, VIP Support access, two-factor, config sources, VIP Dashboard sync, and the logout index. Each check is pass, warn, fail, or skip with the reason; ready is false when any check fails. The same report as wp vip-sso preflight --format=json. Read-only: writes nothing and sends no request. Contains no secrets.', 'vip-sso' ),
+			// Only the warning window. run()'s `now` argument exists for tests
+			// and is never accepted from a caller: additionalProperties refuses it.
+			'input_schema'        => array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'expiry_warn_days' => array(
+						'type'        => 'integer',
+						'description' => 'Warn when a certificate expires within this many days.',
+						'minimum'     => 0,
+						'maximum'     => 3650,
+						'default'     => \WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS,
+					),
+				),
+				'additionalProperties' => false,
+				// Core passes this when the caller sends no input at all, so a
+				// no-argument run gets the defaults instead of a type error.
+				'default'              => array(),
+			),
+			'output_schema'       => preflight_output_schema(),
+			'execute_callback'    => __NAMESPACE__ . '\\preflight',
+			'permission_callback' => __NAMESPACE__ . '\\can_read_sso_diagnostics',
+			'meta'                => array(
+				// Read-only lives here, not in a top-level arg: core reads it to
+				// serve the run endpoint over GET.
+				'annotations'  => array(
+					'readonly'    => true,
+					'destructive' => false,
+					'idempotent'  => true,
+				),
+				'show_in_rest' => true,
+			),
+		) 
+	);
 }
 
 /**
@@ -175,60 +184,60 @@ function can_read_sso_diagnostics() {
  * @return array
  */
 function preflight_output_schema() {
-	$statuses = [ 'pass', 'warn', 'fail', 'skip' ];
-	$counts   = [];
+	$statuses = array( 'pass', 'warn', 'fail', 'skip' );
+	$counts   = array();
 
 	foreach ( $statuses as $status ) {
-		$counts[ $status ] = [ 'type' => 'integer' ];
+		$counts[ $status ] = array( 'type' => 'integer' );
 	}
 
-	return [
+	return array(
 		'type'       => 'object',
-		'required'   => [ 'plugin_version', 'site', 'network_mode', 'ready', 'summary', 'checks' ],
-		'properties' => [
-			'plugin_version' => [ 'type' => 'string' ],
-			'site'           => [
+		'required'   => array( 'plugin_version', 'site', 'network_mode', 'ready', 'summary', 'checks' ),
+		'properties' => array(
+			'plugin_version' => array( 'type' => 'string' ),
+			'site'           => array(
 				'type'        => 'string',
 				'description' => 'Home URL of the site the checks ran on.',
-			],
-			'network_mode'   => [
+			),
+			'network_mode'   => array(
 				'type'        => 'boolean',
 				'description' => 'Whether SSO is configured network-wide.',
-			],
-			'ready'          => [
+			),
+			'ready'          => array(
 				'type'        => 'boolean',
 				'description' => 'True when no check failed. Warnings do not block.',
-			],
-			'summary'        => [
+			),
+			'summary'        => array(
 				'type'        => 'object',
 				'description' => 'Number of checks per status.',
 				'required'    => $statuses,
 				'properties'  => $counts,
-			],
-			'checks'         => [
+			),
+			'checks'         => array(
 				'type'  => 'array',
-				'items' => [
+				'items' => array(
 					'type'       => 'object',
-					'required'   => [ 'id', 'status', 'message' ],
-					'properties' => [
-						'id'      => [
+					'required'   => array( 'id', 'status', 'message' ),
+					'properties' => array(
+						'id'      => array(
 							'type' => 'string',
 							'enum' => array_values( \WPVIP\SSO\Preflight\CHECK_IDS ),
-						],
-						'status'  => [
+						),
+						'status'  => array(
 							'type' => 'string',
 							'enum' => $statuses,
-						],
-						'message' => [ 'type' => 'string' ],
-						'detail'  => [
+						),
+						'message' => array( 'type' => 'string' ),
+						'detail'  => array(
 							'type'        => 'object',
 							'description' => 'Check-specific facts, such as certificate dates or the source of a setting. Never a secret value.',
-						],
-					],
-				],
-			],
-		],
-	];
+						),
+					),
+				),
+			),
+		),
+	);
 }
 
 /**
@@ -239,12 +248,14 @@ function preflight_output_schema() {
  * @param array $input Ability input.
  * @return array
  */
-function preflight( $input = [] ) {
-	$input = is_array( $input ) ? $input : [];
+function preflight( $input = array() ) {
+	$input = is_array( $input ) ? $input : array();
 
-	return \WPVIP\SSO\Preflight\run( [
-		'expiry_warn_days' => (int) ( $input['expiry_warn_days'] ?? \WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS ),
-	] );
+	return \WPVIP\SSO\Preflight\run(
+		array(
+			'expiry_warn_days' => (int) ( $input['expiry_warn_days'] ?? \WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS ),
+		) 
+	);
 }
 
 /**
@@ -267,22 +278,22 @@ function status() {
 
 	$kill = \WPVIP\SSO\kill_switch_on();
 
-	return [
-		'configured'        => ! empty( $config ),
-		'valid'             => null !== $built['settings'],
-		'forced'            => (bool) apply_filters( 'wpsimplesaml_force', false ),
-		'kill_switch'       => $kill,
-		'idp_entity_id'     => config_url( $config, [ 'idp', 'entityId' ], '' ),
-		'sp_entity_id'      => config_url( $config, [ 'sp', 'entityId' ], '' ),
-		'acs_url'           => config_url( $config, [ 'sp', 'assertionConsumerService', 'url' ], '' ),
+	return array(
+		'configured'       => ! empty( $config ),
+		'valid'            => null !== $built['settings'],
+		'forced'           => (bool) apply_filters( 'wpsimplesaml_force', false ),
+		'kill_switch'      => $kill,
+		'idp_entity_id'    => config_url( $config, array( 'idp', 'entityId' ), '' ),
+		'sp_entity_id'     => config_url( $config, array( 'sp', 'entityId' ), '' ),
+		'acs_url'          => config_url( $config, array( 'sp', 'assertionConsumerService', 'url' ), '' ),
 		// '' while the kill switch is on: the endpoint answers 503 then.
-		'metadata_url'      => $kill ? '' : home_url( '/sso/metadata/' ),
-		'error'             => $built['error'],
-		'identity_binding'  => identity_binding_label(),
+		'metadata_url'     => $kill ? '' : home_url( '/sso/metadata/' ),
+		'error'            => $built['error'],
+		'identity_binding' => identity_binding_label(),
 		// Snapshot-only, like everything else here: reporting status must not
 		// be the thing that calls the Public API.
-		'dashboard'         => $dashboard,
-	];
+		'dashboard'        => $dashboard,
+	);
 }
 
 /**

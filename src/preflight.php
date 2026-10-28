@@ -82,7 +82,7 @@ use const WPVIP\SSO\VERSION;
 const DEFAULT_EXPIRY_WARN_DAYS = 30;
 
 /** Check ids, in output order. */
-const CHECK_IDS = [
+const CHECK_IDS = array(
 	'kill_switch',
 	'config',
 	'config_sources',
@@ -103,10 +103,10 @@ const CHECK_IDS = [
 	'identity_binding',
 	'replay_store',
 	'back_channel_logout',
-];
+);
 
 /** Checks that need a built config; skipped when there is none. */
-const CONFIG_CHECKS = [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding', 'back_channel_logout' ];
+const CONFIG_CHECKS = array( 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding', 'back_channel_logout' );
 
 /**
  * The failure message for a check that threw something other than an
@@ -142,17 +142,22 @@ const INTERNAL_ERROR_MESSAGE = 'This check could not run because of an internal 
  *                                  message, and optionally detail.
  * }
  */
-function run( array $args = [] ) {
+function run( array $args = array() ) {
 	$warn_days = isset( $args['expiry_warn_days'] ) ? max( 0, (int) $args['expiry_warn_days'] ) : DEFAULT_EXPIRY_WARN_DAYS;
 	$now       = isset( $args['now'] ) ? (int) $args['now'] : time();
-	$checks    = [];
+	$checks    = array();
 
 	if ( kill_switch_on() ) {
 		// SSO is off whatever else is configured; grading the rest would
 		// describe a state the site is not in.
-		$checks[] = check( 'kill_switch', 'fail', 'Kill switch is on: SSO is off and the WordPress login form is active.', [
-			'source' => implode( ', ', kill_switch_sources() ),
-		] );
+		$checks[] = check(
+			'kill_switch',
+			'fail',
+			'Kill switch is on: SSO is off and the WordPress login form is active.',
+			array(
+				'source' => implode( ', ', kill_switch_sources() ),
+			) 
+		);
 
 		foreach ( array_slice( CHECK_IDS, 1 ) as $id ) {
 			$checks[] = check( $id, 'skip', 'Kill switch is on.' );
@@ -184,7 +189,7 @@ function run( array $args = [] ) {
 	$checks[] = guarded( 'config', fn() => check_config( $built, $supplied ) );
 	$checks[] = guarded( 'config_sources', fn() => check_config_sources( $config, $supplied ) );
 
-	$no_config = [];
+	$no_config = array();
 
 	if ( empty( $config ) ) {
 		foreach ( CONFIG_CHECKS as $id ) {
@@ -224,7 +229,7 @@ function run( array $args = [] ) {
  * together is one query. Reads still go through get_site_option() and its
  * filters; priming only fills the cache they read from.
  */
-const NETWORK_OPTIONS_READ = [
+const NETWORK_OPTIONS_READ = array(
 	'vip_simple_saml_settings',
 	'sso_enabled',
 	'sso_debug',
@@ -236,7 +241,7 @@ const NETWORK_OPTIONS_READ = [
 	// composer "files" autoload, so a file-scope reference fatals on load.
 	// tests/PreflightLoadSafetyTest.php pins it equal to that constant.
 	'vip_simple_saml_dashboard_roles',
-];
+);
 
 /**
  * Load the network options a run reads with one query (WordPress 6.6+, the
@@ -281,7 +286,7 @@ function guarded( $id, callable $fn ) {
 			$id,
 			'fail',
 			is_internal_error( $e ) ? INTERNAL_ERROR_MESSAGE : GUARD_MESSAGE,
-			[ 'error_class' => throwable_class( $e ) ]
+			array( 'error_class' => throwable_class( $e ) )
 		);
 	}
 }
@@ -324,10 +329,15 @@ function throwable_class( \Throwable $e ) {
  * @return array
  */
 function report( array $checks ) {
-	$summary = [ 'pass' => 0, 'warn' => 0, 'fail' => 0, 'skip' => 0 ];
+	$summary = array(
+		'pass' => 0,
+		'warn' => 0,
+		'fail' => 0,
+		'skip' => 0,
+	);
 
 	foreach ( $checks as $check ) {
-		$summary[ $check['status'] ]++;
+		++$summary[ $check['status'] ];
 	}
 
 	// Both run filters (home_url, and wpsimplesaml_network_activated on
@@ -350,14 +360,14 @@ function report( array $checks ) {
 		$intact = false;
 	}
 
-	return [
+	return array(
 		'plugin_version' => VERSION,
 		'site'           => $site,
 		'network_mode'   => $network,
 		'ready'          => $intact && 0 === $summary['fail'],
 		'summary'        => $summary,
 		'checks'         => $checks,
-	];
+	);
 }
 
 /**
@@ -373,14 +383,14 @@ function report( array $checks ) {
  * @return array[] Rows of id, status, message.
  */
 function table_rows( array $report ) {
-	$rows = [];
+	$rows = array();
 
 	foreach ( $report['checks'] as $check ) {
-		$rows[] = [
+		$rows[] = array(
 			'id'      => terminal_safe( $check['id'] ),
 			'status'  => terminal_safe( $check['status'] ),
 			'message' => terminal_safe( $check['message'] ),
-		];
+		);
 	}
 
 	return $rows;
@@ -414,7 +424,7 @@ function terminal_safe( $text ) {
 		return '(' . get_debug_type( $text ) . ')';
 	}
 
-	$text = str_replace( [ "\r\n", "\r", "\n", "\t" ], ' ', (string) $text );
+	$text = str_replace( array( "\r\n", "\r", "\n", "\t" ), ' ', (string) $text );
 
 	if ( preg_match( '//u', $text ) ) {
 		$text = (string) preg_replace( '/[\x{00}-\x{1F}\x{7F}-\x{9F}]/u', '', $text );
@@ -464,12 +474,12 @@ function utf8_code_point( $char ) {
  * @param array  $detail  Optional associative array.
  * @return array
  */
-function check( $id, $status, $message, array $detail = [] ) {
-	$result = [
+function check( $id, $status, $message, array $detail = array() ) {
+	$result = array(
 		'id'      => $id,
 		'status'  => $status,
 		'message' => $message,
-	];
+	);
 
 	if ( $detail ) {
 		$result['detail'] = $detail;
@@ -490,7 +500,7 @@ function check( $id, $status, $message, array $detail = [] ) {
  * @param array    $detail       Detail.
  * @return array
  */
-function resolve( $id, array $fails, array $warns, $pass_message, array $detail = [] ) {
+function resolve( $id, array $fails, array $warns, $pass_message, array $detail = array() ) {
 	if ( $fails ) {
 		if ( $warns ) {
 			$detail['warnings'] = $warns;
@@ -570,23 +580,23 @@ function build_config() {
 	$settings       = null;
 
 	if ( kill_switch_on() ) {
-		return [
-			'config'         => [],
+		return array(
+			'config'         => array(),
 			'error'          => $error,
 			'error_code'     => $error_code,
 			'upstream_error' => $upstream_error,
 			'late_config'    => $late_config,
 			'settings'       => $settings,
-		];
+		);
 	}
 
 	try {
-		$config      = apply_filters( 'wpsimplesaml_config', [] );
+		$config      = apply_filters( 'wpsimplesaml_config', array() );
 		$late_config = late_config_supplied();
 	} catch ( \Throwable $e ) {
 		// A throwing filter is customer code, not upstream: name the class
 		// only, never the message, which may quote a setting (SEC-5).
-		$config     = [];
+		$config     = array();
 		$error      = sprintf( 'a settings filter threw %s.', throwable_class( $e ) );
 		$error_code = 'filter_threw';
 	}
@@ -595,7 +605,7 @@ function build_config() {
 		$error          = $config->get_error_message();
 		$error_code     = $config->get_error_code();
 		$upstream_error = true;
-		$config         = [];
+		$config         = array();
 	} elseif ( ! is_array( $config ) ) {
 		// A filter that returns false or null means "nothing configured",
 		// as it always has. Anything else that is not an array is a bug in
@@ -607,7 +617,7 @@ function build_config() {
 			$error_code = 'not_array';
 		}
 
-		$config = [];
+		$config = array();
 	}
 
 	if ( ! empty( $config ) ) {
@@ -625,14 +635,14 @@ function build_config() {
 		}
 	}
 
-	return [
+	return array(
 		'config'         => $config,
 		'error'          => $error,
 		'error_code'     => $error_code,
 		'upstream_error' => $upstream_error,
 		'late_config'    => $late_config,
 		'settings'       => $settings,
-	];
+	);
 }
 
 /**
@@ -660,20 +670,30 @@ function check_config( array $built, ?callable $supplied = null ) {
 			$shown = terminal_safe( redact_userinfo( $file['path'] ) );
 
 			if ( ! $file['local'] ) {
-				return check( 'config', 'fail', sprintf(
-					'The configured IdP metadata file cannot be used: %1$s %2$s %3$s, which is not a local file path, so it is ignored and SSO cannot work.',
-					$file['source'],
-					metadata_source_verb( $file['source'] ),
-					$shown
-				), [ 'metadata_file' => $shown ] );
+				return check(
+					'config',
+					'fail',
+					sprintf(
+						'The configured IdP metadata file cannot be used: %1$s %2$s %3$s, which is not a local file path, so it is ignored and SSO cannot work.',
+						$file['source'],
+						metadata_source_verb( $file['source'] ),
+						$shown
+					),
+					array( 'metadata_file' => $shown ) 
+				);
 			}
 
-			return check( 'config', 'fail', sprintf(
-				'The configured IdP metadata file cannot be read: %1$s points at %2$s, but %3$s, so it is ignored and SSO cannot work.',
-				$file['source'],
-				$shown,
-				$file['exists'] ? 'the file is not readable' : 'no file exists at that path'
-			), [ 'metadata_file' => $shown ] );
+			return check(
+				'config',
+				'fail',
+				sprintf(
+					'The configured IdP metadata file cannot be read: %1$s points at %2$s, but %3$s, so it is ignored and SSO cannot work.',
+					$file['source'],
+					$shown,
+					$file['exists'] ? 'the file is not readable' : 'no file exists at that path'
+				),
+				array( 'metadata_file' => $shown ) 
+			);
 		}
 	}
 
@@ -684,7 +704,10 @@ function check_config( array $built, ?callable $supplied = null ) {
 		if ( 'invalid-idp-metadata' === $built['error_code'] && ! $supplied() ) {
 			$missing = missing_idp_settings();
 
-			return check( 'config', 'fail', $missing
+			return check(
+				'config',
+				'fail',
+				$missing
 				? sprintf( 'The identity provider settings are incomplete: %s not set, so SSO cannot work (%s).', implode( ', ', $missing ), $built['error'] )
 				: sprintf( 'No identity provider is configured yet, so SSO cannot work. Add the IdP metadata or the IdP settings (%s).', $built['error'] )
 			);
@@ -703,14 +726,16 @@ function check_config( array $built, ?callable $supplied = null ) {
 
 	$idp_entity = config_text( $built['config']['idp']['entityId'] ?? '' );
 	$sp_entity  = config_text( $built['config']['sp']['entityId'] ?? '' );
-	$detail     = [
+	$detail     = array(
 		'idp_entity_id' => redact_userinfo( (string) $idp_entity ),
 		'sp_entity_id'  => redact_userinfo( (string) $sp_entity ),
-	];
-	$not_text   = array_filter( [
-		null === $idp_entity ? not_text( 'The IdP entity ID' ) : '',
-		null === $sp_entity ? not_text( 'The SP entity ID' ) : '',
-	] );
+	);
+	$not_text   = array_filter(
+		array(
+			null === $idp_entity ? not_text( 'The IdP entity ID' ) : '',
+			null === $sp_entity ? not_text( 'The SP entity ID' ) : '',
+		) 
+	);
 
 	if ( $not_text ) {
 		return check( 'config', 'fail', implode( ' ', $not_text ), $detail );
@@ -737,7 +762,10 @@ function check_config( array $built, ?callable $supplied = null ) {
 		$shown                   = terminal_safe( redact_userinfo( $file['path'] ) );
 		$detail['metadata_file'] = $shown;
 
-		return check( 'config', 'warn', $file['local']
+		return check(
+			'config',
+			'warn',
+			$file['local']
 			? sprintf(
 				'%1$s points at %2$s, but %3$s, so it is ignored. SSO works from the other identity provider settings.',
 				$file['source'],
@@ -749,7 +777,9 @@ function check_config( array $built, ?callable $supplied = null ) {
 				$file['source'],
 				metadata_source_verb( $file['source'] ),
 				$shown
-			), $detail );
+			),
+			$detail 
+		);
 	}
 
 	return check( 'config', 'pass', 'The SSO configuration is structurally valid.', $detail );
@@ -803,38 +833,38 @@ function idp_metadata_supplied() {
  *                    or null when no file is configured or it is readable.
  */
 function unreadable_metadata_file() {
-	$candidates = [];
+	$candidates = array();
 	$env_path   = env( 'VIP_SAML_IDP_METADATA_XML_PATH' );
 
 	if ( is_string( $env_path ) && '' !== trim( $env_path ) ) {
-		$candidates[] = [ 'VIP_SAML_IDP_METADATA_XML_PATH', $env_path ];
+		$candidates[] = array( 'VIP_SAML_IDP_METADATA_XML_PATH', $env_path );
 	}
 
 	$filtered = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
 
 	if ( is_string( $filtered ) && '' !== trim( $filtered ) && $filtered !== $env_path ) {
-		$candidates[] = [ 'the wpsimplesaml_idp_metadata_xml_path filter', $filtered ];
+		$candidates[] = array( 'the wpsimplesaml_idp_metadata_xml_path filter', $filtered );
 	}
 
 	foreach ( $candidates as list( $source, $path ) ) {
 		if ( ! is_local_path( $path ) ) {
-			return [
+			return array(
 				'source' => $source,
 				'path'   => $path,
 				'exists' => false,
 				'local'  => false,
-			];
+			);
 		}
 
 		$exists = file_exists( $path );
 
 		if ( ! $exists || ! is_readable( $path ) || is_dir( $path ) ) {
-			return [
+			return array(
 				'source' => $source,
 				'path'   => $path,
 				'exists' => $exists && ! is_dir( $path ),
 				'local'  => true,
-			];
+			);
 		}
 	}
 
@@ -848,12 +878,17 @@ function unreadable_metadata_file() {
  * @return string[] Setting names.
  */
 function missing_idp_settings() {
-	$required = [ 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT' ];
-	$missing  = array_values( array_filter( $required, function ( $name ) {
-		return '' === trim( (string) env( $name ) );
-	} ) );
+	$required = array( 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT' );
+	$missing  = array_values(
+		array_filter(
+			$required,
+			function ( $name ) {
+				return '' === trim( (string) env( $name ) );
+			} 
+		) 
+	);
 
-	return count( $missing ) === count( $required ) ? [] : $missing;
+	return count( $missing ) === count( $required ) ? array() : $missing;
 }
 
 /**
@@ -874,21 +909,21 @@ function missing_idp_settings() {
  *                                per run. Default: call it.
  * @return array
  */
-function check_config_sources( $config = [], ?callable $supplied = null ) {
+function check_config_sources( $config = array(), ?callable $supplied = null ) {
 	$supplied = $supplied ?? static fn() => idp_metadata_supplied();
 
-	$fails   = [];
-	$warns   = [];
-	$sources = [];
-	$legacy  = [];
+	$fails   = array();
+	$warns   = array();
+	$sources = array();
+	$legacy  = array();
 
 	if ( defined( 'VIP_SSO_CONFIG' ) && ! is_array( constant( 'VIP_SSO_CONFIG' ) ) ) {
 		$fails[] = 'VIP_SSO_CONFIG is defined but is not an array; every setting in it is ignored.';
 	}
 
-	$snapshot = [];
+	$snapshot = array();
 
-	foreach ( array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( config_key_map() ) ) as $name ) {
+	foreach ( array_merge( array( 'VIP_SAML_KILL_SWITCH' ), array_keys( config_key_map() ) ) as $name ) {
 		$source = 'VIP_SAML_KILL_SWITCH' === $name ? ( implode( ', ', kill_switch_sources() ) ?: null ) : env_source( $name );
 
 		if ( null === $source ) {
@@ -953,7 +988,7 @@ function check_config_sources( $config = [], ?callable $supplied = null ) {
 	// Only reads options when no config was built, so a working run pays
 	// nothing; only this site, since reading the main site's would switch
 	// blogs.
-	$site_settings = empty( $config ) ? ignored_site_settings() : [];
+	$site_settings = empty( $config ) ? ignored_site_settings() : array();
 
 	if ( $site_settings && ! $supplied() ) {
 		$warns[] = sprintf(
@@ -961,10 +996,10 @@ function check_config_sources( $config = [], ?callable $supplied = null ) {
 			implode( ', ', $site_settings )
 		);
 	} else {
-		$site_settings = [];
+		$site_settings = array();
 	}
 
-	$detail = [ 'sources' => $sources ?: new \stdClass() ];
+	$detail = array( 'sources' => $sources ?: new \stdClass() );
 
 	if ( $site_settings ) {
 		$detail['site_settings'] = $site_settings;
@@ -1050,10 +1085,10 @@ function is_https( $url ) {
  * @return array
  */
 function check_idp_certificate( array $config, $now, $warn_days ) {
-	$idp   = is_array( $config['idp'] ?? null ) ? $config['idp'] : [];
-	$certs = [];
+	$idp   = is_array( $config['idp'] ?? null ) ? $config['idp'] : array();
+	$certs = array();
 
-	foreach ( array_merge( [ $idp['x509cert'] ?? '' ], (array) ( $idp['x509certMulti']['signing'] ?? [] ) ) as $cert ) {
+	foreach ( array_merge( array( $idp['x509cert'] ?? '' ), (array) ( $idp['x509certMulti']['signing'] ?? array() ) ) as $cert ) {
 		if ( ! is_string( $cert ) || '' === trim( $cert ) ) {
 			continue;
 		}
@@ -1070,9 +1105,9 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 		return check( 'idp_certificate', 'fail', 'No IdP signing certificate is configured.' );
 	}
 
-	$fails = [];
-	$warns = [];
-	$infos = [];
+	$fails = array();
+	$warns = array();
+	$infos = array();
 
 	foreach ( array_values( $certs ) as $n => $cert ) {
 		$info = cert_info( $cert, $now );
@@ -1098,13 +1133,16 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 		}
 	}
 
-	$detail = [];
+	$detail = array();
 
 	if ( $infos ) {
 		// Lead with the certificate that runs out first.
-		usort( $infos, function ( $a, $b ) {
-			return $a['not_after_ts'] <=> $b['not_after_ts'];
-		} );
+		usort(
+			$infos,
+			function ( $a, $b ) {
+				return $a['not_after_ts'] <=> $b['not_after_ts'];
+			} 
+		);
 
 		$detail = public_cert_info( $infos[0] );
 
@@ -1134,8 +1172,8 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 function check_idp_endpoints( array $config ) {
 	$sso   = config_text( $config['idp']['singleSignOnService']['url'] ?? '' );
 	$slo   = config_text( $config['idp']['singleLogoutService']['url'] ?? '' );
-	$fails = [];
-	$warns = [];
+	$fails = array();
+	$warns = array();
 
 	if ( null === $sso ) {
 		$fails[] = not_text( 'The IdP single sign-on URL' );
@@ -1153,11 +1191,17 @@ function check_idp_endpoints( array $config ) {
 		$warns[] = 'The IdP single logout URL does not use https://.';
 	}
 
-	return resolve( 'idp_endpoints', $fails, $warns, 'The IdP single sign-on and single logout URLs are configured.', [
-		// URLs from settings can carry user:pass@ or a query token; never echo them.
-		'sso_url' => redact_userinfo( (string) $sso ),
-		'slo_url' => redact_userinfo( (string) $slo ),
-	] );
+	return resolve(
+		'idp_endpoints',
+		$fails,
+		$warns,
+		'The IdP single sign-on and single logout URLs are configured.',
+		array(
+			// URLs from settings can carry user:pass@ or a query token; never echo them.
+			'sso_url' => redact_userinfo( (string) $sso ),
+			'slo_url' => redact_userinfo( (string) $slo ),
+		) 
+	);
 }
 
 /**
@@ -1175,8 +1219,8 @@ function check_sp_endpoints( array $config ) {
 	$acs      = (string) $acs_text;
 	$expected = $base . 'sso/verify/';
 	$entity   = config_text( $config['sp']['entityId'] ?? '' );
-	$fails    = [];
-	$warns    = [];
+	$fails    = array();
+	$warns    = array();
 
 	// The stored value, read once past the blank-as-default filter (false when none): a stored '' is a warn below.
 	$stored_base = stored_sp_base( false );
@@ -1248,15 +1292,21 @@ function check_sp_endpoints( array $config ) {
 		$pass .= sprintf( ' This is a network subsite: the service provider is the main site, %s.', $base );
 	}
 
-	return resolve( 'sp_endpoints', $fails, $warns, $pass, [
-		'acs_url'              => $shown_acs,
-		'expected_acs_url'     => $expected,
-		'sp_entity_id'         => redact_userinfo( trim( (string) $entity ) ),
-		'metadata_url'         => $base . 'sso/metadata/',
-		'sp_site'              => is_network_mode() ? 'main' : 'this',
-		'custom_sso_base'      => $shown_base,
-		'custom_sso_base_host' => $custom_host,
-	] );
+	return resolve(
+		'sp_endpoints',
+		$fails,
+		$warns,
+		$pass,
+		array(
+			'acs_url'              => $shown_acs,
+			'expected_acs_url'     => $expected,
+			'sp_entity_id'         => redact_userinfo( trim( (string) $entity ) ),
+			'metadata_url'         => $base . 'sso/metadata/',
+			'sp_site'              => is_network_mode() ? 'main' : 'this',
+			'custom_sso_base'      => $shown_base,
+			'custom_sso_base_host' => $custom_host,
+		) 
+	);
 }
 
 /**
@@ -1423,10 +1473,12 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 	// A keypair from env, or one a vip_simple_saml_settings filter supplied.
 	$cert     = $env_cert ?: config_text( $config['sp']['x509cert'] ?? '' );
 	$key      = $env_key ?: config_text( $config['sp']['privateKey'] ?? '' );
-	$not_text = array_filter( [
-		null === $cert ? not_text( 'The SP certificate' ) : '',
-		null === $key ? not_text( 'The SP private key' ) : '',
-	] );
+	$not_text = array_filter(
+		array(
+			null === $cert ? not_text( 'The SP certificate' ) : '',
+			null === $key ? not_text( 'The SP private key' ) : '',
+		) 
+	);
 
 	if ( $not_text ) {
 		return check( 'sp_keypair', 'fail', implode( ' ', $not_text ) );
@@ -1440,10 +1492,12 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 		return check( 'sp_keypair', 'fail', 'The final SAML settings carry only one half of the SP keypair.' );
 	}
 
-	$detail = array_filter( [
-		'cert_source' => env_source( 'VIP_SAML_SP_CERT' ),
-		'key_source'  => env_source( 'VIP_SAML_SP_KEY' ),
-	] );
+	$detail = array_filter(
+		array(
+			'cert_source' => env_source( 'VIP_SAML_SP_CERT' ),
+			'key_source'  => env_source( 'VIP_SAML_SP_KEY' ),
+		) 
+	);
 
 	$info = cert_info( $cert, $now );
 
@@ -1452,8 +1506,8 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 	}
 
 	$detail = array_merge( public_cert_info( $info ), $detail );
-	$fails  = [];
-	$warns  = [];
+	$fails  = array();
+	$warns  = array();
 
 	if ( $info['expired'] ) {
 		$fails[] = sprintf( 'SP certificate expired on %s.', $info['expires_on'] );
@@ -1514,21 +1568,21 @@ function key_matches_cert( $key, $cert ) {
  * @param array                         $config   Built config.
  * @return array
  */
-function check_signature_policy( $settings, array $config = [] ) {
+function check_signature_policy( $settings, array $config = array() ) {
 	if ( null === $settings ) {
 		return check( 'signature_policy', 'skip', 'No valid SSO configuration to check.' );
 	}
 
 	$security = $settings->getSecurityData();
-	$detail   = [
+	$detail   = array(
 		'want_assertions_signed' => ! empty( $security['wantAssertionsSigned'] ),
 		'want_messages_signed'   => ! empty( $security['wantMessagesSigned'] ),
 		'source'                 => want_assertions_signed_source( $config, ! empty( $security['wantAssertionsSigned'] ) ),
 		'strict'                 => (bool) $settings->isStrict(),
 		'debug'                  => (bool) $settings->isDebugActive(),
-	];
-	$fails    = [];
-	$warns    = [];
+	);
+	$fails    = array();
+	$warns    = array();
 
 	if ( ! $detail['strict'] ) {
 		$fails[] = 'Strict mode is off in the final SAML settings, usually set by a vip_simple_saml_settings filter: php-saml does not enforce signed assertions, destination, audience, or conditions.';
@@ -1679,7 +1733,7 @@ function want_assertions_signed_source( array $config, $effective ) {
  *                                                php-saml's defaults).
  * @return array
  */
-function check_crypto_posture( $settings, array $config = [] ) {
+function check_crypto_posture( $settings, array $config = array() ) {
 	if ( null === $settings ) {
 		return check( 'crypto_posture', 'skip', 'No valid SSO configuration to check.' );
 	}
@@ -1689,7 +1743,7 @@ function check_crypto_posture( $settings, array $config = [] ) {
 	$signing  = (string) config_text( $security['signatureAlgorithm'] ?? '' );
 	$digest   = (string) config_text( $security['digestAlgorithm'] ?? '' );
 	$by_cert  = ! empty( $idp['x509cert'] ) || ! empty( $idp['x509certMulti']['signing'] );
-	$detail   = [
+	$detail   = array(
 		'signature_algorithm'          => $signing,
 		'digest_algorithm'             => $digest,
 		'want_assertions_encrypted'    => ! empty( $security['wantAssertionsEncrypted'] ),
@@ -1701,8 +1755,8 @@ function check_crypto_posture( $settings, array $config = [] ) {
 		'allow_unauthenticated_cbc'    => allows_unauthenticated_cbc(),
 		'idp_trust'                    => $by_cert ? 'certificate' : 'fingerprint',
 		'inbound_algorithm_floor'      => allows_sha1() ? 'sha1' : 'sha256',
-	];
-	$warns    = [];
+	);
+	$warns    = array();
 
 	// php-saml applies this only when it is given no request ID, and then
 	// refuses every Response that answers one. Upstream never passes the ID,
@@ -1719,7 +1773,7 @@ function check_crypto_posture( $settings, array $config = [] ) {
 
 	$warns = array_merge( $warns, encryption_posture( $settings, $detail ) );
 
-	if ( in_array( $signing, [ \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_SHA1, \RobRichards\XMLSecLibs\XMLSecurityKey::DSA_SHA1 ], true ) ) {
+	if ( in_array( $signing, array( \RobRichards\XMLSecLibs\XMLSecurityKey::RSA_SHA1, \RobRichards\XMLSecLibs\XMLSecurityKey::DSA_SHA1 ), true ) ) {
 		$warns[] = 'SHA-1 is configured for signing in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
 	}
 
@@ -1737,12 +1791,12 @@ function check_crypto_posture( $settings, array $config = [] ) {
 
 		$detail['fingerprint_algorithm'] = null === $algorithm ? '' : $algorithm;
 
-		if ( ! in_array( $algorithm, [ 'sha256', 'sha384', 'sha512' ], true ) ) {
+		if ( ! in_array( $algorithm, array( 'sha256', 'sha384', 'sha512' ), true ) ) {
 			$warns[] = 'The IdP is trusted by a SHA-1 certificate fingerprint. Configure the IdP signing certificate instead.';
 		}
 	}
 
-	return resolve( 'crypto_posture', [], $warns, 'Signature and digest algorithms are SHA-256 or stronger.', $detail );
+	return resolve( 'crypto_posture', array(), $warns, 'Signature and digest algorithms are SHA-256 or stronger.', $detail );
 }
 
 /**
@@ -1770,8 +1824,8 @@ function check_crypto_posture( $settings, array $config = [] ) {
  * @return string[] Warnings.
  */
 function encryption_posture( $settings, array &$detail ) {
-	$warns   = [];
-	$notes   = [];
+	$warns   = array();
+	$notes   = array();
 	$sp      = $settings->getSPData();
 	$env_set = normalize_pem( env( 'VIP_SAML_SP_CERT' ) ) && normalize_pem( env( 'VIP_SAML_SP_KEY' ) );
 	$keypair = $env_set || ( '' !== (string) config_text( $sp['x509cert'] ?? '' ) && '' !== (string) config_text( $sp['privateKey'] ?? '' ) );
@@ -1806,10 +1860,10 @@ function encryption_posture( $settings, array &$detail ) {
 	}
 
 	if ( ! $keypair ) {
-		foreach ( [
+		foreach ( array(
 			'VIP_SAML_REQUIRE_AES_GCM'           => $detail['require_aes_gcm'],
 			'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => $detail['allow_unauthenticated_cbc'],
-		] as $name => $on ) {
+		) as $name => $on ) {
 			if ( $on ) {
 				$notes[] = sprintf( '%s is set but has no effect: without the SP certificate and key (VIP_SAML_SP_CERT and VIP_SAML_SP_KEY) no assertion is decrypted.', $name );
 			}
@@ -1841,11 +1895,11 @@ function check_role_map() {
 	$map          = effective_role_map();
 	$env_map      = ! empty( json_setting( 'VIP_SAML_ROLE_MAP' ) );
 	$dashboard    = dashboard_sync_enabled();
-	$missing      = [];
-	$privileged   = [];
-	$unrecognized = [];
-	$fails        = [];
-	$warns        = [];
+	$missing      = array();
+	$privileged   = array();
+	$unrecognized = array();
+	$fails        = array();
+	$warns        = array();
 
 	// env_json() logs bad JSON and returns [], so effective_role_map() falls
 	// back quietly. At cutover that is every user on the wrong role.
@@ -1891,7 +1945,7 @@ function check_role_map() {
 	$dashboard_roles = $dashboard ? dashboard_role_findings() : null;
 	$all_missing     = $missing;
 
-	foreach ( $dashboard_roles['missing'] ?? [] as $role ) {
+	foreach ( $dashboard_roles['missing'] ?? array() as $role ) {
 		$all_missing[ $role ] = true;
 	}
 
@@ -1927,19 +1981,19 @@ function check_role_map() {
 		$warns[] = sprintf( 'A group attribute (%s) is set but the role map is empty, so every user gets the default role.', $attribute );
 	}
 
-	$detail = [
+	$detail = array(
 		'source'             => $env_map ? (string) env_source( 'VIP_SAML_ROLE_MAP' ) : ( $map ? 'settings screen' : 'none' ),
 		'groups'             => count( $map ),
 		'default_role'       => implode( ', ', $default_roles ),
 		'missing_roles'      => array_keys( $missing ),
 		'privileged_groups'  => $privileged,
 		'default_privileged' => $default_privileged,
-	];
+	);
 
 	if ( null !== $dashboard_roles ) {
 		$detail['dashboard_missing_roles'] = $dashboard_roles['missing'];
 		$detail['dashboard_privileged']    = $dashboard_roles['privileged'];
-		$detail['notes']                   = [ 'VIP Dashboard roles are matched to accounts by email address, including the account created at a first sign-in. The identity provider must not let users choose the email address it asserts, or a user could claim the role of an organization member who has no account on this site yet.' ];
+		$detail['notes']                   = array( 'VIP Dashboard roles are matched to accounts by email address, including the account created at a first sign-in. The identity provider must not let users choose the email address it asserts, or a user could claim the role of an organization member who has no account on this site yet.' );
 	}
 
 	$pass = $map
@@ -1961,7 +2015,7 @@ function check_role_map() {
  */
 function is_recognized_role_map_value( $value ) {
 	$slugs = static function ( $list ) {
-		$list = is_string( $list ) ? [ $list ] : $list;
+		$list = is_string( $list ) ? array( $list ) : $list;
 
 		if ( ! is_array( $list ) || ! array_is_list( $list ) || empty( $list ) ) {
 			return false;
@@ -2018,8 +2072,8 @@ function is_recognized_role_map_value( $value ) {
  */
 function dashboard_role_findings() {
 	$defaults   = dashboard_default_role_map();
-	$missing    = [];
-	$privileged = [];
+	$missing    = array();
+	$privileged = array();
 
 	foreach ( dashboard_role_map() as $vip_role => $value ) {
 		if ( ! is_string( $value ) || '' === $value ) {
@@ -2041,10 +2095,10 @@ function dashboard_role_findings() {
 		}
 	}
 
-	return [
+	return array(
 		'missing'    => array_keys( $missing ),
 		'privileged' => $privileged,
-	];
+	);
 }
 
 /**
@@ -2092,14 +2146,14 @@ function is_invalid_json_setting( $name ) {
  * @return array { roles: string[], superadmin: bool }
  */
 function mapped_roles( $value ) {
-	$roles      = [];
+	$roles      = array();
 	$superadmin = false;
-	$lists      = [];
+	$lists      = array();
 
 	if ( is_array( $value ) && ( isset( $value['network'] ) || isset( $value['sites'] ) ) ) {
-		$lists[] = $value['network'] ?? [];
+		$lists[] = $value['network'] ?? array();
 
-		foreach ( is_array( $value['sites'] ?? null ) ? $value['sites'] : [] as $site_roles ) {
+		foreach ( is_array( $value['sites'] ?? null ) ? $value['sites'] : array() as $site_roles ) {
 			$lists[] = $site_roles;
 		}
 	} elseif ( ! is_array( $value ) || array_is_list( $value ) ) {
@@ -2109,7 +2163,7 @@ function mapped_roles( $value ) {
 	// Any other associative value changes no role at sign-in, so it names none.
 
 	foreach ( $lists as $list ) {
-		foreach ( is_array( $list ) ? $list : [ $list ] as $role ) {
+		foreach ( is_array( $list ) ? $list : array( $list ) as $role ) {
 			if ( ! is_string( $role ) || '' === trim( $role ) ) {
 				continue;
 			}
@@ -2123,10 +2177,10 @@ function mapped_roles( $value ) {
 		}
 	}
 
-	return [
+	return array(
 		'roles'      => array_values( array_unique( $roles ) ),
 		'superadmin' => $superadmin,
-	];
+	);
 }
 
 /**
@@ -2144,7 +2198,7 @@ function mapped_roles( $value ) {
  * unfiltered_html is deliberately absent: Editors hold it on single sites,
  * so listing it would flag a default role.
  */
-const ADMIN_LEVEL_CAPS = [
+const ADMIN_LEVEL_CAPS = array(
 	'manage_options',
 	'promote_users',
 	'edit_users',
@@ -2165,7 +2219,7 @@ const ADMIN_LEVEL_CAPS = [
 	'delete_users',
 	'manage_sites',
 	'create_sites',
-];
+);
 
 /**
  * Whether any of these roles holds an administrator-level capability.
@@ -2202,10 +2256,10 @@ function check_force_sso() {
 	$forced  = (bool) apply_filters( 'wpsimplesaml_force', false );
 	$support = vip_support_enabled();
 	$debug   = sso_debug_enabled();
-	$detail  = [
+	$detail  = array(
 		'forced' => $forced,
 		'source' => force_source(),
-	];
+	);
 
 	// An empty or unrecognized VIP_SAML_FORCE is ignored (the settings
 	// screen decides), so say so; never the value.
@@ -2275,7 +2329,7 @@ function force_source() {
  */
 function check_jetpack_sso() {
 	$active = jetpack_sso_module_active();
-	$detail = [ 'module_active' => $active ];
+	$detail = array( 'module_active' => $active );
 
 	if ( ! $active ) {
 		return check( 'jetpack_sso', 'pass', 'Jetpack Log in with WordPress.com is not active.', $detail );
@@ -2311,7 +2365,7 @@ function check_jetpack_sso() {
  */
 function jetpack_sso_module_active() {
 	return class_exists( 'Jetpack', false )
-		&& is_callable( [ 'Jetpack', 'is_module_active' ] )
+		&& is_callable( array( 'Jetpack', 'is_module_active' ) )
 		&& (bool) \Jetpack::is_module_active( 'sso' );
 }
 
@@ -2327,7 +2381,7 @@ function jetpack_sso_module_active() {
 function jetpack_sso_match_by_email() {
 	$helpers = 'Automattic\\Jetpack\\Connection\\SSO\\Helpers';
 
-	if ( class_exists( $helpers ) && is_callable( [ $helpers, 'match_by_email' ] ) ) {
+	if ( class_exists( $helpers ) && is_callable( array( $helpers, 'match_by_email' ) ) ) {
 		return (bool) $helpers::match_by_email();
 	}
 
@@ -2343,7 +2397,7 @@ const JETPACK_MANAGER = 'Automattic\\Jetpack\\Connection\\Manager';
  * Logins of the VIP machine accounts that own a Jetpack connection: the
  * current per-organization account, and the legacy one.
  */
-const JETPACK_VIP_OWNER_LOGINS = [ 'wpvip-jetpack-connection-owner', 'wpcomvip' ];
+const JETPACK_VIP_OWNER_LOGINS = array( 'wpvip-jetpack-connection-owner', 'wpcomvip' );
 
 /** At most this many linked user IDs go into the jetpack_connection detail. */
 const JETPACK_LINKED_IDS_CAP = 50;
@@ -2367,7 +2421,7 @@ function check_jetpack_connection() {
 	$manager = jetpack_connection_manager();
 
 	if ( null === $manager || ! $manager->is_connected() ) {
-		return check( 'jetpack_connection', 'pass', 'Jetpack is not active or not connected to WordPress.com.', [ 'reason' => 'jetpack_inactive' ] );
+		return check( 'jetpack_connection', 'pass', 'Jetpack is not active or not connected to WordPress.com.', array( 'reason' => 'jetpack_inactive' ) );
 	}
 
 	$owner_id    = (int) $manager->get_connection_owner_id();
@@ -2378,7 +2432,7 @@ function check_jetpack_connection() {
 
 	// One definition of the gate, shared with the runtime refusal (PA-vip-sso-067).
 	$refusing = refusal_active();
-	$open     = [];
+	$open     = array();
 	$refused  = 0;
 
 	foreach ( jetpack_linked_user_ids( $manager ) as $user_id ) {
@@ -2395,21 +2449,21 @@ function check_jetpack_connection() {
 		$open[] = $user_id;
 	}
 
-	$detail = [
+	$detail = array(
 		'owner_id'      => $owner_id,
 		'owner_is_vip'  => $owner_vip,
 		'refusing'      => $refusing,
 		'linked_users'  => count( $open ),
 		'user_ids'      => array_slice( $open, 0, JETPACK_LINKED_IDS_CAP ),
 		'refused_users' => $refused,
-	];
+	);
 
 	// Only when on, so the detail of a site that has not opted in is unchanged.
 	if ( jetpack_user_token_refusal_opted_in() ) {
 		$detail['opt_in'] = true;
 	}
 
-	$warns = [];
+	$warns = array();
 
 	if ( $open ) {
 		$warns[] = jetpack_linked_users_message( count( $open ), $refusing );
@@ -2495,9 +2549,9 @@ function jetpack_connection_manager() {
  * @return int[]
  */
 function jetpack_linked_user_ids( $manager ) {
-	if ( is_callable( [ $manager, 'get_tokens' ] ) ) {
+	if ( is_callable( array( $manager, 'get_tokens' ) ) ) {
 		$tokens = $manager->get_tokens()->get_user_tokens();
-		$ids    = is_array( $tokens ) ? array_keys( $tokens ) : [];
+		$ids    = is_array( $tokens ) ? array_keys( $tokens ) : array();
 	} else {
 		$ids = array_map( fn( $user ) => $user->ID, (array) $manager->get_connected_users() );
 	}
@@ -2517,10 +2571,10 @@ function check_vip_support() {
 		'vip_support',
 		'pass',
 		$enabled ? 'VIP Support access is on.' : 'VIP Support access is off.',
-		[
+		array(
 			'enabled' => $enabled,
 			'source'  => env_source( 'VIP_SAML_ALLOW_VIP_SUPPORT' ) ?: 'settings screen',
-		]
+		)
 	);
 }
 
@@ -2534,7 +2588,7 @@ function check_vip_support() {
  */
 function check_two_factor() {
 	$ours   = 'WPVIP\\SSO\\Security\\custom_sso_for_platform_2fa';
-	$others = [];
+	$others = array();
 	$found  = false;
 
 	foreach ( hook_callbacks( 'wpcom_vip_use_custom_sso' ) as $priority => $callbacks ) {
@@ -2550,10 +2604,10 @@ function check_two_factor() {
 		}
 	}
 
-	$detail = [
+	$detail = array(
 		'narrowing_callback' => $found,
 		'other_callbacks'    => $others,
-	];
+	);
 
 	if ( $others ) {
 		return check( 'two_factor', 'warn', sprintf( 'Other callbacks on wpcom_vip_use_custom_sso can restore the site-wide two-factor exemption: %s.', implode( ', ', $others ) ), $detail );
@@ -2580,7 +2634,7 @@ function hook_callbacks( $hook ) {
 		return $registered->callbacks;
 	}
 
-	return is_array( $registered ) ? $registered : [];
+	return is_array( $registered ) ? $registered : array();
 }
 
 /**
@@ -2623,17 +2677,22 @@ function check_dashboard_sync() {
 		$stale = dashboard_stale_roles_count();
 
 		if ( $stale ) {
-			return check( 'dashboard_sync', 'warn', sprintf(
-				'VIP Dashboard sync is off, but its member role index (%s) is still stored for %d member(s). It is no longer applied at sign-in. Delete it, or turn the sync back on.',
-				DASHBOARD_ROLES_OPTION,
-				$stale
-			), [ 'stale_role_index' => $stale ] );
+			return check(
+				'dashboard_sync',
+				'warn',
+				sprintf(
+					'VIP Dashboard sync is off, but its member role index (%s) is still stored for %d member(s). It is no longer applied at sign-in. Delete it, or turn the sync back on.',
+					DASHBOARD_ROLES_OPTION,
+					$stale
+				),
+				array( 'stale_role_index' => $stale ) 
+			);
 		}
 
 		return check( 'dashboard_sync', 'skip', 'VIP Dashboard sync is off.' );
 	}
 
-	$warns = [];
+	$warns = array();
 
 	if ( '' === $status['last_sync'] ) {
 		$warns[] = 'VIP Dashboard sync is on but has never completed. Run wp vip-sso sync.';
@@ -2645,15 +2704,21 @@ function check_dashboard_sync() {
 		$warns[] = 'The VIP Dashboard role index is truncated; members beyond the cap get the default role.';
 	}
 
-	return resolve( 'dashboard_sync', [], $warns, 'VIP Dashboard sync is on and the snapshot is current.', [
-		'organization_id' => $status['organization_id'],
-		'application_id'  => $status['application_id'],
-		'idp_name'        => $status['idp_name'],
-		'users_indexed'   => $status['users_indexed'],
-		'roles_truncated' => $status['roles_truncated'],
-		'last_sync'       => $status['last_sync'],
-		'next_sync'       => $status['next_sync'],
-	] );
+	return resolve(
+		'dashboard_sync',
+		array(),
+		$warns,
+		'VIP Dashboard sync is on and the snapshot is current.',
+		array(
+			'organization_id' => $status['organization_id'],
+			'application_id'  => $status['application_id'],
+			'idp_name'        => $status['idp_name'],
+			'users_indexed'   => $status['users_indexed'],
+			'roles_truncated' => $status['roles_truncated'],
+			'last_sync'       => $status['last_sync'],
+			'next_sync'       => $status['next_sync'],
+		) 
+	);
 }
 
 /**
@@ -2689,10 +2754,10 @@ function check_name_id_index( array $config ) {
  */
 function check_replay_store() {
 	$found_rows = defined( 'MYSQL_CLIENT_FLAGS' ) && ( (int) MYSQL_CLIENT_FLAGS & ( defined( 'MYSQLI_CLIENT_FOUND_ROWS' ) ? MYSQLI_CLIENT_FOUND_ROWS : 2 ) );
-	$detail     = [
+	$detail     = array(
 		'rows_affected'     => replay_store_reports_rows_affected(),
 		'client_found_rows' => (bool) $found_rows,
-	];
+	);
 
 	if ( ! $detail['rows_affected'] ) {
 		return check(
@@ -2720,11 +2785,11 @@ function check_replay_store() {
 function check_back_channel_logout() {
 	$found  = soap_logout_advertisement();
 	$source = '' === $found['source'] ? '' : ' (' . $found['source'] . ')';
-	$detail = [
+	$detail = array(
 		'enabled' => $found['advertised'],
 		'reason'  => $found['reason'],
 		'source'  => $found['source'],
-	];
+	);
 
 	switch ( $found['reason'] ) {
 		case 'advertised':
@@ -2772,13 +2837,13 @@ function check_back_channel_logout() {
  */
 function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 	$mode   = binding_mode( false );
-	$detail = [ 'mode' => $mode ];
+	$detail = array( 'mode' => $mode );
 
 	if ( MODE_OFF === $mode ) {
 		return check( 'identity_binding', 'warn', 'Identity binding is off (VIP_SAML_IDENTITY_BINDING): a sign-in whose email matches an account signs in to it whatever identity provider principal it came from. Remove the setting to restore the default, strict.', $detail );
 	}
 
-	$warns     = [];
+	$warns     = array();
 	$requested = is_array( $config['sp'] ?? null ) ? ( $config['sp']['NameIDFormat'] ?? null ) : null;
 	$requested = null === $requested ? env( 'VIP_SAML_NAMEID_FORMAT' ) : $requested;
 
@@ -2791,10 +2856,10 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 
 	$accounts = admin_level_accounts( $cap );
 	$overview = binding_overview( $accounts['ids'] );
-	$unbound  = [];
+	$unbound  = array();
 	$pending  = 0;
 	$legacy   = 0;
-	$no_idp   = [];
+	$no_idp   = array();
 	$scoped   = idp_scoped();
 
 	foreach ( $overview as $id => $row ) {
@@ -2806,12 +2871,12 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 			++$legacy;
 		}
 
-		if ( $scoped && in_array( $row['status'], [ 'bound', 'legacy' ], true ) && '' === $row['idp'] ) {
+		if ( $scoped && in_array( $row['status'], array( 'bound', 'legacy' ), true ) && '' === $row['idp'] ) {
 			$no_idp[] = $id;
 		}
 	}
 
-	$detail += [
+	$detail += array(
 		'total_admin_level' => $accounts['total'],
 		'examined'          => count( $accounts['ids'] ),
 		'truncated'         => $accounts['truncated'],
@@ -2819,7 +2884,7 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		'unbound_ids'       => array_slice( $unbound, 0, LIST_CAP ),
 		'pending_count'     => $pending,
 		'legacy_count'      => $legacy,
-	];
+	);
 
 	// Per-site configs only, so a single-site or network-mode report is unchanged.
 	if ( $scoped ) {
@@ -2852,12 +2917,12 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 	}
 
 	if ( 0 === $accounts['total'] ) {
-		return resolve( 'identity_binding', [], $warns, 'There are no administrator-level accounts to bind.', $detail );
+		return resolve( 'identity_binding', array(), $warns, 'There are no administrator-level accounts to bind.', $detail );
 	}
 
 	return resolve(
 		'identity_binding',
-		[],
+		array(),
 		$warns,
 		$pending
 			? sprintf( 'Every administrator-level account is bound or approved for its next sign-in (%d checked).', count( $accounts['ids'] ) )
@@ -2919,9 +2984,9 @@ function cert_info( $cert, $now ) {
 
 	$not_after = (int) $parsed['validTo_time_t'];
 
-	return [
-		'subject'      => distinguished_name( $parsed['subject'] ?? [] ),
-		'issuer'       => distinguished_name( $parsed['issuer'] ?? [] ),
+	return array(
+		'subject'      => distinguished_name( $parsed['subject'] ?? array() ),
+		'issuer'       => distinguished_name( $parsed['issuer'] ?? array() ),
 		'serial'       => (string) ( $parsed['serialNumberHex'] ?? $parsed['serialNumber'] ?? '' ),
 		'not_before'   => gmdate( 'Y-m-d\TH:i:s\Z', (int) ( $parsed['validFrom_time_t'] ?? 0 ) ),
 		'not_after'    => gmdate( 'Y-m-d\TH:i:s\Z', $not_after ),
@@ -2929,7 +2994,7 @@ function cert_info( $cert, $now ) {
 		'expires_on'   => gmdate( 'Y-m-d', $not_after ),
 		'expired'      => $not_after <= $now,
 		'days_left'    => days_between( $now, $not_after ),
-	];
+	);
 }
 
 /**
@@ -2953,14 +3018,14 @@ function days_between( $from, $to ) {
  * @return array
  */
 function public_cert_info( array $info ) {
-	return [
+	return array(
 		'subject'    => $info['subject'],
 		'issuer'     => $info['issuer'],
 		'serial'     => $info['serial'],
 		'not_before' => $info['not_before'],
 		'not_after'  => $info['not_after'],
 		'days_left'  => $info['days_left'],
-	];
+	);
 }
 
 /**
@@ -2970,7 +3035,7 @@ function public_cert_info( array $info ) {
  * @return string
  */
 function distinguished_name( $parts ) {
-	$out = [];
+	$out = array();
 
 	foreach ( (array) $parts as $key => $value ) {
 		foreach ( (array) $value as $one ) {

@@ -39,17 +39,17 @@ function replace_upstream_renders() {
 
 	$page = settings_page();
 
-	$callbacks = [
+	$callbacks = array(
 		'sso_sp_base'         => __NAMESPACE__ . '\\render_sp_base_field',
 		'sso_config_validate' => __NAMESPACE__ . '\\render_config_validate_field',
-	];
+	);
 
 	foreach ( $callbacks as $id => $callback ) {
 		if ( ! isset( $wp_settings_fields[ $page ]['sso_settings'][ $id ] ) || ! empty( $wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['vip_sso_escaped'] ) ) {
 			continue;
 		}
 
-		$wp_settings_fields[ $page ]['sso_settings'][ $id ]['callback']                    = $callback;
+		$wp_settings_fields[ $page ]['sso_settings'][ $id ]['callback']                = $callback;
 		$wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['vip_sso_escaped'] = true;
 	}
 }
@@ -97,7 +97,7 @@ function render_config_validate_field() {
 		add_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db' );
 	}
 
-	$config   = apply_filters( 'wpsimplesaml_config', [] );
+	$config   = apply_filters( 'wpsimplesaml_config', array() );
 	$instance = instance();
 	$errors   = $instance ? $instance->getErrors() : null;
 

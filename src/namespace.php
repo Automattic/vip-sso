@@ -28,48 +28,48 @@ const OPTION_NAME = 'vip_simple_saml_settings';
  * @return array Constant name => config array key.
  */
 function config_key_map() {
-	return [
-		'VIP_SAML_IDP_METADATA_XML_PATH' => 'idp_metadata_xml_path',
-		'VIP_SAML_IDP_ENTITY_ID'         => 'idp_entity_id',
-		'VIP_SAML_IDP_SSO_URL'           => 'idp_sso_url',
-		'VIP_SAML_IDP_CERT'              => 'idp_cert',
-		'VIP_SAML_IDP_CERT_NEW'          => 'idp_cert_new',
-		'VIP_SAML_SP_ENTITY_ID'          => 'sp_entity_id',
-		'VIP_SAML_SP_CERT'               => 'sp_cert',
-		'VIP_SAML_SP_KEY'                => 'sp_key',
-		'VIP_SAML_NAMEID_FORMAT'         => 'nameid_format',
-		'VIP_SAML_FORCE'                 => 'force',
-		'VIP_SAML_HIDE_LOGIN_LINK'       => 'hide_login_link',
-		'VIP_SAML_ALLOW_VIP_SUPPORT'     => 'allow_vip_support',
-		'VIP_SAML_ROLE_ATTRIBUTE'        => 'role_attribute',
-		'VIP_SAML_ROLE_MAP'              => 'role_map',
-		'VIP_SAML_DEFAULT_ROLE'          => 'default_role',
-		'VIP_SAML_MANAGE_ROLES'          => 'manage_roles',
-		'VIP_SAML_ADD_USERS_TO_SITE'     => 'add_users_to_site',
-		'VIP_SAML_ALLOWED_HOSTS'         => 'allowed_hosts',
-		'VIP_SAML_NETWORK_MODE'          => 'network_mode',
-		'VIP_SAML_ATTRIBUTE_MAP'         => 'attribute_map',
-		'VIP_SAML_SIGN_REQUESTS'         => 'sign_requests',
-		'VIP_SAML_WANT_ASSERTIONS_SIGNED' => 'want_assertions_signed',
-		'VIP_SAML_WANT_MESSAGES_SIGNED'  => 'want_messages_signed',
-		'VIP_SAML_IDP_SLO_URL'           => 'idp_slo_url',
-		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
-		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
-		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => 'allow_unauthenticated_cbc',
-		'VIP_SAML_ALLOW_MISSING_AUDIENCE'    => 'allow_missing_audience',
-		'VIP_SAML_ALLOW_SHA1'                => 'allow_sha1',
-		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
-		'VIP_SAML_REJECT_UNSOLICITED'        => 'reject_unsolicited',
+	return array(
+		'VIP_SAML_IDP_METADATA_XML_PATH'      => 'idp_metadata_xml_path',
+		'VIP_SAML_IDP_ENTITY_ID'              => 'idp_entity_id',
+		'VIP_SAML_IDP_SSO_URL'                => 'idp_sso_url',
+		'VIP_SAML_IDP_CERT'                   => 'idp_cert',
+		'VIP_SAML_IDP_CERT_NEW'               => 'idp_cert_new',
+		'VIP_SAML_SP_ENTITY_ID'               => 'sp_entity_id',
+		'VIP_SAML_SP_CERT'                    => 'sp_cert',
+		'VIP_SAML_SP_KEY'                     => 'sp_key',
+		'VIP_SAML_NAMEID_FORMAT'              => 'nameid_format',
+		'VIP_SAML_FORCE'                      => 'force',
+		'VIP_SAML_HIDE_LOGIN_LINK'            => 'hide_login_link',
+		'VIP_SAML_ALLOW_VIP_SUPPORT'          => 'allow_vip_support',
+		'VIP_SAML_ROLE_ATTRIBUTE'             => 'role_attribute',
+		'VIP_SAML_ROLE_MAP'                   => 'role_map',
+		'VIP_SAML_DEFAULT_ROLE'               => 'default_role',
+		'VIP_SAML_MANAGE_ROLES'               => 'manage_roles',
+		'VIP_SAML_ADD_USERS_TO_SITE'          => 'add_users_to_site',
+		'VIP_SAML_ALLOWED_HOSTS'              => 'allowed_hosts',
+		'VIP_SAML_NETWORK_MODE'               => 'network_mode',
+		'VIP_SAML_ATTRIBUTE_MAP'              => 'attribute_map',
+		'VIP_SAML_SIGN_REQUESTS'              => 'sign_requests',
+		'VIP_SAML_WANT_ASSERTIONS_SIGNED'     => 'want_assertions_signed',
+		'VIP_SAML_WANT_MESSAGES_SIGNED'       => 'want_messages_signed',
+		'VIP_SAML_IDP_SLO_URL'                => 'idp_slo_url',
+		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED'  => 'want_assertions_encrypted',
+		'VIP_SAML_REQUIRE_AES_GCM'            => 'require_aes_gcm',
+		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC'  => 'allow_unauthenticated_cbc',
+		'VIP_SAML_ALLOW_MISSING_AUDIENCE'     => 'allow_missing_audience',
+		'VIP_SAML_ALLOW_SHA1'                 => 'allow_sha1',
+		'VIP_SAML_IDENTITY_BINDING'           => 'identity_binding',
+		'VIP_SAML_REJECT_UNSOLICITED'         => 'reject_unsolicited',
 		'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' => 'refuse_jetpack_user_tokens',
-		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
-		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
-		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
-		'VIP_SAML_DASHBOARD_ORG_ID'      => 'dashboard_org_id',
-		'VIP_SAML_DASHBOARD_APP_ID'      => 'dashboard_app_id',
-		'VIP_SAML_DASHBOARD_IDP_ID'      => 'dashboard_idp_id',
-		'VIP_SAML_DASHBOARD_ROLE_MAP'    => 'dashboard_role_map',
-		'VIP_SAML_DASHBOARD_ROLE_SOURCE' => 'dashboard_role_source',
-	];
+		'VIP_SAML_DASHBOARD_SYNC'             => 'dashboard_sync',
+		'VIP_SAML_DASHBOARD_API_URL'          => 'dashboard_api_url',
+		'VIP_SAML_DASHBOARD_TOKEN'            => 'dashboard_token',
+		'VIP_SAML_DASHBOARD_ORG_ID'           => 'dashboard_org_id',
+		'VIP_SAML_DASHBOARD_APP_ID'           => 'dashboard_app_id',
+		'VIP_SAML_DASHBOARD_IDP_ID'           => 'dashboard_idp_id',
+		'VIP_SAML_DASHBOARD_ROLE_MAP'         => 'dashboard_role_map',
+		'VIP_SAML_DASHBOARD_ROLE_SOURCE'      => 'dashboard_role_source',
+	);
 }
 
 /**
@@ -187,7 +187,7 @@ function bootstrap() {
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\clear_sign_in_flags', PHP_INT_MAX );
 	// Every handler wp_die() can pick: an attacker chooses JSON or XML with
 	// an Accept header, and those skip wp_die_handler entirely.
-	foreach ( [ 'wp_die_handler', 'wp_die_json_handler', 'wp_die_jsonp_handler', 'wp_die_xml_handler', 'wp_die_ajax_handler', 'wp_die_xmlrpc_handler' ] as $vip_sso_die_filter ) {
+	foreach ( array( 'wp_die_handler', 'wp_die_json_handler', 'wp_die_jsonp_handler', 'wp_die_xml_handler', 'wp_die_ajax_handler', 'wp_die_xmlrpc_handler' ) as $vip_sso_die_filter ) {
 		add_filter( $vip_sso_die_filter, __NAMESPACE__ . '\\Security\\sign_in_die_handler', 1000 );
 	}
 
@@ -280,12 +280,16 @@ function bootstrap() {
 	add_action( Users\FANOUT_HOOK, __NAMESPACE__ . '\\Users\\run_network_roles_job' );
 	add_action( 'wp_initialize_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
 	add_action( 'wp_delete_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
-	foreach ( [ 'set_user_role', 'add_user_role', 'remove_user_role', 'add_user_to_blog', 'remove_user_from_blog' ] as $role_change ) {
+	foreach ( array( 'set_user_role', 'add_user_role', 'remove_user_role', 'add_user_to_blog', 'remove_user_from_blog' ) as $role_change ) {
 		add_action( $role_change, __NAMESPACE__ . '\\Users\\invalidate_network_roles' );
 	}
-	add_action( 'plugins_loaded', function () {
-		remove_action( 'wpsimplesaml_user_created', 'HumanMade\\SimpleSaml\\map_user_roles', 10 );
-	}, 20 );
+	add_action(
+		'plugins_loaded',
+		function () {
+			remove_action( 'wpsimplesaml_user_created', 'HumanMade\\SimpleSaml\\map_user_roles', 10 );
+		},
+		20 
+	);
 
 	// The wp-login.php SSO link. Upstream hardcodes an inline white
 	// background and emits a bare <a> with no button classes, which ignores
@@ -427,10 +431,10 @@ function is_never_sourced_downgrade( $name ) {
  * point the token at a host it controls. Only a constant, VIP_SSO_CONFIG, or
  * an environment variable (including a VIP Dashboard one) may set them.
  */
-const REFUSED_CREDENTIAL_SETTINGS = [
+const REFUSED_CREDENTIAL_SETTINGS = array(
 	'VIP_SAML_DASHBOARD_API_URL',
 	'VIP_SAML_DASHBOARD_TOKEN',
-];
+);
 
 /**
  * Whether a setting is one of REFUSED_CREDENTIAL_SETTINGS.
@@ -511,7 +515,7 @@ function config_source_value( $name ) {
 	// account binding (src/identity.php). Nor is
 	// VIP_SAML_ALLOW_MISSING_AUDIENCE: it accepts assertions not bound to
 	// this SP or ACS (src/audience-binding.php).
-	if ( in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE' ], true ) || ! function_exists( 'apply_filters' ) ) {
+	if ( in_array( $name, array( 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE' ), true ) || ! function_exists( 'apply_filters' ) ) {
 		return null;
 	}
 
@@ -576,7 +580,7 @@ function config_source_value( $name ) {
  *   safe state is off (the VIP Support password path closed), so a source
  *   may turn it off but never on; a sourced on is refused.
  */
-const ONE_WAY_SOURCE_SETTINGS = [
+const ONE_WAY_SOURCE_SETTINGS = array(
 	'VIP_SAML_WANT_ASSERTIONS_SIGNED',
 	'VIP_SAML_FORCE',
 	'VIP_SAML_REJECT_UNSOLICITED',
@@ -585,7 +589,7 @@ const ONE_WAY_SOURCE_SETTINGS = [
 	'VIP_SAML_WANT_MESSAGES_SIGNED',
 	'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 	'VIP_SAML_ALLOW_VIP_SUPPORT',
-];
+);
 
 /**
  * Whether env() ignores a config-source value for a setting because it would
@@ -637,14 +641,14 @@ function refuses_source_value( $name, $value ) {
 			return $value;
 		}
 
-		return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+		return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
 	}
 
 	if ( is_bool( $value ) ) {
 		return ! $value;
 	}
 
-	return ! is_scalar( $value ) || ! in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+	return ! is_scalar( $value ) || ! in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
 }
 
 /**
@@ -661,7 +665,7 @@ function note_refused_source_value( $name ) {
 		return;
 	}
 
-	Config\log_once( 'config_value_refused', $name, [ 'source' => 'vip_simple_saml_config_source' ] );
+	Config\log_once( 'config_value_refused', $name, array( 'source' => 'vip_simple_saml_config_source' ) );
 }
 
 /**
@@ -741,7 +745,7 @@ function kill_switch_value_is_on( $value ) {
 		return $value;
 	}
 
-	return null !== $value && in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+	return null !== $value && in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
 }
 
 /**
@@ -759,7 +763,7 @@ function kill_switch_value_is_on( $value ) {
  */
 function kill_switch_sources() {
 	$name    = 'VIP_SAML_KILL_SWITCH';
-	$sources = [];
+	$sources = array();
 
 	if ( defined( $name ) && kill_switch_value_is_on( constant( $name ) ) ) {
 		$sources[] = $name;
@@ -855,7 +859,7 @@ function env_bool( $name, $default = false ) {
 		return $value;
 	}
 
-	return in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+	return in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
 }
 
 /**
@@ -868,7 +872,7 @@ function env_json( $name ) {
 	$raw = env( $name );
 
 	if ( empty( $raw ) ) {
-		return [];
+		return array();
 	}
 
 	if ( is_array( $raw ) ) {
@@ -879,7 +883,7 @@ function env_json( $name ) {
 
 	if ( ! is_array( $decoded ) ) {
 		error_log( sprintf( 'vip-sso: %s is not valid JSON, ignoring.', $name ) );
-		return [];
+		return array();
 	}
 
 	return $decoded;
@@ -896,8 +900,8 @@ function env_json( $name ) {
  */
 function setting( $key, $default = null ) {
 	$options = apply_filters( 'wpsimplesaml_network_activated', false )
-		? get_site_option( OPTION_NAME, [] )
-		: get_option( OPTION_NAME, [] );
+		? get_site_option( OPTION_NAME, array() )
+		: get_option( OPTION_NAME, array() );
 
 	if ( ! is_array( $options ) || ! array_key_exists( $key, $options ) ) {
 		return $default;

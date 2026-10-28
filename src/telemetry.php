@@ -13,7 +13,6 @@
 
 namespace WPVIP\SSO\Telemetry;
 
-
 const EVENT_PREFIX = 'vip_simple_saml_';
 
 /**
@@ -38,9 +37,12 @@ function telemetry() {
 	static $instance;
 
 	if ( ! $instance ) {
-		$instance = new \Automattic\VIP\Telemetry\Telemetry( EVENT_PREFIX, [
-			'plugin_version' => \WPVIP\SSO\VERSION,
-		] );
+		$instance = new \Automattic\VIP\Telemetry\Telemetry(
+			EVENT_PREFIX,
+			array(
+				'plugin_version' => \WPVIP\SSO\VERSION,
+			) 
+		);
 	}
 
 	return $instance;
@@ -52,13 +54,17 @@ function telemetry() {
  * @param \WP_User $user       Newly created user (not sent).
  * @param array    $attributes SAML attributes (not sent).
  */
-function track_user_provisioned( $user, array $attributes = [] ) {
+function track_user_provisioned( $user, array $attributes = array() ) {
 	// Not `is_multisite`: the platform's Tracks event DTO declares that as a
 	// typed base property it fills itself, and a custom property of the same
 	// name fatals inside its encoder.
-	record_as_user( $user->ID, 'user_provisioned', [
-		'multisite' => is_multisite(),
-	] );
+	record_as_user(
+		$user->ID,
+		'user_provisioned',
+		array(
+			'multisite' => is_multisite(),
+		) 
+	);
 }
 
 /**
@@ -103,14 +109,18 @@ function track_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
 		return;
 	}
 
-	$config = apply_filters( 'wpsimplesaml_config', [] );
+	$config = apply_filters( 'wpsimplesaml_config', array() );
 
 	if ( empty( $config ) || is_wp_error( $config ) ) {
 		return; // SSO not configured; not our login to count.
 	}
 
-	record_as_user( $user_id, 'login', [
-		'forced_sso'  => (bool) apply_filters( 'wpsimplesaml_force', false ),
-		'kill_switch' => \WPVIP\SSO\kill_switch_on(),
-	] );
+	record_as_user(
+		$user_id,
+		'login',
+		array(
+			'forced_sso'  => (bool) apply_filters( 'wpsimplesaml_force', false ),
+			'kill_switch' => \WPVIP\SSO\kill_switch_on(),
+		) 
+	);
 }

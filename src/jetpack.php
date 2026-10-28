@@ -182,10 +182,10 @@ function record_refusal( $user_id, $transport, $method = '' ) {
 
 	$GLOBALS['vip_sso_jetpack_token_refused'][ $key ] = true;
 
-	$data = [
+	$data = array(
 		'user_id'   => (int) $user_id,
 		'transport' => $transport,
-	];
+	);
 
 	if ( '' !== $method ) {
 		$data['method'] = $method;
@@ -249,7 +249,7 @@ function guard_json_api( $methods ) {
 		return $methods;
 	}
 
-	$methods['jetpack.jsonAPI'] = [ new Json_Api_Guard( $current ), 'serve' ];
+	$methods['jetpack.jsonAPI'] = array( new Json_Api_Guard( $current ), 'serve' );
 
 	return $methods;
 }
@@ -283,7 +283,7 @@ function xmlrpc_refusal() {
  * @param mixed       $user         WP_User Jetpack authenticated, false for a blog token.
  * @return array|mixed
  */
-function refuse_methods_at_dispatch( $methods, $core_methods = [], $user = false ) {
+function refuse_methods_at_dispatch( $methods, $core_methods = array(), $user = false ) {
 	if ( ! is_array( $methods ) || ! is_object( $user ) || ! isset( $user->ID ) ) {
 		return $methods;
 	}
@@ -296,7 +296,7 @@ function refuse_methods_at_dispatch( $methods, $core_methods = [], $user = false
 
 	record_refusal( $user_id, 'xmlrpc' );
 
-	$refusal = [ new Refused_Call(), 'serve' ];
+	$refusal = array( new Refused_Call(), 'serve' );
 
 	return array_fill_keys( array_keys( $methods ), $refusal );
 }
@@ -325,7 +325,7 @@ function refuse_rest_at_dispatch( $result ) {
 	return new \WP_Error(
 		'vip_sso_forced',
 		'This site requires single sign-on through your organization.',
-		[ 'status' => 400 ]
+		array( 'status' => 400 )
 	);
 }
 
@@ -369,7 +369,7 @@ final class Json_Api_Guard {
 	 * @param mixed $args XML-RPC arguments.
 	 * @return mixed Jetpack's result, or an IXR_Error.
 	 */
-	public function serve( $args = [] ) {
+	public function serve( $args = array() ) {
 		$user_id = json_api_user( $args );
 
 		if ( refuses_user( $user_id ) ) {
@@ -393,7 +393,7 @@ final class Refused_Call {
 	 * @param mixed $args XML-RPC arguments (unused).
 	 * @return \IXR_Error
 	 */
-	public function serve( $args = [] ) {
+	public function serve( $args = array() ) {
 		return xmlrpc_refusal();
 	}
 }

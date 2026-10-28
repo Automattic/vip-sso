@@ -58,48 +58,48 @@ class VipSsoIntegration extends Integration {
 	 * /configure credentials endpoint like any other config value; they are
 	 * defined as constants and never persisted by the plugin.
 	 */
-	private const CONFIG_CONSTANTS = [
-		'idp_metadata_xml_path' => 'VIP_SAML_IDP_METADATA_XML_PATH',
-		'idp_entity_id'         => 'VIP_SAML_IDP_ENTITY_ID',
-		'idp_sso_url'           => 'VIP_SAML_IDP_SSO_URL',
-		'idp_cert'              => 'VIP_SAML_IDP_CERT',
-		'idp_cert_new'          => 'VIP_SAML_IDP_CERT_NEW',
-		'sp_entity_id'          => 'VIP_SAML_SP_ENTITY_ID',
-		'sp_cert'               => 'VIP_SAML_SP_CERT',
-		'sp_key'                => 'VIP_SAML_SP_KEY',
-		'nameid_format'         => 'VIP_SAML_NAMEID_FORMAT',
-		'force'                 => 'VIP_SAML_FORCE',
-		'hide_login_link'       => 'VIP_SAML_HIDE_LOGIN_LINK',
-		'allow_vip_support'     => 'VIP_SAML_ALLOW_VIP_SUPPORT',
-		'role_attribute'        => 'VIP_SAML_ROLE_ATTRIBUTE',
-		'role_map'              => 'VIP_SAML_ROLE_MAP',
-		'default_role'          => 'VIP_SAML_DEFAULT_ROLE',
-		'manage_roles'          => 'VIP_SAML_MANAGE_ROLES',
-		'add_users_to_site'     => 'VIP_SAML_ADD_USERS_TO_SITE',
-		'allowed_hosts'         => 'VIP_SAML_ALLOWED_HOSTS',
-		'network_mode'          => 'VIP_SAML_NETWORK_MODE',
-		'attribute_map'         => 'VIP_SAML_ATTRIBUTE_MAP',
-		'sign_requests'         => 'VIP_SAML_SIGN_REQUESTS',
-		'want_assertions_signed' => 'VIP_SAML_WANT_ASSERTIONS_SIGNED',
-		'want_messages_signed'  => 'VIP_SAML_WANT_MESSAGES_SIGNED',
-		'idp_slo_url'           => 'VIP_SAML_IDP_SLO_URL',
-		'want_assertions_encrypted' => 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
-		'require_aes_gcm'           => 'VIP_SAML_REQUIRE_AES_GCM',
-		'allow_unauthenticated_cbc' => 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC',
-		'allow_missing_audience'    => 'VIP_SAML_ALLOW_MISSING_AUDIENCE',
-		'allow_sha1'                => 'VIP_SAML_ALLOW_SHA1',
-		'identity_binding'      => 'VIP_SAML_IDENTITY_BINDING',
-		'reject_unsolicited'    => 'VIP_SAML_REJECT_UNSOLICITED',
+	private const CONFIG_CONSTANTS = array(
+		'idp_metadata_xml_path'      => 'VIP_SAML_IDP_METADATA_XML_PATH',
+		'idp_entity_id'              => 'VIP_SAML_IDP_ENTITY_ID',
+		'idp_sso_url'                => 'VIP_SAML_IDP_SSO_URL',
+		'idp_cert'                   => 'VIP_SAML_IDP_CERT',
+		'idp_cert_new'               => 'VIP_SAML_IDP_CERT_NEW',
+		'sp_entity_id'               => 'VIP_SAML_SP_ENTITY_ID',
+		'sp_cert'                    => 'VIP_SAML_SP_CERT',
+		'sp_key'                     => 'VIP_SAML_SP_KEY',
+		'nameid_format'              => 'VIP_SAML_NAMEID_FORMAT',
+		'force'                      => 'VIP_SAML_FORCE',
+		'hide_login_link'            => 'VIP_SAML_HIDE_LOGIN_LINK',
+		'allow_vip_support'          => 'VIP_SAML_ALLOW_VIP_SUPPORT',
+		'role_attribute'             => 'VIP_SAML_ROLE_ATTRIBUTE',
+		'role_map'                   => 'VIP_SAML_ROLE_MAP',
+		'default_role'               => 'VIP_SAML_DEFAULT_ROLE',
+		'manage_roles'               => 'VIP_SAML_MANAGE_ROLES',
+		'add_users_to_site'          => 'VIP_SAML_ADD_USERS_TO_SITE',
+		'allowed_hosts'              => 'VIP_SAML_ALLOWED_HOSTS',
+		'network_mode'               => 'VIP_SAML_NETWORK_MODE',
+		'attribute_map'              => 'VIP_SAML_ATTRIBUTE_MAP',
+		'sign_requests'              => 'VIP_SAML_SIGN_REQUESTS',
+		'want_assertions_signed'     => 'VIP_SAML_WANT_ASSERTIONS_SIGNED',
+		'want_messages_signed'       => 'VIP_SAML_WANT_MESSAGES_SIGNED',
+		'idp_slo_url'                => 'VIP_SAML_IDP_SLO_URL',
+		'want_assertions_encrypted'  => 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+		'require_aes_gcm'            => 'VIP_SAML_REQUIRE_AES_GCM',
+		'allow_unauthenticated_cbc'  => 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC',
+		'allow_missing_audience'     => 'VIP_SAML_ALLOW_MISSING_AUDIENCE',
+		'allow_sha1'                 => 'VIP_SAML_ALLOW_SHA1',
+		'identity_binding'           => 'VIP_SAML_IDENTITY_BINDING',
+		'reject_unsolicited'         => 'VIP_SAML_REJECT_UNSOLICITED',
 		'refuse_jetpack_user_tokens' => 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
-		'dashboard_sync'        => 'VIP_SAML_DASHBOARD_SYNC',
-		'dashboard_api_url'     => 'VIP_SAML_DASHBOARD_API_URL',
-		'dashboard_token'       => 'VIP_SAML_DASHBOARD_TOKEN',
-		'dashboard_org_id'      => 'VIP_SAML_DASHBOARD_ORG_ID',
-		'dashboard_app_id'      => 'VIP_SAML_DASHBOARD_APP_ID',
-		'dashboard_idp_id'      => 'VIP_SAML_DASHBOARD_IDP_ID',
-		'dashboard_role_map'    => 'VIP_SAML_DASHBOARD_ROLE_MAP',
-		'dashboard_role_source' => 'VIP_SAML_DASHBOARD_ROLE_SOURCE',
-	];
+		'dashboard_sync'             => 'VIP_SAML_DASHBOARD_SYNC',
+		'dashboard_api_url'          => 'VIP_SAML_DASHBOARD_API_URL',
+		'dashboard_token'            => 'VIP_SAML_DASHBOARD_TOKEN',
+		'dashboard_org_id'           => 'VIP_SAML_DASHBOARD_ORG_ID',
+		'dashboard_app_id'           => 'VIP_SAML_DASHBOARD_APP_ID',
+		'dashboard_idp_id'           => 'VIP_SAML_DASHBOARD_IDP_ID',
+		'dashboard_role_map'         => 'VIP_SAML_DASHBOARD_ROLE_MAP',
+		'dashboard_role_source'      => 'VIP_SAML_DASHBOARD_ROLE_SOURCE',
+	);
 
 	public function is_loaded(): bool {
 		return defined( 'VIP_SSO_LOADED' );
@@ -118,27 +118,31 @@ class VipSsoIntegration extends Integration {
 	}
 
 	public function load(): void {
-		add_action( 'plugins_loaded', function () {
-			if ( $this->is_loaded() ) {
-				return;
-			}
+		add_action(
+			'plugins_loaded',
+			function () {
+				if ( $this->is_loaded() ) {
+					return;
+				}
 
-			$versions = $this->get_versions();
+				$versions = $this->get_versions();
 
-			if ( empty( $versions ) ) {
-				$this->is_active = false;
-				return;
-			}
+				if ( empty( $versions ) ) {
+					$this->is_active = false;
+					return;
+				}
 
-			$selected_version_folder = $this->get_selected_version_folder( $versions );
-			$load_path               = WPVIP_MU_PLUGIN_DIR . '/vip-integrations/' . $selected_version_folder . '/vip-sso.php';
+				$selected_version_folder = $this->get_selected_version_folder( $versions );
+				$load_path               = WPVIP_MU_PLUGIN_DIR . '/vip-integrations/' . $selected_version_folder . '/vip-sso.php';
 
-			if ( file_exists( $load_path ) ) {
-				require_once $load_path;
-			} else {
-				$this->is_active = false;
-			}
-		}, 1 );
+				if ( file_exists( $load_path ) ) {
+					require_once $load_path;
+				} else {
+					$this->is_active = false;
+				}
+			},
+			1 
+		);
 	}
 
 	/**
