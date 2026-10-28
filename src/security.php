@@ -1706,6 +1706,12 @@ function add_replay_row( $name, $value ) {
 
 	try {
 		$added = add_option( $name, $value, '', false );
+
+		if ( $added ) {
+			// Still on the main site, which holds the rows and runs the jobs.
+			schedule_replay_purge();
+			schedule_name_id_index();
+		}
 	} finally {
 		remove_action( $hook, $capture, PHP_INT_MIN );
 
@@ -1803,30 +1809,19 @@ function purge_expired_replay_records() {
 }
 
 /**
- * Whether any identity provider metadata reaches upstream's parser, so the
- * background jobs below have something to clean up after (PA-vip-sso-113).
- * Reads no stored data beyond what the metadata filters read themselves
- * (the same answer the preflight asks), and is only asked when a job is not
- * scheduled yet, so a configured site pays nothing after its first request.
- *
- * @return bool
- */
-function sso_configured_for_jobs() {
-	return \WPVIP\SSO\Preflight\idp_metadata_supplied();
-}
-
-/**
  * Keep purge_expired_replay_records() scheduled, on the main site only (the
- * records live there), and only once an identity provider is configured:
- * no sign-in can have left a record before that. An event that is already
- * scheduled is left alone, even if the configuration is later removed: it
- * cleans up the records an earlier configuration left, and clearing it
- * would put a cron write on a path that has no reason to write.
- *
- * @action init
+ * records live there). Called from add_replay_row() when a record is
+ * written, never from `init`: the records exist only because a row was
+ * written, and every row is written to the main site whichever site the
+ * request came in on. Asking "is an identity provider configured here"
+ * instead missed a per-site network whose main site has none while a
+ * sub-site does (PA-vip-sso-119, red-team V96-01), and cost a settings
+ * read on every request of a site without a persistent object cache
+ * (verify V1-05). An event that is already scheduled is left alone, so a
+ * request that writes pays one read of the autoloaded cron option.
  */
 function schedule_replay_purge() {
-	if ( ! is_main_site() || wp_next_scheduled( REPLAY_PURGE_HOOK ) || ! sso_configured_for_jobs() ) {
+	if ( ! is_main_site() || wp_next_scheduled( REPLAY_PURGE_HOOK ) ) {
 		return;
 	}
 
@@ -4556,25 +4551,31 @@ function run_name_id_index_step() {
 
 /**
  * Start the migration if it has not finished. Main site only: user meta is
- * network-wide. Not started on a site with no identity provider and no
- * stored migration state (PA-vip-sso-113).
- *
- * @action init
+ * network-wide. There is no "an identity provider is configured here" gate
+ * (PA-vip-sso-119, red-team V96-01): in per-site mode the main site can have
+ * none while a sub-site signs users in, and the gate also cost a settings
+ * read on every request (verify V1-05).
  */
 function schedule_name_id_index() {
-	if ( ! is_main_site() || name_id_index_complete() || wp_next_scheduled( NAME_ID_INDEX_HOOK ) ) {
-		return;
-	}
-
-	// Nothing to index until an identity provider is configured, unless a
-	// pass already started (a stored state means rows exist to finish).
-	$state = get_site_option( NAME_ID_INDEX_OPTION, array() );
-
-	if ( ( ! is_array( $state ) || ! $state ) && ! sso_configured_for_jobs() ) {
+	if ( ! is_main_site() || wp_next_scheduled( NAME_ID_INDEX_HOOK ) || name_id_index_complete() ) {
 		return;
 	}
 
 	wp_schedule_single_event( time(), NAME_ID_INDEX_HOOK );
+}
+
+/**
+ * The `init` entry for schedule_name_id_index(): only an administration or
+ * cron request looks, so a front-end request on any site reads and writes
+ * nothing for it. The first sign-in record also starts it
+ * (add_replay_row()).
+ *
+ * @action init
+ */
+function schedule_name_id_index_when_idle() {
+	if ( is_admin() || wp_doing_cron() ) {
+		schedule_name_id_index();
+	}
 }
 
 /**

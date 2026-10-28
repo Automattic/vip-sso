@@ -19,6 +19,7 @@ use function WPVIP\SSO\Security\migrate_name_id_index;
 use function WPVIP\SSO\Security\name_id_hash;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\schedule_name_id_index;
+use function WPVIP\SSO\Security\schedule_name_id_index_when_idle;
 use function WPVIP\SSO\Security\run_name_id_index_step;
 
 use const WPVIP\SSO\Security\NAME_ID_INDEX_HOOK;
@@ -35,6 +36,8 @@ class NameIdIndexTest extends TestCase {
 		$GLOBALS['__wp_user_meta']        = [];
 		$GLOBALS['__wp_site_options']     = [];
 		$GLOBALS['__wp_cron']             = [];
+		$GLOBALS['__wp_is_admin']         = false;
+		$GLOBALS['__wp_doing_cron']       = false;
 		$GLOBALS['__wp_filters']          = [];
 		$GLOBALS['__wp_meta_value_scans'] = 0;
 		$GLOBALS['__wp_current_blog']     = 1;
@@ -172,12 +175,34 @@ class NameIdIndexTest extends TestCase {
 		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'], 'nothing to do once complete' );
 	}
 
-	// PA-vip-sso-113 (ASR-04).
+	// PA-vip-sso-113 (ASR-04), reworked by PA-vip-sso-119 (red-team V96-01, verify V1-05).
 
-	public function test_the_migration_is_not_started_while_no_identity_provider_is_configured(): void {
-		schedule_name_id_index();
+	public function test_a_front_end_request_reads_and_schedules_nothing(): void {
+		$GLOBALS['__wp_option_reads'] = 0;
+
+		schedule_name_id_index_when_idle();
 
 		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
+		$this->assertSame( 0, $GLOBALS['__wp_option_reads'], 'no per-request scheduling check on an unconfigured site' );
+	}
+
+	public function test_an_admin_or_cron_request_starts_it_without_an_identity_provider_here(): void {
+		$GLOBALS['__wp_is_admin'] = true;
+		schedule_name_id_index_when_idle();
+		$this->assertArrayHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
+
+		$GLOBALS['__wp_cron']       = [];
+		$GLOBALS['__wp_is_admin']   = false;
+		$GLOBALS['__wp_doing_cron'] = true;
+		schedule_name_id_index_when_idle();
+		$this->assertArrayHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
+		$GLOBALS['__wp_doing_cron'] = false;
+	}
+
+	public function test_init_asks_through_the_request_gated_entry_point(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/namespace.php' );
+
+		$this->assertStringContainsString( "'init', __NAMESPACE__ . '\\\\Security\\\\schedule_name_id_index_when_idle'", $source );
 	}
 
 	public function test_an_unfinished_migration_continues_without_a_configuration(): void {

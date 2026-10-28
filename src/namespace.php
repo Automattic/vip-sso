@@ -238,7 +238,7 @@ function bootstrap() {
 	add_action( 'wp_error_added', __NAMESPACE__ . '\\Security\\note_account_creation_error' );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\close_account_creation_window', 1 );
 	add_action( Security\REPLAY_PURGE_HOOK, __NAMESPACE__ . '\\Security\\purge_expired_replay_records' );
-	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_replay_purge' );
+	// Scheduled by the first record written (Security\add_replay_row()), not at init.
 	// Platform 2FA: VIP exempts the whole site from forced two-factor when
 	// upstream has a config; narrow that to sessions that came through SAML.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\note_saml_authentication', 1 );
@@ -270,7 +270,7 @@ function bootstrap() {
 	// Users indexed before the indexed key existed get it from a background
 	// migration (also `wp vip-sso index-name-ids`).
 	add_action( Security\NAME_ID_INDEX_HOOK, __NAMESPACE__ . '\\Security\\run_name_id_index_step' );
-	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index' );
+	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index_when_idle' );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	// An account SSO creates is bound to the NameID that created it, once the
