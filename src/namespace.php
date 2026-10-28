@@ -362,15 +362,28 @@ function schedule_store_install() {
 }
 
 /**
- * Start the install when the main site's marker is not current: a
- * client-mu-plugins deploy never fires the activation hook, so the first
- * request of any kind to the main site starts it. Main site only (the tables
- * are network-wide) and never while WordPress itself is installing.
+ * The main site's `init` scheduler. Main site only (the tables, the marker
+ * and the cron events are network-wide state kept there) and never while
+ * WordPress itself is installing.
+ *
+ * - Marker not current: start the install, as a client-mu-plugins deploy
+ *   never fires the activation hook.
+ * - Marker current: the tables exist, so keep the hourly replay purge
+ *   booked, whichever site wins the claims (PA-vip-sso-133, verify 0.11.0
+ *   V1-04). A sub-site claim books nothing, and a per-site network whose
+ *   main site never wins one would otherwise never purge. The cost is the
+ *   marker read and one cron-option read, both autoloaded: no query, and a
+ *   sub-site request returns at the first check without reading either.
  *
  * @action init
  */
 function schedule_store_install_when_missing() {
-	if ( ! is_main_site() || wp_installing() || store_install_is_current() ) {
+	if ( ! is_main_site() || wp_installing() ) {
+		return;
+	}
+
+	if ( store_install_is_current() ) {
+		Security\schedule_replay_purge();
 		return;
 	}
 
@@ -401,14 +414,21 @@ function install_store( $trigger, $force = false, $installer = null ) {
 				'trigger' => (string) $trigger,
 			)
 		);
-	} elseif ( $ran ) {
-		Security\log_event(
-			'store_installed',
-			array(
-				'schema_version' => Store\SCHEMA_VERSION,
-				'trigger'        => (string) $trigger,
-			)
-		);
+	} else {
+		if ( $ran ) {
+			Security\log_event(
+				'store_installed',
+				array(
+					'schema_version' => Store\SCHEMA_VERSION,
+					'trigger'        => (string) $trigger,
+				)
+			);
+		}
+
+		// The tables exist, so book the purge on the main site, where the
+		// cron event lives, even when this runs on a sub-site (activation
+		// there) or no claim has been won yet (PA-vip-sso-133).
+		Store\on_main_site( __NAMESPACE__ . '\\Security\\schedule_replay_purge' );
 	}
 
 	return array(

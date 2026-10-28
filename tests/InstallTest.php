@@ -220,13 +220,15 @@ class InstallTest extends TestCase {
 		$this->assertSame( [ 'wp_schedule_single_event' ], $GLOBALS['__wp_write_calls'], 'once, and the only write is the cron entry' );
 	}
 
-	public function test_a_current_marker_schedules_nothing(): void {
+	public function test_a_current_marker_schedules_no_install_and_keeps_the_purge_booked(): void {
 		$this->mark_installed();
 
 		schedule_store_install_when_missing();
+		schedule_store_install_when_missing();
 
-		$this->assertSame( [], $GLOBALS['__wp_cron'] );
-		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+		$this->assertArrayNotHasKey( INSTALL_HOOK, $GLOBALS['__wp_cron'] );
+		$this->assertSame( [ \WPVIP\SSO\Security\REPLAY_PURGE_HOOK ], array_keys( $GLOBALS['__wp_cron'] ), 'PA-vip-sso-133: the purge, once' );
+		$this->assertSame( [ 'wp_schedule_event' ], $GLOBALS['__wp_write_calls'], 'one cron write, then the scheduled event is left alone' );
 	}
 
 	public function test_an_outdated_marker_schedules(): void {

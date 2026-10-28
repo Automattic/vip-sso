@@ -29,6 +29,8 @@ use function WPVIP\SSO\Security\purge_expired_replay_records;
 use function WPVIP\SSO\Security\record_sign_in_request;
 use function WPVIP\SSO\Security\schedule_name_id_index_when_idle;
 use function WPVIP\SSO\Security\schedule_replay_purge;
+use function WPVIP\SSO\install_store;
+use function WPVIP\SSO\schedule_store_install_when_missing;
 
 use const WPVIP\SSO\Security\NAME_ID_INDEX_HOOK;
 use const WPVIP\SSO\Security\REPLAY_PURGE_HOOK;
@@ -41,6 +43,7 @@ class ReplayEvictionTest extends TestCase {
 		$GLOBALS['__wp_switch_count']    = 0;
 		$GLOBALS['__wp_site_transients'] = [];
 		$GLOBALS['__wp_option_rows']     = [];
+		$GLOBALS['__wp_options']         = [];
 		$GLOBALS['__wp_expired_purges']  = [];
 		$GLOBALS['__wp_is_multisite']    = false;
 		$GLOBALS['__wp_current_blog']    = 1;
@@ -300,6 +303,150 @@ class ReplayEvictionTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['__wp_cron'] );
 		$this->assertSame( 0, $GLOBALS['__wp_option_reads'], 'front-end requests read nothing for scheduling' );
 		putenv( 'VIP_SAML_NETWORK_MODE' );
+	}
+
+	// PA-vip-sso-133 (verify 0.11.0 V1-04, red-team F-01): the purge is booked whenever the
+	// tables exist, whichever site wins claims. Three shapes, one rule.
+
+	/** Claims won on a sub-site only: sign-ins consumed there, no option record (reject-unsolicited off). */
+	private function win_claims_on_blog( int $blog, int $count = 5 ): void {
+		$GLOBALS['__wp_current_blog'] = $blog;
+		for ( $i = 0; $i < $count; $i++ ) {
+			$this->assertFalse( is_replayed_assertion( $this->id(), time() + 300 ) );
+		}
+		$GLOBALS['__wp_current_blog'] = 1;
+	}
+
+	private function assert_purge_booked_on_the_main_site( string $why ): void {
+		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'], $why );
+		$this->assertSame( 1, $GLOBALS['__wp_cron_blog'][ REPLAY_PURGE_HOOK ], 'in the main site\'s cron table, where the rows are' );
+	}
+
+	private function forget_the_purge_event(): void {
+		unset( $GLOBALS['__wp_cron'][ REPLAY_PURGE_HOOK ], $GLOBALS['__wp_cron_blog'][ REPLAY_PURGE_HOOK ] );
+	}
+
+	public function test_shape_per_site_idp_on_a_subsite_only_the_installer_books_the_purge(): void {
+		$this->per_site_network_with_idp_on_blog_two();
+		$this->win_claims_on_blog( 2 );
+		$this->assertArrayNotHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'], 'a sub-site claim alone books nothing (the poc-01 state)' );
+
+		$result = install_store( 'activation', true );
+
+		$this->assertTrue( $result['ok'] );
+		$this->assert_purge_booked_on_the_main_site( 'install success books it, with no claim won on the main site' );
+		putenv( 'VIP_SAML_NETWORK_MODE' );
+	}
+
+	public function test_shape_per_site_activation_on_the_subsite_books_the_purge_on_the_main_site(): void {
+		$this->per_site_network_with_idp_on_blog_two();
+		$GLOBALS['__wp_current_blog'] = 2; // register_activation_hook() fires on the site that activates.
+
+		\WPVIP\SSO\activate();
+
+		$this->assertSame( 2, $GLOBALS['__wp_current_blog'], 'the current site is restored' );
+		$this->assert_purge_booked_on_the_main_site( 'activation on blog 2 still books on blog 1' );
+		putenv( 'VIP_SAML_NETWORK_MODE' );
+	}
+
+	public function test_shape_per_site_a_lost_event_is_rebooked_by_the_main_site_init_with_no_query(): void {
+		$this->per_site_network_with_idp_on_blog_two();
+		install_store( 'activation', true );
+		$this->win_claims_on_blog( 2 );
+		$this->forget_the_purge_event(); // A cron table cleared by a deploy or a flush.
+		$GLOBALS['wpdb']->queries = [];
+
+		schedule_store_install_when_missing();
+
+		$this->assert_purge_booked_on_the_main_site( 'the marker is current, so the main site init books it' );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries, 'autoloaded options only: no query' );
+		putenv( 'VIP_SAML_NETWORK_MODE' );
+	}
+
+	public function test_shape_network_mode_signins_only_on_subsites_the_installer_and_init_book_the_purge(): void {
+		$GLOBALS['__wp_is_multisite'] = true; // Network mode is the multisite default.
+		$this->win_claims_on_blog( 3 );
+		$this->assertArrayNotHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
+
+		$this->assertTrue( install_store( 'cron', true )['ok'] );
+		$this->assert_purge_booked_on_the_main_site( 'install success' );
+
+		$this->forget_the_purge_event();
+		schedule_store_install_when_missing();
+		$this->assert_purge_booked_on_the_main_site( 'main site init, marker current' );
+	}
+
+	public function test_shape_single_site_the_installer_init_and_a_won_claim_all_book_the_purge(): void {
+		$this->assertTrue( install_store( 'activation', true )['ok'] );
+		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'], 'install success' );
+
+		unset( $GLOBALS['__wp_cron'][ REPLAY_PURGE_HOOK ] );
+		schedule_store_install_when_missing();
+		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'], 'init, marker current' );
+
+		unset( $GLOBALS['__wp_cron'][ REPLAY_PURGE_HOOK ] );
+		is_replayed_assertion( $this->id(), time() + 300 );
+		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'], 'a won claim (unchanged)' );
+	}
+
+	public function test_a_failed_install_books_no_purge(): void {
+		$result = install_store( 'cron', true, fn() => array( 'ok' => false, 'reason' => 'create_failed' ) );
+
+		$this->assertFalse( $result['ok'] );
+		$this->assertArrayNotHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'], 'no tables, nothing to purge' );
+	}
+
+	public function test_init_books_no_purge_until_the_tables_are_recorded_as_installed(): void {
+		schedule_store_install_when_missing();
+
+		$this->assertArrayNotHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'], 'marker missing: the install is scheduled instead' );
+	}
+
+	public function test_cost_a_subsite_request_pays_nothing_for_the_purge(): void {
+		$this->per_site_network_with_idp_on_blog_two();
+		install_store( 'activation', true );
+		$this->forget_the_purge_event();
+
+		foreach ( [ 2, 3, 9 ] as $blog ) {
+			$GLOBALS['__wp_current_blog'] = $blog;
+			$GLOBALS['__wp_option_reads'] = 0;
+			$GLOBALS['__wp_switch_count'] = 0;
+			$GLOBALS['wpdb']->queries     = [];
+
+			schedule_store_install_when_missing();
+
+			$this->assertSame( 0, $GLOBALS['__wp_option_reads'], "blog $blog: no option read" );
+			$this->assertSame( 0, $GLOBALS['__wp_switch_count'], "blog $blog: no site switch" );
+			$this->assertSame( [], $GLOBALS['wpdb']->queries, "blog $blog: no query" );
+			$this->assertArrayNotHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'], "blog $blog: books nothing" );
+		}
+		putenv( 'VIP_SAML_NETWORK_MODE' );
+	}
+
+	public function test_cost_the_main_site_pays_no_query_whether_or_not_it_has_an_identity_provider(): void {
+		// Blog 1 has no identity provider here, and nothing is read to find that out.
+		$this->per_site_network_with_idp_on_blog_two();
+		install_store( 'activation', true );
+		$this->forget_the_purge_event();
+		$GLOBALS['__wp_current_blog'] = 1;
+		$GLOBALS['wpdb']->queries     = [];
+		$GLOBALS['__wp_switch_count'] = 0;
+
+		schedule_store_install_when_missing();
+		schedule_store_install_when_missing();
+
+		$this->assertSame( [], $GLOBALS['wpdb']->queries, 'no query, booked or already scheduled' );
+		$this->assertSame( 0, $GLOBALS['__wp_switch_count'] );
+		$this->assert_purge_booked_on_the_main_site( 'booked' );
+		putenv( 'VIP_SAML_NETWORK_MODE' );
+	}
+
+	public function test_the_docblock_names_the_booking_places_and_not_the_old_claim(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/security.php' );
+
+		$this->assertStringContainsString( 'the table installer, once the tables exist', $source );
+		$this->assertStringContainsString( 'schedule_store_install_when_missing()', $source );
+		$this->assertStringNotContainsString( 'never from `init`', $source );
 	}
 
 	public function test_an_empty_assertion_id_still_fails_closed(): void {
