@@ -247,6 +247,10 @@ function bootstrap() {
 	add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\Security\\record_authenticating_cookie', 10, 2 );
 	add_filter( 'determine_current_user', __NAMESPACE__ . '\\Security\\refuse_non_saml_session_on_forced_site', 99 );
 	add_action( 'auth_redirect', __NAMESPACE__ . '\\Security\\redirect_refused_session_to_sign_in', 1 );
+	// And again whenever the current user is set, and once at init for a user
+	// resolved before this plugin hooked determine_current_user (PA-vip-sso-105).
+	add_action( 'set_current_user', __NAMESPACE__ . '\\Security\\refuse_non_saml_session_when_user_set', 99 );
+	add_action( 'init', __NAMESPACE__ . '\\Security\\judge_user_resolved_before_hooks', 0 );
 	add_filter( 'wpcom_vip_use_custom_sso', __NAMESPACE__ . '\\Security\\custom_sso_for_platform_2fa' );
 	// Single logout. Upstream advertises /sso/sls in SP metadata but registers
 	// no handler for it; this is that handler (IdP-initiated LogoutRequests,
