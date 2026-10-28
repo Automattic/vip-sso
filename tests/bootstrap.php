@@ -948,23 +948,21 @@ if ( ! function_exists( 'get_site_transient' ) ) {
 $GLOBALS['__wp_option_rows']      = [];
 $GLOBALS['__wp_expired_purges']   = [];
 
-// The `$wpdb` stand-in: the INSERT's affected-row count, normal or
-// CLIENT_FOUND_ROWS (PA-vip-sso-040).
-require_once __DIR__ . '/shims/wpdb-found-rows.php';
+// The `$wpdb` stand-in for the callers of the replay table: a "first INSERT
+// IGNORE wins" table behind the Store functions (PA-vip-sso-126).
+require_once __DIR__ . '/shims/wpdb-replay-claims.php';
 
 if ( ! function_exists( 'add_option' ) ) {
 	/**
-	 * Core's add_option(), step for step as the replay store depends on it:
+	 * Core's add_option(), as the option records depend on it (the AuthnRequest
+	 * rows and the outgoing LogoutRequest rows; replay claims are table rows
+	 * now, PA-vip-sso-126):
 	 *
 	 * 1. Pre-check: unless the name is in `notoptions`, an existing option
 	 *    returns false before any write. (Core asks get_option(); this reads
-	 *    the stores directly so read counters are unchanged.) A name left in
-	 *    `notoptions` (stale, or a concurrent request's miss) skips the
-	 *    check, exactly as two claims racing past it do.
-	 * 2. INSERT ... ON DUPLICATE KEY UPDATE: a duplicate overwrites the row;
-	 *    $wpdb reports 1 (new), 2 (changed) or 0 (unchanged; 1 with
-	 *    CLIENT_FOUND_ROWS) and add_option() returns false only for 0.
-	 * 3. The name leaves `notoptions`, then `add_option_{$name}` fires.
+	 *    the stores directly so read counters are unchanged.)
+	 * 2. The row is written; the name leaves `notoptions`, then
+	 *    `add_option_{$name}` fires.
 	 */
 	function add_option( $name, $value = '', $deprecated = '', $autoload = null ) {
 		vip_sso_test_record_write( 'add_option' );
@@ -972,12 +970,6 @@ if ( ! function_exists( 'add_option' ) ) {
 		$row  = $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ?? null;
 
 		if ( ! isset( $GLOBALS['__wp_notoptions'][ $blog ][ $name ] ) && ( null !== $row || isset( $GLOBALS['__wp_options'][ $name ] ) ) ) {
-			return false;
-		}
-
-		$count = $GLOBALS['wpdb']->insert_on_duplicate_update( null !== $row, null !== $row && $row['value'] !== $value );
-
-		if ( 0 === $count ) {
 			return false;
 		}
 

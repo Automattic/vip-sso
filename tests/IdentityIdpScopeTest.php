@@ -97,6 +97,7 @@ class IdentityIdpScopeTest extends TestCase {
 		$GLOBALS['__wp_user_queries']     = [];
 		$GLOBALS['__wp_meta_cache_calls'] = [];
 		$GLOBALS['__wp_option_rows']      = [];
+		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__wp_site_transients']  = [];
 		$GLOBALS['__wp_site_options']     = [];
 		$GLOBALS['__wp_roles']            = self::$default_roles ?: $GLOBALS['__wp_roles'];

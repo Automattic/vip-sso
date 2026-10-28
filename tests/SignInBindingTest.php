@@ -23,6 +23,7 @@ use function WPVIP\SSO\Security\start_bound_sign_in_from_login_action;
 
 use const WPVIP\SSO\Security\SIGN_IN_BINDING_COOKIE;
 use const WPVIP\SSO\Security\SIGN_IN_REQUEST_TTL;
+use const WPVIP\SSO\Store\KIND_SIGN_IN_ANSWER;
 
 require_once dirname( __DIR__ ) . '/src/delegation.php';
 
@@ -33,6 +34,8 @@ class SignInBindingTest extends TestCase {
 	private const REFUSED = 'The sign-in response could not be accepted. Start the login again, and contact your administrator if this keeps happening.';
 
 	protected function setUp(): void {
+		$GLOBALS['wpdb']->reset();
+		$GLOBALS['__wp_cron']            = [];
 		$GLOBALS['__wp_option_rows']     = [];
 		$GLOBALS['__wp_cookies_set']     = [];
 		$GLOBALS['__wp_redirects']       = [];
@@ -57,6 +60,7 @@ class SignInBindingTest extends TestCase {
 			unset( $_ENV[ $name ] );
 		}
 		unset( $GLOBALS['__wp_filters']['wpsimplesaml_force'], $GLOBALS['__wp_filters']['vip_simple_saml_config_source'], $GLOBALS['__saml_target_blog'], $GLOBALS['__wp_home_url'], $GLOBALS['__saml_redirect_url'], $GLOBALS['vip_sso_sign_in_verify'] );
+		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__wp_option_rows']     = [];
 		$GLOBALS['__wp_cookies_set']     = [];
 		$GLOBALS['__wp_redirects']       = [];
@@ -205,8 +209,9 @@ class SignInBindingTest extends TestCase {
 		return array_filter( self::rows( $blog ), static fn( $name ) => false !== strpos( $name, $part ), ARRAY_FILTER_USE_KEY );
 	}
 
-	private static function answered_row( string $id ): string {
-		return '_transient_vip_sso_authn_used_' . md5( $id );
+	/** The answer's claim in the replay table: [ kind, expires_at ], or null while the request is unanswered. */
+	private static function answered( string $id ): ?array {
+		return $GLOBALS['wpdb']->replay_row( KIND_SIGN_IN_ANSWER, $id );
 	}
 
 	// --- wiring (red on 6951da4) -------------------------------------------
@@ -289,7 +294,9 @@ class SignInBindingTest extends TestCase {
 
 		$this->assertNull( $answer['status'], 'accepted: upstream processes it next' );
 		$this->assertSame( [], $answer['events'] );
-		$this->assertMatchesRegularExpression( '/\A1:[a-f0-9]{32}\z/', self::rows()[ self::answered_row( $started['id'] ) ]['value'], 'consumed, with its claim token (PA-vip-sso-040)' );
+		$this->assertNotNull( self::answered( $started['id'] ), 'consumed: a row in the replay table (PA-vip-sso-126)' );
+		$this->assertEqualsWithDelta( time() + SIGN_IN_REQUEST_TTL, self::answered( $started['id'] )[1], 2 );
+		$this->assertSame( [], self::rows_named( 'authn_used_' ), 'and no option claim rows' );
 		$this->assertSame( '', end( $GLOBALS['__wp_cookies_set'] )['value'], 'the cookie is cleared on the answer' );
 	}
 
@@ -367,10 +374,9 @@ class SignInBindingTest extends TestCase {
 	}
 
 	/**
-	 * Of several copies, one is answered. The claim itself is add_option()
-	 * through add_replay_row(), the atomic insert the assertion replay store
-	 * uses (ReplayEvictionTest), so concurrent copies race on the database's
-	 * unique option_name, not on a read.
+	 * Of several copies, one is answered. The claim is one INSERT IGNORE on
+	 * the replay table (Security\claim_replay()), so concurrent copies race
+	 * on the database's primary key, not on a read.
 	 */
 	public function test_only_one_copy_is_answered(): void {
 		$started = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
@@ -381,39 +387,54 @@ class SignInBindingTest extends TestCase {
 		}
 
 		$this->assertSame( [ null, 400, 400 ], $copies );
-		$this->assertSame( [ '_transient_timeout_vip_sso_authn_used_' . md5( $started['id'] ), self::answered_row( $started['id'] ) ], array_values( array_filter( array_keys( self::rows() ), static fn( $k ) => false !== strpos( $k, 'authn_used_' ) ) ), 'timeout row first, then the claim' );
+		$this->assertCount( 1, $GLOBALS['wpdb']->replay_rows( KIND_SIGN_IN_ANSWER ), 'one claim row for the answer' );
+		$this->assertSame( [], self::rows_named( 'authn_used_' ), 'and no option rows: no pre-check read, no timeout row' );
 	}
 
 	/**
-	 * PA-vip-sso-040: two copies posted at once on a connection opened with
-	 * CLIENT_FOUND_ROWS. Copy B reads "not answered", then copy A's claim
-	 * lands (simulated from B's own timeout-row insert, which falls between
-	 * B's read and B's claim), and B's add_option() skips its pre-check (its
-	 * miss is in B's `notoptions`). B's INSERT is a duplicate: it must be
-	 * refused, not accepted on the found-rows count (failed on 1faabda).
+	 * Two copies posted at once. Copy B passes every check, then copy A's
+	 * claim lands (simulated right before B's INSERT is applied): B's INSERT
+	 * is a duplicate and must be refused, on any connection flag (the old
+	 * CLIENT_FOUND_ROWS hole of PA-vip-sso-040 cannot exist: INSERT IGNORE
+	 * reports 0).
 	 */
-	public function test_a_copy_racing_the_answer_on_a_found_rows_connection_is_refused(): void {
-		$started  = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
-		$answered = self::answered_row( $started['id'] );
-		$timeout  = '_transient_timeout_' . substr( $answered, strlen( '_transient_' ) );
-		$GLOBALS['wpdb']->found_rows = true;
+	public function test_a_copy_racing_the_answer_is_refused(): void {
+		$started = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$wpdb    = $GLOBALS['wpdb'];
 
-		$copy_a = static function () use ( $answered ) {
-			// Copy A's winning claim, as it reached the database.
-			$GLOBALS['__wp_option_rows'][1][ $answered ] = [ 'value' => '1:' . str_repeat( 'a', 32 ), 'autoload' => false ];
-			// B's own request still holds its earlier miss.
-			$GLOBALS['__wp_notoptions'][1][ $answered ] = true;
+		$wpdb->before_insert = function () use ( $wpdb, $started ) {
+			$wpdb->before_insert = null;
+			$wpdb->seed_replay( KIND_SIGN_IN_ANSWER, $started['id'], time() + SIGN_IN_REQUEST_TTL );
 		};
-		add_action( 'add_option_' . $timeout, $copy_a, 10 );
 
-		try {
-			$b = $this->deliver( self::response( $started['id'] ), $started['nonce'] );
-		} finally {
-			unset( $GLOBALS['__wp_filters'][ 'add_option_' . $timeout ] );
-			$GLOBALS['wpdb']->reset();
-		}
+		$b = $this->deliver( self::response( $started['id'] ), $started['nonce'] );
 
-		$this->assert_refused( $b, 'replayed', 'the duplicate INSERT reported 2 rows, not a win', $started['id'] );
+		$this->assert_refused( $b, 'replayed', 'the duplicate INSERT reported 0 rows, not a win', $started['id'] );
+		$this->assertCount( 1, $wpdb->replay_rows( KIND_SIGN_IN_ANSWER ) );
+	}
+
+	public static function unavailable_modes(): array {
+		return [ 'table missing' => [ 'table_missing' ], 'query failed' => [ 'query_failed' ], 'a result that is not 1 or 0' => [ 'non_int' ] ];
+	}
+
+	/**
+	 * PA-vip-sso-126: when the store cannot say, the answer is refused with
+	 * the replay's own uniform 400, the cookie is cleared, and nothing
+	 * distinguishes it from a replay on the wire.
+	 *
+	 * @dataProvider unavailable_modes
+	 */
+	public function test_an_unavailable_store_refuses_the_answer_like_a_replay( string $mode ): void {
+		$started               = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$GLOBALS['wpdb']->mode = $mode;
+
+		$result = $this->deliver( self::response( $started['id'] ), $started['nonce'] );
+
+		$this->assertSame( 400, $result['status'] );
+		$this->assertSame( self::REFUSED, $result['message'] );
+		$refusals = array_values( array_filter( $result['events'], static fn( $event ) => 'sign_in_response_refused' === ( $event['event'] ?? '' ) ) );
+		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'replayed', 'request' => substr( md5( $started['id'] ), 0, 12 ) ] ], $refusals, 'the same refusal code as a replay; replay_store_unavailable (once per request) says why' );
+		$this->assertSame( '', end( $GLOBALS['__wp_cookies_set'] )['value'], 'the cookie is cleared' );
 	}
 
 	// --- Cross-browser binding (the login CSRF itself) -----------------------
@@ -494,15 +515,16 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_cookies_set']  = [];
 		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'], 'forwarding is not refused' );
 		$this->assertSame( [], $GLOBALS['__wp_cookies_set'], 'and touches no cookie' );
-		$this->assertArrayNotHasKey( self::answered_row( $started['id'] ), self::rows( 1 ) );
+		$this->assertNull( self::answered( $started['id'] ) );
 
 		// The sub-site consumes it.
 		$GLOBALS['__wp_current_blog'] = 2;
 		$GLOBALS['__wp_home_url']     = 'https://example.com/sub';
 		unset( $GLOBALS['__saml_target_blog'] );
 		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'] );
-		$this->assertArrayHasKey( self::answered_row( $started['id'] ), self::rows( 1 ), 'consumed on the main site' );
+		$this->assertNotNull( self::answered( $started['id'] ), 'consumed: one network-wide claim' );
 		$this->assertSame( [], self::rows( 2 ) );
+		$this->assertSame( [], self::rows_named( 'authn_used_', 1 ) );
 
 		// Another site of the network sees it answered.
 		$GLOBALS['__wp_current_blog'] = 3;
@@ -958,6 +980,7 @@ class SignInBindingTest extends TestCase {
 		}
 
 		$this->assertSame( $before, self::rows( 1 ), 'no row written: the receiving site claims' );
+		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows(), 'nor a claim in the replay table' );
 		$this->assertSame( [], $GLOBALS['__wp_cookies_set'] );
 
 		// The receiving site still does the full cookie-bound check and claim.
@@ -967,7 +990,22 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_home_url'] = 'https://example.com/sub';
 		$this->assert_refused( $this->deliver( self::response( $started['id'] ), null ), 'unbound_request', 'no cookie at the receiving site', $started['id'] );
 		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'] );
-		$this->assertArrayHasKey( self::answered_row( $started['id'] ), self::rows( 1 ) );
+		$this->assertNotNull( self::answered( $started['id'] ) );
+	}
+
+	/**
+	 * PA-vip-sso-126: the forwarder's "already answered" read is advisory.
+	 * A store that cannot answer it (null) does not refuse a live sign-in:
+	 * the consuming site's INSERT is the authority and refuses a replay.
+	 */
+	public function test_the_forwarding_site_does_not_refuse_when_the_answered_read_fails(): void {
+		$started = $this->started_on_sub_site();
+		$GLOBALS['wpdb']->mode = 'query_failed';
+
+		$result = $this->deliver( self::response( $started['id'] ), null );
+
+		$this->assertNull( $result['status'], 'forwarded: a lagging or failing read never refuses' );
+		$this->assertSame( [], $result['events'] );
 	}
 
 	/** The forwarder's lookups name an id the sender chose: no miss may reach notoptions. */

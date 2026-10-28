@@ -64,6 +64,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$GLOBALS['__wp_users']            = [];
 		$GLOBALS['__wp_user_meta']        = [];
 		$GLOBALS['__wp_super_admins']     = [];
+		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__wp_options']          = [];
 		$GLOBALS['__wp_site_options']     = [];
 		$GLOBALS['__wp_is_multisite']     = false;
@@ -746,7 +747,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 
 		$this->assertCount( 2, $this->replay_store, 'replay_store present in both golden cases' );
 		foreach ( $this->replay_store as $check ) {
-			$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection decides each claim from the database\'s affected-row count.', 'detail' => [ 'rows_affected' => true, 'client_found_rows' => false ] ], $check );
+			$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection is on: the replay and NameID claim tables are installed.', 'detail' => [ 'installed' => true, 'oldest_expires_at' => null, 'reason' => '' ] ], $check );
 		}
 
 		$this->assertCount( 2, $this->identity_binding, 'identity_binding present in both golden cases' );
