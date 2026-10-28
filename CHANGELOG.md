@@ -10,6 +10,10 @@
 
 - **Administrator-level capabilities widened (PA-vip-sso-102).** `ADMIN_LEVEL_CAPS` adds `edit_files`, `update_core`, `delete_plugins`, `switch_themes`, `edit_theme_options`, `delete_users`, `manage_sites`, and `create_sites`. A custom role holding any one of them is now administrator-level: strict account binding refuses it until an operator binds the account, and the preflight `role_map` check warns. `unfiltered_html` stays off the list (Editors hold it on single sites). Default roles are unchanged: only Administrator and Super Admin hold the new capabilities.
 
+### Tests
+
+- **Two e2e specs and the load-harness health checks fixed (PA-vip-sso-121).** `response-signing-toggle.spec.js` expects the documented `validation_failed:no_signed_assertion`. `slo-persistent-nameid.spec.js` drops the default-roles mapping from its Keycloak users (no duplicated `Role` attribute) and uses a fresh second user bound under the persistent format. The load harness creates `php.log` writable by www-data in `install.sh`, and its IdP metadata (`.keys/idp-metadata.xml`) advertises the SOAP logout binding so the `slo` health check passes.
+
 ### Upgrading
 
 A site with a custom role that holds one of these capabilities must bind those accounts before they sign in under strict binding: `wp vip-sso bindings` lists them, and `wp vip-sso bind --next-sign-in` approves one.

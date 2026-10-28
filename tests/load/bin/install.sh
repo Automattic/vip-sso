@@ -15,6 +15,11 @@ for i in $(seq 1 90); do
 	sleep 2
 done
 
+# WP-CLI runs as root in the php container, and its first error_log line would
+# create php.log root-owned and unwritable for FPM (www-data), which fails
+# health.py `audit` on a fresh stack (verify 0.9.6 V1-07). Create the logs first.
+"$HERE/bin/dc" exec -T php sh -c 'for f in /var/log/probe/probe.log /var/log/probe/php.log; do touch "$f"; chown www-data:www-data "$f"; chmod 0664 "$f"; done'
+
 if ! SITE=single "$W" core is-installed 2>/dev/null; then
 	SITE=single "$W" core install --url=http://sso-single.test --title="SSO load single" \
 		--admin_user=perf-admin --admin_password=perf-admin-pass --admin_email=perf-admin@perf.test --skip-email

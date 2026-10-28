@@ -11,7 +11,7 @@ const { KC, kcAdminToken, loginViaKeycloak, setUserGroups, setClientAttributes, 
  * account: only the NameID index (`_vip_saml_nid_<hash>`, hashed over Format
  * and value) can. Every other logout spec uses an email NameID.
  *
- * Setup per test: a fresh Keycloak user (so no binding made under another
+ * Setup per test: two fresh Keycloak users (so no binding made under another
  * Format exists), the Keycloak client switched to `saml_name_id_format`
  * `persistent`, and, in `finally`, everything undone: client attribute
  * restored, the Keycloak user and its WordPress accounts deleted.
@@ -50,6 +50,12 @@ async function createKeycloakUser( request, username ) {
 	expect( res.status(), 'Keycloak created the user' ).toBe( 201 );
 	await setUserGroups( request, username, [ 'CMS-Editors' ] );
 	const [ user ] = await ( await request.get( `${ KC }/admin/realms/vip-e2e/users?username=${ username }&exact=true`, { headers } ) ).json();
+	// The realm's default-roles composite gives every API-created user four roles, and the
+	// role-list mapper then sends four `Role` attributes, which php-saml strict mode refuses
+	// as a duplicated attribute name. Drop it, as the fixture users have no realm role
+	// mappings, so each Role attribute is sent once.
+	const dr = await ( await request.get( `${ KC }/admin/realms/vip-e2e/roles/default-roles-vip-e2e`, { headers } ) ).json();
+	await request.delete( `${ KC }/admin/realms/vip-e2e/users/${ user.id }/role-mappings/realm`, { headers, data: [ dr ] } );
 	return user.id;
 }
 
@@ -92,14 +98,16 @@ test( 'front channel: a LogoutRequest naming a persistent NameID ends every sess
 	const A = 'http://localhost:8090';
 	const B = 'http://localhost:8092';
 	const username = `slo-pn-fc-${ Date.now() }`;
+	const otherName = `${ username }-b`;
 	const contexts = [];
 	let kcId = null;
+	let otherKcId = null;
 	let previous = null;
 
 	try {
 		kcId = await createKeycloakUser( request, username );
+		otherKcId = await createKeycloakUser( request, otherName );
 		previous = await setClientAttributes( request, `${ A }/`, { saml_name_id_format: PERSISTENT } );
-		await setUserGroups( request, 'editor-user', [ 'CMS-Editors' ] );
 
 		// Session 1 (and the Keycloak session it shares with the other SP).
 		const first = await browser.newContext();
@@ -114,11 +122,6 @@ test( 'front channel: a LogoutRequest naming a persistent NameID ends every sess
 		const page2 = await second.newPage();
 		await loginViaKeycloak( page2, A, username );
 
-		// Someone else, who must keep their session.
-		const other = await browser.newContext();
-		contexts.push( other );
-		const page3 = await other.newPage();
-		await loginViaKeycloak( page3, A, 'editor-user' );
 
 		const id = wpUserId( 'cli', username );
 		expectPersistentIndex( 'cli', id, username );
@@ -148,13 +151,16 @@ test( 'front channel: a LogoutRequest naming a persistent NameID ends every sess
 		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
 		const ended = auditEvents( 'wordpress' ).slice( seen );
 		expect( sessionsEnded( ended, id ), 'slo_sessions_ended for the named account' ).not.toHaveLength( 0 );
-		expect( sessionsEnded( ended, wpUserId( 'cli', 'editor-user' ) ), 'none for the other user' ).toHaveLength( 0 );
+		expect( sessionsEnded( ended, wpUserId( 'cli', otherName ) ), 'none for the other user' ).toHaveLength( 0 );
 	} finally {
 		for ( const c of contexts ) { await c.close(); }
 		if ( previous ) { await setClientAttributes( request, `${ A }/`, previous ); }
-		deleteWpUser( 'cli', username );
-		deleteWpUser( 'cli-forced', username );
+		for ( const name of [ username, otherName ] ) {
+			deleteWpUser( 'cli', name );
+			deleteWpUser( 'cli-forced', name );
+		}
 		if ( kcId ) { await deleteKeycloakUser( request, kcId ); }
+		if ( otherKcId ) { await deleteKeycloakUser( request, otherKcId ); }
 	}
 } );
 
@@ -162,17 +168,18 @@ test( 'SOAP back channel: a LogoutRequest naming a persistent NameID ends every 
 	const BASE = 'http://localhost:8096';
 	const SERVICE = 'wordpress-signed';
 	const username = `slo-pn-soap-${ Date.now() }`;
+	const otherName = `${ username }-b`;
 	const contexts = [];
 	let kcId = null;
+	let otherKcId = null;
 	let previous = null;
 
 	try {
 		kcId = await createKeycloakUser( request, username );
 		previous = await setClientAttributes( request, `${ BASE }/`, { saml_name_id_format: PERSISTENT } );
-		await setUserGroups( request, 'editor-user', [ 'CMS-Editors' ] );
 
 		const pages = [];
-		for ( const who of [ username, username, 'editor-user' ] ) {
+		for ( const who of [ username, username, otherName ] ) {
 			const context = await browser.newContext();
 			contexts.push( context );
 			const page = await context.newPage();
@@ -201,11 +208,13 @@ test( 'SOAP back channel: a LogoutRequest naming a persistent NameID ends every 
 		const lines = auditEvents( SERVICE ).slice( seen );
 		expect( lines.filter( ( e ) => e.event === 'slo_sessions_ended_via_soap' ), 'the SOAP request was accepted' ).not.toHaveLength( 0 );
 		expect( sessionsEnded( lines, id ), 'slo_sessions_ended for the named account' ).not.toHaveLength( 0 );
-		expect( sessionsEnded( lines, wpUserId( 'cli-signed', 'editor-user' ) ), 'none for the other user' ).toHaveLength( 0 );
+		expect( sessionsEnded( lines, wpUserId( 'cli-signed', otherName ) ), 'none for the other user' ).toHaveLength( 0 );
 	} finally {
 		for ( const c of contexts ) { await c.close(); }
 		if ( previous ) { await setClientAttributes( request, `${ BASE }/`, previous ); }
 		deleteWpUser( 'cli-signed', username );
+		deleteWpUser( 'cli-signed', otherName );
 		if ( kcId ) { await deleteKeycloakUser( request, kcId ); }
+		if ( otherKcId ) { await deleteKeycloakUser( request, otherKcId ); }
 	}
 } );

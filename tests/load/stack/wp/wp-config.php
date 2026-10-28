@@ -111,6 +111,10 @@ $vipsso_load_pem = static function ( $file ) {
 define( 'VIP_SAML_IDP_ENTITY_ID', 'https://idp.perf.test/' );
 define( 'VIP_SAML_IDP_SSO_URL', 'https://idp.perf.test/sso' );
 define( 'VIP_SAML_IDP_SLO_URL', 'https://idp.perf.test/slo' );
+// Metadata that advertises the SOAP SLO binding (bin/keys.sh writes it); health.py `slo` needs it (verify 0.9.6 V1-08).
+if ( is_file( '/keys/idp-metadata.xml' ) ) {
+	define( 'VIP_SAML_IDP_METADATA_XML_PATH', '/keys/idp-metadata.xml' );
+}
 define( 'VIP_SAML_IDP_CERT', $vipsso_load_pem( '/keys/idp.crt' ) );
 define( 'VIP_SAML_FORCE', true );
 define( 'VIP_SAML_NAMEID_FORMAT', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' );
