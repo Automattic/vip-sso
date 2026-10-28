@@ -49,6 +49,7 @@ class RoleMapShapeAgreementTest extends TestCase {
 		$GLOBALS['__wp_user_meta']    = [];
 		$GLOBALS['__wp_super_admins'] = [];
 		$GLOBALS['__wp_sites']        = [];
+		$GLOBALS['__wp_blogs_of_user'] = [];
 		$GLOBALS['__wp_is_multisite'] = false;
 		$GLOBALS['__wp_current_blog'] = 1;
 		$GLOBALS['__upstream_config'] = [];
@@ -138,16 +139,33 @@ class RoleMapShapeAgreementTest extends TestCase {
 	}
 
 	/**
+	 * map_roles() hands a lone unrecognized object back untouched (PA-vip-sso-092,
+	 * 093), so its values are still in the return value. The contract is the
+	 * outcome after the apply step: no role changes, on a multisite as well as a
+	 * single site.
+	 *
 	 * @dataProvider unrecognized_shapes
 	 */
-	public function test_map_roles_returns_no_role_for_an_unrecognized_object( string $json ): void {
+	public function test_an_unrecognized_object_changes_no_role_on_a_multisite( string $json ): void {
 		putenv( 'VIP_SAML_ROLE_MAP={"G":' . $json . '}' );
-		putenv( 'VIP_SAML_DEFAULT_ROLE=subscriber' );
 
-		$result = map_roles( 'subscriber', [ 'groups' => [ 'G' ] ] );
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_sites']                      = [ 1, 2, 3 ];
+		$GLOBALS['__wp_is_multisite']               = true;
+		$GLOBALS['__wp_blogs_of_user'][5]           = [ 1 => true, 2 => true, 3 => true ];
+		foreach ( [ 1, 2, 3 ] as $site_id ) {
+			$user->for_site( $site_id );
+			$user->add_role( 'editor' );
+		}
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-		foreach ( [ 'administrator', 'editor' ] as $role ) {
-			$this->assertNotContains( $role, (array) $result );
+		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'G' ] ], 'name-id' );
+
+		foreach ( [ 1, 2, 3 ] as $site_id ) {
+			$this->assertSame( [ 'editor' ], $user->roles_on( $site_id ), "site {$site_id}" );
 		}
 	}
 
