@@ -49,6 +49,7 @@ use function WPVIP\SSO\Store\claim_name_id;
 use function WPVIP\SSO\Store\name_id_key;
 use function WPVIP\SSO\Store\name_id_owner;
 
+use const WPVIP\SSO\Store\ALREADY_OWNED;
 use const WPVIP\SSO\Store\CLAIMED;
 use const WPVIP\SSO\Store\DUPLICATE;
 
@@ -87,7 +88,7 @@ class IdentityBindingTest extends TestCase {
 		unset( $GLOBALS['__identity_clock_offset'] );
 		putenv( self::NAME );
 		putenv( self::ALIAS );
-		unset( $_ENV[ self::NAME ], $_ENV[ self::ALIAS ], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['vip_simple_saml_authenticating'] );
+		unset( $_ENV[ self::NAME ], $_ENV[ self::ALIAS ], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['__before_add_user_meta'], $GLOBALS['__wp_meta_snapshot'], $GLOBALS['vip_simple_saml_authenticating'] );
 		$GLOBALS['__vip_env']            = [];
 		$GLOBALS['__wp_filters']         = [];
 		$GLOBALS['__wp_current_blog']    = 1;
@@ -2206,7 +2207,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( CLAIMED, claim_name_id( '', $winner, 77 ) );
 		$this->assertSame( CLAIMED, claim_name_id( '', $loser, 77 ) );
 
-		release_lost_claim( 77, $loser );
+		release_lost_claim( 77, $loser, '', CLAIMED );
 
 		$this->assertNull( $this->claim_owner( $loser ), 'the loser gave its claim back' );
 		$this->assertSame( 77, $this->claim_owner( $winner ), 'the winner keeps its claim' );
@@ -2240,11 +2241,174 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( 1, count( $GLOBALS['wpdb']->name_id ), 'S10 shape A: exactly one claim row for the account' );
 	}
 
+	/**
+	 * PA-vip-sso-134 (verify 0.11.0 r2 V2-01 a), the verify probe VerifySameHashLostClaimProbeTest. Same account, same
+	 * NameID, two requests: the second one's claim finds the row already its account's, so it inserted nothing and has
+	 * nothing to give back. Red on e3dad02: the second claim says CLAIMED and the release deletes the winner's row.
+	 */
+	public function test_a_request_that_found_the_claim_already_its_accounts_releases_nothing(): void {
+		$hash = name_id_hash( 'same-nameid', self::EMAIL_FORMAT );
+
+		$first  = claim_name_id( '', $hash, 77 );
+		$second = claim_name_id( '', $hash, 77 );
+
+		$this->assertSame( CLAIMED, $first, 'the request that inserted the row' );
+		$this->assertSame( ALREADY_OWNED, $second, 'the request that found it its own inserted nothing' );
+
+		release_lost_claim( 77, $hash, '', $second );
+		release_lost_claim( 77, $hash );
+
+		$this->assertSame( 77, $this->claim_owner( $hash ), 'the winner keeps its claim' );
+		$this->assertSame( DUPLICATE, claim_name_id( '', $hash, 5 ), 'another account cannot take it' );
+	}
+
+	/**
+	 * PA-vip-sso-134 (V2-01 b), the verify probe VerifyConflictClearProbeTest. The binding_conflict cleanup of two
+	 * rows frees those two NameIDs and no more: a third concurrent sign-in of the account holds its claim and has not
+	 * written its row. Red on e3dad02: the cleanup released every claim of the account.
+	 */
+	public function test_a_binding_conflict_cleanup_releases_only_the_claims_of_the_rows_it_removed(): void {
+		$h1 = name_id_hash( 'c1', self::EMAIL_FORMAT );
+		$h2 = name_id_hash( 'c2', self::EMAIL_FORMAT );
+		$h3 = name_id_hash( 'c3', self::EMAIL_FORMAT );
+		foreach ( [ $h1, $h2, $h3 ] as $h ) {
+			$this->assertSame( CLAIMED, claim_name_id( '', $h, 88 ) );
+		}
+		add_user_meta( 88, self::KEY, $h1 ); // requests 1 and 2: both inserts landed (the usermeta race).
+		add_user_meta( 88, self::KEY, $h2 );
+
+		clear_binding( 88 ); // Request 1 sees two rows: binding_conflict.
+		$this->assertNull( $this->claim_owner( $h1 ), 'a removed row frees its claim' );
+		$this->assertNull( $this->claim_owner( $h2 ), 'and so does the other' );
+
+		$this->assertTrue( add_user_meta( 88, self::KEY, $h3, true ), 'request 3 now wins its unique insert' );
+		$this->assertSame( 88, $this->claim_owner( $h3 ), 'request 3 is bound to H3 and keeps its claim' );
+		$this->assertSame( DUPLICATE, claim_name_id( '', $h3, 5 ), 'another account cannot take it' );
+	}
+
+	/**
+	 * V2-01 a through write_binding(). The winner of a same-account, same-NameID double sign-in inserted the claim and
+	 * wrote the row; the loser's claim finds the row its account's, and its unique add loses. The loser's meta view
+	 * was primed before the winner wrote. Red on e3dad02: the winner's claim is gone and the account is bound with none.
+	 */
+	public function test_the_loser_of_a_same_account_same_name_id_double_sign_in_leaves_the_winner_s_claim(): void {
+		$this->user( 77, 'pat@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash   = name_id_hash( 'same-nameid', self::EMAIL_FORMAT );
+		$winner = null;
+
+		// The winner's whole write lands just before the loser's claim insert is decided.
+		$GLOBALS['wpdb']->before_insert = function () use ( $hash, &$winner ) {
+			$GLOBALS['wpdb']->before_insert = null;
+			$before                         = $GLOBALS['__wp_user_meta'][77] ?? [];
+			$winner                         = write_binding( 77, $hash, 'first_login' );
+			$GLOBALS['__wp_meta_snapshot'][77] = $before;
+		};
+
+		$loser = write_binding( 77, $hash, 'first_login' );
+
+		$this->assertTrue( $winner );
+		$this->assertFalse( $loser, 'the unique add loses to the winner' );
+		$this->assertSame( 77, $this->claim_owner( $hash ), 'the winner keeps its claim' );
+		$this->assertSame( $hash, $this->bound_to( 77 ) );
+		$this->assertSame( 1, count( $GLOBALS['wpdb']->name_id ) );
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'another account cannot take the NameID' );
+		$this->assertSame( 'duplicate', last_write_failure() );
+		$this->assertSame( 77, $this->claim_owner( $hash ) );
+	}
+
+	/**
+	 * The other order of the same race: the request that INSERTED the claim loses the unique add to the one that only
+	 * found it. The release must not trust the loser's meta view (primed before the other request wrote); it reads
+	 * fresh, sees the account holds the hash and keeps the claim. Red on e3dad02: the claim is deleted.
+	 */
+	public function test_the_request_that_inserted_the_claim_keeps_it_when_the_other_one_wrote_the_row(): void {
+		$this->user( 77, 'pat@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash  = name_id_hash( 'same-nameid', self::EMAIL_FORMAT );
+		$other = null;
+
+		// Between the inserting request's claim and its add: the other request claims (already owned) and writes.
+		$GLOBALS['__before_add_user_meta'] = [
+			self::KEY,
+			function () use ( $hash, &$other ) {
+				$before = $GLOBALS['__wp_user_meta'][77] ?? [];
+				$other  = write_binding( 77, $hash, 'first_login' );
+				$GLOBALS['__wp_meta_snapshot'][77] = $before;
+			},
+		];
+
+		$inserter = write_binding( 77, $hash, 'first_login' );
+
+		$this->assertTrue( $other );
+		$this->assertFalse( $inserter );
+		$this->assertSame( 77, $this->claim_owner( $hash ), 'the claim backs the binding' );
+		$this->assertSame( $hash, $this->bound_to( 77 ) );
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'another account cannot take the NameID' );
+		$this->assertSame( 77, $this->claim_owner( $hash ) );
+	}
+
+	public function test_a_lost_claim_is_released_only_when_this_request_inserted_it(): void {
+		$hash = name_id_hash( 'opaque-gate', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ) );
+
+		foreach ( [ ALREADY_OWNED, DUPLICATE, 'store_unavailable', '' ] as $claim ) {
+			release_lost_claim( 4, $hash, '', $claim );
+			$this->assertSame( 4, $this->claim_owner( $hash ), "claim result '$claim' releases nothing" );
+		}
+
+		release_lost_claim( 4, $hash, '', CLAIMED );
+		$this->assertNull( $this->claim_owner( $hash ), 'an inserted claim of a write that bound nothing is given back' );
+	}
+
+	public function test_a_lost_claim_is_kept_when_the_account_holds_the_hash_even_with_a_second_row(): void {
+		$hash  = name_id_hash( 'opaque-held', self::EMAIL_FORMAT );
+		$other = name_id_hash( 'opaque-extra', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ) );
+		add_user_meta( 4, self::KEY, $hash );
+		add_user_meta( 4, self::KEY, $other );
+
+		release_lost_claim( 4, $hash, '', CLAIMED );
+
+		$this->assertSame( 4, $this->claim_owner( $hash ), 'a row stands behind the claim; the conflict cleanup frees it' );
+	}
+
+	public function test_a_replace_releases_the_removed_row_s_claim_and_leaves_a_concurrent_claim_alone(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$old        = name_id_hash( 'opaque-old', self::EMAIL_FORMAT );
+		$new        = name_id_hash( 'opaque-new', self::EMAIL_FORMAT );
+		$concurrent = name_id_hash( 'opaque-concurrent', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 5, $old, 'operator' ) );
+		$this->assertSame( CLAIMED, claim_name_id( '', $concurrent, 5 ), 'another sign-in of the account, claim taken, row not written' );
+
+		$this->assertTrue( write_binding( 5, $new, 'operator', true ) );
+
+		$this->assertNull( $this->claim_owner( $old ) );
+		$this->assertSame( 5, $this->claim_owner( $new ) );
+		$this->assertSame( 5, $this->claim_owner( $concurrent ), 'a claim whose row was not removed is not this replace to release' );
+	}
+
+	public function test_per_site_clearing_a_binding_releases_the_claim_under_the_idp_it_was_made_for(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->user( 7, 'pat@corp.example', [ 'subscriber' ] );
+		$idp   = 'https://idp.corp.example/x';
+		$other = 'https://idp.corp.example/y';
+		$hash  = name_id_hash( 'opaque-scoped', self::EMAIL_FORMAT );
+		$this->assertTrue( idp_scoped() );
+		$this->assertTrue( write_binding( 7, $hash, 'first_login', false, $idp ) );
+		$this->assertSame( CLAIMED, claim_name_id( $other, $hash, 7 ), 'the same hash under another IdP is another claim' );
+
+		clear_binding( 7 );
+
+		$this->assertNull( $this->claim_owner( $hash, $idp ), 'the claim of the removed row is free' );
+		$this->assertSame( 7, $this->claim_owner( $hash, $other ), 'a claim under another scope is not the removed row' );
+	}
+
 	public function test_a_lost_claim_release_never_touches_another_account_s_claim_on_the_same_identity(): void {
 		$hash = name_id_hash( 'opaque-shared', self::EMAIL_FORMAT );
 		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ) );
 
-		release_lost_claim( 5, $hash );
+		release_lost_claim( 5, $hash, '', CLAIMED );
 
 		$this->assertSame( 4, $this->claim_owner( $hash ), 'a release for account 5 cannot free the claim account 4 holds' );
 	}

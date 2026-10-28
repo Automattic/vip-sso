@@ -92,6 +92,7 @@ use const WPVIP\SSO\Security\NAME_ID_CERT_META_KEY;
 use const WPVIP\SSO\Security\NAME_ID_IDP_META_KEY;
 use const WPVIP\SSO\Security\NAME_ID_KEY_PREFIX;
 use const WPVIP\SSO\Security\NAME_ID_META_KEY;
+use const WPVIP\SSO\Store\ALREADY_OWNED;
 use const WPVIP\SSO\Store\CLAIMED;
 use const WPVIP\SSO\Store\DUPLICATE;
 use const WPVIP\SSO\Store\UNAVAILABLE;
@@ -1100,7 +1101,8 @@ function binding_held_by_other( $user_id, $hash, $idp = '' ) {
  * equal to $hash means this call won. Two rows from a simultaneous insert
  * return false and the caller refuses (fail closed); the caller clears the
  * account on two rows, see enforce_binding(). A write that fails after it
- * took the claim gives the claim back unless the account holds the hash.
+ * inserted the claim gives that claim back unless the account holds the hash;
+ * a request that only found the claim already its account's gives back nothing.
  *
  * Also writes the logout index row `_vip_saml_nid_<hash>` with the source and
  * the time, the IdP the binding is made under (record_idp(), when $idp is
@@ -1136,11 +1138,11 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 	}
 
 	// The check above and the write below are not atomic. The claim is: one row per NameID, decided by a unique key.
-	$scope  = claim_scope( $idp );
-	$failed = claim_binding( $user_id, $hash, $scope );
+	$scope = claim_scope( $idp );
+	$claim = claim_binding( $user_id, $hash, $scope );
 
-	if ( '' !== $failed ) {
-		last_write_failure( $failed );
+	if ( CLAIMED !== $claim && ALREADY_OWNED !== $claim ) {
+		last_write_failure( $claim );
 
 		return false;
 	}
@@ -1148,7 +1150,7 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 	$written = store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, name_id_key( $scope, $hash ) );
 
 	if ( ! $written ) {
-		release_lost_claim( $user_id, $hash, $scope );
+		release_lost_claim( $user_id, $hash, $scope, $claim );
 	}
 
 	return $written;
@@ -1245,7 +1247,9 @@ function claim_scope( $idp ) {
 /**
  * Take the claim on a NameID for an account: the atomic part of binding it.
  *
- * - Claimed, or already this account's: go on.
+ * - Claimed (this request inserted the row), or already this account's (it
+ *   did not): go on. The caller needs the difference, because only a request
+ *   that inserted a claim may give it back (release_lost_claim()).
  * - Held by another account: refuse (`duplicate`), unless the claim is a
  *   leftover (stale_claim()), which is released and taken once more.
  * - The store cannot decide (table missing, query failed, an unexpected
@@ -1255,13 +1259,13 @@ function claim_scope( $idp ) {
  * @param int    $user_id Account.
  * @param string $hash    name_id_hash() of the NameID and Format.
  * @param string $scope   claim_scope().
- * @return string '' when the claim is held; `duplicate` or `store_unavailable` when not.
+ * @return string CLAIMED or ALREADY_OWNED when the claim is held; `duplicate` or `store_unavailable` when not.
  */
 function claim_binding( $user_id, $hash, $scope ) {
 	$result = claim_name_id( $scope, $hash, $user_id );
 
-	if ( CLAIMED === $result ) {
-		return '';
+	if ( CLAIMED === $result || ALREADY_OWNED === $result ) {
+		return $result;
 	}
 
 	if ( DUPLICATE !== $result ) {
@@ -1277,7 +1281,7 @@ function claim_binding( $user_id, $hash, $scope ) {
 	$owner_id = (int) $owner['user_id'];
 
 	if ( $owner_id === (int) $user_id ) {
-		return '';
+		return ALREADY_OWNED;
 	}
 
 	$before = time() - NAME_ID_CLAIM_GRACE;
@@ -1292,8 +1296,8 @@ function claim_binding( $user_id, $hash, $scope ) {
 
 	$again = claim_name_id( $scope, $hash, $user_id );
 
-	if ( CLAIMED === $again ) {
-		return '';
+	if ( CLAIMED === $again || ALREADY_OWNED === $again ) {
+		return $again;
 	}
 
 	return UNAVAILABLE === $again ? 'store_unavailable' : 'duplicate';
@@ -1319,31 +1323,54 @@ function stale_claim( $owner_id, $hash ) {
 }
 
 /**
- * After a write that took a claim and did not bind: give back that claim, and
- * only that one, unless the account now holds the NameID (a write that failed
- * on a later row still binds the hash, and the binding keeps its claim).
+ * After a write that did not bind: give back the claim this request inserted,
+ * and only that one.
  *
- * The release is exact: the key this request took (scope and hash), bound to
- * the account that took it. It never reads the account's other bindings and
- * never releases account-wide. A concurrent first sign-in by the same account
- * with another NameID may have won and not written its binding rows (or its
- * IdP) where this request can see them yet; deriving a key to keep from those
- * rows deleted the winner's claim (verify V1-03, red team F-03).
+ * Two conditions, both required. The request inserted the row ($claim is
+ * CLAIMED): a request that found the row already its account's (ALREADY_OWNED)
+ * took nothing, and the row backs another request's binding. And the account
+ * does not hold the hash, read fresh: the user meta cache was primed before a
+ * concurrent request of the same account may have written, and the unique add
+ * that just failed means some binding row exists. Any doubt keeps the claim; a
+ * claim kept for a hash the account does not hold is repaired by
+ * stale_claim() after NAME_ID_CLAIM_GRACE, while a claim released under a
+ * binding lets another account take the NameID (verify V1-03, V2-01).
  *
  * @param int    $user_id Account.
  * @param string $hash    The NameID hash the failed write claimed.
  * @param string $scope   claim_scope() the claim was taken under.
+ * @param string $claim   What claim_binding() returned for this request. Anything but CLAIMED releases nothing.
  */
-function release_lost_claim( $user_id, $hash, $scope = '' ) {
-	$user_id = (int) $user_id;
-	$rows    = binding_rows( $user_id );
-
-	if ( 1 === count( $rows ) && $hash === $rows[0] ) {
+function release_lost_claim( $user_id, $hash, $scope = '', $claim = '' ) {
+	if ( CLAIMED !== $claim ) {
 		return;
 	}
 
-	// A cutoff in the future: the row this request just took is "older" than it, and no other row is touched.
-	release_stale_name_id( (string) $scope, (string) $hash, $user_id, time() + 1 );
+	$user_id = (int) $user_id;
+
+	wp_cache_delete( $user_id, 'user_meta' );
+
+	if ( in_array( (string) $hash, binding_rows( $user_id ), true ) ) {
+		return;
+	}
+
+	release_exact_claim( $user_id, (string) $hash, (string) $scope );
+}
+
+/**
+ * Delete one claim row: this account's claim on this hash under this scope,
+ * and no other row. The one way this file gives a claim back, apart from the
+ * account being deleted (release_user()) and the stale repair
+ * (claim_binding()).
+ *
+ * @param int    $user_id Account that must hold the row.
+ * @param string $hash    The NameID hash.
+ * @param string $scope   claim_scope() the claim was taken under.
+ * @return bool Whether that row was deleted.
+ */
+function release_exact_claim( $user_id, $hash, $scope ) {
+	// A cutoff in the future: the row is "older" than it, and no other row is touched.
+	return release_stale_name_id( $scope, $hash, (int) $user_id, time() + 1 );
 }
 
 /**
@@ -1367,17 +1394,21 @@ function release_deleted_user_claims( $user_id ) {
 /**
  * Delete binding rows, the logout index row of each, the recorded IdP and certificate fingerprint.
  *
- * Also releases the account's NameID claims (the claim table is what makes a
- * binding atomic, so an unbound NameID must be free to claim), except
- * $keep_claim: a replace passes the claim the new binding was written under.
- * Run after the meta rows are gone, so a claim that outlives a failed
- * release only refuses until claim_binding() repairs it.
+ * Also releases the claim behind each row it removes, and no other: one exact
+ * key per hash, under the scope of the IdP recorded with the binding, except
+ * $keep_claim. It never releases account-wide, because a concurrent sign-in
+ * of the same account may hold a claim whose row is not written yet or not
+ * visible here (verify V2-01). A claim left behind (a row this request could
+ * not see, an unrecorded IdP) only refuses until claim_binding() repairs it.
+ * Run after the meta rows are gone.
  *
  * @param int      $user_id    Account.
  * @param string[] $rows       Hashes read from the binding rows.
- * @param string   $keep_claim Claim key to leave in place; '' keeps none.
+ * @param string   $keep_claim Claim key to leave in place; '' keeps none. A replace passes the claim the new binding was written under.
  */
 function remove_binding_rows( $user_id, array $rows, $keep_claim = '' ) {
+	$scope = claim_scope( bound_idp( (int) $user_id ) );
+
 	foreach ( $rows as $row ) {
 		delete_user_meta( (int) $user_id, NAME_ID_KEY_PREFIX . $row );
 	}
@@ -1386,7 +1417,13 @@ function remove_binding_rows( $user_id, array $rows, $keep_claim = '' ) {
 	delete_user_meta( (int) $user_id, NAME_ID_IDP_META_KEY );
 	delete_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY );
 
-	release_user( (int) $user_id, (string) $keep_claim );
+	foreach ( array_unique( $rows ) as $row ) {
+		if ( '' !== (string) $keep_claim && name_id_key( $scope, $row ) === (string) $keep_claim ) {
+			continue;
+		}
+
+		release_exact_claim( (int) $user_id, $row, $scope );
+	}
 }
 
 /**

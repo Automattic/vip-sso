@@ -586,8 +586,14 @@ function vip_sso_test_meta_race( $key ) {
 }
 
 if ( ! function_exists( 'wp_cache_delete' ) ) {
-	// No object cache in the shim: user meta reads already see the latest write.
+	// No object cache in the shim: user meta reads already see the latest write, unless a test froze a request's
+	// view with $GLOBALS['__wp_meta_snapshot'][ $user_id ] (a meta cache primed before another request wrote).
+	// Deleting the user's 'user_meta' cache drops that view, as core's does.
 	function wp_cache_delete( $key, $group = '' ) {
+		if ( 'user_meta' === $group ) {
+			unset( $GLOBALS['__wp_meta_snapshot'][ $key ] );
+		}
+
 		return true;
 	}
 }
@@ -631,8 +637,8 @@ if ( ! function_exists( 'wp_cache_get' ) ) {
  * under a marker key, so a test that resets $GLOBALS['__wp_user_meta']
  * resets them too.
  */
-function vip_sso_test_meta_values( $user_id, $key ) {
-	$meta = $GLOBALS['__wp_user_meta'][ $user_id ] ?? [];
+function vip_sso_test_meta_values( $user_id, $key, $frozen = false ) {
+	$meta = ( $frozen && isset( $GLOBALS['__wp_meta_snapshot'][ $user_id ] ) ) ? $GLOBALS['__wp_meta_snapshot'][ $user_id ] : ( $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
 
 	if ( ! array_key_exists( $key, $meta ) ) {
 		return [];
@@ -656,7 +662,7 @@ if ( ! function_exists( 'get_user_meta' ) ) {
 			return $all;
 		}
 
-		$values = vip_sso_test_meta_values( $user_id, $key );
+		$values = vip_sso_test_meta_values( $user_id, $key, true );
 		vip_sso_test_meta_race( $key ); // after the read: what the caller saw is now stale
 
 		return $single ? ( $values[0] ?? '' ) : $values;
@@ -710,6 +716,13 @@ if ( ! function_exists( 'maybe_serialize' ) ) {
 if ( ! function_exists( 'add_user_meta' ) ) {
 	function add_user_meta( $user_id, $key, $value, $unique = false ) {
 		vip_sso_test_record_write( 'add_user_meta' );
+		// A test lands another request's whole write just before this insert:
+		// $GLOBALS['__before_add_user_meta'] = [ key, callable ], one shot.
+		if ( isset( $GLOBALS['__before_add_user_meta'] ) && $GLOBALS['__before_add_user_meta'][0] === $key ) {
+			$fire = $GLOBALS['__before_add_user_meta'][1];
+			unset( $GLOBALS['__before_add_user_meta'] );
+			$fire();
+		}
 		$exists = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
 		if ( $unique && $exists ) {
 			return false;
