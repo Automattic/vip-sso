@@ -89,8 +89,9 @@ class PA007SignInStatusTest extends TestCase {
 		$callbacks = [];
 		$per_hook  = array_fill_keys( self::DIE_FILTERS, 0 );
 
-		// Loop form: foreach ( [ 'wp_die_handler', ... ] as $var ) { add_filter( $var, __NAMESPACE__ . '\\Security\\name', 1000 ); }
-		if ( preg_match_all( '/foreach\s*\(\s*\[([^\]]*)\]\s*as\s*(\$\w+)\s*\)\s*\{(.*?)\}/s', $code, $loops, PREG_SET_ORDER ) ) {
+		// Loop form: foreach ( array( 'wp_die_handler', ... ) as $var ) { add_filter( $var, __NAMESPACE__ . '\\Security\\name', 1000 ); }
+		// (the list is written array( ... ) in the source, PHPCS's WordPress style, or [ ... ]).
+		if ( preg_match_all( '/foreach\s*\(\s*(?:\[|array\()([^\])]*)(?:\]|\))\s*as\s*(\$\w+)\s*\)\s*\{(.*?)\}/s', $code, $loops, PREG_SET_ORDER ) ) {
 			foreach ( $loops as $loop ) {
 				preg_match_all( "/'(wp_die_\w*handler)'/", $loop[1], $hooks );
 				if ( ! $hooks[1] ) {

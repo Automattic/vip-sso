@@ -187,8 +187,10 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 	public function test_ac1_other_settings_still_take_a_sourced_false_value(): void {
 		add_filter( 'vip_simple_saml_config_source', fn( $sourced, $name ) => 'false', 10, 2 );
 
-		$this->assertSame( 'false', env( 'VIP_SAML_WANT_MESSAGES_SIGNED' ) );
-		$this->assertFalse( source_refused( 'VIP_SAML_WANT_MESSAGES_SIGNED' ) );
+		// VIP_SAML_WANT_MESSAGES_SIGNED was the example here until PA-vip-sso-104
+		// made it one-way; this setting is still not on ONE_WAY_SOURCE_SETTINGS.
+		$this->assertSame( 'false', env( 'VIP_SAML_HIDE_LOGIN_LINK' ) );
+		$this->assertFalse( source_refused( 'VIP_SAML_HIDE_LOGIN_LINK' ) );
 	}
 
 	// --- EO2 / AC1: a sourced truthy value still applies --------------------

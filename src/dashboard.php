@@ -78,13 +78,13 @@ const SNAPSHOT_SOURCE = 'VIP Dashboard snapshot';
  * @return array Constant name => snapshot key.
  */
 function sourced_keys() {
-	return [
+	return array(
 		'VIP_SAML_IDP_ENTITY_ID' => 'idp_entity_id',
 		'VIP_SAML_IDP_SSO_URL'   => 'idp_sso_url',
 		'VIP_SAML_IDP_CERT'      => 'idp_cert',
 		'VIP_SAML_IDP_CERT_NEW'  => 'idp_cert_new',
 		'VIP_SAML_FORCE'         => 'force',
-	];
+	);
 }
 
 /**
@@ -98,7 +98,7 @@ function sourced_keys() {
  * @return string[]
  */
 function own_keys() {
-	return [
+	return array(
 		'VIP_SAML_DASHBOARD_SYNC',
 		'VIP_SAML_DASHBOARD_API_URL',
 		'VIP_SAML_DASHBOARD_TOKEN',
@@ -107,7 +107,7 @@ function own_keys() {
 		'VIP_SAML_DASHBOARD_IDP_ID',
 		'VIP_SAML_DASHBOARD_ROLE_MAP',
 		'VIP_SAML_DASHBOARD_ROLE_SOURCE',
-	];
+	);
 }
 
 /**
@@ -253,7 +253,7 @@ function supplies( $name ) {
 function supplies_idp() {
 	$from_snapshot = false;
 
-	foreach ( [ 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT' ] as $name ) {
+	foreach ( array( 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT' ) as $name ) {
 		$value = env( $name );
 
 		if ( null === $value || '' === $value ) {
@@ -338,10 +338,13 @@ function mapped_roles( $roles, array $attributes, $user_id = 0, $user = null ) {
 	}
 
 	if ( ! is_enabled() ) {
-		\WPVIP\SSO\Security\log_event( 'dashboard_roles_ignored', [
-			'reason'  => 'sync_off',
-			'user_id' => (int) ( $user_id ?: ( $user instanceof \WP_User ? $user->ID : 0 ) ),
-		] );
+		\WPVIP\SSO\Security\log_event(
+			'dashboard_roles_ignored',
+			array(
+				'reason'  => 'sync_off',
+				'user_id' => (int) ( $user_id ? $user_id : ( $user instanceof \WP_User ? $user->ID : 0 ) ),
+			)
+		);
 
 		return $roles;
 	}
@@ -360,17 +363,17 @@ function wp_roles_for_email( $email ) {
 	$email = strtolower( trim( (string) $email ) );
 
 	if ( '' === $email ) {
-		return [];
+		return array();
 	}
 
-	$assigned = roles_index()[ $email ] ?? [];
+	$assigned = roles_index()[ $email ] ?? array();
 
 	if ( empty( $assigned ) || ! is_array( $assigned ) ) {
-		return [];
+		return array();
 	}
 
 	$map   = role_map();
-	$roles = [];
+	$roles = array();
 
 	foreach ( $assigned as $vip_role ) {
 		if ( isset( $map[ $vip_role ] ) && is_string( $map[ $vip_role ] ) && '' !== $map[ $vip_role ] ) {
@@ -402,14 +405,14 @@ function role_map() {
  * @return array
  */
 function default_role_map() {
-	return [
+	return array(
 		'org:admin'  => 'administrator',
 		'org:member' => 'editor',
 		'org:viewer' => 'subscriber',
 		'app:admin'  => 'administrator',
 		'app:write'  => 'editor',
 		'app:read'   => 'subscriber',
-	];
+	);
 }
 
 /**
@@ -420,7 +423,7 @@ function default_role_map() {
 function snapshot() {
 	$raw = read_option( SNAPSHOT_OPTION );
 
-	return is_array( $raw ) ? $raw : [];
+	return is_array( $raw ) ? $raw : array();
 }
 
 /**
@@ -437,9 +440,9 @@ function roles_index() {
 		return $index;
 	}
 
-	$legacy = snapshot()['roles'] ?? [];
+	$legacy = snapshot()['roles'] ?? array();
 
-	return is_array( $legacy ) ? $legacy : [];
+	return is_array( $legacy ) ? $legacy : array();
 }
 
 /**
@@ -461,7 +464,7 @@ function stale_roles_count() {
  */
 function store_snapshot( array $snapshot ) {
 	if ( array_key_exists( 'roles', $snapshot ) ) {
-		$roles                   = is_array( $snapshot['roles'] ) ? $snapshot['roles'] : [];
+		$roles                   = is_array( $snapshot['roles'] ) ? $snapshot['roles'] : array();
 		$snapshot['roles_count'] = count( $roles );
 		unset( $snapshot['roles'] );
 		write_option( ROLES_OPTION, $roles );
@@ -523,10 +526,7 @@ function cron_refresh() {
 	$result = refresh();
 
 	if ( is_wp_error( $result ) ) {
-		error_log( sprintf(
-			'vip-sso audit {"event":"dashboard_sync_failed","code":"%s"}',
-			$result->get_error_code()
-		) );
+		\WPVIP\SSO\Security\log_event( 'dashboard_sync_failed', array( 'code' => $result->get_error_code() ) );
 	}
 }
 
@@ -559,24 +559,26 @@ function refresh() {
 		return $roles;
 	}
 
-	$snapshot = [
+	$snapshot = array(
 		'idp'             => $idp,
 		'roles'           => $roles['index'],
 		'roles_truncated' => $roles['truncated'],
 		'organization_id' => organization_id(),
 		'application_id'  => application_id(),
 		'fetched_at'      => time(),
-	];
+	);
 
 	store_snapshot( $snapshot );
 
-	error_log( sprintf(
-		'vip-sso audit {"event":"dashboard_sync","org_id":%d,"idp":%s,"users":%d,"truncated":%s}',
-		organization_id(),
-		wp_json_encode( $idp['idp_name'] ?? '' ),
-		count( $roles['index'] ),
-		$roles['truncated'] ? 'true' : 'false'
-	) );
+	\WPVIP\SSO\Security\log_event(
+		'dashboard_sync',
+		array(
+			'org_id'    => (int) organization_id(),
+			'idp'       => $idp['idp_name'] ?? '',
+			'users'     => count( $roles['index'] ),
+			'truncated' => (bool) $roles['truncated'],
+		)
+	);
 
 	return $snapshot;
 }
@@ -613,7 +615,7 @@ function fetch_identity_provider() {
 		}
 	}';
 
-	$data = graphql( $query, [ 'orgId' => organization_id() ] );
+	$data = graphql( $query, array( 'orgId' => organization_id() ) );
 
 	if ( is_wp_error( $data ) ) {
 		return $data;
@@ -626,7 +628,7 @@ function fetch_identity_provider() {
 	}
 
 	$providers = array_filter(
-		(array) ( $org['identityProviders']['nodes'] ?? [] ),
+		(array) ( $org['identityProviders']['nodes'] ?? array() ),
 		function ( $node ) {
 			return is_array( $node ) && ! empty( $node['active'] );
 		}
@@ -635,10 +637,13 @@ function fetch_identity_provider() {
 	$wanted = env( 'VIP_SAML_DASHBOARD_IDP_ID' );
 
 	if ( $wanted ) {
-		$providers = array_filter( $providers, function ( $node ) use ( $wanted ) {
-			return (string) ( $node['id'] ?? '' ) === (string) $wanted
+		$providers = array_filter(
+			$providers,
+			function ( $node ) use ( $wanted ) {
+				return (string) ( $node['id'] ?? '' ) === (string) $wanted
 				|| ( $node['slug'] ?? null ) === $wanted;
-		} );
+			}
+		);
 	}
 
 	$providers = array_values( $providers );
@@ -659,7 +664,7 @@ function fetch_identity_provider() {
 	// The Dashboard stores bare base64 certificate bodies as often as PEM
 	// blocks; php-saml accepts either, but normalize_pem() undoes the escaped
 	// newlines an env-delivered value would carry, and costs nothing here.
-	return [
+	return array(
 		'idp_id'        => $idp['id'] ?? null,
 		'idp_name'      => $idp['displayName'] ?? ( $idp['slug'] ?? '' ),
 		'provider'      => $idp['provider'] ?? '',
@@ -673,7 +678,7 @@ function fetch_identity_provider() {
 		// overrides, since env sits above this source.
 		'force'         => ! empty( $org['enforceSSOAccess'] ),
 		'org_name'      => (string) ( $org['name'] ?? '' ),
-	];
+	);
 }
 
 /**
@@ -708,17 +713,17 @@ function fetch_roles() {
 	}';
 
 	$app_id    = application_id();
-	$index     = [];
+	$index     = array();
 	$cursor    = null;
 	$pages     = 0;
 	$truncated = false;
 
 	do {
-		$variables = [
+		$variables = array(
 			'orgId' => organization_id(),
 			'first' => USER_PAGE_SIZE,
 			'after' => $cursor,
-		];
+		);
 
 		// Omitted rather than sent as 0: appId: 0 would filter to an app that
 		// does not exist and quietly return no application roles at all.
@@ -738,22 +743,22 @@ function fetch_roles() {
 			return new \WP_Error( 'users_unreadable', 'Organization membership could not be read with this token.' );
 		}
 
-		foreach ( (array) ( $users['nodes'] ?? [] ) as $user ) {
+		foreach ( (array) ( $users['nodes'] ?? array() ) as $user ) {
 			$email = strtolower( trim( (string) ( $user['emailAddress'] ?? '' ) ) );
 
 			if ( '' === $email ) {
 				continue;
 			}
 
-			$assigned = [];
+			$assigned = array();
 
-			foreach ( (array) ( $user['organizationRoles']['nodes'] ?? [] ) as $role ) {
+			foreach ( (array) ( $user['organizationRoles']['nodes'] ?? array() ) as $role ) {
 				if ( ! empty( $role['roleId'] ) ) {
 					$assigned[] = 'org:' . $role['roleId'];
 				}
 			}
 
-			foreach ( (array) ( $user['applicationRoles']['nodes'] ?? [] ) as $role ) {
+			foreach ( (array) ( $user['applicationRoles']['nodes'] ?? array() ) as $role ) {
 				// The query only scopes by appId when one is configured; with
 				// no VIP_SAML_DASHBOARD_APP_ID set, the API returns every app
 				// the user can reach in the org, and those roles say nothing
@@ -779,7 +784,7 @@ function fetch_roles() {
 		}
 
 		$cursor = $users['nextCursor'] ?? null;
-		$pages++;
+		++$pages;
 
 		if ( $cursor && $pages >= USER_PAGE_LIMIT ) {
 			$truncated = true;
@@ -787,10 +792,10 @@ function fetch_roles() {
 		}
 	} while ( $cursor );
 
-	return [
+	return array(
 		'index'     => $index,
 		'truncated' => $truncated,
-	];
+	);
 }
 
 /**
@@ -804,7 +809,7 @@ function fetch_roles() {
  * @param array  $variables Operation variables.
  * @return array|\WP_Error Decoded `data` on success.
  */
-function graphql( $query, array $variables = [] ) {
+function graphql( $query, array $variables = array() ) {
 	// Rule 2, enforced at the only place a request can be made. An allow-list
 	// (must begin with `query`), not a search for the word "mutation": a
 	// blocklist passes anything it did not think of, and this is the one
@@ -819,27 +824,32 @@ function graphql( $query, array $variables = [] ) {
 		return new \WP_Error( 'no_token', 'No VIP Dashboard API token is configured.' );
 	}
 
-	$response = wp_safe_remote_post( (string) env( 'VIP_SAML_DASHBOARD_API_URL', DEFAULT_API_URL ), [
-		'timeout'     => REQUEST_TIMEOUT,
-		// Zero, not WordPress's default of five. This request carries the
-		// organization's VIP Public API token as a bearer credential, and
-		// WordPress re-sends request headers to a redirect target even when it
-		// is a different origin. The API URL is one fixed endpoint, so a
-		// redirect is a misconfiguration or an interception, never something
-		// to follow with a token attached. A leaked token is not bound by the
-		// query-only allow-list above; that constrains what this plugin sends,
-		// not what the token can do.
-		'redirection' => 0,
-		'headers'     => [
-			'Authorization' => 'Bearer ' . $token,
-			'Content-Type'  => 'application/json',
-			'User-Agent'    => 'vip-sso/' . \WPVIP\SSO\VERSION,
-		],
-		'body'    => wp_json_encode( [
-			'query'     => $query,
-			'variables' => (object) $variables,
-		] ),
-	] );
+	$response = wp_safe_remote_post(
+		(string) env( 'VIP_SAML_DASHBOARD_API_URL', DEFAULT_API_URL ),
+		array(
+			'timeout'     => REQUEST_TIMEOUT,
+			// Zero, not WordPress's default of five. This request carries the
+			// organization's VIP Public API token as a bearer credential, and
+			// WordPress re-sends request headers to a redirect target even when it
+			// is a different origin. The API URL is one fixed endpoint, so a
+			// redirect is a misconfiguration or an interception, never something
+			// to follow with a token attached. A leaked token is not bound by the
+			// query-only allow-list above; that constrains what this plugin sends,
+			// not what the token can do.
+			'redirection' => 0,
+			'headers'     => array(
+				'Authorization' => 'Bearer ' . $token,
+				'Content-Type'  => 'application/json',
+				'User-Agent'    => 'vip-sso/' . \WPVIP\SSO\VERSION,
+			),
+			'body'        => wp_json_encode(
+				array(
+					'query'     => $query,
+					'variables' => (object) $variables,
+				)
+			),
+		)
+	);
 
 	if ( is_wp_error( $response ) ) {
 		return new \WP_Error( 'request_failed', 'VIP Public API request failed.' );
@@ -889,17 +899,17 @@ function status() {
 	$snapshot = snapshot();
 	$fetched  = (int) ( $snapshot['fetched_at'] ?? 0 );
 
-	return [
+	return array(
 		'enabled'         => is_enabled(),
 		'organization_id' => (int) ( $snapshot['organization_id'] ?? organization_id() ),
 		'application_id'  => (int) ( $snapshot['application_id'] ?? application_id() ),
 		'idp_name'        => (string) ( $snapshot['idp']['idp_name'] ?? '' ),
 		'idp_entity_id'   => (string) ( $snapshot['idp']['idp_entity_id'] ?? '' ),
 		'enforce_sso'     => ! empty( $snapshot['idp']['force'] ),
-		'users_indexed'   => (int) ( $snapshot['roles_count'] ?? count( (array) ( $snapshot['roles'] ?? [] ) ) ),
+		'users_indexed'   => (int) ( $snapshot['roles_count'] ?? count( (array) ( $snapshot['roles'] ?? array() ) ) ),
 		'roles_truncated' => ! empty( $snapshot['roles_truncated'] ),
 		'last_sync'       => $fetched ? gmdate( 'c', $fetched ) : '',
 		'age_seconds'     => $fetched ? time() - $fetched : null,
 		'next_sync'       => wp_next_scheduled( CRON_HOOK ) ? gmdate( 'c', wp_next_scheduled( CRON_HOOK ) ) : '',
-	];
+	);
 }

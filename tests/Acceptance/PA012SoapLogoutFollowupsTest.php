@@ -381,8 +381,15 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 		// Re-pinned on purpose by PA-vip-sso-040 (0.8.0), which changed both:
 		// a per-claim value and the INSERT's affected-row count decide a claim.
 		// 7e05ba2: is_replayed_assertion f6723a12..., add_replay_row 33c2c4a0...
-		$this->assertSame( 'bca919cd89540be82710fbe8ebbefa97ba06435bd7d72863330b13cc139bb308', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() unchanged since PA-vip-sso-040' );
-		$this->assertSame( 'b6abb89256659dd5afeac579436a87beac6473414391910e29cddc59b027303e', self::fingerprint( 'add_replay_row' ), 'add_replay_row() unchanged since PA-vip-sso-040' );
+		// PA-vip-sso-108 re-pinned is_replayed_assertion (bca919cd...) only for
+		// PHPCS's array() syntax in place of [ ]; the parsed function is identical.
+		// PA-vip-sso-119 (aeeab4c) re-pinned add_replay_row() (1c90a7e6...): its only
+		// change is the block that books the purge and the NameID index after a
+		// fresh insert (`if ( $added ) { schedule_replay_purge(); schedule_name_id_index(); }`).
+		// The INSERT (add_option), the rows_affected === 1 decision and the degraded
+		// fallback are byte-identical to PA-vip-sso-040 (diff: one hunk, additions only).
+		$this->assertSame( '6d6e1c262092e5930e3475e364e264219da80dde49d68e1716de8e49031a3e48', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() unchanged since PA-vip-sso-040' );
+		$this->assertSame( '1c90a7e62490050a69f4cbe3fd0cc203615c76c3882b57dbd3f5173e32f4b1a5', self::fingerprint( 'add_replay_row' ), 'add_replay_row() changed only by the PA-vip-sso-119 scheduling calls' );
 		$this->assertSame( 'd801bdfc47e62ac7670e90bdbd9d8c4f7d4653629cbdb73d867ce84cd0fbe5c6', self::fingerprint( 'purge_expired_replay_records' ), 'purge_expired_replay_records() unchanged from 7e05ba2' );
 	}
 

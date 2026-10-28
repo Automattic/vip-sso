@@ -79,9 +79,9 @@ const BEARER_METHOD = 'urn:oasis:names:tc:SAML:2.0:cm:bearer';
  * @param string              $name_id    Unused.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function require_assertion_binding( $user, $email = '', $attributes = [], $name_id = '' ) {
+function require_assertion_binding( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	$auth    = saml_auth();
-	$sp_data = $auth ? (array) $auth->getSettings()->getSPData() : [];
+	$sp_data = $auth ? (array) $auth->getSettings()->getSPData() : array();
 	$xml     = $auth ? (string) $auth->getLastResponseXML() : '';
 	$missing = assertion_binding_findings(
 		$xml,
@@ -89,7 +89,7 @@ function require_assertion_binding( $user, $email = '', $attributes = [], $name_
 		(string) ( $sp_data['assertionConsumerService']['url'] ?? '' )
 	);
 
-	foreach ( [ 'assertion_unreadable', 'wrong_audience', 'recipient_mismatch' ] as $always ) {
+	foreach ( array( 'assertion_unreadable', 'wrong_audience', 'recipient_mismatch' ) as $always ) {
 		if ( in_array( $always, $missing, true ) ) {
 			refuse_sign_in( $always );
 		}
@@ -100,7 +100,7 @@ function require_assertion_binding( $user, $email = '', $attributes = [], $name_
 			refuse_sign_in( $reason );
 		}
 
-		log_event( 'sign_in_response_warning', [ 'reason' => $reason . '_allowed' ] );
+		log_event( 'sign_in_response_warning', array( 'reason' => $reason . '_allowed' ) );
 	}
 
 	// With VIP_SAML_REJECT_UNSOLICITED on, the signed assertion itself must
@@ -129,7 +129,7 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 	$dom = new \DOMDocument();
 
 	if ( '' === $xml || ! @$dom->loadXML( $xml, LIBXML_NONET ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- unreadable input is refused below.
-		return [ 'assertion_unreadable' ];
+		return array( 'assertion_unreadable' );
 	}
 
 	$xpath = new \DOMXPath( $dom );
@@ -141,19 +141,19 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 	$assertions = $xpath->query( '/samlp:Response/saml:Assertion' );
 
 	if ( ! $assertions || 0 === $assertions->length ) {
-		return [ 'assertion_unreadable' ];
+		return array( 'assertion_unreadable' );
 	}
 
-	$findings = [];
+	$findings = array();
 
 	foreach ( $assertions as $assertion ) {
 		$audiences    = 0;
 		$restrictions = $xpath->query( 'saml:Conditions/saml:AudienceRestriction', $assertion );
 
-		foreach ( $restrictions ?: [] as $restriction ) {
-			$names = [];
+		foreach ( false === $restrictions ? array() : $restrictions as $restriction ) {
+			$names = array();
 
-			foreach ( $xpath->query( 'saml:Audience', $restriction ) ?: [] as $audience ) {
+			foreach ( xpath_nodes( $xpath, 'saml:Audience', $restriction ) as $audience ) {
 				$value = trim( $audience->textContent );
 
 				if ( ! empty( $value ) ) {
@@ -173,7 +173,7 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 			$findings[] = 'missing_audience';
 		}
 
-		foreach ( $xpath->query( 'saml:Subject/saml:SubjectConfirmation', $assertion ) ?: [] as $confirmation ) {
+		foreach ( xpath_nodes( $xpath, 'saml:Subject/saml:SubjectConfirmation', $assertion ) as $confirmation ) {
 			if ( $confirmation->hasAttribute( 'Method' ) && BEARER_METHOD !== $confirmation->getAttribute( 'Method' ) ) {
 				continue;
 			}
@@ -198,7 +198,7 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 		}
 	}
 
-	$order = [ 'assertion_unreadable', 'wrong_audience', 'missing_audience', 'missing_recipient', 'recipient_mismatch' ];
+	$order = array( 'assertion_unreadable', 'wrong_audience', 'missing_audience', 'missing_recipient', 'recipient_mismatch' );
 
 	return array_values( array_intersect( $order, $findings ) );
 }
@@ -223,5 +223,5 @@ function allows_missing_audience() {
 		return $value;
 	}
 
-	return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), [ 'true', '1' ], true );
+	return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), array( 'true', '1' ), true );
 }

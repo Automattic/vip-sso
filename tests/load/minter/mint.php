@@ -26,6 +26,13 @@
  * minter can never disagree with what the SP validates against.
  */
 
+// Test fixture only - never deployed. A CLI script for the load stack: it does
+// nothing under a web server, or without VIP_SSO_LOAD=1 in its environment
+// (the stack's php service sets it; PA-vip-sso-109, redteam PR-07).
+if ( 'cli' !== PHP_SAPI || '1' !== getenv( 'VIP_SSO_LOAD' ) ) {
+	exit;
+}
+
 // Paths are the container's; MINT_* env overrides let it run on the host too.
 $vendor = getenv( 'MINT_VENDOR' ) ?: '/var/www/html/wp-content/plugins/vip-sso/vendor';
 $keys   = getenv( 'MINT_KEYS' ) ?: '/keys';

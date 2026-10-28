@@ -68,7 +68,7 @@ Network sites on different domains with their own cookie domains do not share a 
 
 ### Requests that resolve the user early
 
-The rule judges a session when WordPress works out who the current user is, and again on every WP Admin page. If code that runs before VIP SSO loads, such as another mu-plugin, already looked up the current user, the rule does not judge that request. On a forced site that request accepts a password session from a sibling site. This can affect REST API, `admin-ajax.php`, `admin-post.php`, and front end requests. WP Admin pages stay protected, because each one is judged again when WordPress checks the sign-in cookie for the page. No current install path is known to look up the user this early, so this is a limit found by reading the code, not one seen in use. Keep code that looks up the current user out of mu-plugins that load before VIP SSO.
+The rule judges a session when WordPress works out who the current user is, whenever the current user is set again, and on every WP Admin page. Since 0.10.0, if code that runs before VIP SSO hooks in, such as another mu-plugin, already looked up the current user, the rule judges that request once at the start of `init`, so a password session from a sibling site is refused on the forced site for the REST API, `admin-ajax.php`, `admin-post.php`, and front end requests too. Until `init`, code that runs earlier acts as that user. In 0.9.5 and earlier that request was not judged. The rule judges the cookie WordPress accepted for that request: the authentication cookie first, which WordPress accepts on any request, then the logged-in cookie, so a request that sends only the authentication cookie is refused too. Only sessions that a sign-in cookie started are judged; a user authenticated by a token (an application password or a Jetpack token) has no cookie session, so the rule does not judge it. Network mode, single sites, and sites that do not force SSO are unchanged. The check reads data WordPress has already loaded and adds no database query.
 
 ## VIP Support access
 
@@ -78,7 +78,7 @@ WordPress VIP Support engineers sign in to a site with temporary VIP Support acc
 - The account is an active VIP Support account with a verified Automattic email address. Any other account is refused, and the error `This site requires single sign-on. Password sign-in is only available to VIP Support.` is shown. The error is the same whether the password is right or wrong and whether or not the account exists, so it does not show which passwords are valid. A VIP Support account with a wrong password gets WordPress's own incorrect password error.
 - Application passwords and XML-RPC stay closed for VIP Support accounts too.
 
-Every VIP Support sign-in is recorded in the [audit log](audit-log.md) as `vip_support_login`, and every password sign-in refused on that path (a request through the Automattic network) as `vip_support_login_refused`. A password sign-in refused anywhere else is `password_auth_refused`. The refused line names the account when one matched, and carries `user_id` `0` and an empty `user_login` when none did. What was typed is never logged.
+Every VIP Support sign-in is recorded in the [audit log](audit-log.md) as `vip_support_login`, and every password sign-in refused on that path (a request through the Automattic network) as `vip_support_login_refused`. A password sign-in refused anywhere else is `password_auth_refused`. The refused line names the account when one matched, and carries `user_id` `0` when none did. It never carries a login. What was typed is never logged.
 
 To require the identity provider for every sign-in, including VIP Support:
 
@@ -128,6 +128,8 @@ While SSO is forced, VIP SSO refuses every request signed with a user's token, e
 Requests signed with the site's own token or with the connection owner's token are part of the VIP platform and are not refused. They include WordPress.com's ability to link a user on the site to a WordPress.com account. To remove a user's link, run `wp jetpack disconnect user <ID>`.
 
 The `jetpack_connection` check of [`wp vip-sso preflight`](wp-cli.md#wp-vip-sso-preflight) lists, by user ID, the users whose linked WordPress.com account is not refused, and warns when the connection is not owned by the VIP connection owner account. Run it before forcing SSO, and disconnect users who do not need the link.
+
+When an administrator leaves, removing the account from the identity provider does not end an administrator's hold on the Jetpack connection. A site administrator can move the connection to their own linked WordPress.com account, and the owner is not refused. Before removing an administrator, check who owns the Jetpack connection (the `jetpack_connection` check shows `owner_login`) and, if it is that administrator, ask VIP Support to move it to the VIP connection owner. Read more in [Offboard an administrator](roll-out.md#offboard-an-administrator).
 
 The refusal starts when VIP SSO loads, ahead of Jetpack's first signature check in every install mode. It does not cover a Jetpack request on which code that runs before VIP SSO, such as another mu-plugin, already looked up the current user: Jetpack accepts the user's token at that lookup, and the user stays signed in for that request.
 

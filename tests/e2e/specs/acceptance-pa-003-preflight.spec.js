@@ -68,10 +68,21 @@ const check = ( report, id ) => {
  * (usermeta by user_id). Those are the only user-table queries preflight may
  * make, they never touch the site tables, and their number does not grow with
  * the number of users (the multisite scale test below proves it at +500
- * users). BINDING_QUERIES is a ceiling for them, not a measurement: tighten
- * it to the measured count after the first full run.
+ * users).
+ *
+ * PA-vip-sso-114 (followups 39c): the ceilings are the measured counts, not
+ * headroom. verify-0.6.1 V-2 measured them with SAVEQUERIES around
+ * Preflight\run(): 2 on a single site (the capped role query plus one usermeta
+ * chunk) and 3 on the multisite main site (the same plus the Super Admin login
+ * query). verify-0.9.1-r1 F-05 saw the same on multisite: of its 5 binding
+ * queries, the 2 FOUND_ROWS() reads name no table and are not counted here.
+ * A new user-table read in the check fails this spec instead of fitting under
+ * a spare allowance. Verify must run it and report the measured value.
  */
-const BINDING_QUERIES = 4;
+const BINDING_QUERIES = 2;
+const MULTISITE_BINDING_USER_QUERIES = 3;
+// The restated NFR's total (20 plus the check's own allowance of 4) is unchanged by the tightening above.
+const SINGLE_SITE_TOTAL_QUERIES = 20 + 4;
 const BINDING_QUERY = /(capabilities'|\buser_id IN\b)/;
 const otherUserTableQueries = ( m ) => m.user_or_site_table_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) );
 
@@ -225,7 +236,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		const m = metrics( r );
 
 		expect( m.seconds ).toBeLessThan( 2 );
-		expect( m.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES );
+		expect( m.queries ).toBeLessThanOrEqual( SINGLE_SITE_TOTAL_QUERIES );
 		expect( otherUserTableQueries( m ), 'user/usermeta/site table queries other than the identity_binding check' ).toEqual( [] );
 		expect( m.user_or_site_table_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );
 		expect( m.http, 'no IdP metadata fetch, no VIP API call' ).toEqual( [] );
@@ -323,7 +334,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		expect( m.switch ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.switch );
 		expect( m.queries ).toBeLessThanOrEqual( MULTISITE_MAIN_MEASURED.queries + MULTISITE_BINDING_QUERIES );
 		expect( otherUserTableQueries( m ), 'user/usermeta/blogs queries other than the identity_binding check' ).toEqual( [] );
-		expect( m.user_or_site_table_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );
+		expect( m.user_or_site_table_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( MULTISITE_BINDING_USER_QUERIES );
 		expect( m.http ).toEqual( [] );
 		expect( m.seconds ).toBeLessThan( 2 );
 	} );

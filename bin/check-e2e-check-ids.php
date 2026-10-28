@@ -24,7 +24,8 @@ $root = rtrim( $argv[1] ?? dirname( __DIR__ ), '/' );
 $preflight = $root . '/src/preflight.php';
 $source    = is_file( $preflight ) ? (string) file_get_contents( $preflight ) : '';
 
-if ( ! preg_match( '/\bconst\s+CHECK_IDS\s*=\s*\[(.*?)\]\s*;/s', $source, $block ) ) {
+// The list is written array( ... ) in the source (PHPCS's WordPress style); [ ... ] is read too.
+if ( ! preg_match( '/\bconst\s+CHECK_IDS\s*=\s*(?:\[|array\()(.*?)(?:\]|\))\s*;/s', $source, $block ) ) {
 	fwrite( STDERR, "Could not find the CHECK_IDS constant in {$preflight}.\n" );
 	exit( 2 );
 }

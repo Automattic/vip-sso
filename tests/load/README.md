@@ -109,6 +109,15 @@ runs standalone, so `stack/docker-compose.yml` gives its container
 `VIP_SSO_LOAD=1`. A new script added to `seed/` needs the same guard in its
 first 40 lines; `tests/StaticGuardsTest.php` fails by file name if it is missing.
 
+Every other PHP file under `tests/load/` is guarded the same way
+(PA-vip-sso-109): `stack/wp/wp-config.php` and `minter/mint.php` exit unless the
+environment carries `VIP_SSO_LOAD=1` (the `php` service in
+`stack/docker-compose.yml` sets it, so `bin/mint.sh` and `bin/wp` need nothing
+extra; `mint.php` also exits outside the CLI), and `stack/wp/object-cache.php`
+and `stack/client-mu-plugins/load-harness.php` return unless `wp-config.php` has
+defined the constant. `tests/FixtureGuardTest.php` pins every PHP file under
+`tests/e2e/fixtures` and `tests/load`.
+
 ## 4. Run
 
 ```sh

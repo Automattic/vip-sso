@@ -1,7 +1,7 @@
 {
     "name": "wpvip/vip-sso",
     "description": "WordPress VIP integration layer for humanmade/wp-simple-saml. Upstream is vendored, pinned, and never modified.",
-    "version": "0.9.5",
+    "version": "0.10.0",
     "type": "wordpress-plugin",
     "license": "GPL-3.0-or-later",
     "repositories": [
@@ -27,18 +27,29 @@
         ]
     },
     "require-dev": {
+        "automattic/vipwpcs": "3.1.0",
         "composer/semver": "^3.4",
         "phpunit/phpunit": "^9.6"
     },
     "config": {
-        "allow-plugins": false,
+        "allow-plugins": {
+            "dealerdirect/phpcodesniffer-composer-installer": true
+        },
         "sort-packages": true,
         "platform": {
             "php": "8.2.24"
         }
     },
     "scripts": {
-        "lint": "find src vip-sso.php bin -name '*.php' -print0 | xargs -0 -n1 php -l",
+        "lint": [
+            "@lint:php",
+            "@lint:phpcs"
+        ],
+        "lint:php": "find src vip-sso.php bin -name '*.php' -print0 | xargs -0 -n1 php -l",
+        "lint:phpcs": "phpcs",
+        "lint:phpcs:fix": "phpcbf",
+        "cs": "@lint:phpcs",
+        "cs-fix": "@lint:phpcs:fix",
         "contract": "php bin/check-upstream-contract.php",
         "drift": "php bin/check-upstream-drift.php",
         "test:unit": "phpunit",

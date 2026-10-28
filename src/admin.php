@@ -62,12 +62,13 @@ function label_upstream_fields() {
 	global $wp_settings_fields;
 
 	$page = settings_page();
-	$ids  = [ 'sso_enabled', 'sso_sp_base', 'sso_role_management', 'sso_whitelisted_hosts', 'sso_debug' ];
+	$ids  = array( 'sso_enabled', 'sso_sp_base', 'sso_role_management', 'sso_whitelisted_hosts', 'sso_debug' );
 
 	if ( ! apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' ) ) {
 		$ids[] = 'sso_idp_metadata';
 	}
 
+	// phpcs:disable WordPress.WP.GlobalVariablesOverride.Prohibited -- WordPress has no API to amend a registered settings field; its callback and args live only in this global registry.
 	foreach ( $ids as $id ) {
 		if ( isset( $wp_settings_fields[ $page ]['sso_settings'][ $id ] ) && empty( $wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['label_for'] ) ) {
 			$wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['label_for'] = $id;
@@ -84,7 +85,7 @@ function label_upstream_fields() {
 		$status = $wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['callback'];
 
 		$wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['args']['vip_sso_wrapped'] = true;
-		$wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['callback']                = function ( $args = [] ) use ( $status ) {
+		$wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['callback']                = function ( $args = array() ) use ( $status ) {
 			render_sso_status_field( $status, $args );
 		};
 	}
@@ -95,10 +96,11 @@ function label_upstream_fields() {
 		$original = $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['callback'];
 
 		$wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['args']['vip_sso_wrapped'] = true;
-		$wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['callback']                = function ( $args = [] ) use ( $original ) {
+		$wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['callback']                = function ( $args = array() ) use ( $original ) {
 			render_idp_metadata_field( $original, $args );
 		};
 	}
+	// phpcs:enable WordPress.WP.GlobalVariablesOverride.Prohibited
 }
 
 /**
@@ -299,7 +301,7 @@ function idp_metadata_problem( $xml ) {
 		return __( 'It is not well-formed XML.', 'vip-sso' );
 	}
 
-	$idp = $parsed['idp'] ?? [];
+	$idp = $parsed['idp'] ?? array();
 
 	if ( empty( $idp['entityId'] ) || empty( $idp['singleSignOnService']['url'] ) ) {
 		return __( 'It does not describe an identity provider with a sign-in URL (an IDPSSODescriptor with a SingleSignOnService).', 'vip-sso' );
@@ -371,14 +373,18 @@ function register_settings() {
 		$page
 	);
 
-	register_setting( $page, OPTION_NAME, [
-		'type'              => 'array',
-		'sanitize_callback' => __NAMESPACE__ . '\\sanitize_settings',
-	] );
+	register_setting(
+		$page,
+		OPTION_NAME,
+		array(
+			'type'              => 'array',
+			'sanitize_callback' => __NAMESPACE__ . '\\sanitize_settings',
+		)
+	);
 
-	add_settings_field( 'vip_sso_role_attribute', __( 'Group attribute', 'vip-sso' ), __NAMESPACE__ . '\\field_role_attribute', $page, 'vip_sso_settings', [ 'label_for' => 'vip-sso-role-attribute' ] );
+	add_settings_field( 'vip_sso_role_attribute', __( 'Group attribute', 'vip-sso' ), __NAMESPACE__ . '\\field_role_attribute', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-role-attribute' ) );
 	add_settings_field( 'vip_sso_role_map', __( 'Role mapping', 'vip-sso' ), __NAMESPACE__ . '\\field_role_map', $page, 'vip_sso_settings' );
-	add_settings_field( 'vip_sso_default_role', __( 'Default role', 'vip-sso' ), __NAMESPACE__ . '\\field_default_role', $page, 'vip_sso_settings', [ 'label_for' => 'vip-sso-default-role' ] );
+	add_settings_field( 'vip_sso_default_role', __( 'Default role', 'vip-sso' ), __NAMESPACE__ . '\\field_default_role', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-default-role' ) );
 	add_settings_field( 'vip_sso_attribute_map', __( 'Profile attributes', 'vip-sso' ), __NAMESPACE__ . '\\field_attribute_map', $page, 'vip_sso_settings' );
 
 	if ( is_multisite() ) {
@@ -387,7 +393,7 @@ function register_settings() {
 
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_vip_support', __( 'VIP Support access', 'vip-sso' ), __NAMESPACE__ . '\\field_vip_support', $page, 'vip_sso_settings' );
-	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', [ 'label_for' => 'vip-sso-idp-slo-url' ] );
+	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-idp-slo-url' ) );
 	// is_enabled(), not status()['enabled']: this runs on every admin screen,
 	// and status() reads the stored snapshot (load test S7).
 	if ( \WPVIP\SSO\Dashboard\is_enabled() ) {
@@ -477,15 +483,15 @@ function field_role_attribute() {
 function field_role_map() {
 	$env_map = \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' );
 	$locked  = ! empty( $env_map );
-	$map     = $locked ? $env_map : (array) setting( 'role_map', [] );
+	$map     = $locked ? $env_map : (array) setting( 'role_map', array() );
 	$roles   = get_editable_roles_safe();
 
-	$rows = [];
+	$rows = array();
 	foreach ( $map as $group => $role ) {
-		$rows[] = [ (string) $group, $role ];
+		$rows[] = array( (string) $group, $role );
 	}
 	if ( ! $locked ) {
-		$rows[] = [ '', '' ];
+		$rows[] = array( '', '' );
 	}
 
 	printf(
@@ -715,11 +721,11 @@ function field_default_role() {
 function field_attribute_map() {
 	$env_locked = ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
 
-	$fields = [
-		'attr_email'      => [ __( 'Email attribute', 'vip-sso' ), 'email' ],
-		'attr_first_name' => [ __( 'First name attribute', 'vip-sso' ), 'firstName' ],
-		'attr_last_name'  => [ __( 'Last name attribute', 'vip-sso' ), 'lastName' ],
-	];
+	$fields = array(
+		'attr_email'      => array( __( 'Email attribute', 'vip-sso' ), 'email' ),
+		'attr_first_name' => array( __( 'First name attribute', 'vip-sso' ), 'firstName' ),
+		'attr_last_name'  => array( __( 'Last name attribute', 'vip-sso' ), 'lastName' ),
+	);
 
 	foreach ( $fields as $key => list( $label, $placeholder ) ) {
 		$id = 'vip-sso-' . str_replace( '_', '-', $key );
@@ -839,13 +845,13 @@ function field_dashboard() {
 		esc_html__( "This site follows your VIP organization's identity provider and role assignments. IdP details and role mapping below are read from the VIP Dashboard; values pinned in code or environment variables still take precedence.", 'vip-sso' )
 	);
 
-	$rows = [
-		__( 'Identity provider', 'vip-sso' ) => $dashboard['idp_name'] ?: __( 'not synced yet', 'vip-sso' ),
+	$rows = array(
+		__( 'Identity provider', 'vip-sso' )         => $dashboard['idp_name'] ? $dashboard['idp_name'] : __( 'not synced yet', 'vip-sso' ),
 		__( 'Organization enforces SSO', 'vip-sso' ) => $dashboard['enforce_sso'] ? __( 'yes', 'vip-sso' ) : __( 'no', 'vip-sso' ),
-		__( 'Members indexed', 'vip-sso' ) => (string) $dashboard['users_indexed'],
-		__( 'Last sync', 'vip-sso' ) => $dashboard['last_sync'] ?: __( 'never', 'vip-sso' ),
-		__( 'Next sync', 'vip-sso' ) => $dashboard['next_sync'] ?: __( 'not scheduled', 'vip-sso' ),
-	];
+		__( 'Members indexed', 'vip-sso' )           => (string) $dashboard['users_indexed'],
+		__( 'Last sync', 'vip-sso' )                 => $dashboard['last_sync'] ? $dashboard['last_sync'] : __( 'never', 'vip-sso' ),
+		__( 'Next sync', 'vip-sso' )                 => $dashboard['next_sync'] ? $dashboard['next_sync'] : __( 'not scheduled', 'vip-sso' ),
+	);
 
 	echo '<ul style="list-style:disc;margin-left:1.5em">';
 
@@ -883,7 +889,7 @@ function field_env_status() {
 	// Every managed name, from the one map that defines them, plus the kill
 	// switch (deliberately outside that map). Never repeat the list by hand.
 	$overrides = array_filter(
-		array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( \WPVIP\SSO\config_key_map() ) ),
+		array_merge( array( 'VIP_SAML_KILL_SWITCH' ), array_keys( \WPVIP\SSO\config_key_map() ) ),
 		function ( $name ) {
 			// The kill switch is on if any source says so (PA-vip-sso-096).
 			return 'VIP_SAML_KILL_SWITCH' === $name ? \WPVIP\SSO\kill_switch_on() : null !== env( $name );
@@ -894,11 +900,17 @@ function field_env_status() {
 		printf(
 			'<p>%s</p><ul style="list-style:disc;margin-left:1.5em">%s</ul>',
 			esc_html__( 'These values are managed in code or the VIP Dashboard and cannot be changed here:', 'vip-sso' ),
-			implode( '', array_map( function ( $name ) {
-				$source = 'VIP_SAML_KILL_SWITCH' === $name ? implode( ', ', \WPVIP\SSO\kill_switch_sources() ) : \WPVIP\SSO\value_source( $name );
-				$label  = ( $source && $source !== $name ) ? $name . ' (' . $source . ')' : $name;
-				return '<li><code>' . esc_html( $label ) . '</code></li>';
-			}, $overrides ) )
+			implode(
+				'',
+				array_map( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- every item is built from esc_html().
+					function ( $name ) {
+						$source = 'VIP_SAML_KILL_SWITCH' === $name ? implode( ', ', \WPVIP\SSO\kill_switch_sources() ) : \WPVIP\SSO\value_source( $name );
+						$label  = ( $source && $source !== $name ) ? $name . ' (' . $source . ')' : $name;
+						return '<li><code>' . esc_html( $label ) . '</code></li>';
+					},
+					$overrides
+				)
+			)
 		);
 	} else {
 		printf( '<p>%s</p>', esc_html__( 'None. All SSO behavior is controlled from this screen.', 'vip-sso' ) );
@@ -963,11 +975,13 @@ function is_field_locked( $field ) {
  * @return array
  */
 function sanitize_settings( $input ) {
-	$input = is_array( $input ) ? $input : [];
+	$input = is_array( $input ) ? $input : array();
 	$roles = array_keys( get_editable_roles_safe() );
 
-	$clean = [
-		'role_attribute'    => sanitize_text_field( $input['role_attribute'] ?? 'groups' ) ?: 'groups',
+	$role_attribute = sanitize_text_field( $input['role_attribute'] ?? 'groups' );
+
+	$clean = array(
+		'role_attribute'    => $role_attribute ? $role_attribute : 'groups',
 		'default_role'      => in_array( $input['default_role'] ?? '', $roles, true ) ? $input['default_role'] : '',
 		'attr_email'        => sanitize_text_field( $input['attr_email'] ?? '' ),
 		'attr_first_name'   => sanitize_text_field( $input['attr_first_name'] ?? '' ),
@@ -976,8 +990,8 @@ function sanitize_settings( $input ) {
 		'allow_vip_support' => ! empty( $input['allow_vip_support'] ),
 		'add_users_to_site' => ! empty( $input['add_users_to_site'] ),
 		'idp_slo_url'       => esc_url_raw( $input['idp_slo_url'] ?? '' ),
-		'role_map'          => [],
-	];
+		'role_map'          => array(),
+	);
 
 	// A field the environment locks posts nothing (its control is disabled),
 	// so keep whatever is stored, and store nothing if nothing was stored.
@@ -998,8 +1012,8 @@ function sanitize_settings( $input ) {
 		}
 	}
 
-	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? [] ) );
-	$map_roles = array_map( 'sanitize_text_field', (array) ( $input['role_map_roles'] ?? [] ) );
+	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? array() ) );
+	$map_roles = array_map( 'sanitize_text_field', (array) ( $input['role_map_roles'] ?? array() ) );
 
 	// WordPress runs this sanitizer twice on an option's first save:
 	// update_option() sanitizes, finds no existing row, and hands the result
@@ -1019,7 +1033,7 @@ function sanitize_settings( $input ) {
 	// locked table posts nothing (its controls are disabled), so there is
 	// nothing to report either.
 	if ( is_field_locked( 'role_map' ) ) {
-		$clean['role_map'] = (array) \WPVIP\SSO\setting( 'role_map', [] );
+		$clean['role_map'] = (array) \WPVIP\SSO\setting( 'role_map', array() );
 
 		return $clean;
 	}
@@ -1093,8 +1107,8 @@ function sanitize_settings( $input ) {
  */
 function report_setting_error( $code, $message ) {
 	if ( function_exists( 'is_network_admin' ) && is_network_admin() ) {
-		$key      = network_errors_key();
-		$pending  = (array) get_site_transient( $key );
+		$key              = network_errors_key();
+		$pending          = (array) get_site_transient( $key );
 		$pending[ $code ] = $message;
 		set_site_transient( $key, array_filter( $pending ), MINUTE_IN_SECONDS );
 
@@ -1177,7 +1191,10 @@ function get_editable_roles_safe() {
 		require_once ABSPATH . 'wp-admin/includes/user.php';
 	}
 
-	return array_map( function ( $role ) {
-		return translate_user_role( $role['name'] );
-	}, get_editable_roles() );
+	return array_map(
+		function ( $role ) {
+			return translate_user_role( $role['name'] );
+		},
+		get_editable_roles()
+	);
 }

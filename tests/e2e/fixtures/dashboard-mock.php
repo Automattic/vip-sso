@@ -14,8 +14,16 @@
  *   GET /__control/requests                     recorded requests, JSON
  *   GET /__control/reset                        clear the log, mode back to ok
  *
- * Test fixture only - never deployed.
+ * Test fixture only - never deployed. It records request headers (cookies
+ * included) to disk, so it answers nothing unless VIP_SSO_E2E=1 is in its
+ * process environment (the dashboard-mock service in docker-compose.yml sets
+ * it), and a copy that reaches a web server on a real site stays inert
+ * (PA-vip-sso-109, redteam PR-07).
  */
+
+if ( '1' !== getenv( 'VIP_SSO_E2E' ) ) {
+	exit;
+}
 
 const STATE_DIR = '/tmp/dashboard-mock';
 const TOKEN     = 'e2e-dashboard-token';

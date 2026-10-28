@@ -28,48 +28,48 @@ const OPTION_NAME = 'vip_simple_saml_settings';
  * @return array Constant name => config array key.
  */
 function config_key_map() {
-	return [
-		'VIP_SAML_IDP_METADATA_XML_PATH' => 'idp_metadata_xml_path',
-		'VIP_SAML_IDP_ENTITY_ID'         => 'idp_entity_id',
-		'VIP_SAML_IDP_SSO_URL'           => 'idp_sso_url',
-		'VIP_SAML_IDP_CERT'              => 'idp_cert',
-		'VIP_SAML_IDP_CERT_NEW'          => 'idp_cert_new',
-		'VIP_SAML_SP_ENTITY_ID'          => 'sp_entity_id',
-		'VIP_SAML_SP_CERT'               => 'sp_cert',
-		'VIP_SAML_SP_KEY'                => 'sp_key',
-		'VIP_SAML_NAMEID_FORMAT'         => 'nameid_format',
-		'VIP_SAML_FORCE'                 => 'force',
-		'VIP_SAML_HIDE_LOGIN_LINK'       => 'hide_login_link',
-		'VIP_SAML_ALLOW_VIP_SUPPORT'     => 'allow_vip_support',
-		'VIP_SAML_ROLE_ATTRIBUTE'        => 'role_attribute',
-		'VIP_SAML_ROLE_MAP'              => 'role_map',
-		'VIP_SAML_DEFAULT_ROLE'          => 'default_role',
-		'VIP_SAML_MANAGE_ROLES'          => 'manage_roles',
-		'VIP_SAML_ADD_USERS_TO_SITE'     => 'add_users_to_site',
-		'VIP_SAML_ALLOWED_HOSTS'         => 'allowed_hosts',
-		'VIP_SAML_NETWORK_MODE'          => 'network_mode',
-		'VIP_SAML_ATTRIBUTE_MAP'         => 'attribute_map',
-		'VIP_SAML_SIGN_REQUESTS'         => 'sign_requests',
-		'VIP_SAML_WANT_ASSERTIONS_SIGNED' => 'want_assertions_signed',
-		'VIP_SAML_WANT_MESSAGES_SIGNED'  => 'want_messages_signed',
-		'VIP_SAML_IDP_SLO_URL'           => 'idp_slo_url',
-		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'want_assertions_encrypted',
-		'VIP_SAML_REQUIRE_AES_GCM'           => 'require_aes_gcm',
-		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => 'allow_unauthenticated_cbc',
-		'VIP_SAML_ALLOW_MISSING_AUDIENCE'    => 'allow_missing_audience',
-		'VIP_SAML_ALLOW_SHA1'                => 'allow_sha1',
-		'VIP_SAML_IDENTITY_BINDING'          => 'identity_binding',
-		'VIP_SAML_REJECT_UNSOLICITED'        => 'reject_unsolicited',
+	return array(
+		'VIP_SAML_IDP_METADATA_XML_PATH'      => 'idp_metadata_xml_path',
+		'VIP_SAML_IDP_ENTITY_ID'              => 'idp_entity_id',
+		'VIP_SAML_IDP_SSO_URL'                => 'idp_sso_url',
+		'VIP_SAML_IDP_CERT'                   => 'idp_cert',
+		'VIP_SAML_IDP_CERT_NEW'               => 'idp_cert_new',
+		'VIP_SAML_SP_ENTITY_ID'               => 'sp_entity_id',
+		'VIP_SAML_SP_CERT'                    => 'sp_cert',
+		'VIP_SAML_SP_KEY'                     => 'sp_key',
+		'VIP_SAML_NAMEID_FORMAT'              => 'nameid_format',
+		'VIP_SAML_FORCE'                      => 'force',
+		'VIP_SAML_HIDE_LOGIN_LINK'            => 'hide_login_link',
+		'VIP_SAML_ALLOW_VIP_SUPPORT'          => 'allow_vip_support',
+		'VIP_SAML_ROLE_ATTRIBUTE'             => 'role_attribute',
+		'VIP_SAML_ROLE_MAP'                   => 'role_map',
+		'VIP_SAML_DEFAULT_ROLE'               => 'default_role',
+		'VIP_SAML_MANAGE_ROLES'               => 'manage_roles',
+		'VIP_SAML_ADD_USERS_TO_SITE'          => 'add_users_to_site',
+		'VIP_SAML_ALLOWED_HOSTS'              => 'allowed_hosts',
+		'VIP_SAML_NETWORK_MODE'               => 'network_mode',
+		'VIP_SAML_ATTRIBUTE_MAP'              => 'attribute_map',
+		'VIP_SAML_SIGN_REQUESTS'              => 'sign_requests',
+		'VIP_SAML_WANT_ASSERTIONS_SIGNED'     => 'want_assertions_signed',
+		'VIP_SAML_WANT_MESSAGES_SIGNED'       => 'want_messages_signed',
+		'VIP_SAML_IDP_SLO_URL'                => 'idp_slo_url',
+		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED'  => 'want_assertions_encrypted',
+		'VIP_SAML_REQUIRE_AES_GCM'            => 'require_aes_gcm',
+		'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC'  => 'allow_unauthenticated_cbc',
+		'VIP_SAML_ALLOW_MISSING_AUDIENCE'     => 'allow_missing_audience',
+		'VIP_SAML_ALLOW_SHA1'                 => 'allow_sha1',
+		'VIP_SAML_IDENTITY_BINDING'           => 'identity_binding',
+		'VIP_SAML_REJECT_UNSOLICITED'         => 'reject_unsolicited',
 		'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' => 'refuse_jetpack_user_tokens',
-		'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
-		'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
-		'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
-		'VIP_SAML_DASHBOARD_ORG_ID'      => 'dashboard_org_id',
-		'VIP_SAML_DASHBOARD_APP_ID'      => 'dashboard_app_id',
-		'VIP_SAML_DASHBOARD_IDP_ID'      => 'dashboard_idp_id',
-		'VIP_SAML_DASHBOARD_ROLE_MAP'    => 'dashboard_role_map',
-		'VIP_SAML_DASHBOARD_ROLE_SOURCE' => 'dashboard_role_source',
-	];
+		'VIP_SAML_DASHBOARD_SYNC'             => 'dashboard_sync',
+		'VIP_SAML_DASHBOARD_API_URL'          => 'dashboard_api_url',
+		'VIP_SAML_DASHBOARD_TOKEN'            => 'dashboard_token',
+		'VIP_SAML_DASHBOARD_ORG_ID'           => 'dashboard_org_id',
+		'VIP_SAML_DASHBOARD_APP_ID'           => 'dashboard_app_id',
+		'VIP_SAML_DASHBOARD_IDP_ID'           => 'dashboard_idp_id',
+		'VIP_SAML_DASHBOARD_ROLE_MAP'         => 'dashboard_role_map',
+		'VIP_SAML_DASHBOARD_ROLE_SOURCE'      => 'dashboard_role_source',
+	);
 }
 
 /**
@@ -187,7 +187,7 @@ function bootstrap() {
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\clear_sign_in_flags', PHP_INT_MAX );
 	// Every handler wp_die() can pick: an attacker chooses JSON or XML with
 	// an Accept header, and those skip wp_die_handler entirely.
-	foreach ( [ 'wp_die_handler', 'wp_die_json_handler', 'wp_die_jsonp_handler', 'wp_die_xml_handler', 'wp_die_ajax_handler', 'wp_die_xmlrpc_handler' ] as $vip_sso_die_filter ) {
+	foreach ( array( 'wp_die_handler', 'wp_die_json_handler', 'wp_die_jsonp_handler', 'wp_die_xml_handler', 'wp_die_ajax_handler', 'wp_die_xmlrpc_handler' ) as $vip_sso_die_filter ) {
 		add_filter( $vip_sso_die_filter, __NAMESPACE__ . '\\Security\\sign_in_die_handler', 1000 );
 	}
 
@@ -205,10 +205,11 @@ function bootstrap() {
 	// account: re-run the VIP Support guard (not the email check) for it, at 18.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\recheck_swapped_account', 18, 4 );
 	// Then the NameID must be the one the account is bound to. Twice: at 8 for
-	// the account upstream's own lookup finds, and at 19 for an account a
-	// customer matcher at the default priority swapped in (it does nothing for
-	// an account already evaluated). Both are ahead of role re-application (20).
-	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 8, 4 );
+	// the account upstream's own lookup finds (refuses, but defers the
+	// first-login write), and at 19, after any customer matcher, where the
+	// deferred binding is written to the account the sign-in will use and a
+	// swapped-in account is judged. Both are ahead of role re-application (20).
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding_early', 8, 4 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 19, 4 );
 
 	// User provisioning and role mapping.
@@ -237,7 +238,7 @@ function bootstrap() {
 	add_action( 'wp_error_added', __NAMESPACE__ . '\\Security\\note_account_creation_error' );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\close_account_creation_window', 1 );
 	add_action( Security\REPLAY_PURGE_HOOK, __NAMESPACE__ . '\\Security\\purge_expired_replay_records' );
-	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_replay_purge' );
+	// Scheduled by the first record written (Security\add_replay_row()), not at init.
 	// Platform 2FA: VIP exempts the whole site from forced two-factor when
 	// upstream has a config; narrow that to sessions that came through SAML.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\note_saml_authentication', 1 );
@@ -247,6 +248,10 @@ function bootstrap() {
 	add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\Security\\record_authenticating_cookie', 10, 2 );
 	add_filter( 'determine_current_user', __NAMESPACE__ . '\\Security\\refuse_non_saml_session_on_forced_site', 99 );
 	add_action( 'auth_redirect', __NAMESPACE__ . '\\Security\\redirect_refused_session_to_sign_in', 1 );
+	// And again whenever the current user is set, and once at init for a user
+	// resolved before this plugin hooked determine_current_user (PA-vip-sso-105).
+	add_action( 'set_current_user', __NAMESPACE__ . '\\Security\\refuse_non_saml_session_when_user_set', 99 );
+	add_action( 'init', __NAMESPACE__ . '\\Security\\judge_user_resolved_before_hooks', 0 );
 	add_filter( 'wpcom_vip_use_custom_sso', __NAMESPACE__ . '\\Security\\custom_sso_for_platform_2fa' );
 	// Single logout. Upstream advertises /sso/sls in SP metadata but registers
 	// no handler for it; this is that handler (IdP-initiated LogoutRequests,
@@ -265,7 +270,7 @@ function bootstrap() {
 	// Users indexed before the indexed key existed get it from a background
 	// migration (also `wp vip-sso index-name-ids`).
 	add_action( Security\NAME_ID_INDEX_HOOK, __NAMESPACE__ . '\\Security\\run_name_id_index_step' );
-	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index' );
+	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index_when_idle' );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	// An account SSO creates is bound to the NameID that created it, once the
@@ -275,12 +280,16 @@ function bootstrap() {
 	add_action( Users\FANOUT_HOOK, __NAMESPACE__ . '\\Users\\run_network_roles_job' );
 	add_action( 'wp_initialize_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
 	add_action( 'wp_delete_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
-	foreach ( [ 'set_user_role', 'add_user_role', 'remove_user_role', 'add_user_to_blog', 'remove_user_from_blog' ] as $role_change ) {
+	foreach ( array( 'set_user_role', 'add_user_role', 'remove_user_role', 'add_user_to_blog', 'remove_user_from_blog' ) as $role_change ) {
 		add_action( $role_change, __NAMESPACE__ . '\\Users\\invalidate_network_roles' );
 	}
-	add_action( 'plugins_loaded', function () {
-		remove_action( 'wpsimplesaml_user_created', 'HumanMade\\SimpleSaml\\map_user_roles', 10 );
-	}, 20 );
+	add_action(
+		'plugins_loaded',
+		function () {
+			remove_action( 'wpsimplesaml_user_created', 'HumanMade\\SimpleSaml\\map_user_roles', 10 );
+		},
+		20
+	);
 
 	// The wp-login.php SSO link. Upstream hardcodes an inline white
 	// background and emits a bare <a> with no button classes, which ignores
@@ -342,17 +351,19 @@ function no_cache_sso_endpoint() {
  * (config_source_value()), except for the security downgrades it is never
  * asked for. For the settings in ONE_WAY_SOURCE_SETTINGS
  * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE,
- * VIP_SAML_REJECT_UNSOLICITED and VIP_SAML_REFUSE_JETPACK_USER_TOKENS) a source can turn the setting on or keep it
- * on, but never turn it off: a sourced value that would turn it off is
+ * VIP_SAML_REJECT_UNSOLICITED, VIP_SAML_REFUSE_JETPACK_USER_TOKENS,
+ * VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED,
+ * VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and VIP_SAML_REQUIRE_AES_GCM) a source can turn
+ * the setting on or keep it on, but never turn it off (VIP_SAML_ALLOW_VIP_SUPPORT: off only, never on): a sourced value that would turn it off is
  * ignored, the caller's default applies (refuses_source_value()), and one
  * `config_value_refused` line is written per request
  * (note_refused_source_value()).
  *
  * @param string $name    Constant / env var name, e.g. VIP_SAML_FORCE.
- * @param mixed  $default Fallback value.
+ * @param mixed  $fallback Fallback value.
  * @return mixed
  */
-function env( $name, $default = null ) {
+function env( $name, $fallback = null ) {
 	$from_config = config_value( $name );
 
 	if ( null !== $from_config ) {
@@ -372,7 +383,7 @@ function env( $name, $default = null ) {
 	$value = getenv( $name );
 
 	if ( false === $value && isset( $_ENV[ $name ] ) ) {
-		$value = $_ENV[ $name ];
+		$value = $_ENV[ $name ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- the server environment, not request input; callers validate the value.
 	}
 
 	if ( false !== $value && null !== $value ) {
@@ -393,7 +404,7 @@ function env( $name, $default = null ) {
 		note_refused_source_value( $name );
 	}
 
-	return $default;
+	return $fallback;
 }
 
 /**
@@ -420,10 +431,10 @@ function is_never_sourced_downgrade( $name ) {
  * point the token at a host it controls. Only a constant, VIP_SSO_CONFIG, or
  * an environment variable (including a VIP Dashboard one) may set them.
  */
-const REFUSED_CREDENTIAL_SETTINGS = [
+const REFUSED_CREDENTIAL_SETTINGS = array(
 	'VIP_SAML_DASHBOARD_API_URL',
 	'VIP_SAML_DASHBOARD_TOKEN',
-];
+);
 
 /**
  * Whether a setting is one of REFUSED_CREDENTIAL_SETTINGS.
@@ -504,7 +515,7 @@ function config_source_value( $name ) {
 	// account binding (src/identity.php). Nor is
 	// VIP_SAML_ALLOW_MISSING_AUDIENCE: it accepts assertions not bound to
 	// this SP or ACS (src/audience-binding.php).
-	if ( in_array( $name, [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE' ], true ) || ! function_exists( 'apply_filters' ) ) {
+	if ( in_array( $name, array( 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE' ), true ) || ! function_exists( 'apply_filters' ) ) {
 		return null;
 	}
 
@@ -523,8 +534,11 @@ function config_source_value( $name ) {
 	 * VIP_SAML_IDENTITY_BINDING or VIP_SAML_ALLOW_MISSING_AUDIENCE. One way only for the names in
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
 	 * VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED and
-	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS. A source can turn
-	 * them on or keep them on, but never turn them off: env() ignores a
+	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS, VIP_SAML_SIGN_REQUESTS,
+	 * VIP_SAML_WANT_MESSAGES_SIGNED, VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and
+	 * VIP_SAML_REQUIRE_AES_GCM.
+	 * A source can turn them on or keep them on, but never turn them off
+	 * (VIP_SAML_ALLOW_VIP_SUPPORT is the reverse: off only, never on): env() ignores a
 	 * value that would leave them off (refuses_source_value()) and writes
 	 * `config_value_refused`. Only a constant, VIP_SSO_CONFIG, or an
 	 * environment variable can turn them off.
@@ -559,13 +573,27 @@ function config_source_value( $name ) {
  * - VIP_SAML_REFUSE_JETPACK_USER_TOKENS (PA-vip-sso-057): opt-in refusal of
  *   Jetpack user-token requests on a site that is not forced; a sourced off
  *   would lift a protection the site chose.
+ * - VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED and
+ *   VIP_SAML_WANT_ASSERTIONS_ENCRYPTED (PA-vip-sso-104): on only, like the
+ *   others; a sourced off would drop request signing or a message or
+ *   encryption requirement.
+ * - VIP_SAML_ALLOW_VIP_SUPPORT (PA-vip-sso-104): the other direction. Its
+ *   safe state is off (the VIP Support password path closed), so a source
+ *   may turn it off but never on; a sourced on is refused.
+ * - VIP_SAML_REQUIRE_AES_GCM (PA-vip-sso-120): on only. A sourced off would
+ *   re-admit AES-CBC content encryption once the site required AES-GCM.
  */
-const ONE_WAY_SOURCE_SETTINGS = [
+const ONE_WAY_SOURCE_SETTINGS = array(
 	'VIP_SAML_WANT_ASSERTIONS_SIGNED',
 	'VIP_SAML_FORCE',
 	'VIP_SAML_REJECT_UNSOLICITED',
 	'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
-];
+	'VIP_SAML_SIGN_REQUESTS',
+	'VIP_SAML_WANT_MESSAGES_SIGNED',
+	'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+	'VIP_SAML_ALLOW_VIP_SUPPORT',
+	'VIP_SAML_REQUIRE_AES_GCM',
+);
 
 /**
  * Whether env() ignores a config-source value for a setting because it would
@@ -578,7 +606,10 @@ const ONE_WAY_SOURCE_SETTINGS = [
  * understand is not refused here; it keeps the requirement on and is
  * reported as `config_value_ignored`, as from any other layer.
  *
- * VIP_SAML_FORCE and VIP_SAML_REJECT_UNSOLICITED are read with env_bool(),
+ * VIP_SAML_ALLOW_VIP_SUPPORT is the reverse: only a value that reads as off
+ * applies, and a value that reads as true is refused (PA-vip-sso-104).
+ *
+ * The other settings are read with env_bool(),
  * where every value other than `true`, `1`, `yes`, `on` (any case) or
  * boolean true means off. So only such a value applies; anything else,
  * a typo or a non-scalar included, is ignored and the caller's default
@@ -607,11 +638,21 @@ function refuses_source_value( $name, $value ) {
 		return false === Config\parse_want_assertions_signed( $value );
 	}
 
+	// Off only: on is the refused direction. Anything env_bool() would read as
+	// true is refused; every other value reads as off and applies.
+	if ( 'VIP_SAML_ALLOW_VIP_SUPPORT' === $name ) {
+		if ( is_bool( $value ) ) {
+			return $value;
+		}
+
+		return is_scalar( $value ) && in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
+	}
+
 	if ( is_bool( $value ) ) {
 		return ! $value;
 	}
 
-	return ! is_scalar( $value ) || ! in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+	return ! is_scalar( $value ) || ! in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
 }
 
 /**
@@ -628,7 +669,7 @@ function note_refused_source_value( $name ) {
 		return;
 	}
 
-	Config\log_once( 'config_value_refused', $name, [ 'source' => 'vip_simple_saml_config_source' ] );
+	Config\log_once( 'config_value_refused', $name, array( 'source' => 'vip_simple_saml_config_source' ) );
 }
 
 /**
@@ -708,7 +749,7 @@ function kill_switch_value_is_on( $value ) {
 		return $value;
 	}
 
-	return null !== $value && in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+	return null !== $value && in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
 }
 
 /**
@@ -726,7 +767,7 @@ function kill_switch_value_is_on( $value ) {
  */
 function kill_switch_sources() {
 	$name    = 'VIP_SAML_KILL_SWITCH';
-	$sources = [];
+	$sources = array();
 
 	if ( defined( $name ) && kill_switch_value_is_on( constant( $name ) ) ) {
 		$sources[] = $name;
@@ -739,7 +780,7 @@ function kill_switch_sources() {
 	$value = getenv( $name );
 
 	if ( false === $value && isset( $_ENV[ $name ] ) ) {
-		$value = $_ENV[ $name ];
+		$value = $_ENV[ $name ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- the server environment, not request input; callers validate the value.
 	}
 
 	if ( false !== $value && kill_switch_value_is_on( $value ) && ! in_array( $name, $sources, true ) ) {
@@ -808,21 +849,21 @@ function value_source( $name ) {
  * Boolean config value. Accepts true/1/yes/on (case-insensitive).
  *
  * @param string $name    Constant / env var name.
- * @param bool   $default Fallback value.
+ * @param bool   $fallback Fallback value.
  * @return bool
  */
-function env_bool( $name, $default = false ) {
+function env_bool( $name, $fallback = false ) {
 	$value = env( $name );
 
 	if ( null === $value ) {
-		return $default;
+		return $fallback;
 	}
 
 	if ( is_bool( $value ) ) {
 		return $value;
 	}
 
-	return in_array( strtolower( trim( (string) $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+	return in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
 }
 
 /**
@@ -835,7 +876,7 @@ function env_json( $name ) {
 	$raw = env( $name );
 
 	if ( empty( $raw ) ) {
-		return [];
+		return array();
 	}
 
 	if ( is_array( $raw ) ) {
@@ -845,8 +886,8 @@ function env_json( $name ) {
 	$decoded = json_decode( (string) $raw, true );
 
 	if ( ! is_array( $decoded ) ) {
-		error_log( sprintf( 'vip-sso: %s is not valid JSON, ignoring.', $name ) );
-		return [];
+		error_log( sprintf( 'vip-sso: %s is not valid JSON, ignoring.', $name ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- operator notice about a malformed setting, not an audit event.
+		return array();
 	}
 
 	return $decoded;
@@ -858,16 +899,16 @@ function env_json( $name ) {
  * env first via the dedicated helpers.
  *
  * @param string $key     Key inside the settings array.
- * @param mixed  $default Fallback value.
+ * @param mixed  $fallback Fallback value.
  * @return mixed
  */
-function setting( $key, $default = null ) {
+function setting( $key, $fallback = null ) {
 	$options = apply_filters( 'wpsimplesaml_network_activated', false )
-		? get_site_option( OPTION_NAME, [] )
-		: get_option( OPTION_NAME, [] );
+		? get_site_option( OPTION_NAME, array() )
+		: get_option( OPTION_NAME, array() );
 
 	if ( ! is_array( $options ) || ! array_key_exists( $key, $options ) ) {
-		return $default;
+		return $fallback;
 	}
 
 	return $options[ $key ];

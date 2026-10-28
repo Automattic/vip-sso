@@ -814,7 +814,8 @@ if ( ! function_exists( 'get_super_admins' ) ) {
 if ( ! function_exists( 'wp_schedule_single_event' ) ) {
 	function wp_schedule_single_event( $timestamp, $hook ) {
 		vip_sso_test_record_write( 'wp_schedule_single_event' );
-		$GLOBALS['__wp_cron'][ $hook ] = $timestamp;
+		$GLOBALS['__wp_cron'][ $hook ]      = $timestamp;
+		$GLOBALS['__wp_cron_blog'][ $hook ] = $GLOBALS['__wp_current_blog'] ?? 1;
 		return true;
 	}
 }
@@ -1195,8 +1196,23 @@ if ( ! function_exists( 'wp_next_scheduled' ) ) {
 if ( ! function_exists( 'wp_schedule_event' ) ) {
 	function wp_schedule_event( $timestamp, $recurrence, $hook ) {
 		vip_sso_test_record_write( 'wp_schedule_event' );
-		$GLOBALS['__wp_cron'][ $hook ] = $timestamp;
+		$GLOBALS['__wp_cron'][ $hook ]      = $timestamp;
+		$GLOBALS['__wp_cron_blog'][ $hook ] = $GLOBALS['__wp_current_blog'] ?? 1; // The site whose cron table took it (PA-vip-sso-119).
 		return true;
+	}
+}
+
+if ( ! function_exists( 'is_admin' ) ) {
+	/** An administration request, set by a test with $GLOBALS['__wp_is_admin'] (PA-vip-sso-119). */
+	function is_admin() {
+		return ! empty( $GLOBALS['__wp_is_admin'] );
+	}
+}
+
+if ( ! function_exists( 'wp_doing_cron' ) ) {
+	/** A cron request, set by a test with $GLOBALS['__wp_doing_cron'] (PA-vip-sso-119). */
+	function wp_doing_cron() {
+		return ! empty( $GLOBALS['__wp_doing_cron'] );
 	}
 }
 

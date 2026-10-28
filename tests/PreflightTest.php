@@ -2389,6 +2389,51 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [ 'CMS-Super' ], $check['detail']['privileged_groups'] );
 	}
 
+	/**
+	 * @dataProvider unrecognized_role_map_values
+	 */
+	public function test_a_role_map_value_that_is_not_recognized_warns_with_the_group_name( string $json, bool $multisite ): void {
+		$GLOBALS['__wp_is_multisite'] = $multisite;
+		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","Odd-Group":' . $json . '}' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'does not recognize', $check['message'] );
+		$this->assertStringContainsString( 'Odd-Group.', $check['message'] );
+		$this->assertStringNotContainsString( 'CMS-Editors', $check['message'] );
+		$this->assertStringNotContainsString( 'secretvalue', json_encode( $check ) );
+	}
+
+	/** @return array<string,array{0:string,1:bool}> */
+	public static function unrecognized_role_map_values(): array {
+		$cases = [
+			'unknown object'      => '{"foo":"secretvalue"}',
+			'empty list'          => '[]',
+			'bare site-ID object' => '{"2":["editor"]}',
+			'non-string entry'    => '["editor",5]',
+			'nested entry'        => '[["editor"]]',
+			'empty network list'  => '{"network":[]}',
+			'sites not a map'     => '{"sites":"editor"}',
+		];
+		$out   = [];
+
+		foreach ( $cases as $name => $json ) {
+			$out[ $name . ', single site' ] = [ $json, false ];
+			$out[ $name . ', multisite' ]   = [ $json, true ];
+		}
+
+		return $out;
+	}
+
+	public function test_recognized_role_map_values_do_not_warn_as_unrecognized(): void {
+		putenv( 'VIP_SAML_ROLE_MAP={"A":"editor","B":["editor","author"],"C":{"network":["author"]},"D":{"sites":{"2":["editor"]}},"E":{"network":"author","sites":{"3":"editor"}}}' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'] );
+	}
+
 	public function test_a_privileged_or_missing_default_role_is_reported(): void {
 		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor"}' );
 		putenv( 'VIP_SAML_DEFAULT_ROLE=administrator' );
@@ -2571,6 +2616,29 @@ class PreflightTest extends TestCase {
 
 		$this->assertTrue( $check['detail']['forced'] );
 		$this->assertSame( 'VIP Dashboard', $check['detail']['source'] );
+	}
+
+	public function test_forced_sso_from_another_config_source_filter_names_the_filter_not_the_dashboard(): void {
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_FORCE' === $name ? 'true' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'force_sso' );
+
+		$this->assertTrue( $check['detail']['forced'] );
+		$this->assertSame( 'vip_simple_saml_config_source filter', $check['detail']['source'] );
+	}
+
+	public function test_forced_sso_names_the_dashboard_when_its_snapshot_wins_beside_another_filter(): void {
+		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42, 'idp' => [ 'force' => true ] ] );
+		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10 );
+		add_filter( 'vip_simple_saml_config_source', fn( $value ) => $value, 20, 2 );
+
+		$this->assertSame( 'VIP Dashboard', $this->check( run(), 'force_sso' )['detail']['source'] );
+	}
+
+	public function test_forced_sso_from_the_vip_environment_variable_names_it(): void {
+		putenv( 'WPVIP_SSO_FORCE=true' );
+
+		$this->assertSame( 'WPVIP_SSO_FORCE', $this->check( run(), 'force_sso' )['detail']['source'] );
 	}
 
 	public function test_forced_sso_from_the_settings_screen_names_the_settings_screen(): void {
@@ -2865,7 +2933,7 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'jetpack_connection' );
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( 'The Jetpack connection is owned by jane-admin, not the VIP connection owner account. WordPress.com can act as this administrator on this site without the identity provider, whatever the SSO setting. Ask VIP Support to move the connection to the VIP connection owner.', $check['message'] );
+		$this->assertSame( 'The Jetpack connection is owned by jane-admin, not the VIP connection owner account. WordPress.com can act as this administrator on this site without the identity provider, whatever the SSO setting, and removing this administrator from the identity provider does not end that access. Ask VIP Support to move the connection to the VIP connection owner before this administrator is offboarded.', $check['message'] );
 		$this->assertFalse( $check['detail']['owner_is_vip'] );
 		$this->assertSame( 'jane-admin', $check['detail']['owner_login'] );
 		$this->assertTrue( $check['detail']['refusing'], 'forced, no opt-out' );
@@ -2878,7 +2946,7 @@ class PreflightTest extends TestCase {
 		$message = $this->check( run(), 'jetpack_connection' )['message'];
 
 		$this->assertStringStartsWith( self::JETPACK_LINKED_MESSAGE, $message );
-		$this->assertStringEndsWith( 'Ask VIP Support to move the connection to the VIP connection owner.', $message );
+		$this->assertStringEndsWith( 'Ask VIP Support to move the connection to the VIP connection owner before this administrator is offboarded.', $message );
 	}
 
 	/** Expected Output 3. */
@@ -4893,6 +4961,21 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [], $check['detail']['dashboard_privileged'] );
 	}
 
+	/** PA-vip-sso-107: a detail note, never a warning, states the email assumption while the Dashboard role source is on. */
+	public function test_dashboard_roles_add_an_email_control_note_without_a_warning(): void {
+		$this->dashboard_role_map( [ 'org:member' => 'editor' ] );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertCount( 1, $check['detail']['notes'] );
+		$this->assertStringContainsString( 'must not let users choose the email address', $check['detail']['notes'][0] );
+	}
+
+	public function test_no_email_control_note_while_dashboard_sync_is_off(): void {
+		$this->assertArrayNotHasKey( 'notes', $this->check( run(), 'role_map' )['detail'] );
+	}
+
 	public function test_dashboard_missing_roles_join_the_role_map_sentence(): void {
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'staff' => 'ghost' ] ) );
 		$this->dashboard_role_map( [ 'org:member' => 'curator', 'app:write' => 'ghost' ] );
@@ -4948,6 +5031,15 @@ class PreflightTest extends TestCase {
 			'edit_plugins'           => [ 'edit_plugins' ],
 			'install_themes'         => [ 'install_themes' ],
 			'edit_themes'            => [ 'edit_themes' ],
+			// PA-vip-sso-102: core, file, theme-switching, user-deletion and network site capabilities.
+			'edit_files'             => [ 'edit_files' ],
+			'update_core'            => [ 'update_core' ],
+			'delete_plugins'         => [ 'delete_plugins' ],
+			'switch_themes'          => [ 'switch_themes' ],
+			'edit_theme_options'     => [ 'edit_theme_options' ],
+			'delete_users'           => [ 'delete_users' ],
+			'manage_sites'           => [ 'manage_sites' ],
+			'create_sites'           => [ 'create_sites' ],
 		];
 	}
 
@@ -4963,9 +5055,9 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'net-ops', $check['message'] );
 	}
 
-	/** SEC-F3 control: other theme and content capabilities stay below administrator. */
-	public function test_switch_themes_and_unfiltered_html_alone_are_not_administrator_level(): void {
-		$GLOBALS['__wp_roles']['designer'] = [ 'switch_themes' => true, 'edit_theme_options' => true, 'unfiltered_html' => true, 'read' => true ];
+	/** PA-vip-sso-102 control: unfiltered_html stays out (Editors hold it on single sites). */
+	public function test_unfiltered_html_alone_is_not_administrator_level(): void {
+		$GLOBALS['__wp_roles']['designer'] = [ 'unfiltered_html' => true, 'upload_files' => true, 'read' => true ];
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'design' => 'designer' ] ) );
 
 		$this->assertSame( [], $this->check( run(), 'role_map' )['detail']['privileged_groups'] );

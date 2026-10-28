@@ -228,6 +228,27 @@ class SecretHygieneTest extends TestCase {
 		$this->assertGreaterThan( 0, $calls, 'emitter calls were found' );
 	}
 
+	/**
+	 * PA-vip-sso-106: the refused VIP Support password line identifies the
+	 * account by ID only. The login is attacker-chosen or personal data and
+	 * stays out of the audit log on this event.
+	 */
+	public function test_the_vip_support_refusal_line_carries_no_login(): void {
+		$found = 0;
+
+		foreach ( glob( dirname( __DIR__ ) . '/src/*.php' ) as $file ) {
+			foreach ( self::emitter_calls( $file ) as $line => $call ) {
+				if ( false === strpos( $call, 'vip_support_login_refused' ) ) {
+					continue;
+				}
+				++$found;
+				$this->assertStringNotContainsString( 'user_login', $call, sprintf( '%s:%d logs a login', basename( $file ), $line ) );
+			}
+		}
+
+		$this->assertGreaterThan( 0, $found, 'the refusal emitter is in scope (non-vacuous)' );
+	}
+
 	/** The scanner reads a call split over lines through its closing parenthesis, and skips definitions. */
 	public function test_the_emitter_scan_reads_multi_line_calls_whole(): void {
 		$file = tempnam( sys_get_temp_dir(), 'vip-sso-hygiene' );

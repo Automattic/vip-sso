@@ -8,7 +8,8 @@
  *
  * The guard holds only hashes of the real names, so these tests run it
  * against a hash set built here from made-up names, and check the shipped
- * set separately.
+ * set separately. Staff names use the same mechanism: the shipped default
+ * checks the customer and the staff hash sets together.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -111,6 +112,27 @@ class DocsDenylistTest extends TestCase {
 	public function test_the_match_is_the_word_as_written(): void {
 		$this->assertSame( 'Acmes', vip_sso_docs_has_customer_name( 'Two Acmes here.', self::hashes() ) );
 		$this->assertNull( vip_sso_docs_has_customer_name( 'Nothing to see.', self::hashes() ) );
+	}
+
+	public function test_the_shipped_staff_set_is_hashes_apart_from_the_customer_set_and_both_are_scanned(): void {
+		$staff    = vip_sso_docs_staff_name_hashes();
+		$customer = vip_sso_docs_customer_name_hashes();
+
+		$this->assertNotSame( [], $staff, 'the seeded staff name (CVE playbook, c28c6ee)' );
+		$this->assertCount( count( $staff ), array_unique( $staff ) );
+		foreach ( $staff as $hash ) {
+			$this->assertMatchesRegularExpression( '/^[0-9a-f]{64}$/', $hash );
+		}
+		$this->assertSame( [], array_intersect( $staff, $customer ), 'a name is in one list' );
+		$this->assertSame( array_merge( $customer, $staff ), vip_sso_docs_denied_name_hashes() );
+	}
+
+	public function test_a_staff_name_hash_is_found_by_the_same_matcher(): void {
+		// A made-up name stands in; the shipped staff name is hash-only.
+		$staff = [ hash( 'sha256', 'initech' ) ];
+
+		$this->assertSame( 'Initechs', vip_sso_docs_has_customer_name( 'Two Initechs here.', $staff ) );
+		$this->assertNull( vip_sso_docs_has_customer_name( 'Nothing to see.', $staff ) );
 	}
 
 	public function test_the_shipped_hash_set_has_five_names_and_none_is_made_up(): void {

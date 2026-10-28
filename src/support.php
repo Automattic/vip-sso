@@ -127,10 +127,13 @@ function allow_vip_support_login() {
 function only_vip_support( $user, $username = '', $password = '' ) {
 	if ( $user instanceof \WP_User ) {
 		if ( is_vip_support_user( $user->ID ) ) {
-			log_event( 'vip_support_login', [
-				'user_id'    => (int) $user->ID,
-				'user_login' => $user->user_login,
-			] );
+			log_event(
+				'vip_support_login',
+				array(
+					'user_id'    => (int) $user->ID,
+					'user_login' => $user->user_login,
+				)
+			);
 
 			return $user;
 		}
@@ -157,17 +160,19 @@ function only_vip_support( $user, $username = '', $password = '' ) {
 
 /**
  * Log and answer a refused password sign-in. The audit line carries the
- * account when one is known (as the database holds it, never what was
- * typed) and zeros otherwise; the error is the same object shape either way.
+ * account ID when one is known (as the database holds it, never what was
+ * typed, and never the login) and zero otherwise; the error is the same object shape either way.
  *
  * @param \WP_User|null $account Account the attempt resolved to, if any.
  * @return \WP_Error
  */
 function refuse_password_login( $account ) {
-	log_event( 'vip_support_login_refused', [
-		'user_id'    => $account ? (int) $account->ID : 0,
-		'user_login' => $account ? $account->user_login : '',
-	] );
+	log_event(
+		'vip_support_login_refused',
+		array(
+			'user_id' => $account ? (int) $account->ID : 0,
+		)
+	);
 
 	return new \WP_Error(
 		'vip_sso_support_only',
@@ -187,17 +192,17 @@ function refuse_password_login( $account ) {
  * @param string        $name_id    Unused.
  * @return \WP_User|null
  */
-function refuse_saml_into_support_account( $user, $email = '', $attributes = [], $name_id = '' ) {
+function refuse_saml_into_support_account( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	$target = $user instanceof \WP_User ? $user : ( $email ? get_user_by( 'email', $email ) : false );
 
 	// Any support account, active or not: an inactive one is still not the
 	// IdP's to hand out.
 	if ( $target instanceof \WP_User && get_user_meta( $target->ID, '_vip_support_user', true ) ) {
-		log_event( 'saml_into_support_refused', [ 'user_id' => (int) $target->ID ] );
+		log_event( 'saml_into_support_refused', array( 'user_id' => (int) $target->ID ) );
 		wp_die(
 			esc_html__( 'Single sign-on cannot be used to access a VIP Support account.', 'vip-sso' ),
 			'',
-			[ 'response' => 403 ]
+			array( 'response' => 403 )
 		);
 	}
 

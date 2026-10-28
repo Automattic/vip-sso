@@ -47,7 +47,7 @@ namespace {
 
 	if ( ! function_exists( 'is_ssl' ) ) {
 		function is_ssl() {
-			return true;
+			return $GLOBALS['__is_ssl'] ?? true;
 		}
 	}
 

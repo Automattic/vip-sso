@@ -44,6 +44,36 @@ if ( ! function_exists( 'vip_sso_docs_customer_name_hashes' ) ) {
 	}
 }
 
+if ( ! function_exists( 'vip_sso_docs_staff_name_hashes' ) ) {
+	/**
+	 * The Automattic staff names the docs must not mention, as the hex
+	 * SHA-256 of each name in lower case, matched the same way as the
+	 * customer names. Seeded only with a name git history shows was
+	 * deliberately removed from the docs: a first name, taken out of the CVE
+	 * playbook by c28c6ee. FOR CHRIS: add any other staff name here (a first
+	 * name alone is enough when it is not also a common word):
+	 * `printf '%s' name | shasum -a 256`.
+	 *
+	 * @return string[]
+	 */
+	function vip_sso_docs_staff_name_hashes(): array {
+		return [
+			'0d2c690e7dd5f94780383e9dfa1f4def044319104ad16ab15e45eeb2a8dfc81b',
+		];
+	}
+}
+
+if ( ! function_exists( 'vip_sso_docs_denied_name_hashes' ) ) {
+	/**
+	 * Every name the docs must not mention: customers and staff.
+	 *
+	 * @return string[]
+	 */
+	function vip_sso_docs_denied_name_hashes(): array {
+		return array_merge( vip_sso_docs_customer_name_hashes(), vip_sso_docs_staff_name_hashes() );
+	}
+}
+
 if ( ! function_exists( 'vip_sso_docs_has_customer_name' ) ) {
 	/**
 	 * The first word of $text that is a customer name, or null.
@@ -57,11 +87,11 @@ if ( ! function_exists( 'vip_sso_docs_has_customer_name' ) ) {
 	 * hyphen, Markdown emphasis, or an invisible character is found too.
 	 *
 	 * @param string        $text   Text to check; invalid UTF-8 is scanned as bytes.
-	 * @param string[]|null $hashes Hex SHA-256 of lower-case names; null for the shipped set.
+	 * @param string[]|null $hashes Hex SHA-256 of lower-case names; null for the shipped customer and staff sets.
 	 * @return string|null The matching word as written in the form, or null.
 	 */
 	function vip_sso_docs_has_customer_name( string $text, ?array $hashes = null ): ?string {
-		$wanted = array_fill_keys( $hashes ?? vip_sso_docs_customer_name_hashes(), true );
+		$wanted = array_fill_keys( $hashes ?? vip_sso_docs_denied_name_hashes(), true );
 		$seen   = [];
 
 		foreach ( vip_sso_docs_name_forms( $text ) as $form ) {

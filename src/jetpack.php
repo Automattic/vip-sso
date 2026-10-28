@@ -1,4 +1,4 @@
-<?php
+<?php // phpcs:disable WordPress.Files.FileName.InvalidClassFileName, Universal.Files.SeparateFunctionsFromOO.Mixed, Generic.Files.OneObjectStructurePerFile.MultipleFound -- one file per feature (Composer files autoload); the two guard classes are the array callbacks IXR_Server needs and stay beside the functions that build them.
 /**
  * Jetpack connection requests under forced SSO (review item I-13, M1).
  *
@@ -157,7 +157,7 @@ function refuses_user( $user_id ) {
  * @return string
  */
 function transport() {
-	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing only, mirrors Jetpack's own check.
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- routing only, mirrors Jetpack's own check; compared, never output.
 	$for = isset( $_GET['for'] ) ? $_GET['for'] : null;
 
 	return ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) || 'jetpack' === $for ? 'xmlrpc' : 'rest';
@@ -182,10 +182,10 @@ function record_refusal( $user_id, $transport, $method = '' ) {
 
 	$GLOBALS['vip_sso_jetpack_token_refused'][ $key ] = true;
 
-	$data = [
+	$data = array(
 		'user_id'   => (int) $user_id,
 		'transport' => $transport,
-	];
+	);
 
 	if ( '' !== $method ) {
 		$data['method'] = $method;
@@ -249,7 +249,7 @@ function guard_json_api( $methods ) {
 		return $methods;
 	}
 
-	$methods['jetpack.jsonAPI'] = [ new Json_Api_Guard( $current ), 'serve' ];
+	$methods['jetpack.jsonAPI'] = array( new Json_Api_Guard( $current ), 'serve' );
 
 	return $methods;
 }
@@ -283,7 +283,7 @@ function xmlrpc_refusal() {
  * @param mixed       $user         WP_User Jetpack authenticated, false for a blog token.
  * @return array|mixed
  */
-function refuse_methods_at_dispatch( $methods, $core_methods = [], $user = false ) {
+function refuse_methods_at_dispatch( $methods, $core_methods = array(), $user = false ) {
 	if ( ! is_array( $methods ) || ! is_object( $user ) || ! isset( $user->ID ) ) {
 		return $methods;
 	}
@@ -296,7 +296,7 @@ function refuse_methods_at_dispatch( $methods, $core_methods = [], $user = false
 
 	record_refusal( $user_id, 'xmlrpc' );
 
-	$refusal = [ new Refused_Call(), 'serve' ];
+	$refusal = array( new Refused_Call(), 'serve' );
 
 	return array_fill_keys( array_keys( $methods ), $refusal );
 }
@@ -325,7 +325,7 @@ function refuse_rest_at_dispatch( $result ) {
 	return new \WP_Error(
 		'vip_sso_forced',
 		'This site requires single sign-on through your organization.',
-		[ 'status' => 400 ]
+		array( 'status' => 400 )
 	);
 }
 
@@ -369,7 +369,7 @@ final class Json_Api_Guard {
 	 * @param mixed $args XML-RPC arguments.
 	 * @return mixed Jetpack's result, or an IXR_Error.
 	 */
-	public function serve( $args = [] ) {
+	public function serve( $args = array() ) {
 		$user_id = json_api_user( $args );
 
 		if ( refuses_user( $user_id ) ) {
@@ -393,7 +393,7 @@ final class Refused_Call {
 	 * @param mixed $args XML-RPC arguments (unused).
 	 * @return \IXR_Error
 	 */
-	public function serve( $args = [] ) {
+	public function serve( $args = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- XML-RPC passes the call's arguments; this refuses them all.
 		return xmlrpc_refusal();
 	}
 }

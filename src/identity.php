@@ -117,17 +117,14 @@ const MAX_WINDOW_MINUTES     = 1440;
 const MAX_EXAMINED = 20000;
 const LIST_CAP     = 1000;
 
-/** The SAML 2.0 NameID format whose value changes every session. */
-const TRANSIENT_FORMAT = 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient';
-
 /** Who or what wrote a binding. Stored with its time as the logout index row's value. */
-const SOURCES = [ 'created', 'first_login', 'operator', 'approved' ];
+const SOURCES = array( 'created', 'first_login', 'operator', 'approved' );
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = [ 'approval_expired', 'binding_conflict', 'transient', 'no_name_id', 'idp_unrecorded' ];
+const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded' );
 
 /** The `mismatch` values an `identity_refused` line may carry: what did not match. A closed list. */
-const MISMATCH_CLASSES = [ 'idp' ];
+const MISMATCH_CLASSES = array( 'idp' );
 
 /**
  * An email address as this plugin compares addresses: surrounding whitespace
@@ -180,7 +177,7 @@ function has_non_ascii( $normalized ) {
  * @param string              $name_id    Unused.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function refuse_email_lookalike( $user, $email = '', $attributes = [], $name_id = '' ) {
+function refuse_email_lookalike( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	if ( $user instanceof \WP_User ) {
 		// An earlier callback matched this account. This callback approves
 		// nothing for it: only the VIP Support guard (6) records an account
@@ -242,10 +239,10 @@ function email_differs( \WP_User $account, $email ) {
  * @return array<int, true> Cleared account IDs as keys.
  */
 function approved_accounts( $mark = 0, $reset = false ) {
-	static $approved = [];
+	static $approved = array();
 
 	if ( $reset ) {
-		$approved = [];
+		$approved = array();
 	}
 
 	if ( $mark > 0 ) {
@@ -276,7 +273,7 @@ function approved_accounts( $mark = 0, $reset = false ) {
  * @param string              $name_id    Unused.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function recheck_swapped_account( $user, $email = '', $attributes = [], $name_id = '' ) {
+function recheck_swapped_account( $user, $email = '', $attributes = array(), $name_id = '' ) {
 	if ( ! $user instanceof \WP_User || isset( approved_accounts()[ (int) $user->ID ] ) ) {
 		return $user;
 	}
@@ -313,7 +310,7 @@ function parse_binding_mode( $raw ) {
 		return MODE_STRICT;
 	}
 
-	return in_array( $normalized, [ MODE_STRICT, MODE_FIRST_LOGIN, MODE_OFF ], true ) ? $normalized : null;
+	return in_array( $normalized, array( MODE_STRICT, MODE_FIRST_LOGIN, MODE_OFF ), true ) ? $normalized : null;
 }
 
 /**
@@ -362,10 +359,10 @@ function binding_mode( $audit = true ) {
  * @return array<int, true> Evaluated account IDs as keys.
  */
 function evaluated_accounts( $mark = 0, $reset = false ) {
-	static $evaluated = [];
+	static $evaluated = array();
 
 	if ( $reset ) {
-		$evaluated = [];
+		$evaluated = array();
 	}
 
 	if ( $mark > 0 ) {
@@ -376,10 +373,38 @@ function evaluated_accounts( $mark = 0, $reset = false ) {
 }
 
 /**
+ * The first-login binding the early pass (priority 8) judged allowed but did
+ * not write, for the second pass (priority 19) to write against the final
+ * account. Static, so one request; at most one account per sign-in.
+ *
+ * @param array|null $set   [ 'id' => int, 'hash' => string, 'idp' => string, 'certs' => array ] to remember.
+ * @param bool       $reset Forget it (tests; a long-running WP-CLI command).
+ * @return array|null The remembered binding, or null.
+ */
+function deferred_binding( $set = null, $reset = false ) {
+	static $deferred = null;
+
+	if ( $reset ) {
+		$deferred = null;
+	}
+
+	if ( is_array( $set ) ) {
+		$deferred = $set;
+	}
+
+	return $deferred;
+}
+
+/**
  * Forget which accounts this request has evaluated.
+ *
+ * Test-only: nothing in the plugin calls it. A request is one process, so
+ * the per-request state it clears never needs resetting in production; the
+ * unit tests call it between cases.
  */
 function reset_request_state() {
 	evaluated_accounts( 0, true );
+	deferred_binding( null, true );
 	approved_accounts( 0, true );
 }
 
@@ -410,11 +435,11 @@ function asserted_name_id() {
 	$value  = is_scalar( $value ) ? (string) $value : '';
 	$format = is_scalar( $format ) ? (string) $format : '';
 
-	return [
+	return array(
 		'value'  => $value,
 		'format' => $format,
 		'hash'   => '' === $value ? '' : name_id_hash( $value, $format ),
-	];
+	);
 }
 
 /**
@@ -446,7 +471,7 @@ function verified_idp( $source = null ) {
 		$source = $source->getSettings();
 	}
 
-	$idp    = ( is_object( $source ) && method_exists( $source, 'getIdPData' ) ) ? $source->getIdPData() : [];
+	$idp    = ( is_object( $source ) && method_exists( $source, 'getIdPData' ) ) ? $source->getIdPData() : array();
 	$entity = is_array( $idp ) ? ( $idp['entityId'] ?? '' ) : '';
 
 	return is_string( $entity ) ? $entity : '';
@@ -529,7 +554,7 @@ function remember_idp( $user_id, $was, $idp ) {
 	}
 
 	if ( ! record_idp( $user_id, $idp ) ) {
-		refuse( 'identity_mismatch', $user_id, [ 'mismatch' => 'idp' ] );
+		refuse( 'identity_mismatch', $user_id, array( 'mismatch' => 'idp' ) );
 	}
 }
 
@@ -544,7 +569,11 @@ function remember_idp( $user_id, $was, $idp ) {
  * @return array{signers: string[], rotation: string[], configured: string[]} Empty lists when nothing can be determined.
  */
 function verified_certs( $auth = null ): array {
-	$none = [ 'signers' => [], 'rotation' => [], 'configured' => [] ];
+	$none = array(
+		'signers'    => array(),
+		'rotation'   => array(),
+		'configured' => array(),
+	);
 	$auth = $auth ?? saml_auth();
 
 	if ( ! is_object( $auth ) || ! method_exists( $auth, 'getSettings' ) ) {
@@ -552,14 +581,14 @@ function verified_certs( $auth = null ): array {
 	}
 
 	$settings = $auth->getSettings();
-	$idp_data = ( is_object( $settings ) && method_exists( $settings, 'getIdPData' ) ) ? $settings->getIdPData() : [];
+	$idp_data = ( is_object( $settings ) && method_exists( $settings, 'getIdPData' ) ) ? $settings->getIdPData() : array();
 
 	if ( ! is_array( $idp_data ) || empty( $idp_data ) ) {
 		return $none;
 	}
 
 	$posted    = posted_response_document();
-	$documents = [];
+	$documents = array();
 
 	if ( $posted ) {
 		$documents[] = $posted;
@@ -589,10 +618,10 @@ function verified_certs( $auth = null ): array {
 	$all      = array_keys( configured_signing_certs( $idp_data ) );
 	$primary  = $all ? $all[0] : '';
 	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
-	$new      = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? [ $operator ] : [];
+	$new      = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? array( $operator ) : array();
 
 	$found['rotation']   = $new;
-	$found['configured'] = array_values( array_filter( array_merge( [ $primary ], $new ) ) );
+	$found['configured'] = array_values( array_filter( array_merge( array( $primary ), $new ) ) );
 
 	return $found;
 }
@@ -612,9 +641,9 @@ function verified_certs( $auth = null ): array {
  */
 function bound_certs( $user_id ) {
 	$values = get_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY, false );
-	$set    = [];
+	$set    = array();
 
-	foreach ( is_array( $values ) ? $values : [] as $value ) {
+	foreach ( is_array( $values ) ? $values : array() as $value ) {
 		if ( is_string( $value ) && 1 === preg_match( '/^[0-9a-f]{64}$/', $value ) && ! in_array( $value, $set, true ) ) {
 			$set[] = $value;
 		}
@@ -647,12 +676,12 @@ function certs_to_record( array $certs, $signer = null ) {
 	$signer = $signer ?? ( $certs['signers'][0] ?? '' );
 
 	if ( '' === $signer ) {
-		return [];
+		return array();
 	}
 
-	$others = array_diff( (array) ( $certs['configured'] ?? [] ), [ $signer ] );
+	$others = array_diff( (array) ( $certs['configured'] ?? array() ), array( $signer ) );
 
-	return array_values( array_merge( $others, [ $signer ] ) );
+	return array_values( array_merge( $others, array( $signer ) ) );
 }
 
 /**
@@ -665,10 +694,14 @@ function certs_to_record( array $certs, $signer = null ) {
  * @return bool Whether this call recorded the set, or the set already holds the certificate that verified (the last one).
  */
 function record_cert( $user_id, $fingerprints ) {
-	$list = array_values( array_unique( array_filter(
-		(array) $fingerprints,
-		static fn( $fp ) => is_string( $fp ) && 1 === preg_match( '/^[0-9a-f]{64}$/', $fp )
-	) ) );
+	$list = array_values(
+		array_unique(
+			array_filter(
+				(array) $fingerprints,
+				static fn( $fp ) => is_string( $fp ) && 1 === preg_match( '/^[0-9a-f]{64}$/', $fp )
+			)
+		)
+	);
 
 	if ( ! $list ) {
 		return false;
@@ -734,7 +767,7 @@ function apply_cert_set( $user_id, array $held, array $kept ) {
  */
 function enforce_cert( $user_id, array $stored, $idp, array $certs, $write = true ) {
 	$signers = $certs['signers'];
-	$held    = isset( $stored['certs'] ) ? (array) $stored['certs'] : ( '' !== (string) ( $stored['cert'] ?? '' ) ? [ (string) $stored['cert'] ] : [] );
+	$held    = isset( $stored['certs'] ) ? (array) $stored['certs'] : ( '' !== (string) ( $stored['cert'] ?? '' ) ? array( (string) $stored['cert'] ) : array() );
 	$first   = $signers ? $signers[0] : '';
 
 	if ( ! $held ) {
@@ -788,7 +821,7 @@ function enforce_cert( $user_id, array $stored, $idp, array $certs, $write = tru
 
 	if ( array_diff( $kept, $held ) || array_diff( $held, $kept ) ) {
 		apply_cert_set( $user_id, $held, $kept );
-		log_event( 'identity_binding_rotated', [ 'user_id' => (int) $user_id ] );
+		log_event( 'identity_binding_rotated', array( 'user_id' => (int) $user_id ) );
 	}
 }
 
@@ -860,19 +893,19 @@ function holds_admin_role_elsewhere( \WP_User $user ) {
 
 	$meta = get_user_meta( $user->ID );
 
-	foreach ( is_array( $meta ) ? array_keys( $meta ) : [] as $key ) {
+	foreach ( is_array( $meta ) ? array_keys( $meta ) : array() as $key ) {
 		if ( 1 !== preg_match( '/^[A-Za-z0-9_]+capabilities$/', (string) $key ) ) {
 			continue;
 		}
 
 		$caps = get_user_meta( $user->ID, $key, true );
 
-		foreach ( is_array( $caps ) ? $caps : [] as $name => $granted ) {
+		foreach ( is_array( $caps ) ? $caps : array() as $name => $granted ) {
 			if ( ! $granted ) {
 				continue;
 			}
 
-			if ( 'administrator' === $name || in_array( $name, ADMIN_LEVEL_CAPS, true ) || grants_admin( [ (string) $name ] ) ) {
+			if ( 'administrator' === $name || in_array( $name, ADMIN_LEVEL_CAPS, true ) || grants_admin( array( (string) $name ) ) ) {
 				return true;
 			}
 		}
@@ -890,9 +923,9 @@ function holds_admin_role_elsewhere( \WP_User $user ) {
  */
 function binding_rows( $user_id ) {
 	$rows   = get_user_meta( (int) $user_id, NAME_ID_META_KEY, false );
-	$hashes = [];
+	$hashes = array();
 
-	foreach ( is_array( $rows ) ? $rows : [] as $row ) {
+	foreach ( is_array( $rows ) ? $rows : array() as $row ) {
 		if ( is_scalar( $row ) && '' !== (string) $row ) {
 			$hashes[] = (string) $row;
 		}
@@ -924,11 +957,27 @@ function stored_binding( $user_id ) {
 	$rows = binding_rows( $user_id );
 
 	if ( ! $rows ) {
-		return [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ];
+		return array(
+			'state'  => 'none',
+			'hash'   => '',
+			'source' => '',
+			'at'     => 0,
+			'idp'    => '',
+			'cert'   => '',
+			'certs'  => array(),
+		);
 	}
 
 	if ( count( $rows ) > 1 ) {
-		return [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ];
+		return array(
+			'state'  => 'conflict',
+			'hash'   => '',
+			'source' => '',
+			'at'     => 0,
+			'idp'    => '',
+			'cert'   => '',
+			'certs'  => array(),
+		);
 	}
 
 	$index  = get_user_meta( (int) $user_id, NAME_ID_KEY_PREFIX . $rows[0], true );
@@ -942,7 +991,15 @@ function stored_binding( $user_id ) {
 
 	$certs = bound_certs( $user_id );
 
-	return [ 'state' => 'bound', 'hash' => $rows[0], 'source' => $source, 'at' => $at, 'idp' => bound_idp( $user_id ), 'cert' => $certs ? $certs[ count( $certs ) - 1 ] : '', 'certs' => $certs ];
+	return array(
+		'state'  => 'bound',
+		'hash'   => $rows[0],
+		'source' => $source,
+		'at'     => $at,
+		'idp'    => bound_idp( $user_id ),
+		'cert'   => $certs ? $certs[ count( $certs ) - 1 ] : '',
+		'certs'  => $certs,
+	);
 }
 
 /**
@@ -961,6 +1018,54 @@ function pending_approval( $user_id ) {
 	}
 
 	return (int) $value > time() ? (int) $value : 0;
+}
+
+/**
+ * Another account that already holds a binding to this NameID, so one
+ * identity maps to one account and the logout lookup (which returns the first
+ * match) is unambiguous.
+ *
+ * One query, on the indexed `_vip_saml_nid_<hash>` key the logout lookup
+ * uses, and only when a binding is about to be written: never on a sign-in of
+ * an account that is already bound. With per-site SSO configs (idp_scoped())
+ * the same NameID under another IdP is another identity, so a holder counts
+ * only when it was bound under this IdP or records none. An account with a
+ * binding row but no index row (not yet migrated) is not found.
+ *
+ * @param int    $user_id The account about to be bound.
+ * @param string $hash    name_id_hash() of the NameID and Format.
+ * @param string $idp     entityId of the IdP configuration; '' when none.
+ * @return int The other account's ID, or 0 when none holds it.
+ */
+function binding_held_by_other( $user_id, $hash, $idp = '' ) {
+	$holders = get_users(
+		array(
+			'meta_key' => NAME_ID_KEY_PREFIX . $hash, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, as the logout lookup.
+		'number'       => 3,
+		'fields'       => 'ID',
+		'blog_id'      => 0, // user meta is global.
+		)
+	);
+
+	foreach ( is_array( $holders ) ? $holders : array() as $holder ) {
+		$holder = (int) $holder;
+
+		if ( $holder === (int) $user_id ) {
+			continue;
+		}
+
+		if ( ! idp_scoped() ) {
+			return $holder;
+		}
+
+		$bound = bound_idp( $holder );
+
+		if ( '' === $bound || hash_equals( $bound, (string) $idp ) ) {
+			return $holder;
+		}
+	}
+
+	return 0;
 }
 
 /**
@@ -986,12 +1091,18 @@ function pending_approval( $user_id ) {
  * @param string|string[] $cert SHA-256 fingerprint of the IdP signing certificate that verified the sign-in, or the
  *                        set to record with it last (certs_to_record()); '' or [] records none (an operator's
  *                        `bind --name-id` has no response). A lost race for the cert rows fails the write.
- * @return bool Whether the account is now bound to exactly $hash by this call.
+ * @return bool Whether the account is now bound to exactly $hash by this call. False, with nothing changed, when
+ *         another account already holds this NameID (binding_held_by_other()).
  */
 function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $cert = '' ) {
 	$user_id = (int) $user_id;
 
 	if ( $user_id < 1 || ! is_string( $hash ) || 1 !== preg_match( '/^[0-9a-f]{64}$/', $hash ) || ! in_array( $source, SOURCES, true ) ) {
+		return false;
+	}
+
+	// Before anything is removed, so a refused duplicate leaves the account as it was.
+	if ( binding_held_by_other( $user_id, $hash, (string) $idp ) ) {
 		return false;
 	}
 
@@ -1024,9 +1135,12 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 		return false;
 	}
 
-	$data = [ 'user_id' => $user_id, 'source' => $source ];
+	$data = array(
+		'user_id' => $user_id,
+		'source'  => $source,
+	);
 
-	if ( in_array( $source, [ 'operator', 'approved' ], true ) ) {
+	if ( in_array( $source, array( 'operator', 'approved' ), true ) ) {
 		$data['replaced'] = $replaced;
 	}
 
@@ -1099,11 +1213,14 @@ function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
 	}
 
 	update_user_meta( $user_id, APPROVAL_META, $expires );
-	log_event( 'identity_bind_approved', [
-		'user_id'        => $user_id,
-		'expires'        => $expires,
-		'window_minutes' => $minutes,
-	] );
+	log_event(
+		'identity_bind_approved',
+		array(
+			'user_id'        => $user_id,
+			'expires'        => $expires,
+			'window_minutes' => $minutes,
+		)
+	);
 
 	return $expires;
 }
@@ -1121,12 +1238,12 @@ function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
  * @param int    $user_id The account the sign-in matched.
  * @param array  $extra   Optional `detail` and `mismatch`.
  */
-function refuse( $reason, $user_id, array $extra = [] ) {
-	$data = [
+function refuse( $reason, $user_id, array $extra = array() ) {
+	$data = array(
 		'reason'  => $reason,
 		'user_id' => (int) $user_id,
 		'mode'    => binding_mode(),
-	];
+	);
 
 	if ( isset( $extra['detail'] ) && in_array( $extra['detail'], REFUSAL_DETAILS, true ) ) {
 		$data['detail'] = $extra['detail'];
@@ -1140,7 +1257,7 @@ function refuse( $reason, $user_id, array $extra = [] ) {
 	wp_die(
 		esc_html__( 'This sign-in could not be matched to an account.', 'vip-sso' ),
 		'',
-		[ 'response' => 400 ]
+		array( 'response' => 400 )
 	);
 }
 
@@ -1159,12 +1276,12 @@ function refuse( $reason, $user_id, array $extra = [] ) {
  * @param string $idp     The verifying IdP's entityId.
  * @param array  $certs   verified_certs(); the certificate the binding records must be one that verified.
  */
-function settle_failed_write( $user_id, $hash, $idp = '', array $certs = [] ) {
+function settle_failed_write( $user_id, $hash, $idp = '', array $certs = array() ) {
 	$now = stored_binding( $user_id );
 
 	if ( 'bound' === $now['state'] && hash_equals( $now['hash'], $hash ) ) {
 		if ( idp_scoped() && ! hash_equals( $now['idp'], (string) $idp ) ) {
-			refuse( 'identity_mismatch', $user_id, [ 'mismatch' => 'idp' ] );
+			refuse( 'identity_mismatch', $user_id, array( 'mismatch' => 'idp' ) );
 		}
 
 		if ( $certs ) {
@@ -1176,7 +1293,12 @@ function settle_failed_write( $user_id, $hash, $idp = '', array $certs = [] ) {
 
 	if ( 'conflict' === $now['state'] ) {
 		clear_binding( $user_id );
-		refuse( 'identity_mismatch', $user_id, [ 'detail' => 'binding_conflict' ] );
+		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_conflict' ) );
+	}
+
+	// Not a lost race: another account already holds this NameID.
+	if ( binding_held_by_other( $user_id, $hash, (string) $idp ) ) {
+		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_duplicate' ) );
 	}
 
 	refuse( 'identity_mismatch', $user_id );
@@ -1233,10 +1355,12 @@ function claim_approval( $user_id, &$expired ) {
 }
 
 /**
- * `wpsimplesaml_match_user` callback at priority 8 and again at 19: the
- * NameID must be the one the matched account is bound to.
+ * `wpsimplesaml_match_user` callback at priority 19, and the entry point for
+ * any caller that wants the whole decision with its write: the NameID must be
+ * the one the matched account is bound to.
  *
- * Priority 8 is after replay protection (5), the VIP Support guard (6) and
+ * Priority 8 runs enforce_binding_early(), the same decision without the first-login
+ * write. Priority 8 is after replay protection (5), the VIP Support guard (6) and
  * the email check (7), before role re-application (20), so a refused sign-in
  * changes no roles and writes no binding. Priority 19 is the same callback
  * again for a customer matcher at the default priority 10 that swapped in a
@@ -1265,9 +1389,12 @@ function claim_approval( $user_id, &$expired ) {
  *   `idp_unrecorded` (an operator rebinds it), and records this IdP for any
  *   other account. With one IdP the IdP is recorded or refreshed, never
  *   compared.
+ * - Another account already bound to this NameID (under this IdP, with per-site
+ *   configs): no binding is written for this one; `identity_mismatch` with
+ *   `binding_duplicate` (write_binding()).
  * - Unbound: in strict mode an administrator-level account is refused
  *   `unbound_privileged` (`approval_expired` when an expired approval was
- *   found); every other case binds this NameID now (`first_login`).
+ *   found); every other case binds this NameID (`first_login`), at priority 19.
  *
  * The write is add-unique then read back (write_binding()), and a refusal
  * returns before any write, so a lost race refuses and a refusal never binds.
@@ -1278,7 +1405,83 @@ function claim_approval( $user_id, &$expired ) {
  * @param string              $name_id    Unused: the NameID and its Format are read from php-saml.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) {
+function enforce_binding( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	settle_deferred_binding( $user, $email );
+
+	return evaluate_binding( $user, $email, true );
+}
+
+/**
+ * `wpsimplesaml_match_user` callback at priority 8: enforce_binding() without
+ * the first-login write. Every refusal is the same; a first-login binding it
+ * would have written is remembered (deferred_binding()) and written at 19, so
+ * a customer matcher at 9 to 18 that swaps the account never leaves a binding
+ * on the account upstream's email lookup found.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback.
+ * @param string              $email      Email from the assertion.
+ * @param array               $attributes Unused.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function enforce_binding_early( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	return evaluate_binding( $user, $email, false );
+}
+
+/**
+ * Write the first-login binding the early pass deferred, if the account the
+ * sign-in will use is that account. Upstream uses the returned user, else
+ * (null) its own lookup by email, else (false) creates an account; so a
+ * swapped-in account, or false, drops the deferred binding and nothing is
+ * written for the email-matched account.
+ *
+ * Before the write, an administrator-level account is refused in strict mode
+ * again, since roles can change between the passes.
+ *
+ * @param \WP_User|null|false $user  User after the matchers at 9 to 18.
+ * @param string              $email Email from the assertion.
+ */
+function settle_deferred_binding( $user, $email ) {
+	$deferred = deferred_binding();
+
+	if ( null === $deferred ) {
+		return;
+	}
+
+	deferred_binding( null, true );
+
+	if ( $user instanceof \WP_User ) {
+		$final = $user;
+	} elseif ( null === $user && is_string( $email ) && '' !== $email ) {
+		$final = get_user_by( 'email', $email );
+	} else {
+		$final = false;
+	}
+
+	if ( ! $final instanceof \WP_User || (int) $final->ID !== $deferred['id'] ) {
+		return;
+	}
+
+	$id = $deferred['id'];
+
+	if ( MODE_STRICT === binding_mode() && is_privileged( $final ) ) {
+		refuse( 'unbound_privileged', $id );
+	}
+
+	if ( ! write_binding( $id, $deferred['hash'], 'first_login', false, $deferred['idp'], certs_to_record( $deferred['certs'] ) ) ) {
+		settle_failed_write( $id, $deferred['hash'], $deferred['idp'], $deferred['certs'] );
+	}
+}
+
+/**
+ * The decision shared by enforce_binding() and enforce_binding_early().
+ *
+ * @param \WP_User|null|false $user  User resolved by an earlier callback.
+ * @param string              $email Email from the assertion.
+ * @param bool                $write Whether to write a first-login binding now; false defers it.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function evaluate_binding( $user, $email, $write ) {
 	$mode = binding_mode();
 
 	if ( MODE_OFF === $mode ) {
@@ -1306,7 +1509,7 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 	$asserted = asserted_name_id();
 
 	if ( '' === $asserted['hash'] ) {
-		refuse( 'identity_unbindable', $id, [ 'detail' => 'no_name_id' ] );
+		refuse( 'identity_unbindable', $id, array( 'detail' => 'no_name_id' ) );
 	}
 
 	$privileged = is_privileged( $account );
@@ -1315,12 +1518,12 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 
 	if ( is_transient_format( $asserted['format'] ) ) {
 		if ( $privileged ) {
-			refuse( 'identity_unbindable', $id, [ 'detail' => 'transient' ] );
+			refuse( 'identity_unbindable', $id, array( 'detail' => 'transient' ) );
 		}
 
 		// Binds nothing, and does not reach an account bound under another IdP.
 		if ( bound_to_other_idp( $id, $idp ) ) {
-			refuse( 'identity_mismatch', $id, [ 'mismatch' => 'idp' ] );
+			refuse( 'identity_mismatch', $id, array( 'mismatch' => 'idp' ) );
 		}
 
 		// Nor one bound under another certificate. Writes nothing.
@@ -1349,17 +1552,24 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 
 	if ( 'conflict' === $stored['state'] ) {
 		clear_binding( $id );
-		refuse( 'identity_mismatch', $id, [ 'detail' => 'binding_conflict' ] );
+		refuse( 'identity_mismatch', $id, array( 'detail' => 'binding_conflict' ) );
 	}
 
 	if ( 'bound' === $stored['state'] ) {
 		if ( idp_scoped() ) {
 			if ( '' === $stored['idp'] && $privileged ) {
-				refuse( 'identity_mismatch', $id, [ 'mismatch' => 'idp', 'detail' => 'idp_unrecorded' ] );
+				refuse(
+					'identity_mismatch',
+					$id,
+					array(
+						'mismatch' => 'idp',
+						'detail'   => 'idp_unrecorded',
+					)
+				);
 			}
 
 			if ( '' !== $stored['idp'] && ! hash_equals( $stored['idp'], $idp ) ) {
-				refuse( 'identity_mismatch', $id, [ 'mismatch' => 'idp' ] );
+				refuse( 'identity_mismatch', $id, array( 'mismatch' => 'idp' ) );
 			}
 		}
 
@@ -1374,7 +1584,20 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 	}
 
 	if ( $privileged && MODE_STRICT === $mode ) {
-		refuse( 'unbound_privileged', $id, $expired ? [ 'detail' => 'approval_expired' ] : [] );
+		refuse( 'unbound_privileged', $id, $expired ? array( 'detail' => 'approval_expired' ) : array() );
+	}
+
+	if ( ! $write ) {
+		deferred_binding(
+			array(
+				'id'    => $id,
+				'hash'  => $asserted['hash'],
+				'idp'   => $idp,
+				'certs' => $certs,
+			)
+		);
+
+		return $user;
 	}
 
 	if ( ! write_binding( $id, $asserted['hash'], 'first_login', false, $idp, certs_to_record( $certs ) ) ) {
@@ -1399,7 +1622,7 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
  * @param \WP_User $user       Newly created user.
  * @param array    $attributes Unused.
  */
-function bind_created_account( $user, $attributes = [] ) {
+function bind_created_account( $user, $attributes = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	if ( ! $user instanceof \WP_User || MODE_OFF === binding_mode() ) {
 		return;
 	}
@@ -1411,12 +1634,12 @@ function bind_created_account( $user, $attributes = [] ) {
 	$asserted = asserted_name_id();
 
 	if ( '' === $asserted['hash'] ) {
-		refuse( 'identity_unbindable', $id, [ 'detail' => 'no_name_id' ] );
+		refuse( 'identity_unbindable', $id, array( 'detail' => 'no_name_id' ) );
 	}
 
 	if ( is_transient_format( $asserted['format'] ) ) {
 		if ( is_privileged( $user ) ) {
-			refuse( 'identity_unbindable', $id, [ 'detail' => 'transient' ] );
+			refuse( 'identity_unbindable', $id, array( 'detail' => 'transient' ) );
 		}
 
 		return;
@@ -1437,10 +1660,10 @@ function bind_created_account( $user, $attributes = [] ) {
  * @return string[]
  */
 function admin_level_roles() {
-	$roles = [];
+	$roles = array();
 
 	foreach ( array_keys( wp_roles()->get_names() ) as $slug ) {
-		if ( grants_admin( [ (string) $slug ] ) ) {
+		if ( grants_admin( array( (string) $slug ) ) ) {
 			$roles[] = (string) $slug;
 		}
 	}
@@ -1475,19 +1698,21 @@ function admin_level_roles() {
  */
 function admin_level_accounts( $cap = MAX_EXAMINED ) {
 	$cap   = max( 1, min( MAX_EXAMINED, (int) $cap ) );
-	$ids   = [];
+	$ids   = array();
 	$total = 0;
 	$roles = admin_level_roles();
 
 	if ( $roles ) {
-		$query = new \WP_User_Query( [
-			'role__in'    => $roles,
-			'fields'      => 'ID',
-			'orderby'     => 'ID',
-			'order'       => 'ASC',
-			'number'      => $cap,
-			'count_total' => true,
-		] );
+		$query = new \WP_User_Query(
+			array(
+				'role__in'    => $roles,
+				'fields'      => 'ID',
+				'orderby'     => 'ID',
+				'order'       => 'ASC',
+				'number'      => $cap,
+				'count_total' => true,
+			)
+		);
 
 		$ids   = array_map( 'intval', (array) $query->get_results() );
 		$total = max( (int) $query->get_total(), count( $ids ) );
@@ -1499,11 +1724,13 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
 		$logins = array_slice( array_values( array_filter( (array) get_super_admins(), 'is_string' ) ), 0, MAX_EXAMINED );
 
 		if ( $logins ) {
-			$query = new \WP_User_Query( [
-				'login__in' => $logins,
-				'fields'    => 'ID',
-				'number'    => MAX_EXAMINED,
-			] );
+			$query = new \WP_User_Query(
+				array(
+					'login__in' => $logins,
+					'fields'    => 'ID',
+					'number'    => MAX_EXAMINED,
+				)
+			);
 
 			$known = array_flip( $ids );
 
@@ -1518,11 +1745,11 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
 
 	sort( $ids );
 
-	return [
+	return array(
 		'ids'       => $ids,
 		'total'     => $total,
 		'truncated' => $total > count( $ids ),
-	];
+	);
 }
 
 /**
@@ -1544,7 +1771,7 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
  * @return array<int, array{status: string, source: string, at: int, pending_until: int, idp: string, cert: string, cert_count: int}> Keyed by ID, in the order given.
  */
 function binding_overview( array $ids ) {
-	$overview = [];
+	$overview = array();
 
 	foreach ( array_chunk( array_map( 'intval', $ids ), 500 ) as $chunk ) {
 		update_meta_cache( 'user', $chunk );
@@ -1559,7 +1786,7 @@ function binding_overview( array $ids ) {
 				$status = $pending > 0 ? 'pending' : 'unbound';
 			}
 
-			$overview[ $id ] = [
+			$overview[ $id ] = array(
 				'status'        => $status,
 				'source'        => 'bound' === $binding['state'] ? $binding['source'] : '',
 				'at'            => $binding['at'],
@@ -1567,7 +1794,7 @@ function binding_overview( array $ids ) {
 				'idp'           => $binding['idp'],
 				'cert'          => $binding['cert'],
 				'cert_count'    => count( $binding['certs'] ),
-			];
+			);
 		}
 	}
 

@@ -256,10 +256,16 @@ class NetworkSettingsEmptyTest extends TestCase {
 		$this->site_metadata();
 		$GLOBALS['__wp_current_blog'] = 2;
 
+		$GLOBALS['__wp_get_home_url_calls'] = [];
+
 		$check = $this->check( run(), 'config_sources' );
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( 0, $GLOBALS['__wp_switch_count'], 'the main site is never read, so never switched to' );
+		// R2-01: get_home_url( $id ) is a core switch_to_blog(). The bootstrap stub
+		// records each call but never bumps __wp_switch_count, so asserting that
+		// counter alone was blind to this path. The count is the real assertion.
+		$this->assertCount( 0, $GLOBALS['__wp_get_home_url_calls'], 'no get_home_url() call at all: the main site is never read, so never switched to' );
+		$this->assertSame( 0, $GLOBALS['__wp_switch_count'], 'no direct switch either' );
 	}
 
 	// --- sign-in audit -----------------------------------------------

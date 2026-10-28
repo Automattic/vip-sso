@@ -202,7 +202,7 @@ function start_bound_sign_in( $redirect ) {
 		return;
 	}
 
-	$url   = (string) $auth->login( $redirect, [], false, false, true );
+	$url   = (string) $auth->login( $redirect, array(), false, false, true );
 	$id    = (string) $auth->getLastRequestID();
 	$nonce = binding_nonce();
 
@@ -224,7 +224,7 @@ function start_bound_sign_in( $redirect ) {
  * @return string
  */
 function held_binding_nonce() {
-	$held = isset( $_COOKIE[ SIGN_IN_BINDING_COOKIE ] ) ? (string) $_COOKIE[ SIGN_IN_BINDING_COOKIE ] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- validated by the pattern below.
+	$held = isset( $_COOKIE[ SIGN_IN_BINDING_COOKIE ] ) ? (string) $_COOKIE[ SIGN_IN_BINDING_COOKIE ] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- validated by the pattern below; a per-browser binding on the sign-in and ACS requests, which are never served from cache.
 
 	return 1 === preg_match( '/\A[a-f0-9]{64}\z/', $held ) ? $held : '';
 }
@@ -412,16 +412,16 @@ function peek_sign_in_row( $name ) {
  * @return bool
  */
 function send_binding_cookie( $value, $max_age ) {
-	return setcookie(
+	return setcookie( // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.cookies_setcookie -- the per-browser sign-in binding, set on the uncached sign-in request and cleared on the ACS request.
 		SIGN_IN_BINDING_COOKIE,
 		$value,
-		[
+		array(
 			'expires'  => $max_age > 0 ? time() + $max_age : 1,
 			'path'     => '/',
 			'secure'   => true,
 			'httponly' => true,
 			'samesite' => 'None',
-		]
+		)
 	);
 }
 
@@ -483,7 +483,7 @@ function refuse_unsolicited_response() {
 		refuse_unsolicited( 'unsolicited' );
 	}
 
-	$fields = [ 'request' => substr( md5( $in_response_to ), 0, 12 ) ];
+	$fields = array( 'request' => substr( md5( $in_response_to ), 0, 12 ) );
 	$held   = held_binding_nonce();
 
 	// Before any read: without the cookie there is nothing to look up.
@@ -537,7 +537,7 @@ function refuse_unanswerable_forward( $in_response_to ) {
 	$problem = forwardable_sign_in_problem( $in_response_to );
 
 	if ( '' !== $problem ) {
-		refuse_sign_in( $problem, [ 'request' => substr( md5( $in_response_to ), 0, 12 ) ] );
+		refuse_sign_in( $problem, array( 'request' => substr( md5( $in_response_to ), 0, 12 ) ) );
 	}
 }
 
@@ -579,7 +579,7 @@ function assertion_is_bound_to_request( $xml ) {
 	foreach ( $assertions as $assertion ) {
 		$bearer = 0;
 
-		foreach ( $xpath->query( 'saml:Subject/saml:SubjectConfirmation', $assertion ) ?: [] as $confirmation ) {
+		foreach ( xpath_nodes( $xpath, 'saml:Subject/saml:SubjectConfirmation', $assertion ) as $confirmation ) {
 			if ( $confirmation->hasAttribute( 'Method' ) && BEARER_METHOD !== $confirmation->getAttribute( 'Method' ) ) {
 				continue;
 			}
@@ -611,7 +611,7 @@ function assertion_is_bound_to_request( $xml ) {
  * @param string $reason Audit reason.
  * @param array  $fields Extra fixed audit fields (the short `request` hash).
  */
-function refuse_unsolicited( $reason, array $fields = [] ) {
+function refuse_unsolicited( $reason, array $fields = array() ) {
 	send_binding_cookie( '', 0 );
 	refuse_sign_in( $reason, $fields );
 }

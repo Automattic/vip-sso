@@ -72,8 +72,8 @@ namespace WPVIP\SSO\IdpTrust;
 
 use WPVIP\SSO\Security;
 
-use const WPVIP\SSO\OPTION_NAME;
 use function WPVIP\SSO\config_key_map;
+use const WPVIP\SSO\OPTION_NAME;
 
 /** Upstream's pasted IdP metadata option. */
 const METADATA_OPTION = 'sso_idp_metadata';
@@ -116,7 +116,7 @@ function bootstrap() {
  * @return string[]
  */
 function trust_options() {
-	return [ METADATA_OPTION, SP_BASE_OPTION ];
+	return array( METADATA_OPTION, SP_BASE_OPTION );
 }
 
 /**
@@ -132,7 +132,7 @@ function trust_options() {
  * `VIP_SAML_ATTRIBUTE_MAP` and `VIP_SAML_NAMEID_FORMAT` are read from code
  * and environment only.
  */
-const MATCH_FIELDS = [ 'attr_email' ];
+const MATCH_FIELDS = array( 'attr_email' );
 
 /**
  * What a blank trust field resolves to, where one does. A blank `attr_email`
@@ -140,7 +140,7 @@ const MATCH_FIELDS = [ 'attr_email' ];
  * `email`, applies, so '' and 'email' are the same setting and saving either
  * for the other is not a change (verify 0.8.0 r3 V-04, PA-vip-sso-067).
  */
-const FIELD_DEFAULTS = [ 'attr_email' => 'email' ];
+const FIELD_DEFAULTS = array( 'attr_email' => 'email' );
 
 /**
  * The trust fields of VIP SSO's settings option: every key of the config
@@ -209,7 +209,7 @@ function normalize_metadata( $value ) {
 		return '';
 	}
 
-	return trim( str_replace( [ "\r\n", "\r" ], "\n", (string) $value ) );
+	return trim( str_replace( array( "\r\n", "\r" ), "\n", (string) $value ) );
 }
 
 /**
@@ -259,7 +259,7 @@ function gate_upstream( $option, $value, $old_value, $sanitize = false ) {
 
 	if ( may_change_trust() ) {
 		if ( ! $same ) {
-			record( 'idp_trust_changed', $option, [ $option ] );
+			record( 'idp_trust_changed', $option, array( $option ) );
 		}
 
 		return $value;
@@ -270,7 +270,7 @@ function gate_upstream( $option, $value, $old_value, $sanitize = false ) {
 		return keep( $old_value );
 	}
 
-	refuse( $option, [ $option ] );
+	refuse( $option, array( $option ) );
 
 	return keep( $old_value );
 }
@@ -327,14 +327,14 @@ function gate_sp_base( $value, $old_value, $sanitize ) {
 		$blank_over_blank = '' === normalize_url( $value ) && '' === normalize_url( $old_value );
 
 		if ( null !== $value && ! $same && ! $blank_over_blank ) {
-			record( 'idp_trust_changed', SP_BASE_OPTION, [ SP_BASE_OPTION ] );
+			record( 'idp_trust_changed', SP_BASE_OPTION, array( SP_BASE_OPTION ) );
 		}
 
 		return blank_sp_base_as_default( $value, $old_value, $sanitize );
 	}
 
 	if ( ! $same && null !== $value ) {
-		refuse( SP_BASE_OPTION, [ SP_BASE_OPTION ] );
+		refuse( SP_BASE_OPTION, array( SP_BASE_OPTION ) );
 	}
 
 	return $sanitize ? $effective : $old_value;
@@ -453,7 +453,7 @@ function sanitize_settings( $value ) {
 	}
 
 	$old = get_option( OPTION_NAME );
-	$old = is_array( $old ) ? $old : [];
+	$old = is_array( $old ) ? $old : array();
 
 	if ( null === $value ) {
 		return array_intersect_key( $old, array_flip( trust_fields() ) );
@@ -496,7 +496,7 @@ function pre_update_settings( $value, $old_value ) {
  * @return mixed
  */
 function gate_settings( $value, $old_value ) {
-	$old     = is_array( $old_value ) ? $old_value : [];
+	$old     = is_array( $old_value ) ? $old_value : array();
 	$changed = changed_fields( $value, $old );
 
 	if ( ! $changed ) {
@@ -511,7 +511,7 @@ function gate_settings( $value, $old_value ) {
 	refuse( OPTION_NAME, $changed );
 
 	if ( ! is_array( $value ) ) {
-		return is_array( $old_value ) ? $old_value : [];
+		return is_array( $old_value ) ? $old_value : array();
 	}
 
 	foreach ( $changed as $field ) {
@@ -534,8 +534,8 @@ function gate_settings( $value, $old_value ) {
  * @return string[]
  */
 function changed_fields( $value, array $old ) {
-	$new     = is_array( $value ) ? $value : [];
-	$changed = [];
+	$new     = is_array( $value ) ? $value : array();
+	$changed = array();
 
 	foreach ( trust_fields() as $field ) {
 		$a = $new[ $field ] ?? '';
@@ -576,7 +576,7 @@ function refuse( $option, array $fields ) {
  * @param string[] $fields Field names refused or shown read-only.
  * @return string
  */
-function refusal_message( array $fields = [] ) {
+function refusal_message( array $fields = array() ) {
 	if ( array_intersect( $fields, MATCH_FIELDS ) ) {
 		return __( 'Only a network administrator can change the identity provider or account-matching settings for this site.', 'vip-sso' );
 	}
@@ -601,12 +601,12 @@ function record( $event, $option, array $fields ) {
 
 	$GLOBALS['vip_sso_idp_trust_logged'][ $key ] = true;
 
-	$data = [
+	$data = array(
 		'site_id' => (int) get_current_blog_id(),
 		'user_id' => (int) get_current_user_id(),
 		'option'  => $option,
 		'fields'  => implode( ',', $fields ),
-	];
+	);
 
 	if ( 'idp_trust_changed' === $event ) {
 		Security\log_event( 'idp_trust_changed', $data );
@@ -640,7 +640,7 @@ function render_read_only() {
 				$original = $field['callback'];
 				$note_id  = 'vip-sso-idp-trust-note-' . sanitize_html_class( $id );
 
-				$wp_settings_fields[ $page ][ $section ][ $id ]['callback'] = static function ( ...$args ) use ( $original, $note_id ) {
+				$wp_settings_fields[ $page ][ $section ][ $id ]['callback'] = static function ( ...$args ) use ( $original, $note_id ) { // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- WordPress has no API to amend a registered settings field; its callback lives only in this global registry.
 					ob_start();
 					call_user_func_array( $original, $args );
 					echo read_only_markup( (string) ob_get_clean(), $note_id ); // phpcs:ignore WordPress.Security.EscapeOutput -- the field's own escaped output; read_only_markup() escapes what it adds.
@@ -681,7 +681,7 @@ function is_trust_control( $name ) {
  */
 function read_only_markup( $html, $note_id ) {
 	$found  = false;
-	$fields = [];
+	$fields = array();
 
 	$html = (string) preg_replace_callback(
 		'/<(input|textarea)\b([^>]*)>/i',
@@ -694,9 +694,9 @@ function read_only_markup( $html, $note_id ) {
 
 			$found    = true;
 			$fields[] = (string) preg_replace( '/^.*\[(.+)\]$/', '$1', html_entity_decode( $name[2], ENT_QUOTES ) );
-			$closed = '/' === substr( rtrim( $attrs ), -1 );
-			$attrs  = $closed ? substr( rtrim( $attrs ), 0, -1 ) : $attrs;
-			$attrs  = rtrim( $attrs );
+			$closed   = '/' === substr( rtrim( $attrs ), -1 );
+			$attrs    = $closed ? substr( rtrim( $attrs ), 0, -1 ) : $attrs;
+			$attrs    = rtrim( $attrs );
 
 			if ( preg_match( '/\saria-describedby=(["\'])(.*?)\1/i', $attrs ) ) {
 				$attrs = (string) preg_replace_callback(
