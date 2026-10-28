@@ -48,6 +48,29 @@ class VIP_SSO_Test_Wpdb {
 		return $count;
 	}
 
+	/** @var string The table prefix the store builds its table names from. */
+	public $base_prefix = 'wp_';
+
+	/** @var VIP_SSO_Test_Store_Wpdb|null The store's in-memory tables, made on first use (PA-vip-sso-127). */
+	private $store = null;
+
+	/**
+	 * The store's statements (src/store.php: prepare, query, get_var, get_row,
+	 * esc_like, get_charset_collate) go to its own stand-in, so a test that
+	 * writes a NameID claim through this global $wpdb works without installing
+	 * another. The replay options path keeps using the counts above.
+	 */
+	public function __call( $name, $arguments ) {
+		$this->store ??= new VIP_SSO_Test_Store_Wpdb();
+
+		return $this->store->$name( ...$arguments );
+	}
+
+	/** Empty the store's tables, for a test that must start with no claims. */
+	public function reset_store() {
+		$this->store = null;
+	}
+
 	/** Back to a normal connection that reports counts. */
 	public function reset() {
 		$this->rows_affected         = 0;

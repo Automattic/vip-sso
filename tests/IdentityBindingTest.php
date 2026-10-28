@@ -45,7 +45,6 @@ use function WPVIP\SSO\Security\sign_in_refusal_code;
 use function WPVIP\SSO\Store\claim_name_id;
 use function WPVIP\SSO\Store\name_id_key;
 use function WPVIP\SSO\Store\name_id_owner;
-use function WPVIP\SSO\Store\release_user;
 
 use const WPVIP\SSO\Store\CLAIMED;
 use const WPVIP\SSO\Store\DUPLICATE;
@@ -67,25 +66,21 @@ class IdentityBindingTest extends TestCase {
 		self::$default_roles = $GLOBALS['__wp_roles'];
 	}
 
+	/** @var mixed The `$wpdb` before the test; the store's stand-in is installed for its length (PA-vip-sso-127). */
+	private $saved_wpdb;
+
 	protected function setUp(): void {
+		$this->saved_wpdb = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb']  = new VIP_SSO_Test_Store_Wpdb();
 		$this->reset_state();
 	}
 
 	protected function tearDown(): void {
 		$this->reset_state();
+		$GLOBALS['wpdb'] = $this->saved_wpdb;
 	}
 
 	private function reset_state(): void {
-		// PA-vip-sso-127: the NameID claim table outlives a test; free what these accounts held, with the store back up.
-		if ( isset( $GLOBALS['__store_up_wpdb'] ) ) {
-			$GLOBALS['wpdb'] = $GLOBALS['__store_up_wpdb'];
-			unset( $GLOBALS['__store_up_wpdb'] );
-		}
-
-		foreach ( range( 1, 12 ) as $account ) {
-			release_user( $account );
-		}
-
 		unset( $GLOBALS['__identity_clock_offset'] );
 		putenv( self::NAME );
 		putenv( self::ALIAS );
@@ -2098,20 +2093,10 @@ class IdentityBindingTest extends TestCase {
 		return array_values( array_filter( range( 1, 12 ), fn( $id ) => $hash === $this->bound_to( $id ) ) );
 	}
 
-	/** A database whose every query fails: the claim table cannot decide. */
+	/** The store's database fails every statement: the claim table cannot decide. */
 	private function store_down(): void {
-		$GLOBALS['__store_up_wpdb'] = $GLOBALS['wpdb'] ?? null;
-		$GLOBALS['wpdb']            = new class() {
-			public $base_prefix = 'wp_';
-			public $prefix      = 'wp_';
-			public $last_error  = 'down';
-			public function prepare( $query, ...$args ) { return $query; }
-			public function query( $query ) { return false; }
-			public function get_var( $query = null ) { return null; }
-			public function get_row( $query = null, $output = 'OBJECT', $y = 0 ) { return null; }
-			public function get_results( $query = null, $output = 'OBJECT' ) { return null; }
-			public function get_charset_collate() { return ''; }
-		};
+		$GLOBALS['wpdb']->fault       = 'false';
+		$GLOBALS['wpdb']->fault_match = null;
 	}
 
 	/**
@@ -2270,6 +2255,25 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( 5, $this->claim_owner( $hash ) );
 	}
 
+	public function test_a_claim_landing_between_the_held_check_and_the_claim_refuses_the_late_account(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-race', self::EMAIL_FORMAT );
+
+		// Account 5 has passed its held check; account 4's claim lands just before 5's insert is decided.
+		$GLOBALS['wpdb']->before_insert = function () use ( $hash ) {
+			$GLOBALS['wpdb']->before_insert = null;
+			claim_name_id( '', $hash, 4 );
+		};
+
+		$this->assertFalse( write_binding( 5, $hash, 'first_login' ) );
+
+		$this->assertSame( 'duplicate', last_write_failure() );
+		$this->assertNull( $this->bound_to( 5 ) );
+		$this->assertSame( 4, $this->claim_owner( $hash ) );
+		$this->assertSame( [], $this->writes(), 'the loser wrote no user meta' );
+	}
+
 	// stale claims
 
 	public function test_a_leftover_claim_of_an_account_that_does_not_hold_the_identity_is_repaired_after_the_grace(): void {
@@ -2321,17 +2325,8 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( DUPLICATE, claim_name_id( '', $hash, 5 ) );
 
 		// A database that answers the insert but not the owner read (a lagging replica): the write is refused.
-		$real = $GLOBALS['wpdb'];
-		$GLOBALS['__store_up_wpdb'] = $real;
-		$GLOBALS['wpdb']            = new class( $real ) {
-			public $base_prefix = 'wp_';
-			public $prefix      = 'wp_';
-			public function __construct( private $real ) {}
-			public function __call( $name, $args ) { return $this->real->$name( ...$args ); }
-			public function get_row( $query = null, $output = 'OBJECT', $y = 0 ) { return null; }
-			public function get_var( $query = null ) { return null; }
-			public function get_results( $query = null, $output = 'OBJECT' ) { return null; }
-		};
+		$GLOBALS['wpdb']->fault       = 'false';
+		$GLOBALS['wpdb']->fault_match = '/^SELECT user_id/';
 
 		$GLOBALS['__identity_clock_offset'] = \WPVIP\SSO\Identity\NAME_ID_CLAIM_GRACE + 3600;
 		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'a claim that cannot be read is not released' );
@@ -2417,15 +2412,8 @@ class IdentityBindingTest extends TestCase {
 
 	public function test_a_store_that_answers_something_unexpected_refuses(): void {
 		$this->user( 5, 'author@corp.example', [ 'author' ] );
-		$real                       = $GLOBALS['wpdb'];
-		$GLOBALS['__store_up_wpdb'] = $real;
-		$GLOBALS['wpdb']            = new class( $real ) {
-			public $base_prefix = 'wp_';
-			public $prefix      = 'wp_';
-			public function __construct( private $real ) {}
-			public function __call( $name, $args ) { return $this->real->$name( ...$args ); }
-			public function query( $query ) { return true; } // not an integer.
-		};
+		$GLOBALS['wpdb']->fault       = 'true'; // not an integer.
+		$GLOBALS['wpdb']->fault_match = '/^INSERT IGNORE/';
 
 		$this->assertFalse( write_binding( 5, name_id_hash( 'opaque-odd', self::EMAIL_FORMAT ), 'operator' ) );
 		$this->assertSame( 'store_unavailable', last_write_failure() );
