@@ -4948,6 +4948,15 @@ class PreflightTest extends TestCase {
 			'edit_plugins'           => [ 'edit_plugins' ],
 			'install_themes'         => [ 'install_themes' ],
 			'edit_themes'            => [ 'edit_themes' ],
+			// PA-vip-sso-102: core, file, theme-switching, user-deletion and network site capabilities.
+			'edit_files'             => [ 'edit_files' ],
+			'update_core'            => [ 'update_core' ],
+			'delete_plugins'         => [ 'delete_plugins' ],
+			'switch_themes'          => [ 'switch_themes' ],
+			'edit_theme_options'     => [ 'edit_theme_options' ],
+			'delete_users'           => [ 'delete_users' ],
+			'manage_sites'           => [ 'manage_sites' ],
+			'create_sites'           => [ 'create_sites' ],
 		];
 	}
 
@@ -4963,9 +4972,9 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'net-ops', $check['message'] );
 	}
 
-	/** SEC-F3 control: other theme and content capabilities stay below administrator. */
-	public function test_switch_themes_and_unfiltered_html_alone_are_not_administrator_level(): void {
-		$GLOBALS['__wp_roles']['designer'] = [ 'switch_themes' => true, 'edit_theme_options' => true, 'unfiltered_html' => true, 'read' => true ];
+	/** PA-vip-sso-102 control: unfiltered_html stays out (Editors hold it on single sites). */
+	public function test_unfiltered_html_alone_is_not_administrator_level(): void {
+		$GLOBALS['__wp_roles']['designer'] = [ 'unfiltered_html' => true, 'upload_files' => true, 'read' => true ];
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'design' => 'designer' ] ) );
 
 		$this->assertSame( [], $this->check( run(), 'role_map' )['detail']['privileged_groups'] );

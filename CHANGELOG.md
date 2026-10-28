@@ -6,6 +6,14 @@
 
 - **`vip_support_login_refused` no longer logs `user_login` (PA-vip-sso-106).** The refused line carries `user_id` only (`0` when no account matched). Other audit events are unchanged.
 
+### Changed
+
+- **Administrator-level capabilities widened (PA-vip-sso-102).** `ADMIN_LEVEL_CAPS` adds `edit_files`, `update_core`, `delete_plugins`, `switch_themes`, `edit_theme_options`, `delete_users`, `manage_sites`, and `create_sites`. A custom role holding any one of them is now administrator-level: strict account binding refuses it until an operator binds the account, and the preflight `role_map` check warns. `unfiltered_html` stays off the list (Editors hold it on single sites). Default roles are unchanged: only Administrator and Super Admin hold the new capabilities.
+
+### Upgrading
+
+A site with a custom role that holds one of these capabilities must bind those accounts before they sign in under strict binding: `wp vip-sso bindings` lists them, and `wp vip-sso bind --next-sign-in` approves one.
+
 ## 0.9.5 - 2026-10-23
 
 A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.

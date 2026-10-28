@@ -2065,8 +2065,13 @@ function mapped_roles( $value ) {
  * capabilities that run or change code (SEC-F3). Off VIP, or with
  * DISALLOW_FILE_MODS false, installing or editing a plugin or theme is
  * code execution; on VIP, activate_plugins still switches reviewed code on
- * and off. A capability list, not a role name check: a custom role with
- * any of these warns.
+ * and off. Also core, update, file, theme-switching, user-deletion and
+ * network site capabilities (PA-vip-sso-102): each lets a role take over or
+ * reshape the site. A capability list, not a role name check: a custom role
+ * with any of these warns.
+ *
+ * unfiltered_html is deliberately absent: Editors hold it on single sites,
+ * so listing it would flag a default role.
  */
 const ADMIN_LEVEL_CAPS = [
 	'manage_options',
@@ -2081,6 +2086,14 @@ const ADMIN_LEVEL_CAPS = [
 	'edit_plugins',
 	'install_themes',
 	'edit_themes',
+	'edit_files',
+	'update_core',
+	'delete_plugins',
+	'switch_themes',
+	'edit_theme_options',
+	'delete_users',
+	'manage_sites',
+	'create_sites',
 ];
 
 /**
