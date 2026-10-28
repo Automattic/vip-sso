@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- **Test gaps closed (PA-vip-sso-114).** Two new e2e specs: `response-signing-toggle` (the Keycloak client's Response signing off then on, on the encrypted instance: refused as `unauthenticated_ciphertext`, accepted under `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` with an audit warning, still refused as `no_signed_assertion` when the assertion is unsigned too) and `slo-persistent-nameid` (single logout by front channel and by SOAP for a user with a persistent NameID ends every session of that user and no one else's). Three tests tightened: the direct-reader position test in `tests/SoapLogoutAdvertisedTest.php` now identifies the reader by registry key and function identity, so it fails on the old remove-and-add order; `test_preflight_reads_only_the_current_site` in `tests/NetworkSettingsEmptyTest.php` asserts the `get_home_url()` call count instead of a switch counter the stub never increments; the preflight e2e identity_binding ceiling is the measured 2 on a single site and 3 on the multisite main site, not 4.
+
 ## 0.9.5 - 2026-10-23
 
 A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.

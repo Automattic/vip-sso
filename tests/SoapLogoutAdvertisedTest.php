@@ -522,17 +522,43 @@ class SoapLogoutAdvertisedTest extends TestCase {
 	public function test_the_direct_reader_stands_at_upstreams_position_while_the_chain_runs(): void {
 		$this->use_wp_hook_model();
 		$this->paste( self::metadata( self::soap_slo() ) );
-		$seen = null;
-		add_filter( self::HOOK, function () use ( &$seen ) {
-			$seen = array_map( static fn( $entry ) => $entry['function'] instanceof \Closure ? 'closure' : $entry['function'], array_values( $this->callbacks()[10] ) );
+
+		// V1-01: telling "a closure" from "not a closure" cannot separate the
+		// direct reader from a customer's closure, and on the old remove-and-add
+		// order the customer's closure was the second entry too. Identify each
+		// entry by its registry key and compare the function by identity.
+		$customer = null;
+		$seen     = null;
+		$customer = function () use ( &$seen, &$customer ) {
+			$seen = [
+				'keys'      => array_keys( $this->callbacks()[10] ),
+				'functions' => array_map( static fn( $entry ) => $entry['function'], $this->callbacks()[10] ),
+				'customer'  => $customer,
+			];
+
 			return '';
-		}, 10 );
+		};
+		add_filter( self::HOOK, $customer, 10 );
+
+		$before       = $this->callbacks();
+		$keys         = array_keys( $before[10] );
+		$upstream_key = $keys[1];
+
+		$this->assertSame( self::UPSTREAM, $before[10][ $upstream_key ]['function'], 'before the gate, upstream stands second' );
+		$this->assertCount( 3, $keys, 'carrier, upstream, customer' );
 
 		soap_logout_advertisement();
 
-		$this->assertCount( 3, $seen, 'one entry per callback, nothing added' );
-		$this->assertSame( 'closure', $seen[1], 'the second entry, where upstream\'s is, is the direct reader' );
-		$this->assertNotContains( self::UPSTREAM, $seen );
+		$this->assertIsArray( $seen, 'the customer callback ran inside the chain' );
+		$this->assertSame( $keys, $seen['keys'], 'same keys in the same order while the chain runs: nothing added, nothing moved' );
+
+		$reader = $seen['functions'][ $upstream_key ];
+
+		$this->assertInstanceOf( \Closure::class, $reader, 'upstream\'s key now holds the direct reader' );
+		$this->assertNotSame( self::UPSTREAM, $reader, 'upstream\'s own callback is not what ran' );
+		$this->assertNotSame( $seen['customer'], $reader, 'and it is not the customer\'s closure' );
+		$this->assertSame( $seen['customer'], $seen['functions'][ $keys[2] ], 'the customer\'s closure keeps its own key, after the reader' );
+		$this->assertSame( self::UPSTREAM, $this->callbacks()[10][ $upstream_key ]['function'], 'restored afterwards' );
 	}
 
 	public function test_a_re_entrant_application_of_the_filter_from_a_customer_callback_still_works(): void {
