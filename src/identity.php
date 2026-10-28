@@ -121,7 +121,7 @@ const LIST_CAP     = 1000;
 const SOURCES = [ 'created', 'first_login', 'operator', 'approved' ];
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = [ 'approval_expired', 'binding_conflict', 'transient', 'no_name_id', 'idp_unrecorded' ];
+const REFUSAL_DETAILS = [ 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded' ];
 
 /** The `mismatch` values an `identity_refused` line may carry: what did not match. A closed list. */
 const MISMATCH_CLASSES = [ 'idp' ];
@@ -373,6 +373,29 @@ function evaluated_accounts( $mark = 0, $reset = false ) {
 }
 
 /**
+ * The first-login binding the early pass (priority 8) judged allowed but did
+ * not write, for the second pass (priority 19) to write against the final
+ * account. Static, so one request; at most one account per sign-in.
+ *
+ * @param array|null $set   [ 'id' => int, 'hash' => string, 'idp' => string, 'certs' => array ] to remember.
+ * @param bool       $reset Forget it (tests; a long-running WP-CLI command).
+ * @return array|null The remembered binding, or null.
+ */
+function deferred_binding( $set = null, $reset = false ) {
+	static $deferred = null;
+
+	if ( $reset ) {
+		$deferred = null;
+	}
+
+	if ( is_array( $set ) ) {
+		$deferred = $set;
+	}
+
+	return $deferred;
+}
+
+/**
  * Forget which accounts this request has evaluated.
  *
  * Test-only: nothing in the plugin calls it. A request is one process, so
@@ -381,6 +404,7 @@ function evaluated_accounts( $mark = 0, $reset = false ) {
  */
 function reset_request_state() {
 	evaluated_accounts( 0, true );
+	deferred_binding( null, true );
 	approved_accounts( 0, true );
 }
 
@@ -965,6 +989,52 @@ function pending_approval( $user_id ) {
 }
 
 /**
+ * Another account that already holds a binding to this NameID, so one
+ * identity maps to one account and the logout lookup (which returns the first
+ * match) is unambiguous.
+ *
+ * One query, on the indexed `_vip_saml_nid_<hash>` key the logout lookup
+ * uses, and only when a binding is about to be written: never on a sign-in of
+ * an account that is already bound. With per-site SSO configs (idp_scoped())
+ * the same NameID under another IdP is another identity, so a holder counts
+ * only when it was bound under this IdP or records none. An account with a
+ * binding row but no index row (not yet migrated) is not found.
+ *
+ * @param int    $user_id The account about to be bound.
+ * @param string $hash    name_id_hash() of the NameID and Format.
+ * @param string $idp     entityId of the IdP configuration; '' when none.
+ * @return int The other account's ID, or 0 when none holds it.
+ */
+function binding_held_by_other( $user_id, $hash, $idp = '' ) {
+	$holders = get_users( [
+		'meta_key' => NAME_ID_KEY_PREFIX . $hash, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, as the logout lookup.
+		'number'   => 3,
+		'fields'   => 'ID',
+		'blog_id'  => 0, // user meta is global.
+	] );
+
+	foreach ( is_array( $holders ) ? $holders : [] as $holder ) {
+		$holder = (int) $holder;
+
+		if ( $holder === (int) $user_id ) {
+			continue;
+		}
+
+		if ( ! idp_scoped() ) {
+			return $holder;
+		}
+
+		$bound = bound_idp( $holder );
+
+		if ( '' === $bound || hash_equals( $bound, (string) $idp ) ) {
+			return $holder;
+		}
+	}
+
+	return 0;
+}
+
+/**
  * Bind an account to a NameID hash.
  *
  * The write is add-unique then verify: add_user_meta() with $unique does
@@ -987,12 +1057,18 @@ function pending_approval( $user_id ) {
  * @param string|string[] $cert SHA-256 fingerprint of the IdP signing certificate that verified the sign-in, or the
  *                        set to record with it last (certs_to_record()); '' or [] records none (an operator's
  *                        `bind --name-id` has no response). A lost race for the cert rows fails the write.
- * @return bool Whether the account is now bound to exactly $hash by this call.
+ * @return bool Whether the account is now bound to exactly $hash by this call. False, with nothing changed, when
+ *         another account already holds this NameID (binding_held_by_other()).
  */
 function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $cert = '' ) {
 	$user_id = (int) $user_id;
 
 	if ( $user_id < 1 || ! is_string( $hash ) || 1 !== preg_match( '/^[0-9a-f]{64}$/', $hash ) || ! in_array( $source, SOURCES, true ) ) {
+		return false;
+	}
+
+	// Before anything is removed, so a refused duplicate leaves the account as it was.
+	if ( binding_held_by_other( $user_id, $hash, (string) $idp ) ) {
 		return false;
 	}
 
@@ -1180,6 +1256,11 @@ function settle_failed_write( $user_id, $hash, $idp = '', array $certs = [] ) {
 		refuse( 'identity_mismatch', $user_id, [ 'detail' => 'binding_conflict' ] );
 	}
 
+	// Not a lost race: another account already holds this NameID.
+	if ( binding_held_by_other( $user_id, $hash, (string) $idp ) ) {
+		refuse( 'identity_mismatch', $user_id, [ 'detail' => 'binding_duplicate' ] );
+	}
+
 	refuse( 'identity_mismatch', $user_id );
 }
 
@@ -1234,10 +1315,12 @@ function claim_approval( $user_id, &$expired ) {
 }
 
 /**
- * `wpsimplesaml_match_user` callback at priority 8 and again at 19: the
- * NameID must be the one the matched account is bound to.
+ * `wpsimplesaml_match_user` callback at priority 19, and the entry point for
+ * any caller that wants the whole decision with its write: the NameID must be
+ * the one the matched account is bound to.
  *
- * Priority 8 is after replay protection (5), the VIP Support guard (6) and
+ * Priority 8 runs enforce_binding_early(), the same decision without the first-login
+ * write. Priority 8 is after replay protection (5), the VIP Support guard (6) and
  * the email check (7), before role re-application (20), so a refused sign-in
  * changes no roles and writes no binding. Priority 19 is the same callback
  * again for a customer matcher at the default priority 10 that swapped in a
@@ -1266,9 +1349,12 @@ function claim_approval( $user_id, &$expired ) {
  *   `idp_unrecorded` (an operator rebinds it), and records this IdP for any
  *   other account. With one IdP the IdP is recorded or refreshed, never
  *   compared.
+ * - Another account already bound to this NameID (under this IdP, with per-site
+ *   configs): no binding is written for this one; `identity_mismatch` with
+ *   `binding_duplicate` (write_binding()).
  * - Unbound: in strict mode an administrator-level account is refused
  *   `unbound_privileged` (`approval_expired` when an expired approval was
- *   found); every other case binds this NameID now (`first_login`).
+ *   found); every other case binds this NameID (`first_login`), at priority 19.
  *
  * The write is add-unique then read back (write_binding()), and a refusal
  * returns before any write, so a lost race refuses and a refusal never binds.
@@ -1280,6 +1366,82 @@ function claim_approval( $user_id, &$expired ) {
  * @return \WP_User|null|false Unchanged from $user.
  */
 function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) {
+	settle_deferred_binding( $user, $email );
+
+	return evaluate_binding( $user, $email, true );
+}
+
+/**
+ * `wpsimplesaml_match_user` callback at priority 8: enforce_binding() without
+ * the first-login write. Every refusal is the same; a first-login binding it
+ * would have written is remembered (deferred_binding()) and written at 19, so
+ * a customer matcher at 9 to 18 that swaps the account never leaves a binding
+ * on the account upstream's email lookup found.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback.
+ * @param string              $email      Email from the assertion.
+ * @param array               $attributes Unused.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function enforce_binding_early( $user, $email = '', $attributes = [], $name_id = '' ) {
+	return evaluate_binding( $user, $email, false );
+}
+
+/**
+ * Write the first-login binding the early pass deferred, if the account the
+ * sign-in will use is that account. Upstream uses the returned user, else
+ * (null) its own lookup by email, else (false) creates an account; so a
+ * swapped-in account, or false, drops the deferred binding and nothing is
+ * written for the email-matched account.
+ *
+ * Before the write, an administrator-level account is refused in strict mode
+ * again, since roles can change between the passes.
+ *
+ * @param \WP_User|null|false $user  User after the matchers at 9 to 18.
+ * @param string              $email Email from the assertion.
+ */
+function settle_deferred_binding( $user, $email ) {
+	$deferred = deferred_binding();
+
+	if ( null === $deferred ) {
+		return;
+	}
+
+	deferred_binding( null, true );
+
+	if ( $user instanceof \WP_User ) {
+		$final = $user;
+	} elseif ( null === $user && is_string( $email ) && '' !== $email ) {
+		$final = get_user_by( 'email', $email );
+	} else {
+		$final = false;
+	}
+
+	if ( ! $final instanceof \WP_User || (int) $final->ID !== $deferred['id'] ) {
+		return;
+	}
+
+	$id = $deferred['id'];
+
+	if ( MODE_STRICT === binding_mode() && is_privileged( $final ) ) {
+		refuse( 'unbound_privileged', $id );
+	}
+
+	if ( ! write_binding( $id, $deferred['hash'], 'first_login', false, $deferred['idp'], certs_to_record( $deferred['certs'] ) ) ) {
+		settle_failed_write( $id, $deferred['hash'], $deferred['idp'], $deferred['certs'] );
+	}
+}
+
+/**
+ * The decision shared by enforce_binding() and enforce_binding_early().
+ *
+ * @param \WP_User|null|false $user  User resolved by an earlier callback.
+ * @param string              $email Email from the assertion.
+ * @param bool                $write Whether to write a first-login binding now; false defers it.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function evaluate_binding( $user, $email, $write ) {
 	$mode = binding_mode();
 
 	if ( MODE_OFF === $mode ) {
@@ -1376,6 +1538,12 @@ function enforce_binding( $user, $email = '', $attributes = [], $name_id = '' ) 
 
 	if ( $privileged && MODE_STRICT === $mode ) {
 		refuse( 'unbound_privileged', $id, $expired ? [ 'detail' => 'approval_expired' ] : [] );
+	}
+
+	if ( ! $write ) {
+		deferred_binding( [ 'id' => $id, 'hash' => $asserted['hash'], 'idp' => $idp, 'certs' => $certs ] );
+
+		return $user;
 	}
 
 	if ( ! write_binding( $id, $asserted['hash'], 'first_login', false, $idp, certs_to_record( $certs ) ) ) {

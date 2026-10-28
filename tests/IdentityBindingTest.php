@@ -1368,7 +1368,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( [ 1, 2, 5, 6, 7, 8, 18, 19, 20 ], array_keys( $registered ) );
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] );
-		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[8] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding_early' ], $registered[8] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\recheck_swapped_account' ], $registered[18] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[19] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Users\\reapply_roles_on_login' ], $registered[20] );
@@ -1896,5 +1896,168 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( $hash, $this->bound_to( 3 ) );
 		$this->assertSame( '1', $GLOBALS['__wp_user_meta'][3][ '_vip_saml_nid_' . $hash ] );
 		$this->assertSame( [ 'add_user_meta' ], $this->writes() );
+	}
+
+	// 14. PA-vip-sso-110: the first-login write is at 19; one identity, one account
+
+	public function test_the_early_pass_judges_but_writes_no_first_login_binding(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		reset_request_state();
+		$this->asserting( 'opaque-editor' );
+
+		$result = \WPVIP\SSO\Identity\enforce_binding_early( null, 'editor@corp.example', [], 'opaque-editor' );
+
+		$this->assertNull( $result );
+		$this->assertSame( [], $this->writes(), 'nothing written at priority 8' );
+		$this->assertNull( $this->bound_to( 4 ) );
+	}
+
+	public function test_the_early_pass_still_refuses_an_unbound_administrator(): void {
+		$this->administrator();
+		reset_request_state();
+		$this->asserting( 'opaque-admin' );
+
+		$this->expectException( RuntimeException::class );
+		\WPVIP\SSO\Identity\enforce_binding_early( null, self::ADMIN, [], 'opaque-admin' );
+	}
+
+	public function test_with_no_matcher_the_email_matched_account_is_bound_at_19(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-editor', self::EMAIL_FORMAT ), $this->bound_to( 4 ) );
+		$this->assertCount( 1, self::lines_for( $log, 'identity_bound' ), 'bound once' );
+		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes() );
+	}
+
+	public function test_a_matcher_that_swaps_the_account_leaves_the_email_matched_account_unbound_and_binds_the_final_one(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$final = $this->user( 5, 'final@corp.example', [ 'author' ] );
+		add_filter( 'wpsimplesaml_match_user', static fn() => $final, 10 );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-swap' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertNull( $this->bound_to( 4 ), 'the email-matched account is not bound' );
+		$this->assertSame( name_id_hash( 'opaque-swap', self::EMAIL_FORMAT ), $this->bound_to( 5 ), 'the final account is' );
+		$this->assertCount( 1, self::lines_for( $log, 'identity_bound' ) );
+		$this->assertStringContainsString( '"user_id":5', self::lines_for( $log, 'identity_bound' )[0] );
+	}
+
+	public function test_a_matcher_that_swaps_in_a_bound_account_with_another_identity_binds_nothing(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$final = $this->user( 5, 'final@corp.example', [ 'author' ] );
+		$this->bind_raw( 5, 'opaque-theirs' );
+		add_filter( 'wpsimplesaml_match_user', static fn() => $final, 10 );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-swap' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 5 );
+		$this->assertNull( $this->bound_to( 4 ) );
+		$this->assertSame( name_id_hash( 'opaque-theirs', self::EMAIL_FORMAT ), $this->bound_to( 5 ) );
+	}
+
+	public function test_a_matcher_returning_false_for_account_creation_binds_neither_existing_account(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		add_filter( 'wpsimplesaml_match_user', static fn() => false, 10 );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-new' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertNull( $this->bound_to( 4 ) );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public function test_the_deferred_binding_is_forgotten_with_the_request_state(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		reset_request_state();
+		$this->asserting( 'opaque-editor' );
+		\WPVIP\SSO\Identity\enforce_binding_early( null, 'editor@corp.example', [], 'opaque-editor' );
+		$this->assertNotNull( \WPVIP\SSO\Identity\deferred_binding() );
+
+		reset_request_state();
+
+		$this->assertNull( \WPVIP\SSO\Identity\deferred_binding() );
+	}
+
+	public function test_a_second_account_cannot_be_bound_to_an_identity_another_account_holds(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$this->assertTrue( write_binding( 4, name_id_hash( 'opaque-shared', self::EMAIL_FORMAT ), 'operator' ) );
+
+		[ , $error, $log ] = $this->sign_in( 'author@corp.example', 'opaque-shared' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 5, 'binding_duplicate' );
+		$this->assertNull( $this->bound_to( 5 ) );
+		$this->assertSame( [], self::lines_for( $log, 'identity_bound' ) );
+	}
+
+	public function test_write_binding_refuses_a_duplicate_and_leaves_an_existing_binding_in_place(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$shared = name_id_hash( 'opaque-shared', self::EMAIL_FORMAT );
+		$own    = name_id_hash( 'opaque-own', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 4, $shared, 'operator' ) );
+		$this->assertTrue( write_binding( 5, $own, 'operator' ) );
+
+		$this->assertFalse( write_binding( 5, $shared, 'operator', true ), 'a replace onto a held identity is refused' );
+		$this->assertSame( $own, $this->bound_to( 5 ), 'and the old binding survives' );
+		$this->assertSame( $shared, $this->bound_to( 4 ) );
+	}
+
+	public function test_a_legacy_index_row_counts_as_a_holder(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$shared = $this->bind_raw( 4, 'opaque-shared', self::EMAIL_FORMAT, '1' );
+
+		$this->assertFalse( write_binding( 5, $shared, 'first_login' ) );
+	}
+
+	public function test_an_account_rebinding_its_own_identity_is_not_a_duplicate(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$hash = name_id_hash( 'opaque-own', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 4, $hash, 'operator' ) );
+
+		$this->assertTrue( write_binding( 4, $hash, 'operator', true ) );
+	}
+
+	public function test_the_duplicate_check_costs_one_query_and_only_when_a_binding_is_written(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+
+		$GLOBALS['__wp_get_users_calls'] = 0;
+		$this->sign_in( 'editor@corp.example', 'opaque-editor' );
+		$this->assertSame( 1, $GLOBALS['__wp_get_users_calls'], 'first sign-in: one indexed lookup' );
+
+		$GLOBALS['__wp_get_users_calls'] = 0;
+		$this->sign_in( 'editor@corp.example', 'opaque-editor' );
+		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'a bound sign-in: none' );
+	}
+
+	public function test_an_account_created_by_sso_cannot_take_an_identity_another_account_holds(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$new = $this->user( 6, 'new@corp.example', [ 'subscriber' ] );
+		$this->assertTrue( write_binding( 4, name_id_hash( 'opaque-shared', self::EMAIL_FORMAT ), 'operator' ) );
+		reset_request_state();
+		$this->asserting( 'opaque-shared' );
+
+		$error = null;
+		$log   = self::audit_log_of( function () use ( $new, &$error ) {
+			try {
+				bind_created_account( $new, [] );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 6, 'binding_duplicate' );
+		$this->assertNull( $this->bound_to( 6 ) );
 	}
 }
