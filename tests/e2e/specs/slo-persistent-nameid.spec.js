@@ -122,6 +122,11 @@ test( 'front channel: a LogoutRequest naming a persistent NameID ends every sess
 		const page2 = await second.newPage();
 		await loginViaKeycloak( page2, A, username );
 
+		// The other user, created above and bound as persistent after the format switch.
+		const third = await browser.newContext();
+		contexts.push( third );
+		const page3 = await third.newPage();
+		await loginViaKeycloak( page3, A, otherName );
 
 		const id = wpUserId( 'cli', username );
 		expectPersistentIndex( 'cli', id, username );
@@ -176,6 +181,7 @@ test( 'SOAP back channel: a LogoutRequest naming a persistent NameID ends every 
 
 	try {
 		kcId = await createKeycloakUser( request, username );
+		otherKcId = await createKeycloakUser( request, otherName );
 		previous = await setClientAttributes( request, `${ BASE }/`, { saml_name_id_format: PERSISTENT } );
 
 		const pages = [];
