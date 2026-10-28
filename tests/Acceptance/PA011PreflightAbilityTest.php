@@ -184,7 +184,7 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertCount( 2, $abilities, 'exactly two abilities, no mutating one' );
 		$status = $abilities['vip-sso/status'];
 		$this->assertSame( 'SAML SSO status', $status['label'] );
-		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'dashboard' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema unchanged' );
+		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'identity_binding', 'dashboard' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus identity_binding (PA-vip-sso-111)' );
 		$this->assertTrue( $status['meta']['show_in_rest'] );
 	}
 
@@ -433,7 +433,16 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->boot();
 		$this->apply_fixture( $fixture );
 
-		$this->golden( "ability_status.{$fixture}", \WPVIP\SSO\Abilities\status() );
+		// PA-vip-sso-111 added the identity_binding key after this golden was
+		// captured: hold every other key to the 7e05ba2 bytes, and assert the
+		// new one on its own (tests/DiagnosticsAbilitiesTest.php covers it).
+		$status = \WPVIP\SSO\Abilities\status();
+
+		$this->assertArrayHasKey( 'identity_binding', $status, 'status reports identity_binding' );
+		$this->assertSame( 'strict (default)', $status['identity_binding'] );
+		unset( $status['identity_binding'] );
+
+		$this->golden( "ability_status.{$fixture}", $status );
 	}
 
 	/**

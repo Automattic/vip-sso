@@ -128,7 +128,17 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 
 	public function test_ac1_the_one_way_names_are_an_explicit_list(): void {
 		$this->assertSame(
-			[ 'VIP_SAML_WANT_ASSERTIONS_SIGNED', 'VIP_SAML_FORCE', 'VIP_SAML_REJECT_UNSOLICITED', 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' ],
+			[
+				'VIP_SAML_WANT_ASSERTIONS_SIGNED',
+				'VIP_SAML_FORCE',
+				'VIP_SAML_REJECT_UNSOLICITED',
+				'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
+				// PA-vip-sso-104 added the next four.
+				'VIP_SAML_SIGN_REQUESTS',
+				'VIP_SAML_WANT_MESSAGES_SIGNED',
+				'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+				'VIP_SAML_ALLOW_VIP_SUPPORT',
+			],
 			ONE_WAY_SOURCE_SETTINGS
 		);
 	}
@@ -137,7 +147,7 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 	public function test_ac1_other_settings_still_take_a_sourced_false_value(): void {
 		add_filter( 'vip_simple_saml_config_source', fn( $sourced, $name ) => 'false', 10, 2 );
 
-		foreach ( [ 'VIP_SAML_HIDE_LOGIN_LINK', 'VIP_SAML_MANAGE_ROLES', 'VIP_SAML_WANT_MESSAGES_SIGNED' ] as $name ) {
+		foreach ( [ 'VIP_SAML_HIDE_LOGIN_LINK', 'VIP_SAML_MANAGE_ROLES', 'VIP_SAML_DEFAULT_ROLE' ] as $name ) {
 			$this->assertSame( 'false', env( $name ), $name );
 			$this->assertFalse( source_refused( $name ), $name );
 		}
