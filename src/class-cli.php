@@ -458,6 +458,13 @@ class CLI {
 
 		$ids = array_keys( $ids );
 
+		// WP_CLI::confirm() reads one line from standard input. With none to
+		// read (a pipe, cron, CI), it ends the command with exit 0 and no
+		// message, which looks like success. Refuse instead (followup 20).
+		if ( empty( $assoc_args['yes'] ) && ! $this->stdin_is_tty() ) {
+			WP_CLI::error( 'There is no terminal to ask for confirmation, so nothing was changed. Add --yes to remove the binding without a prompt.' );
+		}
+
 		WP_CLI::confirm( sprintf( 'Remove the SSO binding of %d account(s)?', count( $ids ) ), $assoc_args );
 
 		$removed = 0;
@@ -770,6 +777,16 @@ class CLI {
 		}
 
 		return str_ends_with( $text, "\n" ) ? substr( $text, 0, -1 ) : $text;
+	}
+
+	/**
+	 * Whether standard input is a terminal a person can answer at. A method
+	 * so a test can say it is or is not.
+	 *
+	 * @return bool
+	 */
+	protected function stdin_is_tty() {
+		return function_exists( 'stream_isatty' ) && stream_isatty( STDIN );
 	}
 
 	/**

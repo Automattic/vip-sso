@@ -322,7 +322,11 @@ const UPSTREAM_PASTE_BOX = 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db';
  * replace what upstream's would have given it. A `finally` puts upstream's
  * function back in the same entry, so the order at that priority is
  * byte-identical before and after, also after a throw, and a later
- * application of the filter in the request is unchanged.
+ * application of the filter in the request is unchanged. A customer
+ * callback that calls exit or wp_die skips the `finally`, so upstream's
+ * function is not put back; the request ends there, nothing later in it
+ * applies the filter, and the direct reader returns the same value as
+ * upstream's, so this is not fail-open (V1-02).
  *
  * When upstream's callback is not hooked the chain is applied as is. When
  * the registry is not core's WP_Hook shape the callback is removed and added

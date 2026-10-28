@@ -1327,6 +1327,11 @@ function redact_userinfo( $url ) {
  * a raw / in the password ends the authority early: https://u:12345/\x40h/
  * has the authority u:12345, which printed in 0.5.1.
  *
+ * Known gap (contrived, info): the escapes \U00000040, \N{COMMERCIAL AT},
+ * \N{U+40} and \o{100} are not recognized, so after a raw / in the password
+ * they are accepted (followup 39c). Inside the authority, the backslash rule
+ * of authority_has_escape() still redacts them.
+ *
  * @param string $value Setting value.
  * @return bool
  */
