@@ -14,6 +14,9 @@
 
 A site with a custom role that holds one of these capabilities must bind those accounts before they sign in under strict binding: `wp vip-sso bindings` lists them, and `wp vip-sso bind --next-sign-in` approves one.
 - **The `vip-sso/status` ability reports `identity_binding` (PA-vip-sso-111).** The same string the `identity_binding` row of `wp vip-sso status` prints (for example `strict (default)`), shared through `Abilities\identity_binding_label()`; the output schema declares it. A mode name only, no identity.
+### Tests
+
+- **Test fixtures that could run over HTTP are guarded (PA-vip-sso-109, redteam PR-07).** `tests/e2e/fixtures/dashboard-mock.php` (which appends every request's headers to `/tmp`) now exits unless `VIP_SSO_E2E=1` is in its environment, which the e2e `dashboard-mock` service sets. In the load harness, `tests/load/minter/mint.php` exits outside the CLI or without `VIP_SSO_LOAD=1`, and `stack/wp/wp-config.php` exits without it; the shared `php` service sets it, so `bin/mint.sh` and `bin/wp` are unchanged. `stack/wp/object-cache.php` and `stack/client-mu-plugins/load-harness.php` return unless `wp-config.php` defined `VIP_SSO_LOAD`. New `tests/FixtureGuardTest.php` pins every PHP file under `tests/e2e/fixtures` and `tests/load` to an early return or exit on those markers, and the compose files to setting them. No change under `src/`; the shipped plugin is unchanged.
 
 ## 0.9.5 - 2026-10-23
 

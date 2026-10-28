@@ -15,7 +15,14 @@
  *
  * Mounted read-only at /var/www/wp-config.php (one level above ABSPATH,
  * which WordPress checks).
+ *
+ * Test fixture only - never deployed. Exits unless the stack's php service
+ * environment carries VIP_SSO_LOAD=1 (PA-vip-sso-109, redteam PR-07).
  */
+
+if ( '1' !== getenv( 'VIP_SSO_LOAD' ) ) {
+	exit;
+}
 
 define( 'DB_NAME', 'wordpress' );
 define( 'DB_USER', 'wordpress' );
@@ -71,8 +78,9 @@ define( 'VIP_GO_APP_ENVIRONMENT', 'local' );
 define( 'VIP_GO_ENV', 'local' );
 define( 'WP_ENVIRONMENT_TYPE', 'local' );
 define( 'VIP_JETPACK_SKIP_LOAD', true );
-// Marks this stack: the seed scripts in seed/ do nothing without it, so a copy
-// loaded on any other site stays inert (the e2e stack's VIP_SSO_E2E, same idea).
+// Marks this stack for code running inside WordPress: the seed scripts in seed/,
+// the client mu-plugin and the object-cache shim do nothing without it, so a
+// copy loaded on any other site stays inert (the e2e stack's VIP_SSO_E2E, same idea).
 define( 'VIP_SSO_LOAD', true );
 // S8: stand-in for VIP's edge marking Automattic-proxy traffic (it is never
 // client-controllable on VIP). Same approach as tests/e2e/run.sh.

@@ -17,6 +17,8 @@ x-php: &php
     context: ./php
   image: vipsso-load-php:8.2
   environment:
+    # The load stack's marker: wp-config.php and minter/mint.php exit without it.
+    VIP_SSO_LOAD: "1"
     FPM_MAX_CHILDREN: ${FPM_MAX_CHILDREN:-24}
     LOAD_OBJECT_CACHE: ${LOAD_OBJECT_CACHE:-1}
     LOAD_PROBE: ${LOAD_PROBE:-1}

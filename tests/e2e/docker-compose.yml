@@ -310,6 +310,8 @@ services:
     image: *cli-image
     entrypoint: ["php", "-S", "0.0.0.0:8080", "/mock/dashboard-mock.php"]
     environment:
+      # Guard for fixtures/dashboard-mock.php (it exits without it).
+      VIP_SSO_E2E: "1"
       MOCK_IDP_ENTITY_ID: ${DASHBOARD_MOCK_IDP_ENTITY_ID:-}
       MOCK_IDP_SSO_URL: ${DASHBOARD_MOCK_IDP_SSO_URL:-}
       MOCK_IDP_CERT: ${DASHBOARD_MOCK_IDP_CERT:-}
