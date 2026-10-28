@@ -9,6 +9,9 @@
  *    LogoutResponse InResponseTo, answer to a bound sign-in). One
  *    `INSERT IGNORE` per claim; the primary key is the arbiter. Exactly one
  *    affected row wins, exactly zero is a replay, anything else fails closed.
+ *    The same table holds the per-account binding lock (KIND_BINDING_LOCK):
+ *    one row per account, taken by the same `INSERT IGNORE`, expiring after
+ *    BINDING_LOCK_TTL seconds and removed by an exact-key delete.
  *  - `vip_sso_name_id`: a permanent unique claim of (IdP scope, NameID hash)
  *    by one user ID, taken before the usermeta write so one NameID cannot
  *    bind two accounts (V1-10).
@@ -40,6 +43,7 @@ const KIND_ASSERTION       = 1;
 const KIND_LOGOUT_REQUEST  = 2;
 const KIND_LOGOUT_RESPONSE = 3;
 const KIND_SIGN_IN_ANSWER  = 4;
+const KIND_BINDING_LOCK    = 5;
 const KIND_SELF_TEST       = 255;
 const CLAIMED              = 'claimed';
 const ALREADY_OWNED        = 'owned';
@@ -52,6 +56,9 @@ const SELF_TEST_OPTION = 'vip_sso_store_self_test';
 /** Rows deleted per statement by release_user(), and the most statements one call issues. */
 const RELEASE_BATCH       = 100;
 const RELEASE_MAX_BATCHES = 10;
+
+/** Seconds a binding lock lives if its holder dies before releasing it. */
+const BINDING_LOCK_TTL = 30;
 
 /** Largest value of the unsigned int time columns. */
 const MAX_TIME = 4294967295;
@@ -121,7 +128,7 @@ function valid_key( string $key ): bool {
  * @return bool
  */
 function valid_kind( int $kind ): bool {
-	return in_array( $kind, array( KIND_ASSERTION, KIND_LOGOUT_REQUEST, KIND_LOGOUT_RESPONSE, KIND_SIGN_IN_ANSWER, KIND_SELF_TEST ), true );
+	return in_array( $kind, array( KIND_ASSERTION, KIND_LOGOUT_REQUEST, KIND_LOGOUT_RESPONSE, KIND_SIGN_IN_ANSWER, KIND_BINDING_LOCK, KIND_SELF_TEST ), true );
 }
 
 /**
@@ -153,6 +160,88 @@ function claim( int $kind, string $id, int $expires_at ): string {
 	}
 
 	return UNAVAILABLE;
+}
+
+/**
+ * Take the binding lock of one account: the one try-lock that serializes every
+ * write and removal of that account's binding rows (PA-vip-sso-136).
+ *
+ * One `INSERT IGNORE` of a KIND_BINDING_LOCK row keyed by the user ID. It never
+ * waits: CLAIMED means this call holds the lock and must release it with the
+ * returned token; DUPLICATE means another request holds it. A row that has
+ * outlived its expiry (the holder died) is deleted first and the insert tried
+ * once more, so a dead holder blocks the account for BINDING_LOCK_TTL seconds,
+ * not until the hourly purge.
+ *
+ * @param int $user_id The account; positive.
+ * @return array array( 'state' => CLAIMED|DUPLICATE|UNAVAILABLE, 'token' => int ). `token` is the expiry this call wrote, 0 unless CLAIMED.
+ */
+function lock_account( int $user_id ): array {
+	$none = array(
+		'state' => UNAVAILABLE,
+		'token' => 0,
+	);
+
+	if ( $user_id < 1 ) {
+		return $none;
+	}
+
+	$expires = time() + BINDING_LOCK_TTL;
+	$state   = claim( KIND_BINDING_LOCK, (string) $user_id, $expires );
+
+	if ( DUPLICATE === $state && reap_account_lock( $user_id ) ) {
+		$state = claim( KIND_BINDING_LOCK, (string) $user_id, $expires );
+	}
+
+	return array(
+		'state' => $state,
+		'token' => CLAIMED === $state ? $expires : 0,
+	);
+}
+
+/**
+ * Delete an account's binding lock if it has expired. The takeover half of
+ * lock_account(): of two requests that both see a dead lock, the unique key
+ * lets exactly one insert after the delete.
+ *
+ * @internal
+ * @param int $user_id The account.
+ * @return bool True when an expired lock row was deleted.
+ */
+function reap_account_lock( int $user_id ): bool {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) || $user_id < 1 ) {
+		return false;
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; removes one expired lock row from the primary (R13 fence).
+	$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at < %d LIMIT 1', replay_table(), replay_key( KIND_BINDING_LOCK, (string) $user_id ), KIND_BINDING_LOCK, time() ) );
+
+	return 1 === $result;
+}
+
+/**
+ * Release an account's binding lock: the exact row this holder wrote. The
+ * token is the expiry lock_account() returned, so a holder whose lock expired
+ * and was taken by another request deletes nothing of the new holder's (the
+ * new row's expiry is later than any expired one).
+ *
+ * @param int $user_id The account.
+ * @param int $token   The token lock_account() returned; positive.
+ * @return bool True when that row was deleted.
+ */
+function unlock_account( int $user_id, int $token ): bool {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) || $user_id < 1 || $token < 1 ) {
+		return false;
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; a lock release must reach the primary and must never be cached (R13 fence).
+	$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at = %d LIMIT 1', replay_table(), replay_key( KIND_BINDING_LOCK, (string) $user_id ), KIND_BINDING_LOCK, $token ) );
+
+	return 1 === $result;
 }
 
 /**

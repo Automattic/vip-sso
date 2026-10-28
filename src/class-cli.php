@@ -533,6 +533,10 @@ class CLI {
 				WP_CLI::error( sprintf( 'The binding for user %d was not written because the table that makes bindings unique is not available. Run wp vip-sso install-tables, then run the command again.', $id ) );
 			}
 
+			if ( 'binding_busy' === $failure ) {
+				WP_CLI::error( sprintf( 'Busy, retry: another request is changing the binding of user %d right now (a sign-in or another command). Nothing was written. Run the command again in a few seconds; a lock left by a request that died clears itself within %d seconds.', $id, \WPVIP\SSO\Store\BINDING_LOCK_TTL ) );
+			}
+
 			WP_CLI::error( sprintf( 'The binding for user %d could not be written. Check it with wp vip-sso bindings --status=all and run the command again.', $id ) );
 		}
 
@@ -611,6 +615,7 @@ class CLI {
 		WP_CLI::confirm( sprintf( 'Remove the SSO binding of %d account(s)?', count( $ids ) ), $assoc_args );
 
 		$removed = 0;
+		$busy    = array();
 
 		foreach ( $ids as $id ) {
 			if ( Identity\clear_binding( $id ) ) {
@@ -622,7 +627,23 @@ class CLI {
 						'source'  => 'operator',
 					)
 				);
+			} elseif ( in_array( Identity\last_write_failure(), array( 'binding_busy', 'store_unavailable' ), true ) ) {
+				// The account lock was not free, or the table could not decide: nothing was removed for this account.
+				$busy[ $id ] = Identity\last_write_failure();
 			}
+		}
+
+		if ( $busy ) {
+			WP_CLI::error(
+				sprintf(
+					'Removed the binding of %d account(s); %d had none; %d not changed because %s: %s. Nothing was written for those. Run the command again for them in a few seconds; run wp vip-sso install-tables first if the table is missing.',
+					$removed,
+					count( $ids ) - $removed - count( $busy ),
+					count( $busy ),
+					in_array( 'binding_busy', $busy, true ) ? 'another request is changing their binding right now (busy, retry)' : 'the table that makes bindings unique is not available',
+					implode( ', ', array_keys( $busy ) )
+				)
+			);
 		}
 
 		WP_CLI::success( sprintf( 'Removed the binding of %d account(s); %d had none.', $removed, count( $ids ) - $removed ) );

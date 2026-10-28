@@ -16,9 +16,9 @@
 #                                     accounts, and shape A, one account for four NameIDs, 100 groups each
 #                                     (S10_MODES="single-cache single-nocache multi-cache multi-nocache
 #                                     single-foundrows", S10_SHAPES="B A", S10_GROUPS=100, S10_COPIES=4)
-#                                     Bar: one NameID binds one account, and every bound account holds exactly its
-#                                     claim. Shape B also needs exactly one accepted per group. Shape A reports, and
-#                                     does not fail, groups with none or several accepted (usermeta race, also 0.10.0).
+#                                     Bar: one NameID binds one account, every bound account holds exactly its
+#                                     claim, and no orphan index, IdP or certificate row. Shape B also needs exactly
+#                                     one accepted per group. Shape A reports, and does not fail, how many were accepted.
 #   bin/run.sh P1 [admin counts...]   `wp vip-sso preflight` timing on a large site (default 50 25000;
 #                                     P1_USERS=1000000, P1_SITES="single multi", P1_REPLAY=200000,
 #                                     P1_MULTI_SITES=100, P1_RESEED=1 to ignore the recorded seed state)
@@ -337,11 +337,12 @@ S10)
 			not_one=$(k6_metric "$tag" sso_bind_groups_not_one); doubles=$(k6_metric "$tag" sso_bind_double_accept)
 			duplicate_lines=$(php_log_since "$log0" | grep '"event":"identity_refused"' | grep -c 'binding_duplicate' || true)
 			ok=yes
-			# The bar (PA-vip-sso-132, plan 7.4 shape A restated). Shape B: exactly one response accepted per group, one
-			# bound account per group. Shape A: the property is that one NameID binds one account and every bound account
-			# holds exactly its claim. Several accepted sign-ins, or none, for one account with different NameIDs is the
-			# pre-existing usermeta add-unique race (both inserts land and binding_conflict clears the account; it also
-			# happens on 0.10.0): reported in groups_not_exactly_one_accepted and double_binds, never a fail.
+			# The bar (PA-vip-sso-132, plan 7.4 shape A restated; PA-vip-sso-136 adds the account lock). Shape B: exactly one
+			# response accepted per group, one bound account per group. Shape A: the property is that one NameID binds one
+			# account, every bound account holds exactly its claim, and no account is left with an index, IdP or certificate
+			# row it has no binding for (orphan_binding_rows). The account lock serializes the binding writes and cleanups
+			# of one account, so none of these can break by an interleaving; how many of the four sign-ins were accepted
+			# is reported in groups_not_exactly_one_accepted and double_binds, never a fail.
 			expect_bound="$n_groups"
 			if [ "$shape" = B ]; then
 				[ "$not_one" = 0 ] || ok=NO
@@ -353,7 +354,9 @@ S10)
 			rebound=$(my -e "SELECT COUNT(*) FROM (SELECT user_id FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key = '_vip_saml_name_id_hash' GROUP BY user_id HAVING COUNT(*) > 1) t")
 			nid_rows=$(my -e "SELECT COUNT(*) FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key LIKE '\\_vip\\_saml\\_nid\\_%'")
 			nid_shared=$(my -e "SELECT COUNT(*) FROM (SELECT meta_key FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key LIKE '\\_vip\\_saml\\_nid\\_%' GROUP BY meta_key HAVING COUNT(*) > 1) t")
-			[ "$bound" = "$expect_bound" ] && [ "$rebound" = 0 ] && [ "$nid_rows" = "$expect_bound" ] && [ "$nid_shared" = 0 ] || ok=NO
+			# Index, IdP and certificate rows of an account that has no binding row (verify 0.11.0 r3 V3-02).
+			orphans=$(my -e "SELECT COUNT(*) FROM ${p}usermeta m WHERE m.user_id >= $FIRST_UNBOUND_ID AND (m.meta_key LIKE '\\_vip\\_saml\\_nid\\_%' OR m.meta_key IN ('_vip_saml_name_id_idp', '_vip_saml_name_id_cert')) AND NOT EXISTS (SELECT 1 FROM ${p}usermeta b WHERE b.user_id = m.user_id AND b.meta_key = '_vip_saml_name_id_hash')")
+			[ "$bound" = "$expect_bound" ] && [ "$rebound" = 0 ] && [ "$nid_rows" = "$expect_bound" ] && [ "$nid_shared" = 0 ] && [ "$orphans" = 0 ] || ok=NO
 			[ "$shape" = B ] || [ "$bound" -le "$n_groups" ] || ok=NO
 			claims=absent; claim_users_over_one=na; claims_matching=na
 			if [ -n "$(my -e "SHOW TABLES LIKE '${p}vip_sso_name_id'")" ]; then
@@ -368,7 +371,7 @@ S10)
 			# Shape B: every loser is told binding_duplicate.
 			[ "$shape" = B ] && { [ "$duplicate_lines" = $(( n_groups * (n_copies - 1) )) ] || ok=NO; }
 			fact tag="$tag" shape="$shape" groups="$n_groups" per_group="$n_copies" groups_not_exactly_one_accepted="$not_one" double_binds="$doubles" \
-				bound_accounts="$bound" accounts_with_two_bindings="$rebound" nid_index_rows="$nid_rows" nid_index_keys_on_two_accounts="$nid_shared" \
+				bound_accounts="$bound" accounts_with_two_bindings="$rebound" nid_index_rows="$nid_rows" nid_index_keys_on_two_accounts="$nid_shared" orphan_binding_rows="$orphans" \
 				name_id_claims="$claims" accounts_with_two_claims="$claim_users_over_one" claims_matching_binding="$claims_matching" \
 				binding_duplicate_refusals="$duplicate_lines" $facts verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
 		done

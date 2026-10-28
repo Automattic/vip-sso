@@ -193,7 +193,10 @@ class LoadHarnessTest extends TestCase {
 		$this->assertStringContainsString( 'every loser refused 400', $k6 );
 	}
 
-	/** PA-vip-sso-132: S10 shape A is judged on the claim invariant, not on one accepted sign-in per group. */
+	/**
+	 * PA-vip-sso-132: S10 shape A is judged on the claim invariant, not on one accepted sign-in per group.
+	 * PA-vip-sso-136: with the account lock the index bar holds by design, and orphan rows are a bar of their own.
+	 */
 	public function test_s10_shape_a_bar_is_the_claim_invariant_not_one_accepted_per_group(): void {
 		$run    = $this->run_sh();
 		$k6     = $this->read( 'tests/load/k6/main.js' );
@@ -202,9 +205,12 @@ class LoadHarnessTest extends TestCase {
 		$this->assertStringContainsString( 'expect_bound', $run, 'shape A compares claims with the accounts that stayed bound' );
 		$this->assertStringContainsString( 'never a fail', $run );
 		$this->assertMatchesRegularExpression( '/if \( \( __ENV\.SHAPE \|\| \x27B\x27 \) === \x27B\x27 \) \{\s*check\( accepted, \{ \x27bindrace: exactly one response accepted per group\x27/', $k6, 'the one-accepted check is shape B only' );
-		$this->assertStringContainsString( 'one NameID binds one account, and every bound', $readme );
-		$this->assertStringContainsString( 'pre-existing usermeta race', $readme );
-		$this->assertStringContainsString( 'also happens on', $readme );
+		$this->assertStringContainsString( 'one NameID binds one account, every bound', $readme );
+		$this->assertStringContainsString( 'Every binding write and removal of one account runs under that', $readme );
+		$this->assertStringContainsString( 'orphan_binding_rows', $readme );
+		$this->assertStringContainsString( 'orphan_binding_rows="$orphans"', $run );
+		$this->assertStringContainsString( '[ "$orphans" = 0 ]', $run, 'an orphan index, IdP or certificate row fails the run' );
+		$this->assertStringNotContainsString( 'pre-existing usermeta add-unique race', $run, 'the lock closed that race; the comment must not claim it' );
 	}
 
 	public function test_p1_bars_and_cutoffs_match_the_plan_and_the_plugin(): void {

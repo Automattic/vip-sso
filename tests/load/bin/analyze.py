@@ -139,8 +139,9 @@ if binds:
     print("\n## Two-principal binding races (S10)\n")
     print("Shape B: one NameID presented for several accounts. Shape A: several NameIDs for one account. "
           "Each group is posted at once. Shape B: exactly one response per group may bind. Shape A: the bar is one NameID binds one "
-          "account and every bound account holds exactly its claim; groups without exactly one accepted are reported, not a fail "
-          "(usermeta race, also on 0.10.0).\n")
+          "account, every bound account holds exactly its claim, and no account keeps an index, IdP or certificate row without a "
+          "binding; groups without exactly one accepted are reported, not a fail (binding writes are one at a time per account since "
+          "PA-vip-sso-136).\n")
     print("| Run | accepted | groups without exactly one accepted | groups with two or more | refused 400 | refused other | verdict |")
     print("|---|---|---|---|---|---|---|")
     for r in binds:

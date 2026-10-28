@@ -82,10 +82,12 @@ use function WPVIP\SSO\Security\response_signing_certs;
 use function WPVIP\SSO\Security\saml_auth;
 use function WPVIP\SSO\Security\signing_cert_fingerprint;
 use function WPVIP\SSO\Store\claim_name_id;
+use function WPVIP\SSO\Store\lock_account;
 use function WPVIP\SSO\Store\name_id_key;
 use function WPVIP\SSO\Store\name_id_owner;
 use function WPVIP\SSO\Store\release_stale_name_id;
 use function WPVIP\SSO\Store\release_user;
+use function WPVIP\SSO\Store\unlock_account;
 
 use const WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS;
 use const WPVIP\SSO\Security\NAME_ID_CERT_META_KEY;
@@ -130,7 +132,7 @@ const LIST_CAP     = 1000;
 const SOURCES = array( 'created', 'first_login', 'operator', 'approved' );
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable' );
+const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy' );
 
 /**
  * Seconds a NameID claim is trusted before it can be repaired. A claim whose
@@ -1089,18 +1091,22 @@ function binding_held_by_other( $user_id, $hash, $idp = '' ) {
 /**
  * Bind an account to a NameID hash.
  *
- * Three guards, in order. The held check (binding_held_by_other()) refuses a
- * NameID another account's user meta already holds. The claim
- * (claim_binding()) is the atomic one: a unique-key row per NameID in
- * the plugin's own table, so of two accounts racing past the held check
- * exactly one proceeds and the other returns false with last_write_failure()
- * `duplicate`. A claim that cannot be taken or checked refuses with
- * `store_unavailable`. Then the write is add-unique then verify:
- * add_user_meta() with $unique does not hold a database constraint (usermeta
- * has none), so after the insert the rows are read back, and exactly one row
- * equal to $hash means this call won. Two rows from a simultaneous insert
- * return false and the caller refuses (fail closed); the caller clears the
- * account on two rows, see enforce_binding(). A write that fails after it
+ * Four guards, in order. The account lock (with_binding_lock()) serializes
+ * every binding write and removal of this account: a request that cannot take
+ * it refuses with `binding_busy` and writes nothing (PA-vip-sso-136). The held
+ * check (binding_held_by_other()) refuses a NameID another account's user
+ * meta already holds. The claim (claim_binding()) is the atomic
+ * one across accounts: a unique-key row per NameID in the plugin's own table,
+ * so of two accounts racing past the held check exactly one proceeds and the
+ * other returns false with last_write_failure() `duplicate`. A claim or lock
+ * that cannot be taken or checked refuses with `store_unavailable`. Then the
+ * write is add-unique then verify: add_user_meta() with $unique does not hold
+ * a database constraint (usermeta has none), so after the insert the rows are
+ * read back, and exactly one row equal to $hash means this call won. With the
+ * lock held no other request of this account is writing; a second row can
+ * only come from a writer outside the lock (an expired lock, data an older
+ * plugin wrote), and returns false so the caller refuses (fail closed) and
+ * clears the account, see enforce_binding(). A write that fails after it
  * inserted the claim gives that claim back unless the account holds the hash;
  * a request that only found the claim already its account's gives back nothing.
  *
@@ -1118,7 +1124,7 @@ function binding_held_by_other( $user_id, $hash, $idp = '' ) {
  *                        set to record with it last (certs_to_record()); '' or [] records none (an operator's
  *                        `bind --name-id` has no response). A lost race for the cert rows fails the write.
  * @return bool Whether the account is now bound to exactly $hash by this call. False, with nothing changed, when
- *         another account already holds this NameID (binding_held_by_other()).
+ *         the account lock is not free or another account already holds this NameID (binding_held_by_other()).
  */
 function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $cert = '' ) {
 	$user_id = (int) $user_id;
@@ -1129,6 +1135,28 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 		return false;
 	}
 
+	return true === with_binding_lock(
+		$user_id,
+		static function () use ( $user_id, $hash, $source, $replace, $idp, $cert ) {
+			return write_binding_locked( $user_id, $hash, $source, $replace, $idp, $cert );
+		}
+	);
+}
+
+/**
+ * write_binding() from the held check on: the part that runs only while this
+ * request holds the account's lock (with_binding_lock()). Never call it
+ * without the lock.
+ *
+ * @param int             $user_id Account.
+ * @param string          $hash    name_id_hash() of the NameID and Format.
+ * @param string          $source  One of SOURCES.
+ * @param bool            $replace Remove an existing binding first.
+ * @param string          $idp     entityId of the IdP configuration; '' records none.
+ * @param string|string[] $cert    Certificate fingerprint(s) to record; '' or [] records none.
+ * @return bool Whether the account is now bound to exactly $hash by this call.
+ */
+function write_binding_locked( $user_id, $hash, $source, $replace, $idp, $cert ) {
 	// Before anything is removed, so a refused duplicate leaves the account as it was. The check stays: it also
 	// covers a binding no claim row records (off mode's index, a row written outside the plugin).
 	if ( binding_held_by_other( $user_id, $hash, (string) $idp ) ) {
@@ -1137,7 +1165,7 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 		return false;
 	}
 
-	// The check above and the write below are not atomic. The claim is: one row per NameID, decided by a unique key.
+	// The held check is not atomic across accounts. The claim is: one row per NameID, decided by a unique key.
 	$scope = claim_scope( $idp );
 	$claim = claim_binding( $user_id, $hash, $scope );
 
@@ -1157,8 +1185,114 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 }
 
 /**
- * The part of write_binding() that runs once this request holds the NameID's
- * claim: replace the old binding if asked, write the rows, read them back.
+ * Run $run while this request holds the account's binding lock, and give the
+ * lock back afterward (PA-vip-sso-136).
+ *
+ * Every code path that writes or removes an account's binding rows
+ * (write_binding(), clear_binding(), the approved sign-in) runs inside this,
+ * so at most one request changes one account's binding at a time. That
+ * closes the orders the claim alone could not: a request relying on a claim
+ * that another request's `binding_conflict` cleanup then releases (verify
+ * 0.11.0 r3 V3-01), and a cleanup landing between a write's readback and its
+ * index and certificate rows (V3-02).
+ *
+ * The lock is a try-lock on one row per account (Store\lock_account()), never
+ * a wait, and a request holds at most one at a time (nothing in $run takes
+ * another; a nested attempt on the same account finds its own row and refuses
+ * as busy), so it cannot deadlock. It is released in `finally`, and by a
+ * shutdown function when the request ends inside $run (wp_die() exits without
+ * running `finally`). If the request dies without either, the row expires by
+ * itself after Store\BINDING_LOCK_TTL seconds and the next request reaps it.
+ *
+ * Not acquired: $run does not run, the function returns false and
+ * last_write_failure() says why: `binding_busy` (another request holds it) or
+ * `store_unavailable` (the table could not decide). The account's cached user
+ * meta is dropped once the lock is held, so everything $run reads is current.
+ *
+ * @param int      $user_id Account.
+ * @param callable $run     The write or removal; its return value is returned.
+ * @return mixed What $run returned, or false when the lock was not acquired.
+ */
+function with_binding_lock( $user_id, callable $run ) {
+	$user_id = (int) $user_id;
+	$lock    = lock_account( $user_id );
+
+	if ( CLAIMED !== $lock['state'] ) {
+		last_write_failure( DUPLICATE === $lock['state'] ? 'binding_busy' : 'store_unavailable' );
+
+		return false;
+	}
+
+	held_binding_locks( $user_id, (int) $lock['token'] );
+	wp_cache_delete( $user_id, 'user_meta' );
+
+	try {
+		return $run();
+	} finally {
+		release_binding_lock( $user_id );
+	}
+}
+
+/**
+ * The binding locks this request holds, user ID => token, and the one place
+ * that changes the list. Registers the shutdown release on first use.
+ *
+ * @param int|null $user_id An account to record, or null to read.
+ * @param int      $token   The lock's token; 0 forgets the account.
+ * @return array<int,int>
+ */
+function held_binding_locks( $user_id = null, $token = 0 ) {
+	static $held = array();
+	static $hook = false;
+
+	if ( null !== $user_id ) {
+		if ( $token > 0 ) {
+			$held[ (int) $user_id ] = (int) $token;
+
+			if ( ! $hook ) {
+				$hook = true;
+				register_shutdown_function( __NAMESPACE__ . '\\release_held_binding_locks' );
+			}
+		} else {
+			unset( $held[ (int) $user_id ] );
+		}
+	}
+
+	return $held;
+}
+
+/**
+ * Give back this request's lock on one account. Forgets it first, so a failed
+ * delete is never retried by the shutdown function; the row then expires.
+ *
+ * @param int $user_id Account.
+ */
+function release_binding_lock( $user_id ) {
+	$token = held_binding_locks()[ (int) $user_id ] ?? 0;
+
+	if ( $token < 1 ) {
+		return;
+	}
+
+	held_binding_locks( (int) $user_id, 0 );
+	unlock_account( (int) $user_id, $token );
+}
+
+/**
+ * Shutdown function: release any lock still held when the request ends, which
+ * is only a request that exited (wp_die()) inside a locked section.
+ */
+function release_held_binding_locks() {
+	foreach ( array_keys( held_binding_locks() ) as $user_id ) {
+		release_binding_lock( $user_id );
+	}
+}
+
+/**
+ * The part of write_binding_locked() that runs once this request holds the
+ * NameID's claim: replace the old binding if asked, write the rows, read them
+ * back. The account lock (with_binding_lock()) is held throughout, so no
+ * cleanup of this account lands between the readback and the rows after it.
  *
  * @param int             $user_id Account.
  * @param string          $hash    name_id_hash() of the NameID and Format.
@@ -1216,8 +1350,10 @@ function store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, $c
 /**
  * Why this request's last write_binding() returned false, when the answer is
  * not in the user meta: `duplicate` (another account holds, or is claiming,
- * the NameID) or `store_unavailable` (the claim table could not decide).
- * settle_failed_write() reads it. Reset at the start of every write_binding().
+ * the NameID), `store_unavailable` (the claim or lock table could not decide)
+ * or `binding_busy` (another request holds this account's binding lock).
+ * settle_failed_write() reads it. Reset at the start of every write_binding()
+ * and clear_binding().
  *
  * @param string|null $set A reason to record, '' to clear; null reads.
  * @return string '' when the last write failed for no recorded reason or did not fail.
@@ -1226,7 +1362,7 @@ function last_write_failure( $set = null ) {
 	static $reason = '';
 
 	if ( is_string( $set ) ) {
-		$reason = in_array( $set, array( 'duplicate', 'store_unavailable' ), true ) ? $set : '';
+		$reason = in_array( $set, array( 'duplicate', 'store_unavailable', 'binding_busy' ), true ) ? $set : '';
 	}
 
 	return $reason;
@@ -1431,19 +1567,46 @@ function remove_binding_rows( $user_id, array $rows, $keep_claim = '' ) {
  * approval. Writes no audit line: the caller says why (`identity_unbound`
  * for an operator, `binding_conflict` for a duplicate row).
  *
+ * Runs under the account lock (with_binding_lock()) and reads the rows only
+ * after taking it. When the lock is not free nothing is removed and
+ * last_write_failure() says `binding_busy` (or `store_unavailable`); the
+ * return value is false then, as for an account with nothing to remove, so a
+ * caller that must tell the two apart reads last_write_failure().
+ *
  * @param int $user_id Account.
  * @return bool Whether anything was removed.
  */
 function clear_binding( $user_id ) {
-	$user_id  = (int) $user_id;
-	$rows     = binding_rows( $user_id );
-	$approval = (bool) get_user_meta( $user_id, APPROVAL_META, true );
+	$user_id = (int) $user_id;
 
-	remove_binding_rows( $user_id, $rows );
-	delete_user_meta( $user_id, APPROVAL_META );
-	delete_user_meta( $user_id, APPROVAL_IDP_META );
+	last_write_failure( '' );
 
-	return $rows || $approval;
+	return true === with_binding_lock(
+		$user_id,
+		static function () use ( $user_id ) {
+			$rows     = binding_rows( $user_id );
+			$approval = (bool) get_user_meta( $user_id, APPROVAL_META, true );
+
+			remove_binding_rows( $user_id, $rows );
+			delete_user_meta( $user_id, APPROVAL_META );
+			delete_user_meta( $user_id, APPROVAL_IDP_META );
+
+			return (bool) ( $rows || $approval );
+		}
+	);
+}
+
+/**
+ * The `detail` of the refusal that follows a clear_binding() of two binding
+ * rows: `binding_conflict` when the cleanup ran, and the reason it did not
+ * (`binding_busy`, `store_unavailable`) when the account lock was not free.
+ *
+ * @return string
+ */
+function conflict_refusal_detail() {
+	$failure = last_write_failure();
+
+	return in_array( $failure, array( 'binding_busy', 'store_unavailable' ), true ) ? $failure : 'binding_conflict';
 }
 
 /**
@@ -1538,6 +1701,12 @@ function refuse( $reason, $user_id, array $extra = array() ) {
  * @param array  $certs   verified_certs(); the certificate the binding records must be one that verified.
  */
 function settle_failed_write( $user_id, $hash, $idp = '', array $certs = array() ) {
+	// Another request holds this account's binding lock and may be mid-write: whatever the rows show now can still be
+	// undone by it, so this sign-in is refused whatever they show. The person signs in again.
+	if ( 'binding_busy' === last_write_failure() ) {
+		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_busy' ) );
+	}
+
 	$now = stored_binding( $user_id );
 
 	if ( 'bound' === $now['state'] && hash_equals( $now['hash'], $hash ) ) {
@@ -1554,7 +1723,7 @@ function settle_failed_write( $user_id, $hash, $idp = '', array $certs = array()
 
 	if ( 'conflict' === $now['state'] ) {
 		clear_binding( $user_id );
-		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_conflict' ) );
+		refuse( 'identity_mismatch', $user_id, array( 'detail' => conflict_refusal_detail() ) );
 	}
 
 	$failure = last_write_failure();
@@ -1621,6 +1790,20 @@ function claim_approval( $user_id, &$expired ) {
 	}
 
 	return (bool) delete_user_meta( (int) $user_id, APPROVAL_META, $raw );
+}
+
+/**
+ * Whether the account has an approval row claim_approval() would look at: a
+ * value that is a Unix time, expired or not. Read only, from the user meta
+ * the sign-in already loaded: no query.
+ *
+ * @param int $user_id Account.
+ * @return bool
+ */
+function approval_row_present( $user_id ) {
+	$raw = get_user_meta( (int) $user_id, APPROVAL_META, true );
+
+	return is_scalar( $raw ) && ctype_digit( (string) $raw );
 }
 
 /**
@@ -1807,21 +1990,42 @@ function evaluate_binding( $user, $email, $write ) {
 
 	$expired = false;
 
-	if ( claimable_approval( $id, $idp ) && claim_approval( $id, $expired ) ) {
-		delete_user_meta( $id, APPROVAL_IDP_META );
+	// An approval row is present: take the account lock BEFORE claiming it, so a sign-in that finds the lock busy
+	// is refused with the approval still in place and the person signs in again. No approval row, no lock.
+	if ( claimable_approval( $id, $idp ) && approval_row_present( $id ) ) {
+		last_write_failure( '' );
 
-		if ( ! write_binding( $id, $asserted['hash'], 'approved', true, $idp, certs_to_record( $certs ) ) ) {
-			settle_failed_write( $id, $asserted['hash'], $idp, $certs );
+		$outcome = with_binding_lock(
+			$id,
+			static function () use ( $id, $asserted, $idp, $certs, &$expired ) {
+				if ( ! claim_approval( $id, $expired ) ) {
+					return 'lost';
+				}
+
+				delete_user_meta( $id, APPROVAL_IDP_META );
+
+				return write_binding_locked( $id, $asserted['hash'], 'approved', true, $idp, certs_to_record( $certs ) ) ? 'bound' : 'failed';
+			}
+		);
+
+		if ( 'bound' === $outcome ) {
+			return $user;
 		}
 
-		return $user;
+		// The lock was not free, or the write did not win. 'lost' (another request claimed the approval first,
+		// or it had expired) goes on to the stored binding below.
+		if ( 'lost' !== $outcome ) {
+			settle_failed_write( $id, $asserted['hash'], $idp, $certs );
+
+			return $user;
+		}
 	}
 
 	$stored = stored_binding( $id );
 
 	if ( 'conflict' === $stored['state'] ) {
 		clear_binding( $id );
-		refuse( 'identity_mismatch', $id, array( 'detail' => 'binding_conflict' ) );
+		refuse( 'identity_mismatch', $id, array( 'detail' => conflict_refusal_detail() ) );
 	}
 
 	if ( 'bound' === $stored['state'] ) {
