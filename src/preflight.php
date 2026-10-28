@@ -24,6 +24,7 @@
 namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\kill_switch_on;
+use function WPVIP\SSO\Users\role_map_value_kind;
 use function WPVIP\SSO\kill_switch_sources;
 use function WPVIP\SSO\Config\ignored_site_settings;
 use function WPVIP\SSO\Config\is_local_path;
@@ -77,6 +78,9 @@ use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\REFUSED_CREDENTIAL_SETTINGS;
 use const WPVIP\SSO\VERSION;
+use const WPVIP\SSO\Users\ROLE_MAP_EMPTY;
+use const WPVIP\SSO\Users\ROLE_MAP_FLAT;
+use const WPVIP\SSO\Users\ROLE_MAP_MULTISITE;
 
 /** Days before a certificate's expiry at which it starts to warn. */
 const DEFAULT_EXPIRY_WARN_DAYS = 30;
@@ -2033,11 +2037,14 @@ function is_recognized_role_map_value( $value ) {
 		return true;
 	};
 
-	if ( ! is_array( $value ) || array_is_list( $value ) ) {
+	// The same recognizer sign-in uses (PA-vip-sso-118).
+	$kind = role_map_value_kind( $value );
+
+	if ( ROLE_MAP_FLAT === $kind || ROLE_MAP_EMPTY === $kind ) {
 		return $slugs( $value );
 	}
 
-	if ( ! array_key_exists( 'network', $value ) && ! array_key_exists( 'sites', $value ) ) {
+	if ( ROLE_MAP_MULTISITE !== $kind ) {
 		return false;
 	}
 
@@ -2159,7 +2166,7 @@ function mapped_roles( $value ) {
 		foreach ( is_array( $value['sites'] ?? null ) ? $value['sites'] : array() as $site_roles ) {
 			$lists[] = $site_roles;
 		}
-	} elseif ( ! is_array( $value ) || array_is_list( $value ) ) {
+	} elseif ( ROLE_MAP_FLAT === role_map_value_kind( $value ) ) {
 		$lists[] = $value;
 	}
 
