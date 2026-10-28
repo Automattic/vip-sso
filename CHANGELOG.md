@@ -20,6 +20,8 @@ A site with a custom role that holds one of these capabilities must bind those a
 
 - **Preflight names the real forced-SSO source (PA-vip-sso-112).** `detail.source` of the `force_sso` check said `VIP Dashboard` for any `vip_simple_saml_config_source` filter that supplied `VIP_SAML_FORCE`. It now says `VIP Dashboard` only when the Dashboard snapshot supplied it, `vip_simple_saml_config_source filter` for any other filter, and `constant VIP_SAML_FORCE` for a constant (a `VIP_SSO_CONFIG` key, an environment variable name and `settings screen` are unchanged). No check id, status or other field changes.
 
+- **Small cleanups (PA-vip-sso-115).** `wp vip-sso unbind` without `--yes` and without a terminal now stops with a message instead of exiting silently. The migration guide states the proxied-request exemption correctly. The docs check also blocks a staff name (seeded with one removed from the CVE playbook). The unused `TRANSIENT_FORMAT` constant is gone.
+
 ## 0.9.5 - 2026-10-23
 
 A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.

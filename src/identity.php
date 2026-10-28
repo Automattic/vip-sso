@@ -117,9 +117,6 @@ const MAX_WINDOW_MINUTES     = 1440;
 const MAX_EXAMINED = 20000;
 const LIST_CAP     = 1000;
 
-/** The SAML 2.0 NameID format whose value changes every session. */
-const TRANSIENT_FORMAT = 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient';
-
 /** Who or what wrote a binding. Stored with its time as the logout index row's value. */
 const SOURCES = [ 'created', 'first_login', 'operator', 'approved' ];
 
@@ -377,6 +374,10 @@ function evaluated_accounts( $mark = 0, $reset = false ) {
 
 /**
  * Forget which accounts this request has evaluated.
+ *
+ * Test-only: nothing in the plugin calls it. A request is one process, so
+ * the per-request state it clears never needs resetting in production; the
+ * unit tests call it between cases.
  */
 function reset_request_state() {
 	evaluated_accounts( 0, true );

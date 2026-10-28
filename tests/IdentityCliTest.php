@@ -30,6 +30,13 @@ class IdentityCliTestCommand extends \WPVIP\SSO\CLI {
 	/** @var string What `--name-id=-` reads. */
 	public $stdin = '';
 
+	/** @var bool Whether standard input is a terminal. */
+	public $tty = true;
+
+	protected function stdin_is_tty() {
+		return $this->tty;
+	}
+
 	protected function stdin_stream() {
 		$stream = fopen( 'php://memory', 'r+' );
 		fwrite( $stream, $this->stdin );
@@ -702,6 +709,25 @@ class IdentityCliTest extends TestCase {
 		$this->assertSame( 'declined', $declined['error'] );
 		$this->assertCount( 1, binding_rows( 12 ), 'a no leaves the binding' );
 		$this->assertSame( [], self::event_names( $declined ) );
+	}
+
+	public function test_unbind_without_yes_and_without_a_terminal_refuses_and_changes_nothing(): void {
+		$this->admin();
+		write_binding( 12, name_id_hash( 'x', self::EMAIL_FORMAT ), 'operator' );
+
+		$cli      = new IdentityCliTestCommand();
+		$cli->tty = false;
+		$run      = $this->run_command( fn() => $cli->unbind( [ '12' ], [] ) );
+
+		$this->assertStringContainsString( 'no terminal', (string) $run['error'] );
+		$this->assertStringContainsString( '--yes', (string) $run['error'] );
+		$this->assertNotContains( [ 'confirm', 'Remove the SSO binding of 1 account(s)?', 'asked' ], $run['out'] );
+		$this->assertCount( 1, binding_rows( 12 ), 'a refusal leaves the binding' );
+		$this->assertSame( [], self::event_names( $run ) );
+
+		$yes      = $this->run_command( fn() => $cli->unbind( [ '12' ], [ 'yes' => true ] ) );
+		$this->assertNull( $yes['error'], '--yes still works without a terminal' );
+		$this->assertSame( [], binding_rows( 12 ) );
 	}
 
 	public function test_unbind_with_an_unknown_argument_changes_nothing(): void {
