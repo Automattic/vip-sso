@@ -32,9 +32,7 @@ class NameIdIndexTest extends TestCase {
 	private const UNSPECIFIED_FORMAT = 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified';
 
 	protected function setUp(): void {
-		if ( isset( $GLOBALS['wpdb'] ) && method_exists( $GLOBALS['wpdb'], 'reset_store' ) ) {
-			$GLOBALS['wpdb']->reset_store(); // PA-vip-sso-127: NameID claims start empty.
-		}
+		$GLOBALS['wpdb']->reset(); // PA-vip-sso-127: NameID claims start empty.
 		$GLOBALS['__wp_users']            = [];
 		$GLOBALS['__wp_user_meta']        = [];
 		$GLOBALS['__wp_site_options']     = [];

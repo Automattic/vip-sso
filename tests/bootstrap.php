@@ -948,13 +948,13 @@ if ( ! function_exists( 'get_site_transient' ) ) {
 $GLOBALS['__wp_option_rows']      = [];
 $GLOBALS['__wp_expired_purges']   = [];
 
-// The `$wpdb` stand-in for the callers of the replay table: a "first INSERT
-// IGNORE wins" table behind the Store functions (PA-vip-sso-126).
-require_once __DIR__ . '/shims/wpdb-replay-claims.php';
-
-// The store's `$wpdb` stand-in: defines the class and dbDelta() only; a test
-// installs an instance in $GLOBALS['wpdb'] itself (PA-vip-sso-124).
+// The one `$wpdb` stand-in: models the statements src/store.php issues (a "first
+// INSERT IGNORE wins" replay table and NameID claim table) for the store's own
+// tests and for every caller of it (PA-vip-sso-124, 126, 127, 129). Tests call
+// $GLOBALS['wpdb']->reset() in setUp().
 require_once __DIR__ . '/shims/wpdb-store.php';
+
+$GLOBALS['wpdb'] = new VIP_SSO_Test_Store_Wpdb();
 
 if ( ! function_exists( 'add_option' ) ) {
 	/**

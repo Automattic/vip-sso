@@ -8,7 +8,7 @@
  * UNAVAILABLE, a duplicate reports 0 on every connection flag, and anything
  * that is not exactly 1 or 0 refuses instead of degrading open (I-3).
  *
- * The `$wpdb` stand-in is tests/shims/wpdb-replay-claims.php: a table with a
+ * The `$wpdb` stand-in is tests/shims/wpdb-store.php: a table with a
  * unique key behind the real Store functions (src/store.php, PA-vip-sso-124;
  * its own tests are StoreTest). What this file pins is the CALLERS: which
  * kind and retention each claim uses, that every claim kind refuses a
@@ -36,6 +36,7 @@ use const WPVIP\SSO\Store\INSTALL_HOOK;
 use const WPVIP\SSO\Store\KIND_ASSERTION;
 use const WPVIP\SSO\Store\KIND_LOGOUT_REQUEST;
 use const WPVIP\SSO\Store\KIND_LOGOUT_RESPONSE;
+use const WPVIP\SSO\Store\KIND_SELF_TEST;
 use const WPVIP\SSO\Store\KIND_SIGN_IN_ANSWER;
 
 class ReplayClaimTest extends TestCase {
@@ -183,7 +184,7 @@ class ReplayClaimTest extends TestCase {
 
 	/** @dataProvider failures */
 	public function test_every_claim_kind_refuses_when_the_store_cannot_say( string $mode ): void {
-		$GLOBALS['wpdb']->mode = $mode;
+		$GLOBALS['wpdb']->set_mode( $mode );
 		$previous              = ini_set( 'error_log', '/dev/null' ); // The audit line has its own test.
 
 		try {
@@ -199,7 +200,7 @@ class ReplayClaimTest extends TestCase {
 
 	/** @dataProvider failures */
 	public function test_the_filter_refuses_a_response_the_store_cannot_vouch_for_exactly_like_a_replay( string $mode ): void {
-		$GLOBALS['wpdb']->mode = $mode;
+		$GLOBALS['wpdb']->set_mode( $mode );
 		$previous              = ini_set( 'error_log', '/dev/null' );
 
 		try {
@@ -216,7 +217,7 @@ class ReplayClaimTest extends TestCase {
 	 * @preserveGlobalState disabled
 	 */
 	public function test_an_unavailable_store_writes_one_audit_line_per_request_with_its_reason(): void {
-		$GLOBALS['wpdb']->mode = 'query_failed';
+		$GLOBALS['wpdb']->set_mode( 'query_failed' );
 		$log                   = tempnam( sys_get_temp_dir(), 'vip-sso-126' );
 		$previous              = ini_set( 'error_log', $log );
 
@@ -242,7 +243,7 @@ class ReplayClaimTest extends TestCase {
 	 * @preserveGlobalState disabled
 	 */
 	public function test_a_missing_table_asks_for_the_install_out_of_band_and_installs_nothing(): void {
-		$GLOBALS['wpdb']->mode = 'table_missing';
+		$GLOBALS['wpdb']->set_mode( 'table_missing' );
 		$log                   = tempnam( sys_get_temp_dir(), 'vip-sso-126' );
 		$previous              = ini_set( 'error_log', $log );
 
@@ -320,7 +321,7 @@ class ReplayClaimTest extends TestCase {
 	// --- Preflight: replay_store -------------------------------------------
 
 	public function test_preflight_passes_when_both_tables_are_there(): void {
-		$GLOBALS['wpdb']->status_row = [ time() + 100, 1 ];
+		$GLOBALS['wpdb']->seed_replay( KIND_ASSERTION, self::id(), time() + 100 );
 		$GLOBALS['__wp_write_calls'] = [];
 
 		$check = check_replay_store();
@@ -330,13 +331,11 @@ class ReplayClaimTest extends TestCase {
 		$this->assertSame( [ 'installed', 'oldest_expires_at', 'reason' ], array_keys( $check['detail'] ) );
 		$this->assertTrue( $check['detail']['installed'] );
 		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'reads; installs and claims nothing' );
-		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'one query, Store\\status()' );
-		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows(), 'no self-test row: that runs in install(), never in preflight' );
+		$this->assertCount( 3, $GLOBALS['wpdb']->queries, 'Store\\status(): one SHOW TABLES per table and one read of the oldest expiry' );
+		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows( KIND_SELF_TEST ), 'no self-test row: that runs in install(), never in preflight' );
 	}
 
 	public function test_preflight_passes_on_an_empty_table(): void {
-		$GLOBALS['wpdb']->status_row = [ null, 1 ];
-
 		$check = check_replay_store();
 
 		$this->assertSame( 'pass', $check['status'] );
@@ -344,7 +343,7 @@ class ReplayClaimTest extends TestCase {
 	}
 
 	public function test_preflight_warns_when_the_purge_is_not_running(): void {
-		$GLOBALS['wpdb']->status_row = [ time() - 2 * DAY_IN_SECONDS, 1 ];
+		$GLOBALS['wpdb']->seed_replay( KIND_ASSERTION, self::id(), time() - 2 * DAY_IN_SECONDS );
 
 		$check = check_replay_store();
 
@@ -354,13 +353,13 @@ class ReplayClaimTest extends TestCase {
 	}
 
 	public function test_preflight_does_not_warn_for_a_claim_that_expired_an_hour_ago(): void {
-		$GLOBALS['wpdb']->status_row = [ time() - 3600, 1 ];
+		$GLOBALS['wpdb']->seed_replay( KIND_ASSERTION, self::id(), time() - 3600 );
 
 		$this->assertSame( 'pass', check_replay_store()['status'], 'the purge runs hourly; a fresh expiry is normal' );
 	}
 
 	public function test_preflight_fails_while_a_table_is_missing(): void {
-		$GLOBALS['wpdb']->mode = 'table_missing';
+		$GLOBALS['wpdb']->set_mode( 'table_missing' );
 
 		$check = check_replay_store();
 
@@ -371,7 +370,7 @@ class ReplayClaimTest extends TestCase {
 	}
 
 	public function test_preflight_fails_when_the_tables_cannot_be_queried(): void {
-		$GLOBALS['wpdb']->mode = 'query_failed';
+		$GLOBALS['wpdb']->set_mode( 'query_failed' );
 
 		$check = check_replay_store();
 

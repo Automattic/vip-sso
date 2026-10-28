@@ -21,8 +21,16 @@
  *    before an INSERT IGNORE is decided, so a test can interleave another
  *    writer between a caller's check and its claim.
  *
- * Install an instance in $GLOBALS['wpdb'] in setUp(); restore the old one in
- * tearDown(). Test-only, never shipped.
+ * The bootstrap installs one instance in $GLOBALS['wpdb']; the callers of the
+ * tables (Security, the sign-in answer, the preflight) read it through the
+ * helpers below, and a test calls reset() in setUp(). A test that wants its own
+ * instance installs it and restores the old one in tearDown(). Test-only,
+ * never shipped.
+ *
+ * Caller-level helpers (PA-vip-sso-129, folded in from the PA-vip-sso-126
+ * stand-in): set_mode( 'ok'|'table_missing'|'query_failed'|'non_int'|'odd_count' ),
+ * replay_rows( $kind ), replay_row( $kind, $id ), seed_replay( $kind, $id, $expires_at )
+ * and $purged.
  */
 
 if ( ! defined( 'ARRAY_A' ) ) {
@@ -64,10 +72,97 @@ class VIP_SSO_Test_Store_Wpdb {
 	/** @var callable|null */
 	public $before_insert = null;
 
+	/** @var int Replay rows the purge removed, in total. */
+	public $purged = 0;
+
 	public function __construct() {
 		$this->tables = array(
 			$this->base_prefix . 'vip_sso_replay'  => true,
 			$this->base_prefix . 'vip_sso_name_id' => true,
+		);
+	}
+
+	/** Back to a healthy, empty database. */
+	public function reset() {
+		$this->tables                = array(
+			$this->base_prefix . 'vip_sso_replay'  => true,
+			$this->base_prefix . 'vip_sso_name_id' => true,
+		);
+		$this->replay                = array();
+		$this->name_id               = array();
+		$this->queries               = array();
+		$this->dbdelta_calls         = array();
+		$this->fault                 = null;
+		$this->fault_match           = null;
+		$this->create_fails          = false;
+		$this->duplicate_reports_one = false;
+		$this->before_insert         = null;
+		$this->purged                = 0;
+	}
+
+	/**
+	 * A failure mode for the callers' tests: 'ok'; 'table_missing' (both tables
+	 * gone, SHOW TABLES finds nothing); 'query_failed' (every statement but
+	 * SHOW TABLES returns false, as on a database error); 'non_int' (an INSERT
+	 * answers true); 'odd_count' (an INSERT answers 2).
+	 *
+	 * @param string $mode One of the above.
+	 */
+	public function set_mode( $mode ) {
+		$this->fault       = null;
+		$this->fault_match = null;
+
+		switch ( $mode ) {
+			case 'table_missing':
+				$this->drop_table( 'replay' );
+				$this->drop_table( 'name_id' );
+				break;
+			case 'query_failed':
+				$this->fault       = 'false';
+				$this->fault_match = '/^(?!SHOW TABLES)/';
+				break;
+			case 'non_int':
+				$this->fault       = 'true';
+				$this->fault_match = '/^INSERT IGNORE/';
+				break;
+			case 'odd_count':
+				$this->fault       = 'two';
+				$this->fault_match = '/^INSERT IGNORE/';
+				break;
+			case 'ok':
+				break;
+			default:
+				throw new LogicException( 'wpdb-store shim: unknown mode ' . $mode );
+		}
+	}
+
+	/**
+	 * Replay rows as hex key => [ kind, expires_at ], optionally one kind.
+	 *
+	 * @param int|null $kind A Store\KIND_* constant.
+	 * @return array<string,array>
+	 */
+	public function replay_rows( $kind = null ) {
+		$rows = array();
+		foreach ( $this->replay as $hex => $row ) {
+			if ( null === $kind || $row['kind'] === $kind ) {
+				$rows[ $hex ] = array( $row['kind'], $row['expires_at'] );
+			}
+		}
+
+		return $rows;
+	}
+
+	/** The stored row for a claim, [ kind, expires_at ], or null. */
+	public function replay_row( $kind, $id ) {
+		return $this->replay_rows()[ \WPVIP\SSO\Store\replay_key( $kind, $id ) ] ?? null;
+	}
+
+	/** Put a claim in the table without going through the store (an earlier request's). */
+	public function seed_replay( $kind, $id, $expires_at ) {
+		$this->replay[ \WPVIP\SSO\Store\replay_key( $kind, $id ) ] = array(
+			'kind'       => $kind,
+			'expires_at' => $expires_at,
 		);
 	}
 
@@ -205,7 +300,13 @@ class VIP_SSO_Test_Store_Wpdb {
 		}
 
 		if ( $this->faulted( $sql, $method ) ) {
-			return 'true' === $this->fault ? true : ( 'string' === $this->fault ? '1' : false );
+			if ( 'true' === $this->fault ) {
+				return true;
+			}
+			if ( 'string' === $this->fault ) {
+				return '1';
+			}
+			return 'two' === $this->fault ? 2 : false;
 		}
 
 		if ( 'show' === $kind ) {
@@ -273,6 +374,7 @@ class VIP_SSO_Test_Store_Wpdb {
 				foreach ( $gone as $key ) {
 					unset( $this->replay[ $key ] );
 				}
+				$this->purged += count( $gone );
 				return count( $gone );
 
 			case 'oldest':

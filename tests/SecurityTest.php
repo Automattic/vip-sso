@@ -48,9 +48,7 @@ use const WPVIP\SSO\Store\KIND_LOGOUT_REQUEST;
 class SecurityTest extends TestCase {
 
 	protected function tearDown(): void {
-		if ( isset( $GLOBALS['wpdb'] ) && method_exists( $GLOBALS['wpdb'], 'reset_store' ) ) {
-			$GLOBALS['wpdb']->reset_store(); // PA-vip-sso-127: NameID claims start empty.
-		}
+		$GLOBALS['wpdb']->reset(); // PA-vip-sso-127: NameID claims start empty.
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $GLOBALS['__wp_environment_type'] );
 		putenv( 'VIP_SAML_ALLOWED_HOSTS' );
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
@@ -431,7 +429,7 @@ class SecurityTest extends TestCase {
 	/** PA-vip-sso-126: replay protection that cannot decide refuses, with the replay's status and text. */
 	public function test_the_filter_dies_with_the_same_403_when_the_replay_store_is_unavailable(): void {
 		$this->saml_instance( '_never_claimed', time() + 300 );
-		$GLOBALS['wpdb']->mode = 'query_failed';
+		$GLOBALS['wpdb']->set_mode( 'query_failed' );
 		$previous              = ini_set( 'error_log', '/dev/null' );
 
 		try {

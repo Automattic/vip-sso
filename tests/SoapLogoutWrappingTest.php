@@ -1086,7 +1086,7 @@ XML;
 		$this->assertSame( [ replay_key( KIND_LOGOUT_REQUEST, '_once' ) ], array_keys( $rows ) );
 		$this->assertEqualsWithDelta( time() + 300 + 60, $rows[ replay_key( KIND_LOGOUT_REQUEST, '_once' ) ][1], 2 );
 		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'no option rows' );
-		$this->assertStringNotContainsString( '_once', json_encode( $GLOBALS['wpdb']->rows ) );
+		$this->assertStringNotContainsString( '_once', json_encode( [ $GLOBALS['wpdb']->replay, $GLOBALS['wpdb']->name_id ] ) );
 	}
 
 	/** Expected Output 8. */

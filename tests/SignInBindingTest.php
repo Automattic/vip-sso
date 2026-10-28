@@ -426,7 +426,7 @@ class SignInBindingTest extends TestCase {
 	 */
 	public function test_an_unavailable_store_refuses_the_answer_like_a_replay( string $mode ): void {
 		$started               = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
-		$GLOBALS['wpdb']->mode = $mode;
+		$GLOBALS['wpdb']->set_mode( $mode );
 
 		$result = $this->deliver( self::response( $started['id'] ), $started['nonce'] );
 
@@ -1000,7 +1000,7 @@ class SignInBindingTest extends TestCase {
 	 */
 	public function test_the_forwarding_site_does_not_refuse_when_the_answered_read_fails(): void {
 		$started = $this->started_on_sub_site();
-		$GLOBALS['wpdb']->mode = 'query_failed';
+		$GLOBALS['wpdb']->set_mode( 'query_failed' );
 
 		$result = $this->deliver( self::response( $started['id'] ), null );
 

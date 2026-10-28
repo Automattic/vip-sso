@@ -188,7 +188,7 @@ class ReplayEvictionTest extends TestCase {
 	}
 
 	public function test_a_claim_the_store_cannot_take_schedules_no_purge(): void {
-		$GLOBALS['wpdb']->mode = 'query_failed';
+		$GLOBALS['wpdb']->set_mode( 'query_failed' );
 		$previous              = ini_set( 'error_log', '/dev/null' );
 
 		try {
