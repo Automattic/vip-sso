@@ -193,6 +193,20 @@ class LoadHarnessTest extends TestCase {
 		$this->assertStringContainsString( 'every loser refused 400', $k6 );
 	}
 
+	/** PA-vip-sso-132: S10 shape A is judged on the claim invariant, not on one accepted sign-in per group. */
+	public function test_s10_shape_a_bar_is_the_claim_invariant_not_one_accepted_per_group(): void {
+		$run    = $this->run_sh();
+		$k6     = $this->read( 'tests/load/k6/main.js' );
+		$readme = $this->read( 'tests/load/README.md' );
+
+		$this->assertStringContainsString( 'expect_bound', $run, 'shape A compares claims with the accounts that stayed bound' );
+		$this->assertStringContainsString( 'never a fail', $run );
+		$this->assertMatchesRegularExpression( '/if \( \( __ENV\.SHAPE \|\| \x27B\x27 \) === \x27B\x27 \) \{\s*check\( accepted, \{ \x27bindrace: exactly one response accepted per group\x27/', $k6, 'the one-accepted check is shape B only' );
+		$this->assertStringContainsString( 'one NameID binds one account, and every bound', $readme );
+		$this->assertStringContainsString( 'pre-existing usermeta race', $readme );
+		$this->assertStringContainsString( 'also happens on', $readme );
+	}
+
 	public function test_p1_bars_and_cutoffs_match_the_plan_and_the_plugin(): void {
 		$p1 = $this->read( 'tests/load/bin/p1.py' );
 

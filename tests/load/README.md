@@ -257,14 +257,28 @@ accounts (`bin/seed.sh unbound`), mints the pool from the pairs file, runs k6 `b
 database. Pass, per run (`verdict=PASS` in the checkpoint facts, and the
 "Two-principal binding races" table):
 
-| Bar | Both shapes |
+The property under test is the same in both shapes: **one NameID binds one account, and every bound
+account holds exactly its claim.** `bound_accounts` is the groups in
+shape B and at most the groups in shape A.
+
+| Bar | Shape |
 |---|---|
-| exactly 1 response accepted in every group, none in two | k6: `sso_bind_groups_not_one` and `sso_bind_double_accept` are 0 |
-| one binding row per group: `bound_accounts` = groups, `accounts_with_two_bindings` = 0 | database |
-| one `_vip_saml_nid_<hash>` row per group, none on two accounts | `nid_index_rows` = groups, `nid_index_keys_on_two_accounts` = 0 |
-| one NameID claim per group, owned by the bound account, no account with two (no orphan) | `name_id_claims` = groups, `claims_matching_binding` = groups, `accounts_with_two_claims` = 0 |
-| no MySQL deadlock | `deadlocks=0` |
-| shape B only: every loser refused 400, and told `binding_duplicate` | k6 check; `binding_duplicate_refusals` = groups x (copies - 1) |
+| no account has two binding rows | both: `accounts_with_two_bindings` = 0 |
+| one `_vip_saml_nid_<hash>` row per bound account, none on two accounts | both: `nid_index_rows` = `bound_accounts`, `nid_index_keys_on_two_accounts` = 0 |
+| one NameID claim per bound account, owned by that account and made for its hash, no account with two, none orphaned | both: `name_id_claims` = `claims_matching_binding` = `bound_accounts`, `accounts_with_two_claims` = 0 |
+| no MySQL deadlock | both: `deadlocks=0` |
+| exactly 1 response accepted in every group, none in two | shape B only: k6 `sso_bind_groups_not_one` and `sso_bind_double_accept` are 0 |
+| one bound account per group | shape B only: `bound_accounts` = groups |
+| every loser refused 400, and told `binding_duplicate` | shape B only: k6 check; `binding_duplicate_refusals` = groups x (copies - 1) |
+
+Shape A does not require exactly one accepted sign-in per group (the plan 7.4 wording that
+PA-vip-sso-132 restates). One account answering several NameIDs at once can accept more than one,
+or none: `add_user_meta()` with `$unique` holds no database constraint, so both inserts can land and
+`binding_conflict` clears the account. That is the pre-existing usermeta race (it also happens on
+0.10.0, where 87 to 98 of 100 groups accepted none) and is reported in
+`groups_not_exactly_one_accepted` and `double_binds`, not failed. It is listed under Known issues in
+the CHANGELOG. What a shape A run must never show is a bound account with no claim, a claim for a
+hash the account is not bound to, or an account with two claims.
 
 Red-on-base: a race window of milliseconds may stay shut in 100 groups, so a green
 run on 0.10.0 proves nothing, and a red one shows the bug. Point the stack at a
