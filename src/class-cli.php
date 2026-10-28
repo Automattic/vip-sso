@@ -462,6 +462,23 @@ class CLI {
 		}
 
 		if ( ! Identity\write_binding( $id, $hash, 'operator', $replace, $idp ) ) {
+			$failure = Identity\last_write_failure();
+
+			// Lost the claim to another account that has not written its user meta yet: the holder is not findable.
+			if ( 'duplicate' === $failure ) {
+				$holder = Identity\binding_held_by_other( $id, $hash, $idp );
+
+				WP_CLI::error(
+					$holder
+						? sprintf( 'User %d is already bound to that NameID and format. One identity maps to one account: run wp vip-sso unbind %d first if that binding is wrong.', $holder, $holder )
+						: 'Another account is already bound to that NameID and format, or is being bound to it right now. One identity maps to one account: check wp vip-sso bindings --status=all, run wp vip-sso unbind on the wrong account if there is one, and run the command again.'
+				);
+			}
+
+			if ( 'store_unavailable' === $failure ) {
+				WP_CLI::error( sprintf( 'The binding for user %d was not written because the table that makes bindings unique is not available. Run wp vip-sso install-tables, then run the command again.', $id ) );
+			}
+
 			WP_CLI::error( sprintf( 'The binding for user %d could not be written. Check it with wp vip-sso bindings --status=all and run the command again.', $id ) );
 		}
 
