@@ -2112,14 +2112,65 @@ function refuse_non_saml_session_when_user_set() {
 }
 
 /**
+ * Re-validate, for a user resolved before VIP SSO hooked, the cookie core
+ * accepts on `determine_current_user` (PA-vip-sso-117, verify 0.9.6 V1-03).
+ * Core tries the auth cookie first (priority 10, wp_validate_auth_cookie()
+ * with the default scheme: SECURE_AUTH_COOKIE over HTTPS, AUTH_COOKIE
+ * otherwise, on any request type), then, at priority 20 and outside the
+ * blog and network admin, the logged-in cookie. This does the same in the
+ * same order and stops at the first cookie that records a token for the
+ * user, so whichever cookie core used is the one judged. Each validation
+ * fires auth_cookie_valid, which record_authenticating_cookie() reads.
+ *
+ * @param int $user_id The user already set as the current user.
+ */
+function revalidate_early_resolved_cookie( $user_id ) {
+	if ( ! function_exists( 'wp_validate_auth_cookie' ) ) {
+		return;
+	}
+
+	$secure = function_exists( 'is_ssl' ) && is_ssl();
+	$order  = array(
+		$secure ? array( 'SECURE_AUTH_COOKIE', 'secure_auth' ) : array( 'AUTH_COOKIE', 'auth' ),
+	);
+
+	// Core skips the logged-in cookie check in the blog and network admin.
+	$in_admin = ( function_exists( 'is_blog_admin' ) && is_blog_admin() ) || ( function_exists( 'is_network_admin' ) && is_network_admin() );
+
+	if ( ! $in_admin ) {
+		$order[] = array( 'LOGGED_IN_COOKIE', 'logged_in' );
+	}
+
+	foreach ( $order as $candidate ) {
+		list( $constant, $scheme ) = $candidate;
+
+		if ( ! defined( $constant ) ) {
+			continue;
+		}
+
+		$name = constant( $constant );
+
+		if ( empty( $_COOKIE[ $name ] ) ) { // phpcs:ignore WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- the request's own auth cookie, validated by core; a logged-in request is never served from cache.
+			continue;
+		}
+
+		wp_validate_auth_cookie( wp_unslash( $_COOKIE[ $name ] ), $scheme ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- as above: core validates it.
+
+		if ( ! empty( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ) ) {
+			return;
+		}
+	}
+}
+
+/**
  * Action callback for `init` at priority 0 (PA-vip-sso-105, item 7A): the
  * catch-up for a request whose current user was resolved before VIP SSO
  * hooked `determine_current_user` (an earlier mu-plugin called
  * wp_get_current_user()). Neither the gate nor the cookie recorder saw that
  * resolution, and WordPress does not resolve the user again, so nothing would
- * ever judge it. Re-validate the sign-in cookie core already accepted (the
- * user and its session tokens are loaded already, so no new query), which
- * records its token, then judge it as set_current_user does.
+ * ever judge it. Re-validate the cookie core already accepted (the auth
+ * cookie, else the logged-in cookie; see revalidate_early_resolved_cookie()),
+ * which records its token, then judge it as set_current_user does.
  *
  * Does nothing when the gate ran for this request, when no user is set yet
  * (reading $current_user directly: wp_get_current_user() would resolve the
@@ -2140,14 +2191,8 @@ function judge_user_resolved_before_hooks() {
 		return;
 	}
 
-	if (
-		empty( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] )
-		&& defined( 'LOGGED_IN_COOKIE' )
-		&& ! empty( $_COOKIE[ LOGGED_IN_COOKIE ] ) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- the request's own auth cookie, validated by core; a logged-in request is never served from cache.
-		&& function_exists( 'wp_validate_auth_cookie' )
-	) {
-		// Fires auth_cookie_valid, which record_authenticating_cookie() reads.
-		wp_validate_auth_cookie( wp_unslash( $_COOKIE[ LOGGED_IN_COOKIE ] ), 'logged_in' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- as above: core validates it.
+	if ( empty( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ) ) {
+		revalidate_early_resolved_cookie( $user_id );
 	}
 
 	refuse_non_saml_session_when_user_set();
