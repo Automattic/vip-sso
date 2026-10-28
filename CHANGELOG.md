@@ -5,6 +5,7 @@
 ### Security
 
 - **The start-of-`init` check for a user resolved early also judges a session that sends only the authentication cookie (PA-vip-sso-117, verify 0.9.6 V1-03).** It re-validated only the logged-in cookie, but WordPress accepts the authentication cookie (`wordpress_sec_` over HTTPS, `wordpress_` otherwise) on any request, so a sibling-site password session that sent only that cookie to a forced site skipped the PA-vip-sso-105 check on the front end, REST API and `admin-ajax.php`. The check now validates the cookies in WordPress's own order (authentication cookie, then the logged-in cookie outside WP Admin) and judges whichever one WordPress accepted, with one `session_refused` line. SAML sessions, network mode, single sites and token auth are unchanged. Tests: `tests/SetCurrentUserGateTest.php`.
+- **`VIP_SAML_REQUIRE_AES_GCM` is one-way for a config source (PA-vip-sso-120, red-team V96-02).** A `vip_simple_saml_config_source` value can turn it on or keep it on, never off: an off value is ignored, the next source applies, and one `config_value_refused` line (name and source, never the value) is written. Before, code in that filter could return `false` and re-admit AES-CBC content encryption on a site that required AES-GCM. It joins the other on-only names in `ONE_WAY_SOURCE_SETTINGS`, which now lists nine. A constant, `VIP_SSO_CONFIG`, or `WPVIP_SSO_REQUIRE_AES_GCM` still turns it off. **Who is affected:** only a site whose own code turns the setting off from that filter.
 - **`vip_support_login_refused` no longer logs `user_login` (PA-vip-sso-106).** The refused line carries `user_id` only (`0` when no account matched). Other audit events are unchanged.
 
 ### Changed
@@ -40,6 +41,7 @@ A site with a custom role that holds one of these capabilities must bind those a
 
 ### Docs
 
+- **Repeated attribute names, one-way list (PA-vip-sso-120, verify V1-06, V1-13).** `troubleshoot-sign-in.md` explains that an identity provider sending the same attribute name twice, such as a Keycloak role list mapper with Single Role Attribute off, is refused (`saml_other`, SAML library strict mode) and that the fix is at the identity provider. `DESIGN.md` lists all nine one-way names and both directions, and `configuration-reference.md`, `hooks.md`, `audit-log.md` and `SECURITY-REVIEW.md` name `VIP_SAML_REQUIRE_AES_GCM`.
 - **Dashboard email control, Jetpack offboarding (PA-vip-sso-107).** `vip-dashboard-sync.md` states that the identity provider must not let users choose the email address it asserts, and why. `force-sso.md` and `roll-out.md` (new "Offboard an administrator") add the step to check who owns the Jetpack connection and move it to the VIP account before removing an administrator.
 - **Review wording corrected (PA-vip-sso-107).** Where the 0.9.1 to 0.9.4 entries and `docs/SECURITY-REVIEW.md` called the maintainer's reviews "human review", they now say "maintainer code review (AI-assisted)". Nothing else in those entries changed.
 

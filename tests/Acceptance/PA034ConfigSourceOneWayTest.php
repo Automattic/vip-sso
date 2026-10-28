@@ -138,6 +138,8 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 				'VIP_SAML_WANT_MESSAGES_SIGNED',
 				'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 				'VIP_SAML_ALLOW_VIP_SUPPORT',
+				// PA-vip-sso-120 added the ninth.
+				'VIP_SAML_REQUIRE_AES_GCM',
 			],
 			ONE_WAY_SOURCE_SETTINGS
 		);

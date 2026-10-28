@@ -352,9 +352,9 @@ function no_cache_sso_endpoint() {
  * asked for. For the settings in ONE_WAY_SOURCE_SETTINGS
  * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE,
  * VIP_SAML_REJECT_UNSOLICITED, VIP_SAML_REFUSE_JETPACK_USER_TOKENS,
- * VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED and
- * VIP_SAML_WANT_ASSERTIONS_ENCRYPTED) a source can turn the setting on or keep it
- * on, but never turn it off (VIP_SAML_ALLOW_VIP_SUPPORT: off only, never on): a sourced value that would turn it off is
+ * VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED,
+ * VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and VIP_SAML_REQUIRE_AES_GCM) a source can turn
+ * the setting on or keep it on, but never turn it off (VIP_SAML_ALLOW_VIP_SUPPORT: off only, never on): a sourced value that would turn it off is
  * ignored, the caller's default applies (refuses_source_value()), and one
  * `config_value_refused` line is written per request
  * (note_refused_source_value()).
@@ -535,7 +535,8 @@ function config_source_value( $name ) {
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
 	 * VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED and
 	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS, VIP_SAML_SIGN_REQUESTS,
-	 * VIP_SAML_WANT_MESSAGES_SIGNED and VIP_SAML_WANT_ASSERTIONS_ENCRYPTED.
+	 * VIP_SAML_WANT_MESSAGES_SIGNED, VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and
+	 * VIP_SAML_REQUIRE_AES_GCM.
 	 * A source can turn them on or keep them on, but never turn them off
 	 * (VIP_SAML_ALLOW_VIP_SUPPORT is the reverse: off only, never on): env() ignores a
 	 * value that would leave them off (refuses_source_value()) and writes
@@ -579,6 +580,8 @@ function config_source_value( $name ) {
  * - VIP_SAML_ALLOW_VIP_SUPPORT (PA-vip-sso-104): the other direction. Its
  *   safe state is off (the VIP Support password path closed), so a source
  *   may turn it off but never on; a sourced on is refused.
+ * - VIP_SAML_REQUIRE_AES_GCM (PA-vip-sso-120): on only. A sourced off would
+ *   re-admit AES-CBC content encryption once the site required AES-GCM.
  */
 const ONE_WAY_SOURCE_SETTINGS = array(
 	'VIP_SAML_WANT_ASSERTIONS_SIGNED',
@@ -589,6 +592,7 @@ const ONE_WAY_SOURCE_SETTINGS = array(
 	'VIP_SAML_WANT_MESSAGES_SIGNED',
 	'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 	'VIP_SAML_ALLOW_VIP_SUPPORT',
+	'VIP_SAML_REQUIRE_AES_GCM',
 );
 
 /**
