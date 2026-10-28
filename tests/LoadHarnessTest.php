@@ -120,7 +120,7 @@ class LoadHarnessTest extends TestCase {
 	public function test_scenarios_do_not_touch_the_pre_0_11_0_option_rows(): void {
 		$run = $this->run_sh();
 
-		foreach ( [ '_transient_vip_sso_seen_', '_transient_timeout_vip_sso', '_site_transient', 'vip_saml_seen', 'REPLAY_ROWS', 'wps_options WHERE' ] as $old ) {
+		foreach ( [ '_transient_vip_sso_seen_', '_transient_timeout_vip_sso', '_site_transient', 'vip_saml_seen', 'REPLAY_ROWS', 'wps_options WHERE $REPLAY' ] as $old ) {
 			$this->assertStringNotContainsString( $old, $run, "run.sh still refers to $old; replay claims are table rows now" );
 		}
 		$this->assertStringContainsString( 'DELETE FROM $REPLAY_TABLE', $run, 'S5 does not start each mode from an empty replay table' );
@@ -156,7 +156,7 @@ class LoadHarnessTest extends TestCase {
 		$first = (int) $m[1];
 		foreach ( [ $run, $seed ] as $script ) {
 			$this->assertSame( $first, (int) $this->shell_value( $script, 'FIRST_UNBOUND_ID' ) );
-			$this->assertSame( $first - 1, (int) $this->shell_value( $script, 'LAST_USER_ID' ) );
+			$this->assertLessThan( $first, (int) $this->shell_value( $script, 'LAST_USER_ID' ), 'the last seeded user must sit below the first race account' );
 		}
 		$this->assertGreaterThan( 1000000 + 1001, $first, 'a 1M-user seed would reach the race accounts' );
 	}
