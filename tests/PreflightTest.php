@@ -2573,6 +2573,29 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'VIP Dashboard', $check['detail']['source'] );
 	}
 
+	public function test_forced_sso_from_another_config_source_filter_names_the_filter_not_the_dashboard(): void {
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_FORCE' === $name ? 'true' : $value, 10, 2 );
+
+		$check = $this->check( run(), 'force_sso' );
+
+		$this->assertTrue( $check['detail']['forced'] );
+		$this->assertSame( 'vip_simple_saml_config_source filter', $check['detail']['source'] );
+	}
+
+	public function test_forced_sso_names_the_dashboard_when_its_snapshot_wins_beside_another_filter(): void {
+		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42, 'idp' => [ 'force' => true ] ] );
+		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10 );
+		add_filter( 'vip_simple_saml_config_source', fn( $value ) => $value, 20, 2 );
+
+		$this->assertSame( 'VIP Dashboard', $this->check( run(), 'force_sso' )['detail']['source'] );
+	}
+
+	public function test_forced_sso_from_the_vip_environment_variable_names_it(): void {
+		putenv( 'WPVIP_SSO_FORCE=true' );
+
+		$this->assertSame( 'WPVIP_SSO_FORCE', $this->check( run(), 'force_sso' )['detail']['source'] );
+	}
+
 	public function test_forced_sso_from_the_settings_screen_names_the_settings_screen(): void {
 		$this->assertSame( 'settings screen', $this->check( run(), 'force_sso' )['detail']['source'] );
 

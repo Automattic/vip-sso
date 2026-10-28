@@ -2158,9 +2158,10 @@ function check_force_sso() {
 }
 
 /**
- * Where VIP_SAML_FORCE comes from, in env()'s precedence: code or an
- * environment variable, then a config source such as the VIP Dashboard
- * snapshot, then the settings screen.
+ * Where VIP_SAML_FORCE comes from, in env()'s precedence: VIP_SSO_CONFIG, a
+ * constant, an environment variable (named), a config source (the VIP
+ * Dashboard only when its snapshot supplied the value, otherwise the
+ * filter), then the settings screen. PA-vip-sso-112.
  *
  * @return string
  */
@@ -2168,15 +2169,15 @@ function force_source() {
 	$source = env_source( 'VIP_SAML_FORCE' );
 
 	if ( null !== $source ) {
-		return $source;
+		return ( null === config_value( 'VIP_SAML_FORCE' ) && defined( 'VIP_SAML_FORCE' ) ) ? 'constant ' . $source : $source;
 	}
 
 	// A refused value (one that would lift forcing) supplies nothing.
-	if ( null !== apply_filters( 'vip_simple_saml_config_source', null, 'VIP_SAML_FORCE' ) && ! source_refused( 'VIP_SAML_FORCE' ) ) {
-		return 'VIP Dashboard';
+	if ( null === apply_filters( 'vip_simple_saml_config_source', null, 'VIP_SAML_FORCE' ) || source_refused( 'VIP_SAML_FORCE' ) ) {
+		return 'settings screen';
 	}
 
-	return 'settings screen';
+	return snapshot_supplies( 'VIP_SAML_FORCE' ) ? 'VIP Dashboard' : 'vip_simple_saml_config_source filter';
 }
 
 /**
