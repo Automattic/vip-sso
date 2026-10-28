@@ -21,10 +21,39 @@ namespace {
 		define( 'LOGGED_IN_COOKIE', 'wordpress_logged_in_test' );
 	}
 
+	if ( ! defined( 'AUTH_COOKIE' ) ) {
+		define( 'AUTH_COOKIE', 'wordpress_test' );
+	}
+
+	if ( ! defined( 'SECURE_AUTH_COOKIE' ) ) {
+		define( 'SECURE_AUTH_COOKIE', 'wordpress_sec_test' );
+	}
+
+	if ( ! function_exists( 'is_ssl' ) ) {
+		function is_ssl() {
+			return $GLOBALS['__is_ssl'] ?? true;
+		}
+	}
+
+	if ( ! function_exists( 'is_blog_admin' ) ) {
+		function is_blog_admin() {
+			return ! empty( $GLOBALS['__is_blog_admin'] );
+		}
+	}
+
 	if ( ! function_exists( 'wp_validate_auth_cookie' ) ) {
-		/** Core's validator, reduced to what the gate reads: it fires auth_cookie_valid. */
+		/**
+		 * Core's validator, reduced to what the gate reads: it fires auth_cookie_valid.
+		 * $GLOBALS['__validate_accepts'], when set, lists the cookie values it accepts.
+		 */
 		function wp_validate_auth_cookie( $cookie = '', $scheme = '' ) {
-			$GLOBALS['__validate_calls'] = ( $GLOBALS['__validate_calls'] ?? 0 ) + 1;
+			$GLOBALS['__validate_calls']  = ( $GLOBALS['__validate_calls'] ?? 0 ) + 1;
+			$GLOBALS['__validate_args'][] = array( $cookie, $scheme );
+
+			if ( isset( $GLOBALS['__validate_accepts'] ) && ! in_array( $cookie, $GLOBALS['__validate_accepts'], true ) ) {
+				return false;
+			}
+
 			$user                        = new \WP_User( SetCurrentUserGateTest::USER, 'u@example.test' );
 			$token                       = SetCurrentUserGateTest::TOKEN;
 
@@ -60,7 +89,13 @@ namespace {
 				$GLOBALS['vip_sso_judging_current_user'],
 				$GLOBALS['current_user'],
 				$GLOBALS['__validate_calls'],
-				$_COOKIE[ LOGGED_IN_COOKIE ]
+				$GLOBALS['__validate_args'],
+				$GLOBALS['__validate_accepts'],
+				$GLOBALS['__is_ssl'],
+				$GLOBALS['__is_blog_admin'],
+				$_COOKIE[ LOGGED_IN_COOKIE ],
+				$_COOKIE[ AUTH_COOKIE ],
+				$_COOKIE[ SECURE_AUTH_COOKIE ]
 			);
 		}
 
@@ -77,7 +112,13 @@ namespace {
 				$GLOBALS['vip_simple_saml_authenticating'],
 				$GLOBALS['current_user'],
 				$GLOBALS['__validate_calls'],
-				$_COOKIE[ LOGGED_IN_COOKIE ]
+				$GLOBALS['__validate_args'],
+				$GLOBALS['__validate_accepts'],
+				$GLOBALS['__is_ssl'],
+				$GLOBALS['__is_blog_admin'],
+				$_COOKIE[ LOGGED_IN_COOKIE ],
+				$_COOKIE[ AUTH_COOKIE ],
+				$_COOKIE[ SECURE_AUTH_COOKIE ]
 			);
 			$GLOBALS['__wp_is_multisite']    = false;
 			$GLOBALS['__wp_current_blog']    = 1;
@@ -229,6 +270,93 @@ namespace {
 			$this->assertSame( 0, get_current_user_id() );
 			$this->assertCount( 1, $lines );
 			$this->assertSame( 'not_saml_on_forced_site', $lines[0]['reason'] );
+		}
+
+		/** V1-03 (PA-vip-sso-117): core accepts the AUTH cookie alone on any request type. */
+		public function test_an_auth_cookie_only_request_is_refused_at_init(): void {
+			$GLOBALS['__is_ssl'] = false;
+			$this->set_user( self::USER );
+			$_COOKIE[ AUTH_COOKIE ] = 'auth-value';
+
+			$lines = $this->audit_lines( fn() => judge_user_resolved_before_hooks() );
+
+			$this->assertSame( array( array( 'auth-value', 'auth' ) ), $GLOBALS['__validate_args'] );
+			$this->assertSame( 0, get_current_user_id() );
+			$this->assertCount( 1, $lines );
+			$this->assertSame( 'not_saml_on_forced_site', $lines[0]['reason'] );
+		}
+
+		public function test_a_secure_auth_cookie_only_request_over_https_is_refused_at_init(): void {
+			$GLOBALS['__is_ssl'] = true;
+			$this->set_user( self::USER );
+			$_COOKIE[ SECURE_AUTH_COOKIE ] = 'secure-value';
+
+			$lines = $this->audit_lines( fn() => judge_user_resolved_before_hooks() );
+
+			$this->assertSame( array( array( 'secure-value', 'secure_auth' ) ), $GLOBALS['__validate_args'] );
+			$this->assertSame( 0, get_current_user_id() );
+			$this->assertCount( 1, $lines );
+		}
+
+		public function test_only_the_auth_scheme_core_would_read_is_validated(): void {
+			$GLOBALS['__is_ssl'] = false; // Core reads AUTH_COOKIE here, never the secure one.
+			$this->set_user( self::USER );
+			$_COOKIE[ SECURE_AUTH_COOKIE ] = 'secure-value';
+
+			judge_user_resolved_before_hooks();
+
+			$this->assertArrayNotHasKey( '__validate_calls', $GLOBALS );
+			$this->assertSame( self::USER, get_current_user_id() );
+		}
+
+		public function test_the_logged_in_cookie_is_not_validated_when_the_auth_cookie_authenticated(): void {
+			$GLOBALS['__is_ssl'] = false;
+			$this->set_user( self::USER );
+			$_COOKIE[ AUTH_COOKIE ]      = 'auth-value';
+			$_COOKIE[ LOGGED_IN_COOKIE ] = 'cookie-value';
+
+			$lines = $this->audit_lines( fn() => judge_user_resolved_before_hooks() );
+
+			$this->assertSame( 1, $GLOBALS['__validate_calls'], 'core stops at the first accepted cookie' );
+			$this->assertCount( 1, $lines, 'one session_refused line' );
+		}
+
+		public function test_a_rejected_auth_cookie_falls_through_to_the_logged_in_cookie(): void {
+			$GLOBALS['__is_ssl']          = false;
+			$GLOBALS['__validate_accepts'] = array( 'cookie-value' );
+			$this->set_user( self::USER );
+			$_COOKIE[ AUTH_COOKIE ]      = 'stale-auth';
+			$_COOKIE[ LOGGED_IN_COOKIE ] = 'cookie-value';
+
+			$lines = $this->audit_lines( fn() => judge_user_resolved_before_hooks() );
+
+			$this->assertSame( 2, $GLOBALS['__validate_calls'] );
+			$this->assertSame( 0, get_current_user_id() );
+			$this->assertCount( 1, $lines );
+		}
+
+		public function test_the_logged_in_cookie_is_skipped_in_the_admin_like_core(): void {
+			$GLOBALS['__is_blog_admin'] = true;
+			$this->set_user( self::USER );
+			$_COOKIE[ LOGGED_IN_COOKIE ] = 'cookie-value';
+
+			judge_user_resolved_before_hooks();
+
+			$this->assertArrayNotHasKey( '__validate_calls', $GLOBALS );
+		}
+
+		public function test_a_saml_session_sent_with_the_auth_cookie_only_is_kept(): void {
+			$GLOBALS['__is_ssl']                                   = false;
+			$GLOBALS['vip_simple_saml_authenticating']             = true;
+			$GLOBALS['__wp_sessions'][ self::USER ][ self::TOKEN ] = attach_saml_session_flag( array( 'login' => time() ) );
+			unset( $GLOBALS['vip_simple_saml_authenticating'] );
+			$this->set_user( self::USER );
+			$_COOKIE[ AUTH_COOKIE ] = 'auth-value';
+
+			$lines = $this->audit_lines( fn() => judge_user_resolved_before_hooks() );
+
+			$this->assertSame( self::USER, get_current_user_id() );
+			$this->assertSame( array(), $lines );
 		}
 
 		public function test_the_catch_up_does_nothing_when_the_gate_already_ran(): void {

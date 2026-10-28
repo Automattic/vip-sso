@@ -4,6 +4,7 @@
 
 ### Security
 
+- **The start-of-`init` check for a user resolved early also judges a session that sends only the authentication cookie (PA-vip-sso-117, verify 0.9.6 V1-03).** It re-validated only the logged-in cookie, but WordPress accepts the authentication cookie (`wordpress_sec_` over HTTPS, `wordpress_` otherwise) on any request, so a sibling-site password session that sent only that cookie to a forced site skipped the PA-vip-sso-105 check on the front end, REST API and `admin-ajax.php`. The check now validates the cookies in WordPress's own order (authentication cookie, then the logged-in cookie outside WP Admin) and judges whichever one WordPress accepted, with one `session_refused` line. SAML sessions, network mode, single sites and token auth are unchanged. Tests: `tests/SetCurrentUserGateTest.php`.
 - **`vip_support_login_refused` no longer logs `user_login` (PA-vip-sso-106).** The refused line carries `user_id` only (`0` when no account matched). Other audit events are unchanged.
 
 ### Changed
