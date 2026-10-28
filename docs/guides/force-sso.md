@@ -78,7 +78,7 @@ WordPress VIP Support engineers sign in to a site with temporary VIP Support acc
 - The account is an active VIP Support account with a verified Automattic email address. Any other account is refused, and the error `This site requires single sign-on. Password sign-in is only available to VIP Support.` is shown. The error is the same whether the password is right or wrong and whether or not the account exists, so it does not show which passwords are valid. A VIP Support account with a wrong password gets WordPress's own incorrect password error.
 - Application passwords and XML-RPC stay closed for VIP Support accounts too.
 
-Every VIP Support sign-in is recorded in the [audit log](audit-log.md) as `vip_support_login`, and every password sign-in refused on that path (a request through the Automattic network) as `vip_support_login_refused`. A password sign-in refused anywhere else is `password_auth_refused`. The refused line names the account when one matched, and carries `user_id` `0` and an empty `user_login` when none did. What was typed is never logged.
+Every VIP Support sign-in is recorded in the [audit log](audit-log.md) as `vip_support_login`, and every password sign-in refused on that path (a request through the Automattic network) as `vip_support_login_refused`. A password sign-in refused anywhere else is `password_auth_refused`. The refused line names the account when one matched, and carries `user_id` `0` when none did. It never carries a login. What was typed is never logged.
 
 To require the identity provider for every sign-in, including VIP Support:
 
