@@ -45,6 +45,9 @@ const CLAIMED              = 'claimed';
 const DUPLICATE            = 'duplicate';
 const UNAVAILABLE          = 'unavailable';
 
+/** Network option holding the installer's last self-test result: 'ok' or 'failed' (status() reads it, install() writes it; a network option so a sub-site read never switches sites). */
+const SELF_TEST_OPTION = 'vip_sso_store_self_test';
+
 /** Rows deleted per statement by release_user(), and the most statements one call issues. */
 const RELEASE_BATCH       = 100;
 const RELEASE_MAX_BATCHES = 10;
@@ -463,11 +466,16 @@ SQL;
 	}
 
 	if ( ! self_test() ) {
+		// Recorded so preflight can fail with the reason (status() reads it).
+		update_site_option( SELF_TEST_OPTION, 'failed' );
+
 		return array(
 			'ok'     => false,
 			'reason' => 'self_test_failed',
 		);
 	}
+
+	update_site_option( SELF_TEST_OPTION, 'ok' );
 
 	on_main_site(
 		static function () {
@@ -506,9 +514,15 @@ function self_test(): bool {
 
 /**
  * Read-only state of the store, straight from the tables (the version option
- * is not trusted).
+ * is not trusted). One statement on the healthy path: it reads the oldest
+ * expiry from the replay table's index and probes the NameID table, and it
+ * errors when either table is missing. A failed statement is then classified
+ * by unavailable_reason() (two SHOW TABLES, failure path only). Installed
+ * tables whose installer self-test failed report 'self_test_failed': the
+ * result install() recorded is a network option, so reading it switches no
+ * site and, on a warm options cache, issues no query.
  *
- * @return array array( 'installed' => bool, 'oldest_expires_at' => int|null, 'reason' => '' | 'table_missing' | 'query_failed' ).
+ * @return array array( 'installed' => bool, 'oldest_expires_at' => int|null, 'reason' => '' | 'table_missing' | 'query_failed' | 'self_test_failed' ).
  */
 function status(): array {
 	global $wpdb;
@@ -523,21 +537,29 @@ function status(): array {
 		return $state;
 	}
 
-	if ( ! table_exists( replay_table() ) || ! table_exists( name_id_table() ) ) {
-		$state['reason'] = 'table_missing';
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned claim tables; a diagnostic that must see the live rows, so it is not cached (R13 fence).
+	$row = $wpdb->get_row( $wpdb->prepare( 'SELECT ( SELECT MIN( expires_at ) FROM %i ) AS oldest, ( SELECT 1 FROM %i LIMIT 1 ) AS name_id_probe', replay_table(), name_id_table() ), ARRAY_A );
+
+	if ( ! is_array( $row ) || ! array_key_exists( 'oldest', $row ) ) {
+		$state['reason'] = unavailable_reason();
 		return $state;
 	}
 
-	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; a diagnostic that must see the live rows, so it is not cached (R13 fence).
-	$oldest = $wpdb->get_var( $wpdb->prepare( 'SELECT COALESCE( MIN( expires_at ), 0 ) FROM %i', replay_table() ) );
+	$oldest = $row['oldest'];
 
-	if ( ! is_string( $oldest ) || ! ctype_digit( $oldest ) ) {
+	if ( null !== $oldest && ( ! is_string( $oldest ) || ! ctype_digit( $oldest ) ) ) {
 		return $state;
 	}
 
-	$state['installed']         = true;
-	$state['reason']            = '';
-	$state['oldest_expires_at'] = (int) $oldest > 0 ? (int) $oldest : null;
+	$state['oldest_expires_at'] = null !== $oldest && (int) $oldest > 0 ? (int) $oldest : null;
+
+	if ( 'failed' === get_site_option( SELF_TEST_OPTION, '' ) ) {
+		$state['reason'] = 'self_test_failed';
+		return $state;
+	}
+
+	$state['installed'] = true;
+	$state['reason']    = '';
 
 	return $state;
 }
@@ -563,7 +585,7 @@ function unavailable_reason(): string {
 }
 
 /**
- * Drop both tables and the version option (plugin deleted from wp-admin).
+ * Drop both tables, the version option and the self-test record (plugin deleted from wp-admin).
  * Called only from uninstall.php.
  *
  * @return void
@@ -583,4 +605,5 @@ function uninstall(): void {
 			delete_option( VERSION_OPTION );
 		}
 	);
+	delete_site_option( SELF_TEST_OPTION );
 }

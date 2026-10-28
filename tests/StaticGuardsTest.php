@@ -59,7 +59,7 @@ class StaticGuardsTest extends TestCase {
 		'INSERT IGNORE INTO %i (claim_key, kind, expires_at) VALUES (UNHEX(%s), %d, %d)',
 		'SELECT COUNT(*) FROM %i WHERE claim_key = UNHEX(%s)',
 		'DELETE FROM %i WHERE expires_at < %d ORDER BY expires_at LIMIT %d',
-		'SELECT COALESCE( MIN( expires_at ), 0 ) FROM %i',
+		'SELECT ( SELECT MIN( expires_at ) FROM %i ) AS oldest, ( SELECT 1 FROM %i LIMIT 1 ) AS name_id_probe',
 		'SHOW TABLES LIKE %s',
 		'INSERT IGNORE INTO %i (claim_key, user_id, created_at) VALUES (UNHEX(%s), %d, %d)',
 		'SELECT user_id, created_at FROM %i WHERE claim_key = UNHEX(%s)',
@@ -284,6 +284,18 @@ class StaticGuardsTest extends TestCase {
 				$this->assertStringContainsString( ' LIMIT ', $template, 'every DELETE has a LIMIT' );
 			}
 		}
+	}
+
+	public function test_status_issues_exactly_one_statement(): void {
+		$code = $this->source_without_comments( $this->store_file() );
+
+		preg_match( '/\nfunction status\(.*?\n\}\n/s', $code, $status );
+		$body = $status[0] ?? '';
+
+		$this->assertNotSame( '', $body, 'status() is in src/store.php' );
+		$this->assertSame( 1, preg_match_all( '/->(?:get_var|get_row|get_results|query)\(/', $body ), 'status() issues one statement (PA-vip-sso-130, plan 5.1)' );
+		$this->assertSame( 0, substr_count( $body, 'table_exists(' ), 'no SHOW TABLES on the healthy path' );
+		$this->assertSame( 1, substr_count( $body, 'unavailable_reason(' ), 'a failed statement is named by the failure-path helper only' );
 	}
 
 	public function test_the_schema_is_pinned(): void {
