@@ -14,6 +14,8 @@
 
 ### Tests
 
+- **Preflight on a multisite main site is back to 26 queries (PA-vip-sso-123, verify 0.9.6 r2 R2-02).** PA-vip-sso-119 stopped warming `vip_sso_name_id_index` at `init` on WP-CLI, so preflight's own read of it was an uncached query (27). The option joins the single `wp_prime_network_option_caches()` call preflight already makes. The budget is unchanged (26 queries, 20 switches). Test: `tests/PreflightPrimesNameIdIndexTest.php`.
+- **One-way config source wording made exact (PA-vip-sso-123, verify 0.9.6 r2 R2-03).** `hooks.md`, `configuration-reference.md` and `audit-log.md` now say that a `vip_simple_saml_config_source` filter hands VIP SSO only the last callback's value. A lowering value is refused and audited, and the setting falls to the settings screen value or the built-in default. An earlier callback's protective value is not kept: `true` then `false` for `VIP_SAML_REQUIRE_AES_GCM` ends off with one `config_value_refused` line. Documentation only; no behavior change.
 - **Two e2e specs and the load-harness health checks fixed (PA-vip-sso-121).** `response-signing-toggle.spec.js` expects the documented `validation_failed:no_signed_assertion`. `slo-persistent-nameid.spec.js` drops the default-roles mapping from its Keycloak users (no duplicated `Role` attribute) and uses a fresh second user bound under the persistent format. The load harness creates `php.log` writable by www-data in `install.sh`, and its IdP metadata (`.keys/idp-metadata.xml`) advertises the SOAP logout binding so the `slo` health check passes.
 
 ### Upgrading
