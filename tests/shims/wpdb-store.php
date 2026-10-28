@@ -279,7 +279,7 @@ class VIP_SSO_Test_Store_Wpdb {
 			$kind = 'count';
 		} elseif ( preg_match( '/^DELETE FROM `(\w+)` WHERE expires_at < (\d+) ORDER BY expires_at LIMIT (\d+)$/', $sql, $m ) ) {
 			$kind = 'purge';
-		} elseif ( preg_match( '/^SELECT COALESCE\( MIN\( expires_at \), 0 \) FROM `(\w+)`$/', $sql, $m ) ) {
+		} elseif ( preg_match( '/^SELECT \( SELECT MIN\( expires_at \) FROM `(\w+)` \) AS oldest, \( SELECT 1 FROM `(\w+)` LIMIT 1 \) AS name_id_probe$/', $sql, $m ) ) {
 			$kind = 'oldest';
 		} elseif ( preg_match( "/^SHOW TABLES LIKE '(.*)'$/", $sql, $m ) ) {
 			$kind = 'show';
@@ -378,8 +378,14 @@ class VIP_SSO_Test_Store_Wpdb {
 				return count( $gone );
 
 			case 'oldest':
+				if ( ! isset( $this->tables[ $m[2] ] ) ) {
+					return false; // MySQL error 1146, on the second table.
+				}
 				$times = array_column( $this->replay, 'expires_at' );
-				return (string) ( $times ? min( $times ) : 0 );
+				return array(
+					'oldest'        => $times ? (string) min( $times ) : null,
+					'name_id_probe' => $this->name_id ? '1' : null,
+				);
 
 			case 'owner':
 				if ( ! isset( $this->name_id[ $m[2] ] ) ) {

@@ -26,6 +26,7 @@ use function WPVIP\SSO\Security\is_replayed_logout_request;
 use function WPVIP\SSO\Security\is_replayed_logout_response;
 use function WPVIP\SSO\Security\outgoing_logout_request_user;
 use function WPVIP\SSO\Security\record_outgoing_logout_request;
+use function WPVIP\SSO\Store\install as install_store;
 use function WPVIP\SSO\Store\replay_key;
 
 use const WPVIP\SSO\Security\REPLAY_MARGIN;
@@ -38,6 +39,7 @@ use const WPVIP\SSO\Store\KIND_LOGOUT_REQUEST;
 use const WPVIP\SSO\Store\KIND_LOGOUT_RESPONSE;
 use const WPVIP\SSO\Store\KIND_SELF_TEST;
 use const WPVIP\SSO\Store\KIND_SIGN_IN_ANSWER;
+use const WPVIP\SSO\Store\SELF_TEST_OPTION;
 
 class ReplayClaimTest extends TestCase {
 
@@ -46,6 +48,7 @@ class ReplayClaimTest extends TestCase {
 		$GLOBALS['__wp_site_transients'] = [];
 		$GLOBALS['__wp_option_rows']     = [];
 		$GLOBALS['__wp_options']         = [];
+		$GLOBALS['__wp_site_options']    = [];
 		$GLOBALS['__wp_notoptions']      = [];
 		$GLOBALS['__wp_cron']            = [];
 		$GLOBALS['__wp_cron_blog']       = [];
@@ -331,7 +334,7 @@ class ReplayClaimTest extends TestCase {
 		$this->assertSame( [ 'installed', 'oldest_expires_at', 'reason' ], array_keys( $check['detail'] ) );
 		$this->assertTrue( $check['detail']['installed'] );
 		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'reads; installs and claims nothing' );
-		$this->assertCount( 3, $GLOBALS['wpdb']->queries, 'Store\\status(): one SHOW TABLES per table and one read of the oldest expiry' );
+		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'Store\\status() is one statement on the healthy path (PA-vip-sso-130, plan 5.1)' );
 		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows( KIND_SELF_TEST ), 'no self-test row: that runs in install(), never in preflight' );
 	}
 
@@ -367,6 +370,32 @@ class ReplayClaimTest extends TestCase {
 		$this->assertFalse( $check['detail']['installed'] );
 		$this->assertSame( 'table_missing', $check['detail']['reason'] );
 		$this->assertStringContainsString( 'install-tables', $check['message'] );
+		$this->assertCount( 2, $GLOBALS['wpdb']->queries, 'the failure path adds SHOW TABLES, until one is missing, to name the reason' );
+	}
+
+	public function test_preflight_fails_when_the_installer_self_test_failed(): void {
+		$GLOBALS['wpdb']->duplicate_reports_one = true;
+		$this->assertSame( 'self_test_failed', install_store()['reason'], 'the installer records the failure' );
+		$GLOBALS['wpdb']->duplicate_reports_one = false;
+		$GLOBALS['wpdb']->queries               = [];
+
+		$check = check_replay_store();
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertFalse( $check['detail']['installed'] );
+		$this->assertSame( 'self_test_failed', $check['detail']['reason'] );
+		$this->assertStringContainsString( 'self-test failed', $check['message'] );
+		$this->assertStringContainsString( 'install-tables --force', $check['message'] );
+		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'the recorded result is an option read, not a query' );
+	}
+
+	public function test_preflight_passes_again_once_the_self_test_has_passed(): void {
+		$GLOBALS['__wp_site_options'][ SELF_TEST_OPTION ] = 'failed';
+		$this->assertSame( 'fail', check_replay_store()['status'] );
+
+		$this->assertTrue( install_store( true )['ok'] );
+
+		$this->assertSame( 'pass', check_replay_store()['status'], 'a later passing install clears the failure' );
 	}
 
 	public function test_preflight_fails_when_the_tables_cannot_be_queried(): void {

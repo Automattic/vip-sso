@@ -32,12 +32,12 @@ class StoreTest extends TestCase {
 		$GLOBALS['__wp_current_blog'] = 1;
 		$GLOBALS['__wp_blog_stack']   = [];
 		$GLOBALS['__wp_switch_count'] = 0;
-		unset( $GLOBALS['__wp_options'][ Store\VERSION_OPTION ] );
+		unset( $GLOBALS['__wp_options'][ Store\VERSION_OPTION ], $GLOBALS['__wp_site_options'][ Store\SELF_TEST_OPTION ] );
 	}
 
 	protected function tearDown(): void {
 		$GLOBALS['wpdb'] = $this->saved_wpdb;
-		unset( $GLOBALS['__wp_options'][ Store\VERSION_OPTION ] );
+		unset( $GLOBALS['__wp_options'][ Store\VERSION_OPTION ], $GLOBALS['__wp_site_options'][ Store\SELF_TEST_OPTION ] );
 		$GLOBALS['__wp_is_multisite'] = false;
 		$GLOBALS['__wp_current_blog'] = 1;
 		$GLOBALS['__wp_blog_stack']   = [];
@@ -502,9 +502,109 @@ class StoreTest extends TestCase {
 
 	public function test_status_with_a_failing_query(): void {
 		$this->db->fault       = 'false';
-		$this->db->fault_match = '/COALESCE/';
+		$this->db->fault_match = '/^SELECT \( SELECT MIN/';
 
 		$this->assertSame( [ 'installed' => false, 'oldest_expires_at' => null, 'reason' => 'query_failed' ], Store\status() );
+	}
+
+	public function test_status_is_one_statement_on_the_healthy_path(): void {
+		Store\claim( Store\KIND_ASSERTION, 'a', 5000 );
+		$this->db->queries = [];
+
+		Store\status();
+
+		$this->assertCount( 1, $this->db->queries, 'one statement, no SHOW TABLES, no second read (PA-vip-sso-130)' );
+		$this->assertStringContainsString( 'MIN( expires_at )', $this->db->queries[0] );
+	}
+
+	public function test_status_names_a_missing_table_after_one_failed_statement(): void {
+		$this->db->drop_table( 'replay' );
+		$this->db->queries = [];
+
+		$this->assertSame( 'table_missing', Store\status()['reason'] );
+		$this->assertCount( 2, $this->db->queries, 'the status statement, then SHOW TABLES until one is found missing, failure path only' );
+	}
+
+	public function test_status_keeps_missing_and_query_failed_apart(): void {
+		$this->db->drop_table( 'name_id' );
+		$this->assertSame( 'table_missing', Store\status()['reason'] );
+
+		$this->db->tables['wp_vip_sso_name_id'] = true;
+		$this->db->fault                        = 'false';
+		$this->db->fault_match                  = '/^SELECT \( SELECT MIN/';
+		$this->assertSame( 'query_failed', Store\status()['reason'] );
+	}
+
+	public function test_status_rejects_an_answer_that_is_not_a_timestamp(): void {
+		$GLOBALS['wpdb'] = new class() extends VIP_SSO_Test_Store_Wpdb {
+			public function get_row( $sql, $output = ARRAY_A ) {
+				return array(
+					'oldest'        => '12abc',
+					'name_id_probe' => null,
+				);
+			}
+		};
+
+		$this->assertSame( 'query_failed', Store\status()['reason'] );
+	}
+
+	// ---- the self-test record (F-02) ----
+
+	public function test_install_records_a_passing_self_test(): void {
+		Store\install();
+
+		$this->assertSame( 'ok', $GLOBALS['__wp_site_options'][ Store\SELF_TEST_OPTION ] );
+		$this->assertSame( Store\SCHEMA_VERSION, $GLOBALS['__wp_options'][ Store\VERSION_OPTION ] );
+	}
+
+	public function test_install_records_a_failed_self_test_and_status_reports_it(): void {
+		$this->db->duplicate_reports_one = true;
+
+		$this->assertSame( 'self_test_failed', Store\install()['reason'] );
+		$this->assertSame( 'failed', $GLOBALS['__wp_site_options'][ Store\SELF_TEST_OPTION ] );
+		$this->assertArrayNotHasKey( Store\VERSION_OPTION, $GLOBALS['__wp_options'], 'the version still waits for a passing self-test' );
+
+		$this->db->duplicate_reports_one = false;
+		$this->db->queries               = [];
+		$status                          = Store\status();
+
+		$this->assertSame( [ 'installed' => false, 'oldest_expires_at' => null, 'reason' => 'self_test_failed' ], $status );
+		$this->assertCount( 1, $this->db->queries, 'reading the record costs no query' );
+	}
+
+	public function test_a_later_passing_install_clears_the_failed_record(): void {
+		$this->db->duplicate_reports_one = true;
+		Store\install();
+		$this->db->duplicate_reports_one = false;
+
+		$this->assertSame( 'installed', Store\install()['reason'] );
+		$this->assertSame( 'ok', $GLOBALS['__wp_site_options'][ Store\SELF_TEST_OPTION ] );
+		$this->assertTrue( Store\status()['installed'] );
+	}
+
+	public function test_a_failed_forced_install_over_a_current_version_still_records_the_failure(): void {
+		Store\install();
+		$this->db->duplicate_reports_one = true;
+
+		$this->assertSame( 'self_test_failed', Store\install( true )['reason'] );
+		$this->assertSame( 'self_test_failed', Store\status()['reason'] );
+	}
+
+	public function test_a_missing_table_still_reads_table_missing_with_a_failed_record(): void {
+		$GLOBALS['__wp_site_options'][ Store\SELF_TEST_OPTION ] = 'failed';
+		$this->db->drop_table( 'replay' );
+
+		$this->assertSame( 'table_missing', Store\status()['reason'], 'the tables are checked first' );
+	}
+
+	public function test_the_record_is_a_network_option_and_status_never_switches_sites(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_current_blog'] = 4;
+		$GLOBALS['__wp_site_options'][ Store\SELF_TEST_OPTION ] = 'failed';
+
+		$this->assertSame( 'self_test_failed', Store\status()['reason'] );
+		$this->assertSame( 0, $GLOBALS['__wp_switch_count'], 'a sub-site preflight read switches no site' );
+		$this->assertArrayNotHasKey( Store\SELF_TEST_OPTION, $GLOBALS['__wp_options'], 'not a per-site option' );
 	}
 
 	public function test_unavailable_reason(): void {
@@ -529,6 +629,7 @@ class StoreTest extends TestCase {
 		$this->assertSame( [], $this->db->tables );
 		$this->assertSame( [], $this->db->replay );
 		$this->assertArrayNotHasKey( Store\VERSION_OPTION, $GLOBALS['__wp_options'] );
+		$this->assertArrayNotHasKey( Store\SELF_TEST_OPTION, $GLOBALS['__wp_site_options'], 'the self-test record goes with the tables' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, 'b', time() + 60 ) );
 	}
 

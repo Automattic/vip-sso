@@ -2769,11 +2769,13 @@ const REPLAY_PURGE_STALE_AFTER = 86400;
  * query, Store\status() (the oldest expiry in the replay table, and a probe
  * of both tables; it errors when either is missing), and never installs
  * anything or claims a row: the install self-test runs in Store\install(),
- * never here.
+ * never here. It reads the self-test result install() recorded, which
+ * costs no query.
  *
- * - fail: a table is missing or the query failed. Every sign-in response and
- *   logout request is refused until the tables exist (replay protection
- *   fails closed), so a deploy gate must see it.
+ * - fail: a table is missing, the query failed, or the installer's self-test
+ *   failed. Every sign-in response and logout request is refused until the
+ *   tables exist (replay protection fails closed), so a deploy gate must see
+ *   it; a failed self-test means the claim table does not arbitrate.
  * - warn: the oldest replay claim expired more than a day ago, so the purge
  *   (purge_expired_replay_records()) is not running. Harmless to security,
  *   but the table grows.
@@ -2795,6 +2797,15 @@ function check_replay_store() {
 				'replay_store',
 				'fail',
 				'A replay protection table is missing, so every sign-in response and logout request is refused until it exists. Activate the plugin again, or run wp vip-sso install-tables.',
+				$detail
+			);
+		}
+
+		if ( 'self_test_failed' === $detail['reason'] ) {
+			return check(
+				'replay_store',
+				'fail',
+				'The replay protection tables exist, but the installer\'s self-test failed: a test claim did not behave. Check that both tables use InnoDB, then run wp vip-sso install-tables --force. See the audit log for store_install_failed.',
 				$detail
 			);
 		}
