@@ -32,7 +32,7 @@ use function WPVIP\SSO\Config\log_once;
 use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\setting_audit_name;
 use function WPVIP\SSO\Config\soap_logout_advertisement;
-use function WPVIP\SSO\Store\claim;
+use function WPVIP\SSO\Store\claim as store_claim;
 use function WPVIP\SSO\Store\purge as store_purge;
 use function WPVIP\SSO\Store\unavailable_reason;
 
