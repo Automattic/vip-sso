@@ -1,0 +1,586 @@
+<?php
+/**
+ * The plugin's only database access (R13 fence, PA-vip-sso-124).
+ *
+ * Two plugin-owned tables, both on `base_prefix` so there is one copy per
+ * WordPress install (never per site):
+ *
+ *  - `vip_sso_replay`: single-use claims (assertion ID, LogoutRequest ID,
+ *    LogoutResponse InResponseTo, answer to a bound sign-in). One
+ *    `INSERT IGNORE` per claim; the primary key is the arbiter. Exactly one
+ *    affected row wins, exactly zero is a replay, anything else fails closed.
+ *  - `vip_sso_name_id`: a permanent unique claim of (IdP scope, NameID hash)
+ *    by one user ID, taken before the usermeta write so one NameID cannot
+ *    bind two accounts (V1-10).
+ *
+ * THE FENCE. This file holds every `$wpdb` and `dbDelta()` use in the plugin.
+ * `tests/StaticGuardsTest.php` pins it: only allowlisted `$wpdb` members,
+ * every statement prepared from a single string literal, the exact statement
+ * list, the exact schema, no request input. Arguments are 64-hex keys and
+ * ints only; every hash is computed in PHP before it gets here, so no request
+ * text reaches SQL. Table names go in as `%i`.
+ *
+ * This file logs nothing and schedules nothing. Callers write the audit line
+ * and book the cron events. It never fails open: invalid input, a missing
+ * table, a query error or an unexpected return value is UNAVAILABLE (or
+ * false, null, 0), never CLAIMED.
+ *
+ * Claims are deliberately uncached: durability is the point, and a claim
+ * must reach the primary.
+ *
+ * @package WPVIP\SSO
+ */
+
+namespace WPVIP\SSO\Store;
+
+const SCHEMA_VERSION       = 1;
+const VERSION_OPTION       = 'vip_sso_db_version';
+const INSTALL_HOOK         = 'vip_sso_install_tables';
+const KIND_ASSERTION       = 1;
+const KIND_LOGOUT_REQUEST  = 2;
+const KIND_LOGOUT_RESPONSE = 3;
+const KIND_SIGN_IN_ANSWER  = 4;
+const KIND_SELF_TEST       = 255;
+const CLAIMED              = 'claimed';
+const DUPLICATE            = 'duplicate';
+const UNAVAILABLE          = 'unavailable';
+
+/** Rows deleted per statement by release_user(), and the most statements one call issues. */
+const RELEASE_BATCH       = 100;
+const RELEASE_MAX_BATCHES = 10;
+
+/** Largest value of the unsigned int time columns. */
+const MAX_TIME = 4294967295;
+
+/**
+ * Name of the replay table (network-wide).
+ *
+ * @return string
+ */
+function replay_table(): string {
+	global $wpdb;
+
+	return $wpdb->base_prefix . 'vip_sso_replay';
+}
+
+/**
+ * Name of the NameID claim table (network-wide).
+ *
+ * @return string
+ */
+function name_id_table(): string {
+	global $wpdb;
+
+	return $wpdb->base_prefix . 'vip_sso_name_id';
+}
+
+/**
+ * The replay claim key: SHA-256 of "<kind>:<id>" as 64 lowercase hex.
+ * Pure; takes no input validation, claim() does that.
+ *
+ * @param int    $kind One of the KIND_* constants.
+ * @param string $id   The assertion, request or response ID.
+ * @return string
+ */
+function replay_key( int $kind, string $id ): string {
+	return hash( 'sha256', $kind . ':' . $id );
+}
+
+/**
+ * The NameID claim key: SHA-256 of "nid:<scope>:<hash>" as 64 lowercase hex.
+ * Pure. `$scope` is the verifying IdP entityId in per-site mode and '' otherwise.
+ *
+ * @param string $scope IdP scope.
+ * @param string $hash  The NameID hash (Security\name_id_hash()).
+ * @return string
+ */
+function name_id_key( string $scope, string $hash ): string {
+	return hash( 'sha256', 'nid:' . $scope . ':' . $hash );
+}
+
+/**
+ * Whether a string is a key this file may hand to SQL: 64 lowercase hex.
+ *
+ * @internal
+ * @param string $key Candidate key.
+ * @return bool
+ */
+function valid_key( string $key ): bool {
+	return 1 === preg_match( '/\A[0-9a-f]{64}\z/', $key );
+}
+
+/**
+ * Whether a claim kind is one this file knows.
+ *
+ * @internal
+ * @param int $kind Candidate kind.
+ * @return bool
+ */
+function valid_kind( int $kind ): bool {
+	return in_array( $kind, array( KIND_ASSERTION, KIND_LOGOUT_REQUEST, KIND_LOGOUT_RESPONSE, KIND_SIGN_IN_ANSWER, KIND_SELF_TEST ), true );
+}
+
+/**
+ * Claim a replay key once.
+ *
+ * @param int    $kind       A KIND_* constant.
+ * @param string $id         The ID being claimed; never empty.
+ * @param int    $expires_at Unix time the purge may remove the row.
+ * @return string CLAIMED (this call won), DUPLICATE (already claimed) or UNAVAILABLE.
+ */
+function claim( int $kind, string $id, int $expires_at ): string {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) || ! valid_kind( $kind ) || '' === $id || $expires_at < 1 || $expires_at > MAX_TIME ) {
+		return UNAVAILABLE;
+	}
+
+	$key = replay_key( $kind, $id );
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; a claim must reach the primary and must never be cached (R13 fence).
+	$result = $wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO %i (claim_key, kind, expires_at) VALUES (UNHEX(%s), %d, %d)', replay_table(), $key, $kind, $expires_at ) );
+
+	if ( 1 === $result ) {
+		return CLAIMED;
+	}
+
+	if ( 0 === $result ) {
+		return DUPLICATE;
+	}
+
+	return UNAVAILABLE;
+}
+
+/**
+ * Whether a replay key has been claimed. A read that can hit a lagging
+ * replica: advisory only, never the decision.
+ *
+ * @param int    $kind A KIND_* constant.
+ * @param string $id   The ID.
+ * @return bool|null Null on invalid input or any error.
+ */
+function is_claimed( int $kind, string $id ): ?bool {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) || ! valid_kind( $kind ) || '' === $id ) {
+		return null;
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; an advisory read that must see the newest row, so it is not cached (R13 fence).
+	$count = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE claim_key = UNHEX(%s)', replay_table(), replay_key( $kind, $id ) ) );
+
+	if ( '1' === $count ) {
+		return true;
+	}
+
+	if ( '0' === $count ) {
+		return false;
+	}
+
+	return null;
+}
+
+/**
+ * Claim a NameID for one user. A row this user already owns counts as claimed.
+ *
+ * @param string $scope   IdP scope ('' unless per-site identity providers).
+ * @param string $hash    The NameID hash; never empty.
+ * @param int    $user_id The account taking the claim; positive.
+ * @return string CLAIMED, DUPLICATE (another account holds it, or the owner could not be read) or UNAVAILABLE.
+ */
+function claim_name_id( string $scope, string $hash, int $user_id ): string {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) || '' === $hash || $user_id < 1 ) {
+		return UNAVAILABLE;
+	}
+
+	$key = name_id_key( $scope, $hash );
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned NameID claim table; a claim must reach the primary and must never be cached (R13 fence).
+	$result = $wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO %i (claim_key, user_id, created_at) VALUES (UNHEX(%s), %d, %d)', name_id_table(), $key, $user_id, time() ) );
+
+	if ( 1 === $result ) {
+		return CLAIMED;
+	}
+
+	if ( 0 !== $result ) {
+		return UNAVAILABLE;
+	}
+
+	// The row exists. Held by this user already is a success; held by anyone
+	// else, or not readable now (replica lag, a release in between), refuses.
+	$owner = name_id_owner( $scope, $hash );
+
+	if ( null !== $owner && $owner['user_id'] === $user_id ) {
+		return CLAIMED;
+	}
+
+	return DUPLICATE;
+}
+
+/**
+ * Who holds a NameID claim.
+ *
+ * @param string $scope IdP scope.
+ * @param string $hash  The NameID hash.
+ * @return array|null array( 'user_id' => int, 'created_at' => int ), or null for no row, invalid input or any error.
+ */
+function name_id_owner( string $scope, string $hash ): ?array {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) || '' === $hash ) {
+		return null;
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned NameID claim table; the owner must be read fresh, so it is not cached (R13 fence).
+	$row = $wpdb->get_row( $wpdb->prepare( 'SELECT user_id, created_at FROM %i WHERE claim_key = UNHEX(%s)', name_id_table(), name_id_key( $scope, $hash ) ), ARRAY_A );
+
+	if ( ! is_array( $row ) || ! isset( $row['user_id'], $row['created_at'] ) ) {
+		return null;
+	}
+
+	if ( ! is_scalar( $row['user_id'] ) || ! is_scalar( $row['created_at'] ) || ! ctype_digit( (string) $row['user_id'] ) || ! ctype_digit( (string) $row['created_at'] ) ) {
+		return null;
+	}
+
+	$user_id = (int) $row['user_id'];
+
+	if ( $user_id < 1 ) {
+		return null;
+	}
+
+	return array(
+		'user_id'    => $user_id,
+		'created_at' => (int) $row['created_at'],
+	);
+}
+
+/**
+ * Delete one NameID claim only if it is still held by `$owner` and was
+ * created before `$older_than`. The stale-claim repair is this with a cutoff
+ * of "now minus the grace"; releasing a claim the caller just took (a failed
+ * write) is this with a cutoff in the future (for example time() + 1).
+ *
+ * @param string $scope      IdP scope.
+ * @param string $hash       The NameID hash.
+ * @param int    $owner      The user ID that must still hold the row.
+ * @param int    $older_than Unix time; the row must be strictly older.
+ * @return bool True when exactly that row was deleted.
+ */
+function release_stale_name_id( string $scope, string $hash, int $owner, int $older_than ): bool {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) || '' === $hash || $owner < 1 || $older_than < 1 ) {
+		return false;
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned NameID claim table; a release must reach the primary and must never be cached (R13 fence).
+	$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND user_id = %d AND created_at < %d LIMIT 1', name_id_table(), name_id_key( $scope, $hash ), $owner, $older_than ) );
+
+	return 1 === $result;
+}
+
+/**
+ * Delete every NameID claim a user holds, optionally keeping one.
+ *
+ * @param int    $user_id    The account; positive.
+ * @param string $except_key A claim key (name_id_key()) to keep, or ''. A non-empty value that is not 64 lowercase hex deletes nothing.
+ * @return int Rows deleted.
+ */
+function release_user( int $user_id, string $except_key = '' ): int {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) || $user_id < 1 || ( '' !== $except_key && ! valid_key( $except_key ) ) ) {
+		return 0;
+	}
+
+	$total = 0;
+
+	for ( $i = 0; $i < RELEASE_MAX_BATCHES; $i++ ) {
+		if ( '' === $except_key ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned NameID claim table; a release must reach the primary and must never be cached (R13 fence).
+			$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE user_id = %d LIMIT %d', name_id_table(), $user_id, RELEASE_BATCH ) );
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned NameID claim table; a release must reach the primary and must never be cached (R13 fence).
+			$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE user_id = %d AND claim_key <> UNHEX(%s) LIMIT %d', name_id_table(), $user_id, $except_key, RELEASE_BATCH ) );
+		}
+
+		if ( ! is_int( $result ) || $result < 1 ) {
+			break;
+		}
+
+		$total += $result;
+
+		if ( $result < RELEASE_BATCH ) {
+			break;
+		}
+	}
+
+	return $total;
+}
+
+/**
+ * Delete expired replay rows in small batches, oldest first. NameID claims
+ * are never purged.
+ *
+ * @param int   $now    Unix time; rows with expires_at below it go.
+ * @param int   $batch  Rows per statement.
+ * @param float $budget Seconds; no new batch starts once this much has elapsed.
+ * @return int Rows deleted.
+ */
+function purge( int $now, int $batch = 1000, float $budget = 20.0 ): int {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) || $now < 1 || $batch < 1 ) {
+		return 0;
+	}
+
+	$deleted = 0;
+	$started = microtime( true );
+
+	do {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; the purge is a write to the primary and is never cached (R13 fence).
+		$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE expires_at < %d ORDER BY expires_at LIMIT %d', replay_table(), $now, $batch ) );
+
+		if ( ! is_int( $result ) || $result < 1 ) {
+			break;
+		}
+
+		$deleted += $result;
+	} while ( $result >= $batch && ( microtime( true ) - $started ) < $budget );
+
+	return $deleted;
+}
+
+/**
+ * Whether a table exists. A failed query reads as missing.
+ *
+ * @internal
+ * @param string $table Full table name.
+ * @return bool
+ */
+function table_exists( string $table ): bool {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) ) {
+		return false;
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned tables; an existence check must see the live schema, so it is not cached (R13 fence).
+	$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+
+	return is_string( $found ) && '' !== $found;
+}
+
+/**
+ * Run a callback on the main site (switching once from a sub-site) and
+ * restore the current site afterward.
+ *
+ * @internal
+ * @param callable $callback What to run.
+ * @return mixed The callback's return value.
+ */
+function on_main_site( callable $callback ) {
+	$switch = is_multisite() && get_current_blog_id() !== get_main_site_id();
+
+	if ( $switch ) {
+		switch_to_blog( get_main_site_id() );
+	}
+
+	try {
+		return $callback();
+	} finally {
+		if ( $switch ) {
+			restore_current_blog();
+		}
+	}
+}
+
+/**
+ * Create the tables, prove they work, and record the schema version.
+ * Idempotent: with the version current it returns at once; `$force` re-runs
+ * dbDelta() and the self-test. Called only from the activation hook, the
+ * WP-CLI command and the cron action (never from a sign-in request).
+ *
+ * @param bool $force Re-run even when the version option is current.
+ * @return array array( 'ok' => bool, 'reason' => 'installed'|'create_failed'|'self_test_failed' ).
+ */
+function install( bool $force = false ): array {
+	global $wpdb;
+
+	if ( ! $force && SCHEMA_VERSION <= (int) on_main_site( static fn() => get_option( VERSION_OPTION, 0 ) ) ) {
+		return array(
+			'ok'     => true,
+			'reason' => 'installed',
+		);
+	}
+
+	if ( ! is_object( $wpdb ) ) {
+		return array(
+			'ok'     => false,
+			'reason' => 'create_failed',
+		);
+	}
+
+	if ( ! function_exists( 'dbDelta' ) ) {
+		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+	}
+
+	$replay          = replay_table();
+	$name_id         = name_id_table();
+	$charset_collate = $wpdb->get_charset_collate();
+
+	// The statements are pinned byte for byte by StaticGuardsTest. The body
+	// stays at column 0 so the source text is the SQL.
+	$replay_sql = <<<SQL
+CREATE TABLE {$replay} (
+  claim_key binary(32) NOT NULL,
+  kind tinyint unsigned NOT NULL,
+  expires_at int unsigned NOT NULL,
+  PRIMARY KEY  (claim_key),
+  KEY expires_at (expires_at)
+) ENGINE=InnoDB {$charset_collate};
+SQL;
+
+	$name_id_sql = <<<SQL
+CREATE TABLE {$name_id} (
+  claim_key binary(32) NOT NULL,
+  user_id bigint unsigned NOT NULL,
+  created_at int unsigned NOT NULL,
+  PRIMARY KEY  (claim_key),
+  KEY user_id (user_id)
+) ENGINE=InnoDB {$charset_collate};
+SQL;
+
+	dbDelta( array( $replay_sql, $name_id_sql ) );
+
+	if ( ! table_exists( $replay ) || ! table_exists( $name_id ) ) {
+		return array(
+			'ok'     => false,
+			'reason' => 'create_failed',
+		);
+	}
+
+	if ( ! self_test() ) {
+		return array(
+			'ok'     => false,
+			'reason' => 'self_test_failed',
+		);
+	}
+
+	on_main_site(
+		static function () {
+			update_option( VERSION_OPTION, SCHEMA_VERSION, true );
+		}
+	);
+
+	return array(
+		'ok'     => true,
+		'reason' => 'installed',
+	);
+}
+
+/**
+ * Claim a random self-test key: it must be CLAIMED, then DUPLICATE. The row
+ * is deleted afterward (the purge removes it anyway if that fails).
+ *
+ * @internal
+ * @return bool
+ */
+function self_test(): bool {
+	global $wpdb;
+
+	$id      = bin2hex( random_bytes( 16 ) );
+	$expires = time() + 300;
+	$first   = claim( KIND_SELF_TEST, $id, $expires );
+	$second  = claim( KIND_SELF_TEST, $id, $expires );
+
+	if ( is_object( $wpdb ) ) {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; removes the installer's own test row from the primary (R13 fence).
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d LIMIT 1', replay_table(), replay_key( KIND_SELF_TEST, $id ), KIND_SELF_TEST ) );
+	}
+
+	return CLAIMED === $first && DUPLICATE === $second;
+}
+
+/**
+ * Read-only state of the store, straight from the tables (the version option
+ * is not trusted).
+ *
+ * @return array array( 'installed' => bool, 'oldest_expires_at' => int|null, 'reason' => '' | 'table_missing' | 'query_failed' ).
+ */
+function status(): array {
+	global $wpdb;
+
+	$state = array(
+		'installed'         => false,
+		'oldest_expires_at' => null,
+		'reason'            => 'query_failed',
+	);
+
+	if ( ! is_object( $wpdb ) ) {
+		return $state;
+	}
+
+	if ( ! table_exists( replay_table() ) || ! table_exists( name_id_table() ) ) {
+		$state['reason'] = 'table_missing';
+		return $state;
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; a diagnostic that must see the live rows, so it is not cached (R13 fence).
+	$oldest = $wpdb->get_var( $wpdb->prepare( 'SELECT COALESCE( MIN( expires_at ), 0 ) FROM %i', replay_table() ) );
+
+	if ( ! is_string( $oldest ) || ! ctype_digit( $oldest ) ) {
+		return $state;
+	}
+
+	$state['installed']         = true;
+	$state['reason']            = '';
+	$state['oldest_expires_at'] = (int) $oldest > 0 ? (int) $oldest : null;
+
+	return $state;
+}
+
+/**
+ * Why a claim came back UNAVAILABLE: one SHOW TABLES per table, failure path
+ * only. A failed SHOW reads as missing.
+ *
+ * @return string 'table_missing' or 'query_failed'.
+ */
+function unavailable_reason(): string {
+	global $wpdb;
+
+	if ( ! is_object( $wpdb ) ) {
+		return 'query_failed';
+	}
+
+	if ( ! table_exists( replay_table() ) || ! table_exists( name_id_table() ) ) {
+		return 'table_missing';
+	}
+
+	return 'query_failed';
+}
+
+/**
+ * Drop both tables and the version option (plugin deleted from wp-admin).
+ * Called only from uninstall.php.
+ *
+ * @return void
+ */
+function uninstall(): void {
+	global $wpdb;
+
+	if ( is_object( $wpdb ) ) {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- removes the plugin-owned replay table when the plugin is deleted; runs only from uninstall.php (R13 fence).
+		$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', replay_table() ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- removes the plugin-owned NameID claim table when the plugin is deleted; runs only from uninstall.php (R13 fence).
+		$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', name_id_table() ) );
+	}
+
+	on_main_site(
+		static function () {
+			delete_option( VERSION_OPTION );
+		}
+	);
+}

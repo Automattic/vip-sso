@@ -952,6 +952,10 @@ $GLOBALS['__wp_expired_purges']   = [];
 // CLIENT_FOUND_ROWS (PA-vip-sso-040).
 require_once __DIR__ . '/shims/wpdb-found-rows.php';
 
+// The store's `$wpdb` stand-in: defines the class and dbDelta() only; a test
+// installs an instance in $GLOBALS['wpdb'] itself (PA-vip-sso-124).
+require_once __DIR__ . '/shims/wpdb-store.php';
+
 if ( ! function_exists( 'add_option' ) ) {
 	/**
 	 * Core's add_option(), step for step as the replay store depends on it:
@@ -1370,6 +1374,7 @@ if ( ! defined( 'HOUR_IN_SECONDS' ) ) {
 require_once dirname( __DIR__ ) . '/src/namespace.php';
 require_once dirname( __DIR__ ) . '/src/config.php';
 require_once dirname( __DIR__ ) . '/src/users.php';
+require_once dirname( __DIR__ ) . '/src/store.php';
 require_once dirname( __DIR__ ) . '/src/security.php';
 require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
 require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';

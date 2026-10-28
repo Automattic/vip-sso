@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The store, the plugin's only database access (PA-vip-sso-124).** `src/store.php` (`WPVIP\SSO\Store`) holds every `$wpdb` and `dbDelta()` use: two plugin-owned tables on `base_prefix`, `vip_sso_replay` (single-use claims by one `INSERT IGNORE`) and `vip_sso_name_id` (a permanent NameID claim by one account), each with a unique key as the arbiter, plus purge, installer and status. Every statement is prepared from a string literal with `%i` table names and hex or integer arguments only. R13 in `tests/StaticGuardsTest.php` now pins this file: allowlisted `$wpdb` members, the exact statement list, the exact schema, no request input and PHPCS ignores limited to the direct-query sniffs. Callers move to it in the tickets that follow. Tests: `tests/StoreTest.php`, `tests/StaticGuardsTest.php`.
+
 ## 0.10.0 - 2026-10-28
 
 Cleanup release from the 2026-10-28 review walk of the open follow-ups (PA-vip-sso-102 to PA-vip-sso-115, with the verify and red-team fix batches PA-vip-sso-117 to PA-vip-sso-123). The red-team gate on the release candidate found 0 critical, 0 high and 0 medium issues (3 low, 2 info); its two new findings, V96-01 and V96-02, are fixed in this release. PHPCS (WordPress-VIP-Go and WordPress-Extra) is now a gate: `composer lint` runs it, and the plugin code is clean under it. No option, user meta key, table, check id or hook signature is added or removed. The behavior and API changes are listed under Upgrading.
