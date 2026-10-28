@@ -156,7 +156,7 @@ function run( array $args = array() ) {
 			'Kill switch is on: SSO is off and the WordPress login form is active.',
 			array(
 				'source' => implode( ', ', kill_switch_sources() ),
-			) 
+			)
 		);
 
 		foreach ( array_slice( CHECK_IDS, 1 ) as $id ) {
@@ -202,7 +202,7 @@ function run( array $args = array() ) {
 	$checks[] = $no_config['sp_endpoints'] ?? guarded( 'sp_endpoints', fn() => check_sp_endpoints( $config ) );
 	$checks[] = guarded( 'sp_keypair', fn() => check_sp_keypair( $config, $now, $warn_days ) );
 	$checks[] = guarded( 'signature_policy', fn() => check_signature_policy( $built['settings'], $config ) );
-	$checks[] = guarded( 'crypto_posture', fn() => check_crypto_posture( $built['settings'], $config ) );
+	$checks[] = guarded( 'crypto_posture', fn() => check_crypto_posture( $built['settings'] ) );
 	$checks[] = guarded( 'role_map', fn() => check_role_map() );
 	$checks[] = guarded( 'force_sso', fn() => check_force_sso() );
 	$checks[] = guarded( 'jetpack_sso', fn() => check_jetpack_sso() );
@@ -275,12 +275,12 @@ function prime_network_options() {
  * that is not at fault (REV-009-2).
  *
  * @param string   $id Check id, for the failure result.
- * @param callable $fn The check, as a closure over its arguments.
+ * @param callable $callback The check, as a closure over its arguments.
  * @return array
  */
-function guarded( $id, callable $fn ) {
+function guarded( $id, callable $callback ) {
 	try {
-		return $fn();
+		return $callback();
 	} catch ( \Throwable $e ) {
 		return check(
 			$id,
@@ -679,7 +679,7 @@ function check_config( array $built, ?callable $supplied = null ) {
 						metadata_source_verb( $file['source'] ),
 						$shown
 					),
-					array( 'metadata_file' => $shown ) 
+					array( 'metadata_file' => $shown )
 				);
 			}
 
@@ -692,7 +692,7 @@ function check_config( array $built, ?callable $supplied = null ) {
 					$shown,
 					$file['exists'] ? 'the file is not readable' : 'no file exists at that path'
 				),
-				array( 'metadata_file' => $shown ) 
+				array( 'metadata_file' => $shown )
 			);
 		}
 	}
@@ -734,7 +734,7 @@ function check_config( array $built, ?callable $supplied = null ) {
 		array(
 			null === $idp_entity ? not_text( 'The IdP entity ID' ) : '',
 			null === $sp_entity ? not_text( 'The SP entity ID' ) : '',
-		) 
+		)
 	);
 
 	if ( $not_text ) {
@@ -778,7 +778,7 @@ function check_config( array $built, ?callable $supplied = null ) {
 				metadata_source_verb( $file['source'] ),
 				$shown
 			),
-			$detail 
+			$detail
 		);
 	}
 
@@ -884,8 +884,8 @@ function missing_idp_settings() {
 			$required,
 			function ( $name ) {
 				return '' === trim( (string) env( $name ) );
-			} 
-		) 
+			}
+		)
 	);
 
 	return count( $missing ) === count( $required ) ? array() : $missing;
@@ -924,7 +924,12 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 	$snapshot = array();
 
 	foreach ( array_merge( array( 'VIP_SAML_KILL_SWITCH' ), array_keys( config_key_map() ) ) as $name ) {
-		$source = 'VIP_SAML_KILL_SWITCH' === $name ? ( implode( ', ', kill_switch_sources() ) ?: null ) : env_source( $name );
+		if ( 'VIP_SAML_KILL_SWITCH' === $name ) {
+			$kill_switch_sources = implode( ', ', kill_switch_sources() );
+			$source              = $kill_switch_sources ? $kill_switch_sources : null;
+		} else {
+			$source = env_source( $name );
+		}
 
 		if ( null === $source ) {
 			if ( snapshot_supplies( $name ) ) {
@@ -999,7 +1004,7 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		$site_settings = array();
 	}
 
-	$detail = array( 'sources' => $sources ?: new \stdClass() );
+	$detail = array( 'sources' => $sources ? $sources : new \stdClass() );
 
 	if ( $site_settings ) {
 		$detail['site_settings'] = $site_settings;
@@ -1141,7 +1146,7 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 			$infos,
 			function ( $a, $b ) {
 				return $a['not_after_ts'] <=> $b['not_after_ts'];
-			} 
+			}
 		);
 
 		$detail = public_cert_info( $infos[0] );
@@ -1200,7 +1205,7 @@ function check_idp_endpoints( array $config ) {
 			// URLs from settings can carry user:pass@ or a query token; never echo them.
 			'sso_url' => redact_userinfo( (string) $sso ),
 			'slo_url' => redact_userinfo( (string) $slo ),
-		) 
+		)
 	);
 }
 
@@ -1305,7 +1310,7 @@ function check_sp_endpoints( array $config ) {
 			'sp_site'              => is_network_mode() ? 'main' : 'this',
 			'custom_sso_base'      => $shown_base,
 			'custom_sso_base_host' => $custom_host,
-		) 
+		)
 	);
 }
 
@@ -1471,13 +1476,13 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 	}
 
 	// A keypair from env, or one a vip_simple_saml_settings filter supplied.
-	$cert     = $env_cert ?: config_text( $config['sp']['x509cert'] ?? '' );
-	$key      = $env_key ?: config_text( $config['sp']['privateKey'] ?? '' );
+	$cert     = $env_cert ? $env_cert : config_text( $config['sp']['x509cert'] ?? '' );
+	$key      = $env_key ? $env_key : config_text( $config['sp']['privateKey'] ?? '' );
 	$not_text = array_filter(
 		array(
 			null === $cert ? not_text( 'The SP certificate' ) : '',
 			null === $key ? not_text( 'The SP private key' ) : '',
-		) 
+		)
 	);
 
 	if ( $not_text ) {
@@ -1496,7 +1501,7 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 		array(
 			'cert_source' => env_source( 'VIP_SAML_SP_CERT' ),
 			'key_source'  => env_source( 'VIP_SAML_SP_KEY' ),
-		) 
+		)
 	);
 
 	$info = cert_info( $cert, $now );
@@ -1727,13 +1732,11 @@ function want_assertions_signed_source( array $config, $effective ) {
  * the identity provider should always send an AudienceRestriction and a
  * bearer Recipient (src/audience-binding.php refuses a sign-in without them).
  *
- * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
- * @param array                         $config   Built config (unused; the
- *                                                validated settings carry
- *                                                php-saml's defaults).
+ * @param \OneLogin\Saml2\Settings|null $settings Validated settings, which
+ *                                                carry php-saml's defaults.
  * @return array
  */
-function check_crypto_posture( $settings, array $config = array() ) {
+function check_crypto_posture( $settings ) {
 	if ( null === $settings ) {
 		return check( 'crypto_posture', 'skip', 'No valid SSO configuration to check.' );
 	}
@@ -2014,14 +2017,14 @@ function check_role_map() {
  * @return bool
  */
 function is_recognized_role_map_value( $value ) {
-	$slugs = static function ( $list ) {
-		$list = is_string( $list ) ? array( $list ) : $list;
+	$slugs = static function ( $items ) {
+		$items = is_string( $items ) ? array( $items ) : $items;
 
-		if ( ! is_array( $list ) || ! array_is_list( $list ) || empty( $list ) ) {
+		if ( ! is_array( $items ) || ! array_is_list( $items ) || empty( $items ) ) {
 			return false;
 		}
 
-		foreach ( $list as $role ) {
+		foreach ( $items as $role ) {
 			if ( ! is_string( $role ) || '' === trim( $role ) ) {
 				return false;
 			}
@@ -2567,13 +2570,15 @@ function jetpack_linked_user_ids( $manager ) {
 function check_vip_support() {
 	$enabled = vip_support_enabled();
 
+	$source = env_source( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
+
 	return check(
 		'vip_support',
 		'pass',
 		$enabled ? 'VIP Support access is on.' : 'VIP Support access is off.',
 		array(
 			'enabled' => $enabled,
-			'source'  => env_source( 'VIP_SAML_ALLOW_VIP_SUPPORT' ) ?: 'settings screen',
+			'source'  => $source ? $source : 'settings screen',
 		)
 	);
 }
@@ -2640,27 +2645,27 @@ function hook_callbacks( $hook ) {
 /**
  * A callback as a readable name.
  *
- * @param mixed $function Callback.
+ * @param mixed $callback Callback.
  * @return string
  */
-function describe_callback( $function ) {
-	if ( is_string( $function ) ) {
-		return $function;
+function describe_callback( $callback ) {
+	if ( is_string( $callback ) ) {
+		return $callback;
 	}
 
-	if ( is_array( $function ) && 2 === count( $function ) ) {
-		$class = is_object( $function[0] ) ? get_class( $function[0] ) : (string) $function[0];
+	if ( is_array( $callback ) && 2 === count( $callback ) ) {
+		$class = is_object( $callback[0] ) ? get_class( $callback[0] ) : (string) $callback[0];
 
-		return $class . '::' . (string) $function[1];
+		return $class . '::' . (string) $callback[1];
 	}
 
-	if ( $function instanceof \Closure ) {
-		$reflection = new \ReflectionFunction( $function );
+	if ( $callback instanceof \Closure ) {
+		$reflection = new \ReflectionFunction( $callback );
 
 		return sprintf( 'closure in %s:%d', basename( (string) $reflection->getFileName() ), $reflection->getStartLine() );
 	}
 
-	return is_object( $function ) ? get_class( $function ) : 'unknown callback';
+	return is_object( $callback ) ? get_class( $callback ) : 'unknown callback';
 }
 
 /**
@@ -2685,7 +2690,7 @@ function check_dashboard_sync() {
 					DASHBOARD_ROLES_OPTION,
 					$stale
 				),
-				array( 'stale_role_index' => $stale ) 
+				array( 'stale_role_index' => $stale )
 			);
 		}
 
@@ -2717,7 +2722,7 @@ function check_dashboard_sync() {
 			'roles_truncated' => $status['roles_truncated'],
 			'last_sync'       => $status['last_sync'],
 			'next_sync'       => $status['next_sync'],
-		) 
+		)
 	);
 }
 

@@ -342,8 +342,8 @@ function mapped_roles( $roles, array $attributes, $user_id = 0, $user = null ) {
 			'dashboard_roles_ignored',
 			array(
 				'reason'  => 'sync_off',
-				'user_id' => (int) ( $user_id ?: ( $user instanceof \WP_User ? $user->ID : 0 ) ),
-			) 
+				'user_id' => (int) ( $user_id ? $user_id : ( $user instanceof \WP_User ? $user->ID : 0 ) ),
+			)
 		);
 
 		return $roles;
@@ -526,12 +526,7 @@ function cron_refresh() {
 	$result = refresh();
 
 	if ( is_wp_error( $result ) ) {
-		error_log(
-			sprintf(
-				'vip-sso audit {"event":"dashboard_sync_failed","code":"%s"}',
-				$result->get_error_code()
-			) 
-		);
+		\WPVIP\SSO\Security\log_event( 'dashboard_sync_failed', array( 'code' => $result->get_error_code() ) );
 	}
 }
 
@@ -575,14 +570,14 @@ function refresh() {
 
 	store_snapshot( $snapshot );
 
-	error_log(
-		sprintf(
-			'vip-sso audit {"event":"dashboard_sync","org_id":%d,"idp":%s,"users":%d,"truncated":%s}',
-			organization_id(),
-			wp_json_encode( $idp['idp_name'] ?? '' ),
-			count( $roles['index'] ),
-			$roles['truncated'] ? 'true' : 'false'
-		) 
+	\WPVIP\SSO\Security\log_event(
+		'dashboard_sync',
+		array(
+			'org_id'    => (int) organization_id(),
+			'idp'       => $idp['idp_name'] ?? '',
+			'users'     => count( $roles['index'] ),
+			'truncated' => (bool) $roles['truncated'],
+		)
 	);
 
 	return $snapshot;
@@ -647,7 +642,7 @@ function fetch_identity_provider() {
 			function ( $node ) use ( $wanted ) {
 				return (string) ( $node['id'] ?? '' ) === (string) $wanted
 				|| ( $node['slug'] ?? null ) === $wanted;
-			} 
+			}
 		);
 	}
 
@@ -851,9 +846,9 @@ function graphql( $query, array $variables = array() ) {
 				array(
 					'query'     => $query,
 					'variables' => (object) $variables,
-				) 
+				)
 			),
-		) 
+		)
 	);
 
 	if ( is_wp_error( $response ) ) {

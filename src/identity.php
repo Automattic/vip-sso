@@ -177,7 +177,7 @@ function has_non_ascii( $normalized ) {
  * @param string              $name_id    Unused.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function refuse_email_lookalike( $user, $email = '', $attributes = array(), $name_id = '' ) {
+function refuse_email_lookalike( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	if ( $user instanceof \WP_User ) {
 		// An earlier callback matched this account. This callback approves
 		// nothing for it: only the VIP Support guard (6) records an account
@@ -699,8 +699,8 @@ function record_cert( $user_id, $fingerprints ) {
 			array_filter(
 				(array) $fingerprints,
 				static fn( $fp ) => is_string( $fp ) && 1 === preg_match( '/^[0-9a-f]{64}$/', $fp )
-			) 
-		) 
+			)
+		)
 	);
 
 	if ( ! $list ) {
@@ -1044,7 +1044,7 @@ function binding_held_by_other( $user_id, $hash, $idp = '' ) {
 		'number'       => 3,
 		'fields'       => 'ID',
 		'blog_id'      => 0, // user meta is global.
-		) 
+		)
 	);
 
 	foreach ( is_array( $holders ) ? $holders : array() as $holder ) {
@@ -1219,7 +1219,7 @@ function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
 			'user_id'        => $user_id,
 			'expires'        => $expires,
 			'window_minutes' => $minutes,
-		) 
+		)
 	);
 
 	return $expires;
@@ -1405,7 +1405,7 @@ function claim_approval( $user_id, &$expired ) {
  * @param string              $name_id    Unused: the NameID and its Format are read from php-saml.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function enforce_binding( $user, $email = '', $attributes = array(), $name_id = '' ) {
+function enforce_binding( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	settle_deferred_binding( $user, $email );
 
 	return evaluate_binding( $user, $email, true );
@@ -1424,7 +1424,7 @@ function enforce_binding( $user, $email = '', $attributes = array(), $name_id = 
  * @param string              $name_id    Unused.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function enforce_binding_early( $user, $email = '', $attributes = array(), $name_id = '' ) {
+function enforce_binding_early( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	return evaluate_binding( $user, $email, false );
 }
 
@@ -1564,7 +1564,7 @@ function evaluate_binding( $user, $email, $write ) {
 					array(
 						'mismatch' => 'idp',
 						'detail'   => 'idp_unrecorded',
-					) 
+					)
 				);
 			}
 
@@ -1594,7 +1594,7 @@ function evaluate_binding( $user, $email, $write ) {
 				'hash'  => $asserted['hash'],
 				'idp'   => $idp,
 				'certs' => $certs,
-			) 
+			)
 		);
 
 		return $user;
@@ -1622,7 +1622,7 @@ function evaluate_binding( $user, $email, $write ) {
  * @param \WP_User $user       Newly created user.
  * @param array    $attributes Unused.
  */
-function bind_created_account( $user, $attributes = array() ) {
+function bind_created_account( $user, $attributes = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	if ( ! $user instanceof \WP_User || MODE_OFF === binding_mode() ) {
 		return;
 	}
@@ -1711,7 +1711,7 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
 				'order'       => 'ASC',
 				'number'      => $cap,
 				'count_total' => true,
-			) 
+			)
 		);
 
 		$ids   = array_map( 'intval', (array) $query->get_results() );
@@ -1729,7 +1729,7 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
 					'login__in' => $logins,
 					'fields'    => 'ID',
 					'number'    => MAX_EXAMINED,
-				) 
+				)
 			);
 
 			$known = array_flip( $ids );

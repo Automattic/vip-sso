@@ -1,4 +1,4 @@
-<?php
+<?php // phpcs:disable WordPress.Files.FileName.InvalidClassFileName, WordPress.NamingConventions.PrefixAllGlobals -- not loaded by this plugin: a copy for the vip-go-mu-plugins PR, where it takes that repository's namespace, file name and constant handling.
 /**
  * Platform-side integration class: the handoff artifact for the
  * vip-go-mu-plugins PR when this integration graduates into the
@@ -141,7 +141,7 @@ class VipSsoIntegration extends Integration {
 					$this->is_active = false;
 				}
 			},
-			1 
+			1
 		);
 	}
 

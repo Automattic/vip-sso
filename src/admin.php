@@ -68,6 +68,7 @@ function label_upstream_fields() {
 		$ids[] = 'sso_idp_metadata';
 	}
 
+	// phpcs:disable WordPress.WP.GlobalVariablesOverride.Prohibited -- WordPress has no API to amend a registered settings field; its callback and args live only in this global registry.
 	foreach ( $ids as $id ) {
 		if ( isset( $wp_settings_fields[ $page ]['sso_settings'][ $id ] ) && empty( $wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['label_for'] ) ) {
 			$wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['label_for'] = $id;
@@ -99,6 +100,7 @@ function label_upstream_fields() {
 			render_idp_metadata_field( $original, $args );
 		};
 	}
+	// phpcs:enable WordPress.WP.GlobalVariablesOverride.Prohibited
 }
 
 /**
@@ -377,7 +379,7 @@ function register_settings() {
 		array(
 			'type'              => 'array',
 			'sanitize_callback' => __NAMESPACE__ . '\\sanitize_settings',
-		) 
+		)
 	);
 
 	add_settings_field( 'vip_sso_role_attribute', __( 'Group attribute', 'vip-sso' ), __NAMESPACE__ . '\\field_role_attribute', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-role-attribute' ) );
@@ -844,11 +846,11 @@ function field_dashboard() {
 	);
 
 	$rows = array(
-		__( 'Identity provider', 'vip-sso' )         => $dashboard['idp_name'] ?: __( 'not synced yet', 'vip-sso' ),
+		__( 'Identity provider', 'vip-sso' )         => $dashboard['idp_name'] ? $dashboard['idp_name'] : __( 'not synced yet', 'vip-sso' ),
 		__( 'Organization enforces SSO', 'vip-sso' ) => $dashboard['enforce_sso'] ? __( 'yes', 'vip-sso' ) : __( 'no', 'vip-sso' ),
 		__( 'Members indexed', 'vip-sso' )           => (string) $dashboard['users_indexed'],
-		__( 'Last sync', 'vip-sso' )                 => $dashboard['last_sync'] ?: __( 'never', 'vip-sso' ),
-		__( 'Next sync', 'vip-sso' )                 => $dashboard['next_sync'] ?: __( 'not scheduled', 'vip-sso' ),
+		__( 'Last sync', 'vip-sso' )                 => $dashboard['last_sync'] ? $dashboard['last_sync'] : __( 'never', 'vip-sso' ),
+		__( 'Next sync', 'vip-sso' )                 => $dashboard['next_sync'] ? $dashboard['next_sync'] : __( 'not scheduled', 'vip-sso' ),
 	);
 
 	echo '<ul style="list-style:disc;margin-left:1.5em">';
@@ -900,14 +902,14 @@ function field_env_status() {
 			esc_html__( 'These values are managed in code or the VIP Dashboard and cannot be changed here:', 'vip-sso' ),
 			implode(
 				'',
-				array_map(
+				array_map( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- every item is built from esc_html().
 					function ( $name ) {
 						$source = 'VIP_SAML_KILL_SWITCH' === $name ? implode( ', ', \WPVIP\SSO\kill_switch_sources() ) : \WPVIP\SSO\value_source( $name );
 						$label  = ( $source && $source !== $name ) ? $name . ' (' . $source . ')' : $name;
 						return '<li><code>' . esc_html( $label ) . '</code></li>';
 					},
-					$overrides 
-				) 
+					$overrides
+				)
 			)
 		);
 	} else {
@@ -976,8 +978,10 @@ function sanitize_settings( $input ) {
 	$input = is_array( $input ) ? $input : array();
 	$roles = array_keys( get_editable_roles_safe() );
 
+	$role_attribute = sanitize_text_field( $input['role_attribute'] ?? 'groups' );
+
 	$clean = array(
-		'role_attribute'    => sanitize_text_field( $input['role_attribute'] ?? 'groups' ) ?: 'groups',
+		'role_attribute'    => $role_attribute ? $role_attribute : 'groups',
 		'default_role'      => in_array( $input['default_role'] ?? '', $roles, true ) ? $input['default_role'] : '',
 		'attr_email'        => sanitize_text_field( $input['attr_email'] ?? '' ),
 		'attr_first_name'   => sanitize_text_field( $input['attr_first_name'] ?? '' ),
@@ -1191,6 +1195,6 @@ function get_editable_roles_safe() {
 		function ( $role ) {
 			return translate_user_role( $role['name'] );
 		},
-		get_editable_roles() 
+		get_editable_roles()
 	);
 }

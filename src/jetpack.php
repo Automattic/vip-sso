@@ -1,4 +1,4 @@
-<?php
+<?php // phpcs:disable WordPress.Files.FileName.InvalidClassFileName, Universal.Files.SeparateFunctionsFromOO.Mixed, Generic.Files.OneObjectStructurePerFile.MultipleFound -- one file per feature (Composer files autoload); the two guard classes are the array callbacks IXR_Server needs and stay beside the functions that build them.
 /**
  * Jetpack connection requests under forced SSO (review item I-13, M1).
  *
@@ -157,7 +157,7 @@ function refuses_user( $user_id ) {
  * @return string
  */
 function transport() {
-	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing only, mirrors Jetpack's own check.
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- routing only, mirrors Jetpack's own check; compared, never output.
 	$for = isset( $_GET['for'] ) ? $_GET['for'] : null;
 
 	return ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) || 'jetpack' === $for ? 'xmlrpc' : 'rest';
@@ -393,7 +393,7 @@ final class Refused_Call {
 	 * @param mixed $args XML-RPC arguments (unused).
 	 * @return \IXR_Error
 	 */
-	public function serve( $args = array() ) {
+	public function serve( $args = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- XML-RPC passes the call's arguments; this refuses them all.
 		return xmlrpc_refusal();
 	}
 }

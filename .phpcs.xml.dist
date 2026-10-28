@@ -29,7 +29,12 @@
 		</properties>
 	</rule>
 
-	<!-- Global-namespace names the plugin may declare must start with these. -->
+	<!--
+		Prefixes. WPVIP\SSO, vip_sso, VIP_SSO, vip_simple_saml and VIP_SAML are this
+		plugin's own (the last two are frozen public names). wpsimplesaml and
+		jetpack_sso are the upstream and Jetpack hook names this plugin reads with
+		apply_filters(); it declares no global of either prefix.
+	-->
 	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
 		<properties>
 			<property name="prefixes" type="array">
@@ -38,6 +43,28 @@
 				<element value="VIP_SSO"/>
 				<element value="vip_simple_saml"/>
 				<element value="VIP_SAML"/>
+				<element value="wpsimplesaml"/>
+				<element value="jetpack_sso"/>
+			</property>
+		</properties>
+	</rule>
+
+	<!--
+		Property names that belong to PHP's DOM classes and to xmlseclibs, not to
+		this plugin, so they cannot be snake_case.
+	-->
+	<rule ref="WordPress.NamingConventions.ValidVariableName">
+		<properties>
+			<property name="allowed_custom_properties" type="array">
+				<element value="childNodes"/>
+				<element value="documentElement"/>
+				<element value="encryptedCtx"/>
+				<element value="isEncrypted"/>
+				<element value="localName"/>
+				<element value="namespaceURI"/>
+				<element value="nodeType"/>
+				<element value="parentNode"/>
+				<element value="textContent"/>
 			</property>
 		</properties>
 	</rule>

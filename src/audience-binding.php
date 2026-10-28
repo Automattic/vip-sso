@@ -79,7 +79,7 @@ const BEARER_METHOD = 'urn:oasis:names:tc:SAML:2.0:cm:bearer';
  * @param string              $name_id    Unused.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function require_assertion_binding( $user, $email = '', $attributes = array(), $name_id = '' ) {
+function require_assertion_binding( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	$auth    = saml_auth();
 	$sp_data = $auth ? (array) $auth->getSettings()->getSPData() : array();
 	$xml     = $auth ? (string) $auth->getLastResponseXML() : '';
@@ -150,10 +150,10 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 		$audiences    = 0;
 		$restrictions = $xpath->query( 'saml:Conditions/saml:AudienceRestriction', $assertion );
 
-		foreach ( $restrictions ?: array() as $restriction ) {
+		foreach ( false === $restrictions ? array() : $restrictions as $restriction ) {
 			$names = array();
 
-			foreach ( $xpath->query( 'saml:Audience', $restriction ) ?: array() as $audience ) {
+			foreach ( xpath_nodes( $xpath, 'saml:Audience', $restriction ) as $audience ) {
 				$value = trim( $audience->textContent );
 
 				if ( ! empty( $value ) ) {
@@ -173,7 +173,7 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 			$findings[] = 'missing_audience';
 		}
 
-		foreach ( $xpath->query( 'saml:Subject/saml:SubjectConfirmation', $assertion ) ?: array() as $confirmation ) {
+		foreach ( xpath_nodes( $xpath, 'saml:Subject/saml:SubjectConfirmation', $assertion ) as $confirmation ) {
 			if ( $confirmation->hasAttribute( 'Method' ) && BEARER_METHOD !== $confirmation->getAttribute( 'Method' ) ) {
 				continue;
 			}

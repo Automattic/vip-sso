@@ -41,7 +41,7 @@ function telemetry() {
 			EVENT_PREFIX,
 			array(
 				'plugin_version' => \WPVIP\SSO\VERSION,
-			) 
+			)
 		);
 	}
 
@@ -54,7 +54,7 @@ function telemetry() {
  * @param \WP_User $user       Newly created user (not sent).
  * @param array    $attributes SAML attributes (not sent).
  */
-function track_user_provisioned( $user, array $attributes = array() ) {
+function track_user_provisioned( $user, array $attributes = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	// Not `is_multisite`: the platform's Tracks event DTO declares that as a
 	// typed base property it fills itself, and a custom property of the same
 	// name fatals inside its encoder.
@@ -63,7 +63,7 @@ function track_user_provisioned( $user, array $attributes = array() ) {
 		'user_provisioned',
 		array(
 			'multisite' => is_multisite(),
-		) 
+		)
 	);
 }
 
@@ -121,6 +121,6 @@ function track_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
 		array(
 			'forced_sso'  => (bool) apply_filters( 'wpsimplesaml_force', false ),
 			'kill_switch' => \WPVIP\SSO\kill_switch_on(),
-		) 
+		)
 	);
 }

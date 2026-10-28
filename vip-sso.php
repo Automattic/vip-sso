@@ -31,10 +31,10 @@ if ( file_exists( __DIR__ . '/vendor/autoload.php' ) ) {
 	require_once __DIR__ . '/vendor/autoload.php';
 }
 
-$upstream = __DIR__ . '/vendor/humanmade/wp-simple-saml/plugin.php';
+$vip_sso_upstream = __DIR__ . '/vendor/humanmade/wp-simple-saml/plugin.php';
 
-if ( ! file_exists( $upstream ) ) {
-	error_log( 'vip-sso: upstream plugin missing. Run `composer install` in ' . __DIR__ );
+if ( ! file_exists( $vip_sso_upstream ) ) {
+	error_log( 'vip-sso: upstream plugin missing. Run `composer install` in ' . __DIR__ ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- operator notice before the plugin's own code (log_event()) is loaded.
 	return;
 }
 
@@ -45,7 +45,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	UpstreamCli\bootstrap();
 }
 
-require_once $upstream;
+require_once $vip_sso_upstream;
 
 require_once __DIR__ . '/src/namespace.php';
 require_once __DIR__ . '/src/config.php';

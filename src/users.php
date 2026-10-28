@@ -77,7 +77,7 @@ function attribute_mapping( $map ) {
 			'user_email' => setting( 'attr_email' ),
 			'first_name' => setting( 'attr_first_name' ),
 			'last_name'  => setting( 'attr_last_name' ),
-		) 
+		)
 	);
 
 	return array_merge( (array) $map, $ui, env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
@@ -92,7 +92,7 @@ function attribute_mapping( $map ) {
  * @param \WP_User    $user   User being processed.
  * @return bool|string
  */
-function manage_roles( $manage, $user = null ) {
+function manage_roles( $manage, $user = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	if ( null !== env( 'VIP_SAML_MANAGE_ROLES' ) ) {
 		return env_bool( 'VIP_SAML_MANAGE_ROLES' );
 	}
@@ -116,13 +116,13 @@ function manage_roles( $manage, $user = null ) {
  * result. When no group matches, falls back to the configured default role,
  * then to whatever upstream provided.
  *
- * @param string|array $default    Role(s) from earlier filters / WP default.
+ * @param string|array $fallback    Role(s) from earlier filters / WP default.
  * @param array        $attributes SAML attributes.
  * @param int          $user_id    User ID.
  * @param \WP_User     $user       User object.
  * @return string|array
  */
-function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
+function map_roles( $fallback, array $attributes, $user_id = 0, $user = null ) {
 	$map   = effective_role_map();
 	$roles = array();
 
@@ -210,7 +210,7 @@ function map_roles( $default, array $attributes, $user_id = 0, $user = null ) {
 		return $roles;
 	}
 
-	return fallback_role( $default );
+	return fallback_role( $fallback );
 }
 
 /**
@@ -308,11 +308,13 @@ function combine_group_roles( array $map, array $matched ) {
 /**
  * Role for users whose IdP groups match nothing in the map.
  *
- * @param string|array $default Upstream-provided default.
+ * @param string|array $fallback Upstream-provided default.
  * @return string|array
  */
-function fallback_role( $default ) {
-	return env( 'VIP_SAML_DEFAULT_ROLE', setting( 'default_role' ) ?: $default );
+function fallback_role( $fallback ) {
+	$configured = setting( 'default_role' );
+
+	return env( 'VIP_SAML_DEFAULT_ROLE', $configured ? $configured : $fallback );
 }
 
 /**
@@ -325,7 +327,7 @@ function fallback_role( $default ) {
  * @param \WP_User $user User being processed.
  * @return bool
  */
-function add_users_to_site( $add, $user = null ) {
+function add_users_to_site( $add, $user = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	if ( null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' ) ) {
 		return env_bool( 'VIP_SAML_ADD_USERS_TO_SITE', (bool) $add );
 	}
@@ -361,7 +363,7 @@ function add_users_to_site( $add, $user = null ) {
  * @param string               $name_id    SAML NameID.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function reapply_roles_on_login( $user, $email, array $attributes, $name_id ) {
+function reapply_roles_on_login( $user, $email, array $attributes, $name_id ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	$existing = ( $user instanceof \WP_User ) ? $user : get_user_by( 'email', $email );
 
 	if ( ! $existing instanceof \WP_User ) {
@@ -492,7 +494,13 @@ function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes 
 	}
 
 	revoke_super_admin( $user->ID );
-	error_log( sprintf( 'vip-sso audit {"event":"superadmin_revoked","user_id":%d,"reason":"group attribute present, nothing mapped"}', $user->ID ) );
+	\WPVIP\SSO\Security\log_event(
+		'superadmin_revoked',
+		array(
+			'user_id' => (int) $user->ID,
+			'reason'  => 'group attribute present, nothing mapped',
+		) 
+	);
 }
 
 /**
@@ -512,7 +520,7 @@ function role_list( $value ) {
 	}
 
 	if ( ! is_array( $value ) ) {
-		error_log( 'vip-sso: role map value is neither a role slug nor a list of them; ignoring.' );
+		error_log( 'vip-sso: role map value is neither a role slug nor a list of them; ignoring.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- operator notice about a malformed setting, not an audit event.
 		return array();
 	}
 
@@ -522,7 +530,7 @@ function role_list( $value ) {
 		if ( is_string( $role ) && '' !== trim( $role ) ) {
 			$clean[] = trim( $role );
 		} else {
-			error_log( 'vip-sso: non-string entry in role map value; ignoring that entry.' );
+			error_log( 'vip-sso: non-string entry in role map value; ignoring that entry.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- operator notice about a malformed setting, not an audit event.
 		}
 	}
 
@@ -555,7 +563,7 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 	}
 
 	if ( isset( $network_roles['sites'] ) && ! is_array( $network_roles['sites'] ) ) {
-		error_log( 'vip-sso: role map "sites" value is not a site_id => roles map; ignoring.' );
+		error_log( 'vip-sso: role map "sites" value is not a site_id => roles map; ignoring.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- operator notice about a malformed setting, not an audit event.
 		unset( $network_roles['sites'] );
 	}
 
@@ -573,7 +581,13 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 
 		if ( ! is_super_admin( $user->ID ) ) {
 			grant_super_admin( $user->ID );
-			error_log( sprintf( 'vip-sso audit {"event":"superadmin_granted","user_id":%d,"reason":"mapped group grants superadmin"}', $user->ID ) );
+			\WPVIP\SSO\Security\log_event(
+				'superadmin_granted',
+				array(
+					'user_id' => (int) $user->ID,
+					'reason'  => 'mapped group grants superadmin',
+				) 
+			);
 		}
 	} elseif ( $recognized_shape && is_super_admin( $user->ID ) ) {
 		// The usual way super admin is lost: the user left the granting group
@@ -582,7 +596,13 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 		// revoke_superadmin_on_explicit_empty(); before this line only that
 		// rarer path left a trail.
 		revoke_super_admin( $user->ID );
-		error_log( sprintf( 'vip-sso audit {"event":"superadmin_revoked","user_id":%d,"reason":"mapped roles no longer grant superadmin"}', $user->ID ) );
+		\WPVIP\SSO\Security\log_event(
+			'superadmin_revoked',
+			array(
+				'user_id' => (int) $user->ID,
+				'reason'  => 'mapped roles no longer grant superadmin',
+			) 
+		);
 	}
 
 	// Anything but a non-empty network-wide list replaces the target an
@@ -691,13 +711,19 @@ function continue_network_roles( \WP_User $user, array $pending, $budget ) {
 				'offset'     => $offset,
 				'orderby'    => 'id',
 				'order'      => 'ASC',
-			) 
+			)
 		);
 
 		foreach ( $page as $site_id ) {
 			if ( ! owns_network_roles_target( $user_id, $pending['signature'] ) ) {
 				$GLOBALS['vip_sso_applying_network_roles'] = false;
-				error_log( sprintf( 'vip-sso audit {"event":"network_roles_superseded","user_id":%d,"sites_done":%d}', $user_id, $offset ) );
+				\WPVIP\SSO\Security\log_event(
+					'network_roles_superseded',
+					array(
+						'user_id'    => (int) $user_id,
+						'sites_done' => (int) $offset,
+					) 
+				);
 				return false;
 			}
 
@@ -723,7 +749,13 @@ function continue_network_roles( \WP_User $user, array $pending, $budget ) {
 	// makes it a no-op and this run writes nothing. A plain check-then-write
 	// here could delete or overwrite that newer target.
 	if ( ! delete_user_meta( $user_id, FANOUT_PENDING_META, $pending ) ) {
-		error_log( sprintf( 'vip-sso audit {"event":"network_roles_superseded","user_id":%d,"sites_done":%d}', $user_id, $offset ) );
+		\WPVIP\SSO\Security\log_event(
+			'network_roles_superseded',
+			array(
+				'user_id'    => (int) $user_id,
+				'sites_done' => (int) $offset,
+			) 
+		);
 		return false;
 	}
 
@@ -746,7 +778,13 @@ function continue_network_roles( \WP_User $user, array $pending, $budget ) {
 		wp_schedule_single_event( time(), FANOUT_HOOK, array( (int) $user_id ) );
 	}
 
-	error_log( sprintf( 'vip-sso audit {"event":"network_roles_deferred","user_id":%d,"sites_done":%d}', $user_id, $offset ) );
+	\WPVIP\SSO\Security\log_event(
+		'network_roles_deferred',
+		array(
+			'user_id'    => (int) $user_id,
+			'sites_done' => (int) $offset,
+		) 
+	);
 
 	return false;
 }
@@ -803,7 +841,7 @@ function owns_network_roles_target( $user_id, $signature ) {
 function cancel_network_roles( $user_id ) {
 	if ( get_user_meta( (int) $user_id, FANOUT_PENDING_META, true ) ) {
 		delete_user_meta( (int) $user_id, FANOUT_PENDING_META );
-		error_log( sprintf( 'vip-sso audit {"event":"network_roles_cancelled","user_id":%d}', (int) $user_id ) );
+		\WPVIP\SSO\Security\log_event( 'network_roles_cancelled', array( 'user_id' => (int) $user_id ) );
 	}
 }
 
@@ -882,7 +920,7 @@ function apply_roles_on_site( \WP_User $user, $site_id, array $roles ) {
 	// otherwise be stripped and re-added on every site, every login.
 	$current = array_values( (array) $user->roles );
 
-	if ( $current !== array_values( $roles ) ) {
+	if ( array_values( $roles ) !== $current ) {
 		$user->set_role( reset( $roles ) );
 
 		foreach ( array_slice( $roles, 1 ) as $role ) {

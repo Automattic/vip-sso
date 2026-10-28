@@ -42,7 +42,7 @@ function register_category() {
 		array(
 			'label'       => __( 'VIP SSO', 'vip-sso' ),
 			'description' => __( 'SAML single sign-on diagnostics.', 'vip-sso' ),
-		) 
+		)
 	);
 }
 
@@ -113,7 +113,7 @@ function register() {
 			'meta'                => array(
 				'show_in_rest' => true,
 			),
-		) 
+		)
 	);
 
 	wp_register_ability(
@@ -153,7 +153,7 @@ function register() {
 				),
 				'show_in_rest' => true,
 			),
-		) 
+		)
 	);
 }
 
@@ -254,7 +254,7 @@ function preflight( $input = array() ) {
 	return \WPVIP\SSO\Preflight\run(
 		array(
 			'expiry_warn_days' => (int) ( $input['expiry_warn_days'] ?? \WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS ),
-		) 
+		)
 	);
 }
 
@@ -339,22 +339,22 @@ function redacted_url( $value ) {
 }
 
 /**
- * The URL at $path in the built config, through redacted_url(), or $default
+ * The URL at $path in the built config, through redacted_url(), or $fallback
  * when the path is missing or null. Walks arrays only: a filter that puts an
- * object at `sp` or `idp` gets $default, not a "Cannot use object as array"
+ * object at `sp` or `idp` gets $fallback, not a "Cannot use object as array"
  * fatal (SEC-F1).
  *
  * @param array  $config  Built config.
  * @param array  $path    Keys, outermost first.
- * @param string $default Shown when nothing is set.
+ * @param string $fallback Shown when nothing is set.
  * @return string
  */
-function config_url( array $config, array $path, $default ) {
+function config_url( array $config, array $path, $fallback ) {
 	$value = $config;
 
 	foreach ( $path as $key ) {
 		if ( ! is_array( $value ) || ! isset( $value[ $key ] ) ) {
-			return $default;
+			return $fallback;
 		}
 
 		$value = $value[ $key ];

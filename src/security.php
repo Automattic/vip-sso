@@ -183,7 +183,7 @@ function has_unsafe_signature_transform( \DOMDocument $dom ) {
 	$xpath = new \DOMXPath( $dom );
 	$xpath->registerNamespace( 'ds', 'http://www.w3.org/2000/09/xmldsig#' );
 
-	foreach ( $xpath->query( '//ds:Transform' ) ?: array() as $transform ) {
+	foreach ( xpath_nodes( $xpath, '//ds:Transform' ) as $transform ) {
 		if ( ! in_array( $transform->getAttribute( 'Algorithm' ), SAFE_SIGNATURE_TRANSFORMS, true ) ) {
 			return true;
 		}
@@ -228,7 +228,7 @@ const AEAD_CONTENT_ENCRYPTION = array(
  * @return bool
  */
 function has_non_aead_content_encryption( \DOMDocument $dom ) {
-	foreach ( ( new \DOMXPath( $dom ) )->query( '//*[local-name()="EncryptedData"]' ) ?: array() as $data ) {
+	foreach ( xpath_nodes( new \DOMXPath( $dom ), '//*[local-name()="EncryptedData"]' ) as $data ) {
 		try {
 			$enc = new \RobRichards\XMLSecLibs\XMLSecEnc();
 			$enc->setNode( $data );
@@ -271,7 +271,7 @@ function has_unsafe_key_transport( \DOMDocument $dom ) {
 	$xpath = new \DOMXPath( $dom );
 	$xpath->registerNamespace( 'xenc', $xenc );
 
-	foreach ( $xpath->query( '//*[local-name()="EncryptedKey"]' ) ?: array() as $key ) {
+	foreach ( xpath_nodes( $xpath, '//*[local-name()="EncryptedKey"]' ) as $key ) {
 		$method = $xpath->query( './/xenc:EncryptionMethod', $key )->item( 0 );
 
 		if ( $xenc !== $key->namespaceURI || ! $method || ! in_array( $method->getAttribute( 'Algorithm' ), SAFE_KEY_TRANSPORTS, true ) ) {
@@ -279,7 +279,7 @@ function has_unsafe_key_transport( \DOMDocument $dom ) {
 		}
 	}
 
-	foreach ( $xpath->query( '//*[local-name()="EncryptedData"]' ) ?: array() as $data ) {
+	foreach ( xpath_nodes( $xpath, '//*[local-name()="EncryptedData"]' ) as $data ) {
 		try {
 			$enc = new \RobRichards\XMLSecLibs\XMLSecEnc();
 			$enc->setNode( $data );
@@ -501,7 +501,7 @@ function screen_sign_in_response() {
 			array(
 				'reason' => 'unauthenticated_ciphertext_allowed',
 				'detail' => $detail,
-			) 
+			)
 		);
 	}
 
@@ -1176,7 +1176,7 @@ function refuse_password_when_forced( $user, $username = '', $password = '' ) {
 		array(
 			'user_id' => $account instanceof \WP_User ? (int) $account->ID : 0,
 			'reason'  => 'sso_forced',
-		) 
+		)
 	);
 
 	return new \WP_Error(
@@ -1220,7 +1220,7 @@ function show_login_link( $show ) {
  * @param string $url           Full redirection URL.
  * @return array
  */
-function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) {
+function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	$extra = env( 'VIP_SAML_ALLOWED_HOSTS' );
 
 	if ( empty( $extra ) ) {
@@ -1239,7 +1239,7 @@ function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) {
 
 			return $host ? $host : $entry;
 		},
-		explode( ',', (string) $extra ) 
+		explode( ',', (string) $extra )
 	);
 
 	$extra_hosts = array_filter( $extra_hosts );
@@ -1387,7 +1387,7 @@ function saml_auth() {
  * @param string        $name_id    Unused.
  * @return \WP_User|null
  */
-function reject_replayed_assertion( $user, $email = '', $attributes = array(), $name_id = '' ) {
+function reject_replayed_assertion( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	$auth    = saml_auth();
 	$id      = $auth ? (string) $auth->getLastAssertionId() : '';
 	$expires = $auth ? assertion_valid_until( $auth ) : 0;
@@ -1419,7 +1419,8 @@ function reject_replayed_assertion( $user, $email = '', $attributes = array(), $
  * @return int
  */
 function assertion_valid_until( $auth ) {
-	$scd_bound  = (int) $auth->getLastAssertionNotOnOrAfter() ?: INF;
+	$scd_bound  = (int) $auth->getLastAssertionNotOnOrAfter();
+	$scd_bound  = $scd_bound ? $scd_bound : INF;
 	$cond_bound = INF;
 
 	// The decrypted document when the assertion was encrypted.
@@ -1446,7 +1447,7 @@ function assertion_valid_until( $auth ) {
 		}
 
 		// Every Conditions element must hold, so the earliest one ends it.
-		foreach ( $xpath->query( '//saml:Assertion/saml:Conditions[@NotOnOrAfter]' ) ?: array() as $conditions ) {
+		foreach ( xpath_nodes( $xpath, '//saml:Assertion/saml:Conditions[@NotOnOrAfter]' ) as $conditions ) {
 			$cond_bound = min( $cond_bound, saml_time( $conditions->getAttribute( 'NotOnOrAfter' ) ) );
 		}
 	}
@@ -1999,7 +2000,7 @@ function should_refuse_session_on_forced_site( $user_id ) {
 	foreach ( array_keys( $tokens ) as $token ) {
 		$session = $manager->get( (string) $token );
 
-		if ( is_array( $session ) && ! empty( $session['vip_saml'] ) && isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] === (int) get_current_blog_id() ) {
+		if ( is_array( $session ) && ! empty( $session['vip_saml'] ) && isset( $session['vip_saml_site'] ) && (int) get_current_blog_id() === (int) $session['vip_saml_site'] ) {
 			continue;
 		}
 
@@ -2042,7 +2043,7 @@ function note_refused_session( $user_id, $token ) {
 			'reason'  => 'not_saml_on_forced_site',
 			'user_id' => (int) $user_id,
 			'site_id' => $site,
-		) 
+		)
 	);
 }
 
@@ -2142,11 +2143,11 @@ function judge_user_resolved_before_hooks() {
 	if (
 		empty( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] )
 		&& defined( 'LOGGED_IN_COOKIE' )
-		&& ! empty( $_COOKIE[ LOGGED_IN_COOKIE ] ) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		&& ! empty( $_COOKIE[ LOGGED_IN_COOKIE ] ) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- the request's own auth cookie, validated by core; a logged-in request is never served from cache.
 		&& function_exists( 'wp_validate_auth_cookie' )
 	) {
 		// Fires auth_cookie_valid, which record_authenticating_cookie() reads.
-		wp_validate_auth_cookie( wp_unslash( $_COOKIE[ LOGGED_IN_COOKIE ] ), 'logged_in' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		wp_validate_auth_cookie( wp_unslash( $_COOKIE[ LOGGED_IN_COOKIE ] ), 'logged_in' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- as above: core validates it.
 	}
 
 	refuse_non_saml_session_when_user_set();
@@ -2167,9 +2168,9 @@ function redirect_refused_session_to_sign_in( $user_id ) {
 	}
 
 	$scheme = is_ssl() ? 'https://' : 'http://';
-	$url    = $scheme . ( $_SERVER['HTTP_HOST'] ?? '' ) . ( $_SERVER['REQUEST_URI'] ?? '' );
+	$url    = $scheme . ( $_SERVER['HTTP_HOST'] ?? '' ) . ( $_SERVER['REQUEST_URI'] ?? '' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- only the redirect_to value of this site's own login URL, which core validates with wp_validate_redirect().
 
-	wp_redirect( wp_login_url( $url, true ) );
+	wp_redirect( wp_login_url( $url, true ) ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the target is this site's own login URL.
 	exit;
 }
 
@@ -2272,10 +2273,10 @@ function idp_logout_url( $session, $user_id = 0 ) {
 		$url = (string) $auth->logout(
 			home_url( '/' ),
 			array(),
-			$session['vip_saml_name_id'] ?: null,
-			$session['vip_saml_session_index'] ?: null,
+			$session['vip_saml_name_id'] ? $session['vip_saml_name_id'] : null,
+			$session['vip_saml_session_index'] ? $session['vip_saml_session_index'] : null,
 			true,
-			$session['vip_saml_name_id_format'] ?: null
+			$session['vip_saml_name_id_format'] ? $session['vip_saml_name_id_format'] : null
 		);
 
 		// action_sls_redirect() accepts only a response that answers this.
@@ -2316,7 +2317,7 @@ function action_sls() {
 		wp_die( esc_html__( 'Single sign-on is not configured.', 'vip-sso' ), '', array( 'response' => 503 ) );
 	}
 
-	$raw_body = file_get_contents( 'php://input' );
+	$raw_body = file_get_contents( 'php://input' ); // phpcs:ignore WordPressVIPMinimum.Performance.FetchingRemoteData.FileGetContentsRemoteFile -- the request body stream, not a remote fetch.
 
 	if ( false !== stripos( (string) $raw_body, ':Envelope' ) ) {
 		action_sls_soap( $auth, (string) $raw_body );
@@ -2413,8 +2414,8 @@ function action_sls_redirect( $auth ) {
 	// chosen. Hide RelayState from it for the call and fail closed after
 	// (PA-vip-sso-096, ASR-03). The sessions the request names still end.
 	$no_response_url = isset( $_GET['SAMLRequest'] ) && '' === trim( (string) $auth->getSettings()->getIdPSLOResponseUrl() ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-	$had_relay_state = array_key_exists( 'RelayState', $_REQUEST );
-	$saved_relay     = $had_relay_state ? $_REQUEST['RelayState'] : null;
+	$had_relay_state = array_key_exists( 'RelayState', $_REQUEST ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only saved and restored around php-saml's call; the signed SAML message is what authenticates.
+	$saved_relay     = $had_relay_state ? $_REQUEST['RelayState'] : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- saved and restored verbatim, never used.
 
 	if ( $no_response_url ) {
 		unset( $_REQUEST['RelayState'] );
@@ -2431,7 +2432,7 @@ function action_sls_redirect( $auth ) {
 				end_sessions_named_in( $auth );
 				$sessions_ended = true;
 			},
-			true 
+			true
 		);
 	} catch ( \Throwable $e ) {
 		// With no URL to go to, php-saml's redirect step throws (an Error, or
@@ -2626,7 +2627,7 @@ function dispatch_soap_logout( $auth, $envelope ) {
 			array(
 				'reason'   => 'soap_not_advertised',
 				'metadata' => $advertised['reason'],
-			) 
+			)
 		);
 
 		return soap_fault_response( 'Client', SOAP_LOGOUT_REFUSED );
@@ -2769,7 +2770,7 @@ function verified_root_signature( \DOMDocument $dom, string $root_xpath, array $
 	// 4. The root ID is unique in the document. One XPath pass.
 	$xpath = new \DOMXPath( $dom );
 
-	foreach ( $xpath->query( '//*[@ID or @Id]' ) ?: array() as $element ) {
+	foreach ( xpath_nodes( $xpath, '//*[@ID or @Id]' ) as $element ) {
 		if ( ! $element->isSameNode( $root ) && ( $root_id === $element->getAttribute( 'ID' ) || $root_id === $element->getAttribute( 'Id' ) ) ) {
 			$failure = 'duplicate_id';
 			return null;
@@ -2947,18 +2948,33 @@ function posted_response_document(): ?\DOMDocument {
 }
 
 /**
- * The element children of $parent with the given namespace and local name.
+ * The nodes an XPath expression selects, or none when the query itself fails
+ * (DOMXPath::query() returns false for an invalid expression or context).
  *
- * @param \DOMElement $parent
- * @param string      $namespace
+ * @param \DOMXPath     $xpath      The XPath with its namespaces registered.
+ * @param string        $expression XPath expression.
+ * @param \DOMNode|null $context    Context node; the document when omitted.
+ * @return \DOMNodeList|array
+ */
+function xpath_nodes( \DOMXPath $xpath, $expression, ?\DOMNode $context = null ) {
+	$nodes = $xpath->query( $expression, $context );
+
+	return false === $nodes ? array() : $nodes;
+}
+
+/**
+ * The element children of $parent_element with the given namespace and local name.
+ *
+ * @param \DOMElement $parent_element
+ * @param string      $namespace_uri
  * @param string      $local_name
  * @return \DOMElement[]
  */
-function child_elements( \DOMElement $parent, $namespace, $local_name ) {
+function child_elements( \DOMElement $parent_element, $namespace_uri, $local_name ) {
 	$found = array();
 
-	foreach ( $parent->childNodes as $node ) {
-		if ( $node instanceof \DOMElement && $namespace === $node->namespaceURI && $local_name === $node->localName ) {
+	foreach ( $parent_element->childNodes as $node ) {
+		if ( $node instanceof \DOMElement && $namespace_uri === $node->namespaceURI && $local_name === $node->localName ) {
 			$found[] = $node;
 		}
 	}
@@ -3217,11 +3233,11 @@ function signature_algorithms_in( \DOMDocument $dom ) {
 	$xpath = new \DOMXPath( $dom );
 	$found = array();
 
-	foreach ( $xpath->query( '//*[local-name()="SignatureMethod"]' ) ?: array() as $method ) {
+	foreach ( xpath_nodes( $xpath, '//*[local-name()="SignatureMethod"]' ) as $method ) {
 		$found[] = array( 'signature_method', $method->getAttribute( 'Algorithm' ) );
 	}
 
-	foreach ( $xpath->query( '//*[local-name()="Reference"]/*[local-name()="DigestMethod"]' ) ?: array() as $method ) {
+	foreach ( xpath_nodes( $xpath, '//*[local-name()="Reference"]/*[local-name()="DigestMethod"]' ) as $method ) {
 		$found[] = array( 'digest_method', $method->getAttribute( 'Algorithm' ) );
 	}
 
@@ -3515,8 +3531,9 @@ function process_soap_logout( $auth, $envelope ) {
 	// already silences with @ (its gzinflate() probe of every message) and
 	// deprecations from vendor code, neither of which says anything about the
 	// input.
-	set_error_handler(
+	set_error_handler( // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- swallows and counts warnings so none reach the response; restored below.
 		static function ( $errno ) use ( &$warnings ) {
+			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_error_reporting -- read only: counts what the active level would have shown.
 			if ( ( error_reporting() & $errno ) && ( $errno & ( E_WARNING | E_NOTICE | E_USER_WARNING | E_USER_NOTICE ) ) ) {
 				++$warnings;
 			}
@@ -3595,7 +3612,7 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 				'reason' => 'unsigned_or_invalid_soap_signature',
 				'detail' => (string) $failure,
 			),
-			$warnings 
+			$warnings
 		);
 	}
 
@@ -3653,7 +3670,7 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 				'reason'  => 'replayed',
 				'request' => substr( md5( $request_id ), 0, 12 ),
 			),
-			$warnings 
+			$warnings
 		);
 	}
 
@@ -4017,7 +4034,7 @@ function soap_fault_response( $code, $message ) {
 				'<soap:Fault><faultcode>soap:%s</faultcode><faultstring>%s</faultstring></soap:Fault>',
 				esc_html( $code ),
 				esc_html( $message )
-			) 
+			)
 		),
 	);
 }
@@ -4072,7 +4089,7 @@ function end_sessions_named_in( $auth ) {
 	// This browser's cookie only when it belongs to the user the request names
 	// and its own session was one the request could end (a password session
 	// the narrowed per-site logout left alone keeps its cookie).
-	$named_is_current = $user && (int) $user->ID === (int) get_current_user_id()
+	$named_is_current = $user && (int) get_current_user_id() === (int) $user->ID
 		&& null === \WP_Session_Tokens::get_instance( (int) $user->ID )->get( wp_get_session_token() );
 
 	if ( is_user_logged_in() && $named_is_current ) {
@@ -4321,7 +4338,11 @@ function find_user_by_name_id( $name_id, $format = null, $idp = null ) {
 		return false;
 	}
 
-	$user = get_user_by( 'email', $name_id ) ?: get_user_by( 'login', $name_id );
+	$user = get_user_by( 'email', $name_id );
+
+	if ( ! $user ) {
+		$user = get_user_by( 'login', $name_id );
+	}
 
 	return ( $user && null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $user->ID, $scope ) ) ? false : $user;
 }
@@ -4376,7 +4397,7 @@ function find_user_by_name_id_value( $name_id, $formats = null ) {
 			'meta_value'   => name_id_hash( $name_id, $format ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
 			'number'       => 1,
 			'blog_id'      => 0, // user meta is global; avoid a per-site restriction on multisite.
-			) 
+			)
 		);
 
 		if ( $users ) {
@@ -4469,7 +4490,7 @@ function migrate_name_id_index( $budget = 20.0 ) {
 			'number'  => 1,
 			'fields'  => 'ID',
 			'blog_id' => 0,
-		) 
+		)
 	);
 	$max    = $top ? (int) $top[0] : 0;
 	$start  = microtime( true );
@@ -4483,7 +4504,7 @@ function migrate_name_id_index( $budget = 20.0 ) {
 			'fields'       => 'ID',
 			'number'       => NAME_ID_INDEX_BATCH,
 			'blog_id'      => 0,
-			) 
+			)
 		);
 
 		if ( $found ) {
@@ -4504,7 +4525,7 @@ function migrate_name_id_index( $budget = 20.0 ) {
 			array(
 				'cursor' => $cursor,
 				'done'   => false,
-			) 
+			)
 		);
 	}
 
@@ -4514,7 +4535,7 @@ function migrate_name_id_index( $budget = 20.0 ) {
 			array(
 				'cursor' => $cursor,
 				'done'   => true,
-			) 
+			)
 		);
 		log_event( 'name_id_index_complete', array( 'users_scanned_to' => $cursor ) );
 		return true;
@@ -4581,13 +4602,13 @@ function name_id_formats_to_try() {
  * @param \WP_User $user       Newly created user.
  * @param array    $attributes SAML attributes (not logged).
  */
-function audit_user_created( $user, array $attributes = array() ) {
+function audit_user_created( $user, array $attributes = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	log_event(
 		'user_provisioned',
 		array(
 			'user_id'    => $user->ID,
 			'user_login' => $user->user_login,
-		) 
+		)
 	);
 }
 
@@ -4627,7 +4648,7 @@ function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
 			'user_id'    => (int) $user_id,
 			'user_login' => $user ? $user->user_login : '',
 			'forced_sso' => (bool) apply_filters( 'wpsimplesaml_force', false ),
-		) 
+		)
 	);
 }
 
@@ -4638,5 +4659,5 @@ function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
  * @param array  $data  Scalar context values only.
  */
 function log_event( $event, array $data ) {
-	error_log( 'vip-sso audit ' . wp_json_encode( array_merge( array( 'event' => $event ), $data ) ) );
+	error_log( 'vip-sso audit ' . wp_json_encode( array_merge( array( 'event' => $event ), $data ) ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- the plugin's single audit sink; VIP ships PHP error_log output to its log service.
 }

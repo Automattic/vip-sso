@@ -72,8 +72,8 @@ namespace WPVIP\SSO\IdpTrust;
 
 use WPVIP\SSO\Security;
 
-use const WPVIP\SSO\OPTION_NAME;
 use function WPVIP\SSO\config_key_map;
+use const WPVIP\SSO\OPTION_NAME;
 
 /** Upstream's pasted IdP metadata option. */
 const METADATA_OPTION = 'sso_idp_metadata';
@@ -640,7 +640,7 @@ function render_read_only() {
 				$original = $field['callback'];
 				$note_id  = 'vip-sso-idp-trust-note-' . sanitize_html_class( $id );
 
-				$wp_settings_fields[ $page ][ $section ][ $id ]['callback'] = static function ( ...$args ) use ( $original, $note_id ) {
+				$wp_settings_fields[ $page ][ $section ][ $id ]['callback'] = static function ( ...$args ) use ( $original, $note_id ) { // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- WordPress has no API to amend a registered settings field; its callback lives only in this global registry.
 					ob_start();
 					call_user_func_array( $original, $args );
 					echo read_only_markup( (string) ob_get_clean(), $note_id ); // phpcs:ignore WordPress.Security.EscapeOutput -- the field's own escaped output; read_only_markup() escapes what it adds.

@@ -276,7 +276,7 @@ function soap_logout_advertisement() {
 			return soap_advertisement( false, $source, 'unreadable_metadata' );
 		}
 
-		$xml = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- a local file, the same one upstream's parser reads.
+		$xml = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPressVIPMinimum.Performance.FetchingRemoteData.FileGetContentsUnknown -- a local file, the same one upstream's parser reads.
 
 		return soap_advertisement_from_xml( is_string( $xml ) ? $xml : '', $source );
 	}
@@ -339,18 +339,19 @@ const UPSTREAM_PASTE_BOX = 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db';
  * @return mixed
  */
 function apply_filters_with_direct_paste_box( $hook, $initial ) {
+	// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- $hook is upstream's own filter name, passed through to run its chain unchanged.
 	$priority = has_filter( $hook, UPSTREAM_PASTE_BOX );
 
 	if ( false === $priority ) {
 		return apply_filters( $hook, $initial );
 	}
 
-	$direct = static function ( $default ) {
+	$direct = static function ( $fallback ) {
 		$value = is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
 			? get_site_option( 'sso_idp_metadata', '' )
 			: get_option( 'sso_idp_metadata', '' );
 
-		return $value ? $value : $default;
+		return $value ? $value : $fallback;
 	};
 
 	$registry = $GLOBALS['wp_filter'][ $hook ] ?? null;
@@ -390,6 +391,7 @@ function apply_filters_with_direct_paste_box( $hook, $initial ) {
 		remove_filter( $hook, $direct, $priority );
 		add_filter( $hook, UPSTREAM_PASTE_BOX, $priority );
 	}
+	// phpcs:enable WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound
 }
 
 /**
@@ -813,7 +815,7 @@ function audit_ignored_site_settings(): void {
 			'reason'   => 'network_settings_empty_site_settings_present',
 			'settings' => $settings,
 			'site_id'  => $site,
-		) 
+		)
 	);
 }
 
@@ -1194,8 +1196,8 @@ function harden( array $config ) {
 			array(
 				'wantAssertionsEncrypted' => ! empty( $security['wantAssertionsEncrypted'] ),
 				'wantMessagesSigned'      => ! empty( $security['wantMessagesSigned'] ),
-			) 
-		) 
+			)
+		)
 	);
 
 	set_required_security( $required );
@@ -1513,22 +1515,22 @@ function default_blank_sp_base( $value ) {
 }
 
 /**
- * The stored SSO Base URL exactly as saved, past the read filter; $default
+ * The stored SSO Base URL exactly as saved, past the read filter; $fallback
  * when none is stored. Same store and same cached read as upstream's, so no
  * query of its own.
  *
- * @param mixed $default Returned when the option is absent.
+ * @param mixed $fallback Returned when the option is absent.
  * @return mixed
  */
-function stored_sp_base( $default = '' ) {
+function stored_sp_base( $fallback = '' ) {
 	$was = sp_base_raw_mode();
 
 	sp_base_raw_mode( true );
 
 	try {
 		return is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
-			? get_site_option( 'sso_sp_base', $default )
-			: get_option( 'sso_sp_base', $default );
+			? get_site_option( 'sso_sp_base', $fallback )
+			: get_option( 'sso_sp_base', $fallback );
 	} finally {
 		sp_base_raw_mode( $was );
 	}

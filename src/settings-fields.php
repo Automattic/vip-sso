@@ -44,6 +44,7 @@ function replace_upstream_renders() {
 		'sso_config_validate' => __NAMESPACE__ . '\\render_config_validate_field',
 	);
 
+	// phpcs:disable WordPress.WP.GlobalVariablesOverride.Prohibited -- WordPress has no API to amend a registered settings field; its callback and args live only in this global registry.
 	foreach ( $callbacks as $id => $callback ) {
 		if ( ! isset( $wp_settings_fields[ $page ]['sso_settings'][ $id ] ) || ! empty( $wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['vip_sso_escaped'] ) ) {
 			continue;
@@ -52,6 +53,7 @@ function replace_upstream_renders() {
 		$wp_settings_fields[ $page ]['sso_settings'][ $id ]['callback']                = $callback;
 		$wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['vip_sso_escaped'] = true;
 	}
+	// phpcs:enable WordPress.WP.GlobalVariablesOverride.Prohibited
 }
 
 /**
@@ -70,16 +72,16 @@ function render_sp_base_field() {
  * inside the attribute.
  *
  * @param mixed $value   Stored value.
- * @param mixed $default Placeholder URL.
+ * @param mixed $fallback Placeholder URL.
  */
-function sp_base_input( $value, $default ) {
-	$value   = is_scalar( $value ) ? esc_url_raw( (string) $value ) : '';
-	$default = is_scalar( $default ) ? esc_url_raw( (string) $default ) : '';
+function sp_base_input( $value, $fallback ) {
+	$value    = is_scalar( $value ) ? esc_url_raw( (string) $value ) : '';
+	$fallback = is_scalar( $fallback ) ? esc_url_raw( (string) $fallback ) : '';
 
 	printf(
 		'<input type="text" name="sso_sp_base" id="sso_sp_base" value="%s" placeholder="%s">',
 		esc_attr( $value ),
-		esc_attr( $default )
+		esc_attr( $fallback )
 	);
 }
 
@@ -114,6 +116,7 @@ function render_config_validate_field() {
  * @param mixed          $errors   php-saml's errors, null without an instance.
  */
 function config_validate_block( $path, $xml, $config, $instance, $errors ) {
+	// phpcs:disable WordPress.WP.I18n.TextDomainMismatch -- the labels of upstream's own config-validate block, deliberately in upstream's text domain so they stay translated.
 	$yes = esc_html__( 'Yes', 'wp-simple-saml' );
 	$no  = esc_html__( 'No', 'wp-simple-saml' );
 
@@ -161,4 +164,5 @@ function config_validate_block( $path, $xml, $config, $instance, $errors ) {
 		esc_url( home_url( '/sso/metadata' ) ),
 		esc_html( home_url( '/sso/metadata' ) )
 	);
+	// phpcs:enable WordPress.WP.I18n.TextDomainMismatch
 }

@@ -288,7 +288,7 @@ function bootstrap() {
 		function () {
 			remove_action( 'wpsimplesaml_user_created', 'HumanMade\\SimpleSaml\\map_user_roles', 10 );
 		},
-		20 
+		20
 	);
 
 	// The wp-login.php SSO link. Upstream hardcodes an inline white
@@ -360,10 +360,10 @@ function no_cache_sso_endpoint() {
  * (note_refused_source_value()).
  *
  * @param string $name    Constant / env var name, e.g. VIP_SAML_FORCE.
- * @param mixed  $default Fallback value.
+ * @param mixed  $fallback Fallback value.
  * @return mixed
  */
-function env( $name, $default = null ) {
+function env( $name, $fallback = null ) {
 	$from_config = config_value( $name );
 
 	if ( null !== $from_config ) {
@@ -383,7 +383,7 @@ function env( $name, $default = null ) {
 	$value = getenv( $name );
 
 	if ( false === $value && isset( $_ENV[ $name ] ) ) {
-		$value = $_ENV[ $name ];
+		$value = $_ENV[ $name ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- the server environment, not request input; callers validate the value.
 	}
 
 	if ( false !== $value && null !== $value ) {
@@ -404,7 +404,7 @@ function env( $name, $default = null ) {
 		note_refused_source_value( $name );
 	}
 
-	return $default;
+	return $fallback;
 }
 
 /**
@@ -776,7 +776,7 @@ function kill_switch_sources() {
 	$value = getenv( $name );
 
 	if ( false === $value && isset( $_ENV[ $name ] ) ) {
-		$value = $_ENV[ $name ];
+		$value = $_ENV[ $name ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- the server environment, not request input; callers validate the value.
 	}
 
 	if ( false !== $value && kill_switch_value_is_on( $value ) && ! in_array( $name, $sources, true ) ) {
@@ -845,14 +845,14 @@ function value_source( $name ) {
  * Boolean config value. Accepts true/1/yes/on (case-insensitive).
  *
  * @param string $name    Constant / env var name.
- * @param bool   $default Fallback value.
+ * @param bool   $fallback Fallback value.
  * @return bool
  */
-function env_bool( $name, $default = false ) {
+function env_bool( $name, $fallback = false ) {
 	$value = env( $name );
 
 	if ( null === $value ) {
-		return $default;
+		return $fallback;
 	}
 
 	if ( is_bool( $value ) ) {
@@ -882,7 +882,7 @@ function env_json( $name ) {
 	$decoded = json_decode( (string) $raw, true );
 
 	if ( ! is_array( $decoded ) ) {
-		error_log( sprintf( 'vip-sso: %s is not valid JSON, ignoring.', $name ) );
+		error_log( sprintf( 'vip-sso: %s is not valid JSON, ignoring.', $name ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- operator notice about a malformed setting, not an audit event.
 		return array();
 	}
 
@@ -895,16 +895,16 @@ function env_json( $name ) {
  * env first via the dedicated helpers.
  *
  * @param string $key     Key inside the settings array.
- * @param mixed  $default Fallback value.
+ * @param mixed  $fallback Fallback value.
  * @return mixed
  */
-function setting( $key, $default = null ) {
+function setting( $key, $fallback = null ) {
 	$options = apply_filters( 'wpsimplesaml_network_activated', false )
 		? get_site_option( OPTION_NAME, array() )
 		: get_option( OPTION_NAME, array() );
 
 	if ( ! is_array( $options ) || ! array_key_exists( $key, $options ) ) {
-		return $default;
+		return $fallback;
 	}
 
 	return $options[ $key ];

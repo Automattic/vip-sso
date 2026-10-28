@@ -106,15 +106,15 @@ class CLI {
 		if ( $dashboard['enabled'] || $dashboard['last_sync'] ) {
 			$rows[] = array(
 				'key'   => 'dashboard_org_id',
-				'value' => (string) $dashboard['organization_id'] ?: '-',
+				'value' => (string) $dashboard['organization_id'] ? (string) $dashboard['organization_id'] : '-',
 			);
 			$rows[] = array(
 				'key'   => 'dashboard_app_id',
-				'value' => (string) $dashboard['application_id'] ?: '-',
+				'value' => (string) $dashboard['application_id'] ? (string) $dashboard['application_id'] : '-',
 			);
 			$rows[] = array(
 				'key'   => 'dashboard_idp',
-				'value' => $dashboard['idp_name'] ?: '-',
+				'value' => $dashboard['idp_name'] ? $dashboard['idp_name'] : '-',
 			);
 			$rows[] = array(
 				'key'   => 'dashboard_enforce_sso',
@@ -126,11 +126,11 @@ class CLI {
 			);
 			$rows[] = array(
 				'key'   => 'dashboard_last_sync',
-				'value' => $dashboard['last_sync'] ?: 'never',
+				'value' => $dashboard['last_sync'] ? $dashboard['last_sync'] : 'never',
 			);
 			$rows[] = array(
 				'key'   => 'dashboard_next_sync',
-				'value' => $dashboard['next_sync'] ?: '-',
+				'value' => $dashboard['next_sync'] ? $dashboard['next_sync'] : '-',
 			);
 		}
 
@@ -261,7 +261,7 @@ class CLI {
 				$result['idp']['idp_name'] ?? '',
 				count( $result['roles'] ),
 				! empty( $result['roles_truncated'] ) ? ' Membership was truncated at the page cap.' : ''
-			) 
+			)
 		);
 	}
 
@@ -449,7 +449,7 @@ class CLI {
 					'Approved the next sign-in for user %d until %s. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.',
 					$id,
 					gmdate( 'Y-m-d\TH:i:s\Z', $expires )
-				) 
+				)
 			);
 
 			return;
@@ -474,7 +474,7 @@ class CLI {
 				'Bound user %d. The next sign-in must present this NameID and format exactly, byte for byte.%s',
 				$id,
 				'' === $idp ? '' : ' Identity provider: ' . $this->idp_label( $idp ) . '.'
-			) 
+			)
 		);
 	}
 
@@ -549,7 +549,7 @@ class CLI {
 					array(
 						'user_id' => $id,
 						'source'  => 'operator',
-					) 
+					)
 				);
 			}
 		}
@@ -672,7 +672,7 @@ class CLI {
 					'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
 					'idp'           => '' === $row['idp'] ? '-' : $this->idp_label( $row['idp'] ),
 					'cert'          => '' === $row['cert'] ? '-' : substr( $row['cert'], 0, Identity\CERT_SHORT_LENGTH ) . ( $row['cert_count'] > 1 ? ' (+' . ( $row['cert_count'] - 1 ) . ')' : '' ),
-				) 
+				)
 			);
 		}
 
@@ -685,7 +685,7 @@ class CLI {
 					count( $matching ),
 					count( $shown ),
 					$accounts['total']
-				) 
+				)
 			);
 		}
 	}

@@ -132,7 +132,7 @@ function only_vip_support( $user, $username = '', $password = '' ) {
 				array(
 					'user_id'    => (int) $user->ID,
 					'user_login' => $user->user_login,
-				) 
+				)
 			);
 
 			return $user;
@@ -171,7 +171,7 @@ function refuse_password_login( $account ) {
 		'vip_support_login_refused',
 		array(
 			'user_id' => $account ? (int) $account->ID : 0,
-		) 
+		)
 	);
 
 	return new \WP_Error(
@@ -192,7 +192,7 @@ function refuse_password_login( $account ) {
  * @param string        $name_id    Unused.
  * @return \WP_User|null
  */
-function refuse_saml_into_support_account( $user, $email = '', $attributes = array(), $name_id = '' ) {
+function refuse_saml_into_support_account( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	$target = $user instanceof \WP_User ? $user : ( $email ? get_user_by( 'email', $email ) : false );
 
 	// Any support account, active or not: an inactive one is still not the
