@@ -84,6 +84,12 @@ If every user sees this message after an update to VIP SSO 0.8.0 or later, check
 
 The identity provider administrator fixes it by setting the audience to the SP entity ID and the recipient to the ACS URL in the SAML application, or by reloading the SP metadata. Read more in [Audience and recipient](configure-identity-provider.md#audience-and-recipient), which also describes a temporary escape hatch.
 
+### The sign-in response could not be accepted. (the same attribute twice)
+
+If the audit log has a `sign_in_response_refused` line with `error` set to `saml_other` for every user, or for the users of one group, the identity provider may be sending the same attribute name twice in one assertion. A common cause is a Keycloak role list mapper with **Single Role Attribute** turned off: it writes one attribute per role, all with the same name. VIP SSO runs the SAML library in strict mode, which refuses an assertion that repeats an attribute name, and no setting on the site relaxes that.
+
+The identity provider administrator fixes it by sending the values as one multi-valued attribute, for example by turning **Single Role Attribute** on in the Keycloak mapper, then signing in again.
+
 ### Error: Authentication wasn't completed successfully.
 
 The identity provider did not confirm the sign-in. Start the sign-in again. If the message repeats, contact the identity provider administrator.

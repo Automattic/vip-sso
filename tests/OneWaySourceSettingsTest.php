@@ -5,7 +5,7 @@
  *
  * VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED and
  * VIP_SAML_WANT_ASSERTIONS_ENCRYPTED: on only. VIP_SAML_ALLOW_VIP_SUPPORT:
- * off only. A refused value is ignored, the next source applies, and one
+ * off only. PA-vip-sso-120 adds VIP_SAML_REQUIRE_AES_GCM: on only. A refused value is ignored, the next source applies, and one
  * `config_value_refused` line is written (name and source, never the value).
  */
 
@@ -29,6 +29,7 @@ class OneWaySourceSettingsTest extends TestCase {
 		'VIP_SAML_WANT_MESSAGES_SIGNED',
 		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 		'VIP_SAML_ALLOW_VIP_SUPPORT',
+		'VIP_SAML_REQUIRE_AES_GCM',
 	];
 
 	private string $log_file = '';
@@ -69,7 +70,7 @@ class OneWaySourceSettingsTest extends TestCase {
 		return (string) file_get_contents( $this->log_file );
 	}
 
-	public function test_the_four_names_are_on_the_one_way_list(): void {
+	public function test_the_names_are_on_the_one_way_list(): void {
 		foreach ( self::NAMES as $name ) {
 			$this->assertContains( $name, ONE_WAY_SOURCE_SETTINGS );
 		}
@@ -84,6 +85,9 @@ class OneWaySourceSettingsTest extends TestCase {
 			'assertions encrypted no'      => [ 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', 'no' ],
 			'assertions encrypted typo'    => [ 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', 'flase' ],
 			'assertions encrypted array'   => [ 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', [ 'true' ] ],
+			'aes gcm false'                => [ 'VIP_SAML_REQUIRE_AES_GCM', false ],
+			'aes gcm string off'           => [ 'VIP_SAML_REQUIRE_AES_GCM', 'off' ],
+			'aes gcm typo'                 => [ 'VIP_SAML_REQUIRE_AES_GCM', 'flase' ],
 			'vip support true'             => [ 'VIP_SAML_ALLOW_VIP_SUPPORT', true ],
 			'vip support string yes'       => [ 'VIP_SAML_ALLOW_VIP_SUPPORT', 'Yes' ],
 			'vip support string 1'         => [ 'VIP_SAML_ALLOW_VIP_SUPPORT', '1' ],
@@ -102,6 +106,8 @@ class OneWaySourceSettingsTest extends TestCase {
 			'sign requests string 1'      => [ 'VIP_SAML_SIGN_REQUESTS', '1' ],
 			'messages signed yes'         => [ 'VIP_SAML_WANT_MESSAGES_SIGNED', 'yes' ],
 			'assertions encrypted true'   => [ 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', 'TRUE' ],
+			'aes gcm true'                => [ 'VIP_SAML_REQUIRE_AES_GCM', true ],
+			'aes gcm string yes'          => [ 'VIP_SAML_REQUIRE_AES_GCM', 'Yes' ],
 			'vip support false'           => [ 'VIP_SAML_ALLOW_VIP_SUPPORT', false ],
 			'vip support string off'      => [ 'VIP_SAML_ALLOW_VIP_SUPPORT', 'off' ],
 			'vip support string 0'        => [ 'VIP_SAML_ALLOW_VIP_SUPPORT', '0' ],
@@ -143,6 +149,28 @@ class OneWaySourceSettingsTest extends TestCase {
 		$this->assertNull( env( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' ) );
 		$this->assertSame( 1, substr_count( $this->log_text(), 'config_value_refused' ) );
 		$this->assertStringContainsString( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', $this->log_text() );
+	}
+
+	public function test_a_sourced_off_require_aes_gcm_is_ignored_and_audited(): void {
+		$this->capture_log();
+		$this->source( [ 'VIP_SAML_REQUIRE_AES_GCM' => 'false' ] );
+
+		$this->assertNull( env( 'VIP_SAML_REQUIRE_AES_GCM' ) );
+		$this->assertFalse( env_bool( 'VIP_SAML_REQUIRE_AES_GCM', false ) );
+		$this->assertTrue( env_bool( 'VIP_SAML_REQUIRE_AES_GCM', true ), 'the default applies' );
+
+		$log = $this->log_text();
+		$this->assertSame( 1, substr_count( $log, 'config_value_refused' ) );
+		$this->assertStringContainsString( 'VIP_SAML_REQUIRE_AES_GCM', $log );
+		$this->assertStringContainsString( 'vip_simple_saml_config_source', $log );
+	}
+
+	public function test_a_sourced_on_require_aes_gcm_is_honored_without_an_audit_line(): void {
+		$this->capture_log();
+		$this->source( [ 'VIP_SAML_REQUIRE_AES_GCM' => true ] );
+
+		$this->assertTrue( env_bool( 'VIP_SAML_REQUIRE_AES_GCM' ) );
+		$this->assertStringNotContainsString( 'config_value_refused', $this->log_text() );
 	}
 
 	public function test_a_sourced_on_vip_support_is_ignored_and_the_settings_screen_applies(): void {
@@ -205,6 +233,7 @@ class OneWaySourceSettingsTest extends TestCase {
 				'VIP_SAML_WANT_MESSAGES_SIGNED'      => 'false',
 				'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED' => 'false',
 				'VIP_SAML_ALLOW_VIP_SUPPORT'         => 'true',
+				'VIP_SAML_REQUIRE_AES_GCM'           => 'false',
 			]
 		);
 
