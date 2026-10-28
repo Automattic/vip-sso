@@ -63,7 +63,7 @@ class FixtureGuardTest extends TestCase {
 	public function test_the_fixture_trees_are_found(): void {
 		$names = array_map( fn( $f ) => str_replace( $this->root() . '/', '', $f ), $this->fixtures() );
 
-		foreach ( [ 'tests/e2e/fixtures/dashboard-mock.php', 'tests/load/minter/mint.php', 'tests/load/stack/wp/wp-config.php' ] as $expected ) {
+		foreach ( [ 'tests/e2e/fixtures/dashboard-mock.php', 'tests/load/minter/mint.php', 'tests/load/stack/wp/wp-config.php', 'tests/load/seed/preflight-metrics.php', 'tests/load/seed/replay-survivors.php' ] as $expected ) {
 			$this->assertContains( $expected, $names, 'the fixture trees moved; update this test so the guard check still finds them' );
 		}
 	}

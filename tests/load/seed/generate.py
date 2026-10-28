@@ -2,12 +2,28 @@
 """
 Bulk data for the VIP SSO load harness, written as TSVs for LOAD DATA.
 
-  generate.py users --prefix wps_ --count 100000 --out seed/out
+  generate.py users --prefix wps_ --count 100000 [--admins 50] --out seed/out
       users.tsv     wp_users rows, IDs 1001..1000+count, user<n>@perf.test
-      usermeta.tsv  per user: capabilities (subscriber, main site), user_level,
-                    and _vip_saml_name_id_hash exactly as the plugin writes it
-                    (sha256 of "<format>|<nameid>", src/security.php), so the
-                    back-channel logout lookup (H2) scans a realistic table.
+      usermeta.tsv  per user: capabilities (subscriber, main site; the first
+                    --admins users get administrator and user_level 10, in ID
+                    order), user_level, and _vip_saml_name_id_hash exactly as
+                    the plugin writes it (sha256 of "<format>|<nameid>",
+                    src/security.php), so the back-channel logout lookup (H2)
+                    scans a realistic table.
+
+  generate.py unbound --prefix wps_ --shape B --groups 100 --copies 4 --token t1 --out seed/out
+      unbound-users.tsv, unbound-usermeta.tsv   subscriber accounts with NO binding rows,
+                    IDs from UNBOUND_FIRST_ID (5,000,001), user names race<g>-<k>
+      pairs-<shape>.tsv   "<email><TAB><NameID>" per sign-in response to mint, group by group
+                    (minter --pairs). Shape B (PA-vip-sso-127, V1-10): one NameID in each group,
+                    <copies> accounts. Shape A: one account in each group, <copies> NameIDs.
+
+  generate.py replay --count 200000 --expired-share 0.5 --kind 254 --out seed/out
+      replay.tsv    "<64 hex claim_key><TAB><kind><TAB><expires_at>" for the replay table
+  generate.py nameid --count 1000000 --out seed/out
+      name_id.tsv   "<64 hex claim_key><TAB><user_id><TAB><created_at>": one NameID claim for
+                    each seeded user, the key derived as src/store.php name_id_key() does
+                    for an unscoped (single site, network mode) install.
 
   generate.py sites --prefix wpm_ --from 2 --to 1001 --out seed/out
       sites.sql     network sites (subdirectory /s<id>/) with their own options
@@ -19,24 +35,86 @@ Bulk data for the VIP SSO load harness, written as TSVs for LOAD DATA.
 import argparse
 import hashlib
 import os
+import time
 
 EMAIL_FORMAT = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
 FIRST_ID = 1001
+# Accounts for the two-principal races (S10) live above every seeded user, so a
+# 1M-user seed and the race accounts never share an ID. bin/seed.sh and
+# bin/run.sh use the same boundary.
+UNBOUND_FIRST_ID = 5000001
+CAPS_SUBSCRIBER = 'a:1:{s:10:"subscriber";b:1;}'
+CAPS_ADMIN = 'a:1:{s:13:"administrator";b:1;}'
 
 
 def users(a):
     os.makedirs(a.out, exist_ok=True)
-    caps = 'a:1:{s:10:"subscriber";b:1;}'
     with open(os.path.join(a.out, "users.tsv"), "w") as u, open(os.path.join(a.out, "usermeta.tsv"), "w") as m:
         for n in range(1, a.count + 1):
             uid = FIRST_ID + n - 1
             email = f"user{n}@{a.domain}"
             u.write(f"{uid}\tuser{n}\t*\tuser{n}\t{email}\t2026-09-01 00:00:00\tUser {n}\n")
             h = hashlib.sha256(f"{EMAIL_FORMAT}|{email}".encode()).hexdigest()
-            m.write(f"{uid}\t{a.prefix}capabilities\t{caps}\n")
-            m.write(f"{uid}\t{a.prefix}user_level\t0\n")
+            admin = n <= a.admins
+            m.write(f"{uid}\t{a.prefix}capabilities\t{CAPS_ADMIN if admin else CAPS_SUBSCRIBER}\n")
+            m.write(f"{uid}\t{a.prefix}user_level\t{10 if admin else 0}\n")
             m.write(f"{uid}\t_vip_saml_name_id_hash\t{h}\n")
-    print(f"users: {a.count} ({FIRST_ID}..{FIRST_ID + a.count - 1})")
+    print(f"users: {a.count} ({FIRST_ID}..{FIRST_ID + a.count - 1}), {min(a.admins, a.count)} administrators")
+
+
+def unbound(a):
+    os.makedirs(a.out, exist_ok=True)
+    accounts_per_group = a.copies if a.shape == "B" else 1
+    ids = []
+    with open(os.path.join(a.out, "unbound-users.tsv"), "w") as u, open(os.path.join(a.out, "unbound-usermeta.tsv"), "w") as m, \
+            open(os.path.join(a.out, f"pairs-{a.shape}.tsv"), "w") as pairs:
+        uid = UNBOUND_FIRST_ID
+        for g in range(1, a.groups + 1):
+            emails = []
+            for k in range(1, accounts_per_group + 1):
+                login = f"race{g}-{k}"
+                email = f"{login}@{a.domain}"
+                emails.append(email)
+                u.write(f"{uid}\t{login}\t*\t{login}\t{email}\t2026-09-01 00:00:00\tRace {g}-{k}\n")
+                m.write(f"{uid}\t{a.prefix}capabilities\t{CAPS_SUBSCRIBER}\n")
+                m.write(f"{uid}\t{a.prefix}user_level\t0\n")
+                ids.append(uid)
+                uid += 1
+            if a.shape == "B":
+                # One NameID, <copies> accounts: every response names the same subject for a different account.
+                for email in emails:
+                    pairs.write(f"{email}\t{a.token}-g{g}\n")
+            else:
+                # One account, <copies> NameIDs: every response names the same account for a different subject.
+                for k in range(1, a.copies + 1):
+                    pairs.write(f"{emails[0]}\t{a.token}-g{g}-{k}\n")
+    print(f"unbound shape {a.shape}: {len(ids)} accounts ({ids[0]}..{ids[-1]}), {a.groups} groups of {a.copies} responses")
+
+
+def replay(a):
+    os.makedirs(a.out, exist_ok=True)
+    now = int(time.time())
+    expired = int(a.count * a.expired_share)
+    with open(os.path.join(a.out, "replay.tsv"), "w") as f:
+        for i in range(a.count):
+            # Expired rows are the purge's work (a purge that lags a peak); live rows must survive it.
+            expires = now - 3600 - (i % 600) if i < expired else now + 3600 + (i % 600)
+            key = hashlib.sha256(f"{a.kind}:seed-{now}-{i}".encode()).hexdigest()
+            f.write(f"{key}\t{a.kind}\t{expires}\n")
+    print(f"replay: {a.count} rows of kind {a.kind}, {expired} expired")
+
+
+def nameid(a):
+    os.makedirs(a.out, exist_ok=True)
+    now = int(time.time())
+    with open(os.path.join(a.out, "name_id.tsv"), "w") as f:
+        for n in range(1, a.count + 1):
+            email = f"user{n}@{a.domain}"
+            h = hashlib.sha256(f"{EMAIL_FORMAT}|{email}".encode()).hexdigest()
+            # src/store.php name_id_key(): sha256( 'nid:' . $scope . ':' . $hash ), scope '' outside per-site SSO.
+            key = hashlib.sha256(f"nid::{h}".encode()).hexdigest()
+            f.write(f"{key}\t{FIRST_ID + n - 1}\t{now}\n")
+    print(f"name_id: {a.count} claims ({FIRST_ID}..{FIRST_ID + a.count - 1})")
 
 
 def sites(a):
@@ -69,11 +147,29 @@ pu = sub.add_parser("users")
 pu.add_argument("--prefix", required=True)
 pu.add_argument("--count", type=int, required=True)
 pu.add_argument("--domain", default="perf.test")
+pu.add_argument("--admins", type=int, default=0)
 pu.add_argument("--out", required=True)
+pb = sub.add_parser("unbound")
+pb.add_argument("--prefix", required=True)
+pb.add_argument("--shape", choices=["A", "B"], required=True)
+pb.add_argument("--groups", type=int, default=100)
+pb.add_argument("--copies", type=int, default=4)
+pb.add_argument("--token", required=True)
+pb.add_argument("--domain", default="perf.test")
+pb.add_argument("--out", required=True)
+pr = sub.add_parser("replay")
+pr.add_argument("--count", type=int, required=True)
+pr.add_argument("--expired-share", dest="expired_share", type=float, default=0.5)
+pr.add_argument("--kind", type=int, default=254)
+pr.add_argument("--out", required=True)
+pn = sub.add_parser("nameid")
+pn.add_argument("--count", type=int, required=True)
+pn.add_argument("--domain", default="perf.test")
+pn.add_argument("--out", required=True)
 ps = sub.add_parser("sites")
 ps.add_argument("--prefix", required=True)
 ps.add_argument("--from", dest="frm", type=int, required=True)
 ps.add_argument("--to", type=int, required=True)
 ps.add_argument("--out", required=True)
 a = ap.parse_args()
-{"users": users, "sites": sites}[a.cmd](a)
+{"users": users, "unbound": unbound, "replay": replay, "nameid": nameid, "sites": sites}[a.cmd](a)

@@ -33,6 +33,18 @@ if ( 'cli' !== PHP_SAPI || '1' !== getenv( 'VIP_SSO_LOAD' ) ) {
 	exit;
 }
 
+/*
+ * Extra login inputs (S10, the two-principal races; PA-vip-sso-128):
+ *   php /minter/mint.php --kind=login --site=single --out=/pools/bind-B.txt \
+ *       --pairs=/seed/out/pairs-B.tsv --name-id-format=persistent
+ * --pairs=FILE   one response per line of FILE, "<email><TAB><NameID>", in file order
+ *                (--count, --users and --start are ignored). The NameID is what the
+ *                subject is called; the email attribute names the account. S10 uses it
+ *                to send one NameID for several accounts, or several NameIDs for one.
+ * --name-id-format=persistent|email|<URN>   Format of the NameID (default email). With
+ *                email the NameID is the email, as before, whatever --pairs says.
+ */
+
 // Paths are the container's; MINT_* env overrides let it run on the host too.
 $vendor = getenv( 'MINT_VENDOR' ) ?: '/var/www/html/wp-content/plugins/vip-sso/vendor';
 $keys   = getenv( 'MINT_KEYS' ) ?: '/keys';
@@ -47,8 +59,9 @@ const IDP_ENTITY_ID = 'https://idp.perf.test/';
 const NS_SAMLP      = 'urn:oasis:names:tc:SAML:2.0:protocol';
 const NS_SAML       = 'urn:oasis:names:tc:SAML:2.0:assertion';
 const EMAIL_FORMAT  = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress';
+const PERSISTENT_FORMAT = 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent';
 
-$opt = getopt( '', [ 'kind:', 'site:', 'out:', 'count:', 'users:', 'start::', 'first-time', 'groups::', 'encrypt', 'validity::', 'email-domain::' ] );
+$opt = getopt( '', [ 'kind:', 'site:', 'out:', 'count:', 'users:', 'start::', 'first-time', 'groups::', 'encrypt', 'validity::', 'email-domain::', 'pairs::', 'name-id-format::' ] );
 
 $kind     = $opt['kind'] ?? 'login';
 $site     = $opt['site'] ?? 'single';
@@ -61,6 +74,9 @@ $groups   = array_filter( explode( ',', (string) ( $opt['groups'] ?? 'perf-edito
 $encrypt  = isset( $opt['encrypt'] );
 $validity = (int) ( $opt['validity'] ?? 7200 );
 $domain   = (string) ( $opt['email-domain'] ?? 'perf.test' );
+$pairs    = isset( $opt['pairs'] ) ? (string) $opt['pairs'] : '';
+$format   = (string) ( $opt['name-id-format'] ?? 'email' );
+$format   = [ 'email' => EMAIL_FORMAT, 'persistent' => PERSISTENT_FORMAT ][ $format ] ?? $format;
 
 if ( ! $out ) {
 	fwrite( STDERR, "--out is required\n" );
@@ -130,7 +146,7 @@ function sign_xml( $xml, $idp_key, $idp_cert ) {
 	return $dom->saveXML( $root );
 }
 
-function signed_assertion( $sp, $email, array $groups, $validity, $idp_key, $idp_cert ) {
+function signed_assertion( $sp, $email, array $groups, $validity, $idp_key, $idp_cert, $name_id = null, $format = EMAIL_FORMAT ) {
 	$now   = time();
 	$until = saml_time( $now + $validity );
 	$attrs = '';
@@ -149,7 +165,7 @@ function signed_assertion( $sp, $email, array $groups, $validity, $idp_key, $idp
 	$xml = '<saml:Assertion xmlns:saml="' . NS_SAML . '" ID="' . saml_id() . '" Version="2.0" IssueInstant="' . saml_time( $now ) . '">'
 		. '<saml:Issuer>' . x( IDP_ENTITY_ID ) . '</saml:Issuer>'
 		. '<saml:Subject>'
-		. '<saml:NameID Format="' . EMAIL_FORMAT . '">' . x( $email ) . '</saml:NameID>'
+		. '<saml:NameID Format="' . x( $format ) . '">' . x( $name_id ?? $email ) . '</saml:NameID>'
 		. '<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">'
 		. '<saml:SubjectConfirmationData NotOnOrAfter="' . $until . '" Recipient="' . x( $sp['acs'] ) . '"/>'
 		. '</saml:SubjectConfirmation>'
@@ -188,7 +204,7 @@ function encrypt_assertion( DOMDocument $doc, DOMElement $assertion, $sp_cert ) 
 	$assertion->parentNode->replaceChild( $wrapper, $assertion );
 }
 
-function login_response( $sp, $email, array $groups, $validity, $idp_key, $idp_cert, $sp_cert ) {
+function login_response( $sp, $email, array $groups, $validity, $idp_key, $idp_cert, $sp_cert, $name_id = null, $format = EMAIL_FORMAT ) {
 	$now = time();
 	$doc = new DOMDocument();
 	$doc->loadXML(
@@ -199,7 +215,7 @@ function login_response( $sp, $email, array $groups, $validity, $idp_key, $idp_c
 	);
 
 	$assertion_doc = new DOMDocument();
-	$assertion_doc->loadXML( signed_assertion( $sp, $email, $groups, $validity, $idp_key, $idp_cert ) );
+	$assertion_doc->loadXML( signed_assertion( $sp, $email, $groups, $validity, $idp_key, $idp_cert, $name_id, $format ) );
 	$assertion = $doc->importNode( $assertion_doc->documentElement, true );
 	$doc->documentElement->appendChild( $assertion );
 
@@ -231,6 +247,29 @@ function soap_logout( $sp, $email, $idp_key, $idp_cert ) {
 
 $fh = fopen( $out, 'w' );
 $t0 = microtime( true );
+
+if ( '' !== $pairs ) {
+	// One response per line of the pairs file: the account is named by the email attribute, the subject by the NameID.
+	if ( 'login' !== $kind ) {
+		fwrite( STDERR, "--pairs mints login responses only\n" );
+		exit( 2 );
+	}
+
+	$count = 0;
+	foreach ( file( $pairs, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES ) ?: [] as $row ) {
+		$cols = explode( "\t", $row );
+		if ( 2 !== count( $cols ) || '' === $cols[0] || '' === $cols[1] ) {
+			fwrite( STDERR, "bad pairs line: expected <email><TAB><NameID>\n" );
+			exit( 2 );
+		}
+		fwrite( $fh, login_response( $sp, $cols[0], $groups, $validity, $idp_key, $idp_cert, $sp_cert, EMAIL_FORMAT === $format ? $cols[0] : $cols[1], $format ) . "\n" );
+		++$count;
+	}
+
+	fclose( $fh );
+	fprintf( STDERR, "minted %d login messages from %s for %s in %.1fs -> %s\n", $count, $pairs, $site, microtime( true ) - $t0, $out );
+	exit( 0 );
+}
 
 for ( $i = 0; $i < $count; $i++ ) {
 	$n     = $start + ( $i % $users );
