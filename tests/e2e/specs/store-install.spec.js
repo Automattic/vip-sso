@@ -50,14 +50,20 @@ function dropTables() {
 }
 
 /**
- * Run `wp vip-sso install-tables` in-process with query logging on and return
- * the CREATE and ALTER statements it sent (first 40 characters each) and its
- * printed output.
+ * Run `wp vip-sso install-tables` in-process and return the CREATE and ALTER
+ * statements it sent (first 40 characters each) and its printed output.
+ *
+ * The statements are captured with a `query` filter, which core applies to
+ * every `$wpdb->query()` and `get_results()` call. `$wpdb->queries` would stay
+ * empty here: core fills it only when SAVEQUERIES is defined at load time,
+ * and setting `$wpdb->save_queries` afterward does not do that. An empty list
+ * would make "no CREATE or ALTER" pass without checking anything, so the
+ * positive control below must see its CREATE statements.
  */
 function installTables( flags = '' ) {
 	const out = wp(
 		CLI,
-		`eval 'global $wpdb; $wpdb->save_queries = true; $wpdb->queries = array(); WP_CLI::runcommand( "vip-sso install-tables ${ flags }", array( "launch" => false, "exit_error" => false ) ); $ddl = array(); foreach ( $wpdb->queries as $q ) { if ( 1 === preg_match( "/^\\s*(CREATE|ALTER)/i", $q[0] ) ) { $ddl[] = substr( trim( $q[0] ), 0, 40 ); } } echo wp_json_encode( $ddl );'`
+		`eval 'global $vip_sso_ddl; $vip_sso_ddl = array(); add_filter( "query", static function ( $sql ) { global $vip_sso_ddl; if ( 1 === preg_match( "/^\\s*(CREATE|ALTER)/i", $sql ) ) { $vip_sso_ddl[] = substr( trim( $sql ), 0, 40 ); } return $sql; }, 1 ); WP_CLI::runcommand( "vip-sso install-tables ${ flags }", array( "launch" => false, "exit_error" => false ) ); echo wp_json_encode( $vip_sso_ddl );'`
 	);
 	return { ddl: lastJson( out ), out };
 }
@@ -162,7 +168,9 @@ test.describe.serial( 'Claim table install and self-heal', () => {
 
 		const run = installTables( '--force' );
 
-		expect( run.ddl.filter( ( statement ) => /^CREATE/i.test( statement ) ), 'one CREATE per table' ).toHaveLength( TABLES.length );
+		const creates = run.ddl.filter( ( statement ) => /^CREATE TABLE /i.test( statement ) );
+		expect( creates, 'one CREATE per table' ).toHaveLength( TABLES.length );
+		expect( run.ddl.filter( ( statement ) => /^ALTER/i.test( statement ) ), 'and no ALTER' ).toEqual( [] );
 		expect( tablesPresent() ).toEqual( { vip_sso_replay: true, vip_sso_name_id: true } );
 	} );
 } );

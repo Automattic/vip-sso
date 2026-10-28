@@ -72,8 +72,8 @@ class StaticGuardsTest extends TestCase {
 
 	/** The section 4.1 schema, byte for byte, as the store's source holds it. */
 	private const STORE_SCHEMA = array(
-		"CREATE TABLE {\$replay} (\n  claim_key binary(32) NOT NULL,\n  kind tinyint unsigned NOT NULL,\n  expires_at int unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY expires_at (expires_at)\n) ENGINE=InnoDB {\$charset_collate};",
-		"CREATE TABLE {\$name_id} (\n  claim_key binary(32) NOT NULL,\n  user_id bigint unsigned NOT NULL,\n  created_at int unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY user_id (user_id)\n) ENGINE=InnoDB {\$charset_collate};",
+		"CREATE TABLE {\$replay} (\n  claim_key binary(32) NOT NULL,\n  kind tinyint(3) unsigned NOT NULL,\n  expires_at int(10) unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY expires_at (expires_at)\n) ENGINE=InnoDB {\$charset_collate};",
+		"CREATE TABLE {\$name_id} (\n  claim_key binary(32) NOT NULL,\n  user_id bigint(20) unsigned NOT NULL,\n  created_at int(10) unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY user_id (user_id)\n) ENGINE=InnoDB {\$charset_collate};",
 	);
 
 	private function store_file(): string {

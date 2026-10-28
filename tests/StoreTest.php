@@ -397,8 +397,8 @@ class StoreTest extends TestCase {
 		$cc = $this->db->get_charset_collate();
 
 		return [
-			"CREATE TABLE wp_vip_sso_replay (\n  claim_key binary(32) NOT NULL,\n  kind tinyint unsigned NOT NULL,\n  expires_at int unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY expires_at (expires_at)\n) ENGINE=InnoDB {$cc};",
-			"CREATE TABLE wp_vip_sso_name_id (\n  claim_key binary(32) NOT NULL,\n  user_id bigint unsigned NOT NULL,\n  created_at int unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY user_id (user_id)\n) ENGINE=InnoDB {$cc};",
+			"CREATE TABLE wp_vip_sso_replay (\n  claim_key binary(32) NOT NULL,\n  kind tinyint(3) unsigned NOT NULL,\n  expires_at int(10) unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY expires_at (expires_at)\n) ENGINE=InnoDB {$cc};",
+			"CREATE TABLE wp_vip_sso_name_id (\n  claim_key binary(32) NOT NULL,\n  user_id bigint(20) unsigned NOT NULL,\n  created_at int(10) unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY user_id (user_id)\n) ENGINE=InnoDB {$cc};",
 		];
 	}
 
