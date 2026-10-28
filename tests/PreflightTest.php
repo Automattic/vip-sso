@@ -2865,7 +2865,7 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'jetpack_connection' );
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( 'The Jetpack connection is owned by jane-admin, not the VIP connection owner account. WordPress.com can act as this administrator on this site without the identity provider, whatever the SSO setting. Ask VIP Support to move the connection to the VIP connection owner.', $check['message'] );
+		$this->assertSame( 'The Jetpack connection is owned by jane-admin, not the VIP connection owner account. WordPress.com can act as this administrator on this site without the identity provider, whatever the SSO setting, and removing this administrator from the identity provider does not end that access. Ask VIP Support to move the connection to the VIP connection owner before this administrator is offboarded.', $check['message'] );
 		$this->assertFalse( $check['detail']['owner_is_vip'] );
 		$this->assertSame( 'jane-admin', $check['detail']['owner_login'] );
 		$this->assertTrue( $check['detail']['refusing'], 'forced, no opt-out' );
@@ -2878,7 +2878,7 @@ class PreflightTest extends TestCase {
 		$message = $this->check( run(), 'jetpack_connection' )['message'];
 
 		$this->assertStringStartsWith( self::JETPACK_LINKED_MESSAGE, $message );
-		$this->assertStringEndsWith( 'Ask VIP Support to move the connection to the VIP connection owner.', $message );
+		$this->assertStringEndsWith( 'Ask VIP Support to move the connection to the VIP connection owner before this administrator is offboarded.', $message );
 	}
 
 	/** Expected Output 3. */
@@ -4891,6 +4891,21 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'The role map or default role names roles that do not exist on this site: curator.', $check['message'] );
 		$this->assertSame( [ 'curator' ], $check['detail']['dashboard_missing_roles'] );
 		$this->assertSame( [], $check['detail']['dashboard_privileged'] );
+	}
+
+	/** PA-vip-sso-107: a detail note, never a warning, states the email assumption while the Dashboard role source is on. */
+	public function test_dashboard_roles_add_an_email_control_note_without_a_warning(): void {
+		$this->dashboard_role_map( [ 'org:member' => 'editor' ] );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertCount( 1, $check['detail']['notes'] );
+		$this->assertStringContainsString( 'must not let users choose the email address', $check['detail']['notes'][0] );
+	}
+
+	public function test_no_email_control_note_while_dashboard_sync_is_off(): void {
+		$this->assertArrayNotHasKey( 'notes', $this->check( run(), 'role_map' )['detail'] );
 	}
 
 	public function test_dashboard_missing_roles_join_the_role_map_sentence(): void {
