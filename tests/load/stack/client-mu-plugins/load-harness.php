@@ -13,7 +13,15 @@
  *   usermeta_scans     H2  get_users() meta_value lookups
  * k6 tags each request with X-Load-Tag (scenario:checkpoint) so
  * bin/analyze.py can join the probe to latency.
+ *
+ * Test fixture only - never deployed. It lifts VIP's login limiter, so it acts
+ * only on the load stack (VIP_SSO_LOAD, defined by stack/wp/wp-config.php;
+ * PA-vip-sso-109).
  */
+
+if ( ! defined( 'VIP_SSO_LOAD' ) || true !== VIP_SSO_LOAD ) {
+	return;
+}
 
 add_filter( 'wpcom_vip_qm_enable', '__return_false', 1000 );
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- **Test fixtures that could run over HTTP are guarded (PA-vip-sso-109, redteam PR-07).** `tests/e2e/fixtures/dashboard-mock.php` (which appends every request's headers to `/tmp`) now exits unless `VIP_SSO_E2E=1` is in its environment, which the e2e `dashboard-mock` service sets. In the load harness, `tests/load/minter/mint.php` exits outside the CLI or without `VIP_SSO_LOAD=1`, and `stack/wp/wp-config.php` exits without it; the shared `php` service sets it, so `bin/mint.sh` and `bin/wp` are unchanged. `stack/wp/object-cache.php` and `stack/client-mu-plugins/load-harness.php` return unless `wp-config.php` defined `VIP_SSO_LOAD`. New `tests/FixtureGuardTest.php` pins every PHP file under `tests/e2e/fixtures` and `tests/load` to an early return or exit on those markers, and the compose files to setting them. No change under `src/`; the shipped plugin is unchanged.
+
 ## 0.9.5 - 2026-10-23
 
 A migration guide from WP Simple SAML (PA-vip-sso-100) and a preflight warning for the multisite case it found (PA-vip-sso-101); no data migrations. On a multisite in network mode whose WP Simple SAML settings are stored per site, `wp vip-sso preflight` now says why every sign-in fails, and the failing `/sso/*` request writes one audit line. No stored data, option, user meta, setting, check id or hook signature changes, and no sign-in that works today behaves differently.
