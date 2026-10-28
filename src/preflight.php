@@ -1939,6 +1939,7 @@ function check_role_map() {
 	if ( null !== $dashboard_roles ) {
 		$detail['dashboard_missing_roles'] = $dashboard_roles['missing'];
 		$detail['dashboard_privileged']    = $dashboard_roles['privileged'];
+		$detail['notes']                   = [ 'VIP Dashboard roles are matched to accounts by email address, including the account created at a first sign-in. The identity provider must not let users choose the email address it asserts, or a user could claim the role of an organization member who has no account on this site yet.' ];
 	}
 
 	$pass = $map
@@ -2416,7 +2417,7 @@ function check_jetpack_connection() {
 
 	if ( false === $owner_vip ) {
 		$detail['owner_login'] = $owner_login;
-		$warns[]               = sprintf( 'The Jetpack connection is owned by %s, not the VIP connection owner account. WordPress.com can act as this administrator on this site without the identity provider, whatever the SSO setting. Ask VIP Support to move the connection to the VIP connection owner.', $owner_login );
+		$warns[]               = sprintf( 'The Jetpack connection is owned by %s, not the VIP connection owner account. WordPress.com can act as this administrator on this site without the identity provider, whatever the SSO setting, and removing this administrator from the identity provider does not end that access. Ask VIP Support to move the connection to the VIP connection owner before this administrator is offboarded.', $owner_login );
 	}
 
 	if ( $warns ) {
