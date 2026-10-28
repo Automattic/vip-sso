@@ -293,6 +293,10 @@ class VIP_SSO_Test_Store_Wpdb {
 			$kind = 'release_user_except';
 		} elseif ( preg_match( "/^DELETE FROM `(\\w+)` WHERE claim_key = UNHEX\\('$hex'\\) AND kind = (\\d+) LIMIT 1$/", $sql, $m ) ) {
 			$kind = 'self_test_delete';
+		} elseif ( preg_match( "/^DELETE FROM `(\\w+)` WHERE claim_key = UNHEX\\('$hex'\\) AND kind = (\\d+) AND expires_at < (\\d+) LIMIT 1$/", $sql, $m ) ) {
+			$kind = 'reap_lock';
+		} elseif ( preg_match( "/^DELETE FROM `(\\w+)` WHERE claim_key = UNHEX\\('$hex'\\) AND kind = (\\d+) AND expires_at = (\\d+) LIMIT 1$/", $sql, $m ) ) {
+			$kind = 'unlock';
 		} elseif ( preg_match( '/^DROP TABLE IF EXISTS `(\w+)`$/', $sql, $m ) ) {
 			$kind = 'drop';
 		} else {
@@ -422,6 +426,16 @@ class VIP_SSO_Test_Store_Wpdb {
 
 			case 'self_test_delete':
 				if ( isset( $this->replay[ $m[2] ] ) && $this->replay[ $m[2] ]['kind'] === (int) $m[3] ) {
+					unset( $this->replay[ $m[2] ] );
+					return 1;
+				}
+				return 0;
+
+			case 'reap_lock':
+			case 'unlock':
+				$row = $this->replay[ $m[2] ] ?? null;
+				$hit = null !== $row && $row['kind'] === (int) $m[3] && ( 'reap_lock' === $kind ? $row['expires_at'] < (int) $m[4] : $row['expires_at'] === (int) $m[4] );
+				if ( $hit ) {
 					unset( $this->replay[ $m[2] ] );
 					return 1;
 				}

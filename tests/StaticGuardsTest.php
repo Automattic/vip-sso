@@ -54,7 +54,11 @@ class StaticGuardsTest extends TestCase {
 	/** The `$wpdb` members the store may use. */
 	private const STORE_WPDB_MEMBERS = array( 'prepare', 'query', 'get_var', 'get_row', 'get_charset_collate', 'base_prefix', 'esc_like' );
 
-	/** The statements the store may prepare (plan 5.3 item 4), verbatim. */
+	/**
+	 * The statements the store may prepare (plan 5.3 item 4), verbatim. The two
+	 * `kind = %d AND expires_at` deletes are the per-account binding lock's reap
+	 * of an expired row and its exact-row release (PA-vip-sso-136).
+	 */
 	private const STORE_STATEMENTS = array(
 		'INSERT IGNORE INTO %i (claim_key, kind, expires_at) VALUES (UNHEX(%s), %d, %d)',
 		'SELECT COUNT(*) FROM %i WHERE claim_key = UNHEX(%s)',
@@ -67,6 +71,8 @@ class StaticGuardsTest extends TestCase {
 		'DELETE FROM %i WHERE user_id = %d LIMIT %d',
 		'DELETE FROM %i WHERE user_id = %d AND claim_key <> UNHEX(%s) LIMIT %d',
 		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d LIMIT 1',
+		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at < %d LIMIT 1',
+		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at = %d LIMIT 1',
 		'DROP TABLE IF EXISTS %i',
 	);
 

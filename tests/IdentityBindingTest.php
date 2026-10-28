@@ -41,17 +41,21 @@ use function WPVIP\SSO\Identity\pending_approval;
 use function WPVIP\SSO\Identity\refuse;
 use function WPVIP\SSO\Identity\reset_request_state;
 use function WPVIP\SSO\Identity\stored_binding;
+use function WPVIP\SSO\Identity\with_binding_lock;
 use function WPVIP\SSO\Identity\write_binding;
 use function WPVIP\SSO\Security\index_name_id;
 use function WPVIP\SSO\Security\name_id_hash;
 use function WPVIP\SSO\Security\sign_in_refusal_code;
 use function WPVIP\SSO\Store\claim_name_id;
+use function WPVIP\SSO\Store\lock_account;
 use function WPVIP\SSO\Store\name_id_key;
 use function WPVIP\SSO\Store\name_id_owner;
+use function WPVIP\SSO\Store\unlock_account;
 
 use const WPVIP\SSO\Store\ALREADY_OWNED;
 use const WPVIP\SSO\Store\CLAIMED;
 use const WPVIP\SSO\Store\DUPLICATE;
+use const WPVIP\SSO\Store\KIND_BINDING_LOCK;
 
 class IdentityBindingTest extends TestCase {
 
@@ -128,6 +132,21 @@ class IdentityBindingTest extends TestCase {
 			$GLOBALS['__wp_write_calls'],
 			static fn( $call ) => in_array( $call, [ 'add_user_meta', 'update_user_meta', 'delete_user_meta' ], true )
 		) );
+	}
+
+	/**
+	 * What a second request of the account would do without holding its lock
+	 * (the lock expired, or a writer that never took it): the claim, then the
+	 * rows. The claim and write layers must still be right on their own.
+	 */
+	private function write_outside_the_lock( int $user_id, string $hash ): bool {
+		$claim = claim_name_id( '', $hash, $user_id );
+
+		if ( CLAIMED !== $claim && ALREADY_OWNED !== $claim ) {
+			return false;
+		}
+
+		return \WPVIP\SSO\Identity\store_binding_rows( $user_id, $hash, 'first_login', false, '', '', name_id_key( '', $hash ) );
 	}
 
 	/** Run $fn with error_log() pointed at a temp file; return what was logged. */
@@ -2297,11 +2316,16 @@ class IdentityBindingTest extends TestCase {
 		$hash   = name_id_hash( 'same-nameid', self::EMAIL_FORMAT );
 		$winner = null;
 
-		// The winner's whole write lands just before the loser's claim insert is decided.
-		$GLOBALS['wpdb']->before_insert = function () use ( $hash, &$winner ) {
+		// The winner's whole write lands just before the loser's claim insert is decided. The account lock now keeps
+		// two requests of one account apart, so this is a writer outside the lock (its lock expired): the claim layer
+		// alone must still leave the winner's claim.
+		$GLOBALS['wpdb']->before_insert = function ( $role ) use ( $hash, &$winner ) {
+			if ( 'name_id' !== $role ) {
+				return;
+			}
 			$GLOBALS['wpdb']->before_insert = null;
 			$before                         = $GLOBALS['__wp_user_meta'][77] ?? [];
-			$winner                         = write_binding( 77, $hash, 'first_login' );
+			$winner                         = $this->write_outside_the_lock( 77, $hash );
 			$GLOBALS['__wp_meta_snapshot'][77] = $before;
 		};
 
@@ -2328,12 +2352,13 @@ class IdentityBindingTest extends TestCase {
 		$hash  = name_id_hash( 'same-nameid', self::EMAIL_FORMAT );
 		$other = null;
 
-		// Between the inserting request's claim and its add: the other request claims (already owned) and writes.
+		// Between the inserting request's claim and its add: the other request claims (already owned) and writes. A
+		// writer outside the account lock (see the test above).
 		$GLOBALS['__before_add_user_meta'] = [
 			self::KEY,
 			function () use ( $hash, &$other ) {
 				$before = $GLOBALS['__wp_user_meta'][77] ?? [];
-				$other  = write_binding( 77, $hash, 'first_login' );
+				$other  = $this->write_outside_the_lock( 77, $hash );
 				$GLOBALS['__wp_meta_snapshot'][77] = $before;
 			},
 		];
@@ -2482,7 +2507,10 @@ class IdentityBindingTest extends TestCase {
 		$hash = name_id_hash( 'opaque-race', self::EMAIL_FORMAT );
 
 		// Account 5 has passed its held check; account 4's claim lands just before 5's insert is decided.
-		$GLOBALS['wpdb']->before_insert = function () use ( $hash ) {
+		$GLOBALS['wpdb']->before_insert = function ( $role ) use ( $hash ) {
+			if ( 'name_id' !== $role ) {
+				return;
+			}
 			$GLOBALS['wpdb']->before_insert = null;
 			claim_name_id( '', $hash, 4 );
 		};
@@ -2689,5 +2717,365 @@ class IdentityBindingTest extends TestCase {
 		$this->assertFalse( write_binding( 6, $hash, 'operator', false, $a ), 'and under the same IdP it is taken' );
 		$this->assertSame( 4, $this->claim_owner( $hash, $a ) );
 		$this->assertSame( 5, $this->claim_owner( $hash, $b ) );
+	}
+
+	// --- one binding write at a time per account (PA-vip-sso-136, verify 0.11.0 r3 V3-01, V3-02) ---------------------
+
+	/** Statements issued against the replay table since the last reset (the account lock lives there). */
+	private function replay_statements(): array {
+		return array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => false !== strpos( $sql, '`wp_vip_sso_replay`' ) ) );
+	}
+
+	/** The lock rows in the replay table, by account's hex key. */
+	private function lock_rows(): array {
+		return $GLOBALS['wpdb']->replay_rows( KIND_BINDING_LOCK );
+	}
+
+	/** Another request holds the account's lock. Returns its token. */
+	private function hold_lock( int $user_id ): int {
+		$lock = lock_account( $user_id );
+		$this->assertSame( CLAIMED, $lock['state'] );
+
+		return $lock['token'];
+	}
+
+	public function test_a_first_login_write_takes_the_account_lock_and_gives_it_back_in_two_statements(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$GLOBALS['wpdb']->queries = [];
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-lock' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-lock', self::EMAIL_FORMAT ), $this->bound_to( 4 ) );
+
+		$statements = $this->replay_statements();
+		$this->assertCount( 2, $statements, 'the whole cost of the lock on a first-login write: one insert, one delete' );
+		$this->assertMatchesRegularExpression( '/^INSERT IGNORE INTO `wp_vip_sso_replay` \(claim_key, kind, expires_at\) VALUES \(UNHEX\(\'[0-9a-f]{64}\'\), 5, (\d+)\)$/', $statements[0] );
+		$this->assertMatchesRegularExpression( '/^DELETE FROM `wp_vip_sso_replay` WHERE claim_key = UNHEX\(\'[0-9a-f]{64}\'\) AND kind = 5 AND expires_at = \d+ LIMIT 1$/', $statements[1] );
+
+		preg_match( '/, 5, (\d+)\)$/', $statements[0], $m );
+		$this->assertEqualsWithDelta( time() + 30, (int) $m[1], 2, 'the lock expires after 30 seconds' );
+		$this->assertSame( [], $this->lock_rows(), 'released' );
+		$this->assertSame( [], \WPVIP\SSO\Identity\held_binding_locks(), 'and forgotten' );
+	}
+
+	public function test_a_sign_in_of_an_already_bound_account_takes_no_lock_and_adds_no_query(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->bind_raw( 4, 'opaque-bound' );
+		$GLOBALS['wpdb']->queries = [];
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-bound' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries, 'no statement of any kind' );
+	}
+
+	public function test_every_write_path_takes_the_lock_once(): void {
+		$this->install_chain();
+		$this->user( 3, self::ADMIN, [ 'administrator' ] );
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+
+		$paths = [
+			'operator bind'  => fn() => write_binding( 4, name_id_hash( 'p-operator', self::EMAIL_FORMAT ), 'operator' ),
+			'operator replace' => fn() => write_binding( 4, name_id_hash( 'p-replace', self::EMAIL_FORMAT ), 'operator', true ),
+			'unbind'         => fn() => clear_binding( 4 ),
+			'first login'    => fn() => $this->sign_in( 'author@corp.example', 'p-first' ),
+			'conflict clear' => function () {
+				add_user_meta( 5, self::KEY, name_id_hash( 'p-a', self::EMAIL_FORMAT ) );
+				add_user_meta( 5, self::KEY, name_id_hash( 'p-b', self::EMAIL_FORMAT ) );
+				return $this->sign_in( 'author@corp.example', 'p-a' );
+			},
+			'approved'       => function () {
+				$this->approve_raw( 3, time() + 600 );
+				return $this->sign_in( self::ADMIN, 'p-approved' );
+			},
+			'created'        => function () {
+				reset_request_state();
+				$this->asserting( 'p-created' );
+				bind_created_account( $this->user( 6, 'new@corp.example', [ 'subscriber' ] ), [] );
+			},
+		];
+
+		foreach ( $paths as $name => $run ) {
+			$GLOBALS['wpdb']->queries = [];
+			$run();
+			$inserts = array_filter( $this->replay_statements(), static fn( $sql ) => 0 === strpos( $sql, 'INSERT IGNORE' ) && false !== strpos( $sql, ', 5, ' ) );
+			$deletes = array_filter( $this->replay_statements(), static fn( $sql ) => 0 === strpos( $sql, 'DELETE' ) && false !== strpos( $sql, 'kind = 5 AND expires_at =' ) );
+			$this->assertCount( 1, $inserts, "$name takes the lock once" );
+			$this->assertCount( 1, $deletes, "$name gives it back once" );
+			$this->assertSame( [], $this->lock_rows(), "$name leaves no lock row" );
+		}
+	}
+
+	public function test_a_first_login_is_refused_binding_busy_while_another_request_holds_the_lock(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$token = $this->hold_lock( 4 );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-busy' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 4, 'binding_busy' );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+		$this->assertNull( $this->bound_to( 4 ) );
+		$this->assertSame( [], $this->writes(), 'a refused request writes no user meta' );
+		$this->assertSame( [], $GLOBALS['wpdb']->name_id, 'and takes no NameID claim' );
+		$this->assertSame( [], self::lines_for( $log, 'identity_bound' ) );
+		$this->assertCount( 1, $this->lock_rows(), "the holder's lock is untouched" );
+		$this->assertSame( $token, array_values( $this->lock_rows() )[0][1] );
+
+		unlock_account( 4, $token );
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-busy' );
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-busy', self::EMAIL_FORMAT ), $this->bound_to( 4 ), 'the person signs in again and it works' );
+	}
+
+	public function test_a_busy_refusal_is_the_uniform_refusal(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->hold_lock( 4 );
+
+		[ , $busy ] = $this->sign_in( 'editor@corp.example', 'opaque-uniform' );
+		[ , $other ] = $this->sign_in( 'nobody@corp.example', 'opaque-uniform' );
+
+		$this->assertInstanceOf( RuntimeException::class, $busy );
+		$this->assertSame( 400, $busy->getCode() );
+		$this->assertSame( self::MESSAGE, $busy->getMessage() );
+		$this->assertContains( 'binding_busy', \WPVIP\SSO\Identity\REFUSAL_DETAILS );
+		$this->assertNull( $other, 'an email that matches no account is not refused here' );
+	}
+
+	public function test_busy_refuses_even_when_the_rows_already_show_this_name_id(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$hash = $this->bind_raw( 4, 'opaque-shown' );
+		$this->hold_lock( 4 );
+
+		$this->assertFalse( write_binding( 4, $hash, 'first_login' ) );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+
+		$error = null;
+		$log   = self::audit_log_of( function () use ( $hash, &$error ) {
+			try {
+				\WPVIP\SSO\Identity\settle_failed_write( 4, $hash );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 4, 'binding_busy' );
+	}
+
+	public function test_the_lock_is_per_account(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$this->hold_lock( 4 );
+
+		$this->assertTrue( write_binding( 5, name_id_hash( 'opaque-five', self::EMAIL_FORMAT ), 'operator' ) );
+		$this->assertFalse( write_binding( 4, name_id_hash( 'opaque-four', self::EMAIL_FORMAT ), 'operator' ) );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+		$this->assertCount( 1, $this->lock_rows(), 'only the other request\'s lock is left' );
+	}
+
+	public function test_the_lock_is_released_after_a_failed_write_and_after_an_exception(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$one = name_id_hash( 'opaque-one', self::EMAIL_FORMAT );
+		$two = name_id_hash( 'opaque-two', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 5, $one, 'operator' ) );
+
+		$this->assertFalse( write_binding( 5, $two, 'operator' ), 'the unique add loses' );
+		$this->assertSame( [], $this->lock_rows(), 'released after a failure' );
+
+		try {
+			with_binding_lock( 5, static function () {
+				throw new RuntimeException( 'wp_die() in a hook' );
+			} );
+			$this->fail( 'the exception propagates' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 'wp_die() in a hook', $e->getMessage() );
+		}
+
+		$this->assertSame( [], $this->lock_rows(), 'released by finally' );
+		$this->assertSame( [], \WPVIP\SSO\Identity\held_binding_locks() );
+	}
+
+	public function test_a_request_that_exits_inside_a_locked_section_is_released_by_the_shutdown_function(): void {
+		$lock = lock_account( 5 );
+		\WPVIP\SSO\Identity\held_binding_locks( 5, $lock['token'] );
+		$this->assertCount( 1, $this->lock_rows() );
+
+		\WPVIP\SSO\Identity\release_held_binding_locks();
+
+		$this->assertSame( [], $this->lock_rows() );
+		$this->assertSame( [], \WPVIP\SSO\Identity\held_binding_locks() );
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/identity.php' );
+		$this->assertStringContainsString( "register_shutdown_function( __NAMESPACE__ . '\\\\release_held_binding_locks' )", $source );
+	}
+
+	public function test_a_lock_left_by_a_dead_request_expires_by_itself(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$GLOBALS['wpdb']->seed_replay( KIND_BINDING_LOCK, '4', time() + 20 );
+
+		$this->assertFalse( write_binding( 4, name_id_hash( 'opaque-dead', self::EMAIL_FORMAT ), 'operator' ), 'still inside its 30 seconds' );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+
+		$GLOBALS['wpdb']->seed_replay( KIND_BINDING_LOCK, '4', time() - 1 );
+
+		$this->assertTrue( write_binding( 4, name_id_hash( 'opaque-dead', self::EMAIL_FORMAT ), 'operator' ), 'past its expiry the next request takes the account over' );
+		$this->assertSame( [], $this->lock_rows() );
+	}
+
+	public function test_a_nested_attempt_on_the_same_account_refuses_as_busy_and_cannot_deadlock(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$inner = null;
+
+		$outer = with_binding_lock( 4, function () use ( &$inner ) {
+			$inner = write_binding( 4, name_id_hash( 'opaque-nested', self::EMAIL_FORMAT ), 'operator' );
+
+			return 'done';
+		} );
+
+		$this->assertSame( 'done', $outer, 'the outer section finishes' );
+		$this->assertFalse( $inner, 'the nested one is refused at once, never waits' );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+		$this->assertSame( [], $this->lock_rows(), 'and the outer release leaves nothing behind' );
+	}
+
+	/**
+	 * V3-01 (verify 0.11.0 r3), the live three-request order through write_binding(). Same account, same NameID.
+	 * R1 holds the lock inside its unique add. R2 and R3 arrive then: both are refused busy and write nothing, so
+	 * no second row, no conflict cleanup, and the claim stays behind the binding. Red on 8a92e2c: R2 and R3 both
+	 * got through, two rows landed, the cleanup freed the claim and R3 bound without one.
+	 */
+	public function test_three_concurrent_same_name_id_sign_ins_end_bound_with_exactly_its_claim(): void {
+		$this->user( 88, 'pat@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash   = name_id_hash( 'triple', self::EMAIL_FORMAT );
+		$others = [];
+
+		$GLOBALS['__before_add_user_meta'] = [
+			self::KEY,
+			function () use ( $hash, &$others ) {
+				$others[] = [ write_binding( 88, $hash, 'first_login' ), last_write_failure() ];
+				$others[] = [ write_binding( 88, $hash, 'first_login' ), last_write_failure() ];
+			},
+		];
+
+		$this->assertTrue( write_binding( 88, $hash, 'first_login' ), 'R1' );
+
+		$this->assertSame( [ [ false, 'binding_busy' ], [ false, 'binding_busy' ] ], $others, 'R2 and R3 are refused busy' );
+		$this->assertSame( $hash, $this->bound_to( 88 ) );
+		$this->assertSame( 88, $this->claim_owner( $hash ), 'the binding has its claim' );
+		$this->assertSame( 1, count( $GLOBALS['wpdb']->name_id ), 'exactly one claim row' );
+		$this->assertSame( [], $GLOBALS['__wp_user_meta'][88]["\0extra\0" . self::KEY] ?? [], 'one binding row' );
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'another account cannot take the NameID' );
+		$this->assertSame( 'duplicate', last_write_failure() );
+		$this->assertSame( [], $this->lock_rows() );
+	}
+
+	public function test_a_refused_busy_request_signs_in_again_to_the_bound_account(): void {
+		$this->install_chain();
+		$this->user( 88, 'pat@corp.example', [ 'editor' ] );
+		$hash = name_id_hash( 'again', self::EMAIL_FORMAT );
+		$token = $this->hold_lock( 88 );
+
+		[ , $error, $log ] = $this->sign_in( 'pat@corp.example', 'again' );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 88, 'binding_busy' );
+
+		// The holder finishes its write and lets go; the refused person signs in again.
+		$this->assertTrue( \WPVIP\SSO\Identity\write_binding_locked( 88, $hash, 'first_login', false, '', '' ) );
+		unlock_account( 88, $token );
+
+		[ , $error, $log ] = $this->sign_in( 'pat@corp.example', 'again' );
+		$this->assert_passed( $error, $log );
+		$this->assertSame( 88, $this->claim_owner( $hash ) );
+	}
+
+	/**
+	 * V3-02 (verify 0.11.0 r3), the forced interleaving. R1 has passed its readback and is about to write the index
+	 * and certificate rows; R2's binding_conflict cleanup lands exactly there. The cleanup needs the account lock R1
+	 * holds, so it removes nothing and R1's rows stay whole. Red on 8a92e2c: the cleanup deleted the binding, the IdP
+	 * row and the claim, and R1's late writes left an index row and a certificate row on an unbound account.
+	 */
+	public function test_a_cleanup_between_the_readback_and_the_index_and_cert_rows_cannot_orphan_them(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'v3-02', self::EMAIL_FORMAT );
+		$cert = hash( 'sha256', 'cert' );
+		$r2   = null;
+
+		// The first read of the binding key after the add is the readback; the hook fires right after it.
+		$GLOBALS['__meta_race'] = [
+			self::KEY,
+			function () use (&$r2 ) {
+				$r2 = [ clear_binding( 5 ), last_write_failure() ];
+			},
+		];
+
+		$this->assertTrue( write_binding( 5, $hash, 'first_login', false, '', $cert ), 'R1' );
+
+		$this->assertSame( [ false, 'binding_busy' ], $r2, 'the cleanup was refused busy' );
+		$this->assertSame( $hash, $this->bound_to( 5 ), 'bound' );
+		$this->assertArrayHasKey( '_vip_saml_nid_' . $hash, $GLOBALS['__wp_user_meta'][5], 'with its index row' );
+		$this->assertSame( [ $cert ], \WPVIP\SSO\Identity\bound_certs( 5 ), 'and its certificate row' );
+		$this->assertSame( 5, $this->claim_owner( $hash ), 'and its claim' );
+		$this->assertSame( [], $this->lock_rows() );
+	}
+
+	public function test_a_binding_conflict_cleanup_that_finds_the_lock_busy_removes_nothing_and_says_so(): void {
+		$this->install_chain();
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		add_user_meta( 5, self::KEY, name_id_hash( 'x', self::EMAIL_FORMAT ) );
+		add_user_meta( 5, self::KEY, name_id_hash( 'y', self::EMAIL_FORMAT ) );
+		$this->hold_lock( 5 );
+
+		[ , $error, $log ] = $this->sign_in( 'author@corp.example', 'x' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 5, 'binding_busy' );
+		$this->assertCount( 2, \WPVIP\SSO\Identity\binding_rows( 5 ), 'the two rows are still there for the next cleanup' );
+	}
+
+	public function test_an_approved_sign_in_that_finds_the_lock_busy_leaves_the_approval_in_place(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->approve_raw( 3, time() + 600 );
+		$token = $this->hold_lock( 3 );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin', self::PERSISTENT );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3, 'binding_busy' );
+		$this->assertNull( $this->bound_to( 3 ) );
+		$this->assertGreaterThan( time(), pending_approval( 3 ), 'the approval was not used up' );
+
+		unlock_account( 3, $token );
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin', self::PERSISTENT );
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-admin', self::PERSISTENT ), $this->bound_to( 3 ) );
+		$this->assertSame( 0, pending_approval( 3 ), 'and now it is' );
+	}
+
+	public function test_an_account_with_no_approval_row_takes_no_lock_in_the_approval_branch(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'opaque-admin' );
+		$GLOBALS['__wp_user_meta'][3]['_vip_saml_bind_next'] = 'soon';
+		$GLOBALS['wpdb']->queries = [];
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries );
+	}
+
+	public function test_a_lock_the_store_cannot_decide_fails_closed_for_a_write_and_a_cleanup(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$this->bind_raw( 5, 'opaque-down' );
+		$this->store_down();
+
+		$this->assertFalse( clear_binding( 5 ) );
+		$this->assertSame( 'store_unavailable', last_write_failure() );
+		$this->assertCount( 1, \WPVIP\SSO\Identity\binding_rows( 5 ), 'nothing was removed' );
+		$this->assertFalse( write_binding( 5, name_id_hash( 'other', self::EMAIL_FORMAT ), 'operator', true ) );
+		$this->assertSame( 'store_unavailable', last_write_failure() );
 	}
 }

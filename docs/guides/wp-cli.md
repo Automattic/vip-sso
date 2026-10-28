@@ -332,6 +332,7 @@ A successful `--name-id` bind prints `Success: Bound user 12. The next sign-in m
 - While `VIP_SAML_IDENTITY_BINDING` is `off`, the command still stores the binding and prints a warning that it is not enforced. That lets an operator bind administrators before switching to `strict`.
 - With an email-format NameID, the `--name-id` value must have the same capital letters the identity provider sends. A bind that differs only in capitals makes the person's real sign-in fail as `identity_mismatch`. If you are not sure of the exact value, use `--next-sign-in`.
 - A person refused within seconds of a `bind` can try again after a minute: on a site with database replicas, a read right after the write can briefly still see the old state.
+- VIP SSO changes one account's binding at a time. If a sign-in of that account (or another `bind` or `unbind`) is writing at the same moment, `bind` prints `Busy, retry`, writes nothing and exits with an error: run it again in a few seconds. A lock left by a request that died clears itself after 30 seconds.
 
 ## wp vip-sso unbind
 
@@ -363,7 +364,7 @@ $ vip @example-app.production -- wp vip-sso unbind 3 5 8 12 --yes
 
 On a host where WP-CLI runs directly, the two steps join: `wp user list --meta_key=_vip_saml_name_id_hash --field=ID | xargs wp vip-sso unbind --yes`.
 
-The command prints `Success: Removed the binding of <n> account(s); <m> had none.` and refuses, changing nothing, when an argument matches no user. `unbind` does not end any session. If a binding may belong to the wrong person, also end that account's sessions with `wp user session destroy`. Each unbound account writes an `identity_unbound` [audit log](audit-log.md) line.
+The command prints `Success: Removed the binding of <n> account(s); <m> had none.` and refuses, changing nothing, when an argument matches no user. An account whose binding is being written at that moment (a sign-in, or another `bind`) is left unchanged: the command still unbinds the others, lists the busy accounts in its error message (`busy, retry`) and exits with an error, so run it again for those accounts. `unbind` does not end any session. If a binding may belong to the wrong person, also end that account's sessions with `wp user session destroy`. Each unbound account writes an `identity_unbound` [audit log](audit-log.md) line.
 
 ## wp vip-sso bindings
 

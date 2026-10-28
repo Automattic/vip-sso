@@ -125,7 +125,7 @@ class StoreTest extends TestCase {
 
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, '', $exp ), 'empty ID' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( 0, '_id', $exp ), 'kind 0' );
-		$this->assertSame( Store\UNAVAILABLE, Store\claim( 5, '_id', $exp ), 'unknown kind' );
+		$this->assertSame( Store\UNAVAILABLE, Store\claim( 6, '_id', $exp ), 'unknown kind (5 is the binding lock since PA-vip-sso-136)' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( 256, '_id', $exp ), 'kind past tinyint' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, '_id', 0 ), 'no expiry' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, '_id', -5 ), 'negative expiry' );
@@ -334,6 +334,87 @@ class StoreTest extends TestCase {
 
 		$this->db->fault = 'false';
 		$this->assertSame( 0, Store\release_user( 80 ), 'a query error deletes and counts nothing' );
+	}
+
+	// ---- the per-account binding lock (PA-vip-sso-136) ----
+
+	public function test_a_binding_lock_is_taken_once_and_expires_after_thirty_seconds(): void {
+		$first = Store\lock_account( 7 );
+
+		$this->assertSame( Store\CLAIMED, $first['state'] );
+		$this->assertEqualsWithDelta( time() + Store\BINDING_LOCK_TTL, $first['token'], 2 );
+		$this->assertSame( 30, Store\BINDING_LOCK_TTL );
+		$this->assertSame( array( Store\KIND_BINDING_LOCK, $first['token'] ), $this->db->replay_row( Store\KIND_BINDING_LOCK, '7' ) );
+
+		$second = Store\lock_account( 7 );
+		$this->assertSame( Store\DUPLICATE, $second['state'], 'a second request is told busy, never made to wait' );
+		$this->assertSame( 0, $second['token'] );
+		$this->assertSame( Store\CLAIMED, Store\lock_account( 8 )['state'], 'one lock per account' );
+		$this->assertCount( 2, $this->db->replay_rows( Store\KIND_BINDING_LOCK ), 'one row per locked account' );
+	}
+
+	public function test_unlock_deletes_exactly_the_holders_row(): void {
+		$lock = Store\lock_account( 7 );
+
+		$this->assertFalse( Store\unlock_account( 7, $lock['token'] + 1 ), 'another holder\'s token deletes nothing' );
+		$this->assertFalse( Store\unlock_account( 8, $lock['token'] ), 'nor does another account\'s' );
+		$this->assertCount( 1, $this->db->replay_rows( Store\KIND_BINDING_LOCK ) );
+
+		$this->assertTrue( Store\unlock_account( 7, $lock['token'] ) );
+		$this->assertSame( array(), $this->db->replay_rows( Store\KIND_BINDING_LOCK ) );
+		$this->assertFalse( Store\unlock_account( 7, $lock['token'] ), 'a second release is a no-op' );
+	}
+
+	public function test_a_dead_holders_lock_is_taken_over_once_expired_and_never_before(): void {
+		$this->db->seed_replay( Store\KIND_BINDING_LOCK, '7', time() + 5 );
+		$this->assertSame( Store\DUPLICATE, Store\lock_account( 7 )['state'], 'still live' );
+
+		$this->db->seed_replay( Store\KIND_BINDING_LOCK, '7', time() - 1 );
+		$taken = Store\lock_account( 7 );
+
+		$this->assertSame( Store\CLAIMED, $taken['state'], 'the dead holder does not block the account until the hourly purge' );
+		$this->assertGreaterThan( time(), $taken['token'] );
+	}
+
+	public function test_a_holder_whose_lock_expired_cannot_release_the_next_holders_lock(): void {
+		$old = time() + 1;
+		$this->db->seed_replay( Store\KIND_BINDING_LOCK, '7', $old );
+		$this->db->replay = array();
+		$next = Store\lock_account( 7 );
+
+		$this->assertFalse( Store\unlock_account( 7, $old ), 'the first holder wakes up late' );
+		$this->assertCount( 1, $this->db->replay_rows( Store\KIND_BINDING_LOCK ), 'and the new holder keeps its lock' );
+		$this->assertTrue( Store\unlock_account( 7, $next['token'] ) );
+	}
+
+	public function test_a_lock_fails_closed(): void {
+		$this->assertSame( Store\UNAVAILABLE, Store\lock_account( 0 )['state'] );
+		$this->assertFalse( Store\unlock_account( 0, 5 ) );
+		$this->assertFalse( Store\unlock_account( 5, 0 ) );
+		$this->assertSame( array(), $this->db->queries, 'invalid input never reaches the database' );
+
+		$this->db->fault = 'false';
+		$this->assertSame( Store\UNAVAILABLE, Store\lock_account( 7 )['state'] );
+		$this->assertFalse( Store\unlock_account( 7, time() + 30 ) );
+		$this->db->fault = null;
+
+		$this->db->drop_table( 'replay' );
+		$this->assertSame( Store\UNAVAILABLE, Store\lock_account( 7 )['state'] );
+	}
+
+	public function test_the_purge_removes_an_expired_lock_row_and_leaves_a_live_one(): void {
+		$this->db->seed_replay( Store\KIND_BINDING_LOCK, '7', 9000 );
+		$this->db->seed_replay( Store\KIND_BINDING_LOCK, '8', 20000 );
+
+		$this->assertSame( 1, Store\purge( 10000 ) );
+		$this->assertNull( $this->db->replay_row( Store\KIND_BINDING_LOCK, '7' ) );
+		$this->assertNotNull( $this->db->replay_row( Store\KIND_BINDING_LOCK, '8' ) );
+	}
+
+	public function test_a_lock_key_is_not_an_assertion_key(): void {
+		$this->assertNotSame( Store\replay_key( Store\KIND_BINDING_LOCK, '7' ), Store\replay_key( Store\KIND_ASSERTION, '7' ) );
+		$this->assertSame( Store\CLAIMED, Store\claim( Store\KIND_ASSERTION, '7', time() + 60 ), 'an assertion ID "7" is not blocked by a lock on account 7' );
+		$this->assertSame( Store\CLAIMED, Store\lock_account( 7 )['state'] );
 	}
 
 	// ---- purge ----
