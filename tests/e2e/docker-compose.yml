@@ -465,6 +465,38 @@ services:
       - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Table install instance (PA-vip-sso-125): a plain single site whose
+  # claim tables the spec drops and heals (store-install.spec.js). Its own
+  # table prefix and database volume keep that away from every other
+  # instance. WP-Cron is off so the spec decides when the install event runs.
+  wordpress-store:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_store_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_STORE:-}
+    volumes:
+      - wordpress_data_store:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+    ports:
+      - "8102:80"
+
+  cli-store:
+    image: *cli-image
+    depends_on:
+      - wordpress-store
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_store_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_STORE:-}
+    volumes:
+      - wordpress_data_store:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+    entrypoint: ["tail", "-f", "/dev/null"]
+
 volumes:
   wordpress_data:
   wordpress_data_forced:
@@ -476,3 +508,4 @@ volumes:
   wordpress_data_config:
   wordpress_data_sharedcookie:
   wordpress_data_persite:
+  wordpress_data_store:

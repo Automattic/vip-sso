@@ -87,6 +87,6 @@
         { "path": "/sso/sls", "purpose": "single logout service (IdP-initiated LogoutRequests, LogoutResponses); HTTP-Redirect (browser front channel) and SOAP (server-to-server back channel), signed only" }
     ],
     "admin_ui": "Settings > General (or Network Settings): upstream SSO Configuration section plus VIP SSO section; IC/env-managed values render locked",
-    "wp_cli": [ "wp vip-sso status", "wp vip-sso preflight", "wp vip-sso sync", "wp vip-sso index-name-ids", "wp vip-sso bind", "wp vip-sso unbind", "wp vip-sso bindings" ],
+    "wp_cli": [ "wp vip-sso status", "wp vip-sso preflight", "wp vip-sso sync", "wp vip-sso index-name-ids", "wp vip-sso install-tables", "wp vip-sso bind", "wp vip-sso unbind", "wp vip-sso bindings" ],
     "documentation": [ "docs/INSTALL.md", "docs/CONFIGURATION.md", "docs/USER-GUIDE.md", "docs/DESIGN.md" ]
 }

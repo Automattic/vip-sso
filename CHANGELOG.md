@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The replay and NameID claim tables install outside the sign-in request (PA-vip-sso-125).** Activation creates them; `wp vip-sso install-tables [--force]` does it for `client-mu-plugins` and Integrations Center installs, where activation never fires; and the main site's `init` schedules the due-now cron event `vip_sso_install_tables` while the schema marker `vip_sso_db_version` is not current. That event also heals a table dropped by hand: a sign-in that finds one missing is refused, not let through unprotected, and schedules the event. A failed install is retried by cron five minutes later. New audit lines `store_installed` and `store_install_failed` (`reason`: `create_failed` or `self_test_failed`; `trigger`: `activation`, `cron` or `cli`). `uninstall.php` drops both tables and the marker when the plugin is deleted from wp-admin. `bin/build.sh` fails if the zip lacks `uninstall.php` or `src/store.php`. Tests: `tests/InstallTest.php`, `tests/e2e/specs/store-install.spec.js` (new instance on port 8102).
+
 ## 0.10.0 - 2026-10-28
 
 Cleanup release from the 2026-10-28 review walk of the open follow-ups (PA-vip-sso-102 to PA-vip-sso-115, with the verify and red-team fix batches PA-vip-sso-117 to PA-vip-sso-123). The red-team gate on the release candidate found 0 critical, 0 high and 0 medium issues (3 low, 2 info); its two new findings, V96-01 and V96-02, are fixed in this release. PHPCS (WordPress-VIP-Go and WordPress-Extra) is now a gate: `composer lint` runs it, and the plugin code is clean under it. No option, user meta key, table, check id or hook signature is added or removed. The behavior and API changes are listed under Upgrading.
