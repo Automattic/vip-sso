@@ -1,6 +1,6 @@
 # VIP SSO WP-CLI commands
 
-VIP SSO adds the **`wp vip-sso`** WP-CLI command. Its subcommands include `status`, which reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, `preflight`, which checks whether that configuration is ready for users, `sync`, which refreshes the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot, `index-name-ids`, which finishes the index that back-channel logout uses, and `bind`, `unbind`, and `bindings`, which tie accounts to the identity provider identity that signs in to them. None of them prints secrets, and the account commands never print a NameID or an email address.
+VIP SSO adds the **`wp vip-sso`** WP-CLI command. Its subcommands include `status`, which reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, `preflight`, which checks whether that configuration is ready for users, `sync`, which refreshes the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot, `index-name-ids`, which finishes the index that back-channel logout uses, `install-tables`, which creates the tables replay protection and first-login bindings need, and `bind`, `unbind`, and `bindings`, which tie accounts to the identity provider identity that signs in to them. None of them prints secrets, and the account commands never print a NameID or an email address.
 
 On the VIP Platform, run WP-CLI commands [through VIP-CLI](https://docs.wpvip.com/vip-cli/wp-cli-with-vip-cli/). For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` value `develop` are used in the VIP-CLI command examples below. Read more about [how to target environments in VIP-CLI commands](https://docs.wpvip.com/vip-cli/target-environments/).
 
@@ -135,7 +135,7 @@ The checks run in this order. While the kill switch is on, every check after `ki
 | `dashboard_sync` | Never. | VIP Dashboard sync is on and has never completed, its snapshot is more than 24 hours old, or its role index is truncated. Also warns when the sync is off but its role index (`vip_simple_saml_dashboard_roles`) is still stored: the index is no longer applied at sign-in, and `detail.stale_role_index` is the number of members in it. Otherwise `skip` when the sync is off. |
 | `name_id_index` | Never. | Single logout is configured and the index that back-channel logout uses to find accounts is still being built. `skip` without single logout. |
 | `identity_binding` | Never. | `VIP_SAML_IDENTITY_BINDING` is `off`, so a sign-in whose email matches an account signs in to it whatever identity provider identity it came from. Or one or more administrator-level accounts are not [bound](configure-identity-provider.md#bind-accounts-to-the-identity-provider): with `strict` (the default) they cannot sign in with SSO until an operator binds them, and with `first-login` whoever signs in to one first becomes bound to it. The message prints the count and the first ten user IDs, and names the fix, `wp vip-sso bind <user> --next-sign-in` or `--name-id`. Also warns, unless the setting is `off`, when the service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO (`detail.requested_nameid_transient`), and when more than 20,000 administrator-level accounts exist, so only the first 20,000 were examined. An account with an unexpired `--next-sign-in` approval counts as pending, not as unbound. The check lists accounts that hold a role with an administrator-level capability on the site the command runs on, plus Super Admins on a multisite network, so run it on each network site. An account that is administrator-level only through a capability granted to that user directly is not listed, though a sign-in still refuses it until it is bound. `skip` when no SSO configuration can be built. `detail` holds `mode`, `total_admin_level` (the true count), `examined`, `truncated`, `unbound_count`, `unbound_ids` (at most 1,000), `pending_count`, and `legacy_count`. Passes when every administrator-level account is bound or approved, and when there are none. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso). |
-| `replay_store` | Never. | The database layer (a `db.php` drop-in) does not report how many rows an insert affected (`$wpdb->rows_affected`), so replay protection for sign-in responses and logout requests falls back to `add_option()`'s result. On a connection opened with `CLIENT_FOUND_ROWS` (for example through `MYSQL_CLIENT_FLAGS`) that lets a replayed copy through when several arrive at the same moment. `detail.rows_affected` is whether the count is reported and `detail.client_found_rows` whether `MYSQL_CLIENT_FLAGS` sets `CLIENT_FOUND_ROWS`. The check runs no query. Core WordPress and the VIP Platform's database layer report the count. |
+| `replay_store` | A table that holds replay protection and first-login NameID claims is missing (`detail.reason` `table_missing`), cannot be queried (`query_failed`), or the last install's self-test failed (`self_test_failed`). Every sign-in response and logout request is refused until it passes, and first sign-ins cannot be bound. Run [`wp vip-sso install-tables`](#wp-vip-sso-install-tables), with `--force` after a failed self-test. | The oldest replay claim expired more than a day ago, so the hourly purge (`vip_sso_purge_replay_records`) is not running. `detail.installed` is whether both tables are usable, `detail.oldest_expires_at` the oldest claim's expiry as a Unix time (`null` when the table is empty), and `detail.reason` empty on a pass. The check runs one query and never creates or changes a table. |
 | `back_channel_logout` | Never. | Never. Reports whether `/sso/sls` accepts SOAP (back-channel) logout requests: `enabled` is true only when the identity provider metadata the site uses lists a SOAP single logout service. `reason`: `advertised`, `no_soap_binding`, `settings_only`, `no_metadata` or `unreadable_metadata`; `source` names where the metadata came from, never a path. `skip` without a configuration. |
 
 `skip` means a check did not apply, for example `sp_keypair` on a site with no SP certificate and key.
@@ -161,7 +161,7 @@ Example output, formatted here across several lines:
 
 ```json
 {
-  "plugin_version": "0.10.0",
+  "plugin_version": "0.11.0",
   "site": "https://example.com",
   "network_mode": false,
   "ready": true,
@@ -200,8 +200,8 @@ Example output, formatted here across several lines:
     { "id": "name_id_index", "status": "pass", "message": "The back-channel logout index is complete." },
     { "id": "identity_binding", "status": "warn", "message": "1 administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. IDs: 12.",
       "detail": { "mode": "strict", "total_admin_level": 3, "examined": 3, "truncated": false, "unbound_count": 1, "unbound_ids": [ 12 ], "pending_count": 0, "legacy_count": 1 } },
-    { "id": "replay_store", "status": "pass", "message": "Replay protection decides each claim from the database's affected-row count.",
-      "detail": { "rows_affected": true, "client_found_rows": false } },
+    { "id": "replay_store", "status": "pass", "message": "Replay protection is on: the replay and NameID claim tables are installed.",
+      "detail": { "installed": true, "oldest_expires_at": 1793270400, "reason": "" } },
     { "id": "back_channel_logout", "status": "pass", "message": "Back-channel (SOAP) logout is off: the IdP metadata (metadata XML) lists no SOAP single logout service, so /sso/sls refuses SOAP logout requests before parsing them. Front-channel logout is unaffected.",
       "detail": { "enabled": false, "reason": "no_soap_binding", "source": "metadata XML" } }
   ]
@@ -282,6 +282,34 @@ Success: NameID index complete in 12.4 s.
 ```
 
 Until the index is complete, `wp vip-sso preflight` reports `name_id_index` as `warn` on a site with single logout configured, and a sign-out started by the identity provider can take longer to find some accounts.
+
+## wp vip-sso install-tables
+
+Create the two tables VIP SSO keeps its claims in: `vip_sso_replay` (replay protection for sign-in responses and logout messages, and the per-account binding lock) and `vip_sso_name_id` (which account holds each NameID). Both use the network's base table prefix, so a multisite network has one copy of each. Activating the plugin creates them. Run this command once per environment for a client MU plugin install, which is never activated. On every install, the main site also schedules the `vip_sso_install_tables` cron event while the tables are not recorded as installed, and a sign-in that finds a table missing schedules it again.
+
+### Usage
+
+```
+wp vip-sso install-tables [--force]
+```
+
+### Options
+
+| Option | Description |
+|---|---|
+| `--force` | Run the table definitions and the self-test again even when the tables are recorded as installed. Use it after a table was dropped or a self-test failed. On intact tables it changes nothing. |
+
+### Examples
+
+```
+- Create the tables on a client MU plugin install.
+$ vip @example-app.develop -- wp vip-sso install-tables
+
+- Check the tables again after a failed self-test.
+$ vip @example-app.develop -- wp vip-sso install-tables --force
+```
+
+The command creates the tables, checks that both exist, makes a test claim that must succeed once and then be refused, and records the schema version on the main site. It prints `Success: Installed the VIP SSO tables (schema 1).` and writes a `store_installed` [audit log](audit-log.md) line. On failure it prints `Error: Could not install the VIP SSO tables (<reason>).` with a hint, where the reason is `create_failed` (check that the database user may create tables) or `self_test_failed` (check that both tables use InnoDB), writes `store_install_failed` and exits with a non-zero status. Without `--force`, a site whose tables are recorded as installed is left alone: the command prints `Success: The VIP SSO tables are already installed (schema 1). Nothing to do; use --force to run the definitions again.` and writes no audit line. `wp vip-sso preflight` reports the result in its `replay_store` check.
 
 ## wp vip-sso bind
 
