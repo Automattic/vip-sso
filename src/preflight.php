@@ -54,8 +54,8 @@ use function WPVIP\SSO\Security\allows_unauthenticated_cbc;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
-use function WPVIP\SSO\Security\replay_store_reports_rows_affected;
 use function WPVIP\SSO\Security\sso_debug_enabled;
+use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
 use function WPVIP\SSO\Users\fallback_role;
@@ -227,7 +227,8 @@ function run( array $args = array() ) {
  * needed: upstream's get_sso_settings() (six), this plugin's settings, the
  * stored Dashboard role index that dashboard_sync reads while the sync is
  * off, and the NameID index state that name_id_index_complete() reads
- * (PA-vip-sso-123, verify 0.9.6 r2 R2-02).
+ * (PA-vip-sso-123, verify 0.9.6 r2 R2-02), and the installer self-test result
+ * that Store\status() reads (PA-vip-sso-135, verify 0.11.0 r2 V2-02).
  *
  * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
  * was an uncached sitemeta read, one query apiece (8 queries). Priming them
@@ -252,6 +253,12 @@ const NETWORK_OPTIONS_READ = array(
 	// no WP-CLI request warms it at init, so unprimed it was a 27th query.
 	// tests/PreflightPrimesNameIdIndexTest.php pins it equal to that constant.
 	'vip_sso_name_id_index',
+	// Store\SELF_TEST_OPTION, a literal for the same reason (src/store.php is
+	// not in the composer "files" autoload). Store\status() reads it through
+	// get_site_option(); unprimed it was a 28th query on a multisite main site
+	// without a persistent object cache (verify 0.11.0 r2 V2-02).
+	// tests/PreflightPrimesStoreSelfTestTest.php pins it equal to that constant.
+	'vip_sso_store_self_test',
 );
 
 /**
@@ -2760,34 +2767,74 @@ function check_name_id_index( array $config ) {
 	return check( 'name_id_index', 'pass', 'The back-channel logout index is complete.' );
 }
 
+/** Seconds an expired replay claim may stay stored before replay_store warns that the purge is not running: one day. */
+const REPLAY_PURGE_STALE_AFTER = 86400;
+
 /**
- * replay_store: whether replay claims (assertions, logout requests, the
- * answer to a bound sign-in) are decided by the INSERT's own affected-row
- * count, which holds on every connection, or have fallen back to
- * add_option()'s return because the database layer reports no count. In
- * that mode a connection opened with CLIENT_FOUND_ROWS lets a duplicate claim
- * win (PA-vip-sso-040). Reads one `$wpdb` property through
- * Security\replay_store_reports_rows_affected(); runs no query.
+ * replay_store: whether the plugin's two claim tables (replay claims and
+ * NameID claims) exist, and whether the hourly purge is keeping up. Runs one
+ * query, Store\status() (the oldest expiry in the replay table, and a probe
+ * of both tables; it errors when either is missing), and never installs
+ * anything or claims a row: the install self-test runs in Store\install(),
+ * never here. It reads the self-test result install() recorded, which
+ * costs no query.
+ *
+ * - fail: a table is missing, the query failed, or the installer's self-test
+ *   failed. Every sign-in response and logout request is refused until the
+ *   tables exist (replay protection fails closed), so a deploy gate must see
+ *   it; a failed self-test means the claim table does not arbitrate.
+ * - warn: the oldest replay claim expired more than a day ago, so the purge
+ *   (purge_expired_replay_records()) is not running. Harmless to security,
+ *   but the table grows.
  *
  * @return array
  */
 function check_replay_store() {
-	$found_rows = defined( 'MYSQL_CLIENT_FLAGS' ) && ( (int) MYSQL_CLIENT_FLAGS & ( defined( 'MYSQLI_CLIENT_FOUND_ROWS' ) ? MYSQLI_CLIENT_FOUND_ROWS : 2 ) );
-	$detail     = array(
-		'rows_affected'     => replay_store_reports_rows_affected(),
-		'client_found_rows' => (bool) $found_rows,
+	$status = replay_store_status();
+	$oldest = isset( $status['oldest_expires_at'] ) ? (int) $status['oldest_expires_at'] : null;
+	$detail = array(
+		'installed'         => ! empty( $status['installed'] ),
+		'oldest_expires_at' => $oldest,
+		'reason'            => isset( $status['reason'] ) ? (string) $status['reason'] : '',
 	);
 
-	if ( ! $detail['rows_affected'] ) {
+	if ( ! $detail['installed'] ) {
+		if ( 'table_missing' === $detail['reason'] ) {
+			return check(
+				'replay_store',
+				'fail',
+				'A replay protection table is missing, so every sign-in response and logout request is refused until it exists. Activate the plugin again, or run wp vip-sso install-tables.',
+				$detail
+			);
+		}
+
+		if ( 'self_test_failed' === $detail['reason'] ) {
+			return check(
+				'replay_store',
+				'fail',
+				'The replay protection tables exist, but the installer\'s self-test failed: a test claim did not behave. Check that both tables use InnoDB, then run wp vip-sso install-tables --force. See the audit log for store_install_failed.',
+				$detail
+			);
+		}
+
 		return check(
 			'replay_store',
-			'warn',
-			'The database layer reports no affected-row count, so replay protection falls back to add_option()\'s result. On a connection opened with CLIENT_FOUND_ROWS that lets a replayed sign-in or logout through when copies arrive at once. Check the db.php drop-in.',
+			'fail',
+			'The replay protection tables could not be queried, so every sign-in response and logout request is refused. Check the database connection and the audit log for replay_store_unavailable.',
 			$detail
 		);
 	}
 
-	return check( 'replay_store', 'pass', 'Replay protection decides each claim from the database\'s affected-row count.', $detail );
+	if ( null !== $oldest && $oldest < time() - REPLAY_PURGE_STALE_AFTER ) {
+		return check(
+			'replay_store',
+			'warn',
+			'Replay claims that expired more than a day ago are still stored, so the hourly purge is not running. Check that WP-Cron runs and that vip_sso_purge_replay_records is scheduled.',
+			$detail
+		);
+	}
+
+	return check( 'replay_store', 'pass', 'Replay protection is on: the replay and NameID claim tables are installed.', $detail );
 }
 
 /**

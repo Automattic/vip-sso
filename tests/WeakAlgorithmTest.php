@@ -52,6 +52,7 @@ class WeakAlgorithmTest extends TestCase {
 		$GLOBALS['__wp_user_meta']  = [];
 		$GLOBALS['__wp_site_transients'] = [];
 		$GLOBALS['__wp_option_rows']     = [];
+		$GLOBALS['wpdb']->reset();
 		unset( $GLOBALS['__wp_filters']['vip_simple_saml_config_source'] );
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'], $_POST['SAMLResponse'] );
 		$_GET = [];

@@ -3,13 +3,16 @@
  * Static-analysis guards for three vip-workflows finding classes that are
  * best defended structurally rather than case-by-case:
  *
- *   R13 - no raw $wpdb in the VIP layer (their "$wpdb->prepare() across 19
- *         controllers" ask); this plugin must reach the DB only through
- *         option/user APIs, so a future raw query is caught here. One
- *         exception, approved for PA-vip-sso-040: the replay store reads the
- *         `rows_affected` property (no query) in
- *         Security\replay_insert_rows_affected(), and that function must
- *         stay exactly as allowlisted below.
+ *   R13 - no raw `$wpdb` in the VIP layer outside `src/store.php`. That file
+ *         is the plugin's only database access: prepared statements on its
+ *         two tables, nothing else. Approved by Chris 2026-10-28 (open-items
+ *         item 8) to replace the PA-vip-sso-040 property exception. The pins
+ *         below are the fence: the allowlisted `$wpdb` members, every
+ *         statement prepared from one string literal, the exact statement
+ *         list, the exact schema, no DDL reachable from a request handler,
+ *         no request input, and PHPCS ignores limited to the direct-query
+ *         sniffs. A new or edited statement fails until the pin is changed
+ *         on purpose.
  *   R14 - no include/require whose path comes from request input (the
  *         MU-plugin file-inclusion blast-radius class).
  *   R15 - exactly two Abilities-API registrations, vip-sso/status and
@@ -30,7 +33,7 @@ class StaticGuardsTest extends TestCase {
 		$files = array_merge(
 			glob( $root . '/src/*.php' ),
 			glob( $root . '/platform/*.php' ),
-			[ $root . '/vip-sso.php' ]
+			[ $root . '/vip-sso.php', $root . '/uninstall.php' ]
 		);
 		return array_filter( $files, 'is_file' );
 	}
@@ -46,48 +49,359 @@ class StaticGuardsTest extends TestCase {
 		return $code;
 	}
 
+	// ---- R13: the store is the only file that touches the database ----
+
+	/** The `$wpdb` members the store may use. */
+	private const STORE_WPDB_MEMBERS = array( 'prepare', 'query', 'get_var', 'get_row', 'get_charset_collate', 'base_prefix', 'esc_like' );
+
 	/**
-	 * The one allowlisted read (R13 exception, PA-vip-sso-040): the replay
-	 * store's affected-row count. A property read, never a query. Any edit
-	 * to this function, or a second copy, fails the guard.
+	 * The statements the store may prepare (plan 5.3 item 4), verbatim. The two
+	 * `kind = %d AND expires_at` deletes are the per-account binding lock's reap
+	 * of an expired row and its exact-row release (PA-vip-sso-136).
 	 */
-	private const ALLOWED_WPDB_READ = "function replay_insert_rows_affected() {\n\tglobal \$wpdb;\n\n\treturn \$wpdb->rows_affected ?? null;\n}";
+	private const STORE_STATEMENTS = array(
+		'INSERT IGNORE INTO %i (claim_key, kind, expires_at) VALUES (UNHEX(%s), %d, %d)',
+		'SELECT COUNT(*) FROM %i WHERE claim_key = UNHEX(%s)',
+		'DELETE FROM %i WHERE expires_at < %d ORDER BY expires_at LIMIT %d',
+		'SELECT ( SELECT MIN( expires_at ) FROM %i ) AS oldest, ( SELECT 1 FROM %i LIMIT 1 ) AS name_id_probe',
+		'SHOW TABLES LIKE %s',
+		'INSERT IGNORE INTO %i (claim_key, user_id, created_at) VALUES (UNHEX(%s), %d, %d)',
+		'SELECT user_id, created_at FROM %i WHERE claim_key = UNHEX(%s)',
+		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND user_id = %d AND created_at < %d LIMIT 1',
+		'DELETE FROM %i WHERE user_id = %d LIMIT %d',
+		'DELETE FROM %i WHERE user_id = %d AND claim_key <> UNHEX(%s) LIMIT %d',
+		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d LIMIT 1',
+		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at < %d LIMIT 1',
+		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at = %d LIMIT 1',
+		'DROP TABLE IF EXISTS %i',
+	);
 
-	public function test_the_vip_layer_issues_no_raw_wpdb_queries(): void {
-		$allowed = 0;
+	/** The section 4.1 schema, byte for byte, as the store's source holds it. */
+	private const STORE_SCHEMA = array(
+		"CREATE TABLE {\$replay} (\n  claim_key binary(32) NOT NULL,\n  kind tinyint(3) unsigned NOT NULL,\n  expires_at int(10) unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY expires_at (expires_at)\n) ENGINE=InnoDB {\$charset_collate};",
+		"CREATE TABLE {\$name_id} (\n  claim_key binary(32) NOT NULL,\n  user_id bigint(20) unsigned NOT NULL,\n  created_at int(10) unsigned NOT NULL,\n  PRIMARY KEY  (claim_key),\n  KEY user_id (user_id)\n) ENGINE=InnoDB {\$charset_collate};",
+	);
 
-		foreach ( $this->layer_files() as $file ) {
-			$code     = $this->source_without_comments( $file );
-			$allowed += substr_count( $code, self::ALLOWED_WPDB_READ );
+	private function store_file(): string {
+		return dirname( __DIR__ ) . '/src/store.php';
+	}
 
-			if ( 'security.php' === basename( $file ) && dirname( $file ) === dirname( __DIR__ ) . '/src' ) {
-				$code = str_replace( self::ALLOWED_WPDB_READ, '', $code );
+	private function is_store( string $file ): bool {
+		return realpath( $file ) === realpath( $this->store_file() );
+	}
+
+	/**
+	 * What a file outside the store must not contain (comments already
+	 * stripped): any database access at all.
+	 *
+	 * @return string[] The violations found.
+	 */
+	private function outside_store_violations( string $code ): array {
+		$found = array();
+
+		foreach ( array( '$wpdb', 'dbDelta(', 'mysqli_', 'rows_affected' ) as $needle ) {
+			if ( false !== strpos( $code, $needle ) ) {
+				$found[] = $needle;
+			}
+		}
+
+		if ( 1 === preg_match( '/\bwpdb\b[\'"]|[\'"]wpdb\b/', $code ) ) {
+			$found[] = 'wpdb through $GLOBALS or a variable name';
+		}
+
+		return $found;
+	}
+
+	/** The next token that is not whitespace, from $i (exclusive), as [ index, token ]. */
+	private function next_token( array $tokens, int $i ): array {
+		for ( $j = $i + 1, $n = count( $tokens ); $j < $n; $j++ ) {
+			if ( is_array( $tokens[ $j ] ) && T_WHITESPACE === $tokens[ $j ][0] ) {
+				continue;
+			}
+			return array( $j, $tokens[ $j ] );
+		}
+		return array( $n, null );
+	}
+
+	/**
+	 * Every `$wpdb->member` use in a store source, as [ member, token index ].
+	 */
+	private function wpdb_uses( array $tokens ): array {
+		$uses = array();
+
+		foreach ( $tokens as $i => $token ) {
+			if ( ! is_array( $token ) || T_VARIABLE !== $token[0] || '$wpdb' !== $token[1] ) {
+				continue;
+			}
+			list( $j, $arrow ) = $this->next_token( $tokens, $i );
+			if ( is_array( $arrow ) && in_array( $arrow[0], array( T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR ), true ) ) {
+				list( $k, $member ) = $this->next_token( $tokens, $j );
+				$uses[]             = array( is_array( $member ) ? $member[1] : '?', $k );
+			}
+		}
+
+		return $uses;
+	}
+
+	/** Test 2: members outside the allowlist, and $GLOBALS. */
+	private function store_member_violations( string $code ): array {
+		$found = array();
+
+		foreach ( $this->wpdb_uses( token_get_all( $code ) ) as $use ) {
+			if ( ! in_array( $use[0], self::STORE_WPDB_MEMBERS, true ) ) {
+				$found[] = '$wpdb->' . $use[0];
+			}
+		}
+
+		if ( false !== strpos( $code, '$GLOBALS' ) ) {
+			$found[] = '$GLOBALS';
+		}
+
+		return $found;
+	}
+
+	/** Test 3: query, get_var and get_row not wrapping prepare(), and prepare() with anything but one string literal first. */
+	private function store_prepared_violations( string $code ): array {
+		$tokens = token_get_all( $code );
+		$found  = array();
+
+		foreach ( $this->wpdb_uses( $tokens ) as $use ) {
+			list( $member, $at ) = $use;
+			list( $open, $paren ) = $this->next_token( $tokens, $at );
+
+			if ( '(' !== $paren ) {
+				continue;
 			}
 
-			$this->assertStringNotContainsString(
-				'$wpdb',
-				$code,
-				basename( $file ) . ' touches $wpdb directly; the layer must go through WP option/user APIs (R13)'
-			);
+			list( $first, $token ) = $this->next_token( $tokens, $open );
+
+			if ( in_array( $member, array( 'query', 'get_var', 'get_row' ), true ) ) {
+				$ok = is_array( $token ) && T_VARIABLE === $token[0] && '$wpdb' === $token[1];
+				if ( $ok ) {
+					list( $j, $arrow )  = $this->next_token( $tokens, $first );
+					list( $k, $method ) = $this->next_token( $tokens, $j );
+					list( $l, $paren2 ) = $this->next_token( $tokens, $k );
+					$ok                 = is_array( $arrow ) && T_OBJECT_OPERATOR === $arrow[0] && is_array( $method ) && 'prepare' === $method[1] && '(' === $paren2;
+				}
+				if ( ! $ok ) {
+					$found[] = "\$wpdb->{$member}() is not given \$wpdb->prepare() directly";
+				}
+			}
+
+			if ( 'prepare' === $member ) {
+				list( $after, $next ) = $this->next_token( $tokens, $first );
+				$literal              = is_array( $token ) && T_CONSTANT_ENCAPSED_STRING === $token[0] && ( ',' === $next || ')' === $next );
+				if ( ! $literal ) {
+					$found[] = 'prepare() first argument is not a single string literal';
+				}
+			}
+		}
+
+		return $found;
+	}
+
+	/** The first-argument string literals of every prepare() call in the store. */
+	private function store_templates( string $code ): array {
+		$tokens    = token_get_all( $code );
+		$templates = array();
+
+		foreach ( $this->wpdb_uses( $tokens ) as $use ) {
+			if ( 'prepare' !== $use[0] ) {
+				continue;
+			}
+			list( $open )  = $this->next_token( $tokens, $use[1] );
+			list( , $str ) = $this->next_token( $tokens, $open );
+			if ( is_array( $str ) && T_CONSTANT_ENCAPSED_STRING === $str[0] ) {
+				$templates[] = substr( $str[1], 1, -1 );
+			}
+		}
+
+		return $templates;
+	}
+
+	/** Test 4: templates the pin does not list. */
+	private function store_statement_violations( string $code ): array {
+		return array_values( array_diff( $this->store_templates( $code ), self::STORE_STATEMENTS ) );
+	}
+
+	public function test_only_the_store_touches_the_database(): void {
+		$holders = array();
+
+		foreach ( $this->layer_files() as $file ) {
+			$code = $this->source_without_comments( $file );
+
+			if ( false !== strpos( $code, '$wpdb' ) ) {
+				$holders[] = basename( $file );
+			}
+
+			if ( $this->is_store( $file ) ) {
+				continue;
+			}
+
 			$this->assertSame(
-				0,
-				preg_match( '/\bwpdb\b[\'"]|[\'"]wpdb\b/', $code ),
-				basename( $file ) . ' reaches $wpdb through $GLOBALS or a variable name (R13)'
+				array(),
+				$this->outside_store_violations( $code ),
+				basename( $file ) . ' touches the database outside src/store.php (R13)'
 			);
 		}
 
-		$this->assertSame( 1, $allowed, 'the one allowlisted $wpdb read (replay_insert_rows_affected) is present exactly once, unchanged (R13)' );
+		$this->assertSame( array( 'store.php' ), $holders, 'exactly one file in the layer holds $wpdb, and it is src/store.php (R13)' );
 	}
 
-	public function test_the_r13_guard_still_refuses_any_other_wpdb_use_in_security_php(): void {
-		$code = str_replace( self::ALLOWED_WPDB_READ, '', $this->source_without_comments( dirname( __DIR__ ) . '/src/security.php' ) );
+	public function test_the_store_uses_only_allowlisted_wpdb_members(): void {
+		$code = $this->source_without_comments( $this->store_file() );
 
-		foreach ( [ '$wpdb->query( "DELETE" );', '$wpdb->rows_affected;', "\$GLOBALS['wpdb']->get_var( 'x' );", 'global $wpdb;' ] as $smuggled ) {
-			$probe = str_replace( self::ALLOWED_WPDB_READ, '', $code . "\n" . $smuggled );
-			$this->assertTrue(
-				false !== strpos( $probe, '$wpdb' ) || 1 === preg_match( '/\bwpdb\b[\'"]|[\'"]wpdb\b/', $probe ),
-				"the guard would catch: {$smuggled}"
-			);
+		$this->assertSame( array(), $this->store_member_violations( $code ), 'src/store.php uses a $wpdb member that is not allowlisted, or $GLOBALS (R13)' );
+		$this->assertNotEmpty( $this->wpdb_uses( token_get_all( $code ) ), 'the store does use $wpdb; the scanner would otherwise pass anything' );
+	}
+
+	public function test_every_store_statement_is_prepared(): void {
+		$code = $this->source_without_comments( $this->store_file() );
+
+		$this->assertSame( array(), $this->store_prepared_violations( $code ), 'every statement in src/store.php is $wpdb->prepare() of one string literal (R13)' );
+
+		foreach ( $this->store_templates( $code ) as $template ) {
+			$this->assertStringNotContainsString( '`', $template, 'table names go in as %i, never inline' );
+			$this->assertStringNotContainsString( 'vip_sso', $template, 'table names go in as %i, never inline' );
+			$this->assertStringNotContainsString( '$', $template );
+			$this->assertStringNotContainsString( '{', $template );
+		}
+	}
+
+	public function test_the_store_statements_are_exactly_these(): void {
+		$code      = $this->source_without_comments( $this->store_file() );
+		$templates = $this->store_templates( $code );
+
+		$this->assertSame( array(), $this->store_statement_violations( $code ), 'a statement was added or edited; change the pin on purpose (R13)' );
+
+		$listed = array_unique( $templates );
+		sort( $listed );
+		$pinned = self::STORE_STATEMENTS;
+		sort( $pinned );
+		$this->assertSame( $pinned, $listed, 'the store prepares exactly the pinned statements, each at least once' );
+
+		foreach ( $templates as $template ) {
+			$this->assertDoesNotMatchRegularExpression( '/SELECT\s+\*/i', $template, 'no SELECT *' );
+			$this->assertDoesNotMatchRegularExpression( '/\b(UPDATE|REPLACE|TRUNCATE|ALTER)\b/i', $template );
+			$this->assertStringNotContainsString( 'ON DUPLICATE KEY', $template );
+
+			if ( 0 === strpos( $template, 'DELETE' ) ) {
+				$this->assertStringContainsString( ' WHERE ', $template, 'every DELETE has a WHERE' );
+				$this->assertStringContainsString( ' LIMIT ', $template, 'every DELETE has a LIMIT' );
+			}
+		}
+	}
+
+	public function test_status_issues_exactly_one_statement(): void {
+		$code = $this->source_without_comments( $this->store_file() );
+
+		preg_match( '/\nfunction status\(.*?\n\}\n/s', $code, $status );
+		$body = $status[0] ?? '';
+
+		$this->assertNotSame( '', $body, 'status() is in src/store.php' );
+		$this->assertSame( 1, preg_match_all( '/->(?:get_var|get_row|get_results|query)\(/', $body ), 'status() issues one statement (PA-vip-sso-130, plan 5.1)' );
+		$this->assertSame( 0, substr_count( $body, 'table_exists(' ), 'no SHOW TABLES on the healthy path' );
+		$this->assertSame( 1, substr_count( $body, 'unavailable_reason(' ), 'a failed statement is named by the failure-path helper only' );
+	}
+
+	public function test_the_schema_is_pinned(): void {
+		$source = (string) file_get_contents( $this->store_file() );
+
+		foreach ( self::STORE_SCHEMA as $ddl ) {
+			$this->assertStringContainsString( $ddl, $source, 'the CREATE TABLE text differs from plan section 4.1 (byte for byte)' );
+		}
+
+		$code = $this->source_without_comments( $this->store_file() );
+		$this->assertSame( 1, substr_count( $code, 'dbDelta(' ), 'dbDelta() is called exactly once' );
+
+		preg_match( '/\nfunction install\(.*?\n\}\n/s', $code, $install );
+		$this->assertSame( 1, substr_count( $install[0] ?? '', 'dbDelta(' ), 'and that call is inside install()' );
+	}
+
+	public function test_no_ddl_is_reachable_from_a_request_handler(): void {
+		// Calls to the installer are allowed only in the activation hook (vip-sso.php),
+		// the WP-CLI command, the cron action's registration (namespace.php) and uninstall.php.
+		$allowed = array( 'vip-sso.php', 'uninstall.php', 'class-cli.php', 'namespace.php' );
+
+		foreach ( $this->layer_files() as $file ) {
+			$code = $this->source_without_comments( $file );
+
+			if ( $this->is_store( $file ) ) {
+				$this->assertDoesNotMatchRegularExpression( '/(?<!function )\b(un)?install\s*\(/', $code, 'the store never calls its own installer' );
+				continue;
+			}
+
+			if ( 1 === preg_match( '/\bStore\\\\(un)?install\s*\(/', $code ) ) {
+				$this->assertContains( basename( $file ), $allowed, basename( $file ) . ' calls Store\install() or Store\uninstall(); DDL must not be reachable from a request handler (R13)' );
+			}
+		}
+	}
+
+	public function test_store_input_is_not_request_input(): void {
+		$this->assertDoesNotMatchRegularExpression(
+			'/\$_(GET|POST|REQUEST|COOKIE|SERVER|FILES|ENV)\b/',
+			$this->source_without_comments( $this->store_file() ),
+			'src/store.php reads request input (R13)'
+		);
+	}
+
+	public function test_store_phpcs_ignores_are_only_direct_query_sniffs(): void {
+		$allowed = array( 'WordPress.DB.DirectDatabaseQuery.DirectQuery', 'WordPress.DB.DirectDatabaseQuery.NoCaching', 'WordPress.DB.DirectDatabaseQuery.SchemaChange' );
+
+		foreach ( $this->layer_files() as $file ) {
+			$source = (string) file_get_contents( $file );
+			$this->assertStringNotContainsString( 'WordPress.DB.PreparedSQL', $source, basename( $file ) . ' ignores a PreparedSQL sniff (R13)' );
+
+			if ( ! $this->is_store( $file ) ) {
+				continue;
+			}
+
+			$this->assertStringNotContainsString( 'phpcs:disable', $source, 'the store disables PHPCS' );
+			$this->assertStringNotContainsString( 'phpcs:ignoreFile', $source, 'the store ignores a whole file' );
+
+			$count = preg_match_all( '#//\s*phpcs:ignore\s+(.*)$#m', $source, $matches );
+			$this->assertGreaterThan( 0, $count );
+
+			foreach ( $matches[1] as $ignore ) {
+				$parts = explode( ' -- ', $ignore, 2 );
+				$this->assertCount( 2, $parts, "a phpcs:ignore without a justification: $ignore" );
+				$this->assertGreaterThan( 20, strlen( trim( $parts[1] ) ), "the justification is too short to be one: $ignore" );
+
+				foreach ( array_map( 'trim', explode( ',', $parts[0] ) ) as $sniff ) {
+					$this->assertContains( $sniff, $allowed, "the store ignores $sniff; only the direct-query sniffs are allowed (R13)" );
+				}
+			}
+		}
+	}
+
+	public function test_the_r13_guards_catch_what_they_are_meant_to(): void {
+		// Outside the store: any database access.
+		$code = $this->source_without_comments( dirname( __DIR__ ) . '/src/config.php' );
+		$this->assertSame( array(), $this->outside_store_violations( $code ), 'config.php is clean, so the probes below prove the detector' );
+
+		foreach ( array( '$wpdb->query( "DELETE" );', 'global $wpdb;', "\$GLOBALS['wpdb']->get_var( 'x' );", 'dbDelta( $sql );', '$x = $wpdb->rows_affected;', 'mysqli_query( $l, "x" );' ) as $smuggled ) {
+			$this->assertNotEmpty( $this->outside_store_violations( $code . "\n" . $smuggled ), "caught outside the store: {$smuggled}" );
+		}
+
+		// Inside the store: the fence rules.
+		$store = $this->source_without_comments( $this->store_file() );
+		$this->assertSame( array(), $this->store_member_violations( $store ) );
+		$this->assertSame( array(), $this->store_prepared_violations( $store ) );
+		$this->assertSame( array(), $this->store_statement_violations( $store ) );
+
+		$smuggled_members = array( '$wpdb->get_results( $wpdb->prepare( \'SELECT 1\' ) );', '$wpdb->insert( "t", array() );', "\$GLOBALS['wpdb']->query( 'x' );" );
+		foreach ( $smuggled_members as $smuggled ) {
+			$this->assertNotEmpty( $this->store_member_violations( $store . "\n" . $smuggled ), "member caught in the store: {$smuggled}" );
+		}
+
+		$smuggled_unprepared = array( '$wpdb->query( "DELETE FROM $t" );', '$wpdb->query( $sql );', '$wpdb->get_var( $x );', '$wpdb->prepare( "SELECT $x" );', "\$wpdb->prepare( 'SELECT ' . \$x );", '$wpdb->prepare( $sql );' );
+		foreach ( $smuggled_unprepared as $smuggled ) {
+			$this->assertNotEmpty( $this->store_prepared_violations( $store . "\n" . $smuggled ), "unprepared SQL caught in the store: {$smuggled}" );
+		}
+
+		$smuggled_statements = array( '$wpdb->query( $wpdb->prepare( \'UPDATE %i SET a = 1 WHERE b = %d\', $t, 1 ) );', '$wpdb->query( $wpdb->prepare( \'DELETE FROM %i\', $t ) );', '$wpdb->get_var( $wpdb->prepare( \'SELECT * FROM %i\', $t ) );' );
+		foreach ( $smuggled_statements as $smuggled ) {
+			$this->assertNotEmpty( $this->store_statement_violations( $store . "\n" . $smuggled ), "unlisted statement caught in the store: {$smuggled}" );
 		}
 	}
 

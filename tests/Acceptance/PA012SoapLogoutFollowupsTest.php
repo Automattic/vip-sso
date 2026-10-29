@@ -24,6 +24,9 @@ use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Security\extract_soap_body_xml;
 
+use const WPVIP\SSO\Store\KIND_ASSERTION;
+use const WPVIP\SSO\Store\KIND_LOGOUT_REQUEST;
+
 require_once __DIR__ . '/PA005Fixtures.php';
 
 class PA012SoapLogoutFollowupsTest extends TestCase {
@@ -32,10 +35,9 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 		tearDown as private fixtures_tear_down;
 	}
 
-	private const PREFIX = 'vip_sso_slo_seen_';
-
 	protected function setUp(): void {
 		$this->fixtures_set_up();
+		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__wp_option_rows']     = [];
 		$GLOBALS['__wp_write_calls']     = [];
 		$GLOBALS['__wp_site_transients'] = [];
@@ -46,6 +48,7 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 
 	protected function tearDown(): void {
 		$this->fixtures_tear_down();
+		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__wp_option_rows']  = [];
 		$GLOBALS['__wp_write_calls']  = [];
 		$GLOBALS['__wp_current_blog'] = 1;
@@ -74,12 +77,9 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 		return $d->documentElement->getAttribute( 'ID' );
 	}
 
-	private function rows( int $blog = 1 ): array {
-		return array_filter(
-			$GLOBALS['__wp_option_rows'][ $blog ] ?? [],
-			static fn( $name ) => false !== strpos( $name, self::PREFIX ),
-			ARRAY_FILTER_USE_KEY
-		);
+	/** The logout-request claims in the replay table (PA-vip-sso-126): hex key => [ kind, expires_at ]. */
+	private function rows(): array {
+		return $GLOBALS['wpdb']->replay_rows( KIND_LOGOUT_REQUEST );
 	}
 
 	private function add_option_calls(): int {
@@ -87,11 +87,13 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 	}
 
 	private function assertNoReplayRow( string $label = '' ): void {
-		foreach ( $GLOBALS['__wp_option_rows'] as $blog => $rows ) {
-			foreach ( array_keys( $rows ) as $name ) {
-				$this->assertStringNotContainsString( self::PREFIX, $name, "{$label}: no replay row on blog {$blog}" );
-			}
-		}
+		$this->assertSame( [], $this->rows(), "{$label}: no replay claim" );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'], "{$label}: no option row either" );
+	}
+
+	/** INSERT statements the store ran: the database work of a claim. */
+	private function claim_inserts(): int {
+		return count( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => 1 === preg_match( '/\AINSERT\b/i', $sql ) ) );
 	}
 
 	private function assertNoEvent( array $r, string $event, string $label = '' ): void {
@@ -302,9 +304,9 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 		$this->seed_victim();
 		$this->assertAccepted( $this->run_soap( $this->auth(), self::soap( $request ) ), 'first' );
 
-		$timeout = $this->rows()[ '_transient_timeout_' . self::PREFIX . md5( $id ) ]['value'] ?? null;
-		$this->assertNotNull( $timeout, 'timeout row written' );
-		$this->assertEqualsWithDelta( time() + DAY_IN_SECONDS, (int) $timeout, 5, 'SOAP_LOGOUT_REPLAY_TTL: one day' );
+		$row = $GLOBALS['wpdb']->replay_row( KIND_LOGOUT_REQUEST, $id );
+		$this->assertNotNull( $row, 'claim written' );
+		$this->assertEqualsWithDelta( time() + DAY_IN_SECONDS, $row[1], 5, 'SOAP_LOGOUT_REPLAY_TTL: one day' );
 
 		$this->seed_victim();
 		$second = $this->run_soap( $this->auth(), self::soap( $request ) );
@@ -322,46 +324,45 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 	// AC: the replay store (layout, TTL, separation from sign-in)
 	// ------------------------------------------------------------------
 
-	public function test_ac_store_prefix_constant(): void {
-		$this->assertTrue( defined( 'WPVIP\\SSO\\Security\\SLO_REPLAY_PREFIX' ) );
-		$this->assertSame( self::PREFIX, constant( 'WPVIP\\SSO\\Security\\SLO_REPLAY_PREFIX' ) );
+	public function test_ac_the_option_prefix_is_gone_and_the_claim_has_its_own_kind(): void {
+		$this->assertFalse( defined( 'WPVIP\\SSO\\Security\\SLO_REPLAY_PREFIX' ), 'logout claims are table rows now (PA-vip-sso-126)' );
+		$this->assertNotSame( KIND_ASSERTION, KIND_LOGOUT_REQUEST );
 	}
 
-	public function test_ac_an_accepted_request_writes_one_transient_pair_timeout_first_autoload_off(): void {
+	public function test_ac_an_accepted_request_writes_one_replay_table_row_of_its_kind(): void {
 		$not_on_or_after = time() + 300;
 		$request         = self::genuine( $not_on_or_after );
-		$key             = self::PREFIX . md5( self::id_of( $request ) );
+		$id              = self::id_of( $request );
 
 		$this->seed_victim();
 		$this->assertAccepted( $this->run_soap( $this->auth(), self::soap( $request ) ) );
 
 		$rows = $this->rows();
-		$this->assertSame( [ '_transient_timeout_' . $key, '_transient_' . $key ], array_keys( $rows ), 'one pair, timeout row first, keyed on md5( ID )' );
-		$this->assertFalse( $rows[ '_transient_' . $key ]['autoload'], 'autoload off' );
-		$this->assertFalse( $rows[ '_transient_timeout_' . $key ]['autoload'], 'autoload off' );
-		$this->assertEqualsWithDelta( $not_on_or_after + 60, (int) $rows[ '_transient_timeout_' . $key ]['value'], 2, 'NotOnOrAfter + REPLAY_MARGIN' );
-		$this->assertSame( 2, $this->add_option_calls(), 'NFR: exactly two inserts for an accepted request' );
-		$this->assertArrayNotHasKey( '_transient_vip_sso_seen_' . md5( self::id_of( $request ) ), $GLOBALS['__wp_option_rows'][1] ?? [], 'not the sign-in store' );
+		$this->assertSame( [ \WPVIP\SSO\Store\replay_key( KIND_LOGOUT_REQUEST, $id ) ], array_keys( $rows ), 'one row, keyed on the hash of kind and ID' );
+		$this->assertEqualsWithDelta( $not_on_or_after + 60, $rows[ array_key_first( $rows ) ][1], 2, 'NotOnOrAfter + REPLAY_MARGIN' );
+		$this->assertSame( 1, $this->claim_inserts(), 'NFR: exactly one insert for an accepted request' );
+		$this->assertSame( 0, $this->add_option_calls(), 'and no option write' );
+		$this->assertNull( $GLOBALS['wpdb']->replay_row( KIND_ASSERTION, $id ), 'not the sign-in store' );
 	}
 
 	public function test_ac_a_short_not_on_or_after_still_keeps_the_row_at_least_a_minute(): void {
 		$request = self::genuine( time() + 5 );
-		$key     = self::PREFIX . md5( self::id_of( $request ) );
+		$id      = self::id_of( $request );
 
 		$this->seed_victim();
 		$this->assertAccepted( $this->run_soap( $this->auth(), self::soap( $request ) ) );
 
-		$timeout = $this->rows()[ '_transient_timeout_' . $key ]['value'] ?? null;
-		$this->assertNotNull( $timeout, 'timeout row written' );
-		$this->assertGreaterThanOrEqual( time() + 60, (int) $timeout, 'max( ..., 60 )' );
+		$row = $GLOBALS['wpdb']->replay_row( KIND_LOGOUT_REQUEST, $id );
+		$this->assertNotNull( $row, 'claim written' );
+		$this->assertGreaterThanOrEqual( time() + 60, $row[1], 'max( ..., 60 )' );
 	}
 
-	public function test_ac_a_sign_in_record_with_the_same_id_does_not_block_logout(): void {
+	public function test_ac_a_sign_in_claim_with_the_same_id_does_not_block_logout(): void {
 		$request = self::genuine( time() + 300 );
-		$GLOBALS['__wp_option_rows'][1][ '_transient_vip_sso_seen_' . md5( self::id_of( $request ) ) ] = [ 'value' => '1', 'autoload' => false ];
+		$GLOBALS['wpdb']->seed_replay( KIND_ASSERTION, self::id_of( $request ), time() + 300 );
 
 		$this->seed_victim();
-		$this->assertAccepted( $this->run_soap( $this->auth(), self::soap( $request ) ), 'separate prefix' );
+		$this->assertAccepted( $this->run_soap( $this->auth(), self::soap( $request ) ), 'separate kind' );
 	}
 
 	public function test_ac_is_replayed_logout_request_claims_once_and_refuses_an_empty_id(): void {
@@ -372,38 +373,44 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 		$this->assertTrue( (bool) $fn( '_pa012_direct', time() + 300 ), 'second claim: replay' );
 		$this->assertFalse( (bool) $fn( '_pa012_direct_2', time() + 300 ), 'a different ID is its own claim' );
 
-		$before = $GLOBALS['__wp_option_rows'];
+		$before = $GLOBALS['wpdb']->queries;
 		$this->assertNotFalse( $fn( '', time() + 300 ), 'an empty ID is refused, never accepted' );
-		$this->assertSame( $before, $GLOBALS['__wp_option_rows'], 'an empty ID writes nothing' );
+		$this->assertSame( $before, $GLOBALS['wpdb']->queries, 'an empty ID asks the store nothing' );
 	}
 
-	public function test_ac_replay_helpers_of_the_sign_in_path_are_unchanged(): void {
-		// Re-pinned on purpose by PA-vip-sso-040 (0.8.0), which changed both:
-		// a per-claim value and the INSERT's affected-row count decide a claim.
-		// 7e05ba2: is_replayed_assertion f6723a12..., add_replay_row 33c2c4a0...
-		// PA-vip-sso-108 re-pinned is_replayed_assertion (bca919cd...) only for
-		// PHPCS's array() syntax in place of [ ]; the parsed function is identical.
-		// PA-vip-sso-119 (aeeab4c) re-pinned add_replay_row() (1c90a7e6...): its only
-		// change is the block that books the purge and the NameID index after a
-		// fresh insert (`if ( $added ) { schedule_replay_purge(); schedule_name_id_index(); }`).
-		// The INSERT (add_option), the rows_affected === 1 decision and the degraded
-		// fallback are byte-identical to PA-vip-sso-040 (diff: one hunk, additions only).
-		$this->assertSame( '6d6e1c262092e5930e3475e364e264219da80dde49d68e1716de8e49031a3e48', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() unchanged since PA-vip-sso-040' );
-		$this->assertSame( '1c90a7e62490050a69f4cbe3fd0cc203615c76c3882b57dbd3f5173e32f4b1a5', self::fingerprint( 'add_replay_row' ), 'add_replay_row() changed only by the PA-vip-sso-119 scheduling calls' );
-		$this->assertSame( 'd801bdfc47e62ac7670e90bdbd9d8c4f7d4653629cbdb73d867ce84cd0fbe5c6', self::fingerprint( 'purge_expired_replay_records' ), 'purge_expired_replay_records() unchanged from 7e05ba2' );
+	public function test_ac_replay_helpers_of_the_sign_in_path_are_repinned_for_the_table(): void {
+		// Re-pinned on purpose by PA-vip-sso-126 (0.11.0), which moved the claims
+		// from add_option() rows to the replay table. History of the pins:
+		// 7e05ba2: is_replayed_assertion f6723a12..., add_replay_row 33c2c4a0...,
+		//   purge_expired_replay_records d801bdfc...
+		// PA-vip-sso-040: is_replayed_assertion 6d6e1c26..., add_replay_row 1c90a7e6...
+		//   (a per-claim value and the INSERT's affected-row count decided a claim).
+		// PA-vip-sso-126, now:
+		// - is_replayed_assertion(): the legacy site-transient read and the timeout/claim
+		//   option rows are gone; empty ID and unbounded refusals are unchanged; the
+		//   claim is claim_replay( KIND_ASSERTION, ... ) with the same retention.
+		// - add_replay_row() is deleted; its job is claim_replay(), pinned here in its
+		//   place: the store's CLAIMED wins, UNAVAILABLE writes one audit line, and
+		//   only a win books the purge and the NameID index.
+		// - purge_expired_replay_records(): Store\purge() before the same
+		//   delete_expired_transients( true ) call.
+		$this->assertSame( 'f4a1477b3bdc809e3237ae5d2c624bdf62fe3954eca4cc4cf15b629d257093dd', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() claims on the replay table (PA-vip-sso-126)' );
+		$this->assertSame( '5d1aec4c65ca0124fc7a58e579c24ed58328ddefe1d3c3d2b1c16792dc237d99', self::fingerprint( 'claim_replay' ), 'claim_replay() is the one place a claim is decided (PA-vip-sso-126)' );
+		$this->assertSame( '93d816e2ac63515900779e43a8152fd77c3a2301f0f91b7769ee6a7255c1e511', self::fingerprint( 'purge_expired_replay_records' ), 'purge_expired_replay_records() runs Store\\purge() first (PA-vip-sso-126)' );
+		$this->assertNull( self::fingerprint( 'add_replay_row' ), 'add_replay_row() is deleted' );
 	}
 
 	public function test_ac_expired_logout_rows_are_removed_by_the_existing_purge(): void {
 		$request = self::genuine( time() + 300 );
-		$key     = self::PREFIX . md5( self::id_of( $request ) );
+		$id      = self::id_of( $request );
 		$this->seed_victim();
 		$this->assertAccepted( $this->run_soap( $this->auth(), self::soap( $request ) ) );
-		$this->assertCount( 2, $this->rows(), 'precondition: the accepted request left its record pair' );
+		$this->assertCount( 1, $this->rows(), 'precondition: the accepted request left its claim' );
 
-		$GLOBALS['__wp_option_rows'][1][ '_transient_timeout_' . $key ]['value'] = (string) ( time() - 1 );
+		$GLOBALS['wpdb']->seed_replay( KIND_LOGOUT_REQUEST, $id, time() - 1 );
 		\WPVIP\SSO\Security\purge_expired_replay_records();
 
-		$this->assertSame( [], $this->rows(), 'the hourly purge removes an expired logout record pair' );
+		$this->assertSame( [], $this->rows(), 'the hourly purge removes an expired logout claim' );
 	}
 
 	// ------------------------------------------------------------------
@@ -420,6 +427,7 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 			}
 			$this->assertNoReplayRow( $label );
 			$this->assertSame( 0, $this->add_option_calls(), "{$label}: NFR, a refused request adds no database work" );
+			$this->assertSame( 0, $this->claim_inserts(), "{$label}: nor a claim INSERT" );
 		}
 	}
 
@@ -460,20 +468,19 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 	// Expected Output 11: multisite, main-site store
 	// ------------------------------------------------------------------
 
-	public function test_eo11_a_request_processed_on_a_subsite_is_recorded_on_the_main_site_and_refused_network_wide(): void {
+	public function test_eo11_a_request_processed_on_a_subsite_is_claimed_network_wide_and_refused_on_every_site(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
 		// Network mode: the victim is unbound, and per-site mode (PA-vip-sso-088) leaves an unbound account's non-site sessions alone (verify r2 R2-01).
 		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
 		$request = self::genuine( time() + 300 );
-		$key     = self::PREFIX . md5( self::id_of( $request ) );
 
 		$GLOBALS['__wp_current_blog'] = 2;
 		$this->seed_victim();
 		$this->assertAccepted( $this->run_soap( $this->auth(), self::soap( $request ) ), 'subsite 2' );
 		$this->assertSame( 2, $GLOBALS['__wp_current_blog'], 'blog restored after the claim' );
 
-		$this->assertArrayHasKey( '_transient_' . $key, $this->rows( 1 ), 'row on the main site' );
-		$this->assertSame( [], $this->rows( 2 ), 'not on the subsite' );
+		$this->assertCount( 1, $this->rows(), 'one network-wide claim' );
+		$this->assertSame( [], $GLOBALS['__wp_option_rows'], 'a table row, not an option on any site' );
 
 		$GLOBALS['__wp_current_blog'] = 3;
 		$this->seed_victim();

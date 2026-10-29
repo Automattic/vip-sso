@@ -586,8 +586,14 @@ function vip_sso_test_meta_race( $key ) {
 }
 
 if ( ! function_exists( 'wp_cache_delete' ) ) {
-	// No object cache in the shim: user meta reads already see the latest write.
+	// No object cache in the shim: user meta reads already see the latest write, unless a test froze a request's
+	// view with $GLOBALS['__wp_meta_snapshot'][ $user_id ] (a meta cache primed before another request wrote).
+	// Deleting the user's 'user_meta' cache drops that view, as core's does.
 	function wp_cache_delete( $key, $group = '' ) {
+		if ( 'user_meta' === $group ) {
+			unset( $GLOBALS['__wp_meta_snapshot'][ $key ] );
+		}
+
 		return true;
 	}
 }
@@ -631,8 +637,8 @@ if ( ! function_exists( 'wp_cache_get' ) ) {
  * under a marker key, so a test that resets $GLOBALS['__wp_user_meta']
  * resets them too.
  */
-function vip_sso_test_meta_values( $user_id, $key ) {
-	$meta = $GLOBALS['__wp_user_meta'][ $user_id ] ?? [];
+function vip_sso_test_meta_values( $user_id, $key, $frozen = false ) {
+	$meta = ( $frozen && isset( $GLOBALS['__wp_meta_snapshot'][ $user_id ] ) ) ? $GLOBALS['__wp_meta_snapshot'][ $user_id ] : ( $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
 
 	if ( ! array_key_exists( $key, $meta ) ) {
 		return [];
@@ -656,7 +662,7 @@ if ( ! function_exists( 'get_user_meta' ) ) {
 			return $all;
 		}
 
-		$values = vip_sso_test_meta_values( $user_id, $key );
+		$values = vip_sso_test_meta_values( $user_id, $key, true );
 		vip_sso_test_meta_race( $key ); // after the read: what the caller saw is now stale
 
 		return $single ? ( $values[0] ?? '' ) : $values;
@@ -710,6 +716,13 @@ if ( ! function_exists( 'maybe_serialize' ) ) {
 if ( ! function_exists( 'add_user_meta' ) ) {
 	function add_user_meta( $user_id, $key, $value, $unique = false ) {
 		vip_sso_test_record_write( 'add_user_meta' );
+		// A test lands another request's whole write just before this insert:
+		// $GLOBALS['__before_add_user_meta'] = [ key, callable ], one shot.
+		if ( isset( $GLOBALS['__before_add_user_meta'] ) && $GLOBALS['__before_add_user_meta'][0] === $key ) {
+			$fire = $GLOBALS['__before_add_user_meta'][1];
+			unset( $GLOBALS['__before_add_user_meta'] );
+			$fire();
+		}
 		$exists = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
 		if ( $unique && $exists ) {
 			return false;
@@ -948,23 +961,25 @@ if ( ! function_exists( 'get_site_transient' ) ) {
 $GLOBALS['__wp_option_rows']      = [];
 $GLOBALS['__wp_expired_purges']   = [];
 
-// The `$wpdb` stand-in: the INSERT's affected-row count, normal or
-// CLIENT_FOUND_ROWS (PA-vip-sso-040).
-require_once __DIR__ . '/shims/wpdb-found-rows.php';
+// The one `$wpdb` stand-in: models the statements src/store.php issues (a "first
+// INSERT IGNORE wins" replay table and NameID claim table) for the store's own
+// tests and for every caller of it (PA-vip-sso-124, 126, 127, 129). Tests call
+// $GLOBALS['wpdb']->reset() in setUp().
+require_once __DIR__ . '/shims/wpdb-store.php';
+
+$GLOBALS['wpdb'] = new VIP_SSO_Test_Store_Wpdb();
 
 if ( ! function_exists( 'add_option' ) ) {
 	/**
-	 * Core's add_option(), step for step as the replay store depends on it:
+	 * Core's add_option(), as the option records depend on it (the AuthnRequest
+	 * rows and the outgoing LogoutRequest rows; replay claims are table rows
+	 * now, PA-vip-sso-126):
 	 *
 	 * 1. Pre-check: unless the name is in `notoptions`, an existing option
 	 *    returns false before any write. (Core asks get_option(); this reads
-	 *    the stores directly so read counters are unchanged.) A name left in
-	 *    `notoptions` (stale, or a concurrent request's miss) skips the
-	 *    check, exactly as two claims racing past it do.
-	 * 2. INSERT ... ON DUPLICATE KEY UPDATE: a duplicate overwrites the row;
-	 *    $wpdb reports 1 (new), 2 (changed) or 0 (unchanged; 1 with
-	 *    CLIENT_FOUND_ROWS) and add_option() returns false only for 0.
-	 * 3. The name leaves `notoptions`, then `add_option_{$name}` fires.
+	 *    the stores directly so read counters are unchanged.)
+	 * 2. The row is written; the name leaves `notoptions`, then
+	 *    `add_option_{$name}` fires.
 	 */
 	function add_option( $name, $value = '', $deprecated = '', $autoload = null ) {
 		vip_sso_test_record_write( 'add_option' );
@@ -972,12 +987,6 @@ if ( ! function_exists( 'add_option' ) ) {
 		$row  = $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ?? null;
 
 		if ( ! isset( $GLOBALS['__wp_notoptions'][ $blog ][ $name ] ) && ( null !== $row || isset( $GLOBALS['__wp_options'][ $name ] ) ) ) {
-			return false;
-		}
-
-		$count = $GLOBALS['wpdb']->insert_on_duplicate_update( null !== $row, null !== $row && $row['value'] !== $value );
-
-		if ( 0 === $count ) {
 			return false;
 		}
 
@@ -1370,6 +1379,7 @@ if ( ! defined( 'HOUR_IN_SECONDS' ) ) {
 require_once dirname( __DIR__ ) . '/src/namespace.php';
 require_once dirname( __DIR__ ) . '/src/config.php';
 require_once dirname( __DIR__ ) . '/src/users.php';
+require_once dirname( __DIR__ ) . '/src/store.php';
 require_once dirname( __DIR__ ) . '/src/security.php';
 require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
 require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';

@@ -80,6 +80,7 @@ class IdentityIdpScopeTest extends TestCase {
 	}
 
 	private function reset_state(): void {
+		$GLOBALS['wpdb']->reset(); // PA-vip-sso-127: NameID claims start empty.
 		putenv( 'VIP_SAML_IDENTITY_BINDING' );
 		unset( $_ENV['VIP_SAML_IDENTITY_BINDING'], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['__wp_cookie_cleared'] );
 		$GLOBALS['__vip_env']             = [];
@@ -97,6 +98,7 @@ class IdentityIdpScopeTest extends TestCase {
 		$GLOBALS['__wp_user_queries']     = [];
 		$GLOBALS['__wp_meta_cache_calls'] = [];
 		$GLOBALS['__wp_option_rows']      = [];
+		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__wp_site_transients']  = [];
 		$GLOBALS['__wp_site_options']     = [];
 		$GLOBALS['__wp_roles']            = self::$default_roles ?: $GLOBALS['__wp_roles'];

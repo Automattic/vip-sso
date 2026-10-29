@@ -170,13 +170,13 @@ Use the row for the site's installation. In every case, commit the removal and t
 | Installed as | In the change | After the deployment |
 |---|---|---|
 | A plugin in `plugins/` | Delete `plugins/wp-simple-saml/`. Add `plugins/vip-sso/`, with its `vendor/` directory. | Activate VIP SSO: `wp plugin activate vip-sso`, or with `--network` for a network. Until it is active, nobody can sign in with SSO. |
-| A client MU plugin | Delete the WP Simple SAML loader file and its directory in `client-mu-plugins/`. Add `client-mu-plugins/000-vip-sso.php` and `client-mu-plugins/vip-sso/`, with its `vendor/` directory. The `000-` prefix loads VIP SSO before other client MU plugins. | Nothing to activate. If both loaders are present for even one deployment, the site fails to load. |
+| A client MU plugin | Delete the WP Simple SAML loader file and its directory in `client-mu-plugins/`. Add `client-mu-plugins/000-vip-sso.php` and `client-mu-plugins/vip-sso/`, with its `vendor/` directory. The `000-` prefix loads VIP SSO before other client MU plugins. | Nothing to activate. Create the database tables once: `wp vip-sso install-tables`. Until they exist, nobody can sign in with SSO (the main site's cron also creates them within a cron cycle). If both loaders are present for even one deployment, the site fails to load. |
 | A Composer requirement | Run `composer remove humanmade/wp-simple-saml`, and commit `composer.json` and `composer.lock`. Add VIP SSO as a plugin or a client MU plugin, as in the rows above. | As the row for the chosen location. |
 
 On a multisite network:
 
 - **Activated for the network, or a client MU plugin (network mode):** follow the same row. The settings are in the network options and carry over.
-- **Activated on single sites (per-site mode):** set `VIP_SAML_NETWORK_MODE` to `false` before the code goes live, and switch every site that used WP Simple SAML in the same deployment. Activate VIP SSO on the same sites, or for the network. Read more in [Network mode](multisite.md#network-mode).
+- **Activated on single sites (per-site mode):** set `VIP_SAML_NETWORK_MODE` to `false` before the code goes live, and switch every site that used WP Simple SAML in the same deployment. Activate VIP SSO on the same sites and on the main site, or for the network: the hourly purge of expired replay claims runs only where VIP SSO loads on the main site. Read more in [Network mode](multisite.md#network-mode).
 
 Then confirm the result:
 
@@ -200,6 +200,7 @@ Fix every `fail` and read every `warn`. These checks matter most for a migration
 - `signature_policy` and `crypto_posture` show the signing and encryption settings in force.
 - `force_sso` shows whether SSO is forced and why, and warns about an ignored **SSO Debug via Cookies** option.
 - `identity_binding` lists the administrator-level accounts that are not bound.
+- `replay_store` fails until the tables VIP SSO keeps replay protection in exist.
 - `two_factor` names code that exempts password sessions from the platform's two-factor enforcement.
 
 Read more about every check in [Run the preflight](roll-out.md#run-the-preflight).
@@ -277,10 +278,11 @@ VIP SSO leaves the following data behind. WP Simple SAML reads none of it, so no
 | Account bindings | User meta `_vip_saml_name_id_hash`, `_vip_saml_nid_*`, `_vip_saml_name_id_idp`, `_vip_saml_name_id_cert`, `_vip_saml_bind_next`, `_vip_saml_bind_next_idp` | Keep. To clear them, run `wp vip-sso unbind <ids> --yes` before you remove VIP SSO. |
 | Network role records | User meta `_vip_sso_network_roles_applied`, `_vip_sso_network_roles_pending` | Keep. |
 | VIP SSO settings | Option `vip_simple_saml_settings` (a network option in network mode) | Keep, or delete with `wp option delete vip_simple_saml_settings` (`wp site option delete` in network mode). |
-| Replay and sign-in records | Options named `_transient_vip_sso_*` and `_transient_timeout_vip_sso_*`, on the main site | VIP SSO removes expired ones hourly. After the rollback nothing does. List them with `wp option list --search='*vip_sso_*' --fields=option_name`, and delete them with `wp option delete <name>` if you want. |
+| Replay protection and NameID claims | Tables `vip_sso_replay` and `vip_sso_name_id` with the network's base prefix (for example `wp_vip_sso_replay`), the main site option `vip_sso_db_version`, and the network option `vip_sso_store_self_test` | Keep. Deleting VIP SSO from WP Admin **Plugins** drops both tables and both options. A client MU plugin copy is never deleted that way, so they stay; WP Simple SAML does not read them. To have the tables removed, ask VIP Support. |
+| Sign-in and outgoing logout records | Options named `_transient_vip_sso_*` and `_transient_timeout_vip_sso_*`, on the main site | VIP SSO removes expired ones hourly. After the rollback nothing does. List them with `wp option list --search='*vip_sso_*' --fields=option_name`, and delete them with `wp option delete <name>` if you want. |
 | Logout index and network site records | Options `vip_sso_name_id_index` and `vip_sso_network_sites_version` (network options on a multisite) | Keep. |
 | VIP Dashboard sync | Options `vip_simple_saml_dashboard_snapshot` and `vip_simple_saml_dashboard_roles`, only if the sync was on (network options in network mode) | Delete as in [Disable VIP Dashboard sync](vip-dashboard-sync.md#disable-vip-dashboard-sync) before you remove VIP SSO. |
-| Scheduled events | `vip_sso_purge_replay_records`, `vip_sso_index_name_ids`, `vip_sso_apply_network_roles`, `vip_simple_saml_dashboard_sync` | They stay scheduled and fire with nothing attached. Remove one with `wp cron event delete <hook>`. |
+| Scheduled events | `vip_sso_purge_replay_records`, `vip_sso_install_tables`, `vip_sso_index_name_ids`, `vip_sso_apply_network_roles`, `vip_simple_saml_dashboard_sync` | They stay scheduled and fire with nothing attached. Remove one with `wp cron event delete <hook>`. |
 | Accounts SSO created | Users | They keep the role last set and a random password. Send a password reset to any account that needs to sign in with a password. |
 | Audit lines | The PHP error log only | Nothing is stored in the database. |
 

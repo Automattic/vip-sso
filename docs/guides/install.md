@@ -30,7 +30,7 @@ Install VIP SSO in the [`plugins/` directory](https://docs.wpvip.com/wordpress-s
 
 2. Commit the plugin, including the `vendor/` directory, or add `composer install --no-dev --working-dir=plugins/vip-sso` to the repository's build step.
 3. Deploy the change to a non-production environment first.
-4. Activate the plugin. On a multisite network, activate it for the network.
+4. Activate the plugin. On a multisite network, activate it for the network. Activation creates the two database tables VIP SSO keeps replay protection and NameID claims in (`vip_sso_replay` and `vip_sso_name_id`, with the network's base prefix).
 
 ![The Plugins screen in WP Admin with the active VIP SSO plugin row, which shows a Deactivate link, marked as step 4.](images/install-1-plugins-screen.png)
 
@@ -67,6 +67,13 @@ Install VIP SSO in the [`client-mu-plugins/` directory](https://docs.wpvip.com/w
    The `000-` prefix loads VIP SSO before other client MU plugins.
 3. Commit the plugin, including the `vendor/` directory, or add `composer install --no-dev --working-dir=client-mu-plugins/vip-sso` to the repository's build step.
 4. Deploy the change to a non-production environment first.
+5. Create the database tables. A client MU plugin is never activated, so the activation step that creates them does not run. Run the command once per environment:
+
+   ```
+   vip @example-app.develop -- wp vip-sso install-tables
+   ```
+
+   Without it, the first request to the main site schedules the `vip_sso_install_tables` cron event, which creates the tables within a cron cycle. Until the tables exist, every SSO sign-in and logout request is refused rather than accepted without replay protection. Read more in [`wp vip-sso install-tables`](wp-cli.md#wp-vip-sso-install-tables).
 
 ## Install from the plugin zip
 
@@ -82,6 +89,12 @@ vip @example-app.develop -- wp vip-sso status
 
 Before any configuration, the output includes `config_present` with the value `no`. That is expected.
 
+Confirm that the tables exist: the `replay_store` check of `wp vip-sso preflight` passes once they do.
+
+```
+vip @example-app.develop -- wp vip-sso preflight
+```
+
 Open the site's `/sso/metadata/` path in a browser, for example `https://example.com/sso/metadata/`. Before configuration, the page shows `Invalid SSO settings. Contact your administrator.`, which confirms that the endpoint is routed. After configuration, the page returns the site's SAML metadata XML.
 
 If `/sso/metadata/` returns a 404 error instead, the site's rewrite rules have not been updated. Flush them:
@@ -91,6 +104,10 @@ vip @example-app.develop -- wp rewrite flush
 ```
 
 Next, [configure the identity provider](configure-identity-provider.md).
+
+## Remove VIP SSO
+
+Deleting VIP SSO from **Plugins** in WP Admin (a `plugins/` install) drops its two tables, the schema option `vip_sso_db_version` and the self-test option `vip_sso_store_self_test`. Removing a client MU plugin copy from the repository leaves them in place. Read more in [Roll back to WP Simple SAML](migrate-from-wp-simple-saml.md#roll-back-to-wp-simple-saml).
 
 ## Update VIP SSO
 

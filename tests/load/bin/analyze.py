@@ -28,7 +28,7 @@ import sys
 
 RUN = sys.argv[1]
 TRENDS = ["sso_signin_ms", "sso_logout_ms", "sso_browse_ms", "sso_support_login_ms", "http_req_duration"]
-COUNTERS = ["switch_blog", "role_writes", "saml_config_builds", "transient_sets", "usermeta_scans"]
+COUNTERS = ["switch_blog", "role_writes", "saml_config_builds", "transient_sets", "replay_claims", "usermeta_scans"]
 
 
 def pct(values, p):
@@ -98,6 +98,7 @@ for f in sorted(glob.glob(os.path.join(RUN, "*.k6.json")), key=lambda p: orderin
         "rps": reqs.get("rate"), "check_fail": checks.get("fails", 0), "check_pass": checks.get("passes", 0),
         "srv": srv, "srv_p95": srv_p95, "status": status,
         "race_double": m.get("sso_race_double_accept", {}).get("values", {}).get("count", 0),
+        "bind": {k: m.get(f"sso_bind_{k}", {}).get("values", {}).get("count") for k in ("accepted", "groups_not_one", "double_accept", "refused_400", "refused_other")},
         "race_accepted": m.get("sso_race_accepted", {}).get("values", {}).get("count"),
         "health": health.get(tag), "facts": facts.get(tag) or facts.get(tag.rsplit("-", 1)[0]),
     })
@@ -109,15 +110,15 @@ for name in ("commit.txt", "toggles.env"):
         print(f"- {name}: `{open(p).read().strip().replace(chr(10), ' ')}`")
 print()
 
-print("| Checkpoint | n | req/s | p50 ms | p95 ms | p99 ms | failed checks | PHP ms (med / p95) | SQL | mem MB | switch_blog | role writes | config builds | transients | usermeta scans | health |")
-print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+print("| Checkpoint | n | req/s | p50 ms | p95 ms | p99 ms | failed checks | PHP ms (med / p95) | SQL | mem MB | switch_blog | role writes | config builds | transients | replay claims | usermeta scans | health |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for r in rows:
     s = r["srv"]
     h = r["health"]
     hs = "-" if not h else f"{h['passed']}/{h['total']}" + ("" if h["passed"] == h["total"] else " FAIL: " + ",".join(k for k, v in h["checks"].items() if not v))
     print(f"| {r['tag']} | {fmt(r['n'])} | {fmt(r['rps'], 1)} | {fmt(r['p50'])} | {fmt(r['p95'])} | {fmt(r['p99'])} | "
           f"{r['check_fail']} | {fmt(s['ms'])} / {fmt(r['srv_p95'])} | {fmt(s['queries'])} | {fmt((s['mem_kb'] or 0) / 1024, 1) if s['mem_kb'] else '-'} | "
-          f"{fmt(s['switch_blog'])} | {fmt(s['role_writes'])} | {fmt(s['saml_config_builds'])} | {fmt(s['transient_sets'])} | {fmt(s['usermeta_scans'])} | {hs} |")
+          f"{fmt(s['switch_blog'])} | {fmt(s['role_writes'])} | {fmt(s['saml_config_builds'])} | {fmt(s['transient_sets'])} | {fmt(s['replay_claims'])} | {fmt(s['usermeta_scans'])} | {hs} |")
 
 replays = [r for r in rows if "oldreplay" in r["tag"]]
 if replays:
@@ -133,10 +134,52 @@ if races:
         print(f"- {r['tag']}: {r['race_double']} of the responses were accepted more than once "
               f"({r['race_accepted']} acceptances in total)" + ("  **REPLAY ACCEPTED**" if r["race_double"] else ""))
 
+binds = [r for r in rows if r["bind"]["accepted"] is not None]
+if binds:
+    print("\n## Two-principal binding races (S10)\n")
+    print("Shape B: one NameID presented for several accounts. Shape A: several NameIDs for one account. "
+          "Each group is posted at once. Shape B: exactly one response per group may bind. Shape A: the bar is one NameID binds one "
+          "account, every bound account holds exactly its claim, and no account keeps an index, IdP or certificate row without a "
+          "binding; groups without exactly one accepted are reported, not a fail (binding writes are one at a time per account since "
+          "PA-vip-sso-136).\n")
+    print("| Run | accepted | groups without exactly one accepted | groups with two or more | refused 400 | refused other | verdict |")
+    print("|---|---|---|---|---|---|---|")
+    for r in binds:
+        b = r["bind"]
+        v = (r["facts"] or {}).get("verdict", "-")
+        print(f"| {r['tag']} | {b['accepted']} | {b['groups_not_one'] or 0} | {b['double_accept'] or 0} | {b['refused_400'] or 0} | {b['refused_other'] or 0} | "
+              f"{'**FAIL**' if v == 'FAIL' else v} |")
+
+p1 = os.path.join(RUN, "p1.jsonl")
+if os.path.exists(p1):
+    runs, verdicts = [], []
+    for line in open(p1):
+        row = json.loads(line)
+        (verdicts if row.get("row") == "verdict" else runs).append(row)
+    print("\n## Preflight at scale (P1)\n")
+    print("`wp vip-sso preflight --format=json`, cold runs after a memcached flush, warm runs after them. "
+          "Wall seconds include the container exec and WordPress boot; command seconds are the hook's.\n")
+    print("| Site | Administrators | Run | wall s | command s | queries | switches | slowest query ms | replay_store | identity_binding | truncated |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
+    for r in runs:
+        print(f"| {r['site']} | {r['admins']:,} | {r['kind']} {r['n']} | {r['wall_s']} | {r['seconds']} | {r['queries']} | {r['switch']} | "
+              f"{r['slowest_ms']} | {r['replay_store']} | {r['identity_binding']} | {r['truncated']} |")
+    print("\n| Site | Administrators | warm p50 s | slowest run s | warm queries | warm switches | verdict |")
+    print("|---|---|---|---|---|---|---|")
+    for v in verdicts:
+        print(f"| {v['site']} | {v['admins']:,} | {v['warm_p50_s']} | {v['max_s']} | {v['queries_warm']} | {v['switch_warm']} | "
+              f"{'PASS' if v['pass'] else '**FAIL**: ' + '; '.join(v['problems'])}"
+              f"{'' if v['realistic'] else ' (report-only cell: bars are every run under 5 s and truncation reported)'} |")
+    for f in sorted(glob.glob(os.path.join(RUN, "p1-explain-*.txt"))):
+        print(f"\nEXPLAIN, {os.path.basename(f)[11:-4]}:\n\n```\n{open(f).read().rstrip()}\n```")
+
 if facts:
     print("\n## Checkpoint facts\n")
     for tag, f in facts.items():
-        print(f"- {tag}: " + ", ".join(f"{k}={v}" for k, v in f.items()))
+        # A "NO" or FAIL fact is a failed bar of S5 (table rows vs accepted sign-ins, expired rows left by the
+        # forced purge) or S10; a deadlock during the run is a failure too.
+        bad = any(v in ("NO", "FAIL") for v in f.values()) or str(f.get("deadlocks", "0")) not in ("0", "na")
+        print(f"- {tag}: " + ", ".join(f"{k}={v}" for k, v in f.items()) + ("  **FAILED A BAR**" if bad else ""))
 
 print("\n## Curves\n")
 groups = {}

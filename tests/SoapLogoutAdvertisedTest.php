@@ -40,6 +40,7 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		$GLOBALS['__wp_options']      = [];
 		$GLOBALS['__wp_site_options'] = [];
 		$GLOBALS['__wp_option_rows']  = [];
+		$GLOBALS['wpdb']->reset();
 		$this->clear_env();
 	}
 

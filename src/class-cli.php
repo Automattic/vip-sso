@@ -288,6 +288,60 @@ class CLI {
 	}
 
 	/**
+	 * Create the replay and NameID claim tables.
+	 *
+	 * The tables hold sign-in replay protection and first-login NameID
+	 * bindings. Activating the plugin creates them; run this once per
+	 * environment after installing through client-mu-plugins or the
+	 * Integrations Center, where activation never fires. Safe to repeat: when
+	 * the tables are already recorded as installed it does nothing and sends
+	 * the database no CREATE or ALTER.
+	 *
+	 * Sign-ins are refused, not allowed through unprotected, while a table is
+	 * missing. After dropping one by hand, run this with --force.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--force]
+	 * : Run the table definitions again even when the tables are recorded as installed.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso install-tables
+	 *     wp vip-sso install-tables --force
+	 *
+	 * @subcommand install-tables
+	 *
+	 * @param array $args       Positional arguments (none).
+	 * @param array $assoc_args Options.
+	 */
+	public function install_tables( $args, $assoc_args ) {
+		$result = install_store( 'cli', $this->flag( $assoc_args, 'force' ), $this->store_installer() );
+
+		if ( ! $result['ok'] ) {
+			$hints = array(
+				'create_failed'    => 'A table could not be created or was not found afterward. Check that the database user may create tables.',
+				'self_test_failed' => 'The tables exist but a test claim did not behave. Check that both tables use InnoDB.',
+			);
+
+			WP_CLI::error(
+				sprintf(
+					'Could not install the VIP SSO tables (%1$s). %2$s',
+					Preflight\terminal_safe( $result['reason'] ),
+					$hints[ $result['reason'] ] ?? ''
+				)
+			);
+		}
+
+		if ( ! $result['ran'] ) {
+			WP_CLI::success( sprintf( 'The VIP SSO tables are already installed (schema %d). Nothing to do; use --force to run the definitions again.', Store\SCHEMA_VERSION ) );
+			return;
+		}
+
+		WP_CLI::success( sprintf( 'Installed the VIP SSO tables (schema %d).', Store\SCHEMA_VERSION ) );
+	}
+
+	/**
 	 * Bind an account to the identity provider principal allowed to sign in to it.
 	 *
 	 * With --name-id, binds the account to that exact NameID and format now.
@@ -462,6 +516,27 @@ class CLI {
 		}
 
 		if ( ! Identity\write_binding( $id, $hash, 'operator', $replace, $idp ) ) {
+			$failure = Identity\last_write_failure();
+
+			// Lost the claim to another account that has not written its user meta yet: the holder is not findable.
+			if ( 'duplicate' === $failure ) {
+				$holder = Identity\binding_held_by_other( $id, $hash, $idp );
+
+				WP_CLI::error(
+					$holder
+						? sprintf( 'User %d is already bound to that NameID and format. One identity maps to one account: run wp vip-sso unbind %d first if that binding is wrong.', $holder, $holder )
+						: 'Another account is already bound to that NameID and format, or is being bound to it right now. One identity maps to one account: check wp vip-sso bindings --status=all, run wp vip-sso unbind on the wrong account if there is one, and run the command again.'
+				);
+			}
+
+			if ( 'store_unavailable' === $failure ) {
+				WP_CLI::error( sprintf( 'The binding for user %d was not written because the table that makes bindings unique is not available. Run wp vip-sso install-tables, then run the command again.', $id ) );
+			}
+
+			if ( 'binding_busy' === $failure ) {
+				WP_CLI::error( sprintf( 'Busy, retry: another request is changing the binding of user %d right now (a sign-in or another command). Nothing was written. Run the command again in a few seconds; a lock left by a request that died clears itself within %d seconds.', $id, \WPVIP\SSO\Store\BINDING_LOCK_TTL ) );
+			}
+
 			WP_CLI::error( sprintf( 'The binding for user %d could not be written. Check it with wp vip-sso bindings --status=all and run the command again.', $id ) );
 		}
 
@@ -540,6 +615,7 @@ class CLI {
 		WP_CLI::confirm( sprintf( 'Remove the SSO binding of %d account(s)?', count( $ids ) ), $assoc_args );
 
 		$removed = 0;
+		$busy    = array();
 
 		foreach ( $ids as $id ) {
 			if ( Identity\clear_binding( $id ) ) {
@@ -551,7 +627,23 @@ class CLI {
 						'source'  => 'operator',
 					)
 				);
+			} elseif ( in_array( Identity\last_write_failure(), array( 'binding_busy', 'store_unavailable' ), true ) ) {
+				// The account lock was not free, or the table could not decide: nothing was removed for this account.
+				$busy[ $id ] = Identity\last_write_failure();
 			}
+		}
+
+		if ( $busy ) {
+			WP_CLI::error(
+				sprintf(
+					'Removed the binding of %d account(s); %d had none; %d not changed because %s: %s. Nothing was written for those. Run the command again for them in a few seconds; run wp vip-sso install-tables first if the table is missing.',
+					$removed,
+					count( $ids ) - $removed - count( $busy ),
+					count( $busy ),
+					in_array( 'binding_busy', $busy, true ) ? 'another request is changing their binding right now (busy, retry)' : 'the table that makes bindings unique is not available',
+					implode( ', ', array_keys( $busy ) )
+				)
+			);
 		}
 
 		WP_CLI::success( sprintf( 'Removed the binding of %d account(s); %d had none.', $removed, count( $ids ) - $removed ) );
@@ -738,6 +830,16 @@ class CLI {
 		}
 
 		return $roles ? implode( ', ', $roles ) : '-';
+	}
+
+	/**
+	 * The callable that creates the tables; null is the store's own
+	 * installer. A test subclass supplies a double.
+	 *
+	 * @return callable|null
+	 */
+	protected function store_installer() {
+		return null;
 	}
 
 	/**

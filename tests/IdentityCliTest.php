@@ -13,12 +13,16 @@
 
 use PHPUnit\Framework\TestCase;
 
+use WPVIP\SSO\Store;
+
 use function WPVIP\SSO\Identity\binding_rows;
 use function WPVIP\SSO\Identity\enforce_binding;
 use function WPVIP\SSO\Identity\pending_approval;
 use function WPVIP\SSO\Identity\reset_request_state;
 use function WPVIP\SSO\Identity\stored_binding;
 use function WPVIP\SSO\Identity\write_binding;
+use function WPVIP\SSO\Store\claim_name_id;
+use function WPVIP\SSO\Store\name_id_owner;
 use function WPVIP\SSO\Security\name_id_hash;
 
 require_once __DIR__ . '/shims/wp-cli-recorder.php';
@@ -64,12 +68,18 @@ class IdentityCliTest extends TestCase {
 		self::$default_roles = $GLOBALS['__wp_roles'];
 	}
 
+	/** @var mixed The `$wpdb` before the test; the store's stand-in is installed for its length (PA-vip-sso-127). */
+	private $saved_wpdb;
+
 	protected function setUp(): void {
+		$this->saved_wpdb = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb']  = new VIP_SSO_Test_Store_Wpdb();
 		$this->reset_state();
 	}
 
 	protected function tearDown(): void {
 		$this->reset_state();
+		$GLOBALS['wpdb'] = $this->saved_wpdb;
 	}
 
 	private function reset_state(): void {
@@ -375,6 +385,78 @@ class IdentityCliTest extends TestCase {
 		$this->assertStringContainsString( 'User 13 is already bound to that NameID', (string) $run['error'] );
 		$this->assertSame( 'none', stored_binding( 12 )['state'] );
 		$this->assertSame( 'bound', stored_binding( 13 )['state'] );
+	}
+
+	public function test_bind_name_id_reports_a_claim_another_account_holds_before_it_has_written_its_binding(): void {
+		$this->admin();
+		$hash = name_id_hash( 'racing', self::EMAIL_FORMAT );
+		$this->assertSame( 'claimed', claim_name_id( '', $hash, 13 ) );
+
+		$run = $this->bind( [ '12' ], [ 'name-id' => 'racing' ] );
+
+		$this->assertStringContainsString( 'Another account is already bound to that NameID and format', (string) $run['error'] );
+		$this->assertSame( 'none', stored_binding( 12 )['state'] );
+		$this->assertSame( 13, name_id_owner( '', $hash )['user_id'] );
+	}
+
+	public function test_bind_name_id_says_when_the_claim_table_is_not_available(): void {
+		$this->admin();
+		$GLOBALS['wpdb']->fault = 'false';
+
+		$run = $this->bind( [ '12' ], [ 'name-id' => 'anyone' ] );
+
+		$this->assertStringContainsString( 'table that makes bindings unique is not available', (string) $run['error'] );
+		$this->assertSame( 'none', stored_binding( 12 )['state'] );
+	}
+
+	public function test_bind_name_id_says_busy_retry_and_writes_nothing_while_the_account_lock_is_held(): void {
+		$this->admin();
+		$lock = Store\lock_account( 12 );
+
+		$run = $this->bind( [ '12' ], [ 'name-id' => 'anyone' ] );
+
+		$this->assertStringContainsString( 'Busy, retry', (string) $run['error'] );
+		$this->assertStringContainsString( 'Nothing was written', (string) $run['error'] );
+		$this->assertSame( 'none', stored_binding( 12 )['state'] );
+		$this->assertSame( [], $GLOBALS['wpdb']->name_id, 'no claim was taken' );
+		$this->assertSame( [], self::event_names( $run ), 'and no audit line written' );
+		$this->assertCount( 1, $GLOBALS['wpdb']->replay_rows( Store\KIND_BINDING_LOCK ), "the holder's lock is untouched" );
+
+		Store\unlock_account( 12, $lock['token'] );
+		$run = $this->bind( [ '12' ], [ 'name-id' => 'anyone' ] );
+		$this->assertNull( $run['error'], 'run again once the lock is free' );
+		$this->assertSame( 'bound', stored_binding( 12 )['state'] );
+	}
+
+	public function test_unbind_reports_busy_accounts_removes_nothing_for_them_and_ends_in_error(): void {
+		$this->user( 12, 'a@corp.example', [ 'administrator' ] );
+		$this->user( 13, 'b@corp.example', [ 'administrator' ] );
+		write_binding( 12, name_id_hash( 'a', self::EMAIL_FORMAT ), 'operator' );
+		write_binding( 13, name_id_hash( 'b', self::EMAIL_FORMAT ), 'operator' );
+		$lock = Store\lock_account( 12 );
+
+		$run = $this->unbind( [ '12', '13' ], [ 'yes' => true ] );
+
+		$this->assertSame( 'bound', stored_binding( 12 )['state'], 'the busy account keeps its binding' );
+		$this->assertSame( 'none', stored_binding( 13 )['state'], 'the free one is unbound' );
+		$this->assertSame( [ 'identity_unbound' ], self::event_names( $run ), 'one audit line, for the account that changed' );
+		$this->assertStringContainsString( '1 not changed because another request is changing their binding right now (busy, retry): 12', (string) $run['error'] );
+		$this->assertStringContainsString( 'Removed the binding of 1 account(s)', (string) $run['error'] );
+		$this->assertNotNull( $run['error'], 'a non-zero exit, so a script notices' );
+
+		Store\unlock_account( 12, $lock['token'] );
+		$run = $this->unbind( [ '12' ], [ 'yes' => true ] );
+		$this->assertNull( $run['error'] );
+		$this->assertSame( 'none', stored_binding( 12 )['state'] );
+	}
+
+	public function test_unbind_with_an_account_that_has_nothing_to_remove_is_not_busy(): void {
+		$this->user( 12, 'a@corp.example', [ 'administrator' ] );
+
+		$run = $this->unbind( [ '12' ], [ 'yes' => true ] );
+
+		$this->assertNull( $run['error'] );
+		$this->assertSame( 'Removed the binding of 0 account(s); 1 had none.', self::last( $run, 'success' ) );
 	}
 
 	public function test_a_bound_account_needs_replace(): void {
@@ -1099,12 +1181,12 @@ class IdentityCliTest extends TestCase {
 			( new ReflectionClass( \WPVIP\SSO\CLI::class ) )->getMethods( ReflectionMethod::IS_PUBLIC )
 		);
 
-		foreach ( [ 'bind', 'unbind', 'bindings', 'status', 'preflight', 'sync', 'index_name_ids' ] as $command ) {
+		foreach ( [ 'bind', 'unbind', 'bindings', 'status', 'preflight', 'sync', 'index_name_ids', 'install_tables' ] as $command ) {
 			$this->assertContains( $command, $public );
 		}
 
 		$this->assertSame(
-			[ 'bind', 'bindings', 'index_name_ids', 'preflight', 'status', 'sync', 'unbind' ],
+			[ 'bind', 'bindings', 'index_name_ids', 'install_tables', 'preflight', 'status', 'sync', 'unbind' ],
 			array_values( array_diff( $this->sorted( $public ), [ '__construct' ] ) ),
 			'WP-CLI turns every public method into a subcommand: a new helper must not be public'
 		);

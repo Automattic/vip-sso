@@ -174,14 +174,17 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 		expect( byId( r, 'sp_endpoints' ).status ).toBe( 'pass' );
 		expect( byId( r, 'two_factor' ).status ).toBe( 'pass' );
 
-		// PA-vip-sso-040: core's wpdb reports the INSERT's affected rows, so
-		// replay claims are decided by the database, not add_option()'s result.
-		expect( byId( r, 'replay_store' ) ).toEqual( {
+		// PA-vip-sso-126: both claim tables are installed (activation created
+		// them) and the purge keeps up. oldest_expires_at is null on an empty
+		// table and a Unix time once a sign-in has been claimed.
+		const replay = byId( r, 'replay_store' );
+		expect( replay ).toMatchObject( {
 			id: 'replay_store',
 			status: 'pass',
-			message: "Replay protection decides each claim from the database's affected-row count.",
-			detail: { rows_affected: true, client_found_rows: false },
+			message: 'Replay protection is on: the replay and NameID claim tables are installed.',
+			detail: { installed: true, reason: '' },
 		} );
+		expect( Object.keys( replay.detail ).sort() ).toEqual( [ 'installed', 'oldest_expires_at', 'reason' ] );
 	} );
 
 	test( 'the table output ends with a ready summary', () => {
@@ -219,12 +222,14 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * tighten it to the measured count after the first full run.
 	 */
 	const BINDING_QUERIES = 4;
+	// PA-vip-sso-126 (0.11.0): replay_store runs one query, Store\status(). Verify reports the measured value.
+	const REPLAY_STORE_QUERIES = 1;
 	const BINDING_QUERY = /(capabilities'|\buser_id IN\b)/;
 
 	test( 'stays inside the query and time budget and never queries users or sites, except the identity_binding check', () => {
 		const out = wp( 'cli', `eval 'define( "SAVEQUERIES", true ); global $wpdb; $n = count( (array) $wpdb->queries ); $t = microtime( true ); WPVIP\\SSO\\Preflight\\run(); $q = array_slice( (array) $wpdb->queries, $n ); echo wp_json_encode( [ "queries" => count( $q ), "seconds" => microtime( true ) - $t, "user_or_site_queries" => array_values( array_filter( array_column( $q, 0 ), function ( $sql ) { return preg_match( "/(users|usermeta|blogs|site)\\b/", $sql ); } ) ) ] );'` );
 		const m = report( out );
-		expect( m.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES );
+		expect( m.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES + REPLAY_STORE_QUERIES );
 		expect( m.seconds ).toBeLessThan( 2 );
 		expect( m.user_or_site_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) ), 'user or site queries other than the identity_binding check' ).toEqual( [] );
 		expect( m.user_or_site_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );
@@ -269,7 +274,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * single-site allowance. The extra FOUND_ROWS() is not chased in 0.9.1.
 	 */
 	const MULTISITE_MAIN_SWITCH_EVENTS = 20;
-	const MULTISITE_MAIN_QUERIES = 21;
+	const MULTISITE_MAIN_QUERIES = 21 + REPLAY_STORE_QUERIES; // PA-vip-sso-126: + replay_store's Store\status() query.
 	const MULTISITE_BINDING_QUERIES = 5;
 
 	// Counts, for the command alone: queries, switch_blog events, and events
@@ -296,7 +301,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 
 	test( 'single site: at most 20 queries, plus the identity_binding check, and no switch_blog (QA-003-2)', () => {
 		const c = cost( 'cli' );
-		expect( c.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES );
+		expect( c.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES + REPLAY_STORE_QUERIES );
 		expect( c.switch ).toBe( 0 );
 	} );
 

@@ -51,6 +51,7 @@ class PreflightTest extends TestCase {
 		$GLOBALS['__wp_super_admins']     = [];
 		$GLOBALS['__wp_user_queries']     = [];
 		$GLOBALS['__wp_meta_cache_calls'] = [];
+		$GLOBALS['wpdb']->reset();
 		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'], $GLOBALS['__wp_user_query_throws'] );
 
 		$GLOBALS['__wp_roles'] = [
@@ -3913,8 +3914,9 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'name_id_index', $golden['report']['checks'][ $identity['index'] - 1 ]['id'], 'placed directly after name_id_index' );
 		$this->assertSame( count( $golden['report']['checks'] ), $identity['index'], 'and last' );
 
-		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection decides each claim from the database\'s affected-row count.', 'detail' => [ 'rows_affected' => true, 'client_found_rows' => false ] ], $replay['check'] );
-		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection decides each claim from the database\'s affected-row count.' ], $replay['row'] );
+		// PA-vip-sso-126 (0.11.0) rewrote it: the claim tables are installed (the stand-in's default), and the table is empty.
+		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection is on: the replay and NameID claim tables are installed.', 'detail' => [ 'installed' => true, 'oldest_expires_at' => null, 'reason' => '' ] ], $replay['check'] );
+		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection is on: the replay and NameID claim tables are installed.' ], $replay['row'] );
 		$this->assertSame( $identity['index'] + 1, $replay['index'], 'placed directly after identity_binding' );
 
 		$this->assertSame( 'back_channel_logout', $back_channel['check']['id'] );

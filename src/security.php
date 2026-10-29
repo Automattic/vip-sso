@@ -32,21 +32,22 @@ use function WPVIP\SSO\Config\log_once;
 use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\setting_audit_name;
 use function WPVIP\SSO\Config\soap_logout_advertisement;
+use function WPVIP\SSO\Store\claim as store_claim;
+use function WPVIP\SSO\Store\purge as store_purge;
+use function WPVIP\SSO\Store\unavailable_reason;
 
-/** Replay-record key prefix (the rows are named _transient_<prefix><md5>). */
-const REPLAY_PREFIX = 'vip_sso_seen_';
+use const WPVIP\SSO\Store\CLAIMED;
+use const WPVIP\SSO\Store\INSTALL_HOOK;
+use const WPVIP\SSO\Store\KIND_ASSERTION;
+use const WPVIP\SSO\Store\KIND_LOGOUT_REQUEST;
+use const WPVIP\SSO\Store\KIND_LOGOUT_RESPONSE;
+use const WPVIP\SSO\Store\UNAVAILABLE;
 
-/** Site-transient prefix of the store this replaced; still read, never written. */
-const LEGACY_REPLAY_PREFIX = 'vip_saml_seen_';
-
-/** Cron hook that purges expired replay records. */
+/** Cron hook that purges expired replay claims (Store\purge()) and expired option records. */
 const REPLAY_PURGE_HOOK = 'vip_sso_purge_replay_records';
 
 /** Seconds a replay record outlives php-saml's own acceptance window. */
 const REPLAY_MARGIN = 60;
-
-/** Back-channel logout request replay-record prefix (same row layout as REPLAY_PREFIX). */
-const SLO_REPLAY_PREFIX = 'vip_sso_slo_seen_';
 
 /**
  * Seconds a back-channel logout request with no NotOnOrAfter is remembered:
@@ -55,7 +56,7 @@ const SLO_REPLAY_PREFIX = 'vip_sso_slo_seen_';
  */
 const SOAP_LOGOUT_REPLAY_TTL = 86400;
 
-/** Record prefix for the LogoutRequests this site sent to the IdP (same row layout as REPLAY_PREFIX). */
+/** Record prefix for the LogoutRequests this site sent to the IdP (an option pair, see put_record_row()). */
 const SLO_OUTGOING_PREFIX = 'vip_sso_slo_out_';
 
 /**
@@ -1379,7 +1380,8 @@ function saml_auth() {
  * sign-in. Hooked on `wpsimplesaml_match_user` at priority 5, which upstream
  * applies only after processResponse() succeeded.
  *
- * Storage is a database row, claimed atomically; see is_replayed_assertion().
+ * Storage is a row in the replay table, claimed atomically; see
+ * is_replayed_assertion().
  *
  * @param \WP_User|null $user       User resolved by an earlier callback, passed through.
  * @param string        $email      Unused.
@@ -1482,29 +1484,26 @@ function saml_time( $value ) {
  * captured response gets through anyway:
  *
  * - Atomic: several copies of one response posted at the same moment must
- *   not all see "not yet recorded". A read-then-write (the site transient
- *   this replaced) lets them; the load harness accepted 62 to 97 of 100
- *   responses more than once (tests/load S5). add_option() inserts with
- *   ON DUPLICATE KEY UPDATE on the options table's unique option_name. Each
- *   claim writes a value of its own (claim_value()), so the INSERT reports
- *   one affected row only for the call that created the row and two for a
- *   duplicate that overwrote it, with or without CLIENT_FOUND_ROWS
- *   (add_replay_row()). Exactly one concurrent caller wins. The database
- *   arbitrates, not PHP, and not add_option()'s return value, which a
- *   FOUND_ROWS connection makes true for a duplicate too (PA-vip-sso-040).
- * - Durable: the row lives in the main site's options table (network-wide,
- *   since the network is one SP), not in the object cache. On VIP a site
- *   transient lives only in memcached, and eviction under memory pressure
- *   reopened the replay window (S5: 0 of 50 records survived, 50 of 50 old
- *   responses accepted).
+ *   not all see "not yet recorded". The claim is one `INSERT IGNORE` on the
+ *   plugin's replay table (Store\claim()); the primary key arbitrates, so
+ *   exactly one concurrent caller gets a row (an affected-row count of 1),
+ *   whichever flags the database connection was opened with. A read-then-write
+ *   (the site transient this once was) lets copies through; the load harness
+ *   accepted 62 to 97 of 100 responses more than once (tests/load S5).
+ * - Durable: the row lives in a database table (network-wide, since the
+ *   network is one SP), not in the object cache. On VIP a site transient
+ *   lives only in memcached, and eviction under memory pressure reopened the
+ *   replay window (S5: 0 of 50 records survived, 50 of 50 old responses
+ *   accepted).
+ * - Fail closed: when the store cannot say (table missing, query failed,
+ *   an unexpected result), the claim is not won, so the response is refused
+ *   like a replay (claim_replay() writes `replay_store_unavailable`).
  *
- * Rows are laid out as a database transient pair (`_transient_<key>` and
- * `_transient_timeout_<key>`, autoload off) so core's own
- * delete_expired_transients( true ) removes them once expired, from the
- * hourly purge_expired_replay_records(). Kept until REPLAY_MARGIN past the
- * last moment php-saml would accept the assertion, and at least a minute.
- * There is no upper cap: a record that expires while the assertion is still
- * acceptable is a replay window, however long the IdP made it.
+ * Kept until REPLAY_MARGIN past the last moment php-saml would accept the
+ * assertion, and at least a minute, from the hourly purge's point of view
+ * (Store\purge()). There is no upper cap: a record that expires while the
+ * assertion is still acceptable is a replay window, however long the IdP
+ * made it.
  *
  * An assertion with no NotOnOrAfter at all fails closed. php-saml accepts
  * it forever, so no finite record could protect it, and the Web SSO
@@ -1519,36 +1518,20 @@ function is_replayed_assertion( $id, $expires ) {
 		return true;
 	}
 
-	$hash = md5( $id );
-
-	// Written by the site-transient store before this one; honoured until
-	// they age out (a day at most), so an upgrade opens no window.
-	if ( get_site_transient( LEGACY_REPLAY_PREFIX . $hash ) ) {
-		return true;
-	}
-
 	if ( $expires <= 0 ) {
-		log_event( 'assertion_unbounded', array( 'assertion' => substr( $hash, 0, 12 ) ) );
+		log_event( 'assertion_unbounded', array( 'assertion' => substr( md5( $id ), 0, 12 ) ) );
 		return true;
 	}
 
-	$key = REPLAY_PREFIX . $hash;
-	$ttl = (int) max( $expires + REPLAY_MARGIN - time(), 60 );
-
-	// Expiry first: if the request dies after the claim, the row is still
-	// one delete_expired_transients() will find.
-	add_replay_row( '_transient_timeout_' . $key, (string) ( time() + $ttl ) );
-
-	return ! add_replay_row( '_transient_' . $key, claim_value( '1' ) );
+	return ! claim_replay( KIND_ASSERTION, $id, time() + (int) max( $expires + REPLAY_MARGIN - time(), 60 ) );
 }
 
 /**
  * Whether a LogoutRequest ID (back-channel SOAP, or the front-channel
  * HTTP-Redirect request of action_sls_redirect()) was already accepted, and
- * if not, claim it. The is_replayed_assertion() store, with its own prefix:
- * the same atomic add_option() claim through add_replay_row() (timeout row
- * first), on the main site, purged hourly by purge_expired_replay_records().
- * The record holds only a hash of the ID.
+ * if not, claim it. The is_replayed_assertion() store, with its own kind:
+ * the same atomic claim through claim_replay(), network-wide, purged hourly
+ * by purge_expired_replay_records(). The table holds only a hash of the ID.
  *
  * Called only once every other check has passed, so a refused request never
  * burns an ID the IdP may still send legitimately. A request with a
@@ -1561,20 +1544,98 @@ function is_replayed_assertion( $id, $expires ) {
  *
  * @param string $id              LogoutRequest ID from php-saml.
  * @param int    $not_on_or_after The request's NotOnOrAfter as a timestamp, 0 if absent.
- * @return bool True when the ID was already accepted (or is empty).
+ * @return bool True when the ID was already accepted (or is empty, or the store could not say).
  */
 function is_replayed_logout_request( $id, $not_on_or_after ) {
 	if ( '' === (string) $id ) {
 		return true;
 	}
 
-	$key = SLO_REPLAY_PREFIX . md5( $id );
 	$ttl = $not_on_or_after > 0 ? (int) max( $not_on_or_after + REPLAY_MARGIN - time(), 60 ) : SOAP_LOGOUT_REPLAY_TTL;
 
-	// Expiry first, as in is_replayed_assertion().
-	add_replay_row( '_transient_timeout_' . $key, (string) ( time() + $ttl ) );
+	return ! claim_replay( KIND_LOGOUT_REQUEST, (string) $id, time() + $ttl );
+}
 
-	return ! add_replay_row( '_transient_' . $key, claim_value( '1' ) );
+/**
+ * Whether the LogoutResponse answering a LogoutRequest this site sent was
+ * already accepted, and if not, claim it. Keyed by the response's
+ * InResponseTo (the ID of our request) under its own kind, so an
+ * IdP-chosen LogoutRequest ID can never collide with it. Kept for as long
+ * as is_outgoing_logout_request() would still recognize the request plus
+ * REPLAY_MARGIN: after that the response is refused as `unknown_request`
+ * before this claim is reached.
+ *
+ * @param string $in_response_to The LogoutResponse's InResponseTo.
+ * @return bool True when the response was already accepted (or the ID is empty, or the store could not say).
+ */
+function is_replayed_logout_response( $in_response_to ) {
+	if ( '' === (string) $in_response_to ) {
+		return true;
+	}
+
+	return ! claim_replay( KIND_LOGOUT_RESPONSE, (string) $in_response_to, time() + SLO_OUTGOING_TTL + REPLAY_MARGIN );
+}
+
+/**
+ * Claim one replay key on the replay table, and say whether this call won.
+ *
+ * Only a win (Store\CLAIMED) returns true. A duplicate is a replay. An
+ * unavailable store (table missing, query failed, a result that is neither 1
+ * nor 0) is not a win either: replay protection that silently stops is worse
+ * than a refusal, so the caller refuses exactly as it refuses a replay (same
+ * status and text) and one `replay_store_unavailable` line explains why.
+ *
+ * After a win on the main site the hourly purge and the NameID index
+ * migration are kept scheduled: one read of the autoloaded cron option, no
+ * query. They are no-ops anywhere else (schedule_replay_purge() and
+ * schedule_name_id_index() act on the main site only), so a claim on a
+ * sub-site schedules nothing and switches no site. The purge does not rely
+ * on this: the installer and the main site's init book it too (see
+ * schedule_replay_purge()).
+ *
+ * @param int    $kind       A Store\KIND_* constant.
+ * @param string $id         The value that must be used once (never logged).
+ * @param int    $expires_at Unix time from which the purge may delete the row.
+ * @return bool True only when this call took the claim.
+ */
+function claim_replay( $kind, $id, $expires_at ) {
+	$result = store_claim( $kind, $id, $expires_at );
+
+	if ( CLAIMED === $result ) {
+		schedule_replay_purge();
+		schedule_name_id_index();
+		return true;
+	}
+
+	if ( UNAVAILABLE === $result ) {
+		note_replay_store_unavailable();
+	}
+
+	return false;
+}
+
+/**
+ * Write the `replay_store_unavailable` audit line, once per request, and ask
+ * for the tables to be installed when they are missing: a due-now single
+ * event on this site (core dedupes an identical event scheduled within ten
+ * minutes), so a request on an install that skipped activation heals within
+ * a cron cycle. No DDL runs here, and no claim ever creates a table.
+ */
+function note_replay_store_unavailable() {
+	static $noted = false;
+
+	if ( $noted ) {
+		return;
+	}
+
+	$noted  = true;
+	$reason = unavailable_reason();
+
+	log_event( 'replay_store_unavailable', array( 'reason' => $reason ) );
+
+	if ( 'table_missing' === $reason && ! wp_next_scheduled( INSTALL_HOOK ) ) {
+		wp_schedule_single_event( time(), INSTALL_HOOK );
+	}
 }
 
 /**
@@ -1582,13 +1643,14 @@ function is_replayed_logout_request( $id, $not_on_or_after ) {
  * that answers it can be recognized (is_outgoing_logout_request()). The
  * browser has no session by then (single_logout_at_idp() runs on `wp_logout`),
  * so the key is the request ID itself: the IdP signs it back to us as the
- * response's InResponseTo. Same row layout and main-site storage as the
- * replay records, purged hourly with them; the value row holds the expiry,
- * so one read answers "sent and still answerable", then `:` and the ID of
- * the user who signed out (outgoing_logout_request_user()), then the claim
- * token (claim_value()). User IDs are
- * network-wide, so the response can end that user's session in the browser
- * it lands in on another host of a network, and nobody else's.
+ * response's InResponseTo. Not a claim: a record written in one request and
+ * read in a later one, kept in the main site's options as a transient pair
+ * (put_record_row()) and purged hourly with the other option records; the
+ * value row holds the expiry, so one read answers "sent and still
+ * answerable", then `:` and the ID of the user who signed out
+ * (outgoing_logout_request_user()). User IDs are network-wide, so the
+ * response can end that user's session in the browser it lands in on another
+ * host of a network, and nobody else's.
  *
  * @param string $id      ID of the LogoutRequest php-saml built.
  * @param int    $user_id The user who signed out; 0 when unknown.
@@ -1602,18 +1664,17 @@ function record_outgoing_logout_request( $id, $user_id = 0 ) {
 	$key     = SLO_OUTGOING_PREFIX . md5( $id );
 	$expires = (string) ( time() + SLO_OUTGOING_TTL );
 
-	// Expiry first, as in is_replayed_assertion().
-	add_replay_row( '_transient_timeout_' . $key, $expires );
+	// Expiry first: if the request dies after this, the row is still one
+	// delete_expired_transients() will find.
+	put_record_row( '_transient_timeout_' . $key, $expires );
 
-	return add_replay_row( '_transient_' . $key, claim_value( $expires . ':' . max( 0, (int) $user_id ) ) );
+	return put_record_row( '_transient_' . $key, $expires . ':' . max( 0, (int) $user_id ) );
 }
 
 /**
  * The user who signed out with the LogoutRequest this site sent with this
- * ID, or 0: unknown ID, a record that has expired, or a record written by
- * 0.7.0, which holds the expiry alone. Reads all three layouts:
- * `<expiry>` (0.7.0), `<expiry>:<user ID>` (0.7.1) and
- * `<expiry>:<user ID>:<claim token>` (0.8.0).
+ * ID, or 0: unknown ID, or a record that has expired. The value is
+ * `<expiry>:<user ID>`.
  *
  * @param string $id The LogoutResponse's InResponseTo.
  * @return int
@@ -1623,9 +1684,9 @@ function outgoing_logout_request_user( $id ) {
 		return 0;
 	}
 
-	$value = (string) get_replay_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) );
+	$value = (string) get_record_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) );
 
-	return 1 === preg_match( '/\A\d+:(\d+)(?::[a-f0-9]{32})?\z/', $value, $m ) ? (int) $m[1] : 0;
+	return 1 === preg_match( '/\A\d+:(\d+)\z/', $value, $m ) ? (int) $m[1] : 0;
 }
 
 /**
@@ -1641,145 +1702,62 @@ function is_outgoing_logout_request( $id ) {
 		return false;
 	}
 
-	return (int) get_replay_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) ) > time();
+	return (int) get_record_row( '_transient_' . SLO_OUTGOING_PREFIX . md5( $id ) ) > time();
 }
 
 /**
- * A replay-record value unique to this claim: the given prefix, `:` and 128
- * random bits in hex. add_replay_row() can tell an insert from a duplicate
- * only when the duplicate changes the row, so no two claims may write the
- * same value. Nothing reads the token: the decision is the INSERT's
- * affected-row count, and the stored value may well be a losing duplicate's.
+ * Insert or overwrite a record row in the options of the site that holds the
+ * plugin's records: the main site on multisite, so the whole network shares
+ * them. Records are the AuthnRequest rows (sign-in-binding.php) and the
+ * outgoing LogoutRequest rows. They are not claims: each is written in one
+ * request, read back in a later one and meant to be overwritten, so no
+ * affected-row count is captured and nothing here decides a replay (that is
+ * the replay table, Store\claim()).
  *
- * @param string $prefix The part of the value that is read (`1`, or the
- *                       outgoing logout record's `<expiry>:<user ID>`).
- * @return string
- */
-function claim_value( $prefix ) {
-	return $prefix . ':' . bin2hex( random_bytes( 16 ) );
-}
-
-/**
- * add_option() on the site that holds the replay records: the main site on
- * multisite, so the whole network shares one record of each assertion.
- *
- * The answer is the INSERT's own affected-row count, not add_option()'s
- * return. Core inserts with ON DUPLICATE KEY UPDATE, which reports 1 for a
- * new row, 2 for a duplicate that changed the row and 0 for one that did
- * not, except that a connection opened with CLIENT_FOUND_ROWS (a db.php
- * drop-in, or MYSQL_CLIENT_FLAGS, which core and HyperDB pass to
- * mysqli_real_connect()) reports 1 for the unchanged duplicate as well, and
- * add_option() returns true for any count but 0. A duplicate that slips past
- * add_option()'s own get_option() pre-check (a concurrent claim, or a stale
- * `notoptions` entry) would then win too. With a value unique to the claim
- * (claim_value()) a duplicate always changes the row and reports 2, and only
- * 1 wins, on either kind of connection.
- *
- * The count is read from `$wpdb->rows_affected` in the first callback on
- * `add_option_{$name}`, which core fires right after that INSERT, from
- * replay_insert_rows_affected(), the plugin's one read of `$wpdb`
- * (StaticGuardsTest R13 allows exactly that property). When the database
- * layer does not report a count, the claim falls back to add_option()'s
- * return, the 0.7.1 behavior, and the request writes one
- * `replay_store_degraded` audit line (note_replay_store_degraded()).
+ * Autoload off: thousands of autoloaded rows would ride along in the main
+ * site's alloptions (not add_blog_option(), which cannot turn it off). When a
+ * row is added rather than updated the hourly purge and the NameID index
+ * migration are kept scheduled, still on the main site, which holds the rows
+ * and runs the jobs (V96-01: a per-site network whose main site has no
+ * identity provider still purges).
  *
  * @param string $name  Option name.
- * @param string $value Option value; unique to the call (claim_value()) when
- *                      the answer decides a claim.
- * @return bool True only when this call inserted the row.
+ * @param string $value Option value.
+ * @return bool True when the row now holds $value.
  */
-function add_replay_row( $name, $value ) {
-	// Not add_blog_option(): it cannot turn autoload off, and thousands of
-	// autoloaded rows would ride along in the main site's alloptions.
-	$switch   = is_multisite() && get_current_blog_id() !== get_main_site_id();
-	$hook     = 'add_option_' . $name;
-	$affected = null;
-	$capture  = static function () use ( &$affected ) {
-		$affected = replay_insert_rows_affected();
-	};
+function put_record_row( $name, $value ) {
+	$switch = is_multisite() && get_current_blog_id() !== get_main_site_id();
 
 	if ( $switch ) {
 		switch_to_blog( get_main_site_id() );
 	}
 
-	add_action( $hook, $capture, PHP_INT_MIN, 0 );
-
 	try {
-		$added = add_option( $name, $value, '', false );
+		$stored = add_option( $name, $value, '', false );
 
-		if ( $added ) {
-			// Still on the main site, which holds the rows and runs the jobs.
+		if ( $stored ) {
 			schedule_replay_purge();
 			schedule_name_id_index();
+		} else {
+			$stored = update_option( $name, $value, false );
 		}
 	} finally {
-		remove_action( $hook, $capture, PHP_INT_MIN );
-
 		if ( $switch ) {
 			restore_current_blog();
 		}
 	}
 
-	if ( ! $added ) {
-		return false;
-	}
-
-	if ( ! is_int( $affected ) ) {
-		note_replay_store_degraded();
-		return true;
-	}
-
-	return 1 === $affected;
+	return (bool) $stored;
 }
 
 /**
- * The affected-row count the database layer reported for its last write,
- * or null when it reports none. The only place the plugin touches `$wpdb`,
- * and only to read this property; it runs no query (StaticGuardsTest R13).
- *
- * @return mixed An int from core's wpdb and from HyperDB.
- */
-function replay_insert_rows_affected() {
-	global $wpdb;
-
-	return $wpdb->rows_affected ?? null;
-}
-
-/**
- * Whether the database layer reports affected rows, so replay claims are
- * decided by the INSERT (add_replay_row()). Read by the preflight
- * `replay_store` check; runs no query.
- *
- * @return bool
- */
-function replay_store_reports_rows_affected() {
-	return is_int( replay_insert_rows_affected() );
-}
-
-/**
- * Write the `replay_store_degraded` audit line, once per request: replay
- * claims are falling back to add_option()'s return because the database
- * layer reported no affected-row count.
- */
-function note_replay_store_degraded() {
-	static $noted = false;
-
-	if ( $noted ) {
-		return;
-	}
-
-	$noted = true;
-	log_event( 'replay_store_degraded', array( 'reason' => 'rows_affected_unavailable' ) );
-}
-
-/**
- * get_option() on the site that holds the replay records (see
- * add_replay_row()).
+ * get_option() on the site that holds the plugin's records (see
+ * put_record_row()).
  *
  * @param string $name Option name.
  * @return mixed The stored value, null when there is no such row.
  */
-function get_replay_row( $name ) {
+function get_record_row( $name ) {
 	$switch = is_multisite() && get_current_blog_id() !== get_main_site_id();
 
 	if ( $switch ) {
@@ -1796,13 +1774,17 @@ function get_replay_row( $name ) {
 }
 
 /**
- * Hourly cron: remove expired replay records. Core's
+ * Hourly cron: remove expired replay claims (Store\purge(), in batches) and
+ * the expired option records that stay in the options table (the AuthnRequest
+ * rows and the outgoing LogoutRequest rows). Core's
  * delete_expired_transients() skips the database whenever a persistent
  * object cache is in use; forcing it is the point, since these rows are in
  * the database on every site. It also removes other expired database
  * transients, which is what it is for.
  */
 function purge_expired_replay_records() {
+	store_purge( time() );
+
 	if ( function_exists( 'delete_expired_transients' ) ) {
 		delete_expired_transients( true );
 	}
@@ -1810,15 +1792,27 @@ function purge_expired_replay_records() {
 
 /**
  * Keep purge_expired_replay_records() scheduled, on the main site only (the
- * records live there). Called from add_replay_row() when a record is
- * written, never from `init`: the records exist only because a row was
- * written, and every row is written to the main site whichever site the
- * request came in on. Asking "is an identity provider configured here"
- * instead missed a per-site network whose main site has none while a
- * sub-site does (PA-vip-sso-119, red-team V96-01), and cost a settings
- * read on every request of a site without a persistent object cache
- * (verify V1-05). An event that is already scheduled is left alone, so a
- * request that writes pays one read of the autoloaded cron option.
+ * option records live there, and the claims are purged by the same job).
+ * The booking does not depend on which site wins claims (PA-vip-sso-133,
+ * verify 0.11.0 V1-04, red-team F-01; third attempt after PA-vip-sso-119).
+ * It is made from three places, all on the main site:
+ *
+ * - the table installer, once the tables exist (install_store(), switched to
+ *   the main site), which covers activation, WP-CLI and the cron self-heal;
+ * - the main site's `init` scheduler while the schema marker is current
+ *   (schedule_store_install_when_missing()), which re-books it if the event
+ *   is lost and covers installs that never ran the installer here;
+ * - a won claim or a written option record (claim_replay(),
+ *   put_record_row()).
+ *
+ * A request on a sub-site or on a site with no identity provider books
+ * nothing and reads nothing for it: the sub-site returns at is_main_site(),
+ * and the main site pays one read of the autoloaded cron option, no query.
+ * Asking "is an identity provider configured here" instead missed a per-site
+ * network whose main site has none while a sub-site does (PA-vip-sso-119,
+ * red-team V96-01), and cost a settings read on every request of a site
+ * without a persistent object cache (verify V1-05). An event that is already
+ * scheduled is left alone.
  */
 function schedule_replay_purge() {
 	if ( ! is_main_site() || wp_next_scheduled( REPLAY_PURGE_HOOK ) ) {
@@ -2616,8 +2610,8 @@ function claim_redirect_logout_message( $auth, $type ) {
 		);
 	}
 
-	// Prefixed, so an IdP-chosen request ID can never collide with ours.
-	if ( is_replayed_logout_request( 'out:' . $in_response_to, 0 ) ) {
+	// Its own claim kind, so an IdP-chosen request ID can never collide with ours.
+	if ( is_replayed_logout_response( $in_response_to ) ) {
 		return array(
 			$event,
 			array(
@@ -4613,7 +4607,7 @@ function schedule_name_id_index() {
  * The `init` entry for schedule_name_id_index(): only an administration or
  * cron request looks, so a front-end request on any site reads and writes
  * nothing for it. The first sign-in record also starts it
- * (add_replay_row()).
+ * (claim_replay(), put_record_row()).
  *
  * @action init
  */

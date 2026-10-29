@@ -22,7 +22,7 @@ cd vip-sso
 composer install --no-dev
 ```
 
-Then activate it (network-activate on multisite) from wp-admin or `wp plugin activate vip-sso`.
+Then activate it (network-activate on multisite) from wp-admin or `wp plugin activate vip-sso`. Activation creates the plugin's two database tables (replay protection and NameID claims).
 
 **As a client mu-plugin** (always-on, no activation step):
 
@@ -62,6 +62,12 @@ Deploy to a non-production environment first. Then verify the endpoints respond:
 ```bash
 vip cli @<app>.<env> -- wp vip-sso status
 curl -s https://<site>/sso/metadata/ | head -5
+```
+
+For a client mu-plugin install, which is never activated, create the database tables once per environment (the main site's cron also does it within a cron cycle; until then SSO sign-ins are refused):
+
+```bash
+vip cli @<app>.<env> -- wp vip-sso install-tables
 ```
 
 `wp vip-sso status` should show `config_present: no` at this point; that is expected before configuration. The metadata URL returning XML (or a config warning) confirms the SSO endpoint is routed.

@@ -17,6 +17,8 @@ use PHPUnit\Framework\TestCase;
 
 // The static guard below reflects on SecretHygieneTest; load it so this file runs alone.
 require_once __DIR__ . '/SecretHygieneTest.php';
+// An Identity-namespace clock, so a claim can be aged past its grace without sleeping (PA-vip-sso-127).
+require_once __DIR__ . '/shims/identity-clock.php';
 
 use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\env;
@@ -27,16 +29,33 @@ use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\clear_binding;
 use function WPVIP\SSO\Identity\enforce_binding;
 use function WPVIP\SSO\Identity\is_privileged;
+use function WPVIP\SSO\Identity\last_write_failure;
+use function WPVIP\SSO\Identity\idp_scoped;
+use function WPVIP\SSO\Identity\record_idp;
+use function WPVIP\SSO\Identity\release_deleted_user_claims;
+use function WPVIP\SSO\Identity\release_lost_claim;
+use function WPVIP\SSO\Identity\stale_claim;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Identity\parse_binding_mode;
 use function WPVIP\SSO\Identity\pending_approval;
 use function WPVIP\SSO\Identity\refuse;
 use function WPVIP\SSO\Identity\reset_request_state;
 use function WPVIP\SSO\Identity\stored_binding;
+use function WPVIP\SSO\Identity\with_binding_lock;
 use function WPVIP\SSO\Identity\write_binding;
 use function WPVIP\SSO\Security\index_name_id;
 use function WPVIP\SSO\Security\name_id_hash;
 use function WPVIP\SSO\Security\sign_in_refusal_code;
+use function WPVIP\SSO\Store\claim_name_id;
+use function WPVIP\SSO\Store\lock_account;
+use function WPVIP\SSO\Store\name_id_key;
+use function WPVIP\SSO\Store\name_id_owner;
+use function WPVIP\SSO\Store\unlock_account;
+
+use const WPVIP\SSO\Store\ALREADY_OWNED;
+use const WPVIP\SSO\Store\CLAIMED;
+use const WPVIP\SSO\Store\DUPLICATE;
+use const WPVIP\SSO\Store\KIND_BINDING_LOCK;
 
 class IdentityBindingTest extends TestCase {
 
@@ -55,18 +74,25 @@ class IdentityBindingTest extends TestCase {
 		self::$default_roles = $GLOBALS['__wp_roles'];
 	}
 
+	/** @var mixed The `$wpdb` before the test; the store's stand-in is installed for its length (PA-vip-sso-127). */
+	private $saved_wpdb;
+
 	protected function setUp(): void {
+		$this->saved_wpdb = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb']  = new VIP_SSO_Test_Store_Wpdb();
 		$this->reset_state();
 	}
 
 	protected function tearDown(): void {
 		$this->reset_state();
+		$GLOBALS['wpdb'] = $this->saved_wpdb;
 	}
 
 	private function reset_state(): void {
+		unset( $GLOBALS['__identity_clock_offset'] );
 		putenv( self::NAME );
 		putenv( self::ALIAS );
-		unset( $_ENV[ self::NAME ], $_ENV[ self::ALIAS ], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['vip_simple_saml_authenticating'] );
+		unset( $_ENV[ self::NAME ], $_ENV[ self::ALIAS ], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['__before_add_user_meta'], $GLOBALS['__wp_meta_snapshot'], $GLOBALS['vip_simple_saml_authenticating'] );
 		$GLOBALS['__vip_env']            = [];
 		$GLOBALS['__wp_filters']         = [];
 		$GLOBALS['__wp_current_blog']    = 1;
@@ -106,6 +132,21 @@ class IdentityBindingTest extends TestCase {
 			$GLOBALS['__wp_write_calls'],
 			static fn( $call ) => in_array( $call, [ 'add_user_meta', 'update_user_meta', 'delete_user_meta' ], true )
 		) );
+	}
+
+	/**
+	 * What a second request of the account would do without holding its lock
+	 * (the lock expired, or a writer that never took it): the claim, then the
+	 * rows. The claim and write layers must still be right on their own.
+	 */
+	private function write_outside_the_lock( int $user_id, string $hash ): bool {
+		$claim = claim_name_id( '', $hash, $user_id );
+
+		if ( CLAIMED !== $claim && ALREADY_OWNED !== $claim ) {
+			return false;
+		}
+
+		return \WPVIP\SSO\Identity\store_binding_rows( $user_id, $hash, 'first_login', false, '', '', name_id_key( '', $hash ) );
 	}
 
 	/** Run $fn with error_log() pointed at a temp file; return what was logged. */
@@ -2059,5 +2100,982 @@ class IdentityBindingTest extends TestCase {
 
 		$this->assert_refused( $error, $log, 'identity_mismatch', 6, 'binding_duplicate' );
 		$this->assertNull( $this->bound_to( 6 ) );
+	}
+
+	// --- PA-vip-sso-127: the NameID claim (V1-10) -------------------------------
+
+	/** The account a NameID claim names, or null. */
+	private function claim_owner( string $hash, string $scope = '' ): ?int {
+		$owner = name_id_owner( $scope, $hash );
+
+		return is_array( $owner ) ? (int) $owner['user_id'] : null;
+	}
+
+	/** The accounts among 1..12 whose binding row holds $hash. */
+	private function holders_of( string $hash ): array {
+		return array_values( array_filter( range( 1, 12 ), fn( $id ) => $hash === $this->bound_to( $id ) ) );
+	}
+
+	/** The store's database fails every statement: the claim table cannot decide. */
+	private function store_down(): void {
+		$GLOBALS['wpdb']->fault       = 'false';
+		$GLOBALS['wpdb']->fault_match = null;
+	}
+
+	/**
+	 * The forced interleaving. Account 4's write has passed the held check and is about to write
+	 * its user meta; account 5's write for the same NameID lands in that gap. The first read of
+	 * the binding key after the check fires the hook (the replace path reads it). On 0.10.0 the
+	 * check is the only guard, so both accounts end up bound; with the claim exactly one does.
+	 */
+	public function test_two_accounts_racing_past_the_held_check_do_not_both_bind_one_nameid(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash   = name_id_hash( 'opaque-race', self::EMAIL_FORMAT );
+		$b_won  = null;
+
+		$GLOBALS['__meta_race'] = [
+			self::KEY,
+			function () use ( $hash, &$b_won ) {
+				$b_won = write_binding( 5, $hash, 'first_login' );
+			},
+		];
+
+		$a_won = write_binding( 4, $hash, 'approved', true );
+
+		$this->assertArrayNotHasKey( '__meta_race', $GLOBALS, 'the interleaving happened' );
+		$this->assertTrue( $a_won xor $b_won, 'exactly one of the two writes wins' );
+		$this->assertCount( 1, $this->holders_of( $hash ), 'one NameID, one account' );
+		$this->assertFalse( $b_won, 'the write that landed in the gap is the one refused' );
+		$this->assertSame( 4, $this->claim_owner( $hash ) );
+	}
+
+	public function test_the_race_through_a_whole_sign_in_binds_one_account_and_refuses_the_other(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash   = name_id_hash( 'opaque-race', self::EMAIL_FORMAT );
+		$b_won  = null;
+		approve_next_sign_in( 4, 10 );
+
+		$GLOBALS['__meta_race'] = [
+			self::KEY,
+			function () use ( $hash, &$b_won ) {
+				$b_won = write_binding( 5, $hash, 'first_login' );
+			},
+		];
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-race' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertFalse( $b_won );
+		$this->assertSame( [ 4 ], $this->holders_of( $hash ) );
+	}
+
+	public function test_a_claim_taken_before_the_winners_user_meta_exists_refuses_the_loser_as_a_duplicate(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-race', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ), 'account 4 won the claim and has not written yet' );
+
+		[ , $error, $log ] = $this->sign_in( 'author@corp.example', 'opaque-race' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 5, 'binding_duplicate' );
+		$this->assertSame( 'duplicate', last_write_failure() );
+		$this->assertNull( $this->bound_to( 5 ) );
+		$this->assertSame( [], self::lines_for( $log, 'identity_bound' ) );
+		$this->assertSame( [], $this->writes(), 'nothing written for the loser' );
+		$this->assertSame( 4, $this->claim_owner( $hash ), 'and the winner keeps the claim' );
+	}
+
+	public function test_a_write_takes_the_claim_and_an_owner_rebinding_its_own_identity_keeps_it(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$hash = name_id_hash( 'opaque-own', self::EMAIL_FORMAT );
+
+		$this->assertTrue( write_binding( 4, $hash, 'operator' ) );
+		$this->assertSame( 4, $this->claim_owner( $hash ) );
+
+		$this->assertTrue( write_binding( 4, $hash, 'operator', true ), 'the same account claims again' );
+		$this->assertSame( 4, $this->claim_owner( $hash ) );
+		$this->assertSame( '', last_write_failure() );
+	}
+
+	public function test_a_write_that_fails_after_the_claim_gives_the_claim_back_and_keeps_the_binding_s_own(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$one = name_id_hash( 'opaque-one', self::EMAIL_FORMAT );
+		$two = name_id_hash( 'opaque-two', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 5, $one, 'operator' ) );
+
+		// No replace: the account's binding row exists, so the unique add fails after the claim was taken.
+		$this->assertFalse( write_binding( 5, $two, 'operator' ) );
+
+		$this->assertNull( $this->claim_owner( $two ), 'the lost write holds no claim' );
+		$this->assertSame( 5, $this->claim_owner( $one ), 'the binding keeps its claim' );
+		$this->assertSame( $one, $this->bound_to( 5 ) );
+	}
+
+	/**
+	 * PA-vip-sso-132 (verify 0.11.0 V1-03). The loser's request cannot see the winner's user meta (its cache was primed
+	 * before the winner wrote), so it reads no binding rows. The old release deleted every claim the account held,
+	 * the winner's included. Red on b9b6ab1: the winner's claim is gone.
+	 */
+	public function test_a_lost_claim_by_the_same_account_releases_only_its_own_key_when_no_meta_is_visible(): void {
+		$winner = name_id_hash( 'opaque-winner', self::EMAIL_FORMAT );
+		$loser  = name_id_hash( 'opaque-loser', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $winner, 77 ) );
+		$this->assertSame( CLAIMED, claim_name_id( '', $loser, 77 ) );
+
+		release_lost_claim( 77, $loser, '', CLAIMED );
+
+		$this->assertNull( $this->claim_owner( $loser ), 'the loser gave its claim back' );
+		$this->assertSame( 77, $this->claim_owner( $winner ), 'the winner keeps its claim' );
+	}
+
+	/**
+	 * Red-team 0.11.0 F-03 (poc-03), per-site mode. Request 1 holds K(X,H1) and has inserted its binding row, but has
+	 * not recorded the IdP yet, so bound_idp() is still empty. Request 2 (H2) loses the unique insert. The old release
+	 * derived the claim to keep from that empty IdP and deleted request 1's claim. Red on b9b6ab1.
+	 */
+	public function test_per_site_a_losing_first_login_of_the_same_account_keeps_the_winner_s_claim(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->user( 7, 'pat@corp.example', [ 'subscriber' ] );
+		$idp = 'https://idp.corp.example/x';
+		$h1  = name_id_hash( 'opaque-h1', self::EMAIL_FORMAT );
+		$h2  = name_id_hash( 'opaque-h2', self::EMAIL_FORMAT );
+		$this->assertTrue( idp_scoped() );
+
+		// Request 1, frozen between add_user_meta() and record_idp().
+		$this->assertSame( CLAIMED, claim_name_id( $idp, $h1, 7 ) );
+		add_user_meta( 7, self::KEY, $h1, true );
+
+		$this->assertFalse( write_binding( 7, $h2, 'first_login', false, $idp ), 'request 2 loses the unique insert' );
+
+		$this->assertNull( $this->claim_owner( $h2, $idp ), 'the loser gave its claim back' );
+		$this->assertSame( 7, $this->claim_owner( $h1, $idp ), 'the winner keeps its claim' );
+		$this->assertSame( $h1, $this->bound_to( 7 ) );
+
+		// Request 1 finishes: the account is bound to H1 and exactly one claim stands behind it.
+		record_idp( 7, $idp );
+		$this->assertSame( 1, count( $GLOBALS['wpdb']->name_id ), 'S10 shape A: exactly one claim row for the account' );
+	}
+
+	/**
+	 * PA-vip-sso-134 (verify 0.11.0 r2 V2-01 a), the verify probe VerifySameHashLostClaimProbeTest. Same account, same
+	 * NameID, two requests: the second one's claim finds the row already its account's, so it inserted nothing and has
+	 * nothing to give back. Red on e3dad02: the second claim says CLAIMED and the release deletes the winner's row.
+	 */
+	public function test_a_request_that_found_the_claim_already_its_accounts_releases_nothing(): void {
+		$hash = name_id_hash( 'same-nameid', self::EMAIL_FORMAT );
+
+		$first  = claim_name_id( '', $hash, 77 );
+		$second = claim_name_id( '', $hash, 77 );
+
+		$this->assertSame( CLAIMED, $first, 'the request that inserted the row' );
+		$this->assertSame( ALREADY_OWNED, $second, 'the request that found it its own inserted nothing' );
+
+		release_lost_claim( 77, $hash, '', $second );
+		release_lost_claim( 77, $hash );
+
+		$this->assertSame( 77, $this->claim_owner( $hash ), 'the winner keeps its claim' );
+		$this->assertSame( DUPLICATE, claim_name_id( '', $hash, 5 ), 'another account cannot take it' );
+	}
+
+	/**
+	 * PA-vip-sso-134 (V2-01 b), the verify probe VerifyConflictClearProbeTest. The binding_conflict cleanup of two
+	 * rows frees those two NameIDs and no more: a third concurrent sign-in of the account holds its claim and has not
+	 * written its row. Red on e3dad02: the cleanup released every claim of the account.
+	 */
+	public function test_a_binding_conflict_cleanup_releases_only_the_claims_of_the_rows_it_removed(): void {
+		$h1 = name_id_hash( 'c1', self::EMAIL_FORMAT );
+		$h2 = name_id_hash( 'c2', self::EMAIL_FORMAT );
+		$h3 = name_id_hash( 'c3', self::EMAIL_FORMAT );
+		foreach ( [ $h1, $h2, $h3 ] as $h ) {
+			$this->assertSame( CLAIMED, claim_name_id( '', $h, 88 ) );
+		}
+		add_user_meta( 88, self::KEY, $h1 ); // requests 1 and 2: both inserts landed (the usermeta race).
+		add_user_meta( 88, self::KEY, $h2 );
+
+		clear_binding( 88 ); // Request 1 sees two rows: binding_conflict.
+		$this->assertNull( $this->claim_owner( $h1 ), 'a removed row frees its claim' );
+		$this->assertNull( $this->claim_owner( $h2 ), 'and so does the other' );
+
+		$this->assertTrue( add_user_meta( 88, self::KEY, $h3, true ), 'request 3 now wins its unique insert' );
+		$this->assertSame( 88, $this->claim_owner( $h3 ), 'request 3 is bound to H3 and keeps its claim' );
+		$this->assertSame( DUPLICATE, claim_name_id( '', $h3, 5 ), 'another account cannot take it' );
+	}
+
+	/**
+	 * V2-01 a through write_binding(). The winner of a same-account, same-NameID double sign-in inserted the claim and
+	 * wrote the row; the loser's claim finds the row its account's, and its unique add loses. The loser's meta view
+	 * was primed before the winner wrote. Red on e3dad02: the winner's claim is gone and the account is bound with none.
+	 */
+	public function test_the_loser_of_a_same_account_same_name_id_double_sign_in_leaves_the_winner_s_claim(): void {
+		$this->user( 77, 'pat@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash   = name_id_hash( 'same-nameid', self::EMAIL_FORMAT );
+		$winner = null;
+
+		// The winner's whole write lands just before the loser's claim insert is decided. The account lock now keeps
+		// two requests of one account apart, so this is a writer outside the lock (its lock expired): the claim layer
+		// alone must still leave the winner's claim.
+		$GLOBALS['wpdb']->before_insert = function ( $role ) use ( $hash, &$winner ) {
+			if ( 'name_id' !== $role ) {
+				return;
+			}
+			$GLOBALS['wpdb']->before_insert = null;
+			$before                         = $GLOBALS['__wp_user_meta'][77] ?? [];
+			$winner                         = $this->write_outside_the_lock( 77, $hash );
+			$GLOBALS['__wp_meta_snapshot'][77] = $before;
+		};
+
+		$loser = write_binding( 77, $hash, 'first_login' );
+
+		$this->assertTrue( $winner );
+		$this->assertFalse( $loser, 'the unique add loses to the winner' );
+		$this->assertSame( 77, $this->claim_owner( $hash ), 'the winner keeps its claim' );
+		$this->assertSame( $hash, $this->bound_to( 77 ) );
+		$this->assertSame( 1, count( $GLOBALS['wpdb']->name_id ) );
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'another account cannot take the NameID' );
+		$this->assertSame( 'duplicate', last_write_failure() );
+		$this->assertSame( 77, $this->claim_owner( $hash ) );
+	}
+
+	/**
+	 * The other order of the same race: the request that INSERTED the claim loses the unique add to the one that only
+	 * found it. The release must not trust the loser's meta view (primed before the other request wrote); it reads
+	 * fresh, sees the account holds the hash and keeps the claim. Red on e3dad02: the claim is deleted.
+	 */
+	public function test_the_request_that_inserted_the_claim_keeps_it_when_the_other_one_wrote_the_row(): void {
+		$this->user( 77, 'pat@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash  = name_id_hash( 'same-nameid', self::EMAIL_FORMAT );
+		$other = null;
+
+		// Between the inserting request's claim and its add: the other request claims (already owned) and writes. A
+		// writer outside the account lock (see the test above).
+		$GLOBALS['__before_add_user_meta'] = [
+			self::KEY,
+			function () use ( $hash, &$other ) {
+				$before = $GLOBALS['__wp_user_meta'][77] ?? [];
+				$other  = $this->write_outside_the_lock( 77, $hash );
+				$GLOBALS['__wp_meta_snapshot'][77] = $before;
+			},
+		];
+
+		$inserter = write_binding( 77, $hash, 'first_login' );
+
+		$this->assertTrue( $other );
+		$this->assertFalse( $inserter );
+		$this->assertSame( 77, $this->claim_owner( $hash ), 'the claim backs the binding' );
+		$this->assertSame( $hash, $this->bound_to( 77 ) );
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'another account cannot take the NameID' );
+		$this->assertSame( 77, $this->claim_owner( $hash ) );
+	}
+
+	public function test_a_lost_claim_is_released_only_when_this_request_inserted_it(): void {
+		$hash = name_id_hash( 'opaque-gate', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ) );
+
+		foreach ( [ ALREADY_OWNED, DUPLICATE, 'store_unavailable', '' ] as $claim ) {
+			release_lost_claim( 4, $hash, '', $claim );
+			$this->assertSame( 4, $this->claim_owner( $hash ), "claim result '$claim' releases nothing" );
+		}
+
+		release_lost_claim( 4, $hash, '', CLAIMED );
+		$this->assertNull( $this->claim_owner( $hash ), 'an inserted claim of a write that bound nothing is given back' );
+	}
+
+	public function test_a_lost_claim_is_kept_when_the_account_holds_the_hash_even_with_a_second_row(): void {
+		$hash  = name_id_hash( 'opaque-held', self::EMAIL_FORMAT );
+		$other = name_id_hash( 'opaque-extra', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ) );
+		add_user_meta( 4, self::KEY, $hash );
+		add_user_meta( 4, self::KEY, $other );
+
+		release_lost_claim( 4, $hash, '', CLAIMED );
+
+		$this->assertSame( 4, $this->claim_owner( $hash ), 'a row stands behind the claim; the conflict cleanup frees it' );
+	}
+
+	public function test_a_replace_releases_the_removed_row_s_claim_and_leaves_a_concurrent_claim_alone(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$old        = name_id_hash( 'opaque-old', self::EMAIL_FORMAT );
+		$new        = name_id_hash( 'opaque-new', self::EMAIL_FORMAT );
+		$concurrent = name_id_hash( 'opaque-concurrent', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 5, $old, 'operator' ) );
+		$this->assertSame( CLAIMED, claim_name_id( '', $concurrent, 5 ), 'another sign-in of the account, claim taken, row not written' );
+
+		$this->assertTrue( write_binding( 5, $new, 'operator', true ) );
+
+		$this->assertNull( $this->claim_owner( $old ) );
+		$this->assertSame( 5, $this->claim_owner( $new ) );
+		$this->assertSame( 5, $this->claim_owner( $concurrent ), 'a claim whose row was not removed is not this replace to release' );
+	}
+
+	public function test_per_site_clearing_a_binding_releases_the_claim_under_the_idp_it_was_made_for(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->user( 7, 'pat@corp.example', [ 'subscriber' ] );
+		$idp   = 'https://idp.corp.example/x';
+		$other = 'https://idp.corp.example/y';
+		$hash  = name_id_hash( 'opaque-scoped', self::EMAIL_FORMAT );
+		$this->assertTrue( idp_scoped() );
+		$this->assertTrue( write_binding( 7, $hash, 'first_login', false, $idp ) );
+		$this->assertSame( CLAIMED, claim_name_id( $other, $hash, 7 ), 'the same hash under another IdP is another claim' );
+
+		clear_binding( 7 );
+
+		$this->assertNull( $this->claim_owner( $hash, $idp ), 'the claim of the removed row is free' );
+		$this->assertSame( 7, $this->claim_owner( $hash, $other ), 'a claim under another scope is not the removed row' );
+	}
+
+	public function test_a_lost_claim_release_never_touches_another_account_s_claim_on_the_same_identity(): void {
+		$hash = name_id_hash( 'opaque-shared', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ) );
+
+		release_lost_claim( 5, $hash, '', CLAIMED );
+
+		$this->assertSame( 4, $this->claim_owner( $hash ), 'a release for account 5 cannot free the claim account 4 holds' );
+	}
+
+	public function test_two_rows_from_a_simultaneous_insert_leave_no_claim_once_the_binding_is_cleared(): void {
+		$this->install_chain();
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash  = name_id_hash( 'opaque-two-rows', self::EMAIL_FORMAT );
+		$other = name_id_hash( 'opaque-other-row', self::EMAIL_FORMAT );
+
+		// Another request's insert lands right after this one's: two rows, the existing conflict path.
+		$GLOBALS['__after_add_user_meta'] = [
+			self::KEY,
+			function () use ( $other ) {
+				$GLOBALS['__wp_user_meta'][5]["\0extra\0" . self::KEY][] = $other;
+			},
+		];
+
+		[ , $error, $log ] = $this->sign_in( 'author@corp.example', 'opaque-two-rows' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 5, 'binding_conflict' );
+		$this->assertNull( $this->bound_to( 5 ) );
+		$this->assertNull( $this->claim_owner( $hash ), 'cleared with the binding' );
+	}
+
+	public function test_a_replace_releases_the_old_claim_and_keeps_the_new_one(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$old = name_id_hash( 'opaque-old', self::EMAIL_FORMAT );
+		$new = name_id_hash( 'opaque-new', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 5, $old, 'operator' ) );
+
+		$this->assertTrue( write_binding( 5, $new, 'operator', true ) );
+
+		$this->assertNull( $this->claim_owner( $old ), 'the old identity is free' );
+		$this->assertSame( 5, $this->claim_owner( $new ) );
+		$this->assertSame( $new, $this->bound_to( 5 ) );
+	}
+
+	public function test_a_refused_replace_onto_a_held_identity_leaves_both_claims_alone(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$shared = name_id_hash( 'opaque-shared', self::EMAIL_FORMAT );
+		$own    = name_id_hash( 'opaque-own', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 4, $shared, 'operator' ) );
+		$this->assertTrue( write_binding( 5, $own, 'operator' ) );
+
+		$this->assertFalse( write_binding( 5, $shared, 'operator', true ) );
+
+		$this->assertSame( 'duplicate', last_write_failure() );
+		$this->assertSame( 4, $this->claim_owner( $shared ) );
+		$this->assertSame( 5, $this->claim_owner( $own ) );
+	}
+
+	public function test_clearing_a_binding_frees_the_identity_for_another_account(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-moves', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 4, $hash, 'operator' ) );
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'held while bound' );
+
+		clear_binding( 4 );
+
+		$this->assertNull( $this->claim_owner( $hash ) );
+		$this->assertTrue( write_binding( 5, $hash, 'operator' ) );
+		$this->assertSame( 5, $this->claim_owner( $hash ) );
+	}
+
+	public function test_a_claim_landing_between_the_held_check_and_the_claim_refuses_the_late_account(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-race', self::EMAIL_FORMAT );
+
+		// Account 5 has passed its held check; account 4's claim lands just before 5's insert is decided.
+		$GLOBALS['wpdb']->before_insert = function ( $role ) use ( $hash ) {
+			if ( 'name_id' !== $role ) {
+				return;
+			}
+			$GLOBALS['wpdb']->before_insert = null;
+			claim_name_id( '', $hash, 4 );
+		};
+
+		$this->assertFalse( write_binding( 5, $hash, 'first_login' ) );
+
+		$this->assertSame( 'duplicate', last_write_failure() );
+		$this->assertNull( $this->bound_to( 5 ) );
+		$this->assertSame( 4, $this->claim_owner( $hash ) );
+		$this->assertSame( [], $this->writes(), 'the loser wrote no user meta' );
+	}
+
+	// stale claims
+
+	public function test_a_leftover_claim_of_an_account_that_does_not_hold_the_identity_is_repaired_after_the_grace(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-leftover', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ), 'a write that died after its claim' );
+
+		$GLOBALS['__identity_clock_offset'] = \WPVIP\SSO\Identity\NAME_ID_CLAIM_GRACE - 60;
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'inside the grace the claim stands' );
+		$this->assertSame( 4, $this->claim_owner( $hash ) );
+
+		$GLOBALS['__identity_clock_offset'] = \WPVIP\SSO\Identity\NAME_ID_CLAIM_GRACE + 60;
+		$this->assertTrue( write_binding( 5, $hash, 'operator' ), 'past it the leftover is released' );
+		$this->assertSame( 5, $this->claim_owner( $hash ) );
+		$this->assertSame( [ 5 ], $this->holders_of( $hash ) );
+	}
+
+	public function test_a_claim_of_a_deleted_account_is_repaired_only_after_the_grace(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-deleted', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 9 ), 'account 9 does not exist' );
+
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'a young claim is never released, whatever the owner lookup says' );
+
+		$GLOBALS['__identity_clock_offset'] = \WPVIP\SSO\Identity\NAME_ID_CLAIM_GRACE + 60;
+		$this->assertTrue( write_binding( 5, $hash, 'operator' ) );
+		$this->assertSame( 5, $this->claim_owner( $hash ) );
+	}
+
+	public function test_a_claim_is_never_repaired_while_its_owner_holds_the_identity(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-held', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 4, $hash, 'operator' ) );
+
+		$GLOBALS['__identity_clock_offset'] = \WPVIP\SSO\Identity\NAME_ID_CLAIM_GRACE + 3600;
+
+		$this->assertFalse( stale_claim( 4, $hash ), 'the owner holds the hash' );
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ) );
+		$this->assertSame( 4, $this->claim_owner( $hash ) );
+		$this->assertSame( [ 4 ], $this->holders_of( $hash ) );
+	}
+
+	public function test_an_owner_that_cannot_be_read_refuses_the_write(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-lag', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 4 ) );
+		$this->assertSame( DUPLICATE, claim_name_id( '', $hash, 5 ) );
+
+		// A database that answers the insert but not the owner read (a lagging replica): the write is refused.
+		$GLOBALS['wpdb']->fault       = 'false';
+		$GLOBALS['wpdb']->fault_match = '/^SELECT user_id/';
+
+		$GLOBALS['__identity_clock_offset'] = \WPVIP\SSO\Identity\NAME_ID_CLAIM_GRACE + 3600;
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'a claim that cannot be read is not released' );
+		$this->assertSame( 'duplicate', last_write_failure() );
+		$this->assertNull( $this->bound_to( 5 ) );
+	}
+
+	// deleted users
+
+	public function test_deleting_an_account_frees_its_claims(): void {
+		$hash = name_id_hash( 'opaque-gone', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 6 ) );
+
+		release_deleted_user_claims( 6 );
+
+		$this->assertNull( $this->claim_owner( $hash ) );
+	}
+
+	public function test_a_user_removed_from_one_site_keeps_the_claim_of_an_account_that_still_exists(): void {
+		$this->user( 6, 'multi@corp.example', [ 'editor' ] );
+		$hash = name_id_hash( 'opaque-stays', self::EMAIL_FORMAT );
+		$this->assertSame( CLAIMED, claim_name_id( '', $hash, 6 ) );
+
+		release_deleted_user_claims( 6 );
+
+		$this->assertSame( 6, $this->claim_owner( $hash ) );
+	}
+
+	public function test_the_deleted_user_action_is_wired_to_the_release(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/namespace.php' );
+
+		$this->assertStringContainsString( "add_action( 'deleted_user', __NAMESPACE__ . '\\\\Identity\\\\release_deleted_user_claims' );", $source );
+	}
+
+	// the claim cannot decide
+
+	public function test_without_a_claim_table_a_first_sign_in_is_refused_and_nothing_is_written(): void {
+		$this->install_chain();
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$this->store_down();
+
+		[ , $error, $log ] = $this->sign_in( 'author@corp.example', 'opaque-first' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 5, 'store_unavailable' );
+		$this->assertSame( 'store_unavailable', last_write_failure() );
+		$this->assertNull( $this->bound_to( 5 ) );
+		$this->assertSame( [], $this->writes() );
+		$this->assertSame( [], self::lines_for( $log, 'identity_bound' ) );
+	}
+
+	public function test_without_a_claim_table_an_account_creation_and_the_cli_write_are_refused_too(): void {
+		$this->user( 6, 'new@corp.example', [ 'subscriber' ] );
+		$new = $GLOBALS['__wp_users']['new@corp.example'];
+		$this->store_down();
+		reset_request_state();
+		$this->asserting( 'opaque-created' );
+
+		$error = null;
+		$log   = self::audit_log_of( function () use ( $new, &$error ) {
+			try {
+				bind_created_account( $new, [] );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 6, 'store_unavailable' );
+		$this->assertFalse( write_binding( 6, name_id_hash( 'opaque-cli', self::EMAIL_FORMAT ), 'operator' ) );
+		$this->assertSame( 'store_unavailable', last_write_failure() );
+		$this->assertNull( $this->bound_to( 6 ) );
+	}
+
+	public function test_a_bound_account_signs_in_without_the_claim_table(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->assertTrue( write_binding( 4, name_id_hash( 'opaque-editor', self::EMAIL_FORMAT ), 'operator' ) );
+		$this->store_down();
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
+
+		$this->assert_passed( $error, $log );
+	}
+
+	public function test_a_store_that_answers_something_unexpected_refuses(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$GLOBALS['wpdb']->fault       = 'true'; // not an integer.
+		$GLOBALS['wpdb']->fault_match = '/^INSERT IGNORE/';
+
+		$this->assertFalse( write_binding( 5, name_id_hash( 'opaque-odd', self::EMAIL_FORMAT ), 'operator' ) );
+		$this->assertSame( 'store_unavailable', last_write_failure() );
+		$this->assertNull( $this->bound_to( 5 ) );
+	}
+
+	public function test_the_failure_reason_is_reset_by_every_write_and_by_the_request_state(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-reason', self::EMAIL_FORMAT );
+		write_binding( 4, $hash, 'operator' );
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ) );
+		$this->assertSame( 'duplicate', last_write_failure() );
+
+		$this->assertTrue( write_binding( 5, name_id_hash( 'opaque-fine', self::EMAIL_FORMAT ), 'operator' ) );
+		$this->assertSame( '', last_write_failure() );
+
+		write_binding( 5, $hash, 'operator', true );
+		reset_request_state();
+		$this->assertSame( '', last_write_failure() );
+	}
+
+	public function test_store_unavailable_is_a_refusal_detail_and_is_documented(): void {
+		$this->assertContains( 'store_unavailable', \WPVIP\SSO\Identity\REFUSAL_DETAILS );
+		$this->assertStringContainsString( '`store_unavailable`', (string) file_get_contents( dirname( __DIR__ ) . '/docs/guides/audit-log.md' ) );
+	}
+
+	// scope
+
+	public function test_a_claim_is_scoped_to_the_identity_provider_only_when_bindings_are_per_idp(): void {
+		$hash = name_id_hash( 'opaque-scope', self::EMAIL_FORMAT );
+
+		$this->assertNotSame( name_id_key( '', $hash ), name_id_key( 'https://idp-a.example/meta', $hash ) );
+		$this->assertNotSame( name_id_key( 'https://idp-a.example/meta', $hash ), name_id_key( 'https://idp-b.example/meta', $hash ) );
+		$this->assertSame( '', \WPVIP\SSO\Identity\claim_scope( 'https://idp-a.example/meta' ), 'one IdP: no scope' );
+
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->assertSame( 'https://idp-a.example/meta', \WPVIP\SSO\Identity\claim_scope( 'https://idp-a.example/meta' ) );
+	}
+
+	public function test_per_site_identity_providers_keep_one_identity_apart_and_one_idp_does_not_share_it(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$this->user( 6, 'third@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'opaque-same-value', self::EMAIL_FORMAT );
+		$a    = 'https://idp-a.example/meta';
+		$b    = 'https://idp-b.example/meta';
+
+		$this->assertTrue( write_binding( 4, $hash, 'operator', false, $a ) );
+		$this->assertTrue( write_binding( 5, $hash, 'operator', false, $b ), 'the same value under another IdP is another identity' );
+		$this->assertFalse( write_binding( 6, $hash, 'operator', false, $a ), 'and under the same IdP it is taken' );
+		$this->assertSame( 4, $this->claim_owner( $hash, $a ) );
+		$this->assertSame( 5, $this->claim_owner( $hash, $b ) );
+	}
+
+	// --- one binding write at a time per account (PA-vip-sso-136, verify 0.11.0 r3 V3-01, V3-02) ---------------------
+
+	/** Statements issued against the replay table since the last reset (the account lock lives there). */
+	private function replay_statements(): array {
+		return array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => false !== strpos( $sql, '`wp_vip_sso_replay`' ) ) );
+	}
+
+	/** The lock rows in the replay table, by account's hex key. */
+	private function lock_rows(): array {
+		return $GLOBALS['wpdb']->replay_rows( KIND_BINDING_LOCK );
+	}
+
+	/** Another request holds the account's lock. Returns its token. */
+	private function hold_lock( int $user_id ): int {
+		$lock = lock_account( $user_id );
+		$this->assertSame( CLAIMED, $lock['state'] );
+
+		return $lock['token'];
+	}
+
+	public function test_a_first_login_write_takes_the_account_lock_and_gives_it_back_in_two_statements(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$GLOBALS['wpdb']->queries = [];
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-lock' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-lock', self::EMAIL_FORMAT ), $this->bound_to( 4 ) );
+
+		$statements = $this->replay_statements();
+		$this->assertCount( 2, $statements, 'the whole cost of the lock on a first-login write: one insert, one delete' );
+		$this->assertMatchesRegularExpression( '/^INSERT IGNORE INTO `wp_vip_sso_replay` \(claim_key, kind, expires_at\) VALUES \(UNHEX\(\'[0-9a-f]{64}\'\), 5, (\d+)\)$/', $statements[0] );
+		$this->assertMatchesRegularExpression( '/^DELETE FROM `wp_vip_sso_replay` WHERE claim_key = UNHEX\(\'[0-9a-f]{64}\'\) AND kind = 5 AND expires_at = \d+ LIMIT 1$/', $statements[1] );
+
+		preg_match( '/, 5, (\d+)\)$/', $statements[0], $m );
+		$this->assertEqualsWithDelta( time() + 30, (int) $m[1], 2, 'the lock expires after 30 seconds' );
+		$this->assertSame( [], $this->lock_rows(), 'released' );
+		$this->assertSame( [], \WPVIP\SSO\Identity\held_binding_locks(), 'and forgotten' );
+	}
+
+	public function test_a_sign_in_of_an_already_bound_account_takes_no_lock_and_adds_no_query(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->bind_raw( 4, 'opaque-bound' );
+		$GLOBALS['wpdb']->queries = [];
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-bound' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries, 'no statement of any kind' );
+	}
+
+	public function test_every_write_path_takes_the_lock_once(): void {
+		$this->install_chain();
+		$this->user( 3, self::ADMIN, [ 'administrator' ] );
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+
+		$paths = [
+			'operator bind'  => fn() => write_binding( 4, name_id_hash( 'p-operator', self::EMAIL_FORMAT ), 'operator' ),
+			'operator replace' => fn() => write_binding( 4, name_id_hash( 'p-replace', self::EMAIL_FORMAT ), 'operator', true ),
+			'unbind'         => fn() => clear_binding( 4 ),
+			'first login'    => fn() => $this->sign_in( 'author@corp.example', 'p-first' ),
+			'conflict clear' => function () {
+				add_user_meta( 5, self::KEY, name_id_hash( 'p-a', self::EMAIL_FORMAT ) );
+				add_user_meta( 5, self::KEY, name_id_hash( 'p-b', self::EMAIL_FORMAT ) );
+				return $this->sign_in( 'author@corp.example', 'p-a' );
+			},
+			'approved'       => function () {
+				$this->approve_raw( 3, time() + 600 );
+				return $this->sign_in( self::ADMIN, 'p-approved' );
+			},
+			'created'        => function () {
+				reset_request_state();
+				$this->asserting( 'p-created' );
+				bind_created_account( $this->user( 6, 'new@corp.example', [ 'subscriber' ] ), [] );
+			},
+		];
+
+		foreach ( $paths as $name => $run ) {
+			$GLOBALS['wpdb']->queries = [];
+			$run();
+			$inserts = array_filter( $this->replay_statements(), static fn( $sql ) => 0 === strpos( $sql, 'INSERT IGNORE' ) && false !== strpos( $sql, ', 5, ' ) );
+			$deletes = array_filter( $this->replay_statements(), static fn( $sql ) => 0 === strpos( $sql, 'DELETE' ) && false !== strpos( $sql, 'kind = 5 AND expires_at =' ) );
+			$this->assertCount( 1, $inserts, "$name takes the lock once" );
+			$this->assertCount( 1, $deletes, "$name gives it back once" );
+			$this->assertSame( [], $this->lock_rows(), "$name leaves no lock row" );
+		}
+	}
+
+	public function test_a_first_login_is_refused_binding_busy_while_another_request_holds_the_lock(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$token = $this->hold_lock( 4 );
+
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-busy' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 4, 'binding_busy' );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+		$this->assertNull( $this->bound_to( 4 ) );
+		$this->assertSame( [], $this->writes(), 'a refused request writes no user meta' );
+		$this->assertSame( [], $GLOBALS['wpdb']->name_id, 'and takes no NameID claim' );
+		$this->assertSame( [], self::lines_for( $log, 'identity_bound' ) );
+		$this->assertCount( 1, $this->lock_rows(), "the holder's lock is untouched" );
+		$this->assertSame( $token, array_values( $this->lock_rows() )[0][1] );
+
+		unlock_account( 4, $token );
+		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-busy' );
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-busy', self::EMAIL_FORMAT ), $this->bound_to( 4 ), 'the person signs in again and it works' );
+	}
+
+	public function test_a_busy_refusal_is_the_uniform_refusal(): void {
+		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->hold_lock( 4 );
+
+		[ , $busy ] = $this->sign_in( 'editor@corp.example', 'opaque-uniform' );
+		[ , $other ] = $this->sign_in( 'nobody@corp.example', 'opaque-uniform' );
+
+		$this->assertInstanceOf( RuntimeException::class, $busy );
+		$this->assertSame( 400, $busy->getCode() );
+		$this->assertSame( self::MESSAGE, $busy->getMessage() );
+		$this->assertContains( 'binding_busy', \WPVIP\SSO\Identity\REFUSAL_DETAILS );
+		$this->assertNull( $other, 'an email that matches no account is not refused here' );
+	}
+
+	public function test_busy_refuses_even_when_the_rows_already_show_this_name_id(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$hash = $this->bind_raw( 4, 'opaque-shown' );
+		$this->hold_lock( 4 );
+
+		$this->assertFalse( write_binding( 4, $hash, 'first_login' ) );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+
+		$error = null;
+		$log   = self::audit_log_of( function () use ( $hash, &$error ) {
+			try {
+				\WPVIP\SSO\Identity\settle_failed_write( 4, $hash );
+			} catch ( RuntimeException $e ) {
+				$error = $e;
+			}
+		} );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 4, 'binding_busy' );
+	}
+
+	public function test_the_lock_is_per_account(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$this->hold_lock( 4 );
+
+		$this->assertTrue( write_binding( 5, name_id_hash( 'opaque-five', self::EMAIL_FORMAT ), 'operator' ) );
+		$this->assertFalse( write_binding( 4, name_id_hash( 'opaque-four', self::EMAIL_FORMAT ), 'operator' ) );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+		$this->assertCount( 1, $this->lock_rows(), 'only the other request\'s lock is left' );
+	}
+
+	public function test_the_lock_is_released_after_a_failed_write_and_after_an_exception(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$one = name_id_hash( 'opaque-one', self::EMAIL_FORMAT );
+		$two = name_id_hash( 'opaque-two', self::EMAIL_FORMAT );
+		$this->assertTrue( write_binding( 5, $one, 'operator' ) );
+
+		$this->assertFalse( write_binding( 5, $two, 'operator' ), 'the unique add loses' );
+		$this->assertSame( [], $this->lock_rows(), 'released after a failure' );
+
+		try {
+			with_binding_lock( 5, static function () {
+				throw new RuntimeException( 'wp_die() in a hook' );
+			} );
+			$this->fail( 'the exception propagates' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 'wp_die() in a hook', $e->getMessage() );
+		}
+
+		$this->assertSame( [], $this->lock_rows(), 'released by finally' );
+		$this->assertSame( [], \WPVIP\SSO\Identity\held_binding_locks() );
+	}
+
+	public function test_a_request_that_exits_inside_a_locked_section_is_released_by_the_shutdown_function(): void {
+		$lock = lock_account( 5 );
+		\WPVIP\SSO\Identity\held_binding_locks( 5, $lock['token'] );
+		$this->assertCount( 1, $this->lock_rows() );
+
+		\WPVIP\SSO\Identity\release_held_binding_locks();
+
+		$this->assertSame( [], $this->lock_rows() );
+		$this->assertSame( [], \WPVIP\SSO\Identity\held_binding_locks() );
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/identity.php' );
+		$this->assertStringContainsString( "register_shutdown_function( __NAMESPACE__ . '\\\\release_held_binding_locks' )", $source );
+	}
+
+	public function test_a_lock_left_by_a_dead_request_expires_by_itself(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$GLOBALS['wpdb']->seed_replay( KIND_BINDING_LOCK, '4', time() + 20 );
+
+		$this->assertFalse( write_binding( 4, name_id_hash( 'opaque-dead', self::EMAIL_FORMAT ), 'operator' ), 'still inside its 30 seconds' );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+
+		$GLOBALS['wpdb']->seed_replay( KIND_BINDING_LOCK, '4', time() - 1 );
+
+		$this->assertTrue( write_binding( 4, name_id_hash( 'opaque-dead', self::EMAIL_FORMAT ), 'operator' ), 'past its expiry the next request takes the account over' );
+		$this->assertSame( [], $this->lock_rows() );
+	}
+
+	public function test_a_nested_attempt_on_the_same_account_refuses_as_busy_and_cannot_deadlock(): void {
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$inner = null;
+
+		$outer = with_binding_lock( 4, function () use ( &$inner ) {
+			$inner = write_binding( 4, name_id_hash( 'opaque-nested', self::EMAIL_FORMAT ), 'operator' );
+
+			return 'done';
+		} );
+
+		$this->assertSame( 'done', $outer, 'the outer section finishes' );
+		$this->assertFalse( $inner, 'the nested one is refused at once, never waits' );
+		$this->assertSame( 'binding_busy', last_write_failure() );
+		$this->assertSame( [], $this->lock_rows(), 'and the outer release leaves nothing behind' );
+	}
+
+	/**
+	 * V3-01 (verify 0.11.0 r3), the live three-request order through write_binding(). Same account, same NameID.
+	 * R1 holds the lock inside its unique add. R2 and R3 arrive then: both are refused busy and write nothing, so
+	 * no second row, no conflict cleanup, and the claim stays behind the binding. Red on 8a92e2c: R2 and R3 both
+	 * got through, two rows landed, the cleanup freed the claim and R3 bound without one.
+	 */
+	public function test_three_concurrent_same_name_id_sign_ins_end_bound_with_exactly_its_claim(): void {
+		$this->user( 88, 'pat@corp.example', [ 'editor' ] );
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash   = name_id_hash( 'triple', self::EMAIL_FORMAT );
+		$others = [];
+
+		$GLOBALS['__before_add_user_meta'] = [
+			self::KEY,
+			function () use ( $hash, &$others ) {
+				$others[] = [ write_binding( 88, $hash, 'first_login' ), last_write_failure() ];
+				$others[] = [ write_binding( 88, $hash, 'first_login' ), last_write_failure() ];
+			},
+		];
+
+		$this->assertTrue( write_binding( 88, $hash, 'first_login' ), 'R1' );
+
+		$this->assertSame( [ [ false, 'binding_busy' ], [ false, 'binding_busy' ] ], $others, 'R2 and R3 are refused busy' );
+		$this->assertSame( $hash, $this->bound_to( 88 ) );
+		$this->assertSame( 88, $this->claim_owner( $hash ), 'the binding has its claim' );
+		$this->assertSame( 1, count( $GLOBALS['wpdb']->name_id ), 'exactly one claim row' );
+		$this->assertSame( [], $GLOBALS['__wp_user_meta'][88]["\0extra\0" . self::KEY] ?? [], 'one binding row' );
+		$this->assertFalse( write_binding( 5, $hash, 'operator' ), 'another account cannot take the NameID' );
+		$this->assertSame( 'duplicate', last_write_failure() );
+		$this->assertSame( [], $this->lock_rows() );
+	}
+
+	public function test_a_refused_busy_request_signs_in_again_to_the_bound_account(): void {
+		$this->install_chain();
+		$this->user( 88, 'pat@corp.example', [ 'editor' ] );
+		$hash = name_id_hash( 'again', self::EMAIL_FORMAT );
+		$token = $this->hold_lock( 88 );
+
+		[ , $error, $log ] = $this->sign_in( 'pat@corp.example', 'again' );
+		$this->assert_refused( $error, $log, 'identity_mismatch', 88, 'binding_busy' );
+
+		// The holder finishes its write and lets go; the refused person signs in again.
+		$this->assertTrue( \WPVIP\SSO\Identity\write_binding_locked( 88, $hash, 'first_login', false, '', '' ) );
+		unlock_account( 88, $token );
+
+		[ , $error, $log ] = $this->sign_in( 'pat@corp.example', 'again' );
+		$this->assert_passed( $error, $log );
+		$this->assertSame( 88, $this->claim_owner( $hash ) );
+	}
+
+	/**
+	 * V3-02 (verify 0.11.0 r3), the forced interleaving. R1 has passed its readback and is about to write the index
+	 * and certificate rows; R2's binding_conflict cleanup lands exactly there. The cleanup needs the account lock R1
+	 * holds, so it removes nothing and R1's rows stay whole. Red on 8a92e2c: the cleanup deleted the binding, the IdP
+	 * row and the claim, and R1's late writes left an index row and a certificate row on an unbound account.
+	 */
+	public function test_a_cleanup_between_the_readback_and_the_index_and_cert_rows_cannot_orphan_them(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$hash = name_id_hash( 'v3-02', self::EMAIL_FORMAT );
+		$cert = hash( 'sha256', 'cert' );
+		$r2   = null;
+
+		// The first read of the binding key after the add is the readback; the hook fires right after it.
+		$GLOBALS['__meta_race'] = [
+			self::KEY,
+			function () use (&$r2 ) {
+				$r2 = [ clear_binding( 5 ), last_write_failure() ];
+			},
+		];
+
+		$this->assertTrue( write_binding( 5, $hash, 'first_login', false, '', $cert ), 'R1' );
+
+		$this->assertSame( [ false, 'binding_busy' ], $r2, 'the cleanup was refused busy' );
+		$this->assertSame( $hash, $this->bound_to( 5 ), 'bound' );
+		$this->assertArrayHasKey( '_vip_saml_nid_' . $hash, $GLOBALS['__wp_user_meta'][5], 'with its index row' );
+		$this->assertSame( [ $cert ], \WPVIP\SSO\Identity\bound_certs( 5 ), 'and its certificate row' );
+		$this->assertSame( 5, $this->claim_owner( $hash ), 'and its claim' );
+		$this->assertSame( [], $this->lock_rows() );
+	}
+
+	public function test_a_binding_conflict_cleanup_that_finds_the_lock_busy_removes_nothing_and_says_so(): void {
+		$this->install_chain();
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		add_user_meta( 5, self::KEY, name_id_hash( 'x', self::EMAIL_FORMAT ) );
+		add_user_meta( 5, self::KEY, name_id_hash( 'y', self::EMAIL_FORMAT ) );
+		$this->hold_lock( 5 );
+
+		[ , $error, $log ] = $this->sign_in( 'author@corp.example', 'x' );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 5, 'binding_busy' );
+		$this->assertCount( 2, \WPVIP\SSO\Identity\binding_rows( 5 ), 'the two rows are still there for the next cleanup' );
+	}
+
+	public function test_an_approved_sign_in_that_finds_the_lock_busy_leaves_the_approval_in_place(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->approve_raw( 3, time() + 600 );
+		$token = $this->hold_lock( 3 );
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin', self::PERSISTENT );
+
+		$this->assert_refused( $error, $log, 'identity_mismatch', 3, 'binding_busy' );
+		$this->assertNull( $this->bound_to( 3 ) );
+		$this->assertGreaterThan( time(), pending_approval( 3 ), 'the approval was not used up' );
+
+		unlock_account( 3, $token );
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin', self::PERSISTENT );
+		$this->assert_passed( $error, $log );
+		$this->assertSame( name_id_hash( 'opaque-admin', self::PERSISTENT ), $this->bound_to( 3 ) );
+		$this->assertSame( 0, pending_approval( 3 ), 'and now it is' );
+	}
+
+	public function test_an_account_with_no_approval_row_takes_no_lock_in_the_approval_branch(): void {
+		$this->install_chain();
+		$this->administrator();
+		$this->bind_raw( 3, 'opaque-admin' );
+		$GLOBALS['__wp_user_meta'][3]['_vip_saml_bind_next'] = 'soon';
+		$GLOBALS['wpdb']->queries = [];
+
+		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
+
+		$this->assert_passed( $error, $log );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries );
+	}
+
+	public function test_a_lock_the_store_cannot_decide_fails_closed_for_a_write_and_a_cleanup(): void {
+		$this->user( 5, 'author@corp.example', [ 'author' ] );
+		$this->bind_raw( 5, 'opaque-down' );
+		$this->store_down();
+
+		$this->assertFalse( clear_binding( 5 ) );
+		$this->assertSame( 'store_unavailable', last_write_failure() );
+		$this->assertCount( 1, \WPVIP\SSO\Identity\binding_rows( 5 ), 'nothing was removed' );
+		$this->assertFalse( write_binding( 5, name_id_hash( 'other', self::EMAIL_FORMAT ), 'operator', true ) );
+		$this->assertSame( 'store_unavailable', last_write_failure() );
 	}
 }
