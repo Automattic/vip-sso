@@ -17,3 +17,6 @@ tests/e2e/.idp-descriptor-signed.xml
 
 # bin/build.sh output (see README, Deployment)
 /dist/
+
+# Okta e2e (tests/e2e-okta/): state file with IdP values and generated test passwords (mode 0600)
+tests/e2e-okta/.state/
