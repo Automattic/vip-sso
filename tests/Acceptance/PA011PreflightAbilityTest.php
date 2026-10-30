@@ -184,7 +184,7 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertCount( 2, $abilities, 'exactly two abilities, no mutating one' );
 		$status = $abilities['vip-sso/status'];
 		$this->assertSame( 'SAML SSO status', $status['label'] );
-		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'identity_binding', 'dashboard' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus identity_binding (PA-vip-sso-111)' );
+		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'identity_binding' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus identity_binding (PA-vip-sso-111)' );
 		$this->assertTrue( $status['meta']['show_in_rest'] );
 	}
 
@@ -564,7 +564,6 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertStringContainsString( 'manage_options', $g, 'prerequisites: site capability' );
 		$this->assertStringContainsString( 'manage_network_options', $g, 'prerequisites: network capability' );
 		$this->assertMatchesRegularExpression( '/read-only/i', $g, 'limitation: read-only' );
-		$this->assertMatchesRegularExpression( '/snapshot/i', $g, 'limitation: reads the stored Dashboard snapshot' );
 		$this->assertMatchesRegularExpression( '/application password/i', $g, 'limitation: application passwords off under forced SSO' );
 		$this->assertStringContainsString( 'expiry_warn_days', $g, 'input documented' );
 		$this->assertMatchesRegularExpression( '/\]\(wp-cli\.md#wp-vip-sso-preflight\)/', $g, 'output points at the wp-cli.md preflight JSON reference' );

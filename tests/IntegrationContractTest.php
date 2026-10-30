@@ -117,7 +117,12 @@ class IntegrationContractTest extends TestCase {
 			$src .= file_get_contents( $file );
 		}
 		preg_match_all( "/'(VIP_SAML_[A-Z0-9_]+)'/", $src, $m );
-		$names = array_diff( array_unique( $m[1] ), [ 'VIP_SAML_KILL_SWITCH' ] );
+		// The removed VIP Dashboard sync's names appear once, in the preflight
+		// check that warns about them. They are deliberately not deliverable.
+		$removed = array_keys( \WPVIP\SSO\Preflight\REMOVED_DASHBOARD_SETTINGS );
+		$names   = array_diff( array_unique( $m[1] ), [ 'VIP_SAML_KILL_SWITCH' ], $removed );
+
+		$this->assertSame( [], array_intersect( $removed, array_keys( config_key_map() ) ), 'the removed settings are not in the key map' );
 
 		$this->assertSame( [], array_values( array_diff( $names, array_keys( config_key_map() ) ) ) );
 	}

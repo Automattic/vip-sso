@@ -53,14 +53,6 @@
             { "key": "identity_binding", "constant": "VIP_SAML_IDENTITY_BINDING", "type": "string", "secret": false, "description": "How an account is tied to the identity provider NameID that signed in to it: strict (default; administrator-level accounts need an operator bind), first-login (every account binds on its first sign-in), or off (no binding checks). Never read from a config source filter" },
             { "key": "reject_unsolicited", "constant": "VIP_SAML_REJECT_UNSOLICITED", "type": "boolean", "secret": false, "description": "Refuse sign-in responses that do not answer a sign-in this browser started (default false): stops login CSRF; turns off IdP-initiated sign-in, and browsers that block the binding cookie cannot sign in" },
             { "key": "refuse_jetpack_user_tokens", "constant": "VIP_SAML_REFUSE_JETPACK_USER_TOKENS", "type": "boolean", "secret": false, "description": "Refuse Jetpack requests signed for a user's linked WordPress.com account on a site that is not forced SSO, exactly as forced SSO does (default false; the connection owner and the site's own token are not affected). A config source filter can turn it on, never off" },
-            { "key": "dashboard_sync", "constant": "VIP_SAML_DASHBOARD_SYNC", "type": "boolean", "secret": false, "description": "Follow the VIP organization's own SAML identity provider and role assignments (src/dashboard.php)" },
-            { "key": "dashboard_api_url", "constant": "VIP_SAML_DASHBOARD_API_URL", "type": "string", "secret": false, "description": "VIP Public API GraphQL endpoint; defaults to https://api.wpvip.com/graphql" },
-            { "key": "dashboard_token", "constant": "VIP_SAML_DASHBOARD_TOKEN", "type": "string", "secret": true, "description": "VIP Public API token used for the read-only organization sync; never persisted or logged" },
-            { "key": "dashboard_org_id", "constant": "VIP_SAML_DASHBOARD_ORG_ID", "type": "string", "secret": false, "description": "VIP organization ID whose identity provider and roles this site follows" },
-            { "key": "dashboard_app_id", "constant": "VIP_SAML_DASHBOARD_APP_ID", "type": "string", "secret": false, "description": "VIP application ID; scopes application-role sync to this site's app" },
-            { "key": "dashboard_idp_id", "constant": "VIP_SAML_DASHBOARD_IDP_ID", "type": "string", "secret": false, "description": "Identity provider ID or slug, required only when the organization has more than one active provider" },
-            { "key": "dashboard_role_map", "constant": "VIP_SAML_DASHBOARD_ROLE_MAP", "type": "string", "secret": false, "description": "JSON object overriding the VIP role to WP role defaults; keys are namespaced org:admin|member|viewer and app:admin|write|read" },
-            { "key": "dashboard_role_source", "constant": "VIP_SAML_DASHBOARD_ROLE_SOURCE", "type": "string", "secret": false, "description": "fallback (default: VIP roles apply only when the IdP group map matched nothing) or authoritative (VIP roles win)" },
             { "key": "version", "constant": null, "type": "string", "secret": false, "description": "Integration version pin, consumed by the platform class, not the plugin" }
         ],
         "not_mapped": [
@@ -87,6 +79,6 @@
         { "path": "/sso/sls", "purpose": "single logout service (IdP-initiated LogoutRequests, LogoutResponses); HTTP-Redirect (browser front channel) and SOAP (server-to-server back channel), signed only" }
     ],
     "admin_ui": "Settings > General (or Network Settings): upstream SSO Configuration section plus VIP SSO section; IC/env-managed values render locked",
-    "wp_cli": [ "wp vip-sso status", "wp vip-sso preflight", "wp vip-sso sync", "wp vip-sso index-name-ids", "wp vip-sso install-tables", "wp vip-sso bind", "wp vip-sso unbind", "wp vip-sso bindings" ],
+    "wp_cli": [ "wp vip-sso status", "wp vip-sso preflight", "wp vip-sso index-name-ids", "wp vip-sso install-tables", "wp vip-sso bind", "wp vip-sso unbind", "wp vip-sso bindings" ],
     "documentation": [ "docs/INSTALL.md", "docs/CONFIGURATION.md", "docs/USER-GUIDE.md", "docs/DESIGN.md" ]
 }

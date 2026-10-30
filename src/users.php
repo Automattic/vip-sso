@@ -184,8 +184,7 @@ function map_roles( $fallback, array $attributes, $user_id = 0, $user = null ) {
 
 	/**
 	 * Additional role sources, consulted after the IdP group map and before
-	 * the default role. src/dashboard.php uses this to contribute the user's
-	 * VIP organization and application roles. An empty result here still
+	 * the default role. An empty result here still
 	 * falls through to fallback_role(), so a source that knows nothing about
 	 * a user changes nothing about them.
 	 *

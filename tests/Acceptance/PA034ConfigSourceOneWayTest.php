@@ -304,26 +304,6 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 		$this->assertSame( [], $this->lines() );
 	}
 
-	/**
-	 * The bundled VIP Dashboard source supplies force only when the
-	 * organization enforces SSO; that still forces the site.
-	 *
-	 * @runInSeparateProcess
-	 * @preserveGlobalState disabled
-	 */
-	public function test_eo2_the_vip_dashboard_snapshot_still_forces_sso(): void {
-		$GLOBALS['__wp_options'][ \WPVIP\SSO\Dashboard\SNAPSHOT_OPTION ] = [
-			'fetched_at'      => time(),
-			'organization_id' => 42,
-			'idp'             => [ 'force' => true ],
-		];
-		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10, 2 );
-
-		$this->assertTrue( force_sso( false ) );
-		$this->assertFalse( source_refused( self::FORCE ) );
-		$this->assertSame( [], $this->lines() );
-	}
-
 	// --- EO3: constant, VIP_SSO_CONFIG and env paths unchanged -------------
 
 	/**

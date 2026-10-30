@@ -61,14 +61,6 @@ function config_key_map() {
 		'VIP_SAML_IDENTITY_BINDING'           => 'identity_binding',
 		'VIP_SAML_REJECT_UNSOLICITED'         => 'reject_unsolicited',
 		'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' => 'refuse_jetpack_user_tokens',
-		'VIP_SAML_DASHBOARD_SYNC'             => 'dashboard_sync',
-		'VIP_SAML_DASHBOARD_API_URL'          => 'dashboard_api_url',
-		'VIP_SAML_DASHBOARD_TOKEN'            => 'dashboard_token',
-		'VIP_SAML_DASHBOARD_ORG_ID'           => 'dashboard_org_id',
-		'VIP_SAML_DASHBOARD_APP_ID'           => 'dashboard_app_id',
-		'VIP_SAML_DASHBOARD_IDP_ID'           => 'dashboard_idp_id',
-		'VIP_SAML_DASHBOARD_ROLE_MAP'         => 'dashboard_role_map',
-		'VIP_SAML_DASHBOARD_ROLE_SOURCE'      => 'dashboard_role_source',
 	);
 }
 
@@ -445,6 +437,9 @@ function install_store( $trigger, $force = false, $installer = null ) {
  * not block activation; the main site's init retries through cron.
  */
 function activate() {
+	// The removed VIP Dashboard sync's stored data and cron event.
+	LegacyCleanup\remove_dashboard_sync_data();
+
 	install_store( 'activation', true );
 }
 
@@ -580,61 +575,6 @@ function is_never_sourced_downgrade( $name ) {
 }
 
 /**
- * Settings a `vip_simple_saml_config_source` filter must never supply, and
- * whose attempt is audited (`config_value_refused`) and shown in the
- * `config_sources` preflight check (PA-vip-sso-053): the VIP Public API URL
- * and the token sent to it. Code a plugin can add at run time could otherwise
- * point the token at a host it controls. Only a constant, VIP_SSO_CONFIG, or
- * an environment variable (including a VIP Dashboard one) may set them.
- */
-const REFUSED_CREDENTIAL_SETTINGS = array(
-	'VIP_SAML_DASHBOARD_API_URL',
-	'VIP_SAML_DASHBOARD_TOKEN',
-);
-
-/**
- * Whether a setting is one of REFUSED_CREDENTIAL_SETTINGS.
- *
- * @param string $name Setting name.
- * @return bool
- */
-function is_refused_credential_setting( $name ) {
-	return in_array( $name, REFUSED_CREDENTIAL_SETTINGS, true );
-}
-
-/**
- * What a config source offers for a REFUSED_CREDENTIAL_SETTINGS name, which
- * env() ignores. Null when none offers one. Read only; writes no audit line.
- *
- * @param string $name Setting name.
- * @return mixed|null
- */
-function sourced_credential_value( $name ) {
-	if ( ! function_exists( 'apply_filters' ) ) {
-		return null;
-	}
-
-	/** This filter is documented in config_source_value(). */
-	$sourced = apply_filters( 'vip_simple_saml_config_source', null, $name );
-
-	return ( null === $sourced || '' === $sourced ) ? null : $sourced;
-}
-
-/**
- * Whether a config source is offering a value for a REFUSED_CREDENTIAL_SETTINGS
- * name that env() ignores right now: nothing pins the setting in code or the
- * environment, so the source would have been asked. Read only.
- *
- * @param string $name Setting name.
- * @return bool
- */
-function credential_source_refused( $name ) {
-	return is_refused_credential_setting( $name )
-		&& null === env_source( $name )
-		&& null !== sourced_credential_value( $name );
-}
-
-/**
  * A setting's value from a registered config source, or null when no source
  * supplies one (an empty string counts as none). env() asks this only after
  * VIP_SSO_CONFIG, the constant and the environment variables, and then
@@ -645,17 +585,6 @@ function credential_source_refused( $name ) {
  */
 function config_source_value( $name ) {
 	if ( is_never_sourced_downgrade( $name ) ) {
-		return null;
-	}
-
-	// The Dashboard API URL and token (PA-vip-sso-053) are never sourced:
-	// the token is sent to the URL as a bearer credential. A source that
-	// supplies either is refused and audited, not used.
-	if ( is_refused_credential_setting( $name ) ) {
-		if ( null !== sourced_credential_value( $name ) ) {
-			note_refused_source_value( $name );
-		}
-
 		return null;
 	}
 
@@ -680,11 +609,9 @@ function config_source_value( $name ) {
 	 * settings screen value): a registered config source may supply this
 	 * value.
 	 *
-	 * src/dashboard.php uses this to contribute the organization's own SAML
-	 * identity provider, which is why the documented precedence reads
-	 * kill switch > env/constants > VIP Dashboard > settings screens >
-	 * defaults - a source sits below everything env() resolves before it
-	 * and above everything resolved after it.
+	 * The documented precedence reads kill switch > env/constants > config
+	 * source > settings screens > defaults - a source sits below everything
+	 * env() resolves before it and above everything resolved after it.
 	 *
 	 * Never asked for VIP_SAML_KILL_SWITCH, VIP_SAML_ALLOW_UNAUTHENTICATED_CBC,
 	 * VIP_SAML_IDENTITY_BINDING or VIP_SAML_ALLOW_MISSING_AUDIENCE. One way only for the names in
@@ -721,8 +648,7 @@ function config_source_value( $name ) {
  * - VIP_SAML_WANT_ASSERTIONS_SIGNED (PA-vip-sso-030).
  * - VIP_SAML_FORCE (PA-vip-sso-034): a false value from a source would lift
  *   forcing chosen on the settings screen, and Security\force_sso() promises
- *   that a site can only add forcing, never remove it. The bundled VIP
- *   Dashboard source supplies only true (Dashboard\config_source()).
+ *   that a site can only add forcing, never remove it.
  * - VIP_SAML_REJECT_UNSOLICITED (PA-vip-sso-034): off is the default, so a
  *   sourced off changes nothing today; refusing it keeps the rule uniform
  *   and visible (audit line, preflight).
@@ -773,7 +699,7 @@ const ONE_WAY_SOURCE_SETTINGS = array(
  *
  * env() writes `config_value_refused` once per request for a refused value
  * (note_refused_source_value()). A value that keeps the setting on applies
- * as before: the VIP Dashboard or another source may legitimately supply it.
+ * as before: a config source may legitimately supply it.
  *
  * @param string $name  Setting name.
  * @param mixed  $value Non-null value from config_source_value().
@@ -980,25 +906,6 @@ function env_source( $name ) {
 	$value = getenv( $name );
 
 	return ( false !== $value || isset( $_ENV[ $name ] ) ) ? $name : null;
-}
-
-/**
- * Where a setting's value comes from, for people: env_source()'s name, or
- * the VIP Dashboard snapshot's when that supplies the value. env_source()
- * itself stays null for a sourced value, because callers read null as "not
- * pinned in code or the environment". Null when neither supplies it.
- *
- * @param string $name Setting name.
- * @return string|null
- */
-function value_source( $name ) {
-	$source = env_source( $name );
-
-	if ( null !== $source ) {
-		return $source;
-	}
-
-	return Dashboard\supplies( $name ) ? Dashboard\SNAPSHOT_SOURCE : null;
 }
 
 /**

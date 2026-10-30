@@ -229,7 +229,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->assert_keypair_less_shape( $config['security'] );
 	}
 
-	public function test_eo1_vip_dashboard_source_idp_without_sp_keypair_requires_signed_assertions(): void {
+	public function test_eo1_config_source_idp_without_sp_keypair_requires_signed_assertions(): void {
 		[ , $cert ] = self::keypair( 'dash-idp.example.net' );
 		$sourced    = [
 			'VIP_SAML_IDP_ENTITY_ID' => 'https://dash-idp.example.net/metadata',
@@ -240,7 +240,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 
 		$config = $this->built_config();
 
-		$this->assertSame( 'https://dash-idp.example.net/metadata', $config['idp']['entityId'], 'sanity: the Dashboard source supplied the IdP' );
+		$this->assertSame( 'https://dash-idp.example.net/metadata', $config['idp']['entityId'], 'sanity: a config source supplied the IdP' );
 		$this->assertTrue( $config['security']['wantAssertionsSigned'] ?? null );
 		$this->assertFalse( $config['security']['wantMessagesSigned'] ?? null );
 		$this->assert_keypair_less_shape( $config['security'] );

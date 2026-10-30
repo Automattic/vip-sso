@@ -3,7 +3,8 @@
  * Runs when the plugin is deleted from wp-admin (a `plugins/` install; a
  * `client-mu-plugins` copy is never "deleted", so nothing runs there).
  *
- * Drops the replay and NameID claim tables and the schema marker. The plugin
+ * Drops the replay and NameID claim tables and the schema marker, and the
+ * stored data of the removed VIP Dashboard sync. The plugin
  * is gone, so there is nothing left for the claims to protect. The table
  * statements live in src/store.php, the plugin's only database access; this
  * file holds none (tests/StaticGuardsTest.php).
@@ -18,6 +19,7 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 }
 
 require_once __DIR__ . '/src/store.php';
+require_once __DIR__ . '/src/legacy-cleanup.php';
 
 Store\uninstall();
 
@@ -29,6 +31,9 @@ if ( $vip_sso_switched ) {
 }
 
 delete_option( Store\VERSION_OPTION );
+
+// The removed VIP Dashboard sync's options and cron event.
+LegacyCleanup\remove_dashboard_sync_data();
 
 if ( $vip_sso_switched ) {
 	restore_current_blog();

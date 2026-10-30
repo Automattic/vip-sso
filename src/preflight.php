@@ -36,12 +36,6 @@ use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\soap_logout_advertisement;
 use function WPVIP\SSO\Config\sp_home_url;
 use function WPVIP\SSO\Config\stored_sp_base;
-use function WPVIP\SSO\Dashboard\default_role_map as dashboard_default_role_map;
-use function WPVIP\SSO\Dashboard\is_enabled as dashboard_sync_enabled;
-use function WPVIP\SSO\Dashboard\role_map as dashboard_role_map;
-use function WPVIP\SSO\Dashboard\stale_roles_count as dashboard_stale_roles_count;
-use function WPVIP\SSO\Dashboard\status as dashboard_status;
-use function WPVIP\SSO\Dashboard\supplies as snapshot_supplies;
 use function WPVIP\SSO\Identity\admin_level_accounts;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\binding_overview;
@@ -70,13 +64,11 @@ use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
 use function WPVIP\SSO\source_refused;
 
-use const WPVIP\SSO\Dashboard\ROLES_OPTION as DASHBOARD_ROLES_OPTION;
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
-use const WPVIP\SSO\REFUSED_CREDENTIAL_SETTINGS;
 use const WPVIP\SSO\VERSION;
 use const WPVIP\SSO\Users\ROLE_MAP_EMPTY;
 use const WPVIP\SSO\Users\ROLE_MAP_FLAT;
@@ -102,7 +94,7 @@ const CHECK_IDS = array(
 	'jetpack_connection',
 	'vip_support',
 	'two_factor',
-	'dashboard_sync',
+	'dashboard_sync_removed',
 	'name_id_index',
 	'identity_binding',
 	'replay_store',
@@ -111,6 +103,23 @@ const CHECK_IDS = array(
 
 /** Checks that need a built config; skipped when there is none. */
 const CONFIG_CHECKS = array( 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding', 'back_channel_logout' );
+
+/**
+ * Settings of the VIP Dashboard sync removed in 0.12.0: constant name to
+ * VIP_SSO_CONFIG key. Only the dashboard_sync_removed check reads them; none
+ * has any effect. Listed here, not in config_key_map(), so no delivery path
+ * offers them again.
+ */
+const REMOVED_DASHBOARD_SETTINGS = array(
+	'VIP_SAML_DASHBOARD_SYNC'        => 'dashboard_sync',
+	'VIP_SAML_DASHBOARD_API_URL'     => 'dashboard_api_url',
+	'VIP_SAML_DASHBOARD_TOKEN'       => 'dashboard_token',
+	'VIP_SAML_DASHBOARD_ORG_ID'      => 'dashboard_org_id',
+	'VIP_SAML_DASHBOARD_APP_ID'      => 'dashboard_app_id',
+	'VIP_SAML_DASHBOARD_IDP_ID'      => 'dashboard_idp_id',
+	'VIP_SAML_DASHBOARD_ROLE_MAP'    => 'dashboard_role_map',
+	'VIP_SAML_DASHBOARD_ROLE_SOURCE' => 'dashboard_role_source',
+);
 
 /**
  * The failure message for a check that threw something other than an
@@ -213,7 +222,7 @@ function run( array $args = array() ) {
 	$checks[] = guarded( 'jetpack_connection', fn() => check_jetpack_connection() );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
-	$checks[] = guarded( 'dashboard_sync', fn() => check_dashboard_sync() );
+	$checks[] = guarded( 'dashboard_sync_removed', fn() => check_dashboard_sync_removed() );
 	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
 	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
 	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
@@ -224,9 +233,8 @@ function run( array $args = array() ) {
 
 /**
  * Network options a network-mode run reads, in the order they are first
- * needed: upstream's get_sso_settings() (six), this plugin's settings, the
- * stored Dashboard role index that dashboard_sync reads while the sync is
- * off, and the NameID index state that name_id_index_complete() reads
+ * needed: upstream's get_sso_settings() (six), this plugin's settings, and
+ * the NameID index state that name_id_index_complete() reads
  * (PA-vip-sso-123, verify 0.9.6 r2 R2-02), and the installer self-test result
  * that Store\status() reads (PA-vip-sso-135, verify 0.11.0 r2 V2-02).
  *
@@ -243,10 +251,6 @@ const NETWORK_OPTIONS_READ = array(
 	'sso_role_management',
 	'sso_whitelisted_hosts',
 	'sso_idp_metadata',
-	// A literal, not Dashboard\ROLES_OPTION: src/dashboard.php is not in the
-	// composer "files" autoload, so a file-scope reference fatals on load.
-	// tests/PreflightLoadSafetyTest.php pins it equal to that constant.
-	'vip_simple_saml_dashboard_roles',
 	// Security\NAME_ID_INDEX_OPTION, a literal like the one above so this list
 	// stays self-contained at file scope.
 	// Preflight's own name_id_index_complete() reads it. Since PA-vip-sso-119
@@ -739,7 +743,7 @@ function check_config( array $built, ?callable $supplied = null ) {
 	}
 
 	if ( empty( $built['config'] ) ) {
-		return check( 'config', 'fail', 'No SSO configuration: no identity provider is set in code, environment variables, VIP Dashboard sync, or the settings screen.' );
+		return check( 'config', 'fail', 'No SSO configuration: no identity provider is set in code, environment variables, or the settings screen.' );
 	}
 
 	$idp_entity = config_text( $built['config']['idp']['entityId'] ?? '' );
@@ -912,9 +916,7 @@ function missing_idp_settings() {
 /**
  * config_sources: where each pinned setting comes from (names only, never
  * values), a VIP_SSO_CONFIG that config_value() silently ignores, legacy
- * VIP_SAML_* server environment variables on a VIP environment, a stored
- * VIP Dashboard snapshot that still supplies settings while the sync is off,
- * and a `vip_simple_saml_config_source` value that env() refuses because it
+ * VIP_SAML_* server environment variables on a VIP environment, and a `vip_simple_saml_config_source` value that env() refuses because it
  * would turn off one of \WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS: signed
  * assertions, forced SSO, or the unsolicited-response refusal (warn;
  * detail.refused_source), and, on a multisite in network mode with no
@@ -939,8 +941,6 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		$fails[] = 'VIP_SSO_CONFIG is defined but is not an array; every setting in it is ignored.';
 	}
 
-	$snapshot = array();
-
 	foreach ( array_merge( array( 'VIP_SAML_KILL_SWITCH' ), array_keys( config_key_map() ) ) as $name ) {
 		if ( 'VIP_SAML_KILL_SWITCH' === $name ) {
 			$kill_switch_sources = implode( ', ', kill_switch_sources() );
@@ -950,10 +950,6 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		}
 
 		if ( null === $source ) {
-			if ( snapshot_supplies( $name ) ) {
-				$snapshot[] = $name;
-			}
-
 			continue;
 		}
 
@@ -971,17 +967,6 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		);
 	}
 
-	// A stored snapshot keeps supplying the IdP trust root and the force
-	// setting after the sync is switched off (it is kept on purpose, so an
-	// expired token cannot lock a forced site out), and nothing on the
-	// settings screen says so.
-	if ( $snapshot && ! dashboard_sync_enabled() ) {
-		$warns[] = sprintf(
-			'VIP Dashboard sync is off, but the stored VIP Dashboard snapshot still supplies %s, and it is no longer refreshed. Turn the sync back on, or set these in code or environment variables and then delete the snapshot.',
-			implode( ', ', $snapshot )
-		);
-	}
-
 	// A config source can turn the one-way settings on, never off: env()
 	// ignores the value, and site code still tried.
 	$refused = array_values( array_filter( ONE_WAY_SOURCE_SETTINGS, 'WPVIP\\SSO\\source_refused' ) );
@@ -993,21 +978,10 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		);
 	}
 
-	// The Dashboard API URL and token are never read from a config source
-	// (PA-vip-sso-053); site code still tried to supply one.
-	$refused_credentials = array_values( array_filter( REFUSED_CREDENTIAL_SETTINGS, 'WPVIP\\SSO\\credential_source_refused' ) );
-
-	if ( $refused_credentials ) {
-		$warns[] = sprintf(
-			'A vip_simple_saml_config_source filter tried to supply %s; the value is ignored. The VIP Dashboard API URL and token are read only from a constant, VIP_SSO_CONFIG, or an environment variable. Remove the filter, or set the value there.',
-			implode( ', ', $refused_credentials )
-		);
-	}
-
 	// A network moved from WP Simple SAML activated per site keeps its
 	// settings in each site's options, and network mode reads the network's
-	// (PA-vip-sso-101). Nothing built, nothing supplied in code, a path, or
-	// the Dashboard, and the settings sit on this site: say why SSO is empty.
+	// (PA-vip-sso-101). Nothing built, nothing supplied in code or a path,
+	// and the settings sit on this site: say why SSO is empty.
 	// Only reads options when no config was built, so a working run pays
 	// nothing; only this site, since reading the main site's would switch
 	// blogs.
@@ -1028,16 +1002,12 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		$detail['site_settings'] = $site_settings;
 	}
 
-	if ( $refused || $refused_credentials ) {
-		$detail['refused_source'] = array_merge( $refused, $refused_credentials );
+	if ( $refused ) {
+		$detail['refused_source'] = $refused;
 	}
 
 	if ( $legacy ) {
 		$detail['legacy_env'] = $legacy;
-	}
-
-	if ( $snapshot ) {
-		$detail['dashboard_snapshot'] = $snapshot;
 	}
 
 	$pass = $sources
@@ -1915,7 +1885,6 @@ function encryption_posture( $settings, array &$detail ) {
 function check_role_map() {
 	$map          = effective_role_map();
 	$env_map      = ! empty( json_setting( 'VIP_SAML_ROLE_MAP' ) );
-	$dashboard    = dashboard_sync_enabled();
 	$missing      = array();
 	$privileged   = array();
 	$unrecognized = array();
@@ -1929,10 +1898,6 @@ function check_role_map() {
 			'VIP_SAML_ROLE_MAP is set but is not valid JSON, so it is ignored and %s applies.',
 			$map ? 'the settings-screen role map' : 'no role map'
 		);
-	}
-
-	if ( $dashboard && is_invalid_json_setting( 'VIP_SAML_DASHBOARD_ROLE_MAP' ) ) {
-		$fails[] = 'VIP_SAML_DASHBOARD_ROLE_MAP is set but is not valid JSON, so it is ignored and the default VIP Dashboard role map applies.';
 	}
 
 	foreach ( $map as $group => $value ) {
@@ -1963,15 +1928,8 @@ function check_role_map() {
 		}
 	}
 
-	$dashboard_roles = $dashboard ? dashboard_role_findings() : null;
-	$all_missing     = $missing;
-
-	foreach ( $dashboard_roles['missing'] ?? array() as $role ) {
-		$all_missing[ $role ] = true;
-	}
-
-	if ( $all_missing ) {
-		$fails[] = sprintf( 'The role map or default role names roles that do not exist on this site: %s.', implode( ', ', array_keys( $all_missing ) ) );
+	if ( $missing ) {
+		$fails[] = sprintf( 'The role map or default role names roles that do not exist on this site: %s.', implode( ', ', array_keys( $missing ) ) );
 	}
 
 	if ( $privileged ) {
@@ -1980,10 +1938,6 @@ function check_role_map() {
 
 	if ( $unrecognized ) {
 		$warns[] = sprintf( 'Groups mapped to a value VIP SSO does not recognize, so signing in with them changes no role (use a role slug, a list of role slugs, or an object with a network or sites key): %s.', implode( ', ', $unrecognized ) );
-	}
-
-	if ( ! empty( $dashboard_roles['privileged'] ) ) {
-		$warns[] = sprintf( 'VIP Dashboard roles mapped to an administrator-level role beyond the two defaults: %s.', implode( ', ', $dashboard_roles['privileged'] ) );
 	}
 
 	if ( $default_privileged ) {
@@ -1995,10 +1949,10 @@ function check_role_map() {
 
 	// The settings screen always saves the default attribute, groups, so
 	// only one someone chose (in code, env, or a changed field) says a map
-	// was meant. With Dashboard sync, roles come from the Dashboard instead.
+	// was meant.
 	$chosen = null !== env_source( 'VIP_SAML_ROLE_ATTRIBUTE' ) || ( '' !== $attribute && 'groups' !== $attribute );
 
-	if ( empty( $map ) && '' !== $attribute && $chosen && ! $dashboard ) {
+	if ( empty( $map ) && '' !== $attribute && $chosen ) {
 		$warns[] = sprintf( 'A group attribute (%s) is set but the role map is empty, so every user gets the default role.', $attribute );
 	}
 
@@ -2010,12 +1964,6 @@ function check_role_map() {
 		'privileged_groups'  => $privileged,
 		'default_privileged' => $default_privileged,
 	);
-
-	if ( null !== $dashboard_roles ) {
-		$detail['dashboard_missing_roles'] = $dashboard_roles['missing'];
-		$detail['dashboard_privileged']    = $dashboard_roles['privileged'];
-		$detail['notes']                   = array( 'VIP Dashboard roles are matched to accounts by email address, including the account created at a first sign-in. The identity provider must not let users choose the email address it asserts, or a user could claim the role of an organization member who has no account on this site yet.' );
-	}
 
 	$pass = $map
 		? sprintf( '%d group(s) mapped to roles that exist on this site.', count( $map ) )
@@ -2079,50 +2027,6 @@ function is_recognized_role_map_value( $value ) {
 	}
 
 	return true;
-}
-
-/**
- * With VIP Dashboard sync on, roles also come from Dashboard\role_map():
- * the default VIP role map merged with VIP_SAML_DASHBOARD_ROLE_MAP (REV-7).
- * Each value is judged the way the role map's are: a role that does not
- * exist here, or one that grants administration (manage_options, or
- * superadmin). A value that is not a non-empty string is skipped, as
- * Dashboard\wp_roles_for_email() skips it at sign-in. The two default
- * mappings to administrator (org:admin, app:admin) are expected and only
- * reported when changed to another administrator-level role.
- *
- * @return array { missing: string[], privileged: string[] } Role slugs that
- *               do not exist, and VIP role keys that grant administration.
- */
-function dashboard_role_findings() {
-	$defaults   = dashboard_default_role_map();
-	$missing    = array();
-	$privileged = array();
-
-	foreach ( dashboard_role_map() as $vip_role => $value ) {
-		if ( ! is_string( $value ) || '' === $value ) {
-			continue;
-		}
-
-		$parsed = mapped_roles( $value );
-
-		foreach ( $parsed['roles'] as $role ) {
-			if ( null === get_role( $role ) ) {
-				$missing[ $role ] = true;
-			}
-		}
-
-		$expected = 'administrator' === ( $defaults[ $vip_role ] ?? null ) && 'administrator' === $value;
-
-		if ( ! $expected && ( $parsed['superadmin'] || grants_admin( $parsed['roles'] ) ) ) {
-			$privileged[] = (string) $vip_role;
-		}
-	}
-
-	return array(
-		'missing'    => array_keys( $missing ),
-		'privileged' => $privileged,
-	);
 }
 
 /**
@@ -2321,8 +2225,7 @@ function check_force_sso() {
 
 /**
  * Where VIP_SAML_FORCE comes from, in env()'s precedence: VIP_SSO_CONFIG, a
- * constant, an environment variable (named), a config source (the VIP
- * Dashboard only when its snapshot supplied the value, otherwise the
+ * constant, an environment variable (named), a config source (the
  * filter), then the settings screen. PA-vip-sso-112.
  *
  * @return string
@@ -2339,7 +2242,7 @@ function force_source() {
 		return 'settings screen';
 	}
 
-	return snapshot_supplies( 'VIP_SAML_FORCE' ) ? 'VIP Dashboard' : 'vip_simple_saml_config_source filter';
+	return 'vip_simple_saml_config_source filter';
 }
 
 /**
@@ -2690,60 +2593,42 @@ function describe_callback( $callback ) {
 }
 
 /**
- * dashboard_sync: when on, the snapshot exists, is fresh, and is complete.
- * When off, warns if a member role index is still stored: it is no longer
- * applied at sign-in, but nothing refreshes or removes it either.
+ * dashboard_sync_removed: the token-based VIP Dashboard organization sync was
+ * removed in 0.12.0. Warns when any of its settings is still set, as a
+ * constant, a VIP_SSO_CONFIG key, a WPVIP_SSO_* variable or a legacy
+ * VIP_SAML_* server environment variable. Names only: a value is never read
+ * into the report, because one of them is an Organization Admin token.
  *
  * @return array
  */
-function check_dashboard_sync() {
-	$status = dashboard_status();
+function check_dashboard_sync_removed() {
+	$config = defined( 'VIP_SSO_CONFIG' ) && is_array( constant( 'VIP_SSO_CONFIG' ) ) ? constant( 'VIP_SSO_CONFIG' ) : array();
+	$found  = array();
 
-	if ( ! $status['enabled'] ) {
-		$stale = dashboard_stale_roles_count();
-
-		if ( $stale ) {
-			return check(
-				'dashboard_sync',
-				'warn',
-				sprintf(
-					'VIP Dashboard sync is off, but its member role index (%s) is still stored for %d member(s). It is no longer applied at sign-in. Delete it, or turn the sync back on.',
-					DASHBOARD_ROLES_OPTION,
-					$stale
-				),
-				array( 'stale_role_index' => $stale )
-			);
+	foreach ( REMOVED_DASHBOARD_SETTINGS as $name => $key ) {
+		if (
+			defined( $name )
+			|| array_key_exists( $key, $config )
+			|| null !== dashboard_env_var( $name )
+			|| false !== getenv( $name )
+			|| isset( $_ENV[ $name ] )
+		) {
+			$found[] = $name;
 		}
-
-		return check( 'dashboard_sync', 'skip', 'VIP Dashboard sync is off.' );
 	}
 
-	$warns = array();
-
-	if ( '' === $status['last_sync'] ) {
-		$warns[] = 'VIP Dashboard sync is on but has never completed. Run wp vip-sso sync.';
-	} elseif ( null !== $status['age_seconds'] && $status['age_seconds'] > DAY_IN_SECONDS ) {
-		$warns[] = sprintf( 'The VIP Dashboard snapshot is %d hours old; roles may be stale. Run wp vip-sso sync.', (int) floor( $status['age_seconds'] / HOUR_IN_SECONDS ) );
+	if ( ! $found ) {
+		return check( 'dashboard_sync_removed', 'pass', 'No settings from the removed VIP Dashboard sync are set.' );
 	}
 
-	if ( $status['roles_truncated'] ) {
-		$warns[] = 'The VIP Dashboard role index is truncated; members beyond the cap get the default role.';
-	}
-
-	return resolve(
-		'dashboard_sync',
-		array(),
-		$warns,
-		'VIP Dashboard sync is on and the snapshot is current.',
-		array(
-			'organization_id' => $status['organization_id'],
-			'application_id'  => $status['application_id'],
-			'idp_name'        => $status['idp_name'],
-			'users_indexed'   => $status['users_indexed'],
-			'roles_truncated' => $status['roles_truncated'],
-			'last_sync'       => $status['last_sync'],
-			'next_sync'       => $status['next_sync'],
-		)
+	return check(
+		'dashboard_sync_removed',
+		'warn',
+		sprintf(
+			'The VIP Dashboard sync was removed in 0.12.0 and these settings are ignored: %s. Delete them. If a token was set, revoke it in the VIP Dashboard. SSO is no longer forced because the organization enforced it through the sync; if you relied on that, set VIP_SAML_FORCE (WPVIP_SSO_FORCE on VIP) to true yourself.',
+			implode( ', ', $found )
+		),
+		array( 'removed_settings' => $found )
 	);
 }
 

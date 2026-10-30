@@ -5,10 +5,10 @@
         "network_mode": false,
         "ready": true,
         "summary": {
-            "pass": 12,
+            "pass": 13,
             "warn": 0,
             "fail": 0,
-            "skip": 2
+            "skip": 1
         },
         "checks": [
             {
@@ -140,9 +140,9 @@
                 }
             },
             {
-                "id": "dashboard_sync",
-                "status": "skip",
-                "message": "VIP Dashboard sync is off."
+                "id": "dashboard_sync_removed",
+                "status": "pass",
+                "message": "No settings from the removed VIP Dashboard sync are set."
             },
             {
                 "id": "name_id_index",
@@ -213,9 +213,9 @@
             "message": "The platform two-factor exemption applies to SSO sessions only."
         },
         {
-            "id": "dashboard_sync",
-            "status": "skip",
-            "message": "VIP Dashboard sync is off."
+            "id": "dashboard_sync_removed",
+            "status": "pass",
+            "message": "No settings from the removed VIP Dashboard sync are set."
         },
         {
             "id": "name_id_index",

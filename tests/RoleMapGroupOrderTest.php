@@ -4,7 +4,6 @@ use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Users\map_roles;
 use function WPVIP\SSO\Users\reapply_roles_on_login;
-use function WPVIP\SSO\Dashboard\store_snapshot;
 
 /**
  * Role mapping combines the roles of every matched IdP group, so the result
@@ -31,7 +30,7 @@ class RoleMapGroupOrderTest extends TestCase {
 	}
 
 	private function reset(): void {
-		foreach ( [ 'VIP_SAML_ROLE_MAP', 'VIP_SAML_ROLE_ATTRIBUTE', 'VIP_SAML_DEFAULT_ROLE', 'VIP_SAML_DASHBOARD_SYNC', 'VIP_SAML_DASHBOARD_TOKEN', 'VIP_SAML_DASHBOARD_ORG_ID', 'VIP_SAML_DASHBOARD_ROLE_SOURCE', 'VIP_SAML_KILL_SWITCH' ] as $name ) {
+		foreach ( [ 'VIP_SAML_ROLE_MAP', 'VIP_SAML_ROLE_ATTRIBUTE', 'VIP_SAML_DEFAULT_ROLE', 'VIP_SAML_KILL_SWITCH' ] as $name ) {
 			putenv( $name );
 			unset( $_ENV[ $name ] );
 		}
@@ -403,40 +402,6 @@ class RoleMapGroupOrderTest extends TestCase {
 
 		$this->assertCount( 1, $seen, 'a multisite-shaped group no longer skips the filter' );
 		$this->assertSame( $roles, $seen[0] );
-	}
-
-	private function enable_dashboard_for( string $email, string $role_source ): void {
-		putenv( 'VIP_SAML_DASHBOARD_SYNC=true' );
-		putenv( 'VIP_SAML_DASHBOARD_TOKEN=secret-token-value' );
-		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=42' );
-		putenv( 'VIP_SAML_DASHBOARD_ROLE_SOURCE=' . $role_source );
-		store_snapshot( [ 'roles' => [ $email => [ 'org:viewer' ] ] ] );
-		add_filter( 'vip_simple_saml_mapped_roles', 'WPVIP\\SSO\\Dashboard\\mapped_roles', 10, 4 );
-	}
-
-	public function test_the_authoritative_dashboard_source_is_consulted_for_multisite_shaped_groups(): void {
-		$this->enable_dashboard_for( 'dash@example.com', 'authoritative' );
-
-		foreach ( [ [ 'Network-Admins', 'Site-Two-Editors' ], [ 'Site-Two-Editors', 'Network-Admins' ], [ 'Network-Admins' ] ] as $groups ) {
-			$roles = map_roles( 'author', [ 'groups' => $groups, 'email' => 'dash@example.com' ] );
-
-			$this->assertSame( [ 'subscriber' ], $roles, 'VIP roles replace the group mapping: ' . json_encode( $groups ) );
-		}
-	}
-
-	public function test_the_fallback_dashboard_source_keeps_the_group_mapping(): void {
-		$this->enable_dashboard_for( 'dash@example.com', 'fallback' );
-
-		$roles = map_roles( 'author', [ 'groups' => [ 'Site-Two-Editors', 'Network-Admins' ], 'email' => 'dash@example.com' ] );
-
-		$this->assertSame( $this->resolve( [ 'Network-Admins', 'Site-Two-Editors' ] ), $roles );
-		$this->assertContains( 'superadmin', $roles['network'] );
-	}
-
-	public function test_the_dashboard_source_still_fills_in_when_no_group_matched(): void {
-		$this->enable_dashboard_for( 'dash@example.com', 'fallback' );
-
-		$this->assertSame( [ 'subscriber' ], map_roles( 'author', [ 'groups' => [ 'Unmapped' ], 'email' => 'dash@example.com' ] ) );
 	}
 
 	/**

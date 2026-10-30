@@ -238,7 +238,7 @@ const MAX_METADATA_BYTES = 5242880;
  * from the same document upstream's Admin\get_config() feeds its parser, by
  * the same precedence: a metadata file (`wpsimplesaml_idp_metadata_xml_path`,
  * which VIP_SAML_IDP_METADATA_XML_PATH feeds, from a constant, the
- * environment, VIP_SSO_CONFIG or the Dashboard) when one exists, else the
+ * environment or VIP_SSO_CONFIG) when one exists, else the
  * XML filter chain (`wpsimplesaml_idp_metadata_xml`: pasted metadata, any
  * customer callback, and the carrier idp_metadata_xml() builds from
  * VIP_SAML_IDP_* settings, which never lists a SOAP service), with
@@ -750,7 +750,7 @@ function option_filled( $value ): bool {
  * cost a switch_to_blog() (a DESCRIBE query on VIP) per call, so a run on a
  * subsite does not look at the main site's options.
  *
- * Callers decide whether an IdP set in code, a path, or the Dashboard makes
+ * Callers decide whether an IdP set in code or a path makes
  * the settings moot; this reads options only.
  *
  * @return string[] Option names, [] when there is nothing to report.
@@ -1225,7 +1225,7 @@ function harden( array $config ) {
  * security requirement, so any other value keeps it on and is reported once
  * per request as `config_value_ignored` (the setting name only, never the
  * value). An empty value counts as not set, the same rule env() applies to
- * VIP_SSO_CONFIG and Dashboard variables. When an explicit false does turn
+ * VIP_SSO_CONFIG and WPVIP_SSO_* variables. When an explicit false does turn
  * it off, harden() reports `assertion_signing_disabled` once per request.
  *
  * Only a constant, VIP_SSO_CONFIG, or an environment variable can turn it
@@ -1340,7 +1340,7 @@ function parse_force( $value ) {
  * Whether `VIP_SAML_FORCE` decides forced SSO, so the SSO Status on the
  * settings screen is not in effect (PA-vip-sso-076). True only for a value
  * Security\force_sso() acts on: a recognized one, from code, the environment
- * or the stored VIP Dashboard snapshot. An empty or unrecognized value
+ * or VIP_SSO_CONFIG. An empty or unrecognized value
  * decides nothing, so the screen still does.
  *
  * @return bool
@@ -1356,8 +1356,7 @@ function force_decided_by_setting() {
  * (PA-vip-sso-076): the entity ID, sign-in URL and certificate settings,
  * each with the source that supplies it (VIP_SSO_CONFIG key, constant, or
  * WPVIP_SSO_* variable). Empty unless all three are set and idp_from_env()
- * builds an identity provider from them; a value supplied only by the stored
- * snapshot is not listed (Dashboard\supplies_idp() covers that).
+ * builds an identity provider from them;
  *
  * @return string[] Source names, no values.
  */

@@ -8,20 +8,7 @@
         "sp_entity_id": "",
         "acs_url": "",
         "metadata_url": "https://example.com/sso/metadata/",
-        "error": "",
-        "dashboard": {
-            "enabled": false,
-            "organization_id": 0,
-            "application_id": 0,
-            "idp_name": "",
-            "idp_entity_id": "",
-            "enforce_sso": false,
-            "users_indexed": 0,
-            "roles_truncated": false,
-            "last_sync": "",
-            "age_seconds": null,
-            "next_sync": ""
-        }
+        "error": ""
     },
     "ability_status.kill_switch": {
         "configured": false,
@@ -32,20 +19,7 @@
         "sp_entity_id": "",
         "acs_url": "",
         "metadata_url": "",
-        "error": "",
-        "dashboard": {
-            "enabled": false,
-            "organization_id": 0,
-            "application_id": 0,
-            "idp_name": "",
-            "idp_entity_id": "",
-            "enforce_sso": false,
-            "users_indexed": 0,
-            "roles_truncated": false,
-            "last_sync": "",
-            "age_seconds": null,
-            "next_sync": ""
-        }
+        "error": ""
     },
     "ability_status.php_saml_invalid": {
         "configured": true,
@@ -56,20 +30,7 @@
         "sp_entity_id": "https://example.com/",
         "acs_url": "https://example.com/sso/verify/",
         "metadata_url": "https://example.com/sso/metadata/",
-        "error": "Invalid array settings: idp_cert_or_fingerprint_not_found_and_required",
-        "dashboard": {
-            "enabled": false,
-            "organization_id": 0,
-            "application_id": 0,
-            "idp_name": "",
-            "idp_entity_id": "",
-            "enforce_sso": false,
-            "users_indexed": 0,
-            "roles_truncated": false,
-            "last_sync": "",
-            "age_seconds": null,
-            "next_sync": ""
-        }
+        "error": "Invalid array settings: idp_cert_or_fingerprint_not_found_and_required"
     },
     "ability_status.valid": {
         "configured": true,
@@ -80,20 +41,7 @@
         "sp_entity_id": "https://example.com/",
         "acs_url": "https://example.com/sso/verify/",
         "metadata_url": "https://example.com/sso/metadata/",
-        "error": "",
-        "dashboard": {
-            "enabled": false,
-            "organization_id": 0,
-            "application_id": 0,
-            "idp_name": "",
-            "idp_entity_id": "",
-            "enforce_sso": false,
-            "users_indexed": 0,
-            "roles_truncated": false,
-            "last_sync": "",
-            "age_seconds": null,
-            "next_sync": ""
-        }
+        "error": ""
     },
     "ability_status.wp_error": {
         "configured": false,
@@ -104,20 +52,7 @@
         "sp_entity_id": "",
         "acs_url": "",
         "metadata_url": "https://example.com/sso/metadata/",
-        "error": "Invalid IdP XML metadata",
-        "dashboard": {
-            "enabled": false,
-            "organization_id": 0,
-            "application_id": 0,
-            "idp_name": "",
-            "idp_entity_id": "",
-            "enforce_sso": false,
-            "users_indexed": 0,
-            "roles_truncated": false,
-            "last_sync": "",
-            "age_seconds": null,
-            "next_sync": ""
-        }
+        "error": "Invalid IdP XML metadata"
     },
     "cli_status.empty": [
         [
@@ -167,10 +102,6 @@
                 {
                     "key": "metadata_url",
                     "value": "https://example.com/sso/metadata/"
-                },
-                {
-                    "key": "dashboard_sync",
-                    "value": "off"
                 }
             ],
             [
@@ -231,10 +162,6 @@
                 {
                     "key": "metadata_url",
                     "value": "(kill switch on)"
-                },
-                {
-                    "key": "dashboard_sync",
-                    "value": "off"
                 }
             ],
             [
@@ -295,10 +222,6 @@
                 {
                     "key": "metadata_url",
                     "value": "https://example.com/sso/metadata/"
-                },
-                {
-                    "key": "dashboard_sync",
-                    "value": "off"
                 }
             ],
             [
@@ -359,10 +282,6 @@
                 {
                     "key": "metadata_url",
                     "value": "https://example.com/sso/metadata/"
-                },
-                {
-                    "key": "dashboard_sync",
-                    "value": "off"
                 }
             ],
             [
@@ -423,10 +342,6 @@
                 {
                     "key": "metadata_url",
                     "value": "https://example.com/sso/metadata/"
-                },
-                {
-                    "key": "dashboard_sync",
-                    "value": "off"
                 }
             ],
             [
