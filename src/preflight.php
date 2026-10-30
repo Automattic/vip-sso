@@ -68,6 +68,7 @@ use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
+use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\VERSION;
 use const WPVIP\SSO\Users\ROLE_MAP_EMPTY;
@@ -989,6 +990,17 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		$warns[] = sprintf(
 			'A vip_simple_saml_config_source filter tried to lower the protection of %s (turn it off; for VIP_SAML_ALLOW_VIP_SUPPORT, turn it on); the value is ignored, so the setting stays as the settings screen or the default leaves it (signed assertions stay required, forced SSO set on the settings screen stays forced). Only a constant, VIP_SSO_CONFIG, or an environment variable can change it that way. Remove the filter, or set the value there if that is intended.',
 			implode( ', ', $refused )
+		);
+	}
+
+	// VIP_SAML_NETWORK_MODE is never taken from a config source: a sourced
+	// false would lift forced SSO (PA-vip-sso-147). Names only.
+	$never_applied = array_values( array_filter( NEVER_APPLIED_SOURCE_SETTINGS, 'WPVIP\\SSO\\source_refused' ) );
+
+	if ( $never_applied ) {
+		$warns[] = sprintf(
+			'A vip_simple_saml_config_source filter tried to supply %s; the value is ignored and a config_value_refused audit line was written. A config source cannot set it, so forced SSO and the lockdown stay as the constant, VIP_SSO_CONFIG or environment variable leaves them. Remove the filter, or set the value there if that is intended.',
+			implode( ', ', $never_applied )
 		);
 	}
 
