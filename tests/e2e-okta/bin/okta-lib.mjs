@@ -60,7 +60,7 @@ export function spUrls( base ) {
 }
 
 /**
- * Body for POST/PUT /api/v1/apps (Custom SAML 2.0 app, name template_saml_2_0).
+ * Body for POST/PUT /api/v1/apps (Custom SAML 2.0 app: no `name`, Okta assigns one).
  *
  * @param {string} key  App key (single, network, site-a, site-b).
  * @param {string} base Local WordPress base URL the app signs in to.
@@ -95,9 +95,10 @@ export function buildSamlAppBody( key, base, opts = {} ) {
 		signOn.slo = { enabled: true, issuer: sp.entityId, logoutUrl: sp.slo };
 	}
 	return {
-		name: 'template_saml_2_0',
 		label: appLabel( key ),
 		signOnMode: 'SAML_2_0',
+		visibility: { autoSubmitToolbar: false, hide: { iOS: false, web: false } },
+		accessibility: { selfService: false },
 		credentials: { userNameTemplate: { template: '${source.login}', type: 'BUILT_IN' } },
 		settings: { signOn },
 	};

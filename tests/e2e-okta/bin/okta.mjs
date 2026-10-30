@@ -15,7 +15,7 @@
 //
 // Okta Management API endpoints used (all under https://$OKTA_ORG_HOST):
 //   GET    /api/v1/apps?q=vip-sso-e2e-                (and filter=status eq "INACTIVE")
-//   POST   /api/v1/apps                               create Custom SAML 2.0 app (template_saml_2_0)
+//   POST   /api/v1/apps                               create Custom SAML 2.0 app (no name field)
 //   GET    /api/v1/apps/{id}                          read app (credentials.signing.kid)
 //   PUT    /api/v1/apps/{id}                          update app, switch signing kid
 //   POST   /api/v1/apps/{id}/lifecycle/deactivate     teardown
