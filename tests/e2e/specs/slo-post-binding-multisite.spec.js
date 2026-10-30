@@ -1,7 +1,7 @@
 // @ts-check
 const path = require( 'path' );
 const { execSync } = require( 'child_process' );
-const { test, expect } = require( '@playwright/test' );
+const { test, expect, request: pwRequest } = require( '@playwright/test' );
 const AxeBuilder = require( '@axe-core/playwright' ).default;
 const { KC, kcAdminToken, loginViaKeycloak, setUserGroups, wp, wpResult, auditEvents } = require( './helpers' );
 
@@ -347,6 +347,13 @@ test.describe( 'Per-site mode (8100): POST-binding logout keeps each IdP to its 
 
 	/** @type {() => Promise<void>} */
 	let restoreRealm2Client = async () => {};
+	/**
+	 * One APIRequestContext for every Keycloak admin call and restore in this
+	 * block. The `request` fixture of beforeAll is disposed when the hook ends,
+	 * so a restore closure built on it throws in afterAll (verify 0.12.0 r6 V6-01).
+	 * @type {import('@playwright/test').APIRequestContext|null}
+	 */
+	let api = null;
 	let siteADescriptor = '';
 	const previousOptions = {};
 
@@ -494,7 +501,9 @@ test.describe( 'Per-site mode (8100): POST-binding logout keeps each IdP to its 
 		return seen.find( ( s ) => 'POST' === s.method && s.SAMLRequest );
 	}
 
-	test.beforeAll( async ( { request } ) => {
+	test.beforeAll( async () => {
+		api = await pwRequest.newContext();
+		const request = api;
 		// Realm 1 learns site A, with POST front-channel logout.
 		await deleteClient( request, REALM_1, `${ SITE_A }/` );
 		expect( ( await kc( request, 'POST', REALM_1, '/clients', siteClient( SITE_A ) ) ).ok(), 'create the realm-1 client for site A' ).toBe( true );
@@ -518,20 +527,49 @@ test.describe( 'Per-site mode (8100): POST-binding logout keeps each IdP to its 
 		}
 	} );
 
-	test.afterAll( async ( { request } ) => {
-		for ( const email of [ SHARED_EMAIL, USER_2_ONLY_EMAIL, FORM_USER_EMAIL ] ) {
-			deleteWpUser( email );
-		}
-		await restoreRealm2Client();
-		await deleteRealm1User( request, USER_1 );
-		await deleteClient( request, REALM_1, `${ SITE_A }/` );
-		for ( const [ key, value ] of Object.entries( previousOptions ) ) {
-			const [ flag, name ] = key.split( '|' );
-			if ( null === value ) {
-				wpResult( CLI, `${ flag } option delete ${ name }` );
-			} else {
-				setOption( flag, name, value );
+	test.afterAll( async () => {
+		// Each step is independent: one failure must not skip the rest.
+		const steps = [
+			async () => {
+				for ( const email of [ SHARED_EMAIL, USER_2_ONLY_EMAIL, FORM_USER_EMAIL ] ) {
+					deleteWpUser( email );
+				}
+			},
+			async () => restoreRealm2Client(),
+			async () => deleteRealm1User( api, USER_1 ),
+			async () => deleteClient( api, REALM_1, `${ SITE_A }/` ),
+			async () => {
+				for ( const [ key, value ] of Object.entries( previousOptions ) ) {
+					const [ flag, name ] = key.split( '|' );
+					try {
+						if ( null === value ) {
+							wpResult( CLI, `${ flag } option delete ${ name }` );
+						} else {
+							setOption( flag, name, value );
+						}
+					} catch ( e ) {
+						errors.push( e );
+					}
+				}
+			},
+		];
+		const errors = [];
+		for ( const step of steps ) {
+			try {
+				await step();
+			} catch ( e ) {
+				errors.push( e );
 			}
+		}
+		try {
+			if ( api ) {
+				await api.dispose();
+			}
+		} finally {
+			api = null;
+		}
+		if ( errors.length ) {
+			throw errors[ 0 ];
 		}
 	} );
 
