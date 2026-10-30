@@ -1,6 +1,6 @@
 # Test VIP SSO locally
 
-A developer can run VIP SSO against a real SAML identity provider (IdP) on their own computer, without a customer identity provider and without a hosted site. This page covers two ways: the Keycloak test stack that ships in the plugin repository, and a minimal setup with the VIP Local Development Environment or `wp-env` and any SAML IdP you can run locally. It also shows how to run `wp vip-sso preflight` against either.
+A developer can run VIP SSO against a real SAML identity provider (IdP) on their own computer, without a customer identity provider and without a hosted site. This page covers two ways, plus an opt-in suite for maintainers that runs against Okta: the Keycloak test stack that ships in the plugin repository, and a minimal setup with the VIP Local Development Environment or `wp-env` and any SAML IdP you can run locally. It also shows how to run `wp vip-sso preflight` against either.
 
 > **Prerequisites**
 > - A local copy of the VIP SSO repository, with its dependencies installed (`composer install`).
@@ -10,7 +10,7 @@ A developer can run VIP SSO against a real SAML identity provider (IdP) on their
 
 ## Limitations
 
-- Test only against local services. Do not point a local site at an identity provider that belongs to a customer or to a hosted environment, and do not copy a customer's metadata onto a local site.
+- Test only against local services, with one exception: the [Okta suite](#run-the-okta-suite) sends requests to a test Okta org. Do not point a local site at an identity provider that belongs to a customer or to a hosted environment, and do not copy a customer's metadata onto a local site.
 - The user names and passwords on this page belong to the test stack. They are fixtures committed to the repository. Never use them anywhere else.
 - The first run of the Keycloak test stack downloads container images, a pinned copy of the VIP mu-plugins from GitHub, and a Playwright browser, so it needs network access. Later runs reuse them. The plugin makes no outbound request of its own to the identity provider.
 - The test stack proves VIP SSO against Keycloak. The commands for the VIP Local Development Environment and `wp-env` on this page are the standard commands of those tools. The plugin repository does not test them.
@@ -168,6 +168,25 @@ npx @wordpress/env run cli wp vip-sso preflight
 ```
 
 Preflight reads the configuration the way WP-CLI builds it. It sends no request to the identity provider. Run it after each change to the configuration, and read the message of each check that warns or fails. A local site can warn about conditions that only matter in production. Read more in [Roll out VIP SSO](roll-out.md#run-the-preflight) and [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight).
+
+## Run the Okta suite
+
+Maintainers can run the sign-in flows against a real Okta org, where each SAML app has its own issuer, SSO URL, and certificate. The Keycloak stack above cannot show that. The suite is opt-in:
+
+- It makes outbound requests to Okta only, to `https://$OKTA_ORG_HOST`, and to nothing else. The host must end in `.okta.com` or `.oktapreview.com`.
+- It never runs in `composer test`, in the default `run.sh`, or in CI.
+- It writes fixtures to the Okta org, all named `vip-sso-e2e-*`, and `teardown` removes them.
+
+Read the full steps, the prerequisites, and what each spec checks in `tests/e2e-okta/README.md` in the repository. In short, with the maintainer's Okta org and its API token stored in Bitwarden Secrets:
+
+```
+source tests/e2e-okta/bin/env.sh
+node tests/e2e-okta/bin/okta.mjs setup
+bash tests/e2e-okta/run.sh
+node tests/e2e-okta/bin/okta.mjs teardown
+```
+
+For the Okta settings the suite creates, read [Configure Okta](configure-identity-provider.md#configure-okta). Do not use a customer's org, a production org, or a real person's account.
 
 ## Test the plugin code without a stack
 

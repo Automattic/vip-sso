@@ -20,6 +20,8 @@ composer run test:e2e
 
 `composer run test` runs both `test:unit` (fast, no infra, what CI's main `test` job runs) and `test:e2e` (needs the stack up first - CI's separate `e2e` job runs `run.sh` directly, which brings its own stack up).
 
+The Okta variant of these flows is a separate, opt-in suite in `tests/e2e-okta/`. It needs an Okta org, makes outbound requests to Okta, and never runs from `run.sh` here or in CI. See `tests/e2e-okta/README.md`.
+
 ## What it actually proves, not just "login works"
 
 55 spec files, eleven WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance).

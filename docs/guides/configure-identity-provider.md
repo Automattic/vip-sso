@@ -264,6 +264,108 @@ A new identity provider, a new SAML application, and a change of NameID format c
 
 In network mode the recorded identity provider follows the new entity ID at each account's next sign-in, so a new entity ID alone refuses nobody. With `VIP_SAML_NETWORK_MODE` set to `false`, a new entity ID on a site is a new identity provider: every account bound under the old one is refused there until it is rebound (steps 2 and 3, run with `--url` for that site) or unbound (step 4).
 
+## Configure Okta
+
+Use this section when Okta is the identity provider. The steps follow Okta's documentation for a custom SAML 2.0 app integration in the Okta Admin Console. Okta changes its screens from time to time; if a label differs, look for the setting of the same name. A statement that no Okta documentation covers is marked "to be confirmed by the Okta suite": the opt-in suite in [Test VIP SSO locally](test-locally.md#run-the-okta-suite) is what proves it against a real Okta org.
+
+> **Each Okta app has its own issuer, SSO URL, and certificate.** Okta does not share one identity provider record across apps. Every SAML app you create gets its own entity ID (the issuer, `http://www.okta.com/` followed by an app ID), its own sign-in URL, and its own signing certificate. Copy these values from the app you created for that site, never from another app, and never from a customer's other site. In [per-site mode](multisite.md#network-mode) each site needs its own app and its own values. A site that is configured with another app's values refuses the sign-in, because the issuer, the audience, or the signature does not match (to be confirmed by the Okta suite).
+
+### How many Okta apps to create
+
+Create one SAML 2.0 app for each service provider (SP):
+
+| Setup | Okta apps | Values to use |
+|---|---|---|
+| Single site | One. | The site's SP values from [the table above](#give-the-service-provider-details-to-the-identity-provider-administrator). |
+| Multisite network in network mode (the default) | One for the whole network. | The main site's values. Sign-ins that start on other network sites return through the main site. |
+| Multisite network in per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`) | One for each site. | That site's own home URL for the entity ID and ACS URL. |
+
+### Create the SAML app
+
+1. In the Okta Admin Console, select **Applications** > **Applications** > **Create App Integration**.
+2. Select **SAML 2.0** and select **Next**.
+3. Enter an **App name**, for example the site's name, and select **Next**.
+4. In **SAML Settings**, set:
+
+   | Okta field | Value |
+   |---|---|
+   | **Single sign-on URL** | The site's ACS URL, for example `https://example.com/sso/verify/`. Keep **Use this for Recipient URL and Destination URL** selected, so the assertion's recipient equals the ACS URL as [Audience and recipient](#audience-and-recipient) requires. |
+   | **Audience URI (SP Entity ID)** | The SP entity ID, for example `https://example.com/`. |
+   | **Name ID format** | **EmailAddress**. Choose **Persistent** only if you follow [Choose the NameID](#choose-the-nameid). |
+   | **Application username** | **Email**. |
+
+   Copy the ACS URL and the entity ID from the SP metadata at `/sso/metadata/` when the site already has identity provider metadata, so they match character for character. Otherwise copy them from the table in [Give the service provider details to the identity provider administrator](#give-the-service-provider-details-to-the-identity-provider-administrator).
+
+5. Under **Attribute Statements**, add the attributes the site reads. Okta evaluates the value with its expression language:
+
+   | Name | Value |
+   |---|---|
+   | `email` | `user.email` |
+   | `firstName` | `user.firstName` |
+   | `lastName` | `user.lastName` |
+
+6. Under **Group Attribute Statements**, add one statement with the **Name** `groups` and a **Filter**. Okta sends only the groups the filter matches, so use a filter that matches the groups you map to roles, for example **Starts with** `wp-`, and not a filter that matches every group. The site reads the attribute named in **Group attribute** (`groups` by default). Read more in [Map identity provider groups to roles](role-mapping.md).
+7. Open **Show Advanced Settings** and set:
+
+   | Okta field | Value |
+   |---|---|
+   | **Response** | **Signed**. |
+   | **Assertion Signature** | **Signed**. The site refuses an assertion that is not signed. |
+   | **Signature Algorithm** | **RSA-SHA256**. |
+   | **Digest Algorithm** | **SHA256**. |
+
+   The site refuses RSA-SHA1 and SHA-1 digests. Read more in [Limitations](#limitations).
+8. Select **Next**, then **Finish**.
+
+### Assign people and groups
+
+An Okta user can sign in to the app only when it is assigned to them. On the app's **Assignments** tab, select **Assign** and assign the people or the groups that should have access. A person who is not assigned cannot start a sign-in from the site (to be confirmed by the Okta suite for the message the person sees). Assigning a group to the app is separate from the group filter: the filter chooses which group names are sent, and the assignment chooses who may sign in.
+
+### Give the metadata to the site
+
+1. On the app's **Sign On** tab, open the **Metadata URL** link, or in the **SAML Signing Certificates** section select **Actions** > **View IdP metadata** for the active certificate.
+2. Copy the XML. The metadata holds this app's entity ID, SSO URL, and active signing certificate. It holds no secrets.
+3. Paste it into **SSO IdP Metadata**, as in [Add the identity provider metadata](#add-the-identity-provider-metadata). In per-site mode, do this on each site, with that site's own app.
+
+You can also set the three values in code from the metadata: `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT`. These constants and environment variables are the same for every site in the environment, so they suit a single site and network mode. In per-site mode, paste each app's metadata on its site.
+
+Paste the metadata where you can: it carries the SSO URL and the single logout URL along with the certificate. The exact location of the metadata link on the **Sign On** tab differs between Okta releases (to be confirmed by the Okta suite).
+
+### Encrypt assertions
+
+Okta can encrypt the assertion for the site. This needs an SP certificate and key on the site:
+
+1. [Add an SP certificate and key](certificates.md#add-an-sp-certificate-and-key) to the site, and read the SP metadata at `/sso/metadata/`, which now carries the certificate for encryption.
+2. In the Okta app, under **Show Advanced Settings**, set **Assertion Encryption** to **Encrypted**.
+3. Upload the SP certificate as the **Encryption Certificate**. Copy the certificate from the `ds:X509Certificate` element of the SP metadata whose `use` is `encryption`, or use the file you generated.
+4. Choose an **Encryption Algorithm** of **AES256-GCM** or **AES128-GCM** where Okta offers it, and a **Key Transport Algorithm** of **RSA-OAEP**. The site refuses RSA-1.5. Whether Okta offers RSA-OAEP and AES-GCM for this app depends on the Okta plan and release (to be confirmed by the Okta suite).
+5. Keep **Response** and **Assertion Signature** on **Signed**. The site decrypts only when the response is signed or the encryption is AES-GCM. Read more in [Encrypted assertions need a signed response or AES-GCM](certificates.md#encrypted-assertions-need-a-signed-response-or-aes-gcm).
+6. To make encryption mandatory on the site, set `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` to `true`. Test a sign-in first.
+
+### Set up single logout
+
+1. Add an SP certificate and key to the site, as above. With them, the site signs its logout requests by default (`VIP_SAML_SIGN_REQUESTS`), and Okta's single logout verifies the signature with the SP certificate you upload.
+2. In the Okta app's **SAML Settings**, select **Show Advanced Settings** and select **Enable Single Logout**.
+3. Set **Single Logout URL** to the site's single logout service URL, `https://example.com/sso/sls`, and **SP Issuer** to the SP entity ID.
+4. Upload the SP certificate as the **Signature Certificate**.
+5. Paste the app's metadata again so the site learns Okta's single logout URL, or set **Single logout URL** in the **VIP SSO** section. Read more in [Single logout URL](settings.md#single-logout-url).
+
+That a sign-out on the site ends the Okta session, and which binding Okta uses for a logout request it sends to the site, are to be confirmed by the Okta suite.
+
+### Rotate the Okta signing certificate
+
+Okta lets you generate a new signing certificate for an app and keep it inactive until you activate it. Use `VIP_SAML_IDP_CERT_NEW` so the site trusts both certificates while Okta switches. The steps below follow [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate), for the Okta app that belongs to the site:
+
+1. On the app's **Sign On** tab, in **SAML Signing Certificates**, select **Generate new certificate**. The new certificate is inactive and the app keeps signing with the active one.
+2. Copy the new certificate from the new row, for example with **Actions** > **View IdP metadata** or a certificate download. Whether the app's regular metadata link lists the inactive certificate is to be confirmed by the Okta suite, so take the certificate from its own row.
+3. Set `VIP_SAML_IDP_CERT_NEW` to the new certificate and deploy. `VIP_SAML_IDP_CERT_NEW` takes effect only when `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` are set, and it has no effect on pasted metadata. For a site that uses pasted metadata, paste metadata that lists both certificates instead, or move the identity provider settings to the three constants for the rotation.
+4. In Okta, select **Actions** > **Activate** on the new certificate. Okta signs with it from the next sign-in.
+5. Check a sign-in. Then move the new certificate to `VIP_SAML_IDP_CERT`, remove `VIP_SAML_IDP_CERT_NEW`, and deploy.
+
+To go back, activate the old certificate in Okta again and leave both settings in place. A site that has only the old certificate refuses a response signed with the new one, with a signature error in the audit log (to be confirmed by the Okta suite for the exact `reason`). Read more in [Rolling back](certificates.md#rotate-the-identity-provider-certificate).
+
+In per-site mode, rotate each site's app on its own. Rotating one app changes nothing for the others.
+
 ## Add the identity provider metadata
 
 1. Open the settings screen described in the Access section.
