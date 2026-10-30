@@ -65,23 +65,22 @@ test.describe( 'Okta: per-site multisite logout', () => {
 		await page.goto( `${ SITE_A }/wp-admin/` );
 		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
 
-		// Okta may answer a LogoutRequest for the editor while the live Okta
-		// session is the admin's, so the round trip is not required to finish at
-		// the home page. Record where the browser ended instead.
+		// Okta answers a LogoutRequest for the editor while the live Okta
+		// session is the admin's with a signed non-Success LogoutResponse (run 7).
+		// From PA-vip-sso-150 the plugin accepts it once with a warning and lands
+		// on site A's home page, as for Success.
 		const before = auditEvents( WEB ).length;
 		const href = await page.locator( '#wp-admin-bar-logout a' ).getAttribute( 'href' );
 		expect( href, 'the admin bar has a Log Out link' ).toContain( 'action=logout' );
 		await page.goto( /** @type {string} */ ( href ) ).catch( () => null );
-		await page.waitForTimeout( 8000 ); // let the redirect chain settle
+		await page.waitForURL( ( u ) => u.origin === SITE_A && ! u.pathname.includes( '/sso/sls' ) && ! u.pathname.includes( 'wp-login' ), { timeout: 25000 } ).catch( () => null );
 		const end = new URL( page.url() );
-		const visible = ( await page.locator( 'body' ).innerText().catch( () => '' ) ).replace( /\s+/g, ' ' ).trim().slice( 0, 300 );
 		test.info().annotations.push( { type: 'logout-ended-at', description: `${ end.host }${ end.pathname }` } );
-		test.info().annotations.push( { type: 'logout-visible-text', description: visible || '(none)' } );
 		const events = await eventsSince( WEB, before );
-		test.info().annotations.push( { type: 'logout-audit', description: events.map( ( e ) => [ e.event, e.reason, e.error ].filter( Boolean ).join( ':' ) ).join( ' ' ) || '(no audit lines)' } );
-		if ( end.origin === SITE_A && end.pathname.includes( '/sso/sls' ) ) {
-			test.info().annotations.push( { type: 'finding', description: 'the plugin ended on /sso/sls instead of the home page; see logout-audit' } );
-		}
+		test.info().annotations.push( { type: 'logout-audit', description: events.map( ( e ) => [ e.event, e.reason, e.status, e.sub_status, e.error ].filter( Boolean ).join( ':' ) ).join( ' ' ) || '(no audit lines)' } );
+		expect( `${ end.origin }${ end.pathname }`, 'landed on site A\'s home page, not /sso/sls' ).toBe( `${ SITE_A.replace( /\/+$/, '' ) }/` );
+		expect( events.filter( ( e ) => 'slo_response_warning' === e.event && 'logout_not_success' === e.reason ), 'one slo_response_warning logout_not_success line' ).toHaveLength( 1 );
+		expect( events.filter( ( e ) => /_rejected$/.test( String( e.event ) ) ), 'no refusal line' ).toEqual( [] );
 
 		// What the plugin controls: site A's session is gone, site B's is not.
 		const cookies = ( await context.cookies() ).filter( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ).map( ( c ) => c.domain );
