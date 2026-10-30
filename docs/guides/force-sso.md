@@ -36,7 +36,10 @@ From the next request, any visit to the WordPress login screen, including an una
 
 *Example screenshot of the redirect to an example identity provider while SSO is forced.*
 
-To force SSO in code instead, set `VIP_SAML_FORCE` to `true`. `VIP_SAML_FORCE` takes precedence over **SSO Status** in both directions: `true` forces SSO whatever the screen says, and `false` prevents it. When [VIP Dashboard sync](vip-dashboard-sync.md) is on and the organization enforces SSO in the VIP Dashboard, SSO is also forced unless `VIP_SAML_FORCE` is `false`.
+To force SSO in code instead, set `VIP_SAML_FORCE` to `true`. `VIP_SAML_FORCE` takes precedence over **SSO Status** in both directions: `true` forces SSO whatever the screen says, and `false` prevents it.
+
+> **Note**
+> An organization that used VIP Dashboard sync and relied on the VIP Dashboard's enforce-SSO setting to force SSO stops being forced at the next sign-in after the upgrade to 0.12.0, because VIP SSO no longer reads that setting. Before you upgrade, force SSO yourself: set `VIP_SAML_FORCE` to `true` (or `WPVIP_SSO_FORCE` as a VIP Dashboard environment variable), or choose **Force Redirect** in **SSO Status**.
 
 Forced SSO set from the settings screen holds for every request. A request through the Automattic network does not skip the redirect, and neither does a request that sends a debug cookie. A request can only add forcing, never remove it: a `wpsimplesaml_force` callback that runs after WP Simple SAML's own and returns `true` keeps SSO forced, and no request, cookie, or callback that runs before VIP SSO's own (priority 20) turns forcing off. Only `VIP_SAML_FORCE` set to `false` (or `0`, `no`, `off`), or the [kill switch](kill-switch.md), does. That `false` has to come from a constant, `VIP_SSO_CONFIG`, or an environment variable (`WPVIP_SSO_FORCE` on VIP): a `vip_simple_saml_config_source` filter can force SSO but never turn forcing off, so a value from it other than `true`, `1`, `yes`, or `on` is ignored and recorded as `config_value_refused` in the [audit log](audit-log.md). An empty `VIP_SAML_FORCE`, or one that is not a recognized boolean (a typo such as `enabled`), is ignored as if it were not set, so it cannot turn forcing off; it is recorded as `config_value_ignored` and the `force_sso` preflight check warns. A callback that runs after priority 20 is site code and decides the final value. The only password sign-in that can follow a forced SSO redirect is [VIP Support access](#vip-support-access).
 
@@ -186,4 +189,4 @@ The [kill switch](kill-switch.md) lifts it, and so does the `vip_sso_allow_jetpa
 2. In the **SSO Configuration** section, select **Display log-in link** for **SSO Status**.
 3. Select **Save Changes**.
 
-If SSO is forced by `VIP_SAML_FORCE` or by VIP Dashboard sync, change that setting instead. If nobody can sign in to change the setting, use the recovery steps in [Troubleshoot VIP SSO](troubleshooting.md#locked-out-under-forced-sso).
+If SSO is forced by `VIP_SAML_FORCE`, change that setting instead. If nobody can sign in to change the setting, use the recovery steps in [Troubleshoot VIP SSO](troubleshooting.md#locked-out-under-forced-sso).

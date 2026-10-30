@@ -10,7 +10,7 @@ VIP SSO registers the **`vip-sso/preflight` ability** with the WordPress Abiliti
 ## Limitations
 
 - The ability only reports. It changes no setting, option, or scheduled event. VIP SSO registers no ability that changes SSO settings, turns SSO on or off, or returns secrets.
-- The ability sends no request to the identity provider (IdP) or the VIP Public API. The `dashboard_sync` check reads the stored VIP Dashboard sync snapshot.
+- The ability sends no request to the identity provider (IdP).
 - Code hooked into the SAML settings filters, such as `vip_simple_saml_settings`, still runs as it does at sign-in, the same as for the command.
 - The report is built fresh on every run and is never cached, so it always reflects the current configuration. Do not cache its result yourself, for example in a `wp_pre_execute_ability` filter: that filter runs before the ability's permission check, so a cached result can reach a user who may not run the ability. The report is administrator data for one site.
 - While SSO is forced, application passwords are turned off, so an external tool cannot authenticate to the REST API with an application password to run the ability. Read more in [Force SSO](force-sso.md).

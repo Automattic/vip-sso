@@ -1,7 +1,7 @@
 # Phase 3: graduate to a VIP Integration
 
 **Owner:** Chris Dixon (FDE)
-**Status:** scoping. Not started. Gated on one decision (§4) that needs the Integrations Center and VIP Dashboard teams.
+**Status:** scoping. Not started. Gated on one decision (§4) that needs the Integrations Center and VIP Platform teams.
 **Prerequisite:** the formal security review named in `docs/DESIGN.md` Phase 2. Phase 3 design work can proceed in parallel; nothing customer-facing ships before it.
 
 Phase 3 is the point where this stops being a plugin a customer installs into their repo and becomes a checkbox in the VIP Dashboard. The settings screens carry over unchanged. GOOP-delivered config replaces the environment-variable layer as the code-side override.
@@ -45,57 +45,46 @@ Copy `platform/class-vip-sso-integration.php` into `integrations/`, register it 
 ### 3.4 Org-level identity provider delivery
 See §4. This is the interesting one.
 
-### 3.5 Decide the fate of `src/dashboard.php`
-See §4. Both branches keep it; they differ in what it is for.
+## 4. The gating decision: how do the site's SAML app details reach the site?
 
-## 4. The gating decision: how does the org's IdP reach the site?
+VIP SSO 0.12.0 removed the VIP Dashboard sync, which copied the organization's identity provider record from the VIP Public API into the site (see [SECURITY-REVIEW.md](SECURITY-REVIEW.md#removal-of-vip-dashboard-sync-0120)). The Dashboard's record is the wrong thing to deliver: Okta gives each SAML app its own issuer and sign-in URL, usually with its own certificate, and Microsoft Entra ID gives each app its own signing certificate. As far as we know, delivery of an organization-wide record to a new SAML app was not tested with Okta or Entra. Whatever the platform delivers has to be the site's own SAML app details, and that is a VIP Platform question.
 
-The organization's SAML identity provider already exists in VIP's own records: `Organization.identityProviders` in the Public API, carrying `entryPoint`, `issuer`, `certificate`, and `secondaryCertificate`. The Dashboard stores its own SAML validation settings in Parker's database and exposes them only through the `setIdentityProviderValidations` mutation, which this plugin never calls, so the plugin cannot read them (checked against `Automattic/vip-go-api` at `230ee9e`, 2026-10-01). `Organization.enforceSSOAccess` is the same thing as `VIP_SAML_FORCE`. A customer who has configured Dashboard SSO has already told VIP everything this plugin needs.
+Two options remain, and the org-has-no-config-payload finding in §2 rules the tidiest one out today.
 
-*Verified 2026-09-09 against the real Parker schema (`Automattic/vip-go-api`, `api-wpvip-com/src/schemas/{Organization,User,UserOrganizationRole,UserApplicationRole,Organization/IdentityProvider}.graphql` — Parker and GOOP share the `vip-go-api` repo, Parker under `api-wpvip-com/`). Every field `src/dashboard.php` reads is a 1:1 match, including `enforceSSOAccess`. Two things not yet used here worth knowing about for whoever picks up Option A/B: `IdentityProvider` also carries `certificateExpiryDate` / `secondaryCertificateExpiryDate` / `signingCertificateExpiryDate` (rotation-warning material) and `UserOrganizationRole`/`UserApplicationRole` both carry a `source` field (how the role assignment was made); org roles are a fixed three-value enum (`admin`/`member`/`viewer`), not free text. `enforceSSOAccess` has matching `enableEnforceSSOAccess(organizationId)` / `disableEnforceSSOAccess(organizationId)` mutations, both `@requireElevatedPermission` — so Option A/B's write path already exists on the Parker side, it's just gated.*
+**Option A: org-level config payload (best, needs IC work).**
+Add a `config` payload to the `org` section alongside `status`, and an accessor on `Integration`. Values common to every app and environment are delivered once and inherited. Cost: an IC platform change, benefiting every future integration with org-scoped settings, not just this one.
 
-The question is only how those values reach a WordPress environment. Three options, and the org-has-no-config-payload finding in §2 rules the tidiest one out today.
+**Option B: fan out into env config (works today, no IC change).**
+The platform writes the site's own SAML app values into each environment's `env` config when generating the ConfigMap. No mu-plugins change at all; the existing `get_merged_config()` picks it up unmodified. Cost: N copies of one record, and a rotation touches all of them. Acceptable, slightly grubby.
 
-**Option A — org-level config payload (best, needs IC work).**
-Add a `config` payload to the `org` section alongside `status`, and an accessor on `Integration`. The org's IdP is delivered once and inherited by every app and environment. This is what "org-level config" in the Phase 3 rollout line was always describing, and the mechanism turns out not to support it yet. Cost: an IC platform change, benefiting every future integration with org-scoped settings, not just this one.
+**Recommendation: pursue A, ship B if A is not on the IC roadmap this cycle.** A standalone deployment, a customer running this from their own repo without the Integration, keeps using constants, `VIP_SSO_CONFIG`, VIP Dashboard environment variables, and the settings screens.
 
-**Option B — fan out into env config (works today, no IC change).**
-The platform writes the same IdP values into each environment's `env` config when generating the ConfigMap. No mu-plugins change at all; the existing `get_merged_config()` picks it up unmodified. Cost: N copies of one record, and a rotation touches all of them. Acceptable, slightly grubby.
-
-**Option C — the site calls the Public API (built, shipping in this repo).**
-`src/dashboard.php`, as implemented. Requires a per-site API token, which is the open question in §7.
-
-**Recommendation: pursue A, ship B if A is not on the IC roadmap this cycle, keep C regardless.**
-
-C is already built, tested, and inert unless configured, and it is the only option that works for a **standalone deployment** — a customer running this from their own repo without the Integration. That case does not disappear when Phase 3 lands; it is how the pilot runs. So C stays either way, and A or B simply means most sites never switch it on.
-
-The seam makes this cheap. `env()` consults `vip_simple_saml_config_source` only after constants and environment variables produce nothing, so a GOOP-delivered constant silently outranks the API path with no code change. `Dashboard\sourced_keys()` is exactly the list of keys A or B would need to deliver.
+The seam makes this cheap. `env()` consults `vip_simple_saml_config_source` only after constants and environment variables produce nothing, so a GOOP-delivered constant silently outranks the filter with no code change.
 
 ## 5. Constraints discovered while scoping
 
 Each of these is a real edge someone will otherwise hit in review:
 
-1. **Booleans must survive delivery.** `SafePublishIntegration::define_config_constant()` refuses anything that is not a non-empty string, which would silently drop every boolean key. Our copy already accepts `string` and `bool` (`platform/class-vip-sso-integration.php`, `define_config_constant()`). Do not "align it with the SafePublish pattern" in review — that is a regression, and `force`, `manage_roles`, `network_mode`, `sign_requests`, `want_assertions_*`, and `dashboard_sync` all depend on it. Delivering booleans as the strings `"true"` / `"false"` also works, since `env_bool()` parses both; pick one and write it down.
-2. **The kill switch stays environment-only, forever.** It is excluded from `config_key_map()`, from the platform class, and from `Dashboard\sourced_keys()`, and `env()` refuses to source it. Under GOOP this matters more, not less: constants cannot be unset at runtime, and the ConfigMap is exactly the thing that might be broken. `tests/IntegrationContractTest.php` fails if anyone maps it.
+1. **Booleans must survive delivery.** `SafePublishIntegration::define_config_constant()` refuses anything that is not a non-empty string, which would silently drop every boolean key. Our copy already accepts `string` and `bool` (`platform/class-vip-sso-integration.php`, `define_config_constant()`). Do not "align it with the SafePublish pattern" in review: that is a regression, and `force`, `manage_roles`, `network_mode`, `sign_requests`, `want_assertions_*`, and the other boolean keys all depend on it. Delivering booleans as the strings `"true"` / `"false"` also works, since `env_bool()` parses both; pick one and write it down.
+2. **The kill switch stays environment-only, forever.** It is excluded from `config_key_map()`, and from the platform class, and `env()` refuses to source it. Under GOOP this matters more, not less: constants cannot be unset at runtime, and the ConfigMap is exactly the thing that might be broken. `tests/IntegrationContractTest.php` fails if anyone maps it.
 3. **Constants win, first definition wins.** `define_config_constant()` checks `defined()` first. A customer with the package in their own repo and `vip-config.php` constants will beat GOOP delivery. That is the correct precedence, but it should be stated in the docs rather than discovered during an incident.
 4. **Multisite scope.** `get_merged_config()` merges `env` then `network_sites`, so per-site config overrides environment config. The plugin defaults to network mode (one IdP, one settings screen). Per-site IdP config is possible through this path and is almost certainly not what anyone wants — decide whether to support it or document it as unsupported.
-5. **Forced SSO delivered as a constant cannot be turned off from wp-admin.** By design, but it makes the org-level `enforceSSOAccess` mirror a one-way door for site administrators. Worth an explicit product decision, not an accident.
+5. **Forced SSO delivered as a constant cannot be turned off from wp-admin.** By design, but it makes a platform-delivered forced-SSO value a one-way door for site administrators. Worth an explicit product decision, not an accident.
 
 ## 6. Sequencing
 
 1. Security review completes (blocks everything customer-facing, blocks nothing below).
-2. Pilot as a `client-mu-plugins` install with the design partner — Option C, or plain env config. Proves the plugin, not the delivery.
-3. Take §4 to the IC and Dashboard owners. Get A scheduled or B agreed.
+2. Pilot as a `client-mu-plugins` install with the design partner, with plain env config. Proves the plugin, not the delivery.
+3. Take §4 to the IC and VIP Platform owners. Get A scheduled or B agreed.
 4. GOOP schema registration (3.1) and the mu-plugins PR (3.2) together — the PR is not reviewable without the schema.
-5. Ship as an Integration for one org. Keep C available for standalone installs indefinitely.
+5. Ship as an Integration for one org.
 
 ## 7. Open questions, with who owns them
 
 | Question | Owner |
 |---|---|
 | Can the `org` config section carry a `config` payload, and on what timeline? | Integrations Center |
-| If not, will ConfigMap generation fan IdP values into per-environment config? | Integrations Center / Dashboard |
-| What does a **site** authenticate as against the Public API? `generateMachineUserToken` issues only `MachineUserTokenType: MCP`, and a VIP-flagged user's session requires a8c proxying. Blocks Option C only. | Public API owners |
+| If not, will ConfigMap generation fan the site's SAML app values into per-environment config? | Integrations Center / VIP Platform |
 | Is `sp_key` delivered through the credentials endpoint as a constant? | Integrations Center |
 | Boolean encoding in GOOP config: native `bool` or `"true"`/`"false"` strings? | Integrations Center |
 | Is per-site (network_sites) IdP config supported or explicitly unsupported? | This repo — product decision |
@@ -103,5 +92,5 @@ Each of these is a real edge someone will otherwise hit in review:
 ## 8. Out of scope
 
 - Any change to the SAML protocol layer. Phase 3 is a delivery change, not an authentication change. `src/security.php` is not touched.
-- Writing to the VIP Dashboard from a site. `src/dashboard.php` is read-only by rule and by test; nothing in Phase 3 relaxes that.
+- Calling the VIP Public API from a site. The plugin makes no such call since 0.12.0, and nothing in Phase 3 adds one.
 - Replacing the settings screens. They carry over unchanged; GOOP-delivered values render locked, using the same mechanism that already locks env-delivered ones.

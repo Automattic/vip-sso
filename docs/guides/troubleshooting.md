@@ -28,7 +28,7 @@ Then search the environment's [Runtime Logs](https://docs.wpvip.com/logs/runtime
 
 Nobody can sign in to WP Admin because SSO is forced and the identity provider (IdP) is down, has changed its certificate, or rejects the site. VIP SSO has no bypass inside WordPress, so recovery happens from outside it. Choose the first option that applies.
 
-**SSO is forced from the settings screen.** `wp vip-sso status` shows `force_sso` as `yes`, `VIP_SAML_FORCE` is not set in code or `VIP_SSO_CONFIG`, and `dashboard_enforce_sso` is not `yes`. Change **SSO Status** back to **Display log-in link** with WP-CLI. The change applies immediately, with no deployment. On a single site:
+**SSO is forced from the settings screen.** `wp vip-sso status` shows `force_sso` as `yes`, and `VIP_SAML_FORCE` is not set in code or `VIP_SSO_CONFIG`. Change **SSO Status** back to **Display log-in link** with WP-CLI. The change applies immediately, with no deployment. On a single site:
 
 ```
 vip @example-app.production -- wp option update sso_enabled link
@@ -46,7 +46,7 @@ vip @example-app.production -- wp site option update sso_enabled link
 
 *Example screenshot of the kill switch banner in WP Admin.*
 
-**SSO is forced by `VIP_SAML_FORCE`, `VIP_SSO_CONFIG`, or VIP Dashboard sync, and no kill switch connection exists.** Add `define( 'VIP_SAML_KILL_SWITCH', true );` to `vip-config/vip-config.php` and deploy it.
+**SSO is forced by `VIP_SAML_FORCE` or `VIP_SSO_CONFIG`, and no kill switch connection exists.** Add `define( 'VIP_SAML_KILL_SWITCH', true );` to `vip-config/vip-config.php` and deploy it.
 
 After recovery:
 
@@ -159,4 +159,4 @@ A **Role mapping** row with an empty **IdP group** is skipped without a message.
 | Back-channel (SOAP) sign-outs from the identity provider fail with `The logout request was refused. It must be a SAML LogoutRequest carrying a valid identity provider signature.` | The request is not signed on the `LogoutRequest` element, the signature is not valid, or the request contains an encrypted NameID. | Search the Runtime Logs for `slo_request_rejected` and `slo_rejected` lines and read the `reason`, `detail`, and `error` fields. Read more in [VIP SSO audit log and Tracks events](audit-log.md#back-channel-sign-out-refusals). For `encrypted_name_id`, ask the identity provider administrator to send a plain NameID in SOAP sign-out requests, or to use the HTTP-Redirect binding. |
 | Sign-outs started at the identity provider fail after an upgrade to 0.9.2 with `Could not process the logout message.` and an `slo_rejected` line with `reason` `ambiguous_message` | The sign-out request's query string spells `SAMLRequest`, `SAMLResponse`, `RelayState`, `SigAlg` or `Signature` other than plainly, or repeats one of them with a different value. 0.9.2 refuses such a request because the signed message and the one acted on could differ. | Ask the identity provider administrator to send each parameter once, under its plain name. Read more in the [audit log events](audit-log.md#audit-events). |
 | Back-channel (SOAP) sign-outs from the identity provider fail after an upgrade to 0.9.2, with the same SOAP fault | The site's identity provider metadata does not list a SOAP single logout service (often an identity provider set only by `VIP_SAML_IDP_*` settings, which have no metadata), so the request is refused before it is read. | Search the Runtime Logs for `slo_rejected` with `reason` `soap_not_advertised` and read `metadata`. A site configured with `VIP_SAML_IDP_*` settings only loses back-channel logout; to keep it, set `VIP_SAML_IDP_METADATA_XML_PATH` to the IdP metadata that lists a SOAP `SingleLogoutService`. Otherwise paste metadata that lists the SOAP service. Read more in [Back-channel sign-out refusals](audit-log.md#back-channel-sign-out-refusals). |
-| VIP Dashboard sync warnings or errors | The token, organization ID, or identity provider selection is wrong, or the snapshot is stale. | Run `wp vip-sso sync` and look up the error code in [VIP SSO WP-CLI commands](wp-cli.md#errors). |
+| The `dashboard_sync_removed` preflight check warns | A `VIP_SAML_DASHBOARD_*` setting is still set. VIP SSO 0.12.0 removed VIP Dashboard sync and ignores the setting. | Delete the setting, and revoke the token in the VIP Dashboard if one was set. Read more in [Removed settings](configuration-reference.md#removed-settings). |

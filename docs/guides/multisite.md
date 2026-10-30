@@ -23,7 +23,7 @@ On a [WordPress multisite](https://docs.wpvip.com/wordpress-on-vip/multisites/) 
 In network mode:
 
 - The **SSO Configuration** and **VIP SSO** sections appear on the Network Admin **Settings** screen, not on each site's **General** settings.
-- Settings and the [VIP Dashboard sync](vip-dashboard-sync.md) snapshot are stored network-wide.
+- Settings are stored network-wide.
 - The SP entity ID and ACS URL use the main site's home URL.
 - The `vip-sso/status` ability and SSO settings require the `manage_network_options` capability. Site administrators of individual network sites cannot see or change them.
 

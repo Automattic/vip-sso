@@ -19,7 +19,6 @@ VIP SSO runs on WordPress only, on single sites and on [WordPress multisite](htt
 | Forced SSO | The WordPress login form, application passwords, and XML-RPC are closed so that every sign-in goes through the identity provider. |
 | Single logout | Signing out of WordPress also ends the identity provider session, and the identity provider can end WordPress sessions. |
 | Kill switch | A setting outside WordPress turns off all SSO behavior and restores the WordPress login form. |
-| VIP Dashboard sync | A site can follow the identity provider and roles that an organization already uses to sign in to the [VIP Dashboard](https://dashboard.wpvip.com/). |
 | Diagnostics | WP-CLI commands, status and preflight abilities, audit log lines, and Tracks events report the state and readiness of SSO without exposing secrets. |
 
 ## How VIP SSO works
@@ -60,8 +59,7 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 - [Signing, encryption, and certificate rotation](certificates.md): Service provider certificates, signature policy, encrypted assertions, and rotating the identity provider certificate.
 - [Kill switch](kill-switch.md): Turn off SSO from outside WordPress.
 - [Configuration reference](configuration-reference.md): Every configuration constant, the `VIP_SSO_CONFIG` array, and the order in which settings are applied.
-- [VIP Dashboard sync](vip-dashboard-sync.md): Follow the organization's VIP Dashboard identity provider and VIP roles.
-- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, `wp vip-sso sync`, `wp vip-sso index-name-ids`, and `wp vip-sso bind`, `unbind`, and `bindings` for account binding.
+- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, `wp vip-sso index-name-ids`, and `wp vip-sso bind`, `unbind`, and `bindings` for account binding.
 - [VIP SSO status ability](status-ability.md): The read-only `vip-sso/status` ability.
 - [VIP SSO preflight ability](preflight-ability.md): The read-only `vip-sso/preflight` ability, the readiness checks of `wp vip-sso preflight` for agents.
 - [Style the SSO login button](login-button.md): Classes and filters for the button on the login screen.
