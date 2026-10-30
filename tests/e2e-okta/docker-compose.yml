@@ -1,0 +1,141 @@
+# Opt-in Okta e2e stack (PA-vip-sso-141). Own compose project (`e2e-okta`),
+# own ports (8190, 8194, 8200), no Keycloak. Never part of composer test,
+# tests/e2e/run.sh or CI. Images are the same digests as tests/e2e; bump both
+# together (tests/e2e/README.md). Fixtures and the VIP mu-plugins clone are
+# mounted from tests/e2e, which this stack does not modify.
+name: e2e-okta
+
+x-wp-image: &wp-image wordpress:7.1.0-php8.2-apache@sha256:75c755113d8644a08519270d77e0c8bd14b7bea23910e3d165056870093869a2
+x-cli-image: &cli-image wordpress:cli-2.12.0-php8.2@sha256:837d55d02196b5f4c92d236317c6d089ab1471348b31d1708888d444a0390979
+
+x-wp-db-env: &wp-db-env
+  WORDPRESS_DB_HOST: mysql
+  WORDPRESS_DB_USER: wordpress
+  WORDPRESS_DB_PASSWORD: wordpress
+  WORDPRESS_DB_NAME: wordpress
+
+x-wp-depends-on-mysql: &wp-depends-on-mysql
+  mysql:
+    condition: service_healthy
+
+x-plugin-volume: &plugin-volume ../../:/var/www/html/wp-content/plugins/vip-sso:ro
+x-mu-volume: &mu-volume ../e2e/.vip-mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+x-env-override: &env-override ../e2e/fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+x-port-shim: &port-shim ../e2e/fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+
+services:
+  mysql:
+    image: mariadb:12.3.3@sha256:2bdff1534a7e569fecaf4b10b66ad0d410806e382d9db29ba305448addda97c4
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: wordpress
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      retries: 20
+
+  # --- Single site (8190): the Okta app `single`. IdP from VIP_SAML_IDP_*
+  # constants, SP keypair set, role map from the state file's group names.
+  # The env-override fixture lets specs flip VIP_SAML_WANT_ASSERTIONS_ENCRYPTED
+  # and VIP_SAML_IDP_CERT_NEW per request (option e2e_env_overrides).
+  wordpress-single:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_single_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SINGLE:-}
+    volumes:
+      - wordpress_data_single:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - *env-override
+    ports:
+      - "8190:80"
+
+  cli-single:
+    image: *cli-image
+    depends_on:
+      - wordpress-single
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_single_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SINGLE:-}
+    volumes:
+      - wordpress_data_single:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - *env-override
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  # --- Network multisite (8194): subdomain network, network mode, one Okta
+  # app `network` at the main-site ACS; sub.localhost:8194 delegates to it.
+  wordpress-network:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_network_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_NETWORK:-}
+    volumes:
+      - wordpress_data_network:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - *port-shim
+    ports:
+      - "8194:80"
+
+  cli-network:
+    image: *cli-image
+    depends_on:
+      - wordpress-network
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_network_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_NETWORK:-}
+    volumes:
+      - wordpress_data_network:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - *port-shim
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  # --- Per-site multisite (8200): VIP_SAML_NETWORK_MODE=false. Site A
+  # (localhost:8200) trusts app `site-a`, site B (sub.localhost:8200) trusts
+  # app `site-b`. No IdP constants; the specs store each site's IdP metadata.
+  wordpress-persite:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_persite_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_PERSITE:-}
+    volumes:
+      - wordpress_data_persite:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - *port-shim
+    ports:
+      - "8200:80"
+
+  cli-persite:
+    image: *cli-image
+    depends_on:
+      - wordpress-persite
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_persite_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_PERSITE:-}
+    volumes:
+      - wordpress_data_persite:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - *port-shim
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+volumes:
+  wordpress_data_single:
+  wordpress_data_network:
+  wordpress_data_persite:
