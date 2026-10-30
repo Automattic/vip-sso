@@ -61,20 +61,6 @@ namespace WPVIP\SSO\Tests\Legacy {
 				[ 'key' => 'metadata_url', 'value' => home_url( '/sso/metadata/' ) ],
 			];
 
-			$dashboard = \WPVIP\SSO\Dashboard\status();
-
-			$rows[] = [ 'key' => 'dashboard_sync', 'value' => $dashboard['enabled'] ? 'on' : 'off' ];
-
-			if ( $dashboard['enabled'] || $dashboard['last_sync'] ) {
-				$rows[] = [ 'key' => 'dashboard_org_id', 'value' => (string) $dashboard['organization_id'] ?: '-' ];
-				$rows[] = [ 'key' => 'dashboard_app_id', 'value' => (string) $dashboard['application_id'] ?: '-' ];
-				$rows[] = [ 'key' => 'dashboard_idp', 'value' => $dashboard['idp_name'] ?: '-' ];
-				$rows[] = [ 'key' => 'dashboard_enforce_sso', 'value' => $dashboard['enforce_sso'] ? 'yes' : 'no' ];
-				$rows[] = [ 'key' => 'dashboard_users_indexed', 'value' => (string) $dashboard['users_indexed'] ];
-				$rows[] = [ 'key' => 'dashboard_last_sync', 'value' => $dashboard['last_sync'] ?: 'never' ];
-				$rows[] = [ 'key' => 'dashboard_next_sync', 'value' => $dashboard['next_sync'] ?: '-' ];
-			}
-
 			WP_CLI\Utils\format_items( 'table', $rows, [ 'key', 'value' ] );
 
 			if ( $kill ) {
@@ -83,14 +69,6 @@ namespace WPVIP\SSO\Tests\Legacy {
 				WP_CLI::success( 'SAML configuration is structurally valid.' );
 			} else {
 				WP_CLI::warning( 'SSO is not active on this site.' );
-			}
-
-			if ( $dashboard['roles_truncated'] ) {
-				WP_CLI::warning( 'Dashboard role index is truncated: the organization has more members than the sync will page through. Users beyond the cap fall back to the default role.' );
-			}
-
-			if ( $dashboard['enabled'] && null !== $dashboard['age_seconds'] && $dashboard['age_seconds'] > DAY_IN_SECONDS ) {
-				WP_CLI::warning( sprintf( 'Dashboard snapshot is %d hours old; roles may be stale. Run `wp vip-sso sync`.', (int) floor( $dashboard['age_seconds'] / HOUR_IN_SECONDS ) ) );
 			}
 		}
 	}
@@ -123,9 +101,6 @@ namespace WPVIP\SSO\Tests\Legacy {
 			'acs_url'       => $config['sp']['assertionConsumerService']['url'] ?? '',
 			'metadata_url'  => home_url( '/sso/metadata/' ),
 			'error'         => $error,
-			// Snapshot-only, like everything else here: reporting status must not
-			// be the thing that calls the Public API.
-			'dashboard'     => \WPVIP\SSO\Dashboard\status(),
 		];
 	}
 }

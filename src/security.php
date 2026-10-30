@@ -2260,6 +2260,15 @@ function remember_saml_session_for_logout() {
  * Anything short of that (no SAML session, IdP without SLO, builder error)
  * leaves upstream's local logout untouched.
  *
+ * When the LogoutRequest is sent, the user's other sessions end first, by
+ * the same rule as a LogoutRequest from the IdP (end_logout_sessions(),
+ * scoped by the IdP this site's configuration names): every session on a
+ * single site or in network mode, so a subsite on another host does not
+ * stay signed in; with per-site SSO configs, only this site's SAML sessions
+ * unless the account is bound under that IdP (PA-vip-sso-151). The
+ * LogoutResponse would otherwise end only the session on the host it lands
+ * on.
+ *
  * @param int $user_id User that logged out.
  */
 function single_logout_at_idp( $user_id = 0 ) {
@@ -2270,6 +2279,12 @@ function single_logout_at_idp( $user_id = 0 ) {
 
 	if ( ! $url ) {
 		return;
+	}
+
+	$user = $user_id ? get_userdata( (int) $user_id ) : false;
+
+	if ( $user && $user->ID ) {
+		end_logout_sessions( $user, \WPVIP\SSO\Identity\verified_idp() );
 	}
 
 	log_event( 'slo_request_sent', array( 'user_id' => (int) $user_id ) );
@@ -2330,8 +2345,11 @@ function idp_logout_url( $session, $user_id = 0 ) {
  * advertises this URL in SP metadata and never handled it, so an IdP-side
  * logout used to leave the WordPress session alive.
  *
- * Handles, over the HTTP-Redirect binding only (php-saml supports no
- * other for SLO):
+ * Routing: a SOAP envelope goes to action_sls_soap(); a POST whose form
+ * body carries SAMLRequest or SAMLResponse goes to action_sls_post() (the
+ * HTTP-POST binding, PA-vip-sso-143); everything else to
+ * action_sls_redirect(). php-saml itself supports only HTTP-Redirect for
+ * SLO. Each handles:
  * - a LogoutRequest from the IdP: must carry a Signature (fail closed;
  *   php-saml validates one only when present), ends every session of the
  *   user it names, then answers the IdP with a LogoutResponse;
@@ -2355,6 +2373,11 @@ function action_sls() {
 
 	if ( false !== stripos( (string) $raw_body, ':Envelope' ) ) {
 		action_sls_soap( $auth, (string) $raw_body );
+		return;
+	}
+
+	if ( is_post_logout_message() ) {
+		action_sls_post( $auth, (string) $raw_body );
 		return;
 	}
 
@@ -2485,6 +2508,21 @@ function action_sls_redirect( $auth ) {
 		}
 	}
 
+	// php-saml refuses a valid response whose status is not Success with this
+	// one error, after every check, ours and its own, has passed and the
+	// response is claimed. Land it like a Success one, with a warning
+	// (PA-vip-sso-150): the site session already ended at sign-out.
+	$not_success = ( 'SAMLResponse' === $type && array( 'logout_not_success' ) === $auth->getErrors() )
+		? logout_response_not_success_fields( (string) $auth->getLastResponseXML() )
+		: null;
+
+	if ( $not_success ) {
+		log_event( 'slo_response_warning', $not_success );
+		end_session_answered_by_response( (string) $auth->getLastResponseXML() );
+		wp_safe_redirect( home_url( '/' ) );
+		exit;
+	}
+
 	if ( $auth->getErrors() ) {
 		// php-saml's error list holds fixed names (invalid_logout_request,
 		// logout_not_success); its reason is message text, so log a code.
@@ -2529,7 +2567,11 @@ function action_sls_redirect( $auth ) {
  *   this site sent (php-saml skips its own comparison when the attribute is
  *   absent, and VIP passes it no request ID), and answers it once. The claim
  *   is on that request ID, so a second, differently identified response to
- *   the same request is refused too.
+ *   the same request is refused too. Before that, it must pass
+ *   post_logout_response_refusal(), as on the HTTP-POST binding: an Issuer
+ *   equal to the IdP entity ID, a Destination equal to the SLS URL, and a
+ *   status code. A status other than Success is not refused
+ *   (action_sls_redirect() lands it with a warning, PA-vip-sso-150).
  *
  * The message is parsed by php-saml's own constructors from the same
  * `$_GET` bytes processSLO() will read, without wp_unslash(): WordPress
@@ -2541,7 +2583,6 @@ function action_sls_redirect( $auth ) {
  */
 function claim_redirect_logout_message( $auth, $type ) {
 	$is_request = 'SAMLRequest' === $type;
-	$event      = $is_request ? 'slo_request_rejected' : 'slo_response_rejected';
 	$raw        = $_GET[ $type ] ?? ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- authenticated by its XML signature; unslashing would change the bytes php-saml reads.
 
 	try {
@@ -2560,6 +2601,35 @@ function claim_redirect_logout_message( $auth, $type ) {
 	} catch ( \Throwable $e ) {
 		return array( 'slo_rejected', array( 'error' => logout_refusal_code( $e ) ) );
 	}
+
+	// The HTTP-POST path's Issuer, exact Destination and status code rule, so a
+	// response is judged the same on both bindings (PA-vip-sso-146). Before
+	// the claim, so a refused response leaves the outgoing request unanswered.
+	if ( ! $is_request ) {
+		$refusal = post_logout_response_refusal( $message, $dom, $settings );
+
+		if ( $refusal ) {
+			return array( 'slo_response_rejected', array( 'reason' => $refusal ) );
+		}
+	}
+
+	return claim_logout_message( $message, $dom, $is_request );
+}
+
+/**
+ * The replay and binding checks every front-channel logout message passes
+ * once its signature is verified, whichever binding carried it
+ * (claim_redirect_logout_message(), process_post_logout()). See
+ * claim_redirect_logout_message() for the rules. Writes a record only for a
+ * message it accepts.
+ *
+ * @param \OneLogin\Saml2\LogoutRequest|\OneLogin\Saml2\LogoutResponse $message    The verified message, parsed by php-saml.
+ * @param \DOMDocument                                                $dom        The same message as a document.
+ * @param bool                                                        $is_request Whether it is a LogoutRequest.
+ * @return array{0: string, 1: array}|null Audit event and fields when the message is refused, null when it is claimed.
+ */
+function claim_logout_message( $message, \DOMDocument $dom, bool $is_request ) {
+	$event = $is_request ? 'slo_request_rejected' : 'slo_response_rejected';
 
 	if ( $is_request ) {
 		$not_on_or_after = logout_request_not_on_or_after( $dom );
@@ -2622,6 +2692,626 @@ function claim_redirect_logout_message( $auth, $type ) {
 	}
 
 	return null;
+}
+
+/**
+ * Largest HTTP-POST logout message accepted, as posted (base64), in bytes.
+ * A signed LogoutRequest or LogoutResponse with its certificate is a few
+ * kilobytes; anything near this is not one, and is refused before it is
+ * decoded or parsed.
+ */
+const POST_LOGOUT_MAX_BYTES = 65536;
+
+/** Longest RelayState echoed back to the IdP: SAML caps it at 80 bytes. */
+const RELAY_STATE_MAX_BYTES = 80;
+
+/**
+ * Whether this /sso/sls request is a logout message over the HTTP-POST
+ * binding: a POST whose form body carries SAMLRequest or SAMLResponse under
+ * any spelling PHP decodes to that name. action_sls() has already routed a
+ * SOAP envelope away; a GET, and a POST without either message in its body,
+ * stay on action_sls_redirect() as before.
+ *
+ * @return bool
+ */
+function is_post_logout_message() {
+	// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput -- SAML HTTP-POST binding; routing on key presence only.
+	$method = isset( $_SERVER['REQUEST_METHOD'] ) && is_string( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( $_SERVER['REQUEST_METHOD'] ) : '';
+	$post   = is_array( $_POST ) ? $_POST : array();
+	// phpcs:enable
+
+	return 'POST' === $method && ( array_key_exists( 'SAMLRequest', $post ) || array_key_exists( 'SAMLResponse', $post ) );
+}
+
+/**
+ * SLS over the HTTP-POST binding (PA-vip-sso-143): an IdP that answers a
+ * logout, or starts one, by posting the message from the browser (Okta, for
+ * one). Emits the outcome and exits; process_post_logout() holds the
+ * decision logic and is what is unit tested.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $raw_body Raw request body, as action_sls() read it.
+ */
+function action_sls_post( $auth, $raw_body ) {
+	$outcome = process_post_logout( $auth, (string) $raw_body );
+
+	if ( 'redirect' === $outcome['action'] ) {
+		// LogoutRequest handled: hand the LogoutResponse back to the IdP.
+		wp_redirect( $outcome['url'] ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SLO endpoint, built by php-saml.
+		exit;
+	}
+
+	if ( 'post' === $outcome['action'] ) {
+		emit_post_logout_response( $outcome['url'], $outcome['fields'] );
+	}
+
+	if ( 'home' === $outcome['action'] ) {
+		wp_safe_redirect( home_url( '/' ) );
+		exit;
+	}
+
+	wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', array( 'response' => 400 ) );
+}
+
+/**
+ * The HTTP-POST SLS decision: validate, end sessions, choose the answer. No
+ * output and no exit, so it runs under PHPUnit; PHP warnings and libxml
+ * errors raised on the way are swallowed and counted, as on the SOAP path.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $raw_body Raw request body.
+ * @return array{action: string, url?: string, fields?: array<string, string>}
+ *         `refuse` (400), `home` (land on the home page), `redirect` (to `url`),
+ *         or `post` (an auto-submitting form of `fields` to `url`).
+ */
+function process_post_logout( $auth, $raw_body ) {
+	$warnings = 0;
+
+	return with_warnings_swallowed(
+		static function () use ( $auth, $raw_body, &$warnings ) {
+			return decide_post_logout( $auth, (string) $raw_body, $warnings );
+		},
+		$warnings
+	);
+}
+
+/**
+ * process_post_logout()'s body, run inside its warning and libxml scope.
+ *
+ * php-saml has no HTTP-POST support for logout: `Auth::processSLO()` reads
+ * only `$_GET`, and `isValid()` checks only the HTTP-Redirect binding's
+ * detached signature. So the message's own enveloped signature is checked
+ * here, with the rules of the SOAP path (verified_root_signature(), bound
+ * to the root, with the IdP certificates the sign-in path trusts), and only
+ * then is php-saml given exactly the verified bytes, as on the SOAP path.
+ * The rest is the HTTP-Redirect path's: its claim
+ * (claim_logout_message()), its session ending, its landing.
+ *
+ * Order, each refusal one audit line and a 400, before any session ends or
+ * any record is written:
+ * 1. Parameter parity (post_logout_parameters_ambiguous()): `slo_rejected`
+ *    `ambiguous_message`.
+ * 2. Size, strict base64 (never inflated), and php-saml's XML loader (no
+ *    DOCTYPE, no entity expansion): `slo_rejected` `malformed_message`.
+ * 3. No `ds:Signature` anywhere: `unsigned`.
+ * 4. A signature or digest algorithm below the floor: `weak_algorithm`
+ *    (VIP_SAML_ALLOW_SHA1 lets SHA-1 through, audited).
+ * 5. Any XML encryption, never decrypted: `encrypted_name_id`, the SOAP
+ *    path's rule for an embedded signature.
+ * 6. The root-bound signature, Reference `#` plus the root ID only
+ *    (post_logout_reference_uri()):
+ *    `slo_rejected` `invalid_signature` with the failure as `detail`.
+ * 7. A LogoutResponse: Issuer present and the IdP's (`wrong_issuer`), a
+ *    Destination present and equal to this site's SLS URL (`wrong_destination`), a
+ *    status code (`missing_status`), before php-saml's checks as on the
+ *    Redirect path.
+ * 8. php-saml's own checks on exactly those bytes (Issuer, Destination,
+ *    NotOnOrAfter, schema): `slo_rejected` with an `error` code.
+ * 9. The claim: replay, InResponseTo, request age (claim_logout_message()).
+ *
+ * A LogoutResponse that passes all of them lands on home whatever its
+ * status; one that is not Success also writes `slo_response_warning`
+ * `logout_not_success` (PA-vip-sso-150).
+ *
+ * Events: `slo_rejected` for 1, 2, 6 and 8 (as on the Redirect path),
+ * otherwise `slo_request_rejected` or `slo_response_rejected`.
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $raw_body Raw request body.
+ * @param int                   $warnings Running count of swallowed PHP warnings.
+ * @return array See process_post_logout().
+ */
+function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
+	// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- SAML HTTP-POST binding; authenticated by the message's XML signature, compared and decoded only.
+	$post  = is_array( $_POST ) ? $_POST : array();
+	$get   = is_array( $_GET ) ? $_GET : array();
+	$query = isset( $_SERVER['QUERY_STRING'] ) && is_string( $_SERVER['QUERY_STRING'] ) ? $_SERVER['QUERY_STRING'] : '';
+	// phpcs:enable
+
+	if ( post_logout_parameters_ambiguous( $raw_body, $post, $query, $get ) ) {
+		return post_logout_refused( 'slo_rejected', array( 'reason' => 'ambiguous_message' ), $warnings );
+	}
+
+	$is_request = array_key_exists( 'SAMLRequest', $post );
+	$event      = $is_request ? 'slo_request_rejected' : 'slo_response_rejected';
+	$root_name  = $is_request ? 'LogoutRequest' : 'LogoutResponse';
+	// A string: post_logout_parameters_ambiguous() refuses anything else.
+	$raw = (string) $post[ $is_request ? 'SAMLRequest' : 'SAMLResponse' ];
+
+	if ( strlen( $raw ) > POST_LOGOUT_MAX_BYTES ) {
+		return post_logout_refused(
+			'slo_rejected',
+			array(
+				'reason' => 'malformed_message',
+				'detail' => 'too_large',
+			),
+			$warnings
+		);
+	}
+
+	// Strict base64, never inflated: the HTTP-POST binding does not deflate.
+	$xml = base64_decode( $raw, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML HTTP-POST binding.
+
+	if ( false === $xml || '' === $xml ) {
+		return post_logout_refused(
+			'slo_rejected',
+			array(
+				'reason' => 'malformed_message',
+				'detail' => 'base64',
+			),
+			$warnings
+		);
+	}
+
+	// The sign-in path's loader: refuses a DOCTYPE, substitutes no entity.
+	try {
+		$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $xml );
+	} catch ( \Throwable $e ) {
+		$dom = false;
+	}
+
+	if ( ! $dom instanceof \DOMDocument || ! $dom->documentElement ) {
+		return post_logout_refused(
+			'slo_rejected',
+			array(
+				'reason' => 'malformed_message',
+				'detail' => 'xml',
+			),
+			$warnings
+		);
+	}
+
+	if ( 0 === $dom->getElementsByTagNameNS( XMLDSIG_NS, 'Signature' )->length ) {
+		return post_logout_refused( $event, array( 'reason' => 'unsigned' ), $warnings );
+	}
+
+	// Algorithm identifiers only, before the signature is verified.
+	$finding = weak_algorithm_finding( signature_algorithms_in( $dom ) );
+
+	if ( null !== $finding ) {
+		$fields = array(
+			'detail'    => $finding['detail'],
+			'algorithm' => $finding['algorithm'],
+			'binding'   => 'post',
+		);
+
+		if ( ! $finding['allowed'] ) {
+			return post_logout_refused( $event, array( 'reason' => 'weak_algorithm' ) + $fields, $warnings );
+		}
+
+		// Literal event names, one call each, so the audit-log docs check sees them.
+		if ( $is_request ) {
+			log_event( 'slo_request_warning', array( 'reason' => 'weak_algorithm_allowed' ) + $fields );
+		} else {
+			log_event( 'slo_response_warning', array( 'reason' => 'weak_algorithm_allowed' ) + $fields );
+		}
+	}
+
+	// Never decrypted on this path, whoever signed it: a presence check, so
+	// nothing here touches the SP private key (the SOAP rule, SECURITY-REVIEW 8).
+	if ( has_xml_encryption( $dom ) ) {
+		return post_logout_refused( $event, array( 'reason' => 'encrypted_name_id' ), $warnings );
+	}
+
+	$settings = $auth->getSettings();
+
+	$signature = verified_root_signature( $dom, '/samlp:' . $root_name . '/ds:Signature', $settings->getIdPData(), $failure );
+
+	// verified_root_signature() also accepts an empty or absent Reference URI
+	// (the whole document, which still covers the root); this binding asks
+	// for `#` plus the root ID and nothing else.
+	if ( $signature && '' === post_logout_reference_uri( $signature ) ) {
+		$signature = null;
+		$failure   = 'reference_not_root';
+	}
+
+	if ( ! $signature ) {
+		return post_logout_refused(
+			'slo_rejected',
+			array(
+				'reason' => 'invalid_signature',
+				'detail' => (string) $failure,
+			),
+			$warnings
+		);
+	}
+
+	// The root-bound signature is the message signature, so it satisfies
+	// wantMessagesSigned; php-saml would otherwise look for the Redirect
+	// binding's detached signature, which parameter parity has ruled out.
+	try {
+		$verified = settings_with_message_signature_verified( $settings );
+		$message  = $is_request ? new \OneLogin\Saml2\LogoutRequest( $verified, base64_encode( $xml ) ) : new \OneLogin\Saml2\LogoutResponse( $verified, base64_encode( $xml ) );
+
+		// php-saml's constructors try to inflate first; act only on the verified bytes.
+		if ( $message->getXML() !== $xml ) {
+			return post_logout_refused(
+				'slo_rejected',
+				array(
+					'reason' => 'invalid_signature',
+					'detail' => 'processed_bytes_mismatch',
+				),
+				$warnings
+			);
+		}
+
+		// A response's Issuer, Destination and Status rule before php-saml's
+		// own checks, as on the Redirect path (PA-vip-sso-146), so a fault
+		// has one audit shape on both bindings: `slo_response_rejected`
+		// `wrong_issuer`, never `slo_rejected` `error` `wrong_issuer`.
+		$refusal = $is_request ? '' : post_logout_response_refusal( $message, $dom, $settings );
+
+		if ( '' !== $refusal ) {
+			return post_logout_refused( $event, array( 'reason' => $refusal ), $warnings );
+		}
+
+		$valid     = $message->isValid();
+		$exception = $valid ? null : $message->getErrorException();
+	} catch ( \Throwable $e ) {
+		$valid     = false;
+		$exception = $e;
+	}
+
+	if ( ! $valid ) {
+		// A code, never php-saml's text, which quotes values the sender chose.
+		return post_logout_refused( 'slo_rejected', array( 'error' => logout_refusal_code( $exception ) ), $warnings );
+	}
+
+	// Last check, so no refusal burns an ID or answers a request.
+	$refusal = claim_logout_message( $message, $dom, $is_request );
+
+	if ( $refusal ) {
+		return post_logout_refused( $refusal[0], $refusal[1], $warnings );
+	}
+
+	if ( ! $is_request ) {
+		// Every check passed and the claim is made: a status other than
+		// Success lands the same way, with a warning (PA-vip-sso-150).
+		$not_success = logout_response_not_success_fields( $xml );
+
+		if ( $not_success ) {
+			log_event( 'slo_response_warning', $not_success );
+		}
+
+		// The SP-initiated logout is complete; the Redirect path's landing.
+		end_session_answered_by_response( $xml );
+
+		return array( 'action' => 'home' );
+	}
+
+	end_sessions_named_in_front_channel_request( $xml, $auth );
+
+	return post_logout_answer( $auth, (string) $message->id, $post['RelayState'] ?? null );
+}
+
+/**
+ * The URI of the one Reference in a signature verified_root_signature()
+ * returned (it has already required exactly one).
+ *
+ * @param \DOMElement $signature The verified `ds:Signature`.
+ * @return string '' for an empty or absent URI.
+ */
+function post_logout_reference_uri( \DOMElement $signature ): string {
+	$signed_info = child_elements( $signature, XMLDSIG_NS, 'SignedInfo' );
+	$references  = $signed_info ? child_elements( $signed_info[0], XMLDSIG_NS, 'Reference' ) : array();
+
+	return $references ? $references[0]->getAttribute( 'URI' ) : '';
+}
+
+/**
+ * The parameter parity rule for an HTTP-POST logout message: PA-vip-sso-094's
+ * rule (saml_parameters_agree()) applied to the body, and stricter. True,
+ * so refused, when:
+ *
+ * - the body carries both SAMLRequest and SAMLResponse, or neither;
+ * - a key in the body decodes to a SAML binding parameter without being
+ *   spelled literally, or `$_POST` disagrees with the raw body (a body PHP
+ *   parsed that php://input does not hold, multipart included, disagrees);
+ * - a SAML binding parameter occurs in the body more than once, even with
+ *   the same value;
+ * - any SAML binding parameter, under any spelling, is in the query string
+ *   too (php-saml would read a `Signature` or message there).
+ *
+ * @param string $raw_body Raw request body.
+ * @param array  $post     `$_POST`.
+ * @param string $query    Raw query string.
+ * @param array  $get      `$_GET`.
+ * @return bool
+ */
+function post_logout_parameters_ambiguous( string $raw_body, array $post, string $query, array $get ): bool {
+	// Exactly one of the two messages: both is ambiguous, neither is not a POST message at all.
+	if ( array_key_exists( 'SAMLRequest', $post ) === array_key_exists( 'SAMLResponse', $post ) ) {
+		return true;
+	}
+
+	$body = saml_parameter_occurrences( $raw_body );
+
+	if ( ! saml_parameters_agree( $body, $post ) ) {
+		return true;
+	}
+
+	foreach ( $body as $name => $values ) {
+		if ( count( $values ) > 1 || ! array_key_exists( $name, $post ) ) {
+			return true;
+		}
+	}
+
+	if ( array() !== ( saml_parameter_occurrences( $query ) ?? array( 'ambiguous' ) ) ) {
+		return true;
+	}
+
+	foreach ( SAML_BINDING_PARAMETERS as $name ) {
+		if ( array_key_exists( $name, $get ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * The LogoutResponse checks php-saml's isValid() leaves open: it accepts a
+ * response with no Issuer or no Destination, and compares Destination as a
+ * prefix. One rule
+ * for both bindings: process_post_logout() and
+ * claim_redirect_logout_message() call it before the claim.
+ *
+ * A status other than Success is not refused here (PA-vip-sso-150): the
+ * site session already ended at sign-out, so such a response is claimed
+ * and landed like a Success one, with a warning
+ * (logout_response_not_success_fields()). Only a response with no status
+ * code at all is refused, as malformed.
+ *
+ * @param \OneLogin\Saml2\LogoutResponse $response The verified response.
+ * @param \DOMDocument                   $dom      The same response as a document.
+ * @param \OneLogin\Saml2\Settings       $settings The verifying configuration.
+ * @return string '' when it passes, else `wrong_issuer`, `wrong_destination` or `missing_status`.
+ */
+function post_logout_response_refusal( $response, \DOMDocument $dom, $settings ): string {
+	$idp    = $settings->getIdPData();
+	$issuer = $response->getIssuer();
+
+	if ( ! is_string( $issuer ) || '' === $issuer || ( $idp['entityId'] ?? null ) !== $issuer ) {
+		return 'wrong_issuer';
+	}
+
+	$root = $dom->documentElement;
+	$sp   = $settings->getSPData();
+
+	// Required, not only matched when present: a signed LogoutResponse over
+	// HTTP-Redirect or HTTP-POST MUST carry Destination (SAML bindings
+	// 3.4.5.2, 3.5.5.2; PA-vip-sso-150). php-saml checks it only when present.
+	if ( ! $root->hasAttribute( 'Destination' ) || (string) ( $sp['singleLogoutService']['url'] ?? '' ) !== $root->getAttribute( 'Destination' ) ) {
+		return 'wrong_destination';
+	}
+
+	$status = $response->getStatus();
+
+	if ( ! is_string( $status ) || '' === $status ) {
+		return 'missing_status';
+	}
+
+	return '';
+}
+
+/**
+ * The `slo_response_warning` fields for a LogoutResponse whose top-level
+ * status is not Success (PA-vip-sso-150), for a response that has passed
+ * every check and been claimed: Okta, for one, answers with a non-Success
+ * status when its own session has already ended. The site session ended at
+ * sign-out, so the response lands like a Success one.
+ *
+ * Only the top-level and second-level StatusCode values are read, never
+ * StatusMessage (text the IdP chose). A value that is not a SAML 2.0 status
+ * URN is logged as `other`.
+ *
+ * @param string $response_xml The verified, claimed LogoutResponse XML.
+ * @return array<string, string>|null `reason`, `status` and, when present,
+ *         `sub_status`; null when the status is Success or cannot be read.
+ */
+function logout_response_not_success_fields( string $response_xml ): ?array {
+	try {
+		$dom = '' === $response_xml ? false : \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $response_xml );
+	} catch ( \Throwable $e ) {
+		$dom = false;
+	}
+
+	if ( ! $dom instanceof \DOMDocument || ! $dom->documentElement ) {
+		return null;
+	}
+
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'samlp', \OneLogin\Saml2\Constants::NS_SAMLP );
+	$top = $xpath->query( '/samlp:LogoutResponse/samlp:Status/samlp:StatusCode' );
+
+	if ( ! $top || 1 !== $top->length ) {
+		return null;
+	}
+
+	$status = (string) $top->item( 0 )->getAttribute( 'Value' );
+
+	if ( '' === $status || \OneLogin\Saml2\Constants::STATUS_SUCCESS === $status ) {
+		return null;
+	}
+
+	$code   = static fn( string $value ): string => preg_match( '/^urn:oasis:names:tc:SAML:2\.0:status:[A-Za-z]{1,64}$/', $value ) ? $value : 'other';
+	$fields = array(
+		'reason' => 'logout_not_success',
+		'status' => $code( $status ),
+	);
+	$sub    = $xpath->query( 'samlp:StatusCode', $top->item( 0 ) );
+
+	if ( $sub && $sub->length > 0 ) {
+		$fields['sub_status'] = $code( (string) $sub->item( 0 )->getAttribute( 'Value' ) );
+	}
+
+	return $fields;
+}
+
+/**
+ * The LogoutResponse answering a verified, claimed HTTP-POST LogoutRequest,
+ * over the binding the IdP's metadata lists for its SingleLogoutService:
+ * php-saml's settings keep one, HTTP-Redirect when listed
+ * (IdPMetadataParser), so an IdP that lists only HTTP-POST is answered with
+ * an auto-submitting form and every other one by redirect, as today. Signed
+ * as the Redirect path signs (`logoutResponseSigned`, with the SP keypair):
+ * the detached signature for a redirect, an enveloped one for a form.
+ *
+ * Sent only to the IdP's configured SLO (response) URL, never to RelayState,
+ * which is only echoed back as a parameter (at most RELAY_STATE_MAX_BYTES,
+ * otherwise dropped). With no URL, an IdP binding this site cannot answer
+ * on, or a response that cannot be built, the sessions stay ended and the
+ * browser lands on home (`slo_response_not_sent`).
+ *
+ * @param \OneLogin\Saml2\Auth $auth
+ * @param string                $request_id  The LogoutRequest's ID.
+ * @param mixed                 $relay_state The posted RelayState, as WordPress slashed it.
+ * @return array See process_post_logout().
+ */
+function post_logout_answer( $auth, string $request_id, $relay_state ): array {
+	$settings = $auth->getSettings();
+	$url      = trim( (string) $settings->getIdPSLOResponseUrl() );
+
+	if ( '' === $url ) {
+		log_event( 'slo_response_not_sent', array( 'reason' => 'no_idp_slo_url' ) );
+
+		return array( 'action' => 'home' );
+	}
+
+	$idp      = $settings->getIdPData();
+	$binding  = (string) ( $idp['singleLogoutService']['binding'] ?? '' );
+	$security = $settings->getSecurityData();
+	$sign     = ! empty( $security['logoutResponseSigned'] );
+	$relay    = is_string( $relay_state ) ? wp_unslash( $relay_state ) : null;
+	$relay    = ( null !== $relay && '' !== $relay && strlen( $relay ) <= RELAY_STATE_MAX_BYTES ) ? $relay : null;
+
+	if ( '' !== $binding && \OneLogin\Saml2\Constants::BINDING_HTTP_POST !== $binding && \OneLogin\Saml2\Constants::BINDING_HTTP_REDIRECT !== $binding ) {
+		log_event( 'slo_response_not_sent', array( 'reason' => 'unsupported_binding' ) );
+
+		return array( 'action' => 'home' );
+	}
+
+	try {
+		$response = new \OneLogin\Saml2\LogoutResponse( $settings );
+		$response->build( $request_id );
+
+		if ( \OneLogin\Saml2\Constants::BINDING_HTTP_POST === $binding ) {
+			$xml = $response->getXML();
+
+			if ( $sign ) {
+				$xml = \OneLogin\Saml2\Utils::addSign( $xml, $settings->getSPkey(), $settings->getSPcert(), $security['signatureAlgorithm'], $security['digestAlgorithm'] );
+			}
+
+			return array(
+				'action' => 'post',
+				'url'    => $url,
+				'fields' => array( 'SAMLResponse' => base64_encode( $xml ) ) + ( null === $relay ? array() : array( 'RelayState' => $relay ) ),
+			);
+		}
+
+		$parameters = array( 'SAMLResponse' => $response->getResponse() ) + ( null === $relay ? array() : array( 'RelayState' => $relay ) );
+
+		if ( $sign ) {
+			$parameters['SigAlg']    = $security['signatureAlgorithm'];
+			$parameters['Signature'] = $auth->buildResponseSignature( $parameters['SAMLResponse'], $relay, $security['signatureAlgorithm'] );
+		}
+
+		return array(
+			'action' => 'redirect',
+			'url'    => (string) \OneLogin\Saml2\Utils::redirect( $url, $parameters, true ),
+		);
+	} catch ( \Throwable $e ) {
+		log_event(
+			'slo_response_not_sent',
+			array(
+				'reason' => 'build_failed',
+				'error'  => logout_refusal_code( $e ),
+			)
+		);
+
+		return array( 'action' => 'home' );
+	}
+}
+
+/**
+ * Log why an HTTP-POST logout message was refused and return the refusal.
+ * The only way decide_post_logout() refuses, so every refusal is the same
+ * 400 and message.
+ *
+ * @param string $event    Audit event.
+ * @param array  $data     Audit fields (never the message, a NameID, a key or a certificate).
+ * @param int    $warnings Swallowed PHP warnings so far; logged as a count only.
+ * @return array{action: string}
+ */
+function post_logout_refused( $event, array $data, $warnings ): array {
+	if ( $warnings > 0 ) {
+		$data['php_warnings'] = (int) $warnings;
+	}
+
+	log_event( $event, $data );
+
+	return array( 'action' => 'refuse' );
+}
+
+/**
+ * The page that posts a LogoutResponse to the IdP: a form that submits
+ * itself, with a button for a browser that runs no script.
+ *
+ * @param string                $url    The IdP's SLO (response) URL.
+ * @param array<string, string> $fields Form fields.
+ * @return string
+ */
+function post_logout_response_form( string $url, array $fields ): string {
+	$inputs = '';
+
+	foreach ( $fields as $name => $value ) {
+		$inputs .= '<input type="hidden" name="' . esc_attr( $name ) . '" value="' . esc_attr( $value ) . '">';
+	}
+
+	$lang = function_exists( 'get_bloginfo' ) ? (string) get_bloginfo( 'language' ) : '';
+
+	return '<!DOCTYPE html><html lang="' . esc_attr( '' !== $lang ? $lang : 'en' ) . '"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>' . esc_html__( 'Signing out', 'vip-sso' ) . '</title></head><body>'
+		. '<form id="vip-sso-slo-response" method="post" action="' . esc_url( $url ) . '">' . $inputs
+		. '<p>' . esc_html__( 'Finishing sign-out at your identity provider.', 'vip-sso' ) . '</p>'
+		. '<button type="submit">' . esc_html__( 'Continue', 'vip-sso' ) . '</button></form>'
+		. '<script>document.getElementById("vip-sso-slo-response").submit();</script></body></html>';
+}
+
+/**
+ * Write the LogoutResponse form and end the request. The only output of the
+ * HTTP-POST SLS path.
+ *
+ * @param string                $url    The IdP's SLO (response) URL.
+ * @param array<string, string> $fields Form fields.
+ */
+function emit_post_logout_response( $url, array $fields ) {
+	if ( function_exists( 'nocache_headers' ) ) {
+		nocache_headers();
+	}
+
+	header( 'Content-Type: text/html; charset=utf-8' );
+	echo post_logout_response_form( (string) $url, $fields ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- post_logout_response_form() escapes every value.
+	exit;
 }
 
 /**
@@ -3363,54 +4053,87 @@ function refuse_ambiguous_redirect_parameters() {
 	$get = is_array( $_GET ) ? $_GET : array();
 	// phpcs:enable
 
-	$names     = array( 'SAMLRequest', 'SAMLResponse', 'RelayState', 'SigAlg', 'Signature' );
-	$first     = array();
-	$ambiguous = false;
-
-	foreach ( explode( '&', $raw ) as $pair ) {
-		$parts = explode( '=', $pair, 2 );
-		// PHP drops leading spaces from a name, stops at a NUL, and takes an
-		// array key's name from before the first bracket.
-		$key  = ltrim( urldecode( $parts[0] ), ' ' );
-		$stop = strcspn( $key, "\0[" );
-		$base = substr( $key, 0, $stop );
-
-		if ( ! in_array( $base, $names, true ) ) {
-			continue;
-		}
-
-		if ( $parts[0] !== $base ) {
-			$ambiguous = true;
-			break;
-		}
-
-		if ( ! isset( $first[ $base ] ) ) {
-			$first[ $base ] = (string) ( $parts[1] ?? '' );
-		}
-	}
-
-	if ( ! $ambiguous ) {
-		foreach ( $names as $name ) {
-			if ( ! array_key_exists( $name, $get ) ) {
-				continue;
-			}
-
-			$value = $get[ $name ];
-
-			if (
-				! is_string( $value ) || ! isset( $first[ $name ] )
-				|| ! ( urldecode( $first[ $name ] ) === $value || urldecode( $first[ $name ] ) === wp_unslash( $value ) )
-			) {
-				$ambiguous = true;
-				break;
-			}
-		}
-	}
+	$ambiguous = ! saml_parameters_agree( saml_parameter_occurrences( $raw ), $get );
 
 	if ( $ambiguous ) {
 		log_event( 'slo_rejected', array( 'reason' => 'ambiguous_message' ) );
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', array( 'response' => 400 ) );
 	}
+}
+
+/** The SAML binding parameter names the logout parity checks judge (PA-vip-sso-094). */
+const SAML_BINDING_PARAMETERS = array( 'SAMLRequest', 'SAMLResponse', 'RelayState', 'SigAlg', 'Signature' );
+
+/**
+ * Every raw occurrence of a SAML binding parameter in a form-encoded string
+ * (a query string, or an `application/x-www-form-urlencoded` body), in order,
+ * or null when a key decodes, the way PHP decodes key names, to one of
+ * SAML_BINDING_PARAMETERS without being spelled literally (percent escapes,
+ * `+`, a leading space, a NUL, array brackets). PHP drops leading spaces from
+ * a name, stops at a NUL, and takes an array key's name from before the first
+ * bracket. The values are returned raw, not decoded.
+ *
+ * @param string $raw The form-encoded string as received.
+ * @return array<string, string[]>|null Name => raw values; names that do not occur are absent.
+ */
+function saml_parameter_occurrences( string $raw ): ?array {
+	$found = array();
+
+	foreach ( explode( '&', $raw ) as $pair ) {
+		$parts = explode( '=', $pair, 2 );
+		$key   = ltrim( urldecode( $parts[0] ), ' ' );
+		$base  = substr( $key, 0, strcspn( $key, "\0[" ) );
+
+		if ( ! in_array( $base, SAML_BINDING_PARAMETERS, true ) ) {
+			continue;
+		}
+
+		if ( $parts[0] !== $base ) {
+			return null;
+		}
+
+		$found[ $base ][] = (string) ( $parts[1] ?? '' );
+	}
+
+	return $found;
+}
+
+/**
+ * Whether the parsed SAML binding parameters (`$_GET` or `$_POST`) are
+ * exactly what the raw string spells: no ambiguous spelling of a name
+ * (saml_parameter_occurrences() returned an array), and for each name PHP
+ * parsed, the first raw occurrence, URL-decoded, equals the parsed value
+ * (as WordPress slashed it, or unslashed). A name PHP parsed that the raw
+ * string does not spell, or a value that is not a string, disagrees.
+ *
+ * @param array<string, string[]>|null $occurrences saml_parameter_occurrences() of the raw string.
+ * @param array                        $parsed      What PHP parsed from it.
+ * @return bool
+ */
+function saml_parameters_agree( ?array $occurrences, array $parsed ): bool {
+	if ( null === $occurrences ) {
+		return false;
+	}
+
+	foreach ( SAML_BINDING_PARAMETERS as $name ) {
+		if ( ! array_key_exists( $name, $parsed ) ) {
+			continue;
+		}
+
+		$value = $parsed[ $name ];
+
+		if ( ! is_string( $value ) || ! isset( $occurrences[ $name ][0] ) ) {
+			return false;
+		}
+
+		$first = urldecode( $occurrences[ $name ][0] );
+
+		if ( ! in_array( $first, array( $value, wp_unslash( $value ) ), true ) ) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 /**
@@ -3557,14 +4280,33 @@ function settings_with_message_signature_verified( \OneLogin\Saml2\Settings $set
  * @return array{0: int, 1: string}
  */
 function process_soap_logout( $auth, $envelope ) {
-	$warnings        = 0;
+	$warnings = 0;
+
+	return with_warnings_swallowed(
+		static function () use ( $auth, $envelope, &$warnings ) {
+			return decide_soap_logout( $auth, (string) $envelope, $warnings );
+		},
+		$warnings
+	);
+}
+
+/**
+ * Run $decide with every non-fatal PHP warning and libxml error swallowed,
+ * never printed (with display_errors on, openssl and libxml text would
+ * otherwise describe unauthenticated input byte by byte), and restore both
+ * afterwards, also after a throw. Counts only the warnings and notices
+ * error_reporting() would have shown. Not counted: errors php-saml already
+ * silences with @ (its gzinflate() probe of every message) and deprecations
+ * from vendor code, neither of which says anything about the input. Shared
+ * by the SOAP and HTTP-POST logout paths.
+ *
+ * @param callable $decide   The decision, called with no arguments.
+ * @param int      $warnings Running count of swallowed warnings, updated in place.
+ * @return mixed What $decide returns.
+ */
+function with_warnings_swallowed( callable $decide, int &$warnings ) {
 	$previous_libxml = libxml_use_internal_errors( true );
 
-	// Swallow everything non-fatal; count only the warnings and notices
-	// error_reporting() would have shown. Not counted: errors php-saml
-	// already silences with @ (its gzinflate() probe of every message) and
-	// deprecations from vendor code, neither of which says anything about the
-	// input.
 	set_error_handler( // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- swallows and counts warnings so none reach the response; restored below.
 		static function ( $errno ) use ( &$warnings ) {
 			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_error_reporting -- read only: counts what the active level would have shown.
@@ -3577,7 +4319,7 @@ function process_soap_logout( $auth, $envelope ) {
 	);
 
 	try {
-		return decide_soap_logout( $auth, (string) $envelope, $warnings );
+		return $decide();
 	} finally {
 		restore_error_handler();
 		libxml_clear_errors();
@@ -3891,6 +4633,8 @@ function end_sessions_named_in_request( $request_xml, $idp = '' ) {
  * sessions from other sites survive. A session flagged before 0.9.1 has no
  * site and is left alone. An unknown IdP ('') narrows too. Network mode and
  * single sites, and an account bound under the verifying IdP, are unchanged.
+ * A sign-out on this site that sends the IdP a LogoutRequest ends sessions
+ * through this too (single_logout_at_idp()), with this site's configured IdP.
  *
  * @param \WP_User $user The account the NameID resolved to.
  * @param string   $idp  entityId of the IdP configuration that verified the message.
@@ -4097,6 +4841,19 @@ function end_sessions_named_in( $auth ) {
 		return;
 	}
 
+	end_sessions_named_in_front_channel_request( (string) $xml, $auth );
+}
+
+/**
+ * The browser-facing half of end_sessions_named_in(), for a verified
+ * LogoutRequest in hand: the HTTP-Redirect binding (through php-saml's
+ * callback) and the HTTP-POST binding (process_post_logout()) end sessions
+ * through exactly this.
+ *
+ * @param string               $xml  The verified LogoutRequest XML.
+ * @param \OneLogin\Saml2\Auth $auth The configuration that verified it.
+ */
+function end_sessions_named_in_front_channel_request( string $xml, $auth ) {
 	[ $name_id, $format ] = logout_request_name_id( $xml, $auth->getSettings()->getSPkey() );
 
 	$idp     = \WPVIP\SSO\Identity\verified_idp( $auth );
@@ -4136,15 +4893,16 @@ function end_sessions_named_in( $auth ) {
 /**
  * A LogoutResponse closing a logout this site started: end this browser's
  * session only when it belongs to the user who signed out. wp_logout()
- * destroyed the session that started the logout before
- * single_logout_at_idp() sent the browser to the IdP; what the response can
- * still end is that same user's session on the host it lands on, which on a
- * network-activated multisite is the main site's (sp_home_url()), when the
- * sign-out was on a site on another host. The response answers a request
- * this site sent (PA-vip-sso-028), but not a browser, so it is matched to
- * the user recorded with the request: someone else who opens a response
- * kept by the user who signed out stays signed in (V-04). A record without
- * a user (written by 0.7.0) ends nothing.
+ * destroyed the session that started the logout, and single_logout_at_idp()
+ * already ended the sessions an IdP logout would end before it sent the
+ * browser to the IdP (PA-vip-sso-151): on a single site and in network mode
+ * every session of the user, the main site's (sp_home_url()) included. So
+ * the response usually ends nothing; this stays as a backstop for a session
+ * of that same user that is still open in this browser. The response
+ * answers a request this site sent (PA-vip-sso-028), but not a browser, so
+ * it is matched to the user recorded with the request: someone else who
+ * opens a response kept by the user who signed out stays signed in (V-04).
+ * A record without a user (written by 0.7.0) ends nothing.
  *
  * @param string $response_xml The LogoutResponse XML, validated and claimed.
  */
@@ -4203,8 +4961,8 @@ const NAME_ID_IDP_META_KEY = '_vip_saml_name_id_idp';
  * made under (PA-vip-sso-055), one row each, at most four, oldest dropped. A
  * 0.9.0 binding's single row is a set of one. Written beside the IdP row,
  * cleared with the binding. A sign-in verified by a certificate outside the
- * set is refused unless it is the rotation certificate (VIP_SAML_IDP_CERT_NEW or
- * the Dashboard secondary certificate), never a metadata extra.
+ * set is refused unless it is the rotation certificate (VIP_SAML_IDP_CERT_NEW),
+ * never a metadata extra.
  * 0.8.0 does not read this key.
  */
 const NAME_ID_CERT_META_KEY = '_vip_saml_name_id_cert';

@@ -14,10 +14,10 @@ is fast but wrong.
 ```
 tests/load/
   stack/    docker-compose stack (nginx, PHP-FPM 8.2, MySQL 8.0, memcached through
-            VIP's drop-in, a VIP Dashboard API mock), wp-config, probe mu-plugin
+            VIP's drop-in), wp-config, probe mu-plugin
   minter/   mint.php: the test IdP. Signs fresh SAML responses and SOAP logouts
   seed/     generate.py (bulk users, sites, race accounts, store rows), cookies.php,
-            dashboard-mock.php, replay-survivors.php, preflight-metrics.php
+            replay-survivors.php, preflight-metrics.php
   k6/       main.js + lib/env.js: login, race, bindrace, logout, browse, support, soak
   bin/      stack-up, install, seed, mint, set (toggles), run, p1, health, analyze
 ```
@@ -58,7 +58,6 @@ recreates php, and flushes memcached:
 bin/set.sh                                    # show
 bin/set.sh LOAD_OBJECT_CACHE=0                # no persistent object cache
 bin/set.sh LOAD_CRYPTO=1                      # SP certs + encrypted assertions (S2)
-bin/set.sh LOAD_ROLE_SOURCE=dashboard LOAD_DASHBOARD_USERS=5000   # roles from the Dashboard mock (S6)
 bin/set.sh PLUGIN_DIR=$HOME/vip-sso-fix       # measure a fix in another worktree (default: this checkout)
 ```
 
@@ -133,11 +132,10 @@ posts either.
 
 ### Fixture guard
 
-The scripts in `seed/` mint auth cookies and answer as the VIP API, so they do
+The scripts in `seed/` mint auth cookies and read replay and preflight state, so they do
 nothing unless `VIP_SSO_LOAD` is true. `stack/wp/wp-config.php` defines it for
-the WP-CLI scripts (`cookies.php`, `replay-survivors.php`); `dashboard-mock.php`
-runs standalone, so `stack/docker-compose.yml` gives its container
-`VIP_SSO_LOAD=1`. A new script added to `seed/` needs the same guard in its
+the WP-CLI scripts (`cookies.php`, `replay-survivors.php`,
+`preflight-metrics.php`). A new script added to `seed/` needs the same guard in its
 first 40 lines; `tests/StaticGuardsTest.php` fails by file name if it is missing.
 
 Every other PHP file under `tests/load/` is guarded the same way
@@ -158,7 +156,6 @@ bin/run.sh S2                        # S1 with encrypted assertions
 bin/run.sh S3                        # multisite: 1 100 1000 5000 sites, first vs repeat sign-in
 bin/run.sh S4                        # SOAP logout: 1k 10k 100k 1M users
 bin/run.sh S5                        # replay table: cache, small cache (evictions), no cache, found rows
-bin/run.sh S6                        # Dashboard org 50 500 5000
 bin/run.sh S7                        # signed-in browsing 10 50 100 req/s, plugin on and off
 bin/run.sh S8                        # VIP Support access during an S1 storm
 SOAK=45m SOAK_RATE=10 bin/run.sh S9  # soak
@@ -175,7 +172,7 @@ bin/run.sh P1                        # preflight timing at 1M users (administrat
 | `<tag>.k6.json` | k6 summary per checkpoint |
 | `probe.jsonl` | one line per PHP request: wall ms, SQL count, peak memory, and the counters below |
 | `health.jsonl` | the health check at every checkpoint |
-| `checkpoints.jsonl` | per checkpoint facts: transient rows, memcached evictions, snapshot size, sync time, EXPLAIN |
+| `checkpoints.jsonl` | per checkpoint facts: transient rows, memcached evictions, EXPLAIN |
 | `containers.csv fpm.csv memcached.csv mysql.csv` | saturation every 5 s |
 | `mysql-slow.log digests.tsv php.log` | where the time went |
 

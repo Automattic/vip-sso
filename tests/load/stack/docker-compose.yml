@@ -22,7 +22,6 @@ x-php: &php
     FPM_MAX_CHILDREN: ${FPM_MAX_CHILDREN:-24}
     LOAD_OBJECT_CACHE: ${LOAD_OBJECT_CACHE:-1}
     LOAD_PROBE: ${LOAD_PROBE:-1}
-    LOAD_ROLE_SOURCE: ${LOAD_ROLE_SOURCE:-idp}
     LOAD_CRYPTO: ${LOAD_CRYPTO:-0}
     LOAD_FOUND_ROWS: ${LOAD_FOUND_ROWS:-0}
   volumes:
@@ -91,7 +90,7 @@ services:
   memcached:
     image: memcached:1.6-alpine
     # 1 MB item limit (-I default) on purpose: VIP's memcached has it too,
-    # and H4 (the Dashboard snapshot) is about crossing it.
+    # and H4 is about crossing it.
     command: ["memcached", "-m", "${MEMCACHED_MB:-256}", "-c", "4096", "-t", "4"]
     cpus: 0.5
     mem_limit: 1g
@@ -139,20 +138,6 @@ services:
     ports:
       - "127.0.0.1:8580:80"
       - "127.0.0.1:8581:8081"
-
-  # Stand-in for the VIP Public API (GraphQL) for S6. Serves an organization
-  # of LOAD_DASHBOARD_USERS members, paged like the real API.
-  dashboard-mock:
-    image: php:8.2-cli-alpine
-    command: ["php", "-S", "0.0.0.0:8080", "/mock/dashboard-mock.php"]
-    environment:
-      LOAD_DASHBOARD_USERS: ${LOAD_DASHBOARD_USERS:-500}
-      # Guard for seed/dashboard-mock.php (see the README, fixture guard).
-      VIP_SSO_LOAD: "1"
-    volumes:
-      - ../seed/dashboard-mock.php:/mock/dashboard-mock.php:ro
-      - ../.keys:/keys:ro
-    cpus: 0.5
 
 volumes:
   mysql_data:

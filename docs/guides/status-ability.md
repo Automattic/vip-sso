@@ -10,8 +10,7 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 ## Limitations
 
 - The ability only reports. VIP SSO registers no ability that changes SSO settings, turns SSO on or off, or returns secrets.
-- The ability reads the stored VIP Dashboard sync snapshot. It never calls the VIP Public API.
-- The ability does not include the `identity_binding` row that `wp vip-sso status` shows. The [`vip-sso/preflight` ability](preflight-ability.md) reports the account binding mode and the administrator-level accounts that are not bound, in its `identity_binding` check.
+- The ability reports the account binding mode only. The [`vip-sso/preflight` ability](preflight-ability.md) also lists the administrator-level accounts that are not bound, in its `identity_binding` check.
 - While SSO is forced, application passwords are turned off, so an external tool cannot authenticate to the REST API with an application password to run the ability. Read more in [Force SSO](force-sso.md).
 
 ## Ability details
@@ -37,25 +36,9 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 | `acs_url` | String | The assertion consumer service (ACS) URL. |
 | `metadata_url` | String | The site's SP metadata URL. An empty string while the kill switch is on, because the metadata endpoint is disabled then. |
 | `error` | String | Why the configuration is not valid, or an empty string. When `configured` is `false`, an empty string means nothing is configured, and a message means a configuration could not be built: for example, `Invalid IdP XML metadata` when the IdP metadata is missing or unreadable, or `a wpsimplesaml_config filter returned string, not an array.` when custom filter code returns the wrong type. When `configured` is `true`, it is why the configuration was rejected. |
-| `dashboard` | Object | The state of [VIP Dashboard sync](vip-dashboard-sync.md). |
+| `identity_binding` | String | The account binding mode, `strict`, `first-login` or `off`, as the `identity_binding` row of `wp vip-sso status` shows it. `(default)` follows the mode when `VIP_SAML_IDENTITY_BINDING` is not set, and `(setting not recognized)` when it is set to a value the plugin does not know. A mode name only, never an identity. |
 
-`idp_entity_id`, `sp_entity_id`, `acs_url`, and `dashboard.idp_entity_id` follow the same redaction rule as `wp vip-sso preflight`, described under `detail` in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight): a value with an `@` or an escaped `@` such as `\x40` anywhere, or with a `%`, `&`, or `\` before its first `/`, shows only its scheme and `[redacted]`, and a query string or fragment is shown as `?[redacted]` or `#[redacted]`.
-
-The `dashboard` object contains:
-
-| Field | Type | Description |
-|---|---|---|
-| `enabled` | Boolean | VIP Dashboard sync is on. |
-| `organization_id` | Integer | The VIP organization ID. |
-| `application_id` | Integer | The VIP application ID, or `0`. |
-| `idp_name` | String | The synced identity provider's name. |
-| `idp_entity_id` | String | The synced identity provider's entity ID. |
-| `enforce_sso` | Boolean | The organization enforces SSO. |
-| `users_indexed` | Integer | Members with a VIP role in the snapshot. |
-| `roles_truncated` | Boolean | The organization had more members than one sync reads. |
-| `last_sync` | String | Time of the last successful sync in ISO 8601 format, UTC, or an empty string. |
-| `age_seconds` | Integer or null | Age of the snapshot in seconds, or `null` when there is none. |
-| `next_sync` | String | Time of the next scheduled sync in ISO 8601 format, UTC, or an empty string. |
+`idp_entity_id`, `sp_entity_id`, and `acs_url` follow the same redaction rule as `wp vip-sso preflight`, described under `detail` in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight): a value with an `@` or an escaped `@` such as `\x40` anywhere, or with a `%`, `&`, or `\` before its first `/`, shows only its scheme and `[redacted]`, and a query string or fragment is shown as `?[redacted]` or `#[redacted]`.
 
 Example output:
 
@@ -70,18 +53,6 @@ Example output:
     "acs_url": "https://example.com/sso/verify",
     "metadata_url": "https://example.com/sso/metadata/",
     "error": "",
-    "dashboard": {
-        "enabled": false,
-        "organization_id": 0,
-        "application_id": 0,
-        "idp_name": "",
-        "idp_entity_id": "",
-        "enforce_sso": false,
-        "users_indexed": 0,
-        "roles_truncated": false,
-        "last_sync": "",
-        "age_seconds": null,
-        "next_sync": ""
-    }
+    "identity_binding": "strict (default)"
 }
 ```

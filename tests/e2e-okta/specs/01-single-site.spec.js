@@ -1,0 +1,171 @@
+// @ts-check
+const { test, expect } = require( '../lib/pw' );
+const { loadState, skipReason, groupName } = require( '../lib/state' );
+const { wp, wpResult, lastLine, setEnvOverrides, clearEnvOverrides, eventsSince, auditEvents, deleteWpUser } = require( '../lib/stack' );
+const { loginViaOkta, atOkta, watchAcs, decodedResponse, samlResponseField, signInToAcs, hasSession } = require( '../lib/okta-login' );
+const { setUserGroups } = require( '../lib/okta-api' );
+const { configurePersite, resetPersite, SITE_A } = require( '../lib/persite' );
+
+const BASE = 'http://localhost:8190';
+const CLI = 'cli-single';
+const WEB = 'wordpress-single';
+const UNIFORM = 'The sign-in response could not be accepted.';
+const IDP_META = '_vip_saml_name_id_idp';
+
+const loaded = loadState();
+const S = loaded.state;
+const asUser = ( role ) => S.users[ role ];
+
+/**
+ * Single site (8190) against the Okta app `single`. Modeled on sso-login,
+ * logout, encrypted-assertions and assertion-signing-default in tests/e2e.
+ */
+test.describe.configure( { mode: 'serial' } );
+
+test.describe( 'Okta: single site', () => {
+	test.skip( Boolean( skipReason( loaded, { apps: [ 'single' ], users: [ 'editor', 'admin' ] } ) ), skipReason( loaded, { apps: [ 'single' ], users: [ 'editor', 'admin' ] } ) );
+
+	test( 'SP-initiated sign-in creates the account with the role mapped from the Okta group', async ( { page } ) => {
+		deleteWpUser( CLI, asUser( 'editor' ).login, false ); // force the creation path
+		await loginViaOkta( page, BASE, asUser( 'editor' ) );
+
+		await expect( page.locator( '#wpadminbar' ), 'lands authenticated in wp-admin' ).toBeVisible();
+		expect( lastLine( wp( CLI, `user get ${ asUser( 'editor' ).login } --field=roles` ) ), 'role from the editors group' ).toBe( 'editor' );
+		await expect( page.locator( '#adminmenu' ) ).toContainText( 'Posts' );
+		await expect( page.locator( '#adminmenu' ), 'an editor has no Plugins menu' ).not.toContainText( 'Plugins' );
+		const id = lastLine( wp( CLI, `user get ${ asUser( 'editor' ).login } --field=ID` ) );
+		expect( lastLine( wp( CLI, `user meta get ${ id } ${ IDP_META }` ) ), 'the binding records the Okta app issuer' ).toBe( S.apps.single.issuer );
+	} );
+
+	test( 'a second sign-in after a group change re-syncs the role on the same account', async ( { page } ) => {
+		const why = skipReason( loaded, { token: true } );
+		test.skip( Boolean( why ), why );
+		const login = asUser( 'editor' ).login;
+		try {
+			await setUserGroups( S, 'editor', [ 'editor' ] );
+			await loginViaOkta( page, BASE, asUser( 'editor' ) );
+			expect( lastLine( wp( CLI, `user get ${ login } --field=roles` ) ) ).toBe( 'editor' );
+			const idBefore = lastLine( wp( CLI, `user get ${ login } --field=ID` ) );
+
+			await setUserGroups( S, 'editor', [ 'admin' ] );
+			await page.context().clearCookies(); // also ends the Okta session, so the form shows again
+			await loginViaOkta( page, BASE, asUser( 'editor' ) );
+
+			expect( lastLine( wp( CLI, `user get ${ login } --field=roles` ) ), `moved to ${ groupName( S, 'admin' ) }` ).toBe( 'administrator' );
+			expect( lastLine( wp( CLI, `user get ${ login } --field=ID` ) ), 'same account, not a new one' ).toBe( idBefore );
+		} finally {
+			await setUserGroups( S, 'editor', [ 'editor' ] );
+		}
+	} );
+
+	test( 'a signed assertion is required and accepted', async ( { page } ) => {
+		await page.context().clearCookies();
+		const posts = watchAcs( page );
+		await loginViaOkta( page, BASE, asUser( 'editor' ) );
+		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+
+		const xml = decodedResponse( posts );
+		const encrypted = /<(?:\w+:)?EncryptedAssertion\b/.test( xml );
+		const assertion = ( xml.match( /<(?:\w+:)?Assertion\b[\s\S]*<\/(?:\w+:)?Assertion>/ ) || [ '' ] )[ 0 ];
+		if ( encrypted ) {
+			test.info().annotations.push( { type: 'note', description: 'Okta encryption is on for this app; the signature inside the assertion is not readable in transit.' } );
+		} else {
+			expect( /<(?:\w+:)?Signature\b/.test( assertion ), 'the Assertion carries its own signature' ).toBe( true );
+		}
+		// The plugin requires a signed assertion by default (no VIP_SAML_WANT_ASSERTIONS_SIGNED override on this instance).
+		expect( wpResult( CLI, 'eval \'echo defined("VIP_SAML_WANT_ASSERTIONS_SIGNED") ? "set" : "default";\'' ).out, 'the instance leaves the signed-assertion default alone' ).toContain( 'default' );
+	} );
+
+	test( 'with VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and Okta assertion encryption on, sign-in works', async ( { page } ) => {
+		test.skip( '1' !== process.env.OKTA_ENCRYPTION_ON && true !== S.apps.single.assertionEncryption, 'Okta assertion encryption is not on for the app: neither OKTA_ENCRYPTION_ON=1 nor assertionEncryption in the state file (setup/refresh reports it); see README.md for the manual path' );
+		try {
+			setEnvOverrides( CLI, { VIP_SAML_WANT_ASSERTIONS_ENCRYPTED: 'true' } );
+			await page.context().clearCookies();
+			const posts = watchAcs( page );
+			await loginViaOkta( page, BASE, asUser( 'editor' ) );
+
+			await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+			const xml = decodedResponse( posts );
+			expect( /<(?:\w+:)?EncryptedAssertion\b/.test( xml ), 'the response carries an EncryptedAssertion' ).toBe( true );
+			expect( xml.includes( asUser( 'editor' ).login ), 'nothing readable in transit: no address' ).toBe( false );
+			expect( xml.includes( groupName( S, 'editor' ) ), 'nothing readable in transit: no group' ).toBe( false );
+		} finally {
+			clearEnvOverrides( CLI );
+		}
+	} );
+
+	test( 'SP-initiated logout completes the round trip: LogoutRequest to Okta, LogoutResponse POSTed to /sso/sls, home, both sessions gone', async ( { page } ) => {
+		const slo = S.apps.single.sloUrl;
+		test.skip( ! slo, 'Okta SLO is not configured for the app (no sloUrl in the state file).' );
+		await page.context().clearCookies();
+		await loginViaOkta( page, BASE, asUser( 'editor' ) );
+		const visited = [];
+		const slsAnswers = [];
+		page.on( 'request', ( r ) => {
+			visited.push( r.url() );
+			// The LogoutResponse is in the query string (redirect) or in the form body (POST).
+			if ( r.url().startsWith( `${ BASE }/sso/sls` ) && ( r.url().includes( 'SAMLResponse=' ) || ( r.postData() || '' ).includes( 'SAMLResponse=' ) ) ) {
+				slsAnswers.push( r.method() );
+			}
+		} );
+
+		const href = await page.locator( '#wp-admin-bar-logout a' ).getAttribute( 'href' );
+		expect( href ).toContain( 'action=logout' );
+		await page.goto( href );
+		// Let the round trip finish: WordPress -> Okta -> /sso/sls -> back on the site.
+		await page.waitForURL( ( u ) => u.href.startsWith( BASE ) && ! u.href.includes( '/sso/sls' ), { timeout: 20000 } );
+
+		expect( visited.some( ( u ) => u.startsWith( slo ) && u.includes( 'SAMLRequest=' ) ), 'a LogoutRequest went to Okta' ).toBe( true );
+		expect( slsAnswers, 'Okta POSTed its LogoutResponse to /sso/sls' ).toContain( 'POST' );
+		expect( slsAnswers, 'and sent none in a query string' ).not.toContain( 'GET' );
+		await expect( page, 'landed on the site home page' ).toHaveURL( new RegExp( `^${ BASE }/?$` ) );
+		await expect( page.locator( '.wp-die-message' ), 'no error page' ).toHaveCount( 0 );
+
+		await page.goto( `${ BASE }/wp-admin/` );
+		await expect( page, 'the WordPress session is gone' ).toHaveURL( /wp-login\.php/ );
+
+		await page.locator( '#login-via-sso' ).click();
+		await page.waitForURL( atOkta, { timeout: 20000 } );
+		await expect( page.getByLabel( /^\s*username\b/i ), 'Okta shows its sign-in form again: the Okta session ended' ).toBeVisible();
+	} );
+
+	test( 'a response from the site-a app posted to the single-site ACS is refused', async ( { browser } ) => {
+		const why = skipReason( loaded, { apps: [ 'site-a' ], users: [ 'editor' ] } );
+		test.skip( Boolean( why ), why );
+		configurePersite( S );
+
+		// A genuine site-a response: sign in on the per-site instance and keep the POST.
+		const ctxA = await browser.newContext();
+		let samlResponse = '';
+		try {
+			const pageA = await ctxA.newPage();
+			const posts = watchAcs( pageA );
+			await signInToAcs( pageA, SITE_A, asUser( 'editor' ) );
+			samlResponse = samlResponseField( posts );
+		} finally {
+			await ctxA.close();
+			resetPersite();
+		}
+		expect( samlResponse.length, 'captured a site-a SAMLResponse' ).toBeGreaterThan( 0 );
+
+		const ctx = await browser.newContext();
+		try {
+			deleteWpUser( CLI, asUser( 'editor' ).login, false );
+			const before = auditEvents( WEB ).length;
+			const res = await ctx.request.post( `${ BASE }/sso/verify/`, { form: { SAMLResponse: samlResponse }, maxRedirects: 0 } );
+			const body = await res.text();
+			expect( res.status() ).toBe( 400 );
+			expect( body.includes( UNIFORM ), 'the uniform message' ).toBe( true );
+			expect( await hasSession( ctx ), 'no WordPress session' ).toBe( false );
+
+			const events = await eventsSince( WEB, before );
+			const refused = events.filter( ( e ) => 'sign_in_response_refused' === e.event );
+			expect( refused.length, 'a sign_in_response_refused line' ).toBeGreaterThanOrEqual( 1 );
+			test.info().annotations.push( { type: 'refusal', description: refused.map( ( e ) => `${ e.reason }:${ e.error }` ).join( ' ' ) } );
+			expect( events.some( ( e ) => 'identity_refused' === e.event ), 'refused before any account matching' ).toBe( false );
+			expect( wpResult( CLI, `user get ${ asUser( 'editor' ).login } --field=ID` ).code, 'no account was created' ).not.toBe( 0 );
+		} finally {
+			await ctx.close();
+		}
+	} );
+} );

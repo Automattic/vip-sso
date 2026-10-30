@@ -1225,6 +1225,14 @@ if ( ! function_exists( 'wp_doing_cron' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_clear_scheduled_hook' ) ) {
+	function wp_clear_scheduled_hook( $hook ) {
+		vip_sso_test_record_write( 'wp_clear_scheduled_hook' );
+		unset( $GLOBALS['__wp_cron'][ $hook ] );
+		return 1;
+	}
+}
+
 if ( ! function_exists( 'wp_unschedule_event' ) ) {
 	function wp_unschedule_event( $timestamp, $hook ) {
 		vip_sso_test_record_write( 'wp_unschedule_event' );
@@ -1243,7 +1251,8 @@ if ( ! function_exists( 'add_action' ) ) {
 }
 
 /**
- * Queue of canned HTTP responses for the Dashboard module. Each entry is
+ * Queue of canned HTTP responses. Nothing in the plugin sends a request, so
+ * tests assert the queue stays unused. Each entry is
  * either a WP_Error or [ 'code' => int, 'body' => string ]. Requests are
  * recorded in $GLOBALS['__wp_http_requests'] so tests can assert on the
  * GraphQL document and headers actually sent.
@@ -1267,8 +1276,8 @@ if ( ! function_exists( 'wp_remote_post' ) ) {
 
 if ( ! function_exists( 'wp_safe_remote_post' ) ) {
 	/**
-	 * Dashboard\graphql() posts through this (PA-vip-sso-053). Shares the
-	 * canned-response queue with wp_remote_post(); the URL is not validated.
+	 * Shares the canned-response queue with wp_remote_post(); the URL is not
+	 * validated.
 	 */
 	function wp_safe_remote_post( $url, $args = [] ) {
 		vip_sso_test_record_write( 'wp_safe_remote_post' );
@@ -1388,6 +1397,6 @@ require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';
-require_once dirname( __DIR__ ) . '/src/dashboard.php';
+require_once dirname( __DIR__ ) . '/src/legacy-cleanup.php';
 require_once dirname( __DIR__ ) . '/src/preflight.php';
 require_once dirname( __DIR__ ) . '/src/jetpack.php';

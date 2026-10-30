@@ -129,17 +129,6 @@ if ( '1' === getenv( 'LOAD_CRYPTO' ) ) {
 	define( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', true );
 }
 
-// S6: roles from the VIP Dashboard (dashboard-mock), authoritative.
-if ( 'dashboard' === getenv( 'LOAD_ROLE_SOURCE' ) ) {
-	define( 'VIP_SAML_DASHBOARD_SYNC', true );
-	define( 'VIP_SAML_DASHBOARD_API_URL', 'http://dashboard-mock:8080/graphql' );
-	define( 'VIP_SAML_DASHBOARD_TOKEN', 'load-dashboard-token' );
-	define( 'VIP_SAML_DASHBOARD_ORG_ID', '4242' );
-	define( 'VIP_SAML_DASHBOARD_APP_ID', '77' );
-	define( 'VIP_SAML_DASHBOARD_ROLE_MAP', '{"org:admin":"editor","org:member":"author"}' );
-	define( 'VIP_SAML_DASHBOARD_ROLE_SOURCE', 'authoritative' );
-}
-
 if ( ! defined( 'ABSPATH' ) ) {
 	define( 'ABSPATH', '/var/www/html/' );
 }

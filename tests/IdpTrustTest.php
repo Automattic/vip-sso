@@ -41,7 +41,6 @@ class IdpTrustTest extends TestCase {
 		'idp_cert',
 		'idp_cert_new',
 		'idp_slo_url',
-		'dashboard_idp_id',
 		'attr_email', // decides which account a sign-in matches (verify 0.8.0 r2 V-03)
 	];
 

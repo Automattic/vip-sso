@@ -2,7 +2,7 @@
 /**
  * Plugin Name: VIP SSO
  * Description: WordPress VIP integration layer for Human Made's WP Simple SAML. All configuration via environment variables or constants; zero modifications to the upstream plugin.
- * Version: 0.11.0
+ * Version: 0.12.0
  * Author: WordPress VIP
  * License: GPL-3.0-or-later
  * Requires PHP: 8.2
@@ -16,7 +16,7 @@
 
 namespace WPVIP\SSO;
 
-const VERSION    = '0.11.0';
+const VERSION    = '0.12.0';
 const PLUGIN_DIR = __DIR__;
 
 // Detection constant for the Integrations Center: the platform-side
@@ -64,7 +64,7 @@ require_once __DIR__ . '/src/settings-fields.php';
 require_once __DIR__ . '/src/upstream-settings.php';
 require_once __DIR__ . '/src/telemetry.php';
 require_once __DIR__ . '/src/abilities.php';
-require_once __DIR__ . '/src/dashboard.php';
+require_once __DIR__ . '/src/legacy-cleanup.php';
 require_once __DIR__ . '/src/preflight.php';
 require_once __DIR__ . '/src/jetpack.php';
 
@@ -85,6 +85,5 @@ UpstreamSettings\bootstrap();
 Delegation\bootstrap();
 Telemetry\bootstrap();
 Abilities\bootstrap();
-Dashboard\bootstrap();
 // At file load, ahead of Jetpack's first signature check (plugins_loaded 2).
 Jetpack\bootstrap();

@@ -8,7 +8,7 @@ The **VIP SSO settings** control single sign-on (SSO) over Security Assertion Ma
 
 ## Limitations
 
-- A setting that is also set in code, in the `VIP_SSO_CONFIG` array, in a `VIP_SAML_*` constant, in a `WPVIP_SSO_*` environment variable, or by [VIP Dashboard sync](vip-dashboard-sync.md) is controlled from there, not from this screen. Fields in the **VIP SSO** section show **Locked: managed by** and the name of the constant, `VIP_SSO_CONFIG` key, or environment variable that sets them. Fields in the **SSO Configuration** section are not locked on screen, even when code overrides them. Check the **Environment overrides** row for every value that code controls. Saving the screen never stores a value for a locked field: the field keeps whatever was stored before (or stays unsaved), so removing the variable later brings back that earlier value or the default.
+- A setting that is also set in code, in the `VIP_SSO_CONFIG` array, in a `VIP_SAML_*` constant, or in a `WPVIP_SSO_*` environment variable is controlled from there, not from this screen. Fields in the **VIP SSO** section show **Locked: managed by** and the name of the constant, `VIP_SSO_CONFIG` key, or environment variable that sets them. Fields in the **SSO Configuration** section are not locked on screen, even when code overrides them. Check the **Environment overrides** row for every value that code controls. Saving the screen never stores a value for a locked field: the field keeps whatever was stored before (or stays unsaved), so removing the variable later brings back that earlier value or the default.
 - Settings are stored per environment. Each environment must be configured separately.
 
 ## Access
@@ -52,7 +52,7 @@ To stop SSO sign-ins entirely, remove the identity provider metadata or use the 
 
 Only these three values are saved. Any other value, from the screen, Network Settings, or WP-CLI (`wp option update sso_enabled`), keeps the value already saved and shows "SSO Status was not changed: unsupported value".
 
-The `VIP_SAML_FORCE` constant overrides this field in both directions. While it is set to a recognized value (`true`, `1`, `yes`, `on`, `false`, `0`, `no`, `off`), including when the VIP Dashboard snapshot supplies it, the select is disabled and a note says "Locked: managed by" the setting that decides and whether Force Redirect is in effect. The select shows the saved choice, which is not used, and saving does not change it: from the screen, Network Settings or WP-CLI, the stored value is kept (a different non-empty value, as WP-CLI can send, also shows "SSO Status was not changed: it is managed by VIP_SAML_FORCE" and writes a `config_value_ignored` line). An empty or unrecognized `VIP_SAML_FORCE` is ignored and does not lock the select. [VIP Dashboard sync](vip-dashboard-sync.md) can also force SSO when the organization enforces SSO in the VIP Dashboard.
+The `VIP_SAML_FORCE` constant overrides this field in both directions. While it is set to a recognized value (`true`, `1`, `yes`, `on`, `false`, `0`, `no`, `off`), the select is disabled and a note says "Locked: managed by" the setting that decides and whether Force Redirect is in effect. The select shows the saved choice, which is not used, and saving does not change it: from the screen, Network Settings or WP-CLI, the stored value is kept (a different non-empty value, as WP-CLI can send, also shows "SSO Status was not changed: it is managed by VIP_SAML_FORCE" and writes a `config_value_ignored` line). An empty or unrecognized `VIP_SAML_FORCE` is ignored and does not lock the select.
 
 ### SSO Base URL
 
@@ -68,7 +68,7 @@ The identity provider's metadata XML, pasted from the identity provider administ
 
 If the pasted metadata cannot be used, because it is not well-formed XML, describes no identity provider sign-in URL, or has no signing certificate, **Save Changes** shows an error that says so instead of **Settings saved.**. The metadata is still saved. Read more in [Settings screen errors](troubleshooting.md#settings-screen-errors).
 
-When `VIP_SAML_IDP_METADATA_XML_PATH` names a metadata file, this field shows **Managed via code**. When `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` are all set, their values replace the identity provider details from this field, and the field shows a note that the pinned identity provider is in effect and names the settings that supply it (never their values). The note appears whether they come from `VIP_SSO_CONFIG`, constants or `WPVIP_SSO_*` variables; the box stays editable, but pasted metadata is ignored. When the VIP Dashboard snapshot supplies the identity provider the note says so instead.
+When `VIP_SAML_IDP_METADATA_XML_PATH` names a metadata file, this field shows **Managed via code**. When `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, and `VIP_SAML_IDP_CERT` are all set, their values replace the identity provider details from this field, and the field shows a note that the pinned identity provider is in effect and names the settings that supply it (never their values). The note appears whether they come from `VIP_SSO_CONFIG`, constants or `WPVIP_SSO_*` variables; the box stays editable, but pasted metadata is ignored.
 
 ### SSO Role Management
 
@@ -139,7 +139,7 @@ When **Allow WordPress VIP Support to sign in while SSO is forced** is checked, 
 
 ### Single logout URL
 
-The identity provider's single logout URL, for the HTTP-Redirect binding, for example `https://idp.example.com/slo`. Needed only when the pasted identity provider metadata does not include a single logout URL. When pasted metadata includes one, the metadata's URL is used. Overridden by `VIP_SAML_IDP_SLO_URL`.
+The identity provider's single logout URL, for the HTTP-Redirect binding, for example `https://idp.example.com/slo`. The site sends its sign-out request to this URL. The identity provider can answer, or send its own sign-out request, over the HTTP-Redirect, HTTP-POST or SOAP binding at `/sso/sls`. Needed only when the pasted identity provider metadata does not include a single logout URL. When pasted metadata includes one, the metadata's URL is used. Overridden by `VIP_SAML_IDP_SLO_URL`.
 
 With a single logout URL, signing out of WordPress also ends the identity provider session. The site accepts sign-out requests from the identity provider at `/sso/sls` whether or not this field is set. Without a single logout URL, a sign-out request from the identity provider still ends the sessions it names, and the browser lands on the site's home page with no sign-out response sent. Read more about [signing out](sign-in-with-sso.md#sign-out).
 
@@ -147,17 +147,9 @@ With a single logout URL, signing out of WordPress also ends the identity provid
 
 *Example screenshot of the Login screen and Single logout URL fields in the VIP SSO section.*
 
-### VIP Dashboard
-
-Shown only while [VIP Dashboard sync](vip-dashboard-sync.md) is on. A read-only summary of the last sync: **Identity provider**, **Organization enforces SSO**, **Members indexed**, **Last sync**, and **Next sync**, with warnings when the snapshot is more than a day old or when the organization has more members than one sync reads.
-
-![The VIP Dashboard row lists the identity provider, whether the organization enforces SSO, members indexed, last sync, and next sync.](images/vip-dashboard-sync-1-dashboard-row.png)
-
-*Example screenshot of the VIP Dashboard row after a successful sync.*
-
 ### Environment overrides
 
-A read-only list of every `VIP_SAML_*` setting that code or VIP Dashboard sync currently controls, under **These values are managed in code or the VIP Dashboard and cannot be changed here:**. When nothing is overridden, it shows **None. All SSO behavior is controlled from this screen.**
+A read-only list of every `VIP_SAML_*` setting that code or an environment variable currently controls, under **These values are managed in code or the VIP Dashboard and cannot be changed here:**. When nothing is overridden, it shows **None. All SSO behavior is controlled from this screen.**
 
 The row also lists the **SP metadata** and **ACS URL** values to give to the identity provider administrator.
 

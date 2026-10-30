@@ -6,8 +6,6 @@ use function WPVIP\SSO\Preflight\redact_userinfo;
 use function WPVIP\SSO\Preflight\run;
 
 use const WPVIP\SSO\Preflight\CHECK_IDS;
-use const WPVIP\SSO\Dashboard\ROLES_OPTION;
-use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
 use const WPVIP\SSO\Security\NAME_ID_INDEX_OPTION;
 
 /**
@@ -117,7 +115,7 @@ class PreflightTest extends TestCase {
 	private $previous_error_log = null;
 
 	private function clear_env(): void {
-		$names = array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( \WPVIP\SSO\config_key_map() ) );
+		$names = array_merge( [ 'VIP_SAML_KILL_SWITCH' ], array_keys( \WPVIP\SSO\config_key_map() ), array_keys( \WPVIP\SSO\Preflight\REMOVED_DASHBOARD_SETTINGS ) );
 
 		foreach ( $names as $name ) {
 			foreach ( [ $name, \WPVIP\SSO\env_var_name( $name ) ] as $var ) {
@@ -592,65 +590,6 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'config_sources' );
 
 		$this->assertArrayNotHasKey( 'refused_source', $check['detail'], 'a pinned value is never asked of the source' );
-	}
-
-	// --- config_sources and the VIP Dashboard snapshot (PA-vip-sso-029) -
-
-	/** A stored snapshot that supplies the IdP and forced SSO, with the filter that makes it effective. */
-	private function store_snapshot_idp(): void {
-		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ] = [
-			'fetched_at'      => time(),
-			'organization_id' => 42,
-			'idp'             => [
-				'idp_entity_id' => self::IDP_ENTITY,
-				'idp_sso_url'   => self::IDP_SSO,
-				'idp_cert'      => self::long_pair()['cert'],
-				'force'         => true,
-			],
-		];
-		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10, 2 );
-	}
-
-	public function test_a_snapshot_in_use_while_the_sync_is_off_warns_and_names_the_settings(): void {
-		$this->store_snapshot_idp();
-
-		$check = $this->check( run(), 'config_sources' );
-
-		$this->assertSame( 'warn', $check['status'] );
-		$this->assertStringContainsString( 'VIP Dashboard sync is off', $check['message'] );
-		$this->assertStringContainsString( 'VIP_SAML_IDP_ENTITY_ID, VIP_SAML_IDP_SSO_URL, VIP_SAML_IDP_CERT, VIP_SAML_FORCE', $check['message'] );
-		$this->assertSame( [ 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT', 'VIP_SAML_FORCE' ], $check['detail']['dashboard_snapshot'] );
-		$this->assertStringNotContainsString( self::IDP_ENTITY, json_encode( $check, JSON_UNESCAPED_SLASHES ), 'names only, never values' );
-	}
-
-	public function test_a_snapshot_in_use_while_the_sync_is_on_does_not_warn(): void {
-		$this->store_snapshot_idp();
-		$this->enable_dashboard();
-
-		$check = $this->check( run(), 'config_sources' );
-
-		$this->assertSame( 'pass', $check['status'] );
-		$this->assertSame( 'VIP_SAML_IDP_ENTITY_ID', $check['detail']['dashboard_snapshot'][0], 'still listed' );
-	}
-
-	public function test_a_snapshot_value_that_code_or_the_environment_replaces_is_not_reported(): void {
-		$this->store_snapshot_idp();
-		$this->configure_idp_env();
-		$GLOBALS['__vip_env']['WPVIP_SSO_FORCE'] = 'false';
-
-		$check = $this->check( run(), 'config_sources' );
-
-		$this->assertSame( 'pass', $check['status'] );
-		$this->assertArrayNotHasKey( 'dashboard_snapshot', $check['detail'] );
-	}
-
-	public function test_no_snapshot_means_no_snapshot_warning(): void {
-		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10, 2 );
-
-		$check = $this->check( run(), 'config_sources' );
-
-		$this->assertSame( 'pass', $check['status'] );
-		$this->assertArrayNotHasKey( 'dashboard_snapshot', $check['detail'] );
 	}
 
 	// --- idp_certificate ------------------------------------------------
@@ -2496,20 +2435,6 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'settings screen', $check['detail']['source'] );
 	}
 
-	public function test_a_dashboard_role_map_that_is_not_valid_json_fails_only_while_sync_is_on(): void {
-		$this->capture_error_log();
-		putenv( 'VIP_SAML_DASHBOARD_ROLE_MAP=org:admin=editor' );
-
-		$this->assertSame( 'pass', $this->check( run(), 'role_map' )['status'], 'sync off: the setting is not used' );
-
-		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42 ] );
-
-		$check = $this->check( run(), 'role_map' );
-
-		$this->assertSame( 'fail', $check['status'] );
-		$this->assertSame( 'VIP_SAML_DASHBOARD_ROLE_MAP is set but is not valid JSON, so it is ignored and the default VIP Dashboard role map applies.', $check['message'] );
-	}
-
 	public function test_the_settings_screen_default_group_attribute_alone_does_not_warn(): void {
 		// The settings screen saves role_attribute = groups on every save.
 		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'role_attribute' => 'groups', 'default_role' => 'subscriber' ];
@@ -2521,13 +2446,6 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'role_map' );
 		$this->assertSame( 'warn', $check['status'], 'an attribute someone changed says a map was meant' );
 		$this->assertStringContainsString( 'A group attribute (memberOf) is set', $check['message'] );
-	}
-
-	public function test_a_group_attribute_without_a_role_map_does_not_warn_under_dashboard_sync(): void {
-		putenv( 'VIP_SAML_ROLE_ATTRIBUTE=memberOf' );
-		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42 ] );
-
-		$this->assertSame( 'pass', $this->check( run(), 'role_map' )['status'], 'roles come from the VIP Dashboard' );
 	}
 
 	// --- table output ---------------------------------------------------
@@ -2609,31 +2527,13 @@ class PreflightTest extends TestCase {
 		}
 	}
 
-	public function test_forced_sso_from_the_vip_dashboard_names_the_dashboard_as_its_source(): void {
-		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42, 'idp' => [ 'force' => true ] ] );
-		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10 );
-
-		$check = $this->check( run(), 'force_sso' );
-
-		$this->assertTrue( $check['detail']['forced'] );
-		$this->assertSame( 'VIP Dashboard', $check['detail']['source'] );
-	}
-
-	public function test_forced_sso_from_another_config_source_filter_names_the_filter_not_the_dashboard(): void {
+	public function test_forced_sso_from_another_config_source_filter_names_the_filter(): void {
 		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_FORCE' === $name ? 'true' : $value, 10, 2 );
 
 		$check = $this->check( run(), 'force_sso' );
 
 		$this->assertTrue( $check['detail']['forced'] );
 		$this->assertSame( 'vip_simple_saml_config_source filter', $check['detail']['source'] );
-	}
-
-	public function test_forced_sso_names_the_dashboard_when_its_snapshot_wins_beside_another_filter(): void {
-		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42, 'idp' => [ 'force' => true ] ] );
-		add_filter( 'vip_simple_saml_config_source', 'WPVIP\\SSO\\Dashboard\\config_source', 10 );
-		add_filter( 'vip_simple_saml_config_source', fn( $value ) => $value, 20, 2 );
-
-		$this->assertSame( 'VIP Dashboard', $this->check( run(), 'force_sso' )['detail']['source'] );
 	}
 
 	public function test_forced_sso_from_the_vip_environment_variable_names_it(): void {
@@ -3138,81 +3038,156 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $check['detail']['narrowing_callback'] );
 	}
 
-	// --- dashboard_sync -------------------------------------------------
+	// --- dashboard_sync_removed -----------------------------------------
 
-	private function enable_dashboard( ?array $snapshot = null ): void {
-		putenv( 'VIP_SAML_DASHBOARD_SYNC=true' );
-		putenv( 'VIP_SAML_DASHBOARD_TOKEN=unit-test-token' );
-		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=42' );
+	private const SENTINEL = 'SEKRET-DASH-9f3a-do-not-print';
 
-		if ( null !== $snapshot ) {
-			$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ] = $snapshot;
+	/** @return array<string, array{0: string}> */
+	public static function removed_dashboard_settings(): array {
+		$cases = [];
+
+		foreach ( array_keys( \WPVIP\SSO\Preflight\REMOVED_DASHBOARD_SETTINGS ) as $name ) {
+			$cases[ $name ] = [ $name ];
 		}
+
+		return $cases;
 	}
 
-	public function test_dashboard_sync_off_skips(): void {
-		$this->assertSame( 'skip', $this->check( run(), 'dashboard_sync' )['status'] );
-	}
-
-	public function test_a_fresh_dashboard_snapshot_passes(): void {
-		$this->enable_dashboard( [ 'fetched_at' => time() - HOUR_IN_SECONDS, 'organization_id' => 42, 'roles_count' => 3 ] );
-
-		$check = $this->check( run(), 'dashboard_sync' );
+	public function test_no_leftover_setting_passes(): void {
+		$check = $this->check( run(), 'dashboard_sync_removed' );
 
 		$this->assertSame( 'pass', $check['status'] );
-		$this->assertSame( 3, $check['detail']['users_indexed'] );
+		$this->assertArrayNotHasKey( 'detail', $check );
 	}
 
-	public function test_a_never_synced_stale_or_truncated_dashboard_snapshot_warns(): void {
-		$this->enable_dashboard();
-		$this->assertStringContainsString( 'never completed', $this->check( run(), 'dashboard_sync' )['message'] );
+	public function test_the_report_has_no_other_dashboard_check(): void {
+		$ids = array_column( run()['checks'], 'id' );
 
-		$this->enable_dashboard( [ 'fetched_at' => time() - 2 * DAY_IN_SECONDS ] );
-		$this->assertStringContainsString( '48 hours old', $this->check( run(), 'dashboard_sync' )['message'] );
-
-		$this->enable_dashboard( [ 'fetched_at' => time(), 'roles_truncated' => true ] );
-		$check = $this->check( run(), 'dashboard_sync' );
-		$this->assertSame( 'warn', $check['status'] );
-		$this->assertStringContainsString( 'truncated', $check['message'] );
+		$this->assertSame( [ 'dashboard_sync_removed' ], array_values( preg_grep( '/dashboard/', $ids ) ) );
+		$this->assertNotContains( 'dashboard_sync', $ids );
 	}
 
-	public function test_a_role_index_left_behind_while_sync_is_off_warns(): void {
-		// PA-vip-sso-032: it is no longer applied at sign-in, but it is still
-		// stored, and the documented disable steps used to leave it there.
-		$GLOBALS['__wp_options'][ ROLES_OPTION ] = [ 'a@example.com' => [ 'org:admin' ], 'b@example.com' => [ 'org:member' ] ];
+	/**
+	 * @dataProvider removed_dashboard_settings
+	 */
+	public function test_a_leftover_server_environment_variable_warns_by_name_and_never_prints_the_value( string $name ): void {
+		putenv( $name . '=' . self::SENTINEL );
 
-		$check = $this->check( run(), 'dashboard_sync' );
+		$report = run();
+		$check  = $this->check( $report, 'dashboard_sync_removed' );
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertStringContainsString( 'VIP Dashboard sync is off', $check['message'] );
-		$this->assertStringContainsString( ROLES_OPTION, $check['message'] );
-		$this->assertStringNotContainsString( 'example.com', $check['message'], 'no member email in the message' );
-		$this->assertSame( 2, $check['detail']['stale_role_index'] );
+		$this->assertStringContainsString( $name, $check['message'] );
+		$this->assertStringContainsString( 'removed in 0.12.0', $check['message'] );
+		$this->assertSame( 'VIP_SAML_DASHBOARD_TOKEN' === $name, str_contains( $check['message'], 'Revoke the token in the VIP Dashboard' ), 'the revoke sentence only when a token setting is left over' );
+		$this->assertStringContainsString( 'VIP_SAML_FORCE', $check['message'], 'tells a site that relied on the organization setting to force SSO itself' );
+		$this->assertSame( [ $name ], $check['detail']['removed_settings'] );
+		$this->assertStringNotContainsString( self::SENTINEL, (string) json_encode( $report ) );
+
+		putenv( $name );
 	}
 
-	public function test_a_role_index_inside_a_pre_split_snapshot_warns_while_sync_is_off(): void {
-		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ] = [ 'roles' => [ 'a@example.com' => [ 'org:admin' ] ] ];
+	/**
+	 * @dataProvider removed_dashboard_settings
+	 */
+	public function test_a_leftover_vip_environment_variable_warns_and_never_prints_the_value( string $name ): void {
+		$GLOBALS['__vip_env'][ 'WPVIP_SSO_' . substr( $name, 9 ) ] = self::SENTINEL;
 
-		$check = $this->check( run(), 'dashboard_sync' );
+		$report = run();
+		$check  = $this->check( $report, 'dashboard_sync_removed' );
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( 1, $check['detail']['stale_role_index'] );
+		$this->assertSame( [ $name ], $check['detail']['removed_settings'] );
+		$this->assertStringNotContainsString( self::SENTINEL, (string) json_encode( $report ) );
 	}
 
-	public function test_an_empty_role_index_while_sync_is_off_still_skips(): void {
-		$GLOBALS['__wp_options'][ ROLES_OPTION ] = [];
+	public function test_several_leftover_settings_are_named_in_one_check(): void {
+		putenv( 'VIP_SAML_DASHBOARD_SYNC=true' );
+		putenv( 'VIP_SAML_DASHBOARD_TOKEN=' . self::SENTINEL );
 
-		$this->assertSame( 'skip', $this->check( run(), 'dashboard_sync' )['status'] );
+		$report = run();
+		$check  = $this->check( $report, 'dashboard_sync_removed' );
+
+		$this->assertSame( [ 'VIP_SAML_DASHBOARD_SYNC', 'VIP_SAML_DASHBOARD_TOKEN' ], $check['detail']['removed_settings'] );
+		$this->assertSame( 1, count( array_filter( $report['checks'], fn( $c ) => 'dashboard_sync_removed' === $c['id'] ) ) );
+		$this->assertStringNotContainsString( self::SENTINEL, (string) json_encode( $report ) );
 	}
 
-	public function test_a_role_index_while_sync_is_on_is_not_called_stale(): void {
-		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42, 'roles_count' => 1 ] );
-		$GLOBALS['__wp_options'][ ROLES_OPTION ] = [ 'a@example.com' => [ 'org:admin' ] ];
+	public function test_a_leftover_token_on_a_site_that_is_not_forced_gets_both_sentences(): void {
+		add_filter( 'wpsimplesaml_force', '\\WPVIP\\SSO\\Security\\force_sso', 20 );
+		putenv( 'VIP_SAML_DASHBOARD_TOKEN=' . self::SENTINEL );
 
-		$check = $this->check( run(), 'dashboard_sync' );
+		$check = $this->check( run(), 'dashboard_sync_removed' );
 
-		$this->assertSame( 'pass', $check['status'] );
-		$this->assertArrayNotHasKey( 'stale_role_index', $check['detail'] );
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'Revoke the token in the VIP Dashboard.', $check['message'] );
+		$this->assertStringContainsString( 'SSO is no longer forced', $check['message'] );
+		$this->assertStringNotContainsString( self::SENTINEL, $check['message'] );
+	}
+
+	public function test_a_leftover_org_id_on_a_site_forced_by_vip_saml_force_gets_neither_sentence(): void {
+		add_filter( 'wpsimplesaml_force', '\\WPVIP\\SSO\\Security\\force_sso', 20 );
+		putenv( 'VIP_SAML_FORCE=true' );
+		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=12345' );
+
+		$check = $this->check( run(), 'dashboard_sync_removed' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 'VIP_SAML_DASHBOARD_ORG_ID' ], $check['detail']['removed_settings'] );
+		$this->assertStringNotContainsString( 'no longer forced', $check['message'] );
+		$this->assertStringNotContainsString( 'Revoke', $check['message'] );
+		$this->assertStringNotContainsString( '12345', $check['message'] );
+	}
+
+	public function test_wpsimplesaml_force_is_resolved_once_per_run_with_a_leftover_setting(): void {
+		$calls = 0;
+		add_filter(
+			'wpsimplesaml_force',
+			static function ( $forced ) use ( &$calls ) {
+				++$calls;
+
+				return $forced;
+			},
+			5
+		);
+		putenv( 'VIP_SAML_DASHBOARD_TOKEN=' . self::SENTINEL );
+
+		$first = $this->check( run(), 'dashboard_sync_removed' );
+
+		$this->assertSame( 1, $calls, 'force_sso and dashboard_sync_removed share one answer' );
+		$this->assertStringContainsString( 'SSO is no longer forced', $first['message'] );
+
+		run();
+
+		$this->assertSame( 2, $calls, 'each run asks again; nothing outlives a run' );
+	}
+
+	public function test_wpsimplesaml_force_is_asked_once_even_when_both_checks_want_it_and_forced_is_true(): void {
+		$calls = 0;
+		add_filter(
+			'wpsimplesaml_force',
+			static function () use ( &$calls ) {
+				++$calls;
+
+				return true;
+			},
+			5
+		);
+		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=12345' );
+
+		$check = $this->check( run(), 'dashboard_sync_removed' );
+
+		$this->assertSame( 1, $calls );
+		$this->assertStringNotContainsString( 'no longer forced', $check['message'] );
+	}
+
+	public function test_the_leftover_check_reads_no_option_and_makes_no_request(): void {
+		putenv( 'VIP_SAML_DASHBOARD_TOKEN=' . self::SENTINEL );
+		$GLOBALS['__wp_http_requests'] = [];
+
+		run();
+
+		$this->assertSame( [], $GLOBALS['__wp_http_requests'] );
 	}
 
 	// --- name_id_index --------------------------------------------------
@@ -3614,11 +3589,9 @@ class PreflightTest extends TestCase {
 		}
 
 		$this->assertContains( 'VIP_SAML_SP_KEY', $secrets );
-		$this->assertContains( 'VIP_SAML_DASHBOARD_TOKEN', $secrets );
+		$this->assertNotContains( 'VIP_SAML_DASHBOARD_TOKEN', $secrets, 'the removed sync token is no longer a setting' );
 
 		$this->configure_idp_env();
-		putenv( 'VIP_SAML_DASHBOARD_SYNC=true' );
-		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=42' );
 
 		$json = (string) json_encode( run(), JSON_UNESCAPED_SLASHES );
 
@@ -3680,7 +3653,6 @@ class PreflightTest extends TestCase {
 				putenv( 'VIP_SAML_SP_KEY=' . $pair['key'] );
 				putenv( 'VIP_SAML_FORCE=true' );
 				putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","CMS-Admins":"administrator"}' );
-				$this->enable_dashboard( [ 'fetched_at' => time() - 3 * DAY_IN_SECONDS, 'roles_truncated' => true ] );
 				$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => false ];
 				break;
 			case 'kill':
@@ -3811,7 +3783,7 @@ class PreflightTest extends TestCase {
 			$this->assertCount( 1, $GLOBALS['__wp_prime_network_calls'], "{$where}: primed once" );
 			$this->assertNull( $GLOBALS['__wp_prime_network_calls'][0][0], "{$where}: current network" );
 			$this->assertSame( \WPVIP\SSO\Preflight\NETWORK_OPTIONS_READ, $GLOBALS['__wp_prime_network_calls'][0][1] );
-			$this->assertContains( 'vip_simple_saml_dashboard_roles', $GLOBALS['__wp_prime_network_calls'][0][1] );
+			$this->assertNotContains( 'vip_simple_saml_dashboard_roles', $GLOBALS['__wp_prime_network_calls'][0][1], 'the removed role index is not read' );
 			$this->assertContains( 'sso_sp_base', $GLOBALS['__wp_prime_network_calls'][0][1] );
 		}
 	}
@@ -4944,77 +4916,21 @@ class PreflightTest extends TestCase {
 		$this->assertStringNotContainsString( 'secret-in-message', (string) json_encode( $report ) );
 	}
 
-	// --- role_map: VIP Dashboard role map (PA-vip-sso-010, REV-7) ----------
-
-	private function dashboard_role_map( array $map ): void {
-		$this->enable_dashboard( [ 'fetched_at' => time(), 'organization_id' => 42 ] );
-		putenv( 'VIP_SAML_DASHBOARD_ROLE_MAP=' . json_encode( $map ) );
-	}
-
-	/** Expected Output 6. */
-	public function test_a_dashboard_role_map_naming_a_missing_role_fails(): void {
-		$this->dashboard_role_map( [ 'org:member' => 'curator' ] );
-
-		$check = $this->check( run(), 'role_map' );
-
-		$this->assertSame( 'fail', $check['status'] );
-		$this->assertSame( 'The role map or default role names roles that do not exist on this site: curator.', $check['message'] );
-		$this->assertSame( [ 'curator' ], $check['detail']['dashboard_missing_roles'] );
-		$this->assertSame( [], $check['detail']['dashboard_privileged'] );
-	}
-
-	/** PA-vip-sso-107: a detail note, never a warning, states the email assumption while the Dashboard role source is on. */
-	public function test_dashboard_roles_add_an_email_control_note_without_a_warning(): void {
-		$this->dashboard_role_map( [ 'org:member' => 'editor' ] );
-
-		$check = $this->check( run(), 'role_map' );
-
-		$this->assertSame( 'pass', $check['status'] );
-		$this->assertCount( 1, $check['detail']['notes'] );
-		$this->assertStringContainsString( 'must not let users choose the email address', $check['detail']['notes'][0] );
-	}
-
-	public function test_no_email_control_note_while_dashboard_sync_is_off(): void {
-		$this->assertArrayNotHasKey( 'notes', $this->check( run(), 'role_map' )['detail'] );
-	}
-
-	public function test_dashboard_missing_roles_join_the_role_map_sentence(): void {
-		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'staff' => 'ghost' ] ) );
-		$this->dashboard_role_map( [ 'org:member' => 'curator', 'app:write' => 'ghost' ] );
-
-		$check = $this->check( run(), 'role_map' );
-
-		$this->assertSame( 'The role map or default role names roles that do not exist on this site: ghost, curator.', $check['message'] );
-		$this->assertSame( [ 'ghost' ], $check['detail']['missing_roles'], 'the role map and default role only' );
-		$this->assertSame( [ 'curator', 'ghost' ], $check['detail']['dashboard_missing_roles'] );
-	}
-
-	/** Expected Output 7. */
-	public function test_a_dashboard_role_map_granting_administrator_beyond_the_defaults_warns(): void {
-		$this->dashboard_role_map( [ 'org:member' => 'administrator' ] );
-
-		$check = $this->check( run(), 'role_map' );
-
-		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( 'VIP Dashboard roles mapped to an administrator-level role beyond the two defaults: org:member.', $check['message'] );
-		$this->assertSame( [ 'org:member' ], $check['detail']['dashboard_privileged'] );
-	}
+	// --- role_map: administrator-level roles --------------------------------
 
 	/**
 	 * SEC-010-5: a role without manage_options that can edit or promote
 	 * users can make itself an administrator, so it counts as
-	 * administrator-level in both the role map and the Dashboard role map.
+	 * administrator-level in the role map.
 	 *
 	 * @dataProvider provide_user_management_caps
 	 */
 	public function test_a_role_that_can_manage_users_is_administrator_level( string $cap ): void {
 		$GLOBALS['__wp_roles']['people_manager'] = [ $cap => true, 'read' => true ];
-		$this->dashboard_role_map( [ 'org:member' => 'people_manager' ] );
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'hr-team' => 'people_manager' ] ) );
 
 		$check = $this->check( run(), 'role_map' );
 
-		$this->assertSame( [ 'org:member' ], $check['detail']['dashboard_privileged'] );
 		$this->assertSame( [ 'hr-team' ], $check['detail']['privileged_groups'] );
 	}
 
@@ -5063,52 +4979,6 @@ class PreflightTest extends TestCase {
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'design' => 'designer' ] ) );
 
 		$this->assertSame( [], $this->check( run(), 'role_map' )['detail']['privileged_groups'] );
-	}
-
-	public function test_an_editor_is_not_administrator_level(): void {
-		$this->dashboard_role_map( [ 'org:member' => 'editor' ] );
-
-		$this->assertSame( [], $this->check( run(), 'role_map' )['detail']['dashboard_privileged'] );
-	}
-
-	public function test_the_two_default_dashboard_administrator_mappings_never_warn(): void {
-		$this->dashboard_role_map( [] );
-
-		$check = $this->check( run(), 'role_map' );
-
-		$this->assertSame( 'pass', $check['status'] );
-		$this->assertSame( [], $check['detail']['dashboard_missing_roles'] );
-		$this->assertSame( [], $check['detail']['dashboard_privileged'] );
-	}
-
-	/** Expected Output 8, and a default key changed to another admin role. */
-	public function test_superadmin_in_the_dashboard_role_map_counts_as_privileged(): void {
-		$GLOBALS['__wp_roles']['site_owner'] = [ 'manage_options' => true, 'read' => true ];
-		$this->dashboard_role_map( [ 'app:write' => 'superadmin', 'org:admin' => 'superadmin', 'app:admin' => 'site_owner' ] );
-
-		$check = $this->check( run(), 'role_map' );
-
-		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( [ 'org:admin', 'app:admin', 'app:write' ], $check['detail']['dashboard_privileged'] );
-		$this->assertSame( [], $check['detail']['dashboard_missing_roles'], 'superadmin is not a missing role' );
-	}
-
-	public function test_dashboard_role_map_values_that_are_not_strings_are_skipped(): void {
-		$this->dashboard_role_map( [ 'org:member' => [ 'administrator' ], 'org:viewer' => '', 'app:read' => 7 ] );
-
-		$check = $this->check( run(), 'role_map' );
-
-		$this->assertSame( 'pass', $check['status'], 'as wp_roles_for_email() skips them at sign-in' );
-	}
-
-	/** Expected Output 9. */
-	public function test_the_dashboard_role_map_is_not_checked_while_sync_is_off(): void {
-		putenv( 'VIP_SAML_DASHBOARD_ROLE_MAP=' . json_encode( [ 'org:member' => 'curator' ] ) );
-
-		$check = $this->check( run(), 'role_map' );
-
-		$this->assertSame( 'pass', $check['status'] );
-		$this->assertSame( [ 'source', 'groups', 'default_role', 'missing_roles', 'privileged_groups', 'default_privileged' ], array_keys( $check['detail'] ) );
 	}
 
 	// --- config: metadata path (PA-vip-sso-010, REV-17 follow-up, SEC-15) --

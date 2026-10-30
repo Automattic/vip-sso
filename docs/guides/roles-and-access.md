@@ -9,8 +9,7 @@ A site administrator chooses whether VIP SSO manages roles.
 **When role management is on**, VIP SSO sets the user's role on every SSO sign-in, not only when the account is created:
 
 1. If the user belongs to identity provider groups that the site maps to WordPress roles, the user receives every matched role. For example, members of a `CMS-Editors` group can receive the Editor role.
-2. If the site follows the organization's VIP Dashboard roles, the role that matches the user's VIP Dashboard assignment is used either only when no group matched, or in place of the group mapping, depending on how the site administrator set it up.
-3. If nothing matches, the user receives the site's default role.
+2. If nothing matches, the user receives the site's default role.
 
 Because roles are applied on every sign-in, a change to the user's groups in the identity provider takes effect the next time the user signs in with SSO. A role that a site administrator changes by hand in WordPress is replaced by the mapped role on the user's next SSO sign-in.
 

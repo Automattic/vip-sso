@@ -53,8 +53,7 @@
  *    sign-in, so a site configuration that copies an entityId with a
  *    certificate of its own is not the same IdP. A sign-in verified by a
  *    certificate outside the set is refused `idp_cert_mismatch`, unless it is
- *    the rotation certificate (VIP_SAML_IDP_CERT_NEW or the Dashboard
- *    secondary certificate; never an extra signing certificate from pasted
+ *    the rotation certificate (VIP_SAML_IDP_CERT_NEW; never an extra signing certificate from pasted
  *    metadata). A set that changes is
  *    audited `identity_binding_rotated`; a rollback to a certificate the
  *    site configured at an earlier sign-in stays accepted. A 0.9.0 binding's
@@ -580,8 +579,7 @@ function remember_idp( $user_id, $was, $idp ) {
 
 /**
  * The configured IdP certificates that verified this request's response, and
- * the rotation one (only VIP_SAML_IDP_CERT_NEW or the Dashboard secondary
- * certificate, never a metadata extra), as fingerprints, and the primary plus
+ * the rotation one (only VIP_SAML_IDP_CERT_NEW, never a metadata extra), as fingerprints, and the primary plus
  * that rotation certificate, primary first (`configured`: what a binding
  * records as its set).
  *
@@ -631,8 +629,7 @@ function verified_certs( $auth = null ): array {
 	$found = response_signing_certs( $idp_data, $documents );
 
 	// Only the primary certificate and the operator's rotation certificate
-	// (VIP_SAML_IDP_CERT_NEW, or the VIP Dashboard secondary certificate
-	// behind it) may join a binding's set. Extra signing certificates in
+	// (VIP_SAML_IDP_CERT_NEW) may join a binding's set. Extra signing certificates in
 	// pasted IdP metadata can verify a response but are never auto-accepted
 	// or recorded (verify r2 G-03).
 	$all      = array_keys( configured_signing_certs( $idp_data ) );
@@ -766,7 +763,7 @@ function apply_cert_set( $user_id, array $held, array $kept ) {
  *   remember_idp() also accepts): the set follows it.
  * - No verifying certificate determined: refused `idp_cert_mismatch`.
  * - A verifying certificate is in the recorded set, or is a rotation
- *   certificate (VIP_SAML_IDP_CERT_NEW or the Dashboard secondary; never an
+ *   certificate (VIP_SAML_IDP_CERT_NEW; never an
  *   extra signing certificate from pasted metadata): accepted.
  * - Otherwise refused `idp_cert_mismatch`.
  *

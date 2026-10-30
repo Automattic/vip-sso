@@ -7,7 +7,7 @@ The VIP SSO **kill switch** turns off all single sign-on (SSO) behavior on an en
 
 ## Limitations
 
-- VIP SSO reads the kill switch from the `WPVIP_SSO_KILL_SWITCH` VIP Dashboard environment variable, or from the `VIP_SAML_KILL_SWITCH` PHP constant. It is never read from the settings screen, the `VIP_SSO_CONFIG` array, or [VIP Dashboard sync](vip-dashboard-sync.md), so a broken configuration cannot block it.
+- VIP SSO reads the kill switch from the `WPVIP_SSO_KILL_SWITCH` VIP Dashboard environment variable, or from the `VIP_SAML_KILL_SWITCH` PHP constant. It is never read from the settings screen or the `VIP_SSO_CONFIG` array, so a broken configuration cannot block it.
 - The kill switch is on when any source turns it on: the `VIP_SAML_KILL_SWITCH` constant, the `WPVIP_SSO_KILL_SWITCH` variable, or a plain `VIP_SAML_KILL_SWITCH` server environment variable. A constant defined as `false` or empty does not hide the Dashboard variable, so flipping the variable during an incident always works. The reverse also holds: to turn the kill switch off, every source must be off or unset, including a constant in code. `wp vip-sso preflight`, the settings screen and the WP Admin notice name the source that turned it on.
 - The kill switch applies to one environment. Each environment needs its own environment variable.
 - Turning on the kill switch does not sign out users who are already signed in. Their SSO sessions lose the platform's two-factor exemption, so an administrator who signed in with SSO and has not set up a second factor is restricted until the kill switch is off or a second factor is set up.
@@ -42,12 +42,11 @@ VIP SSO 0.3.0 and earlier did not read VIP Dashboard environment variables. A si
 
 While the kill switch is on:
 
-- Every SSO request is refused before any SSO configuration is built: starting a sign-in (`/sso/login/`), a sign-in response from the identity provider, including one the identity provider started (`/sso/verify/`), single logout over either binding (`/sso/sls/`), the SP metadata (`/sso/metadata/`), and any other path under `/sso/`. Each answers with status `503` and the text `Single sign-on is turned off on this site.`, and writes a [`kill_switch_blocked`](audit-log.md#audit-events) audit line that names the action.
+- Every SSO request is refused before any SSO configuration is built: starting a sign-in (`/sso/login/`), a sign-in response from the identity provider, including one the identity provider started (`/sso/verify/`), single logout over any of its three bindings, HTTP-Redirect, HTTP-POST and SOAP (`/sso/sls/`), the SP metadata (`/sso/metadata/`), and any other path under `/sso/`. Each answers with status `503` and the text `Single sign-on is turned off on this site.`, and writes a [`kill_switch_blocked`](audit-log.md#audit-events) audit line that names the action.
 - VIP SSO empties the SSO configuration, including one that code on the site supplies through a `wpsimplesaml_config` filter at a lower priority than VIP SSO's last filter (`PHP_INT_MAX`). This is best effort: a filter that the site adds at `PHP_INT_MAX` after VIP SSO loads, for example from a theme or an `init` callback, runs after VIP SSO's and keeps its configuration. That configuration is still never used, because every SSO request is refused, and `wp vip-sso status` and the [status ability](status-ability.md) report no configuration.
 - SSO is not forced, the SSO button is hidden, and the WordPress login form is shown. A filter that tries to force SSO does not send the login form to the identity provider.
 - Signing out does not send a logout request to the identity provider. The WordPress session still ends.
 - Application passwords and XML-RPC are no longer closed by VIP SSO.
-- VIP Dashboard sync stops, and `wp vip-sso sync` fails with `kill_switch`.
 - The VIP Platform's [two-factor authentication](https://docs.wpvip.com/security-controls/wordpress/enforce-2fa/) enforcement applies to administrators again, on every session, including SSO sessions that started before the kill switch was turned on. Read more in [SSO and two-factor authentication](two-factor.md).
 - Every WP Admin screen shows the notice **VIP SSO kill switch is ON.** to users with the `manage_options` capability.
 

@@ -17,7 +17,7 @@ const { wp, resetUiConfiguredInstance } = require( './helpers' );
  * Sidecars: cli (8090, default: Keycloak IdP, no SP keypair, constant role
  * map with CMS-Admins -> administrator), cli-killswitch (8093),
  * cli-uiconfig (8095, nothing configured), cli-signed (8096, SP keypair as
- * bare base64 bodies), cli-dashboard (8097, Dashboard token in env),
+ * bare base64 bodies), cli-dashboard (8097, leftover VIP_SAML_DASHBOARD_* settings in env),
  * cli-multisite (8094 + sub.localhost:8094).
  */
 
@@ -25,7 +25,7 @@ const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
 
 const IDS = [
 	'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair',
-	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor', 'dashboard_sync', 'name_id_index', 'identity_binding', 'replay_store', 'back_channel_logout',
+	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor', 'dashboard_sync_removed', 'name_id_index', 'identity_binding', 'replay_store', 'back_channel_logout',
 ];
 const CONFIG_DEPENDENT = [ 'config', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair', 'signature_policy' ];
 
@@ -245,7 +245,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		expect( m.switch ).toBe( 0 );
 	} );
 
-	test( 'NFR: Dashboard-sync instance: no VIP API call and the Dashboard token never printed', () => {
+	test( 'NFR: leftover-Dashboard-settings instance: no outbound HTTP and the Dashboard token never printed', () => {
 		const r = wpSplit( 'cli-dashboard', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
 		const out = `${ r.stdout }${ r.stderr }`;
 
@@ -299,17 +299,16 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 * get_config(), get_config_from_db() and filter_forced_sso()). Identical
 	 * at 2, 10 and 40 sites and with 1,001 users. QA r1 at 7de4ba9: 43 and 36.
 	 *
-	 * PA-vip-sso-032 (0.7.0) adds one read: with Dashboard sync off, the
-	 * dashboard_sync check reads the stored member role index
-	 * (vip_simple_saml_dashboard_roles) to warn when it is still stored, an
-	 * uncached sitemeta miss on the multisite main site. One read per
-	 * preflight run, never per sign-in, and constant as sites and users grow:
-	 * 27 + 1 = 28 (verify 0.6.2 r1 measured 28 + 4 binding = 32).
+	 * PA-vip-sso-032 (0.7.0) added one read: the dashboard_sync check read the
+	 * stored member role index, an uncached sitemeta miss on the multisite
+	 * main site: 27 + 1 = 28 (verify 0.6.2 r1 measured 28 + 4 binding = 32).
+	 * PA-vip-sso-137 (0.12.0) removed the Dashboard sync and that read; the
+	 * figures below were derived while it existed.
 	 *
 	 * PA-vip-sso-066 (0.9.1, verify 0.8.0 V-05 had no headroom at 32 of 32):
 	 * run() primes the 8 sitemeta options it reads (the 6 upstream
 	 * get_sso_settings() options, vip_simple_saml_settings and the stored
-	 * Dashboard role index) with one wp_prime_network_option_caches() query,
+	 * Dashboard role index, the last since removed) with one wp_prime_network_option_caches() query,
 	 * replacing 8 single-row reads: 8 - 1 = 7 fewer, 28 - 7 = 21. The 20
 	 * DESCRIBE queries (one per switch_blog event) are unchanged. Derived from
 	 * the code; verify-0.9.1-r1 (F-05) measured 26 on cli-multisite: these 21
@@ -340,6 +339,25 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		expect( m.user_or_site_table_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( MULTISITE_BINDING_USER_QUERIES );
 		expect( m.http ).toEqual( [] );
 		expect( m.seconds ).toBeLessThan( 2 );
+	} );
+
+	test( 'NFR: multisite main site with a leftover VIP_SAML_DASHBOARD_TOKEN stays within the same budget (verify 0.12.0 r2 V2-01)', () => {
+		// The leftover is a per-call process variable, set before the command
+		// runs, so no other spec or instance sees it. The check reads getenv().
+		const leftover = 'putenv("VIP_SAML_DASHBOARD_TOKEN=e2e-leftover-token");';
+		const r = wpSplit( 'cli-multisite', `--exec='${ leftover } ${ METRICS_EXEC }' vip-sso preflight --format=json` );
+		const report = JSON.parse( r.stdout.trim() );
+		const removed = check( report, 'dashboard_sync_removed' );
+
+		expect( removed.status, 'the leftover is seen' ).toBe( 'warn' );
+		expect( removed.detail.removed_settings ).toContain( 'VIP_SAML_DASHBOARD_TOKEN' );
+		expect( `${ r.stdout }${ r.stderr }` ).not.toContain( 'e2e-leftover-token' );
+
+		const m = metrics( r );
+		expect( m.off, 'no switch_to_blog to a site other than the main site' ).toBe( 0 );
+		expect( m.switch, 'site switches' ).toBeLessThanOrEqual( 20 );
+		expect( m.queries, 'queries' ).toBeLessThanOrEqual( 27 );
+		expect( m.http ).toEqual( [] );
 	} );
 
 	test( 'NFR: multisite main site cost is identical at the default site count, 10 sites, 40 sites, and 40 sites + 500 users', () => {
