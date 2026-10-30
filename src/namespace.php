@@ -626,6 +626,10 @@ function config_source_value( $name ) {
 	 * `config_value_refused`. Only a constant, VIP_SSO_CONFIG, or an
 	 * environment variable can turn them off.
 	 *
+	 * Never applied, whatever the value: VIP_SAML_NETWORK_MODE. The filter is
+	 * still called for it so an attempt is audited, but env() ignores the
+	 * answer (NEVER_APPLIED_SOURCE_SETTINGS).
+	 *
 	 * @param mixed  $sourced Value from a config source, or null for none.
 	 * @param string $name    Config constant name being resolved.
 	 */
@@ -678,8 +682,27 @@ const ONE_WAY_SOURCE_SETTINGS = array(
 );
 
 /**
+ * Settings a `vip_simple_saml_config_source` value is never applied for, in
+ * either direction (PA-vip-sso-147). Like the kill switch and the API
+ * credentials, only a constant, VIP_SSO_CONFIG, or an environment variable
+ * (including a VIP Dashboard one) may set them.
+ *
+ * - VIP_SAML_NETWORK_MODE: a sourced false on a network-mode multisite
+ *   moves every read to the per-site options, which lifts forced SSO, the
+ *   application-password and XML-RPC lockdown, the password gate and Super
+ *   Admin revocation. A config source can force SSO but never turn forcing
+ *   off, so it may not change the mode at all. Unlike the names that are
+ *   never asked, the source is still asked so an attempt leaves a
+ *   `config_value_refused` line (the name only) and a preflight warning.
+ */
+const NEVER_APPLIED_SOURCE_SETTINGS = array(
+	'VIP_SAML_NETWORK_MODE',
+);
+
+/**
  * Whether env() ignores a config-source value for a setting because it would
- * downgrade security. Only names in ONE_WAY_SOURCE_SETTINGS are ever refused.
+ * downgrade security. Names in NEVER_APPLIED_SOURCE_SETTINGS are always
+ * refused; otherwise only names in ONE_WAY_SOURCE_SETTINGS are.
  *
  * VIP_SAML_WANT_ASSERTIONS_SIGNED: a source can keep the requirement on,
  * never turn it off. A value Config\parse_want_assertions_signed() reads as
@@ -706,6 +729,11 @@ const ONE_WAY_SOURCE_SETTINGS = array(
  * @return bool
  */
 function refuses_source_value( $name, $value ) {
+	// Never applied, in either direction (PA-vip-sso-147).
+	if ( in_array( $name, NEVER_APPLIED_SOURCE_SETTINGS, true ) ) {
+		return true;
+	}
+
 	if ( ! in_array( $name, ONE_WAY_SOURCE_SETTINGS, true ) ) {
 		return false;
 	}
