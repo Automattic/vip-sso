@@ -269,7 +269,7 @@ test.describe( 'Network mode (8094): POST-binding logout from the main site, the
 		} );
 	} );
 
-	test( 'SP-initiated on the main site: LogoutResponse POSTed to the main site, home, the main-site and Keycloak sessions gone', async ( { page, request } ) => {
+	test( 'SP-initiated on the main site: LogoutResponse POSTed to the main site, home, both WordPress sessions and the Keycloak session gone', async ( { page, request } ) => {
 		await withPostLogout( request, async () => {
 			await signInOnBoth( page );
 
@@ -280,11 +280,8 @@ test.describe( 'Network mode (8094): POST-binding logout from the main site, the
 			await expectPostedAnswerAndHome( page, seen );
 
 			await expectSignedOut( page, MAIN, 'signed out of the main site' );
-			// The subsite's host-only session is not asserted here: a LogoutResponse
-			// ends only the signing-out user's session on the host it lands on
-			// (Security\end_session_answered_by_response()), on both bindings, so
-			// a main-site sign-out leaves sub.localhost's cookie. PA-vip-sso-148
-			// asks for "main and sub gone"; that needs a ruling, see the report.
+			// Ended before the browser left for the IdP, as an IdP logout would (PA-vip-sso-151).
+			await expectSignedOut( page, SUB, 'and of the subsite' );
 			await expectIdpSessionGone( page );
 		} );
 	} );

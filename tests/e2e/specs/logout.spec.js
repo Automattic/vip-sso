@@ -98,8 +98,9 @@ test( 'a logout response kept by one user does not sign out another user who ope
  * network-activated) the main site is the network's only SP, so the IdP
  * answers a sign-out started on sub.localhost at the main site's /sso/sls.
  * Host-only cookies (COOKIE_DOMAIN '') let the same browser hold a separate
- * main-site session of the same user; the response ends it, because it
- * belongs to the user who signed out. Keycloak's 8094 client has no logout
+ * main-site session of the same user; it ends with every other session of
+ * that user when the subsite sends the LogoutRequest, as an IdP logout would
+ * (PA-vip-sso-151), so the response lands signed out. Keycloak's 8094 client has no logout
  * URL in the realm export, so it is set for this test and restored.
  */
 test( 'signing out on a subsite on another host also ends the same user\'s main-site session in that browser', async ( { page, request } ) => {
