@@ -82,13 +82,13 @@ The message is the same for every cause, and does not say which. Contact a site 
 1. In WP Admin, select the account name at the upper right of the toolbar.
 2. Select **Log Out**.
 
-WordPress ends the user's session on the site. If the site and the identity provider both support single logout, WordPress then sends the user to the identity provider, which ends the identity provider session too, and returns the user to the site's home page. The identity provider can return the user by redirect or by form POST; both end on the home page. The next SSO sign-in asks for credentials again.
+WordPress ends the user's session on the site. If the site and the identity provider both support single logout, WordPress also ends the user's other WordPress sessions first (since 0.12.0), the same ones a sign-out started by the organization ends: every session for that user on every device, on every network site of a multisite network in network mode, with the per-site exception described under [Sign-outs started by the organization](#sign-outs-started-by-the-organization). WordPress then sends the user to the identity provider, which ends the identity provider session too, and returns the user to the site's home page. The identity provider can return the user by redirect or by form POST; both end on the home page. The next SSO sign-in asks for credentials again.
 
 ![The account menu at the upper right of the WP Admin toolbar is open. The account name is marked as step 1 and Log Out as step 2.](images/sign-in-with-sso-5-sign-out.png)
 
 *Example screenshot of the account menu in the WP Admin toolbar with the Log Out link.*
 
-If single logout is not set up, WordPress ends only the WordPress session and returns the user to the site's home page. The identity provider session stays active, so the next SSO sign-in in the same browser can complete without a credentials prompt. To end the identity provider session in that case, sign out at the organization's sign-in portal as well.
+If single logout is not set up, or the session did not start with an SSO sign-in, WordPress ends only the WordPress session and returns the user to the site's home page. The identity provider session stays active, so the next SSO sign-in in the same browser can complete without a credentials prompt. To end the identity provider session in that case, sign out at the organization's sign-in portal as well.
 
 ### Sign-outs started by the organization
 
