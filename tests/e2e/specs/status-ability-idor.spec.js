@@ -11,7 +11,7 @@ const NETWORK_IDP = 'http://localhost:8091/realms/vip-e2e';
  * the finding class that dominated the SecOps review of vip-workflows.
  *
  * On a network-mode multisite the SSO config the ability reports
- * (idp_entity_id, forced state, SP/ACS endpoints, Dashboard snapshot) is a
+ * (idp_entity_id, forced state, SP/ACS endpoints) is a
  * NETWORK-tier setting. It used to be gated only on manage_options, which a
  * subsite administrator holds on their own site, so a subsite-only admin
  * could read network config they cannot manage. The fix gates the ability on
@@ -92,7 +92,7 @@ test.describe( 'Status ability object-level authorization (multisite)', () => {
 /**
  * The same object-level authorization for the vip-sso/preflight ability,
  * which shares the status ability's gate. Its report names the network
- * IdP, the role map, and the Dashboard state, all network-tier in network
+ * IdP and the role map, both network-tier in network
  * mode, so a subsite-only admin must be refused here too.
  */
 test.describe( 'Preflight ability object-level authorization (multisite)', () => {

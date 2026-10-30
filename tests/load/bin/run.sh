@@ -8,7 +8,6 @@
 #   bin/run.sh S4 [checkpoints...]    SOAP back-channel logout, users (default 1000 10000 100000 1000000)
 #   bin/run.sh S5                     replay table: growth, eviction, concurrent duplicates, forced purge
 #                                     (modes: S5_MODES="cache small-cache no-cache found-rows")
-#   bin/run.sh S6 [checkpoints...]    Dashboard org size (default 50 500 5000)
 #   bin/run.sh S7 [checkpoints...]    signed-in browsing, req/s, plugin on vs off (default 10 50 100)
 #   bin/run.sh S8                     VIP Support access alongside an S1 storm
 #   bin/run.sh S9                     soak (SOAK=45m, SOAK_RATE, BROWSE_RATE)
@@ -258,25 +257,6 @@ S5)
 			mc_evictions="$(mc_stat evictions)" mc_items="$(mc_stat curr_items)" mc_limit_mb="$(( $(mc_stat limit_maxbytes) / 1048576 ))"
 	done
 	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null
-	;;
-
-S6)
-	CPS=("${@:-50 500 5000}"); CPS=(${CPS[*]})
-	ensure_users single "$USERS"
-	for n in "${CPS[@]}"; do
-		"$B/set.sh" LOAD_ROLE_SOURCE=dashboard LOAD_DASHBOARD_USERS="$n" >/dev/null
-		t0=$(python3 -c 'import time; print(time.time())')
-		sync_out=$("$B/wp" vip-sso sync 2>&1 | tail -1)
-		sync_s=$(python3 -c "import time; print(round(time.time() - $t0, 2))")
-		bytes=$(my -e "SELECT LENGTH(option_value) FROM wps_options WHERE option_name='vip_simple_saml_dashboard_snapshot'")
-		# Prime in one process, read the cache in another: a miss means memcached refused the item.
-		"$B/wp" eval 'get_option( "vip_simple_saml_dashboard_snapshot" );' >/dev/null
-		cached=$("$B/wp" eval 'echo false === wp_cache_get( "vip_simple_saml_dashboard_snapshot", "options" ) ? "miss" : "hit";')
-		fact tag="S6-$n" sync_seconds="$sync_s" snapshot_bytes="$bytes" cache="$cached" sync="$sync_out"
-		mint_login single "$(pool_for 10)" "$n"
-		k6run "S6-$n" single -e SCENARIO=login -e POOL=run-single.txt -e RATE=10
-	done
-	"$B/set.sh" LOAD_ROLE_SOURCE=idp >/dev/null
 	;;
 
 S7)

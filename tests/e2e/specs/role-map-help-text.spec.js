@@ -6,7 +6,7 @@ const BASE = 'http://localhost:8097';
 const CLI = 'cli-dashboard';
 
 /**
- * The Role mapping help text follows role management. On the Dashboard
+ * The Role mapping help text follows role management. On the 8097
  * instance VIP_SAML_MANAGE_ROLES is a real environment variable, so the
  * env-override fixture (fixtures/client-mu-env-override.php) can turn role
  * management off for a request without a restart. With it off, no mapping

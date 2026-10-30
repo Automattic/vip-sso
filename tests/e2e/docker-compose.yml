@@ -18,11 +18,15 @@ x-wp-depends-on-mysql: &wp-depends-on-mysql
   mysql:
     condition: service_healthy
 
-# The Dashboard instance's module settings, as the platform delivers them:
-# environment variables. The token is a fixture value the mock checks.
+# The 8097 instance's settings, as the platform delivers them: environment
+# variables. The VIP_SAML_DASHBOARD_* values are leftovers from the removed
+# Dashboard sync (gone in 0.12.0). They stay set on purpose so the
+# `dashboard_sync_removed` preflight warning is observable, and the token is
+# a fixture value the specs assert is never printed. Nothing reads them and
+# no mock API exists. The role map and role management are the settings the
+# role-map help-text and accessibility specs use.
 x-dashboard-env: &dashboard-env
   VIP_SAML_DASHBOARD_SYNC: "true"
-  VIP_SAML_DASHBOARD_API_URL: http://dashboard-mock:8080/graphql
   VIP_SAML_DASHBOARD_TOKEN: e2e-dashboard-token
   VIP_SAML_DASHBOARD_ORG_ID: "4242"
   VIP_SAML_DASHBOARD_APP_ID: "77"
@@ -299,33 +303,17 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
-  # --- VIP Dashboard config source instance (src/dashboard.php): NO IdP
-  # constants at all. The IdP and the role assignments come from a
-  # `wp vip-sso sync` against dashboard-mock, a stand-in for the VIP Public
-  # API. The module's own settings are real container environment variables,
-  # the way the platform delivers them (x-dashboard-env below), so the
+  # --- Leftover-settings instance (8097): VIP_SAML_DASHBOARD_* are still set
+  # as container environment variables (x-dashboard-env) although the
+  # Dashboard sync was removed in 0.12.0, next to a role map and role
+  # management. No IdP config. The module settings are real container
+  # environment variables, the way the platform delivers them, so the
   # env-override fixture can flip one per request. Used by
-  # dashboard-config-source.spec.js.
-  dashboard-mock:
-    image: *cli-image
-    entrypoint: ["php", "-S", "0.0.0.0:8080", "/mock/dashboard-mock.php"]
-    environment:
-      # Guard for fixtures/dashboard-mock.php (it exits without it).
-      VIP_SSO_E2E: "1"
-      MOCK_IDP_ENTITY_ID: ${DASHBOARD_MOCK_IDP_ENTITY_ID:-}
-      MOCK_IDP_SSO_URL: ${DASHBOARD_MOCK_IDP_SSO_URL:-}
-      MOCK_IDP_CERT: ${DASHBOARD_MOCK_IDP_CERT:-}
-    volumes:
-      - ./fixtures/dashboard-mock.php:/mock/dashboard-mock.php:ro
-    ports:
-      - "8099:8080"
-
+  # dashboard-sync-removed.spec.js, role-map-help-text.spec.js and the
+  # accessibility spec.
   wordpress-dashboard:
     image: *wp-image
-    depends_on:
-      <<: *wp-depends-on-mysql
-      dashboard-mock:
-        condition: service_started
+    depends_on: *wp-depends-on-mysql
     environment:
       <<: [ *wp-db-env, *dashboard-env ]
       WORDPRESS_TABLE_PREFIX: wp_dash_
@@ -335,7 +323,6 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
-      - ./fixtures/client-mu-allow-dashboard-mock.php:/var/www/html/wp-content/client-mu-plugins/e2e-allow-dashboard-mock.php:ro
     ports:
       - "8097:80"
 
@@ -352,7 +339,6 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
-      - ./fixtures/client-mu-allow-dashboard-mock.php:/var/www/html/wp-content/client-mu-plugins/e2e-allow-dashboard-mock.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- VIP_SSO_CONFIG instance: the single delivered config array alongside

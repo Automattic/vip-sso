@@ -252,17 +252,12 @@ define( 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', true );
 define( 'VIP_SAML_IDP_METADATA_XML_PATH', '/var/www/html/wp-content/plugins/vip-sso/tests/e2e/.idp-descriptor-signed.xml' );
 "
 
-# Dashboard config source instance: nothing IdP-related in config at all.
-# The IdP reaches it only through `wp vip-sso sync` against dashboard-mock,
-# which serves the live realm's values from these three variables. The
-# module's own VIP_SAML_DASHBOARD_* settings are container env vars in
-# docker-compose.yml (x-dashboard-env).
+# Leftover-settings instance (8097): nothing IdP-related in config at all.
+# The leftover VIP_SAML_DASHBOARD_* settings (the Dashboard sync was removed
+# in 0.12.0) are container env vars in docker-compose.yml (x-dashboard-env).
 export WORDPRESS_CONFIG_EXTRA_DASHBOARD="
 ${VIP_CONFIG}
 "
-export DASHBOARD_MOCK_IDP_ENTITY_ID="$IDP_ENTITY_ID"
-export DASHBOARD_MOCK_IDP_SSO_URL="$IDP_SSO_URL"
-export DASHBOARD_MOCK_IDP_CERT="$IDP_CERT"
 
 # VIP_SSO_CONFIG instance: the IdP comes from the individual constants (the
 # array does not carry it: partial arrays fall through key by key), while
@@ -286,7 +281,6 @@ define( 'VIP_SSO_CONFIG', array(
 "
 
 echo "--- starting all wordpress instances ---"
-docker compose up -d dashboard-mock
 docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store
 docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store
 
@@ -369,8 +363,7 @@ done
 echo "--- verifying SP metadata endpoints respond ---"
 # 8095 (uiconfig) starts with zero IdP config on purpose; its metadata
 # endpoint only works once ui-configured-idp.spec.js configures it. 8097
-# (dashboard) likewise has no IdP until dashboard-config-source.spec.js runs
-# its first `wp vip-sso sync`.
+# (leftover Dashboard settings) has no IdP at all.
 for port in 8090 8092 8094 8096 8098 8102; do
 	curl -sf "http://localhost:${port}/sso/metadata/" | grep -q 'EntityDescriptor' \
 		&& echo "SP metadata OK on ${port}" \
