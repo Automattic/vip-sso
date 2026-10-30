@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- **Opt-in Okta suite (PA-vip-sso-140, PA-vip-sso-141).** `tests/e2e-okta` provisions SAML apps, groups and test users in a developer Okta org (`okta.mjs setup`, `teardown`, `status`, `rotate`) and runs the single site, network, per-site and certificate rotation sign-in flows against Okta on local WordPress sites. It sends requests to Okta only, never runs in `composer test`, `tests/e2e/run.sh` or CI, and needs `OKTA_ORG_HOST` and `OKTA_API_TOKEN`. Not yet run against a real org.
+
+### Docs
+
+- **Configure Okta (PA-vip-sso-142).** `docs/guides/configure-identity-provider.md` has a "Configure Okta" section: one SAML 2.0 app per service provider (per site in per-site mode, one for the network in network mode), the attribute and `groups` statements, assignment, metadata, assertion encryption, single logout and certificate rotation with `VIP_SAML_IDP_CERT_NEW`. It states that each Okta app has its own issuer, SSO URL and certificate. Statements about Okta behavior that no run has proven are marked "to be confirmed by the Okta suite". `docs/guides/test-locally.md` and `tests/e2e-okta/README.md` explain how to run the suite.
+
 ## 0.12.0 - 2026-10-30
 
 **This release removes a feature. Read "Upgrading" before deploying.** VIP Dashboard sync, the token-based organization sync, is removed (PA-vip-sso-137 to PA-vip-sso-139). This is a behavior and API change: constants, a WP-CLI command, a status key, audit lines and stored options go with it. Configuration delivered through VIP Dashboard environment variables (`WPVIP_SSO_*`) is not affected and stays. The red-team gate was not run for this release: it only removes code, and verify 0.12.0 r1 proved that leftover options are never read and that no outbound path remains. The last red-team audit is 0.11.0 (b9b6ab1, partial).
