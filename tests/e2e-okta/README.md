@@ -99,7 +99,7 @@ Okta accepted `http://localhost` single logout URLs in the earlier hand-made set
 
 ## Okta behavior the suite is meant to confirm
 
-The Okta setup guide in `docs/guides/configure-identity-provider.md` marks statements about Okta's behavior that no run has proven with "to be confirmed by the Okta suite". After a green run, remove each mark whose spec passed and leave the others. The first run (2026-10-30) removed the marks for single logout needing the SP certificate, Okta answering by POST, and assertion encryption with AES256-GCM and RSA-OAEP.
+The Okta setup guide in `docs/guides/configure-identity-provider.md` marks statements about Okta's behavior that no run has proven with "to be confirmed by the Okta suite". After a green run, remove each mark whose spec passed and leave the others. The first run (2026-10-30) removed the marks for single logout needing the SP certificate, Okta answering by POST, and assertion encryption with AES256-GCM and RSA-OAEP. Runs 7 and 8 (2026-10-30) removed the marks for the unassigned user's message ("User is not assigned to this application.") and for the app's metadata during rotation, which does not list the inactive certificate. The location of the metadata link on the **Sign On** tab stays marked.
 
 ## Secrets
 

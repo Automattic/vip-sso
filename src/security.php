@@ -4893,15 +4893,16 @@ function end_sessions_named_in_front_channel_request( string $xml, $auth ) {
 /**
  * A LogoutResponse closing a logout this site started: end this browser's
  * session only when it belongs to the user who signed out. wp_logout()
- * destroyed the session that started the logout before
- * single_logout_at_idp() sent the browser to the IdP; what the response can
- * still end is that same user's session on the host it lands on, which on a
- * network-activated multisite is the main site's (sp_home_url()), when the
- * sign-out was on a site on another host. The response answers a request
- * this site sent (PA-vip-sso-028), but not a browser, so it is matched to
- * the user recorded with the request: someone else who opens a response
- * kept by the user who signed out stays signed in (V-04). A record without
- * a user (written by 0.7.0) ends nothing.
+ * destroyed the session that started the logout, and single_logout_at_idp()
+ * already ended the sessions an IdP logout would end before it sent the
+ * browser to the IdP (PA-vip-sso-151): on a single site and in network mode
+ * every session of the user, the main site's (sp_home_url()) included. So
+ * the response usually ends nothing; this stays as a backstop for a session
+ * of that same user that is still open in this browser. The response
+ * answers a request this site sent (PA-vip-sso-028), but not a browser, so
+ * it is matched to the user recorded with the request: someone else who
+ * opens a response kept by the user who signed out stays signed in (V-04).
+ * A record without a user (written by 0.7.0) ends nothing.
  *
  * @param string $response_xml The LogoutResponse XML, validated and claimed.
  */
