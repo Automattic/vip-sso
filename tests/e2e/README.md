@@ -22,7 +22,7 @@ composer run test:e2e
 
 ## What it actually proves, not just "login works"
 
-55 spec files, ten WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance).
+55 spec files, eleven WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance).
 
 | Spec | Instance | Proves |
 |---|---|---|

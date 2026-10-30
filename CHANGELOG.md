@@ -42,7 +42,7 @@ Behavior and API changes in this release:
 ### Known issues
 
 - **Cleanup runs on activation and uninstall only (verify 0.12.0 V1-06, V1-07).** It covers the current site (the main site on uninstall) and the network. On a multisite, copies of the two options on other sites stay. A `client-mu-plugins` or Integrations Center install is never activated or uninstalled, so it keeps both options and any scheduled `vip_simple_saml_dashboard_sync` event. All of them are harmless: nothing reads the options, and the event has no callback, so it runs as a no-op. Nothing needs to be done.
-- **Multisite preflight budget is unchanged at 27 queries and 20 site switches (verify 0.12.0 V1-05).** The removed role-index option was read inside the shared network-option prime, so removing it saves no query. Single site preflight measured 6 queries.
+- **Multisite preflight budget is unchanged at 27 queries and 20 site switches (verify 0.12.0 V1-05).** The removed role-index option was read inside the shared network-option prime, so removing it saves no query. Single site preflight measured 6 queries. The budget holds with a leftover `VIP_SAML_DASHBOARD_*` setting too (verify 0.12.0 r2 V2-01): `run()` asks the `wpsimplesaml_force` filter once and shares the answer between `force_sso` and `dashboard_sync_removed`, because on a network upstream's callback on it switches to the main site four times per call. Messages and results are unchanged.
 - The 0.11.0 known issues are unchanged.
 
 ## 0.11.0 - 2026-10-28

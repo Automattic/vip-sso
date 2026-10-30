@@ -341,6 +341,25 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		expect( m.seconds ).toBeLessThan( 2 );
 	} );
 
+	test( 'NFR: multisite main site with a leftover VIP_SAML_DASHBOARD_TOKEN stays within the same budget (verify 0.12.0 r2 V2-01)', () => {
+		// The leftover is a per-call process variable, set before the command
+		// runs, so no other spec or instance sees it. The check reads getenv().
+		const leftover = 'putenv("VIP_SAML_DASHBOARD_TOKEN=e2e-leftover-token");';
+		const r = wpSplit( 'cli-multisite', `--exec='${ leftover } ${ METRICS_EXEC }' vip-sso preflight --format=json` );
+		const report = JSON.parse( r.stdout.trim() );
+		const removed = check( report, 'dashboard_sync_removed' );
+
+		expect( removed.status, 'the leftover is seen' ).toBe( 'warn' );
+		expect( removed.detail.removed_settings ).toContain( 'VIP_SAML_DASHBOARD_TOKEN' );
+		expect( `${ r.stdout }${ r.stderr }` ).not.toContain( 'e2e-leftover-token' );
+
+		const m = metrics( r );
+		expect( m.off, 'no switch_to_blog to a site other than the main site' ).toBe( 0 );
+		expect( m.switch, 'site switches' ).toBeLessThanOrEqual( 20 );
+		expect( m.queries, 'queries' ).toBeLessThanOrEqual( 27 );
+		expect( m.http ).toEqual( [] );
+	} );
+
 	test( 'NFR: multisite main site cost is identical at the default site count, 10 sites, 40 sites, and 40 sites + 500 users', () => {
 		test.setTimeout( 600_000 );
 		const W = ( args ) => wp( 'cli-multisite', args );

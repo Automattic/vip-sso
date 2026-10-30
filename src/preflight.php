@@ -199,6 +199,20 @@ function run( array $args = array() ) {
 		return $answer;
 	};
 
+	// wpsimplesaml_force is applied by two checks. On a network, upstream's
+	// callback on it reads the SSO settings four times, each with a switch to
+	// the main site, so resolve it once per run and share the answer. The
+	// closure lives and dies with this run: nothing is cached across runs.
+	$forced = static function () {
+		static $answer = null;
+
+		if ( null === $answer ) {
+			$answer = (bool) apply_filters( 'wpsimplesaml_force', false );
+		}
+
+		return $answer;
+	};
+
 	$checks[] = guarded( 'config', fn() => check_config( $built, $supplied ) );
 	$checks[] = guarded( 'config_sources', fn() => check_config_sources( $config, $supplied ) );
 
@@ -217,12 +231,12 @@ function run( array $args = array() ) {
 	$checks[] = guarded( 'signature_policy', fn() => check_signature_policy( $built['settings'], $config ) );
 	$checks[] = guarded( 'crypto_posture', fn() => check_crypto_posture( $built['settings'] ) );
 	$checks[] = guarded( 'role_map', fn() => check_role_map() );
-	$checks[] = guarded( 'force_sso', fn() => check_force_sso() );
+	$checks[] = guarded( 'force_sso', fn() => check_force_sso( $forced ) );
 	$checks[] = guarded( 'jetpack_sso', fn() => check_jetpack_sso() );
 	$checks[] = guarded( 'jetpack_connection', fn() => check_jetpack_connection() );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
-	$checks[] = guarded( 'dashboard_sync_removed', fn() => check_dashboard_sync_removed() );
+	$checks[] = guarded( 'dashboard_sync_removed', fn() => check_dashboard_sync_removed( $forced ) );
 	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
 	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
 	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
@@ -2178,10 +2192,11 @@ function grants_admin( array $roles ) {
  * and upstream's SSO Debug via Cookies option, which VIP SSO ignores, is
  * flagged while it is on.
  *
+ * @param callable|null $resolve_forced Returns the wpsimplesaml_force answer; run() passes one that asks once per run. Null asks the filter itself.
  * @return array
  */
-function check_force_sso() {
-	$forced  = (bool) apply_filters( 'wpsimplesaml_force', false );
+function check_force_sso( ?callable $resolve_forced = null ) {
+	$forced  = null !== $resolve_forced ? (bool) $resolve_forced() : (bool) apply_filters( 'wpsimplesaml_force', false );
 	$support = vip_support_enabled();
 	$debug   = sso_debug_enabled();
 	$detail  = array(
@@ -2599,9 +2614,10 @@ function describe_callback( $callback ) {
  * VIP_SAML_* server environment variable. Names only: a value is never read
  * into the report, because one of them is an Organization Admin token.
  *
+ * @param callable|null $resolve_forced Returns the wpsimplesaml_force answer; run() passes one that asks once per run. Null asks the filter itself.
  * @return array
  */
-function check_dashboard_sync_removed() {
+function check_dashboard_sync_removed( ?callable $resolve_forced = null ) {
 	$config = defined( 'VIP_SSO_CONFIG' ) && is_array( constant( 'VIP_SSO_CONFIG' ) ) ? constant( 'VIP_SSO_CONFIG' ) : array();
 	$found  = array();
 
@@ -2633,7 +2649,9 @@ function check_dashboard_sync_removed() {
 	// Only say forcing is gone when nothing forces SSO now: the code, the
 	// environment, a config source and the settings screen all answer
 	// through the same filter the sign-in path uses.
-	if ( ! (bool) apply_filters( 'wpsimplesaml_force', false ) ) {
+	$forced = null !== $resolve_forced ? (bool) $resolve_forced() : (bool) apply_filters( 'wpsimplesaml_force', false );
+
+	if ( ! $forced ) {
 		$message .= ' SSO is no longer forced by the organization setting, and nothing else forces it on this site. If you relied on that, set VIP_SAML_FORCE (WPVIP_SSO_FORCE on VIP) to true yourself.';
 	}
 

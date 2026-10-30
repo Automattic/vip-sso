@@ -3139,6 +3139,48 @@ class PreflightTest extends TestCase {
 		$this->assertStringNotContainsString( '12345', $check['message'] );
 	}
 
+	public function test_wpsimplesaml_force_is_resolved_once_per_run_with_a_leftover_setting(): void {
+		$calls = 0;
+		add_filter(
+			'wpsimplesaml_force',
+			static function ( $forced ) use ( &$calls ) {
+				++$calls;
+
+				return $forced;
+			},
+			5
+		);
+		putenv( 'VIP_SAML_DASHBOARD_TOKEN=' . self::SENTINEL );
+
+		$first = $this->check( run(), 'dashboard_sync_removed' );
+
+		$this->assertSame( 1, $calls, 'force_sso and dashboard_sync_removed share one answer' );
+		$this->assertStringContainsString( 'SSO is no longer forced', $first['message'] );
+
+		run();
+
+		$this->assertSame( 2, $calls, 'each run asks again; nothing outlives a run' );
+	}
+
+	public function test_wpsimplesaml_force_is_asked_once_even_when_both_checks_want_it_and_forced_is_true(): void {
+		$calls = 0;
+		add_filter(
+			'wpsimplesaml_force',
+			static function () use ( &$calls ) {
+				++$calls;
+
+				return true;
+			},
+			5
+		);
+		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=12345' );
+
+		$check = $this->check( run(), 'dashboard_sync_removed' );
+
+		$this->assertSame( 1, $calls );
+		$this->assertStringNotContainsString( 'no longer forced', $check['message'] );
+	}
+
 	public function test_the_leftover_check_reads_no_option_and_makes_no_request(): void {
 		putenv( 'VIP_SAML_DASHBOARD_TOKEN=' . self::SENTINEL );
 		$GLOBALS['__wp_http_requests'] = [];
