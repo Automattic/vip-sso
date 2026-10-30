@@ -23,6 +23,12 @@ _okta_env_fill() {
 		fi
 		export OKTA_ORG_HOST="$v"
 	fi
+	# Accept a pasted URL: drop the scheme, any path, and an -admin suffix,
+	# so https://dev-1-admin.okta.com/ becomes dev-1.okta.com.
+	OKTA_ORG_HOST="${OKTA_ORG_HOST#*://}"
+	OKTA_ORG_HOST="${OKTA_ORG_HOST%%/*}"
+	OKTA_ORG_HOST="${OKTA_ORG_HOST/-admin./.}"
+	export OKTA_ORG_HOST
 	if [ -z "${OKTA_API_TOKEN:-}" ]; then
 		v="$(_okta_env_read OKTA_API_TOKEN)" || v=""
 		if [ -z "$v" ]; then
