@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 - 2026-10-30
 
-**This release removes a feature. Read "Upgrading" before deploying.** VIP Dashboard sync, the token-based organization sync, is removed (PA-vip-sso-137, PA-vip-sso-139). This is a behavior and API change: constants, a WP-CLI command, a status key, audit lines and stored options go with it. Configuration delivered through VIP Dashboard environment variables (`WPVIP_SSO_*`) is not affected and stays.
+**This release removes a feature. Read "Upgrading" before deploying.** VIP Dashboard sync, the token-based organization sync, is removed (PA-vip-sso-137 to PA-vip-sso-139). This is a behavior and API change: constants, a WP-CLI command, a status key, audit lines and stored options go with it. Configuration delivered through VIP Dashboard environment variables (`WPVIP_SSO_*`) is not affected and stays. The red-team gate was not run for this release: it only removes code, and verify 0.12.0 r1 proved that leftover options are never read and that no outbound path remains. The last red-team audit is 0.11.0 (b9b6ab1, partial).
 
 **Why.** An engineer review (2026-10-30) found three problems. The sync needed a VIP Public API token with Organization Admin access in an environment variable, which App Admins and any PHP on the site can read, so it leaked Organization Admin access across the organization. It stored every organization member's email address with organization and application roles in a site option. And it copied the Dashboard's identity provider record, when Okta gives each SAML app its own issuer, sign-in URL and usually its own certificate, and Microsoft Entra ID gives each app its own signing certificate. It was tested only against Keycloak and, as far as we know, not with Okta or Entra. Read more in `docs/SECURITY-REVIEW.md`.
 
@@ -10,29 +10,40 @@
 
 - **VIP Dashboard sync (PA-vip-sso-137).** `src/dashboard.php` is deleted. Nothing in the plugin calls the VIP Public API, the `vip_simple_saml_dashboard_sync` cron event is never scheduled, and the "VIP Dashboard snapshot" configuration source, the VIP Dashboard role source and the organization's enforce-SSO source are gone. Role mapping now comes from the group mapping, `vip_simple_saml_mapped_roles` and the default role only.
 - **The `VIP_SAML_DASHBOARD_*` constants (PA-vip-sso-137).** `VIP_SAML_DASHBOARD_SYNC`, `_API_URL`, `_TOKEN`, `_ORG_ID`, `_APP_ID`, `_IDP_ID`, `_ROLE_MAP` and `_ROLE_SOURCE`, their `VIP_SSO_CONFIG` keys, their `WPVIP_SSO_DASHBOARD_*` environment variables and the `dashboard_*` keys in `integration.json` and the platform class. They are ignored.
-- **`wp vip-sso sync`.** The command and its error codes are gone.
-- **The `dashboard` key of the `vip-sso/status` ability and the Dashboard rows of `wp vip-sso status`.** The `dashboard_sync` row and the `dashboard_*` rows are gone. The **VIP Dashboard** row on the settings screen and the "Managed via the VIP Dashboard" note on **SSO IdP Metadata** are gone; locks for constants and environment variables stay.
-- **Audit lines.** `dashboard_sync`, `dashboard_sync_failed` and `dashboard_roles_ignored`. `config_value_refused` no longer names `VIP_SAML_DASHBOARD_API_URL` or `VIP_SAML_DASHBOARD_TOKEN`.
-- **Stored data (PA-vip-sso-137).** Activation and uninstall delete the options `vip_simple_saml_dashboard_snapshot` and `vip_simple_saml_dashboard_roles` (site and network options) and unschedule any `vip_simple_saml_dashboard_sync` event.
+- **`wp vip-sso sync` (PA-vip-sso-137).** The command and its error codes are gone.
+- **The `dashboard` key of the `vip-sso/status` ability and the Dashboard rows of `wp vip-sso status` (PA-vip-sso-137).** The `dashboard_sync` row and the `dashboard_*` rows are gone. The **VIP Dashboard** row on the settings screen and the "Managed via the VIP Dashboard" note on **SSO IdP Metadata** are gone; locks for constants and environment variables stay.
+- **The `dashboard_sync` preflight check (PA-vip-sso-137).** `dashboard_sync_removed` takes its place (see Security). The `vip-sso/preflight` ability description no longer lists VIP Dashboard sync.
+- **Audit lines (PA-vip-sso-137).** `dashboard_sync`, `dashboard_sync_failed` and `dashboard_roles_ignored`. `config_value_refused` no longer names `VIP_SAML_DASHBOARD_API_URL` or `VIP_SAML_DASHBOARD_TOKEN`.
+- **Stored data (PA-vip-sso-137).** Activation and uninstall delete the options `vip_simple_saml_dashboard_snapshot` and `vip_simple_saml_dashboard_roles`, as options of the current site (the main site on uninstall) and as network options, and unschedule any `vip_simple_saml_dashboard_sync` event. Nothing else deletes them; see Known issues.
+- **Test harnesses (PA-vip-sso-138).** The VIP Public API mock, its fixtures and `dashboard-config-source.spec.js` are gone from `tests/e2e`, `tests/load` and `tests/docs-screenshots`. New: `dashboard-sync-removed.spec.js`.
+- For developers: the `vip_simple_saml_config_source` filter stays a public hook. The sync was its only user in the plugin.
 
-### Changed
+### Security
 
-- **`dashboard_sync` preflight check replaced by `dashboard_sync_removed` (PA-vip-sso-137).** It warns while any removed `VIP_SAML_DASHBOARD_*` setting is still set, as a constant, a `VIP_SSO_CONFIG` key, a `WPVIP_SSO_DASHBOARD_*` variable or a `VIP_SAML_DASHBOARD_*` server environment variable, and lists the names in `detail.removed_settings`. It never prints a value. It passes when none is set. The `vip-sso/preflight` ability description no longer lists VIP Dashboard sync.
-- The `vip_simple_saml_config_source` filter stays a public hook. The sync was its only user in the plugin.
+- **No Organization Admin token and no organization member data (PA-vip-sso-137).** The plugin holds no VIP Public API credential and makes no outbound request of its own: no `wp_remote_*`, `WP_Http` or curl call is left in `src/`, `platform/`, `vip-sso.php` or `uninstall.php`, and `tests/StaticGuardsTest.php` pins that no file under `src/` names `api.wpvip.com` or the Dashboard namespace. Leftover snapshot and role-index options are never read: forced SSO, role mapping and the identity provider do not pick them up (verify 0.12.0 r1, traced through live sign-ins).
+- **New preflight check `dashboard_sync_removed` (PA-vip-sso-137; verify 0.12.0 V1-01).** It warns while any removed `VIP_SAML_DASHBOARD_*` setting is still set, as a constant, a `VIP_SSO_CONFIG` key, a `WPVIP_SSO_DASHBOARD_*` variable or a `VIP_SAML_DASHBOARD_*` server environment variable, and lists the constant names in `detail.removed_settings`. It never prints a value. The message tells you to delete the settings; it adds the sentence to revoke the token in the VIP Dashboard only when `VIP_SAML_DASHBOARD_TOKEN` is among them, and the sentence that SSO is no longer forced (set `VIP_SAML_FORCE`, `WPVIP_SSO_FORCE` on VIP, yourself) only when nothing forces SSO on the site. It passes when none is set.
+- **Red-team gate not run for 0.12.0.** The release is a removal and adds no attack surface. Verify 0.12.0 r1 covered the security classes for the diff: leftover options never read, no outbound path, the token value absent from every output format, log and option. Last red-team audit: 0.11.0, b9b6ab1 (partial).
 
 ### Upgrading
 
 Behavior and API changes in this release:
 
-- **Forced SSO from the organization stops.** A site that used the sync and relied on the VIP Dashboard's enforce-SSO setting to force SSO is no longer forced at the next sign-in. Before you upgrade, set `VIP_SAML_FORCE` to `true` (or `WPVIP_SSO_FORCE`), or choose **Force Redirect** in **SSO Status**.
+- **Forced SSO from the organization stops.** A site that used the sync and relied on the VIP Dashboard's enforce-SSO setting to force SSO is no longer forced at the next sign-in. Before you upgrade, set `VIP_SAML_FORCE` to `true` (`WPVIP_SSO_FORCE` as a VIP Dashboard environment variable, or the `force` key of `VIP_SSO_CONFIG`), or choose **Force Redirect** in **SSO Status**.
 - **Roles.** A VIP organization or application role no longer gives a WordPress role. Map identity provider groups in the role mapping, or set the default role.
 - **Identity provider.** A site that took its identity provider from the snapshot needs the identity provider configured in **SSO IdP Metadata**, in `VIP_SAML_IDP_*` constants or in `VIP_SSO_CONFIG` before it is upgraded.
 - **Revoke the token.** Delete every `VIP_SAML_DASHBOARD_*` setting and revoke the VIP Public API token in the VIP Dashboard. `wp vip-sso preflight` warns in `dashboard_sync_removed` until the settings are gone.
-- **Scripts.** Anything that runs `wp vip-sso sync`, or reads the `dashboard` key of the status ability or the `dashboard_*` rows of `wp vip-sso status`, needs to stop.
+- **Scripts.** Anything that runs `wp vip-sso sync`, reads the `dashboard_sync` preflight check, or reads the `dashboard` key of the status ability or the `dashboard_*` rows of `wp vip-sso status`, needs to stop.
 
 ### Docs
 
-`docs/guides/vip-dashboard-sync.md` and its screenshot are deleted, and every guide that described the sync, its constants, `wp vip-sso sync`, the snapshot, Dashboard role mapping or the organization enforce-SSO source is updated. The precedence chains drop "VIP Dashboard sync". New: the `dashboard_sync_removed` check in `wp-cli.md` and `roll-out.md`, a "Removed settings" section in `configuration-reference.md`, and a section in `docs/SECURITY-REVIEW.md`. `docs/DESIGN.md` and `docs/PHASE-3.md` drop the sync from the design.
+- **The sync is gone from the docs (PA-vip-sso-139).** `docs/guides/vip-dashboard-sync.md` and its screenshot are deleted, and every guide that described the sync, its constants, `wp vip-sso sync`, the snapshot, Dashboard role mapping or the organization enforce-SSO source is updated. The precedence chains drop "VIP Dashboard sync". `docs/DESIGN.md` and `docs/PHASE-3.md` drop the sync from the design.
+- **New (PA-vip-sso-139).** The `dashboard_sync_removed` check in `wp-cli.md`, `roll-out.md` and `troubleshooting.md`, a "Removed settings" section in `configuration-reference.md`, and a "Removal of VIP Dashboard sync (0.12.0)" section in `docs/SECURITY-REVIEW.md`, which records the three reasons, the cleanup scope and the red-team decision.
+
+### Known issues
+
+- **Cleanup runs on activation and uninstall only (verify 0.12.0 V1-06, V1-07).** It covers the current site (the main site on uninstall) and the network. On a multisite, copies of the two options on other sites stay. A `client-mu-plugins` or Integrations Center install is never activated or uninstalled, so it keeps both options and any scheduled `vip_simple_saml_dashboard_sync` event. All of them are harmless: nothing reads the options, and the event has no callback, so it runs as a no-op. Nothing needs to be done.
+- **Multisite preflight budget is unchanged at 27 queries and 20 site switches (verify 0.12.0 V1-05).** The removed role-index option was read inside the shared network-option prime, so removing it saves no query. Single site preflight measured 6 queries.
+- The 0.11.0 known issues are unchanged.
 
 ## 0.11.0 - 2026-10-28
 
