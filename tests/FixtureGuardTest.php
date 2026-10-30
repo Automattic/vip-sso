@@ -5,7 +5,7 @@
  *
  * A git clone of the plugin brings tests/ along. If that copy is committed and
  * PHP under plugin directories is executable over HTTP, an unguarded fixture
- * (the e2e Dashboard mock appends every request's headers to /tmp) works for
+ * (an e2e fixture can write request data to /tmp) works for
  * whoever finds its URL. So every PHP file in both trees returns or exits in
  * its first 40 lines of code unless VIP_SSO_E2E or VIP_SSO_LOAD is set, and
  * the harnesses are pinned to set the marker where they invoke the files.
@@ -63,7 +63,7 @@ class FixtureGuardTest extends TestCase {
 	public function test_the_fixture_trees_are_found(): void {
 		$names = array_map( fn( $f ) => str_replace( $this->root() . '/', '', $f ), $this->fixtures() );
 
-		foreach ( [ 'tests/e2e/fixtures/dashboard-mock.php', 'tests/load/minter/mint.php', 'tests/load/stack/wp/wp-config.php', 'tests/load/seed/preflight-metrics.php', 'tests/load/seed/replay-survivors.php' ] as $expected ) {
+		foreach ( [ 'tests/load/minter/mint.php', 'tests/load/stack/wp/wp-config.php', 'tests/load/seed/preflight-metrics.php', 'tests/load/seed/replay-survivors.php' ] as $expected ) {
 			$this->assertContains( $expected, $names, 'the fixture trees moved; update this test so the guard check still finds them' );
 		}
 	}
@@ -85,14 +85,8 @@ class FixtureGuardTest extends TestCase {
 		);
 	}
 
-	/** A standalone fixture reads the marker from its environment, so the harness must put it there. */
-	public function test_the_harnesses_set_the_marker_the_standalone_fixtures_read(): void {
-		$this->assertMatchesRegularExpression( '/getenv\(\s*\'VIP_SSO_E2E\'\s*\)/', $this->code_in_first_lines( $this->root() . '/tests/e2e/fixtures/dashboard-mock.php', 40 ) );
-		$this->assertMatchesRegularExpression(
-			'/dashboard-mock:\s*\n(?:(?!\n  \w).)*?environment:\s*\n(?:(?!\n  \w).)*?VIP_SSO_E2E:\s*"1"/s',
-			$this->read( 'tests/e2e/docker-compose.yml' ),
-			'the e2e dashboard-mock service must set VIP_SSO_E2E=1'
-		);
+	/** The e2e harness defines the marker for the WordPress instances. */
+	public function test_the_e2e_harness_sets_the_marker(): void {
 		$this->assertStringContainsString( "define( 'VIP_SSO_E2E', true );", $this->read( 'tests/e2e/run.sh' ), 'run.sh defines the marker for the WordPress instances' );
 	}
 
@@ -100,7 +94,6 @@ class FixtureGuardTest extends TestCase {
 		$compose = $this->read( 'tests/load/stack/docker-compose.yml' );
 
 		$this->assertMatchesRegularExpression( '/^x-php: &php\n(?:(?!\n\S).)*?environment:\s*\n(?:(?!\n  \w).)*?VIP_SSO_LOAD:\s*"1"/ms', $compose, 'the shared php service environment (minter and WP-CLI run in it) sets VIP_SSO_LOAD=1' );
-		$this->assertMatchesRegularExpression( '/dashboard-mock:\s*\n(?:(?!\n  \w).)*?VIP_SSO_LOAD:\s*"1"/s', $compose, 'the load dashboard-mock service sets VIP_SSO_LOAD=1' );
 		$this->assertStringContainsString( "define( 'VIP_SSO_LOAD', true );", $this->read( 'tests/load/stack/wp/wp-config.php' ) );
 		$this->assertStringContainsString( 'mint.php', $this->read( 'tests/load/bin/mint.sh' ), 'the minter is still started through mint.sh, inside the php service' );
 	}

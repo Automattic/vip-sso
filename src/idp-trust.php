@@ -144,8 +144,7 @@ const FIELD_DEFAULTS = array( 'attr_email' => 'email' );
 
 /**
  * The trust fields of VIP SSO's settings option: every key of the config
- * key map that names the identity provider (`idp_*`, and `dashboard_idp_id`,
- * which picks the identity provider VIP Dashboard sync reads), derived from
+ * key map that names the identity provider (`idp_*`), derived from
  * the map so a new identity provider key is guarded the moment it is added,
  * then the account-matching keys (MATCH_FIELDS). tests/IdpTrustTest.php pins
  * the list, and every setting() key src/ reads must be either here or on its

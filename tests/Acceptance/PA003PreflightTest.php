@@ -40,7 +40,7 @@ class PA003PreflightTest extends TestCase {
 		'jetpack_connection',
 		'vip_support',
 		'two_factor',
-		'dashboard_sync',
+		'dashboard_sync_removed',
 		'name_id_index',
 		'identity_binding',
 		'replay_store',
@@ -59,8 +59,8 @@ class PA003PreflightTest extends TestCase {
 		'VIP_SAML_ROLE_MAP', 'VIP_SAML_ROLE_ATTRIBUTE', 'VIP_SAML_DEFAULT_ROLE', 'VIP_SAML_MANAGE_ROLES',
 		'VIP_SAML_ALLOW_VIP_SUPPORT', 'VIP_SAML_SIGN_REQUESTS', 'VIP_SAML_WANT_ASSERTIONS_SIGNED',
 		'VIP_SAML_WANT_MESSAGES_SIGNED', 'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED', 'VIP_SAML_NETWORK_MODE',
-		'VIP_SAML_DASHBOARD_SYNC', 'VIP_SAML_DASHBOARD_TOKEN', 'VIP_SAML_DASHBOARD_ORG_ID',
-		'VIP_SAML_DASHBOARD_APP_ID', 'VIP_SAML_DASHBOARD_API_URL',
+		'VIP_SAML_DASHBOARD_SYNC', 'VIP_SAML_DASHBOARD_API_URL', 'VIP_SAML_DASHBOARD_TOKEN', 'VIP_SAML_DASHBOARD_ORG_ID',
+		'VIP_SAML_DASHBOARD_APP_ID', 'VIP_SAML_DASHBOARD_IDP_ID', 'VIP_SAML_DASHBOARD_ROLE_MAP', 'VIP_SAML_DASHBOARD_ROLE_SOURCE',
 	];
 
 	private static ?array $idp = null; // [ key PEM, cert PEM ], valid one year, shared to keep the suite fast
@@ -1066,58 +1066,27 @@ class PA003PreflightTest extends TestCase {
 	}
 
 	// ------------------------------------------------------------------
-	// dashboard_sync
+	// dashboard_sync_removed
 	// ------------------------------------------------------------------
 
-	private function enable_dashboard(): void {
+	private function leave_dashboard_settings_behind(): void {
 		putenv( 'VIP_SAML_DASHBOARD_SYNC=true' );
 		putenv( 'VIP_SAML_DASHBOARD_TOKEN=e2e-not-a-real-token' );
 		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=42' );
 	}
 
-	private function snapshot( int $age_seconds, bool $truncated = false ): void {
-		$GLOBALS['__wp_options']['vip_simple_saml_dashboard_snapshot'] = [
-			'fetched_at'      => time() - $age_seconds,
-			'organization_id' => 42,
-			'idp'             => [ 'idp_name' => 'Example IdP' ],
-			'roles_count'     => 3,
-			'roles_truncated' => $truncated,
-		];
+	public function test_dashboard_sync_removed_passes_with_nothing_left_behind(): void {
+		$this->assert_status( 'pass', $this->preflight(), 'dashboard_sync_removed' );
 	}
 
-	public function test_dashboard_sync_not_flagged_when_disabled(): void {
-		$this->assert_not_flagged( $this->preflight(), 'dashboard_sync' );
+	public function test_dashboard_sync_removed_warns_for_leftover_settings(): void {
+		$this->leave_dashboard_settings_behind();
+
+		$this->assert_status( 'warn', $this->preflight(), 'dashboard_sync_removed' );
 	}
 
-	public function test_dashboard_sync_pass_when_enabled_and_fresh(): void {
-		$this->enable_dashboard();
-		$this->snapshot( HOUR_IN_SECONDS );
-
-		$this->assert_status( 'pass', $this->preflight(), 'dashboard_sync' );
-	}
-
-	public function test_dashboard_sync_warn_when_never_synced(): void {
-		$this->enable_dashboard();
-
-		$this->assert_status( 'warn', $this->preflight(), 'dashboard_sync' );
-	}
-
-	public function test_dashboard_sync_warn_when_snapshot_is_older_than_24_hours(): void {
-		$this->enable_dashboard();
-		$this->snapshot( DAY_IN_SECONDS + HOUR_IN_SECONDS );
-
-		$this->assert_status( 'warn', $this->preflight(), 'dashboard_sync' );
-	}
-
-	public function test_dashboard_sync_warn_when_roles_truncated(): void {
-		$this->enable_dashboard();
-		$this->snapshot( HOUR_IN_SECONDS, true );
-
-		$this->assert_status( 'warn', $this->preflight(), 'dashboard_sync' );
-	}
-
-	public function test_dashboard_sync_never_calls_the_vip_api(): void {
-		$this->enable_dashboard();
+	public function test_dashboard_sync_removed_never_calls_the_vip_api(): void {
+		$this->leave_dashboard_settings_behind();
 		$this->preflight();
 
 		$this->assertSame( [], $GLOBALS['__wp_http_requests'], 'no VIP API call' );
@@ -1224,12 +1193,8 @@ class PA003PreflightTest extends TestCase {
 			case 'kill_switch':
 				putenv( 'VIP_SAML_KILL_SWITCH=true' );
 				break;
-			case 'dashboard_never_synced':
-				$this->enable_dashboard();
-				break;
-			case 'dashboard_stale':
-				$this->enable_dashboard();
-				$this->snapshot( 3 * DAY_IN_SECONDS );
+			case 'dashboard_leftover':
+				$this->leave_dashboard_settings_behind();
 				break;
 			case 'name_id_index_incomplete':
 				unset( $GLOBALS['__wp_site_options']['vip_sso_name_id_index'] );
@@ -1262,8 +1227,7 @@ class PA003PreflightTest extends TestCase {
 		return [
 			'healthy'                  => [ 'healthy' ],
 			'kill switch'              => [ 'kill_switch' ],
-			'dashboard never synced'   => [ 'dashboard_never_synced' ],
-			'dashboard stale'          => [ 'dashboard_stale' ],
+			'dashboard leftover'       => [ 'dashboard_leftover' ],
 			'name id index incomplete' => [ 'name_id_index_incomplete' ],
 			'every fail'               => [ 'every_fail' ],
 			'upstream WP_Error'        => [ 'upstream_wp_error' ],

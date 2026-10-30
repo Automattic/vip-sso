@@ -138,42 +138,21 @@ function render_sso_status_field( $original, $args ) {
 }
 
 /**
- * Upstream's "SSO IdP Metadata" control, with a note when the VIP Dashboard
- * snapshot supplies the identity provider. Pasted metadata is then ignored,
- * and the textarea stays editable, so without the note an edit looks like it
- * should take effect. The note is visible text and the textarea's accessible
- * description. Upstream's markup is printed unchanged apart from that.
+ * Upstream's "SSO IdP Metadata" control, or the pinned variant when code or
+ * the environment sets the identity provider.
  *
  * @param callable $original Upstream's field callback.
  * @param mixed    $args     The field's arguments, as the Settings API passes them.
  */
 function render_idp_metadata_field( $original, $args ) {
-	if ( ! \WPVIP\SSO\Dashboard\supplies_idp() ) {
-		$pinned = \WPVIP\SSO\Config\idp_pinned_by();
+	$pinned = \WPVIP\SSO\Config\idp_pinned_by();
 
-		if ( $pinned ) {
-			render_pinned_idp_metadata_field( $original, $args, $pinned );
-			return;
-		}
-
-		call_user_func( $original, $args );
+	if ( $pinned ) {
+		render_pinned_idp_metadata_field( $original, $args, $pinned );
 		return;
 	}
 
-	$note_id = 'sso_idp_metadata-managed';
-
-	ob_start();
 	call_user_func( $original, $args );
-	$html = (string) ob_get_clean();
-
-	echo preg_replace( '/<textarea\b/', '<textarea aria-describedby="' . esc_attr( $note_id ) . '"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
-
-	printf(
-		'<p class="description" id="%s">%s%s</p>',
-		esc_attr( $note_id ),
-		esc_html__( 'Managed via the VIP Dashboard. The identity provider comes from the VIP Dashboard snapshot, so metadata pasted here is ignored.', 'vip-sso' ),
-		\WPVIP\SSO\Dashboard\is_enabled() ? '' : ' ' . esc_html__( 'VIP Dashboard sync is off, so the snapshot is no longer refreshed.', 'vip-sso' )
-	);
 }
 
 /**
@@ -394,12 +373,6 @@ function register_settings() {
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_vip_support', __( 'VIP Support access', 'vip-sso' ), __NAMESPACE__ . '\\field_vip_support', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-idp-slo-url' ) );
-	// is_enabled(), not status()['enabled']: this runs on every admin screen,
-	// and status() reads the stored snapshot (load test S7).
-	if ( \WPVIP\SSO\Dashboard\is_enabled() ) {
-		add_settings_field( 'vip_sso_dashboard', __( 'VIP Dashboard', 'vip-sso' ), __NAMESPACE__ . '\\field_dashboard', $page, 'vip_sso_settings' );
-	}
-
 	add_settings_field( 'vip_sso_status', __( 'Environment overrides', 'vip-sso' ), __NAMESPACE__ . '\\field_env_status', $page, 'vip_sso_settings' );
 }
 
@@ -410,20 +383,7 @@ function register_settings() {
  * @param string $id       Optional element id, for aria-describedby.
  */
 function locked_note( $env_name, $id = '' ) {
-	$source = \WPVIP\SSO\value_source( $env_name );
-
-	if ( \WPVIP\SSO\Dashboard\SNAPSHOT_SOURCE === $source ) {
-		// Not a constant: say where the value comes from, and that the
-		// snapshot is no longer refreshed when the sync is off.
-		printf(
-			'<p class="description"%s>%s%s</p>',
-			$id ? ' id="' . esc_attr( $id ) . '"' : '',
-			esc_html__( 'Locked: managed by the VIP Dashboard snapshot.', 'vip-sso' ),
-			\WPVIP\SSO\Dashboard\is_enabled() ? '' : ' ' . esc_html__( 'VIP Dashboard sync is off, so the snapshot is no longer refreshed.', 'vip-sso' )
-		);
-
-		return;
-	}
+	$source = \WPVIP\SSO\env_source( $env_name );
 
 	printf(
 		'<p class="description"%s>%s <code>%s</code></p>',
@@ -830,58 +790,6 @@ function field_idp_slo_url() {
 }
 
 /**
- * Read-only field: the state of the VIP Dashboard config source. Rendered
- * only when the sync is on, so a site that does not use it sees no mention
- * of a feature it has not enabled.
- *
- * Reads the stored snapshot, like every other read path in that module - an
- * admin screen must not be the thing that calls the Public API either.
- */
-function field_dashboard() {
-	$dashboard = \WPVIP\SSO\Dashboard\status();
-
-	printf(
-		'<p>%s</p>',
-		esc_html__( "This site follows your VIP organization's identity provider and role assignments. IdP details and role mapping below are read from the VIP Dashboard; values pinned in code or environment variables still take precedence.", 'vip-sso' )
-	);
-
-	$rows = array(
-		__( 'Identity provider', 'vip-sso' )         => $dashboard['idp_name'] ? $dashboard['idp_name'] : __( 'not synced yet', 'vip-sso' ),
-		__( 'Organization enforces SSO', 'vip-sso' ) => $dashboard['enforce_sso'] ? __( 'yes', 'vip-sso' ) : __( 'no', 'vip-sso' ),
-		__( 'Members indexed', 'vip-sso' )           => (string) $dashboard['users_indexed'],
-		__( 'Last sync', 'vip-sso' )                 => $dashboard['last_sync'] ? $dashboard['last_sync'] : __( 'never', 'vip-sso' ),
-		__( 'Next sync', 'vip-sso' )                 => $dashboard['next_sync'] ? $dashboard['next_sync'] : __( 'not scheduled', 'vip-sso' ),
-	);
-
-	echo '<ul style="list-style:disc;margin-left:1.5em">';
-
-	foreach ( $rows as $label => $value ) {
-		printf( '<li>%s: <strong>%s</strong></li>', esc_html( $label ), esc_html( $value ) );
-	}
-
-	echo '</ul>';
-
-	if ( $dashboard['roles_truncated'] ) {
-		printf(
-			'<p class="description"><strong>%s</strong></p>',
-			esc_html__( 'The organization has more members than one sync will read. Members beyond the limit fall back to the default role.', 'vip-sso' )
-		);
-	}
-
-	if ( null !== $dashboard['age_seconds'] && $dashboard['age_seconds'] > DAY_IN_SECONDS ) {
-		printf(
-			'<p class="description"><strong>%s</strong></p>',
-			esc_html__( 'This snapshot is over a day old. Roles may be stale; run wp vip-sso sync.', 'vip-sso' )
-		);
-	}
-
-	printf(
-		'<p class="description">%s</p>',
-		esc_html__( 'Logins do not depend on this sync. If the VIP API is unreachable, sign-in continues on the last data that synced successfully.', 'vip-sso' )
-	);
-}
-
-/**
  * Read-only field: which env overrides are active, and the SP endpoints an
  * IdP admin needs.
  */
@@ -904,7 +812,7 @@ function field_env_status() {
 				'',
 				array_map( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- every item is built from esc_html().
 					function ( $name ) {
-						$source = 'VIP_SAML_KILL_SWITCH' === $name ? implode( ', ', \WPVIP\SSO\kill_switch_sources() ) : \WPVIP\SSO\value_source( $name );
+						$source = 'VIP_SAML_KILL_SWITCH' === $name ? implode( ', ', \WPVIP\SSO\kill_switch_sources() ) : \WPVIP\SSO\env_source( $name );
 						$label  = ( $source && $source !== $name ) ? $name . ' (' . $source . ')' : $name;
 						return '<li><code>' . esc_html( $label ) . '</code></li>';
 					},

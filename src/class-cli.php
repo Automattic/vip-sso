@@ -96,46 +96,8 @@ class CLI {
 			),
 		);
 
-		$dashboard = Dashboard\status();
-
-		$rows[] = array(
-			'key'   => 'dashboard_sync',
-			'value' => $dashboard['enabled'] ? 'on' : 'off',
-		);
-
-		if ( $dashboard['enabled'] || $dashboard['last_sync'] ) {
-			$rows[] = array(
-				'key'   => 'dashboard_org_id',
-				'value' => (string) $dashboard['organization_id'] ? (string) $dashboard['organization_id'] : '-',
-			);
-			$rows[] = array(
-				'key'   => 'dashboard_app_id',
-				'value' => (string) $dashboard['application_id'] ? (string) $dashboard['application_id'] : '-',
-			);
-			$rows[] = array(
-				'key'   => 'dashboard_idp',
-				'value' => $dashboard['idp_name'] ? $dashboard['idp_name'] : '-',
-			);
-			$rows[] = array(
-				'key'   => 'dashboard_enforce_sso',
-				'value' => $dashboard['enforce_sso'] ? 'yes' : 'no',
-			);
-			$rows[] = array(
-				'key'   => 'dashboard_users_indexed',
-				'value' => (string) $dashboard['users_indexed'],
-			);
-			$rows[] = array(
-				'key'   => 'dashboard_last_sync',
-				'value' => $dashboard['last_sync'] ? $dashboard['last_sync'] : 'never',
-			);
-			$rows[] = array(
-				'key'   => 'dashboard_next_sync',
-				'value' => $dashboard['next_sync'] ? $dashboard['next_sync'] : '-',
-			);
-		}
-
-		// Values can carry text a filter or the VIP Dashboard supplied (an
-		// entity ID, an error message, the IdP name): no terminal escapes or
+		// Values can carry text a filter supplied (an
+		// entity ID, an error message): no terminal escapes or
 		// invisible characters reach the table, as in preflight.
 		foreach ( $rows as &$row ) {
 			$row['value'] = Preflight\terminal_safe( $row['value'] );
@@ -151,22 +113,14 @@ class CLI {
 		} else {
 			WP_CLI::warning( 'SSO is not active on this site.' );
 		}
-
-		if ( $dashboard['roles_truncated'] ) {
-			WP_CLI::warning( 'Dashboard role index is truncated: the organization has more members than the sync will page through. Users beyond the cap fall back to the default role.' );
-		}
-
-		if ( $dashboard['enabled'] && null !== $dashboard['age_seconds'] && $dashboard['age_seconds'] > DAY_IN_SECONDS ) {
-			WP_CLI::warning( sprintf( 'Dashboard snapshot is %d hours old; roles may be stale. Run `wp vip-sso sync`.', (int) floor( $dashboard['age_seconds'] / HOUR_IN_SECONDS ) ) );
-		}
 	}
 
 	/**
 	 * Check whether this site is ready for SSO, one check at a time.
 	 *
 	 * Each check reports pass, warn, fail, or skip: certificates, endpoints,
-	 * role mapping, VIP Support access, two-factor, config sources, VIP
-	 * Dashboard sync, and the logout index. Read-only: nothing is written and
+	 * role mapping, VIP Support access, two-factor, config sources, and
+	 * the logout index. Read-only: nothing is written and
 	 * no request leaves the site. Exits 1 when any check fails, 0 otherwise
 	 * (warnings allowed), so it can gate a deploy pipeline.
 	 *
@@ -232,37 +186,6 @@ class CLI {
 		}
 
 		WP_CLI::success( 'Ready: ' . $summary );
-	}
-
-	/**
-	 * Refresh the VIP Dashboard snapshot: the organization's identity
-	 * provider and its members' role assignments.
-	 *
-	 * Read-only against the VIP Public API. On failure the previous snapshot
-	 * is left in place, so a bad sync never takes SSO down with it.
-	 *
-	 * ## EXAMPLES
-	 *
-	 *     wp vip-sso sync
-	 *
-	 * @subcommand sync
-	 */
-	public function sync() {
-		$result = Dashboard\refresh();
-
-		if ( is_wp_error( $result ) ) {
-			WP_CLI::error( sprintf( '%s (%s)', $result->get_error_message(), $result->get_error_code() ) );
-		}
-
-		WP_CLI::success(
-			sprintf(
-				'Synced organization %d: identity provider "%s", %d member(s) indexed.%s',
-				(int) $result['organization_id'],
-				$result['idp']['idp_name'] ?? '',
-				count( $result['roles'] ),
-				! empty( $result['roles_truncated'] ) ? ' Membership was truncated at the page cap.' : ''
-			)
-		);
 	}
 
 	/**

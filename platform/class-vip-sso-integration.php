@@ -91,14 +91,6 @@ class VipSsoIntegration extends Integration {
 		'identity_binding'           => 'VIP_SAML_IDENTITY_BINDING',
 		'reject_unsolicited'         => 'VIP_SAML_REJECT_UNSOLICITED',
 		'refuse_jetpack_user_tokens' => 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
-		'dashboard_sync'             => 'VIP_SAML_DASHBOARD_SYNC',
-		'dashboard_api_url'          => 'VIP_SAML_DASHBOARD_API_URL',
-		'dashboard_token'            => 'VIP_SAML_DASHBOARD_TOKEN',
-		'dashboard_org_id'           => 'VIP_SAML_DASHBOARD_ORG_ID',
-		'dashboard_app_id'           => 'VIP_SAML_DASHBOARD_APP_ID',
-		'dashboard_idp_id'           => 'VIP_SAML_DASHBOARD_IDP_ID',
-		'dashboard_role_map'         => 'VIP_SAML_DASHBOARD_ROLE_MAP',
-		'dashboard_role_source'      => 'VIP_SAML_DASHBOARD_ROLE_SOURCE',
 	);
 
 	public function is_loaded(): bool {

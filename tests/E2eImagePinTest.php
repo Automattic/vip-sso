@@ -46,8 +46,8 @@ class E2eImagePinTest extends TestCase {
 		$yaml = (string) file_get_contents( __DIR__ . '/e2e/docker-compose.yml' );
 		$refs = $this->image_refs( $yaml );
 
-		// 8 WordPress + 8 WP-CLI sidecars + dashboard-mock + mysql + keycloak.
-		$this->assertGreaterThanOrEqual( 19, count( $refs ), 'expected every e2e service to declare an image' );
+		// 8 WordPress + 8 WP-CLI sidecars + mysql + keycloak.
+		$this->assertGreaterThanOrEqual( 18, count( $refs ), 'expected every e2e service to declare an image' );
 		foreach ( $refs as $line => $ref ) {
 			$this->assertMatchesRegularExpression( self::DIGEST, $ref, "docker-compose.yml line $line: image $ref is not pinned by digest" );
 		}

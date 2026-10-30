@@ -33,8 +33,8 @@ if [ "$PLUGIN_VERSION" != "$COMPOSER_VERSION" ]; then
 fi
 CONST_VERSION=$(sed -n "s/^const VERSION *= *'\\([^']*\\)';.*/\\1/p" vip-sso.php)
 if [ "$PLUGIN_VERSION" != "$CONST_VERSION" ]; then
-	# The constant is what the plugin reports (Dashboard API User-Agent,
-	# telemetry plugin_version); 0.2.0 shipped with it still at 0.1.0.
+	# The constant is what the plugin reports (telemetry
+	# plugin_version); 0.2.0 shipped with it still at 0.1.0.
 	echo "version mismatch: vip-sso.php header says ${PLUGIN_VERSION}, its VERSION constant says ${CONST_VERSION}" >&2
 	exit 1
 fi
@@ -111,7 +111,7 @@ echo "--- checking the zip ships the table installer and uninstaller ---"
 # src/store.php creates the replay and NameID claim tables; uninstall.php drops
 # them when the plugin is deleted from wp-admin. Both are tracked files, so the
 # copy above ships them; this fails the build if a future strip rule loses one.
-for REQUIRED in uninstall.php src/store.php; do
+for REQUIRED in uninstall.php src/store.php src/legacy-cleanup.php; do
 	if ! printf '%s\n' "$ZIP_LISTING" | grep -qx "${PKG_NAME}/${REQUIRED}"; then
 		echo "the zip is missing ${PKG_NAME}/${REQUIRED}" >&2
 		exit 1

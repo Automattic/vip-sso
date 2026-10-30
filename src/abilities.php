@@ -89,23 +89,6 @@ function register() {
 						'type'        => 'string',
 						'description' => 'Account binding mode (strict, first-login or off) and how it was set, as the identity_binding row of wp vip-sso status shows it, such as "strict (default)". A mode name only, never an identity.',
 					),
-					'dashboard'        => array(
-						'type'        => 'object',
-						'description' => 'VIP Dashboard config source state: whether this site follows the organization\'s own identity provider, and how fresh that snapshot is.',
-						'properties'  => array(
-							'enabled'         => array( 'type' => 'boolean' ),
-							'organization_id' => array( 'type' => 'integer' ),
-							'application_id'  => array( 'type' => 'integer' ),
-							'idp_name'        => array( 'type' => 'string' ),
-							'idp_entity_id'   => array( 'type' => 'string' ),
-							'enforce_sso'     => array( 'type' => 'boolean' ),
-							'users_indexed'   => array( 'type' => 'integer' ),
-							'roles_truncated' => array( 'type' => 'boolean' ),
-							'last_sync'       => array( 'type' => 'string' ),
-							'age_seconds'     => array( 'type' => array( 'integer', 'null' ) ),
-							'next_sync'       => array( 'type' => 'string' ),
-						),
-					),
 				),
 			),
 			'execute_callback'    => __NAMESPACE__ . '\\status',
@@ -121,7 +104,7 @@ function register() {
 		array(
 			'label'               => __( 'SAML SSO preflight', 'vip-sso' ),
 			'category'            => 'vip-sso',
-			'description'         => __( 'Checks whether this site is ready for SAML single sign-on, one check at a time: certificates, endpoints, role mapping, VIP Support access, two-factor, config sources, VIP Dashboard sync, and the logout index. Each check is pass, warn, fail, or skip with the reason; ready is false when any check fails. The same report as wp vip-sso preflight --format=json. Read-only: writes nothing and sends no request. Contains no secrets.', 'vip-sso' ),
+			'description'         => __( 'Checks whether this site is ready for SAML single sign-on, one check at a time: certificates, endpoints, role mapping, VIP Support access, two-factor, config sources, and the logout index. Each check is pass, warn, fail, or skip with the reason; ready is false when any check fails. The same report as wp vip-sso preflight --format=json. Read-only: writes nothing and sends no request. Contains no secrets.', 'vip-sso' ),
 			// Only the warning window. run()'s `now` argument exists for tests
 			// and is never accepted from a caller: additionalProperties refuses it.
 			'input_schema'        => array(
@@ -161,8 +144,7 @@ function register() {
  * Permission gate shared by every vip-sso ability.
  *
  * On a network-mode install SSO is configured at the network tier, so its
- * status and readiness (IdP identity, org enforcement, the Dashboard
- * snapshot) are network-admin business: a subsite administrator holds
+ * status and readiness (IdP identity, enforcement) are network-admin business: a subsite administrator holds
  * manage_options on their own site but must not read them. Single-site and
  * per-site installs keep the site-admin gate.
  *
@@ -268,13 +250,8 @@ function status() {
 	// With no config, `error` says why: upstream's WP_Error message, or a
 	// filter that returned something other than an array. Empty means
 	// nothing is configured.
-	$built     = \WPVIP\SSO\Preflight\build_config();
-	$config    = $built['config'];
-	$dashboard = \WPVIP\SSO\Dashboard\status();
-
-	if ( isset( $dashboard['idp_entity_id'] ) ) {
-		$dashboard['idp_entity_id'] = redacted_url( $dashboard['idp_entity_id'] );
-	}
+	$built  = \WPVIP\SSO\Preflight\build_config();
+	$config = $built['config'];
 
 	$kill = \WPVIP\SSO\kill_switch_on();
 
@@ -290,9 +267,6 @@ function status() {
 		'metadata_url'     => $kill ? '' : home_url( '/sso/metadata/' ),
 		'error'            => $built['error'],
 		'identity_binding' => identity_binding_label(),
-		// Snapshot-only, like everything else here: reporting status must not
-		// be the thing that calls the Public API.
-		'dashboard'        => $dashboard,
 	);
 }
 

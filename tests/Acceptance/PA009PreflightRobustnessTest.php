@@ -795,10 +795,10 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$this->assertSame( [], $hits, 'every plugin function and constant is imported with use function / use const' );
 	}
 
-	public function test_ac6_the_eight_calls_and_version_are_imported(): void {
+	public function test_ac6_the_calls_and_version_are_imported(): void {
 		$code = (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/preflight.php' );
 
-		foreach ( [ 'Config\\sp_home_url', 'Users\\effective_role_map', 'Dashboard\\is_enabled', 'Users\\fallback_role', 'Support\\is_enabled', 'Dashboard\\status', 'Security\\name_id_index_complete' ] as $fn ) {
+		foreach ( [ 'Config\\sp_home_url', 'Users\\effective_role_map', 'Users\\fallback_role', 'Support\\is_enabled', 'Security\\name_id_index_complete' ] as $fn ) {
 			$this->assertMatchesRegularExpression( '/^use function WPVIP\\\\SSO\\\\' . preg_quote( $fn, '/' ) . '( as \w+)?;$/m', $code, "use function for {$fn}" );
 		}
 		$this->assertMatchesRegularExpression( '/^use const WPVIP\\\\SSO\\\\VERSION( as \w+)?;$/m', $code, 'use const for VERSION' );

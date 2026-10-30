@@ -535,4 +535,50 @@ class StaticGuardsTest extends TestCase {
 	public function test_wordpress_org_updates_are_opted_out(): void {
 		$this->assertMatchesRegularExpression( '/^ \* Update URI: false$/m', file_get_contents( dirname( __DIR__ ) . '/vip-sso.php' ) );
 	}
+
+	/**
+	 * PA-vip-sso-137: the token-based VIP Dashboard organization sync is gone
+	 * and must stay gone. No file in the loaded layer names the VIP Public API
+	 * or declares or uses a Dashboard namespace, src/dashboard.php does not
+	 * exist, and nothing in the layer can send an HTTP request, so no code path
+	 * could carry an Organization Admin token anywhere. The one place the old
+	 * names still appear is the warning that tells an operator to delete them
+	 * (src/preflight.php) and the cleanup that deletes the stored data
+	 * (src/legacy-cleanup.php).
+	 */
+	public function test_the_vip_dashboard_sync_is_gone_and_stays_gone(): void {
+		$root = dirname( __DIR__ );
+
+		$this->assertFileDoesNotExist( $root . '/src/dashboard.php' );
+
+		$files = array_merge( $this->layer_files(), glob( $root . '/src/*/*.php' ) ?: [] );
+		$this->assertGreaterThan( 20, count( $files ), 'the scan found the layer' );
+
+		foreach ( $files as $file ) {
+			$name = str_replace( $root . '/', '', $file );
+			$text = (string) file_get_contents( $file );
+			$code = $this->source_without_comments( $file );
+
+			$this->assertStringNotContainsString( 'api.wpvip.com', $text, "$name names the VIP Public API" );
+			$this->assertDoesNotMatchRegularExpression( '/^\s*namespace\s+(?:[\w]+\\\\)*Dashboard\b/mi', $code, "$name declares a Dashboard namespace" );
+			$this->assertDoesNotMatchRegularExpression( '/\\\\SSO\\\\Dashboard\\\\/i', $code, "$name uses a Dashboard namespace" );
+			$this->assertDoesNotMatchRegularExpression( '/\b(?:wp_remote_\w+|wp_safe_remote_\w+|curl_init|fsockopen|stream_socket_client)\s*\(/', $code, "$name can send a request" );
+			$this->assertStringNotContainsString( "'src/dashboard.php'", $code );
+		}
+
+		$this->assertStringNotContainsString( 'dashboard.php', (string) file_get_contents( $root . '/vip-sso.php' ), 'nothing requires the removed file' );
+	}
+
+	/** The cron event is only ever unscheduled, never booked. */
+	public function test_nothing_schedules_the_removed_sync_event(): void {
+		foreach ( $this->layer_files() as $file ) {
+			$code = $this->source_without_comments( $file );
+
+			$this->assertDoesNotMatchRegularExpression(
+				'/wp_schedule_(?:single_)?event\s*\([^;]*(?:dashboard_sync|CRON_HOOK)/s',
+				$code,
+				basename( $file ) . ' books the removed sync event'
+			);
+		}
+	}
 }

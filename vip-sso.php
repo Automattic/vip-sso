@@ -64,7 +64,7 @@ require_once __DIR__ . '/src/settings-fields.php';
 require_once __DIR__ . '/src/upstream-settings.php';
 require_once __DIR__ . '/src/telemetry.php';
 require_once __DIR__ . '/src/abilities.php';
-require_once __DIR__ . '/src/dashboard.php';
+require_once __DIR__ . '/src/legacy-cleanup.php';
 require_once __DIR__ . '/src/preflight.php';
 require_once __DIR__ . '/src/jetpack.php';
 
@@ -85,6 +85,5 @@ UpstreamSettings\bootstrap();
 Delegation\bootstrap();
 Telemetry\bootstrap();
 Abilities\bootstrap();
-Dashboard\bootstrap();
 // At file load, ahead of Jetpack's first signature check (plugins_loaded 2).
 Jetpack\bootstrap();

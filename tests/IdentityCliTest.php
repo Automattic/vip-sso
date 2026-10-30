@@ -1181,12 +1181,12 @@ class IdentityCliTest extends TestCase {
 			( new ReflectionClass( \WPVIP\SSO\CLI::class ) )->getMethods( ReflectionMethod::IS_PUBLIC )
 		);
 
-		foreach ( [ 'bind', 'unbind', 'bindings', 'status', 'preflight', 'sync', 'index_name_ids', 'install_tables' ] as $command ) {
+		foreach ( [ 'bind', 'unbind', 'bindings', 'status', 'preflight', 'index_name_ids', 'install_tables' ] as $command ) {
 			$this->assertContains( $command, $public );
 		}
 
 		$this->assertSame(
-			[ 'bind', 'bindings', 'index_name_ids', 'install_tables', 'preflight', 'status', 'sync', 'unbind' ],
+			[ 'bind', 'bindings', 'index_name_ids', 'install_tables', 'preflight', 'status', 'unbind' ],
 			array_values( array_diff( $this->sorted( $public ), [ '__construct' ] ) ),
 			'WP-CLI turns every public method into a subcommand: a new helper must not be public'
 		);

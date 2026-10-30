@@ -2,7 +2,6 @@
 
 use PHPUnit\Framework\TestCase;
 
-use const WPVIP\SSO\Dashboard\SNAPSHOT_OPTION;
 use const WPVIP\SSO\Preflight\CHECK_IDS;
 use const WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS;
 
@@ -105,7 +104,6 @@ class DiagnosticsAbilitiesTest extends TestCase {
 			'empty'                       => [ 'empty' ],
 			'array php-saml rejects'      => [ 'invalid' ],
 			'kill switch'                 => [ 'kill' ],
-			'stale truncated snapshot'    => [ 'snapshot' ],
 			'role map with three entries' => [ 'role_map' ],
 		];
 	}
@@ -130,18 +128,6 @@ class DiagnosticsAbilitiesTest extends TestCase {
 			case 'kill':
 				putenv( 'VIP_SAML_KILL_SWITCH=1' );
 				$config = [];
-				break;
-			case 'snapshot':
-				$snapshot = [
-					'fetched_at'      => time() - 3 * DAY_IN_SECONDS,
-					'organization_id' => 42,
-					'application_id'  => 7,
-					'idp'             => [ 'idp_name' => 'Okta', 'idp_entity_id' => 'https://idp.example.gov/metadata', 'force' => true ],
-					'roles_count'     => 12,
-					'roles_truncated' => true,
-				];
-				$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ]      = $snapshot;
-				$GLOBALS['__wp_site_options'][ SNAPSHOT_OPTION ] = $snapshot;
 				break;
 			case 'role_map':
 				putenv( 'VIP_SAML_ROLE_MAP={"a":"editor","b":"author","c":"administrator"}' );
@@ -470,9 +456,6 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	public function test_the_status_ability_redacts_userinfo_in_every_url_field( string $url ): void {
 		$config = self::config_with_url( $url );
 		add_filter( 'wpsimplesaml_config', fn() => $config, 10 );
-		$snapshot = [ 'fetched_at' => time(), 'idp' => [ 'idp_name' => 'Okta', 'idp_entity_id' => $url ] ];
-		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ]      = $snapshot;
-		$GLOBALS['__wp_site_options'][ SNAPSHOT_OPTION ] = $snapshot;
 
 		$status   = \WPVIP\SSO\Abilities\status();
 		$expected = \WPVIP\SSO\Preflight\redact_userinfo( $url );
@@ -486,7 +469,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 			$this->assertSame( $expected, $status[ $field ], $field );
 		}
 
-		$this->assertSame( $expected, $status['dashboard']['idp_entity_id'], 'dashboard.idp_entity_id' );
+		$this->assertArrayNotHasKey( 'dashboard', $status );
 		$this->assertStringNotContainsString( 'SENTPW', (string) json_encode( $status ) );
 	}
 
@@ -512,16 +495,13 @@ class DiagnosticsAbilitiesTest extends TestCase {
 
 	/**
 	 * Final polish (011 ruling): `wp vip-sso status` table rows go through
-	 * preflight's terminal_safe(), so a value from a filter or the VIP
-	 * Dashboard cannot send a terminal escape or hide text with an invisible
+	 * preflight's terminal_safe(), so a value from a filter
+	 * cannot send a terminal escape or hide text with an invisible
 	 * character.
 	 */
 	public function test_cli_status_rows_are_terminal_safe(): void {
 		$config = self::config_with_url( "https://idp.example.test/\e[2J\e]0;owned\x07x\u{202E}gpj.exe" );
 		add_filter( 'wpsimplesaml_config', fn() => $config, 10 );
-		$snapshot = [ 'fetched_at' => time(), 'idp' => [ 'idp_name' => "Okta\e[31m\u{200B}", 'idp_entity_id' => 'https://idp.example.test/' ] ];
-		$GLOBALS['__wp_options'][ SNAPSHOT_OPTION ]      = $snapshot;
-		$GLOBALS['__wp_site_options'][ SNAPSHOT_OPTION ] = $snapshot;
 
 		$output = self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] );
 		$rows   = array_column( $output[0][2], 'value', 'key' );
@@ -533,8 +513,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		}
 
 		$this->assertSame( 'https://idp.example.test/[2J]0;ownedx<U+202E>gpj.exe', $rows['idp_entity_id'] );
-		$this->assertArrayHasKey( 'dashboard_idp', $rows, 'the snapshot shows the Dashboard rows' );
-		$this->assertSame( 'Okta[31m<U+200B>', $rows['dashboard_idp'] );
+		$this->assertSame( [], array_filter( array_keys( $rows ), fn( $key ) => 0 === strpos( $key, 'dashboard' ) ), 'no Dashboard rows' );
 	}
 
 	/**
