@@ -387,7 +387,8 @@ class PostLogoutBindingTest extends TestCase {
 			'another Issuer'          => [ self::response( '_r-d', '_sent-4', 'https://idp.attacker.example' ), [ 'event' => 'slo_response_rejected', 'reason' => 'wrong_issuer' ] ],
 			'Destination extended'    => [ self::response( '_r-e', '_sent-4', self::IDP, self::SLS . '/x' ), [ 'event' => 'slo_response_rejected', 'reason' => 'wrong_destination' ] ],
 			'Destination elsewhere'   => [ self::response( '_r-f', '_sent-4', self::IDP, 'https://other.example/sso/sls' ), [ 'event' => 'slo_response_rejected', 'reason' => 'wrong_destination' ] ],
-			'status not Success'      => [ self::response( '_r-g', '_sent-4', self::IDP, self::SLS, 'urn:oasis:names:tc:SAML:2.0:status:Requester' ), [ 'event' => 'slo_response_rejected', 'reason' => 'logout_not_success' ] ],
+			'no Destination'          => [ self::response( '_r-h', '_sent-4', self::IDP, null ), [ 'event' => 'slo_response_rejected', 'reason' => 'wrong_destination' ] ],
+			'no status code'          => [ str_replace( '<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/>', '', self::response( '_r-g', '_sent-4' ) ), [ 'event' => 'slo_response_rejected', 'reason' => 'missing_status' ] ],
 		];
 
 		foreach ( $cases as $label => [ $xml, $event ] ) {
@@ -398,8 +399,75 @@ class PostLogoutBindingTest extends TestCase {
 			$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS, $label );
 		}
 
-		// Destination is optional; without it the response is accepted.
-		$this->assertSame( [ 'action' => 'home' ], $this->deliver( self::auth(), self::body( 'SAMLResponse', self::sign( self::response( '_r-h', '_sent-4', self::IDP, null ) ) ) )['outcome'] );
+	}
+
+	/**
+	 * PA-vip-sso-150 (review Q7, SAML bindings 3.5.5.2): a signed POST
+	 * LogoutResponse must carry a Destination. Without one it is refused as
+	 * `wrong_destination` before the claim, so the request stays answerable.
+	 * On f1c629c it was accepted.
+	 */
+	public function test_a_post_logout_response_without_destination_is_refused_before_the_claim(): void {
+		$this->seed_jane();
+		record_outgoing_logout_request( '_sent-nodest', self::JANE_ID );
+		$before = self::records();
+
+		$result = $this->deliver( self::auth(), self::body( 'SAMLResponse', self::sign( self::response( '_r-nodest', '_sent-nodest', self::IDP, null ) ) ) );
+
+		$this->assertRefused( $result, [ [ 'event' => 'slo_response_rejected', 'reason' => 'wrong_destination' ] ], $before, 'no Destination' );
+		$this->assertSame( [ 'action' => 'home' ], $this->deliver( self::auth(), self::body( 'SAMLResponse', self::sign( self::response( '_r-dest', '_sent-nodest' ) ) ) )['outcome'], 'the request is still answerable' );
+	}
+
+	/**
+	 * PA-vip-sso-150 (Okta run 7): a signed POST LogoutResponse that passes
+	 * every check but whose status is not Success is claimed once, writes one
+	 * `slo_response_warning` with the top and second-level status codes
+	 * (never the StatusMessage, and `other` for a value that is not a SAML
+	 * status URN), ends the signed-out user's session as a Success one would,
+	 * and lands on home. A replay is refused. On f1c629c it was refused
+	 * (`slo_response_rejected` `logout_not_success`).
+	 */
+	public function test_a_post_logout_response_that_is_not_success_lands_on_home_with_a_warning(): void {
+		record_outgoing_logout_request( '_sent-150', self::JANE_ID );
+		$GLOBALS['__wp_current_user_id'] = self::JANE_ID;
+		$xml                             = str_replace(
+			'<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"/></samlp:Status>',
+			'<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"><samlp:StatusCode Value="okta says marker-150"/></samlp:StatusCode><samlp:StatusMessage>marker-150-idp-text</samlp:StatusMessage></samlp:Status>',
+			self::response( '_resp-150', '_sent-150', self::IDP, self::SLS, 'urn:oasis:names:tc:SAML:2.0:status:Responder' )
+		);
+		$body                            = self::body( 'SAMLResponse', self::sign( $xml ) );
+		$before                          = self::records();
+
+		$first = $this->deliver( self::auth(), $body );
+
+		$this->assertSame( [ 'action' => 'home' ], $first['outcome'], $first['log'] );
+		$this->assertSame(
+			[ [ 'event' => 'slo_response_warning', 'reason' => 'logout_not_success', 'status' => 'urn:oasis:names:tc:SAML:2.0:status:Responder', 'sub_status' => 'other' ] ],
+			$first['events'],
+			'one warning line'
+		);
+		$this->assertStringNotContainsString( 'marker-150', $first['log'], 'neither StatusMessage nor a free-text code is logged' );
+		$this->assertNotSame( $before, self::records(), 'claimed' );
+		$this->assertTrue( $GLOBALS['__wp_current_session_destroyed'] ?? false, 'the user who signed out loses this browser session, as for Success' );
+		$this->assertSame( 0, get_current_user_id() );
+
+		$second = $this->deliver( self::auth(), $body );
+
+		$this->assertSame( [ 'action' => 'refuse' ], $second['outcome'] );
+		$this->assertSame( [ [ 'event' => 'slo_response_rejected', 'reason' => 'replayed', 'request' => substr( md5( '_sent-150' ), 0, 12 ) ] ], $second['events'] );
+	}
+
+	/** PA-vip-sso-150, V-04: another signed-in user who opens a non-Success POST response stays signed in. */
+	public function test_a_post_non_success_response_opened_by_another_user_does_not_sign_them_out(): void {
+		record_outgoing_logout_request( '_sent-150-v04', self::JANE_ID );
+		$GLOBALS['__wp_current_user_id'] = 9;
+
+		$result = $this->deliver( self::auth(), self::body( 'SAMLResponse', self::sign( self::response( '_resp-150-v04', '_sent-150-v04', self::IDP, self::SLS, 'urn:oasis:names:tc:SAML:2.0:status:Requester' ) ) ) );
+
+		$this->assertSame( [ 'action' => 'home' ], $result['outcome'], $result['log'] );
+		$this->assertSame( [ [ 'event' => 'slo_response_warning', 'reason' => 'logout_not_success', 'status' => 'urn:oasis:names:tc:SAML:2.0:status:Requester' ] ], $result['events'] );
+		$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS );
+		$this->assertSame( 9, get_current_user_id() );
 	}
 
 	/**

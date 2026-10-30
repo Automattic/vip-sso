@@ -2508,6 +2508,21 @@ function action_sls_redirect( $auth ) {
 		}
 	}
 
+	// php-saml refuses a valid response whose status is not Success with this
+	// one error, after every check, ours and its own, has passed and the
+	// response is claimed. Land it like a Success one, with a warning
+	// (PA-vip-sso-150): the site session already ended at sign-out.
+	$not_success = ( 'SAMLResponse' === $type && array( 'logout_not_success' ) === $auth->getErrors() )
+		? logout_response_not_success_fields( (string) $auth->getLastResponseXML() )
+		: null;
+
+	if ( $not_success ) {
+		log_event( 'slo_response_warning', $not_success );
+		end_session_answered_by_response( (string) $auth->getLastResponseXML() );
+		wp_safe_redirect( home_url( '/' ) );
+		exit;
+	}
+
 	if ( $auth->getErrors() ) {
 		// php-saml's error list holds fixed names (invalid_logout_request,
 		// logout_not_success); its reason is message text, so log a code.
@@ -2554,8 +2569,9 @@ function action_sls_redirect( $auth ) {
  *   is on that request ID, so a second, differently identified response to
  *   the same request is refused too. Before that, it must pass
  *   post_logout_response_refusal(), as on the HTTP-POST binding: an Issuer
- *   equal to the IdP entity ID, a Destination, when present, equal to the
- *   SLS URL, and status Success.
+ *   equal to the IdP entity ID, a Destination equal to the SLS URL, and a
+ *   status code. A status other than Success is not refused
+ *   (action_sls_redirect() lands it with a warning, PA-vip-sso-150).
  *
  * The message is parsed by php-saml's own constructors from the same
  * `$_GET` bytes processSLO() will read, without wp_unslash(): WordPress
@@ -2586,7 +2602,7 @@ function claim_redirect_logout_message( $auth, $type ) {
 		return array( 'slo_rejected', array( 'error' => logout_refusal_code( $e ) ) );
 	}
 
-	// The HTTP-POST path's Issuer, exact Destination and status rule, so a
+	// The HTTP-POST path's Issuer, exact Destination and status code rule, so a
 	// response is judged the same on both bindings (PA-vip-sso-146). Before
 	// the claim, so a refused response leaves the outgoing request unanswered.
 	if ( ! $is_request ) {
@@ -2786,12 +2802,16 @@ function process_post_logout( $auth, $raw_body ) {
  *    (post_logout_reference_uri()):
  *    `slo_rejected` `invalid_signature` with the failure as `detail`.
  * 7. A LogoutResponse: Issuer present and the IdP's (`wrong_issuer`), a
- *    Destination equal to this site's SLS URL (`wrong_destination`), status
- *    Success (`logout_not_success`), before php-saml's checks as on the
+ *    Destination present and equal to this site's SLS URL (`wrong_destination`), a
+ *    status code (`missing_status`), before php-saml's checks as on the
  *    Redirect path.
  * 8. php-saml's own checks on exactly those bytes (Issuer, Destination,
  *    NotOnOrAfter, schema): `slo_rejected` with an `error` code.
  * 9. The claim: replay, InResponseTo, request age (claim_logout_message()).
+ *
+ * A LogoutResponse that passes all of them lands on home whatever its
+ * status; one that is not Success also writes `slo_response_warning`
+ * `logout_not_success` (PA-vip-sso-150).
  *
  * Events: `slo_rejected` for 1, 2, 6 and 8 (as on the Redirect path),
  * otherwise `slo_request_rejected` or `slo_response_rejected`.
@@ -2965,6 +2985,14 @@ function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
 	}
 
 	if ( ! $is_request ) {
+		// Every check passed and the claim is made: a status other than
+		// Success lands the same way, with a warning (PA-vip-sso-150).
+		$not_success = logout_response_not_success_fields( $xml );
+
+		if ( $not_success ) {
+			log_event( 'slo_response_warning', $not_success );
+		}
+
 		// The SP-initiated logout is complete; the Redirect path's landing.
 		end_session_answered_by_response( $xml );
 
@@ -3043,14 +3071,21 @@ function post_logout_parameters_ambiguous( string $raw_body, array $post, string
 
 /**
  * The LogoutResponse checks php-saml's isValid() leaves open: it accepts a
- * response with no Issuer, and compares Destination as a prefix. One rule
+ * response with no Issuer or no Destination, and compares Destination as a
+ * prefix. One rule
  * for both bindings: process_post_logout() and
  * claim_redirect_logout_message() call it before the claim.
+ *
+ * A status other than Success is not refused here (PA-vip-sso-150): the
+ * site session already ended at sign-out, so such a response is claimed
+ * and landed like a Success one, with a warning
+ * (logout_response_not_success_fields()). Only a response with no status
+ * code at all is refused, as malformed.
  *
  * @param \OneLogin\Saml2\LogoutResponse $response The verified response.
  * @param \DOMDocument                   $dom      The same response as a document.
  * @param \OneLogin\Saml2\Settings       $settings The verifying configuration.
- * @return string '' when it passes, else `wrong_issuer`, `wrong_destination` or `logout_not_success`.
+ * @return string '' when it passes, else `wrong_issuer`, `wrong_destination` or `missing_status`.
  */
 function post_logout_response_refusal( $response, \DOMDocument $dom, $settings ): string {
 	$idp    = $settings->getIdPData();
@@ -3063,15 +3098,74 @@ function post_logout_response_refusal( $response, \DOMDocument $dom, $settings )
 	$root = $dom->documentElement;
 	$sp   = $settings->getSPData();
 
-	if ( $root->hasAttribute( 'Destination' ) && (string) ( $sp['singleLogoutService']['url'] ?? '' ) !== $root->getAttribute( 'Destination' ) ) {
+	// Required, not only matched when present: a signed LogoutResponse over
+	// HTTP-Redirect or HTTP-POST MUST carry Destination (SAML bindings
+	// 3.4.5.2, 3.5.5.2; PA-vip-sso-150). php-saml checks it only when present.
+	if ( ! $root->hasAttribute( 'Destination' ) || (string) ( $sp['singleLogoutService']['url'] ?? '' ) !== $root->getAttribute( 'Destination' ) ) {
 		return 'wrong_destination';
 	}
 
-	if ( \OneLogin\Saml2\Constants::STATUS_SUCCESS !== $response->getStatus() ) {
-		return 'logout_not_success';
+	$status = $response->getStatus();
+
+	if ( ! is_string( $status ) || '' === $status ) {
+		return 'missing_status';
 	}
 
 	return '';
+}
+
+/**
+ * The `slo_response_warning` fields for a LogoutResponse whose top-level
+ * status is not Success (PA-vip-sso-150), for a response that has passed
+ * every check and been claimed: Okta, for one, answers with a non-Success
+ * status when its own session has already ended. The site session ended at
+ * sign-out, so the response lands like a Success one.
+ *
+ * Only the top-level and second-level StatusCode values are read, never
+ * StatusMessage (text the IdP chose). A value that is not a SAML 2.0 status
+ * URN is logged as `other`.
+ *
+ * @param string $response_xml The verified, claimed LogoutResponse XML.
+ * @return array<string, string>|null `reason`, `status` and, when present,
+ *         `sub_status`; null when the status is Success or cannot be read.
+ */
+function logout_response_not_success_fields( string $response_xml ): ?array {
+	try {
+		$dom = '' === $response_xml ? false : \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), $response_xml );
+	} catch ( \Throwable $e ) {
+		$dom = false;
+	}
+
+	if ( ! $dom instanceof \DOMDocument || ! $dom->documentElement ) {
+		return null;
+	}
+
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'samlp', \OneLogin\Saml2\Constants::NS_SAMLP );
+	$top = $xpath->query( '/samlp:LogoutResponse/samlp:Status/samlp:StatusCode' );
+
+	if ( ! $top || 1 !== $top->length ) {
+		return null;
+	}
+
+	$status = (string) $top->item( 0 )->getAttribute( 'Value' );
+
+	if ( '' === $status || \OneLogin\Saml2\Constants::STATUS_SUCCESS === $status ) {
+		return null;
+	}
+
+	$code   = static fn( string $value ): string => preg_match( '/^urn:oasis:names:tc:SAML:2\.0:status:[A-Za-z]{1,64}$/', $value ) ? $value : 'other';
+	$fields = array(
+		'reason' => 'logout_not_success',
+		'status' => $code( $status ),
+	);
+	$sub    = $xpath->query( 'samlp:StatusCode', $top->item( 0 ) );
+
+	if ( $sub && $sub->length > 0 ) {
+		$fields['sub_status'] = $code( (string) $sub->item( 0 )->getAttribute( 'Value' ) );
+	}
+
+	return $fields;
 }
 
 /**
