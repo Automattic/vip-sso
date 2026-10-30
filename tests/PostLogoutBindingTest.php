@@ -384,9 +384,9 @@ class PostLogoutBindingTest extends TestCase {
 			'unknown request'         => [ self::response( '_r-a', '_never-sent' ), [ 'event' => 'slo_response_rejected', 'reason' => 'unknown_request', 'request' => substr( md5( '_never-sent' ), 0, 12 ) ] ],
 			'no InResponseTo'         => [ self::response( '_r-b', null ), [ 'event' => 'slo_response_rejected', 'reason' => 'no_in_response_to' ] ],
 			'no Issuer'               => [ self::response( '_r-c', '_sent-4', null ), [ 'event' => 'slo_response_rejected', 'reason' => 'wrong_issuer' ] ],
-			'another Issuer'          => [ self::response( '_r-d', '_sent-4', 'https://idp.attacker.example' ), [ 'event' => 'slo_rejected', 'error' => 'wrong_issuer' ] ],
+			'another Issuer'          => [ self::response( '_r-d', '_sent-4', 'https://idp.attacker.example' ), [ 'event' => 'slo_response_rejected', 'reason' => 'wrong_issuer' ] ],
 			'Destination extended'    => [ self::response( '_r-e', '_sent-4', self::IDP, self::SLS . '/x' ), [ 'event' => 'slo_response_rejected', 'reason' => 'wrong_destination' ] ],
-			'Destination elsewhere'   => [ self::response( '_r-f', '_sent-4', self::IDP, 'https://other.example/sso/sls' ), [ 'event' => 'slo_rejected', 'error' => 'wrong_destination' ] ],
+			'Destination elsewhere'   => [ self::response( '_r-f', '_sent-4', self::IDP, 'https://other.example/sso/sls' ), [ 'event' => 'slo_response_rejected', 'reason' => 'wrong_destination' ] ],
 			'status not Success'      => [ self::response( '_r-g', '_sent-4', self::IDP, self::SLS, 'urn:oasis:names:tc:SAML:2.0:status:Requester' ), [ 'event' => 'slo_response_rejected', 'reason' => 'logout_not_success' ] ],
 		];
 
@@ -400,6 +400,35 @@ class PostLogoutBindingTest extends TestCase {
 
 		// Destination is optional; without it the response is accepted.
 		$this->assertSame( [ 'action' => 'home' ], $this->deliver( self::auth(), self::body( 'SAMLResponse', self::sign( self::response( '_r-h', '_sent-4', self::IDP, null ) ) ) )['outcome'] );
+	}
+
+	/**
+	 * PA-vip-sso-148 (human review 0.12.0): the response rule runs before
+	 * php-saml's checks, as on the Redirect path (PA-vip-sso-146), so a
+	 * present but wrong Issuer or Destination is one audit shape on both
+	 * bindings: `slo_response_rejected` with a `reason`, never `slo_rejected`
+	 * with php-saml's `error`. On b0ea2f7 php-saml ran first and logged
+	 * `slo_rejected` `error` `wrong_issuer` / `wrong_destination`.
+	 */
+	public function test_a_wrong_issuer_or_destination_post_response_is_audited_as_on_redirect(): void {
+		$this->seed_jane();
+		record_outgoing_logout_request( '_sent-shape', self::JANE_ID );
+
+		$cases = [
+			'wrong Issuer'      => [ self::response( '_r-shape-a', '_sent-shape', 'https://idp.attacker.example' ), 'wrong_issuer' ],
+			'wrong Destination' => [ self::response( '_r-shape-b', '_sent-shape', self::IDP, 'https://other.example/sso/sls' ), 'wrong_destination' ],
+		];
+
+		foreach ( $cases as $label => [ $xml, $reason ] ) {
+			$before = self::records();
+			$result = $this->deliver( self::auth(), self::body( 'SAMLResponse', self::sign( $xml ) ) );
+
+			$this->assertRefused( $result, [ [ 'event' => 'slo_response_rejected', 'reason' => $reason ] ], $before, $label );
+			$this->assertNotContains( 'slo_rejected', array_column( $result['events'], 'event' ), $label . ': not php-saml\'s event' );
+		}
+
+		// The request the refusals answered is still outstanding: the genuine response lands once.
+		$this->assertSame( [ 'action' => 'home' ], $this->deliver( self::auth(), self::body( 'SAMLResponse', self::sign( self::response( '_r-shape-c', '_sent-shape' ) ) ) )['outcome'] );
 	}
 
 	// ------------------------------------------------------------------
@@ -473,6 +502,24 @@ class PostLogoutBindingTest extends TestCase {
 		$this->assertStringContainsString( '<button type="submit">', $html, 'works without script' );
 	}
 
+	/**
+	 * PA-vip-sso-148: the answer page is a titled document with a language, a
+	 * line saying what is happening, and a visible, named submit button inside
+	 * the form for a browser that runs no script; the only script submits it.
+	 * The e2e spec runs axe and the keyboard on the real page.
+	 */
+	public function test_the_response_form_is_an_accessible_document(): void {
+		$html = post_logout_response_form( self::IDP . '/slo', [ 'SAMLResponse' => 'PHg+' ] );
+
+		$this->assertMatchesRegularExpression( '#^<!DOCTYPE html><html lang="[a-zA-Z]{2,3}(-[a-zA-Z0-9]+)*">#', $html, 'doctype and a language' );
+		$this->assertStringContainsString( '<meta charset="utf-8">', $html );
+		$this->assertStringContainsString( '<title>Signing out</title>', $html );
+		$this->assertStringContainsString( '<p>Finishing sign-out at your identity provider.</p>', $html );
+		$this->assertMatchesRegularExpression( '#<form id="vip-sso-slo-response"[^>]*>.*<button type="submit">Continue</button></form>#s', $html, 'a named button inside the form, not hidden' );
+		$this->assertStringNotContainsString( '<noscript>', $html, 'the button is shown with or without script' );
+		$this->assertSame( '<script>document.getElementById("vip-sso-slo-response").submit();</script>', substr( $html, strpos( $html, '<script>' ), strlen( '<script>document.getElementById("vip-sso-slo-response").submit();</script>' ) ) );
+	}
+
 	/** RelayState is never a redirect target; with no IdP SLO URL the request is handled and lands on home. */
 	public function test_relay_state_is_never_a_target_and_no_slo_url_lands_on_home(): void {
 		$this->seed_jane();
@@ -541,6 +588,24 @@ class PostLogoutBindingTest extends TestCase {
 			$before = self::records();
 			$this->assertRefused( $this->deliver( self::auth(), self::body( 'SAMLRequest', self::sign( $xml ) ) ), [ $event ], $before, $label );
 		}
+	}
+
+	/**
+	 * PA-vip-sso-148 (human review 0.12.0, Q on V4-06): a signed POST
+	 * LogoutRequest with no Destination attribute is accepted. php-saml checks
+	 * Destination only when it is present, as on the Redirect binding; this
+	 * pins that behavior so a change to it is a visible decision.
+	 */
+	public function test_a_signed_post_logout_request_without_destination_is_accepted(): void {
+		$this->seed_jane();
+		$xml = str_replace( ' Destination="' . self::SLS . '"', '', self::request( '_req-no-dest' ) );
+		$this->assertStringNotContainsString( 'Destination=', $xml, 'the fixture has no Destination' );
+
+		$result = $this->deliver( self::auth(), self::body( 'SAMLRequest', self::sign( $xml ) ) );
+
+		$this->assertSame( 'redirect', $result['outcome']['action'] ?? null, $result['log'] );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][ self::JANE_ID ], 'the named user\'s sessions ended' );
+		$this->assertSame( [ [ 'event' => 'slo_sessions_ended', 'user_id' => self::JANE_ID ] ], $result['events'] );
 	}
 
 	/** Per-site SSO configs: the Redirect path's IdP scope applies unchanged (only this site's SAML sessions of an unbound account end). */
