@@ -611,15 +611,30 @@ async function cmdRotate( c, key, action ) {
 	}
 }
 
+// Re-read every app's metadata into the state file. Read-only on the Okta side:
+// use it after changing an app by hand (for example turning on SLO), where a
+// setup run would PUT the app and overwrite those settings.
+async function cmdRefresh( c ) {
+	const state = readState();
+	if ( ! state || ! state.apps ) {
+		throw new Error( 'no state file; run setup first' );
+	}
+	for ( const [ key, entry ] of Object.entries( state.apps ) ) {
+		await refreshFromMetadata( c, entry, entry.kid );
+		say( `  ${ key }: issuer ${ entry.issuer } slo ${ entry.sloUrl || '(none)' } certs ${ entry.certs.length }` );
+	}
+	writeState( state );
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
-const USAGE = 'usage: okta.mjs setup | teardown | status | rotate <single|network|site-a|site-b> generate|activate|restore';
+const USAGE = 'usage: okta.mjs setup | teardown | status | refresh | rotate <single|network|site-a|site-b> generate|activate|restore';
 
 export async function main( argv, env ) {
 	const [ cmd, a1, a2 ] = argv;
-	if ( ! [ 'setup', 'teardown', 'status', 'rotate' ].includes( cmd ) ) {
+	if ( ! [ 'setup', 'teardown', 'status', 'refresh', 'rotate' ].includes( cmd ) ) {
 		throw new Error( USAGE );
 	}
 	if ( cmd === 'rotate' && ( ! Object.keys( SITES ).includes( a1 ) || ! [ 'generate', 'activate', 'restore' ].includes( a2 ) ) ) {
@@ -637,6 +652,8 @@ export async function main( argv, env ) {
 		await cmdTeardown( c );
 	} else if ( cmd === 'status' ) {
 		await cmdStatus( c, host );
+	} else if ( cmd === 'refresh' ) {
+		await cmdRefresh( c );
 	} else {
 		await cmdRotate( c, a1, a2 );
 	}
