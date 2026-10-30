@@ -2621,15 +2621,23 @@ function check_dashboard_sync_removed() {
 		return check( 'dashboard_sync_removed', 'pass', 'No settings from the removed VIP Dashboard sync are set.' );
 	}
 
-	return check(
-		'dashboard_sync_removed',
-		'warn',
-		sprintf(
-			'The VIP Dashboard sync was removed in 0.12.0 and these settings are ignored: %s. Delete them. If a token was set, revoke it in the VIP Dashboard. SSO is no longer forced because the organization enforced it through the sync; if you relied on that, set VIP_SAML_FORCE (WPVIP_SSO_FORCE on VIP) to true yourself.',
-			implode( ', ', $found )
-		),
-		array( 'removed_settings' => $found )
+	$message = sprintf(
+		'The VIP Dashboard sync was removed in 0.12.0 and these settings are ignored: %s. Delete them.',
+		implode( ', ', $found )
 	);
+
+	if ( in_array( 'VIP_SAML_DASHBOARD_TOKEN', $found, true ) ) {
+		$message .= ' Revoke the token in the VIP Dashboard.';
+	}
+
+	// Only say forcing is gone when nothing forces SSO now: the code, the
+	// environment, a config source and the settings screen all answer
+	// through the same filter the sign-in path uses.
+	if ( ! (bool) apply_filters( 'wpsimplesaml_force', false ) ) {
+		$message .= ' SSO is no longer forced by the organization setting, and nothing else forces it on this site. If you relied on that, set VIP_SAML_FORCE (WPVIP_SSO_FORCE on VIP) to true yourself.';
+	}
+
+	return check( 'dashboard_sync_removed', 'warn', $message, array( 'removed_settings' => $found ) );
 }
 
 /**

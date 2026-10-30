@@ -3079,7 +3079,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertStringContainsString( $name, $check['message'] );
 		$this->assertStringContainsString( 'removed in 0.12.0', $check['message'] );
-		$this->assertStringContainsString( 'revoke it in the VIP Dashboard', $check['message'] );
+		$this->assertSame( 'VIP_SAML_DASHBOARD_TOKEN' === $name, str_contains( $check['message'], 'Revoke the token in the VIP Dashboard' ), 'the revoke sentence only when a token setting is left over' );
 		$this->assertStringContainsString( 'VIP_SAML_FORCE', $check['message'], 'tells a site that relied on the organization setting to force SSO itself' );
 		$this->assertSame( [ $name ], $check['detail']['removed_settings'] );
 		$this->assertStringNotContainsString( self::SENTINEL, (string) json_encode( $report ) );
@@ -3111,6 +3111,32 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [ 'VIP_SAML_DASHBOARD_SYNC', 'VIP_SAML_DASHBOARD_TOKEN' ], $check['detail']['removed_settings'] );
 		$this->assertSame( 1, count( array_filter( $report['checks'], fn( $c ) => 'dashboard_sync_removed' === $c['id'] ) ) );
 		$this->assertStringNotContainsString( self::SENTINEL, (string) json_encode( $report ) );
+	}
+
+	public function test_a_leftover_token_on_a_site_that_is_not_forced_gets_both_sentences(): void {
+		add_filter( 'wpsimplesaml_force', '\\WPVIP\\SSO\\Security\\force_sso', 20 );
+		putenv( 'VIP_SAML_DASHBOARD_TOKEN=' . self::SENTINEL );
+
+		$check = $this->check( run(), 'dashboard_sync_removed' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'Revoke the token in the VIP Dashboard.', $check['message'] );
+		$this->assertStringContainsString( 'SSO is no longer forced', $check['message'] );
+		$this->assertStringNotContainsString( self::SENTINEL, $check['message'] );
+	}
+
+	public function test_a_leftover_org_id_on_a_site_forced_by_vip_saml_force_gets_neither_sentence(): void {
+		add_filter( 'wpsimplesaml_force', '\\WPVIP\\SSO\\Security\\force_sso', 20 );
+		putenv( 'VIP_SAML_FORCE=true' );
+		putenv( 'VIP_SAML_DASHBOARD_ORG_ID=12345' );
+
+		$check = $this->check( run(), 'dashboard_sync_removed' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 'VIP_SAML_DASHBOARD_ORG_ID' ], $check['detail']['removed_settings'] );
+		$this->assertStringNotContainsString( 'no longer forced', $check['message'] );
+		$this->assertStringNotContainsString( 'Revoke', $check['message'] );
+		$this->assertStringNotContainsString( '12345', $check['message'] );
 	}
 
 	public function test_the_leftover_check_reads_no_option_and_makes_no_request(): void {

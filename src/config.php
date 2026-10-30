@@ -1339,8 +1339,8 @@ function parse_force( $value ) {
 /**
  * Whether `VIP_SAML_FORCE` decides forced SSO, so the SSO Status on the
  * settings screen is not in effect (PA-vip-sso-076). True only for a value
- * Security\force_sso() acts on: a recognized one, from code, the environment
- * or VIP_SSO_CONFIG. An empty or unrecognized value
+ * Security\force_sso() acts on: a recognized one, from VIP_SSO_CONFIG, code, the
+ * environment or a vip_simple_saml_config_source filter. An empty or unrecognized value
  * decides nothing, so the screen still does.
  *
  * @return bool
@@ -1356,7 +1356,7 @@ function force_decided_by_setting() {
  * (PA-vip-sso-076): the entity ID, sign-in URL and certificate settings,
  * each with the source that supplies it (VIP_SSO_CONFIG key, constant, or
  * WPVIP_SSO_* variable). Empty unless all three are set and idp_from_env()
- * builds an identity provider from them;
+ * builds an identity provider from them.
  *
  * @return string[] Source names, no values.
  */
