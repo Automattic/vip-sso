@@ -2260,6 +2260,15 @@ function remember_saml_session_for_logout() {
  * Anything short of that (no SAML session, IdP without SLO, builder error)
  * leaves upstream's local logout untouched.
  *
+ * When the LogoutRequest is sent, the user's other sessions end first, by
+ * the same rule as a LogoutRequest from the IdP (end_logout_sessions(),
+ * scoped by the IdP this site's configuration names): every session on a
+ * single site or in network mode, so a subsite on another host does not
+ * stay signed in; with per-site SSO configs, only this site's SAML sessions
+ * unless the account is bound under that IdP (PA-vip-sso-151). The
+ * LogoutResponse would otherwise end only the session on the host it lands
+ * on.
+ *
  * @param int $user_id User that logged out.
  */
 function single_logout_at_idp( $user_id = 0 ) {
@@ -2270,6 +2279,12 @@ function single_logout_at_idp( $user_id = 0 ) {
 
 	if ( ! $url ) {
 		return;
+	}
+
+	$user = $user_id ? get_userdata( (int) $user_id ) : false;
+
+	if ( $user && $user->ID ) {
+		end_logout_sessions( $user, \WPVIP\SSO\Identity\verified_idp() );
 	}
 
 	log_event( 'slo_request_sent', array( 'user_id' => (int) $user_id ) );
@@ -4524,6 +4539,8 @@ function end_sessions_named_in_request( $request_xml, $idp = '' ) {
  * sessions from other sites survive. A session flagged before 0.9.1 has no
  * site and is left alone. An unknown IdP ('') narrows too. Network mode and
  * single sites, and an account bound under the verifying IdP, are unchanged.
+ * A sign-out on this site that sends the IdP a LogoutRequest ends sessions
+ * through this too (single_logout_at_idp()), with this site's configured IdP.
  *
  * @param \WP_User $user The account the NameID resolved to.
  * @param string   $idp  entityId of the IdP configuration that verified the message.
