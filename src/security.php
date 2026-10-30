@@ -2770,14 +2770,15 @@ function process_post_logout( $auth, $raw_body ) {
  * 6. The root-bound signature, Reference `#` plus the root ID only
  *    (post_logout_reference_uri()):
  *    `slo_rejected` `invalid_signature` with the failure as `detail`.
- * 7. php-saml's own checks on exactly those bytes (Issuer, Destination,
- *    NotOnOrAfter, schema): `slo_rejected` with an `error` code.
- * 8. A LogoutResponse: Issuer present and the IdP's (`wrong_issuer`), a
+ * 7. A LogoutResponse: Issuer present and the IdP's (`wrong_issuer`), a
  *    Destination equal to this site's SLS URL (`wrong_destination`), status
- *    Success (`logout_not_success`).
+ *    Success (`logout_not_success`), before php-saml's checks as on the
+ *    Redirect path.
+ * 8. php-saml's own checks on exactly those bytes (Issuer, Destination,
+ *    NotOnOrAfter, schema): `slo_rejected` with an `error` code.
  * 9. The claim: replay, InResponseTo, request age (claim_logout_message()).
  *
- * Events: `slo_rejected` for 1, 2, 6 and 7 (as on the Redirect path),
+ * Events: `slo_rejected` for 1, 2, 6 and 8 (as on the Redirect path),
  * otherwise `slo_request_rejected` or `slo_response_rejected`.
  *
  * @param \OneLogin\Saml2\Auth $auth
@@ -2919,6 +2920,16 @@ function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
 			);
 		}
 
+		// A response's Issuer, Destination and Status rule before php-saml's
+		// own checks, as on the Redirect path (PA-vip-sso-146), so a fault
+		// has one audit shape on both bindings: `slo_response_rejected`
+		// `wrong_issuer`, never `slo_rejected` `error` `wrong_issuer`.
+		$refusal = $is_request ? '' : post_logout_response_refusal( $message, $dom, $settings );
+
+		if ( '' !== $refusal ) {
+			return post_logout_refused( $event, array( 'reason' => $refusal ), $warnings );
+		}
+
 		$valid     = $message->isValid();
 		$exception = $valid ? null : $message->getErrorException();
 	} catch ( \Throwable $e ) {
@@ -2929,14 +2940,6 @@ function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
 	if ( ! $valid ) {
 		// A code, never php-saml's text, which quotes values the sender chose.
 		return post_logout_refused( 'slo_rejected', array( 'error' => logout_refusal_code( $exception ) ), $warnings );
-	}
-
-	if ( ! $is_request ) {
-		$refusal = post_logout_response_refusal( $message, $dom, $settings );
-
-		if ( $refusal ) {
-			return post_logout_refused( $event, array( 'reason' => $refusal ), $warnings );
-		}
 	}
 
 	// Last check, so no refusal burns an ID or answers a request.

@@ -420,7 +420,7 @@ services:
   # realm (keycloak/realm-export-b.json). Keycloak's SOAP back-channel logout
   # reaches the subsite through the keycloak service's extra_hosts entry (its
   # realm-b client points at http://sub.localhost:8100/sso/sls, the published
-  # port). Used by cross-idp-refusal.spec.js.
+  # port). Used by cross-idp-refusal.spec.js and slo-post-binding-multisite.spec.js.
   wordpress-persite:
     image: *wp-image
     depends_on: *wp-depends-on-mysql
