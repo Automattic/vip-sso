@@ -1558,7 +1558,11 @@ function idp_from_env() {
 		'x509cert'            => $cert,
 	);
 
-	// Single logout: php-saml only speaks the HTTP-Redirect binding for SLO.
+	// Single logout: the IdP's SLO endpoint is always set on the HTTP-Redirect
+	// binding here, so outgoing logout messages and the answer to a request go by
+	// redirect. Incoming messages are also accepted over HTTP-POST and SOAP
+	// (Security\action_sls()); a POST answer needs IdP metadata that lists
+	// only an HTTP-POST SingleLogoutService.
 	// Settings-screen value is the fallback, same precedence as every other
 	// UI-backed field (env wins, then the option, per idp_slo_url_setting()).
 	$slo_url = idp_slo_url_setting();

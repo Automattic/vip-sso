@@ -10,7 +10,7 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 ## Limitations
 
 - The ability only reports. VIP SSO registers no ability that changes SSO settings, turns SSO on or off, or returns secrets.
-- The ability does not include the `identity_binding` row that `wp vip-sso status` shows. The [`vip-sso/preflight` ability](preflight-ability.md) reports the account binding mode and the administrator-level accounts that are not bound, in its `identity_binding` check.
+- The ability reports the account binding mode only. The [`vip-sso/preflight` ability](preflight-ability.md) also lists the administrator-level accounts that are not bound, in its `identity_binding` check.
 - While SSO is forced, application passwords are turned off, so an external tool cannot authenticate to the REST API with an application password to run the ability. Read more in [Force SSO](force-sso.md).
 
 ## Ability details
@@ -36,6 +36,7 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 | `acs_url` | String | The assertion consumer service (ACS) URL. |
 | `metadata_url` | String | The site's SP metadata URL. An empty string while the kill switch is on, because the metadata endpoint is disabled then. |
 | `error` | String | Why the configuration is not valid, or an empty string. When `configured` is `false`, an empty string means nothing is configured, and a message means a configuration could not be built: for example, `Invalid IdP XML metadata` when the IdP metadata is missing or unreadable, or `a wpsimplesaml_config filter returned string, not an array.` when custom filter code returns the wrong type. When `configured` is `true`, it is why the configuration was rejected. |
+| `identity_binding` | String | The account binding mode, `strict`, `first-login` or `off`, as the `identity_binding` row of `wp vip-sso status` shows it. `(default)` follows the mode when `VIP_SAML_IDENTITY_BINDING` is not set, and `(setting not recognized)` when it is set to a value the plugin does not know. A mode name only, never an identity. |
 
 `idp_entity_id`, `sp_entity_id`, and `acs_url` follow the same redaction rule as `wp vip-sso preflight`, described under `detail` in [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight): a value with an `@` or an escaped `@` such as `\x40` anywhere, or with a `%`, `&`, or `\` before its first `/`, shows only its scheme and `[redacted]`, and a query string or fragment is shown as `?[redacted]` or `#[redacted]`.
 
@@ -51,6 +52,7 @@ Example output:
     "sp_entity_id": "https://example.com/",
     "acs_url": "https://example.com/sso/verify",
     "metadata_url": "https://example.com/sso/metadata/",
-    "error": ""
+    "error": "",
+    "identity_binding": "strict (default)"
 }
 ```

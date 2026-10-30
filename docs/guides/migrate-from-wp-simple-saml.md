@@ -126,7 +126,8 @@ Each row names the VIP SSO behavior and where to read more. A row that says "no 
 | Signing out of WordPress | Ends the WordPress session and goes to the home page. | Also sends the identity provider a logout request when the session started with SSO and the identity provider metadata has a single logout URL. Sessions that started before the switch end only in WordPress. | [Sign out](sign-in-with-sso.md#sign-out) |
 | `/sso/sls` | Listed in the SP metadata, with no handler. | Handles logout requests and responses from the identity provider. | [Single logout URL](settings.md#single-logout-url) |
 | Back-channel (SOAP) logout | Not supported. | Accepted only when the identity provider metadata lists a SOAP `SingleLogoutService`. Requests must be signed on the `LogoutRequest` element. | [Configure the identity provider](configure-identity-provider.md#limitations) |
-| Front-channel logout | Not supported. | A request or response must carry a signature and a SHA-2 `SigAlg`, each parameter once, and each message ID is accepted once. A response must answer a request the site sent. | [Front-channel sign-out refusals](audit-log.md#front-channel-sign-out-refusals) |
+| Front-channel logout | Not supported. | A request or response must carry a signature and a SHA-2 `SigAlg`, each parameter once, and each request ID is accepted once. A response must carry the identity provider's issuer and answer a request the site sent, once. | [Front-channel sign-out refusals](audit-log.md#front-channel-sign-out-refusals) |
+| HTTP-POST logout (0.12.0 and later) | Not supported. | A request or response in the form body must carry a signature on its root element, with SHA-2 algorithms. The same issuer, replay and answer rules as front-channel logout apply. | [HTTP-POST sign-out refusals](audit-log.md#http-post-sign-out-refusals) |
 
 ### Multisite and the rest
 
