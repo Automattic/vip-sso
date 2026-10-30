@@ -62,7 +62,6 @@ Each WordPress site is its own container, because the configuration is set in co
 | `http://localhost:8094` | A subdomain multisite network, with a subsite at `http://sub.localhost:8094`. |
 | `http://localhost:8095` | A site with no identity provider configured, to try the paste-metadata path on the settings screen. |
 | `http://localhost:8096` | A site with a service provider certificate, signed requests, and encrypted assertions. |
-| `http://localhost:8097` | A site with VIP Dashboard sync, which talks to a mock of the VIP Public API at `http://localhost:8099`. |
 | `http://localhost:8098` | A site configured through `VIP_SSO_CONFIG`. |
 
 The file `tests/e2e/README.md` in the repository lists every site, the ports of the rest, and what each end-to-end test checks.

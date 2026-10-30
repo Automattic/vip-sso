@@ -19,7 +19,7 @@ composer docs:screenshots
 docker compose -f tests/e2e/docker-compose.yml down -v
 ```
 
-`docs:screenshots:stack` runs `tests/e2e/run.sh --no-tests`, which starts Keycloak, the VIP Dashboard mock, and the WordPress instances on ports 8090 to 8099 without running the test suite. The capture script then seeds what it needs: two fictional identity provider users (Alex Rivera and Casey Nguyen), pasted identity provider metadata on the 8095 instance, and one VIP Dashboard sync on 8097. Keycloak stands in for an identity provider, and the captions call it an example identity provider.
+`docs:screenshots:stack` runs `tests/e2e/run.sh --no-tests`, which starts Keycloak and the WordPress instances (`tests/e2e/README.md` lists the ports) without running the test suite. The capture script then seeds what it needs: two fictional identity provider users (Alex Rivera and Casey Nguyen), and pasted identity provider metadata on the 8095 instance. Keycloak stands in for an identity provider, and the captions call it an example identity provider.
 
 Set `DOCS_ONLY` to a comma-separated list of screenshot name prefixes to capture only some images, for example `DOCS_ONLY=role-mapping,settings-2 composer docs:screenshots`.
 
@@ -36,7 +36,6 @@ Point the script at the test app with environment variables. Seeding through Doc
 | `DOCS_FORCED_URL` | Site with forced SSO. | `http://localhost:8092` |
 | `DOCS_KILLSWITCH_URL` | Site with the kill switch on. | `http://localhost:8093` |
 | `DOCS_NETWORK_URL` | Main site of a multisite network in network mode. | `http://localhost:8094` |
-| `DOCS_DASHBOARD_URL` | Site with VIP Dashboard sync on and at least one sync. | `http://localhost:8097` |
 | `DOCS_SIGNED_URL` | Site with an SP certificate and key set. | `http://localhost:8096` |
 | `DOCS_USER`, `DOCS_PASS` | Local administrator, or Super Admin on the network. | `e2e-admin` |
 | `DOCS_IDP_USER`, `DOCS_IDP_PASS` | Identity provider account for the sign-in images. | `docs-user` |

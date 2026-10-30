@@ -47,7 +47,7 @@ apply_filters( 'vip_simple_saml_config_source', mixed $value, string $name ): mi
 ```
 
 - **Default:** `null`, meaning no source has a value.
-- **When it runs:** when VIP SSO reads a setting that no `VIP_SSO_CONFIG` key, constant, or environment variable pins. A value from this filter is used before the settings screen value and after those three. VIP Dashboard sync uses this filter to supply the organization's identity provider.
+- **When it runs:** when VIP SSO reads a setting that no `VIP_SSO_CONFIG` key, constant, or environment variable pins. A value from this filter is used before the settings screen value and after those three.
 - **Parameters:**
   - `$value` (mixed): The value an earlier callback supplied, or `null`. Return it unchanged when it is not `null`.
   - `$name` (string): The setting, by its `VIP_SAML_*` constant name, such as `VIP_SAML_DEFAULT_ROLE`.
@@ -90,7 +90,6 @@ add_filter( 'vip_simple_saml_config_source', 'my_config_source', 10, 2 );
     	return 'VIP_SAML_ALLOW_VIP_SUPPORT' === $name ? true : $value;
     }, 20, 2 );
     ```
-  - A value for `VIP_SAML_DASHBOARD_API_URL` or `VIP_SAML_DASHBOARD_TOKEN` is never used. It is ignored and a `config_value_refused` audit line is written.
   - Every other setting that VIP SSO reads through the same lookup is asked, and the value is used as given, with no refusal and no `config_value_refused` line. That includes `VIP_SAML_MANAGE_ROLES` (a `false` turns role mapping off, so roles are not re-synced at sign-in), `VIP_SAML_ALLOWED_HOSTS` (adds hosts that a multisite sign-in response may be forwarded to), `VIP_SAML_DEFAULT_ROLE` (can set a more privileged role), and the `VIP_SAML_IDP_*` values (change which identity provider the site trusts). A constant, `VIP_SSO_CONFIG` key, or environment variable for the same setting is read first, and the source is not asked. Treat any plugin that adds this filter as trusted code.
   - The `config_sources` check of [`wp vip-sso preflight`](wp-cli.md#wp-vip-sso-preflight) reports refused values.
   - The filter runs during every configuration build, including sign-in. Keep the callback fast and make no remote request in it.
@@ -104,7 +103,7 @@ apply_filters( 'vip_simple_saml_mapped_roles', array $roles, array $attributes, 
 ```
 
 - **Default:** the WordPress roles that the identity provider group map gave this user, which can be empty.
-- **When it runs:** while role mapping applies roles, at account creation and at every later sign-in, after the group map and before the default role. It runs only while role management is on, which it is when a role map exists or `VIP_SAML_MANAGE_ROLES` is `true`. The roles of all of the user's groups are combined first, in role-mapping order, so the filter does not depend on the order the identity provider lists the groups. When a group uses the multisite `network` and `sites` syntax, `$roles` is the combined value in that shape instead of a flat list. When none of the user's matched groups has a mapping VIP SSO recognizes (each is an object with neither a `network` nor a `sites` key, or an empty list), that value is returned without the filter, and VIP Dashboard sync does not add roles to it. A value keyed by bare site IDs without `sites` (`{"2":["editor"]}`) is returned wrapped as `['unrecognized' => value]`; any other unrecognized object is returned as it is. VIP Dashboard sync uses this filter to add the user's VIP organization and application roles.
+- **When it runs:** while role mapping applies roles, at account creation and at every later sign-in, after the group map and before the default role. It runs only while role management is on, which it is when a role map exists or `VIP_SAML_MANAGE_ROLES` is `true`. The roles of all of the user's groups are combined first, in role-mapping order, so the filter does not depend on the order the identity provider lists the groups. When a group uses the multisite `network` and `sites` syntax, `$roles` is the combined value in that shape instead of a flat list. When none of the user's matched groups has a mapping VIP SSO recognizes (each is an object with neither a `network` nor a `sites` key, or an empty list), that value is returned without the filter. A value keyed by bare site IDs without `sites` (`{"2":["editor"]}`) is returned wrapped as `['unrecognized' => value]`; any other unrecognized object is returned as it is.
 - **Parameters:**
   - `$roles` (array): Role slugs from the group map. May be empty. When any matched group uses the multisite syntax, an array with a `network` list and/or a `sites` map (site ID to role slugs).
   - `$attributes` (array): The SAML attributes of this sign-in.
@@ -136,7 +135,7 @@ add_filter( 'vip_simple_saml_mapped_roles', 'my_mapped_roles', 10, 2 );
 ```
 
 - **Security notes:** the roles returned are applied to the account on every sign-in. Return only roles the site defines, and never build a role from a value the identity provider sends without checking it against a list you own. An administrator-level role granted here counts when VIP SSO decides whether a new account is administrator-level for [account binding](configure-identity-provider.md#bind-accounts-to-the-identity-provider).
-- **Related:** [Map identity provider groups to roles](role-mapping.md), [VIP Dashboard sync](vip-dashboard-sync.md).
+- **Related:** [Map identity provider groups to roles](role-mapping.md).
 
 ### vip_sso_allow_alt_auth_when_forced
 

@@ -265,7 +265,7 @@ If SSO locks people out, do not roll back the code first. Turn on the [kill swit
 
 1. Redeploy the previous version of the repository: it adds WP Simple SAML and removes VIP SSO. Do not leave both in the repository.
 2. Run `wp plugin list`. If WP Simple SAML is not active, activate it with `wp plugin activate wp-simple-saml` (`--network` for a network). A client MU plugin needs no activation.
-3. Restore what lived only in VIP SSO's places. WP Simple SAML reads the six `sso_*` options and the site's code. It cannot read `VIP_SSO_CONFIG`, `VIP_SAML_*` constants, Dashboard environment variables, or the VIP Dashboard sync. If the identity provider was set only there, paste its metadata into **SSO IdP Metadata**, or restore the code that supplied it.
+3. Restore what lived only in VIP SSO's places. WP Simple SAML reads the six `sso_*` options and the site's code. It cannot read `VIP_SSO_CONFIG`, `VIP_SAML_*` constants, or Dashboard environment variables. If the identity provider was set only there, paste its metadata into **SSO IdP Metadata**, or restore the code that supplied it.
 4. Check **SSO Status**. A `force` stored in `sso_enabled` forces SSO again on WP Simple SAML, with its debug cookie and proxied-request exemptions.
 5. Test a sign-in.
 
@@ -281,8 +281,7 @@ VIP SSO leaves the following data behind. WP Simple SAML reads none of it, so no
 | Replay protection and NameID claims | Tables `vip_sso_replay` and `vip_sso_name_id` with the network's base prefix (for example `wp_vip_sso_replay`), the main site option `vip_sso_db_version`, and the network option `vip_sso_store_self_test` | Keep. Deleting VIP SSO from WP Admin **Plugins** drops both tables and both options. A client MU plugin copy is never deleted that way, so they stay; WP Simple SAML does not read them. To have the tables removed, ask VIP Support. |
 | Sign-in and outgoing logout records | Options named `_transient_vip_sso_*` and `_transient_timeout_vip_sso_*`, on the main site | VIP SSO removes expired ones hourly. After the rollback nothing does. List them with `wp option list --search='*vip_sso_*' --fields=option_name`, and delete them with `wp option delete <name>` if you want. |
 | Logout index and network site records | Options `vip_sso_name_id_index` and `vip_sso_network_sites_version` (network options on a multisite) | Keep. |
-| VIP Dashboard sync | Options `vip_simple_saml_dashboard_snapshot` and `vip_simple_saml_dashboard_roles`, only if the sync was on (network options in network mode) | Delete as in [Disable VIP Dashboard sync](vip-dashboard-sync.md#disable-vip-dashboard-sync) before you remove VIP SSO. |
-| Scheduled events | `vip_sso_purge_replay_records`, `vip_sso_install_tables`, `vip_sso_index_name_ids`, `vip_sso_apply_network_roles`, `vip_simple_saml_dashboard_sync` | They stay scheduled and fire with nothing attached. Remove one with `wp cron event delete <hook>`. |
+| Scheduled events | `vip_sso_purge_replay_records`, `vip_sso_install_tables`, `vip_sso_index_name_ids`, `vip_sso_apply_network_roles` | They stay scheduled and fire with nothing attached. Remove one with `wp cron event delete <hook>`. |
 | Accounts SSO created | Users | They keep the role last set and a random password. Send a password reset to any account that needs to sign in with a password. |
 | Audit lines | The PHP error log only | Nothing is stored in the database. |
 

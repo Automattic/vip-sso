@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+**This release removes a feature. Read "Upgrading" before deploying.** VIP Dashboard sync, the token-based organization sync, is removed (PA-vip-sso-137, PA-vip-sso-139). This is a behavior and API change: constants, a WP-CLI command, a status key, audit lines and stored options go with it. Configuration delivered through VIP Dashboard environment variables (`WPVIP_SSO_*`) is not affected and stays.
+
+**Why.** An engineer review (2026-10-30) found three problems. The sync needed a VIP Public API token with Organization Admin access in an environment variable, which App Admins and any PHP on the site can read, so it leaked Organization Admin access across the organization. It stored every organization member's email address with organization and application roles in a site option. And it copied the Dashboard's identity provider record, when Okta gives each SAML app its own issuer, sign-in URL and usually its own certificate, and Microsoft Entra ID gives each app its own signing certificate. It was tested only against Keycloak and, as far as we know, not with Okta or Entra. Read more in `docs/SECURITY-REVIEW.md`.
+
+### Removed
+
+- **VIP Dashboard sync (PA-vip-sso-137).** `src/dashboard.php` is deleted. Nothing in the plugin calls the VIP Public API, the `vip_simple_saml_dashboard_sync` cron event is never scheduled, and the "VIP Dashboard snapshot" configuration source, the VIP Dashboard role source and the organization's enforce-SSO source are gone. Role mapping now comes from the group mapping, `vip_simple_saml_mapped_roles` and the default role only.
+- **The `VIP_SAML_DASHBOARD_*` constants (PA-vip-sso-137).** `VIP_SAML_DASHBOARD_SYNC`, `_API_URL`, `_TOKEN`, `_ORG_ID`, `_APP_ID`, `_IDP_ID`, `_ROLE_MAP` and `_ROLE_SOURCE`, their `VIP_SSO_CONFIG` keys, their `WPVIP_SSO_DASHBOARD_*` environment variables and the `dashboard_*` keys in `integration.json` and the platform class. They are ignored.
+- **`wp vip-sso sync`.** The command and its error codes are gone.
+- **The `dashboard` key of the `vip-sso/status` ability and the Dashboard rows of `wp vip-sso status`.** The `dashboard_sync` row and the `dashboard_*` rows are gone. The **VIP Dashboard** row on the settings screen and the "Managed via the VIP Dashboard" note on **SSO IdP Metadata** are gone; locks for constants and environment variables stay.
+- **Audit lines.** `dashboard_sync`, `dashboard_sync_failed` and `dashboard_roles_ignored`. `config_value_refused` no longer names `VIP_SAML_DASHBOARD_API_URL` or `VIP_SAML_DASHBOARD_TOKEN`.
+- **Stored data (PA-vip-sso-137).** Activation and uninstall delete the options `vip_simple_saml_dashboard_snapshot` and `vip_simple_saml_dashboard_roles` (site and network options) and unschedule any `vip_simple_saml_dashboard_sync` event.
+
+### Changed
+
+- **`dashboard_sync` preflight check replaced by `dashboard_sync_removed` (PA-vip-sso-137).** It warns while any removed `VIP_SAML_DASHBOARD_*` setting is still set, as a constant, a `VIP_SSO_CONFIG` key, a `WPVIP_SSO_DASHBOARD_*` variable or a `VIP_SAML_DASHBOARD_*` server environment variable, and lists the names in `detail.removed_settings`. It never prints a value. It passes when none is set. The `vip-sso/preflight` ability description no longer lists VIP Dashboard sync.
+- The `vip_simple_saml_config_source` filter stays a public hook. The sync was its only user in the plugin.
+
+### Upgrading
+
+Behavior and API changes in this release:
+
+- **Forced SSO from the organization stops.** A site that used the sync and relied on the VIP Dashboard's enforce-SSO setting to force SSO is no longer forced at the next sign-in. Before you upgrade, set `VIP_SAML_FORCE` to `true` (or `WPVIP_SSO_FORCE`), or choose **Force Redirect** in **SSO Status**.
+- **Roles.** A VIP organization or application role no longer gives a WordPress role. Map identity provider groups in the role mapping, or set the default role.
+- **Identity provider.** A site that took its identity provider from the snapshot needs the identity provider configured in **SSO IdP Metadata**, in `VIP_SAML_IDP_*` constants or in `VIP_SSO_CONFIG` before it is upgraded.
+- **Revoke the token.** Delete every `VIP_SAML_DASHBOARD_*` setting and revoke the VIP Public API token in the VIP Dashboard. `wp vip-sso preflight` warns in `dashboard_sync_removed` until the settings are gone.
+- **Scripts.** Anything that runs `wp vip-sso sync`, or reads the `dashboard` key of the status ability or the `dashboard_*` rows of `wp vip-sso status`, needs to stop.
+
+### Docs
+
+`docs/guides/vip-dashboard-sync.md` and its screenshot are deleted, and every guide that described the sync, its constants, `wp vip-sso sync`, the snapshot, Dashboard role mapping or the organization enforce-SSO source is updated. The precedence chains drop "VIP Dashboard sync". New: the `dashboard_sync_removed` check in `wp-cli.md` and `roll-out.md`, a "Removed settings" section in `configuration-reference.md`, and a section in `docs/SECURITY-REVIEW.md`. `docs/DESIGN.md` and `docs/PHASE-3.md` drop the sync from the design.
+
 ## 0.11.0 - 2026-10-28
 
 Replay protection and NameID claims move to two plugin-owned, network-wide tables, `{base_prefix}vip_sso_replay` and `{base_prefix}vip_sso_name_id`, each with a unique key that decides between concurrent writers (PA-vip-sso-124 to PA-vip-sso-128, with the verify and red-team fix batches PA-vip-sso-129 to PA-vip-sso-136). A claim is one `INSERT IGNORE`: it reports 1 for the request that inserted the row and 0 for a duplicate under any connection flag, and any other answer refuses, so the 0.8.0 degraded mode, which fell back to `add_option()` when the database layer reported no affected-row count, is gone. A first-login binding takes an atomic claim on its NameID, so one NameID binds one account even when two sign-ins race (verify 0.9.6 V1-10), and every write or removal of an account's binding runs under a per-account lock, one request at a time. R13 now allows exactly one file of prepared SQL, `src/store.php`, pinned statement by statement by `tests/StaticGuardsTest.php`. The tables are created by activation, `wp vip-sso install-tables` or a cron event, never in a sign-in request, and `uninstall.php` drops them. The red-team gate ran on the first release candidate (b9b6ab1): 0 critical, 0 high and 0 medium; its three lows on new code (F-01, F-02, F-03) are fixed in this release. Its chain brief stopped early, so that audit is partial. The behavior and API changes are listed under Upgrading.
