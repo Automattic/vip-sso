@@ -24,7 +24,7 @@ The Okta variant of these flows is a separate, opt-in suite in `tests/e2e-okta/`
 
 ## What it actually proves, not just "login works"
 
-55 spec files, eleven WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance).
+56 spec files, eleven WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance).
 
 | Spec | Instance | Proves |
 |---|---|---|
