@@ -268,7 +268,7 @@ In network mode the recorded identity provider follows the new entity ID at each
 
 Use this section when Okta is the identity provider. The steps follow Okta's documentation for a custom SAML 2.0 app integration in the Okta Admin Console. Okta changes its screens from time to time; if a label differs, look for the setting of the same name. A statement that no Okta documentation covers is marked "to be confirmed by the Okta suite": the opt-in suite in [Test VIP SSO locally](test-locally.md#run-the-okta-suite) is what proves it against a real Okta org.
 
-> **Each Okta app has its own issuer, SSO URL, and certificate.** Okta does not share one identity provider record across apps. Every SAML app you create gets its own entity ID (the issuer, `http://www.okta.com/` followed by an app ID), its own sign-in URL, and its own signing certificate. Copy these values from the app you created for that site, never from another app, and never from a customer's other site. In [per-site mode](multisite.md#network-mode) each site needs its own app and its own values. A site that is configured with another app's values refuses the sign-in, because the issuer, the audience, or the signature does not match (to be confirmed by the Okta suite).
+> **Each Okta app has its own issuer, SSO URL, and certificate.** Okta does not share one identity provider record across apps. Every SAML app you create gets its own entity ID (the issuer, `http://www.okta.com/` followed by an app ID), its own sign-in URL, and its own signing certificate. Copy these values from the app you created for that site, never from another app, and never from a customer's other site. In [per-site mode](multisite.md#network-mode) each site needs its own app and its own values. A site that is configured with another app's values refuses the sign-in, because the issuer, the audience, or the signature does not match. The Okta suite proves this both ways: a response from another app posted to a site is refused, and a site given another app's issuer and certificate refuses its own app's sign-ins.
 
 ### How many Okta apps to create
 
@@ -350,7 +350,7 @@ Okta can encrypt the assertion for the site. This needs an SP certificate and ke
 4. Upload the SP certificate as the **Signature Certificate**.
 5. Paste the app's metadata again so the site learns Okta's single logout URL, or set **Single logout URL** in the **VIP SSO** section. Read more in [Single logout URL](settings.md#single-logout-url).
 
-That a sign-out on the site ends the Okta session, and which binding Okta uses for a logout request it sends to the site, are to be confirmed by the Okta suite.
+Okta turns on single logout for an app only when the app has the site's SP signing certificate. Without it, a sign-out on the site ends the WordPress session and leaves the Okta session in place (proven by the Okta suite). With the certificate uploaded, whether the sign-out also ends the Okta session, and which binding Okta uses for a logout request it sends to the site, are to be confirmed by the Okta suite.
 
 ### Rotate the Okta signing certificate
 
@@ -362,7 +362,7 @@ Okta lets you generate a new signing certificate for an app and keep it inactive
 4. In Okta, select **Actions** > **Activate** on the new certificate. Okta signs with it from the next sign-in.
 5. Check a sign-in. Then move the new certificate to `VIP_SAML_IDP_CERT`, remove `VIP_SAML_IDP_CERT_NEW`, and deploy.
 
-To go back, activate the old certificate in Okta again and leave both settings in place. A site that has only the old certificate refuses a response signed with the new one, with a signature error in the audit log (to be confirmed by the Okta suite for the exact `reason`). Read more in [Rolling back](certificates.md#rotate-the-identity-provider-certificate).
+To go back, activate the old certificate in Okta again and leave both settings in place. A site that has only the old certificate refuses a response signed with the new one, with a signature error in the audit log (proven by the Okta suite). Read more in [Rolling back](certificates.md#rotate-the-identity-provider-certificate).
 
 In per-site mode, rotate each site's app on its own. Rotating one app changes nothing for the others.
 
