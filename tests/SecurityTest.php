@@ -1872,7 +1872,7 @@ class SecurityTest extends TestCase {
 	 * Deliver a redirect-binding logout message to action_sls_redirect() with a
 	 * real Auth, signed by $key unless it is null.
 	 *
-	 * @return array{status: ?int, redirect: ?string, log: string, query: string}
+	 * @return array{status: ?int, redirect: ?string, log: string, query: string, message?: string}
 	 */
 	private function deliver_front_channel( string $idp_cert, string $type, string $xml, ?string $key, bool $lowercase_encoding = false, bool $idp_slo = true, ?string $post_relay_state = null ): array {
 		$encode = static fn( string $raw ): string => $lowercase_encoding
@@ -1906,7 +1906,8 @@ class SecurityTest extends TestCase {
 					if ( 0 === strpos( $e->getMessage(), 'redirect:' ) ) {
 						$outcome['redirect'] = substr( $e->getMessage(), 9 );
 					} else {
-						$outcome['status'] = $e->getCode();
+						$outcome['status']  = $e->getCode();
+						$outcome['message'] = $e->getMessage();
 					}
 				}
 			} );
@@ -2418,6 +2419,115 @@ class SecurityTest extends TestCase {
 		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-1', $sent ), $idp_key ), 'replayed', 'same response again' );
 		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-2', $sent ), $idp_key ), 'replayed', 'another response to the same request' );
 		unset( $GLOBALS['__wp_current_session_destroyed'] );
+	}
+
+	/**
+	 * A LogoutResponse answering $in_response_to with the given Issuer and
+	 * Destination; null leaves either out. $status is the StatusCode value.
+	 */
+	private static function front_channel_response_from( string $id, string $in_response_to, ?string $issuer, ?string $destination, string $status = 'urn:oasis:names:tc:SAML:2.0:status:Success' ): string {
+		return '<samlp:LogoutResponse xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="' . $id . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '" InResponseTo="' . $in_response_to . '"'
+			. ( null === $destination ? '' : ' Destination="' . $destination . '"' ) . '>'
+			. ( null === $issuer ? '' : '<saml:Issuer>' . $issuer . '</saml:Issuer>' )
+			. '<samlp:Status><samlp:StatusCode Value="' . $status . '"/></samlp:Status></samlp:LogoutResponse>';
+	}
+
+	/** PA-vip-sso-146: Issuer, Destination, expected reason. */
+	public static function redirect_logout_response_mismatches(): array {
+		$sls = 'https://sp.example.com/sso/sls';
+
+		return [
+			'no Issuer'                 => [ null, $sls, 'wrong_issuer' ],
+			'empty Issuer'              => [ '', $sls, 'wrong_issuer' ],
+			'another Issuer'            => [ 'https://idp.attacker.example', $sls, 'wrong_issuer' ],
+			'Issuer extended'           => [ 'https://idp.example.com/x', $sls, 'wrong_issuer' ],
+			'Destination path appended' => [ 'https://idp.example.com', $sls . '/x', 'wrong_destination' ],
+			'Destination trailing /'    => [ 'https://idp.example.com', $sls . '/', 'wrong_destination' ],
+			'Destination query'         => [ 'https://idp.example.com', $sls . '?x=1', 'wrong_destination' ],
+			'Destination host case'     => [ 'https://idp.example.com', 'https://SP.example.com/sso/sls', 'wrong_destination' ],
+			'Destination elsewhere'     => [ 'https://idp.example.com', 'https://other.example/sso/sls', 'wrong_destination' ],
+			'Destination empty'         => [ 'https://idp.example.com', '', 'wrong_destination' ],
+		];
+	}
+
+	/**
+	 * PA-vip-sso-146 (red team 0.12.0 F-01): a signed HTTP-Redirect
+	 * LogoutResponse that answers a request this site sent is held to the
+	 * HTTP-POST rule. No Issuer or another Issuer, and a Destination that is
+	 * not byte-equal to the SLS URL, are refused with the Redirect path's
+	 * text, end no session, and leave the request unanswered, so the
+	 * well-formed response to it still lands on home afterwards, once.
+	 *
+	 * @dataProvider redirect_logout_response_mismatches
+	 */
+	public function test_a_redirect_logout_response_must_carry_the_idp_issuer_and_this_sls_destination( ?string $issuer, ?string $destination, string $reason ): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$sls                    = 'https://sp.example.com/sso/sls';
+		$sent                   = '_sent-146';
+		$this->assertTrue( record_outgoing_logout_request( $sent, 5 ) );
+		$this->signed_in_browser();
+		$rows = self::option_rows();
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-bad', $sent, $issuer, $destination ), $idp_key );
+
+		$this->assert_response_refused( $result, $reason, $reason );
+		$this->assertSame( 'Could not process the logout message.', $result['message'] ?? null, "the Redirect path's refusal text" );
+		$this->assertCount( 1, self::front_channel_events( $result['log'] ), 'one audit line' );
+		$this->assertSame( $rows, self::option_rows(), 'the outgoing request is not claimed' );
+
+		// Control: the well-formed response to the same request still lands on home, once.
+		$genuine = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-ok', $sent, 'https://idp.example.com', $sls ), $idp_key );
+		$this->assertNull( $genuine['status'], $genuine['log'] );
+		$this->assertSame( home_url( '/' ), $genuine['redirect'] );
+
+		$this->signed_in_browser();
+		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-again', $sent, 'https://idp.example.com', $sls ), $idp_key ), 'replayed', 'answered once' );
+	}
+
+	/** PA-vip-sso-146: a Destination is optional on the Redirect response, as on POST; Issuer is not. */
+	public function test_a_redirect_logout_response_without_destination_is_still_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->assertTrue( record_outgoing_logout_request( '_sent-146-nodest', 5 ) );
+		$this->signed_in_browser();
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-nodest', '_sent-146-nodest', 'https://idp.example.com', null ), $idp_key );
+
+		$this->assertNull( $result['status'], $result['log'] );
+		$this->assertSame( home_url( '/' ), $result['redirect'] );
+	}
+
+	/**
+	 * PA-vip-sso-146: the shared rule also refuses a non-Success status before
+	 * the claim, as on POST, so the request stays answerable by a Success.
+	 */
+	public function test_a_redirect_logout_response_that_is_not_success_is_refused_before_the_claim(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->assertTrue( record_outgoing_logout_request( '_sent-146-status', 5 ) );
+		$this->signed_in_browser();
+		$rows = self::option_rows();
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-status', '_sent-146-status', 'https://idp.example.com', 'https://sp.example.com/sso/sls', 'urn:oasis:names:tc:SAML:2.0:status:Requester' ), $idp_key );
+
+		$this->assert_response_refused( $result, 'logout_not_success', 'status Requester' );
+		$this->assertSame( $rows, self::option_rows(), 'not claimed' );
+
+		$ok = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-status-ok', '_sent-146-status', 'https://idp.example.com', 'https://sp.example.com/sso/sls' ), $idp_key );
+		$this->assertSame( home_url( '/' ), $ok['redirect'], $ok['log'] );
+	}
+
+	/**
+	 * PA-vip-sso-146 scope: a Redirect LogoutRequest may still omit Issuer
+	 * (php-saml allows it on both bindings); only the response rule changed.
+	 */
+	public function test_a_redirect_logout_request_without_issuer_is_still_accepted(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$request                = str_replace( '<saml:Issuer>https://idp.example.com</saml:Issuer>', '', self::front_channel_request( '_req-146-noissuer', 0, 300 ) );
+		$this->assertStringNotContainsString( 'Issuer', $request );
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLRequest', $request, $idp_key );
+
+		$this->assertNull( $result['status'], $result['log'] );
+		$this->assertStringStartsWith( 'https://idp.example.com/slo?SAMLResponse=', (string) $result['redirect'] );
 	}
 
 	/**

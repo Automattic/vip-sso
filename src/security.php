@@ -2537,7 +2537,10 @@ function action_sls_redirect( $auth ) {
  *   this site sent (php-saml skips its own comparison when the attribute is
  *   absent, and VIP passes it no request ID), and answers it once. The claim
  *   is on that request ID, so a second, differently identified response to
- *   the same request is refused too.
+ *   the same request is refused too. Before that, it must pass
+ *   post_logout_response_refusal(), as on the HTTP-POST binding: an Issuer
+ *   equal to the IdP entity ID, a Destination, when present, equal to the
+ *   SLS URL, and status Success.
  *
  * The message is parsed by php-saml's own constructors from the same
  * `$_GET` bytes processSLO() will read, without wp_unslash(): WordPress
@@ -2566,6 +2569,17 @@ function claim_redirect_logout_message( $auth, $type ) {
 		}
 	} catch ( \Throwable $e ) {
 		return array( 'slo_rejected', array( 'error' => logout_refusal_code( $e ) ) );
+	}
+
+	// The HTTP-POST path's Issuer, exact Destination and status rule, so a
+	// response is judged the same on both bindings (PA-vip-sso-146). Before
+	// the claim, so a refused response leaves the outgoing request unanswered.
+	if ( ! $is_request ) {
+		$refusal = post_logout_response_refusal( $message, $dom, $settings );
+
+		if ( $refusal ) {
+			return array( 'slo_response_rejected', array( 'reason' => $refusal ) );
+		}
 	}
 
 	return claim_logout_message( $message, $dom, $is_request );
@@ -3011,7 +3025,9 @@ function post_logout_parameters_ambiguous( string $raw_body, array $post, string
 
 /**
  * The LogoutResponse checks php-saml's isValid() leaves open: it accepts a
- * response with no Issuer, and compares Destination as a prefix.
+ * response with no Issuer, and compares Destination as a prefix. One rule
+ * for both bindings: process_post_logout() and
+ * claim_redirect_logout_message() call it before the claim.
  *
  * @param \OneLogin\Saml2\LogoutResponse $response The verified response.
  * @param \DOMDocument                   $dom      The same response as a document.
