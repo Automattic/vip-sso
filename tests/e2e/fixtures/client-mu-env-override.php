@@ -2,10 +2,10 @@
 /**
  * Plugin Name: e2e environment-variable override
  *
- * The Dashboard instance takes its VIP_SAML_DASHBOARD_* settings as real
- * container environment variables (not constants), the way the platform
- * delivers them. A spec that needs a different value for one request (the
- * authoritative role source, the kill switch, sync switched off) cannot
+ * The 8097 instance takes its VIP_SAML_* settings as real container
+ * environment variables (not constants), the way the platform delivers
+ * them. A spec that needs a different value for one request (role
+ * management, the kill switch) cannot
  * restart Apache per test, so this puts `e2e_env_overrides` (an option
  * holding name => value) into the process environment with putenv() before
  * any plugin runs. The plugin then reads it through its ordinary getenv()

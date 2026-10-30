@@ -47,7 +47,7 @@ test.describe( 'axe: no WCAG 2.2 AA violations from plugin UI', () => {
 		[ 'Settings > General, env-locked role map', 'http://localhost:8090', '/wp-admin/options-general.php' ],
 		[ 'Settings > General, editable role map', 'http://localhost:8095', '/wp-admin/options-general.php' ],
 		[ 'Settings > General, kill switch banner', 'http://localhost:8093', '/wp-admin/options-general.php' ],
-		[ 'Settings > General, VIP Dashboard row', 'http://localhost:8097', '/wp-admin/options-general.php' ],
+		[ 'Settings > General, env-delivered role map (8097)', 'http://localhost:8097', '/wp-admin/options-general.php' ],
 		[ 'Settings > General, VIP_SSO_CONFIG', 'http://localhost:8098', '/wp-admin/options-general.php' ],
 		[ 'Network Admin > Settings', 'http://localhost:8094', '/wp-admin/network/settings.php' ],
 	];

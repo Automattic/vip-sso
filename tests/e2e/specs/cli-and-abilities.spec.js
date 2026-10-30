@@ -20,6 +20,8 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 		expect( out ).toMatch( /idp_entity_id\s+http:\/\/localhost:8091\/realms\/vip-e2e/ );
 		expect( out ).toMatch( /role_map_entries\s+3/ );
 		expect( out ).toContain( 'SAML configuration is structurally valid' );
+		// 0.12.0: the Dashboard sync is gone, so status has no Dashboard rows.
+		expect( out ).not.toMatch( /^dashboard/im );
 	} );
 
 	test( 'wp vip-sso status reports the kill switch and does not fatal on an empty config', () => {
@@ -54,6 +56,7 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 		expect( status.kill_switch ).toBe( false );
 		expect( status.idp_entity_id ).toBe( 'http://localhost:8091/realms/vip-e2e' );
 		expect( status ).not.toHaveProperty( 'x509cert' );
+		expect( status, '0.12.0: the Dashboard sync is gone' ).not.toHaveProperty( 'dashboard' );
 	} );
 
 	test( 'the ability is not readable anonymously over REST', async ( { request } ) => {
@@ -139,7 +142,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	const CHECK_IDS = [
 		'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints',
 		'sp_keypair', 'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor',
-		'dashboard_sync', 'name_id_index', 'identity_binding', 'replay_store', 'back_channel_logout',
+		'dashboard_sync_removed', 'name_id_index', 'identity_binding', 'replay_store', 'back_channel_logout',
 	];
 
 	/** The JSON report: the one output line that is a JSON object. */
@@ -258,11 +261,10 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * get_config_from_db() and filter_forced_sso()). Identical at 2, 10 and
 	 * 40 sites and with 1,001 users.
 	 *
-	 * PA-vip-sso-032 (0.7.0) adds one query: with Dashboard sync off, the
-	 * dashboard_sync check reads the stored member role index
-	 * (vip_simple_saml_dashboard_roles), an uncached sitemeta miss on the
-	 * main site. One read per preflight run, never per sign-in, and constant
-	 * as sites and users grow: 27 + 1 = 28.
+	 * PA-vip-sso-032 (0.7.0) added one query: the dashboard_sync check read
+	 * the stored member role index, an uncached sitemeta miss on the main
+	 * site: 27 + 1 = 28. PA-vip-sso-137 (0.12.0) removed the Dashboard sync and
+	 * that read with it; the figures below were derived while it existed.
 	 *
 	 * PA-vip-sso-066 (0.9.1, verify 0.8.0 V-05: 32 measured of a 32 ceiling):
 	 * run() primes the 8 sitemeta options it reads with one

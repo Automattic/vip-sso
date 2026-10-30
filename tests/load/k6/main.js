@@ -1,7 +1,7 @@
 // VIP SSO load scenarios. One entry point; SCENARIO picks the workload and
 // bin/run.sh drives the checkpoint ramp by calling this once per checkpoint.
 //
-//   SCENARIO=login   POOL=s1.txt RATE=20 DURATION=120s   sign-in storm (S1, S2, S3, S6, S8)
+//   SCENARIO=login   POOL=s1.txt RATE=20 DURATION=120s   sign-in storm (S1, S2, S3, S8)
 //   SCENARIO=race    POOL=race.txt COPIES=8               same response posted by COPIES VUs at once (S5)
 //   SCENARIO=bindrace POOL=bind-B.txt GROUP=4 RACE_GROUPS=100 SHAPE=B   one batch of GROUP responses per group at once (S10)
 //   SCENARIO=logout  POOL=s4.txt RATE=5 DURATION=60s      SOAP back-channel logout (S4)

@@ -40,8 +40,6 @@ const CFG = {
 	killswitch: env( 'DOCS_KILLSWITCH_URL', 'http://localhost:8093' ),
 	// The main site of a multisite network in network mode.
 	network: env( 'DOCS_NETWORK_URL', 'http://localhost:8094' ),
-	// A site with VIP Dashboard sync on and at least one successful sync.
-	dashboard: env( 'DOCS_DASHBOARD_URL', 'http://localhost:8097' ),
 	// A site with an SP certificate and key set (VIP_SAML_SP_CERT, VIP_SAML_SP_KEY).
 	signed: env( 'DOCS_SIGNED_URL', 'http://localhost:8096' ),
 	// Local WordPress administrator (or Super Admin on the network).
@@ -164,11 +162,7 @@ async function seedE2e( request ) {
 	wpQuiet( 'cli-uiconfig', 'user delete casey.nguyen@example.test --yes' );
 	wpQuiet( 'cli-uiconfig', 'user create casey.nguyen@example.test casey.previous@example.test --role=author --first_name=Casey --last_name=Nguyen' );
 
-	// 8097: one good sync against the Dashboard mock.
-	await request.get( 'http://localhost:8099/__control/mode?set=ok' );
-	wp( 'cli-dashboard', 'vip-sso sync' );
-
-	for ( const svc of [ 'cli', 'cli-forced', 'cli-killswitch', 'cli-uiconfig', 'cli-dashboard' ] ) {
+	for ( const svc of [ 'cli', 'cli-forced', 'cli-killswitch', 'cli-uiconfig' ] ) {
 		wpQuiet( svc, 'option update show_avatars 0' );
 	}
 	wpQuiet( 'cli-multisite', 'option update show_avatars 0' );
@@ -654,14 +648,6 @@ shot( 'multisite-3-multisite-access', { base: 'network' }, async ( { page } ) =>
 	await settingsPage( page, CFG.network, '/wp-admin/network/settings.php' );
 	await annotate( page, { marks: [ { target: row( page, 'Multisite access' ).locator( 'td label' ).first(), n: 2 } ] } );
 	await shoot( page, 'multisite-3-multisite-access.png', [ row( page, 'Multisite access' ) ], 24 );
-} );
-
-// ---- vip-dashboard-sync.md -------------------------------------------------
-
-shot( 'vip-dashboard-sync-1-dashboard-row', { base: 'dashboard' }, async ( { page } ) => {
-	await settingsPage( page, CFG.dashboard );
-	await annotate( page, { marks: [ { target: row( page, 'VIP Dashboard' ).locator( 'td' ) } ] } );
-	await shoot( page, 'vip-dashboard-sync-1-dashboard-row.png', [ row( page, 'VIP Dashboard' ) ], 16 );
 } );
 
 // ---- README.md -------------------------------------------------------------
