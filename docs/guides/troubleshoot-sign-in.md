@@ -159,7 +159,7 @@ These messages appear when the identity provider sends a sign-out request or res
 
 - `Logout requests must be signed.`
 - `Logout responses must be signed.`
-- `No logout message received.`
+- `No logout message received.` Before 0.12.0 this also appeared when the identity provider, such as Okta, answered a sign-out by form POST. From 0.12.0 the site accepts a signed POSTed message.
 - `Could not process the logout message.`
 - `Single sign-on is not configured.`
 - `Invalid logout message.`, or a technical reason from the Security Assertion Markup Language (SAML) library in its place.

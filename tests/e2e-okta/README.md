@@ -61,11 +61,39 @@ An opt-in Playwright suite that runs the real VIP SSO sign-in flows against Okta
 | Per-site multisite | Site A trusts the app `site-a`, site B trusts `site-b`, each with its own issuer, SSO URL, and certificate. Each site signs in its own users. A user assigned to both apps and bound through site A is refused on site B (`identity_refused`, `mismatch` `idp`). Site B configured with site A's values fails on the signature or issuer check with the uniform refusal message. |
 | Rotation | `okta.mjs rotate single generate` sets the new certificate as `VIP_SAML_IDP_CERT_NEW`. After `activate`, sign-in still works. An instance with only the old certificate refuses with a signature code. `restore` runs in `finally`. |
 
+After you change an app by hand in Okta (for example turning on single logout), run:
+
+```bash
+node tests/e2e-okta/bin/okta.mjs refresh
+```
+
+`refresh` re-reads every app's metadata (issuer, SSO URL, single logout URL, signing certificates) into the state file. It only reads from Okta and changes nothing there. Do not run `setup` for this: it updates the apps and overwrites the settings you made by hand.
+
 Rotate by hand with `node tests/e2e-okta/bin/okta.mjs rotate <app> generate|activate|restore`. `restore` returns the app to its original signing key.
+
+## Assertion encryption and single logout
+
+Okta turns on assertion encryption and single logout only for an app that has the site's SP certificate, and `okta.mjs` does not do that for you. Do it by hand once:
+
+1. Create the SP key pair. It writes `tests/e2e-okta/.state/sp.crt` and `sp.key` and exits (the key is mode 0600 and gitignored):
+
+   ```bash
+   bash tests/e2e-okta/run.sh --gen-sp
+   ```
+
+2. In the `vip-sso-e2e-single` app, upload `sp.crt` as both the **Encryption Certificate** and the **Signature Certificate**. Set **Assertion Encryption** to **Encrypted** (AES256-GCM, RSA-OAEP) and select **Enable Single Logout** with **Single Logout URL** `http://localhost:8190/sso/sls`. Okta accepted `http://localhost` URLs here.
+3. Run `node tests/e2e-okta/bin/okta.mjs refresh`, so the state file picks up the single logout URL.
+4. Run the suite with the encrypted-assertion case on:
+
+   ```bash
+   OKTA_ENCRYPTION_ON=1 bash tests/e2e-okta/run.sh
+   ```
+
+   Without `OKTA_ENCRYPTION_ON=1` the encrypted-assertion case skips with a reason. `run.sh` hands the SP key pair to the single site, so it signs its logout requests, and Okta answers the logout with a POST to `/sso/sls`.
 
 ## Okta behavior the suite is meant to confirm
 
-The Okta setup guide in `docs/guides/configure-identity-provider.md` marks statements about Okta's behavior that no run has proven with "to be confirmed by the Okta suite". After the first green run, remove each mark whose spec passed and leave the others.
+The Okta setup guide in `docs/guides/configure-identity-provider.md` marks statements about Okta's behavior that no run has proven with "to be confirmed by the Okta suite". After a green run, remove each mark whose spec passed and leave the others. The first run (2026-10-30) removed the marks for single logout needing the SP certificate, Okta answering by POST, and assertion encryption with AES256-GCM and RSA-OAEP.
 
 ## Secrets
 

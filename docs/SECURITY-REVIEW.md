@@ -14,6 +14,24 @@ An engineer review (2026-10-30) found that the token-based VIP Dashboard organiz
 
 **Not affected:** delivering configuration through VIP Dashboard environment variables (`WPVIP_SSO_*`) stays. It reads values the operator set for the environment and holds no Public API credential.
 
+## Single logout over the HTTP-POST binding (0.12.0)
+
+Okta answers a logout request by POSTing the `LogoutResponse` to `/sso/sls`. Through 0.11.0 the endpoint read only the query string, so the user saw HTTP 400 (found by the Okta suite, 2026-10-30). 0.12.0 accepts signed POST-binding messages (PA-vip-sso-143).
+
+**This is new signature-verification code, in the area of the 0.9.1 forged front-channel logout bug, and it is reviewed by the red-team gate before release.** php-saml's `LogoutRequest::isValid()` and `LogoutResponse::isValid()` read only `$_GET` and validate only the Redirect binding's detached signature, so the POST path verifies the embedded signature itself, as the SOAP path does after finding 8. The guards, all fail closed (HTTP 400, one uniform message, one audit line with a fixed reason, no session ended, nothing marked used):
+
+- **Ambiguity.** Both `SAMLRequest` and `SAMLResponse` in the body, either also in the query string, a SAML parameter name that decodes to a protected name without being spelled that way, or a repeated key: `ambiguous_message`, checked before the XML is read.
+- **Signature bound to the root.** The decoded XML (base64 only, no inflate, size-capped like the sign-in path) must carry an enveloped `ds:Signature` that is a direct child of the root `LogoutResponse` or `LogoutRequest`, with a single reference to `#` plus the root's `ID`, validated against the certificates the sign-in path trusts (current and `VIP_SAML_IDP_CERT_NEW`). No signature, a signature elsewhere, a wrapped or second root, or a reference to another `ID` is refused. An unknown or SHA-1 algorithm is refused unless `VIP_SAML_ALLOW_SHA1` is on, which is audited as before. XML is loaded without a DTD or entity expansion.
+- **Issuer and destination.** The issuer is the identity provider's entity ID; a destination, when present, is the site's SLS URL.
+- **Response bound to a request.** `InResponseTo` names an outstanding request this site sent and is consumed once, with the same store and the same V-04 behavior as the Redirect path.
+- **Replay.** A POSTed message `ID` is claimed in the replay store; a second use is refused.
+- **No redirect.** `RelayState` is never a redirect target.
+- **Same session logic.** The NameID lookup, the per-site identity provider scope and the session ending are the Redirect path's code, not a copy.
+
+**Not changed:** the Redirect and SOAP paths.
+
+**Status:** the red-team result for this path is recorded here when the gate has run. Until then the path is unreviewed by an independent pass; its unit tests use real signed fixtures, including wrapping variants (signature on a child, a wrapped unsigned root, a reference to another `ID`, a moved signature), and the Keycloak and Okta e2e specs exercise it end to end.
+
 ## Independent review of 0.6.0 (2026-10-08)
 
 **M-3: an account is matched by email alone, with no tie to the identity that signed in. Closed in 0.6.1.** Upstream picks the WordPress account with `get_user_by( 'email' )` and keeps no record of which identity provider principal signed in. Any principal who can present, or be brokered into, an existing administrator's email address becomes that administrator, including the case the reviewer asked about: a privileged user exists locally, SSO is switched on, and both are linked by the same address. Two layers close it:
