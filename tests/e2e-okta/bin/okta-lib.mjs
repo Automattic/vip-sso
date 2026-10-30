@@ -1,9 +1,13 @@
 // Pure helpers for okta.mjs (PA-vip-sso-140). Nothing here touches the network,
 // the filesystem or the environment, so `node --test` can exercise it offline.
+import { createHash } from 'node:crypto';
 
 export const PREFIX = 'vip-sso-e2e-';
 export const USER_DOMAIN = 'example.test';
 export const ROLES = [ 'admin', 'editor', 'super' ];
+// PA-vip-sso-149: a fourth user in no group and assigned to no app.
+export const UNASSIGNED = 'unassigned';
+export const USER_KEYS = [ ...ROLES, UNASSIGNED ];
 export const GROUP_FOR_ROLE = { admin: 'admins', editor: 'editors', super: 'super' };
 export const GROUP_ATTRIBUTE = 'groups';
 
@@ -60,11 +64,99 @@ export function spUrls( base ) {
 }
 
 /**
+ * ASSUMPTION (to confirm on the first run): Okta's published Apps API model
+ * (SamlApplicationSettingsSignOn) lists slo, participateSlo and spCertificate
+ * but not assertion encryption. The admin console stores it as
+ * settings.signOn.assertionEncryption { enabled, encryptionAlgorithm,
+ * keyTransportAlgorithm, x5c }; those names are not in the public reference.
+ * okta.mjs sends them best effort, reads the app back, and says plainly if
+ * Okta did not keep them (the manual path in README.md stays).
+ *
+ * @param {string} cert Bare base64 SP certificate.
+ */
+export const encryptionBlock = ( cert ) => ( {
+	enabled: true,
+	encryptionAlgorithm: 'AES256_GCM',
+	keyTransportAlgorithm: 'RSA_OAEP',
+	x5c: [ cert ],
+} );
+
+/**
+ * Bare base64 body of a PEM certificate file; throws when it is not one.
+ *
+ * @param {string} pem Contents of .state/sp.crt.
+ */
+export function parseSpCert( pem ) {
+	if ( ! /-----BEGIN CERTIFICATE-----/.test( String( pem ) ) ) {
+		throw new Error( 'sp.crt is not a PEM certificate' );
+	}
+	const body = normalizeCert( pem );
+	if ( ! /^[A-Za-z0-9+/]+={0,2}$/.test( body ) || body.length < 200 ) {
+		throw new Error( 'sp.crt is not a PEM certificate' );
+	}
+	return body;
+}
+
+/** First app launch link (`_links.appLinks[0].href`), or '' when absent or off the org host. */
+export function launchLink( app, host ) {
+	const links = app && app._links && app._links.appLinks;
+	const href = Array.isArray( links ) && links[ 0 ] && links[ 0 ].href;
+	if ( typeof href !== 'string' ) {
+		return '';
+	}
+	try {
+		const u = new URL( href );
+		return u.protocol === 'https:' && ( ! host || u.hostname.toLowerCase() === host ) ? href : '';
+	} catch {
+		return '';
+	}
+}
+
+/** True when the app reports assertion encryption on. */
+export const encryptionEnabled = ( app ) =>
+	Boolean( app && app.settings && app.settings.signOn && app.settings.signOn.assertionEncryption && app.settings.signOn.assertionEncryption.enabled === true );
+
+/** True when the app's SP certificate is the given bare base64 certificate. */
+export const hasSpCert = ( app, cert ) =>
+	Boolean( cert ) && ( ( ( app && app.settings && app.settings.signOn && app.settings.signOn.spCertificate && app.settings.signOn.spCertificate.x5c ) || [] ).map( normalizeCert ).includes( cert ) );
+
+function summarize( value ) {
+	const text = JSON.stringify( value, ( key, v ) =>
+		key === 'x5c' && Array.isArray( v ) ? v.map( ( c ) => 'cert:sha256:' + createHash( 'sha256' ).update( normalizeCert( c ) ).digest( 'hex' ).slice( 0, 12 ) ) : v ) ?? 'undefined';
+	return text.length > 140 ? text.slice( 0, 137 ) + '...' : text;
+}
+
+/**
+ * What a PUT would change: the label and every settings.signOn key whose value
+ * differs. Certificates print as a short fingerprint, never in full.
+ *
+ * @returns {string[]} One line per change (empty when nothing changes).
+ */
+export function diffSignOn( before, after ) {
+	const lines = [];
+	if ( before.label !== after.label ) {
+		lines.push( `label: ${ summarize( before.label ) } -> ${ summarize( after.label ) }` );
+	}
+	const a = ( before.settings && before.settings.signOn ) || {};
+	const b = ( after.settings && after.settings.signOn ) || {};
+	for ( const key of [ ...new Set( [ ...Object.keys( a ), ...Object.keys( b ) ] ) ].sort() ) {
+		if ( JSON.stringify( a[ key ] ) !== JSON.stringify( b[ key ] ) ) {
+			lines.push( `signOn.${ key }: ${ summarize( a[ key ] ) } -> ${ summarize( b[ key ] ) }` );
+		}
+	}
+	return lines;
+}
+
+/**
  * Body for POST/PUT /api/v1/apps (Custom SAML 2.0 app: no `name`, Okta assigns one).
  *
  * @param {string} key  App key (single, network, site-a, site-b).
  * @param {string} base Local WordPress base URL the app signs in to.
- * @param {{ slo?: boolean }} [opts] slo false omits the SLO block.
+ * @param {{ slo?: boolean, spCert?: string, encryption?: boolean }} [opts] slo false omits the SLO block.
+ *   spCert (bare base64 of the SP certificate, PA-vip-sso-149) is sent as
+ *   settings.signOn.spCertificate.x5c next to `slo`: Okta refuses SLO without
+ *   an SP signing certificate. encryption true also asks for assertion
+ *   encryption (settings.signOn.assertionEncryption; see ENCRYPTION_BLOCK).
  */
 export function buildSamlAppBody( key, base, opts = {} ) {
 	const sp = spUrls( base );
@@ -94,6 +186,12 @@ export function buildSamlAppBody( key, base, opts = {} ) {
 	if ( opts.slo !== false ) {
 		signOn.slo = { enabled: true, issuer: sp.entityId, logoutUrl: sp.slo };
 	}
+	if ( opts.spCert ) {
+		signOn.spCertificate = { x5c: [ opts.spCert ] };
+		if ( opts.encryption ) {
+			signOn.assertionEncryption = encryptionBlock( opts.spCert );
+		}
+	}
 	return {
 		label: appLabel( key ),
 		signOnMode: 'SAML_2_0',
@@ -111,7 +209,16 @@ export function buildSamlAppBody( key, base, opts = {} ) {
 export function mergeAppForUpdate( existing, desired ) {
 	const out = { ...existing };
 	out.label = desired.label;
-	out.settings = { ...( existing.settings || {} ), signOn: { ...( ( existing.settings || {} ).signOn || {} ), ...desired.settings.signOn } };
+	const current = ( existing.settings || {} ).signOn || {};
+	const signOn = { ...current, ...desired.settings.signOn };
+	// Object blocks (slo, spCertificate, assertionEncryption) merge one level
+	// down, so a hand-made sub-field Okta returned is kept.
+	for ( const key of [ 'slo', 'spCertificate', 'assertionEncryption' ] ) {
+		if ( desired.settings.signOn[ key ] && current[ key ] && typeof current[ key ] === 'object' ) {
+			signOn[ key ] = { ...current[ key ], ...desired.settings.signOn[ key ] };
+		}
+	}
+	out.settings = { ...( existing.settings || {} ), signOn };
 	if ( desired.settings.signOn.slo === undefined ) {
 		delete out.settings.signOn.slo;
 	}

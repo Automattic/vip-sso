@@ -53,6 +53,23 @@ async function startSignIn( page, base ) {
 	await page.waitForURL( atOkta, { timeout: 20000 } );
 }
 
+/**
+ * Sign in to Okta itself (the org's own sign-in page, no SAML request), the
+ * way a user reaches the Okta dashboard. Returns true when the browser is on
+ * an Okta page that is not a sign-in screen afterward, false when Okta asks for
+ * more than the password (an org-level policy on the Okta Dashboard app).
+ */
+async function signInToOktaDirect( page, user ) {
+	await page.goto( `https://${ orgHost() }/` );
+	await completeAtOkta( page, user );
+	try {
+		await page.waitForURL( ( u ) => atOkta( u ) && ! /\/(login|signin|oauth2|idp\/idx)\b/i.test( u.pathname ), { timeout: 30000 } );
+	} catch {
+		return false;
+	}
+	return ! ( await page.getByLabel( /^\s*(username|password)\b/i ).first().isVisible() );
+}
+
 /** A full SP-initiated sign-in that ends in wp-admin. */
 async function loginViaOkta( page, base, user ) {
 	await startSignIn( page, base );
@@ -105,4 +122,4 @@ async function expectRefusedAt( page, response, message ) {
 	expect( await hasSession( page.context() ), 'no auth cookie' ).toBe( false );
 }
 
-module.exports = { atOkta, fillSecret, completeAtOkta, startSignIn, loginViaOkta, signInToAcs, watchAcs, samlResponseField, decodedResponse, hasSession, expectRefusedAt };
+module.exports = { orgHost, atOkta, fillSecret, completeAtOkta, startSignIn, signInToOktaDirect, loginViaOkta, signInToAcs, watchAcs, samlResponseField, decodedResponse, hasSession, expectRefusedAt };

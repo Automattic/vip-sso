@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-	PREFIX, assertOktaHost, buildSamlAppBody, filterE2e, generatePassword, isE2eName, isE2eUser, isPolicyForbidden,
-	isolationProblems, mergeAppForUpdate, normalizeCert, parseNextLink, parseSamlMetadata, redact, spUrls, userLogin,
+	PREFIX, USER_KEYS, assertOktaHost, buildSamlAppBody, diffSignOn, encryptionEnabled, filterE2e, generatePassword, hasSpCert, isE2eName, isE2eUser,
+	isPolicyForbidden, isolationProblems, launchLink, mergeAppForUpdate, normalizeCert, parseNextLink, parseSamlMetadata, parseSpCert, redact, spUrls, userLogin,
 } from './okta-lib.mjs';
 
 const META = `<?xml version="1.0" encoding="UTF-8"?>
@@ -121,4 +121,61 @@ test( 'isolation problems and policy fallback', () => {
 	assert.equal( isolationProblems( bad ).length, 2 );
 	assert.ok( isPolicyForbidden( 403, 'E0000038' ) );
 	assert.ok( ! isPolicyForbidden( 500, '' ) );
+} );
+
+const CERT = 'MII' + 'A'.repeat(300) + '==';
+const PEM = `-----BEGIN CERTIFICATE-----\n${ CERT.slice( 0, 64 ) }\n${ CERT.slice( 64 ) }\n-----END CERTIFICATE-----\n`;
+
+test( 'SP certificate is sent with SLO, and encryption only when asked', () => {
+	assert.equal( parseSpCert( PEM ), CERT );
+	assert.throws( () => parseSpCert( 'not a cert' ) );
+	assert.throws( () => parseSpCert( '-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----' ) );
+
+	const none = buildSamlAppBody( 'single', 'http://localhost:8190' ).settings.signOn;
+	assert.equal( none.spCertificate, undefined, 'no sp.crt: nothing about the SP certificate' );
+
+	const slo = buildSamlAppBody( 'network', 'http://localhost:8194', { spCert: CERT } ).settings.signOn;
+	assert.deepEqual( slo.spCertificate, { x5c: [ CERT ] } );
+	assert.deepEqual( slo.slo, { enabled: true, issuer: 'http://localhost:8194/', logoutUrl: 'http://localhost:8194/sso/sls' } );
+	assert.equal( slo.assertionEncryption, undefined, 'encryption is not requested unless asked' );
+
+	const enc = buildSamlAppBody( 'single', 'http://localhost:8190', { spCert: CERT, encryption: true } ).settings.signOn;
+	assert.deepEqual( enc.assertionEncryption, { enabled: true, encryptionAlgorithm: 'AES256_GCM', keyTransportAlgorithm: 'RSA_OAEP', x5c: [ CERT ] } );
+	assert.equal( buildSamlAppBody( 'single', 'http://localhost:8190', { spCert: CERT, slo: false } ).settings.signOn.slo, undefined );
+} );
+
+test( 'update merge keeps hand-made sub-fields and the diff names every change without printing a certificate', () => {
+	const existing = {
+		label: 'vip-sso-e2e-single',
+		credentials: { signing: { kid: 'k' } },
+		settings: { signOn: { audience: 'http://localhost:8190/', slo: { enabled: true, issuer: 'x', logoutUrl: 'http://old/sso/sls', extra: 1 }, spCertificate: { x5c: [ 'OTHERCERT' + 'B'.repeat(40) ] } } },
+	};
+	const desired = buildSamlAppBody( 'single', 'http://localhost:8190', { spCert: CERT, encryption: true } );
+	const merged = mergeAppForUpdate( existing, desired );
+	assert.equal( merged.settings.signOn.slo.extra, 1, 'a hand-made sub-field survives' );
+	assert.equal( merged.settings.signOn.slo.logoutUrl, 'http://localhost:8190/sso/sls' );
+	const lines = diffSignOn( existing, merged );
+	assert.ok( lines.some( ( l ) => l.startsWith( 'signOn.spCertificate:' ) && l.includes( 'cert:sha256:' ) ) );
+	assert.ok( lines.some( ( l ) => l.startsWith( 'signOn.assertionEncryption:' ) ) );
+	assert.ok( lines.some( ( l ) => l.startsWith( 'signOn.slo:' ) ) );
+	assert.ok( ! lines.join( '\n' ).includes( CERT.slice( 0, 40 ) ), 'no certificate body in the output' );
+	assert.deepEqual( diffSignOn( merged, merged ), [], 'nothing to change' );
+} );
+
+test( 'launch link, encryption and SP certificate readback', () => {
+	const app = { _links: { appLinks: [ { href: 'https://dev-1.okta.com/home/x/0oa1/aln1' } ] }, settings: { signOn: { assertionEncryption: { enabled: true }, spCertificate: { x5c: [ PEM ] } } } };
+	assert.equal( launchLink( app, 'dev-1.okta.com' ), 'https://dev-1.okta.com/home/x/0oa1/aln1' );
+	assert.equal( launchLink( app, 'other.okta.com' ), '', 'a link off the org host is dropped' );
+	assert.equal( launchLink( { _links: { appLinks: [ { href: 'http://dev-1.okta.com/x' } ] } }, 'dev-1.okta.com' ), '', 'https only' );
+	assert.equal( launchLink( {}, 'dev-1.okta.com' ), '' );
+	assert.ok( encryptionEnabled( app ) );
+	assert.ok( ! encryptionEnabled( { settings: { signOn: {} } } ) );
+	assert.ok( hasSpCert( app, CERT ) );
+	assert.ok( ! hasSpCert( app, '' ) );
+} );
+
+test( 'the unassigned user is a fourth user outside the role list', () => {
+	assert.deepEqual( USER_KEYS, [ 'admin', 'editor', 'super', 'unassigned' ] );
+	assert.equal( userLogin( 'unassigned' ), 'vip-sso-e2e-unassigned@example.test' );
+	assert.ok( isE2eUser( userLogin( 'unassigned' ) ) );
 } );

@@ -77,7 +77,7 @@ test.describe( 'Okta: single site', () => {
 	} );
 
 	test( 'with VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and Okta assertion encryption on, sign-in works', async ( { page } ) => {
-		test.skip( '1' !== process.env.OKTA_ENCRYPTION_ON, 'OKTA_ENCRYPTION_ON=1 is not set: Okta assertion encryption is turned on by hand (upload .state/sp.crt as the app\'s encryption certificate), not by okta.mjs' );
+		test.skip( '1' !== process.env.OKTA_ENCRYPTION_ON && true !== S.apps.single.assertionEncryption, 'Okta assertion encryption is not on for the app: neither OKTA_ENCRYPTION_ON=1 nor assertionEncryption in the state file (setup/refresh reports it); see README.md for the manual path' );
 		try {
 			setEnvOverrides( CLI, { VIP_SAML_WANT_ASSERTIONS_ENCRYPTED: 'true' } );
 			await page.context().clearCookies();

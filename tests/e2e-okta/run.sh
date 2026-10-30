@@ -12,11 +12,12 @@
 # Usage: tests/e2e-okta/run.sh [--keep | --no-tests | --gen-sp]
 #   --keep      leaves the stack running after the suite
 #   --no-tests  brings the stack up and stops (implies --keep)
-#   --gen-sp    only creates the SP keypair in .state/ (sp.crt, sp.key) and exits;
-#               upload sp.crt to the `single` app by hand to turn Okta assertion
-#               encryption (and signed-request SLO) on, then run with OKTA_ENCRYPTION_ON=1
+#   --gen-sp    only creates the SP keypair in .state/ (sp.crt, sp.key) and exits.
+#               Run it before `okta.mjs setup`: with sp.crt present, setup sends it
+#               to every app (SLO) and asks for assertion encryption on `single`
 #
-# Honored env: OKTA_ENCRYPTION_ON=1 runs the encrypted-assertion case;
+# Honored env: OKTA_ENCRYPTION_ON=1 runs the encrypted-assertion case (also run
+# when the state file says setup/refresh saw encryption on for `single`);
 # PLAYWRIGHT_SKIP_BROWSER_INSTALL=1 skips `playwright install`.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -127,16 +128,19 @@ define( 'WP_ALLOW_MULTISITE', true );
 define( 'COOKIE_DOMAIN', '' );
 ${IDP_NETWORK}
 ${ROLES_NETWORK}
+${SP_KEYPAIR}
 define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "
 
 # Per-site mode: no IdP constants (they would be network-wide); the specs store each site's IdP metadata.
+# Every instance gets the SP keypair (PA-vip-sso-149) so it signs its LogoutRequest.
 export WORDPRESS_CONFIG_EXTRA_PERSITE="
 ${VIP_CONFIG}
 define( 'WP_ALLOW_MULTISITE', true );
 define( 'COOKIE_DOMAIN', '' );
 define( 'VIP_SAML_NETWORK_MODE', false );
 ${ROLES_PERSITE}
+${SP_KEYPAIR}
 define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "
 

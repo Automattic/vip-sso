@@ -4,8 +4,18 @@
 //   okta.mjs setup                          create or update every vip-sso-e2e-* fixture, write the state file
 //   okta.mjs teardown                       delete every vip-sso-e2e-* fixture and the state file
 //   okta.mjs status                         list what exists (names and ids only)
+//   okta.mjs refresh                        re-read every app's metadata and launch link (read-only)
+//   okta.mjs metadata <app>                 print the app's metadata (no kid) as JSON: issuer and certs
 //   okta.mjs rotate <app> generate|activate|restore
 //                                           signing certificate rotation for one app
+//
+// PA-vip-sso-149: when tests/e2e-okta/.state/sp.crt exists, setup sends it as
+// settings.signOn.spCertificate.x5c next to settings.signOn.slo, so every app
+// gets single logout (Okta refuses SLO without an SP signing certificate), and
+// asks for assertion encryption on `single` only (settings.signOn.assertionEncryption,
+// see okta-lib.mjs). A fourth user, vip-sso-e2e-unassigned@example.test, is in no
+// group and assigned to no app. The first app link (_links.appLinks[0].href)
+// is stored as launchUrl for the IdP-initiated sign-in spec.
 //
 // Needs OKTA_ORG_HOST and OKTA_API_TOKEN in the environment (bin/env.sh fills
 // them from bw-secret). This is the ONLY test code allowed to make outbound
@@ -21,6 +31,8 @@
 //   POST   /api/v1/apps/{id}/lifecycle/deactivate     teardown
 //   DELETE /api/v1/apps/{id}                          teardown
 //   GET    /api/v1/apps/{id}/sso/saml/metadata?kid=   IdP metadata: issuer, SSO/SLO URL, certs
+//   GET    /api/v1/apps/{id}/users/{uid}              is the user assigned (unassigned user check)
+//   DELETE /api/v1/apps/{id}/users/{uid}              unassign (unassigned user only)
 //   POST   /api/v1/apps/{id}/credentials/keys/generate?validityYears=10   rotation
 //   POST   /api/v1/apps/{id}/users                    assign user (id, scope USER)
 //   PUT    /api/v1/apps/{id}/policies/{policyId}      assign authentication policy
@@ -47,10 +59,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-	GROUP_ATTRIBUTE, POLICY_NAME, PREFIX, ROLES,
-	appLabel, assertOktaHost, buildPolicyRuleBody, buildSamlAppBody, buildUserBody, filterE2e, generatePassword,
-	groupName, isE2eName, isE2eUser, isPolicyForbidden, isolationProblems, mergeAppForUpdate, normalizeCert,
-	parseNextLink, parseSamlMetadata, redact, spUrls, userLogin,
+	GROUP_ATTRIBUTE, POLICY_NAME, PREFIX, ROLES, UNASSIGNED, USER_KEYS,
+	appLabel, assertOktaHost, buildPolicyRuleBody, buildSamlAppBody, buildUserBody, diffSignOn, encryptionEnabled, filterE2e, generatePassword,
+	groupName, hasSpCert, isE2eName, isE2eUser, isPolicyForbidden, isolationProblems, launchLink, mergeAppForUpdate, normalizeCert,
+	parseNextLink, parseSamlMetadata, parseSpCert, redact, spUrls, userLogin,
 } from './okta-lib.mjs';
 
 /*
@@ -81,6 +93,7 @@ export const SITES = {
 const HERE = dirname( fileURLToPath( import.meta.url ) );
 export const STATE_DIR = join( HERE, '..', '.state' );
 export const STATE_FILE = join( STATE_DIR, 'okta.json' );
+export const SP_CERT_FILE = join( STATE_DIR, 'sp.crt' );
 const STATE_VERSION = 1;
 
 class OktaError extends Error {
@@ -163,6 +176,7 @@ function makeClient( host, token ) {
 
 	return {
 		secrets,
+		host,
 		get: ( p, o ) => json( 'GET', p, o ),
 		post: ( p, b, o ) => json( 'POST', p, { ...o, body: b === undefined ? {} : b } ),
 		put: ( p, b, o ) => json( 'PUT', p, { ...o, body: b === undefined ? {} : b } ),
@@ -222,7 +236,7 @@ async function findUsers( c ) {
 		seen.set( u.id, u );
 	}
 	// Search is eventually consistent; look the known logins up directly too.
-	for ( const role of ROLES ) {
+	for ( const role of USER_KEYS ) {
 		const r = await c.get( `/api/v1/users/${ encodeURIComponent( userLogin( role ) ) }`, { tolerate: [ 404 ] } );
 		if ( r && r.id ) {
 			seen.set( r.id, r );
@@ -291,17 +305,44 @@ async function ensurePolicy( c, notes ) {
 	}
 }
 
-async function ensureApp( c, key, existingApps, notes ) {
+/** The SP certificate from .state/sp.crt as bare base64, or '' when the file does not exist. */
+function readSpCert() {
+	return existsSync( SP_CERT_FILE ) ? parseSpCert( readFileSync( SP_CERT_FILE, 'utf8' ) ) : '';
+}
+
+/**
+ * Create or update one app. Variants are tried in order; Okta answering 400
+ * moves to the next one and a note says what was dropped:
+ *   with sp.crt:    SLO + SP certificate (+ encryption for `single`), then
+ *                   SLO + SP certificate, then neither
+ *   without sp.crt: SLO, then no SLO
+ * An update prints every setting it changes before it sends the PUT, so a
+ * hand-made setting is never overwritten silently.
+ */
+async function ensureApp( c, key, existingApps, notes, spCert ) {
 	const label = appLabel( key );
 	const found = existingApps.find( ( a ) => a.label === label );
-	let withSlo = true;
-	for ( ;; ) {
-		const desired = buildSamlAppBody( key, SITES[ key ].base, { slo: withSlo } );
+	const wantEncryption = Boolean( spCert ) && key === 'single';
+	const variants = spCert
+		? [ { slo: true, spCert, encryption: wantEncryption, what: wantEncryption ? 'SLO, SP certificate and assertion encryption' : 'SLO and the SP certificate' } ]
+		: [ { slo: true, what: 'SLO' } ];
+	if ( wantEncryption ) {
+		variants.push( { slo: true, spCert, encryption: false, what: 'SLO and the SP certificate (no encryption)' } );
+	}
+	variants.push( { slo: false, what: 'no SLO' } );
+	for ( let i = 0; i < variants.length; i++ ) {
+		const desired = buildSamlAppBody( key, SITES[ key ].base, variants[ i ] );
 		try {
 			let app;
 			if ( found ) {
 				const current = await c.get( `/api/v1/apps/${ found.id }` );
-				app = await c.put( `/api/v1/apps/${ found.id }`, mergeAppForUpdate( current, desired ) );
+				const merged = mergeAppForUpdate( current, desired );
+				const changes = diffSignOn( current, merged );
+				say( changes.length ? `app ${ label }: settings that change` : `app ${ label }: no settings change` );
+				for ( const line of changes ) {
+					say( `  ${ line }` );
+				}
+				app = await c.put( `/api/v1/apps/${ found.id }`, merged );
 				if ( current.status === 'INACTIVE' ) {
 					await c.post( `/api/v1/apps/${ found.id }/lifecycle/activate`, {} );
 				}
@@ -310,25 +351,25 @@ async function ensureApp( c, key, existingApps, notes ) {
 				app = await c.post( '/api/v1/apps', desired );
 				say( `app created: ${ label } ${ app.id }` );
 			}
-			if ( ! withSlo ) {
-				const note = `${ label }: Okta rejected the SLO settings (likely needs an SP signing certificate); created without SLO, so no Okta-side logout.`;
+			if ( i > 0 ) {
+				const note = `${ label }: Okta rejected (400) ${ variants[ i - 1 ].what }; applied ${ variants[ i ].what }.${ variants[ i ].slo ? ' Keep the manual encryption path in README.md.' : ' No Okta-side logout for this app.' }`;
 				warn( note );
 				notes.push( note );
 			}
 			return app;
 		} catch ( e ) {
-			if ( withSlo && e instanceof OktaError && e.status === 400 ) {
-				withSlo = false;
+			if ( i < variants.length - 1 && e instanceof OktaError && e.status === 400 ) {
 				continue;
 			}
 			throw e;
 		}
 	}
+	throw new Error( 'no app variant left to try' );
 }
 
 async function ensureUsers( c, prior, state ) {
 	const out = { ...( ( prior && prior.users ) || {} ) };
-	for ( const role of ROLES ) {
+	for ( const role of USER_KEYS ) {
 		const login = userLogin( role );
 		let user = await c.get( `/api/v1/users/${ encodeURIComponent( login ) }`, { tolerate: [ 404 ] } );
 		if ( user && user.status === 'DEPROVISIONED' ) {
@@ -360,16 +401,19 @@ async function ensureUsers( c, prior, state ) {
 }
 
 async function ensureMemberships( c, users, groups ) {
-	for ( const role of ROLES ) {
-		const want = groups[ role ];
+	for ( const role of USER_KEYS ) {
+		// The unassigned user belongs to no e2e group at all.
+		const want = role === UNASSIGNED ? null : groups[ role ];
 		const have = ( await c.list( `/api/v1/users/${ users[ role ].id }/groups` ) ).filter( ( g ) => isE2eName( g.profile && g.profile.name ) );
 		for ( const g of have ) {
-			if ( g.id !== want.id ) {
+			if ( ! want || g.id !== want.id ) {
 				await c.del( `/api/v1/groups/${ g.id }/users/${ users[ role ].id }` );
 			}
 		}
-		await c.put( `/api/v1/groups/${ want.id }/users/${ users[ role ].id }` );
-		users[ role ].groups = [ want.name ];
+		if ( want ) {
+			await c.put( `/api/v1/groups/${ want.id }/users/${ users[ role ].id }` );
+		}
+		users[ role ].groups = want ? [ want.name ] : [];
 	}
 }
 
@@ -381,10 +425,14 @@ async function cmdSetup( c, host ) {
 	state.groups = await ensureGroups( c );
 	state.policy = await ensurePolicy( c, notes );
 
+	const spCert = readSpCert();
+	say( spCert ? 'sp.crt found: every app gets the SP certificate with SLO; assertion encryption is requested for single' : 'no sp.crt in .state (run tests/e2e-okta/run.sh --gen-sp first for SLO on every app)' );
 	const existing = await findApps( c );
 	const apps = {};
 	for ( const key of Object.keys( SITES ) ) {
-		const app = await ensureApp( c, key, existing, notes );
+		const written = await ensureApp( c, key, existing, notes, spCert );
+		// Read back what Okta kept: the PUT/POST response is not the source of truth.
+		const app = await c.get( `/api/v1/apps/${ written.id }` );
 		const kid = signingKid( app );
 		const meta = await appMetadata( c, app, kid );
 		const sp = spUrls( SITES[ key ].base );
@@ -403,6 +451,9 @@ async function cmdSetup( c, host ) {
 			certNew: prev && prev.certNew ? prev.certNew : null,
 			certOld: prev && prev.certOld ? prev.certOld : null,
 			rotation: prev && prev.rotation ? prev.rotation : { phase: 'idle', originalKid: kid, newKid: '' },
+			launchUrl: launchLink( app, c.host ),
+			spCertificate: hasSpCert( app, spCert ),
+			assertionEncryption: encryptionEnabled( app ),
 			spBase: SITES[ key ].base,
 			spEntityId: sp.entityId,
 			spAcs: sp.acs,
@@ -424,6 +475,12 @@ async function cmdSetup( c, host ) {
 			await c.post( `/api/v1/apps/${ apps[ key ].id }/users`, { id: state.users[ role ].id, scope: 'USER' } );
 		}
 		say( `users assigned: ${ appLabel( key ) } (${ ROLES.length })` );
+		// The unassigned user must stay assigned to nothing.
+		const stray = await c.get( `/api/v1/apps/${ apps[ key ].id }/users/${ state.users[ UNASSIGNED ].id }`, { tolerate: [ 404 ] } );
+		if ( stray && stray.id ) {
+			await c.del( `/api/v1/apps/${ apps[ key ].id }/users/${ state.users[ UNASSIGNED ].id }`, { tolerate: [ 404 ] } );
+			say( `unassigned user removed from ${ appLabel( key ) }` );
+		}
 		if ( state.policy ) {
 			try {
 				await c.put( `/api/v1/apps/${ apps[ key ].id }/policies/${ state.policy.id }` );
@@ -450,7 +507,13 @@ async function cmdSetup( c, host ) {
 	writeState( state );
 	say( `state written: ${ STATE_FILE } (mode 0600)` );
 	for ( const [ key, a ] of Object.entries( apps ) ) {
-		say( `  ${ key }: issuer ${ a.issuer } sso ${ a.ssoUrl } slo ${ a.sloUrl || '(none)' } certs ${ a.certs.length }` );
+		say( `  ${ key }: issuer ${ a.issuer } sso ${ a.ssoUrl } slo ${ a.sloUrl || '(none)' } certs ${ a.certs.length } spCert ${ a.spCertificate } encryption ${ a.assertionEncryption } launch ${ a.launchUrl ? 'yes' : 'NO' }` );
+	}
+	if ( spCert && apps.single && ! apps.single.assertionEncryption ) {
+		const note = 'single: Okta does not report assertion encryption on after the update (the API may not expose it). Turn it on by hand as README.md describes, then run refresh.';
+		warn( note );
+		notes.push( note );
+		writeState( state );
 	}
 }
 
@@ -611,6 +674,18 @@ async function cmdRotate( c, key, action ) {
 	}
 }
 
+// Print one app's IdP metadata, fetched WITHOUT a kid (Okta's default for the
+// app), as JSON: issuer and the signing certificates it lists. Certificates are
+// public data. Read-only on the Okta side; the state file is not changed.
+async function cmdMetadata( c, key ) {
+	const state = readState();
+	if ( ! state || ! state.apps || ! state.apps[ key ] ) {
+		throw new Error( `no state for app "${ key }"; run setup first` );
+	}
+	const meta = await appMetadata( c, { id: state.apps[ key ].id }, '' );
+	say( JSON.stringify( { issuer: meta.issuer, certs: meta.certs } ) );
+}
+
 // Re-read every app's metadata into the state file. Read-only on the Okta side:
 // use it after changing an app by hand (for example turning on SLO), where a
 // setup run would PUT the app and overwrite those settings.
@@ -619,9 +694,14 @@ async function cmdRefresh( c ) {
 	if ( ! state || ! state.apps ) {
 		throw new Error( 'no state file; run setup first' );
 	}
+	const spCert = readSpCert();
 	for ( const [ key, entry ] of Object.entries( state.apps ) ) {
 		await refreshFromMetadata( c, entry, entry.kid );
-		say( `  ${ key }: issuer ${ entry.issuer } slo ${ entry.sloUrl || '(none)' } certs ${ entry.certs.length }` );
+		const app = await c.get( `/api/v1/apps/${ entry.id }` );
+		entry.launchUrl = launchLink( app, c.host );
+		entry.spCertificate = hasSpCert( app, spCert );
+		entry.assertionEncryption = encryptionEnabled( app );
+		say( `  ${ key }: issuer ${ entry.issuer } slo ${ entry.sloUrl || '(none)' } certs ${ entry.certs.length } spCert ${ entry.spCertificate } encryption ${ entry.assertionEncryption } launch ${ entry.launchUrl ? 'yes' : 'NO' }` );
 	}
 	writeState( state );
 }
@@ -630,11 +710,14 @@ async function cmdRefresh( c ) {
 // main
 // ---------------------------------------------------------------------------
 
-const USAGE = 'usage: okta.mjs setup | teardown | status | refresh | rotate <single|network|site-a|site-b> generate|activate|restore';
+const USAGE = 'usage: okta.mjs setup | teardown | status | refresh | metadata <app> | rotate <single|network|site-a|site-b> generate|activate|restore';
 
 export async function main( argv, env ) {
 	const [ cmd, a1, a2 ] = argv;
-	if ( ! [ 'setup', 'teardown', 'status', 'refresh', 'rotate' ].includes( cmd ) ) {
+	if ( ! [ 'setup', 'teardown', 'status', 'refresh', 'metadata', 'rotate' ].includes( cmd ) ) {
+		throw new Error( USAGE );
+	}
+	if ( cmd === 'metadata' && ! Object.keys( SITES ).includes( a1 ) ) {
 		throw new Error( USAGE );
 	}
 	if ( cmd === 'rotate' && ( ! Object.keys( SITES ).includes( a1 ) || ! [ 'generate', 'activate', 'restore' ].includes( a2 ) ) ) {
@@ -654,6 +737,8 @@ export async function main( argv, env ) {
 		await cmdStatus( c, host );
 	} else if ( cmd === 'refresh' ) {
 		await cmdRefresh( c );
+	} else if ( cmd === 'metadata' ) {
+		await cmdMetadata( c, a1 );
 	} else {
 		await cmdRotate( c, a1, a2 );
 	}

@@ -26,13 +26,16 @@ An opt-in Playwright suite that runs the real VIP SSO sign-in flows against Okta
 
    `okta.mjs` refuses to run when `OKTA_ORG_HOST` or `OKTA_API_TOKEN` is missing.
 
-2. Create the Okta fixtures:
+2. Create the SP key pair, then the Okta fixtures. The key pair comes first because `setup` sends the certificate to Okta:
 
    ```bash
+   bash tests/e2e-okta/run.sh --gen-sp
    node tests/e2e-okta/bin/okta.mjs setup
    ```
 
-   This creates the SAML 2.0 apps `vip-sso-e2e-single`, `vip-sso-e2e-network`, `vip-sso-e2e-site-a`, and `vip-sso-e2e-site-b`, the groups for the admin, editor, and super roles, the test users `vip-sso-e2e-<role>@example.test` with random passwords, and an authentication policy for the apps. It prints names and ids only. Running it again reuses and updates the same objects.
+   `--gen-sp` writes `tests/e2e-okta/.state/sp.crt` and `sp.key` (mode 0600, gitignored) and exits. `setup` creates the SAML 2.0 apps `vip-sso-e2e-single`, `vip-sso-e2e-network`, `vip-sso-e2e-site-a`, and `vip-sso-e2e-site-b`, the groups for the admin, editor, and super roles, the test users `vip-sso-e2e-<role>@example.test` with random passwords, a fourth user `vip-sso-e2e-unassigned@example.test` who is in no group and assigned to no app, and an authentication policy for the apps. It prints names and ids only. Running it again reuses and updates the same objects.
+
+   When `sp.crt` exists, `setup` sends it to every app as the SP certificate (`settings.signOn.spCertificate.x5c`) together with the single logout block (`settings.signOn.slo`), because Okta refuses single logout without an SP signing certificate. So all four apps get single logout. For `single` only, it also asks for assertion encryption (`settings.signOn.assertionEncryption`; see below). On an existing app it prints every setting it changes before it sends the update (certificates as a short fingerprint), so a setting you made by hand is never overwritten silently. If Okta answers 400, it retries without encryption, then without single logout, and prints a note saying what was dropped.
 
    It writes `tests/e2e-okta/.state/okta.json`, which is gitignored and mode 0600. For each app it holds the issuer, SSO URL, single logout URL, and signing certificates. For each user it holds the login and password. Treat the file as a secret: do not commit it, paste it, or attach it to a ticket.
 
@@ -60,6 +63,13 @@ An opt-in Playwright suite that runs the real VIP SSO sign-in flows against Okta
 | Network multisite | One Okta app. Sign-in on the main site. A sign-in started on `sub.localhost` is verified at the main-site ACS and lands on the subsite. The super group grants Super Admin, and leaving it revokes on the next sign-in. |
 | Per-site multisite | Site A trusts the app `site-a`, site B trusts `site-b`, each with its own issuer, SSO URL, and certificate. Each site signs in its own users. A user assigned to both apps and bound through site A is refused on site B (`identity_refused`, `mismatch` `idp`). Site B configured with site A's values fails on the signature or issuer check with the uniform refusal message. |
 | Rotation | `okta.mjs rotate single generate` sets the new certificate as `VIP_SAML_IDP_CERT_NEW`. After `activate`, sign-in still works. An instance with only the old certificate refuses with a signature code. `restore` runs in `finally`. |
+| Network logout | Sign-out from the main site and from `sub.localhost:8194` each completes: a LogoutRequest to the app's Okta single logout URL, the LogoutResponse POSTed to the main-site `/sso/sls`, the home page, both sessions gone, and Okta's sign-in form shown again. |
+| Per-site logout | Sign-out on site A and on site B each completes against its own app. In one browser holding both host-only sessions, signing out of site A (editor) leaves site B's session (admin) alone. |
+| Unassigned user | The user `vip-sso-e2e-unassigned@example.test` signs in at Okta and ends on Okta's own error page. The request never reaches the ACS, and no WordPress account appears. The exact Okta message is recorded in the test annotation `okta-message`. |
+| Dashboard launch | IdP-initiated sign-in: sign in to Okta directly, then open the `single` app's launch link (`_links.appLinks[0].href`, stored as `launchUrl`). With `VIP_SAML_REJECT_UNSOLICITED` off the user lands signed in on wp-admin. With it on, the ACS answers 400 and the audit reason is `unsolicited`. |
+| Metadata during rotation | After `rotate single generate` and before `activate`, the app's metadata fetched without `kid` is recorded in the annotation `metadata-lists-inactive-certificate`: does it list the inactive certificate? `restore` runs in `finally`. |
+
+The logout cases skip with a reason when the state file has no `sloUrl` for the app. The dashboard case skips when Okta asks for more than a password at its own sign-in (an org-level policy on the Okta Dashboard app) and when there is no `launchUrl`; run `okta.mjs refresh` to fill it.
 
 After you change an app by hand in Okta (for example turning on single logout), run:
 
@@ -73,23 +83,19 @@ Rotate by hand with `node tests/e2e-okta/bin/okta.mjs rotate <app> generate|acti
 
 ## Assertion encryption and single logout
 
-Okta turns on assertion encryption and single logout only for an app that has the site's SP certificate, and `okta.mjs` does not do that for you. Do it by hand once:
+Okta needs the site's SP certificate on an app before it turns on single logout or assertion encryption. `setup` does this for you when `.state/sp.crt` exists (see step 2), and `run.sh` hands the same key pair to all three WordPress sites (single, network, per-site), so each signs its LogoutRequest and can decrypt.
 
-1. Create the SP key pair. It writes `tests/e2e-okta/.state/sp.crt` and `sp.key` and exits (the key is mode 0600 and gitignored):
+Single logout uses the documented Apps API fields (`settings.signOn.spCertificate.x5c` and `settings.signOn.slo`). Assertion encryption is the uncertain part: Okta's public Apps API reference does not list a field for it, so `setup` sends `settings.signOn.assertionEncryption` (`enabled`, `encryptionAlgorithm` `AES256_GCM`, `keyTransportAlgorithm` `RSA_OAEP`, `x5c`) as a best effort and reads the app back. The state file records the result as `assertionEncryption` for each app, and `setup` prints a note when Okta did not keep it. In that case turn it on by hand once:
 
-   ```bash
-   bash tests/e2e-okta/run.sh --gen-sp
-   ```
-
-2. In the `vip-sso-e2e-single` app, upload `sp.crt` as both the **Encryption Certificate** and the **Signature Certificate**. Set **Assertion Encryption** to **Encrypted** (AES256-GCM, RSA-OAEP) and select **Enable Single Logout** with **Single Logout URL** `http://localhost:8190/sso/sls`. Okta accepted `http://localhost` URLs here.
-3. Run `node tests/e2e-okta/bin/okta.mjs refresh`, so the state file picks up the single logout URL.
-4. Run the suite with the encrypted-assertion case on:
+1. In the `vip-sso-e2e-single` app, upload `sp.crt` as the **Encryption Certificate** (and the **Signature Certificate**). Set **Assertion Encryption** to **Encrypted** (AES256-GCM, RSA-OAEP).
+2. Run `node tests/e2e-okta/bin/okta.mjs refresh`, so the state file picks up the setting and the launch link. `refresh` only reads.
+3. Run the suite. The encrypted-assertion case runs when the state file says encryption is on for `single`, or when you set `OKTA_ENCRYPTION_ON=1`:
 
    ```bash
-   OKTA_ENCRYPTION_ON=1 bash tests/e2e-okta/run.sh
+   bash tests/e2e-okta/run.sh
    ```
 
-   Without `OKTA_ENCRYPTION_ON=1` the encrypted-assertion case skips with a reason. `run.sh` hands the SP key pair to the single site, so it signs its logout requests, and Okta answers the logout with a POST to `/sso/sls`.
+Okta accepted `http://localhost` single logout URLs in the earlier hand-made setup.
 
 ## Okta behavior the suite is meant to confirm
 
