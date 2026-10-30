@@ -94,15 +94,16 @@ test.describe( 'Okta: single site', () => {
 		}
 	} );
 
-	test( 'SP-initiated logout ends the WordPress session (and Okta\'s when Okta SLO is configured)', async ( { page } ) => {
+	test( 'SP-initiated logout completes the round trip: LogoutRequest to Okta, LogoutResponse POSTed to /sso/sls, home, both sessions gone', async ( { page } ) => {
+		const slo = S.apps.single.sloUrl;
+		test.skip( ! slo, 'Okta SLO is not configured for the app (no sloUrl in the state file).' );
 		await page.context().clearCookies();
 		await loginViaOkta( page, BASE, asUser( 'editor' ) );
 		const visited = [];
 		const slsAnswers = [];
 		page.on( 'request', ( r ) => {
 			visited.push( r.url() );
-			// Okta may answer with either binding: the LogoutResponse is in the
-			// query string (redirect) or in the form body (POST).
+			// The LogoutResponse is in the query string (redirect) or in the form body (POST).
 			if ( r.url().startsWith( `${ BASE }/sso/sls` ) && ( r.url().includes( 'SAMLResponse=' ) || ( r.postData() || '' ).includes( 'SAMLResponse=' ) ) ) {
 				slsAnswers.push( r.method() );
 			}
@@ -111,25 +112,21 @@ test.describe( 'Okta: single site', () => {
 		const href = await page.locator( '#wp-admin-bar-logout a' ).getAttribute( 'href' );
 		expect( href ).toContain( 'action=logout' );
 		await page.goto( href );
-		if ( S.apps.single.sloUrl ) {
-			// Let the round trip finish: WordPress -> Okta -> /sso/sls -> back on the site.
-			await page.waitForURL( ( u ) => u.href.startsWith( BASE ) && ! u.href.includes( '/sso/sls' ), { timeout: 20000 } );
-		}
+		// Let the round trip finish: WordPress -> Okta -> /sso/sls -> back on the site.
+		await page.waitForURL( ( u ) => u.href.startsWith( BASE ) && ! u.href.includes( '/sso/sls' ), { timeout: 20000 } );
+
+		expect( visited.some( ( u ) => u.startsWith( slo ) && u.includes( 'SAMLRequest=' ) ), 'a LogoutRequest went to Okta' ).toBe( true );
+		expect( slsAnswers, 'Okta POSTed its LogoutResponse to /sso/sls' ).toContain( 'POST' );
+		expect( slsAnswers, 'and sent none in a query string' ).not.toContain( 'GET' );
+		await expect( page, 'landed on the site home page' ).toHaveURL( new RegExp( `^${ BASE }/?$` ) );
+		await expect( page.locator( '.wp-die-message' ), 'no error page' ).toHaveCount( 0 );
 
 		await page.goto( `${ BASE }/wp-admin/` );
 		await expect( page, 'the WordPress session is gone' ).toHaveURL( /wp-login\.php/ );
 
-		const slo = S.apps.single.sloUrl;
-		if ( ! slo ) {
-			test.info().annotations.push( { type: 'note', description: 'Okta SLO is not configured for the app (no sloUrl in the state file): only the WordPress side was checked.' } );
-			return;
-		}
-		expect( visited.some( ( u ) => u.startsWith( slo ) && u.includes( 'SAMLRequest=' ) ), 'a LogoutRequest went to Okta' ).toBe( true );
-		expect( slsAnswers.length, 'Okta answered at /sso/sls' ).toBeGreaterThan( 0 );
-		test.info().annotations.push( { type: 'note', description: `Okta LogoutResponse binding: ${ slsAnswers.join( ', ' ) }` } );
 		await page.locator( '#login-via-sso' ).click();
 		await page.waitForURL( atOkta, { timeout: 20000 } );
-		await expect( page.getByLabel( /^\s*username\b/i ), 'Okta shows its form again: the Okta session ended' ).toBeVisible();
+		await expect( page.getByLabel( /^\s*username\b/i ), 'Okta shows its sign-in form again: the Okta session ended' ).toBeVisible();
 	} );
 
 	test( 'a response from the site-a app posted to the single-site ACS is refused', async ( { browser } ) => {
