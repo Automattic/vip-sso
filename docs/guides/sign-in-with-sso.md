@@ -82,7 +82,7 @@ The message is the same for every cause, and does not say which. Contact a site 
 1. In WP Admin, select the account name at the upper right of the toolbar.
 2. Select **Log Out**.
 
-WordPress ends the user's session on the site. If the site and the identity provider both support single logout, WordPress then sends the user to the identity provider, which ends the identity provider session too, and returns the user to the site's home page. The next SSO sign-in asks for credentials again.
+WordPress ends the user's session on the site. If the site and the identity provider both support single logout, WordPress then sends the user to the identity provider, which ends the identity provider session too, and returns the user to the site's home page. The identity provider can return the user by redirect or by form POST; both end on the home page. The next SSO sign-in asks for credentials again.
 
 ![The account menu at the upper right of the WP Admin toolbar is open. The account name is marked as step 1 and Log Out as step 2.](images/sign-in-with-sso-5-sign-out.png)
 

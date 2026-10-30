@@ -139,7 +139,7 @@ When **Allow WordPress VIP Support to sign in while SSO is forced** is checked, 
 
 ### Single logout URL
 
-The identity provider's single logout URL, for the HTTP-Redirect binding, for example `https://idp.example.com/slo`. Needed only when the pasted identity provider metadata does not include a single logout URL. When pasted metadata includes one, the metadata's URL is used. Overridden by `VIP_SAML_IDP_SLO_URL`.
+The identity provider's single logout URL, for the HTTP-Redirect binding, for example `https://idp.example.com/slo`. The site sends its sign-out request to this URL. The identity provider can answer, or send its own sign-out request, over the HTTP-Redirect, HTTP-POST or SOAP binding at `/sso/sls`. Needed only when the pasted identity provider metadata does not include a single logout URL. When pasted metadata includes one, the metadata's URL is used. Overridden by `VIP_SAML_IDP_SLO_URL`.
 
 With a single logout URL, signing out of WordPress also ends the identity provider session. The site accepts sign-out requests from the identity provider at `/sso/sls` whether or not this field is set. Without a single logout URL, a sign-out request from the identity provider still ends the sessions it names, and the browser lands on the site's home page with no sign-out response sent. Read more about [signing out](sign-in-with-sso.md#sign-out).
 

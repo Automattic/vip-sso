@@ -186,6 +186,8 @@ bash tests/e2e-okta/run.sh
 node tests/e2e-okta/bin/okta.mjs teardown
 ```
 
+After you change an app by hand in Okta, `node tests/e2e-okta/bin/okta.mjs refresh` re-reads the apps' metadata without changing Okta. To run the assertion encryption and single logout cases, generate the SP key pair with `bash tests/e2e-okta/run.sh --gen-sp`, upload `sp.crt` to the single-site app as both the encryption and the signature certificate, and run with `OKTA_ENCRYPTION_ON=1`.
+
 For the Okta settings the suite creates, read [Configure Okta](configure-identity-provider.md#configure-okta). Do not use a customer's org, a production org, or a real person's account.
 
 ## Test the plugin code without a stack
