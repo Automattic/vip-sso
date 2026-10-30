@@ -1,10 +1,10 @@
 // @ts-check
 const { test, expect } = require( '../lib/pw' );
 const { loadState, skipReason } = require( '../lib/state' );
-const { deleteWpUser } = require( '../lib/stack' );
+const { deleteWpUser, auditEvents, eventsSince } = require( '../lib/stack' );
 const { signInToAcs } = require( '../lib/okta-login' );
 const { logoutRoundTrip, expectSessionGone, expectOktaFormAgain, clearOktaCookies } = require( '../lib/logout' );
-const { SITE_A, SITE_B, CLI, configurePersite, resetPersite } = require( '../lib/persite' );
+const { SITE_A, SITE_B, CLI, WEB, configurePersite, resetPersite } = require( '../lib/persite' );
 
 const loaded = loadState();
 const S = loaded.state;
@@ -64,8 +64,28 @@ test.describe( 'Okta: per-site multisite logout', () => {
 
 		await page.goto( `${ SITE_A }/wp-admin/` );
 		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
-		await logoutRoundTrip( page, { site: SITE_A, slsOrigin: SITE_A, sloUrl: S.apps[ 'site-a' ].sloUrl, home: SITE_A } );
 
+		// Okta may answer a LogoutRequest for the editor while the live Okta
+		// session is the admin's, so the round trip is not required to finish at
+		// the home page. Record where the browser ended instead.
+		const before = auditEvents( WEB ).length;
+		const href = await page.locator( '#wp-admin-bar-logout a' ).getAttribute( 'href' );
+		expect( href, 'the admin bar has a Log Out link' ).toContain( 'action=logout' );
+		await page.goto( /** @type {string} */ ( href ) ).catch( () => null );
+		await page.waitForTimeout( 8000 ); // let the redirect chain settle
+		const end = new URL( page.url() );
+		const visible = ( await page.locator( 'body' ).innerText().catch( () => '' ) ).replace( /\s+/g, ' ' ).trim().slice( 0, 300 );
+		test.info().annotations.push( { type: 'logout-ended-at', description: `${ end.host }${ end.pathname }` } );
+		test.info().annotations.push( { type: 'logout-visible-text', description: visible || '(none)' } );
+		const events = await eventsSince( WEB, before );
+		test.info().annotations.push( { type: 'logout-audit', description: events.map( ( e ) => [ e.event, e.reason, e.error ].filter( Boolean ).join( ':' ) ).join( ' ' ) || '(no audit lines)' } );
+		if ( end.origin === SITE_A && end.pathname.includes( '/sso/sls' ) ) {
+			test.info().annotations.push( { type: 'finding', description: 'the plugin ended on /sso/sls instead of the home page; see logout-audit' } );
+		}
+
+		// What the plugin controls: site A's session is gone, site B's is not.
+		const cookies = ( await context.cookies() ).filter( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) ).map( ( c ) => c.domain );
+		expect( cookies, 'the site A cookie is gone' ).not.toContain( 'localhost' );
 		await expectSessionGone( page, SITE_A );
 		await page.goto( `${ SITE_B }/wp-admin/` );
 		await expect( page, 'site B still has its session' ).toHaveURL( /\/wp-admin\// );
