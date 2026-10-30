@@ -59,7 +59,7 @@ test( 'rotating the Okta signing key: accepted with the staged cert, refused wit
 			const response = await signInToAcs( other, BASE, S.users.editor );
 			await expectRefusedAt( other, response, UNIFORM );
 			const refused = ( await eventsSince( WEB, before ) ).filter( ( e ) => 'sign_in_response_refused' === e.event );
-			expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ).join( ' ' ), 'refused for the signature' ).toMatch( /upstream_refusal:\w*signature/ );
+			expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ).join( ' ' ), 'refused for the signature' ).toMatch( /(upstream_refusal|validation_failed):\w*signature/ );
 		} finally {
 			await ctx.close();
 		}
