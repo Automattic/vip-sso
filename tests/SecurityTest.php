@@ -44,6 +44,7 @@ use const WPVIP\SSO\Security\REPLAY_MARGIN;
 use const WPVIP\SSO\Security\SOAP_LOGOUT_REPLAY_TTL;
 use const WPVIP\SSO\Store\KIND_ASSERTION;
 use const WPVIP\SSO\Store\KIND_LOGOUT_REQUEST;
+use const WPVIP\SSO\Store\KIND_LOGOUT_RESPONSE;
 
 class SecurityTest extends TestCase {
 
@@ -2484,35 +2485,112 @@ class SecurityTest extends TestCase {
 		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-again', $sent, 'https://idp.example.com', $sls ), $idp_key ), 'replayed', 'answered once' );
 	}
 
-	/** PA-vip-sso-146: a Destination is optional on the Redirect response, as on POST; Issuer is not. */
-	public function test_a_redirect_logout_response_without_destination_is_still_accepted(): void {
+	/**
+	 * PA-vip-sso-150 (review Q7, SAML bindings 3.4.5.2): a signed Redirect
+	 * LogoutResponse must carry a Destination. Without one it is refused as
+	 * `wrong_destination` before the claim, so the request stays answerable.
+	 * On f1c629c it was accepted and landed on home.
+	 */
+	public function test_a_redirect_logout_response_without_destination_is_refused_before_the_claim(): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
 		$this->assertTrue( record_outgoing_logout_request( '_sent-146-nodest', 5 ) );
 		$this->signed_in_browser();
 
 		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-nodest', '_sent-146-nodest', 'https://idp.example.com', null ), $idp_key );
 
-		$this->assertNull( $result['status'], $result['log'] );
-		$this->assertSame( home_url( '/' ), $result['redirect'] );
+		$this->assert_response_refused( $result, 'wrong_destination', 'no Destination' );
+		$this->assertCount( 1, self::front_channel_events( $result['log'] ), 'one audit line' );
+		$this->assertNull( $GLOBALS['wpdb']->replay_row( KIND_LOGOUT_RESPONSE, '_sent-146-nodest' ), 'not claimed' );
+
+		$ok = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-dest', '_sent-146-nodest', 'https://idp.example.com', 'https://sp.example.com/sso/sls' ), $idp_key );
+		$this->assertSame( home_url( '/' ), $ok['redirect'], $ok['log'] );
 	}
 
 	/**
-	 * PA-vip-sso-146: the shared rule also refuses a non-Success status before
-	 * the claim, as on POST, so the request stays answerable by a Success.
+	 * $xml with its Status replaced by a top-level $status, an optional
+	 * second-level $sub_status and a StatusMessage holding $message.
 	 */
-	public function test_a_redirect_logout_response_that_is_not_success_is_refused_before_the_claim(): void {
+	private static function with_logout_status( string $xml, string $status, ?string $sub_status, string $message ): string {
+		$inner = null === $sub_status ? '<samlp:StatusCode Value="' . $status . '"/>' : '<samlp:StatusCode Value="' . $status . '"><samlp:StatusCode Value="' . $sub_status . '"/></samlp:StatusCode>';
+
+		return str_replace(
+			'<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>',
+			'<samlp:Status>' . $inner . '<samlp:StatusMessage>' . $message . '</samlp:StatusMessage></samlp:Status>',
+			$xml
+		);
+	}
+
+	/**
+	 * PA-vip-sso-150 (Okta run 7): a signed HTTP-Redirect LogoutResponse that
+	 * passes every check but whose status is not Success is claimed once,
+	 * writes one `slo_response_warning` with the status codes (never the
+	 * StatusMessage), ends the signed-out user's session as a Success one
+	 * would, and lands on home. A replay is refused. On f1c629c it was refused
+	 * (400, `slo_response_rejected` `logout_not_success`).
+	 */
+	public function test_a_redirect_logout_response_that_is_not_success_lands_on_home_with_a_warning(): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
-		$this->assertTrue( record_outgoing_logout_request( '_sent-146-status', 5 ) );
+		$sent                   = '_sent-150-redirect';
+		$this->assertTrue( record_outgoing_logout_request( $sent, 5 ) );
+		$this->signed_in_browser();
+		$xml = self::with_logout_status(
+			self::front_channel_response_from( '_resp-150-redirect', $sent, 'https://idp.example.com', 'https://sp.example.com/sso/sls' ),
+			'urn:oasis:names:tc:SAML:2.0:status:Responder',
+			'urn:oasis:names:tc:SAML:2.0:status:PartialLogout',
+			'marker-150-idp-text'
+		);
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', $xml, $idp_key );
+
+		$this->assertNull( $result['status'], $result['log'] );
+		$this->assertSame( home_url( '/' ), $result['redirect'], 'the Success landing' );
+		$this->assertSame(
+			[ [ 'event' => 'slo_response_warning', 'reason' => 'logout_not_success', 'status' => 'urn:oasis:names:tc:SAML:2.0:status:Responder', 'sub_status' => 'urn:oasis:names:tc:SAML:2.0:status:PartialLogout' ] ],
+			self::front_channel_events( $result['log'] ),
+			'one warning line'
+		);
+		$this->assertStringNotContainsString( 'marker-150', $result['log'], 'StatusMessage is never logged' );
+		$this->assertNotNull( $GLOBALS['wpdb']->replay_row( KIND_LOGOUT_RESPONSE, $sent ), 'claimed' );
+		$this->assertTrue( $GLOBALS['__wp_current_session_destroyed'] ?? false, 'the user who signed out is signed out here, as for Success' );
+		$this->assertSame( 0, get_current_user_id() );
+
+		// The same response again: refused as a replay.
+		$this->signed_in_browser();
+		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', $xml, $idp_key ), 'replayed', 'replay of the non-Success response' );
+	}
+
+	/** PA-vip-sso-150, V-04: another signed-in user who opens a non-Success response stays signed in. */
+	public function test_a_redirect_non_success_response_opened_by_another_user_does_not_sign_them_out(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->assertTrue( record_outgoing_logout_request( '_sent-150-v04', 5 ) );
+		$GLOBALS['__wp_current_user_id'] = 9;
+		$GLOBALS['__wp_session_token']   = 'b-tok';
+		$GLOBALS['__wp_sessions'][9]     = [ 'b-tok' => [ 'login' => 1 ] ];
+		unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
+		$xml = self::front_channel_response_from( '_resp-150-v04', '_sent-150-v04', 'https://idp.example.com', 'https://sp.example.com/sso/sls', 'urn:oasis:names:tc:SAML:2.0:status:Requester' );
+
+		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', $xml, $idp_key );
+
+		$this->assertSame( home_url( '/' ), $result['redirect'], $result['log'] );
+		$this->assertSame( [ [ 'event' => 'slo_response_warning', 'reason' => 'logout_not_success', 'status' => 'urn:oasis:names:tc:SAML:2.0:status:Requester' ] ], self::front_channel_events( $result['log'] ) );
+		$this->assertSame( 9, get_current_user_id() );
+		$this->assertSame( [ 'b-tok' => [ 'login' => 1 ] ], $GLOBALS['__wp_sessions'][9] );
+		$this->assertArrayNotHasKey( '__wp_current_session_destroyed', $GLOBALS );
+	}
+
+	/**
+	 * PA-vip-sso-150: a response with no StatusCode is malformed and still
+	 * refused before the claim (`missing_status`).
+	 */
+	public function test_a_redirect_logout_response_without_a_status_code_is_refused_before_the_claim(): void {
+		[ $idp_key, $idp_cert ] = self::test_keypair();
+		$this->assertTrue( record_outgoing_logout_request( '_sent-150-nostatus', 5 ) );
 		$this->signed_in_browser();
 		$rows = self::option_rows();
+		$xml  = str_replace( '<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/>', '', self::front_channel_response_from( '_resp-150-nostatus', '_sent-150-nostatus', 'https://idp.example.com', 'https://sp.example.com/sso/sls' ) );
 
-		$result = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-status', '_sent-146-status', 'https://idp.example.com', 'https://sp.example.com/sso/sls', 'urn:oasis:names:tc:SAML:2.0:status:Requester' ), $idp_key );
-
-		$this->assert_response_refused( $result, 'logout_not_success', 'status Requester' );
+		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', $xml, $idp_key ), 'missing_status', 'no StatusCode' );
 		$this->assertSame( $rows, self::option_rows(), 'not claimed' );
-
-		$ok = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response_from( '_resp-146-status-ok', '_sent-146-status', 'https://idp.example.com', 'https://sp.example.com/sso/sls' ), $idp_key );
-		$this->assertSame( home_url( '/' ), $ok['redirect'], $ok['log'] );
 	}
 
 	/**
