@@ -39,7 +39,7 @@ For developers: the `vip_simple_saml_config_source` filter, which any plugin can
 
 Eleven settings are read with the Boolean rule above: `VIP_SAML_NETWORK_MODE`, `VIP_SAML_SIGN_REQUESTS`, `VIP_SAML_WANT_MESSAGES_SIGNED`, `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED`, `VIP_SAML_REQUIRE_AES_GCM`, `VIP_SAML_REJECT_UNSOLICITED`, `VIP_SAML_REFUSE_JETPACK_USER_TOKENS`, `VIP_SAML_MANAGE_ROLES`, `VIP_SAML_ADD_USERS_TO_SITE`, `VIP_SAML_HIDE_LOGIN_LINK`, and `VIP_SAML_ALLOW_VIP_SUPPORT`.
 
-Since 0.12.1, a value that is empty, blank, or not one of the eight recognized spellings is ignored, wherever it comes from (a constant, `VIP_SSO_CONFIG`, or an environment variable). For each such setting:
+Since 0.12.1, a value that is blank (spaces only) or not one of the eight recognized spellings is ignored, wherever it comes from (a constant, `VIP_SSO_CONFIG`, or an environment variable). An empty value (`''`) is ignored the same way when it is a constant or a `VIP_SAML_*` server environment variable. An empty value in `VIP_SSO_CONFIG` or in a `WPVIP_SSO_*` Dashboard environment variable is different: it counts as not set, as for every setting (see the rules at the top of this page), so the next source in the order is read, with no audit line and no preflight warning. For each ignored setting:
 
 - The default applies, or the settings screen field where the setting has one. `VIP_SAML_ALLOW_VIP_SUPPORT` is the one exception: its field is not consulted and VIP Support access stays off, which is the safe side.
 - One [`config_value_ignored`](audit-log.md#audit-events) audit line names the setting, never the value.

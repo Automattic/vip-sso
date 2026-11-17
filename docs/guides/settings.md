@@ -164,9 +164,9 @@ While identity binding is `strict` (the default) and SSO is configured, the scre
 - On a single site and in per-site mode it reads "N administrator-level accounts cannot sign in with SSO until an operator binds them."
 - On **Network Settings** it reads "N administrator-level accounts across this network cannot sign in with SSO until an operator binds them." The count covers the administrator-level accounts of every network site plus Super Admins, the accounts a sign-in refuses.
 - On a network with more than 200 sites it adds "This network has more sites than the first 200 that were examined, so administrator-level accounts of the other sites are not counted."
-- When more than 20,000 administrator-level accounts exist, or the accounts of the network could not be read, it adds "More administrator-level accounts exist than were examined."
+- When more administrator-level accounts exist than the count reads, or the accounts of the network could not be read, it adds "More administrator-level accounts exist than were examined." On a single site and in per-site mode the count reads at most 20,000 accounts. On **Network Settings** it reads at most 20,000 role rows, one for each site an account is an administrator of. Both sentences show when both apply.
 
-The count is the one the `identity_binding` check of `wp vip-sso preflight` reports. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso).
+The count is the one the `identity_binding` check of `wp vip-sso preflight` reports. The screen keeps the count it showed for 5 minutes, because counting a large network takes time (about 0.8 seconds for a network whose sites hold a million accounts). It counts again on the next load after a binding changes: `wp vip-sso bind`, `wp vip-sso unbind`, or a sign-in that binds an account. Other changes, such as a new administrator, a role change, a deleted account, or a new Super Admin, show within 5 minutes. `wp vip-sso preflight` and `wp vip-sso bindings` always count again. The screen stores only the number and whether it is for the site or the network and is complete, never an account. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso).
 
 ## Kill switch banner
 
