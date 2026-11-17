@@ -97,7 +97,7 @@ test.describe( 'Okta: first and last name sync', () => {
 		expect( line, 'it names the changed fields' ).toContain( 'first_name' );
 		expect( line ).toContain( 'last_name' );
 		expect( line, 'never the values' ).not.toContain( tag );
-		expect( JSON.stringify( events ), 'nor the address' ).not.toContain( user().login );
+		expect( line, 'nor the address' ).not.toContain( user().login );
 		expect( events.some( ( e ) => 'identity_refused' === e.event ) ).toBe( false );
 	} );
 

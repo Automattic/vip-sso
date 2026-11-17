@@ -9,7 +9,10 @@ const { inFreshContext, loginLocally, axeBuilder } = require( '../lib/session' )
 const BASE = 'http://localhost:8190';
 const CLI = 'cli-single';
 const WEB = 'wordpress-single';
-const UNIFORM = 'This sign-in could not be matched to an account.';
+// The single instance takes encrypted assertions, and on an encrypted response
+// only the uniform refusal is shown (Security\disclosable_sign_in_refusals());
+// the identity reason is in the audit line.
+const UNIFORM = 'The sign-in response could not be accepted.';
 const BINDING_META = '_vip_saml_name_id_hash';
 const LOCAL_LOGIN = 'okta-bind-admin';
 const TAGS = [ 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa' ];
