@@ -36,9 +36,8 @@ use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\soap_logout_advertisement;
 use function WPVIP\SSO\Config\sp_home_url;
 use function WPVIP\SSO\Config\stored_sp_base;
-use function WPVIP\SSO\Identity\admin_level_accounts;
+use function WPVIP\SSO\Identity\binding_census;
 use function WPVIP\SSO\Identity\binding_mode;
-use function WPVIP\SSO\Identity\binding_overview;
 use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Jetpack\refusal_active;
@@ -2816,7 +2815,7 @@ function check_back_channel_logout() {
  *
  * Read only, and only from `wp vip-sso preflight` and the preflight ability,
  * never on a sign-in: one capped role query, then user meta in chunks of 500
- * (Identity\admin_level_accounts(), Identity\binding_overview()). The mode is
+ * (Identity\binding_census(), which the settings screen notice reads too). The mode is
  * read without writing its audit lines.
  *
  * @param array $config Built config.
@@ -2843,18 +2842,17 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		$warns[] = 'The service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO. Use a persistent or emailAddress NameID.';
 	}
 
-	$accounts = admin_level_accounts( $cap );
-	$overview = binding_overview( $accounts['ids'] );
-	$unbound  = array();
+	$census   = binding_census( $cap );
+	$accounts = $census['accounts'];
+	$overview = $census['overview'];
+	$unbound  = $census['unbound'];
 	$pending  = 0;
 	$legacy   = 0;
 	$no_idp   = array();
 	$scoped   = idp_scoped();
 
 	foreach ( $overview as $id => $row ) {
-		if ( 'unbound' === $row['status'] ) {
-			$unbound[] = $id;
-		} elseif ( 'pending' === $row['status'] ) {
+		if ( 'pending' === $row['status'] ) {
 			++$pending;
 		} elseif ( 'legacy' === $row['status'] ) {
 			++$legacy;
