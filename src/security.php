@@ -886,6 +886,14 @@ function sign_in_refusal_is_disclosable( $message, $encrypted ) {
  * Upstream's "Invalid SSO settings" die in endpoint() runs before the
  * verify action, so it never sees the flag and stays 500.
  *
+ * Any wp_die() that reaches the wrapped handler also marks the sign-in
+ * refused (Identity\sign_in_refused()), before the handler runs. The
+ * refusals VIP SSO makes mark it themselves; this covers the ones it does
+ * not make, such as a site's own `wpsimplesaml_match_user` callback that
+ * calls wp_die(). If a site `wp_die_handler` then returns instead of ending
+ * the request, the priority-20 role and name writers find no account
+ * (Users\signing_account()).
+ *
  * @param callable $handler Core's handler.
  * @return callable
  */
@@ -897,6 +905,9 @@ function sign_in_die_handler( $handler ) {
 	}
 
 	return static function ( $message, $title = '', $args = array() ) use ( $handler, $encrypted ) {
+		// A die during sign-in processing is a refusal, whoever called it.
+		\WPVIP\SSO\Identity\sign_in_refused( true );
+
 		// The int shorthands wp_die() accepts: wp_die( $msg, '', 403 ) and
 		// wp_die( $msg, 403 ). wp_die() converts both before this runs; a
 		// direct call to the handler gets the same reading.

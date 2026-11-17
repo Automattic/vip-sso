@@ -176,6 +176,62 @@ class RefusedSignInWritersTest extends TestCase {
 		$this->assert_nothing_was_written( $user );
 	}
 
+	/**
+	 * A refusal VIP SSO did not make: a site's own `wpsimplesaml_match_user`
+	 * callback calls wp_die() during the verify action, and the site's
+	 * `wp_die_handler` returns. The die handler wrapper marks the sign-in
+	 * refused, so the writers stand down for the account the matcher returned.
+	 */
+	public function test_a_wp_die_from_a_site_matcher_that_came_back_stops_the_writers(): void {
+		$user = $this->account();
+		$seen = [];
+
+		$GLOBALS['vip_sso_sign_in_verify'] = true;
+
+		try {
+			// The site's handler records the die and returns.
+			$returning = static function ( $message, $title = '', $args = [] ) use ( &$seen ) {
+				$seen[] = [ $message, $args ];
+			};
+
+			// The site's matcher at priority 10: wp_die(), as core runs it
+			// through the wrapped handler, then the account it matched.
+			$matcher = static function () use ( $user, $returning ) {
+				call_user_func( \WPVIP\SSO\Security\sign_in_die_handler( $returning ), 'This account is not allowed here.', '', [ 'response' => 403 ] );
+
+				return $user;
+			};
+
+			$matched = $matcher();
+		} finally {
+			unset( $GLOBALS['vip_sso_sign_in_verify'] );
+		}
+
+		$this->assertCount( 1, $seen, 'the site handler ran and returned' );
+		$this->assertSame( 403, $seen[0][1]['response'], 'the status the matcher chose is kept' );
+		$this->assertTrue( \WPVIP\SSO\Identity\sign_in_refused(), 'the die marked the sign-in refused' );
+		$this->assertNull( \WPVIP\SSO\Identity\resolved_account() );
+
+		$attributes = [ 'firstName' => [ 'Ada' ], 'lastName' => [ 'Lovelace' ] ];
+
+		$this->assertSame( $matched, reapply_roles_on_login( $matched, 'ada@example.com', $attributes, 'name-id' ), 'the filter value is passed through unchanged' );
+		$this->assertSame( $matched, sync_profile_names_on_login( $matched, 'ada@example.com', $attributes, 'name-id' ) );
+
+		$this->assert_nothing_was_written( $user );
+	}
+
+	/** Outside the verify action the wrapper is not in place and marks nothing. */
+	public function test_a_wp_die_outside_sign_in_processing_marks_nothing(): void {
+		unset( $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['vip_sso_encrypted_sign_in'] );
+
+		$returning = static function () {};
+
+		$this->assertSame( $returning, \WPVIP\SSO\Security\sign_in_die_handler( $returning ) );
+		call_user_func( \WPVIP\SSO\Security\sign_in_die_handler( $returning ), 'Unrelated.' );
+
+		$this->assertFalse( \WPVIP\SSO\Identity\sign_in_refused() );
+	}
+
 	/** Control: the same sign-in, not refused, writes both. */
 	public function test_a_sign_in_that_was_not_refused_is_written_as_before(): void {
 		$user = $this->account();
