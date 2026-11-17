@@ -24,6 +24,9 @@ class ProfileNameSyncTest extends TestCase {
 		$GLOBALS['__wp_user_meta']         = [];
 		$GLOBALS['__wp_write_calls']       = [];
 		$GLOBALS['__wp_update_user_calls'] = [];
+
+		// Storage behaves like core: &, < and > encoded, slashes stripped.
+		vip_sso_test_register_core_user_name_filters();
 	}
 
 	/** An account as the sign-in loads it. */
@@ -157,6 +160,83 @@ class ProfileNameSyncTest extends TestCase {
 
 		$this->assertSame( array(), $events, 'No audit line' );
 		$this->assertSame( array(), $GLOBALS['__wp_write_calls'], 'No write of any kind' );
+		$this->assertSame( array(), $GLOBALS['__wp_update_user_calls'] );
+	}
+
+	/**
+	 * V1-03: a name core rewrites when it stores it settles after one
+	 * sign-in. The second sign-in with the same attributes writes nothing
+	 * and logs nothing.
+	 *
+	 * @dataProvider names_core_rewrites
+	 */
+	public function test_a_name_core_rewrites_settles_after_one_sign_in( string $incoming, string $slashed, string $stored ): void {
+		$user       = $this->account( 'ada@example.com' );
+		$attributes = array( 'firstName' => array( $incoming ), 'lastName' => array( 'Lovelace' ) );
+
+		$first = $this->sign_in( $user, $attributes );
+
+		$this->assertSame( array( 'first_name', 'last_name', 'display_name' ), $first[0]['fields'] );
+		$this->assertSame( $slashed, $GLOBALS['__wp_update_user_calls'][0]['first_name'], 'wp_update_user() gets slashed data' );
+		$this->assertSame( $stored, $this->names()[0], 'Stored as core stores it' );
+		$this->assertSame( $stored . ' Lovelace', $user->display_name );
+
+		$GLOBALS['__wp_write_calls']       = [];
+		$GLOBALS['__wp_update_user_calls'] = [];
+
+		$second = $this->sign_in( $user, $attributes );
+
+		$this->assertSame( array(), $second, 'No audit line on the next sign-in' );
+		$this->assertSame( array(), $GLOBALS['__wp_write_calls'], 'No write of any kind' );
+		$this->assertSame( array(), $GLOBALS['__wp_update_user_calls'] );
+		$this->assertSame( $stored, $this->names()[0] );
+		$this->assertSame( $stored . ' Lovelace', $user->display_name );
+	}
+
+	public static function names_core_rewrites(): array {
+		return array(
+			'ampersand'               => array( 'Tom & Co', 'Tom & Co', 'Tom &amp; Co' ),
+			'apostrophe'              => array( "O'Brien", "O\\'Brien", "O'Brien" ),
+			'double quote'            => array( 'Ada "Countess"', 'Ada \\"Countess\\"', 'Ada "Countess"' ),
+			'backslash'               => array( 'Back\\slash', 'Back\\\\slash', 'Back\\slash' ),
+			'greater than'            => array( 'A > B', 'A > B', 'A &gt; B' ),
+			'markup, tags stripped'   => array( '<b>Ada</b> <script>x</script>', 'Ada x', 'Ada x' ),
+			'markup, bracket left'    => array( '"><img src=x onerror=y>Ada', '\\">Ada', '"&gt;Ada' ),
+			'an entity from the IdP'  => array( 'Tom &amp; Co', 'Tom &amp; Co', 'Tom &amp; Co' ),
+		);
+	}
+
+	public function test_a_display_name_core_rewrote_still_counts_as_the_default(): void {
+		// Stored by core from "Tom & Co" / "Byron" at an earlier sign-in.
+		$user = $this->account( 'Tom &amp; Co Byron', 'Tom &amp; Co', 'Byron' );
+
+		$events = $this->sign_in( $user, array( 'firstName' => array( 'Tom & Co' ), 'lastName' => array( 'Lovelace' ) ) );
+
+		$this->assertSame( array( 'last_name', 'display_name' ), $events[0]['fields'], 'The unchanged first name is not rewritten' );
+		$this->assertSame( array( 'Tom &amp; Co', 'Lovelace' ), $this->names() );
+		$this->assertSame( 'Tom &amp; Co Lovelace', $user->display_name, 'Not encoded a second time' );
+	}
+
+	public function test_a_default_display_name_core_rewrote_from_the_name_id_follows_the_names(): void {
+		$user = $this->account( 'r&d-team' );
+
+		$this->sign_in( $user, array( 'firstName' => array( 'Ada' ), 'lastName' => array( 'Lovelace' ) ), 'r&d-team' );
+		$this->assertSame( 'Ada Lovelace', $user->display_name, 'Raw NameID' );
+
+		$user = $this->account( 'r&amp;d-team' );
+
+		$this->sign_in( $user, array( 'firstName' => array( 'Ada' ), 'lastName' => array( 'Lovelace' ) ), 'r&d-team' );
+		$this->assertSame( 'Ada Lovelace', $user->display_name, 'NameID as core stored it' );
+	}
+
+	public function test_a_name_the_storage_filters_empty_never_blanks_a_field(): void {
+		add_filter( 'pre_user_first_name', fn() => '', 99 );
+		$user = $this->account( 'Ada Lovelace', 'Ada', 'Lovelace' );
+
+		$events = $this->sign_in( $user, array( 'firstName' => array( 'Grace' ), 'lastName' => array( 'Lovelace' ) ) );
+
+		$this->assertSame( array(), $events );
+		$this->assertSame( array( 'Ada', 'Lovelace' ), $this->names() );
 		$this->assertSame( array(), $GLOBALS['__wp_update_user_calls'] );
 	}
 

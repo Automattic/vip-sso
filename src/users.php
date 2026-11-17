@@ -439,7 +439,8 @@ function reapply_roles_on_login( $user, $email, array $attributes, $name_id ) { 
  * and never resolves or overrides $user.
  *
  * - A name attribute that is missing, not a string, or empty after
- *   sanitizing never blanks a field. A value equal to the stored one writes
+ *   sanitizing never blanks a field. A value equal to the stored one, compared
+ *   in the form core stores it (see stored_profile_value()), writes
  *   nothing, so a sign-in that changes nothing reads only the user object
  *   and the user meta the VIP Support guard already loaded (priority 6): no
  *   added query.
@@ -487,16 +488,21 @@ function sync_profile_names_on_login( $user, $email, array $attributes, $name_id
 	$old_last  = (string) get_user_meta( $existing->ID, 'last_name', true );
 	$new_first = incoming_profile_name( $map, $attributes, 'first_name' );
 	$new_last  = incoming_profile_name( $map, $attributes, 'last_name' );
-	$first     = ( '' !== $new_first ) ? $new_first : $old_first;
-	$last      = ( '' !== $new_last ) ? $new_last : $old_last;
-	$data      = array();
+
+	// Compare in the form core stores, or a name core rewrites on the way in
+	// ("Tom & Co" is stored as "Tom &amp; Co") would differ at every sign-in.
+	$first = ( '' !== $new_first ) ? stored_profile_value( 'first_name', $new_first ) : '';
+	$last  = ( '' !== $new_last ) ? stored_profile_value( 'last_name', $new_last ) : '';
+	$first = ( '' !== $first ) ? $first : $old_first;
+	$last  = ( '' !== $last ) ? $last : $old_last;
+	$data  = array();
 
 	if ( $first !== $old_first ) {
-		$data['first_name'] = $first;
+		$data['first_name'] = $new_first;
 	}
 
 	if ( $last !== $old_last ) {
-		$data['last_name'] = $last;
+		$data['last_name'] = $new_last;
 	}
 
 	if ( empty( $data ) ) {
@@ -507,18 +513,27 @@ function sync_profile_names_on_login( $user, $email, array $attributes, $name_id
 		return $user;
 	}
 
+	// Everything here is in stored form: the display name as read, the old
+	// names as read, and the login, email and NameID as core would have
+	// stored them had one of them been used as the display name.
 	$display  = (string) $existing->display_name;
-	$defaults = array_filter(
-		array( (string) $existing->user_login, (string) $existing->user_email, (string) $name_id, trim( $old_first . ' ' . $old_last ) ),
-		'strlen'
-	);
+	$defaults = array( trim( $old_first . ' ' . $old_last ) );
+
+	foreach ( array( (string) $existing->user_login, (string) $existing->user_email, (string) $name_id ) as $default ) {
+		$defaults[] = $default;
+		$defaults[] = stored_profile_value( 'display_name', $default );
+	}
+
+	$defaults = array_filter( $defaults, 'strlen' );
 	$wanted   = trim( $first . ' ' . $last );
 
 	if ( in_array( $display, $defaults, true ) && '' !== $wanted && $wanted !== $display ) {
+		// Already in stored form, which core's filters leave as it is.
 		$data['display_name'] = $wanted;
 	}
 
-	$result = wp_update_user( array( 'ID' => $existing->ID ) + $data );
+	// wp_update_user() expects slashed data, like the rest of the user API.
+	$result = wp_update_user( array( 'ID' => $existing->ID ) + wp_slash( $data ) );
 
 	if ( is_wp_error( $result ) ) {
 		return $user;
@@ -533,6 +548,24 @@ function sync_profile_names_on_login( $user, $email, array $attributes, $name_id
 	);
 
 	return $user;
+}
+
+/**
+ * A profile value as core stores it: wp_insert_user() runs the slashed value
+ * through the `pre_user_{field}` filters (which by default encode &, < and >
+ * and leave quotes alone) and unslashes the result on the way to the
+ * database. Running the same filters here, rather than copying what they do,
+ * keeps the comparison right on a site that changes them.
+ *
+ * @param string $field `first_name`, `last_name` or `display_name`.
+ * @param string $value Unslashed value.
+ * @return string
+ */
+function stored_profile_value( $field, $value ) {
+	// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filters.
+	$stored = apply_filters( "pre_user_{$field}", wp_slash( (string) $value ) );
+
+	return is_string( $stored ) ? wp_unslash( $stored ) : '';
 }
 
 /**

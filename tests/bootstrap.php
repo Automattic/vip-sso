@@ -504,11 +504,55 @@ if ( ! function_exists( 'sanitize_text_field' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_slash' ) ) {
+	function wp_slash( $value ) {
+		if ( is_array( $value ) ) {
+			return array_map( 'wp_slash', $value );
+		}
+
+		return is_string( $value ) ? addslashes( $value ) : $value;
+	}
+}
+
+if ( ! function_exists( 'wp_filter_kses' ) ) {
+	// As core, less the kses pass itself: slashed in, slashed out.
+	function wp_filter_kses( $data ) {
+		return addslashes( stripslashes( (string) $data ) );
+	}
+}
+
+if ( ! function_exists( '_wp_specialchars' ) ) {
+	// Core's defaults: &, < and > encoded, quotes left alone, no double encoding.
+	function _wp_specialchars( $text ) {
+		return htmlspecialchars( (string) $text, ENT_NOQUOTES, 'UTF-8', false );
+	}
+}
+
+/**
+ * Register core's default `pre_user_*` filters (wp-includes/default-filters.php)
+ * for the three profile fields, for a test that needs storage to behave like core.
+ */
+function vip_sso_test_register_core_user_name_filters() {
+	foreach ( [ 'pre_user_first_name', 'pre_user_last_name', 'pre_user_display_name' ] as $hook ) {
+		add_filter( $hook, 'sanitize_text_field' );
+		add_filter( $hook, 'wp_filter_kses' );
+		add_filter( $hook, '_wp_specialchars', 30 );
+	}
+}
+
 if ( ! function_exists( 'wp_update_user' ) ) {
-	// Records the call and applies it like core: names to user meta, display_name to the user.
+	// Records the call and applies it like core: slashed data in, each value
+	// through its `pre_user_*` filters, unslashed on the way to storage; names
+	// to user meta, display_name to the user.
 	function wp_update_user( $userdata ) {
 		vip_sso_test_record_write( 'wp_update_user' );
 		$GLOBALS['__wp_update_user_calls'][] = $userdata;
+
+		foreach ( [ 'first_name', 'last_name', 'display_name' ] as $key ) {
+			if ( isset( $userdata[ $key ] ) ) {
+				$userdata[ $key ] = stripslashes( (string) apply_filters( 'pre_user_' . $key, $userdata[ $key ] ) );
+			}
+		}
 
 		foreach ( [ 'first_name', 'last_name' ] as $key ) {
 			if ( isset( $userdata[ $key ] ) ) {
