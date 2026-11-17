@@ -24,6 +24,11 @@ use function WPVIP\SSO\Security\sso_debug_enabled;
 use const WPVIP\SSO\OPTION_NAME;
 
 /**
+ * The roll-out guide section that explains binding existing administrators.
+ */
+const ROLL_OUT_GUIDE_URL = 'https://docs.wpvip.com/vip-sso/roll-out/#bind-existing-administrators-before-enabling-sso';
+
+/**
  * Hook the settings UI. Called from the plugin entry file.
  */
 function admin_bootstrap() {
@@ -31,6 +36,8 @@ function admin_bootstrap() {
 	add_action( 'update_wpmu_options', __NAMESPACE__ . '\\save_network_settings' );
 	add_action( 'admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
 	add_action( 'network_admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
+	add_action( 'admin_notices', __NAMESPACE__ . '\\unbound_admins_notice' );
+	add_action( 'network_admin_notices', __NAMESPACE__ . '\\unbound_admins_notice' );
 	add_action( 'network_admin_notices', __NAMESPACE__ . '\\network_settings_errors' );
 
 	// Upstream's "SSO Configuration" section, fixed from here without
@@ -329,6 +336,78 @@ function kill_switch_notice() {
 			esc_html__( 'All SAML SSO behavior is disabled and local login is active. Managed by %s.', 'vip-sso' ),
 			'<code>' . esc_html( implode( ', ', \WPVIP\SSO\kill_switch_sources() ) ) . '</code>'
 		)
+	);
+}
+
+/**
+ * Warn, on the VIP SSO settings screen only, that administrator-level accounts
+ * are not bound and so cannot sign in with SSO.
+ *
+ * Strict binding (the default) refuses an existing administrator-level account
+ * until an operator binds it, and until now only `wp vip-sso preflight` said
+ * so. Shown when binding is strict, SSO is configured and at least one such
+ * account is unbound; gone otherwise. A count only: no login, email or ID.
+ *
+ * Shown to whoever may change these settings (manage_network_options on the
+ * Network Settings screen, manage_options on Settings > General), on the
+ * screen that carries the section: Network Settings in network mode, Settings
+ * > General otherwise. The cheap tests run first.
+ *
+ * The count is Identity\binding_census(), the read behind preflight's
+ * identity_binding check, so the two agree. It costs 2 user-table queries on a
+ * single site and 3 on a multisite main site (up to 500 accounts, one more
+ * usermeta query per further 500), only on this screen. "Configured" is
+ * Preflight\build_config() returning a config, as preflight's no-config skip
+ * decides it; that makes no query.
+ *
+ * @action admin_notices
+ * @action network_admin_notices
+ */
+function unbound_admins_notice() {
+	$network = is_network_mode();
+
+	if ( ! current_user_can( $network ? 'manage_network_options' : 'manage_options' ) || ! function_exists( 'get_current_screen' ) ) {
+		return;
+	}
+
+	$screen = get_current_screen();
+
+	if ( ! $screen || ( $network ? 'settings-network' : 'options-general' ) !== $screen->id ) {
+		return;
+	}
+
+	if ( \WPVIP\SSO\Identity\MODE_STRICT !== \WPVIP\SSO\Identity\binding_mode( false ) ) {
+		return;
+	}
+
+	$built = \WPVIP\SSO\Preflight\build_config();
+
+	if ( empty( $built['config'] ) ) {
+		return;
+	}
+
+	$census = \WPVIP\SSO\Identity\binding_census();
+	$count  = count( $census['unbound'] );
+
+	if ( 0 === $count ) {
+		return;
+	}
+
+	printf(
+		'<div class="notice notice-warning" id="vip-sso-unbound-admins" role="region" aria-labelledby="vip-sso-unbound-admins-title"><p id="vip-sso-unbound-admins-title"><strong>%1$s</strong> %2$s</p>%3$s<ul class="ul-disc"><li><code>%4$s</code> %5$s</li><li><code>%6$s</code> %7$s</li></ul><p><a href="%8$s">%9$s</a></p></div>',
+		esc_html__( 'Warning:', 'vip-sso' ),
+		sprintf(
+			/* translators: %s: number of administrator-level accounts */
+			esc_html( _n( '%s administrator-level account cannot sign in with SSO until an operator binds it.', '%s administrator-level accounts cannot sign in with SSO until an operator binds them.', $count, 'vip-sso' ) ),
+			esc_html( number_format_i18n( $count ) )
+		),
+		$census['accounts']['truncated'] ? '<p>' . esc_html__( 'More administrator-level accounts exist than were examined.', 'vip-sso' ) . '</p>' : '',
+		esc_html( 'wp vip-sso bind <user> --next-sign-in' ),
+		esc_html__( 'approves the account\'s next SSO sign-in.', 'vip-sso' ),
+		esc_html( 'wp vip-sso bind <user> --name-id=<value>' ),
+		esc_html__( 'binds the exact NameID the identity provider sends.', 'vip-sso' ),
+		esc_url( ROLL_OUT_GUIDE_URL ),
+		esc_html__( 'Read how to bind existing administrators in the roll-out guide', 'vip-sso' )
 	);
 }
 

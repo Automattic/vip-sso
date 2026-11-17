@@ -1,0 +1,174 @@
+// @ts-check
+const crypto = require( 'crypto' );
+const { test, expect } = require( '@playwright/test' );
+const AxeBuilder = require( '@axe-core/playwright' ).default;
+const { loginViaKeycloak, loginLocally, setUserGroups, wp, wpResult } = require( './helpers' );
+
+/**
+ * PA-vip-sso-154: on the default instance (8090: SSO configured, binding
+ * strict by default) an existing administrator that no operator has bound
+ * cannot sign in with SSO, and the settings screen now says so. The notice is
+ * a count, the two bind commands and a link to the roll-out guide. It never
+ * names an account, passes axe at WCAG 2.2 AA, shows only on Settings >
+ * General, and is gone once every administrator is bound.
+ *
+ * Written, not run, by the developer (tests run once at verify).
+ *
+ * The count is compared with `wp vip-sso bindings --status=unbound
+ * --format=count`, which reads the same accounts the notice does, so the spec
+ * does not depend on how many other administrators the instance already has.
+ * To reach zero it binds those others to throwaway NameIDs and unbinds them
+ * again afterwards.
+ */
+
+const BASE = 'http://localhost:8090';
+const SERVICE = 'cli';
+const USER = 'notice-admin-user';
+const EMAIL = `${ USER }@example.test`;
+const SETTINGS = `${ BASE }/wp-admin/options-general.php`;
+const TAGS = [ 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa' ];
+
+// Markup this plugin does not render (see accessibility.spec.js).
+const NOT_OURS = [
+	{ id: 'aria-required-children', target: '#wp-admin-bar-root-default' },
+	{ id: 'color-contrast', html: 'a8c-debug' },
+];
+
+const isNotOurs = ( violation, node ) => NOT_OURS.some( ( rule ) => rule.id === violation.id
+	&& ( ! rule.target || node.target.join( ' ' ) === rule.target )
+	&& ( ! rule.html || node.html.includes( rule.html ) ) );
+
+/** The last line of a wp-cli run that prints one value. */
+const lastLine = ( out ) => out.trim().split( '\n' ).pop().trim();
+
+/** How many administrator-level accounts the CLI says are unbound (the notice's source). */
+const unboundCount = () => Number( lastLine( wp( SERVICE, 'vip-sso bindings --status=unbound --format=count' ) ) );
+
+/** The IDs of those accounts. */
+const unboundIds = () => lastLine( wp( SERVICE, 'vip-sso bindings --status=unbound --format=ids' ) ).split( /\s+/ ).filter( Boolean );
+
+/** The notice on Settings > General. */
+const notice = ( page ) => page.locator( '#vip-sso-unbound-admins' );
+
+/** The number in the notice's first sentence. */
+async function noticeCount( page ) {
+	const text = await notice( page ).locator( 'p' ).first().innerText();
+	const match = text.match( /(\d[\d,]*) administrator-level accounts? cannot sign in with SSO until an operator binds (?:it|them)\./ );
+	expect( match, `the sentence names a count: "${ text }"` ).not.toBeNull();
+	return Number( /** @type {RegExpMatchArray} */ ( match )[ 1 ].replace( /,/g, '' ) );
+}
+
+test.describe.configure( { mode: 'serial' } );
+
+test.describe( 'PA-154 unbound administrator notice on the settings screen', () => {
+	/** @type {string} */
+	let id;
+	/** @type {string[]} */
+	let others = [];
+	/** @type {string[]} */
+	const boundByThisSpec = [];
+
+	test.beforeAll( async ( { request } ) => {
+		await setUserGroups( request, USER, [ 'CMS-Admins' ] );
+		try { wp( SERVICE, `user delete ${ EMAIL } --yes` ); } catch ( e ) { /* first run */ }
+		const password = crypto.randomBytes( 18 ).toString( 'hex' );
+		id = lastLine( wp( SERVICE, `user create ${ USER } ${ EMAIL } --role=administrator --user_pass=${ password } --porcelain` ) );
+		expect( Number( id ), 'the local administrator was created' ).toBeGreaterThan( 0 );
+		others = unboundIds().filter( ( other ) => other !== id );
+	} );
+
+	test.afterAll( () => {
+		for ( const other of boundByThisSpec ) {
+			try { wp( SERVICE, `vip-sso unbind ${ other } --yes` ); } catch ( e ) { /* already gone */ }
+		}
+		try { wp( SERVICE, `user delete ${ EMAIL } --yes` ); } catch ( e ) { /* already gone */ }
+	} );
+
+	test( 'EO1: an unbound administrator shows a warning notice with the count, both commands and the guide link, and no account', async ( { page } ) => {
+		expect( lastLine( wp( SERVICE, 'vip-sso status' ).split( '\n' ).filter( ( l ) => /identity_binding/.test( l ) ).join( '\n' ) ), 'strict is the default' ).toMatch( /strict/ );
+		expect( unboundIds(), 'the new administrator is unbound' ).toContain( id );
+
+		await loginLocally( page, BASE );
+		await page.goto( SETTINGS );
+		await expect( page.getByRole( 'heading', { name: 'VIP SSO', exact: true } ) ).toBeVisible();
+
+		const region = page.getByRole( 'region', { name: /administrator-level accounts? cannot sign in with SSO/ } );
+		await expect( region, 'the notice is a named region' ).toBeVisible();
+		await expect( region ).toHaveClass( /\bnotice-warning\b/ );
+		await expect( region.locator( 'strong' ).first(), 'the severity is text, not color alone' ).toHaveText( 'Warning:' );
+		expect( await noticeCount( page ), 'the count is the CLI count' ).toBe( unboundCount() );
+
+		await expect( region.locator( 'code' ).nth( 0 ) ).toHaveText( 'wp vip-sso bind <user> --next-sign-in' );
+		await expect( region.locator( 'code' ).nth( 1 ) ).toHaveText( 'wp vip-sso bind <user> --name-id=<value>' );
+
+		const link = region.getByRole( 'link', { name: /roll-out guide/i } );
+		await expect( link ).toBeVisible();
+		expect( await link.getAttribute( 'href' ) ).toMatch( /roll-out\/?#bind-existing-administrators-before-enabling-sso$/ );
+		expect( await link.getAttribute( 'target' ), 'it opens in the same window' ).toBeNull();
+
+		const text = await region.innerText();
+		for ( const secret of [ USER, EMAIL, 'e2e-admin', `ID ${ id }`, `user ${ id }` ] ) {
+			expect( text, `the notice never names an account (${ secret })` ).not.toContain( secret );
+		}
+	} );
+
+	test( 'EO2: axe finds no WCAG 2.2 AA violation on the screen with the notice', async ( { page } ) => {
+		await loginLocally( page, BASE );
+		await page.goto( SETTINGS );
+		await expect( notice( page ) ).toBeVisible();
+
+		const results = await new AxeBuilder( { page } ).withTags( TAGS ).analyze();
+		const ours = results.violations
+			.map( ( v ) => ( { id: v.id, nodes: v.nodes.filter( ( n ) => ! isNotOurs( v, n ) ).map( ( n ) => n.target.join( ' ' ) ) } ) )
+			.filter( ( v ) => v.nodes.length );
+		expect( ours, 'axe WCAG 2.2 AA violations with the notice shown' ).toEqual( [] );
+	} );
+
+	test( 'EO3: it shows on Settings > General only', async ( { page } ) => {
+		await loginLocally( page, BASE );
+
+		for ( const path of [ '/wp-admin/index.php', '/wp-admin/users.php', '/wp-admin/plugins.php' ] ) {
+			await page.goto( `${ BASE }${ path }` );
+			await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+			await expect( notice( page ), `not on ${ path }` ).toHaveCount( 0 );
+		}
+	} );
+
+	test( 'EO4: after bind --next-sign-in and the real sign-in the count drops by one', async ( { page, browser } ) => {
+		await loginLocally( page, BASE );
+		await page.goto( SETTINGS );
+		const before = await noticeCount( page );
+
+		const approve = wpResult( SERVICE, `vip-sso bind ${ id } --next-sign-in` );
+		expect( approve.code, approve.out ).toBe( 0 );
+
+		// The approval alone already lets the account in, so the count drops now; the sign-in then binds it.
+		const person = await browser.newContext();
+		const personPage = await person.newPage();
+		await loginViaKeycloak( personPage, BASE, USER );
+		await expect( personPage.locator( '#adminmenu' ), 'signed in as an administrator' ).toContainText( 'Plugins' );
+		await person.close();
+
+		expect( unboundIds(), 'the account is no longer unbound' ).not.toContain( id );
+
+		await page.goto( SETTINGS );
+		if ( others.length ) {
+			expect( await noticeCount( page ), 'one fewer' ).toBe( before - 1 );
+			expect( await noticeCount( page ), 'and the CLI agrees' ).toBe( unboundCount() );
+		}
+	} );
+
+	test( 'EO5: the notice is gone once no administrator is unbound', async ( { page } ) => {
+		for ( const other of unboundIds() ) {
+			const bind = wpResult( SERVICE, `vip-sso bind ${ other } --name-id=e2e-154-${ other }@example.test` );
+			expect( bind.code, bind.out ).toBe( 0 );
+			boundByThisSpec.push( other );
+		}
+		expect( unboundCount(), 'nothing is unbound' ).toBe( 0 );
+
+		await loginLocally( page, BASE );
+		await page.goto( SETTINGS );
+		await expect( page.getByRole( 'heading', { name: 'VIP SSO', exact: true } ) ).toBeVisible();
+		await expect( notice( page ), 'no notice at zero' ).toHaveCount( 0 );
+	} );
+} );

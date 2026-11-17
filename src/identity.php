@@ -2270,3 +2270,40 @@ function binding_overview( array $ids ) {
 
 	return $overview;
 }
+
+/**
+ * The administrator-level accounts of the current site and where each stands,
+ * with the IDs of the ones no operator has bound. The one read behind both the
+ * preflight identity_binding check and the settings screen notice, so the two
+ * never count differently and no second query path exists.
+ *
+ * Cost, with no cache: admin_level_accounts() (one capped role query with its
+ * FOUND_ROWS() read, plus one Super Admin login query on a multisite that has
+ * Super Admins) and binding_overview() (one usermeta query per 500 accounts).
+ * That is 2 user-table queries on a single site and 3 on a multisite main
+ * site for up to 500 accounts, plus one more per further 500.
+ *
+ * `unbound` holds `unbound` rows only: an account with an unexpired approval
+ * (`pending`) can sign in and is not in it.
+ *
+ * @param int $cap Most role-matched accounts to examine, as for
+ *                 admin_level_accounts().
+ * @return array{accounts: array{ids: int[], total: int, truncated: bool}, overview: array<int, array>, unbound: int[]}
+ */
+function binding_census( $cap = MAX_EXAMINED ) {
+	$accounts = admin_level_accounts( $cap );
+	$overview = binding_overview( $accounts['ids'] );
+	$unbound  = array();
+
+	foreach ( $overview as $id => $row ) {
+		if ( 'unbound' === $row['status'] ) {
+			$unbound[] = $id;
+		}
+	}
+
+	return array(
+		'accounts' => $accounts,
+		'overview' => $overview,
+		'unbound'  => $unbound,
+	);
+}
