@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { KC, loginViaKeycloak, setUserGroups, kcAdminToken, wp, auditEvents } = require( './helpers' );
+const { KC, loginViaKeycloak, setUserGroups, kcAdminToken, wp, wpResult, auditEvents } = require( './helpers' );
 
 /**
  * The PubSec audit trail: structured `vip-sso audit {...}` lines, as they
@@ -123,7 +123,8 @@ test.describe( 'Audit log', () => {
 		const BASE = 'http://localhost:8090';
 		const LOGIN = 'profile-sync-user@example.test';
 		const field = ( name ) => wp( 'cli', `user get ${ LOGIN } --field=${ name }` ).trim();
-		const meta = ( key ) => wp( 'cli', `user meta get ${ LOGIN } ${ key }` ).trim();
+		// WP-CLI exits 1 with no output for an empty meta value, so read through wpResult().
+		const meta = ( key ) => wpResult( 'cli', `user meta get ${ LOGIN } ${ key }` ).out.trim();
 		const CLIENT = `${ BASE }/`;
 		// The Keycloak user always has names (Keycloak requires them). "No names arrive" is the client not sending them.
 		await setKeycloakNames( request, 'profile-sync-user', 'Pat', 'Sync' );
