@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { loginViaKeycloak, setUserGroups, wp, auditEvents } = require( './helpers' );
+const { KC, loginViaKeycloak, setUserGroups, kcAdminToken, wp, auditEvents } = require( './helpers' );
 
 /**
  * The PubSec audit trail: structured `vip-sso audit {...}` lines, as they
@@ -15,6 +15,15 @@ async function eventsDuring( service, fn ) {
 	await fn();
 	await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
 	return auditEvents( service ).slice( before );
+}
+
+/** Set a Keycloak user's first and last name (empty strings remove the attributes from the assertion). */
+async function setKeycloakNames( request, username, firstName, lastName ) {
+	const headers = { Authorization: `Bearer ${ await kcAdminToken( request ) }`, 'Content-Type': 'application/json' };
+	const [ user ] = await ( await request.get( `${ KC }/admin/realms/vip-e2e/users?username=${ username }&exact=true`, { headers } ) ).json();
+	expect( user, `Keycloak user ${ username } exists` ).toBeTruthy();
+	const r = await request.put( `${ KC }/admin/realms/vip-e2e/users/${ user.id }`, { headers, data: { ...user, firstName, lastName } } );
+	expect( r.ok(), `update ${ username }` ).toBe( true );
 }
 
 test.describe( 'Audit log', () => {
@@ -73,5 +82,49 @@ test.describe( 'Audit log', () => {
 		expect( events[ 0 ].reason ).toBe( 'mapped roles no longer grant superadmin' );
 
 		await setUserGroups( request, 'audit-super-user', [ 'CMS-Super' ] ); // leave the realm as the fixture defines it
+	} );
+	// PA-vip-sso-153: names follow the IdP at each sign-in; a hand-edited display name is kept.
+	test( 'names added at the IdP show on the next sign-in; a hand-edited display name is kept', async ( { page, request } ) => {
+		const BASE = 'http://localhost:8090';
+		const LOGIN = 'profile-sync-user@example.test';
+		const field = ( name ) => wp( 'cli', `user get ${ LOGIN } --field=${ name }` ).trim();
+		const meta = ( key ) => wp( 'cli', `user meta get ${ LOGIN } ${ key }` ).trim();
+		await setKeycloakNames( request, 'profile-sync-user', '', '' );
+		try { wp( 'cli', `user delete ${ LOGIN } --yes` ); } catch ( e ) { /* first run */ }
+
+		try {
+			// First sign-in with no name attributes: the account is created with the address as its display name.
+			await loginViaKeycloak( page, BASE, 'profile-sync-user' );
+			const id = Number( field( 'ID' ) );
+			expect( field( 'display_name' ), 'no names at the IdP: the display name is a default' ).toBe( LOGIN );
+			expect( meta( 'first_name' ) ).toBe( '' );
+
+			// The IdP adds the attributes; the next sign-in shows them.
+			await setKeycloakNames( request, 'profile-sync-user', 'Pat', 'Sync' );
+			await page.context().clearCookies();
+			let events = await eventsDuring( 'wordpress', () => loginViaKeycloak( page, BASE, 'profile-sync-user' ) );
+			expect( meta( 'first_name' ) ).toBe( 'Pat' );
+			expect( meta( 'last_name' ) ).toBe( 'Sync' );
+			expect( field( 'display_name' ), 'a default display name follows the names' ).toBe( 'Pat Sync' );
+			const updated = events.filter( ( e ) => e.user_id === id && 'profile_updated' === e.event );
+			expect( updated ).toEqual( [ { event: 'profile_updated', user_id: id, fields: [ 'first_name', 'last_name', 'display_name' ] } ] );
+			expect( JSON.stringify( events ), 'values are never logged' ).not.toContain( 'Pat' );
+
+			// A sign-in that changes nothing writes no profile line.
+			await page.context().clearCookies();
+			events = await eventsDuring( 'wordpress', () => loginViaKeycloak( page, BASE, 'profile-sync-user' ) );
+			expect( events.filter( ( e ) => 'profile_updated' === e.event ) ).toEqual( [] );
+
+			// A display name edited by hand is kept while the names still follow the IdP.
+			wp( 'cli', `user update ${ LOGIN } --display_name="Patricia the Great"` );
+			await setKeycloakNames( request, 'profile-sync-user', 'Patricia', 'Sync' );
+			await page.context().clearCookies();
+			events = await eventsDuring( 'wordpress', () => loginViaKeycloak( page, BASE, 'profile-sync-user' ) );
+			expect( meta( 'first_name' ) ).toBe( 'Patricia' );
+			expect( field( 'display_name' ), 'a hand-edited display name is kept' ).toBe( 'Patricia the Great' );
+			expect( events.filter( ( e ) => e.user_id === id && 'profile_updated' === e.event ).map( ( e ) => e.fields ) ).toEqual( [ [ 'first_name' ] ] );
+		} finally {
+			await setKeycloakNames( request, 'profile-sync-user', '', '' ); // leave the realm as the fixture defines it
+		}
 	} );
 } );

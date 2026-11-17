@@ -23,6 +23,10 @@ use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\env_json;
 use function WPVIP\SSO\setting;
+use function WPVIP\SSO\Security\log_event;
+
+/** Longest first or last name, in characters, taken from an assertion. */
+const PROFILE_NAME_MAX_LENGTH = 100;
 
 /** User meta: signature of the user's last complete network-role fan-out. */
 const FANOUT_DONE_META = '_vip_sso_network_roles_applied';
@@ -423,6 +427,142 @@ function reapply_roles_on_login( $user, $email, array $attributes, $name_id ) { 
 	apply_mapped_roles( $existing, $attributes );
 
 	return $user;
+}
+
+/**
+ * Filter callback for `wpsimplesaml_match_user` (priority 20, registered
+ * after reapply_roles_on_login()): update an existing account's first and
+ * last name from the assertion at each sign-in (PA-vip-sso-153). Upstream
+ * sets them only when it creates the account, so an account created before
+ * the name attributes were configured kept its email as its display name.
+ * Like reapply_roles_on_login(), it runs after the identity checks (5 to 19)
+ * and never resolves or overrides $user.
+ *
+ * - A name attribute that is missing, not a string, or empty after
+ *   sanitizing never blanks a field. A value equal to the stored one writes
+ *   nothing, so a sign-in that changes nothing reads only the user object
+ *   and the user meta the VIP Support guard already loaded (priority 6): no
+ *   added query.
+ * - The display name follows the names only while it is still a default:
+ *   equal to user_login, user_email, the NameID, or the "First Last" built
+ *   from the previous names. A display name edited by hand is kept.
+ * - VIP Support accounts are never touched.
+ * - The `vip_sso_sync_profile_names` filter (default true) turns it off.
+ *
+ * The audit line `profile_updated` names the fields that changed, never
+ * their values.
+ *
+ * @param \WP_User|null|false $user       Upstream's incoming value (untouched).
+ * @param string              $email      Email resolved from the SAML response.
+ * @param array               $attributes SAML attributes.
+ * @param string              $name_id    SAML NameID.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function sync_profile_names_on_login( $user, $email, array $attributes, $name_id ) {
+	$existing = ( $user instanceof \WP_User ) ? $user : get_user_by( 'email', $email );
+
+	if ( ! $existing instanceof \WP_User ) {
+		return $user; // New-user flow; upstream sets the names at creation.
+	}
+
+	/**
+	 * Whether a sign-in updates the account's first and last name (and a
+	 * default display name) from the assertion.
+	 *
+	 * @param bool     $sync Default true.
+	 * @param \WP_User $user The account signing in.
+	 */
+	if ( ! apply_filters( 'vip_sso_sync_profile_names', true, $existing ) ) {
+		return $user;
+	}
+
+	$map       = (array) apply_filters(
+		'wpsimplesaml_attribute_mapping',
+		array(
+			'first_name' => 'firstName',
+			'last_name'  => 'lastName',
+		)
+	);
+	$old_first = (string) get_user_meta( $existing->ID, 'first_name', true );
+	$old_last  = (string) get_user_meta( $existing->ID, 'last_name', true );
+	$new_first = incoming_profile_name( $map, $attributes, 'first_name' );
+	$new_last  = incoming_profile_name( $map, $attributes, 'last_name' );
+	$first     = ( '' !== $new_first ) ? $new_first : $old_first;
+	$last      = ( '' !== $new_last ) ? $new_last : $old_last;
+	$data      = array();
+
+	if ( $first !== $old_first ) {
+		$data['first_name'] = $first;
+	}
+
+	if ( $last !== $old_last ) {
+		$data['last_name'] = $last;
+	}
+
+	if ( empty( $data ) ) {
+		return $user;
+	}
+
+	if ( get_user_meta( $existing->ID, '_vip_support_user', true ) || \WPVIP\SSO\Support\is_vip_support_user( $existing->ID ) ) {
+		return $user;
+	}
+
+	$display  = (string) $existing->display_name;
+	$defaults = array_filter(
+		array( (string) $existing->user_login, (string) $existing->user_email, (string) $name_id, trim( $old_first . ' ' . $old_last ) ),
+		'strlen'
+	);
+	$wanted   = trim( $first . ' ' . $last );
+
+	if ( in_array( $display, $defaults, true ) && '' !== $wanted && $wanted !== $display ) {
+		$data['display_name'] = $wanted;
+	}
+
+	$result = wp_update_user( array( 'ID' => $existing->ID ) + $data );
+
+	if ( is_wp_error( $result ) ) {
+		return $user;
+	}
+
+	log_event(
+		'profile_updated',
+		array(
+			'user_id' => (int) $existing->ID,
+			'fields'  => array_keys( $data ),
+		)
+	);
+
+	return $user;
+}
+
+/**
+ * One name attribute from the assertion, as core sanitizes a profile field
+ * and capped at PROFILE_NAME_MAX_LENGTH characters. Empty when the mapping
+ * names no attribute, the attribute is absent, or nothing usable is left.
+ *
+ * @param array  $map        WP field => SAML attribute name.
+ * @param array  $attributes SAML attributes.
+ * @param string $field      `first_name` or `last_name`.
+ * @return string
+ */
+function incoming_profile_name( array $map, array $attributes, $field ) {
+	$key = $map[ $field ] ?? '';
+
+	if ( ! is_string( $key ) || '' === $key || ! isset( $attributes[ $key ] ) ) {
+		return '';
+	}
+
+	$value = $attributes[ $key ];
+
+	if ( is_array( $value ) ) {
+		$value = reset( $value );
+	}
+
+	if ( ! is_string( $value ) ) {
+		return '';
+	}
+
+	return trim( mb_substr( sanitize_text_field( $value ), 0, PROFILE_NAME_MAX_LENGTH ) );
 }
 
 /**
