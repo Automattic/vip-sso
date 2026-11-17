@@ -68,6 +68,7 @@ use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
+use const WPVIP\SSO\Store\ROLE_HOLDER_SITES;
 use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\VERSION;
@@ -2968,8 +2969,15 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		}
 	}
 
-	if ( $accounts['truncated'] ) {
+	if ( ! empty( $accounts['sites_truncated'] ) ) {
+		$detail['sites_truncated'] = true;
+		$warns[]                   = sprintf( 'This network has more sites than the first %d that were examined, so administrator-level accounts of the other sites are not counted.', ROLE_HOLDER_SITES );
+	}
+
+	if ( $accounts['total'] > count( $accounts['ids'] ) ) {
 		$warns[] = sprintf( 'Only %d of %d administrator-level accounts were examined; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ), $accounts['total'] );
+	} elseif ( $accounts['truncated'] && empty( $accounts['sites_truncated'] ) ) {
+		$warns[] = 'The administrator-level accounts of the network could not be read, so only this site\'s were examined; run the check again.';
 	}
 
 	if ( 0 === $accounts['total'] ) {

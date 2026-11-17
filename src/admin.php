@@ -18,6 +18,8 @@ namespace WPVIP\SSO\Admin;
 
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\env_flag;
+use function WPVIP\SSO\parse_flag;
 use function WPVIP\SSO\setting;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 
@@ -354,10 +356,11 @@ function kill_switch_notice() {
  * site of the network plus the Super Admins, the accounts sign-in refuses,
  * and the sentence says "across this network". Cost, only on this screen:
  * see Identity\binding_census() (3 queries on Settings > General; on Network
- * Settings one role statement over every site's capabilities row, its
- * FOUND_ROWS() read, one Super Admin query and the usermeta read, with no
- * switch_to_blog() of its own); one more usermeta query per further 500
- * accounts. "Configured" is
+ * Settings one site query, one Store\role_holders() statement over the exact
+ * capabilities keys of at most Store\ROLE_HOLDER_SITES sites, one Super Admin
+ * query and the usermeta read, with no switch_to_blog() of its own); one more
+ * usermeta query per further 500 accounts. A network with more sites than
+ * that says so under the count. "Configured" is
  * Preflight\build_config() returning a config, as preflight's no-config skip
  * decides it; that makes no query.
  *
@@ -394,7 +397,19 @@ function unbound_admins_notice() {
 		return;
 	}
 
-	// Network Settings on a multisite: the count covers every site of the
+	$truncated = '';
+
+	if ( ! empty( $census['accounts']['sites_truncated'] ) ) {
+		$truncated = sprintf(
+			/* translators: %s: number of sites */
+			__( 'This network has more sites than the first %s that were examined, so administrator-level accounts of the other sites are not counted.', 'vip-sso' ),
+			number_format_i18n( \WPVIP\SSO\Store\ROLE_HOLDER_SITES )
+		);
+	} elseif ( $census['accounts']['truncated'] ) {
+		$truncated = __( 'More administrator-level accounts exist than were examined.', 'vip-sso' );
+	}
+
+	// Network Settings on a multisite: the count covers the sites of the
 	// network, as sign-in does (red-team 0.12.1 PR-02), and says so.
 	if ( 'network' === ( $census['accounts']['scope'] ?? 'site' ) ) {
 		/* translators: %s: number of administrator-level accounts */
@@ -411,7 +426,7 @@ function unbound_admins_notice() {
 			esc_html( $sentence ),
 			esc_html( number_format_i18n( $count ) )
 		),
-		$census['accounts']['truncated'] ? '<p>' . esc_html__( 'More administrator-level accounts exist than were examined.', 'vip-sso' ) . '</p>' : '',
+		'' !== $truncated ? '<p>' . esc_html( $truncated ) . '</p>' : '',
 		esc_html( 'wp vip-sso bind <user> --next-sign-in' ),
 		esc_html__( 'approves the account\'s next SSO sign-in.', 'vip-sso' ),
 		esc_html( 'wp vip-sso bind <user> --name-id=<value>' ),
@@ -484,16 +499,66 @@ function locked_note( $env_name, $id = '' ) {
 }
 
 /**
- * The aria-describedby value for a control: its description, plus the lock
- * note when the field is locked, so both are read with the control.
+ * Whether a boolean setting is set to an empty or unrecognized value, which
+ * the plugin does not act on (red-team 0.12.1 PR-03, V-08). Reads the setting
+ * only; the audit line is written where the setting is used.
  *
- * @param string $id     Control id; descriptions use "{$id}-description"
- *                       and "{$id}-locked".
- * @param bool   $locked Whether the lock note is rendered.
+ * @param string $env_name Setting name.
+ * @return bool
+ */
+function flag_value_ignored( $env_name ) {
+	$raw = env( $env_name );
+
+	return null !== $raw && null === parse_flag( $raw );
+}
+
+/**
+ * The inline warning for a boolean setting with an empty or unrecognized
+ * value, in preflight's words. Names the setting, never the value.
+ *
+ * @param string $env_name Setting name.
+ * @param string $effect   What applies instead, as a sentence.
+ * @return string
+ */
+function ignored_flag_message( $env_name, $effect ) {
+	return sprintf(
+		/* translators: 1: setting name, 2: a sentence saying what applies instead */
+		__( '%1$s is empty or not a recognized value (use true or false) and is ignored. %2$s', 'vip-sso' ),
+		$env_name,
+		$effect
+	);
+}
+
+/**
+ * Print ignored_flag_message() under a field, as a warning the control is
+ * described by.
+ *
+ * @param string $env_name Setting name.
+ * @param string $effect   What applies instead, as a sentence.
+ * @param string $id       Element id, "{control id}-ignored".
+ */
+function ignored_flag_note( $env_name, $effect, $id ) {
+	printf(
+		'<p class="description" id="%s"><strong>%s</strong> %s</p>',
+		esc_attr( $id ),
+		esc_html__( 'Warning:', 'vip-sso' ),
+		esc_html( ignored_flag_message( $env_name, $effect ) )
+	);
+}
+
+/**
+ * The aria-describedby value for a control: its description, plus the lock
+ * note when the field is locked and the ignored-value warning when one is
+ * rendered, so all are read with the control.
+ *
+ * @param string $id      Control id; descriptions use "{$id}-description",
+ *                        "{$id}-locked" and "{$id}-ignored".
+ * @param bool   $locked  Whether the lock note is rendered.
+ * @param bool   $ignored Whether the ignored-value warning is rendered.
  * @return string Escaped attribute, with a leading space.
  */
-function describedby( $id, $locked ) {
-	$ids = $id . '-description' . ( $locked ? ' ' . $id . '-locked' : '' );
+function describedby( $id, $locked, $ignored = false ) {
+	$ids = $id . '-description' . ( $locked ? ' ' . $id . '-locked' : '' ) . ( $ignored ? ' ' . $id . '-ignored' : '' );
 
 	return ' aria-describedby="' . esc_attr( $ids ) . '"';
 }
@@ -735,10 +800,25 @@ function role_map_row( $n, $group, $role, array $roles, $locked ) {
  * @return string
  */
 function role_map_description() {
-	if ( null !== env( 'VIP_SAML_MANAGE_ROLES' ) && ! env_bool( 'VIP_SAML_MANAGE_ROLES' ) ) {
+	// Only a recognized false turns role management off (Users\manage_roles()).
+	if ( false === env_flag( 'VIP_SAML_MANAGE_ROLES', false ) ) {
 		return __( 'Role management is turned off by VIP_SAML_MANAGE_ROLES, so these mappings are not applied at sign-in.', 'vip-sso' );
 	}
 
+	// An empty or unrecognized value decides nothing: the mappings apply.
+	if ( flag_value_ignored( 'VIP_SAML_MANAGE_ROLES' ) ) {
+		return ignored_flag_message( 'VIP_SAML_MANAGE_ROLES', __( 'These mappings decide whether roles are managed.', 'vip-sso' ) ) . ' ' . role_map_help();
+	}
+
+	return role_map_help();
+}
+
+/**
+ * What the role mapping does at sign-in.
+ *
+ * @return string
+ */
+function role_map_help() {
 	return __( 'Users whose IdP groups match a row get that role on every SSO sign-in, so group changes in the IdP take effect at their next SSO sign-in. Rows are checked top to bottom; a user matching several rows gets all matched roles.', 'vip-sso' );
 }
 
@@ -804,11 +884,14 @@ function field_attribute_map() {
  * Field: multisite auto-add behavior.
  */
 function field_add_users_to_site() {
-	$locked = null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' );
-	$value  = $locked ? env_bool( 'VIP_SAML_ADD_USERS_TO_SITE' ) : (bool) setting( 'add_users_to_site', true );
+	// An empty or unrecognized value decides nothing (Users\add_users_to_site()),
+	// so it does not lock the field: the checkbox applies, with a warning.
+	$ignored = flag_value_ignored( 'VIP_SAML_ADD_USERS_TO_SITE' );
+	$locked  = is_field_locked( 'add_users_to_site' );
+	$value   = $locked ? env_bool( 'VIP_SAML_ADD_USERS_TO_SITE' ) : (bool) setting( 'add_users_to_site', true );
 	?>
 	<label>
-		<input type="checkbox" id="vip-sso-add-users-to-site" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-add-users-to-site', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<input type="checkbox" id="vip-sso-add-users-to-site" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-add-users-to-site', $locked, $ignored ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Automatically add SSO users to network sites they visit, using the default role', 'vip-sso' ); ?>
 	</label>
 	<p class="description" id="vip-sso-add-users-to-site-description"><?php esc_html_e( 'Uncheck on large networks where site membership should be managed explicitly.', 'vip-sso' ); ?></p>
@@ -816,17 +899,25 @@ function field_add_users_to_site() {
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_ADD_USERS_TO_SITE', 'vip-sso-add-users-to-site-locked' );
 	}
+
+	if ( $ignored ) {
+		ignored_flag_note( 'VIP_SAML_ADD_USERS_TO_SITE', __( 'The checkbox above applies.', 'vip-sso' ), 'vip-sso-add-users-to-site-ignored' );
+	}
 }
 
 /**
  * Field: login-screen link visibility.
  */
 function field_login_link() {
-	$locked = null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' );
-	$value  = $locked ? env_bool( 'VIP_SAML_HIDE_LOGIN_LINK' ) : (bool) setting( 'hide_login_link', false );
+	// Security\show_login_link() lets any value of the setting decide, and
+	// reads an empty or unrecognized one as off, so the field stays locked
+	// and unchecked, which is what happens, and the warning says why.
+	$ignored = flag_value_ignored( 'VIP_SAML_HIDE_LOGIN_LINK' );
+	$locked  = is_field_locked( 'hide_login_link' );
+	$value   = $locked ? env_bool( 'VIP_SAML_HIDE_LOGIN_LINK' ) : (bool) setting( 'hide_login_link', false );
 	?>
 	<label>
-		<input type="checkbox" id="vip-sso-hide-login-link" name="<?php echo esc_attr( OPTION_NAME ); ?>[hide_login_link]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-hide-login-link', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<input type="checkbox" id="vip-sso-hide-login-link" name="<?php echo esc_attr( OPTION_NAME ); ?>[hide_login_link]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-hide-login-link', $locked, $ignored ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Hide the "SSO Login" link on the WordPress login screen', 'vip-sso' ); ?>
 	</label>
 	<p class="description" id="vip-sso-hide-login-link-description"><?php esc_html_e( 'Only relevant while SSO Status is "Display log-in link". Forced SSO never shows the login screen.', 'vip-sso' ); ?></p>
@@ -834,23 +925,36 @@ function field_login_link() {
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_HIDE_LOGIN_LINK', 'vip-sso-hide-login-link-locked' );
 	}
+
+	if ( $ignored ) {
+		ignored_flag_note( 'VIP_SAML_HIDE_LOGIN_LINK', __( 'The default applies: the link is shown, whatever this checkbox says. Set it to true or false, or remove it.', 'vip-sso' ), 'vip-sso-hide-login-link-ignored' );
+	}
 }
 
 /**
  * Field: VIP Support password access while SSO is forced (src/support.php).
  */
 function field_vip_support() {
-	$locked = null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
-	$value  = $locked ? env_bool( 'VIP_SAML_ALLOW_VIP_SUPPORT' ) : (bool) setting( 'allow_vip_support', true );
+	// Support\is_enabled() lets any value of the setting decide, and reads
+	// an empty or unrecognized one as off (the closed side), so the field
+	// stays locked and unchecked, which is what happens, and the warning
+	// says why.
+	$ignored = flag_value_ignored( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
+	$locked  = is_field_locked( 'allow_vip_support' );
+	$value   = $locked ? env_bool( 'VIP_SAML_ALLOW_VIP_SUPPORT' ) : (bool) setting( 'allow_vip_support', true );
 	?>
 	<label>
-		<input type="checkbox" id="vip-sso-allow-vip-support" name="<?php echo esc_attr( OPTION_NAME ); ?>[allow_vip_support]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-allow-vip-support', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<input type="checkbox" id="vip-sso-allow-vip-support" name="<?php echo esc_attr( OPTION_NAME ); ?>[allow_vip_support]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-allow-vip-support', $locked, $ignored ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Allow WordPress VIP Support to sign in while SSO is forced', 'vip-sso' ); ?>
 	</label>
 	<p class="description" id="vip-sso-allow-vip-support-description"><?php esc_html_e( 'VIP Support engineers use temporary support accounts and reach your site only through the Automattic network. With this on, those accounts can sign in with a password; nobody else can, and every such sign-in is logged. With it off, VIP Support cannot reach wp-admin on this site while SSO is forced. Has no effect when SSO is not forced.', 'vip-sso' ); ?></p>
 	<?php
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_ALLOW_VIP_SUPPORT', 'vip-sso-allow-vip-support-locked' );
+	}
+
+	if ( $ignored ) {
+		ignored_flag_note( 'VIP_SAML_ALLOW_VIP_SUPPORT', __( 'VIP Support access is off, whatever this checkbox says. Set it to true or false, or remove it.', 'vip-sso' ), 'vip-sso-allow-vip-support-ignored' );
 	}
 }
 
@@ -949,7 +1053,9 @@ function is_field_locked( $field ) {
 		case 'allow_vip_support':
 			return null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
 		case 'add_users_to_site':
-			return null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' );
+			// Only a recognized value locks it: an empty or unrecognized one
+			// decides nothing at sign-in, so the checkbox is live and is stored.
+			return null !== env_flag( 'VIP_SAML_ADD_USERS_TO_SITE', false );
 		case 'idp_slo_url':
 			return null !== env( 'VIP_SAML_IDP_SLO_URL' );
 		case 'role_map':

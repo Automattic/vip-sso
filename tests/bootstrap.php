@@ -574,7 +574,26 @@ if ( ! function_exists( 'get_sites' ) ) {
 	function get_sites( $args = [] ) {
 		$number = (int) ( $args['number'] ?? 0 );
 		$offset = (int) ( $args['offset'] ?? 0 );
-		return $number ? array_slice( $GLOBALS['__wp_sites'], $offset, $number ) : $GLOBALS['__wp_sites'];
+		$sites  = $GLOBALS['__wp_sites'];
+
+		// A test that lists no sites still has a network on multisite: its
+		// main site, and every site an account holds a capabilities row on.
+		if ( ! $sites && ! empty( $GLOBALS['__wp_is_multisite'] ) ) {
+			$sites = [ 1 ];
+
+			foreach ( (array) ( $GLOBALS['__wp_user_meta'] ?? [] ) as $meta ) {
+				foreach ( array_keys( (array) $meta ) as $key ) {
+					if ( preg_match( '/^wp_(\d+)_capabilities$/', (string) $key, $m ) ) {
+						$sites[] = (int) $m[1];
+					}
+				}
+			}
+
+			$sites = array_values( array_unique( $sites ) );
+			sort( $sites );
+		}
+
+		return $number ? array_slice( $sites, $offset, $number ) : $sites;
 	}
 }
 
@@ -858,14 +877,6 @@ if ( ! class_exists( 'WP_User_Query' ) ) {
 				if ( ! empty( $args['login__in'] ) && ! in_array( $user->user_login, (array) $args['login__in'], true ) ) {
 					continue;
 				}
-				// A network-wide capabilities match (blog_id 0, an OR of
-				// { key REGEXP, value LIKE } clauses): like the SQL, it matches
-				// the serialized capabilities row of any site, so a quoted role
-				// name anywhere in the row counts. The current site's roles are
-				// the account's own `roles`; other sites are user meta rows.
-				if ( ! empty( $args['meta_query'] ) && ! vip_sso_test_user_matches_meta_query( $user, (array) $args['meta_query'] ) ) {
-					continue;
-				}
 				$found[] = $user;
 			}
 
@@ -901,34 +912,6 @@ function vip_sso_test_roles_sign_in( $email, array $attributes, $name_id ) {
 	vip_sso_test_resolve_signing_account( $email );
 
 	return \WPVIP\SSO\Users\reapply_roles_on_login( null, $email, $attributes, $name_id );
-}
-
-if ( ! function_exists( 'vip_sso_test_user_matches_meta_query' ) ) {
-	function vip_sso_test_user_matches_meta_query( $user, array $meta_query ) {
-		$rows = array( 'wp_capabilities' => array_fill_keys( (array) $user->roles, true ) );
-
-		foreach ( (array) ( $GLOBALS['__wp_user_meta'][ $user->ID ] ?? array() ) as $key => $value ) {
-			$rows[ $key ] = $value;
-		}
-
-		foreach ( $meta_query as $index => $clause ) {
-			if ( 'relation' === $index || ! is_array( $clause ) ) {
-				continue;
-			}
-
-			foreach ( $rows as $key => $value ) {
-				if ( 'REGEXP' !== ( $clause['compare_key'] ?? '' ) || 1 !== preg_match( '/' . $clause['key'] . '/', (string) $key ) ) {
-					continue;
-				}
-
-				if ( 'LIKE' === ( $clause['compare'] ?? '' ) && false !== strpos( serialize( $value ), (string) $clause['value'] ) ) {
-					return true;
-				}
-			}
-		}
-
-		return false;
-	}
 }
 
 if ( ! function_exists( 'wp_roles' ) ) {
