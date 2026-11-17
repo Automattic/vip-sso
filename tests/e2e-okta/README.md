@@ -37,6 +37,8 @@ An opt-in Playwright suite that runs the real VIP SSO sign-in flows against Okta
 
    When `sp.crt` exists, `setup` sends it to every app as the SP certificate (`settings.signOn.spCertificate.x5c`) together with the single logout block (`settings.signOn.slo`), because Okta refuses single logout without an SP signing certificate. So all four apps get single logout. For `single` only, it also asks for assertion encryption (`settings.signOn.assertionEncryption`; see below). On an existing app it prints every setting it changes before it sends the update (certificates as a short fingerprint), so a setting you made by hand is never overwritten silently. If Okta answers 400, it retries without encryption, then without single logout, and prints a note saying what was dropped.
 
+   Every app also sends the user's first and last name as the attribute statements `firstName` (`user.firstName`) and `lastName` (`user.lastName`), the plugin's default attribute map, and registers the ACS, recipient, and destination as `<base>/sso/verify` with no trailing slash (the canonical form since 0.12.1). `setup --acs-slash` registers the slash form on every app instead. After an upgrade of the suite, run `setup` again on an existing org: it prints each setting it changes (the two attribute statements, and the ACS if it was registered with a slash) before it sends the update. `refresh` does not add them.
+
    It writes `tests/e2e-okta/.state/okta.json`, which is gitignored and mode 0600. For each app it holds the issuer, SSO URL, single logout URL, and signing certificates. For each user it holds the login and password. Treat the file as a secret: do not commit it, paste it, or attach it to a ticket.
 
 3. Run the suite:
@@ -67,6 +69,11 @@ An opt-in Playwright suite that runs the real VIP SSO sign-in flows against Okta
 | Per-site logout | Sign-out on site A and on site B each completes against its own app. In one browser holding both host-only sessions, signing out of site A (editor) leaves site B's session (admin) alone. |
 | Unassigned user | The user `vip-sso-e2e-unassigned@example.test` signs in at Okta and ends on Okta's own error page. The request never reaches the ACS, and no WordPress account appears. The exact Okta message is recorded in the test annotation `okta-message`. |
 | Dashboard launch | IdP-initiated sign-in: sign in to Okta directly, then open the `single` app's launch link (`_links.appLinks[0].href`, stored as `launchUrl`). With `VIP_SAML_REJECT_UNSOLICITED` off the user lands signed in on wp-admin. With it on, the ACS answers 400 and the audit reason is `unsolicited`. |
+| Forced SSO | On the single site with `VIP_SAML_FORCE` on (the env-override fixture; cleared afterwards): `wp-login.php` goes straight to Okta with an AuthnRequest and shows no local form, the Okta sign-in completes, and a direct password POST to `wp-login.php` with the local fixture administrator's credentials sets no auth cookie and redirects nowhere but Okta. A control POST with forcing off signs in, so the refusal is the forcing. |
+| Existing administrator | A local administrator whose email is the Okta admin user's address: the first SSO sign-in is refused (`identity_refused`, `unbound_privileged`, 400, uniform message, nothing written). The settings screen shows the unbound-administrators notice (count from the preflight `identity_binding` check, the two commands, a guide link, no names, axe clean). After `wp vip-sso bind <user> --next-sign-in` the same sign-in succeeds as administrator and binds the account (`identity_bound`, source `approved`), and the notice count drops by one (the notice is gone when it was the last). The spec binds the instance's own `e2e-admin` to a NameID nobody asserts first, so the count can reach zero, and unbinds it at the end. |
+| Name sync | The Okta user's first and last name are changed through the Users API (restored in `afterAll`). An account with no names and a default display name gets the new names and a "First Last" display name at the next sign-in, with one `profile_updated` audit line that names fields and no values. A hand-edited display name is kept while the names update. A sign-in with nothing to change writes no `profile_updated` line. Skips when the state file says the app does not send the name attributes. |
+| ACS slash | The `single` app is registered without, then with, a trailing slash on the ACS (`okta.mjs acs single noslash\|slash`). Both sign in, Okta posts to the registered form, and no `recipient_mismatch` or other refusal is logged. The canonical form is restored in `afterAll`. |
+| SP metadata before the IdP | On the per-site instance with no IdP stored, `/sso/metadata/` of site A and site B answers 200 as `text/xml` with an SP descriptor, no IdP descriptor, the entity ID and canonical ACS the apps are registered with, and the SP certificate. `/sso/login/` does not send the browser to an IdP. With the IdP stored, the entity ID and ACS are the same. No Okta request. |
 | Metadata during rotation | After `rotate single generate` and before `activate`, the app's metadata fetched without `kid` is recorded in the annotation `metadata-lists-inactive-certificate`: does it list the inactive certificate? `restore` runs in `finally`. |
 
 The logout cases skip with a reason when the state file has no `sloUrl` for the app. The dashboard case skips when Okta asks for more than a password at its own sign-in (an org-level policy on the Okta Dashboard app) and when there is no `launchUrl`; run `okta.mjs refresh` to fill it.
@@ -80,6 +87,26 @@ node tests/e2e-okta/bin/okta.mjs refresh
 `refresh` re-reads every app's metadata (issuer, SSO URL, single logout URL, signing certificates) into the state file. It only reads from Okta and changes nothing there. Do not run `setup` for this: it updates the apps and overwrites the settings you made by hand.
 
 Rotate by hand with `node tests/e2e-okta/bin/okta.mjs rotate <app> generate|activate|restore`. `restore` returns the app to its original signing key.
+
+Switch an app's ACS form by hand with `node tests/e2e-okta/bin/okta.mjs acs <app> slash|noslash`. It changes only the ACS, recipient, and destination of that app, prints each change, and records the form in the state file (`acsSlash`). `setup` puts every app back on the canonical form without a slash.
+
+## The 0.12.1 specs (10 to 14)
+
+| Spec | Needs |
+|---|---|
+| `10-forced-sso` | State file (single, editor). The env-override fixture on the single site, already mounted. No Okta API token. |
+| `11-existing-admin-bind` | State file (single, admin). No API token. Creates the local user `okta-bind-admin` with the Okta admin user's address and removes it afterwards. |
+| `12-name-sync` | State file with `nameAttributes` true for `single` (run `setup` again on an org created before 0.12.1), and `OKTA_API_TOKEN` (it changes the Okta editor user's names and restores them). |
+| `13-acs-slash` | State file and `OKTA_API_TOKEN` (it re-registers the `single` app's ACS and restores it). |
+| `14-metadata-before-idp` | Nothing from Okta. It resets the per-site instance to unconfigured, so run it with the stack from `run.sh`. |
+
+Run order for an org that already has fixtures: `source tests/e2e-okta/bin/env.sh`, `bash tests/e2e-okta/run.sh --gen-sp` (a no-op when the key pair exists), `node tests/e2e-okta/bin/okta.mjs setup` (adds the name attributes and moves the ACS to the canonical form), then `bash tests/e2e-okta/run.sh`. Spec 10 to 14 run after 01 to 09 and each leaves its instance as it found it.
+
+These specs were written while the 0.12.1 code (PA-vip-sso-152, 153, 154) was still on its own branches. They assume, and a failure in these places means the assumption or the code is wrong:
+
+- 152: `/sso/metadata/` answers 200 `text/xml` with an SP descriptor and no IdP descriptor before any IdP is stored; the ACS it advertises is `<base>/sso/verify`; the Recipient check accepts the configured ACS with or without one trailing slash.
+- 153: first and last name are read from the attributes `firstName` and `lastName`; `display_name` follows only while it equals `user_login`, the email, the NameID, or the previous "First Last"; the audit event is `profile_updated` with `user_id` and the changed field names (spelled `first_name`, `last_name`, `display_name`), never the values.
+- 154: on Settings > General, a `.notice.notice-warning` reading "N administrator-level account(s)" with the two `wp vip-sso bind` forms in `<code>` and a link, shown for strict binding with SSO configured, N equal to the preflight `identity_binding` `unbound_count`, gone at zero.
 
 ## Assertion encryption and single logout
 
