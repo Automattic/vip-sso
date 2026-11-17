@@ -483,7 +483,12 @@ test.describe( 'PA-vip-sso-055: a different certificate under the same entityId 
 		} finally {
 			rotation.config.priority = [ '50' ];
 			await kc( request, 'PUT', REALM_1, `/components/${ rotation.id }`, rotation );
-			setOption( '', 'sso_idp_metadata', originalDescriptor );
+			// Site A had no IdP stored when this test began (the describe above
+			// deletes both options in its afterAll). Leave it that way: writing
+			// the realm-1 descriptor back left site A configured for every
+			// later spec on this instance (0.12.0 verify r7 R7-01).
+			wpResult( CLI, 'option delete sso_idp_metadata' );
+			wpResult( CLI, 'option delete sso_enabled' );
 			await first.close();
 			await second.close();
 			deleteWpUser( ROTATION_EMAIL );
