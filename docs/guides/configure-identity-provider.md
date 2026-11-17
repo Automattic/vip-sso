@@ -63,7 +63,7 @@ The site is the service provider (SP). Give the identity provider administrator 
 | Single logout service URL | `https://example.com/sso/sls` |
 | NameID format | Email address (`urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`) by default. A persistent NameID is recommended for administrators: read [Choose the NameID](#choose-the-nameid). |
 
-Most identity providers can read every value from the SP metadata URL. The SP metadata URL returns XML only after the identity provider's metadata is added to the site in the next section. Until then, give the values by hand.
+Most identity providers can read every value from the SP metadata URL. The SP metadata URL answers before you save any identity provider settings, so the identity provider can import it first and you can add the identity provider's metadata to the site afterward. Before the identity provider is configured, the metadata holds the service provider's entity ID, ACS URL, single logout URL and, when the site has one, SP certificate, and no identity provider data. While the [kill switch](kill-switch.md) is on, the SP metadata URL answers with status `503`.
 
 The SP metadata URL and an ACS URL are also listed at the bottom of the **VIP SSO** section, in the **Environment overrides** row. If an identity provider needs the exact ACS URL, copy the `acs_url` value from the `wp vip-sso status` command after configuration. Read more about [`wp vip-sso status`](wp-cli.md).
 
@@ -85,7 +85,7 @@ Ask the identity provider administrator to sign with **RSA-SHA256** (or stronger
 Each assertion must say which service it is for. Ask the identity provider administrator to make sure every sign-in response carries both:
 
 - An **audience restriction** (`saml:AudienceRestriction`) with an `Audience` equal to the SP entity ID. When an assertion has more than one audience restriction, each one must name the SP entity ID.
-- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL, character for character. One trailing slash after the ACS URL is also accepted, because some identity providers normalize the URL that way. A recipient that only contains the ACS URL (a query string, a second slash, or other text added) is refused with `recipient_mismatch`, and the escape hatch below does not accept it.
+- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL, character for character. The ACS URL and the same URL with or without one trailing slash are both accepted, because some identity providers normalize the URL that way. The site prints and advertises the ACS URL without a trailing slash, `https://example.com/sso/verify`, everywhere. A recipient that only contains the ACS URL (a query string, a second slash, or other text added) is refused with `recipient_mismatch`, and the escape hatch below does not accept it.
 
 Mainstream identity providers, Keycloak included, send both by default. Some generic SAML application templates have an **Audience** or **Recipient** field to fill in: enter the SP entity ID and the ACS URL. A sign-in without an audience is refused with a `sign_in_response_refused` audit line whose `reason` is `missing_audience`, and one without a recipient with `missing_recipient`. The browser shows "The sign-in response could not be accepted."
 
@@ -290,20 +290,23 @@ Create one SAML 2.0 app for each service provider (SP):
 
    | Okta field | Value |
    |---|---|
-   | **Single sign-on URL** | The site's ACS URL, for example `https://example.com/sso/verify/`. Keep **Use this for Recipient URL and Destination URL** selected, so the assertion's recipient equals the ACS URL as [Audience and recipient](#audience-and-recipient) requires. |
+   | **Single sign-on URL** | The site's ACS URL, for example `https://example.com/sso/verify`. Keep **Use this for Recipient URL and Destination URL** selected, so the assertion's recipient equals the ACS URL as [Audience and recipient](#audience-and-recipient) requires. |
    | **Audience URI (SP Entity ID)** | The SP entity ID, for example `https://example.com/`. |
    | **Name ID format** | **EmailAddress**. Choose **Persistent** only if you follow [Choose the NameID](#choose-the-nameid). |
    | **Application username** | **Email**. |
 
-   Copy the ACS URL and the entity ID from the SP metadata at `/sso/metadata/` when the site already has identity provider metadata, so they match character for character. Otherwise copy them from the table in [Give the service provider details to the identity provider administrator](#give-the-service-provider-details-to-the-identity-provider-administrator).
+   Copy the ACS URL and the entity ID from the SP metadata at `/sso/metadata/`, which is available before the site has any identity provider metadata, so they match character for character. Okta can also import that metadata URL when you create the app. Otherwise copy the values from the table in [Give the service provider details to the identity provider administrator](#give-the-service-provider-details-to-the-identity-provider-administrator).
 
-5. Under **Attribute Statements**, add the attributes the site reads. Okta evaluates the value with its expression language:
+5. Under **Attribute Statements**, add the attributes the site reads. Okta evaluates the value with its expression language. In Okta's legacy attribute editor, these statements work:
 
    | Name | Value |
    |---|---|
    | `email` | `user.email` |
    | `firstName` | `user.firstName` |
    | `lastName` | `user.lastName` |
+
+   > **Note**
+   > In a field test, Okta's new attribute editor rejected the values `user.email` and `appuser.userName`. Use the legacy editor for these statements. The expressions that the new editor accepts for the same three attributes are to be confirmed, and this guide does not list any until they are tested.
 
 6. Under **Group Attribute Statements**, add one statement with the **Name** `groups` and a **Filter**. Okta sends only the groups the filter matches, so use a filter that matches the groups you map to roles, for example **Starts with** `wp-`, and not a filter that matches every group. The site reads the attribute named in **Group attribute** (`groups` by default). Read more in [Map identity provider groups to roles](role-mapping.md).
 7. Open **Show Advanced Settings** and set:
@@ -395,7 +398,7 @@ The **SSO Config validation** row in the **SSO Configuration** section reports w
 3. Select the **SSO Login** button above the login form.
 4. Sign in at the identity provider.
 
-The identity provider returns the browser to the site, signed in. A WordPress account is created for a first-time user with the email address, first name, and last name from the identity provider. If role mapping is not set up, the user receives the site's default role for new users.
+The identity provider returns the browser to the site, signed in. A WordPress account is created for a first-time user with the email address, first name, and last name from the identity provider. Later sign-ins keep the names current, as described in [Sign in with SSO](sign-in-with-sso.md). If role mapping is not set up, the user receives the site's default role for new users.
 
 ![The WordPress login screen with the SSO Login button above the login form marked as step 3.](images/configure-identity-provider-2-test-sign-in.png)
 

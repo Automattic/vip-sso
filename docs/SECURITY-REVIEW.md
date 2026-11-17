@@ -2,6 +2,15 @@
 
 **This is a code-level self-review, not the "mandatory security review before PubSec positioning" DESIGN.md's rollout plan requires.** That's a formal process this repo hasn't gone through - whoever runs it at VIP should treat this as a starting point (a shorter list to work from), not a substitute. Findings below, most to least concerning. Everything not listed - input escaping in `admin.php`, capability checks on the settings screens, secret handling (SP key never persisted, never logged), CSRF (nonce via `check_admin_referer`/core's Settings API) - was checked and is solid; only writing up what's actually worth a second look.
 
+## Changes from a field test (0.12.1)
+
+A field test of 0.12.0 on a VIP site with Okta (2026-11-17) led to four changes. None adds a new way to sign in.
+
+1. **SP metadata without an identity provider.** `/sso/metadata/` returns the service provider's own data (entity ID, ACS URL, single logout URL, the SP certificate when set) before any identity provider settings are saved. It holds no identity provider data and no private key, and the kill switch still answers `503`. `/sso/login` and `/sso/verify` still refuse a site with no identity provider.
+2. **One ACS URL form.** The ACS URL is printed and advertised without a trailing slash. The Recipient check accepts that URL and the same URL with or without one trailing slash, and anything else is still refused with `recipient_mismatch`. The destination of a sign-out response stays an exact match.
+3. **Name sync.** An existing account's first and last name are updated at sign-in after the identity checks pass, from the mapped attributes, sanitized and length-capped. Email address, username and role are not touched by it. The audit line records field names only.
+4. **Unbound administrator count.** The settings screen shows how many administrator-level accounts are unbound, reusing the `identity_binding` check, and shows no account names or IDs. Binding stays an operator action: there is no bulk approve command.
+
 ## Removal of VIP Dashboard sync (0.12.0)
 
 An engineer review (2026-10-30) found that the token-based VIP Dashboard organization sync should not ship, and VIP SSO 0.12.0 removes it. The reasons:

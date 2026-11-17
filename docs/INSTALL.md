@@ -70,7 +70,7 @@ For a client mu-plugin install, which is never activated, create the database ta
 vip cli @<app>.<env> -- wp vip-sso install-tables
 ```
 
-`wp vip-sso status` should show `config_present: no` at this point; that is expected before configuration. The metadata URL returning XML (or a config warning) confirms the SSO endpoint is routed.
+`wp vip-sso status` should show `config_present: no` at this point; that is expected before configuration. The metadata URL returning the SP metadata XML confirms the SSO endpoint is routed. It does so before an identity provider is configured.
 
 If `/sso/metadata/` returns a 404, rewrite rules have not flushed. Run:
 

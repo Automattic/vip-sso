@@ -27,6 +27,7 @@ VIP SSO adds a small set of WordPress filters for developers, and it keeps most 
 | [`vip_sso_allow_non_ascii_email`](#vip_sso_allow_non_ascii_email) | Accept non-ASCII email addresses from the identity provider. | [Configure the identity provider](configure-identity-provider.md#requirements-for-the-email-address) |
 | [`vip_sso_identity_is_privileged`](#vip_sso_identity_is_privileged) | Mark more accounts as administrator-level for account binding. | [Configure the identity provider](configure-identity-provider.md#which-accounts-are-administrator-level) |
 | [`vip_sso_network_roles_inline_seconds`](#vip_sso_network_roles_inline_seconds) | Change how long a sign-in spends applying network-wide roles. | [Map identity provider groups to roles](role-mapping.md) |
+| [`vip_sso_sync_profile_names`](#vip_sso_sync_profile_names) | Turn off the update of first and last names at each sign-in. | [Sign in with SSO](sign-in-with-sso.md) |
 | [`vip_sso_login_button_classes`](#vip_sso_login_button_classes) | Change the classes of the SSO login button. | [Style the SSO login button](login-button.md) |
 
 ### vip_simple_saml_settings
@@ -231,6 +232,28 @@ add_filter( 'vip_sso_network_roles_inline_seconds', 'my_network_roles_inline_sec
 
 - **Security notes:** none beyond timing. A longer budget slows the sign-in, and a shorter one leaves more sites to cron, so a user's roles on those sites arrive later. Each deferral is recorded as `network_roles_deferred`.
 - **Related:** [Map identity provider groups to roles](role-mapping.md), [VIP SSO on multisite](multisite.md).
+
+### vip_sso_sync_profile_names
+
+```php
+apply_filters( 'vip_sso_sync_profile_names', bool $sync ): bool
+```
+
+- **Default:** `true`.
+- **When it runs:** at each successful SSO sign-in of an existing account, after the identity checks pass and at the point where role mapping runs. When the filter returns `true` and the sign-in response carries a non-empty first name or last name that differs from the profile, VIP SSO updates `first_name` or `last_name`. It updates the display name to the new first and last name only while the display name is still a default: equal to the username, the email address, the NameID, or the first and last name set before. A display name edited by hand is kept. A missing or empty attribute never blanks a field, and no change means no write.
+- **Parameters:** `$sync` (bool) is the default.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+add_filter( 'vip_sso_sync_profile_names', '__return_false' );
+```
+
+- **Security notes:** none. The values are sanitized like WordPress profile fields and capped in length. The filter changes only names, never the email address, username or role. Each update writes a `profile_updated` audit line that names the fields and never their values.
+- **Related:** [Sign in with SSO](sign-in-with-sso.md), [Audit log](audit-log.md#audit-events), [Map profile attributes](role-mapping.md#map-profile-attributes).
 
 ### vip_sso_login_button_classes
 
