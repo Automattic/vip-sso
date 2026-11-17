@@ -157,7 +157,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertNotFalse( has_filter( 'network_admin_notices', $callback ) );
 	}
 
-	public function test_an_unbound_administrator_gets_a_warning_with_the_count_the_commands_and_the_guide_link(): void {
+	public function test_an_unbound_administrator_gets_a_warning_with_the_count_the_commands_and_a_plain_text_guide_reference(): void {
 		$this->user( 1, 'alpha' );
 		$this->user( 2, 'bravo' );
 		$this->user( 3, 'charlie', [ 'editor' ] );
@@ -171,9 +171,10 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertStringContainsString( '2 administrator-level accounts cannot sign in with SSO until an operator binds them.', $html );
 		$this->assertStringContainsString( '<code>wp vip-sso bind &lt;user&gt; --next-sign-in</code>', $html );
 		$this->assertStringContainsString( '<code>wp vip-sso bind &lt;user&gt; --name-id=&lt;value&gt;</code>', $html );
-		$this->assertStringContainsString( '<a href="' . \WPVIP\SSO\Admin\ROLL_OUT_GUIDE_URL . '">Read how to bind existing administrators in the roll-out guide</a>', $html );
-		$this->assertStringEndsWith( '#bind-existing-administrators-before-enabling-sso', \WPVIP\SSO\Admin\ROLL_OUT_GUIDE_URL );
-		$this->assertStringNotContainsString( 'target=', $html, 'a link that opens a new window is not announced; leave it out' );
+		$this->assertStringContainsString( '<p>Read "Bind existing administrators before enabling SSO" in the VIP SSO roll-out guide (docs/guides/roll-out.md).</p>', $html );
+		$this->assertStringNotContainsString( '<a ', $html, 'the plugin has no published docs URL, so the guide is named, not linked' );
+		$this->assertStringNotContainsString( 'href=', $html );
+		$this->assertFalse( defined( 'WPVIP\\SSO\\Admin\\ROLL_OUT_GUIDE_URL' ), 'no invented docs URL' );
 	}
 
 	public function test_one_account_reads_in_the_singular(): void {

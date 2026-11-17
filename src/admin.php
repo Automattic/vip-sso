@@ -24,11 +24,6 @@ use function WPVIP\SSO\Security\sso_debug_enabled;
 use const WPVIP\SSO\OPTION_NAME;
 
 /**
- * The roll-out guide section that explains binding existing administrators.
- */
-const ROLL_OUT_GUIDE_URL = 'https://docs.wpvip.com/vip-sso/roll-out/#bind-existing-administrators-before-enabling-sso';
-
-/**
  * Hook the settings UI. Called from the plugin entry file.
  */
 function admin_bootstrap() {
@@ -394,7 +389,7 @@ function unbound_admins_notice() {
 	}
 
 	printf(
-		'<div class="notice notice-warning" id="vip-sso-unbound-admins" role="region" aria-labelledby="vip-sso-unbound-admins-title"><p id="vip-sso-unbound-admins-title"><strong>%1$s</strong> %2$s</p>%3$s<ul class="ul-disc"><li><code>%4$s</code> %5$s</li><li><code>%6$s</code> %7$s</li></ul><p><a href="%8$s">%9$s</a></p></div>',
+		'<div class="notice notice-warning" id="vip-sso-unbound-admins" role="region" aria-labelledby="vip-sso-unbound-admins-title"><p id="vip-sso-unbound-admins-title"><strong>%1$s</strong> %2$s</p>%3$s<ul class="ul-disc"><li><code>%4$s</code> %5$s</li><li><code>%6$s</code> %7$s</li></ul><p>%8$s</p></div>',
 		esc_html__( 'Warning:', 'vip-sso' ),
 		sprintf(
 			/* translators: %s: number of administrator-level accounts */
@@ -406,8 +401,7 @@ function unbound_admins_notice() {
 		esc_html__( 'approves the account\'s next SSO sign-in.', 'vip-sso' ),
 		esc_html( 'wp vip-sso bind <user> --name-id=<value>' ),
 		esc_html__( 'binds the exact NameID the identity provider sends.', 'vip-sso' ),
-		esc_url( ROLL_OUT_GUIDE_URL ),
-		esc_html__( 'Read how to bind existing administrators in the roll-out guide', 'vip-sso' )
+		esc_html__( 'Read "Bind existing administrators before enabling SSO" in the VIP SSO roll-out guide (docs/guides/roll-out.md).', 'vip-sso' )
 	);
 }
 

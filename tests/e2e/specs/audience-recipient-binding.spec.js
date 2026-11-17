@@ -96,9 +96,9 @@ test( 'the real IdP sends an Audience naming this SP and a Recipient equal to th
 /**
  * PA-vip-sso-152: the canonical ACS URL has no trailing slash, and that is
  * what an IdP administrator registers. The realm export registers 8090's
- * client with `/sso/verify/`; this test registers it without the slash (and
- * puts the export's value back), then signs in both ways on the
- * env-configured instance:
+ * client without the slash (0.12.1); this test registers it that way
+ * explicitly (and puts the export's value back), then signs in both ways on
+ * the env-configured instance:
  *
  * - IdP-initiated: Keycloak has no AuthnRequest to take an ACS URL from, so
  *   it posts to the registered URL and stamps it as Destination and

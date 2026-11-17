@@ -28,8 +28,8 @@ const why = skipReason( loaded, { apps: [ 'single' ], users: [ 'admin' ] } );
  * written): the settings screen (Settings > General) shows, for a user who can
  * manage the settings, a `.notice.notice-warning` whose text reads "<N>
  * administrator-level account(s) ..." (count only), names `wp vip-sso bind
- * <user> --next-sign-in` and `--name-id=<value>` in <code> elements, and links to
- * the roll-out guide with an <a href>. N comes from the preflight
+ * <user> --next-sign-in` and `--name-id=<value>` in <code> elements, and names
+ * the roll-out guide as plain text (no link). N comes from the preflight
  * identity_binding check, so the spec compares the notice to
  * `wp vip-sso preflight`'s unbound_count rather than to a fixed number.
  *
@@ -132,9 +132,8 @@ test.describe( 'Okta: an existing local administrator is bound by an operator', 
 			await expect( box ).toContainText( 'wp vip-sso bind' );
 			await expect( box ).toContainText( '--next-sign-in' );
 			await expect( box ).toContainText( '--name-id' );
-			const links = box.locator( 'a[href]' );
-			expect( await links.count(), 'a link to the roll-out guide' ).toBeGreaterThanOrEqual( 1 );
-			test.info().annotations.push( { type: 'notice-link', description: String( await links.first().getAttribute( 'href' ) ) } );
+			await expect( box.locator( 'a[href]' ), 'the guide is named, not linked' ).toHaveCount( 0 );
+			await expect( box ).toContainText( 'Read "Bind existing administrators before enabling SSO" in the VIP SSO roll-out guide (docs/guides/roll-out.md).' );
 
 			const text = await box.innerText();
 			for ( const secret of [ LOCAL_LOGIN, email, 'e2e-admin', S.users.admin.login ] ) {

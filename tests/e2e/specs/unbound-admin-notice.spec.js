@@ -8,7 +8,8 @@ const { loginViaKeycloak, loginLocally, setUserGroups, wp, wpResult } = require(
  * PA-vip-sso-154: on the default instance (8090: SSO configured, binding
  * strict by default) an existing administrator that no operator has bound
  * cannot sign in with SSO, and the settings screen now says so. The notice is
- * a count, the two bind commands and a link to the roll-out guide. It never
+ * a count, the two bind commands and a plain-text reference to the roll-out
+ * guide (the plugin has no published docs URL, so there is no link). It never
  * names an account, passes axe at WCAG 2.2 AA, shows only on Settings >
  * General, and is gone once every administrator is bound.
  *
@@ -84,7 +85,7 @@ test.describe( 'PA-154 unbound administrator notice on the settings screen', () 
 		try { wp( SERVICE, `user delete ${ EMAIL } --yes` ); } catch ( e ) { /* already gone */ }
 	} );
 
-	test( 'EO1: an unbound administrator shows a warning notice with the count, both commands and the guide link, and no account', async ( { page } ) => {
+	test( 'EO1: an unbound administrator shows a warning notice with the count, both commands and the plain-text guide reference, and no account', async ( { page } ) => {
 		expect( lastLine( wp( SERVICE, 'vip-sso status' ).split( '\n' ).filter( ( l ) => /identity_binding/.test( l ) ).join( '\n' ) ), 'strict is the default' ).toMatch( /strict/ );
 		expect( unboundIds(), 'the new administrator is unbound' ).toContain( id );
 
@@ -101,10 +102,8 @@ test.describe( 'PA-154 unbound administrator notice on the settings screen', () 
 		await expect( region.locator( 'code' ).nth( 0 ) ).toHaveText( 'wp vip-sso bind <user> --next-sign-in' );
 		await expect( region.locator( 'code' ).nth( 1 ) ).toHaveText( 'wp vip-sso bind <user> --name-id=<value>' );
 
-		const link = region.getByRole( 'link', { name: /roll-out guide/i } );
-		await expect( link ).toBeVisible();
-		expect( await link.getAttribute( 'href' ) ).toMatch( /roll-out\/?#bind-existing-administrators-before-enabling-sso$/ );
-		expect( await link.getAttribute( 'target' ), 'it opens in the same window' ).toBeNull();
+		await expect( region.getByRole( 'link' ), 'the guide is named, not linked' ).toHaveCount( 0 );
+		await expect( region ).toContainText( 'Read "Bind existing administrators before enabling SSO" in the VIP SSO roll-out guide (docs/guides/roll-out.md).' );
 
 		const text = await region.innerText();
 		for ( const secret of [ USER, EMAIL, 'e2e-admin', `ID ${ id }`, `user ${ id }` ] ) {

@@ -63,7 +63,7 @@ The site is the service provider (SP). Give the identity provider administrator 
 | Single logout service URL | `https://example.com/sso/sls` |
 | NameID format | Email address (`urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`) by default. A persistent NameID is recommended for administrators: read [Choose the NameID](#choose-the-nameid). |
 
-Most identity providers can read every value from the SP metadata URL. The SP metadata URL answers before you save any identity provider settings, so the identity provider can import it first and you can add the identity provider's metadata to the site afterward. Before the identity provider is configured, the metadata holds the service provider's entity ID, ACS URL, single logout URL and, when the site has one, SP certificate, and no identity provider data. While the [kill switch](kill-switch.md) is on, the SP metadata URL answers with status `503`.
+Most identity providers can read every value from the SP metadata URL. The SP metadata URL answers before you save any identity provider settings, so the identity provider can import it first and you can add the identity provider's metadata to the site afterward. Before the identity provider is configured, the metadata is served by the plugin itself (`src/sp-metadata.php`) and holds the service provider's entity ID, ACS URL, single logout URL and, when the site has one, SP certificate, and no identity provider data. It never holds the SP private key. An SP certificate or key that cannot be read answers `Invalid SSO settings. Contact your administrator.` instead of a document. Once an identity provider is configured, the bundled WP Simple SAML plugin serves the metadata, unchanged. While the [kill switch](kill-switch.md) is on, the SP metadata URL answers with status `503`.
 
 The SP metadata URL and an ACS URL are also listed at the bottom of the **VIP SSO** section, in the **Environment overrides** row. If an identity provider needs the exact ACS URL, copy the `acs_url` value from the `wp vip-sso status` command after configuration. Read more about [`wp vip-sso status`](wp-cli.md).
 
@@ -72,8 +72,8 @@ Ask the identity provider administrator to send these attributes in each sign-in
 | Attribute | Default attribute name | Purpose |
 |---|---|---|
 | Email address | `email` | Matches the user to a WordPress account. Also used as the WordPress username for new accounts. |
-| First name | `firstName` | Copied to new accounts. |
-| Last name | `lastName` | Copied to new accounts. |
+| First name | `firstName` | Copied to new accounts and refreshed at later sign-ins. |
+| Last name | `lastName` | Copied to new accounts and refreshed at later sign-ins. |
 | Groups | `groups` | Optional. Used by [role mapping](role-mapping.md). AD FS usually sends `memberOf`. |
 
 If the identity provider uses different attribute names, set them in the **Profile attributes** and **Group attribute** fields of the **VIP SSO** section.
@@ -85,7 +85,7 @@ Ask the identity provider administrator to sign with **RSA-SHA256** (or stronger
 Each assertion must say which service it is for. Ask the identity provider administrator to make sure every sign-in response carries both:
 
 - An **audience restriction** (`saml:AudienceRestriction`) with an `Audience` equal to the SP entity ID. When an assertion has more than one audience restriction, each one must name the SP entity ID.
-- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL, character for character. The ACS URL and the same URL with or without one trailing slash are both accepted, because some identity providers normalize the URL that way. The site prints and advertises the ACS URL without a trailing slash, `https://example.com/sso/verify`, everywhere. A recipient that only contains the ACS URL (a query string, a second slash, or other text added) is refused with `recipient_mismatch`, and the escape hatch below does not accept it.
+- A **recipient** (the `Recipient` attribute of the bearer `saml:SubjectConfirmationData`) equal to the ACS URL, character for character. Exactly two strings are accepted: the configured ACS URL without its one trailing slash, and that URL with one trailing slash, because some identity providers normalize the URL that way. The site prints and advertises the ACS URL without a trailing slash, `https://example.com/sso/verify`, everywhere, so the two accepted strings are `https://example.com/sso/verify` and `https://example.com/sso/verify/`. Anything else is refused with `recipient_mismatch`: a doubled slash (`/sso/verify//`), a query string, other text added, a different case, or a URL that only contains the ACS URL. An empty ACS URL accepts no recipient. The escape hatch below does not accept a mismatch.
 
 Mainstream identity providers, Keycloak included, send both by default. Some generic SAML application templates have an **Audience** or **Recipient** field to fill in: enter the SP entity ID and the ACS URL. A sign-in without an audience is refused with a `sign_in_response_refused` audit line whose `reason` is `missing_audience`, and one without a recipient with `missing_recipient`. The browser shows "The sign-in response could not be accepted."
 
