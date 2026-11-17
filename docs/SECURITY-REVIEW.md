@@ -11,6 +11,23 @@ A field test of 0.12.0 on a VIP site with Okta (2026-11-17) led to four changes.
 3. **Name sync.** An existing account's first and last name are updated at sign-in after the identity checks pass, from the mapped attributes, sanitized and length-capped. Email address, username and role are not touched by it. The audit line records field names only.
 4. **Unbound administrator count.** The settings screen shows how many administrator-level accounts are unbound, reusing the `identity_binding` check, and shows no account names or IDs. Binding stays an operator action: there is no bulk approve command.
 
+## Fix batch 2 for 0.12.1 (red-team gate on c372131, 2026-11-17)
+
+The red-team gate ran on c372131 with the promises brief: 0 critical, 0 high, 0 medium, 3 low and 3 info. No finding let anyone sign in, keep a session or gain a role they should not have. Each of the three lows was a place where what the product told an operator did not match what the code did, and all six findings are fixed in 0.12.1 (PA-vip-sso-157 and PA-vip-sso-158, documented in PA-vip-sso-159).
+
+| ID | Severity | What was wrong | Now |
+|---|---|---|---|
+| PR-01 | Low | In per-site mode a site administrator could repoint **First name attribute** and **Last name attribute**, and the 0.12.1 name sync then rewrote the names of existing accounts, stored once for the whole network. The multisite guide said these fields only matter at account creation. | The name attributes are identity provider trust settings in per-site mode: read-only for a site administrator, a forced change refused with `idp_trust_change_refused` (field names only), an unchanged save writes nothing. The guide and the trust gate's comment are corrected. |
+| PR-02 | Low | In network mode the unbound-administrator count covered the current site and Super Admins, while sign-in refuses an administrator of any network site. | The count covers administrator-level accounts of any network site plus Super Admins, bounded as before. |
+| PR-03 | Low | A `VIP_SAML_NETWORK_MODE` value that is not a recognized boolean read as `false` and lifted network-wide forced SSO and the lockdown, with no audit line. | An unrecognized value is ignored as `VIP_SAML_FORCE` is: the default applies, one `config_value_ignored` audit line names the setting, and preflight warns. |
+| PR-04 | Info | The role and name writers at priority 20 fell back to an email lookup when no account was resolved. Every earlier refusal ends the request, so nothing reached it. | They act only on a resolved account. |
+| PR-05 | Info | A `superadmin` entry in a per-site role map wrote a role named `superadmin`. It granted nothing. | The entry is ignored and the `role_map` preflight check flags it. |
+| PR-06 | Info | The hooks guide said "Security notes: none" for `vip_sso_sync_profile_names`. | The note describes the per-site case in PR-01. |
+
+Also fixed in this batch, from verify 0.12.1 and the 0.12.0 review: preflight warns when per-site mode is on and Super Admins exist (0.12.0 V-01, a count only); a name update writes user meta and touches the user row only for a display name change (V2-05); `assertion_signing_disabled` is written at most once an hour for each site, so an anonymous request cannot grow the log (V1-05); the settings screen and `wp vip-sso status` print the SP values the configuration advertises, with one form of the metadata URL; and the environment-only fallback configuration is used at sign-in start and at response check alike (V2-04). 0.12.0 F-04 is documented in the multisite guide rather than changed: a site administrator who makes an unbound network user an administrator in per-site mode gets that user refused SSO on every site until an operator binds them, which fails closed.
+
+**Status: red-team gate run on c372131: 0 critical, 0 high, 0 medium, 3 low (fixed), 3 info (fixed). Result of the gate on the fix batch: <SecUnit fills this line>.**
+
 ## Removal of VIP Dashboard sync (0.12.0)
 
 An engineer review (2026-10-30) found that the token-based VIP Dashboard organization sync should not ship, and VIP SSO 0.12.0 removes it. The reasons:

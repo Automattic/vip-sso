@@ -57,7 +57,7 @@ The site is the service provider (SP). Give the identity provider administrator 
 
 | Value | Example |
 |---|---|
-| SP metadata URL | `https://example.com/sso/metadata/` |
+| SP metadata URL | `https://example.com/sso/metadata` |
 | SP entity ID | `https://example.com/` |
 | Assertion consumer service (ACS) URL | `https://example.com/sso/verify` |
 | Single logout service URL | `https://example.com/sso/sls` |
@@ -295,7 +295,7 @@ Create one SAML 2.0 app for each service provider (SP):
    | **Name ID format** | **EmailAddress**. Choose **Persistent** only if you follow [Choose the NameID](#choose-the-nameid). |
    | **Application username** | **Email**. |
 
-   Copy the ACS URL and the entity ID from the SP metadata at `/sso/metadata/`, which is available before the site has any identity provider metadata, so they match character for character. Okta can also import that metadata URL when you create the app. Otherwise copy the values from the table in [Give the service provider details to the identity provider administrator](#give-the-service-provider-details-to-the-identity-provider-administrator).
+   Copy the ACS URL and the entity ID from the SP metadata at `/sso/metadata`, which is available before the site has any identity provider metadata, so they match character for character. Okta can also import that metadata URL when you create the app. Otherwise copy the values from the table in [Give the service provider details to the identity provider administrator](#give-the-service-provider-details-to-the-identity-provider-administrator).
 
 5. Under **Attribute Statements**, add the attributes the site reads. Okta evaluates the value with its expression language. In Okta's legacy attribute editor, these statements work:
 
@@ -339,7 +339,7 @@ Paste the metadata where you can: it carries the SSO URL and the single logout U
 
 Okta can encrypt the assertion for the site. This needs an SP certificate and key on the site:
 
-1. [Add an SP certificate and key](certificates.md#add-an-sp-certificate-and-key) to the site, and read the SP metadata at `/sso/metadata/`, which now carries the certificate for encryption.
+1. [Add an SP certificate and key](certificates.md#add-an-sp-certificate-and-key) to the site, and read the SP metadata at `/sso/metadata`, which now carries the certificate for encryption.
 2. In the Okta app, under **Show Advanced Settings**, set **Assertion Encryption** to **Encrypted**.
 3. Upload the SP certificate as the **Encryption Certificate**. Copy the certificate from the `ds:X509Certificate` element of the SP metadata whose `use` is `encryption`, or use the file you generated.
 4. Choose an **Encryption Algorithm** of **AES256-GCM** or **AES128-GCM** where Okta offers it, and a **Key Transport Algorithm** of **RSA-OAEP**. The site refuses RSA-1.5. In a developer org, Okta offered AES256-GCM with RSA-OAEP and the sign-in succeeded (proven by the Okta suite). Which algorithms Okta offers for an app can depend on the Okta plan and release, so check the list in your org.

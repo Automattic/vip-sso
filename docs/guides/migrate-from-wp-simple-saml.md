@@ -70,7 +70,7 @@ Where the settings are stored depends on the mode:
 The service provider (SP) values stay the same, because the same code serves them, so the identity provider application needs no change for them:
 
 - The SP entity ID is the **SSO Base URL**, which defaults to the site's home URL (the main site's on a network in network mode).
-- The assertion consumer service (ACS) URL is that address followed by `sso/verify`, and the single logout URL is that address followed by `sso/sls`. The SP metadata is at `/sso/metadata/`.
+- The assertion consumer service (ACS) URL is that address followed by `sso/verify`, and the single logout URL is that address followed by `sso/sls`. The SP metadata is at `/sso/metadata`.
 - The requested NameID format is the email address format.
 
 Two settings change them: `VIP_SAML_SP_ENTITY_ID` and `VIP_SAML_NAMEID_FORMAT`. Do not set them unless the site's code did. If site code builds the SAML settings itself in a `wpsimplesaml_config` filter, the values are the ones that code sets. Run the preflight and read `sp_endpoints`: it shows `detail.acs_url` and `detail.sp_entity_id`, and it warns about a custom **SSO Base URL**. A database copied from production carries a custom **SSO Base URL** with it, which triggers the same warning. Read more in [Give the service provider details to the identity provider administrator](configure-identity-provider.md#give-the-service-provider-details-to-the-identity-provider-administrator).
@@ -105,7 +105,7 @@ Each row names the VIP SSO behavior and where to read more. A row that says "no 
 | Area | WP Simple SAML 0.5.5 | VIP SSO | Read more |
 |---|---|---|---|
 | What is closed | Redirects to the identity provider when `wp_authenticate` fires. | Also closes application passwords, XML-RPC, password sign-in through `wp_authenticate()`, Jetpack's WordPress.com sign-in, and Jetpack requests signed for a user's linked WordPress.com account. | [What forced SSO closes](force-sso.md#what-forced-sso-closes) |
-| Exemptions | While **SSO Debug via Cookies** is on, a request with the `sso_debug` cookie is decided by the cookie alone: the value `force` skips the redirect and any other value forces SSO, whatever **SSO Status** says. Otherwise (no cookie, or the cookie is present while SSO Debug via Cookies is off), a proxied request (`A8C_PROXIED_REQUEST` or `HM_IS_PROXIED`) skips the redirect. | Neither lifts forced SSO. Only a VIP Support account, through the Automattic network, can sign in with a password. | [VIP Support access](force-sso.md#vip-support-access) |
+| Exemptions | While **SSO Debug via Cookies** is on, a request with the `sso_debug` cookie is decided by the cookie alone: the value `force` skips the redirect and any other value forces SSO, whatever **SSO Status** says. Otherwise, a proxied request (`A8C_PROXIED_REQUEST` or `HM_IS_PROXIED`) skips the redirect. That includes a request that carries the `sso_debug` cookie while **SSO Debug via Cookies** is off, because the cookie counts only while the option is on. | Neither lifts forced SSO. Only a VIP Support account, through the Automattic network, can sign in with a password. | [VIP Support access](force-sso.md#vip-support-access) |
 | A stored `force` | Forces SSO. | Forces SSO from the first request after the switch, under the stricter rules above, with every unbound administrator-level account refused. | [Choose the SSO Status for the first deployment](#choose-the-sso-status-for-the-first-deployment) |
 | Recovery | None outside WordPress. | The kill switch turns off all SSO from outside WordPress. | [Kill switch](kill-switch.md) |
 | Two-factor authentication | When WP Simple SAML has a configuration, the VIP Platform treats every session on the site as an SSO session. | Only a session that signed in through SSO is exempt. A session that started before the switch carries no SSO flag. | [SSO and two-factor authentication](two-factor.md) |
@@ -186,7 +186,7 @@ vip @example-app.develop -- wp plugin list --fields=name,status,version
 vip @example-app.develop -- wp vip-sso status
 ```
 
-`wp plugin list` must show no `wp-simple-saml` row. `wp vip-sso status` must show `config_present` as `yes`. Open `/sso/metadata/`: it must return the SP metadata. Read more in [Verify the installation](install.md#verify-the-installation).
+`wp plugin list` must show no `wp-simple-saml` row. `wp vip-sso status` must show `config_present` as `yes`. Open `/sso/metadata`: it must return the SP metadata. Read more in [Verify the installation](install.md#verify-the-installation).
 
 ### Run the preflight
 

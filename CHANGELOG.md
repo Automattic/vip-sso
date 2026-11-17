@@ -4,21 +4,44 @@
 
 Four fixes and additions from a field test on a VIP site (2026-11-17), which put an Okta app in front of 0.12.0. The service provider (SP) metadata is now available before the identity provider is configured (PA-vip-sso-152), the assertion consumer service (ACS) URL has one form (PA-vip-sso-152), names follow the identity provider (PA-vip-sso-153), and the settings screen shows unbound administrator-level accounts (PA-vip-sso-154). The Okta suite and the Okta and roll-out guides cover them (PA-vip-sso-155, PA-vip-sso-156).
 
+The red-team gate on this release (sha c372131, 0 critical, 0 high, 0 medium, 3 low, 3 info) and verify 0.12.1 round 2 found places where what the product tells an operator did not match what the code does. Fix batch 2 (PA-vip-sso-157, PA-vip-sso-158, PA-vip-sso-159) closes all of them.
+
+### Security
+
+- **In per-site mode only a network administrator can change the name attributes (red team PR-01, PA-vip-sso-157).** With `VIP_SAML_NETWORK_MODE` set to `false`, a site administrator could point **First name attribute** or **Last name attribute** at any attribute the identity provider releases, and since 0.12.0 the name sync then rewrote the first name, last name and default display name of existing accounts, which WordPress stores once for the whole network. The two fields are now identity provider trust settings like **Email attribute**: read-only for a site administrator, a change submitted anyway is refused with an `idp_trust_change_refused` audit line that names the fields, and a save that leaves them unchanged writes nothing. The multisite guide no longer says these fields only matter at account creation, and the `vip_sso_sync_profile_names` filter has a security note (PR-06).
+- **An unrecognized `VIP_SAML_NETWORK_MODE` no longer turns network mode off (red team PR-03, PA-vip-sso-157).** Any value other than `true`, `1`, `yes`, `on`, `false`, `0`, `no` or `off`, including an empty constant, read as `false` and moved every setting to the per-site options, which lifted network-wide forced SSO and the lockdown with no audit line. It is now ignored as `VIP_SAML_FORCE` is: network mode stays on, one `config_value_ignored` audit line names the setting, and `wp vip-sso preflight` warns.
+- **The unbound-administrator count covers what sign-in refuses (red team PR-02, PA-vip-sso-157).** In network mode the settings screen warning and the `identity_binding` preflight check counted the current site's administrators plus Super Admins, while a sign-in refuses an administrator of any network site that is not bound, so an operator could bind until the warning went away and still lock other sites' administrators out. The count now covers administrator-level accounts of any network site plus Super Admins. It stays bounded (`truncated`), and the warning stays off every other screen.
+- **A `superadmin` entry in a per-site role map is ignored (red team PR-05, PA-vip-sso-157).** In per-site mode VIP SSO wrote a role named `superadmin` on the site, which grants nothing. It writes nothing now, and the `role_map` preflight check flags the entry. Per-site mode never grants or revokes Super Admin.
+- **The role and name writers act only on a resolved account (red team PR-04, PA-vip-sso-157).** They no longer fall back to looking an account up by email address. No refusal path reached the fallback, so this removes a latent risk, not a live one.
+- **Red-team gate for 0.12.1.** It ran on c372131 with the promises brief and found 0 critical, 0 high, 0 medium, 3 low (PR-01, PR-02, PR-03) and 3 info (PR-04, PR-05, PR-06); all six are fixed in this release. The final gate result on the fix batch is recorded in `docs/SECURITY-REVIEW.md`.
+
 ### Fixed
 
 - **SP metadata before the identity provider is configured (PA-vip-sso-152).** `/sso/metadata/` answered `Invalid SSO settings.` until identity provider metadata was saved, so the identity provider could not import the SP metadata first. With no identity provider it now answers `200` with the SP entity descriptor (entity ID, ACS URL, single logout URL, the SP certificate when set) and no identity provider data. The kill switch still answers `503`, a broken SP certificate or key still errors, and `/sso/login` and `/sso/verify` still refuse a site with no identity provider. Output with an identity provider is unchanged.
 - **One ACS URL, without a trailing slash (PA-vip-sso-152).** The settings screen printed `/sso/verify/`, the settings-built configuration advertised `/sso/verify`, and the environment-built configuration advertised `/sso/verify/`. The settings screen, `wp vip-sso status`, the preflight `sp_endpoints` check, the SP metadata and both configuration builders now use `<site>/sso/verify`. The Recipient check now accepts exactly two byte-for-byte strings, the configured ACS URL without its one trailing slash and with one, and refuses anything else with `recipient_mismatch`. It is narrower than before for a doubled slash (`/sso/verify//`) and for an empty ACS URL, which now accept no Recipient. On 0.12.0 the environment-only fallback builder advertised the slash form, and the Recipient check would have refused the slashless form against it. This was reproduced at the function level only: on a live 0.12.0 site the configuration that signs users in already advertised `/sso/verify`, and no live sign-in was found to be refused (verify 0.12.1 r2). Both forms are now accepted.
+- **The settings screen prints the service provider values the site advertises (PA-vip-sso-158).** The SP metadata URL and ACS URL in the **Environment overrides** row came from the current site's home URL. They now come from the **SSO Base URL**, or the main site in network mode, as the configuration does, so they are right with a custom **SSO Base URL** and on a network subsite.
+- **One printed form of the SP metadata URL (PA-vip-sso-158).** `wp vip-sso status`, the preflight and the settings screen print `<site>/sso/metadata`, without a trailing slash. The route answers with or without it, and the guides use the same form.
+- **Name updates no longer rewrite the whole user row (verify 0.12.1 V2-05, PA-vip-sso-157).** `first_name` and `last_name` are written as user meta, and the user row is updated only when the display name changes, with only that field. `profile_updated` is unchanged.
+- **Broken pasted metadata with `VIP_SAML_IDP_*` settings set (verify 0.12.1 V2-04, PA-vip-sso-158).** On 0.12.0 `/sso/login` sent the browser to the identity provider and `/sso/verify` then refused every response as `invalid_config`. The two ends now agree. See the [troubleshooting guide](docs/guides/troubleshooting.md#settings-screen-errors).
+- **Uninstall (PA-vip-sso-158, 0.11.0 F-09).** `uninstall.php` no longer stops with a fatal error when two copies of the plugin are loaded, and it clears the plugin's scheduled events on every site of a network, up to a fixed limit.
 
 ### Changed
 
 - **First and last names update at each sign-in (PA-vip-sso-153).** Names were set only when an account was created, so an account created before the name attributes were configured kept its email address as its display name. After the identity checks pass, a non-empty first name or last name attribute that differs from the profile now updates the profile. The display name changes only while it is still a default (the username, the email address, the NameID or the previous first and last name); a display name edited by hand is kept, and the previous "First Last" counts as a default too. Only the display name is protected: an edited first or last name is overwritten at the next sign-in whose attribute differs. Each name is sanitized and cut to 100 characters, VIP Support accounts are never updated, and an empty or missing attribute never blanks a field. The `vip_sso_sync_profile_names` filter, true by default, turns the update off.
 - **Documentation.** Every guide states the ACS URL as `<site>/sso/verify`. The configure guide says the identity provider can import `/sso/metadata/` before any identity provider settings are saved. The roll-out guide has a warning at the step that turns SSO on: bind existing administrator-level accounts first. The Okta guide says which attribute statements work in Okta's legacy attribute editor and that the new editor rejected `user.email` and `appuser.userName` in the field test; the new editor's working expressions are to be confirmed.
+- **`assertion_signing_disabled` is written at most once an hour for each site (verify 0.12.1 V1-05, PA-vip-sso-158).** It was written on every request that built the configuration, including anonymous requests to `/sso/` paths. With a persistent object cache it is now rate limited, without writing an option or a transient; without one it stays once per request.
+- **Documentation (PA-vip-sso-159).** The multisite, settings, role mapping, configuration reference, roll-out, WP-CLI, hooks, audit log, troubleshooting and migration guides state the changes above. The multisite guide says what happens when a site administrator makes an unbound network user an administrator in per-site mode: the user is refused at the first SSO sign-in on every site until an operator binds them (red team 0.12.0 F-04). The migration guide says the proxied-request exemption also applies when the `sso_debug` cookie is present but **SSO Debug via Cookies** is off (verify 0.9.5 R2-02). Em dashes are removed from the 0.1.0 and 0.2.0 entries of this file.
 
 ### Added
 
 - **Audit line `profile_updated` (PA-vip-sso-153).** Written when a sign-in updates a name, with `user_id` and the names of the fields changed, never the values.
+- **Preflight warnings (PA-vip-sso-157).** A warning for an unrecognized `VIP_SAML_NETWORK_MODE`, a warning for a `superadmin` entry in a per-site role map, and a warning when per-site mode is on and Super Admins exist: "N Super Admins exist; in per-site mode role mapping never revokes Super Admin" (red team 0.12.0 V-01). The last one gives a count only.
 - **Unbound administrator notice on the settings screen (PA-vip-sso-154).** While identity binding is `strict` and SSO is configured, the VIP SSO settings screen (site and Network Settings) shows a warning with the number of administrator-level accounts that cannot sign in with SSO until an operator binds them, the two `wp vip-sso bind` commands and a plain-text reference to the roll-out guide (`docs/guides/roll-out.md`; the plugin has no published docs URL, so there is no link). It shows on Settings > General on a site and on Network Settings in network mode, shows no account names or IDs, reads the same count as the preflight `identity_binding` check, and disappears when the count is zero.
 - **Okta suite specs (PA-vip-sso-155).** Forced SSO, an existing administrator who must be bound, name sync, an ACS URL with and without a trailing slash, and SP metadata before the identity provider is configured. They run only on request, like the rest of the Okta suite.
+
+### Tests
+
+- **Contract and test debt (PA-vip-sso-158).** `bin/check-upstream-contract.php` pins php-saml's `Auth::getLastResponseXML()`, which the POST logout path has relied on since PA-vip-sso-150. The cross-IdP refusal spec restores the site A settings it changes (0.12.0 R7-01), a main-to-subsite logout case covers the HTTP-Redirect binding, the e2e stack turns avatars off so wp-admin pages reference no external host (verify 0.12.1 V2-06), and two unit tests assert what they were meant to (verify 0.9.5 R2-01, verify 0.9.3 V1-01).
 
 ## 0.12.0 - 2026-10-30
 
@@ -1021,7 +1044,7 @@ Also closes the reverse direction: a SAML assertion can no longer be matched (by
 - The Role mapping help text said users get the mapped role "on their first login". Roles are applied on every SSO sign-in while role management is on. The text now says so, shows for a locked table too, and says the mappings are not applied when `VIP_SAML_MANAGE_ROLES` turns role management off.
 - The VIP SSO section description pointed at the SSO Configuration section "above". It renders below, on Settings > General and on Network Settings.
 
-## 0.2.0 — 2026-09-11
+## 0.2.0 - 2026-09-11
 
 **Project renamed: VIP Simple SAML → VIP SSO**
 
@@ -1115,7 +1138,7 @@ must never be the reason an account loses access.
 Requires `VIP_SAML_DASHBOARD_SYNC`, `VIP_SAML_DASHBOARD_TOKEN`, and
 `VIP_SAML_DASHBOARD_ORG_ID`. Entirely inert without them.
 
-## 0.1.0 — 2026-09-02
+## 0.1.0 - 2026-09-02
 
 First release. Standalone WordPress plugin (not Integration Center bound), wrapping
 `humanmade/wp-simple-saml` (vendored, pinned, never forked) with a VIP-hardening layer.
@@ -1126,11 +1149,11 @@ First release. Standalone WordPress plugin (not Integration Center bound), wrapp
   pasted IdP metadata, in that precedence order, kill switch aside.
 - Role mapping from IdP group attributes to WordPress roles, including multisite network/per-site
   syntax and network superadmin grant/revoke.
-- **Role re-sync on every login**, not just account creation — a group change at the IdP takes
+- **Role re-sync on every login**, not just account creation: a group change at the IdP takes
   effect the next time the user signs in, without waiting for a new account to be provisioned. An
   explicit empty mapping (the group attribute was sent, nothing matched) revokes superadmin; a
   missing attribute revokes nothing, to avoid a lockout from an IdP misconfiguration.
-- Kill switch (`VIP_SAML_KILL_SWITCH`) with no in-band bypass — recovery is an environment variable
+- Kill switch (`VIP_SAML_KILL_SWITCH`) with no in-band bypass: recovery is an environment variable
   set outside WordPress, not a WordPress-side toggle.
 
 **Security hardening**
@@ -1158,7 +1181,7 @@ First release. Standalone WordPress plugin (not Integration Center bound), wrapp
 - 91 PHPUnit tests.
 - 42 Playwright end-to-end specs against a real Keycloak IdP and six real WordPress instances,
   running VIP's actual platform mu-plugins (`Automattic/vip-go-mu-plugins-built`), not a stand-in
-  for them — covering login, role re-sync, kill switch, force mode, multisite, replay, cross-site
+  for them, covering login, role re-sync, kill switch, force mode, multisite, replay, cross-site
   delegation, IdP-initiated login, live certificate rotation, encrypted assertions, single logout
   in both directions, real forced-2FA interplay, telemetry, and CLI/Abilities diagnostics.
 
