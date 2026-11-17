@@ -9,9 +9,11 @@
  *
  *   - `wpsimplesaml_idp_metadata_xml_path` (10): env-provided metadata file
  *     wins; upstream's UI then shows "Managed via code" for the paste box.
- *   - `wpsimplesaml_idp_metadata_xml` (10, idp_metadata_xml() below):
+ *   - `wpsimplesaml_idp_metadata_xml` (11, idp_metadata_xml() below):
  *     synthesizes a minimal valid metadata XML document from the individual
  *     VIP_SAML_IDP_* env vars. Required, not cosmetic - see its docblock.
+ *     One later than upstream's paste-box callback (10), so it sees the
+ *     stored document and decides after it (IDP_METADATA_XML_PRIORITY).
  *   - `wpsimplesaml_idp_metadata` (10): explicit env IdP values override the
  *     parsed metadata.
  *   - `wpsimplesaml_config` (20, finalize): runs after upstream's builder.
@@ -229,7 +231,24 @@ function is_local_path( $path ) {
 }
 
 /**
- * Filter callback for `wpsimplesaml_idp_metadata_xml` (priority 10).
+ * The priority of idp_metadata_xml() on `wpsimplesaml_idp_metadata_xml`:
+ * one later than upstream's Admin\get_config_from_db(), the paste-box
+ * callback, which upstream adds at the default priority (10) on
+ * `plugins_loaded`, after this plugin's bootstrap() has run. At the same
+ * priority upstream's callback ran second and returned the stored document
+ * whenever one existed, so the carrier idp_metadata_xml() returns for a
+ * broken pasted document was thrown away and /sso/verify still refused
+ * (verify 0.12.1 r3 V3-02). bin/check-upstream-contract.php pins upstream's
+ * registration, so a change of its priority fails the contract check.
+ *
+ * A site callback at 10, whenever it is added, now runs before this one and
+ * one at a later priority after it, as upstream's own does.
+ */
+const IDP_METADATA_XML_PRIORITY = 11;
+
+/**
+ * Filter callback for `wpsimplesaml_idp_metadata_xml` (priority
+ * IDP_METADATA_XML_PRIORITY, after upstream's paste box).
  *
  * Upstream's response verification validates with the instance() Auth
  * object, built through the `wpsimplesaml_config` chain (where finalize()
@@ -246,8 +265,9 @@ function is_local_path( $path ) {
  * that the parser cannot read, when the settings are complete
  * (metadata_replaced_by_idp_settings()).
  *
- * @param string $xml XML from earlier filters (upstream's paste box; empty
- *                     if unconfigured).
+ * @param string $xml XML from earlier filters (upstream's paste box and any
+ *                     site callback up to priority 10; empty if
+ *                     unconfigured).
  * @return string
  */
 function idp_metadata_xml( $xml ) {

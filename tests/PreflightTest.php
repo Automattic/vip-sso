@@ -317,7 +317,7 @@ class PreflightTest extends TestCase {
 	private function upstream_metadata_error( string $code = 'invalid-idp-metadata' ): void {
 		$GLOBALS['__upstream_config'] = new WP_Error( $code, 'Invalid IdP XML metadata' );
 		add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'WPVIP\\SSO\\Config\\idp_metadata_xml_path', 10 );
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', \WPVIP\SSO\Config\IDP_METADATA_XML_PRIORITY );
 	}
 
 	public function test_config_on_a_fresh_install_says_no_identity_provider_is_configured(): void {
@@ -871,7 +871,7 @@ class PreflightTest extends TestCase {
 
 	public function test_back_channel_logout_is_off_for_a_site_configured_by_individual_settings_and_says_how_to_turn_it_on(): void {
 		$this->configure_idp_env();
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', \WPVIP\SSO\Config\IDP_METADATA_XML_PRIORITY );
 
 		$check = $this->check( run(), 'back_channel_logout' );
 
@@ -5127,10 +5127,10 @@ class PreflightTest extends TestCase {
 
 	// --- config: metadata path (PA-vip-sso-010, REV-17 follow-up, SEC-15) --
 
-	/** The plugin's own metadata filters, at priority 10 as bootstrap() registers them. */
+	/** The plugin's own metadata filters, at the priorities bootstrap() registers them. */
 	private function wire_metadata_filters(): void {
 		add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'WPVIP\\SSO\\Config\\idp_metadata_xml_path', 10 );
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', \WPVIP\SSO\Config\IDP_METADATA_XML_PRIORITY );
 	}
 
 	/** @return array{0: resource, 1: int} */

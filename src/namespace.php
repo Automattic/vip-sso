@@ -113,7 +113,12 @@ function bootstrap() {
 
 	// Config pipeline (see src/config.php header for the flow).
 	add_filter( 'wpsimplesaml_idp_metadata_xml_path', __NAMESPACE__ . '\\Config\\idp_metadata_xml_path', 10 );
-	add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\Config\\idp_metadata_xml', 10 );
+	// One later than upstream's Admin\get_config_from_db(), which upstream adds
+	// to this hook at 10 on plugins_loaded, after this line has run: at the
+	// same priority upstream's callback would run second and put a stored
+	// document back over the carrier (verify 0.12.1 r3 V3-02). The contract
+	// check pins upstream's priority.
+	add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\Config\\idp_metadata_xml', Config\IDP_METADATA_XML_PRIORITY );
 	add_filter( 'wpsimplesaml_idp_metadata', __NAMESPACE__ . '\\Config\\idp_metadata', 10 );
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\finalize', 20 );
 	// First and last: open a build for finalize() to record into, then audit

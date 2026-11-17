@@ -14,7 +14,8 @@
  * return a WP_Error, finalize() fell back to the settings, the login end got
  * a config and redirected to the IdP, and the verify end refused every
  * response. Both ends are driven here with upstream's real builder (not a
- * value stub), hooked the way src/namespace.php hooks the chain.
+ * value stub), and the chain is registered by the two real bootstrap
+ * functions in production's order (hook_the_chain()).
  *
  * Each test runs in its own process: upstream's admin file cannot share one
  * with tests/shims/upstream-paste-box.php.
@@ -80,19 +81,20 @@ class EnvFallbackAgreementTest extends TestCase {
 		putenv( 'VIP_SAML_IDP_CERT=MIICtestcert' );
 	}
 
-	/** Upstream's real builder and paste box, then the VIP layer, as src/namespace.php hooks them. */
+	/**
+	 * The chain in the order production registers it (verify 0.12.1 r3
+	 * V3-02): vip-sso.php calls the plugin's bootstrap() while it loads, and
+	 * upstream adds its builder and its paste-box callback later, on
+	 * `plugins_loaded` (Admin\admin_bootstrap()). Both are the real
+	 * functions, so the priorities and the order are production's, not this
+	 * test's: upstream's paste-box callback is registered after the plugin's
+	 * and, at an equal priority, would run after it.
+	 */
 	private function hook_the_chain(): void {
 		require_once __DIR__ . '/shims/upstream-admin-real.php';
 
-		add_filter( 'wpsimplesaml_config', 'HumanMade\\SimpleSaml\\Admin\\get_config', 10 );
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db', 10 );
-
-		add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'WPVIP\\SSO\\Config\\idp_metadata_xml_path', 10 );
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
-		add_filter( 'wpsimplesaml_idp_metadata', 'WPVIP\\SSO\\Config\\idp_metadata', 10 );
-		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\finalize', 20 );
-		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\open_build', PHP_INT_MIN );
-		add_filter( 'wpsimplesaml_config', 'WPVIP\\SSO\\Config\\observe_final', PHP_INT_MAX );
+		\WPVIP\SSO\bootstrap();
+		\HumanMade\SimpleSaml\Admin\admin_bootstrap();
 	}
 
 	/** What upstream's instance() builds its Auth from: the /sso/login end. */
@@ -152,6 +154,33 @@ class EnvFallbackAgreementTest extends TestCase {
 		$this->assertSame( 'https://example.com/sso/verify', $login['sp']['assertionConsumerService']['url'] );
 		$this->assertSame( $login['sp']['assertionConsumerService']['url'], $verify['sp']['assertionConsumerService']['url'] );
 		$this->assertSame( $login['sp']['entityId'], $verify['sp']['entityId'] );
+	}
+
+	/**
+	 * The order itself: the plugin's callback is registered first and still
+	 * decides after upstream's paste box, so a stored document reaches it.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_plugins_metadata_callback_runs_after_upstreams_paste_box(): void {
+		$this->configure_idp_settings();
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = self::BROKEN;
+		$this->hook_the_chain();
+
+		$upstream = has_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db' );
+		$plugin   = has_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml' );
+
+		$this->assertSame( 10, $upstream, 'upstream adds its paste box at the default priority' );
+		$this->assertSame( \WPVIP\SSO\Config\IDP_METADATA_XML_PRIORITY, $plugin );
+		$this->assertGreaterThan( $upstream, $plugin, 'the plugin decides after upstream' );
+
+		$previous = libxml_use_internal_errors( true );
+		$xml      = apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
+		libxml_clear_errors();
+		libxml_use_internal_errors( $previous );
+
+		$this->assertSame( build_idp_metadata_xml( idp_from_env() ), $xml, 'the carrier, not the stored document, is what upstream parses' );
 	}
 
 	/**

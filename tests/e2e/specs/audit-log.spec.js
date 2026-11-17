@@ -1,4 +1,6 @@
 // @ts-check
+const path = require( 'path' );
+const { execSync, spawnSync } = require( 'child_process' );
 const { test, expect } = require( '@playwright/test' );
 const { KC, loginViaKeycloak, setUserGroups, kcAdminToken, wp, wpResult, auditEvents } = require( './helpers' );
 
@@ -15,6 +17,25 @@ async function eventsDuring( service, fn ) {
 	await fn();
 	await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
 	return auditEvents( service ).slice( before );
+}
+
+const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
+
+/** `wp option update <name>` on a sidecar with the value on stdin, so any text survives the shell. */
+function setOption( service, name, value ) {
+	execSync(
+		`docker compose -f "${ COMPOSE }" exec -T ${ service } wp --path=/var/www/html --allow-root option update ${ name }`,
+		{ input: value, encoding: 'utf8', stdio: [ 'pipe', 'pipe', 'pipe' ] }
+	);
+}
+
+/** The `wp vip-sso preflight --format=json` report of a sidecar, from stdout alone (audit lines go to stderr there). */
+function preflightReport( service ) {
+	const cmd = `docker compose -f "${ COMPOSE }" exec -T ${ service } wp --path=/var/www/html --allow-root vip-sso preflight --format=json`;
+	const r = spawnSync( '/bin/sh', [ '-c', cmd ], { encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ] } );
+	let report;
+	expect( () => { report = JSON.parse( `${ r.stdout || '' }`.trim() ); }, `stdout is one JSON object:\n${ r.stdout }\n${ r.stderr }` ).not.toThrow();
+	return report;
 }
 
 /** Set a Keycloak user's first and last name. Never blank: Keycloak stops a user with no names at "Update Account Information". */
@@ -171,5 +192,82 @@ test.describe( 'Audit log', () => {
 				try { await step(); } catch ( e ) { console.warn( `audit-log cleanup: ${ e.message }` ); }
 			}
 		}
+	} );
+	/*
+	 * verify 0.12.1 r3 V3-02 (V2-04 for pasted metadata), on the instance
+	 * whose identity provider comes from VIP_SAML_IDP_* settings (8090). The
+	 * SSO IdP Metadata option holds text that is not XML. Before the fix the
+	 * plugin's `wpsimplesaml_idp_metadata_xml` callback ran ahead of upstream's
+	 * paste-box callback, which put the stored text back: /sso/login still
+	 * redirected to Keycloak and the real sign-in was refused at /sso/verify
+	 * ("Unable to get config from SAML plugin", `sign_in_response_refused`,
+	 * `invalid_config`), with no `config_value_ignored` line and a passing
+	 * preflight `config` check. Now the plugin's callback runs after
+	 * upstream's, sets the unreadable document aside and both ends build from
+	 * the settings.
+	 *
+	 * Written, not run, by the developer (tests run once at verify). The
+	 * option is put back in `finally`, as it was or absent, so no later spec
+	 * on 8090 sees the broken document.
+	 */
+	test( 'broken pasted IdP metadata with complete VIP_SAML_IDP_* settings: the real sign-in succeeds, config_value_ignored names sso_idp_metadata, and preflight warns', async ( { page, request } ) => {
+		const BASE = 'http://localhost:8090';
+		const LOGIN = 'audit-user@example.test';
+		const BROKEN = 'this is not IdP metadata, it is not even XML';
+		await setUserGroups( request, 'audit-user', [ 'CMS-Editors' ] );
+
+		const before = wpResult( 'cli', 'option get sso_idp_metadata' );
+
+		try {
+			setOption( 'cli', 'sso_idp_metadata', BROKEN );
+			expect( wp( 'cli', 'option get sso_idp_metadata' ), 'the broken document is stored' ).toContain( BROKEN );
+
+			// The login end: still a redirect to the identity provider (it was before the fix too).
+			const start = await request.get( `${ BASE }/sso/login`, { maxRedirects: 0 } );
+			expect( start.status(), '/sso/login redirects' ).toBe( 302 );
+			expect( start.headers().location, 'to Keycloak' ).toContain( 'localhost:8091/realms/vip-e2e/protocol/saml' );
+
+			// The verify end: the real Keycloak sign-in lands on wp-admin (loginViaKeycloak() waits for it).
+			const events = await eventsDuring( 'wordpress', () => loginViaKeycloak( page, BASE, 'audit-user' ) );
+			await expect( page.locator( '#wpadminbar' ), 'signed in' ).toBeVisible();
+			expect( page.url(), 'not stopped at /sso/verify' ).not.toContain( '/sso/verify' );
+
+			expect( events.filter( ( e ) => 'login' === e.event && e.user_login === LOGIN ), 'one login line for the person' ).toHaveLength( 1 );
+			expect( events.filter( ( e ) => 'sign_in_response_refused' === e.event ), 'the response is not refused as invalid_config' ).toEqual( [] );
+
+			const ignored = events.filter( ( e ) => 'config_value_ignored' === e.event && 'sso_idp_metadata' === e.name );
+			expect( ignored.length, 'the set-aside document is audited by its option name' ).toBeGreaterThanOrEqual( 1 );
+			for ( const line of ignored ) {
+				expect( line, 'the name only' ).toEqual( { event: 'config_value_ignored', name: 'sso_idp_metadata' } );
+			}
+			expect( JSON.stringify( events ), 'never the document' ).not.toContain( BROKEN );
+
+			// Preflight says so: the config check warns and names what was set aside.
+			const config = preflightReport( 'cli' ).checks.filter( ( c ) => 'config' === c.id );
+			expect( config, 'config check present once' ).toHaveLength( 1 );
+			expect( config[ 0 ].status, config[ 0 ].message ).toBe( 'warn' );
+			expect( config[ 0 ].detail.metadata_set_aside ).toEqual( [ 'sso_idp_metadata' ] );
+			expect( config[ 0 ].message ).toContain( 'sso_idp_metadata' );
+			expect( config[ 0 ].message ).toContain( 'set aside' );
+			expect( JSON.stringify( config[ 0 ] ), 'never the document' ).not.toContain( BROKEN );
+		} finally {
+			// Each step is independent: one failure must not skip the other.
+			for ( const step of [
+				() => {
+					if ( 0 === before.code ) {
+						setOption( 'cli', 'sso_idp_metadata', before.out.replace( /\n$/, '' ) );
+					} else {
+						wpResult( 'cli', 'option delete sso_idp_metadata' );
+					}
+				},
+				() => page.context().clearCookies(),
+			] ) {
+				try { await step(); } catch ( e ) { console.warn( `audit-log cleanup: ${ e.message }` ); }
+			}
+		}
+
+		// With the document gone (or back as it was) the check no longer reports one set aside.
+		const after = preflightReport( 'cli' ).checks.filter( ( c ) => 'config' === c.id )[ 0 ];
+		expect( after.detail.metadata_set_aside, 'restored' ).toBeUndefined();
 	} );
 } );

@@ -104,6 +104,13 @@ $required_strings = [
 	// builder does, so the document matches the config once an IdP is saved.
 	"add_action( 'template_redirect', __NAMESPACE__ . '\\\\endpoint', 9 )" => 'endpoint() on template_redirect/9 (Config\\serve_sp_metadata_without_idp() runs at 8)',
 	"'entityId'                 => \$sp_home_url," => 'UI builder SP entity ID is the SSO Base URL (Config\\sp_only_config())',
+	// Config\idp_metadata_xml() is hooked one priority later than upstream's
+	// paste-box callback (Config\IDP_METADATA_XML_PRIORITY, 11), so it sees
+	// the stored document and can replace one the parser cannot read. The
+	// needle ends at the closing parenthesis: no priority argument, so the
+	// default, 10. A priority added here, or a rename, fails the check
+	// (verify 0.12.1 r3 V3-02).
+	"add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\\\get_config_from_db' );" => 'Admin\\get_config_from_db() on wpsimplesaml_idp_metadata_xml at the default priority, 10 (Config\\idp_metadata_xml() runs at 11, after it; Config\\apply_filters_with_direct_paste_box() swaps it in place)',
 ];
 
 $source = '';
