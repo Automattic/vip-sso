@@ -42,6 +42,18 @@ class VIP_SSO_Test_Store_Wpdb {
 	/** @var string */
 	public $base_prefix = 'wp_';
 
+	/**
+	 * WordPress's user meta table, for Store\role_holders(). Its rows are the
+	 * harness users: `$GLOBALS['__wp_user_meta'][ id ][ key ]`, plus each
+	 * account's roles on the current site as the main site's capabilities row.
+	 *
+	 * @var string
+	 */
+	public $usermeta = 'wp_usermeta';
+
+	/** @var string wpdb::$last_error, set by get_col(). */
+	public $last_error = '';
+
 	/** @var array<string,bool> Existing tables, by full name. */
 	public $tables = array();
 
@@ -98,6 +110,7 @@ class VIP_SSO_Test_Store_Wpdb {
 		$this->duplicate_reports_one = false;
 		$this->before_insert         = null;
 		$this->purged                = 0;
+		$this->last_error            = '';
 	}
 
 	/**
@@ -233,6 +246,54 @@ class VIP_SSO_Test_Store_Wpdb {
 		return false === $result ? null : $result;
 	}
 
+	public function get_col( $sql ) {
+		$this->queries[] = $sql;
+		$result           = $this->run( $sql, 'get_col' );
+		$this->last_error = is_array( $result ) ? '' : 'query failed';
+
+		// Like wpdb::get_col(): an empty list on an error, which last_error tells apart.
+		return is_array( $result ) ? $result : array();
+	}
+
+	/** Capabilities rows as [ user_id, meta_key, serialized value ]. */
+	private function capabilities_rows() {
+		$rows = array();
+
+		foreach ( (array) ( $GLOBALS['__wp_users'] ?? array() ) as $user ) {
+			$meta = (array) ( $GLOBALS['__wp_user_meta'][ $user->ID ] ?? array() );
+
+			if ( ! isset( $meta[ $this->base_prefix . 'capabilities' ] ) && ! empty( $user->roles ) ) {
+				$meta[ $this->base_prefix . 'capabilities' ] = array_fill_keys( (array) $user->roles, true );
+			}
+
+			foreach ( $meta as $key => $value ) {
+				if ( is_array( $value ) && 'capabilities' === substr( (string) $key, -12 ) ) {
+					$rows[] = array( (int) $user->ID, (string) $key, serialize( $value ) );
+				}
+			}
+		}
+
+		return $rows;
+	}
+
+	/** DISTINCT user IDs, ascending, whose capabilities row on one of the keys matches the pattern. */
+	private function role_holder_ids( $keys_sql, $pattern_sql ) {
+		preg_match_all( "/'((?:[^'\\\\]|\\\\.)*)'/", $keys_sql, $k );
+		$keys    = array_map( 'stripslashes', $k[1] );
+		$pattern = stripslashes( $pattern_sql );
+		$ids     = array();
+
+		foreach ( $this->capabilities_rows() as $row ) {
+			if ( in_array( $row[1], $keys, true ) && 1 === preg_match( '/' . str_replace( '/', '\\/', $pattern ) . '/i', $row[2] ) ) {
+				$ids[ $row[0] ] = $row[0];
+			}
+		}
+
+		sort( $ids );
+
+		return $ids;
+	}
+
 	public function get_row( $sql, $output = ARRAY_A ) {
 		$this->queries[] = $sql;
 		$result          = $this->run( $sql, 'get_row' );
@@ -299,6 +360,10 @@ class VIP_SSO_Test_Store_Wpdb {
 			$kind = 'unlock';
 		} elseif ( preg_match( '/^DROP TABLE IF EXISTS `(\w+)`$/', $sql, $m ) ) {
 			$kind = 'drop';
+		} elseif ( preg_match( "/^SELECT DISTINCT user_id FROM `(\\w+)` WHERE meta_key IN \\(((?:'(?:[^'\\\\]|\\\\.)*'(?:, )?){200})\\) AND meta_value REGEXP '((?:[^'\\\\]|\\\\.)*)' ORDER BY user_id LIMIT (\\d+)$/", $sql, $m ) ) {
+			$kind = 'role_holders';
+		} elseif ( preg_match( "/^SELECT COUNT\\(DISTINCT user_id\\) FROM `(\\w+)` WHERE meta_key IN \\(((?:'(?:[^'\\\\]|\\\\.)*'(?:, )?){200})\\) AND meta_value REGEXP '((?:[^'\\\\]|\\\\.)*)'$/", $sql, $m ) ) {
+			$kind = 'role_holders_count';
 		} else {
 			throw new LogicException( 'wpdb-store shim: unrecognized statement: ' . $sql );
 		}
@@ -311,6 +376,16 @@ class VIP_SSO_Test_Store_Wpdb {
 				return '1';
 			}
 			return 'two' === $this->fault ? 2 : false;
+		}
+
+		if ( 'role_holders' === $kind || 'role_holders_count' === $kind ) {
+			if ( $m[1] !== $this->usermeta ) {
+				throw new LogicException( 'wpdb-store shim: statement on the wrong table: ' . $sql );
+			}
+
+			$ids = $this->role_holder_ids( $m[2], $m[3] );
+
+			return 'role_holders' === $kind ? array_map( 'strval', array_slice( $ids, 0, (int) $m[4] ) ) : (string) count( $ids );
 		}
 
 		if ( 'show' === $kind ) {

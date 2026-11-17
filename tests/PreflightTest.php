@@ -2329,12 +2329,133 @@ class PreflightTest extends TestCase {
 	}
 
 	public function test_a_group_mapped_to_super_admin_warns(): void {
+		// Network mode: the only place the entry grants Super Admin.
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
 		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","CMS-Super":{"network":["superadmin"]}}' );
 
 		$check = $this->check( run(), 'role_map' );
 
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertSame( [ 'CMS-Super' ], $check['detail']['privileged_groups'] );
+		$this->assertArrayNotHasKey( 'superadmin_ignored_groups', $check['detail'] );
+		$this->assertArrayNotHasKey( 'super_admins', $check['detail'], 'the Super Admin count is a per-site mode warning' );
+	}
+
+	// --- red-team 0.12.1 PR-05: superadmin outside network mode is flagged ---
+
+	/** @dataProvider modes_without_super_admin_grants */
+	public function test_a_superadmin_entry_outside_network_mode_is_flagged_as_ignored( bool $multisite, string $why ): void {
+		$GLOBALS['__wp_is_multisite'] = $multisite;
+		putenv( 'VIP_SAML_NETWORK_MODE=false' );
+		add_filter( 'wpsimplesaml_network_activated', 'WPVIP\\SSO\\network_mode', 10 );
+		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","CMS-Super":{"network":["superadmin","editor"]},"CMS-Flat":["superadmin"]}' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 'CMS-Super', 'CMS-Flat' ], $check['detail']['superadmin_ignored_groups'] );
+		$this->assertSame( [], $check['detail']['privileged_groups'], 'the entry grants nothing here, so the group is not administrator-level for it' );
+		$this->assertSame( [], $check['detail']['missing_roles'], 'superadmin is not reported as a missing role' );
+		$this->assertStringContainsString( 'Groups mapped to superadmin: CMS-Super, CMS-Flat. Super Admin is granted in network mode only (' . $why . '), so the entry is ignored', $check['message'] );
+	}
+
+	public static function modes_without_super_admin_grants(): array {
+		return [
+			'multisite in per-site mode' => [ true, 'this network is in per-site mode' ],
+			'single site'                => [ false, 'this is a single site' ],
+		];
+	}
+
+	// --- red-team 0.12.0 V-01: Super Admins in per-site mode ---------------
+
+	public function test_per_site_mode_warns_with_the_number_of_super_admins_and_no_names(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		putenv( 'VIP_SAML_NETWORK_MODE=false' );
+		add_filter( 'wpsimplesaml_network_activated', 'WPVIP\\SSO\\network_mode', 10 );
+		$this->binding_account( 41, [ 'administrator' ], 'root-one' );
+		$this->binding_account( 42, [ 'editor' ], 'root-two' );
+		$GLOBALS['__wp_super_admins'] = [ 41 => true, 42 => true ];
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( '2 Super Admins exist; in per-site mode role mapping never revokes Super Admin.', $check['message'] );
+		$this->assertSame( 2, $check['detail']['super_admins'] );
+		$this->assertStringNotContainsString( 'root-', (string) json_encode( $check ), 'a count only: no login' );
+	}
+
+	public function test_per_site_mode_says_one_super_admin_in_the_singular(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		putenv( 'VIP_SAML_NETWORK_MODE=false' );
+		add_filter( 'wpsimplesaml_network_activated', 'WPVIP\\SSO\\network_mode', 10 );
+		$this->binding_account( 41, [ 'administrator' ], 'root-one' );
+		$GLOBALS['__wp_super_admins'] = [ 41 => true ];
+
+		$this->assertStringContainsString( '1 Super Admin exists; in per-site mode role mapping never revokes Super Admin.', $this->check( run(), 'role_map' )['message'] );
+	}
+
+	/** @dataProvider modes_where_the_super_admin_count_does_not_apply */
+	public function test_the_super_admin_count_is_a_per_site_mode_warning_only( bool $multisite, bool $network, array $super_admins ): void {
+		$GLOBALS['__wp_is_multisite'] = $multisite;
+		add_filter( 'wpsimplesaml_network_activated', $network ? '__return_true' : '__return_false' );
+		$this->binding_account( 41, [ 'administrator' ], 'root-one' );
+		$GLOBALS['__wp_super_admins'] = $super_admins;
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertStringNotContainsString( 'Super Admin', $check['message'] );
+	}
+
+	public static function modes_where_the_super_admin_count_does_not_apply(): array {
+		return [
+			'network mode'                       => [ true, true, [ 41 => true ] ],
+			'single site'                        => [ false, false, [ 41 => true ] ],
+			'per-site mode with no Super Admins' => [ true, false, [] ],
+		];
+	}
+
+	// --- 0.12.0 followup: one wpsimplesaml_force answer per run ------------
+
+	public function test_the_jetpack_linked_users_message_reuses_the_forced_answer_of_the_run(): void {
+		$this->connect_jetpack( [ 5, 6 ] );
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_FORCE=true' );
+		add_filter( 'vip_sso_allow_alt_auth_when_forced', '__return_true' );
+
+		$asked = 0;
+		add_filter(
+			'wpsimplesaml_force',
+			static function ( $force ) use ( &$asked ) {
+				++$asked;
+				return $force;
+			},
+			5
+		);
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertStringContainsString( 'or remove the vip_sso_allow_alt_auth_when_forced filter so that forced SSO refuses it.', $check['message'], 'the forced wording, from the shared answer' );
+
+		$with_linked_users = $asked;
+		$asked             = 0;
+		\Automattic\Jetpack\Connection\Manager::$user_tokens = [ self::JETPACK_OWNER_ID => 'owner-token-placeholder' ];
+		run();
+
+		$this->assertSame( $asked, $with_linked_users, 'linked users add no wpsimplesaml_force call of their own' );
+	}
+
+	public function test_the_jetpack_linked_users_message_asks_the_given_resolver_and_not_the_filter(): void {
+		add_filter( 'wpsimplesaml_force', function () {
+			$this->fail( 'the filter is not applied when the run already has the answer' );
+		} );
+
+		$forced = \WPVIP\SSO\Preflight\jetpack_linked_users_message( 2, false, static fn() => true );
+		$open   = \WPVIP\SSO\Preflight\jetpack_linked_users_message( 2, false, static fn() => false );
+
+		$this->assertStringEndsWith( 'or remove the vip_sso_allow_alt_auth_when_forced filter so that forced SSO refuses it.', $forced );
+		$this->assertStringEndsWith( 'or force SSO, which refuses it.', $open );
 	}
 
 	/**

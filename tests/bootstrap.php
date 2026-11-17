@@ -574,7 +574,26 @@ if ( ! function_exists( 'get_sites' ) ) {
 	function get_sites( $args = [] ) {
 		$number = (int) ( $args['number'] ?? 0 );
 		$offset = (int) ( $args['offset'] ?? 0 );
-		return $number ? array_slice( $GLOBALS['__wp_sites'], $offset, $number ) : $GLOBALS['__wp_sites'];
+		$sites  = $GLOBALS['__wp_sites'];
+
+		// A test that lists no sites still has a network on multisite: its
+		// main site, and every site an account holds a capabilities row on.
+		if ( ! $sites && ! empty( $GLOBALS['__wp_is_multisite'] ) ) {
+			$sites = [ 1 ];
+
+			foreach ( (array) ( $GLOBALS['__wp_user_meta'] ?? [] ) as $meta ) {
+				foreach ( array_keys( (array) $meta ) as $key ) {
+					if ( preg_match( '/^wp_(\d+)_capabilities$/', (string) $key, $m ) ) {
+						$sites[] = (int) $m[1];
+					}
+				}
+			}
+
+			$sites = array_values( array_unique( $sites ) );
+			sort( $sites );
+		}
+
+		return $number ? array_slice( $sites, $offset, $number ) : $sites;
 	}
 }
 
@@ -635,7 +654,10 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 		if ( '' !== $prev_value && ( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? null ) !== $prev_value ) {
 			return false;
 		}
-		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
+		// The raw arguments, for a test that checks what a caller passed.
+		$GLOBALS['__wp_update_user_meta_calls'][] = [ $user_id, $key, $value ];
+		// Like core's update_metadata(): the value arrives slashed.
+		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = wp_unslash( $value );
 		return true;
 	}
 }
@@ -871,6 +893,25 @@ if ( ! class_exists( 'WP_User_Query' ) ) {
 			return $this->total;
 		}
 	}
+}
+
+/**
+ * What Identity\enforce_binding() does at priority 19 once every identity
+ * check has returned, for upstream's own match by email ($user null): record
+ * the account the sign-in resolved to, which is the only account the
+ * priority-20 writers act on (red-team 0.12.1 PR-04). Starts from a clean
+ * request.
+ */
+function vip_sso_test_resolve_signing_account( $email ) {
+	\WPVIP\SSO\Identity\resolved_account( null, true );
+	\WPVIP\SSO\Identity\note_resolved_account( null, $email );
+}
+
+/** A sign-in as role re-application sees it: resolved at 19, applied at 20. */
+function vip_sso_test_roles_sign_in( $email, array $attributes, $name_id ) {
+	vip_sso_test_resolve_signing_account( $email );
+
+	return \WPVIP\SSO\Users\reapply_roles_on_login( null, $email, $attributes, $name_id );
 }
 
 if ( ! function_exists( 'wp_roles' ) ) {

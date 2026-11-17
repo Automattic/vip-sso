@@ -86,6 +86,7 @@ use function WPVIP\SSO\Store\name_id_key;
 use function WPVIP\SSO\Store\name_id_owner;
 use function WPVIP\SSO\Store\release_stale_name_id;
 use function WPVIP\SSO\Store\release_user;
+use function WPVIP\SSO\Store\role_holders;
 use function WPVIP\SSO\Store\unlock_account;
 
 use const WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS;
@@ -96,6 +97,7 @@ use const WPVIP\SSO\Security\NAME_ID_META_KEY;
 use const WPVIP\SSO\Store\ALREADY_OWNED;
 use const WPVIP\SSO\Store\CLAIMED;
 use const WPVIP\SSO\Store\DUPLICATE;
+use const WPVIP\SSO\Store\ROLE_HOLDER_SITES;
 use const WPVIP\SSO\Store\UNAVAILABLE;
 
 /** VIP_SAML_IDENTITY_BINDING values (src/identity.php binds an account to its NameID). */
@@ -414,6 +416,63 @@ function deferred_binding( $set = null, $reset = false ) {
 }
 
 /**
+ * The account this sign-in resolved to, for the priority-20 writers (role
+ * re-application and name sync), so they never look an account up by email
+ * themselves (red-team 0.12.1 PR-04).
+ *
+ * enforce_binding() records it at priority 19, once every identity check has
+ * returned: the WP_User an earlier callback supplied, else, for upstream's
+ * own email match ($user null), the account that address finds, which is the
+ * one upstream signs in. A matcher that returned false records none.
+ * refuse() marks the request refused, so a refusal whose `wp_die()` came
+ * back (a site `wp_die_handler` that returns) leaves no account to write to,
+ * whatever runs afterwards. Static, so one request.
+ *
+ * @param \WP_User|false|null $set   An account to record, or false to mark the request refused.
+ * @param bool                $reset Forget everything (tests; a long-running WP-CLI command).
+ * @return \WP_User|null The recorded account; null when there is none or the request was refused.
+ */
+function resolved_account( $set = null, $reset = false ) {
+	static $account = null;
+	static $refused = false;
+
+	if ( $reset ) {
+		$account = null;
+		$refused = false;
+	}
+
+	if ( false === $set ) {
+		$refused = true;
+		$account = null;
+	} elseif ( $set instanceof \WP_User && ! $refused ) {
+		$account = $set;
+	}
+
+	return $refused ? null : $account;
+}
+
+/**
+ * Record the account the sign-in will use, after the checks at 19 returned.
+ *
+ * @param \WP_User|null|false $user  User after the matchers at 9 to 18.
+ * @param string              $email Email from the assertion.
+ */
+function note_resolved_account( $user, $email ) {
+	if ( $user instanceof \WP_User ) {
+		resolved_account( $user );
+		return;
+	}
+
+	// Upstream's own lookup, which it runs only for null. Served from the
+	// user cache the checks at 7 and 8 filled: no added query.
+	$found = ( null === $user && is_string( $email ) && '' !== $email ) ? get_user_by( 'email', $email ) : false;
+
+	if ( $found instanceof \WP_User ) {
+		resolved_account( $found );
+	}
+}
+
+/**
  * Forget which accounts this request has evaluated.
  *
  * Test-only: nothing in the plugin calls it. A request is one process, so
@@ -424,6 +483,7 @@ function reset_request_state() {
 	evaluated_accounts( 0, true );
 	deferred_binding( null, true );
 	approved_accounts( 0, true );
+	resolved_account( null, true );
 	last_write_failure( '' );
 }
 
@@ -1674,6 +1734,10 @@ function refuse( $reason, $user_id, array $extra = array() ) {
 		$data['mismatch'] = $extra['mismatch'];
 	}
 
+	// Nothing may be written for this sign-in from here on, even if a site
+	// wp_die_handler returns instead of ending the request (PR-04).
+	resolved_account( false );
+
 	log_event( 'identity_refused', $data );
 	wp_die(
 		esc_html__( 'This sign-in could not be matched to an account.', 'vip-sso' ),
@@ -1857,7 +1921,13 @@ function approval_row_present( $user_id ) {
 function enforce_binding( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
 	settle_deferred_binding( $user, $email );
 
-	return evaluate_binding( $user, $email, true );
+	$user = evaluate_binding( $user, $email, true );
+
+	// Every identity check has returned: this is the account the role and
+	// name writers at 20 may change (resolved_account()), in every mode.
+	note_resolved_account( $user, $email );
+
+	return $user;
 }
 
 /**
@@ -2142,17 +2212,84 @@ function admin_level_roles() {
 }
 
 /**
- * The administrator-level accounts of the current site: every account that
- * holds an administrator-level role (admin_level_roles()), plus the Super
- * Admins on multisite. For the preflight check and `wp vip-sso bindings`
- * only; never on the sign-in path.
+ * Whether the administrator-level count covers the whole network: a
+ * multisite in network mode. Sign-in refuses an unbound account that is
+ * administrator-level on ANY site of the network (is_privileged(),
+ * holds_admin_role_elsewhere()), and in network mode the settings and their
+ * notice live on Network Settings only, so a count of the current site would
+ * miss every other site's administrators (red-team 0.12.1 PR-02).
  *
- * Two bounded queries at most: one WP_User_Query over those roles (the same
- * capabilities-row match WordPress runs for the role counts on its Users
- * screen), capped at MAX_EXAMINED IDs with the true total counted, and one over
- * the Super Admin logins. No raw SQL and no query over the whole user table.
- * An empty role list skips its query: WP_User_Query ignores an empty
- * `role__in`, which would match every user.
+ * @return bool
+ */
+function counts_network_wide() {
+	return is_multisite() && (bool) apply_filters( 'wpsimplesaml_network_activated', false );
+}
+
+/**
+ * The role names that make an account administrator-level on another site of
+ * the network, as holds_admin_role_elsewhere() judges a role name at sign-in:
+ * `administrator`, always, and every role this site's definitions give an
+ * administrator-level capability (admin_level_roles(), the one role list).
+ *
+ * @return string[]
+ */
+function network_admin_role_names() {
+	return array_values( array_unique( array_merge( array( 'administrator' ), admin_level_roles() ) ) );
+}
+
+/**
+ * The first ROLE_HOLDER_SITES sites of the current network, in ID order, and
+ * whether the network has more. One site query, no switch_to_blog().
+ *
+ * @return array{ids: int[], more: bool}
+ */
+function census_sites() {
+	$ids = array_map(
+		'intval',
+		(array) get_sites(
+			array(
+				'network_id' => get_current_network_id(),
+				'fields'     => 'ids',
+				'number'     => ROLE_HOLDER_SITES + 1,
+				'orderby'    => 'id',
+				'order'      => 'ASC',
+			)
+		)
+	);
+
+	return array(
+		'ids'  => array_slice( $ids, 0, ROLE_HOLDER_SITES ),
+		'more' => count( $ids ) > ROLE_HOLDER_SITES,
+	);
+}
+
+/**
+ * The administrator-level accounts sign-in would refuse while unbound: every
+ * account that holds an administrator-level role, plus the Super Admins on
+ * multisite. For the preflight check, the settings screen notice and
+ * `wp vip-sso bindings` only; never on the sign-in path.
+ *
+ * Current site (a single site, or a multisite in per-site mode): one
+ * WP_User_Query over admin_level_roles(), the capabilities-row match
+ * WordPress runs for the role counts on its Users screen, capped at
+ * MAX_EXAMINED IDs with the true total counted. An empty role list skips its
+ * query: WP_User_Query ignores an empty `role__in`, which would match every
+ * user.
+ *
+ * Whole network (counts_network_wide()): the roles of
+ * network_admin_role_names() are matched in the capabilities row of the
+ * network's sites by Store\role_holders(), the one statement that names
+ * those meta keys exactly, so the database uses the meta key index for each
+ * site and never reads the whole user meta key index (a pattern on the key,
+ * which WP_User_Query would need, does; on a network with a million users
+ * that is every Network Settings load). Bounded twice: at most
+ * ROLE_HOLDER_SITES sites, the first by ID (`sites_truncated` says when the
+ * network has more, and their administrators are then not counted), and at
+ * most $cap accounts with the true total counted. A read that fails counts
+ * the current site instead and reports `truncated`, never a clean zero.
+ *
+ * Then, on multisite, one query over the Super Admin logins (no total: its
+ * rows are counted here). No switch_to_blog() anywhere.
  *
  * An account that is administrator-level only through a user-level
  * capability grant, or through a role this site's definitions do not mark
@@ -2161,16 +2298,38 @@ function admin_level_roles() {
  *
  * @param int $cap Most role-matched accounts to load, 1 .. MAX_EXAMINED (the
  *                 default). A parameter so a test can use a small cap.
- * @return array{ids: int[], total: int, truncated: bool}
+ * @return array{ids: int[], total: int, truncated: bool, scope: string, sites_truncated: bool}
  *         `ids` ascending, at most $cap role-matched accounts plus the Super
- *         Admins; `total` is the true count of administrator-level accounts;
- *         `truncated` is true when `ids` is shorter than `total`.
+ *         Admins; `total` is the true count of administrator-level accounts
+ *         on the sites examined; `truncated` is true when `ids` is shorter
+ *         than `total` or sites were left out; `scope` is `network` when the
+ *         network's sites were counted, else `site`; `sites_truncated` is
+ *         true when the network has more sites than were examined.
  */
 function admin_level_accounts( $cap = MAX_EXAMINED ) {
-	$cap   = max( 1, min( MAX_EXAMINED, (int) $cap ) );
-	$ids   = array();
-	$total = 0;
-	$roles = admin_level_roles();
+	$cap             = max( 1, min( MAX_EXAMINED, (int) $cap ) );
+	$ids             = array();
+	$total           = 0;
+	$network         = counts_network_wide();
+	$sites_truncated = false;
+	$read_failed     = false;
+	$counted         = false;
+
+	if ( $network ) {
+		$sites   = census_sites();
+		$holders = $sites['ids'] ? role_holders( $sites['ids'], network_admin_role_names(), $cap ) : null;
+
+		if ( null !== $holders ) {
+			$ids             = $holders['ids'];
+			$total           = max( $holders['total'], count( $ids ) );
+			$sites_truncated = $sites['more'];
+			$counted         = true;
+		} else {
+			$read_failed = true;
+		}
+	}
+
+	$roles = $counted ? array() : admin_level_roles();
 
 	if ( $roles ) {
 		$query = new \WP_User_Query(
@@ -2188,17 +2347,17 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
 		$total = max( (int) $query->get_total(), count( $ids ) );
 	}
 
-	$found = count( $ids );
-
 	if ( is_multisite() ) {
 		$logins = array_slice( array_values( array_filter( (array) get_super_admins(), 'is_string' ) ), 0, MAX_EXAMINED );
 
 		if ( $logins ) {
 			$query = new \WP_User_Query(
 				array(
-					'login__in' => $logins,
-					'fields'    => 'ID',
-					'number'    => MAX_EXAMINED,
+					'blog_id'     => 0,
+					'login__in'   => $logins,
+					'fields'      => 'ID',
+					'number'      => MAX_EXAMINED,
+					'count_total' => false,
 				)
 			);
 
@@ -2216,9 +2375,11 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
 	sort( $ids );
 
 	return array(
-		'ids'       => $ids,
-		'total'     => $total,
-		'truncated' => $total > count( $ids ),
+		'ids'             => $ids,
+		'total'           => $total,
+		'truncated'       => $total > count( $ids ) || $sites_truncated || $read_failed,
+		'scope'           => $counted ? 'network' : 'site',
+		'sites_truncated' => $sites_truncated,
 	);
 }
 
@@ -2272,19 +2433,27 @@ function binding_overview( array $ids ) {
 }
 
 /**
- * The administrator-level accounts of the current site and where each stands,
- * with the IDs of the ones no operator has bound. The one read behind both the
- * preflight identity_binding check and the settings screen notice, so the two
- * never count differently and no second query path exists.
+ * The administrator-level accounts sign-in would refuse while unbound
+ * (admin_level_accounts(): the whole network in network mode, else the
+ * current site, plus the Super Admins) and where each stands, with the IDs of
+ * the ones no operator has bound. The one read behind both the preflight
+ * identity_binding check and the settings screen notice, so the two never
+ * count differently and no second query path exists.
  *
  * Cost, with no cache: admin_level_accounts() (one capped role query and its
  * FOUND_ROWS() read, plus, on a multisite that has Super Admins, one Super
- * Admin login query and its FOUND_ROWS() read) and binding_overview() (one
- * usermeta query per 500 accounts). Measured on the settings screens: 3
- * queries on Settings > General (role query, FOUND_ROWS(), usermeta); 4
- * queries and 4 switch_to_blog() calls on Network Settings with the usermeta
- * already cached, 5 queries when it is not. One more usermeta query per
- * further 500 accounts.
+ * Admin login query) and binding_overview() (one usermeta query per 500
+ * accounts). Measured at 0.12.1 r1, before the network-wide count: 3 queries
+ * on Settings > General (role query, FOUND_ROWS(), usermeta); 4 queries and 4
+ * switch_to_blog() calls on Network Settings with the usermeta already
+ * cached, 5 queries when it is not. The network-wide count replaces the
+ * role query and its FOUND_ROWS() read with one site query (get_sites(),
+ * served from the site query cache when warm) and one Store\role_holders()
+ * statement (a second, the total, only when more than the cap match), adds
+ * no switch_to_blog(), and the Super Admin query no longer reads
+ * FOUND_ROWS(): by statement count a network-mode run is one query lower
+ * than before. Counted from the code, not re-measured on a live stack. One
+ * more usermeta query per further 500 accounts.
  *
  * `unbound` holds `unbound` rows only: an account with an unexpired approval
  * (`pending`) can sign in and is not in it.

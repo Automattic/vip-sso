@@ -475,6 +475,12 @@ function run_scheduled_store_install( $installer = null ) {
  * options and renders its settings on the Network Settings screen. Override
  * with VIP_SAML_NETWORK_MODE=false for per-site SSO configs.
  *
+ * Only a recognized boolean (true/1/yes/on or false/0/no/off) decides. An
+ * empty or unrecognized value is ignored and network mode stays on, with one
+ * `config_value_ignored` line naming the setting (red-team 0.12.1 PR-03): a
+ * typo must not move a network to the per-site options, which lifts forced
+ * SSO and the lockdown saved on Network Settings. See env_flag().
+ *
  * @param bool $network Upstream's own detection result.
  * @return bool
  */
@@ -944,24 +950,123 @@ function env_source( $name ) {
 }
 
 /**
- * Boolean config value. Accepts true/1/yes/on (case-insensitive).
+ * Settings read as a boolean through env_flag() and env_bool(). Preflight
+ * warns for each one that is set to an empty or unrecognized value
+ * (ignored_boolean_settings()); tests/BooleanSettingParseTest.php pins the
+ * list against every env_flag() and env_bool() call in src/.
+ *
+ * VIP_SAML_FORCE, VIP_SAML_WANT_ASSERTIONS_SIGNED and the kill switch are not
+ * here: each has its own strict parse, audit line and preflight wording.
+ */
+const BOOLEAN_SETTINGS = array(
+	'VIP_SAML_NETWORK_MODE',
+	'VIP_SAML_SIGN_REQUESTS',
+	'VIP_SAML_WANT_MESSAGES_SIGNED',
+	'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+	'VIP_SAML_REQUIRE_AES_GCM',
+	'VIP_SAML_REJECT_UNSOLICITED',
+	'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
+	'VIP_SAML_MANAGE_ROLES',
+	'VIP_SAML_ADD_USERS_TO_SITE',
+	'VIP_SAML_HIDE_LOGIN_LINK',
+	'VIP_SAML_ALLOW_VIP_SUPPORT',
+);
+
+/**
+ * A raw setting value as a boolean, with no side effect: true for boolean
+ * true and `true`, `1`, `yes`, `on`; false for boolean false and `false`,
+ * `0`, `no`, `off` (trimmed, any case); null for anything else, an empty
+ * string, a blank one and a non-scalar included. The same eight spellings
+ * VIP_SAML_FORCE accepts (Config\parse_force()).
+ *
+ * @param mixed $value Raw value from env().
+ * @return bool|null Null when the value is not a recognized boolean.
+ */
+function parse_flag( $value ) {
+	if ( is_bool( $value ) ) {
+		return $value;
+	}
+
+	$normalized = is_scalar( $value ) ? strtolower( trim( (string) $value ) ) : null;
+
+	if ( in_array( $normalized, array( '1', 'true', 'yes', 'on' ), true ) ) {
+		return true;
+	}
+
+	if ( in_array( $normalized, array( '0', 'false', 'no', 'off' ), true ) ) {
+		return false;
+	}
+
+	return null;
+}
+
+/**
+ * A boolean setting as the configuration decides it: true or false for a
+ * recognized value, null when the setting is not set or its value is empty
+ * or unrecognized (red-team 0.12.1 PR-03, V-03, V-08).
+ *
+ * An empty or unrecognized value decides nothing, as if the setting were not
+ * set, so the caller's default applies (for VIP_SAML_NETWORK_MODE and
+ * VIP_SAML_SIGN_REQUESTS that default is on, and before this a typo turned
+ * them off). It writes `config_value_ignored` once per request, naming the
+ * setting and never the value.
+ *
+ * @param string $name  Constant / env var name.
+ * @param bool   $audit Whether to write the audit line. Read-only callers
+ *                      that only describe the setting pass false.
+ * @return bool|null
+ */
+function env_flag( $name, $audit = true ) {
+	$value = env( $name );
+
+	if ( null === $value ) {
+		return null;
+	}
+
+	$parsed = parse_flag( $value );
+
+	// config.php and security.php load right after this file; before they
+	// do there is nothing to write with, and the value is ignored all the same.
+	if ( null === $parsed && $audit && function_exists( __NAMESPACE__ . '\\Config\\log_once' ) && function_exists( __NAMESPACE__ . '\\Security\\log_event' ) ) {
+		Config\log_once( 'config_value_ignored', Config\setting_audit_name( $name ) );
+	}
+
+	return $parsed;
+}
+
+/**
+ * The boolean settings that are set to an empty or unrecognized value, which
+ * env_flag() ignores. Names only; writes no audit line. For preflight.
+ *
+ * @return string[]
+ */
+function ignored_boolean_settings() {
+	$ignored = array();
+
+	foreach ( BOOLEAN_SETTINGS as $name ) {
+		$value = env( $name );
+
+		if ( null !== $value && null === parse_flag( $value ) ) {
+			$ignored[] = $name;
+		}
+	}
+
+	return $ignored;
+}
+
+/**
+ * Boolean config value. Accepts true/1/yes/on and false/0/no/off
+ * (case-insensitive); see env_flag(). Not set, empty or unrecognized is the
+ * fallback.
  *
  * @param string $name    Constant / env var name.
  * @param bool   $fallback Fallback value.
  * @return bool
  */
 function env_bool( $name, $fallback = false ) {
-	$value = env( $name );
+	$flag = env_flag( $name );
 
-	if ( null === $value ) {
-		return $fallback;
-	}
-
-	if ( is_bool( $value ) ) {
-		return $value;
-	}
-
-	return in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
+	return null === $flag ? (bool) $fallback : $flag;
 }
 
 /**

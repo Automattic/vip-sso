@@ -57,7 +57,7 @@ const notice = ( page ) => page.locator( '#vip-sso-unbound-admins' );
 /** The number in the notice's first sentence. */
 async function noticeCount( page ) {
 	const text = await notice( page ).locator( 'p' ).first().innerText();
-	const match = text.match( /(\d[\d,]*) administrator-level accounts? cannot sign in with SSO until an operator binds (?:it|them)\./ );
+	const match = text.match( /(\d[\d,]*) administrator-level accounts?(?: across this network)? cannot sign in with SSO until an operator binds (?:it|them)\./ );
 	expect( match, `the sentence names a count: "${ text }"` ).not.toBeNull();
 	return Number( /** @type {RegExpMatchArray} */ ( match )[ 1 ].replace( /,/g, '' ) );
 }
@@ -144,7 +144,7 @@ test.describe( 'PA-154 unbound administrator notice on the settings screen', () 
 		await page.goto( SETTINGS );
 		await expect( page.getByRole( 'heading', { name: 'VIP SSO', exact: true } ) ).toBeVisible();
 
-		const region = page.getByRole( 'region', { name: /administrator-level accounts? cannot sign in with SSO/ } );
+		const region = page.getByRole( 'region', { name: /administrator-level accounts?(?: across this network)? cannot sign in with SSO/ } );
 		await expect( region, 'the notice is a named region' ).toBeVisible();
 		await expect( region ).toHaveClass( /\bnotice-warning\b/ );
 		await expect( region.locator( 'strong' ).first(), 'the severity is text, not color alone' ).toHaveText( 'Warning:' );

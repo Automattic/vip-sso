@@ -170,7 +170,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
 
 		$expected_super = true;
 		if ( [] === $value ) {
@@ -230,7 +230,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => $groups ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => $groups ], 'name-id' );
 
 		$this->assertSame( [ 'administrator' ], $user->roles_on( $GLOBALS['__wp_current_blog'] ) );
 	}
@@ -255,7 +255,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => $groups ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => $groups ], 'name-id' );
 
 		// An unknown shape changes nothing; all-empty is the 0.9.1 [] result (Super Admin revoked only).
 		$this->assertSame( [] !== $expected, is_super_admin( 5 ) );
@@ -311,7 +311,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
 
 		$this->assertTrue( is_super_admin( 5 ) );
 		$this->assertSame( [ 1, 2, 3 ], array_keys( get_blogs_of_user( 5 ) ) );
@@ -333,7 +333,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
 
 		$this->assertSame( [ 'administrator' ], $user->roles_on( $GLOBALS['__wp_current_blog'] ) );
 	}
@@ -350,7 +350,7 @@ class RoleMapGroupOrderTest extends TestCase {
 			add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 			add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-			reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
+			vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'Odd' ] ], 'name-id' );
 
 			$this->assertSame( [ 'administrator' ], $user->roles_on( $GLOBALS['__wp_current_blog'] ), json_encode( $value ) );
 		}
@@ -367,7 +367,7 @@ class RoleMapGroupOrderTest extends TestCase {
 			add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 			add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-			reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Good' ] ], 'name-id' );
+			vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'Good' ] ], 'name-id' );
 
 			$this->assertSame( [ 'editor' ], $user->roles_on( $GLOBALS['__wp_current_blog'] ), json_encode( $value ) );
 		}
@@ -422,7 +422,7 @@ class RoleMapGroupOrderTest extends TestCase {
 			add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 			add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-			reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => $groups ], 'name-id' );
+			vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => $groups ], 'name-id' );
 
 			$outcomes[] = [
 				'super' => is_super_admin( 5 ),
@@ -444,7 +444,7 @@ class RoleMapGroupOrderTest extends TestCase {
 		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Site-Two-Editors', 'Network-Admins' ] ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'Site-Two-Editors', 'Network-Admins' ] ], 'name-id' );
 
 		$this->assertTrue( is_super_admin( 5 ) );
 		$this->assertSame( [ 'editor' ], $user->roles_on( 2 ) );
