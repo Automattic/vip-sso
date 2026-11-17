@@ -31,7 +31,7 @@ VIP SSO makes the WordPress site a SAML service provider (SP) for the organizati
 4. The identity provider sends a signed response back to the site's assertion consumer service (ACS) URL.
 5. VIP SSO validates the response, finds or creates the matching WordPress account, applies roles, and signs the user in.
 
-The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/verify`, `/sso/metadata/`, and `/sso/sls`. The site accepts `/sso/verify` with or without a trailing slash at sign-in, and every address it prints or advertises is `/sso/verify`. These endpoints are never served from the [page cache](https://docs.wpvip.com/caching/page-cache/).
+The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/verify`, `/sso/metadata`, and `/sso/sls`. The site accepts `/sso/verify` with or without a trailing slash at sign-in, and every address it prints or advertises is `/sso/verify`. These endpoints are never served from the [page cache](https://docs.wpvip.com/caching/page-cache/).
 
 ## Roles and permissions
 

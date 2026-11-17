@@ -140,7 +140,7 @@ A `wp-env` site has no VIP mu-plugins, so it does not exercise code that depends
 
    | Value | Example for `http://localhost:8888` |
    |---|---|
-   | SP metadata URL | `http://localhost:8888/sso/metadata/` |
+   | SP metadata URL | `http://localhost:8888/sso/metadata` |
    | SP entity ID | `http://localhost:8888/` |
    | Assertion consumer service (ACS) URL | `http://localhost:8888/sso/verify` |
    | Single logout service URL | `http://localhost:8888/sso/sls` |

@@ -95,9 +95,9 @@ Confirm that the tables exist: the `replay_store` check of `wp vip-sso preflight
 vip @example-app.develop -- wp vip-sso preflight
 ```
 
-Open the site's `/sso/metadata/` path in a browser, for example `https://example.com/sso/metadata/`. The page returns the site's SP metadata XML, with the entity ID, ACS URL and single logout URL, before you save any identity provider settings, which confirms that the endpoint is routed. After configuration, the same page also lists the identity provider's data. A sign-in or sign-in response before an identity provider is configured shows `Invalid SSO settings. Contact your administrator.`
+Open the site's `/sso/metadata` path in a browser, for example `https://example.com/sso/metadata`. The page returns the site's SP metadata XML, with the entity ID, ACS URL and single logout URL, before you save any identity provider settings, which confirms that the endpoint is routed. After configuration, the same page also lists the identity provider's data. A sign-in or sign-in response before an identity provider is configured shows `Invalid SSO settings. Contact your administrator.`
 
-If `/sso/metadata/` returns a 404 error instead, the site's rewrite rules have not been updated. Flush them:
+If `/sso/metadata` returns a 404 error instead, the site's rewrite rules have not been updated. Flush them:
 
 ```
 vip @example-app.develop -- wp rewrite flush

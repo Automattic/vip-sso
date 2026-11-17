@@ -51,7 +51,7 @@ Example output:
     "idp_entity_id": "https://idp.example.com/metadata",
     "sp_entity_id": "https://example.com/",
     "acs_url": "https://example.com/sso/verify",
-    "metadata_url": "https://example.com/sso/metadata/",
+    "metadata_url": "https://example.com/sso/metadata",
     "error": "",
     "identity_binding": "strict (default)"
 }

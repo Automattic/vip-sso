@@ -252,7 +252,7 @@ declare( strict_types = 1 );
 add_filter( 'vip_sso_sync_profile_names', '__return_false' );
 ```
 
-- **Security notes:** none. The values are sanitized like WordPress profile fields and capped in length. The filter changes only names, never the email address, username or role. Each update writes a `profile_updated` audit line that names the fields and never their values.
+- **Security notes:** the values are sanitized like WordPress profile fields and capped in length, and the filter changes only names, never the email address, username or role. WordPress stores `first_name`, `last_name` and the display name once for the whole network, so on a multisite the update shows on every network site, whichever site the user signs in on. That is why, in per-site mode, only a network administrator can change **First name attribute** and **Last name attribute** (read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode)): a site administrator who could repoint them could copy any attribute the identity provider releases, such as an email address or a department, into the names of accounts on every site. Each update writes a `profile_updated` audit line that names the fields and never their values.
 - **Related:** [Sign in with SSO](sign-in-with-sso.md), [Audit log](audit-log.md#audit-events), [Map profile attributes](role-mapping.md#map-profile-attributes).
 
 ### vip_sso_login_button_classes

@@ -101,7 +101,7 @@ A read-only report on the current configuration:
 - **Passed config**: Whether a configuration was built.
 - **Valid config**: **Yes**, or the reason the configuration is not valid.
 - **Errors**: Errors from the most recent SAML operation, or **No**.
-- **SP Metadata**: A link to the site's SP metadata.
+- **SP Metadata**: A link to the site's SP metadata, printed as `<site>/sso/metadata`.
 
 ## VIP SSO section
 
@@ -123,7 +123,7 @@ The role for SSO users whose groups match no row in **Role mapping**. The first 
 
 ### Profile attributes
 
-The SAML attribute names for three profile fields: **Email attribute** (default `email`), **First name attribute** (default `firstName`), and **Last name attribute** (default `lastName`). On a multisite in per-site mode, only a Super Admin can change **Email attribute**, because it decides which account a sign-in matches. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode). The first name and last name that these attributes carry are copied to the WordPress profile at account creation and refreshed at each later sign-in when they differ. Read more in [Sign in with SSO](sign-in-with-sso.md). Leave a field empty to use its default. All three fields are locked when `VIP_SAML_ATTRIBUTE_MAP` is set. The locked fields show the saved values, not the ones in force: the environment map is applied on top of them, key by key, so a key it does not contain still uses the saved or default attribute name.
+The SAML attribute names for three profile fields: **Email attribute** (default `email`), **First name attribute** (default `firstName`), and **Last name attribute** (default `lastName`). On a multisite in per-site mode, only a network administrator (a user with `manage_network_options`, a Super Admin by default) can change all three, because **Email attribute** decides which account a sign-in matches and the name attributes decide which values a sign-in writes to profiles that every network site shares. Other users see the fields read-only, with a note. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode). The first name and last name that these attributes carry are copied to the WordPress profile at account creation and refreshed at each later sign-in when they differ. Read more in [Sign in with SSO](sign-in-with-sso.md). Leave a field empty to use its default. All three fields are locked when `VIP_SAML_ATTRIBUTE_MAP` is set. The locked fields show the saved values, not the ones in force: the environment map is applied on top of them, key by key, so a key it does not contain still uses the saved or default attribute name.
 
 ### Multisite access
 
@@ -151,7 +151,7 @@ With a single logout URL, signing out of WordPress also ends the identity provid
 
 A read-only list of every `VIP_SAML_*` setting that code or an environment variable currently controls, under **These values are managed in code or the VIP Dashboard and cannot be changed here:**. When nothing is overridden, it shows **None. All SSO behavior is controlled from this screen.**
 
-The row also lists the **SP metadata** and **ACS URL** values to give to the identity provider administrator.
+The row also lists the **SP metadata** and **ACS URL** values to give to the identity provider administrator. They come from the same source as the configuration the site advertises: the **SSO Base URL** when one is set, and the main site's address in network mode, not the address of the screen you are on. The SP metadata URL is printed as `<site>/sso/metadata`, without a trailing slash, as in `wp vip-sso status` and the preflight. The route answers with or without the slash.
 
 ![A locked Role mapping table with disabled Remove and Add mapping buttons, a locked Single logout URL, and Environment overrides listing seven constants.](images/settings-3-environment-overrides.png)
 
