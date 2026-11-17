@@ -92,7 +92,7 @@ class CLI {
 			// The metadata endpoint answers 503 while the kill switch is on.
 			array(
 				'key'   => 'metadata_url',
-				'value' => $kill ? '(kill switch on)' : home_url( '/sso/metadata' ),
+				'value' => $kill ? '(kill switch on)' : Abilities\metadata_url(),
 			),
 		);
 

@@ -404,14 +404,20 @@ function add_users_to_site( $add, $user = null ) { // phpcs:ignore Generic.CodeA
  * `wpsimplesaml_match_user` callback returned, else (upstream's own email
  * match, $user null) the account Identity\enforce_binding() resolved at
  * priority 19 after every identity check let it through. Anything else is
- * no account: false from a matcher (upstream then creates one), a sign-in an
- * identity check refused, even when a site `wp_die_handler` returned instead
- * of ending the request, or a call that did not come through the checks.
+ * no account: false from a matcher (upstream then creates one), or a call
+ * that did not come through the checks. A sign-in that was refused (an
+ * identity, audience, replay or VIP Support refusal) has no account either,
+ * whoever supplied one, even when a site `wp_die_handler` returned instead
+ * of ending the request (Identity\sign_in_refused()).
  *
  * @param mixed $user The filter's incoming value.
  * @return \WP_User|null
  */
 function signing_account( $user ) {
+	if ( \WPVIP\SSO\Identity\sign_in_refused() ) {
+		return null;
+	}
+
 	if ( $user instanceof \WP_User ) {
 		return $user;
 	}

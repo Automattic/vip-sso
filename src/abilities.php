@@ -264,10 +264,25 @@ function status() {
 		'sp_entity_id'     => config_url( $config, array( 'sp', 'entityId' ), '' ),
 		'acs_url'          => config_url( $config, array( 'sp', 'assertionConsumerService', 'url' ), '' ),
 		// '' while the kill switch is on: the endpoint answers 503 then.
-		'metadata_url'     => $kill ? '' : home_url( '/sso/metadata' ),
+		'metadata_url'     => $kill ? '' : metadata_url(),
 		'error'            => $built['error'],
 		'identity_binding' => identity_binding_label(),
 	);
+}
+
+/**
+ * The `metadata_url` status value: the SP metadata URL built from the SSO
+ * Base URL (Config\sp_endpoint_url()), the way the settings screen prints
+ * it, not from this site's home URL. With a custom SSO Base URL, and on a
+ * subsite of a network in network mode, the two differ, and the SSO Base URL
+ * is the one the identity provider knows. Redacted like every other URL the
+ * status surfaces print. Shared by the status ability and
+ * `wp vip-sso status`, so the two never differ.
+ *
+ * @return string
+ */
+function metadata_url() {
+	return redacted_url( \WPVIP\SSO\Config\sp_endpoint_url( 'metadata' ) );
 }
 
 /**

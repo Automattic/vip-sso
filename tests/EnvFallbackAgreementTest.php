@@ -289,6 +289,104 @@ class EnvFallbackAgreementTest extends TestCase {
 		$this->assertSame( '', idp_metadata_xml( '' ) );
 	}
 
+	// --- preflight says so (0.12.1 fix batch 2 reconcile) ----------------------
+
+	/** The `config` check of a preflight run over the real chain. */
+	private function config_check(): array {
+		// php-saml refuses the placeholder certificate for other reasons; the
+		// warning under test is about the document, so the config is given a
+		// certificate php-saml can read.
+		$pkey = openssl_pkey_new( [ 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA ] );
+		openssl_x509_export( openssl_csr_sign( openssl_csr_new( [ 'CN' => 'env-fallback' ], $pkey ), null, $pkey, 365 ), $pem );
+		putenv( 'VIP_SAML_IDP_CERT=' . implode( '', array_filter( explode( "\n", $pem ), fn( $l ) => false === strpos( $l, '-----' ) ) ) );
+
+		return \WPVIP\SSO\Preflight\check_config( \WPVIP\SSO\Preflight\build_config() );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_preflight_warns_that_broken_pasted_metadata_was_set_aside(): void {
+		$this->configure_idp_settings();
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = self::BROKEN;
+		$this->hook_the_chain();
+
+		$check = $this->config_check();
+
+		$this->assertSame( 'warn', $check['status'], $check['message'] );
+		$this->assertSame(
+			'The IdP metadata saved on the settings screen (sso_idp_metadata) could not be parsed as IdP metadata, so it is set aside and a config_value_ignored audit line is written. SSO works from the VIP_SAML_IDP_* settings, which are complete. Fix or remove the broken document: without those settings, sign-in would stop.',
+			$check['message']
+		);
+		$this->assertSame( [ 'sso_idp_metadata' ], $check['detail']['metadata_set_aside'] );
+		$this->assertStringNotContainsString( 'not <metadata', (string) json_encode( $check ), 'never the document' );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_preflight_warns_that_a_broken_metadata_file_was_set_aside_by_setting_name_only(): void {
+		$this->configure_idp_settings();
+		$file = $this->broken_file();
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $file );
+		$this->hook_the_chain();
+
+		$check = $this->config_check();
+
+		$this->assertSame( 'warn', $check['status'], $check['message'] );
+		$this->assertStringStartsWith( 'The file VIP_SAML_IDP_METADATA_XML_PATH points at could not be parsed as IdP metadata, so it is set aside', $check['message'] );
+		$this->assertSame( [ 'VIP_SAML_IDP_METADATA_XML_PATH' ], $check['detail']['metadata_set_aside'] );
+		$this->assertStringNotContainsString( $file, (string) json_encode( $check, JSON_UNESCAPED_SLASHES ), 'never the path' );
+		$this->assertStringNotContainsString( 'not <metadata', (string) json_encode( $check ), 'never the content' );
+	}
+
+	/**
+	 * Controls: a document that parses, and no document at all, pass; and a
+	 * second run in the same process after the document was fixed no longer
+	 * warns (a long-running WP-CLI command).
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_preflight_does_not_warn_when_nothing_was_set_aside(): void {
+		$this->configure_idp_settings();
+		$this->hook_the_chain();
+
+		$check = $this->config_check();
+		$this->assertSame( 'pass', $check['status'], $check['message'] );
+		$this->assertArrayNotHasKey( 'metadata_set_aside', $check['detail'] );
+
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = self::BROKEN;
+		$this->assertSame( 'warn', $this->config_check()['status'] );
+
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = build_idp_metadata_xml( idp_from_env() );
+		$check                                       = $this->config_check();
+		$this->assertSame( 'pass', $check['status'], 'the fixed document is in use again: ' . $check['message'] );
+		$this->assertSame( [], \WPVIP\SSO\Config\metadata_set_aside() );
+	}
+
+	/**
+	 * Without complete IdP settings nothing is set aside: the check fails as
+	 * before, with no set-aside wording.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_preflight_still_fails_when_no_idp_settings_take_the_broken_documents_place(): void {
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = self::BROKEN;
+		$this->hook_the_chain();
+
+		$previous = libxml_use_internal_errors( true );
+		$check    = \WPVIP\SSO\Preflight\check_config( \WPVIP\SSO\Preflight\build_config() );
+		libxml_clear_errors();
+		libxml_use_internal_errors( $previous );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringNotContainsString( 'set aside', $check['message'] );
+	}
+
 	/**
 	 * The kill switch still wins over all of it.
 	 *

@@ -32,6 +32,7 @@ use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\refused_security;
 use function WPVIP\SSO\Config\late_config_supplied;
+use function WPVIP\SSO\Config\metadata_set_aside;
 use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\soap_logout_advertisement;
 use function WPVIP\SSO\Config\sp_home_url;
@@ -628,6 +629,9 @@ function build_config() {
 		);
 	}
 
+	// What this build sets aside is what check_config() reports.
+	metadata_set_aside( true );
+
 	try {
 		$config      = apply_filters( 'wpsimplesaml_config', array() );
 		$late_config = late_config_supplied();
@@ -789,6 +793,35 @@ function check_config( array $built, ?callable $supplied = null ) {
 		$detail['supplied_by'] = 'wpsimplesaml_config_late';
 
 		return check( 'config', 'warn', "The SSO configuration was supplied by a wpsimplesaml_config filter that runs after VIP SSO's own (priority above 20), because VIP SSO found no configuration of its own. It did not pass VIP SSO's hardening: strict mode, required signed assertions, and the other signature settings are as that filter wrote them. Configure the identity provider in VIP SSO instead.", $detail );
+	}
+
+	// SSO works, but from the VIP_SAML_IDP_* settings: a metadata document
+	// upstream's parser cannot read was set aside for them
+	// (Config\metadata_replaced_by_idp_settings(), verify 0.12.1 r2 V2-04).
+	// Same trap as the unused file below: the operator believes the document
+	// is in use, and removing the settings later breaks sign-in. The option
+	// or setting name only, never the document or the path.
+	$set_aside = metadata_set_aside();
+
+	if ( $set_aside ) {
+		$detail['metadata_set_aside'] = $set_aside;
+
+		return check(
+			'config',
+			'warn',
+			sprintf(
+				'%s could not be parsed as IdP metadata, so %s set aside and a config_value_ignored audit line is written. SSO works from the VIP_SAML_IDP_* settings, which are complete. Fix or remove the broken document: without those settings, sign-in would stop.',
+				implode(
+					' and ',
+					array_map(
+						static fn( $name ) => 'sso_idp_metadata' === $name ? 'The IdP metadata saved on the settings screen (sso_idp_metadata)' : 'The file VIP_SAML_IDP_METADATA_XML_PATH points at',
+						$set_aside
+					)
+				),
+				1 === count( $set_aside ) ? 'it is' : 'they are'
+			),
+			$detail
+		);
 	}
 
 	// SSO works, but a metadata file setting it does not use is a trap: the
@@ -1011,11 +1044,15 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 
 	if ( $ignored_booleans ) {
 		$warns[] = sprintf(
-			'%s %s empty or not a recognized value (use true or false) and %s ignored, so the default applies and a config_value_ignored audit line is written.%s',
+			'%s %s empty or not a recognized value (use true or false) and %s ignored, so the default applies and a config_value_ignored audit line is written.%s%s',
 			implode( ', ', $ignored_booleans ),
 			1 === count( $ignored_booleans ) ? 'is' : 'are',
 			1 === count( $ignored_booleans ) ? 'is' : 'are',
-			in_array( 'VIP_SAML_NETWORK_MODE', $ignored_booleans, true ) && is_multisite() ? ' For VIP_SAML_NETWORK_MODE the default is network mode: SSO reads the Network Settings.' : ''
+			in_array( 'VIP_SAML_NETWORK_MODE', $ignored_booleans, true ) && is_multisite() ? ' For VIP_SAML_NETWORK_MODE the default is network mode: SSO reads the Network Settings.' : '',
+			// The one boolean whose settings field is not consulted for such
+			// a value (Support\is_enabled()): the closed side, not the
+			// field's default, which is on.
+			in_array( 'VIP_SAML_ALLOW_VIP_SUPPORT', $ignored_booleans, true ) ? ' VIP_SAML_ALLOW_VIP_SUPPORT is the exception: VIP Support access stays off, whatever the settings screen says, until it is set to true or false or removed.' : ''
 		);
 	}
 

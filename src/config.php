@@ -123,10 +123,40 @@ function metadata_replaced_by_idp_settings( $kind, $value ) {
 	}
 
 	if ( $unreadable[ $key ] ) {
-		log_once( 'config_value_ignored', 'file' === $kind ? 'VIP_SAML_IDP_METADATA_XML_PATH' : 'sso_idp_metadata' );
+		$name = 'file' === $kind ? 'VIP_SAML_IDP_METADATA_XML_PATH' : 'sso_idp_metadata';
+
+		// Remembered for preflight (metadata_set_aside()), outside the hourly
+		// limit on the audit line: the name only, never the document.
+		$GLOBALS['vip_sso_metadata_set_aside'][ get_current_blog_id() ][ $name ] = true;
+
+		log_once( 'config_value_ignored', $name );
 	}
 
 	return $unreadable[ $key ];
+}
+
+/**
+ * The metadata documents set aside on this site in this request
+ * (metadata_replaced_by_idp_settings()): `sso_idp_metadata` for the pasted
+ * document, `VIP_SAML_IDP_METADATA_XML_PATH` for the file. Names only.
+ *
+ * Filled while the SSO configuration is built, so it is empty until a build
+ * ran. Preflight\build_config() clears it before its own build, so a
+ * long-running process reports the document as it is now.
+ *
+ * @param bool $reset True to forget what was recorded for this site.
+ * @return string[]
+ */
+function metadata_set_aside( $reset = false ) {
+	$site = get_current_blog_id();
+
+	if ( $reset ) {
+		unset( $GLOBALS['vip_sso_metadata_set_aside'][ $site ] );
+
+		return array();
+	}
+
+	return array_keys( $GLOBALS['vip_sso_metadata_set_aside'][ $site ] ?? array() );
 }
 
 /**

@@ -6,12 +6,13 @@
  *
  * Before this the screen showed every such field as "Locked: managed by ..."
  * and off. For the two settings whose reader now ignores such a value
- * (VIP_SAML_MANAGE_ROLES, VIP_SAML_ADD_USERS_TO_SITE) that was false: the
- * role map and the checkbox apply, so the field is not locked and a warning
- * names the setting. For the two whose reader still lets any value decide and
- * reads it as off (VIP_SAML_HIDE_LOGIN_LINK, VIP_SAML_ALLOW_VIP_SUPPORT) the
- * field stays locked and unchecked, which is what happens, and the warning
- * says the value is not recognized.
+ * (VIP_SAML_MANAGE_ROLES, VIP_SAML_ADD_USERS_TO_SITE, and since the 0.12.1
+ * fix batch 2 reconcile VIP_SAML_HIDE_LOGIN_LINK) that was false: the role
+ * map and the checkbox apply, so the field is not locked and a warning names
+ * the setting. For the one whose reader still lets any value decide and
+ * reads it as off (VIP_SAML_ALLOW_VIP_SUPPORT: a typo keeps VIP Support out,
+ * the safe side) the field stays locked and unchecked, which is what
+ * happens, and the warning says the value is not recognized.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -148,21 +149,72 @@ class AdminIgnoredBooleanFieldsTest extends TestCase {
 		$this->assertStringNotContainsString( '-ignored', $html );
 	}
 
-	// --- the two whose reader still reads the value as off --------------------
+	// --- VIP_SAML_HIDE_LOGIN_LINK: not locked, the checkbox applies ----------
 
 	/** @dataProvider unreadable_values */
-	public function test_hide_login_link_stays_locked_and_off_as_the_site_behaves_and_warns( string $raw ): void {
-		putenv( 'VIP_SAML_HIDE_LOGIN_LINK=' . $raw );
-		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'hide_login_link' => true ];
+	public function test_hide_login_link_is_not_locked_shows_the_saved_value_and_warns( string $raw ): void {
+		foreach ( [ true, false ] as $saved ) {
+			putenv( 'VIP_SAML_HIDE_LOGIN_LINK=' . $raw );
+			$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'hide_login_link' => $saved ];
 
-		$html = $this->render( 'WPVIP\\SSO\\Admin\\field_login_link' );
+			$html = $this->render( 'WPVIP\\SSO\\Admin\\field_login_link' );
 
-		$this->assertTrue( \WPVIP\SSO\Security\show_login_link( true ), 'the site shows the link, whatever the checkbox says' );
-		$this->assertStringContainsString( 'disabled', $html, 'so the checkbox is not live' );
-		$this->assertStringNotContainsString( ' checked', $html );
-		$this->assertStringContainsString( '<p class="description" id="vip-sso-hide-login-link-ignored"><strong>Warning:</strong> VIP_SAML_HIDE_LOGIN_LINK' . self::WORDING . ' The default applies: the link is shown, whatever this checkbox says.', $html );
-		$this->assertStringContainsString( 'aria-describedby="vip-sso-hide-login-link-description vip-sso-hide-login-link-locked vip-sso-hide-login-link-ignored"', $html );
+			$this->assertFalse( is_field_locked( 'hide_login_link' ) );
+			$this->assertStringNotContainsString( 'disabled', $html );
+			$this->assertStringNotContainsString( 'Locked: managed by', $html );
+			$this->assertSame( $saved, false !== strpos( $html, ' checked' ), 'the saved value, which is what applies' );
+			$this->assertStringContainsString( '<p class="description" id="vip-sso-hide-login-link-ignored"><strong>Warning:</strong> VIP_SAML_HIDE_LOGIN_LINK' . self::WORDING . ' The checkbox above applies.</p>', $html );
+			$this->assertStringContainsString( 'aria-describedby="vip-sso-hide-login-link-description vip-sso-hide-login-link-ignored"', $html, 'the warning is read with the control' );
+
+			if ( '' !== trim( $raw ) ) {
+				$this->assertStringNotContainsString( $raw, $html, 'never the value' );
+			}
+
+			$this->assertSame( ! $saved, \WPVIP\SSO\Security\show_login_link( true ), 'and the login screen uses the saved value' );
+		}
 	}
+
+	/** @dataProvider unreadable_values */
+	public function test_an_unreadable_hide_login_link_leaves_an_earlier_filters_value_when_nothing_is_saved( string $raw ): void {
+		putenv( 'VIP_SAML_HIDE_LOGIN_LINK=' . $raw );
+
+		$this->assertTrue( \WPVIP\SSO\Security\show_login_link( true ) );
+		$this->assertFalse( \WPVIP\SSO\Security\show_login_link( false ), 'the value decides nothing' );
+	}
+
+	public function test_an_unreadable_hide_login_link_is_audited_by_name_only(): void {
+		putenv( 'VIP_SAML_HIDE_LOGIN_LINK=ture' );
+		$GLOBALS['vip_sso_config_audit_logged'] = [];
+		$GLOBALS['__wp_object_cache']           = [];
+
+		\WPVIP\SSO\Security\show_login_link( true );
+
+		$log = (string) file_get_contents( $this->log_file );
+		$this->assertStringContainsString( '"event":"config_value_ignored","name":"VIP_SAML_HIDE_LOGIN_LINK"', $log );
+		$this->assertStringNotContainsString( 'ture', $log );
+	}
+
+	public function test_an_unlocked_hide_login_link_is_stored_from_a_save(): void {
+		putenv( 'VIP_SAML_HIDE_LOGIN_LINK=enabled' );
+		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'hide_login_link' => false ];
+
+		$this->assertTrue( sanitize_settings( [ 'hide_login_link' => '1' ] )['hide_login_link'], 'a checked box is stored: the field is live' );
+	}
+
+	/**
+	 * @testWith ["true", false]
+	 *           ["false", true]
+	 */
+	public function test_a_recognized_hide_login_link_decides_and_locks_as_before( string $raw, bool $shown ): void {
+		putenv( 'VIP_SAML_HIDE_LOGIN_LINK=' . $raw );
+		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'hide_login_link' => $shown ];
+
+		$this->assertSame( $shown, \WPVIP\SSO\Security\show_login_link( ! $shown ) );
+		$this->assertTrue( is_field_locked( 'hide_login_link' ) );
+		$this->assertStringContainsString( 'Locked: managed by', $this->render( 'WPVIP\\SSO\\Admin\\field_login_link' ) );
+	}
+
+	// --- the one whose reader still reads the value as off ---------------------
 
 	/** @dataProvider unreadable_values */
 	public function test_vip_support_stays_locked_and_off_as_the_site_behaves_and_warns( string $raw ): void {

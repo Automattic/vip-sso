@@ -342,6 +342,63 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertSame( 'https://example.com/sso/metadata', $rows['metadata_url'] );
 	}
 
+	// --- metadata_url follows the SSO Base URL (0.12.1 fix batch 2 reconcile) ---
+
+	/** Both status surfaces, as [ ability, CLI row ]. */
+	private static function metadata_urls(): array {
+		$rows = array_column( self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] )[0][2], 'value', 'key' );
+
+		return [ \WPVIP\SSO\Abilities\status()['metadata_url'], $rows['metadata_url'] ];
+	}
+
+	/**
+	 * The settings screen prints the SP metadata URL from the SSO Base URL
+	 * (Config\sp_endpoint_url(), PA-vip-sso-158). Status printed home_url()
+	 * of the current site, so with a custom base the two disagreed and status
+	 * named a URL the identity provider does not know.
+	 */
+	public function test_both_status_surfaces_build_the_metadata_url_from_a_custom_sso_base_url(): void {
+		add_filter( 'wpsimplesaml_config', fn() => self::valid_config(), 10 );
+		$GLOBALS['__wp_options']['sso_sp_base'] = 'https://sso.customer.example/wp/';
+
+		$expected = \WPVIP\SSO\Config\sp_endpoint_url( 'metadata' );
+
+		$this->assertSame( 'https://sso.customer.example/wp/sso/metadata', $expected );
+		$this->assertSame( [ $expected, $expected ], self::metadata_urls() );
+	}
+
+	/** Network mode, on a subsite: the main site is the SP for the whole network. */
+	public function test_both_status_surfaces_print_the_main_sites_metadata_url_on_a_network_subsite(): void {
+		add_filter( 'wpsimplesaml_config', fn() => self::valid_config(), 10 );
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_current_blog'] = 5;
+		$GLOBALS['__wp_home_url']     = 'https://sub.example.com';
+
+		try {
+			$this->assertSame(
+				[ 'https://main.example.com/sso/metadata', 'https://main.example.com/sso/metadata' ],
+				self::metadata_urls(),
+				'not https://sub.example.com: the IdP only knows the main site'
+			);
+		} finally {
+			$GLOBALS['__wp_is_multisite'] = false;
+			$GLOBALS['__wp_current_blog'] = 1;
+			unset( $GLOBALS['__wp_home_url'] );
+		}
+	}
+
+	/** A base with credentials in it is redacted, like every other URL status prints. */
+	public function test_the_metadata_url_is_redacted_like_the_other_status_urls(): void {
+		add_filter( 'wpsimplesaml_config', fn() => self::valid_config(), 10 );
+		$GLOBALS['__wp_options']['sso_sp_base'] = 'https://user:hunter2@sso.customer.example/';
+
+		foreach ( self::metadata_urls() as $url ) {
+			$this->assertStringNotContainsString( 'hunter2', $url );
+			$this->assertSame( \WPVIP\SSO\Preflight\redact_userinfo( 'https://user:hunter2@sso.customer.example/sso/metadata' ), $url );
+		}
+	}
+
 	public function test_status_reports_the_upstream_error_message(): void {
 		$this->arrange( 'wp_error' );
 

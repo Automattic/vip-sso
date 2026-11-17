@@ -184,8 +184,12 @@ class SpUrlsPrintedTest extends TestCase {
 	public function test_status_and_preflight_build_the_metadata_url_without_a_trailing_slash(): void {
 		$root = dirname( __DIR__ );
 
-		$this->assertStringContainsString( "home_url( '/sso/metadata' )", (string) file_get_contents( $root . '/src/abilities.php' ), 'the status ability' );
-		$this->assertStringContainsString( "home_url( '/sso/metadata' )", (string) file_get_contents( $root . '/src/class-cli.php' ), 'wp vip-sso status' );
+		// Both status surfaces print Abilities\metadata_url(), which builds from
+		// the SSO Base URL like the settings screen (0.12.1 fix batch 2 reconcile).
+		$this->assertStringContainsString( "\$kill ? '' : metadata_url()", (string) file_get_contents( $root . '/src/abilities.php' ), 'the status ability' );
+		$this->assertStringContainsString( "\$kill ? '(kill switch on)' : Abilities\\metadata_url()", (string) file_get_contents( $root . '/src/class-cli.php' ), 'wp vip-sso status' );
+		$this->assertStringNotContainsString( "home_url( '/sso/metadata", (string) file_get_contents( $root . '/src/abilities.php' ) . file_get_contents( $root . '/src/class-cli.php' ), 'not this site\'s home URL' );
+		$this->assertSame( 'https://example.com/sso/metadata', \WPVIP\SSO\Abilities\metadata_url() );
 		$this->assertStringContainsString( "'metadata_url'         => \$base . 'sso/metadata',", (string) file_get_contents( $root . '/src/preflight.php' ), 'preflight sp_endpoints' );
 	}
 

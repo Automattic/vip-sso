@@ -198,6 +198,10 @@ function refuse_saml_into_support_account( $user, $email = '', $attributes = arr
 	// Any support account, active or not: an inactive one is still not the
 	// IdP's to hand out.
 	if ( $target instanceof \WP_User && get_user_meta( $target->ID, '_vip_support_user', true ) ) {
+		// As Identity\refuse(): no write for this sign-in, even if a site
+		// wp_die_handler returns (PR-04).
+		\WPVIP\SSO\Identity\resolved_account( false );
+
 		log_event( 'saml_into_support_refused', array( 'user_id' => (int) $target->ID ) );
 		wp_die(
 			esc_html__( 'Single sign-on cannot be used to access a VIP Support account.', 'vip-sso' ),

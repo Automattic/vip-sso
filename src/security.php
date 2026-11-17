@@ -680,6 +680,12 @@ function refuse_response_at_login() {
  * @param array  $data   Extra fixed-vocabulary audit fields, such as `detail`.
  */
 function refuse_sign_in( $reason, array $data = array() ) {
+	// Nothing may be written for this sign-in from here on, even if a site
+	// wp_die_handler returns instead of ending the request (PR-04): several
+	// callers run inside the wpsimplesaml_match_user chain, ahead of the
+	// role and name writers at priority 20.
+	\WPVIP\SSO\Identity\resolved_account( false );
+
 	log_event( 'sign_in_response_refused', array_merge( array( 'reason' => $reason ), $data ) );
 	wp_die( esc_html( refused_sign_in_message() ), '', array( 'response' => 400 ) );
 }
@@ -1191,6 +1197,10 @@ function refuse_password_when_forced( $user, $username = '', $password = '' ) {
  * "SSO Login" link on wp-login.php when SSO is not forced. Env overrides
  * the VIP settings checkbox, which overrides upstream's default (show).
  *
+ * An empty or unrecognized VIP_SAML_HIDE_LOGIN_LINK decides nothing, like
+ * the other boolean settings (\WPVIP\SSO\env_flag()): the settings checkbox
+ * does, and one `config_value_ignored` line names the setting.
+ *
  * @param bool $show Value from earlier filters.
  * @return bool
  */
@@ -1199,8 +1209,10 @@ function show_login_link( $show ) {
 		return false;
 	}
 
-	if ( null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' ) ) {
-		return ! env_bool( 'VIP_SAML_HIDE_LOGIN_LINK' );
+	$flag = \WPVIP\SSO\env_flag( 'VIP_SAML_HIDE_LOGIN_LINK' );
+
+	if ( null !== $flag ) {
+		return ! $flag;
 	}
 
 	if ( setting( 'hide_login_link' ) ) {
@@ -1395,6 +1407,10 @@ function reject_replayed_assertion( $user, $email = '', $attributes = array(), $
 	$expires = $auth ? assertion_valid_until( $auth ) : 0;
 
 	if ( is_replayed_assertion( $id, $expires ) ) {
+		// As Identity\refuse(): no write for this sign-in, even if a site
+		// wp_die_handler returns (PR-04).
+		\WPVIP\SSO\Identity\resolved_account( false );
+
 		log_event( 'assertion_replayed', array( 'assertion' => substr( md5( $id ), 0, 12 ) ) );
 		wp_die(
 			esc_html__( 'This sign-in response has already been used. Start the login again.', 'vip-sso' ),

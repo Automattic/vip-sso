@@ -424,9 +424,12 @@ function deferred_binding( $set = null, $reset = false ) {
  * returned: the WP_User an earlier callback supplied, else, for upstream's
  * own email match ($user null), the account that address finds, which is the
  * one upstream signs in. A matcher that returned false records none.
- * refuse() marks the request refused, so a refusal whose `wp_die()` came
- * back (a site `wp_die_handler` that returns) leaves no account to write to,
- * whatever runs afterwards. Static, so one request.
+ * refuse() marks the request refused, and so does every other refusal that
+ * runs inside the `wpsimplesaml_match_user` chain (Security\refuse_sign_in(),
+ * Security\reject_replayed_assertion(),
+ * Support\refuse_saml_into_support_account()), so a refusal whose `wp_die()`
+ * came back (a site `wp_die_handler` that returns) leaves no account to
+ * write to, whatever runs afterwards. Static, so one request.
  *
  * @param \WP_User|false|null $set   An account to record, or false to mark the request refused.
  * @param bool                $reset Forget everything (tests; a long-running WP-CLI command).
@@ -434,21 +437,44 @@ function deferred_binding( $set = null, $reset = false ) {
  */
 function resolved_account( $set = null, $reset = false ) {
 	static $account = null;
-	static $refused = false;
 
 	if ( $reset ) {
 		$account = null;
-		$refused = false;
+		sign_in_refused( false, true );
 	}
 
 	if ( false === $set ) {
-		$refused = true;
+		sign_in_refused( true );
 		$account = null;
-	} elseif ( $set instanceof \WP_User && ! $refused ) {
+	} elseif ( $set instanceof \WP_User && ! sign_in_refused() ) {
 		$account = $set;
 	}
 
-	return $refused ? null : $account;
+	return sign_in_refused() ? null : $account;
+}
+
+/**
+ * Whether this request's sign-in was refused (resolved_account( false )).
+ * Users\signing_account() reads it before anything else, so the priority-20
+ * writers also stand down for an account an earlier matcher supplied, which
+ * never passes through the recorded account. Static, so one request.
+ *
+ * @param bool $mark  True to mark the request refused.
+ * @param bool $reset Forget the mark (tests; a long-running WP-CLI command).
+ * @return bool
+ */
+function sign_in_refused( $mark = false, $reset = false ) {
+	static $refused = false;
+
+	if ( $reset ) {
+		$refused = false;
+	}
+
+	if ( $mark ) {
+		$refused = true;
+	}
+
+	return $refused;
 }
 
 /**

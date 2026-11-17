@@ -190,17 +190,34 @@ if ( ! preg_match( '/WP_CLI::add_command\(\s*\'simple-saml response\',\s*\'Human
 	$missing[] = "cli: {$plugin_file} no longer calls WP_CLI::add_command( 'simple-saml response', 'HumanMade\\\\SimpleSaml\\\\Response_Command' ) - src/upstream-cli.php hooks before_/after_add_command:simple-saml response and would no longer remove it";
 }
 
-// php-saml methods the VIP layer calls on the Auth instance upstream builds.
-// php-saml is upstream's dependency, not ours: a bump of wp-simple-saml can
-// move it to a release that renames one. Security\require_assertion_binding()
-// (src/audience-binding.php), Security\assertion_valid_until(), the logout
-// handlers (src/security.php) and Identity (src/identity.php) read the
-// message php-saml just validated through getLastResponseXML(), relied on
-// since PA-vip-sso-150; without it they would read nothing and refuse (or,
-// for logout, skip) every message.
+// php-saml methods the VIP layer calls on the Auth instance upstream builds:
+// every `$auth->method()` in src/. php-saml is upstream's dependency, not
+// ours: a bump of wp-simple-saml can move it to a release that renames one,
+// and a call to a method that is gone is a fatal error in the middle of a
+// sign-in or a logout. Each is pinned by its declaration in Auth.php.
+// tests/UpstreamContractPhpSamlTest.php fails when src/ calls an Auth method
+// that is not listed here.
 $required_php_saml_methods = [
 	'src/Saml2/Auth.php' => [
-		'public function getLastResponseXML(' => 'OneLogin\\Saml2\\Auth::getLastResponseXML() (the validated Response the Recipient, replay, identity and logout checks read)',
+		// The message php-saml just validated, relied on since PA-vip-sso-150:
+		// without it the checks would read nothing and refuse (or, for
+		// logout, skip) every message.
+		'public function getLastResponseXML('           => 'OneLogin\\Saml2\\Auth::getLastResponseXML() (the validated Response the Recipient, replay, identity and logout checks read)',
+		'public function getLastRequestXML('            => 'OneLogin\\Saml2\\Auth::getLastRequestXML() (the LogoutRequest the logout handlers read, src/security.php)',
+		'public function getLastRequestID('             => 'OneLogin\\Saml2\\Auth::getLastRequestID() (the AuthnRequest ID a bound sign-in remembers, src/sign-in-binding.php, and the LogoutRequest ID a logout records, src/security.php)',
+		'public function getLastAssertionId('           => 'OneLogin\\Saml2\\Auth::getLastAssertionId() (the assertion ID replay protection claims, Security\\reject_replayed_assertion())',
+		'public function getLastAssertionNotOnOrAfter(' => 'OneLogin\\Saml2\\Auth::getLastAssertionNotOnOrAfter() (how long a replay claim is kept, Security\\assertion_valid_until())',
+		'public function getLastErrorException('        => 'OneLogin\\Saml2\\Auth::getLastErrorException() (the fixed refusal code the sign-in and logout audit lines name, src/security.php)',
+		'public function getErrors('                    => 'OneLogin\\Saml2\\Auth::getErrors() (whether php-saml accepted a logout message, src/security.php)',
+		'public function getSettings('                  => 'OneLogin\\Saml2\\Auth::getSettings() (the SP and IdP data the audience, signature and logout checks read)',
+		'public function getNameId('                    => 'OneLogin\\Saml2\\Auth::getNameId() (the NameID the identity binding and the session index read)',
+		'public function getNameIdFormat('              => 'OneLogin\\Saml2\\Auth::getNameIdFormat() (transient NameIDs are never bound, src/identity.php)',
+		'public function getSessionIndex('              => 'OneLogin\\Saml2\\Auth::getSessionIndex() (the IdP session a single logout names, src/security.php)',
+		'public function getSLOurl('                    => 'OneLogin\\Saml2\\Auth::getSLOurl() (whether the IdP has a logout service, src/security.php)',
+		'public function login('                        => 'OneLogin\\Saml2\\Auth::login() (the bound sign-in start, src/sign-in-binding.php)',
+		'public function logout('                       => 'OneLogin\\Saml2\\Auth::logout() (SP-initiated single logout, src/security.php)',
+		'public function processSLO('                   => 'OneLogin\\Saml2\\Auth::processSLO() (front-channel logout messages at /sso/sls, src/security.php)',
+		'public function buildResponseSignature('       => 'OneLogin\\Saml2\\Auth::buildResponseSignature() (the signed LogoutResponse, src/security.php)',
 	],
 ];
 

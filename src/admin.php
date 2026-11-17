@@ -909,9 +909,8 @@ function field_add_users_to_site() {
  * Field: login-screen link visibility.
  */
 function field_login_link() {
-	// Security\show_login_link() lets any value of the setting decide, and
-	// reads an empty or unrecognized one as off, so the field stays locked
-	// and unchecked, which is what happens, and the warning says why.
+	// An empty or unrecognized value decides nothing (Security\show_login_link()),
+	// so it does not lock the field: the checkbox applies, with a warning.
 	$ignored = flag_value_ignored( 'VIP_SAML_HIDE_LOGIN_LINK' );
 	$locked  = is_field_locked( 'hide_login_link' );
 	$value   = $locked ? env_bool( 'VIP_SAML_HIDE_LOGIN_LINK' ) : (bool) setting( 'hide_login_link', false );
@@ -927,7 +926,7 @@ function field_login_link() {
 	}
 
 	if ( $ignored ) {
-		ignored_flag_note( 'VIP_SAML_HIDE_LOGIN_LINK', __( 'The default applies: the link is shown, whatever this checkbox says. Set it to true or false, or remove it.', 'vip-sso' ), 'vip-sso-hide-login-link-ignored' );
+		ignored_flag_note( 'VIP_SAML_HIDE_LOGIN_LINK', __( 'The checkbox above applies.', 'vip-sso' ), 'vip-sso-hide-login-link-ignored' );
 	}
 }
 
@@ -1055,7 +1054,8 @@ function is_field_locked( $field ) {
 		case 'attr_last_name':
 			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
 		case 'hide_login_link':
-			return null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' );
+			// Only a recognized value locks it, as for add_users_to_site below.
+			return null !== env_flag( 'VIP_SAML_HIDE_LOGIN_LINK', false );
 		case 'allow_vip_support':
 			return null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
 		case 'add_users_to_site':

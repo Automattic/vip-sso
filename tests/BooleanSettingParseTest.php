@@ -351,6 +351,33 @@ class BooleanSettingParseTest extends TestCase {
 		$this->assertSame( [ '{"event":"config_value_ignored","name":"VIP_SAML_SIGN_REQUESTS"}' ], $this->audit() );
 	}
 
+	/**
+	 * VIP_SAML_ALLOW_VIP_SUPPORT is the one boolean whose settings field is
+	 * not consulted for an unrecognized value: VIP Support stays out, which is
+	 * not the field's default (on). Preflight must not say "the default
+	 * applies" and leave it there (0.12.1 fix batch 2 reconcile).
+	 */
+	public function test_preflight_says_vip_support_stays_off_for_an_ignored_allow_vip_support(): void {
+		putenv( 'VIP_SAML_ALLOW_VIP_SUPPORT=ture' );
+		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'allow_vip_support' => true ];
+
+		try {
+			$check = \WPVIP\SSO\Preflight\check_config_sources();
+
+			$this->assertFalse( \WPVIP\SSO\Support\is_enabled(), 'what the site does' );
+			$this->assertSame( 'warn', $check['status'] );
+			$this->assertStringEndsWith( ' VIP_SAML_ALLOW_VIP_SUPPORT is the exception: VIP Support access stays off, whatever the settings screen says, until it is set to true or false or removed.', $check['message'] );
+			$this->assertSame( [ 'VIP_SAML_ALLOW_VIP_SUPPORT' ], $check['detail']['ignored_values'] );
+			$this->assertStringNotContainsString( 'ture', (string) json_encode( $check ) );
+
+			putenv( 'VIP_SAML_ALLOW_VIP_SUPPORT=false' );
+			$this->assertStringNotContainsString( 'is the exception', \WPVIP\SSO\Preflight\check_config_sources()['message'] );
+		} finally {
+			putenv( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
+			unset( $GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] );
+		}
+	}
+
 	public function test_preflight_warns_about_an_ignored_sign_requests_and_lists_several_names(): void {
 		putenv( 'VIP_SAML_SIGN_REQUESTS=' );
 		putenv( 'VIP_SAML_REJECT_UNSOLICITED=enabled' );
