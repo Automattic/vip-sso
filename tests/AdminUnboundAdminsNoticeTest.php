@@ -387,7 +387,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertTrue( $check['detail']['truncated'] );
 		$this->assertTrue( $check['detail']['more_accounts'] );
-		$this->assertStringContainsString( 'More administrator-level accounts exist on the sites examined than the 2 that were read; wp vip-sso bindings lists what it can reach.', $check['message'] );
+		$this->assertStringContainsString( 'More administrator-level accounts may exist on the sites examined than the 2 that were read; wp vip-sso bindings lists what it can reach.', $check['message'] );
 		$this->assertStringNotContainsString( 'Only 2 of 2', $check['message'] );
 		$this->assertStringNotContainsString( 'could not be read', $check['message'], 'the read worked; it stopped at its cap' );
 	}
@@ -477,7 +477,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertSame( [ 2 ], $census['unbound'], 'the current site is still counted, through WP_User_Query' );
 		$this->assertSame( 'site', $census['accounts']['scope'] );
 		$this->assertTrue( $census['accounts']['truncated'], 'and the count says it is incomplete' );
-		$this->assertStringContainsString( 'More administrator-level accounts exist than were examined.', $this->notice() );
+		$this->assertStringContainsString( 'More administrator-level accounts may exist than were examined.', $this->notice() );
 
 		$check = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ] );
 		$this->assertStringContainsString( 'The administrator-level accounts of the network could not be read', $check['message'] );
@@ -926,7 +926,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$html = $this->notice();
 
 		$this->assertStringContainsString( '<p>This network has more sites than the first ' . $cap . ' that were examined, so administrator-level accounts of the other sites are not counted.</p>', $html );
-		$this->assertStringContainsString( '<p>More administrator-level accounts exist than were examined.</p>', $html, 'no longer dropped when sites are left out too' );
+		$this->assertStringContainsString( '<p>More administrator-level accounts may exist than were examined.</p>', $html, 'no longer dropped when sites are left out too' );
 	}
 
 	public function test_the_notice_computes_both_truncation_flags_from_the_census(): void {
@@ -939,7 +939,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertSame( [ 'count' => 1, 'scope' => 'network', 'sites_truncated' => true, 'accounts_truncated' => false ], get_site_transient( self::CACHE_KEY ), 'sites only: one sentence, as before' );
 		$html = $this->notice();
 		$this->assertStringContainsString( 'This network has more sites than the first', $html );
-		$this->assertStringNotContainsString( 'More administrator-level accounts exist than were examined.', $html );
+		$this->assertStringNotContainsString( 'More administrator-level accounts may exist than were examined.', $html );
 	}
 
 }

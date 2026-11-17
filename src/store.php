@@ -538,14 +538,15 @@ function role_pattern( array $roles ): string {
  * sites (the index is a prefix of the key, and the pattern is on the value)
  * until $limit + 1 rows matched: one row per account per site, so the cost
  * grows with the number of accounts on those sites, not with the size of the
- * table. Measured by verify 0.12.1 r3 with this index forced: about 0.8 s
- * for one site that holds 1,000,000 accounts. Callers on a page load cache
- * the answer (Admin\unbound_admins_notice()).
+ * table. Measured by verify 0.12.1 r4 on its test database, as shipped:
+ * about 1.1 s for one site that holds 1,000,000 accounts, and 2.4 to 2.7 s
+ * for 200 sites that hold them. Callers on a page load cache the answer
+ * (Admin\unbound_admins_notice()).
  *
  * THE LIMIT counts matching rows, not accounts: an account that holds a role
  * on several listed sites has one row for each. `more` is true when more
- * than $limit rows matched; `ids` is then some of the accounts, not all, and
- * how many more exist is not counted.
+ * than $limit rows matched; `ids` may then be some of the accounts, not all,
+ * and whether more exist is not counted.
  *
  * At most ROLE_HOLDER_SITES sites: the statement is a string literal with
  * that many key placeholders, and a shorter list repeats its first key, which

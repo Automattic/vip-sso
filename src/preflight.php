@@ -3016,7 +3016,7 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		// A network count that stopped at its cap (Store\role_holders()): the
 		// total is then the number read, and how many more exist is not counted.
 		$detail['more_accounts'] = true;
-		$warns[]                 = sprintf( 'More administrator-level accounts exist on the sites examined than the %d that were read; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ) );
+		$warns[]                 = sprintf( 'More administrator-level accounts may exist on the sites examined than the %d that were read; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ) );
 	} elseif ( $accounts['total'] > count( $accounts['ids'] ) ) {
 		$warns[] = sprintf( 'Only %d of %d administrator-level accounts were examined; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ), $accounts['total'] );
 	} elseif ( $accounts['truncated'] && empty( $accounts['sites_truncated'] ) ) {

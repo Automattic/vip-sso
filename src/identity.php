@@ -2341,15 +2341,16 @@ function census_sites() {
  * network's sites by Store\role_holders(), one statement that names those
  * meta keys exactly and reads them through the user meta table's `meta_key`
  * index. It reads every capabilities row of the sites it names, so its cost
- * follows the number of accounts on those sites: about 0.8 s where they hold
- * a million (verify 0.12.1 r3, with that index forced). That is why the
+ * follows the number of accounts on those sites: about 1.1 s where one site
+ * holds a million, 2.4 to 2.7 s across 200 sites (verify 0.12.1 r4, on its
+ * test database). That is why the
  * settings screen notice caches its count (Admin\unbound_admins_notice());
  * preflight and `wp vip-sso bindings` pay it on every run. Bounded twice: at
  * most ROLE_HOLDER_SITES sites, the first by ID (`sites_truncated` says when
  * the network has more, and their administrators are then not counted), and
  * at most $cap matching capabilities rows (one per account per site). When
- * more rows match, `more` is true: some accounts were not read and how many
- * is not counted (no second statement). A read that fails counts the current
+ * more rows match, `more` is true: some accounts may not have been read and
+ * how many is not counted (no second statement). A read that fails counts the current
  * site instead and reports `truncated`, never a clean zero.
  *
  * Then, on multisite, one query over the Super Admin logins (no total: its
@@ -2366,7 +2367,7 @@ function census_sites() {
  *         `ids` ascending, at most $cap role-matched accounts plus the Super
  *         Admins; `total` is the count of administrator-level accounts on
  *         the sites examined: the true count, except when `more` is true,
- *         where it is the number read and more exist; `truncated` is true
+ *         where it is the number read and more may exist; `truncated` is true
  *         when `ids` is shorter than `total`, `more` is true, sites were
  *         left out or the network read failed; `scope` is `network` when the
  *         network's sites were counted, else `site`; `sites_truncated` is

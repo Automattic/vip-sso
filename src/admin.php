@@ -362,8 +362,9 @@ function kill_switch_notice() {
  *
  * THE COUNT IS CACHED for Identity\CENSUS_NOTICE_TTL seconds (5 minutes),
  * because the network count reads every capabilities row of the network's
- * sites: about 0.8 s where they hold a million accounts (verify 0.12.1 r3
- * V3-03), which a settings screen must not pay on every load. See
+ * sites: about 1.1 s for one site that holds a million accounts and 2.4 to
+ * 2.7 s across 200 sites (verify 0.12.1 r4, on its test database), which a
+ * settings screen must not pay on every load. See
  * unbound_admins_count(). So: the first load of the screen runs one census
  * (Identity\binding_census(): 3 queries on Settings > General; on Network
  * Settings one site query, one Store\role_holders() statement, one Super
@@ -417,7 +418,7 @@ function unbound_admins_notice() {
 
 	// Its own sentence, also when sites were left out (verify 0.12.1 r3 V3-04).
 	if ( $found['accounts_truncated'] ) {
-		$truncated[] = __( 'More administrator-level accounts exist than were examined.', 'vip-sso' );
+		$truncated[] = __( 'More administrator-level accounts may exist than were examined.', 'vip-sso' );
 	}
 
 	// Network Settings on a multisite: the count covers the sites of the

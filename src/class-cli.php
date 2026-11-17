@@ -656,7 +656,7 @@ class CLI {
 
 		if ( ! empty( $accounts['more'] ) ) {
 			// A network count that stopped at its cap: how many more exist is not counted.
-			WP_CLI::warning( sprintf( 'More administrator-level accounts exist than the %d that were examined.', count( $accounts['ids'] ) ) );
+			WP_CLI::warning( sprintf( 'More administrator-level accounts may exist than the %d that were examined.', count( $accounts['ids'] ) ) );
 		} elseif ( $accounts['truncated'] ) {
 			WP_CLI::warning( sprintf( 'Only %d of %d administrator-level accounts were examined.', count( $accounts['ids'] ), $accounts['total'] ) );
 		}
@@ -703,7 +703,7 @@ class CLI {
 					'%d account(s) match; showing %d. %s%d administrator-level account(s) in all.',
 					count( $matching ),
 					count( $shown ),
-					empty( $accounts['more'] ) ? '' : 'More than ',
+					empty( $accounts['more'] ) ? '' : 'At least ',
 					$accounts['total']
 				)
 			);
