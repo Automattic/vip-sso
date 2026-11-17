@@ -1501,9 +1501,12 @@ function saml_time( $value ) {
  *
  * Kept until REPLAY_MARGIN past the last moment php-saml would accept the
  * assertion, and at least a minute, from the hourly purge's point of view
- * (Store\purge()). There is no upper cap: a record that expires while the
- * assertion is still acceptable is a replay window, however long the IdP
- * made it.
+ * (Store\purge()). The plugin sets no shorter limit of its own: a record
+ * that expires while the assertion is still acceptable is a replay window,
+ * however long the IdP made it. The one cap is the table's unsigned 32-bit
+ * time column (Store\MAX_TIME, 7 February 2106): a record that would have
+ * to be kept past it cannot be stored, Store\claim() answers UNAVAILABLE,
+ * and the response is refused like a replay (fail closed, above).
  *
  * An assertion with no NotOnOrAfter at all fails closed. php-saml accepts
  * it forever, so no finite record could protect it, and the Web SSO
@@ -5448,6 +5451,32 @@ function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
 			'forced_sso' => (bool) apply_filters( 'wpsimplesaml_force', false ),
 		)
 	);
+}
+
+/**
+ * Whether an audit line with this key was already written on this site in
+ * the last hour, claiming the hour when it was not (verify 0.12.1 V1-05).
+ *
+ * For lines that report a standing condition (a configuration downgrade, a
+ * setting that is ignored) from code an anonymous /sso/* request reaches:
+ * without a limit across requests such a line is written at request rate.
+ * The claim is one object cache add with a one hour TTL, atomic on a
+ * persistent cache, and never an option or transient write, so an anonymous
+ * request still writes nothing to the database. Without a persistent object
+ * cache the add only lasts for the request and the caller's own once per
+ * request guard is the limit, as before 0.12.1. A cache that drops the key
+ * early costs one more line, never a missing first one.
+ *
+ * @param string $key What the line is about: site, event and setting name.
+ *                    Hashed into the cache key, never logged.
+ * @return bool True when the caller should not write the line.
+ */
+function audit_line_recently_written( $key ) {
+	if ( ! function_exists( 'wp_cache_add' ) ) {
+		return false;
+	}
+
+	return ! wp_cache_add( hash( 'sha256', (string) $key ), 1, 'vip_sso_audit_rate', HOUR_IN_SECONDS );
 }
 
 /**

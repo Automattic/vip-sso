@@ -193,11 +193,11 @@ class DiagnosticsAbilitiesTest extends TestCase {
 
 		$expected = \WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2();
 
-		if ( 'kill' === $state ) {
-			// The one deliberate change since 7e05ba2 (PA-vip-sso-019).
-			$this->assertSame( home_url( '/sso/metadata/' ), $expected['metadata_url'] );
-			$expected['metadata_url'] = '';
-		}
+		// Deliberate changes since 7e05ba2 in this one key: '' while the kill
+		// switch is on (PA-vip-sso-019), and otherwise the one printed form,
+		// no trailing slash (PA-vip-sso-158).
+		$this->assertSame( home_url( '/sso/metadata/' ), $expected['metadata_url'] );
+		$expected['metadata_url'] = 'kill' === $state ? '' : home_url( '/sso/metadata' );
 
 		$this->assertSame( $expected, self::status_without_binding() );
 	}
@@ -222,12 +222,12 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertSame( 'strict (default)', $after[0][2][ $row ]['value'] );
 		array_splice( $after[0][2], $row, 1 );
 
-		if ( 'kill' === $state ) {
-			// The one deliberate change since 7e05ba2 (PA-vip-sso-019).
-			$at = array_search( 'metadata_url', array_column( $before[0][2], 'key' ), true );
-			$this->assertSame( home_url( '/sso/metadata/' ), $before[0][2][ $at ]['value'] );
-			$before[0][2][ $at ]['value'] = '(kill switch on)';
-		}
+		// Deliberate changes since 7e05ba2 in the metadata_url row: the kill
+		// switch note (PA-vip-sso-019), and otherwise the one printed form,
+		// no trailing slash (PA-vip-sso-158).
+		$at = array_search( 'metadata_url', array_column( $before[0][2], 'key' ), true );
+		$this->assertSame( home_url( '/sso/metadata/' ), $before[0][2][ $at ]['value'] );
+		$before[0][2][ $at ]['value'] = 'kill' === $state ? '(kill switch on)' : home_url( '/sso/metadata' );
 
 		$this->assertSame( $before, $after );
 	}
@@ -337,9 +337,9 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertSame( '(kill switch on)', $rows['metadata_url'] );
 
 		putenv( 'VIP_SAML_KILL_SWITCH' );
-		$this->assertSame( home_url( '/sso/metadata/' ), \WPVIP\SSO\Abilities\status()['metadata_url'] );
+		$this->assertSame( 'https://example.com/sso/metadata', \WPVIP\SSO\Abilities\status()['metadata_url'], 'the one printed form, no trailing slash (PA-vip-sso-158)' );
 		$rows = array_column( self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] )[0][2], 'value', 'key' );
-		$this->assertSame( home_url( '/sso/metadata/' ), $rows['metadata_url'] );
+		$this->assertSame( 'https://example.com/sso/metadata', $rows['metadata_url'] );
 	}
 
 	public function test_status_reports_the_upstream_error_message(): void {
@@ -414,7 +414,11 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	public function test_an_empty_non_array_config_is_still_plain_no_config( $value ): void {
 		add_filter( 'wpsimplesaml_config', fn() => $value, 10 );
 
-		$this->assertSame( \WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2(), self::status_without_binding() );
+		// 7e05ba2 printed the metadata URL with a trailing slash (PA-vip-sso-158 dropped it).
+		$expected                 = \WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2();
+		$expected['metadata_url'] = home_url( '/sso/metadata' );
+
+		$this->assertSame( $expected, self::status_without_binding() );
 		$this->assertSame( '', \WPVIP\SSO\Abilities\status()['error'] );
 		$this->assertSame( '', \WPVIP\SSO\Preflight\build_config()['error_code'] );
 	}

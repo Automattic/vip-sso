@@ -142,17 +142,16 @@ function sp_only_metadata() {
  */
 function sp_only_config(): array {
 	$base = sp_base_url();
-	$root = untrailingslashit( $base );
 
 	// Same shape and same strings as upstream's Admin\get_config().
 	$config = array(
 		'sp' => array(
 			'entityId'                 => $base,
 			'assertionConsumerService' => array(
-				'url' => $root . '/sso/verify',
+				'url' => sp_endpoint_url( 'verify', $base ),
 			),
 			'singleLogoutService'      => array(
-				'url' => $root . '/sso/sls',
+				'url' => sp_endpoint_url( 'sls', $base ),
 			),
 			'NameIDFormat'             => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
 		),
@@ -184,6 +183,26 @@ function sp_base_url(): string {
 	}
 
 	return $base;
+}
+
+/**
+ * The URL of one SSO endpoint of the service provider, in the one form the
+ * plugin prints and advertises: the SSO Base URL, then `/sso/<action>`,
+ * with no trailing slash (PA-vip-sso-158). `verify` gives the ACS URL the
+ * config and the SP metadata advertise, `metadata` the SP metadata URL.
+ *
+ * Built from sp_base_url(), not home_url(): with a custom SSO Base URL, and
+ * on a subsite of a network in network mode (where the main site is the
+ * SP), this site's own home URL is not where the IdP posts. The routes
+ * themselves answer with or without a trailing slash.
+ *
+ * @param string      $action `verify`, `metadata`, `sls` or `login`.
+ * @param string|null $base   The SSO Base URL when the caller already read
+ *                            it; null to read it here.
+ * @return string
+ */
+function sp_endpoint_url( $action, $base = null ): string {
+	return untrailingslashit( null === $base ? sp_base_url() : (string) $base ) . '/sso/' . $action;
 }
 
 /**

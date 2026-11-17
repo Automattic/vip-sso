@@ -3867,6 +3867,10 @@ class PreflightTest extends TestCase {
 		$golden['report']['checks'][ $sp_index ]['detail']['acs_url']          = 'https://example.com/sso/verify/';
 		$golden['report']['checks'][ $sp_index ]['detail']['expected_acs_url'] = 'https://example.com/sso/verify/';
 
+		// PA-vip-sso-158 dropped the trailing slash from the metadata URL the same way.
+		$this->assertSame( 'https://example.com/sso/metadata', $golden['report']['checks'][ $sp_index ]['detail']['metadata_url'] );
+		$golden['report']['checks'][ $sp_index ]['detail']['metadata_url'] = 'https://example.com/sso/metadata/';
+
 		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 
 		$this->assertSame( (string) file_get_contents( __DIR__ . '/fixtures/preflight/healthy-report-7e05ba2.json' ), $actual );

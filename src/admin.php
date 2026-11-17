@@ -898,13 +898,19 @@ function field_env_status() {
 		printf( '<p>%s</p>', esc_html__( 'None. All SSO behavior is controlled from this screen.', 'vip-sso' ) );
 	}
 
+	// From the SSO Base URL the config and the SP metadata are built from,
+	// not this site's home URL: right with a custom SSO Base URL and on a
+	// subsite of a network in network mode, where the main site is the SP
+	// (PA-vip-sso-158). Read once; in network mode the read switches sites.
+	$sp_base = \WPVIP\SSO\Config\sp_base_url();
+
 	printf(
 		'<p class="description">%s<br><strong>%s</strong>: <code>%s</code><br><strong>%s</strong>: <code>%s</code></p>',
 		esc_html__( 'Give these to your identity provider administrator:', 'vip-sso' ),
 		esc_html__( 'SP metadata', 'vip-sso' ),
-		esc_url( home_url( '/sso/metadata/' ) ),
+		esc_url( \WPVIP\SSO\Config\sp_endpoint_url( 'metadata', $sp_base ) ),
 		esc_html__( 'ACS URL', 'vip-sso' ),
-		esc_url( home_url( '/sso/verify' ) )
+		esc_url( \WPVIP\SSO\Config\sp_endpoint_url( 'verify', $sp_base ) )
 	);
 }
 

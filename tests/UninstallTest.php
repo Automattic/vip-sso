@@ -1,0 +1,246 @@
+<?php
+/**
+ * uninstall.php with two copies of the plugin loaded, and on a network
+ * (PA-vip-sso-158, red-team 0.11.0 F-09).
+ *
+ * WordPress runs uninstall.php when an inactive `plugins/` copy is deleted.
+ * With a second copy running (a `client-mu-plugins` one), the plugin's
+ * functions are already defined from that copy's files, and loading this
+ * copy's src/store.php stopped the request with "Cannot redeclare". The
+ * cron events were also cleared on one site only.
+ *
+ * uninstall.php runs in WordPress's uninstall context, so every test that
+ * runs it is in a separate process with the guard constant defined. The
+ * bootstrap has loaded this tree's src/ files by then: they are "the copy
+ * that is running".
+ */
+
+use PHPUnit\Framework\TestCase;
+
+class UninstallTest extends TestCase {
+
+	private const HOOKS = [
+		'vip_sso_install_tables',
+		'vip_sso_purge_replay_records',
+		'vip_sso_index_name_ids',
+		'vip_sso_apply_network_roles',
+		'vip_simple_saml_dashboard_sync',
+	];
+
+	/** @var string[] Temp directories to remove. */
+	private array $copies = [];
+
+	private string $log   = '';
+	private $previous_log = false;
+
+	protected function setUp(): void {
+		$GLOBALS['wpdb']                   = new VIP_SSO_Test_Store_Wpdb();
+		$GLOBALS['__wp_is_multisite']      = false;
+		$GLOBALS['__wp_current_blog']      = 1;
+		$GLOBALS['__wp_blog_stack']        = [];
+		$GLOBALS['__wp_sites']             = [];
+		$GLOBALS['__wp_options']           = [];
+		$GLOBALS['__wp_site_options']      = [];
+		$GLOBALS['__wp_cron']              = [];
+		$GLOBALS['__wp_filters']           = [];
+		$GLOBALS['__wp_unscheduled_hooks'] = [];
+		$GLOBALS['__wp_write_calls']       = [];
+
+		$this->log          = (string) tempnam( sys_get_temp_dir(), 'vipsso-uninstall' );
+		$this->previous_log = ini_set( 'error_log', $this->log );
+	}
+
+	protected function tearDown(): void {
+		ini_set( 'error_log', (string) $this->previous_log );
+		@unlink( $this->log ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+		foreach ( $this->copies as $dir ) {
+			foreach ( [ '/src/store.php', '/src/legacy-cleanup.php', '/uninstall.php' ] as $file ) {
+				@unlink( $dir . $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			}
+
+			@rmdir( $dir . '/src' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+	}
+
+	/** A second copy of the plugin's uninstall files in its own directory, as a `plugins/` copy beside a running one. */
+	private function second_copy(): string {
+		$root = dirname( __DIR__ );
+		$dir  = sys_get_temp_dir() . '/vip-sso-158-' . bin2hex( random_bytes( 6 ) );
+
+		mkdir( $dir . '/src', 0777, true );
+		$this->copies[] = $dir;
+
+		foreach ( [ '/uninstall.php', '/src/store.php', '/src/legacy-cleanup.php' ] as $file ) {
+			copy( $root . $file, $dir . $file );
+		}
+
+		return $dir;
+	}
+
+	/** Hooks unscheduled, grouped by site: [ site => [ hook, ... ] ]. */
+	private static function unscheduled_by_site(): array {
+		$by_site = [];
+
+		foreach ( $GLOBALS['__wp_unscheduled_hooks'] as [ $site, $hook ] ) {
+			$by_site[ $site ][] = $hook;
+		}
+
+		return $by_site;
+	}
+
+	// --- two copies -----------------------------------------------------------
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_deleting_a_second_copy_does_not_fatal_and_leaves_the_running_copys_data(): void {
+		$GLOBALS['__wp_options'][ \WPVIP\SSO\Store\VERSION_OPTION ]            = '3';
+		$GLOBALS['__wp_options']['vip_simple_saml_dashboard_snapshot']       = [ 'organization_id' => 42 ];
+		$GLOBALS['__wp_cron']['vip_sso_purge_replay_records']                = time() + HOUR_IN_SECONDS;
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		// On 382f3a3 this line ends the process: Cannot redeclare WPVIP\SSO\Store\replay_table().
+		require $this->second_copy() . '/uninstall.php';
+
+		$this->assertSame( [], $GLOBALS['wpdb']->queries, 'the tables the running copy uses are not dropped' );
+		$this->assertSame( '3', $GLOBALS['__wp_options'][ \WPVIP\SSO\Store\VERSION_OPTION ], 'nor its schema marker' );
+		$this->assertArrayHasKey( 'vip_simple_saml_dashboard_snapshot', $GLOBALS['__wp_options'] );
+		$this->assertArrayHasKey( 'vip_sso_purge_replay_records', $GLOBALS['__wp_cron'], 'nor its cron events' );
+		$this->assertSame( [], $GLOBALS['__wp_unscheduled_hooks'] );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'nothing is written at all' );
+	}
+
+	/**
+	 * The copy's own files already loaded (same paths) is not "another
+	 * copy": the uninstall runs in full.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_plugins_own_files_already_loaded_do_not_stop_the_uninstall(): void {
+		$GLOBALS['__wp_options'][ \WPVIP\SSO\Store\VERSION_OPTION ] = '3';
+		$GLOBALS['wpdb']->tables                                    = [ 'wp_vip_sso_replay' => true, 'wp_vip_sso_name_id' => true ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertArrayNotHasKey( \WPVIP\SSO\Store\VERSION_OPTION, $GLOBALS['__wp_options'] );
+		$this->assertNotSame( [], $GLOBALS['wpdb']->queries, 'the store dropped its tables' );
+		$this->assertSame( [ 1 => self::HOOKS ], self::unscheduled_by_site() );
+	}
+
+	// --- cron events on a network ---------------------------------------------
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_cron_events_are_cleared_on_every_site_of_a_network(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = [ 1, 2, 3, 7 ];
+		$GLOBALS['__wp_current_blog'] = 3;
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$by_site = self::unscheduled_by_site();
+		ksort( $by_site );
+
+		$this->assertSame( [ 1, 2, 3, 7 ], array_keys( $by_site ) );
+
+		foreach ( $by_site as $site => $hooks ) {
+			$this->assertSame( self::HOOKS, $hooks, "site {$site}: every hook, once" );
+		}
+
+		$this->assertSame( 3, $GLOBALS['__wp_current_blog'], 'back on the site the delete ran on' );
+		$this->assertSame( [], $GLOBALS['__wp_blog_stack'], 'every switch was restored' );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_network_loop_is_bounded(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = range( 1, 10250 );
+		$GLOBALS['__wp_current_blog'] = 10250;
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$sites = array_keys( self::unscheduled_by_site() );
+
+		$this->assertSame( 200, \WPVIP\SSO\UNINSTALL_SITES_PAGE );
+		$this->assertSame( 50, \WPVIP\SSO\UNINSTALL_SITES_MAX_PAGES );
+		$this->assertCount( 10001, $sites, 'the site the delete ran on, then 50 pages of 200' );
+		$this->assertContains( 10250, $sites, 'the current site is always cleared' );
+		$this->assertContains( 10000, $sites );
+		$this->assertNotContains( 10001, $sites, 'past the cap' );
+		$this->assertSame( [], $GLOBALS['__wp_blog_stack'] );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_single_site_clears_its_own_events_and_switches_nowhere(): void {
+		$GLOBALS['__wp_switch_count'] = 0;
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertSame( [ 1 => self::HOOKS ], self::unscheduled_by_site() );
+		$this->assertSame( 0, $GLOBALS['__wp_switch_count'] );
+	}
+
+	// --- the hook list cannot drift ---------------------------------------------
+
+	/**
+	 * uninstall.php cannot load the files that define the hook constants, so
+	 * it names the hooks itself. Every `*_HOOK` constant in src/ must be in
+	 * its list.
+	 */
+	public function test_every_cron_hook_the_plugin_defines_is_in_the_uninstall_list(): void {
+		$root    = dirname( __DIR__ );
+		$defined = [];
+
+		foreach ( glob( $root . '/src/*.php' ) as $file ) {
+			preg_match_all( '/^const\s+\w*_HOOK\s*=\s*\'([^\']+)\';/m', (string) file_get_contents( $file ), $found );
+
+			$defined = array_merge( $defined, $found[1] );
+		}
+
+		sort( $defined );
+		$listed = self::HOOKS;
+		sort( $listed );
+
+		$this->assertSame( $listed, $defined, 'this test knows every hook src/ defines' );
+
+		preg_match( '/const UNINSTALL_CRON_HOOKS = array\((.*?)\);/s', (string) file_get_contents( $root . '/uninstall.php' ), $list );
+		preg_match_all( '/^\s*\'([^\']+)\',/m', $list[1] ?? '', $in_uninstall );
+
+		$uninstall = $in_uninstall[1];
+		sort( $uninstall );
+
+		$this->assertSame( $defined, $uninstall, 'uninstall.php clears every hook src/ defines' );
+	}
+
+	public function test_uninstall_loads_nothing_before_it_knows_no_other_copy_is_running(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
+
+		$guard   = strpos( $source, 'Another copy of the plugin is running' );
+		$require = strpos( $source, "require_once __DIR__ . '/src/store.php';" );
+
+		$this->assertIsInt( $guard );
+		$this->assertIsInt( $require );
+		$this->assertLessThan( $require, $guard, 'the two-copies check comes before the first require' );
+	}
+}

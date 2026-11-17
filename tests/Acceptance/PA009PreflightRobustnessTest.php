@@ -723,6 +723,12 @@ class PA009PreflightRobustnessTest extends TestCase {
 					$report['checks'][ $index ]['detail'][ $field ] = 'https://example.com/sso/verify/';
 				}
 			}
+
+			// PA-vip-sso-158 dropped the trailing slash from metadata_url
+			// the same way (asserted through $this->sp_endpoints).
+			if ( 'https://example.com/sso/metadata' === $report['checks'][ $index ]['detail']['metadata_url'] ) {
+				$report['checks'][ $index ]['detail']['metadata_url'] = 'https://example.com/sso/metadata/';
+			}
 		}
 
 		return [
@@ -754,6 +760,8 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$this->assertSame( 'https://example.com/sso/verify', $this->sp_endpoints[0]['expected_acs_url'] );
 		$this->assertSame( 'https://sso.customer.example/sso/verify', $this->sp_endpoints[1]['acs_url'], 'custom base: unchanged' );
 		$this->assertSame( 'https://example.com/sso/verify', $this->sp_endpoints[1]['expected_acs_url'] );
+		$this->assertSame( 'https://example.com/sso/metadata', $this->sp_endpoints[0]['metadata_url'], 'one printed form, no trailing slash (PA-vip-sso-158)' );
+		$this->assertSame( 'https://example.com/sso/metadata', $this->sp_endpoints[1]['metadata_url'] );
 
 		$this->assertCount( 2, $this->jetpack_sso, 'jetpack_sso present in both golden cases' );
 		foreach ( $this->jetpack_sso as $check ) {
