@@ -635,7 +635,10 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 		if ( '' !== $prev_value && ( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? null ) !== $prev_value ) {
 			return false;
 		}
-		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
+		// The raw arguments, for a test that checks what a caller passed.
+		$GLOBALS['__wp_update_user_meta_calls'][] = [ $user_id, $key, $value ];
+		// Like core's update_metadata(): the value arrives slashed.
+		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = wp_unslash( $value );
 		return true;
 	}
 }
@@ -855,6 +858,14 @@ if ( ! class_exists( 'WP_User_Query' ) ) {
 				if ( ! empty( $args['login__in'] ) && ! in_array( $user->user_login, (array) $args['login__in'], true ) ) {
 					continue;
 				}
+				// A network-wide capabilities match (blog_id 0, an OR of
+				// { key REGEXP, value LIKE } clauses): like the SQL, it matches
+				// the serialized capabilities row of any site, so a quoted role
+				// name anywhere in the row counts. The current site's roles are
+				// the account's own `roles`; other sites are user meta rows.
+				if ( ! empty( $args['meta_query'] ) && ! vip_sso_test_user_matches_meta_query( $user, (array) $args['meta_query'] ) ) {
+					continue;
+				}
 				$found[] = $user;
 			}
 
@@ -870,6 +881,53 @@ if ( ! class_exists( 'WP_User_Query' ) ) {
 		public function get_total() {
 			return $this->total;
 		}
+	}
+}
+
+/**
+ * What Identity\enforce_binding() does at priority 19 once every identity
+ * check has returned, for upstream's own match by email ($user null): record
+ * the account the sign-in resolved to, which is the only account the
+ * priority-20 writers act on (red-team 0.12.1 PR-04). Starts from a clean
+ * request.
+ */
+function vip_sso_test_resolve_signing_account( $email ) {
+	\WPVIP\SSO\Identity\resolved_account( null, true );
+	\WPVIP\SSO\Identity\note_resolved_account( null, $email );
+}
+
+/** A sign-in as role re-application sees it: resolved at 19, applied at 20. */
+function vip_sso_test_roles_sign_in( $email, array $attributes, $name_id ) {
+	vip_sso_test_resolve_signing_account( $email );
+
+	return \WPVIP\SSO\Users\reapply_roles_on_login( null, $email, $attributes, $name_id );
+}
+
+if ( ! function_exists( 'vip_sso_test_user_matches_meta_query' ) ) {
+	function vip_sso_test_user_matches_meta_query( $user, array $meta_query ) {
+		$rows = array( 'wp_capabilities' => array_fill_keys( (array) $user->roles, true ) );
+
+		foreach ( (array) ( $GLOBALS['__wp_user_meta'][ $user->ID ] ?? array() ) as $key => $value ) {
+			$rows[ $key ] = $value;
+		}
+
+		foreach ( $meta_query as $index => $clause ) {
+			if ( 'relation' === $index || ! is_array( $clause ) ) {
+				continue;
+			}
+
+			foreach ( $rows as $key => $value ) {
+				if ( 'REGEXP' !== ( $clause['compare_key'] ?? '' ) || 1 !== preg_match( '/' . $clause['key'] . '/', (string) $key ) ) {
+					continue;
+				}
+
+				if ( 'LIKE' === ( $clause['compare'] ?? '' ) && false !== strpos( serialize( $value ), (string) $clause['value'] ) ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 }
 

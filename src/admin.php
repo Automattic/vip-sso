@@ -349,10 +349,15 @@ function kill_switch_notice() {
  * > General otherwise. The cheap tests run first.
  *
  * The count is Identity\binding_census(), the read behind preflight's
- * identity_binding check, so the two agree. Measured cost, only on this screen:
- * 3 queries on Settings > General, and 4 queries and 4 switch_to_blog() calls
- * on Network Settings (5 queries when the usermeta is not already cached); one
- * more usermeta query per further 500 accounts. "Configured" is
+ * identity_binding check, so the two agree. On Network Settings (network
+ * mode on a multisite) it covers the administrator-level accounts of every
+ * site of the network plus the Super Admins, the accounts sign-in refuses,
+ * and the sentence says "across this network". Cost, only on this screen:
+ * see Identity\binding_census() (3 queries on Settings > General; on Network
+ * Settings one role statement over every site's capabilities row, its
+ * FOUND_ROWS() read, one Super Admin query and the usermeta read, with no
+ * switch_to_blog() of its own); one more usermeta query per further 500
+ * accounts. "Configured" is
  * Preflight\build_config() returning a config, as preflight's no-config skip
  * decides it; that makes no query.
  *
@@ -389,12 +394,21 @@ function unbound_admins_notice() {
 		return;
 	}
 
+	// Network Settings on a multisite: the count covers every site of the
+	// network, as sign-in does (red-team 0.12.1 PR-02), and says so.
+	if ( 'network' === ( $census['accounts']['scope'] ?? 'site' ) ) {
+		/* translators: %s: number of administrator-level accounts */
+		$sentence = _n( '%s administrator-level account across this network cannot sign in with SSO until an operator binds it.', '%s administrator-level accounts across this network cannot sign in with SSO until an operator binds them.', $count, 'vip-sso' );
+	} else {
+		/* translators: %s: number of administrator-level accounts */
+		$sentence = _n( '%s administrator-level account cannot sign in with SSO until an operator binds it.', '%s administrator-level accounts cannot sign in with SSO until an operator binds them.', $count, 'vip-sso' );
+	}
+
 	printf(
 		'<div class="notice notice-warning" id="vip-sso-unbound-admins" role="region" aria-labelledby="vip-sso-unbound-admins-title"><p id="vip-sso-unbound-admins-title"><strong>%1$s</strong> %2$s</p>%3$s<ul class="ul-disc"><li><code>%4$s</code> %5$s</li><li><code>%6$s</code> %7$s</li></ul><p>%8$s</p></div>',
 		esc_html__( 'Warning:', 'vip-sso' ),
 		sprintf(
-			/* translators: %s: number of administrator-level accounts */
-			esc_html( _n( '%s administrator-level account cannot sign in with SSO until an operator binds it.', '%s administrator-level accounts cannot sign in with SSO until an operator binds them.', $count, 'vip-sso' ) ),
+			esc_html( $sentence ),
 			esc_html( number_format_i18n( $count ) )
 		),
 		$census['accounts']['truncated'] ? '<p>' . esc_html__( 'More administrator-level accounts exist than were examined.', 'vip-sso' ) . '</p>' : '',

@@ -24,6 +24,9 @@ class ProfileNameSyncTest extends TestCase {
 		$GLOBALS['__wp_user_meta']         = [];
 		$GLOBALS['__wp_write_calls']       = [];
 		$GLOBALS['__wp_update_user_calls'] = [];
+		$GLOBALS['__wp_update_user_meta_calls'] = [];
+
+		\WPVIP\SSO\Identity\reset_request_state();
 
 		// Storage behaves like core: &, < and > encoded, slashes stripped.
 		vip_sso_test_register_core_user_name_filters();
@@ -48,6 +51,8 @@ class ProfileNameSyncTest extends TestCase {
 		$previous = ini_set( 'error_log', $log );
 
 		try {
+			// As a sign-in: the identity checks resolve the account at 19, the sync acts on it at 20.
+			vip_sso_test_resolve_signing_account( $user->user_email );
 			$result = sync_profile_names_on_login( null, $user->user_email, $attributes, $name_id );
 		} finally {
 			ini_set( 'error_log', (string) $previous );
@@ -177,7 +182,8 @@ class ProfileNameSyncTest extends TestCase {
 		$first = $this->sign_in( $user, $attributes );
 
 		$this->assertSame( array( 'first_name', 'last_name', 'display_name' ), $first[0]['fields'] );
-		$this->assertSame( $slashed, $GLOBALS['__wp_update_user_calls'][0]['first_name'], 'wp_update_user() gets slashed data' );
+		$this->assertSame( array( 7, 'first_name', addslashes( $stored ) ), $GLOBALS['__wp_update_user_meta_calls'][0], 'update_user_meta() gets the stored form, slashed' );
+		$this->assertSame( array( 'ID', 'display_name' ), array_keys( $GLOBALS['__wp_update_user_calls'][0] ), 'wp_update_user() gets the display name only' );
 		$this->assertSame( $stored, $this->names()[0], 'Stored as core stores it' );
 		$this->assertSame( $stored . ' Lovelace', $user->display_name );
 
@@ -297,6 +303,89 @@ class ProfileNameSyncTest extends TestCase {
 		$this->assertSame( array(), $events );
 		$this->assertSame( array( '', '' ), $this->names() );
 		$this->assertSame( array(), $GLOBALS['__wp_update_user_calls'] );
+	}
+
+	// --- verify 0.12.1 r2 V2-05: a name update does not rewrite the user row ---
+
+	public function test_a_name_only_change_goes_through_user_meta_and_never_wp_update_user(): void {
+		$user = $this->account( 'Countess of Lovelace', 'Ada', 'Byron' );
+
+		$events = $this->sign_in( $user, array( 'firstName' => array( 'Ada' ), 'lastName' => array( "O'Brien & Co" ) ) );
+
+		$this->assertSame( array(), $GLOBALS['__wp_update_user_calls'], 'the user row is not rewritten' );
+		$this->assertCount( 1, $GLOBALS['__wp_write_calls'], 'one write, the meta row' );
+		$this->assertSame( array( array( 7, 'last_name', "O\\'Brien &amp; Co" ) ), $GLOBALS['__wp_update_user_meta_calls'], 'the changed field only, in stored form, slashed' );
+		$this->assertSame( array( 'Ada', "O'Brien &amp; Co" ), $this->names() );
+		$this->assertSame( array( array( 'event' => 'profile_updated', 'user_id' => 7, 'fields' => array( 'last_name' ) ) ), $events, 'profile_updated is unchanged' );
+	}
+
+	public function test_a_display_name_change_calls_wp_update_user_with_that_field_only(): void {
+		$user = $this->account( 'ada@example.com' );
+
+		$events = $this->sign_in( $user, array( 'firstName' => array( 'Ada' ), 'lastName' => array( 'Lovelace' ) ) );
+
+		$this->assertSame( array( array( 'ID' => 7, 'display_name' => 'Ada Lovelace' ) ), $GLOBALS['__wp_update_user_calls'] );
+		$this->assertSame( array( array( 7, 'first_name', 'Ada' ), array( 7, 'last_name', 'Lovelace' ) ), $GLOBALS['__wp_update_user_meta_calls'] );
+		$this->assertSame( array( 'first_name', 'last_name', 'display_name' ), $events[0]['fields'] );
+	}
+
+	public function test_the_name_writer_uses_no_sql_of_its_own(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/users.php' );
+
+		$this->assertStringNotContainsString( '$wpdb', $source, 'R13: no raw SQL outside src/store.php' );
+		$this->assertMatchesRegularExpression( "/wp_update_user\\(\\s*array\\(\\s*'ID'\\s*=> \\\$account->ID,\\s*'display_name' => wp_slash\\( \\\$data\\['display_name'\\] \\),\\s*\\)\\s*\\)/", $source, 'the one wp_update_user() call carries the ID and display_name only' );
+	}
+
+	// --- red-team 0.12.1 PR-04: only a resolved account is written to ---------
+
+	public function test_an_account_the_identity_checks_did_not_resolve_is_not_written_to(): void {
+		$user = $this->account( 'ada@example.com' );
+
+		// The email names an existing account, but nothing resolved it for this sign-in.
+		$result = sync_profile_names_on_login( null, 'ada@example.com', array( 'firstName' => array( 'Ada' ), 'lastName' => array( 'Lovelace' ) ), 'name-id-1' );
+
+		$this->assertNull( $result );
+		$this->assertSame( array( '', '' ), $this->names(), 'no lookup by email, so no write' );
+		$this->assertSame( 'ada@example.com', $user->display_name );
+		$this->assertSame( array(), $GLOBALS['__wp_write_calls'] );
+	}
+
+	public function test_a_matcher_that_returned_false_writes_to_no_account(): void {
+		$user = $this->account( 'ada@example.com' );
+		vip_sso_test_resolve_signing_account( 'ada@example.com' );
+
+		$result = sync_profile_names_on_login( false, 'ada@example.com', array( 'firstName' => array( 'Ada' ) ), 'name-id-1' );
+
+		$this->assertFalse( $result, 'pass-through: upstream creates an account' );
+		$this->assertSame( array(), $GLOBALS['__wp_write_calls'] );
+	}
+
+	public function test_a_refused_sign_in_whose_wp_die_returned_writes_nothing(): void {
+		$user = $this->account( 'ada@example.com' );
+
+		// An identity refusal on a site whose wp_die_handler returns: the
+		// harness wp_die() throws, which is caught here as that handler would.
+		$log      = tempnam( sys_get_temp_dir(), 'vip-sso-audit' );
+		$previous = ini_set( 'error_log', $log );
+
+		try {
+			\WPVIP\SSO\Identity\refuse( 'identity_mismatch', 7 );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 400, $e->getCode() );
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+			unlink( $log );
+		}
+
+		// Whatever runs afterwards cannot make the account writable again.
+		\WPVIP\SSO\Identity\note_resolved_account( null, 'ada@example.com' );
+		\WPVIP\SSO\Identity\note_resolved_account( $user, 'ada@example.com' );
+		$this->assertNull( \WPVIP\SSO\Identity\resolved_account() );
+
+		sync_profile_names_on_login( null, 'ada@example.com', array( 'firstName' => array( 'Ada' ), 'lastName' => array( 'Lovelace' ) ), 'name-id-1' );
+
+		$this->assertSame( array( '', '' ), $this->names() );
+		$this->assertSame( array(), $GLOBALS['__wp_write_calls'] );
 	}
 
 	public function test_no_account_is_a_noop(): void {

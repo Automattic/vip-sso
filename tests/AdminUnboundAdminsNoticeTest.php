@@ -305,7 +305,120 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->network_mode();
 		$this->user( 1, 'alpha' );
 
-		$this->assertStringContainsString( '1 administrator-level account cannot', $this->notice() );
+		$this->assertStringContainsString( '1 administrator-level account across this network cannot sign in with SSO until an operator binds it.', $this->notice() );
+	}
+
+	// --- red-team 0.12.1 PR-02: the count is what sign-in refuses -----------
+
+	/** An unbound account whose only administrator role is on another site of the network. */
+	private function other_site_admin( int $id, int $site, string $role = 'administrator' ): WP_User {
+		$user = $this->user( $id, 'site' . $site . 'admin' . $id, [] );
+
+		$GLOBALS['__wp_user_meta'][ $id ][ "wp_{$site}_capabilities" ] = [ $role => true ];
+
+		return $user;
+	}
+
+	public function test_network_mode_counts_the_administrators_of_every_site_and_says_so(): void {
+		$this->network_mode();
+		$accounts = [
+			2  => $this->user( 2, 'mainadmin' ),
+			21 => $this->other_site_admin( 21, 5 ),
+			22 => $this->other_site_admin( 22, 6 ),
+			23 => $this->other_site_admin( 23, 7 ),
+		];
+		$this->user( 30, 'editorhere', [ 'editor' ] );
+		$GLOBALS['__wp_user_meta'][30]['wp_5_capabilities'] = [ 'editor' => true ];
+
+		foreach ( $accounts as $id => $account ) {
+			$this->assertTrue( \WPVIP\SSO\Identity\is_privileged( $account ), "sign-in treats account {$id} as administrator-level" );
+		}
+
+		$census = binding_census();
+
+		$this->assertSame( [ 2, 21, 22, 23 ], $census['unbound'], 'every account sign-in refuses, and only those' );
+		$this->assertSame( 'network', $census['accounts']['scope'] );
+		$this->assertFalse( $census['accounts']['truncated'] );
+		$this->assertStringContainsString( '4 administrator-level accounts across this network cannot sign in with SSO until an operator binds them.', $this->notice() );
+
+		$check = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ] );
+		$this->assertSame( 4, $check['detail']['unbound_count'], 'preflight counts the same accounts' );
+		$this->assertSame( 'network', $check['detail']['scope'] );
+	}
+
+	public function test_network_mode_counts_an_administrator_of_several_sites_once_and_drops_bound_ones(): void {
+		$this->network_mode();
+		$this->other_site_admin( 21, 5 );
+		$GLOBALS['__wp_user_meta'][21]['wp_6_capabilities'] = [ 'administrator' => true ];
+		$this->other_site_admin( 22, 6 );
+		$this->bind( 22 );
+
+		$census = binding_census();
+
+		$this->assertSame( [ 21, 22 ], $census['accounts']['ids'] );
+		$this->assertSame( 2, $census['accounts']['total'] );
+		$this->assertSame( [ 21 ], $census['unbound'] );
+	}
+
+	public function test_the_network_wide_count_is_bounded_and_says_when_it_is_truncated(): void {
+		$this->network_mode();
+
+		foreach ( [ 21, 22, 23, 24, 25 ] as $id ) {
+			$this->other_site_admin( $id, 5 );
+		}
+
+		$census = binding_census( 2 );
+
+		$this->assertSame( [ 21, 22 ], $census['accounts']['ids'], 'at most the cap is loaded' );
+		$this->assertSame( 5, $census['accounts']['total'], 'the true total is still counted' );
+		$this->assertTrue( $census['accounts']['truncated'] );
+	}
+
+	public function test_the_network_wide_count_is_two_user_queries_and_no_site_switch(): void {
+		$this->network_mode();
+		$this->other_site_admin( 21, 5 );
+		$this->user( 9, 'root', [] );
+		$GLOBALS['__wp_super_admins'][9] = true;
+		$GLOBALS['__wp_switch_count']    = 0;
+
+		$census = binding_census();
+
+		$this->assertSame( [ 9, 21 ], $census['unbound'], 'a Super Admin with no role anywhere is counted too' );
+		$this->assertCount( 2, $GLOBALS['__wp_user_queries'], 'one role query over every site, one Super Admin query' );
+
+		$roles   = $GLOBALS['__wp_user_queries'][0];
+		$clauses = array_values( array_filter( $roles['meta_query'], 'is_array' ) );
+		$this->assertSame( 0, $roles['blog_id'], 'not scoped to the current site' );
+		$this->assertArrayNotHasKey( 'role__in', $roles );
+		$this->assertSame( 'OR', $roles['meta_query']['relation'], 'OR makes WP_User_Query select DISTINCT users' );
+		$this->assertSame( \WPVIP\SSO\Identity\MAX_EXAMINED, $roles['number'], 'capped' );
+		$this->assertTrue( $roles['count_total'] );
+
+		foreach ( $clauses as $clause ) {
+			$this->assertSame( [ \WPVIP\SSO\Identity\CAPABILITIES_KEY_PATTERN, 'REGEXP', 'LIKE' ], [ $clause['key'], $clause['compare_key'], $clause['compare'] ] );
+		}
+
+		$this->assertContains( '"administrator"', array_column( $clauses, 'value' ) );
+		$this->assertFalse( $GLOBALS['__wp_user_queries'][1]['count_total'], 'the Super Admin query reads no FOUND_ROWS()' );
+		$this->assertSame( 0, $GLOBALS['__wp_user_queries'][1]['blog_id'], 'nor is it scoped to members of the current site' );
+		$this->assertSame( 0, $GLOBALS['__wp_switch_count'], 'no switch_to_blog()' );
+	}
+
+	public function test_per_site_mode_on_a_multisite_still_counts_the_current_site_and_its_wording_is_unchanged(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_false' );
+		$this->user( 2, 'siteadmin' );
+		$this->other_site_admin( 21, 5 );
+
+		$census = binding_census();
+
+		$this->assertSame( [ 2 ], $census['unbound'] );
+		$this->assertSame( 'site', $census['accounts']['scope'] );
+		$this->assertSame( [ 'administrator' ], $GLOBALS['__wp_user_queries'][0]['role__in'] );
+
+		$html = $this->notice();
+		$this->assertStringContainsString( '1 administrator-level account cannot sign in with SSO until an operator binds it.', $html );
+		$this->assertStringNotContainsString( 'across this network', $html );
 	}
 
 	public function test_network_mode_needs_the_network_capability_and_not_a_site_one(): void {

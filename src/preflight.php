@@ -58,6 +58,7 @@ use function WPVIP\SSO\dashboard_env_var;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\env_source;
+use function WPVIP\SSO\ignored_boolean_settings;
 use function WPVIP\SSO\env_var_name;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
@@ -199,7 +200,7 @@ function run( array $args = array() ) {
 		return $answer;
 	};
 
-	// wpsimplesaml_force is applied by two checks. On a network, upstream's
+	// wpsimplesaml_force is applied by three checks. On a network, upstream's
 	// callback on it reads the SSO settings four times, each with a switch to
 	// the main site, so resolve it once per run and share the answer. The
 	// closure lives and dies with this run: nothing is cached across runs.
@@ -233,7 +234,7 @@ function run( array $args = array() ) {
 	$checks[] = guarded( 'role_map', fn() => check_role_map() );
 	$checks[] = guarded( 'force_sso', fn() => check_force_sso( $forced ) );
 	$checks[] = guarded( 'jetpack_sso', fn() => check_jetpack_sso() );
-	$checks[] = guarded( 'jetpack_connection', fn() => check_jetpack_connection() );
+	$checks[] = guarded( 'jetpack_connection', fn() => check_jetpack_connection( $forced ) );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
 	$checks[] = guarded( 'dashboard_sync_removed', fn() => check_dashboard_sync_removed( $forced ) );
@@ -1003,6 +1004,20 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		);
 	}
 
+	// A boolean setting with an empty or unrecognized value is ignored and
+	// its default applies (red-team 0.12.1 PR-03, V-03, V-08). Names only.
+	$ignored_booleans = ignored_boolean_settings();
+
+	if ( $ignored_booleans ) {
+		$warns[] = sprintf(
+			'%s %s empty or not a recognized value (use true or false) and %s ignored, so the default applies and a config_value_ignored audit line is written.%s',
+			implode( ', ', $ignored_booleans ),
+			1 === count( $ignored_booleans ) ? 'is' : 'are',
+			1 === count( $ignored_booleans ) ? 'is' : 'are',
+			in_array( 'VIP_SAML_NETWORK_MODE', $ignored_booleans, true ) && is_multisite() ? ' For VIP_SAML_NETWORK_MODE the default is network mode: SSO reads the Network Settings.' : ''
+		);
+	}
+
 	// A network moved from WP Simple SAML activated per site keeps its
 	// settings in each site's options, and network mode reads the network's
 	// (PA-vip-sso-101). Nothing built, nothing supplied in code or a path,
@@ -1029,6 +1044,10 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 
 	if ( $refused ) {
 		$detail['refused_source'] = $refused;
+	}
+
+	if ( $ignored_booleans ) {
+		$detail['ignored_values'] = $ignored_booleans;
 	}
 
 	if ( $legacy ) {
@@ -1904,7 +1923,10 @@ function encryption_posture( $settings, array &$detail ) {
 /**
  * role_map: every role the map or the default role names exists here, and
  * none of them quietly grants administration. Judged by role name against
- * the site's role definitions; never by enumerating users.
+ * the site's role definitions; never by enumerating users. Outside network
+ * mode a `superadmin` entry is flagged as ignored, and on a multisite in
+ * per-site mode the number of Super Admins is reported (the network's own
+ * list, one cached network option), since role mapping never revokes it there.
  *
  * @return array
  */
@@ -1914,8 +1936,10 @@ function check_role_map() {
 	$missing      = array();
 	$privileged   = array();
 	$unrecognized = array();
+	$superadmin   = array();
 	$fails        = array();
 	$warns        = array();
+	$network_mode = is_network_mode();
 
 	// env_json() logs bad JSON and returns [], so effective_role_map() falls
 	// back quietly. At cutover that is every user on the wrong role.
@@ -1935,7 +1959,13 @@ function check_role_map() {
 			}
 		}
 
-		if ( $parsed['superadmin'] || grants_admin( $parsed['roles'] ) ) {
+		// Super Admin is granted in network mode only; anywhere else the
+		// entry is ignored at sign-in (red-team 0.12.1 PR-05).
+		if ( $parsed['superadmin'] && ! $network_mode ) {
+			$superadmin[] = (string) $group;
+		}
+
+		if ( ( $parsed['superadmin'] && $network_mode ) || grants_admin( $parsed['roles'] ) ) {
 			$privileged[] = (string) $group;
 		}
 
@@ -1966,6 +1996,28 @@ function check_role_map() {
 		$warns[] = sprintf( 'Groups mapped to a value VIP SSO does not recognize, so signing in with them changes no role (use a role slug, a list of role slugs, or an object with a network or sites key): %s.', implode( ', ', $unrecognized ) );
 	}
 
+	if ( $superadmin ) {
+		$warns[] = sprintf(
+			'Groups mapped to superadmin: %s. Super Admin is granted in network mode only (%s), so the entry is ignored and signing in with these groups does not make anyone a Super Admin. Remove it from the role map.',
+			implode( ', ', $superadmin ),
+			is_multisite() ? 'this network is in per-site mode' : 'this is a single site'
+		);
+	}
+
+	// Per-site mode: the single-site role branch applies, which neither grants
+	// nor revokes Super Admin, so one granted while the network was in network
+	// mode (or by hand) stays (red-team 0.12.0 V-01). Whether SAML granted it
+	// is not recorded anywhere; a count only, from the network's own list.
+	$super_admins = ( is_multisite() && ! $network_mode ) ? count( array_filter( (array) get_super_admins(), 'is_string' ) ) : 0;
+
+	if ( $super_admins ) {
+		$warns[] = sprintf(
+			'%d Super Admin%s; in per-site mode role mapping never revokes Super Admin. Review the list (wp super-admin list) and remove the accounts that should no longer hold it.',
+			$super_admins,
+			1 === $super_admins ? ' exists' : 's exist'
+		);
+	}
+
 	if ( $default_privileged ) {
 		$warns[] = sprintf( 'The default role, %s, has manage_options: every user whose groups match nothing becomes an administrator.', implode( ', ', $default_roles ) );
 	}
@@ -1990,6 +2042,14 @@ function check_role_map() {
 		'privileged_groups'  => $privileged,
 		'default_privileged' => $default_privileged,
 	);
+
+	if ( $superadmin ) {
+		$detail['superadmin_ignored_groups'] = $superadmin;
+	}
+
+	if ( is_multisite() && ! $network_mode ) {
+		$detail['super_admins'] = $super_admins;
+	}
 
 	$pass = $map
 		? sprintf( '%d group(s) mapped to roles that exist on this site.', count( $map ) )
@@ -2369,9 +2429,10 @@ const JETPACK_LINKED_IDS_CAP = 50;
  * looked up is the owner. No WordPress.com request is made. Non-owner users
  * appear in the detail by ID only, at most JETPACK_LINKED_IDS_CAP of them.
  *
+ * @param callable|null $resolve_forced Returns the wpsimplesaml_force answer; run() passes one that asks once per run. Null asks the filter itself.
  * @return array
  */
-function check_jetpack_connection() {
+function check_jetpack_connection( ?callable $resolve_forced = null ) {
 	$manager = jetpack_connection_manager();
 
 	if ( null === $manager || ! $manager->is_connected() ) {
@@ -2420,7 +2481,7 @@ function check_jetpack_connection() {
 	$warns = array();
 
 	if ( $open ) {
-		$warns[] = jetpack_linked_users_message( count( $open ), $refusing );
+		$warns[] = jetpack_linked_users_message( count( $open ), $refusing, $resolve_forced );
 	}
 
 	if ( false === $owner_vip ) {
@@ -2443,15 +2504,16 @@ function check_jetpack_connection() {
  * The warning for users whose linked WordPress.com account VIP SSO does not
  * refuse, ending with the change that would refuse it here.
  *
- * @param int  $count    Users whose link is open.
- * @param bool $refusing Whether the refusal is active (so the open users are
- *                       let through by vip_sso_allow_jetpack_user_token).
+ * @param int           $count          Users whose link is open.
+ * @param bool          $refusing       Whether the refusal is active (so the open users are
+ *                                      let through by vip_sso_allow_jetpack_user_token).
+ * @param callable|null $resolve_forced Returns the wpsimplesaml_force answer; run() passes one that asks once per run. Null asks the filter itself.
  * @return string
  */
-function jetpack_linked_users_message( $count, $refusing ) {
+function jetpack_linked_users_message( $count, $refusing, ?callable $resolve_forced = null ) {
 	if ( $refusing ) {
 		$fix = 'or stop returning true from the vip_sso_allow_jetpack_user_token filter for them.';
-	} elseif ( apply_filters( 'wpsimplesaml_force', false ) ) {
+	} elseif ( null !== $resolve_forced ? (bool) $resolve_forced() : (bool) apply_filters( 'wpsimplesaml_force', false ) ) {
 		$fix = 'or remove the vip_sso_allow_alt_auth_when_forced filter so that forced SSO refuses it.';
 	} else {
 		$fix = 'or force SSO, which refuses it.';
@@ -2873,6 +2935,12 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		'pending_count'     => $pending,
 		'legacy_count'      => $legacy,
 	);
+
+	// Network mode on a multisite: the accounts of every site were counted
+	// (red-team 0.12.1 PR-02). Only then, so every other report is unchanged.
+	if ( 'network' === ( $accounts['scope'] ?? 'site' ) ) {
+		$detail['scope'] = 'network';
+	}
 
 	// Per-site configs only, so a single-site or network-mode report is unchanged.
 	if ( $scoped ) {
