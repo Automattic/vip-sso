@@ -2277,11 +2277,14 @@ function binding_overview( array $ids ) {
  * preflight identity_binding check and the settings screen notice, so the two
  * never count differently and no second query path exists.
  *
- * Cost, with no cache: admin_level_accounts() (one capped role query with its
- * FOUND_ROWS() read, plus one Super Admin login query on a multisite that has
- * Super Admins) and binding_overview() (one usermeta query per 500 accounts).
- * That is 2 user-table queries on a single site and 3 on a multisite main
- * site for up to 500 accounts, plus one more per further 500.
+ * Cost, with no cache: admin_level_accounts() (one capped role query and its
+ * FOUND_ROWS() read, plus, on a multisite that has Super Admins, one Super
+ * Admin login query and its FOUND_ROWS() read) and binding_overview() (one
+ * usermeta query per 500 accounts). Measured on the settings screens: 3
+ * queries on Settings > General (role query, FOUND_ROWS(), usermeta); 4
+ * queries and 4 switch_to_blog() calls on Network Settings with the usermeta
+ * already cached, 5 queries when it is not. One more usermeta query per
+ * further 500 accounts.
  *
  * `unbound` holds `unbound` rows only: an account with an unexpired approval
  * (`pending`) can sign in and is not in it.

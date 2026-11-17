@@ -99,7 +99,7 @@ Not covered: the SAML artifact binding (php-saml does not support it).
 
 ## Fixtures
 
-`keycloak/realm-export.json` defines one SAML client per instance (8090, 8092, 8094, 8095, 8096, 8097, 8098, 8102; the 8098 client sends a username NameID and the attributes as `mail`/`givenName`/`surname`), four groups, and twelve test users, all with the password `editor-pass`:
+`keycloak/realm-export.json` defines one SAML client per instance (8090, 8092, 8094, 8095, 8096, 8097, 8098, 8102; the 8090 client also sends `firstName` and `lastName`; the 8098 client sends a username NameID and the attributes as `mail`/`givenName`/`surname`), four groups, and thirteen test users, all with the password `editor-pass`:
 
 | Group | Mapped to (per-instance `VIP_SAML_ROLE_MAP` in `run.sh` / compose, or the UI) |
 |---|---|
@@ -120,8 +120,11 @@ Not covered: the SAML artifact binding (php-saml does not support it).
 | `ui-mapped-user` | CMS-Reviewers | `ui-role-mapping` |
 | `ui-unmapped-user` | none | `ui-role-mapping`, `ui-force-redirect` |
 | `audit-user` | CMS-Editors | `audit-log` |
+| `profile-sync-user` | CMS-Editors | `audit-log` (name sync; the spec removes the 8090 client's `firstName`/`lastName` mappers for its first sign-in and puts them back) |
 | `audit-super-user` | CMS-Super | `audit-log` |
 | `bind-admin-user` | CMS-Admins | `identity-binding` (a local administrator with this email is created per run, so SSO meets a pre-existing administrator) |
+
+`unbound-admin-notice` creates its own Keycloak user (`notice-admin-user`, CMS-Admins) through the admin API and deletes it afterwards; it is not in the export.
 
 Add users/groups here for new test scenarios; keep each test's user distinct from other tests' so runs don't interfere with each other's state.
 

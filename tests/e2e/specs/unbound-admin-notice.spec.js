@@ -1,8 +1,8 @@
 // @ts-check
 const crypto = require( 'crypto' );
-const { test, expect } = require( '@playwright/test' );
+const { test, expect, request: pwRequest } = require( '@playwright/test' );
 const AxeBuilder = require( '@axe-core/playwright' ).default;
-const { loginViaKeycloak, loginLocally, setUserGroups, wp, wpResult } = require( './helpers' );
+const { KC, kcAdminToken, loginViaKeycloak, loginLocally, setUserGroups, wp, wpResult } = require( './helpers' );
 
 /**
  * PA-vip-sso-154: on the default instance (8090: SSO configured, binding
@@ -12,6 +12,9 @@ const { loginViaKeycloak, loginLocally, setUserGroups, wp, wpResult } = require(
  * guide (the plugin has no published docs URL, so there is no link). It never
  * names an account, passes axe at WCAG 2.2 AA, shows only on Settings >
  * General, and is gone once every administrator is bound.
+ *
+ * The Keycloak user is this spec's own: created through the admin API in
+ * beforeAll and deleted in afterAll, on a request context the spec owns.
  *
  * Written, not run, by the developer (tests run once at verify).
  *
@@ -59,6 +62,44 @@ async function noticeCount( page ) {
 	return Number( /** @type {RegExpMatchArray} */ ( match )[ 1 ].replace( /,/g, '' ) );
 }
 
+const kcUsers = `${ KC }/admin/realms/vip-e2e/users`;
+const kcHeaders = async ( request ) => ( { Authorization: `Bearer ${ await kcAdminToken( request ) }`, 'Content-Type': 'application/json' } );
+
+/** Delete the Keycloak user if the realm has it (a run that died before its afterAll leaves one). */
+async function deleteKeycloakUser( request ) {
+	const headers = await kcHeaders( request );
+	const found = await ( await request.get( `${ kcUsers }?username=${ USER }&exact=true`, { headers } ) ).json();
+	for ( const user of found ) {
+		const r = await request.delete( `${ kcUsers }/${ user.id }`, { headers } );
+		expect( r.ok(), `delete Keycloak user ${ USER }` ).toBe( true );
+	}
+}
+
+/** Create the Keycloak user, with names (Keycloak requires them) and the fixture password loginViaKeycloak() uses. */
+async function createKeycloakUser( request ) {
+	await deleteKeycloakUser( request );
+	const headers = await kcHeaders( request );
+	const r = await request.post( kcUsers, {
+		headers,
+		data: {
+			username: USER,
+			email: EMAIL,
+			firstName: 'Nora',
+			lastName: 'Tice',
+			enabled: true,
+			emailVerified: true,
+			credentials: [ { type: 'password', value: 'editor-pass', temporary: false } ],
+		},
+	} );
+	expect( r.status(), `Keycloak created ${ USER }` ).toBe( 201 );
+	// An API-created user gets the realm's default-roles composite, which the role-list mapper sends as
+	// several `Role` attributes; php-saml strict mode refuses the duplicate name. Drop it, as the fixture users have none.
+	const [ user ] = await ( await request.get( `${ kcUsers }?username=${ USER }&exact=true`, { headers } ) ).json();
+	const defaults = await ( await request.get( `${ KC }/admin/realms/vip-e2e/roles/default-roles-vip-e2e`, { headers } ) ).json();
+	await request.delete( `${ kcUsers }/${ user.id }/role-mappings/realm`, { headers, data: [ defaults ] } );
+	await setUserGroups( request, USER, [ 'CMS-Admins' ] );
+}
+
 test.describe.configure( { mode: 'serial' } );
 
 test.describe( 'PA-154 unbound administrator notice on the settings screen', () => {
@@ -69,8 +110,12 @@ test.describe( 'PA-154 unbound administrator notice on the settings screen', () 
 	/** @type {string[]} */
 	const boundByThisSpec = [];
 
-	test.beforeAll( async ( { request } ) => {
-		await setUserGroups( request, USER, [ 'CMS-Admins' ] );
+	/** @type {import('@playwright/test').APIRequestContext} */
+	let api;
+
+	test.beforeAll( async () => {
+		api = await pwRequest.newContext();
+		await createKeycloakUser( api );
 		try { wp( SERVICE, `user delete ${ EMAIL } --yes` ); } catch ( e ) { /* first run */ }
 		const password = crypto.randomBytes( 18 ).toString( 'hex' );
 		id = lastLine( wp( SERVICE, `user create ${ USER } ${ EMAIL } --role=administrator --user_pass=${ password } --porcelain` ) );
@@ -78,11 +123,17 @@ test.describe( 'PA-154 unbound administrator notice on the settings screen', () 
 		others = unboundIds().filter( ( other ) => other !== id );
 	} );
 
-	test.afterAll( () => {
-		for ( const other of boundByThisSpec ) {
-			try { wp( SERVICE, `vip-sso unbind ${ other } --yes` ); } catch ( e ) { /* already gone */ }
+	test.afterAll( async () => {
+		// Each step is independent: one failure must not skip the rest.
+		const steps = [
+			...boundByThisSpec.map( ( other ) => async () => { wp( SERVICE, `vip-sso unbind ${ other } --yes` ); } ),
+			async () => { wp( SERVICE, `user delete ${ EMAIL } --yes` ); },
+			async () => { if ( api ) { await deleteKeycloakUser( api ); } },
+			async () => { if ( api ) { await api.dispose(); } },
+		];
+		for ( const step of steps ) {
+			try { await step(); } catch ( e ) { /* already gone */ }
 		}
-		try { wp( SERVICE, `user delete ${ EMAIL } --yes` ); } catch ( e ) { /* already gone */ }
 	} );
 
 	test( 'EO1: an unbound administrator shows a warning notice with the count, both commands and the plain-text guide reference, and no account', async ( { page } ) => {

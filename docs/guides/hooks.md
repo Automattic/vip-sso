@@ -236,12 +236,12 @@ add_filter( 'vip_sso_network_roles_inline_seconds', 'my_network_roles_inline_sec
 ### vip_sso_sync_profile_names
 
 ```php
-apply_filters( 'vip_sso_sync_profile_names', bool $sync ): bool
+apply_filters( 'vip_sso_sync_profile_names', bool $sync, WP_User $user ): bool
 ```
 
 - **Default:** `true`.
 - **When it runs:** at each successful SSO sign-in of an existing account, after the identity checks pass and at the point where role mapping runs. When the filter returns `true` and the sign-in response carries a non-empty first name or last name that differs from the profile, VIP SSO updates `first_name` or `last_name`. Each name is sanitized and cut to 100 characters. It updates the display name to the new first and last name only while the display name is still a default: equal to the username, the email address, the NameID, or the previous first and last name ("First Last"). A display name edited by hand is kept. VIP Support accounts are never updated. A missing or empty attribute never blanks a field, and no change means no write.
-- **Parameters:** `$sync` (bool) is the default.
+- **Parameters:** `$sync` (bool) is the default. `$user` (`WP_User`) is the account signing in, so a site can turn the sync off for some accounts only.
 
 client-mu-plugins/example-file.php
 

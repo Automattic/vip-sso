@@ -185,6 +185,8 @@
       "email": "profile-sync-user@example.test",
       "enabled": true,
       "emailVerified": true,
+      "firstName": "Pat",
+      "lastName": "Sync",
       "credentials": [
         {
           "type": "password",
@@ -275,6 +277,26 @@
             "attribute.name": "email",
             "user.attribute": "email",
             "friendly.name": "email"
+          }
+        },
+        {
+          "name": "firstName",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "firstName",
+            "user.attribute": "firstName",
+            "friendly.name": "firstName"
+          }
+        },
+        {
+          "name": "lastName",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "lastName",
+            "user.attribute": "lastName",
+            "friendly.name": "lastName"
           }
         }
       ],

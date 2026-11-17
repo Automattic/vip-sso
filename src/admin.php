@@ -349,9 +349,10 @@ function kill_switch_notice() {
  * > General otherwise. The cheap tests run first.
  *
  * The count is Identity\binding_census(), the read behind preflight's
- * identity_binding check, so the two agree. It costs 2 user-table queries on a
- * single site and 3 on a multisite main site (up to 500 accounts, one more
- * usermeta query per further 500), only on this screen. "Configured" is
+ * identity_binding check, so the two agree. Measured cost, only on this screen:
+ * 3 queries on Settings > General, and 4 queries and 4 switch_to_blog() calls
+ * on Network Settings (5 queries when the usermeta is not already cached); one
+ * more usermeta query per further 500 accounts. "Configured" is
  * Preflight\build_config() returning a config, as preflight's no-config skip
  * decides it; that makes no query.
  *

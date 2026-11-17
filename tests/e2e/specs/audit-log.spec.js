@@ -17,13 +17,48 @@ async function eventsDuring( service, fn ) {
 	return auditEvents( service ).slice( before );
 }
 
-/** Set a Keycloak user's first and last name (empty strings remove the attributes from the assertion). */
+/** Set a Keycloak user's first and last name. Never blank: Keycloak stops a user with no names at "Update Account Information". */
 async function setKeycloakNames( request, username, firstName, lastName ) {
 	const headers = { Authorization: `Bearer ${ await kcAdminToken( request ) }`, 'Content-Type': 'application/json' };
 	const [ user ] = await ( await request.get( `${ KC }/admin/realms/vip-e2e/users?username=${ username }&exact=true`, { headers } ) ).json();
 	expect( user, `Keycloak user ${ username } exists` ).toBeTruthy();
 	const r = await request.put( `${ KC }/admin/realms/vip-e2e/users/${ user.id }`, { headers, data: { ...user, firstName, lastName } } );
 	expect( r.ok(), `update ${ username }` ).toBe( true );
+}
+
+/** The firstName and lastName mappers of a SAML client, as realm-export.json defines them. */
+const NAME_MAPPERS = [ 'firstName', 'lastName' ].map( ( name ) => ( {
+	name,
+	protocol: 'saml',
+	protocolMapper: 'saml-user-property-mapper',
+	config: { 'attribute.name': name, 'user.attribute': name, 'friendly.name': name },
+} ) );
+
+/** The admin API URL of a client's protocol mappers, and the mappers it has now. */
+async function clientMappers( request, clientId ) {
+	const headers = { Authorization: `Bearer ${ await kcAdminToken( request ) }`, 'Content-Type': 'application/json' };
+	const [ client ] = await ( await request.get( `${ KC }/admin/realms/vip-e2e/clients?clientId=${ encodeURIComponent( clientId ) }`, { headers } ) ).json();
+	expect( client, `Keycloak client ${ clientId } exists` ).toBeTruthy();
+	const url = `${ KC }/admin/realms/vip-e2e/clients/${ client.id }/protocol-mappers/models`;
+	return { headers, url, mappers: await ( await request.get( url, { headers } ) ).json() };
+}
+
+/** Stop a client sending firstName and lastName: the assertion then carries no name attribute. */
+async function removeNameMappers( request, clientId ) {
+	const { headers, url, mappers } = await clientMappers( request, clientId );
+	for ( const mapper of mappers.filter( ( m ) => NAME_MAPPERS.some( ( n ) => n.name === m.name ) ) ) {
+		const r = await request.delete( `${ url }/${ mapper.id }`, { headers } );
+		expect( r.ok(), `remove the ${ mapper.name } mapper of ${ clientId }` ).toBe( true );
+	}
+}
+
+/** Put back whichever of the two mappers the client lacks. Safe to call when both are there. */
+async function restoreNameMappers( request, clientId ) {
+	const { headers, url, mappers } = await clientMappers( request, clientId );
+	for ( const mapper of NAME_MAPPERS.filter( ( n ) => ! mappers.some( ( m ) => m.name === n.name ) ) ) {
+		const r = await request.post( url, { headers, data: mapper } );
+		expect( r.status(), `add the ${ mapper.name } mapper to ${ clientId }` ).toBe( 201 );
+	}
 }
 
 test.describe( 'Audit log', () => {
@@ -89,18 +124,21 @@ test.describe( 'Audit log', () => {
 		const LOGIN = 'profile-sync-user@example.test';
 		const field = ( name ) => wp( 'cli', `user get ${ LOGIN } --field=${ name }` ).trim();
 		const meta = ( key ) => wp( 'cli', `user meta get ${ LOGIN } ${ key }` ).trim();
-		await setKeycloakNames( request, 'profile-sync-user', '', '' );
+		const CLIENT = `${ BASE }/`;
+		// The Keycloak user always has names (Keycloak requires them). "No names arrive" is the client not sending them.
+		await setKeycloakNames( request, 'profile-sync-user', 'Pat', 'Sync' );
 		try { wp( 'cli', `user delete ${ LOGIN } --yes` ); } catch ( e ) { /* first run */ }
 
 		try {
 			// First sign-in with no name attributes: the account is created with the address as its display name.
+			await removeNameMappers( request, CLIENT );
 			await loginViaKeycloak( page, BASE, 'profile-sync-user' );
 			const id = Number( field( 'ID' ) );
-			expect( field( 'display_name' ), 'no names at the IdP: the display name is a default' ).toBe( LOGIN );
+			expect( field( 'display_name' ), 'no names from the IdP: the display name is a default' ).toBe( LOGIN );
 			expect( meta( 'first_name' ) ).toBe( '' );
 
-			// The IdP adds the attributes; the next sign-in shows them.
-			await setKeycloakNames( request, 'profile-sync-user', 'Pat', 'Sync' );
+			// The IdP starts sending the attributes; the next sign-in shows them.
+			await restoreNameMappers( request, CLIENT );
 			await page.context().clearCookies();
 			let events = await eventsDuring( 'wordpress', () => loginViaKeycloak( page, BASE, 'profile-sync-user' ) );
 			expect( meta( 'first_name' ) ).toBe( 'Pat' );
@@ -124,7 +162,13 @@ test.describe( 'Audit log', () => {
 			expect( field( 'display_name' ), 'a hand-edited display name is kept' ).toBe( 'Patricia the Great' );
 			expect( events.filter( ( e ) => e.user_id === id && 'profile_updated' === e.event ).map( ( e ) => e.fields ) ).toEqual( [ [ 'first_name' ] ] );
 		} finally {
-			await setKeycloakNames( request, 'profile-sync-user', '', '' ); // leave the realm as the fixture defines it
+			// Leave the realm as the fixture defines it. Each step is independent: one failure must not skip the other.
+			for ( const step of [
+				() => restoreNameMappers( request, CLIENT ),
+				() => setKeycloakNames( request, 'profile-sync-user', 'Pat', 'Sync' ),
+			] ) {
+				try { await step(); } catch ( e ) { console.warn( `audit-log cleanup: ${ e.message }` ); }
+			}
 		}
 	} );
 } );
