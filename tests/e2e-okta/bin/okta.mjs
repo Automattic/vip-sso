@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Okta fixtures for the opt-in Okta e2e suite (PA-vip-sso-140).
 //
-//   okta.mjs setup                          create or update every vip-sso-e2e-* fixture, write the state file
+//   okta.mjs setup [--acs-slash]            create or update every vip-sso-e2e-* fixture, write the state file
+//                                           (--acs-slash registers every ACS with a trailing slash)
+//   okta.mjs acs <app> slash|noslash        re-register one app's ACS, recipient and destination (PA-vip-sso-155)
 //   okta.mjs teardown                       delete every vip-sso-e2e-* fixture and the state file
 //   okta.mjs status                         list what exists (names and ids only)
 //   okta.mjs refresh                        re-read every app's metadata and launch link (read-only)
@@ -17,6 +19,11 @@
 // group and assigned to no app. The first app link (_links.appLinks[0].href)
 // is stored as launchUrl for the IdP-initiated sign-in spec.
 //
+// PA-vip-sso-155: every app also sends the user's first and last name as the
+// attribute statements firstName (user.firstName) and lastName (user.lastName),
+// and registers the canonical ACS without a trailing slash (PA-vip-sso-152).
+// `acs` flips one app between the two forms for the ACS-slash spec.
+//
 // Needs OKTA_ORG_HOST and OKTA_API_TOKEN in the environment (bin/env.sh fills
 // them from bw-secret). This is the ONLY test code allowed to make outbound
 // requests, and only to https://$OKTA_ORG_HOST (a *.okta.com or
@@ -27,7 +34,7 @@
 //   GET    /api/v1/apps?q=vip-sso-e2e-                (and filter=status eq "INACTIVE")
 //   POST   /api/v1/apps                               create Custom SAML 2.0 app (no name field)
 //   GET    /api/v1/apps/{id}                          read app (credentials.signing.kid)
-//   PUT    /api/v1/apps/{id}                          update app, switch signing kid
+//   PUT    /api/v1/apps/{id}                          update app, switch signing kid, switch ACS form
 //   POST   /api/v1/apps/{id}/lifecycle/deactivate     teardown
 //   DELETE /api/v1/apps/{id}                          teardown
 //   GET    /api/v1/apps/{id}/sso/saml/metadata?kid=   IdP metadata: issuer, SSO/SLO URL, certs
@@ -60,6 +67,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
 	GROUP_ATTRIBUTE, POLICY_NAME, PREFIX, ROLES, UNASSIGNED, USER_KEYS,
+	acsForm, hasNameAttributes, withAcs,
 	appLabel, assertOktaHost, buildPolicyRuleBody, buildSamlAppBody, buildUserBody, diffSignOn, encryptionEnabled, filterE2e, generatePassword,
 	groupName, hasSpCert, isE2eName, isE2eUser, isPolicyForbidden, isolationProblems, launchLink, mergeAppForUpdate, normalizeCert,
 	parseNextLink, parseSamlMetadata, parseSpCert, redact, spUrls, userLogin,
@@ -72,15 +80,15 @@ import {
  * so it never collides with the Keycloak stack (8090-8102).
  *
  *   key      instance                           ACS (audience / SLO derive the same way)
- *   single   single site                        http://localhost:8190/sso/verify/
- *   network  multisite network, main site       http://localhost:8194/sso/verify/
+ *   single   single site                        http://localhost:8190/sso/verify
+ *   network  multisite network, main site       http://localhost:8194/sso/verify
  *            (sub.localhost:8194 delegates to the main-site ACS, so no app of its own)
- *   site-a   per-site multisite, main site      http://localhost:8200/sso/verify/
- *   site-b   per-site multisite, subsite        http://sub.localhost:8200/sso/verify/
+ *   site-a   per-site multisite, main site      http://localhost:8200/sso/verify
+ *   site-b   per-site multisite, subsite        http://sub.localhost:8200/sso/verify
  *
- * Per app: audience / SP entity ID = <base>/, ACS = <base>/sso/verify/,
- * SLO = <base>/sso/sls. These are the plugin defaults (build_from_env() in
- * src/config.php). The values are also written into the state file (spEntityId,
+ * Per app: audience / SP entity ID = <base>/, ACS = <base>/sso/verify (no
+ * trailing slash since PA-vip-sso-152), SLO = <base>/sso/sls. These are the
+ * plugin defaults (build_from_env() in src/config.php). The values are also written into the state file (spEntityId,
  * spAcs, spSlo), so PA-141 can read them from there instead of repeating them.
  */
 export const SITES = {
@@ -319,7 +327,7 @@ function readSpCert() {
  * An update prints every setting it changes before it sends the PUT, so a
  * hand-made setting is never overwritten silently.
  */
-async function ensureApp( c, key, existingApps, notes, spCert ) {
+async function ensureApp( c, key, existingApps, notes, spCert, acsSlash = false ) {
 	const label = appLabel( key );
 	const found = existingApps.find( ( a ) => a.label === label );
 	const wantEncryption = Boolean( spCert ) && key === 'single';
@@ -331,7 +339,7 @@ async function ensureApp( c, key, existingApps, notes, spCert ) {
 	}
 	variants.push( { slo: false, what: 'no SLO' } );
 	for ( let i = 0; i < variants.length; i++ ) {
-		const desired = buildSamlAppBody( key, SITES[ key ].base, variants[ i ] );
+		const desired = buildSamlAppBody( key, SITES[ key ].base, { ...variants[ i ], acsSlash } );
 		try {
 			let app;
 			if ( found ) {
@@ -417,7 +425,7 @@ async function ensureMemberships( c, users, groups ) {
 	}
 }
 
-async function cmdSetup( c, host ) {
+async function cmdSetup( c, host, acsSlash = false ) {
 	const prior = readState();
 	const notes = [];
 	const state = { version: STATE_VERSION, generatedAt: new Date().toISOString(), orgHost: host, groupAttribute: GROUP_ATTRIBUTE, apps: {}, groups: {}, users: ( prior && prior.users ) || {}, policy: null, notes };
@@ -430,12 +438,12 @@ async function cmdSetup( c, host ) {
 	const existing = await findApps( c );
 	const apps = {};
 	for ( const key of Object.keys( SITES ) ) {
-		const written = await ensureApp( c, key, existing, notes, spCert );
+		const written = await ensureApp( c, key, existing, notes, spCert, acsSlash );
 		// Read back what Okta kept: the PUT/POST response is not the source of truth.
 		const app = await c.get( `/api/v1/apps/${ written.id }` );
 		const kid = signingKid( app );
 		const meta = await appMetadata( c, app, kid );
-		const sp = spUrls( SITES[ key ].base );
+		const sp = spUrls( SITES[ key ].base, { acsSlash } );
 		const prev = prior && prior.apps && prior.apps[ key ];
 		apps[ key ] = {
 			id: app.id,
@@ -454,6 +462,9 @@ async function cmdSetup( c, host ) {
 			launchUrl: launchLink( app, c.host ),
 			spCertificate: hasSpCert( app, spCert ),
 			assertionEncryption: encryptionEnabled( app ),
+			// PA-vip-sso-155: what Okta kept of the name attributes and the ACS form.
+			nameAttributes: hasNameAttributes( app ),
+			acsSlash: acsForm( app, SITES[ key ].base ) === 'slash',
 			spBase: SITES[ key ].base,
 			spEntityId: sp.entityId,
 			spAcs: sp.acs,
@@ -507,7 +518,14 @@ async function cmdSetup( c, host ) {
 	writeState( state );
 	say( `state written: ${ STATE_FILE } (mode 0600)` );
 	for ( const [ key, a ] of Object.entries( apps ) ) {
-		say( `  ${ key }: issuer ${ a.issuer } sso ${ a.ssoUrl } slo ${ a.sloUrl || '(none)' } certs ${ a.certs.length } spCert ${ a.spCertificate } encryption ${ a.assertionEncryption } launch ${ a.launchUrl ? 'yes' : 'NO' }` );
+		say( `  ${ key }: issuer ${ a.issuer } sso ${ a.ssoUrl } slo ${ a.sloUrl || '(none)' } certs ${ a.certs.length } spCert ${ a.spCertificate } encryption ${ a.assertionEncryption } names ${ a.nameAttributes } acs ${ a.acsSlash ? 'slash' : 'no slash' } launch ${ a.launchUrl ? 'yes' : 'NO' }` );
+	}
+	const noNames = Object.entries( apps ).filter( ( [ , a ] ) => ! a.nameAttributes ).map( ( [ k ] ) => k );
+	if ( noNames.length ) {
+		const note = `Okta did not keep the firstName/lastName attribute statements on: ${ noNames.join( ', ' ) }. The name-sync spec skips until they are set (SAML Settings, Attribute Statements: firstName = user.firstName, lastName = user.lastName), then run refresh.`;
+		warn( note );
+		notes.push( note );
+		writeState( state );
 	}
 	if ( spCert && apps.single && ! apps.single.assertionEncryption ) {
 		const note = 'single: Okta does not report assertion encryption on after the update (the API may not expose it). Turn it on by hand as README.md describes, then run refresh.';
@@ -701,20 +719,58 @@ async function cmdRefresh( c ) {
 		entry.launchUrl = launchLink( app, c.host );
 		entry.spCertificate = hasSpCert( app, spCert );
 		entry.assertionEncryption = encryptionEnabled( app );
-		say( `  ${ key }: issuer ${ entry.issuer } slo ${ entry.sloUrl || '(none)' } certs ${ entry.certs.length } spCert ${ entry.spCertificate } encryption ${ entry.assertionEncryption } launch ${ entry.launchUrl ? 'yes' : 'NO' }` );
+		entry.nameAttributes = hasNameAttributes( app );
+		entry.acsSlash = acsForm( app, SITES[ key ].base ) === 'slash';
+		say( `  ${ key }: issuer ${ entry.issuer } slo ${ entry.sloUrl || '(none)' } certs ${ entry.certs.length } spCert ${ entry.spCertificate } encryption ${ entry.assertionEncryption } names ${ entry.nameAttributes } acs ${ entry.acsSlash ? 'slash' : 'no slash' } launch ${ entry.launchUrl ? 'yes' : 'NO' }` );
 	}
 	writeState( state );
+}
+
+// Re-register one app's ACS, recipient and destination with or without the
+// trailing slash. Nothing else on the app changes. The spec that uses it
+// (13-acs-slash) restores the canonical form in `finally`; setup also restores it.
+async function cmdAcs( c, key, form ) {
+	const state = readState();
+	if ( ! state || ! state.apps || ! state.apps[ key ] ) {
+		throw new Error( `no state for app "${ key }"; run setup first` );
+	}
+	const entry = state.apps[ key ];
+	const current = await c.get( `/api/v1/apps/${ entry.id }` );
+	const base = SITES[ key ].base;
+	const before = acsForm( current, base );
+	const next = withAcs( current, base, form === 'slash' );
+	const changes = diffSignOn( current, next );
+	for ( const line of changes ) {
+		say( `  ${ line }` );
+	}
+	if ( changes.length ) {
+		await c.put( `/api/v1/apps/${ entry.id }`, next );
+	}
+	const now = acsForm( await c.get( `/api/v1/apps/${ entry.id }` ), base );
+	entry.acsSlash = now === 'slash';
+	entry.spAcs = spUrls( base, { acsSlash: entry.acsSlash } ).acs;
+	writeState( state );
+	say( `acs ${ key }: ${ before } -> ${ now }` );
+	if ( now !== form ) {
+		throw new Error( `Okta did not keep the ${ form } ACS form for ${ key } (it reports ${ now })` );
+	}
 }
 
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
-const USAGE = 'usage: okta.mjs setup | teardown | status | refresh | metadata <app> | rotate <single|network|site-a|site-b> generate|activate|restore';
+const USAGE = 'usage: okta.mjs setup [--acs-slash] | teardown | status | refresh | metadata <app> | acs <single|network|site-a|site-b> slash|noslash | rotate <single|network|site-a|site-b> generate|activate|restore';
 
 export async function main( argv, env ) {
 	const [ cmd, a1, a2 ] = argv;
-	if ( ! [ 'setup', 'teardown', 'status', 'refresh', 'metadata', 'rotate' ].includes( cmd ) ) {
+	if ( ! [ 'setup', 'teardown', 'status', 'refresh', 'metadata', 'rotate', 'acs' ].includes( cmd ) ) {
+		throw new Error( USAGE );
+	}
+	if ( cmd === 'setup' && a1 !== undefined && a1 !== '--acs-slash' ) {
+		throw new Error( USAGE );
+	}
+	if ( cmd === 'acs' && ( ! Object.keys( SITES ).includes( a1 ) || ! [ 'slash', 'noslash' ].includes( a2 ) ) ) {
 		throw new Error( USAGE );
 	}
 	if ( cmd === 'metadata' && ! Object.keys( SITES ).includes( a1 ) ) {
@@ -730,7 +786,7 @@ export async function main( argv, env ) {
 	const host = assertOktaHost( env.OKTA_ORG_HOST );
 	const c = makeClient( host, token );
 	if ( cmd === 'setup' ) {
-		await cmdSetup( c, host );
+		await cmdSetup( c, host, a1 === '--acs-slash' );
 	} else if ( cmd === 'teardown' ) {
 		await cmdTeardown( c );
 	} else if ( cmd === 'status' ) {
@@ -739,6 +795,8 @@ export async function main( argv, env ) {
 		await cmdRefresh( c );
 	} else if ( cmd === 'metadata' ) {
 		await cmdMetadata( c, a1 );
+	} else if ( cmd === 'acs' ) {
+		await cmdAcs( c, a1, a2 );
 	} else {
 		await cmdRotate( c, a1, a2 );
 	}

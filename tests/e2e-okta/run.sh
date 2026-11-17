@@ -16,6 +16,10 @@
 #               Run it before `okta.mjs setup`: with sp.crt present, setup sends it
 #               to every app (SLO) and asks for assertion encryption on `single`
 #
+# PA-vip-sso-155 specs 10-14 need no extra flag: forced SSO and name sync use the
+# env-override fixture and the Okta Users API. Run `okta.mjs setup` again first so
+# the apps send the name attributes and register the canonical ACS (no slash).
+#
 # Honored env: OKTA_ENCRYPTION_ON=1 runs the encrypted-assertion case (also run
 # when the state file says setup/refresh saw encryption on for `single`);
 # PLAYWRIGHT_SKIP_BROWSER_INSTALL=1 skips `playwright install`.
