@@ -70,7 +70,7 @@ The site's rewrite rules do not include the `/sso/` endpoints yet, usually right
 vip @example-app.production -- wp rewrite flush
 ```
 
-If `/sso/metadata/` shows `Invalid SSO settings. Contact your administrator.` instead of a 404 error, the endpoint is routed but SSO is not configured or the configuration is not valid. Run `wp vip-sso status` to find out which. While the [kill switch](kill-switch.md) is on, every `/sso/` path shows `Single sign-on is turned off on this site.` instead.
+The SP metadata does not need an identity provider: an unconfigured site serves it. If `/sso/metadata/` shows `Invalid SSO settings. Contact your administrator.` instead of a 404 error, the endpoint is routed but the service provider configuration is not valid, for example an SP certificate or key that cannot be read. Run `wp vip-sso status` to find out which. While the [kill switch](kill-switch.md) is on, every `/sso/` path shows `Single sign-on is turned off on this site.` instead.
 
 ## Certificate changes and signature errors
 

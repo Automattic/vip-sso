@@ -13,6 +13,8 @@ A site administrator chooses whether VIP SSO manages roles.
 
 Because roles are applied on every sign-in, a change to the user's groups in the identity provider takes effect the next time the user signs in with SSO. A role that a site administrator changes by hand in WordPress is replaced by the mapped role on the user's next SSO sign-in.
 
+The user's first and last name follow the identity provider in the same way: VIP SSO refreshes them at each sign-in, as described in [Sign in with SSO](sign-in-with-sso.md), and it changes the display name only while it is still a default.
+
 A site administrator can see the role that SSO assigned on the user's profile, in **Users** > **All Users** > the user's name, and in the **Role** column of the **Users** list.
 
 ![A user's profile in WP Admin with the Role field, set to Editor from the user's CMS-Editors group, marked as step 1.](images/roles-and-access-1-user-role.png)
