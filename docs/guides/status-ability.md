@@ -34,7 +34,7 @@ VIP SSO registers the **`vip-sso/status` ability** with the WordPress Abilities 
 | `idp_entity_id` | String | The identity provider (IdP) entity ID. |
 | `sp_entity_id` | String | The service provider (SP) entity ID. |
 | `acs_url` | String | The assertion consumer service (ACS) URL. |
-| `metadata_url` | String | The site's SP metadata URL. An empty string while the kill switch is on, because the metadata endpoint is disabled then. |
+| `metadata_url` | String | The SP metadata URL, `<SSO Base URL>/sso/metadata`. Since 0.12.1 it is built from the **SSO Base URL** like the URL the settings screen prints: with a custom **SSO Base URL** it is that URL, and on a subsite in network mode it is the main site's. An empty string while the kill switch is on, because the metadata endpoint is disabled then. |
 | `error` | String | Why the configuration is not valid, or an empty string. When `configured` is `false`, an empty string means nothing is configured, and a message means a configuration could not be built: for example, `Invalid IdP XML metadata` when the IdP metadata is missing or unreadable, or `a wpsimplesaml_config filter returned string, not an array.` when custom filter code returns the wrong type. When `configured` is `true`, it is why the configuration was rejected. |
 | `identity_binding` | String | The account binding mode, `strict`, `first-login` or `off`, as the `identity_binding` row of `wp vip-sso status` shows it. `(default)` follows the mode when `VIP_SAML_IDENTITY_BINDING` is not set, and `(setting not recognized)` when it is set to a value the plugin does not know. A mode name only, never an identity. |
 

@@ -241,6 +241,7 @@ apply_filters( 'vip_sso_sync_profile_names', bool $sync, WP_User $user ): bool
 
 - **Default:** `true`.
 - **When it runs:** at each successful SSO sign-in of an existing account, after the identity checks pass and at the point where role mapping runs. When the filter returns `true` and the sign-in response carries a non-empty first name or last name that differs from the profile, VIP SSO updates `first_name` or `last_name`. Each name is sanitized and cut to 100 characters. It updates the display name to the new first and last name only while the display name is still a default: equal to the username, the email address, the NameID, or the previous first and last name ("First Last"). A display name edited by hand is kept. VIP Support accounts are never updated. A missing or empty attribute never blanks a field, and no change means no write.
+- **Hooks that fire:** since 0.12.1 the first and last name are written as user meta, not through `wp_update_user()`. A sign-in that changes only a name fires the user meta hooks (`update_user_meta`, `updated_user_meta`, or `added_user_meta` for a name that was never stored) and does not fire WordPress's `profile_update` action or the other `wp_update_user()` hooks. Those fire only when the display name changes too, with only that field in the update. Code that reacts to a name change at sign-in should hook the user meta actions for `first_name` and `last_name`, or read the `profile_updated` audit line.
 - **Parameters:** `$sync` (bool) is the default. `$user` (`WP_User`) is the account signing in, so a site can turn the sync off for some accounts only.
 
 client-mu-plugins/example-file.php
@@ -396,7 +397,7 @@ add_filter( 'wpsimplesaml_force', '__return_true' );
 apply_filters( 'wpsimplesaml_log_in_link', bool $show ): bool
 ```
 
-- **Treatment:** overridden. VIP SSO replaces WP Simple SAML's link with its own button and asks this filter before rendering it. VIP SSO's callback, at priority 20, returns `false` while the kill switch is on. A `VIP_SAML_HIDE_LOGIN_LINK` value decides next, then the **Login screen** setting, and otherwise your value stands. A callback at a higher priority number than 20 decides the final value.
+- **Treatment:** overridden. VIP SSO replaces WP Simple SAML's link with its own button and asks this filter before rendering it. VIP SSO's callback, at priority 20, returns `false` while the kill switch is on. A recognized `VIP_SAML_HIDE_LOGIN_LINK` value decides next (an empty or unrecognized one is ignored since 0.12.1), then the **Login screen** setting, and otherwise your value stands. A callback at a higher priority number than 20 decides the final value.
 - **Prefer:** the **Login screen** setting, or `VIP_SAML_HIDE_LOGIN_LINK`.
 - **Related:** [VIP SSO settings](settings.md), [Style the SSO login button](login-button.md).
 

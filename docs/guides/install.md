@@ -107,7 +107,9 @@ Next, [configure the identity provider](configure-identity-provider.md).
 
 ## Remove VIP SSO
 
-Deleting VIP SSO from **Plugins** in WP Admin (a `plugins/` install) drops its two tables, the schema option `vip_sso_db_version` and the self-test option `vip_sso_store_self_test`. Removing a client MU plugin copy from the repository leaves them in place. Read more in [Roll back to WP Simple SAML](migrate-from-wp-simple-saml.md#roll-back-to-wp-simple-saml).
+Deleting VIP SSO from **Plugins** in WP Admin (a `plugins/` install) drops its two tables, the schema option `vip_sso_db_version` and the self-test option `vip_sso_store_self_test`. Since 0.12.1 it also clears the plugin's scheduled events. On a multisite network it clears them on every site of the network, 200 sites at a time and at most 50 times, so on the first 10,000 sites; on a larger network the other sites keep events that do nothing when they run, because the plugin is gone. Removing a client MU plugin copy from the repository leaves all of it in place.
+
+If a second copy of VIP SSO is loaded when the plugin is deleted, for example a client MU plugin copy beside the `plugins/` copy, the delete removes nothing: the tables, options and scheduled events belong to the copy that is still running. Before 0.12.1 that delete stopped with a PHP fatal error. Read more in [Roll back to WP Simple SAML](migrate-from-wp-simple-saml.md#roll-back-to-wp-simple-saml).
 
 ## Update VIP SSO
 

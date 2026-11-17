@@ -89,7 +89,7 @@ To require the identity provider for every sign-in, including VIP Support:
 2. In the **VIP SSO** section, uncheck **Allow WordPress VIP Support to sign in while SSO is forced** in **VIP Support access**.
 3. Select **Save Changes**.
 
-To set this in code instead, set `VIP_SAML_ALLOW_VIP_SUPPORT` to `false`. The constant takes precedence over the setting.
+To set this in code instead, set `VIP_SAML_ALLOW_VIP_SUPPORT` to `false`. The constant takes precedence over the setting. An empty or unrecognized value, such as a typo, also keeps VIP Support out: unlike the other boolean settings it does not fall back to the checkbox, the field shows locked and unchecked with a warning, and `wp vip-sso preflight` warns in `config_sources`.
 
 > **Caution**
 > With VIP Support access turned off, VIP Support cannot reach WP Admin on the site while SSO is forced. Support requests that need WP Admin access wait until an administrator turns the setting back on or turns off forced SSO.

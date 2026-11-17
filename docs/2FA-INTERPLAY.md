@@ -27,7 +27,7 @@ The SAML flag is stored in the WordPress session token at sign-on (`attach_sessi
 ## What to tell a customer
 
 1. **Force Redirect** (`VIP_SAML_FORCE`): every session is a SAML session, so nobody on the site is challenged by the platform; MFA is the IdP's job. Confirm the IdP actually enforces it.
-2. **Display log-in link** (optional SSO): SSO users are exempt; administrators who log in with a password are downgraded until they set up a second factor, as they would be on any VIP site. That is the intended behaviour, not a regression to explain away.
+2. **Display log-in link** (optional SSO): SSO users are exempt; administrators who log in with a password are downgraded until they set up a second factor, as they would be on any VIP site. That is the intended behavior, not a regression to explain away.
 3. **Users who had 2FA configured before SSO** are not challenged twice: enforcement is about having a factor, and the Two-Factor plugin's own login interception runs on `wp_login`, which upstream's SAML sign-on never fires.
 4. The recurring support pattern behind this document (Zendesk #230602, "Two-factor requirement for admins when using external SSO + MFA") was a OneLogin-plugin-era report; with this plugin the platform code path is the `SimpleSaml` branch above.
 

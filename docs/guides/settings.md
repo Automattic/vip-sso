@@ -80,7 +80,7 @@ Sets whether VIP SSO sets user roles on each SSO sign-in.
 
 Only these three values are saved. Any other value keeps the value already saved and shows "SSO Role Management was not changed: unsupported value".
 
-VIP SSO turns role management on automatically when a role mapping exists, either in the **Role mapping** table or in `VIP_SAML_ROLE_MAP`, whatever this field says. The `VIP_SAML_MANAGE_ROLES` constant overrides both this field and that automatic behavior: `true` turns role management on, and `false` turns it off even when a role mapping exists. Read more in [Map identity provider groups to roles](role-mapping.md).
+VIP SSO turns role management on automatically when a role mapping exists, either in the **Role mapping** table or in `VIP_SAML_ROLE_MAP`, whatever this field says. The `VIP_SAML_MANAGE_ROLES` constant overrides both this field and that automatic behavior: `true` turns role management on, and `false` turns it off even when a role mapping exists. An empty or unrecognized `VIP_SAML_MANAGE_ROLES` value is ignored, so the mapping and this field decide (since 0.12.1). Read more in [Map identity provider groups to roles](role-mapping.md).
 
 ### SSO delegation whitelisted hosts
 
@@ -113,7 +113,7 @@ The name of the SAML attribute that contains the user's identity provider group 
 
 A table that pairs an **IdP group** name with a **WordPress role**. Select **Add mapping** to add a row, and **Remove** to delete one. New rows start on **Select a role**, and a row saved with an IdP group but no role is not saved and is reported as an error. The table always ends in one blank row, so without JavaScript a mapping is added by filling in that row and saving, and removed by clearing its **IdP group** and saving. While `VIP_SAML_ROLE_MAP` is set, the table is locked: its fields, **Remove**, and **Add mapping** are disabled. A user who matches several rows receives every matched role. Each row stores one role. Mappings that grant several roles to one group, map roles per network site, or grant Super Admin are set in `VIP_SAML_ROLE_MAP` and show in the table as read-only JSON.
 
-Mapped roles are applied on every SSO sign-in while role management is on, as the field description on screen says. When `VIP_SAML_MANAGE_ROLES` turns role management off, the description says instead that the mappings are not applied. Read more in [Map identity provider groups to roles](role-mapping.md).
+Mapped roles are applied on every SSO sign-in while role management is on, as the field description on screen says. When `VIP_SAML_MANAGE_ROLES` turns role management off, the description says instead that the mappings are not applied. When `VIP_SAML_MANAGE_ROLES` is set to an empty or unrecognized value, the description starts with "`VIP_SAML_MANAGE_ROLES` is empty or not a recognized value (use true or false) and is ignored." and then says the mappings are applied, because that is what a sign-in does. Read more in [Map identity provider groups to roles](role-mapping.md).
 
 **Role mapping and SSO Role Management.** The **SSO Role Management** field in the SSO Configuration section can say **Disabled** while role management is on, because a role mapping (the table or `VIP_SAML_ROLE_MAP`) turns it on. Only `VIP_SAML_MANAGE_ROLES` set to `false` turns it off. The screen does not change the field to show this.
 
@@ -123,19 +123,19 @@ The role for SSO users whose groups match no row in **Role mapping**. The first 
 
 ### Profile attributes
 
-The SAML attribute names for three profile fields: **Email attribute** (default `email`), **First name attribute** (default `firstName`), and **Last name attribute** (default `lastName`). On a multisite in per-site mode, only a network administrator (a user with `manage_network_options`, a Super Admin by default) can change all three, because **Email attribute** decides which account a sign-in matches and the name attributes decide which values a sign-in writes to profiles that every network site shares. Other users see the fields read-only, with a note. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode). The first name and last name that these attributes carry are copied to the WordPress profile at account creation and refreshed at each later sign-in when they differ. Read more in [Sign in with SSO](sign-in-with-sso.md). Leave a field empty to use its default. All three fields are locked when `VIP_SAML_ATTRIBUTE_MAP` is set. The locked fields show the saved values, not the ones in force: the environment map is applied on top of them, key by key, so a key it does not contain still uses the saved or default attribute name.
+The SAML attribute names for three profile fields: **Email attribute** (default `email`), **First name attribute** (default `firstName`), and **Last name attribute** (default `lastName`). On a multisite in per-site mode, only a network administrator (a user with `manage_network_options`, a Super Admin by default) can change all three, because **Email attribute** decides which account a sign-in matches and the name attributes decide which values a sign-in writes to profiles that every network site shares. Other users see the fields read-only. The three fields share one note, which names all of them: "Only a network administrator can change the identity provider, account-matching or name attribute settings for this site. A network administrator can change it on this screen, with WP-CLI, or in code (VIP_SSO_CONFIG, constants, or environment variables)." Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode). The first name and last name that these attributes carry are copied to the WordPress profile at account creation and refreshed at each later sign-in when they differ. Read more in [Sign in with SSO](sign-in-with-sso.md). Leave a field empty to use its default. All three fields are locked when `VIP_SAML_ATTRIBUTE_MAP` is set. The locked fields show the saved values, not the ones in force: the environment map is applied on top of them, key by key, so a key it does not contain still uses the saved or default attribute name.
 
 ### Multisite access
 
-Shown on multisite only. When **Automatically add SSO users to network sites they visit, using the default role** is checked, which is the default, a user who completes an SSO sign-in on a network site they do not belong to is added to that site with the site's WordPress **New User Default Role**. Uncheck it on networks that manage site membership explicitly. Overridden by `VIP_SAML_ADD_USERS_TO_SITE`.
+Shown on multisite only. When **Automatically add SSO users to network sites they visit, using the default role** is checked, which is the default, a user who completes an SSO sign-in on a network site they do not belong to is added to that site with the site's WordPress **New User Default Role**. Uncheck it on networks that manage site membership explicitly. Overridden by `VIP_SAML_ADD_USERS_TO_SITE`. An empty or unrecognized value of that setting does not lock the field: the checkbox applies, and a warning under it names the setting (since 0.12.1).
 
 ### Login screen
 
-When **Hide the "SSO Login" link on the WordPress login screen** is checked, the SSO button is not shown on the login screen. SSO sign-in stays available at the site's `/sso/login/` path. This setting has no effect under **Force Redirect**, because the login screen is not shown. Overridden by `VIP_SAML_HIDE_LOGIN_LINK`.
+When **Hide the "SSO Login" link on the WordPress login screen** is checked, the SSO button is not shown on the login screen. SSO sign-in stays available at the site's `/sso/login/` path. This setting has no effect under **Force Redirect**, because the login screen is not shown. Overridden by `VIP_SAML_HIDE_LOGIN_LINK`. An empty or unrecognized value of that setting does not lock the field: the checkbox applies, and a warning under it names the setting (since 0.12.1).
 
 ### VIP Support access
 
-When **Allow WordPress VIP Support to sign in while SSO is forced** is checked, which is the default, WordPress VIP Support can sign in with a password while SSO is forced. Only temporary VIP Support accounts can sign in this way, and only through the Automattic network. Uncheck it to require the identity provider for every sign-in, including VIP Support and requests through the Automattic network. This setting has no effect when SSO is not forced. Overridden by `VIP_SAML_ALLOW_VIP_SUPPORT`. Read more in [Force SSO](force-sso.md#vip-support-access).
+When **Allow WordPress VIP Support to sign in while SSO is forced** is checked, which is the default, WordPress VIP Support can sign in with a password while SSO is forced. Only temporary VIP Support accounts can sign in this way, and only through the Automattic network. Uncheck it to require the identity provider for every sign-in, including VIP Support and requests through the Automattic network. This setting has no effect when SSO is not forced. Overridden by `VIP_SAML_ALLOW_VIP_SUPPORT`. An empty or unrecognized value of that setting keeps VIP Support access off, whatever is saved here: the field stays locked and unchecked, and a warning under it says the value is not recognized. Set it to `true` or `false`, or remove it. Read more in [Force SSO](force-sso.md#vip-support-access).
 
 ### Single logout URL
 
@@ -156,6 +156,17 @@ The row also lists the **SP metadata** and **ACS URL** values to give to the ide
 ![A locked Role mapping table with disabled Remove and Add mapping buttons, a locked Single logout URL, and Environment overrides listing seven constants.](images/settings-3-environment-overrides.png)
 
 *Example screenshot of fields locked by code and the Environment overrides row on a site with settings pinned in code.*
+
+## Unbound administrator warning
+
+While identity binding is `strict` (the default) and SSO is configured, the screen shows a warning when administrator-level accounts are not bound, because those accounts cannot sign in with SSO until an operator binds them. It shows on **Settings** > **General** on a single site and in per-site mode, and on **Network Settings** in network mode, and nowhere else. It names the two `wp vip-sso bind` commands and the roll-out guide, and never an account.
+
+- On a single site and in per-site mode it reads "N administrator-level accounts cannot sign in with SSO until an operator binds them."
+- On **Network Settings** it reads "N administrator-level accounts across this network cannot sign in with SSO until an operator binds them." The count covers the administrator-level accounts of every network site plus Super Admins, the accounts a sign-in refuses.
+- On a network with more than 200 sites it adds "This network has more sites than the first 200 that were examined, so administrator-level accounts of the other sites are not counted."
+- When more than 20,000 administrator-level accounts exist, or the accounts of the network could not be read, it adds "More administrator-level accounts exist than were examined."
+
+The count is the one the `identity_binding` check of `wp vip-sso preflight` reports. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso).
 
 ## Kill switch banner
 

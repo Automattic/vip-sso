@@ -17,7 +17,7 @@
 
 Role management is on when any of these is true, checked in this order:
 
-1. `VIP_SAML_MANAGE_ROLES` is set. Its value decides, and nothing below is checked.
+1. `VIP_SAML_MANAGE_ROLES` is set to a recognized boolean value. Its value decides, and nothing below is checked. An empty or unrecognized value is ignored, with a `config_value_ignored` audit line, and the next two are checked (since 0.12.1).
 2. A role mapping exists in `VIP_SAML_ROLE_MAP` or in the **Role mapping** table.
 3. **SSO Role Management** in the **SSO Configuration** section is set to either enabled option.
 
