@@ -908,14 +908,22 @@ class PreflightTest extends TestCase {
 
 	public function test_the_served_acs_url_passes_with_or_without_the_trailing_slash(): void {
 		$this->configure_idp_env();
-		$this->assertSame( 'pass', $this->check( run(), 'sp_endpoints' )['status'], 'env-built: /sso/verify/' );
+		$check = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'pass', $check['status'], 'env-built: /sso/verify' );
+		$this->assertSame( 'https://example.com/sso/verify', $check['detail']['acs_url'], 'the env builder advertises no trailing slash (PA-vip-sso-152)' );
 
 		$this->clear_env();
 		$GLOBALS['__upstream_config'] = $this->ui_config();
 		$check                        = $this->check( run(), 'sp_endpoints' );
 
 		$this->assertSame( 'pass', $check['status'], 'UI-built: /sso/verify' );
-		$this->assertSame( 'https://example.com/sso/verify/', $check['detail']['expected_acs_url'] );
+		$this->assertSame( 'https://example.com/sso/verify', $check['detail']['expected_acs_url'], 'one canonical form, no trailing slash (PA-vip-sso-152)' );
+
+		// A config that still carries the slash (a filter, say) names the same route.
+		$GLOBALS['__upstream_config'] = $this->ui_config( [], [ 'assertionConsumerService' => [ 'url' => 'https://example.com/sso/verify/' ] ] );
+
+		$this->assertSame( 'pass', $this->check( run(), 'sp_endpoints' )['status'], 'slashed: still the served route' );
 	}
 
 	public function test_an_acs_url_this_plugin_does_not_serve_fails(): void {
@@ -3847,6 +3855,17 @@ class PreflightTest extends TestCase {
 
 		// PA-vip-sso-026 added identity_binding the same way, at the end.
 		$identity = $this->take_check( $golden, 'identity_binding' );
+
+		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
+		// builder advertises and preflight expects. Assert the new form here,
+		// then hold the rest of the report to the 7e05ba2 bytes by putting
+		// back the form that commit printed in these two fields only.
+		$sp_index = array_search( 'sp_endpoints', array_column( $golden['report']['checks'], 'id' ), true );
+		$this->assertIsInt( $sp_index, 'sp_endpoints is in the report' );
+		$this->assertSame( 'https://example.com/sso/verify', $golden['report']['checks'][ $sp_index ]['detail']['acs_url'] );
+		$this->assertSame( 'https://example.com/sso/verify', $golden['report']['checks'][ $sp_index ]['detail']['expected_acs_url'] );
+		$golden['report']['checks'][ $sp_index ]['detail']['acs_url']          = 'https://example.com/sso/verify/';
+		$golden['report']['checks'][ $sp_index ]['detail']['expected_acs_url'] = 'https://example.com/sso/verify/';
 
 		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 

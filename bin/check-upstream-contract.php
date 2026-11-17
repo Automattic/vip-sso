@@ -99,6 +99,11 @@ $required_strings = [
 	"register_setting( \$settings_section, 'sso_debug'"     => "SSO Debug via Cookies stored in option 'sso_debug' (Security\\sso_debug_enabled())",
 	"update_site_option( 'sso_debug'"                       => "network SSO Debug via Cookies saved with update_site_option (Security\\sso_debug_enabled())",
 	"'url' => \$sp_base_url . 'verify'" => 'UI builder ACS URL is the SSO Base URL plus sso/verify (Preflight\\check_sp_endpoints())',
+	// src/sp-metadata.php serves SP-only metadata one priority ahead of
+	// upstream's endpoint(), and builds the same sp block upstream's UI
+	// builder does, so the document matches the config once an IdP is saved.
+	"add_action( 'template_redirect', __NAMESPACE__ . '\\\\endpoint', 9 )" => 'endpoint() on template_redirect/9 (Config\\serve_sp_metadata_without_idp() runs at 8)',
+	"'entityId'                 => \$sp_home_url," => 'UI builder SP entity ID is the SSO Base URL (Config\\sp_only_config())',
 ];
 
 $source = '';
