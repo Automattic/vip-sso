@@ -337,6 +337,7 @@ if ( ! class_exists( 'WP_User' ) ) {
 		public $ID;
 		public $user_email;
 		public $user_login = '';
+		public $display_name = '';
 		public $roles  = []; // Roles on the current site, like core.
 		public $caps   = []; // User-level capability grants on the current site, like core.
 		public $writes = 0;  // set_role()/add_role() calls, to assert no-op skips.
@@ -494,6 +495,34 @@ if ( ! function_exists( 'restore_current_blog' ) ) {
 if ( ! function_exists( 'get_userdata' ) ) {
 	function get_userdata( $user_id ) {
 		return get_user_by( 'ID', $user_id );
+	}
+}
+
+if ( ! function_exists( 'sanitize_text_field' ) ) {
+	function sanitize_text_field( $value ) {
+		return trim( strip_tags( (string) $value ) );
+	}
+}
+
+if ( ! function_exists( 'wp_update_user' ) ) {
+	// Records the call and applies it like core: names to user meta, display_name to the user.
+	function wp_update_user( $userdata ) {
+		vip_sso_test_record_write( 'wp_update_user' );
+		$GLOBALS['__wp_update_user_calls'][] = $userdata;
+
+		foreach ( [ 'first_name', 'last_name' ] as $key ) {
+			if ( isset( $userdata[ $key ] ) ) {
+				$GLOBALS['__wp_user_meta'][ $userdata['ID'] ][ $key ] = $userdata[ $key ];
+			}
+		}
+
+		foreach ( $GLOBALS['__wp_users'] as $user ) {
+			if ( $user->ID === $userdata['ID'] && isset( $userdata['display_name'] ) ) {
+				$user->display_name = $userdata['display_name'];
+			}
+		}
+
+		return $userdata['ID'];
 	}
 }
 

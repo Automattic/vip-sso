@@ -270,6 +270,8 @@ function bootstrap() {
 	add_action( Store\INSTALL_HOOK, __NAMESPACE__ . '\\run_scheduled_store_install' );
 	add_action( 'init', __NAMESPACE__ . '\\schedule_store_install_when_missing' );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
+	// Names follow the IdP at each sign-in (PA-vip-sso-153), after the roles.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\sync_profile_names_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	// An account SSO creates is bound to the NameID that created it, once the
 	// role mapping above has decided whether it is administrator-level.
