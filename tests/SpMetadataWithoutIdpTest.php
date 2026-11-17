@@ -379,7 +379,9 @@ class SpMetadataWithoutIdpTest extends TestCase {
 
 		$admin = (string) file_get_contents( $root . '/src/admin.php' );
 
-		$this->assertStringContainsString( "esc_url( home_url( '/sso/verify' ) )", $admin, 'the settings screen' );
+		// The settings screen prints both URLs from the SSO Base URL, not home_url() (PA-vip-sso-158).
+		$this->assertStringContainsString( "esc_url( \\WPVIP\\SSO\\Config\\sp_endpoint_url( 'verify', \$sp_base ) )", $admin, 'the settings screen' );
+		$this->assertStringNotContainsString( "home_url( '/sso/", $admin, 'no SP URL on the settings screen is built from this site\'s home URL' );
 		$this->assertStringContainsString( "'url'     => sp_home_url( '/sso/verify' ),", (string) file_get_contents( $root . '/src/config.php' ), 'the env builder' );
 		$this->assertStringContainsString( "\$expected = \$base . 'sso/verify';", (string) file_get_contents( $root . '/src/preflight.php' ), 'preflight sp_endpoints' );
 	}

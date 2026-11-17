@@ -446,4 +446,43 @@ class ReplayClaimTest extends TestCase {
 
 		$this->assertSame( 6, outgoing_logout_request_user( '_out-twice' ) );
 	}
+
+	// --- retention cap (red-team 0.11.0 F-07) --------------------------------
+
+	/**
+	 * The docblock of is_replayed_assertion() said retention has no upper
+	 * cap. It has one, the table's unsigned 32-bit time column (2106), and
+	 * past it the response is refused, not kept for less time.
+	 */
+	public function test_an_assertion_that_would_have_to_be_kept_past_2106_is_refused_not_stored(): void {
+		$id   = self::id();
+		$log  = (string) tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$prev = ini_set( 'error_log', $log );
+
+		try {
+			$this->assertTrue( is_replayed_assertion( $id, \WPVIP\SSO\Store\MAX_TIME ), 'refused like a replay' );
+		} finally {
+			ini_set( 'error_log', (string) $prev );
+			unlink( $log );
+		}
+
+		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows(), 'no shortened record is written' );
+		$this->assertSame( 4294967295, \WPVIP\SSO\Store\MAX_TIME );
+		$this->assertSame( '2106-02-07', gmdate( 'Y-m-d', \WPVIP\SSO\Store\MAX_TIME ) );
+	}
+
+	public function test_the_retention_docblock_states_the_cap(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/security.php' );
+		$start  = strpos( $source, ' * Record an assertion ID as consumed' );
+		$end    = strpos( $source, 'function is_replayed_assertion(' );
+
+		$this->assertIsInt( $start );
+		$this->assertIsInt( $end );
+
+		$docblock = substr( $source, $start, $end - $start );
+
+		$this->assertStringNotContainsString( 'There is no upper cap', $docblock );
+		$this->assertStringContainsString( 'Store\\MAX_TIME, 7 February 2106', $docblock );
+		$this->assertStringContainsString( 'refused like a replay', $docblock );
+	}
 }

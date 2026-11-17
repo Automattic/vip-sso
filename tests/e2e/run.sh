@@ -360,6 +360,21 @@ for i in "${!pids[@]}"; do
 done
 [ "$failed" -eq 0 ] || exit 1
 
+# No instance may reach for an outside host (verify 0.12.1 r2 V2-06): with
+# show_avatars on, WordPress prints secure.gravatar.com image URLs in the
+# admin bar and on user screens, and a browser fetches them. Off on every
+# instance, and on the second site of each network (the URLs the setup
+# functions above already address); sso-login.spec.js checks it.
+echo "--- turning avatars off on every instance (no gravatar host in wp-admin) ---"
+for target in "cli" "cli-forced" "cli-killswitch" "cli-uiconfig" "cli-signed" "cli-dashboard" "cli-config" "cli-store" \
+	"cli-multisite" "cli-multisite --url=http://sub.localhost:8094/" \
+	"cli-persite" "cli-persite --url=http://sub.localhost:8100/" \
+	"cli-sharedcookie" "cli-sharedcookie --url=http://localhost:8101/forced/"; do
+	set -- $target
+	wpcli "$@" option update show_avatars 0 > "$WORK/avatars.log" 2>&1 \
+		|| { echo "could not turn avatars off for ${target}:" >&2; cat "$WORK/avatars.log" >&2; exit 1; }
+done
+
 echo "--- verifying SP metadata endpoints respond ---"
 # 8095 (uiconfig) starts with zero IdP config on purpose; its metadata
 # endpoint only works once ui-configured-idp.spec.js configures it. 8097

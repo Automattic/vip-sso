@@ -4,10 +4,18 @@
  * `client-mu-plugins` copy is never "deleted", so nothing runs there).
  *
  * Drops the replay and NameID claim tables and the schema marker, and the
- * stored data of the removed VIP Dashboard sync. The plugin
+ * stored data of the removed VIP Dashboard sync, and clears the plugin's
+ * cron events on every site of a network. The plugin
  * is gone, so there is nothing left for the claims to protect. The table
  * statements live in src/store.php, the plugin's only database access; this
  * file holds none (tests/StaticGuardsTest.php).
+ *
+ * Two copies (red-team 0.11.0 F-09). WordPress only deletes an inactive
+ * plugin, so when the plugin's functions are already defined from other
+ * files, a second copy (a `client-mu-plugins` one, say) is running on this
+ * site. Loading this copy's files would then stop the request with "Cannot
+ * redeclare", and the tables, options and cron events belong to the copy
+ * that is still running: nothing is loaded and nothing is removed.
  *
  * @package WPVIP\SSO
  */
@@ -18,8 +26,56 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
 }
 
+// Each file this script loads, with a function it defines.
+$vip_sso_files = array(
+	__DIR__ . '/src/store.php'          => __NAMESPACE__ . '\\Store\\uninstall',
+	__DIR__ . '/src/legacy-cleanup.php' => __NAMESPACE__ . '\\LegacyCleanup\\remove_dashboard_sync_data',
+);
+
+foreach ( $vip_sso_files as $vip_sso_file => $vip_sso_function ) {
+	if ( ! function_exists( $vip_sso_function ) ) {
+		continue;
+	}
+
+	// Defined by this copy's own file (already loaded): nothing to guard.
+	if ( realpath( (string) ( new \ReflectionFunction( $vip_sso_function ) )->getFileName() ) === realpath( $vip_sso_file ) ) {
+		continue;
+	}
+
+	// Another copy of the plugin is running. Its data stays.
+	return;
+}
+
 require_once __DIR__ . '/src/store.php';
 require_once __DIR__ . '/src/legacy-cleanup.php';
+
+/**
+ * Every cron hook the plugin schedules, by name: the files that define the
+ * constants (src/security.php, src/users.php) cannot be loaded here on
+ * their own. tests/UninstallTest.php fails when a hook is added to src/ and
+ * not to this list.
+ */
+const UNINSTALL_CRON_HOOKS = array(
+	'vip_sso_install_tables',         // Store\INSTALL_HOOK.
+	'vip_sso_purge_replay_records',   // Security\REPLAY_PURGE_HOOK.
+	'vip_sso_index_name_ids',         // Security\NAME_ID_INDEX_HOOK.
+	'vip_sso_apply_network_roles',    // Users\FANOUT_HOOK (scheduled with a user ID argument).
+	'vip_simple_saml_dashboard_sync', // LegacyCleanup\CRON_HOOK.
+);
+
+/** Sites per query, and the most queries, while clearing cron events on a network. */
+const UNINSTALL_SITES_PAGE      = 200;
+const UNINSTALL_SITES_MAX_PAGES = 50;
+
+/**
+ * Remove every event of the plugin's cron hooks on the current site,
+ * whatever arguments it was scheduled with.
+ */
+function uninstall_clear_cron_events() {
+	foreach ( UNINSTALL_CRON_HOOKS as $hook ) {
+		wp_unschedule_hook( $hook );
+	}
+}
 
 Store\uninstall();
 
@@ -39,4 +95,40 @@ if ( $vip_sso_switched ) {
 	restore_current_blog();
 }
 
-wp_clear_scheduled_hook( Store\INSTALL_HOOK );
+// Cron events are per site: this one first, then every other site of the
+// network, a page at a time and no more than UNINSTALL_SITES_MAX_PAGES
+// pages (10,000 sites), so the delete request stays bounded. On a larger
+// network the sites past the cap keep their events; with the plugin gone
+// an event there finds no callback when it runs, which does nothing.
+uninstall_clear_cron_events();
+
+if ( is_multisite() ) {
+	$vip_sso_this_site = (int) get_current_blog_id();
+
+	for ( $vip_sso_page = 0; $vip_sso_page < UNINSTALL_SITES_MAX_PAGES; $vip_sso_page++ ) {
+		$vip_sso_sites = (array) get_sites(
+			array(
+				'network_id' => get_current_network_id(),
+				'fields'     => 'ids',
+				'number'     => UNINSTALL_SITES_PAGE,
+				'offset'     => $vip_sso_page * UNINSTALL_SITES_PAGE,
+				'orderby'    => 'id',
+				'order'      => 'ASC',
+			)
+		);
+
+		foreach ( $vip_sso_sites as $vip_sso_site ) {
+			if ( (int) $vip_sso_site === $vip_sso_this_site ) {
+				continue;
+			}
+
+			switch_to_blog( (int) $vip_sso_site );
+			uninstall_clear_cron_events();
+			restore_current_blog();
+		}
+
+		if ( count( $vip_sso_sites ) < UNINSTALL_SITES_PAGE ) {
+			break;
+		}
+	}
+}

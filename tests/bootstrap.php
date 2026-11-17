@@ -694,9 +694,13 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 }
 
 if ( ! function_exists( 'wp_cache_add' ) ) {
-	// Add-if-absent into the shim cache, per blog and group (the TTL is ignored).
+	// Add-if-absent into the shim cache, per blog and group. The TTL is not
+	// applied (a test that needs an expiry empties the cache); every call is
+	// recorded as [ blog, group, key, expire ] in $GLOBALS['__wp_cache_adds'].
 	function wp_cache_add( $key, $data, $group = '', $expire = 0 ) {
 		$blog = $GLOBALS['__wp_current_blog'];
+
+		$GLOBALS['__wp_cache_adds'][] = [ $blog, $group, $key, $expire ];
 
 		if ( isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) && array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) ) {
 			return false;
@@ -1342,6 +1346,17 @@ if ( ! function_exists( 'wp_doing_cron' ) ) {
 if ( ! function_exists( 'wp_clear_scheduled_hook' ) ) {
 	function wp_clear_scheduled_hook( $hook ) {
 		vip_sso_test_record_write( 'wp_clear_scheduled_hook' );
+		unset( $GLOBALS['__wp_cron'][ $hook ] );
+		return 1;
+	}
+}
+
+if ( ! function_exists( 'wp_unschedule_hook' ) ) {
+	// Core's: every event of a hook on the current site, whatever its
+	// arguments. Each call is recorded as [ blog, hook ].
+	function wp_unschedule_hook( $hook ) {
+		vip_sso_test_record_write( 'wp_unschedule_hook' );
+		$GLOBALS['__wp_unscheduled_hooks'][] = [ $GLOBALS['__wp_current_blog'], $hook ];
 		unset( $GLOBALS['__wp_cron'][ $hook ] );
 		return 1;
 	}

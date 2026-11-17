@@ -264,7 +264,7 @@ function status() {
 		'sp_entity_id'     => config_url( $config, array( 'sp', 'entityId' ), '' ),
 		'acs_url'          => config_url( $config, array( 'sp', 'assertionConsumerService', 'url' ), '' ),
 		// '' while the kill switch is on: the endpoint answers 503 then.
-		'metadata_url'     => $kill ? '' : home_url( '/sso/metadata/' ),
+		'metadata_url'     => $kill ? '' : home_url( '/sso/metadata' ),
 		'error'            => $built['error'],
 		'identity_binding' => identity_binding_label(),
 	);

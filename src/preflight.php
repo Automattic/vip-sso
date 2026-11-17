@@ -1340,7 +1340,7 @@ function check_sp_endpoints( array $config ) {
 			'acs_url'              => $shown_acs,
 			'expected_acs_url'     => $expected,
 			'sp_entity_id'         => redact_userinfo( trim( (string) $entity ) ),
-			'metadata_url'         => $base . 'sso/metadata/',
+			'metadata_url'         => $base . 'sso/metadata',
 			'sp_site'              => is_network_mode() ? 'main' : 'this',
 			'custom_sso_base'      => $shown_base,
 			'custom_sso_base_host' => $custom_host,

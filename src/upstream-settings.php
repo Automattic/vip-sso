@@ -133,7 +133,8 @@ function keep_locked( $value, $option, $label ) {
 			sprintf( '%s was not changed: it is managed by VIP_SAML_FORCE', $label )
 		);
 
-		Config\log_once( 'config_value_ignored', $option );
+		// A refused save is an act by a signed-in administrator: one line each time, not once per hour.
+		Config\log_once( 'config_value_ignored', $option, array(), true );
 	}
 
 	return $stored;
@@ -169,5 +170,6 @@ function refuse( $option, $label ) {
 	);
 
 	// The setting name only, once per request and site; never the value.
-	Config\log_once( 'config_value_ignored', $option );
+	// A refused save is an act: no hourly limit across requests.
+	Config\log_once( 'config_value_ignored', $option, array(), true );
 }

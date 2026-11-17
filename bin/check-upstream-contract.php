@@ -190,6 +190,54 @@ if ( ! preg_match( '/WP_CLI::add_command\(\s*\'simple-saml response\',\s*\'Human
 	$missing[] = "cli: {$plugin_file} no longer calls WP_CLI::add_command( 'simple-saml response', 'HumanMade\\\\SimpleSaml\\\\Response_Command' ) - src/upstream-cli.php hooks before_/after_add_command:simple-saml response and would no longer remove it";
 }
 
+// php-saml methods the VIP layer calls on the Auth instance upstream builds.
+// php-saml is upstream's dependency, not ours: a bump of wp-simple-saml can
+// move it to a release that renames one. Security\require_assertion_binding()
+// (src/audience-binding.php), Security\assertion_valid_until(), the logout
+// handlers (src/security.php) and Identity (src/identity.php) read the
+// message php-saml just validated through getLastResponseXML(), relied on
+// since PA-vip-sso-150; without it they would read nothing and refuse (or,
+// for logout, skip) every message.
+$required_php_saml_methods = [
+	'src/Saml2/Auth.php' => [
+		'public function getLastResponseXML(' => 'OneLogin\\Saml2\\Auth::getLastResponseXML() (the validated Response the Recipient, replay, identity and logout checks read)',
+	],
+];
+
+// Installed beside upstream (Composer), nested under it (a built zip), or in
+// this project's own vendor/ when the upstream path is a bare clone.
+$php_saml = null;
+
+foreach ( [ rtrim( $upstream, '/' ) . '/vendor/onelogin/php-saml', dirname( rtrim( $upstream, '/' ), 2 ) . '/onelogin/php-saml', dirname( __DIR__ ) . '/vendor/onelogin/php-saml' ] as $candidate ) {
+	if ( is_dir( $candidate ) ) {
+		$php_saml = $candidate;
+		break;
+	}
+}
+
+$php_saml_checked = 0;
+
+if ( null === $php_saml && isset( $argv[1] ) ) {
+	// A bare clone of upstream with nothing installed (the CI canary): there
+	// is no php-saml to read. Say so; the default run below never skips.
+	fwrite( STDERR, "Note: onelogin/php-saml not found for {$upstream}; php-saml method checks skipped.\n" );
+} elseif ( null === $php_saml ) {
+	$missing[] = 'php-saml: onelogin/php-saml was not found beside upstream, under it, or in vendor/ - the methods the VIP layer calls on it cannot be verified. Run composer install first.';
+} else {
+	foreach ( $required_php_saml_methods as $relative => $needles ) {
+		$file = $php_saml . '/' . $relative;
+		$code = is_file( $file ) ? (string) file_get_contents( $file ) : '';
+
+		foreach ( $needles as $needle => $label ) {
+			++$php_saml_checked;
+
+			if ( false === strpos( $code, $needle ) ) {
+				$missing[] = "php-saml: {$label} is missing from {$file}";
+			}
+		}
+	}
+}
+
 // The e2e specs keep their own copies of the preflight check ids; a check
 // added to src/preflight.php must reach them. The sibling script reads the
 // list from src/preflight.php, so nothing here needs updating with a new check.
@@ -207,5 +255,5 @@ if ( $missing ) {
 	exit( 1 );
 }
 
-echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 2 CLI removal checks, e2e check ids in sync).\n";
+echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 2 CLI removal checks, {$php_saml_checked} php-saml method checks, e2e check ids in sync).\n";
 exit( 0 );
