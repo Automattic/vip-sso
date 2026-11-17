@@ -354,15 +354,23 @@ function kill_switch_notice() {
  * identity_binding check, so the two agree. On Network Settings (network
  * mode on a multisite) it covers the administrator-level accounts of every
  * site of the network plus the Super Admins, the accounts sign-in refuses,
- * and the sentence says "across this network". Cost, only on this screen:
- * see Identity\binding_census() (3 queries on Settings > General; on Network
- * Settings one site query, one Store\role_holders() statement over the exact
- * capabilities keys of at most Store\ROLE_HOLDER_SITES sites, one Super Admin
- * query and the usermeta read, with no switch_to_blog() of its own); one more
- * usermeta query per further 500 accounts. A network with more sites than
- * that says so under the count. "Configured" is
- * Preflight\build_config() returning a config, as preflight's no-config skip
- * decides it; that makes no query.
+ * and the sentence says "across this network". A network with more sites
+ * than Store\ROLE_HOLDER_SITES says so under the count, and so does a count
+ * that did not reach every account; both sentences show when both are true.
+ * "Configured" is Preflight\build_config() returning a config, as
+ * preflight's no-config skip decides it; that makes no query.
+ *
+ * THE COUNT IS CACHED for Identity\CENSUS_NOTICE_TTL seconds (5 minutes),
+ * because the network count reads every capabilities row of the network's
+ * sites: about 0.8 s where they hold a million accounts (verify 0.12.1 r3
+ * V3-03), which a settings screen must not pay on every load. See
+ * unbound_admins_count(). So: the first load of the screen runs one census
+ * (Identity\binding_census(): 3 queries on Settings > General; on Network
+ * Settings one site query, one Store\role_holders() statement, one Super
+ * Admin query and the usermeta read, one more usermeta query per further 500
+ * accounts, no switch_to_blog() of its own), and later loads inside the 5
+ * minutes run none of those statements. `wp vip-sso preflight` and
+ * `wp vip-sso bindings` never read the cache.
  *
  * @action admin_notices
  * @action network_admin_notices
@@ -390,28 +398,31 @@ function unbound_admins_notice() {
 		return;
 	}
 
-	$census = \WPVIP\SSO\Identity\binding_census();
-	$count  = count( $census['unbound'] );
+	$found = unbound_admins_count( $network );
+	$count = $found['count'];
 
 	if ( 0 === $count ) {
 		return;
 	}
 
-	$truncated = '';
+	$truncated = array();
 
-	if ( ! empty( $census['accounts']['sites_truncated'] ) ) {
-		$truncated = sprintf(
+	if ( $found['sites_truncated'] ) {
+		$truncated[] = sprintf(
 			/* translators: %s: number of sites */
 			__( 'This network has more sites than the first %s that were examined, so administrator-level accounts of the other sites are not counted.', 'vip-sso' ),
 			number_format_i18n( \WPVIP\SSO\Store\ROLE_HOLDER_SITES )
 		);
-	} elseif ( $census['accounts']['truncated'] ) {
-		$truncated = __( 'More administrator-level accounts exist than were examined.', 'vip-sso' );
+	}
+
+	// Its own sentence, also when sites were left out (verify 0.12.1 r3 V3-04).
+	if ( $found['accounts_truncated'] ) {
+		$truncated[] = __( 'More administrator-level accounts exist than were examined.', 'vip-sso' );
 	}
 
 	// Network Settings on a multisite: the count covers the sites of the
 	// network, as sign-in does (red-team 0.12.1 PR-02), and says so.
-	if ( 'network' === ( $census['accounts']['scope'] ?? 'site' ) ) {
+	if ( 'network' === $found['scope'] ) {
 		/* translators: %s: number of administrator-level accounts */
 		$sentence = _n( '%s administrator-level account across this network cannot sign in with SSO until an operator binds it.', '%s administrator-level accounts across this network cannot sign in with SSO until an operator binds them.', $count, 'vip-sso' );
 	} else {
@@ -426,13 +437,94 @@ function unbound_admins_notice() {
 			esc_html( $sentence ),
 			esc_html( number_format_i18n( $count ) )
 		),
-		'' !== $truncated ? '<p>' . esc_html( $truncated ) . '</p>' : '',
+		$truncated ? '<p>' . implode( '</p><p>', array_map( 'esc_html', $truncated ) ) . '</p>' : '',
 		esc_html( 'wp vip-sso bind <user> --next-sign-in' ),
 		esc_html__( 'approves the account\'s next SSO sign-in.', 'vip-sso' ),
 		esc_html( 'wp vip-sso bind <user> --name-id=<value>' ),
 		esc_html__( 'binds the exact NameID the identity provider sends.', 'vip-sso' ),
 		esc_html__( 'Read "Bind existing administrators before enabling SSO" in the VIP SSO roll-out guide (docs/guides/roll-out.md).', 'vip-sso' )
 	);
+}
+
+/**
+ * The count the unbound-administrators notice shows, from a short cache or
+ * from a census (verify 0.12.1 r3 V3-03).
+ *
+ * The cache holds four values and nothing else: the number of unbound
+ * administrator-level accounts, the scope the census counted (`site` or
+ * `network`) and its two truncation flags. No account ID, login or email is
+ * stored. It is a site transient in network mode (one count for the
+ * network) and a transient otherwise (one per site), kept for
+ * Identity\CENSUS_NOTICE_TTL seconds.
+ *
+ * Only unbound_admins_notice() calls this, after its capability and screen
+ * tests, so the cache is written only by a request for the settings screen
+ * from a user who may change the settings: never by a front-end or
+ * anonymous request, never by preflight or WP-CLI. A cached value that is
+ * not exactly this shape is ignored and counted again.
+ *
+ * Identity\forget_census_notice() deletes it whenever a binding is written,
+ * removed or approved, so the notice is right on the next load after
+ * `wp vip-sso bind`. Anything else that changes the count (a role change, a
+ * new or deleted account, a Super Admin grant, an approval that expires
+ * unused) shows when the cache expires, 5 minutes later at most.
+ *
+ * @param bool $network Whether SSO runs in network mode (is_network_mode()).
+ * @param int  $cap     Most accounts the census examines
+ *                      (Identity\MAX_EXAMINED by default); a parameter so a
+ *                      test can use a small cap.
+ * @return array{count: int, scope: string, sites_truncated: bool, accounts_truncated: bool}
+ */
+function unbound_admins_count( $network, $cap = \WPVIP\SSO\Identity\MAX_EXAMINED ) {
+	$site_wide = $network && is_multisite();
+	$key       = \WPVIP\SSO\Identity\CENSUS_NOTICE_TRANSIENT;
+	$cached    = $site_wide ? get_site_transient( $key ) : get_transient( $key );
+
+	if (
+		is_array( $cached )
+		&& array( 'accounts_truncated', 'count', 'scope', 'sites_truncated' ) === unbound_admins_sorted_keys( $cached )
+		&& is_int( $cached['count'] ) && $cached['count'] >= 0
+		&& in_array( $cached['scope'], array( 'site', 'network' ), true )
+		&& is_bool( $cached['sites_truncated'] )
+		&& is_bool( $cached['accounts_truncated'] )
+	) {
+		return $cached;
+	}
+
+	$census   = \WPVIP\SSO\Identity\binding_census( $cap );
+	$accounts = $census['accounts'];
+	$sites    = ! empty( $accounts['sites_truncated'] );
+
+	$found = array(
+		'count'              => count( $census['unbound'] ),
+		'scope'              => 'network' === ( $accounts['scope'] ?? 'site' ) ? 'network' : 'site',
+		'sites_truncated'    => $sites,
+		// Truncated for a reason other than the sites left out: more accounts
+		// than were read, or a network read that failed.
+		'accounts_truncated' => ! empty( $accounts['truncated'] ) && ( ! $sites || ! empty( $accounts['more'] ) || (int) $accounts['total'] > count( $accounts['ids'] ) ),
+	);
+
+	if ( $site_wide ) {
+		set_site_transient( $key, $found, \WPVIP\SSO\Identity\CENSUS_NOTICE_TTL );
+	} else {
+		set_transient( $key, $found, \WPVIP\SSO\Identity\CENSUS_NOTICE_TTL );
+	}
+
+	return $found;
+}
+
+/**
+ * The keys of a cached notice count, sorted, for the exact-shape test in
+ * unbound_admins_count().
+ *
+ * @param array $cached Cached value.
+ * @return array
+ */
+function unbound_admins_sorted_keys( array $cached ) {
+	$keys = array_keys( $cached );
+	sort( $keys );
+
+	return $keys;
 }
 
 /**

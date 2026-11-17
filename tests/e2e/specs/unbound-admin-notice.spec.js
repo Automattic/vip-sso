@@ -23,6 +23,13 @@ const { KC, kcAdminToken, loginViaKeycloak, loginLocally, setUserGroups, wp, wpR
  * does not depend on how many other administrators the instance already has.
  * To reach zero it binds those others to throwaway NameIDs and unbinds them
  * again afterwards.
+ *
+ * verify 0.12.1 r3 V3-03: the notice shows a count it caches for 5 minutes
+ * (a transient) and forgets whenever a binding is written, removed or
+ * approved. EO4 and EO5 change bindings between two loads of the screen and
+ * so also prove the invalidation: the second load must show the new count
+ * at once. The spec drops the cache itself only where it changes something
+ * that is not a binding (creating and deleting its administrator).
  */
 
 const BASE = 'http://localhost:8090';
@@ -50,6 +57,9 @@ const unboundCount = () => Number( lastLine( wp( SERVICE, 'vip-sso bindings --st
 
 /** The IDs of those accounts. */
 const unboundIds = () => lastLine( wp( SERVICE, 'vip-sso bindings --status=unbound --format=ids' ) ).split( /\s+/ ).filter( Boolean );
+
+/** Drop the notice's cached count (a transient on this single site), as its 5 minute lifetime would. */
+const forgetNoticeCount = () => { wpResult( SERVICE, 'transient delete vip_sso_unbound_admins' ); };
 
 /** The notice on Settings > General. */
 const notice = ( page ) => page.locator( '#vip-sso-unbound-admins' );
@@ -120,6 +130,10 @@ test.describe( 'PA-154 unbound administrator notice on the settings screen', () 
 		const password = crypto.randomBytes( 18 ).toString( 'hex' );
 		id = lastLine( wp( SERVICE, `user create ${ USER } ${ EMAIL } --role=administrator --user_pass=${ password } --porcelain` ) );
 		expect( Number( id ), 'the local administrator was created' ).toBeGreaterThan( 0 );
+		// verify 0.12.1 r3 V3-03: the notice caches its count for 5 minutes and forgets it when a binding
+		// changes, not when an account is created. An earlier spec that opened Settings > General on this
+		// instance may have left a count from before this administrator existed, so start from none.
+		forgetNoticeCount();
 		others = unboundIds().filter( ( other ) => other !== id );
 	} );
 
@@ -128,6 +142,7 @@ test.describe( 'PA-154 unbound administrator notice on the settings screen', () 
 		const steps = [
 			...boundByThisSpec.map( ( other ) => async () => { wp( SERVICE, `vip-sso unbind ${ other } --yes` ); } ),
 			async () => { wp( SERVICE, `user delete ${ EMAIL } --yes` ); },
+			async () => { forgetNoticeCount(); }, // the deleted administrator must not stay in a cached count for the next spec
 			async () => { if ( api ) { await deleteKeycloakUser( api ); } },
 			async () => { if ( api ) { await api.dispose(); } },
 		];

@@ -1463,8 +1463,37 @@ if ( ! function_exists( 'delete_site_option' ) ) {
 if ( ! function_exists( 'set_transient' ) ) {
 	function set_transient( $key, $value, $expiration = 0 ) {
 		vip_sso_test_record_write( 'set_transient' );
-		$GLOBALS['__wp_transients'][ $key ] = $value;
+		$GLOBALS['__wp_transients'][ $key ]     = $value;
+		$GLOBALS['__wp_transient_ttls'][ $key ] = $expiration;
 		return true;
+	}
+}
+
+// The rest of the transient API, for the settings screen notice's short cache
+// (Admin\unbound_admins_count(), Identity\forget_census_notice()). A delete is
+// a write, and is recorded as one. `__wp_transient_ttls` holds the expiration
+// each key was last set with (a site transient keeps its own, as `ttl`).
+if ( ! function_exists( 'get_transient' ) ) {
+	function get_transient( $key ) {
+		return array_key_exists( $key, $GLOBALS['__wp_transients'] ?? [] ) ? $GLOBALS['__wp_transients'][ $key ] : false;
+	}
+}
+
+if ( ! function_exists( 'delete_transient' ) ) {
+	function delete_transient( $key ) {
+		vip_sso_test_record_write( 'delete_transient' );
+		$had = array_key_exists( $key, $GLOBALS['__wp_transients'] ?? [] );
+		unset( $GLOBALS['__wp_transients'][ $key ] );
+		return $had;
+	}
+}
+
+if ( ! function_exists( 'delete_site_transient' ) ) {
+	function delete_site_transient( $key ) {
+		vip_sso_test_record_write( 'delete_site_transient' );
+		$had = isset( $GLOBALS['__wp_site_transients'][ $key ] );
+		unset( $GLOBALS['__wp_site_transients'][ $key ] );
+		return $had;
 	}
 }
 

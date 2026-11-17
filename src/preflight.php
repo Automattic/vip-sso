@@ -2916,8 +2916,9 @@ function check_back_channel_logout() {
  *
  * Read only, and only from `wp vip-sso preflight` and the preflight ability,
  * never on a sign-in: one capped role query, then user meta in chunks of 500
- * (Identity\binding_census(), which the settings screen notice reads too). The mode is
- * read without writing its audit lines.
+ * (Identity\binding_census(), which the settings screen notice reads too).
+ * Always counted now: the notice's short cache is not read or written here.
+ * The mode is read without writing its audit lines.
  *
  * @param array $config Built config.
  * @param int   $cap    Most accounts to examine (Identity\MAX_EXAMINED by
@@ -3011,7 +3012,12 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		$warns[]                   = sprintf( 'This network has more sites than the first %d that were examined, so administrator-level accounts of the other sites are not counted.', ROLE_HOLDER_SITES );
 	}
 
-	if ( $accounts['total'] > count( $accounts['ids'] ) ) {
+	if ( ! empty( $accounts['more'] ) ) {
+		// A network count that stopped at its cap (Store\role_holders()): the
+		// total is then the number read, and how many more exist is not counted.
+		$detail['more_accounts'] = true;
+		$warns[]                 = sprintf( 'More administrator-level accounts exist on the sites examined than the %d that were read; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ) );
+	} elseif ( $accounts['total'] > count( $accounts['ids'] ) ) {
 		$warns[] = sprintf( 'Only %d of %d administrator-level accounts were examined; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ), $accounts['total'] );
 	} elseif ( $accounts['truncated'] && empty( $accounts['sites_truncated'] ) ) {
 		$warns[] = 'The administrator-level accounts of the network could not be read, so only this site\'s were examined; run the check again.';

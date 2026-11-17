@@ -5,12 +5,19 @@
  *
  * The network-wide administrator count needs the accounts that hold an
  * administrator-level role on any site. Matching every site's capabilities
- * row through WP_User_Query needs a pattern on `meta_key`, which reads the
- * whole user meta key index on every Network Settings load and preflight
- * run. This statement names the keys exactly, for a bounded number of sites,
- * so the database uses the meta_key index. These tests run it through the
- * `$wpdb` stand-in (tests/shims/wpdb-store.php), which throws on any
- * statement it does not recognize.
+ * row through WP_User_Query needs a pattern on `meta_key`. This statement
+ * names the keys exactly, for a bounded number of sites, and names the
+ * table's `meta_key` index (verify 0.12.1 r3 V3-03: with DISTINCT and
+ * ORDER BY, and no index named, MySQL 8.0 scanned the whole table). It has
+ * no DISTINCT, no ORDER BY and no second count statement: the rows are
+ * de-duplicated and sorted in PHP. These tests run it through the `$wpdb`
+ * stand-in (tests/shims/wpdb-store.php), which throws on any statement it
+ * does not recognize, answers one row per matching capabilities row in an
+ * order that is not ID order, and fails the statement when the index is
+ * not there.
+ *
+ * Which plan a real database picks is not something a stand-in can show:
+ * verify measures it with EXPLAIN on the load harness.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -48,16 +55,37 @@ class StoreRoleHoldersTest extends TestCase {
 		}
 	}
 
-	public function test_the_site_cap_is_the_fan_out_page_and_the_size_of_both_statements(): void {
+	public function test_the_site_cap_is_the_fan_out_page_and_the_size_of_the_one_statement(): void {
 		$this->assertSame( \WPVIP\SSO\Users\FANOUT_PAGE, ROLE_HOLDER_SITES, 'the existing network-loop cap' );
 
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/store.php' );
 		preg_match_all( "/meta_key IN \\(((?:%s, )*%s)\\) AND meta_value REGEXP %s/", $source, $m );
 
-		$this->assertCount( 2, $m[1], 'the list and the count' );
+		$this->assertCount( 1, $m[1], 'one statement: the count statement is gone (V3-03)' );
+		$this->assertSame( ROLE_HOLDER_SITES, substr_count( $m[1][0], '%s' ), 'one key placeholder per site of the cap' );
+	}
 
-		foreach ( $m[1] as $placeholders ) {
-			$this->assertSame( ROLE_HOLDER_SITES, substr_count( $placeholders, '%s' ), 'one key placeholder per site of the cap' );
+	/**
+	 * The index the statement names is the one WordPress core creates on the
+	 * user meta table on every install. The hint itself is always checked.
+	 * Core's own schema file is read too when a copy of WordPress is at hand
+	 * (WP_CORE_DIR); the unit harness has none, so for 0.12.1 core 7.1.3 was
+	 * read by hand: `KEY meta_key (meta_key($max_index_length))` in the one
+	 * definition of `$wpdb->usermeta`, used for single site and multisite.
+	 */
+	public function test_the_forced_index_is_the_one_core_names_on_the_user_meta_table(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/store.php' );
+
+		$this->assertSame( 1, substr_count( $source, 'FROM %i FORCE INDEX (meta_key) WHERE meta_key IN (' ), 'the hint is on the user meta table, once' );
+
+		$core = (string) getenv( 'WP_CORE_DIR' );
+		$file = '' !== $core ? rtrim( $core, '/' ) . '/wp-admin/includes/schema.php' : '';
+
+		if ( '' !== $file && is_file( $file ) ) {
+			$schema = (string) file_get_contents( $file );
+
+			$this->assertSame( 1, preg_match_all( '/CREATE TABLE \$wpdb->usermeta \((.*?)\) \$charset_collate;/s', $schema, $m ), 'core defines the user meta table once, for single site and multisite' );
+			$this->assertStringContainsString( 'KEY meta_key (meta_key($max_index_length))', $m[1][0] );
 		}
 	}
 
@@ -83,8 +111,8 @@ class StoreRoleHoldersTest extends TestCase {
 
 		$found = role_holders( [ 1, 5, 6 ], [ 'administrator', 'shop-manager' ], 100 );
 
-		$this->assertSame( [ 'ids' => [ 10, 30, 50 ], 'total' => 3 ], $found );
-		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'one statement; no count when the limit is not reached' );
+		$this->assertSame( [ 'ids' => [ 10, 30, 50 ], 'more' => false ], $found, 'account 30 has two rows and is there once; the rows did not arrive in ID order' );
+		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'one statement' );
 	}
 
 	public function test_a_role_stored_as_not_granted_or_a_longer_name_does_not_match(): void {
@@ -104,29 +132,56 @@ class StoreRoleHoldersTest extends TestCase {
 		$keys = "'wp_capabilities', 'wp_9_capabilities'" . str_repeat( ", 'wp_capabilities'", ROLE_HOLDER_SITES - 2 );
 
 		$this->assertSame(
-			"SELECT DISTINCT user_id FROM `wp_usermeta` WHERE meta_key IN ({$keys}) AND meta_value REGEXP '\\\"(administrator)\\\";b:1;' ORDER BY user_id LIMIT 26",
+			"SELECT user_id FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key IN ({$keys}) AND meta_value REGEXP '\\\"(administrator)\\\";b:1;' LIMIT 26",
 			$sql,
-			'exact keys (a short list repeats its first key), the role pattern on the value, one row more than the limit'
+			'the meta_key index named, exact keys (a short list repeats its first key), the role pattern on the value, one row more than the limit'
 		);
+		$this->assertStringNotContainsString( 'DISTINCT', $sql, 'de-duplicated in PHP: DISTINCT made MySQL walk the user_id index (V3-03)' );
+		$this->assertStringNotContainsString( 'ORDER BY', $sql, 'sorted in PHP, for the same reason' );
 	}
 
-	public function test_more_holders_than_the_limit_are_cut_and_the_total_is_counted_with_one_more_statement(): void {
+	public function test_more_rows_than_the_limit_are_cut_and_flagged_with_no_second_statement(): void {
 		foreach ( [ 11, 12, 13, 14, 15 ] as $id ) {
 			$this->account( $id, [ 3 => [ 'administrator' => true ] ] );
 		}
 
 		$found = role_holders( [ 3 ], [ 'administrator' ], 2 );
 
-		$this->assertSame( [ 'ids' => [ 11, 12 ], 'total' => 5 ], $found );
-		$this->assertCount( 2, $GLOBALS['wpdb']->queries );
-		$this->assertStringStartsWith( 'SELECT COUNT(DISTINCT user_id) FROM `wp_usermeta` WHERE meta_key IN (', $GLOBALS['wpdb']->queries[1] );
+		$this->assertTrue( $found['more'], 'more rows matched than the limit' );
+		$this->assertCount( 2, $found['ids'], 'at most the limit' );
+		$this->assertSame( $found['ids'], array_values( array_unique( $found['ids'] ) ) );
+		$sorted = $found['ids'];
+		sort( $sorted );
+		$this->assertSame( $sorted, $found['ids'], 'ascending' );
+		$this->assertSame( [], array_diff( $found['ids'], [ 11, 12, 13, 14, 15 ] ), 'some of the holders; which ones is not promised' );
+		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'no count statement: "more", not a number (V3-03)' );
 	}
 
-	public function test_exactly_the_limit_is_not_truncated_and_issues_no_count(): void {
+	/**
+	 * The limit counts rows, one per account per site. An account with a role
+	 * on several sites uses several, so `more` can be true while fewer
+	 * accounts than the limit were read: flagged, never silently short.
+	 */
+	public function test_the_limit_counts_rows_so_an_account_on_several_sites_can_reach_it(): void {
+		$this->account( 11, [ 3 => [ 'administrator' => true ], 4 => [ 'administrator' => true ], 5 => [ 'administrator' => true ] ] );
+		$this->account( 12, [ 3 => [ 'administrator' => true ] ] );
+
+		$found = role_holders( [ 3, 4, 5 ], [ 'administrator' ], 3 );
+
+		$this->assertTrue( $found['more'], 'four rows, limit three' );
+		$this->assertNotEmpty( $found['ids'] );
+		$this->assertLessThanOrEqual( 3, count( $found['ids'] ) );
+
+		$all = role_holders( [ 3, 4, 5 ], [ 'administrator' ], 4 );
+
+		$this->assertSame( [ 'ids' => [ 11, 12 ], 'more' => false ], $all, 'four rows fit a limit of four' );
+	}
+
+	public function test_exactly_the_limit_is_not_truncated(): void {
 		$this->account( 11, [ 3 => [ 'administrator' => true ] ] );
 		$this->account( 12, [ 3 => [ 'administrator' => true ] ] );
 
-		$this->assertSame( [ 'ids' => [ 11, 12 ], 'total' => 2 ], role_holders( [ 3 ], [ 'administrator' ], 2 ) );
+		$this->assertSame( [ 'ids' => [ 11, 12 ], 'more' => false ], role_holders( [ 3 ], [ 'administrator' ], 2 ) );
 		$this->assertCount( 1, $GLOBALS['wpdb']->queries );
 	}
 
@@ -156,22 +211,25 @@ class StoreRoleHoldersTest extends TestCase {
 		];
 	}
 
-	public function test_a_failed_list_query_is_null_and_not_an_empty_answer(): void {
+	public function test_a_failed_query_is_null_and_not_an_empty_answer(): void {
 		$this->account( 11, [ 3 => [ 'administrator' => true ] ] );
 		$GLOBALS['wpdb']->fault = 'false';
 
 		$this->assertNull( role_holders( [ 3 ], [ 'administrator' ], 10 ) );
 	}
 
-	public function test_a_failed_count_query_is_null(): void {
-		foreach ( [ 11, 12, 13 ] as $id ) {
-			$this->account( $id, [ 3 => [ 'administrator' => true ] ] );
-		}
+	/**
+	 * A database whose user meta table has no index named `meta_key` (dropped
+	 * or renamed by the host) fails the statement that names it. That is a
+	 * failed read, null, which the caller turns into the current site's count
+	 * with `truncated` set: never an empty answer.
+	 */
+	public function test_a_database_without_the_meta_key_index_is_a_failed_read(): void {
+		$this->account( 11, [ 3 => [ 'administrator' => true ] ] );
+		$GLOBALS['wpdb']->usermeta_meta_key_index = false;
 
-		$GLOBALS['wpdb']->fault       = 'false';
-		$GLOBALS['wpdb']->fault_match = '/^SELECT COUNT\(DISTINCT/';
-
-		$this->assertNull( role_holders( [ 3 ], [ 'administrator' ], 2 ) );
+		$this->assertNull( role_holders( [ 3 ], [ 'administrator' ], 10 ) );
+		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'no retry without the hint' );
 	}
 
 	public function test_it_writes_nothing(): void {

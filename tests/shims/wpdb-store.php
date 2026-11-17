@@ -54,6 +54,16 @@ class VIP_SSO_Test_Store_Wpdb {
 	/** @var string wpdb::$last_error, set by get_col(). */
 	public $last_error = '';
 
+	/**
+	 * Whether the user meta table has the `meta_key` index WordPress core
+	 * creates. Set false to model a database where it was dropped or renamed:
+	 * a statement that names it with FORCE INDEX then fails, as MySQL fails it
+	 * ("Key 'meta_key' doesn't exist in table").
+	 *
+	 * @var bool
+	 */
+	public $usermeta_meta_key_index = true;
+
 	/** @var array<string,bool> Existing tables, by full name. */
 	public $tables = array();
 
@@ -111,6 +121,7 @@ class VIP_SSO_Test_Store_Wpdb {
 		$this->before_insert         = null;
 		$this->purged                = 0;
 		$this->last_error            = '';
+		$this->usermeta_meta_key_index = true;
 	}
 
 	/**
@@ -276,22 +287,34 @@ class VIP_SSO_Test_Store_Wpdb {
 		return $rows;
 	}
 
-	/** DISTINCT user IDs, ascending, whose capabilities row on one of the keys matches the pattern. */
-	private function role_holder_ids( $keys_sql, $pattern_sql ) {
+	/**
+	 * The user ID of every capabilities row on one of the keys whose value
+	 * matches the pattern: one per row, so an account that matches on two
+	 * sites is there twice, in the order a walk of the meta_key index gives
+	 * them (by key), which is not ID order. The statement has no DISTINCT and
+	 * no ORDER BY; the caller de-duplicates and sorts.
+	 */
+	private function role_holder_rows( $keys_sql, $pattern_sql ) {
 		preg_match_all( "/'((?:[^'\\\\]|\\\\.)*)'/", $keys_sql, $k );
 		$keys    = array_map( 'stripslashes', $k[1] );
 		$pattern = stripslashes( $pattern_sql );
-		$ids     = array();
+		$rows    = array();
 
 		foreach ( $this->capabilities_rows() as $row ) {
 			if ( in_array( $row[1], $keys, true ) && 1 === preg_match( '/' . str_replace( '/', '\\/', $pattern ) . '/i', $row[2] ) ) {
-				$ids[ $row[0] ] = $row[0];
+				$rows[] = $row;
 			}
 		}
 
-		sort( $ids );
+		// By key, then by ID descending: never the order the caller returns.
+		usort(
+			$rows,
+			static function ( $a, $b ) {
+				return array( $a[1], $b[0] ) <=> array( $b[1], $a[0] );
+			}
+		);
 
-		return $ids;
+		return array_column( $rows, 0 );
 	}
 
 	public function get_row( $sql, $output = ARRAY_A ) {
@@ -360,10 +383,8 @@ class VIP_SSO_Test_Store_Wpdb {
 			$kind = 'unlock';
 		} elseif ( preg_match( '/^DROP TABLE IF EXISTS `(\w+)`$/', $sql, $m ) ) {
 			$kind = 'drop';
-		} elseif ( preg_match( "/^SELECT DISTINCT user_id FROM `(\\w+)` WHERE meta_key IN \\(((?:'(?:[^'\\\\]|\\\\.)*'(?:, )?){200})\\) AND meta_value REGEXP '((?:[^'\\\\]|\\\\.)*)' ORDER BY user_id LIMIT (\\d+)$/", $sql, $m ) ) {
+		} elseif ( preg_match( "/^SELECT user_id FROM `(\\w+)` FORCE INDEX \\(meta_key\\) WHERE meta_key IN \\(((?:'(?:[^'\\\\]|\\\\.)*'(?:, )?){200})\\) AND meta_value REGEXP '((?:[^'\\\\]|\\\\.)*)' LIMIT (\\d+)$/", $sql, $m ) ) {
 			$kind = 'role_holders';
-		} elseif ( preg_match( "/^SELECT COUNT\\(DISTINCT user_id\\) FROM `(\\w+)` WHERE meta_key IN \\(((?:'(?:[^'\\\\]|\\\\.)*'(?:, )?){200})\\) AND meta_value REGEXP '((?:[^'\\\\]|\\\\.)*)'$/", $sql, $m ) ) {
-			$kind = 'role_holders_count';
 		} else {
 			throw new LogicException( 'wpdb-store shim: unrecognized statement: ' . $sql );
 		}
@@ -378,14 +399,17 @@ class VIP_SSO_Test_Store_Wpdb {
 			return 'two' === $this->fault ? 2 : false;
 		}
 
-		if ( 'role_holders' === $kind || 'role_holders_count' === $kind ) {
+		if ( 'role_holders' === $kind ) {
 			if ( $m[1] !== $this->usermeta ) {
 				throw new LogicException( 'wpdb-store shim: statement on the wrong table: ' . $sql );
 			}
 
-			$ids = $this->role_holder_ids( $m[2], $m[3] );
+			// The statement names the index: without it the query fails.
+			if ( ! $this->usermeta_meta_key_index ) {
+				return false;
+			}
 
-			return 'role_holders' === $kind ? array_map( 'strval', array_slice( $ids, 0, (int) $m[4] ) ) : (string) count( $ids );
+			return array_map( 'strval', array_slice( $this->role_holder_rows( $m[2], $m[3] ), 0, (int) $m[4] ) );
 		}
 
 		if ( 'show' === $kind ) {

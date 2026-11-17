@@ -78,14 +78,45 @@ const check = ( report, id ) => {
  * queries, the 2 FOUND_ROWS() reads name no table and are not counted here.
  * A new user-table read in the check fails this spec instead of fitting under
  * a spare allowance. Verify must run it and report the measured value.
+ *
+ * PA-vip-sso-157 (0.12.1, red-team PR-02) and verify 0.12.1 r3 V3-01, V3-03:
+ * in network mode on a multisite the check counts the administrator-level
+ * accounts of every site of the network, so its statements there are four,
+ * each naming a user or site table (verify r3 measured 4, constant at 2, 10
+ * and 40 sites and with 500 more users; 26 queries and 20 switches in all):
+ *   1. the network's sites: get_sites(), `FROM <prefix>blogs WHERE site_id =
+ *      N ORDER BY <prefix>blogs.blog_id ASC LIMIT 201`;
+ *   2. the role holders: Store\role_holders(), `SELECT user_id FROM
+ *      <prefix>usermeta FORCE INDEX (meta_key) WHERE meta_key IN (...exact
+ *      capabilities keys...) AND meta_value REGEXP ... LIMIT 20001`. One
+ *      statement since V3-03: no DISTINCT, no ORDER BY, no count statement;
+ *   3. the Super Admin logins: WP_User_Query with blog_id 0, `FROM
+ *      <prefix>users WHERE 1=1 AND user_login IN (...)`, which has no
+ *      capabilities join since PA-157;
+ *   4. their meta: `FROM <prefix>usermeta WHERE user_id IN (...)`.
+ * A single site is unchanged: the capped role query and one usermeta chunk.
+ * Developer-derived for statement 2 (the others are verify r3's measured
+ * text); verify must run it and report the measured value.
  */
 const BINDING_QUERIES = 2;
-const MULTISITE_BINDING_USER_QUERIES = 3;
+const MULTISITE_BINDING_USER_QUERIES = 4;
 // The restated NFR's total (20 plus the check's own allowance of 4) is unchanged by the tightening above.
 // PA-vip-sso-126 (0.11.0): replay_store runs one query, Store\status() (the oldest expiry and a probe of both claim tables), so the total is 20 + 4 + 1. Verify reports the measured value.
 const REPLAY_STORE_QUERIES = 1;
 const SINGLE_SITE_TOTAL_QUERIES = 20 + 4 + REPLAY_STORE_QUERIES;
-const BINDING_QUERY = /(capabilities'|\buser_id IN\b)/;
+// The identity_binding check's own statements, each by what only it runs:
+// the single-site role query (a join on the capabilities key) and the store's
+// exact-key list both name a `...capabilities'` key; the usermeta chunk reads
+// `user_id IN`; the store statement names the meta_key index; the site query
+// is get_sites() ordered by blog ID with the cap plus one as its limit; the
+// Super Admin query selects by login alone.
+const BINDING_QUERY = new RegExp( [
+	"capabilities'",
+	'\\buser_id IN\\b',
+	'^SELECT user_id FROM \\S+ FORCE INDEX \\(meta_key\\) WHERE meta_key IN \\(',
+	'\\bFROM \\S*blogs\\s+WHERE site_id = \\d+\\s+ORDER BY \\S*blogs\\.blog_id ASC\\s+LIMIT 201\\b',
+	'\\bFROM \\S*users\\s+WHERE 1=1 AND user_login IN \\(',
+].join( '|' ) );
 const otherUserTableQueries = ( m ) => m.user_or_site_table_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) );
 
 const METRICS_EXEC = [

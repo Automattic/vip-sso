@@ -117,6 +117,9 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$GLOBALS['__wp_roles']            = self::$default_roles ?: $GLOBALS['__wp_roles'];
 		$GLOBALS['__current_screen']      = null;
 		$GLOBALS['__wp_sites']            = [];
+		$GLOBALS['__wp_transients']       = [];
+		$GLOBALS['__wp_transient_ttls']   = [];
+		$GLOBALS['__wp_site_transients']  = [];
 		$GLOBALS['wpdb']->reset();
 		unset( $GLOBALS['wp_filter'] );
 		reset_request_state();
@@ -371,9 +374,33 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 
 		$census = binding_census( 2 );
 
-		$this->assertSame( [ 21, 22 ], $census['accounts']['ids'], 'at most the cap is loaded' );
-		$this->assertSame( 5, $census['accounts']['total'], 'the true total is still counted' );
+		$this->assertCount( 2, $census['accounts']['ids'], 'at most the cap is loaded' );
+		$this->assertSame( [], array_diff( $census['accounts']['ids'], [ 21, 22, 23, 24, 25 ] ) );
+		$this->assertTrue( $census['accounts']['more'], 'more exist than were read' );
+		$this->assertSame( 2, $census['accounts']['total'], 'the number read: past the cap the network count says "more", it does not count (V3-03)' );
 		$this->assertTrue( $census['accounts']['truncated'] );
+		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'and no second statement' );
+
+		$GLOBALS['wpdb']->reset();
+		$check = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ], 2 );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertTrue( $check['detail']['truncated'] );
+		$this->assertTrue( $check['detail']['more_accounts'] );
+		$this->assertStringContainsString( 'More administrator-level accounts exist on the sites examined than the 2 that were read; wp vip-sso bindings lists what it can reach.', $check['message'] );
+		$this->assertStringNotContainsString( 'Only 2 of 2', $check['message'] );
+		$this->assertStringNotContainsString( 'could not be read', $check['message'], 'the read worked; it stopped at its cap' );
+	}
+
+	public function test_a_count_that_reached_every_account_has_no_more_flag_in_preflight(): void {
+		$this->network_mode();
+		$this->other_site_admin( 21, 5 );
+
+		$census = binding_census();
+		$check  = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ] );
+
+		$this->assertFalse( $census['accounts']['more'] );
+		$this->assertArrayNotHasKey( 'more_accounts', $check['detail'], 'the report is unchanged when nothing was cut' );
 	}
 
 	public function test_the_network_wide_count_is_one_store_statement_one_super_admin_query_and_no_site_switch(): void {
@@ -388,11 +415,11 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertSame( [ 9, 21 ], $census['unbound'], 'a Super Admin with no role anywhere is counted too' );
 
 		$statements = $GLOBALS['wpdb']->queries;
-		$this->assertCount( 1, $statements, 'one statement for every site; the total is not counted when the cap is not reached' );
-		$this->assertStringStartsWith( "SELECT DISTINCT user_id FROM `wp_usermeta` WHERE meta_key IN ('wp_capabilities', 'wp_5_capabilities', ", $statements[0], 'exact capabilities keys of the network\'s sites: the meta_key index, not a pattern on the key' );
+		$this->assertCount( 1, $statements, 'one statement for every site' );
+		$this->assertStringStartsWith( "SELECT user_id FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key IN ('wp_capabilities', 'wp_5_capabilities', ", $statements[0], 'exact capabilities keys of the network\'s sites, read through the meta_key index, which the statement names' );
 		$this->assertStringNotContainsString( 'meta_key LIKE', $statements[0] );
 		$this->assertStringNotContainsString( 'meta_key REGEXP', $statements[0] );
-		$this->assertStringEndsWith( 'ORDER BY user_id LIMIT ' . ( \WPVIP\SSO\Identity\MAX_EXAMINED + 1 ), $statements[0], 'capped, one more row to see whether more exist' );
+		$this->assertStringEndsWith( "b:1;' LIMIT " . ( \WPVIP\SSO\Identity\MAX_EXAMINED + 1 ), $statements[0], 'capped, one more row to see whether more exist; no ORDER BY' );
 
 		$this->assertCount( 1, $GLOBALS['__wp_user_queries'], 'no WP_User_Query for the roles; one for the Super Admins' );
 		$this->assertFalse( $GLOBALS['__wp_user_queries'][0]['count_total'], 'the Super Admin query reads no FOUND_ROWS()' );
@@ -443,7 +470,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->user( 2, 'mainadmin' );
 		$this->other_site_admin( 21, 5 );
 		$GLOBALS['wpdb']->fault       = 'false';
-		$GLOBALS['wpdb']->fault_match = '/^SELECT DISTINCT user_id/';
+		$GLOBALS['wpdb']->fault_match = '/^SELECT user_id FROM `wp_usermeta` FORCE INDEX/';
 
 		$census = binding_census();
 
@@ -561,12 +588,358 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertSame( [ 1, 2 ], $census['unbound'], 'only the examined accounts are counted' );
 	}
 
-	public function test_a_notice_is_a_read_only_page_view(): void {
+	/**
+	 * The page view writes one thing, the short cache of its own count (a
+	 * transient; verify 0.12.1 r3 V3-03), and only when it had to count. No
+	 * meta, no option of the plugin's, no audit line.
+	 */
+	public function test_a_notice_page_view_writes_only_its_cached_count_and_only_once(): void {
 		$this->user( 1, 'alpha' );
 		$GLOBALS['__wp_write_calls'] = [];
 
 		$this->notice();
 
-		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'no meta, option or log write' );
+		$this->assertSame( [ 'set_transient' ], $GLOBALS['__wp_write_calls'], 'the cached count, and no meta, option or log write' );
+
+		$GLOBALS['__wp_write_calls'] = [];
+		$this->notice();
+
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'a later view inside the cache lifetime writes nothing' );
 	}
+
+	// --- verify 0.12.1 r3 V3-03: the notice reads the census through a short cache ---
+
+	private const CACHE_KEY = 'vip_sso_unbound_admins';
+
+	/** Census statements since the last reset: WP_User_Query calls, store statements, usermeta reads. */
+	private function census_cost(): array {
+		return [ count( $GLOBALS['__wp_user_queries'] ), count( $GLOBALS['wpdb']->queries ), count( $GLOBALS['__wp_meta_cache_calls'] ) ];
+	}
+
+	private function reset_cost(): void {
+		$GLOBALS['__wp_user_queries']     = [];
+		$GLOBALS['__wp_meta_cache_calls'] = [];
+		$GLOBALS['wpdb']->reset();
+		reset_request_state();
+	}
+
+	public function test_a_cache_miss_counts_once_and_stores_the_count_for_five_minutes(): void {
+		$this->user( 1, 'alpha' );
+		$this->user( 2, 'bravo' );
+
+		$this->assertFalse( get_transient( self::CACHE_KEY ), 'nothing cached yet' );
+
+		$html = $this->notice();
+
+		$this->assertStringContainsString( '2 administrator-level accounts cannot', $html );
+		$this->assertSame( [ 1, 0, 1 ], $this->census_cost(), 'a miss runs the census: one role query, one usermeta read' );
+		$this->assertSame(
+			[ 'count' => 2, 'scope' => 'site', 'sites_truncated' => false, 'accounts_truncated' => false ],
+			get_transient( self::CACHE_KEY )
+		);
+		$this->assertSame( 300, \WPVIP\SSO\Identity\CENSUS_NOTICE_TTL );
+		$this->assertSame( 300, $GLOBALS['__wp_transient_ttls'][ self::CACHE_KEY ], 'five minutes' );
+		$this->assertSame( [], $GLOBALS['__wp_site_transients'], 'a single site keeps it in its own transient' );
+	}
+
+	public function test_a_cache_hit_runs_no_census_statement_and_shows_the_same_notice(): void {
+		$this->user( 1, 'alpha' );
+		$this->user( 2, 'bravo' );
+
+		$first = $this->notice();
+		$this->reset_cost();
+
+		$second = $this->notice();
+
+		$this->assertSame( $first, $second );
+		$this->assertSame( [ 0, 0, 0 ], $this->census_cost(), 'a hit: no role query, no store statement, no usermeta read' );
+	}
+
+	public function test_network_settings_caches_in_a_site_transient_and_a_hit_runs_no_census_statement(): void {
+		$this->network_mode();
+		$this->user( 2, 'mainadmin' );
+		$this->other_site_admin( 21, 5 );
+		$this->user( 9, 'root', [] );
+		$GLOBALS['__wp_super_admins'][9] = true;
+
+		$first = $this->notice();
+
+		$this->assertStringContainsString( '3 administrator-level accounts across this network cannot', $first );
+		$this->assertSame( [ 1, 1, 1 ], $this->census_cost(), 'first load: one census (Super Admin query, one store statement, one usermeta read)' );
+		$this->assertSame(
+			[ 'count' => 3, 'scope' => 'network', 'sites_truncated' => false, 'accounts_truncated' => false ],
+			get_site_transient( self::CACHE_KEY )
+		);
+		$this->assertSame( 300, $GLOBALS['__wp_site_transients'][ self::CACHE_KEY ]['ttl'] );
+		$this->assertSame( [], $GLOBALS['__wp_transients'], 'one count for the network, not one per site' );
+
+		$this->reset_cost();
+
+		$this->assertSame( $first, $this->notice() );
+		$this->assertSame( [ 0, 0, 0 ], $this->census_cost(), 'later loads: 0 census statements' );
+	}
+
+	public function test_a_cached_zero_shows_nothing_and_runs_no_census_statement(): void {
+		$this->user( 1, 'alpha' );
+		$this->bind( 1 );
+
+		$this->assertSame( '', $this->notice() );
+		$this->assertSame( 0, get_transient( self::CACHE_KEY )['count'], 'zero is cached too' );
+
+		$this->reset_cost();
+
+		$this->assertSame( '', $this->notice() );
+		$this->assertSame( [ 0, 0, 0 ], $this->census_cost() );
+	}
+
+	public function test_the_cache_holds_no_account_id_login_or_email(): void {
+		$this->network_mode();
+		$this->user( 4242, 'secret-login' );
+		$this->other_site_admin( 5151, 5 );
+		$this->user( 6161, 'rootsecret', [] );
+		$GLOBALS['__wp_super_admins'][6161] = true;
+
+		$this->notice();
+
+		$cached = get_site_transient( self::CACHE_KEY );
+		$stored = serialize( $GLOBALS['__wp_site_transients'] ) . serialize( $GLOBALS['__wp_transients'] );
+
+		$this->assertSame( [ 'count', 'scope', 'sites_truncated', 'accounts_truncated' ], array_keys( $cached ), 'the count, the scope and the two truncation flags, nothing else' );
+		$this->assertSame( 3, $cached['count'] );
+
+		foreach ( [ '4242', '5151', '6161', 'secret-login', 'rootsecret', 'site5admin', 'example.test' ] as $secret ) {
+			$this->assertStringNotContainsString( $secret, $stored, "nothing that names an account is stored ({$secret})" );
+		}
+
+		foreach ( $cached as $value ) {
+			$this->assertTrue( is_int( $value ) || is_bool( $value ) || in_array( $value, [ 'site', 'network' ], true ), 'scalars only: no list of accounts' );
+		}
+	}
+
+	public function test_a_bind_invalidates_the_cache_so_the_next_load_counts_again(): void {
+		$this->user( 1, 'alpha' );
+		$this->user( 2, 'bravo' );
+
+		$this->assertStringContainsString( '2 administrator-level accounts cannot', $this->notice() );
+		$this->assertIsArray( get_transient( self::CACHE_KEY ) );
+
+		$this->bind( 1 ); // wp vip-sso bind <user> --name-id
+
+		$this->assertFalse( get_transient( self::CACHE_KEY ), 'a binding written deletes the cached count' );
+
+		$this->reset_cost();
+
+		$this->assertStringContainsString( '1 administrator-level account cannot', $this->notice(), 'right on the next load, not five minutes later' );
+		$this->assertSame( [ 1, 0, 1 ], $this->census_cost(), 'which counted again' );
+	}
+
+	public function test_an_approval_invalidates_the_cache(): void {
+		$this->user( 1, 'alpha' );
+		$this->user( 2, 'bravo' );
+		$this->notice();
+
+		\WPVIP\SSO\Identity\approve_next_sign_in( 2, 15 ); // wp vip-sso bind <user> --next-sign-in
+
+		$this->assertFalse( get_transient( self::CACHE_KEY ) );
+		$this->assertStringContainsString( '1 administrator-level account cannot', $this->notice() );
+	}
+
+	public function test_an_unbind_invalidates_the_cache(): void {
+		$this->user( 1, 'alpha' );
+		$this->user( 2, 'bravo' );
+		$this->bind( 1 );
+		$this->assertStringContainsString( '1 administrator-level account cannot', $this->notice() );
+
+		$this->assertTrue( \WPVIP\SSO\Identity\clear_binding( 1 ) ); // wp vip-sso unbind
+
+		$this->assertFalse( get_transient( self::CACHE_KEY ), 'a binding removed deletes the cached count' );
+		$this->assertStringContainsString( '2 administrator-level accounts cannot', $this->notice() );
+	}
+
+	public function test_withdrawing_an_approval_invalidates_the_cache(): void {
+		$this->user( 1, 'alpha' );
+		\WPVIP\SSO\Identity\approve_next_sign_in( 1, 15 );
+		$this->assertSame( '', $this->notice(), 'approved: not counted' );
+		$this->assertSame( 0, get_transient( self::CACHE_KEY )['count'] );
+
+		$this->assertTrue( \WPVIP\SSO\Identity\clear_binding( 1 ), 'the approval is removed' );
+
+		$this->assertFalse( get_transient( self::CACHE_KEY ) );
+		$this->assertStringContainsString( '1 administrator-level account cannot', $this->notice() );
+	}
+
+	public function test_an_approval_used_up_by_a_sign_in_invalidates_the_cache(): void {
+		$this->user( 1, 'alpha' );
+		\WPVIP\SSO\Identity\approve_next_sign_in( 1, 15 );
+		$this->notice();
+		$this->assertIsArray( get_transient( self::CACHE_KEY ) );
+
+		$expired = false;
+		$this->assertTrue( \WPVIP\SSO\Identity\claim_approval( 1, $expired ) );
+
+		$this->assertFalse( get_transient( self::CACHE_KEY ) );
+	}
+
+	public function test_on_a_network_a_binding_change_clears_the_network_count_and_this_sites(): void {
+		$this->network_mode();
+		$this->user( 2, 'mainadmin' );
+		$this->other_site_admin( 21, 5 );
+		$this->notice();
+		$GLOBALS['__wp_transients'][ self::CACHE_KEY ] = [ 'count' => 9, 'scope' => 'site', 'sites_truncated' => false, 'accounts_truncated' => false ]; // left from per-site mode
+
+		$this->bind( 21 );
+
+		$this->assertFalse( get_site_transient( self::CACHE_KEY ), 'the network count' );
+		$this->assertFalse( get_transient( self::CACHE_KEY ), 'and the current site\'s' );
+		$this->assertStringContainsString( '1 administrator-level account across this network cannot', $this->notice() );
+	}
+
+	/**
+	 * What the cache does not follow: a change that is not a binding. A new
+	 * administrator shows when the cache expires, five minutes later at most
+	 * (documented in docs/guides/settings.md).
+	 */
+	public function test_a_new_administrator_shows_when_the_cache_expires_not_before(): void {
+		$this->user( 1, 'alpha' );
+		$this->assertStringContainsString( '1 administrator-level account cannot', $this->notice() );
+
+		$this->user( 2, 'bravo' );
+
+		$this->assertStringContainsString( '1 administrator-level account cannot', $this->notice(), 'inside the five minutes: the cached count' );
+
+		delete_transient( self::CACHE_KEY ); // the transient expired
+
+		$this->assertStringContainsString( '2 administrator-level accounts cannot', $this->notice() );
+	}
+
+	/** @dataProvider malformed_cache_values */
+	public function test_a_cached_value_of_another_shape_is_ignored_and_counted_again( $value ): void {
+		$this->user( 1, 'alpha' );
+		$GLOBALS['__wp_transients'][ self::CACHE_KEY ] = $value;
+
+		$this->assertStringContainsString( '1 administrator-level account cannot', $this->notice() );
+		$this->assertSame( [ 'count' => 1, 'scope' => 'site', 'sites_truncated' => false, 'accounts_truncated' => false ], get_transient( self::CACHE_KEY ), 'and replaced by a real count' );
+	}
+
+	public static function malformed_cache_values(): array {
+		$good = [ 'count' => 7, 'scope' => 'site', 'sites_truncated' => false, 'accounts_truncated' => false ];
+
+		return [
+			'a bare number'      => [ 7 ],
+			'a string'           => [ '7' ],
+			'a count as string'  => [ [ 'count' => '7' ] + $good ],
+			'a negative count'   => [ [ 'count' => -1 ] + $good ],
+			'an unknown scope'   => [ [ 'scope' => 'everything' ] + $good ],
+			'a flag as a number' => [ [ 'sites_truncated' => 1 ] + $good ],
+			'a missing key'      => [ array_diff_key( $good, [ 'accounts_truncated' => 1 ] ) ],
+			'an extra key'       => [ $good + [ 'ids' => [ 1, 2 ] ] ],
+		];
+	}
+
+	/**
+	 * The cache is written only by a settings screen request from someone
+	 * who may change the settings: every earlier return leaves it alone.
+	 *
+	 * @dataProvider requests_that_must_not_write_the_cache
+	 */
+	public function test_nothing_is_cached_unless_the_notice_is_shown_to_a_capable_user_on_its_screen( array $caps, ?string $screen ): void {
+		$this->user( 1, 'alpha' );
+		$GLOBALS['__wp_user_caps']   = $caps;
+		$GLOBALS['__current_screen'] = null === $screen ? null : (object) [ 'id' => $screen ];
+		$GLOBALS['__wp_write_calls'] = [];
+
+		$this->assertSame( '', $this->notice() );
+		$this->assertSame( [], $GLOBALS['__wp_transients'] );
+		$this->assertSame( [], $GLOBALS['__wp_site_transients'] );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+		$this->assertSame( [ 0, 0, 0 ], $this->census_cost() );
+	}
+
+	public static function requests_that_must_not_write_the_cache(): array {
+		return [
+			'no capability (an anonymous or front-end request has none)' => [ [], 'options-general' ],
+			'an editor on the settings screen'                           => [ [ 'edit_posts' ], 'options-general' ],
+			'an administrator on another screen'                         => [ [ 'manage_options' ], 'dashboard' ],
+			'no screen at all (not an admin page)'                       => [ [ 'manage_options' ], null ],
+		];
+	}
+
+	public function test_preflight_never_reads_or_writes_the_cache(): void {
+		$this->user( 1, 'alpha' );
+		$this->user( 2, 'bravo' );
+		$stale = [ 'count' => 0, 'scope' => 'site', 'sites_truncated' => false, 'accounts_truncated' => false ];
+		$GLOBALS['__wp_transients'][ self::CACHE_KEY ] = $stale;
+		$GLOBALS['__wp_write_calls']                   = [];
+
+		$check = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ] );
+
+		$this->assertSame( 2, $check['detail']['unbound_count'], 'counted now, whatever is cached' );
+		$this->assertSame( [ 1, 0, 1 ], $this->census_cost() );
+		$this->assertSame( $stale, get_transient( self::CACHE_KEY ), 'and the cache is left as it was' );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+	}
+
+	public function test_the_bindings_command_never_reads_or_writes_the_cache(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/class-cli.php' );
+
+		$this->assertStringContainsString( '$accounts = Identity\\admin_level_accounts();', $source, '`wp vip-sso bindings` counts through the uncached read' );
+
+		foreach ( [ 'class-cli.php', 'preflight.php', 'abilities.php' ] as $file ) {
+			$code = (string) file_get_contents( dirname( __DIR__ ) . '/src/' . $file );
+
+			$this->assertStringNotContainsString( 'unbound_admins_count', $code, "$file does not go through the notice's cache" );
+			$this->assertStringNotContainsString( 'CENSUS_NOTICE_TRANSIENT', $code );
+			$this->assertStringNotContainsString( 'get_transient(', $code );
+		}
+
+		// And the only writer of the cache is the notice's own helper.
+		$writers = [];
+
+		foreach ( glob( dirname( __DIR__ ) . '/src/*.php' ) as $file ) {
+			if ( preg_match( '/set_(site_)?transient\(\s*\$key,\s*\$found/', (string) file_get_contents( $file ) ) ) {
+				$writers[] = basename( $file );
+			}
+		}
+
+		$this->assertSame( [ 'admin.php' ], $writers );
+	}
+
+	// --- verify 0.12.1 r3 V3-04: both truncation sentences when both are true ---
+
+	public function test_sites_left_out_and_accounts_left_out_are_both_said(): void {
+		$this->network_mode();
+		$cap                   = \WPVIP\SSO\Store\ROLE_HOLDER_SITES;
+		$GLOBALS['__wp_sites'] = range( 1, $cap + 3 );
+
+		foreach ( [ 21, 22, 23 ] as $id ) {
+			$this->other_site_admin( $id, 5 );
+		}
+
+		// A census that reads fewer accounts than exist AND leaves sites out,
+		// as at 25,000 administrators on 201 sites (verify r3, scenario D);
+		// here with a cap of 2 so three accounts are enough.
+		$found = \WPVIP\SSO\Admin\unbound_admins_count( true, 2 );
+
+		$this->assertSame( [ 'count' => 2, 'scope' => 'network', 'sites_truncated' => true, 'accounts_truncated' => true ], $found );
+		$this->assertSame( $found, get_site_transient( self::CACHE_KEY ) );
+
+		$html = $this->notice();
+
+		$this->assertStringContainsString( '<p>This network has more sites than the first ' . $cap . ' that were examined, so administrator-level accounts of the other sites are not counted.</p>', $html );
+		$this->assertStringContainsString( '<p>More administrator-level accounts exist than were examined.</p>', $html, 'no longer dropped when sites are left out too' );
+	}
+
+	public function test_the_notice_computes_both_truncation_flags_from_the_census(): void {
+		$this->network_mode();
+		$cap                   = \WPVIP\SSO\Store\ROLE_HOLDER_SITES;
+		$GLOBALS['__wp_sites'] = range( 1, $cap + 3 );
+		$this->other_site_admin( 21, 5 );
+
+		$this->notice();
+		$this->assertSame( [ 'count' => 1, 'scope' => 'network', 'sites_truncated' => true, 'accounts_truncated' => false ], get_site_transient( self::CACHE_KEY ), 'sites only: one sentence, as before' );
+		$html = $this->notice();
+		$this->assertStringContainsString( 'This network has more sites than the first', $html );
+		$this->assertStringNotContainsString( 'More administrator-level accounts exist than were examined.', $html );
+	}
+
 }

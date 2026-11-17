@@ -227,7 +227,19 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	const BINDING_QUERIES = 4;
 	// PA-vip-sso-126 (0.11.0): replay_store runs one query, Store\status(). Verify reports the measured value.
 	const REPLAY_STORE_QUERIES = 1;
-	const BINDING_QUERY = /(capabilities'|\buser_id IN\b)/;
+	// Kept in step with acceptance-pa-003-preflight.spec.js (verify 0.12.1 r3
+	// V3-01): besides the single-site role query and the usermeta chunk, the
+	// network-wide count (PA-vip-sso-157) runs the store's exact-key statement
+	// on the meta_key index, get_sites() for the network's sites and the
+	// Super Admin login query. This test runs on the single-site instance,
+	// where only the first two alternatives ever match.
+	const BINDING_QUERY = new RegExp( [
+		"capabilities'",
+		'\\buser_id IN\\b',
+		'^SELECT user_id FROM \\S+ FORCE INDEX \\(meta_key\\) WHERE meta_key IN \\(',
+		'\\bFROM \\S*blogs\\s+WHERE site_id = \\d+\\s+ORDER BY \\S*blogs\\.blog_id ASC\\s+LIMIT 201\\b',
+		'\\bFROM \\S*users\\s+WHERE 1=1 AND user_login IN \\(',
+	].join( '|' ) );
 
 	test( 'stays inside the query and time budget and never queries users or sites, except the identity_binding check', () => {
 		const out = wp( 'cli', `eval 'define( "SAVEQUERIES", true ); global $wpdb; $n = count( (array) $wpdb->queries ); $t = microtime( true ); WPVIP\\SSO\\Preflight\\run(); $q = array_slice( (array) $wpdb->queries, $n ); echo wp_json_encode( [ "queries" => count( $q ), "seconds" => microtime( true ) - $t, "user_or_site_queries" => array_values( array_filter( array_column( $q, 0 ), function ( $sql ) { return preg_match( "/(users|usermeta|blogs|site)\\b/", $sql ); } ) ) ] );'` );
