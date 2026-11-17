@@ -1236,7 +1236,7 @@ function check_sp_endpoints( array $config ) {
 	$base     = sp_home_url( '/' );
 	$acs_text = config_text( $config['sp']['assertionConsumerService']['url'] ?? '' );
 	$acs      = (string) $acs_text;
-	$expected = $base . 'sso/verify/';
+	$expected = $base . 'sso/verify';
 	$entity   = config_text( $config['sp']['entityId'] ?? '' );
 	$fails    = array();
 	$warns    = array();
@@ -1251,8 +1251,9 @@ function check_sp_endpoints( array $config ) {
 	$shown_acs  = redact_userinfo( $acs );
 	$shown_base = redact_userinfo( $custom_base );
 
-	// Upstream's UI-built config advertises /sso/verify, the env-built one
-	// /sso/verify/; the route answers both, so the slash is not a mismatch.
+	// Both builders advertise /sso/verify with no trailing slash
+	// (PA-vip-sso-152). A config that still carries the slash (a filter, say)
+	// names the same route, so the slash alone is not a mismatch.
 	if ( null === $acs_text ) {
 		$fails[] = not_text( 'The ACS URL' );
 	} elseif ( '' === $acs ) {

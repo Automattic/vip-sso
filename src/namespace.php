@@ -301,6 +301,11 @@ function bootstrap() {
 
 	// VIP platform behavior: the /sso/* endpoints must never be page-cached.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\no_cache_sso_endpoint', 8 );
+	// SP metadata for a site with no identity provider yet, so the IdP can
+	// import it first (src/sp-metadata.php). After the no-cache headers
+	// above and one ahead of upstream's endpoint() (9), which refuses every
+	// /sso/ request without a config.
+	add_action( 'template_redirect', __NAMESPACE__ . '\\Config\\serve_sp_metadata_without_idp', 8 );
 
 
 	add_action( 'admin_init', __NAMESPACE__ . '\\SettingsFields\\replace_upstream_renders', 90 ); // PA-vip-sso-071: escaped SSO Base URL and config validation renders.

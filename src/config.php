@@ -1444,7 +1444,9 @@ function build_from_env() {
 				'url' => sp_home_url( '/sso/sls' ), // handled by Security\action_sls()
 			),
 			'assertionConsumerService' => array(
-				'url'     => sp_home_url( '/sso/verify/' ),
+				// No trailing slash: the one form upstream's UI builder, SP
+				// metadata and the settings screen use (PA-vip-sso-152).
+				'url'     => sp_home_url( '/sso/verify' ),
 				'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST',
 			),
 			'NameIDFormat'             => env(

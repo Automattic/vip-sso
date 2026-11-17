@@ -653,6 +653,9 @@ class PA009PreflightRobustnessTest extends TestCase {
 	/** back_channel_logout results taken out by normalized(), per golden case, in call order. */
 	private array $back_channel_logout = [];
 
+	/** sp_endpoints detail as the code printed it, before normalized() put back the 7e05ba2 ACS form, per golden case. */
+	private array $sp_endpoints = [];
+
 	private function normalized( array $report ): array {
 		$report['plugin_version'] = '<VERSION>';
 
@@ -706,6 +709,22 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
+		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
+		// builder advertises and preflight expects. The new form is kept
+		// here for the test to assert, and the form 7e05ba2 printed is put
+		// back in those two detail fields only, so every other byte is
+		// still held to the golden.
+		$index = array_search( 'sp_endpoints', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->sp_endpoints[] = $report['checks'][ $index ]['detail'];
+
+			foreach ( [ 'acs_url', 'expected_acs_url' ] as $field ) {
+				if ( 'https://example.com/sso/verify' === $report['checks'][ $index ]['detail'][ $field ] ) {
+					$report['checks'][ $index ]['detail'][ $field ] = 'https://example.com/sso/verify/';
+				}
+			}
+		}
+
 		return [
 			'json'  => json_encode( $report, JSON_UNESCAPED_SLASHES ),
 			'table' => json_encode( table_rows( $report ), JSON_UNESCAPED_SLASHES ),
@@ -727,6 +746,14 @@ class PA009PreflightRobustnessTest extends TestCase {
 			$this->assertSame( $golden[ $case ]['json'], $actual[ $case ]['json'], "{$case}: JSON report byte-identical" );
 			$this->assertSame( $golden[ $case ]['table'], $actual[ $case ]['table'], "{$case}: table rows unchanged" );
 		}
+
+		// PA-vip-sso-152: the ACS URL has no trailing slash, from the env
+		// builder (healthy) and in what preflight expects (both cases).
+		$this->assertCount( 2, $this->sp_endpoints, 'sp_endpoints present in both golden cases' );
+		$this->assertSame( 'https://example.com/sso/verify', $this->sp_endpoints[0]['acs_url'], 'healthy: env-built ACS URL' );
+		$this->assertSame( 'https://example.com/sso/verify', $this->sp_endpoints[0]['expected_acs_url'] );
+		$this->assertSame( 'https://sso.customer.example/sso/verify', $this->sp_endpoints[1]['acs_url'], 'custom base: unchanged' );
+		$this->assertSame( 'https://example.com/sso/verify', $this->sp_endpoints[1]['expected_acs_url'] );
 
 		$this->assertCount( 2, $this->jetpack_sso, 'jetpack_sso present in both golden cases' );
 		foreach ( $this->jetpack_sso as $check ) {

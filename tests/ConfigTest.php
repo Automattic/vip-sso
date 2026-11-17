@@ -124,7 +124,7 @@ class ConfigTest extends TestCase {
 		$config = finalize( [] );
 
 		$this->assertSame( 'https://idp.example.gov/metadata', $config['idp']['entityId'] );
-		$this->assertSame( 'https://example.com/sso/verify/', $config['sp']['assertionConsumerService']['url'] );
+		$this->assertSame( 'https://example.com/sso/verify', $config['sp']['assertionConsumerService']['url'], 'no trailing slash (PA-vip-sso-152)' );
 		$this->assertTrue( $config['strict'] );
 	}
 
@@ -305,7 +305,7 @@ class ConfigTest extends TestCase {
 		$config = finalize( [] );
 
 		$this->assertSame( 'https://main.example.com/', $config['sp']['entityId'] );
-		$this->assertSame( 'https://main.example.com/sso/verify/', $config['sp']['assertionConsumerService']['url'] );
+		$this->assertSame( 'https://main.example.com/sso/verify', $config['sp']['assertionConsumerService']['url'], 'no trailing slash (PA-vip-sso-152)' );
 	}
 	public function test_idp_slo_url_from_env_enables_single_logout_and_is_advertised_in_metadata(): void {
 		$this->configure_idp_env();

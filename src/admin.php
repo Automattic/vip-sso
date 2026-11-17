@@ -830,7 +830,7 @@ function field_env_status() {
 		esc_html__( 'SP metadata', 'vip-sso' ),
 		esc_url( home_url( '/sso/metadata/' ) ),
 		esc_html__( 'ACS URL', 'vip-sso' ),
-		esc_url( home_url( '/sso/verify/' ) )
+		esc_url( home_url( '/sso/verify' ) )
 	);
 }
 

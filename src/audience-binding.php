@@ -27,9 +27,12 @@
  *   non-empty Recipient; one that does not is `missing_recipient`. A
  *   Recipient that is not byte-for-byte equal to this site's ACS URL (the
  *   assertionConsumerService url of the php-saml instance that processed the
- *   response), or to that URL plus exactly one trailing slash (some IdPs
- *   normalize the ACS URL that way; same endpoint, verify r2 G-02), is
- *   `recipient_mismatch` (PA-vip-sso-051, red-team 0.8.0 V-10).
+ *   response), or to that URL with exactly one trailing slash added or, when
+ *   the configured URL ends in one, taken away (some IdPs normalize the ACS
+ *   URL either way; same endpoint, verify r2 G-02, PA-vip-sso-152), is
+ *   `recipient_mismatch` (PA-vip-sso-051, red-team 0.8.0 V-10). So exactly
+ *   two strings are ever accepted (acceptable_recipients()): for the
+ *   canonical `<site>/sso/verify`, that and `<site>/sso/verify/`.
  *   php-saml's own comparison is a substring test (`strpos( $recipient,
  *   $currentURL )`, Response.php), so a Recipient that merely contains the
  *   address passes it; this check is the exact one (plus the one trailing slash). On a multisite network
@@ -119,8 +122,8 @@ function require_assertion_binding( $user, $email = '', $attributes = array(), $
  *
  * @param string $xml       Response document as php-saml validated it (decrypted).
  * @param string      $entity_id This SP's entityId.
- * @param string|null $acs_url   This site's ACS URL. A present Recipient must equal
- *                               it, or it plus one trailing slash; null skips the comparison.
+ * @param string|null $acs_url   This site's ACS URL. A present Recipient must be one
+ *                               of acceptable_recipients(); null skips the comparison.
  * @return string[] Zero or more of `assertion_unreadable`, `wrong_audience`,
  *                  `missing_audience`, `missing_recipient`, `recipient_mismatch`,
  *                  in that order.
@@ -144,7 +147,8 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 		return array( 'assertion_unreadable' );
 	}
 
-	$findings = array();
+	$findings   = array();
+	$recipients = null === $acs_url ? array() : acceptable_recipients( (string) $acs_url );
 
 	foreach ( $assertions as $assertion ) {
 		$audiences    = 0;
@@ -189,10 +193,11 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 
 			if ( empty( $recipient ) ) {
 				$findings[] = 'missing_recipient';
-			} elseif ( null !== $acs_url && $acs_url !== $recipient && $acs_url . '/' !== $recipient ) {
+			} elseif ( null !== $acs_url && ! in_array( $recipient, $recipients, true ) ) {
 				// php-saml only tests that the Recipient contains the address.
-				// The exact ACS URL, or that URL plus one trailing slash (the
-				// same endpoint), is accepted; nothing else (G-02).
+				// The exact ACS URL, or that URL with or without its one
+				// trailing slash (the same endpoint), is accepted; nothing
+				// else (G-02, PA-vip-sso-152).
 				$findings[] = 'recipient_mismatch';
 			}
 		}
@@ -201,6 +206,29 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 	$order = array( 'assertion_unreadable', 'wrong_audience', 'missing_audience', 'missing_recipient', 'recipient_mismatch' );
 
 	return array_values( array_intersect( $order, $findings ) );
+}
+
+/**
+ * The only Recipient values accepted for an ACS URL: the URL without its one
+ * trailing slash, and that URL plus one slash. Byte-for-byte strings, never
+ * parsed or normalized, so nothing else about the URL may differ.
+ *
+ * At most one slash is set aside, never a run of them: `/sso/verify` and
+ * `/sso/verify/` both give that pair, and a configured `/sso/verify//` gives
+ * `/sso/verify/` and `/sso/verify//`, not the bare URL. An empty ACS URL (a
+ * broken config) gives nothing, so every present Recipient is refused.
+ *
+ * @param string $acs_url The configured ACS URL.
+ * @return string[] Two strings, or none for an empty URL.
+ */
+function acceptable_recipients( string $acs_url ): array {
+	$bare = '/' === substr( $acs_url, -1 ) ? substr( $acs_url, 0, -1 ) : $acs_url;
+
+	if ( '' === $bare ) {
+		return array();
+	}
+
+	return array( $bare, $bare . '/' );
 }
 
 /**
