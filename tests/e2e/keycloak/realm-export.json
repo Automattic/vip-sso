@@ -181,6 +181,24 @@
       ]
     },
     {
+      "username": "profile-sync-user",
+      "email": "profile-sync-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Pat",
+      "lastName": "Sync",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
+    },
+    {
       "username": "audit-super-user",
       "email": "audit-super-user@example.test",
       "enabled": true,
@@ -234,7 +252,7 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8090/sso/verify/",
+        "saml_assertion_consumer_url_post": "http://localhost:8090/sso/verify",
         "saml_single_logout_service_url_post": "",
         "saml_idp_initiated_sso_url_name": "vip-e2e-default",
         "saml_single_logout_service_url_redirect": "http://localhost:8090/sso/sls"
@@ -260,6 +278,26 @@
             "user.attribute": "email",
             "friendly.name": "email"
           }
+        },
+        {
+          "name": "firstName",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "firstName",
+            "user.attribute": "firstName",
+            "friendly.name": "firstName"
+          }
+        },
+        {
+          "name": "lastName",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "lastName",
+            "user.attribute": "lastName",
+            "friendly.name": "lastName"
+          }
         }
       ],
       "frontchannelLogout": true
@@ -280,7 +318,7 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8092/sso/verify/",
+        "saml_assertion_consumer_url_post": "http://localhost:8092/sso/verify",
         "saml_single_logout_service_url_redirect": "http://localhost:8092/sso/sls"
       },
       "protocolMappers": [
@@ -324,7 +362,7 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8094/sso/verify/"
+        "saml_assertion_consumer_url_post": "http://localhost:8094/sso/verify"
       },
       "protocolMappers": [
         {
@@ -366,7 +404,7 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8095/sso/verify/"
+        "saml_assertion_consumer_url_post": "http://localhost:8095/sso/verify"
       },
       "protocolMappers": [
         {
@@ -408,7 +446,7 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8096/sso/verify/",
+        "saml_assertion_consumer_url_post": "http://localhost:8096/sso/verify",
         "saml_single_logout_service_url_soap": "http://wordpress-signed/sso/sls"
       },
       "protocolMappers": [
@@ -452,7 +490,7 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8097/sso/verify/"
+        "saml_assertion_consumer_url_post": "http://localhost:8097/sso/verify"
       },
       "protocolMappers": [
         {
@@ -495,7 +533,7 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "username",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8098/sso/verify/"
+        "saml_assertion_consumer_url_post": "http://localhost:8098/sso/verify"
       },
       "protocolMappers": [
         {
@@ -558,7 +596,7 @@
         "saml.authnstatement": "true",
         "saml_name_id_format": "email",
         "saml_force_name_id_format": "true",
-        "saml_assertion_consumer_url_post": "http://localhost:8102/sso/verify/"
+        "saml_assertion_consumer_url_post": "http://localhost:8102/sso/verify"
       },
       "protocolMappers": [
         {

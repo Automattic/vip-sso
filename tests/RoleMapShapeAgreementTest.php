@@ -98,7 +98,7 @@ class RoleMapShapeAgreementTest extends TestCase {
 		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'G' ] ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'G' ] ], 'name-id' );
 
 		return $user->roles_on( 1 );
 	}
@@ -162,7 +162,7 @@ class RoleMapShapeAgreementTest extends TestCase {
 		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
 		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'G' ] ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'G' ] ], 'name-id' );
 
 		foreach ( [ 1, 2, 3 ] as $site_id ) {
 			$this->assertSame( [ 'editor' ], $user->roles_on( $site_id ), "site {$site_id}" );
@@ -184,7 +184,7 @@ class RoleMapShapeAgreementTest extends TestCase {
 			return [ '', 'editor', 'editor' ];
 		} );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [ 'editor' ], $user->roles_on( 1 ) );
 	}

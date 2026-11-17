@@ -17,7 +17,7 @@
 
 Role management is on when any of these is true, checked in this order:
 
-1. `VIP_SAML_MANAGE_ROLES` is set. Its value decides, and nothing below is checked.
+1. `VIP_SAML_MANAGE_ROLES` is set to a recognized boolean value. Its value decides, and nothing below is checked. An empty or unrecognized value is ignored, with a `config_value_ignored` audit line, and the next two are checked (since 0.12.1).
 2. A role mapping exists in `VIP_SAML_ROLE_MAP` or in the **Role mapping** table.
 3. **SSO Role Management** in the **SSO Configuration** section is set to either enabled option.
 
@@ -87,6 +87,7 @@ VIP SSO combines every group the user belongs to, whatever order the identity pr
 
 - **Network-wide roles**: Plain roles and `network` lists from all matched groups are merged. If any matched group's `network` list includes `superadmin`, the user is a Super Admin.
 - **Per-site roles**: The `sites` mappings of all matched groups are merged by site ID. A user receives every role that any matched group gives them on that site; for example, `editor` from one group and `administrator` from another on site `2` give both roles on site `2`. To give a user only one role on a site, map that role in one group only.
+- **`superadmin` in per-site mode**: With `VIP_SAML_NETWORK_MODE` set to `false`, a `superadmin` entry in a role map is ignored. VIP SSO writes no role named `superadmin`, grants no Super Admin, and never revokes Super Admin on a sign-in. `wp vip-sso preflight` warns in its `role_map` check when a map holds the entry, and when Super Admins exist while per-site mode is on. Map Super Admin only in network mode.
 - **Network-wide roles and a `sites` mapping together**: When a user's groups give both, the `sites` mapping decides the roles on each site, and the network-wide roles are not applied, apart from `superadmin`. This is how one group that has both keys already behaved.
 - **A mapping VIP SSO does not recognize, or an empty one**: A group mapped to an object with neither a `network` nor a `sites` key (usually a typo), or to an empty list (`[]`), adds nothing when another of the user's groups has a mapping VIP SSO recognizes: the recognized groups decide the roles. Before 0.9.2, such a group listed first decided the result on its own and the user's other groups were ignored. When none of the user's groups has one, the sign-in resolves as it did before VIP SSO combined groups, and never falls through to the default role. An unrecognized object whose values are lists changes no role and keeps Super Admin. On a single site, or on a multisite in per-site mode, an unrecognized key with a plain string value (for example `{"foo":"editor"}`) also changes no role; write the plain role (`"editor"`). `wp vip-sso preflight` warns for each group mapped to a value VIP SSO does not recognize. An empty list leaves the user's roles as they are; on a multisite network in network mode it also removes Super Admin, as an empty list always has. A user in one group gets the same result as before.
 
@@ -118,10 +119,10 @@ VIP SSO reads four profile values from the sign-in response. The defaults suit m
 
 - When the identity provider sends the NameID in email address format, which is the default, the email address comes from the NameID and the email attribute is not used.
 - The username comes from the username attribute. If the response does not include it, the username is the NameID.
-- First name, last name, and username are set only when the account is created. Later sign-ins do not update them.
+- The username is set only when the account is created. The first name and last name are set when the account is created and updated at a later sign-in when the response carries a different, non-empty value. An empty or missing attribute never blanks a name. Each name is sanitized and cut to 100 characters, and VIP Support accounts are never updated. Read more in [Sign in with SSO](sign-in-with-sso.md). The [`vip_sso_sync_profile_names`](hooks.md#vip_sso_sync_profile_names) filter turns the update off.
 - WordPress matches returning users by email address.
 
-To change the attribute names, enter them in **Email attribute**, **First name attribute**, and **Last name attribute** in the **VIP SSO** section. On a multisite in per-site mode, only a Super Admin can change **Email attribute** (read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode)). To set them in code, or to change the username attribute, set `VIP_SAML_ATTRIBUTE_MAP`:
+To change the attribute names, enter them in **Email attribute**, **First name attribute**, and **Last name attribute** in the **VIP SSO** section. On a multisite in per-site mode, only a network administrator can change these fields, because the name attributes write to profiles that every network site shares (read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode)). To set them in code, or to change the username attribute, set `VIP_SAML_ATTRIBUTE_MAP`:
 
 vip-config/vip-config.php
 

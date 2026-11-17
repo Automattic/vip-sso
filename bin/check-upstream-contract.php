@@ -99,6 +99,18 @@ $required_strings = [
 	"register_setting( \$settings_section, 'sso_debug'"     => "SSO Debug via Cookies stored in option 'sso_debug' (Security\\sso_debug_enabled())",
 	"update_site_option( 'sso_debug'"                       => "network SSO Debug via Cookies saved with update_site_option (Security\\sso_debug_enabled())",
 	"'url' => \$sp_base_url . 'verify'" => 'UI builder ACS URL is the SSO Base URL plus sso/verify (Preflight\\check_sp_endpoints())',
+	// src/sp-metadata.php serves SP-only metadata one priority ahead of
+	// upstream's endpoint(), and builds the same sp block upstream's UI
+	// builder does, so the document matches the config once an IdP is saved.
+	"add_action( 'template_redirect', __NAMESPACE__ . '\\\\endpoint', 9 )" => 'endpoint() on template_redirect/9 (Config\\serve_sp_metadata_without_idp() runs at 8)',
+	"'entityId'                 => \$sp_home_url," => 'UI builder SP entity ID is the SSO Base URL (Config\\sp_only_config())',
+	// Config\idp_metadata_xml() is hooked one priority later than upstream's
+	// paste-box callback (Config\IDP_METADATA_XML_PRIORITY, 11), so it sees
+	// the stored document and can replace one the parser cannot read. The
+	// needle ends at the closing parenthesis: no priority argument, so the
+	// default, 10. A priority added here, or a rename, fails the check
+	// (verify 0.12.1 r3 V3-02).
+	"add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\\\get_config_from_db' );" => 'Admin\\get_config_from_db() on wpsimplesaml_idp_metadata_xml at the default priority, 10 (Config\\idp_metadata_xml() runs at 11, after it; Config\\apply_filters_with_direct_paste_box() swaps it in place)',
 ];
 
 $source = '';
@@ -185,6 +197,71 @@ if ( ! preg_match( '/WP_CLI::add_command\(\s*\'simple-saml response\',\s*\'Human
 	$missing[] = "cli: {$plugin_file} no longer calls WP_CLI::add_command( 'simple-saml response', 'HumanMade\\\\SimpleSaml\\\\Response_Command' ) - src/upstream-cli.php hooks before_/after_add_command:simple-saml response and would no longer remove it";
 }
 
+// php-saml methods the VIP layer calls on the Auth instance upstream builds:
+// every `$auth->method()` in src/. php-saml is upstream's dependency, not
+// ours: a bump of wp-simple-saml can move it to a release that renames one,
+// and a call to a method that is gone is a fatal error in the middle of a
+// sign-in or a logout. Each is pinned by its declaration in Auth.php.
+// tests/UpstreamContractPhpSamlTest.php fails when src/ calls an Auth method
+// that is not listed here.
+$required_php_saml_methods = [
+	'src/Saml2/Auth.php' => [
+		// The message php-saml just validated, relied on since PA-vip-sso-150:
+		// without it the checks would read nothing and refuse (or, for
+		// logout, skip) every message.
+		'public function getLastResponseXML('           => 'OneLogin\\Saml2\\Auth::getLastResponseXML() (the validated Response the Recipient, replay, identity and logout checks read)',
+		'public function getLastRequestXML('            => 'OneLogin\\Saml2\\Auth::getLastRequestXML() (the LogoutRequest the logout handlers read, src/security.php)',
+		'public function getLastRequestID('             => 'OneLogin\\Saml2\\Auth::getLastRequestID() (the AuthnRequest ID a bound sign-in remembers, src/sign-in-binding.php, and the LogoutRequest ID a logout records, src/security.php)',
+		'public function getLastAssertionId('           => 'OneLogin\\Saml2\\Auth::getLastAssertionId() (the assertion ID replay protection claims, Security\\reject_replayed_assertion())',
+		'public function getLastAssertionNotOnOrAfter(' => 'OneLogin\\Saml2\\Auth::getLastAssertionNotOnOrAfter() (how long a replay claim is kept, Security\\assertion_valid_until())',
+		'public function getLastErrorException('        => 'OneLogin\\Saml2\\Auth::getLastErrorException() (the fixed refusal code the sign-in and logout audit lines name, src/security.php)',
+		'public function getErrors('                    => 'OneLogin\\Saml2\\Auth::getErrors() (whether php-saml accepted a logout message, src/security.php)',
+		'public function getSettings('                  => 'OneLogin\\Saml2\\Auth::getSettings() (the SP and IdP data the audience, signature and logout checks read)',
+		'public function getNameId('                    => 'OneLogin\\Saml2\\Auth::getNameId() (the NameID the identity binding and the session index read)',
+		'public function getNameIdFormat('              => 'OneLogin\\Saml2\\Auth::getNameIdFormat() (transient NameIDs are never bound, src/identity.php)',
+		'public function getSessionIndex('              => 'OneLogin\\Saml2\\Auth::getSessionIndex() (the IdP session a single logout names, src/security.php)',
+		'public function getSLOurl('                    => 'OneLogin\\Saml2\\Auth::getSLOurl() (whether the IdP has a logout service, src/security.php)',
+		'public function login('                        => 'OneLogin\\Saml2\\Auth::login() (the bound sign-in start, src/sign-in-binding.php)',
+		'public function logout('                       => 'OneLogin\\Saml2\\Auth::logout() (SP-initiated single logout, src/security.php)',
+		'public function processSLO('                   => 'OneLogin\\Saml2\\Auth::processSLO() (front-channel logout messages at /sso/sls, src/security.php)',
+		'public function buildResponseSignature('       => 'OneLogin\\Saml2\\Auth::buildResponseSignature() (the signed LogoutResponse, src/security.php)',
+	],
+];
+
+// Installed beside upstream (Composer), nested under it (a built zip), or in
+// this project's own vendor/ when the upstream path is a bare clone.
+$php_saml = null;
+
+foreach ( [ rtrim( $upstream, '/' ) . '/vendor/onelogin/php-saml', dirname( rtrim( $upstream, '/' ), 2 ) . '/onelogin/php-saml', dirname( __DIR__ ) . '/vendor/onelogin/php-saml' ] as $candidate ) {
+	if ( is_dir( $candidate ) ) {
+		$php_saml = $candidate;
+		break;
+	}
+}
+
+$php_saml_checked = 0;
+
+if ( null === $php_saml && isset( $argv[1] ) ) {
+	// A bare clone of upstream with nothing installed (the CI canary): there
+	// is no php-saml to read. Say so; the default run below never skips.
+	fwrite( STDERR, "Note: onelogin/php-saml not found for {$upstream}; php-saml method checks skipped.\n" );
+} elseif ( null === $php_saml ) {
+	$missing[] = 'php-saml: onelogin/php-saml was not found beside upstream, under it, or in vendor/ - the methods the VIP layer calls on it cannot be verified. Run composer install first.';
+} else {
+	foreach ( $required_php_saml_methods as $relative => $needles ) {
+		$file = $php_saml . '/' . $relative;
+		$code = is_file( $file ) ? (string) file_get_contents( $file ) : '';
+
+		foreach ( $needles as $needle => $label ) {
+			++$php_saml_checked;
+
+			if ( false === strpos( $code, $needle ) ) {
+				$missing[] = "php-saml: {$label} is missing from {$file}";
+			}
+		}
+	}
+}
+
 // The e2e specs keep their own copies of the preflight check ids; a check
 // added to src/preflight.php must reach them. The sibling script reads the
 // list from src/preflight.php, so nothing here needs updating with a new check.
@@ -202,5 +279,5 @@ if ( $missing ) {
 	exit( 1 );
 }
 
-echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 2 CLI removal checks, e2e check ids in sync).\n";
+echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 2 CLI removal checks, {$php_saml_checked} php-saml method checks, e2e check ids in sync).\n";
 exit( 0 );

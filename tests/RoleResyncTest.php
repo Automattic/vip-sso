@@ -45,11 +45,102 @@ class RoleResyncTest extends TestCase {
 		} );
 	}
 
+	// --- red-team 0.12.1 PR-04: only a resolved account is written to ---------
+
+	public function test_an_account_the_identity_checks_did_not_resolve_gets_no_roles(): void {
+		\WPVIP\SSO\Identity\reset_request_state();
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'administrator' ] );
+
+		// The email names an existing account, but nothing resolved it for this sign-in.
+		$result = reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+
+		$this->assertNull( $result );
+		$this->assertSame( [], $user->roles_on( 1 ), 'no lookup by email, so no role' );
+		$this->assertSame( 0, $user->writes );
+	}
+
+	public function test_a_matcher_that_returned_false_gets_no_roles_on_the_email_owner(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		vip_sso_test_resolve_signing_account( 'staff@example.com' );
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'administrator' ] );
+
+		$this->assertFalse( reapply_roles_on_login( false, 'staff@example.com', [], 'name-id' ) );
+		$this->assertSame( 0, $user->writes, 'upstream creates an account; the email owner is untouched' );
+	}
+
+	public function test_the_pass_at_19_records_the_account_the_writers_then_use(): void {
+		\WPVIP\SSO\Identity\reset_request_state();
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'editor' ] );
+		putenv( 'VIP_SAML_IDENTITY_BINDING=off' );
+
+		try {
+			$this->assertNull( \WPVIP\SSO\Identity\enforce_binding( null, 'staff@example.com', [], 'name-id' ) );
+		} finally {
+			putenv( 'VIP_SAML_IDENTITY_BINDING' );
+		}
+
+		$this->assertSame( $user, \WPVIP\SSO\Identity\resolved_account() );
+
+		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		$this->assertSame( [ 'editor' ], $user->roles_on( 1 ) );
+		\WPVIP\SSO\Identity\reset_request_state();
+	}
+
+	// --- red-team 0.12.1 PR-05: superadmin outside network mode ---------------
+
+	/** @dataProvider per_site_superadmin_maps */
+	public function test_superadmin_in_a_per_site_role_map_is_ignored( $mapped, array $expected, bool $multisite ): void {
+		$GLOBALS['__wp_is_multisite'] = $multisite; // per-site mode: no wpsimplesaml_network_activated callback says true
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$this->allow_role_management();
+		$this->map_roles_to( $mapped );
+
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
+
+		$this->assertSame( $expected, $user->roles_on( 1 ), 'no superadmin role slug is written' );
+		$this->assertNotContains( 'superadmin', $user->roles );
+		$this->assertFalse( is_super_admin( 5 ), 'and no Super Admin is granted' );
+	}
+
+	public static function per_site_superadmin_maps(): array {
+		return [
+			'network list, per-site multisite'   => [ [ 'network' => [ 'superadmin', 'administrator' ] ], [ 'administrator' ], true ],
+			'network list, single site'          => [ [ 'network' => [ 'superadmin', 'editor' ] ], [ 'editor' ], false ],
+			'flat list'                          => [ [ 'editor', 'superadmin' ], [ 'editor' ], true ],
+			'superadmin alone changes no role'   => [ [ 'network' => [ 'superadmin' ] ], [], true ],
+			'flat superadmin alone'              => [ [ 'superadmin' ], [], false ],
+		];
+	}
+
+	public function test_superadmin_alone_in_per_site_mode_keeps_the_roles_the_account_has(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$user = new WP_User( 5, 'staff@example.com' );
+		$user->set_role( 'author' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$writes = $user->writes;
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'network' => [ 'superadmin' ] ] );
+
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
+
+		$this->assertSame( [ 'author' ], $user->roles_on( 1 ) );
+		$this->assertSame( $writes, $user->writes );
+	}
+
 	public function test_no_matching_user_is_a_noop(): void {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'administrator' ] );
 
-		$result = reapply_roles_on_login( null, 'new-user@example.com', [ 'groups' => [ 'CMS-Admins' ] ], 'name-id' );
+		$result = vip_sso_test_roles_sign_in( 'new-user@example.com', [ 'groups' => [ 'CMS-Admins' ] ], 'name-id' );
 
 		$this->assertNull( $result, 'Pass-through: upstream still does its own creation flow' );
 		$this->assertSame( [], $GLOBALS['__wp_users'], 'No user was fabricated' );
@@ -61,7 +152,7 @@ class RoleResyncTest extends TestCase {
 		// wpsimplesaml_manage_roles not overridden: default value (false) wins.
 		$this->map_roles_to( [ 'administrator' ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [], $user->roles_on( 1 ), 'Role management off: nothing applied' );
 	}
@@ -72,7 +163,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'editor', 'author' ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'CMS-Editors' ] ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'CMS-Editors' ] ], 'name-id' );
 
 		$this->assertSame( [ 'editor', 'author' ], $user->roles_on( 1 ) );
 	}
@@ -85,7 +176,7 @@ class RoleResyncTest extends TestCase {
 
 		// Upstream's contract: this filter's job is matching, and our shim
 		// must never short-circuit that by returning a resolved user.
-		$result = reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		$result = vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertNull( $result );
 	}
@@ -98,7 +189,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'network' => [ 'editor' ] ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [ 'editor' ], $user->roles_on( 1 ) );
 		$this->assertSame( [ 'editor' ], $user->roles_on( 2 ) );
@@ -117,7 +208,7 @@ class RoleResyncTest extends TestCase {
 			],
 		] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [], $user->roles_on( 1 ), 'Site not listed: untouched' );
 		$this->assertSame( [ 'editor' ], $user->roles_on( 2 ) );
@@ -132,7 +223,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'sites' => [ 2 => [ 'editor' ] ] ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [ 2 => true ], $GLOBALS['__wp_blogs_of_user'][5], 'Site 4, no longer in the map, is removed' );
 	}
@@ -145,7 +236,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'network' => [ 'superadmin' ] ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertTrue( is_super_admin( 5 ) );
 		$this->assertSame( [], $user->roles_on( 1 ), 'superadmin is a flag, not a WP role to set on a site' );
@@ -160,7 +251,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'network' => [ 'editor' ] ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertFalse( is_super_admin( 5 ), 'Group no longer grants superadmin: revoked on this login' );
 	}
@@ -194,20 +285,20 @@ class RoleResyncTest extends TestCase {
 		} );
 
 		$granted = $this->capture_error_log( function () {
-			reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+			vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 		} );
 		$this->assertTrue( is_super_admin( 5 ) );
 		$this->assertCount( 1, $granted );
 		$this->assertStringContainsString( 'vip-sso audit {"event":"superadmin_granted","user_id":5', $granted[0] );
 
 		$again = $this->capture_error_log( function () {
-			reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+			vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 		} );
 		$this->assertSame( [], $again, 'already a super admin: nothing changed, nothing logged' );
 
 		$roles   = [ 'network' => [ 'editor' ] ];
 		$revoked = $this->capture_error_log( function () {
-			reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'CMS-Editors' ] ], 'name-id' );
+			vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'CMS-Editors' ] ], 'name-id' );
 		} );
 		$this->assertFalse( is_super_admin( 5 ) );
 		$this->assertCount( 1, $revoked, 'the common revocation path leaves an audit line too' );
@@ -223,7 +314,7 @@ class RoleResyncTest extends TestCase {
 		$this->map_roles_to( [ 'network' => [ 'editor' ] ] );
 
 		$before = $GLOBALS['__wp_current_blog'];
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( $before, $GLOBALS['__wp_current_blog'], 'No leaked switch_to_blog() context after the loop' );
 		$this->assertSame( [], $GLOBALS['__wp_blog_stack'] );
@@ -235,7 +326,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [], $user->roles_on( 1 ) );
 	}
@@ -288,7 +379,7 @@ class RoleResyncTest extends TestCase {
 		// reached in_array() with a string haystack: TypeError on every login.
 		$this->map_roles_to( [ 'network' => 'editor' ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [ 'editor' ], $user->roles_on( 1 ), 'coerced to a one-item list' );
 	}
@@ -300,7 +391,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'sites' => '2' ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [], $user->roles_on( 1 ) );
 		$this->assertSame( [], $user->roles_on( 2 ) );
@@ -314,7 +405,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'network' => [ 'editor', 'author' ], 'sites' => [ 2 => [ 'administrator' ] ] ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [ 'editor', 'author' ], $user->roles_on( 1 ) );
 	}
@@ -329,7 +420,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'network' => [ 'editor' ], 'sites' => [ 2 => [ 'administrator' ] ] ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [ 'administrator' ], $user->roles_on( 2 ), 'sites branch ran (and wins, as upstream defines)' );
 		$this->assertSame( [], $user->roles_on( 1 ), 'network list not applied when sites is present' );
@@ -342,7 +433,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 1 => [ 'editor' ], 2 => [ 'administrator' ] ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [ 'editor' ], $user->roles_on( 1 ) );
 		$this->assertSame( [ 'administrator' ], $user->roles_on( 2 ) );
@@ -356,11 +447,11 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'network' => [ 'editor', 'author' ] ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 		$first = $user->writes;
 		$this->assertSame( 6, $first, '3 sites x (set_role + add_role) on the first, changing, login' );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 		$this->assertSame( $first, $user->writes, 'second login with identical roles writes nothing' );
 	}
 	public function test_superadmin_is_revoked_when_groups_are_sent_but_none_map(): void {
@@ -371,7 +462,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [] ); // attribute present, nothing mapped, no default role
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'groups' => [ 'Some-Other-Group' ] ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'Some-Other-Group' ] ], 'name-id' );
 
 		$this->assertFalse( is_super_admin( 5 ), 'explicit no-match revokes' );
 	}
@@ -384,7 +475,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [ 'email' => [ 'staff@example.com' ] ], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'email' => [ 'staff@example.com' ] ], 'name-id' );
 
 		$this->assertTrue( is_super_admin( 5 ), 'missing attribute is an IdP problem, not a revocation' );
 	}
@@ -397,7 +488,7 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'network' => [ 'editor' ] ] );
 
-		reapply_roles_on_login( null, 'staff@example.com', [], 'name-id' );
+		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
 
 		$this->assertSame( [ 'editor' ], $user->roles_on( 1203 ) );
 		$this->assertSame( [ 'editor' ], $user->roles_on( 1000 ) );

@@ -52,7 +52,21 @@ class StaticGuardsTest extends TestCase {
 	// ---- R13: the store is the only file that touches the database ----
 
 	/** The `$wpdb` members the store may use. */
-	private const STORE_WPDB_MEMBERS = array( 'prepare', 'query', 'get_var', 'get_row', 'get_charset_collate', 'base_prefix', 'esc_like' );
+	private const STORE_WPDB_MEMBERS = array( 'prepare', 'query', 'get_var', 'get_row', 'get_col', 'last_error', 'usermeta', 'get_charset_collate', 'base_prefix', 'esc_like' );
+
+	/**
+	 * The one read outside the plugin's own tables (red-team 0.12.1 PR-02,
+	 * PA-vip-sso-157, SecUnit ruling 2026-11-17): Store\role_holders() reads
+	 * the capabilities rows of WordPress's user meta table, read-only, through
+	 * an exact `meta_key IN (...)` list of 200 keys (Store\ROLE_HOLDER_SITES)
+	 * and the table's `meta_key` index, which the statement names: without
+	 * `FORCE INDEX`, and with the DISTINCT and ORDER BY it used to carry, MySQL
+	 * 8.0 scanned the whole table (verify 0.12.1 r3 V3-03). One statement; the
+	 * count statement is gone. `get_col`, `last_error` and `usermeta` are
+	 * allowlisted for it and nothing else.
+	 */
+	private const ROLE_HOLDER_KEYS = '%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s';
+
 
 	/**
 	 * The statements the store may prepare (plan 5.3 item 4), verbatim. The two
@@ -74,6 +88,7 @@ class StaticGuardsTest extends TestCase {
 		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at < %d LIMIT 1',
 		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at = %d LIMIT 1',
 		'DROP TABLE IF EXISTS %i',
+		'SELECT user_id FROM %i FORCE INDEX (meta_key) WHERE meta_key IN (' . self::ROLE_HOLDER_KEYS . ') AND meta_value REGEXP %s LIMIT %d',
 	);
 
 	/** The section 4.1 schema, byte for byte, as the store's source holds it. */
@@ -175,7 +190,7 @@ class StaticGuardsTest extends TestCase {
 
 			list( $first, $token ) = $this->next_token( $tokens, $open );
 
-			if ( in_array( $member, array( 'query', 'get_var', 'get_row' ), true ) ) {
+			if ( in_array( $member, array( 'query', 'get_var', 'get_row', 'get_col' ), true ) ) {
 				$ok = is_array( $token ) && T_VARIABLE === $token[0] && '$wpdb' === $token[1];
 				if ( $ok ) {
 					list( $j, $arrow )  = $this->next_token( $tokens, $first );

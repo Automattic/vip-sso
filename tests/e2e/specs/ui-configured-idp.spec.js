@@ -12,10 +12,40 @@ const BASE = 'http://localhost:8095';
  * paste-box path was untested territory until this file.
  */
 test.describe( 'UI-configured IdP (no env config)', () => {
-	test( 'unconfigured, the SP metadata endpoint has nothing to serve', async ( { request } ) => {
+	// PA-vip-sso-152: the IdP administrator imports the SP metadata first, so
+	// it is served before any IdP metadata is saved (src/sp-metadata.php).
+	test( 'unconfigured, the SP metadata endpoint serves the SP half and nothing else answers', async ( { page, request } ) => {
 		resetUiConfiguredInstance(); // idempotent against a stack a prior run configured
-		const response = await request.get( `${ BASE }/sso/metadata/` );
-		expect( response.ok(), 'no config: cannot build SP metadata yet' ).toBe( false );
+
+		for ( const path of [ '/sso/metadata/', '/sso/metadata' ] ) {
+			const response = await request.get( `${ BASE }${ path }` );
+			expect( response.status(), `${ path }: served with no IdP configured` ).toBe( 200 );
+			expect( response.headers()[ 'content-type' ] ).toContain( 'text/xml' );
+			expect( response.headers()[ 'cache-control' ] || '', 'never page-cached' ).toContain( 'no-cache' );
+
+			const xml = await response.text();
+			expect( xml ).toMatch( /<md:EntityDescriptor\b[^>]*\bentityID="http:\/\/localhost:8095\/"/ );
+			expect( xml, 'the ACS URL has no trailing slash' ).toMatch( /<md:AssertionConsumerService\b[^>]*\bLocation="http:\/\/localhost:8095\/sso\/verify"/ );
+			expect( xml ).toMatch( /<md:SingleLogoutService\b[^>]*\bLocation="http:\/\/localhost:8095\/sso\/sls"/ );
+			expect( xml, 'signed assertions are required by default' ).toMatch( /<md:SPSSODescriptor\b[^>]*\bWantAssertionsSigned="true"/ );
+			expect( xml, 'no IdP data' ).not.toContain( 'IDPSSODescriptor' );
+			expect( xml, 'no SP keypair on this instance' ).not.toContain( 'X509Certificate' );
+		}
+
+		// Sign-in still has nothing to work with: upstream's not-configured answer.
+		const login = await request.get( `${ BASE }/sso/login/`, { maxRedirects: 0 } );
+		expect( login.ok(), '/sso/login without an IdP' ).toBe( false );
+		expect( await login.text() ).toContain( 'Invalid SSO settings' );
+
+		const verify = await request.post( `${ BASE }/sso/verify`, { form: { SAMLResponse: 'eA==' }, maxRedirects: 0 } );
+		expect( verify.ok(), '/sso/verify without an IdP' ).toBe( false );
+		expect( await verify.text() ).toContain( 'Invalid SSO settings' );
+
+		// The settings screen hands the IdP administrator the same ACS URL.
+		await loginLocally( page, BASE );
+		await page.goto( `${ BASE }/wp-admin/options-general.php` );
+		await expect( page.locator( 'code', { hasText: /^http:\/\/localhost:8095\/sso\/verify$/ } ) ).toBeVisible();
+		await page.context().clearCookies();
 	} );
 
 	test( 'pasting IdP metadata and enabling the login link makes SSO work end to end', async ( { page, request } ) => {
@@ -34,7 +64,11 @@ test.describe( 'UI-configured IdP (no env config)', () => {
 
 		const metadata = await request.get( `${ BASE }/sso/metadata/` );
 		expect( metadata.ok(), 'SP metadata now builds from the pasted IdP config' ).toBe( true );
-		expect( await metadata.text() ).toContain( 'EntityDescriptor' );
+		const configured = await metadata.text();
+		expect( configured ).toContain( 'EntityDescriptor' );
+		// PA-vip-sso-152: the same entity ID and ACS URL the SP-only document gave the IdP.
+		expect( configured ).toMatch( /<md:EntityDescriptor\b[^>]*\bentityID="http:\/\/localhost:8095\/"/ );
+		expect( configured ).toMatch( /<md:AssertionConsumerService\b[^>]*\bLocation="http:\/\/localhost:8095\/sso\/verify"/ );
 
 		await page.context().clearCookies();
 		await loginViaKeycloak( page, BASE, 'editor-user' );

@@ -18,6 +18,8 @@ namespace WPVIP\SSO\Admin;
 
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\env_flag;
+use function WPVIP\SSO\parse_flag;
 use function WPVIP\SSO\setting;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 
@@ -31,6 +33,8 @@ function admin_bootstrap() {
 	add_action( 'update_wpmu_options', __NAMESPACE__ . '\\save_network_settings' );
 	add_action( 'admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
 	add_action( 'network_admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
+	add_action( 'admin_notices', __NAMESPACE__ . '\\unbound_admins_notice' );
+	add_action( 'network_admin_notices', __NAMESPACE__ . '\\unbound_admins_notice' );
 	add_action( 'network_admin_notices', __NAMESPACE__ . '\\network_settings_errors' );
 
 	// Upstream's "SSO Configuration" section, fixed from here without
@@ -333,6 +337,198 @@ function kill_switch_notice() {
 }
 
 /**
+ * Warn, on the VIP SSO settings screen only, that administrator-level accounts
+ * are not bound and so cannot sign in with SSO.
+ *
+ * Strict binding (the default) refuses an existing administrator-level account
+ * until an operator binds it, and until now only `wp vip-sso preflight` said
+ * so. Shown when binding is strict, SSO is configured and at least one such
+ * account is unbound; gone otherwise. A count only: no login, email or ID.
+ *
+ * Shown to whoever may change these settings (manage_network_options on the
+ * Network Settings screen, manage_options on Settings > General), on the
+ * screen that carries the section: Network Settings in network mode, Settings
+ * > General otherwise. The cheap tests run first.
+ *
+ * The count is Identity\binding_census(), the read behind preflight's
+ * identity_binding check, so the two agree. On Network Settings (network
+ * mode on a multisite) it covers the administrator-level accounts of every
+ * site of the network plus the Super Admins, the accounts sign-in refuses,
+ * and the sentence says "across this network". A network with more sites
+ * than Store\ROLE_HOLDER_SITES says so under the count, and so does a count
+ * that did not reach every account; both sentences show when both are true.
+ * "Configured" is Preflight\build_config() returning a config, as
+ * preflight's no-config skip decides it; that makes no query.
+ *
+ * THE COUNT IS CACHED for Identity\CENSUS_NOTICE_TTL seconds (5 minutes),
+ * because the network count reads every capabilities row of the network's
+ * sites: about 1.1 s for one site that holds a million accounts and 2.4 to
+ * 2.7 s across 200 sites (verify 0.12.1 r4, on its test database), which a
+ * settings screen must not pay on every load. See
+ * unbound_admins_count(). So: the first load of the screen runs one census
+ * (Identity\binding_census(): 3 queries on Settings > General; on Network
+ * Settings one site query, one Store\role_holders() statement, one Super
+ * Admin query and the usermeta read, one more usermeta query per further 500
+ * accounts, no switch_to_blog() of its own), and later loads inside the 5
+ * minutes run none of those statements. `wp vip-sso preflight` and
+ * `wp vip-sso bindings` never read the cache.
+ *
+ * @action admin_notices
+ * @action network_admin_notices
+ */
+function unbound_admins_notice() {
+	$network = is_network_mode();
+
+	if ( ! current_user_can( $network ? 'manage_network_options' : 'manage_options' ) || ! function_exists( 'get_current_screen' ) ) {
+		return;
+	}
+
+	$screen = get_current_screen();
+
+	if ( ! $screen || ( $network ? 'settings-network' : 'options-general' ) !== $screen->id ) {
+		return;
+	}
+
+	if ( \WPVIP\SSO\Identity\MODE_STRICT !== \WPVIP\SSO\Identity\binding_mode( false ) ) {
+		return;
+	}
+
+	$built = \WPVIP\SSO\Preflight\build_config();
+
+	if ( empty( $built['config'] ) ) {
+		return;
+	}
+
+	$found = unbound_admins_count( $network );
+	$count = $found['count'];
+
+	if ( 0 === $count ) {
+		return;
+	}
+
+	$truncated = array();
+
+	if ( $found['sites_truncated'] ) {
+		$truncated[] = sprintf(
+			/* translators: %s: number of sites */
+			__( 'This network has more sites than the first %s that were examined, so administrator-level accounts of the other sites are not counted.', 'vip-sso' ),
+			number_format_i18n( \WPVIP\SSO\Store\ROLE_HOLDER_SITES )
+		);
+	}
+
+	// Its own sentence, also when sites were left out (verify 0.12.1 r3 V3-04).
+	if ( $found['accounts_truncated'] ) {
+		$truncated[] = __( 'More administrator-level accounts may exist than were examined.', 'vip-sso' );
+	}
+
+	// Network Settings on a multisite: the count covers the sites of the
+	// network, as sign-in does (red-team 0.12.1 PR-02), and says so.
+	if ( 'network' === $found['scope'] ) {
+		/* translators: %s: number of administrator-level accounts */
+		$sentence = _n( '%s administrator-level account across this network cannot sign in with SSO until an operator binds it.', '%s administrator-level accounts across this network cannot sign in with SSO until an operator binds them.', $count, 'vip-sso' );
+	} else {
+		/* translators: %s: number of administrator-level accounts */
+		$sentence = _n( '%s administrator-level account cannot sign in with SSO until an operator binds it.', '%s administrator-level accounts cannot sign in with SSO until an operator binds them.', $count, 'vip-sso' );
+	}
+
+	printf(
+		'<div class="notice notice-warning" id="vip-sso-unbound-admins" role="region" aria-labelledby="vip-sso-unbound-admins-title"><p id="vip-sso-unbound-admins-title"><strong>%1$s</strong> %2$s</p>%3$s<ul class="ul-disc"><li><code>%4$s</code> %5$s</li><li><code>%6$s</code> %7$s</li></ul><p>%8$s</p></div>',
+		esc_html__( 'Warning:', 'vip-sso' ),
+		sprintf(
+			esc_html( $sentence ),
+			esc_html( number_format_i18n( $count ) )
+		),
+		$truncated ? '<p>' . implode( '</p><p>', array_map( 'esc_html', $truncated ) ) . '</p>' : '',
+		esc_html( 'wp vip-sso bind <user> --next-sign-in' ),
+		esc_html__( 'approves the account\'s next SSO sign-in.', 'vip-sso' ),
+		esc_html( 'wp vip-sso bind <user> --name-id=<value>' ),
+		esc_html__( 'binds the exact NameID the identity provider sends.', 'vip-sso' ),
+		esc_html__( 'Read "Bind existing administrators before enabling SSO" in the VIP SSO roll-out guide (docs/guides/roll-out.md).', 'vip-sso' )
+	);
+}
+
+/**
+ * The count the unbound-administrators notice shows, from a short cache or
+ * from a census (verify 0.12.1 r3 V3-03).
+ *
+ * The cache holds four values and nothing else: the number of unbound
+ * administrator-level accounts, the scope the census counted (`site` or
+ * `network`) and its two truncation flags. No account ID, login or email is
+ * stored. It is a site transient in network mode (one count for the
+ * network) and a transient otherwise (one per site), kept for
+ * Identity\CENSUS_NOTICE_TTL seconds.
+ *
+ * Only unbound_admins_notice() calls this, after its capability and screen
+ * tests, so the cache is written only by a request for the settings screen
+ * from a user who may change the settings: never by a front-end or
+ * anonymous request, never by preflight or WP-CLI. A cached value that is
+ * not exactly this shape is ignored and counted again.
+ *
+ * Identity\forget_census_notice() deletes it whenever a binding is written,
+ * removed or approved, so the notice is right on the next load after
+ * `wp vip-sso bind`. Anything else that changes the count (a role change, a
+ * new or deleted account, a Super Admin grant, an approval that expires
+ * unused) shows when the cache expires, 5 minutes later at most.
+ *
+ * @param bool $network Whether SSO runs in network mode (is_network_mode()).
+ * @param int  $cap     Most accounts the census examines
+ *                      (Identity\MAX_EXAMINED by default); a parameter so a
+ *                      test can use a small cap.
+ * @return array{count: int, scope: string, sites_truncated: bool, accounts_truncated: bool}
+ */
+function unbound_admins_count( $network, $cap = \WPVIP\SSO\Identity\MAX_EXAMINED ) {
+	$site_wide = $network && is_multisite();
+	$key       = \WPVIP\SSO\Identity\CENSUS_NOTICE_TRANSIENT;
+	$cached    = $site_wide ? get_site_transient( $key ) : get_transient( $key );
+
+	if (
+		is_array( $cached )
+		&& array( 'accounts_truncated', 'count', 'scope', 'sites_truncated' ) === unbound_admins_sorted_keys( $cached )
+		&& is_int( $cached['count'] ) && $cached['count'] >= 0
+		&& in_array( $cached['scope'], array( 'site', 'network' ), true )
+		&& is_bool( $cached['sites_truncated'] )
+		&& is_bool( $cached['accounts_truncated'] )
+	) {
+		return $cached;
+	}
+
+	$census   = \WPVIP\SSO\Identity\binding_census( $cap );
+	$accounts = $census['accounts'];
+	$sites    = ! empty( $accounts['sites_truncated'] );
+
+	$found = array(
+		'count'              => count( $census['unbound'] ),
+		'scope'              => 'network' === ( $accounts['scope'] ?? 'site' ) ? 'network' : 'site',
+		'sites_truncated'    => $sites,
+		// Truncated for a reason other than the sites left out: more accounts
+		// than were read, or a network read that failed.
+		'accounts_truncated' => ! empty( $accounts['truncated'] ) && ( ! $sites || ! empty( $accounts['more'] ) || (int) $accounts['total'] > count( $accounts['ids'] ) ),
+	);
+
+	if ( $site_wide ) {
+		set_site_transient( $key, $found, \WPVIP\SSO\Identity\CENSUS_NOTICE_TTL );
+	} else {
+		set_transient( $key, $found, \WPVIP\SSO\Identity\CENSUS_NOTICE_TTL );
+	}
+
+	return $found;
+}
+
+/**
+ * The keys of a cached notice count, sorted, for the exact-shape test in
+ * unbound_admins_count().
+ *
+ * @param array $cached Cached value.
+ * @return array
+ */
+function unbound_admins_sorted_keys( array $cached ) {
+	$keys = array_keys( $cached );
+	sort( $keys );
+
+	return $keys;
+}
+
+/**
  * Register the VIP SSO section and fields.
  *
  * @action admin_init
@@ -396,16 +592,66 @@ function locked_note( $env_name, $id = '' ) {
 }
 
 /**
- * The aria-describedby value for a control: its description, plus the lock
- * note when the field is locked, so both are read with the control.
+ * Whether a boolean setting is set to an empty or unrecognized value, which
+ * the plugin does not act on (red-team 0.12.1 PR-03, V-08). Reads the setting
+ * only; the audit line is written where the setting is used.
  *
- * @param string $id     Control id; descriptions use "{$id}-description"
- *                       and "{$id}-locked".
- * @param bool   $locked Whether the lock note is rendered.
+ * @param string $env_name Setting name.
+ * @return bool
+ */
+function flag_value_ignored( $env_name ) {
+	$raw = env( $env_name );
+
+	return null !== $raw && null === parse_flag( $raw );
+}
+
+/**
+ * The inline warning for a boolean setting with an empty or unrecognized
+ * value, in preflight's words. Names the setting, never the value.
+ *
+ * @param string $env_name Setting name.
+ * @param string $effect   What applies instead, as a sentence.
+ * @return string
+ */
+function ignored_flag_message( $env_name, $effect ) {
+	return sprintf(
+		/* translators: 1: setting name, 2: a sentence saying what applies instead */
+		__( '%1$s is empty or not a recognized value (use true or false) and is ignored. %2$s', 'vip-sso' ),
+		$env_name,
+		$effect
+	);
+}
+
+/**
+ * Print ignored_flag_message() under a field, as a warning the control is
+ * described by.
+ *
+ * @param string $env_name Setting name.
+ * @param string $effect   What applies instead, as a sentence.
+ * @param string $id       Element id, "{control id}-ignored".
+ */
+function ignored_flag_note( $env_name, $effect, $id ) {
+	printf(
+		'<p class="description" id="%s"><strong>%s</strong> %s</p>',
+		esc_attr( $id ),
+		esc_html__( 'Warning:', 'vip-sso' ),
+		esc_html( ignored_flag_message( $env_name, $effect ) )
+	);
+}
+
+/**
+ * The aria-describedby value for a control: its description, plus the lock
+ * note when the field is locked and the ignored-value warning when one is
+ * rendered, so all are read with the control.
+ *
+ * @param string $id      Control id; descriptions use "{$id}-description",
+ *                        "{$id}-locked" and "{$id}-ignored".
+ * @param bool   $locked  Whether the lock note is rendered.
+ * @param bool   $ignored Whether the ignored-value warning is rendered.
  * @return string Escaped attribute, with a leading space.
  */
-function describedby( $id, $locked ) {
-	$ids = $id . '-description' . ( $locked ? ' ' . $id . '-locked' : '' );
+function describedby( $id, $locked, $ignored = false ) {
+	$ids = $id . '-description' . ( $locked ? ' ' . $id . '-locked' : '' ) . ( $ignored ? ' ' . $id . '-ignored' : '' );
 
 	return ' aria-describedby="' . esc_attr( $ids ) . '"';
 }
@@ -647,10 +893,25 @@ function role_map_row( $n, $group, $role, array $roles, $locked ) {
  * @return string
  */
 function role_map_description() {
-	if ( null !== env( 'VIP_SAML_MANAGE_ROLES' ) && ! env_bool( 'VIP_SAML_MANAGE_ROLES' ) ) {
+	// Only a recognized false turns role management off (Users\manage_roles()).
+	if ( false === env_flag( 'VIP_SAML_MANAGE_ROLES', false ) ) {
 		return __( 'Role management is turned off by VIP_SAML_MANAGE_ROLES, so these mappings are not applied at sign-in.', 'vip-sso' );
 	}
 
+	// An empty or unrecognized value decides nothing: the mappings apply.
+	if ( flag_value_ignored( 'VIP_SAML_MANAGE_ROLES' ) ) {
+		return ignored_flag_message( 'VIP_SAML_MANAGE_ROLES', __( 'These mappings decide whether roles are managed.', 'vip-sso' ) ) . ' ' . role_map_help();
+	}
+
+	return role_map_help();
+}
+
+/**
+ * What the role mapping does at sign-in.
+ *
+ * @return string
+ */
+function role_map_help() {
 	return __( 'Users whose IdP groups match a row get that role on every SSO sign-in, so group changes in the IdP take effect at their next SSO sign-in. Rows are checked top to bottom; a user matching several rows gets all matched roles.', 'vip-sso' );
 }
 
@@ -716,11 +977,14 @@ function field_attribute_map() {
  * Field: multisite auto-add behavior.
  */
 function field_add_users_to_site() {
-	$locked = null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' );
-	$value  = $locked ? env_bool( 'VIP_SAML_ADD_USERS_TO_SITE' ) : (bool) setting( 'add_users_to_site', true );
+	// An empty or unrecognized value decides nothing (Users\add_users_to_site()),
+	// so it does not lock the field: the checkbox applies, with a warning.
+	$ignored = flag_value_ignored( 'VIP_SAML_ADD_USERS_TO_SITE' );
+	$locked  = is_field_locked( 'add_users_to_site' );
+	$value   = $locked ? env_bool( 'VIP_SAML_ADD_USERS_TO_SITE' ) : (bool) setting( 'add_users_to_site', true );
 	?>
 	<label>
-		<input type="checkbox" id="vip-sso-add-users-to-site" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-add-users-to-site', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<input type="checkbox" id="vip-sso-add-users-to-site" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-add-users-to-site', $locked, $ignored ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Automatically add SSO users to network sites they visit, using the default role', 'vip-sso' ); ?>
 	</label>
 	<p class="description" id="vip-sso-add-users-to-site-description"><?php esc_html_e( 'Uncheck on large networks where site membership should be managed explicitly.', 'vip-sso' ); ?></p>
@@ -728,17 +992,24 @@ function field_add_users_to_site() {
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_ADD_USERS_TO_SITE', 'vip-sso-add-users-to-site-locked' );
 	}
+
+	if ( $ignored ) {
+		ignored_flag_note( 'VIP_SAML_ADD_USERS_TO_SITE', __( 'The checkbox above applies.', 'vip-sso' ), 'vip-sso-add-users-to-site-ignored' );
+	}
 }
 
 /**
  * Field: login-screen link visibility.
  */
 function field_login_link() {
-	$locked = null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' );
-	$value  = $locked ? env_bool( 'VIP_SAML_HIDE_LOGIN_LINK' ) : (bool) setting( 'hide_login_link', false );
+	// An empty or unrecognized value decides nothing (Security\show_login_link()),
+	// so it does not lock the field: the checkbox applies, with a warning.
+	$ignored = flag_value_ignored( 'VIP_SAML_HIDE_LOGIN_LINK' );
+	$locked  = is_field_locked( 'hide_login_link' );
+	$value   = $locked ? env_bool( 'VIP_SAML_HIDE_LOGIN_LINK' ) : (bool) setting( 'hide_login_link', false );
 	?>
 	<label>
-		<input type="checkbox" id="vip-sso-hide-login-link" name="<?php echo esc_attr( OPTION_NAME ); ?>[hide_login_link]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-hide-login-link', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<input type="checkbox" id="vip-sso-hide-login-link" name="<?php echo esc_attr( OPTION_NAME ); ?>[hide_login_link]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-hide-login-link', $locked, $ignored ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Hide the "SSO Login" link on the WordPress login screen', 'vip-sso' ); ?>
 	</label>
 	<p class="description" id="vip-sso-hide-login-link-description"><?php esc_html_e( 'Only relevant while SSO Status is "Display log-in link". Forced SSO never shows the login screen.', 'vip-sso' ); ?></p>
@@ -746,23 +1017,36 @@ function field_login_link() {
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_HIDE_LOGIN_LINK', 'vip-sso-hide-login-link-locked' );
 	}
+
+	if ( $ignored ) {
+		ignored_flag_note( 'VIP_SAML_HIDE_LOGIN_LINK', __( 'The checkbox above applies.', 'vip-sso' ), 'vip-sso-hide-login-link-ignored' );
+	}
 }
 
 /**
  * Field: VIP Support password access while SSO is forced (src/support.php).
  */
 function field_vip_support() {
-	$locked = null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
-	$value  = $locked ? env_bool( 'VIP_SAML_ALLOW_VIP_SUPPORT' ) : (bool) setting( 'allow_vip_support', true );
+	// Support\is_enabled() lets any value of the setting decide, and reads
+	// an empty or unrecognized one as off (the closed side), so the field
+	// stays locked and unchecked, which is what happens, and the warning
+	// says why.
+	$ignored = flag_value_ignored( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
+	$locked  = is_field_locked( 'allow_vip_support' );
+	$value   = $locked ? env_bool( 'VIP_SAML_ALLOW_VIP_SUPPORT' ) : (bool) setting( 'allow_vip_support', true );
 	?>
 	<label>
-		<input type="checkbox" id="vip-sso-allow-vip-support" name="<?php echo esc_attr( OPTION_NAME ); ?>[allow_vip_support]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-allow-vip-support', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<input type="checkbox" id="vip-sso-allow-vip-support" name="<?php echo esc_attr( OPTION_NAME ); ?>[allow_vip_support]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-allow-vip-support', $locked, $ignored ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Allow WordPress VIP Support to sign in while SSO is forced', 'vip-sso' ); ?>
 	</label>
 	<p class="description" id="vip-sso-allow-vip-support-description"><?php esc_html_e( 'VIP Support engineers use temporary support accounts and reach your site only through the Automattic network. With this on, those accounts can sign in with a password; nobody else can, and every such sign-in is logged. With it off, VIP Support cannot reach wp-admin on this site while SSO is forced. Has no effect when SSO is not forced.', 'vip-sso' ); ?></p>
 	<?php
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_ALLOW_VIP_SUPPORT', 'vip-sso-allow-vip-support-locked' );
+	}
+
+	if ( $ignored ) {
+		ignored_flag_note( 'VIP_SAML_ALLOW_VIP_SUPPORT', __( 'VIP Support access is off, whatever this checkbox says. Set it to true or false, or remove it.', 'vip-sso' ), 'vip-sso-allow-vip-support-ignored' );
 	}
 }
 
@@ -824,13 +1108,19 @@ function field_env_status() {
 		printf( '<p>%s</p>', esc_html__( 'None. All SSO behavior is controlled from this screen.', 'vip-sso' ) );
 	}
 
+	// From the SSO Base URL the config and the SP metadata are built from,
+	// not this site's home URL: right with a custom SSO Base URL and on a
+	// subsite of a network in network mode, where the main site is the SP
+	// (PA-vip-sso-158). Read once; in network mode the read switches sites.
+	$sp_base = \WPVIP\SSO\Config\sp_base_url();
+
 	printf(
 		'<p class="description">%s<br><strong>%s</strong>: <code>%s</code><br><strong>%s</strong>: <code>%s</code></p>',
 		esc_html__( 'Give these to your identity provider administrator:', 'vip-sso' ),
 		esc_html__( 'SP metadata', 'vip-sso' ),
-		esc_url( home_url( '/sso/metadata/' ) ),
+		esc_url( \WPVIP\SSO\Config\sp_endpoint_url( 'metadata', $sp_base ) ),
 		esc_html__( 'ACS URL', 'vip-sso' ),
-		esc_url( home_url( '/sso/verify/' ) )
+		esc_url( \WPVIP\SSO\Config\sp_endpoint_url( 'verify', $sp_base ) )
 	);
 }
 
@@ -857,11 +1147,14 @@ function is_field_locked( $field ) {
 		case 'attr_last_name':
 			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
 		case 'hide_login_link':
-			return null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' );
+			// Only a recognized value locks it, as for add_users_to_site below.
+			return null !== env_flag( 'VIP_SAML_HIDE_LOGIN_LINK', false );
 		case 'allow_vip_support':
 			return null !== env( 'VIP_SAML_ALLOW_VIP_SUPPORT' );
 		case 'add_users_to_site':
-			return null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' );
+			// Only a recognized value locks it: an empty or unrecognized one
+			// decides nothing at sign-in, so the checkbox is live and is stored.
+			return null !== env_flag( 'VIP_SAML_ADD_USERS_TO_SITE', false );
 		case 'idp_slo_url':
 			return null !== env( 'VIP_SAML_IDP_SLO_URL' );
 		case 'role_map':

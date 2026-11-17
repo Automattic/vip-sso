@@ -337,6 +337,7 @@ if ( ! class_exists( 'WP_User' ) ) {
 		public $ID;
 		public $user_email;
 		public $user_login = '';
+		public $display_name = '';
 		public $roles  = []; // Roles on the current site, like core.
 		public $caps   = []; // User-level capability grants on the current site, like core.
 		public $writes = 0;  // set_role()/add_role() calls, to assert no-op skips.
@@ -497,11 +498,102 @@ if ( ! function_exists( 'get_userdata' ) ) {
 	}
 }
 
+if ( ! function_exists( 'sanitize_text_field' ) ) {
+	function sanitize_text_field( $value ) {
+		return trim( strip_tags( (string) $value ) );
+	}
+}
+
+if ( ! function_exists( 'wp_slash' ) ) {
+	function wp_slash( $value ) {
+		if ( is_array( $value ) ) {
+			return array_map( 'wp_slash', $value );
+		}
+
+		return is_string( $value ) ? addslashes( $value ) : $value;
+	}
+}
+
+if ( ! function_exists( 'wp_filter_kses' ) ) {
+	// As core, less the kses pass itself: slashed in, slashed out.
+	function wp_filter_kses( $data ) {
+		return addslashes( stripslashes( (string) $data ) );
+	}
+}
+
+if ( ! function_exists( '_wp_specialchars' ) ) {
+	// Core's defaults: &, < and > encoded, quotes left alone, no double encoding.
+	function _wp_specialchars( $text ) {
+		return htmlspecialchars( (string) $text, ENT_NOQUOTES, 'UTF-8', false );
+	}
+}
+
+/**
+ * Register core's default `pre_user_*` filters (wp-includes/default-filters.php)
+ * for the three profile fields, for a test that needs storage to behave like core.
+ */
+function vip_sso_test_register_core_user_name_filters() {
+	foreach ( [ 'pre_user_first_name', 'pre_user_last_name', 'pre_user_display_name' ] as $hook ) {
+		add_filter( $hook, 'sanitize_text_field' );
+		add_filter( $hook, 'wp_filter_kses' );
+		add_filter( $hook, '_wp_specialchars', 30 );
+	}
+}
+
+if ( ! function_exists( 'wp_update_user' ) ) {
+	// Records the call and applies it like core: slashed data in, each value
+	// through its `pre_user_*` filters, unslashed on the way to storage; names
+	// to user meta, display_name to the user.
+	function wp_update_user( $userdata ) {
+		vip_sso_test_record_write( 'wp_update_user' );
+		$GLOBALS['__wp_update_user_calls'][] = $userdata;
+
+		foreach ( [ 'first_name', 'last_name', 'display_name' ] as $key ) {
+			if ( isset( $userdata[ $key ] ) ) {
+				$userdata[ $key ] = stripslashes( (string) apply_filters( 'pre_user_' . $key, $userdata[ $key ] ) );
+			}
+		}
+
+		foreach ( [ 'first_name', 'last_name' ] as $key ) {
+			if ( isset( $userdata[ $key ] ) ) {
+				$GLOBALS['__wp_user_meta'][ $userdata['ID'] ][ $key ] = $userdata[ $key ];
+			}
+		}
+
+		foreach ( $GLOBALS['__wp_users'] as $user ) {
+			if ( $user->ID === $userdata['ID'] && isset( $userdata['display_name'] ) ) {
+				$user->display_name = $userdata['display_name'];
+			}
+		}
+
+		return $userdata['ID'];
+	}
+}
+
 if ( ! function_exists( 'get_sites' ) ) {
 	function get_sites( $args = [] ) {
 		$number = (int) ( $args['number'] ?? 0 );
 		$offset = (int) ( $args['offset'] ?? 0 );
-		return $number ? array_slice( $GLOBALS['__wp_sites'], $offset, $number ) : $GLOBALS['__wp_sites'];
+		$sites  = $GLOBALS['__wp_sites'];
+
+		// A test that lists no sites still has a network on multisite: its
+		// main site, and every site an account holds a capabilities row on.
+		if ( ! $sites && ! empty( $GLOBALS['__wp_is_multisite'] ) ) {
+			$sites = [ 1 ];
+
+			foreach ( (array) ( $GLOBALS['__wp_user_meta'] ?? [] ) as $meta ) {
+				foreach ( array_keys( (array) $meta ) as $key ) {
+					if ( preg_match( '/^wp_(\d+)_capabilities$/', (string) $key, $m ) ) {
+						$sites[] = (int) $m[1];
+					}
+				}
+			}
+
+			$sites = array_values( array_unique( $sites ) );
+			sort( $sites );
+		}
+
+		return $number ? array_slice( $sites, $offset, $number ) : $sites;
 	}
 }
 
@@ -562,7 +654,10 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 		if ( '' !== $prev_value && ( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? null ) !== $prev_value ) {
 			return false;
 		}
-		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
+		// The raw arguments, for a test that checks what a caller passed.
+		$GLOBALS['__wp_update_user_meta_calls'][] = [ $user_id, $key, $value ];
+		// Like core's update_metadata(): the value arrives slashed.
+		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = wp_unslash( $value );
 		return true;
 	}
 }
@@ -599,9 +694,13 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 }
 
 if ( ! function_exists( 'wp_cache_add' ) ) {
-	// Add-if-absent into the shim cache, per blog and group (the TTL is ignored).
+	// Add-if-absent into the shim cache, per blog and group. The TTL is not
+	// applied (a test that needs an expiry empties the cache); every call is
+	// recorded as [ blog, group, key, expire ] in $GLOBALS['__wp_cache_adds'].
 	function wp_cache_add( $key, $data, $group = '', $expire = 0 ) {
 		$blog = $GLOBALS['__wp_current_blog'];
+
+		$GLOBALS['__wp_cache_adds'][] = [ $blog, $group, $key, $expire ];
 
 		if ( isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) && array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) ) {
 			return false;
@@ -798,6 +897,25 @@ if ( ! class_exists( 'WP_User_Query' ) ) {
 			return $this->total;
 		}
 	}
+}
+
+/**
+ * What Identity\enforce_binding() does at priority 19 once every identity
+ * check has returned, for upstream's own match by email ($user null): record
+ * the account the sign-in resolved to, which is the only account the
+ * priority-20 writers act on (red-team 0.12.1 PR-04). Starts from a clean
+ * request.
+ */
+function vip_sso_test_resolve_signing_account( $email ) {
+	\WPVIP\SSO\Identity\resolved_account( null, true );
+	\WPVIP\SSO\Identity\note_resolved_account( null, $email );
+}
+
+/** A sign-in as role re-application sees it: resolved at 19, applied at 20. */
+function vip_sso_test_roles_sign_in( $email, array $attributes, $name_id ) {
+	vip_sso_test_resolve_signing_account( $email );
+
+	return \WPVIP\SSO\Users\reapply_roles_on_login( null, $email, $attributes, $name_id );
 }
 
 if ( ! function_exists( 'wp_roles' ) ) {
@@ -1233,6 +1351,17 @@ if ( ! function_exists( 'wp_clear_scheduled_hook' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_unschedule_hook' ) ) {
+	// Core's: every event of a hook on the current site, whatever its
+	// arguments. Each call is recorded as [ blog, hook ].
+	function wp_unschedule_hook( $hook ) {
+		vip_sso_test_record_write( 'wp_unschedule_hook' );
+		$GLOBALS['__wp_unscheduled_hooks'][] = [ $GLOBALS['__wp_current_blog'], $hook ];
+		unset( $GLOBALS['__wp_cron'][ $hook ] );
+		return 1;
+	}
+}
+
 if ( ! function_exists( 'wp_unschedule_event' ) ) {
 	function wp_unschedule_event( $timestamp, $hook ) {
 		vip_sso_test_record_write( 'wp_unschedule_event' );
@@ -1334,8 +1463,37 @@ if ( ! function_exists( 'delete_site_option' ) ) {
 if ( ! function_exists( 'set_transient' ) ) {
 	function set_transient( $key, $value, $expiration = 0 ) {
 		vip_sso_test_record_write( 'set_transient' );
-		$GLOBALS['__wp_transients'][ $key ] = $value;
+		$GLOBALS['__wp_transients'][ $key ]     = $value;
+		$GLOBALS['__wp_transient_ttls'][ $key ] = $expiration;
 		return true;
+	}
+}
+
+// The rest of the transient API, for the settings screen notice's short cache
+// (Admin\unbound_admins_count(), Identity\forget_census_notice()). A delete is
+// a write, and is recorded as one. `__wp_transient_ttls` holds the expiration
+// each key was last set with (a site transient keeps its own, as `ttl`).
+if ( ! function_exists( 'get_transient' ) ) {
+	function get_transient( $key ) {
+		return array_key_exists( $key, $GLOBALS['__wp_transients'] ?? [] ) ? $GLOBALS['__wp_transients'][ $key ] : false;
+	}
+}
+
+if ( ! function_exists( 'delete_transient' ) ) {
+	function delete_transient( $key ) {
+		vip_sso_test_record_write( 'delete_transient' );
+		$had = array_key_exists( $key, $GLOBALS['__wp_transients'] ?? [] );
+		unset( $GLOBALS['__wp_transients'][ $key ] );
+		return $had;
+	}
+}
+
+if ( ! function_exists( 'delete_site_transient' ) ) {
+	function delete_site_transient( $key ) {
+		vip_sso_test_record_write( 'delete_site_transient' );
+		$had = isset( $GLOBALS['__wp_site_transients'][ $key ] );
+		unset( $GLOBALS['__wp_site_transients'][ $key ] );
+		return $had;
 	}
 }
 
@@ -1393,6 +1551,7 @@ require_once dirname( __DIR__ ) . '/src/security.php';
 require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
 require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';
 require_once dirname( __DIR__ ) . '/src/audience-binding.php';
+require_once dirname( __DIR__ ) . '/src/sp-metadata.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
 require_once dirname( __DIR__ ) . '/src/login.php';

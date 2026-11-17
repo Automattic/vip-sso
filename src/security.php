@@ -680,6 +680,12 @@ function refuse_response_at_login() {
  * @param array  $data   Extra fixed-vocabulary audit fields, such as `detail`.
  */
 function refuse_sign_in( $reason, array $data = array() ) {
+	// Nothing may be written for this sign-in from here on, even if a site
+	// wp_die_handler returns instead of ending the request (PR-04): several
+	// callers run inside the wpsimplesaml_match_user chain, ahead of the
+	// role and name writers at priority 20.
+	\WPVIP\SSO\Identity\resolved_account( false );
+
 	log_event( 'sign_in_response_refused', array_merge( array( 'reason' => $reason ), $data ) );
 	wp_die( esc_html( refused_sign_in_message() ), '', array( 'response' => 400 ) );
 }
@@ -880,6 +886,14 @@ function sign_in_refusal_is_disclosable( $message, $encrypted ) {
  * Upstream's "Invalid SSO settings" die in endpoint() runs before the
  * verify action, so it never sees the flag and stays 500.
  *
+ * Any wp_die() that reaches the wrapped handler also marks the sign-in
+ * refused (Identity\sign_in_refused()), before the handler runs. The
+ * refusals VIP SSO makes mark it themselves; this covers the ones it does
+ * not make, such as a site's own `wpsimplesaml_match_user` callback that
+ * calls wp_die(). If a site `wp_die_handler` then returns instead of ending
+ * the request, the priority-20 role and name writers find no account
+ * (Users\signing_account()).
+ *
  * @param callable $handler Core's handler.
  * @return callable
  */
@@ -891,6 +905,9 @@ function sign_in_die_handler( $handler ) {
 	}
 
 	return static function ( $message, $title = '', $args = array() ) use ( $handler, $encrypted ) {
+		// A die during sign-in processing is a refusal, whoever called it.
+		\WPVIP\SSO\Identity\sign_in_refused( true );
+
 		// The int shorthands wp_die() accepts: wp_die( $msg, '', 403 ) and
 		// wp_die( $msg, 403 ). wp_die() converts both before this runs; a
 		// direct call to the handler gets the same reading.
@@ -1191,6 +1208,10 @@ function refuse_password_when_forced( $user, $username = '', $password = '' ) {
  * "SSO Login" link on wp-login.php when SSO is not forced. Env overrides
  * the VIP settings checkbox, which overrides upstream's default (show).
  *
+ * An empty or unrecognized VIP_SAML_HIDE_LOGIN_LINK decides nothing, like
+ * the other boolean settings (\WPVIP\SSO\env_flag()): the settings checkbox
+ * does, and one `config_value_ignored` line names the setting.
+ *
  * @param bool $show Value from earlier filters.
  * @return bool
  */
@@ -1199,8 +1220,10 @@ function show_login_link( $show ) {
 		return false;
 	}
 
-	if ( null !== env( 'VIP_SAML_HIDE_LOGIN_LINK' ) ) {
-		return ! env_bool( 'VIP_SAML_HIDE_LOGIN_LINK' );
+	$flag = \WPVIP\SSO\env_flag( 'VIP_SAML_HIDE_LOGIN_LINK' );
+
+	if ( null !== $flag ) {
+		return ! $flag;
 	}
 
 	if ( setting( 'hide_login_link' ) ) {
@@ -1395,6 +1418,10 @@ function reject_replayed_assertion( $user, $email = '', $attributes = array(), $
 	$expires = $auth ? assertion_valid_until( $auth ) : 0;
 
 	if ( is_replayed_assertion( $id, $expires ) ) {
+		// As Identity\refuse(): no write for this sign-in, even if a site
+		// wp_die_handler returns (PR-04).
+		\WPVIP\SSO\Identity\resolved_account( false );
+
 		log_event( 'assertion_replayed', array( 'assertion' => substr( md5( $id ), 0, 12 ) ) );
 		wp_die(
 			esc_html__( 'This sign-in response has already been used. Start the login again.', 'vip-sso' ),
@@ -1501,9 +1528,12 @@ function saml_time( $value ) {
  *
  * Kept until REPLAY_MARGIN past the last moment php-saml would accept the
  * assertion, and at least a minute, from the hourly purge's point of view
- * (Store\purge()). There is no upper cap: a record that expires while the
- * assertion is still acceptable is a replay window, however long the IdP
- * made it.
+ * (Store\purge()). The plugin sets no shorter limit of its own: a record
+ * that expires while the assertion is still acceptable is a replay window,
+ * however long the IdP made it. The one cap is the table's unsigned 32-bit
+ * time column (Store\MAX_TIME, 7 February 2106): a record that would have
+ * to be kept past it cannot be stored, Store\claim() answers UNAVAILABLE,
+ * and the response is refused like a replay (fail closed, above).
  *
  * An assertion with no NotOnOrAfter at all fails closed. php-saml accepts
  * it forever, so no finite record could protect it, and the Web SSO
@@ -5448,6 +5478,32 @@ function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
 			'forced_sso' => (bool) apply_filters( 'wpsimplesaml_force', false ),
 		)
 	);
+}
+
+/**
+ * Whether an audit line with this key was already written on this site in
+ * the last hour, claiming the hour when it was not (verify 0.12.1 V1-05).
+ *
+ * For lines that report a standing condition (a configuration downgrade, a
+ * setting that is ignored) from code an anonymous /sso/* request reaches:
+ * without a limit across requests such a line is written at request rate.
+ * The claim is one object cache add with a one hour TTL, atomic on a
+ * persistent cache, and never an option or transient write, so an anonymous
+ * request still writes nothing to the database. Without a persistent object
+ * cache the add only lasts for the request and the caller's own once per
+ * request guard is the limit, as before 0.12.1. A cache that drops the key
+ * early costs one more line, never a missing first one.
+ *
+ * @param string $key What the line is about: site, event and setting name.
+ *                    Hashed into the cache key, never logged.
+ * @return bool True when the caller should not write the line.
+ */
+function audit_line_recently_written( $key ) {
+	if ( ! function_exists( 'wp_cache_add' ) ) {
+		return false;
+	}
+
+	return ! wp_cache_add( hash( 'sha256', (string) $key ), 1, 'vip_sso_audit_rate', HOUR_IN_SECONDS );
 }
 
 /**

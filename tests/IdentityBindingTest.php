@@ -1412,7 +1412,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding_early' ], $registered[8] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\recheck_swapped_account' ], $registered[18] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[19] );
-		$this->assertSame( [ 'WPVIP\\SSO\\Users\\reapply_roles_on_login' ], $registered[20] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Users\\reapply_roles_on_login', 'WPVIP\\SSO\\Users\\sync_profile_names_on_login' ], $registered[20] );
 	}
 
 	public function test_a_support_account_gets_the_support_403_before_binding_runs(): void {

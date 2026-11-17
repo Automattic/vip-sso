@@ -23,7 +23,11 @@ const PLANTED = '<md:EntityDescriptor entityID="https://idp-b.example.test/"/>';
 const ERROR_NOTICE = '#setting-error-vip_sso_idp_trust_refused';
 const MESSAGE = 'Only a network administrator can change the identity provider for this site.';
 // The note on the Email attribute control, and the settings error when it is the refused field (PA-vip-sso-067).
-const MATCH_MESSAGE = 'Only a network administrator can change the identity provider or account-matching settings for this site.';
+// The email and name attributes render in one settings field, so its note names both
+// (the name attributes are trust fields since red-team 0.12.1 PR-01).
+const MATCH_MESSAGE = 'Only a network administrator can change the identity provider, account-matching or name attribute settings for this site.';
+const ATTR_FIRST_NAME = `input[name="${ SETTINGS_OPTION }[attr_first_name]"]`;
+const ATTR_LAST_NAME = `input[name="${ SETTINGS_OPTION }[attr_last_name]"]`;
 // Multisite usernames: lowercase letters and digits only.
 const SUB_ADMIN = 'idptrustsubadmin';
 const SUB_ADMIN_PASS = 'idp-trust-sub-admin-pass-047';
@@ -198,6 +202,13 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		const attr = page.locator( ATTR_EMAIL );
 		await expect( attr, 'the email attribute decides which account a sign-in matches' ).toHaveAttribute( 'readonly', '' );
 		await expect( attr ).toHaveAccessibleDescription( new RegExp( MATCH_MESSAGE.replace( /\./g, '\\.' ) ) );
+
+		// PR-01: the name attributes are copied into network-wide profiles at every sign-in.
+		for ( const selector of [ ATTR_FIRST_NAME, ATTR_LAST_NAME ] ) {
+			const name = page.locator( selector );
+			await expect( name, 'a name attribute is read-only for a sub-site administrator' ).toHaveAttribute( 'readonly', '' );
+			await expect( name ).toHaveAccessibleDescription( new RegExp( MATCH_MESSAGE.replace( /\./g, '\\.' ) ) );
+		}
 	} );
 
 	test( 'a sub-site administrator\'s change is refused and audited; the rest of the save stands', async ( { page } ) => {
@@ -218,6 +229,11 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 			el.removeAttribute( 'readonly' );
 			/** @type {HTMLInputElement} */ ( el ).value = 'nickname';
 		} );
+		const firstNameBefore = await page.locator( ATTR_FIRST_NAME ).inputValue();
+		await page.locator( ATTR_FIRST_NAME ).evaluate( ( el ) => {
+			el.removeAttribute( 'readonly' );
+			/** @type {HTMLInputElement} */ ( el ).value = 'department';
+		} );
 		await page.locator( '#blogname' ).fill( 'e2e subsite (047)' );
 
 		const events = await eventsDuring( async () => {
@@ -226,19 +242,20 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		} );
 
 		// One settings error per request: the first option refused names itself.
-		await expect( page.locator( ERROR_NOTICE ) ).toContainText( /Only a network administrator can change the identity provider( or account-matching settings)? for this site\./ );
+		await expect( page.locator( ERROR_NOTICE ) ).toContainText( /Only a network administrator can change the identity provider(, account-matching or name attribute settings| or account-matching settings| or name attribute settings)? for this site\./ );
 		expect( storedMetadata(), 'the stored metadata is unchanged' ).toBe( ORIGINAL );
 		expect( snapshot( BASE_OPTION ), 'the SSO Base URL is not changed' ).not.toBe( JSON.stringify( CHANGED_BASE ) );
 		expect( wp( CLI, `${ SITE } option get blogname` ).trim(), 'a non-trust field in the same save is stored' ).toBe( 'e2e subsite (047)' );
 		await page.goto( SCREEN );
 		await expect( page.locator( ATTR_EMAIL ), 'the stored email attribute is unchanged' ).toHaveValue( attrBefore );
+		await expect( page.locator( ATTR_FIRST_NAME ), 'the stored first name attribute is unchanged (PR-01)' ).toHaveValue( firstNameBefore );
 
 		const refused = events.filter( ( e ) => 'idp_trust_change_refused' === e.event );
 		const byOption = ( a, b ) => a.option.localeCompare( b.option );
 		expect( [ ...refused ].sort( byOption ), 'one line per option' ).toEqual( [
 			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: BASE_OPTION, fields: BASE_OPTION },
 			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: OPTION, fields: OPTION },
-			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: SETTINGS_OPTION, fields: 'attr_email' },
+			{ event: 'idp_trust_change_refused', site_id: siteId, user_id: subAdminId, option: SETTINGS_OPTION, fields: 'attr_email,attr_first_name' },
 		].sort( byOption ) );
 		expect( JSON.stringify( events ), 'no values in the audit trail' ).not.toContain( 'idp-b.example.test' );
 	} );

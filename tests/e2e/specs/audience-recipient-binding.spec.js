@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { auditEvents } = require( './helpers' );
+const { KC, auditEvents, setClientAttributes } = require( './helpers' );
 
 const BASE = 'http://localhost:8090';
 const SERVICE = 'wordpress';
@@ -91,4 +91,77 @@ test( 'the real IdP sends an Audience naming this SP and a Recipient equal to th
 		'the missing-audience escape hatch is off, so nothing was accepted through it'
 	).toEqual( [] );
 	expect( events.some( ( e ) => e.event === 'login' ), 'the sign-in was recorded' ).toBe( true );
+} );
+
+/**
+ * PA-vip-sso-152: the canonical ACS URL has no trailing slash, and that is
+ * what an IdP administrator registers. The realm export registers 8090's
+ * client without the slash (0.12.1); this test registers it that way
+ * explicitly (and puts the export's value back), then signs in both ways on
+ * the env-configured instance:
+ *
+ * - IdP-initiated: Keycloak has no AuthnRequest to take an ACS URL from, so
+ *   it posts to the registered URL and stamps it as Destination and
+ *   Recipient. This is the flow the registered form decides.
+ * - SP-initiated: the AuthnRequest names the ACS URL, as before.
+ *
+ * Each response is posted to `/sso/verify` with a Recipient equal to it, and
+ * is accepted with no refusal and no warning.
+ */
+test( 'with the ACS URL registered at the IdP without a trailing slash, IdP-initiated and SP-initiated sign-ins are accepted', async ( { page, request } ) => {
+	const CLIENT = `${ BASE }/`;
+	const previous = await setClientAttributes( request, CLIENT, { saml_assertion_consumer_url_post: ACS_URL } );
+
+	/** @type {{ url: string, samlResponse: string|null }[]} */
+	const posts = [];
+	page.on( 'request', ( r ) => {
+		if ( r.method() === 'POST' && r.url().startsWith( `${ BASE }/sso/verify` ) ) {
+			posts.push( { url: r.url(), samlResponse: new URLSearchParams( r.postData() || '' ).get( 'SAMLResponse' ) } );
+		}
+	} );
+
+	const signIn = async () => {
+		if ( await page.locator( '#username' ).count() ) {
+			await page.locator( '#username' ).fill( 'editor-user' );
+			await page.locator( '#password' ).fill( 'editor-pass' );
+			await page.locator( '#kc-login' ).click();
+		}
+		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+	};
+
+	try {
+		const before = auditEvents( SERVICE ).length;
+
+		// IdP-initiated: the registered URL is the one Keycloak uses.
+		await page.context().clearCookies();
+		await page.goto( `${ KC }/realms/vip-e2e/protocol/saml/clients/vip-e2e-default` );
+		await signIn();
+
+		// SP-initiated, from a clean browser.
+		await page.context().clearCookies();
+		await page.goto( `${ BASE }/wp-login.php` );
+		await page.locator( '#login-via-sso' ).click();
+		await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
+		await signIn();
+
+		expect( posts, 'one ACS POST per sign-in' ).toHaveLength( 2 );
+		for ( const post of posts ) {
+			expect( post.url, 'posted to the ACS URL without a trailing slash' ).toBe( ACS_URL );
+			expect( post.samlResponse ).toBeTruthy();
+			const facts = decodeAssertionFacts( /** @type {string} */ ( post.samlResponse ) );
+			expect( facts.recipients ).not.toHaveLength( 0 );
+			for ( const recipient of facts.recipients ) {
+				expect( recipient, 'the Recipient is the registered ACS URL' ).toBe( ACS_URL );
+			}
+		}
+
+		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+		const events = auditEvents( SERVICE ).slice( before );
+		expect( events.filter( ( e ) => e.event === 'sign_in_response_refused' ), 'nothing refused' ).toEqual( [] );
+		expect( events.filter( ( e ) => e.event === 'sign_in_response_warning' ), 'nothing warned' ).toEqual( [] );
+		expect( events.filter( ( e ) => e.event === 'login' ), 'both sign-ins were recorded' ).toHaveLength( 2 );
+	} finally {
+		await setClientAttributes( request, CLIENT, previous );
+	}
 } );

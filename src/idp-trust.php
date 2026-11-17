@@ -8,7 +8,9 @@
  * site's Settings > General screen (`sso_idp_metadata`, saved by anyone with
  * `manage_options` there), the identity provider fields of VIP SSO's own
  * settings option, plus the email attribute that decides which account a
- * sign-in matches (`attr_email`).
+ * sign-in matches (`attr_email`) and the name attributes that are copied
+ * into that account's network-wide profile at every sign-in
+ * (`attr_first_name`, `attr_last_name`, red-team 0.12.1 PR-01).
  * Users and the sign-in cookie are network-wide, so a site administrator
  * who points their site at an identity provider they control can sign in
  * there as any account on the network that the binding check lets through
@@ -126,27 +128,48 @@ function trust_options() {
  * Users\attribute_mapping() takes that name from `attr_email`. A site
  * administrator who points it at an attribute users can edit themselves
  * could match any unbound account on the network (verify 0.8.0 r2 V-03).
- * Settings that only shape the account on this site (name attributes, role
- * attribute, role map, default role) are not here: in per-site mode the
- * single-site role branch applies and cannot grant Super Admin.
+ * Settings that only shape the account on this site (role attribute, role
+ * map, default role) are not here: in per-site mode the single-site role
+ * branch applies and cannot grant Super Admin. The name attributes are not
+ * such a setting; see PROFILE_FIELDS.
  * `VIP_SAML_ATTRIBUTE_MAP` and `VIP_SAML_NAMEID_FORMAT` are read from code
  * and environment only.
  */
 const MATCH_FIELDS = array( 'attr_email' );
 
 /**
+ * Settings keys that decide which assertion attribute is copied into an
+ * account's profile. Since name sync (PA-vip-sso-153) the first and last
+ * name attributes rewrite first_name, last_name and a default display_name
+ * of an EXISTING account at every sign-in, and those fields are stored once
+ * for the whole network. A site administrator who points one at another
+ * attribute the identity provider releases would publish that value as the
+ * name of every account that signs in on the site, Super Admins included,
+ * on every site (red-team 0.12.1 PR-01). So they are trust fields: guarded
+ * and rendered read-only exactly like MATCH_FIELDS.
+ */
+const PROFILE_FIELDS = array( 'attr_first_name', 'attr_last_name' );
+
+/**
  * What a blank trust field resolves to, where one does. A blank `attr_email`
  * is dropped by Users\attribute_mapping() and upstream's own default,
  * `email`, applies, so '' and 'email' are the same setting and saving either
- * for the other is not a change (verify 0.8.0 r3 V-04, PA-vip-sso-067).
+ * for the other is not a change (verify 0.8.0 r3 V-04, PA-vip-sso-067). The
+ * name attributes fall back to upstream's `firstName` and `lastName` the
+ * same way.
  */
-const FIELD_DEFAULTS = array( 'attr_email' => 'email' );
+const FIELD_DEFAULTS = array(
+	'attr_email'      => 'email',
+	'attr_first_name' => 'firstName',
+	'attr_last_name'  => 'lastName',
+);
 
 /**
  * The trust fields of VIP SSO's settings option: every key of the config
  * key map that names the identity provider (`idp_*`), derived from
  * the map so a new identity provider key is guarded the moment it is added,
- * then the account-matching keys (MATCH_FIELDS). tests/IdpTrustTest.php pins
+ * then the account-matching keys (MATCH_FIELDS) and the profile attribute
+ * keys (PROFILE_FIELDS). tests/IdpTrustTest.php pins
  * the list, and every setting() key src/ reads must be either here or on its
  * known non-trust list.
  *
@@ -160,7 +183,7 @@ function trust_fields() {
 		}
 	);
 
-	return array_values( array_merge( array_values( $idp ), MATCH_FIELDS ) );
+	return array_values( array_merge( array_values( $idp ), MATCH_FIELDS, PROFILE_FIELDS ) );
 }
 
 /**
@@ -570,13 +593,25 @@ function refuse( $option, array $fields ) {
 
 /**
  * The refusal shown on the settings screen. It names the account-matching
- * settings too when the refused fields include one (`attr_email`).
+ * settings too when the refused fields include one (`attr_email`), and the
+ * name attribute settings when they include one of those.
  *
  * @param string[] $fields Field names refused or shown read-only.
  * @return string
  */
 function refusal_message( array $fields = array() ) {
-	if ( array_intersect( $fields, MATCH_FIELDS ) ) {
+	$match   = (bool) array_intersect( $fields, MATCH_FIELDS );
+	$profile = (bool) array_intersect( $fields, PROFILE_FIELDS );
+
+	if ( $match && $profile ) {
+		return __( 'Only a network administrator can change the identity provider, account-matching or name attribute settings for this site.', 'vip-sso' );
+	}
+
+	if ( $profile ) {
+		return __( 'Only a network administrator can change the identity provider or name attribute settings for this site.', 'vip-sso' );
+	}
+
+	if ( $match ) {
 		return __( 'Only a network administrator can change the identity provider or account-matching settings for this site.', 'vip-sso' );
 	}
 

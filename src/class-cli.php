@@ -92,7 +92,7 @@ class CLI {
 			// The metadata endpoint answers 503 while the kill switch is on.
 			array(
 				'key'   => 'metadata_url',
-				'value' => $kill ? '(kill switch on)' : home_url( '/sso/metadata/' ),
+				'value' => $kill ? '(kill switch on)' : Abilities\metadata_url(),
 			),
 		);
 
@@ -464,6 +464,7 @@ class CLI {
 		}
 
 		// An explicit binding supersedes an approval left over from before it.
+		// (write_binding() above already made the settings screen notice count again.)
 		delete_user_meta( $id, Identity\APPROVAL_META );
 		delete_user_meta( $id, Identity\APPROVAL_IDP_META );
 
@@ -653,7 +654,10 @@ class CLI {
 			}
 		}
 
-		if ( $accounts['truncated'] ) {
+		if ( ! empty( $accounts['more'] ) ) {
+			// A network count that stopped at its cap: how many more exist is not counted.
+			WP_CLI::warning( sprintf( 'More administrator-level accounts may exist than the %d that were examined.', count( $accounts['ids'] ) ) );
+		} elseif ( $accounts['truncated'] ) {
 			WP_CLI::warning( sprintf( 'Only %d of %d administrator-level accounts were examined.', count( $accounts['ids'] ), $accounts['total'] ) );
 		}
 
@@ -696,9 +700,10 @@ class CLI {
 		if ( 'table' === $format ) {
 			WP_CLI::log(
 				sprintf(
-					'%d account(s) match; showing %d. %d administrator-level account(s) in all.',
+					'%d account(s) match; showing %d. %s%d administrator-level account(s) in all.',
 					count( $matching ),
 					count( $shown ),
+					empty( $accounts['more'] ) ? '' : 'At least ',
 					$accounts['total']
 				)
 			);

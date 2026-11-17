@@ -113,7 +113,12 @@ function bootstrap() {
 
 	// Config pipeline (see src/config.php header for the flow).
 	add_filter( 'wpsimplesaml_idp_metadata_xml_path', __NAMESPACE__ . '\\Config\\idp_metadata_xml_path', 10 );
-	add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\Config\\idp_metadata_xml', 10 );
+	// One later than upstream's Admin\get_config_from_db(), which upstream adds
+	// to this hook at 10 on plugins_loaded, after this line has run: at the
+	// same priority upstream's callback would run second and put a stored
+	// document back over the carrier (verify 0.12.1 r3 V3-02). The contract
+	// check pins upstream's priority.
+	add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\Config\\idp_metadata_xml', Config\IDP_METADATA_XML_PRIORITY );
 	add_filter( 'wpsimplesaml_idp_metadata', __NAMESPACE__ . '\\Config\\idp_metadata', 10 );
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\finalize', 20 );
 	// First and last: open a build for finalize() to record into, then audit
@@ -270,6 +275,8 @@ function bootstrap() {
 	add_action( Store\INSTALL_HOOK, __NAMESPACE__ . '\\run_scheduled_store_install' );
 	add_action( 'init', __NAMESPACE__ . '\\schedule_store_install_when_missing' );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
+	// Names follow the IdP at each sign-in (PA-vip-sso-153), after the roles.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\sync_profile_names_on_login', 20, 4 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	// An account SSO creates is bound to the NameID that created it, once the
 	// role mapping above has decided whether it is administrator-level.
@@ -301,6 +308,11 @@ function bootstrap() {
 
 	// VIP platform behavior: the /sso/* endpoints must never be page-cached.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\no_cache_sso_endpoint', 8 );
+	// SP metadata for a site with no identity provider yet, so the IdP can
+	// import it first (src/sp-metadata.php). After the no-cache headers
+	// above and one ahead of upstream's endpoint() (9), which refuses every
+	// /sso/ request without a config.
+	add_action( 'template_redirect', __NAMESPACE__ . '\\Config\\serve_sp_metadata_without_idp', 8 );
 
 
 	add_action( 'admin_init', __NAMESPACE__ . '\\SettingsFields\\replace_upstream_renders', 90 ); // PA-vip-sso-071: escaped SSO Base URL and config validation renders.
@@ -467,6 +479,12 @@ function run_scheduled_store_install( $installer = null ) {
  * Defaults to network mode on any multisite so upstream reads network-level
  * options and renders its settings on the Network Settings screen. Override
  * with VIP_SAML_NETWORK_MODE=false for per-site SSO configs.
+ *
+ * Only a recognized boolean (true/1/yes/on or false/0/no/off) decides. An
+ * empty or unrecognized value is ignored and network mode stays on, with one
+ * `config_value_ignored` line naming the setting (red-team 0.12.1 PR-03): a
+ * typo must not move a network to the per-site options, which lifts forced
+ * SSO and the lockdown saved on Network Settings. See env_flag().
  *
  * @param bool $network Upstream's own detection result.
  * @return bool
@@ -937,24 +955,123 @@ function env_source( $name ) {
 }
 
 /**
- * Boolean config value. Accepts true/1/yes/on (case-insensitive).
+ * Settings read as a boolean through env_flag() and env_bool(). Preflight
+ * warns for each one that is set to an empty or unrecognized value
+ * (ignored_boolean_settings()); tests/BooleanSettingParseTest.php pins the
+ * list against every env_flag() and env_bool() call in src/.
+ *
+ * VIP_SAML_FORCE, VIP_SAML_WANT_ASSERTIONS_SIGNED and the kill switch are not
+ * here: each has its own strict parse, audit line and preflight wording.
+ */
+const BOOLEAN_SETTINGS = array(
+	'VIP_SAML_NETWORK_MODE',
+	'VIP_SAML_SIGN_REQUESTS',
+	'VIP_SAML_WANT_MESSAGES_SIGNED',
+	'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+	'VIP_SAML_REQUIRE_AES_GCM',
+	'VIP_SAML_REJECT_UNSOLICITED',
+	'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
+	'VIP_SAML_MANAGE_ROLES',
+	'VIP_SAML_ADD_USERS_TO_SITE',
+	'VIP_SAML_HIDE_LOGIN_LINK',
+	'VIP_SAML_ALLOW_VIP_SUPPORT',
+);
+
+/**
+ * A raw setting value as a boolean, with no side effect: true for boolean
+ * true and `true`, `1`, `yes`, `on`; false for boolean false and `false`,
+ * `0`, `no`, `off` (trimmed, any case); null for anything else, an empty
+ * string, a blank one and a non-scalar included. The same eight spellings
+ * VIP_SAML_FORCE accepts (Config\parse_force()).
+ *
+ * @param mixed $value Raw value from env().
+ * @return bool|null Null when the value is not a recognized boolean.
+ */
+function parse_flag( $value ) {
+	if ( is_bool( $value ) ) {
+		return $value;
+	}
+
+	$normalized = is_scalar( $value ) ? strtolower( trim( (string) $value ) ) : null;
+
+	if ( in_array( $normalized, array( '1', 'true', 'yes', 'on' ), true ) ) {
+		return true;
+	}
+
+	if ( in_array( $normalized, array( '0', 'false', 'no', 'off' ), true ) ) {
+		return false;
+	}
+
+	return null;
+}
+
+/**
+ * A boolean setting as the configuration decides it: true or false for a
+ * recognized value, null when the setting is not set or its value is empty
+ * or unrecognized (red-team 0.12.1 PR-03, V-03, V-08).
+ *
+ * An empty or unrecognized value decides nothing, as if the setting were not
+ * set, so the caller's default applies (for VIP_SAML_NETWORK_MODE and
+ * VIP_SAML_SIGN_REQUESTS that default is on, and before this a typo turned
+ * them off). It writes `config_value_ignored` once per request, naming the
+ * setting and never the value.
+ *
+ * @param string $name  Constant / env var name.
+ * @param bool   $audit Whether to write the audit line. Read-only callers
+ *                      that only describe the setting pass false.
+ * @return bool|null
+ */
+function env_flag( $name, $audit = true ) {
+	$value = env( $name );
+
+	if ( null === $value ) {
+		return null;
+	}
+
+	$parsed = parse_flag( $value );
+
+	// config.php and security.php load right after this file; before they
+	// do there is nothing to write with, and the value is ignored all the same.
+	if ( null === $parsed && $audit && function_exists( __NAMESPACE__ . '\\Config\\log_once' ) && function_exists( __NAMESPACE__ . '\\Security\\log_event' ) ) {
+		Config\log_once( 'config_value_ignored', Config\setting_audit_name( $name ) );
+	}
+
+	return $parsed;
+}
+
+/**
+ * The boolean settings that are set to an empty or unrecognized value, which
+ * env_flag() ignores. Names only; writes no audit line. For preflight.
+ *
+ * @return string[]
+ */
+function ignored_boolean_settings() {
+	$ignored = array();
+
+	foreach ( BOOLEAN_SETTINGS as $name ) {
+		$value = env( $name );
+
+		if ( null !== $value && null === parse_flag( $value ) ) {
+			$ignored[] = $name;
+		}
+	}
+
+	return $ignored;
+}
+
+/**
+ * Boolean config value. Accepts true/1/yes/on and false/0/no/off
+ * (case-insensitive); see env_flag(). Not set, empty or unrecognized is the
+ * fallback.
  *
  * @param string $name    Constant / env var name.
  * @param bool   $fallback Fallback value.
  * @return bool
  */
 function env_bool( $name, $fallback = false ) {
-	$value = env( $name );
+	$flag = env_flag( $name );
 
-	if ( null === $value ) {
-		return $fallback;
-	}
-
-	if ( is_bool( $value ) ) {
-		return $value;
-	}
-
-	return in_array( strtolower( trim( (string) $value ) ), array( '1', 'true', 'yes', 'on' ), true );
+	return null === $flag ? (bool) $fallback : $flag;
 }
 
 /**

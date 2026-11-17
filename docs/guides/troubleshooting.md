@@ -62,7 +62,7 @@ After recovery:
 > **Caution**
 > While the kill switch is on or SSO is optional, the WordPress login form is open. Keep the recovery window short, and remove the `VIP_SAML_KILL_SWITCH` constant or the `WPVIP_SSO_KILL_SWITCH` environment variable when SSO works again.
 
-## /sso/metadata/ returns a 404 error
+## /sso/metadata returns a 404 error
 
 The site's rewrite rules do not include the `/sso/` endpoints yet, usually right after installation. Flush the rewrite rules:
 
@@ -70,7 +70,7 @@ The site's rewrite rules do not include the `/sso/` endpoints yet, usually right
 vip @example-app.production -- wp rewrite flush
 ```
 
-If `/sso/metadata/` shows `Invalid SSO settings. Contact your administrator.` instead of a 404 error, the endpoint is routed but SSO is not configured or the configuration is not valid. Run `wp vip-sso status` to find out which. While the [kill switch](kill-switch.md) is on, every `/sso/` path shows `Single sign-on is turned off on this site.` instead.
+The SP metadata does not need an identity provider: an unconfigured site serves it. If `/sso/metadata` shows `Invalid SSO settings. Contact your administrator.` instead of a 404 error, the endpoint is routed but the service provider configuration is not valid, for example an SP certificate or key that cannot be read. Run `wp vip-sso status` to find out which. While the [kill switch](kill-switch.md) is on, every `/sso/` path shows `Single sign-on is turned off on this site.` instead.
 
 ## Certificate changes and signature errors
 
@@ -131,6 +131,13 @@ When **Save Changes** finds a problem, the settings screen shows a red error at 
 ![A red error at the top of General Settings: the role mapping for IdP group CMS-Editors was not saved because no WordPress role was selected.](images/troubleshooting-2-settings-error.png)
 
 *Example screenshot of a settings screen error for a role mapping row with no role.*
+
+**Metadata that cannot be parsed, with `VIP_SAML_IDP_*` settings also set.** Through 0.12.0, when the pasted **SSO IdP Metadata** could not be parsed and the identity provider was also set by `VIP_SAML_IDP_*` settings, the sign-in started (the browser went to the identity provider), but the site then refused every response with HTTP 400 and a `sign_in_response_refused` audit line with `error` `invalid_config`, so nobody could sign in. Since 0.12.1 the two ends agree:
+
+- **The `VIP_SAML_IDP_*` settings are complete** (`VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL` and `VIP_SAML_IDP_CERT` are all set). The document that cannot be parsed is set aside, and both the sign-in start and the response check build the configuration from the settings, with the same hardening and checks as any other configuration, so sign-in completes. This applies to the metadata saved on the settings screen and to a file that `VIP_SAML_IDP_METADATA_XML_PATH` points at. Those settings already took precedence over any metadata document, so which identity provider the site trusts does not change. A `config_value_ignored` audit line names what was set aside, `sso_idp_metadata` or `VIP_SAML_IDP_METADATA_XML_PATH`, and the `config` check of `wp vip-sso preflight` warns and lists it in `detail.metadata_set_aside`. Neither shows the document or the file path. A document that can be parsed is never set aside.
+- **The `VIP_SAML_IDP_*` settings are incomplete or not set.** Nothing takes the document's place. Both ends refuse: `/sso/login` answers "Invalid SSO settings" without going to the identity provider, `/sso/verify` refuses every response, and the `config` check of `wp vip-sso preflight` fails.
+
+In both cases, correct the metadata, or clear the field or remove the file setting, so that the site does not depend on a document it cannot read.
 
 A **Role mapping** row with an empty **IdP group** is skipped without a message. That is the blank row the table always ends in, or a mapping removed by clearing its group.
 

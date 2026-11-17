@@ -21,8 +21,13 @@ namespace WPVIP\SSO\Users;
 
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\env_flag;
 use function WPVIP\SSO\env_json;
 use function WPVIP\SSO\setting;
+use function WPVIP\SSO\Security\log_event;
+
+/** Longest first or last name, in characters, taken from an assertion. */
+const PROFILE_NAME_MAX_LENGTH = 100;
 
 /** User meta: signature of the user's last complete network-role fan-out. */
 const FANOUT_DONE_META = '_vip_sso_network_roles_applied';
@@ -93,8 +98,12 @@ function attribute_mapping( $map ) {
  * @return bool|string
  */
 function manage_roles( $manage, $user = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
-	if ( null !== env( 'VIP_SAML_MANAGE_ROLES' ) ) {
-		return env_bool( 'VIP_SAML_MANAGE_ROLES' );
+	// An empty or unrecognized value decides nothing (env_flag() says so in
+	// the audit log): the role map and the settings screen still do.
+	$flag = env_flag( 'VIP_SAML_MANAGE_ROLES' );
+
+	if ( null !== $flag ) {
+		return $flag;
 	}
 
 	if ( ! empty( effective_role_map() ) ) {
@@ -374,8 +383,11 @@ function fallback_role( $fallback ) {
  * @return bool
  */
 function add_users_to_site( $add, $user = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
-	if ( null !== env( 'VIP_SAML_ADD_USERS_TO_SITE' ) ) {
-		return env_bool( 'VIP_SAML_ADD_USERS_TO_SITE', (bool) $add );
+	// An empty or unrecognized value decides nothing; the settings screen does.
+	$flag = env_flag( 'VIP_SAML_ADD_USERS_TO_SITE' );
+
+	if ( null !== $flag ) {
+		return $flag;
 	}
 
 	$ui = setting( 'add_users_to_site' );
@@ -388,16 +400,46 @@ function add_users_to_site( $add, $user = null ) { // phpcs:ignore Generic.CodeA
 }
 
 /**
+ * The account a priority-20 writer may change: the WP_User an earlier
+ * `wpsimplesaml_match_user` callback returned, else (upstream's own email
+ * match, $user null) the account Identity\enforce_binding() resolved at
+ * priority 19 after every identity check let it through. Anything else is
+ * no account: false from a matcher (upstream then creates one), or a call
+ * that did not come through the checks. A sign-in that was refused (an
+ * identity, audience, replay or VIP Support refusal) has no account either,
+ * whoever supplied one, even when a site `wp_die_handler` returned instead
+ * of ending the request (Identity\sign_in_refused()).
+ *
+ * @param mixed $user The filter's incoming value.
+ * @return \WP_User|null
+ */
+function signing_account( $user ) {
+	if ( \WPVIP\SSO\Identity\sign_in_refused() ) {
+		return null;
+	}
+
+	if ( $user instanceof \WP_User ) {
+		return $user;
+	}
+
+	if ( null !== $user ) {
+		return null;
+	}
+
+	return \WPVIP\SSO\Identity\resolved_account();
+}
+
+/**
  * Filter callback for `wpsimplesaml_match_user` (priority 20), which
  * upstream applies on every authentication before deciding whether to match
  * an existing user or create one. Used purely for its side effect: role
  * re-sync on existing accounts. Never resolves or overrides $user.
  *
- * A $user already resolved by an earlier callback (the filter's documented
- * purpose: matching by NameID or another attribute) is honoured; the email
- * lookup is only the fallback for upstream's default matching. Applying
- * roles to any other account would change privileges on an account that did
- * not authenticate.
+ * Acts only on a resolved account (signing_account()): the WP_User an
+ * earlier callback returned, or the account the identity checks resolved and
+ * let through at priority 19. It never looks an account up by email itself
+ * (red-team 0.12.1 PR-04): applying roles to any other account would change
+ * privileges on an account that did not authenticate.
  *
  * New users have no account yet at this point; on_user_created() applies
  * roles for them through the same apply_mapped_roles(), so first login and
@@ -410,10 +452,10 @@ function add_users_to_site( $add, $user = null ) { // phpcs:ignore Generic.CodeA
  * @return \WP_User|null|false Unchanged from $user.
  */
 function reapply_roles_on_login( $user, $email, array $attributes, $name_id ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
-	$existing = ( $user instanceof \WP_User ) ? $user : get_user_by( 'email', $email );
+	$existing = signing_account( $user );
 
 	if ( ! $existing instanceof \WP_User ) {
-		return $user; // New-user flow; on_user_created() handles it.
+		return $user; // New-user flow (on_user_created() handles it), or no account was let through.
 	}
 
 	if ( ! apply_filters( 'wpsimplesaml_manage_roles', false, $existing ) ) {
@@ -423,6 +465,218 @@ function reapply_roles_on_login( $user, $email, array $attributes, $name_id ) { 
 	apply_mapped_roles( $existing, $attributes );
 
 	return $user;
+}
+
+/**
+ * Filter callback for `wpsimplesaml_match_user` (priority 20, registered
+ * after reapply_roles_on_login()): update an existing account's first and
+ * last name from the assertion at each sign-in (PA-vip-sso-153). Upstream
+ * sets them only when it creates the account, so an account created before
+ * the name attributes were configured kept its email as its display name.
+ * Like reapply_roles_on_login(), it runs after the identity checks (5 to 19),
+ * acts only on a resolved account (signing_account()) and never resolves or
+ * overrides $user.
+ *
+ * - A name attribute that is missing, not a string, or empty after
+ *   sanitizing never blanks a field. A value equal to the stored one, compared
+ *   in the form core stores it (see stored_profile_value()), writes
+ *   nothing, so a sign-in that changes nothing reads only the user object
+ *   and the user meta the VIP Support guard already loaded (priority 6): no
+ *   added query.
+ * - The display name follows the names only while it is still a default:
+ *   equal to user_login, user_email, the NameID, or the "First Last" built
+ *   from the previous names. A display name edited by hand is kept.
+ * - VIP Support accounts are never touched.
+ * - The `vip_sso_sync_profile_names` filter (default true) turns it off.
+ *
+ * The audit line `profile_updated` names the fields that changed, never
+ * their values.
+ *
+ * @param \WP_User|null|false $user       Upstream's incoming value (untouched).
+ * @param string              $email      Email resolved from the SAML response.
+ * @param array               $attributes SAML attributes.
+ * @param string              $name_id    SAML NameID.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function sync_profile_names_on_login( $user, $email, array $attributes, $name_id ) {
+	$existing = signing_account( $user );
+
+	if ( ! $existing instanceof \WP_User ) {
+		return $user; // New-user flow (upstream sets the names at creation), or no account was let through.
+	}
+
+	/**
+	 * Whether a sign-in updates the account's first and last name (and a
+	 * default display name) from the assertion.
+	 *
+	 * @param bool     $sync Default true.
+	 * @param \WP_User $user The account signing in.
+	 */
+	if ( ! apply_filters( 'vip_sso_sync_profile_names', true, $existing ) ) {
+		return $user;
+	}
+
+	$map       = (array) apply_filters(
+		'wpsimplesaml_attribute_mapping',
+		array(
+			'first_name' => 'firstName',
+			'last_name'  => 'lastName',
+		)
+	);
+	$old_first = (string) get_user_meta( $existing->ID, 'first_name', true );
+	$old_last  = (string) get_user_meta( $existing->ID, 'last_name', true );
+	$new_first = incoming_profile_name( $map, $attributes, 'first_name' );
+	$new_last  = incoming_profile_name( $map, $attributes, 'last_name' );
+
+	// Compare in the form core stores, or a name core rewrites on the way in
+	// ("Tom & Co" is stored as "Tom &amp; Co") would differ at every sign-in.
+	$first = ( '' !== $new_first ) ? stored_profile_value( 'first_name', $new_first ) : '';
+	$last  = ( '' !== $new_last ) ? stored_profile_value( 'last_name', $new_last ) : '';
+	$first = ( '' !== $first ) ? $first : $old_first;
+	$last  = ( '' !== $last ) ? $last : $old_last;
+	$data  = array();
+
+	if ( $first !== $old_first ) {
+		$data['first_name'] = $new_first;
+	}
+
+	if ( $last !== $old_last ) {
+		$data['last_name'] = $new_last;
+	}
+
+	if ( empty( $data ) ) {
+		return $user;
+	}
+
+	if ( get_user_meta( $existing->ID, '_vip_support_user', true ) || \WPVIP\SSO\Support\is_vip_support_user( $existing->ID ) ) {
+		return $user;
+	}
+
+	// Everything here is in stored form: the display name as read, the old
+	// names as read, and the login, email and NameID as core would have
+	// stored them had one of them been used as the display name.
+	$display  = (string) $existing->display_name;
+	$defaults = array( trim( $old_first . ' ' . $old_last ) );
+
+	foreach ( array( (string) $existing->user_login, (string) $existing->user_email, (string) $name_id ) as $default ) {
+		$defaults[] = $default;
+		$defaults[] = stored_profile_value( 'display_name', $default );
+	}
+
+	$defaults = array_filter( $defaults, 'strlen' );
+	$wanted   = trim( $first . ' ' . $last );
+
+	if ( in_array( $display, $defaults, true ) && '' !== $wanted && $wanted !== $display ) {
+		// Already in stored form, which core's filters leave as it is.
+		$data['display_name'] = $wanted;
+	}
+
+	$written = write_profile_names( $existing, $data );
+
+	if ( $written ) {
+		log_event(
+			'profile_updated',
+			array(
+				'user_id' => (int) $existing->ID,
+				'fields'  => $written,
+			)
+		);
+	}
+
+	return $user;
+}
+
+/**
+ * Store changed names without rewriting the user row (verify 0.12.1 r2
+ * V2-05): wp_update_user() writes every column of the row, the password hash
+ * included, and re-saves the whole profile, whatever changed.
+ *
+ * first_name and last_name are user meta, so they go through
+ * update_user_meta(), stored in the form wp_insert_user() would have stored
+ * them (stored_profile_value()). display_name is a column of the user row;
+ * only when it changes is wp_update_user() called, with that one field. No
+ * SQL of this plugin's own.
+ *
+ * @param \WP_User $account The account signing in.
+ * @param array    $data    Changed fields, unslashed: `first_name`, `last_name` (as sanitized from the assertion) and `display_name` (already in stored form).
+ * @return string[] The fields that were written, in the order of $data.
+ */
+function write_profile_names( \WP_User $account, array $data ) {
+	$written = array();
+
+	foreach ( array( 'first_name', 'last_name' ) as $field ) {
+		if ( ! isset( $data[ $field ] ) ) {
+			continue;
+		}
+
+		// update_user_meta() expects slashed data, like the rest of the user API.
+		if ( false !== update_user_meta( $account->ID, $field, wp_slash( stored_profile_value( $field, $data[ $field ] ) ) ) ) {
+			$written[] = $field;
+		}
+	}
+
+	if ( isset( $data['display_name'] ) ) {
+		$result = wp_update_user(
+			array(
+				'ID'           => $account->ID,
+				'display_name' => wp_slash( $data['display_name'] ),
+			)
+		);
+
+		if ( ! is_wp_error( $result ) ) {
+			$written[] = 'display_name';
+		}
+	}
+
+	return $written;
+}
+
+/**
+ * A profile value as core stores it: wp_insert_user() runs the slashed value
+ * through the `pre_user_{field}` filters (which by default encode &, < and >
+ * and leave quotes alone) and unslashes the result on the way to the
+ * database. Running the same filters here, rather than copying what they do,
+ * keeps the comparison right on a site that changes them.
+ *
+ * @param string $field `first_name`, `last_name` or `display_name`.
+ * @param string $value Unslashed value.
+ * @return string
+ */
+function stored_profile_value( $field, $value ) {
+	// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filters.
+	$stored = apply_filters( "pre_user_{$field}", wp_slash( (string) $value ) );
+
+	return is_string( $stored ) ? wp_unslash( $stored ) : '';
+}
+
+/**
+ * One name attribute from the assertion, as core sanitizes a profile field
+ * and capped at PROFILE_NAME_MAX_LENGTH characters. Empty when the mapping
+ * names no attribute, the attribute is absent, or nothing usable is left.
+ *
+ * @param array  $map        WP field => SAML attribute name.
+ * @param array  $attributes SAML attributes.
+ * @param string $field      `first_name` or `last_name`.
+ * @return string
+ */
+function incoming_profile_name( array $map, array $attributes, $field ) {
+	$key = $map[ $field ] ?? '';
+
+	if ( ! is_string( $key ) || '' === $key || ! isset( $attributes[ $key ] ) ) {
+		return '';
+	}
+
+	$value = $attributes[ $key ];
+
+	if ( is_array( $value ) ) {
+		$value = reset( $value );
+	}
+
+	if ( ! is_string( $value ) ) {
+		return '';
+	}
+
+	return trim( mb_substr( sanitize_text_field( $value ), 0, PROFILE_NAME_MAX_LENGTH ) );
 }
 
 /**
@@ -493,6 +747,12 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 			// role slugs (PA-vip-sso-103, PA-vip-sso-118).
 			return;
 		}
+
+		// Super Admin is granted in network mode only. Here `superadmin` is
+		// not a role: handing it to set_role() would leave the account with
+		// a role slug that does not exist (red-team 0.12.1 PR-05). Preflight's
+		// role_map check flags the entry.
+		$roles = array_values( array_diff( $roles, array( 'superadmin' ) ) );
 
 		if ( empty( $roles ) ) {
 			return;

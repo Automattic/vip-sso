@@ -70,7 +70,7 @@ For a client mu-plugin install, which is never activated, create the database ta
 vip cli @<app>.<env> -- wp vip-sso install-tables
 ```
 
-`wp vip-sso status` should show `config_present: no` at this point; that is expected before configuration. The metadata URL returning XML (or a config warning) confirms the SSO endpoint is routed.
+`wp vip-sso status` should show `config_present: no` at this point; that is expected before configuration. The metadata URL returning the SP metadata XML confirms the SSO endpoint is routed. It does so before an identity provider is configured.
 
 If `/sso/metadata/` returns a 404, rewrite rules have not flushed. Run:
 
@@ -87,6 +87,10 @@ If the site runs Jetpack with its **Log in with WordPress.com** module, a WordPr
 ## Local development
 
 Use `vip dev-env`. For a test IdP, run a SimpleSAMLphp or Keycloak container next to the dev environment and configure it through the settings screen like a customer would. Upstream also ships `wp simple-saml` WP-CLI commands; VIP SSO removes its `response` command, which parsed pasted SAML responses unsafely (read more in [Related commands](guides/wp-cli.md#related-commands)). Use `wp vip-sso preflight` to check a test configuration.
+
+## Removing
+
+Deleting the plugin from **Plugins** in WP Admin (a `plugins/` install) drops its two tables and its schema and self-test options, and clears its scheduled events: on every site of a multisite network, 200 sites per page and at most 50 pages (10,000 sites). A `client-mu-plugins` copy is never deleted that way, so removing it from the repository leaves the data in place. When a second copy of the plugin is loaded during the delete, nothing is removed, because the data belongs to the copy that is still running. Read more in [Remove VIP SSO](guides/install.md#remove-vip-sso).
 
 ## Updating
 

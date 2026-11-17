@@ -124,7 +124,7 @@ class ConfigTest extends TestCase {
 		$config = finalize( [] );
 
 		$this->assertSame( 'https://idp.example.gov/metadata', $config['idp']['entityId'] );
-		$this->assertSame( 'https://example.com/sso/verify/', $config['sp']['assertionConsumerService']['url'] );
+		$this->assertSame( 'https://example.com/sso/verify', $config['sp']['assertionConsumerService']['url'], 'no trailing slash (PA-vip-sso-152)' );
 		$this->assertTrue( $config['strict'] );
 	}
 
@@ -283,6 +283,8 @@ class ConfigTest extends TestCase {
 	public function test_metadata_xml_defers_to_an_existing_path(): void {
 		$this->configure_idp_env();
 		$file = tempnam( sys_get_temp_dir(), 'idp' );
+		// A document upstream's parser reads; one it cannot read is set aside (V2-04, below).
+		file_put_contents( $file, build_idp_metadata_xml( idp_from_env() ) );
 		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $file );
 
 		$this->assertSame( '', idp_metadata_xml( '' ), 'existing file: the path filter owns it' );
@@ -305,7 +307,7 @@ class ConfigTest extends TestCase {
 		$config = finalize( [] );
 
 		$this->assertSame( 'https://main.example.com/', $config['sp']['entityId'] );
-		$this->assertSame( 'https://main.example.com/sso/verify/', $config['sp']['assertionConsumerService']['url'] );
+		$this->assertSame( 'https://main.example.com/sso/verify', $config['sp']['assertionConsumerService']['url'], 'no trailing slash (PA-vip-sso-152)' );
 	}
 	public function test_idp_slo_url_from_env_enables_single_logout_and_is_advertised_in_metadata(): void {
 		$this->configure_idp_env();
@@ -1760,8 +1762,12 @@ class ConfigTest extends TestCase {
 	 * @preserveGlobalState disabled
 	 */
 	public function test_a_local_metadata_file_is_used_as_before_and_logs_nothing(): void {
+		// php-saml parses the file in this child process (V2-04); its PHP 8.4
+		// nullable-parameter deprecations are vendor noise, as in PreflightTest.
+		error_reporting( error_reporting() & ~E_DEPRECATED );
 		$this->configure_idp_env();
 		$file = (string) tempnam( sys_get_temp_dir(), 'idp' );
+		file_put_contents( $file, build_idp_metadata_xml( idp_from_env() ) );
 		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $file );
 
 		$path  = null;

@@ -80,8 +80,28 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		$GLOBALS['__wp_filters'] = [];
 		$GLOBALS['wp_filter']    = [ self::HOOK => new VipSsoTestWpHook() ];
 
-		add_filter( self::HOOK, static fn( $xml ) => $xml, 10 ); // the VIP carrier, ahead of upstream's.
+		add_filter( self::HOOK, static fn( $xml ) => $xml, 10 ); // another plugin's, ahead of upstream's.
 		add_filter( self::HOOK, self::UPSTREAM, 10 );
+	}
+
+	/**
+	 * The same registry with the plugin's own callback as bootstrap() hooks it
+	 * since verify 0.12.1 r3 V3-02: added first (the plugin file loads before
+	 * `plugins_loaded`), at the priority after upstream's, so it runs after
+	 * upstream's paste box and after a site callback at 10.
+	 */
+	private function use_wp_hook_model_with_the_plugins_callback(): void {
+		$GLOBALS['__wp_filters'] = [];
+		$GLOBALS['wp_filter']    = [ self::HOOK => new VipSsoTestWpHook() ];
+
+		add_filter( self::HOOK, 'WPVIP\\SSO\\Config\\idp_metadata_xml', \WPVIP\SSO\Config\IDP_METADATA_XML_PRIORITY );
+		add_filter( self::HOOK, self::UPSTREAM, 10 );
+	}
+
+	private function complete_idp_settings(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp.example.gov/metadata' );
+		putenv( 'VIP_SAML_IDP_SSO_URL=https://idp.example.gov/sso' );
+		putenv( 'VIP_SAML_IDP_CERT=MIIB' );
 	}
 
 	/** The registry's callbacks, keys and order included, for a byte-identical comparison. */
@@ -273,7 +293,7 @@ class SoapLogoutAdvertisedTest extends TestCase {
 		putenv( 'VIP_SAML_IDP_SLO_URL=https://idp.example.gov/slo' );
 
 		// With the plugin's own carrier document (production registers it).
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', \WPVIP\SSO\Config\IDP_METADATA_XML_PRIORITY );
 
 		$found = soap_logout_advertisement();
 
@@ -445,6 +465,69 @@ class SoapLogoutAdvertisedTest extends TestCase {
 
 		$this->assertFalse( has_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db' ) );
 		$this->assertSame( [], $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] ?? [] );
+	}
+
+	// --- verify 0.12.1 r3 V3-02: the plugin's callback at 11, after upstream's ---
+
+	/**
+	 * The direct-reader swap (R6-01, R7-01, R8-01) with the plugin's callback
+	 * one priority later: the gate still reads the document the trust root
+	 * reads. A pasted document the parser cannot read, with complete IdP
+	 * settings, is the carrier at both, so the gate says settings_only and
+	 * does not try to read the broken text.
+	 */
+	public function test_broken_pasted_metadata_with_complete_idp_settings_is_settings_only_for_the_gate_as_for_the_trust_root(): void {
+		$this->use_wp_hook_model_with_the_plugins_callback();
+		$this->complete_idp_settings();
+		$this->paste( 'this is not <metadata' );
+		$before = $this->callbacks();
+
+		$trust_root = (string) self::audit_free( static fn() => apply_filters( self::HOOK, '' ) );
+		$gate       = self::audit_free( static fn() => soap_logout_advertisement() );
+
+		$this->assertSame( \WPVIP\SSO\Config\build_idp_metadata_xml( \WPVIP\SSO\Config\idp_from_env() ), $trust_root, 'control: sign-in parses the carrier, not the stored text' );
+		$this->assertFalse( $gate['advertised'] );
+		$this->assertSame( 'settings_only', $gate['reason'], 'the gate judges the same document' );
+		$this->assertSame( $before, $this->callbacks(), 'and the registry is as it was' );
+	}
+
+	public function test_a_late_priority_10_callback_still_decides_for_both_with_the_plugins_callback_after_it(): void {
+		$this->use_wp_hook_model_with_the_plugins_callback();
+		$this->complete_idp_settings();
+		$this->paste( self::metadata( self::redirect_slo() ) );
+		$customer = self::metadata( self::soap_slo() );
+		add_filter( self::HOOK, static fn() => $customer, 10 ); // after upstream, as a theme or init callback (R8-01).
+
+		$trust_root = \WPVIP\SSO\Config\soap_advertisement_from_xml( trim( (string) apply_filters( self::HOOK, '' ) ), 'metadata XML' );
+		$gate       = soap_logout_advertisement();
+
+		$this->assertTrue( $trust_root['advertised'], 'control: a document that parses passes the plugin\'s callback unchanged' );
+		$this->assertSame( $trust_root['advertised'], $gate['advertised'] );
+		$this->assertSame( 'advertised', $gate['reason'] );
+	}
+
+	public function test_pasted_metadata_that_parses_is_still_the_document_with_complete_idp_settings(): void {
+		$this->use_wp_hook_model_with_the_plugins_callback();
+		$this->complete_idp_settings();
+		$this->paste( self::metadata( self::soap_slo() ) );
+
+		$gate = soap_logout_advertisement();
+
+		$this->assertTrue( $gate['advertised'], 'the paste keeps supplying the SOAP listing; the settings only name the IdP' );
+		$this->assertSame( self::metadata( self::soap_slo() ), apply_filters( self::HOOK, '' ) );
+	}
+
+	/** Run with the audit line the set-aside writes kept out of the test output. */
+	private static function audit_free( callable $run ) {
+		$log      = (string) tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$previous = ini_set( 'error_log', $log );
+
+		try {
+			return $run();
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+			unlink( $log );
+		}
 	}
 
 	// --- R8-01: the swap keeps upstream's place in the chain ------------------

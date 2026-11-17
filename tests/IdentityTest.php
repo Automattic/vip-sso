@@ -384,9 +384,14 @@ class IdentityTest extends TestCase {
 		add_filter( 'wpsimplesaml_map_role', function () {
 			return [ 'editor' ];
 		} );
-		// Only the two callbacks under test and the role step that follows them.
+		// Only the callbacks under test and the role step that follows them:
+		// the email check (7), the pass at 19 that records the account the
+		// sign-in resolved to (binding itself off: no php-saml instance
+		// here), and the writers (20), which act only on that account.
+		putenv( 'VIP_SAML_IDENTITY_BINDING=off' );
 		$GLOBALS['__wp_filters']['wpsimplesaml_match_user'] = [
 			7  => $registered[7],
+			19 => $registered[19],
 			20 => $registered[20],
 		];
 
@@ -398,7 +403,15 @@ class IdentityTest extends TestCase {
 		}
 		$this->assertSame( 0, $admin->writes, 'role re-application never ran' );
 
-		apply_filters( 'wpsimplesaml_match_user', null, self::ADMIN, [], 'name-id' );
+		// A new request: the refusal above marked that one refused for good.
+		reset_request_state();
+
+		try {
+			apply_filters( 'wpsimplesaml_match_user', null, self::ADMIN, [], 'name-id' );
+		} finally {
+			putenv( 'VIP_SAML_IDENTITY_BINDING' );
+		}
+
 		$this->assertGreaterThan( 0, $admin->writes, 'the same chain re-applies roles for the genuine address' );
 	}
 
@@ -530,7 +543,7 @@ class IdentityTest extends TestCase {
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\reject_replayed_assertion' ], $registered[5] ?? null, 'replay protection first' );
 		$this->assertSame( [ 'WPVIP\\SSO\\Support\\refuse_saml_into_support_account' ], $registered[6] ?? null, 'then the support guard' );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] ?? null, 'then this check' );
-		$this->assertSame( [ 'WPVIP\\SSO\\Users\\reapply_roles_on_login' ], $registered[20] ?? null, 'roles after all of them' );
+		$this->assertSame( [ 'WPVIP\\SSO\\Users\\reapply_roles_on_login', 'WPVIP\\SSO\\Users\\sync_profile_names_on_login' ], $registered[20] ?? null, 'roles, then names, after all of them' );
 	}
 
 	public function test_a_support_account_look_alike_gets_the_support_403_first(): void {

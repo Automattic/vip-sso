@@ -42,7 +42,13 @@ class IdpTrustTest extends TestCase {
 		'idp_cert_new',
 		'idp_slo_url',
 		'attr_email', // decides which account a sign-in matches (verify 0.8.0 r2 V-03)
+		'attr_first_name', // copied into the account's network-wide profile at every sign-in (red-team 0.12.1 PR-01)
+		'attr_last_name',
 	];
+
+	private const NAMES_MSG = 'Only a network administrator can change the identity provider or name attribute settings for this site.';
+
+	private const MATCH_AND_NAMES_MSG = 'Only a network administrator can change the identity provider, account-matching or name attribute settings for this site.';
 
 	/**
 	 * Settings-option keys src/ reads with setting() that are not trust:
@@ -52,8 +58,6 @@ class IdpTrustTest extends TestCase {
 	private const SETTINGS_NOT_TRUST = [
 		'add_users_to_site',
 		'allow_vip_support',
-		'attr_first_name',
-		'attr_last_name',
 		'default_role',
 		'hide_login_link',
 		'role_attribute',
@@ -631,7 +635,8 @@ class IdpTrustTest extends TestCase {
 		$stored = $this->stored( self::SETTINGS );
 		$this->assertSame( 'value-a', $stored[ $field ], "$field is unchanged" );
 		$this->assertSame( [ 'CMS-Admins' => 'administrator' ], $stored['role_map'], 'the role map in the same save is stored' );
-		$this->assertSame( [ 'attr_email' === $field ? self::MATCH_MSG : self::MESSAGE ], array_column( $GLOBALS['__settings_errors'], 'message' ) );
+		$expected = 'attr_email' === $field ? self::MATCH_MSG : ( in_array( $field, [ 'attr_first_name', 'attr_last_name' ], true ) ? self::NAMES_MSG : self::MESSAGE );
+		$this->assertSame( [ $expected ], array_column( $GLOBALS['__settings_errors'], 'message' ) );
 		$this->assertSame(
 			[ [ 'event' => 'idp_trust_change_refused', 'site_id' => self::SITE, 'user_id' => self::SUB_ADMIN, 'option' => self::SETTINGS, 'fields' => $field ] ],
 			$this->audit()
@@ -748,15 +753,111 @@ class IdpTrustTest extends TestCase {
 		$this->assertStringContainsString( '<p class="description" id="note-7">' . self::MESSAGE . ' ', $html );
 	}
 
-	public function test_a_sub_site_admin_still_saves_the_name_and_role_attributes(): void {
+	public function test_a_sub_site_admin_still_saves_the_role_attribute_and_default_role(): void {
 		$this->store( self::SETTINGS, $this->settings( [ 'attr_email' => 'email', 'attr_first_name' => 'givenName', 'attr_last_name' => 'sn', 'role_attribute' => 'groups', 'default_role' => 'subscriber' ] ) );
 
-		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_email' => 'email', 'attr_first_name' => 'first', 'attr_last_name' => 'last', 'role_attribute' => 'roles', 'default_role' => 'editor' ] ) );
+		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_email' => 'email', 'attr_first_name' => 'givenName', 'attr_last_name' => 'sn', 'role_attribute' => 'roles', 'default_role' => 'editor' ] ) );
 
 		$stored = $this->stored( self::SETTINGS );
-		$this->assertSame( [ 'first', 'last', 'roles', 'editor', 'email' ], [ $stored['attr_first_name'], $stored['attr_last_name'], $stored['role_attribute'], $stored['default_role'], $stored['attr_email'] ] );
+		$this->assertSame( [ 'givenName', 'sn', 'roles', 'editor', 'email' ], [ $stored['attr_first_name'], $stored['attr_last_name'], $stored['role_attribute'], $stored['default_role'], $stored['attr_email'] ] );
 		$this->assertSame( [], $GLOBALS['__settings_errors'] );
 		$this->assertSame( [], $this->audit() );
+	}
+
+	// --- red-team 0.12.1 PR-01: the name attributes are trust fields ---------
+
+	public function test_a_sub_site_admin_cannot_change_the_name_attributes(): void {
+		$this->store( self::SETTINGS, $this->settings( [ 'attr_email' => 'email', 'attr_first_name' => 'givenName', 'attr_last_name' => 'sn', 'role_attribute' => 'groups' ] ) );
+
+		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_email' => 'email', 'attr_first_name' => 'email', 'attr_last_name' => 'department', 'role_attribute' => 'roles' ] ) );
+
+		$stored = $this->stored( self::SETTINGS );
+		$this->assertSame( [ 'givenName', 'sn' ], [ $stored['attr_first_name'], $stored['attr_last_name'] ], 'the stored name attributes are kept' );
+		$this->assertSame( 'roles', $stored['role_attribute'], 'the rest of the save is stored' );
+
+		$this->assertCount( 1, $GLOBALS['__settings_errors'] );
+		$this->assertSame( self::NAMES_MSG, $GLOBALS['__settings_errors'][0]['message'] );
+
+		$audit = $this->audit();
+		$this->assertCount( 1, $audit, 'one line for the two hooks of the save' );
+		$this->assertSame( 'idp_trust_change_refused', $audit[0]['event'] );
+		$this->assertSame( 'attr_first_name,attr_last_name', $audit[0]['fields'], 'names only' );
+		$this->assertStringNotContainsString( 'department', (string) file_get_contents( $this->log_file ), 'never the value' );
+	}
+
+	public function test_a_forced_name_attribute_change_through_the_gate_is_refused(): void {
+		$stored = [ 'attr_email' => 'email', 'attr_first_name' => 'firstName', 'attr_last_name' => 'lastName' ];
+
+		$saved = \WPVIP\SSO\IdpTrust\gate_settings( [ 'attr_email' => 'email', 'attr_first_name' => 'email', 'attr_last_name' => 'department' ], $stored );
+
+		$this->assertSame( $stored, $saved );
+		$this->assertSame( [ 'idp_trust_change_refused' ], array_column( $this->audit(), 'event' ) );
+	}
+
+	public function test_an_unchanged_or_default_name_attribute_save_writes_nothing(): void {
+		// Never saved: the screen posts the defaults back.
+		$this->save_option( self::SETTINGS, [ 'attr_first_name' => 'firstName', 'attr_last_name' => 'lastName' ] );
+		$this->assertSame( [], $GLOBALS['__settings_errors'], 'the posted defaults over no value are not a change' );
+		$this->assertSame( [], $this->audit() );
+
+		$this->store( self::SETTINGS, $this->settings( [ 'attr_first_name' => 'givenName', 'attr_last_name' => '' ] ) );
+		$before = $this->stored( self::SETTINGS );
+
+		$this->assertFalse( $this->save_option( self::SETTINGS, $before ), 'an unchanged save writes nothing' );
+		$this->assertSame( $before, $this->stored( self::SETTINGS ) );
+
+		// Other white space, or the default over a blank: the same setting, so no refusal and no line.
+		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_first_name' => "givenName \r\n", 'attr_last_name' => 'lastName' ] ) );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_a_network_admin_changes_the_name_attributes_and_it_is_audited(): void {
+		$this->as_network_admin();
+		$this->store( self::SETTINGS, $this->settings( [ 'attr_first_name' => 'givenName' ] ) );
+
+		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_first_name' => 'first' ] ) );
+
+		$this->assertSame( 'first', $this->stored( self::SETTINGS )['attr_first_name'] );
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$audit = $this->audit();
+		$this->assertSame( [ 'idp_trust_changed' ], array_column( $audit, 'event' ) );
+		$this->assertSame( 'attr_first_name', $audit[0]['fields'] );
+	}
+
+	public function test_network_mode_and_a_single_site_leave_the_name_attributes_alone(): void {
+		$this->store( self::SETTINGS, $this->settings( [ 'attr_first_name' => 'givenName' ] ) );
+
+		$this->network_mode( true );
+		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_first_name' => 'first' ] ) );
+		$this->assertSame( 'first', $this->stored( self::SETTINGS )['attr_first_name'], 'network mode: no gate' );
+
+		$this->network_mode( false );
+		$GLOBALS['__wp_is_multisite'] = false;
+		$this->save_option( self::SETTINGS, $this->settings( [ 'attr_first_name' => 'second' ] ) );
+		$this->assertSame( 'second', $this->stored( self::SETTINGS )['attr_first_name'], 'single site: no gate' );
+
+		$this->assertSame( [], $GLOBALS['__settings_errors'] );
+		$this->assertSame( [], $this->audit() );
+	}
+
+	public function test_the_name_attribute_controls_render_read_only_with_the_described_note(): void {
+		$html = \WPVIP\SSO\IdpTrust\read_only_markup(
+			'<input type="text" name="vip_simple_saml_settings[attr_first_name]" value="givenName"><input type="text" name="vip_simple_saml_settings[attr_last_name]" value="sn">',
+			'note-8'
+		);
+
+		$this->assertStringContainsString( '<input type="text" name="vip_simple_saml_settings[attr_first_name]" value="givenName" aria-describedby="note-8" readonly>', $html );
+		$this->assertStringContainsString( '<input type="text" name="vip_simple_saml_settings[attr_last_name]" value="sn" aria-describedby="note-8" readonly>', $html );
+		$this->assertStringContainsString( '<p class="description" id="note-8">' . self::NAMES_MSG . ' ', $html );
+	}
+
+	public function test_the_refusal_names_the_name_attributes_when_one_is_refused(): void {
+		$message = '\WPVIP\SSO\IdpTrust\refusal_message';
+
+		$this->assertSame( self::NAMES_MSG, $message( [ 'attr_first_name' ] ) );
+		$this->assertSame( self::NAMES_MSG, $message( [ 'idp_cert', 'attr_last_name' ] ) );
+		$this->assertSame( self::MATCH_AND_NAMES_MSG, $message( [ 'attr_email', 'attr_first_name' ] ) );
 	}
 
 	public function test_wp_cli_is_an_operator_path(): void {
@@ -877,7 +978,7 @@ class IdpTrustTest extends TestCase {
 			'note-5'
 		);
 		$this->assertStringContainsString( '<input type="text" name="vip_simple_saml_settings[attr_email]" value="email" aria-describedby="note-5" readonly>', $attrs, 'the email attribute is a trust control' );
-		$this->assertStringContainsString( '<input type="text" name="vip_simple_saml_settings[attr_first_name]" value="givenName">', $attrs, 'the name attribute is not' );
+		$this->assertStringContainsString( '<input type="text" name="vip_simple_saml_settings[attr_first_name]" value="givenName" aria-describedby="note-5" readonly>', $attrs, 'and so is a name attribute (red-team 0.12.1 PR-01)' );
 
 		$plain = '<input type="text" name="vip_simple_saml_settings[role_attribute]" value="groups">';
 		$this->assertSame( $plain, \WPVIP\SSO\IdpTrust\read_only_markup( $plain, 'note-3' ), 'no trust control, no note' );

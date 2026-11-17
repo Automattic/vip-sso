@@ -442,6 +442,22 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertSame( 'strict (default)', $status['identity_binding'] );
 		unset( $status['identity_binding'] );
 
+		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
+		// builder advertises: assert the new form, then hold the rest to the
+		// 7e05ba2 bytes with the form that commit printed in this one key.
+		if ( 'valid' === $fixture ) {
+			$this->assertSame( 'https://example.com/sso/verify', $status['acs_url'] );
+			$status['acs_url'] = 'https://example.com/sso/verify/';
+		}
+
+		// PA-vip-sso-158 dropped the trailing slash from the metadata URL
+		// the same way: assert the new form, put back the one 7e05ba2 printed.
+		// The kill switch fixture prints no URL at all (PA-vip-sso-019).
+		if ( 'kill_switch' !== $fixture ) {
+			$this->assertSame( 'https://example.com/sso/metadata', $status['metadata_url'] );
+			$status['metadata_url'] = 'https://example.com/sso/metadata/';
+		}
+
 		$this->golden( "ability_status.{$fixture}", $status );
 	}
 
@@ -479,6 +495,51 @@ class PA011PreflightAbilityTest extends TestCase {
 		}
 
 		$this->assertTrue( $seen, 'status prints the identity_binding row' );
+
+		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
+		// builder advertises: assert the new form in the acs_url row, then
+		// hold the rest to the 7e05ba2 bytes with the form that commit printed.
+		$canonical = false;
+
+		foreach ( 'valid' === $fixture ? $output : [] as $call => $entry ) {
+			if ( 'format_items' !== $entry[0] ) {
+				continue;
+			}
+
+			$at = array_search( 'acs_url', array_column( $entry[2], 'key' ), true );
+
+			if ( false !== $at ) {
+				$canonical = true;
+				$this->assertSame( 'https://example.com/sso/verify', $entry[2][ $at ]['value'] );
+				$output[ $call ][2][ $at ]['value'] = 'https://example.com/sso/verify/';
+			}
+		}
+
+		$this->assertSame( 'valid' === $fixture, $canonical, 'the env-built config prints the acs_url row' );
+
+		// PA-vip-sso-158 dropped the trailing slash from the metadata_url
+		// row the same way, in every fixture.
+		$metadata = false;
+
+		foreach ( $output as $call => $entry ) {
+			if ( 'format_items' !== $entry[0] ) {
+				continue;
+			}
+
+			$at = array_search( 'metadata_url', array_column( $entry[2], 'key' ), true );
+
+			if ( false !== $at ) {
+				$metadata = true;
+
+				// The kill switch fixture prints a note, not a URL (PA-vip-sso-019).
+				if ( 'kill_switch' !== $fixture ) {
+					$this->assertSame( 'https://example.com/sso/metadata', $entry[2][ $at ]['value'] );
+					$output[ $call ][2][ $at ]['value'] = 'https://example.com/sso/metadata/';
+				}
+			}
+		}
+
+		$this->assertTrue( $metadata, 'status prints the metadata_url row' );
 
 		$this->golden( "cli_status.{$fixture}", $output );
 	}

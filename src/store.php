@@ -23,6 +23,20 @@
  * ints only; every hash is computed in PHP before it gets here, so no request
  * text reaches SQL. Table names go in as `%i`.
  *
+ * One read reaches outside those two tables: role_holders(), a read-only
+ * SELECT on WordPress's own user meta table for the network-wide
+ * administrator count (red-team 0.12.1 PR-02, PA-vip-sso-157). WP_User_Query
+ * can match roles on one site only, and matching every site's capabilities
+ * row through it needs a pattern on `meta_key`. This statement names the
+ * keys exactly, for a bounded list of sites, and reads them through the
+ * table's `meta_key` index, which it names (`FORCE INDEX`): left to choose,
+ * MySQL 8.0 scanned the whole table instead (verify 0.12.1 r3 V3-03). It
+ * still reads every capabilities row of those sites, so its cost follows
+ * the number of accounts on them: see role_holders(). Its arguments are the
+ * table name, meta keys built here from `base_prefix` and integer site IDs,
+ * a pattern built here from role names (the site's role definitions,
+ * escaped), and an integer limit. No request text.
+ *
  * This file logs nothing and schedules nothing. Callers write the audit line
  * and book the cron events. It never fails open: invalid input, a missing
  * table, a query error or an unexpected return value is UNAVAILABLE (or
@@ -59,6 +73,14 @@ const RELEASE_MAX_BATCHES = 10;
 
 /** Seconds a binding lock lives if its holder dies before releasing it. */
 const BINDING_LOCK_TTL = 30;
+
+/**
+ * Sites role_holders() matches in one statement: the number of meta key
+ * placeholders in its statement, which is a string literal and so of a
+ * fixed size. The same page size the network role fan-out uses
+ * (Users\FANOUT_PAGE); tests/StoreRoleHoldersTest.php pins the three together.
+ */
+const ROLE_HOLDER_SITES = 200;
 
 /** Largest value of the unsigned int time columns. */
 const MAX_TIME = 4294967295;
@@ -450,6 +472,142 @@ function purge( int $now, int $batch = 1000, float $budget = 20.0 ): int {
 	} while ( $result >= $batch && ( microtime( true ) - $started ) < $budget );
 
 	return $deleted;
+}
+
+/**
+ * The user meta key that holds an account's roles on a site, as
+ * wpdb::get_blog_prefix() builds it on a multisite: the base prefix for the
+ * main site (ID 1), the base prefix and `{id}_` for every other.
+ *
+ * @param int $site_id Site ID.
+ * @return string
+ */
+function capabilities_key( int $site_id ): string {
+	global $wpdb;
+
+	return $wpdb->base_prefix . ( $site_id > 1 ? $site_id . '_' : '' ) . 'capabilities';
+}
+
+/**
+ * The pattern that finds a granted role in a serialized capabilities row:
+ * `"<role>";b:1;` for any of the roles. A role stored as not granted
+ * (`b:0`) does not match, as Identity\holds_admin_role_elsewhere() skips it.
+ * Every character of a role name that is not a letter, digit or underscore
+ * is escaped, so a name is always matched literally.
+ *
+ * @param string[] $roles Role names.
+ * @return string Empty when no usable role name is given.
+ */
+function role_pattern( array $roles ): string {
+	$names = array();
+
+	foreach ( $roles as $role ) {
+		if ( is_string( $role ) && '' !== $role ) {
+			$names[] = (string) preg_replace( '/[^A-Za-z0-9_]/', '\\\\$0', $role );
+		}
+	}
+
+	$names = array_values( array_unique( $names ) );
+
+	return $names ? '"(' . implode( '|', $names ) . ')";b:1;' : '';
+}
+
+/**
+ * The accounts that hold one of these roles on any of these sites, read from
+ * the capabilities rows of WordPress's user meta table. Read-only.
+ *
+ * One statement, no second one: an exact `meta_key IN (...)` list read
+ * through the table's `meta_key` index, the role pattern on the value, and
+ * at most one row more than $limit. No DISTINCT and no ORDER BY in the
+ * statement: with either, MySQL 8.0 walked the whole `user_id` index in
+ * order instead (every row of the table; verify 0.12.1 r3 V3-03), so the
+ * rows are de-duplicated and sorted here in PHP.
+ *
+ * THE INDEX. `FORCE INDEX (meta_key)` names the index WordPress core creates
+ * on this table on every install, single site or multisite
+ * (wp-admin/includes/schema.php: `KEY meta_key (meta_key($max_index_length))`
+ * in the one definition of `$wpdb->usermeta`), and that dbDelta() keeps under
+ * that name on upgrade. Without the hint the optimizer may still choose a
+ * full table scan when the listed keys hold a large share of the rows (it
+ * did for the count statement this function used to run). On a database
+ * where that index was dropped or renamed the statement fails, and a failed
+ * statement is null here: the caller counts the current site and says the
+ * network could not be read.
+ *
+ * WHAT IT COSTS. The database reads every capabilities row of the listed
+ * sites (the index is a prefix of the key, and the pattern is on the value)
+ * until $limit + 1 rows matched: one row per account per site, so the cost
+ * grows with the number of accounts on those sites, not with the size of the
+ * table. Measured by verify 0.12.1 r4 on its test database, as shipped:
+ * about 1.1 s for one site that holds 1,000,000 accounts, and 2.4 to 2.7 s
+ * for 200 sites that hold them. Callers on a page load cache the answer
+ * (Admin\unbound_admins_notice()).
+ *
+ * THE LIMIT counts matching rows, not accounts: an account that holds a role
+ * on several listed sites has one row for each. `more` is true when more
+ * than $limit rows matched; `ids` may then be some of the accounts, not all,
+ * and whether more exist is not counted.
+ *
+ * At most ROLE_HOLDER_SITES sites: the statement is a string literal with
+ * that many key placeholders, and a shorter list repeats its first key, which
+ * changes nothing in an IN list. Further site IDs are ignored; the caller
+ * says so.
+ *
+ * @param int[]    $site_ids Site IDs, at most ROLE_HOLDER_SITES used.
+ * @param string[] $roles    Role names.
+ * @param int      $limit    Most matching rows to use, at least 1.
+ * @return array{ids: int[], more: bool}|null `ids` ascending, each once, at
+ *         most $limit; `more` true when more rows matched than $limit, so
+ *         accounts may be missing from `ids`. Null for invalid input or any
+ *         error.
+ */
+function role_holders( array $site_ids, array $roles, int $limit ): ?array {
+	global $wpdb;
+
+	$pattern = role_pattern( $roles );
+	$keys    = array();
+
+	foreach ( array_slice( array_values( $site_ids ), 0, ROLE_HOLDER_SITES ) as $site_id ) {
+		if ( is_int( $site_id ) && $site_id > 0 ) {
+			$keys[] = capabilities_key( $site_id );
+		}
+	}
+
+	if ( ! is_object( $wpdb ) || '' === $pattern || ! $keys || $limit < 1 || ! is_string( $wpdb->usermeta ?? null ) || '' === $wpdb->usermeta ) {
+		return null;
+	}
+
+	// Each key is its own argument, written out, so PHPCS can count the
+	// replacements against the placeholders (the PreparedSQL sniffs are never
+	// ignored in this plugin).
+	$k = array_pad( $keys, ROLE_HOLDER_SITES, $keys[0] );
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- read-only count of administrator-level accounts across a network for preflight and the Network Settings notice; WP_User_Query cannot name several sites' capabilities keys exactly; the settings screen caches the count it shows (Admin\unbound_admins_notice()), preflight and the CLI need the current answer (R13 fence).
+	$rows = $wpdb->get_col( $wpdb->prepare( 'SELECT user_id FROM %i FORCE INDEX (meta_key) WHERE meta_key IN (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) AND meta_value REGEXP %s LIMIT %d', $wpdb->usermeta, $k[0], $k[1], $k[2], $k[3], $k[4], $k[5], $k[6], $k[7], $k[8], $k[9], $k[10], $k[11], $k[12], $k[13], $k[14], $k[15], $k[16], $k[17], $k[18], $k[19], $k[20], $k[21], $k[22], $k[23], $k[24], $k[25], $k[26], $k[27], $k[28], $k[29], $k[30], $k[31], $k[32], $k[33], $k[34], $k[35], $k[36], $k[37], $k[38], $k[39], $k[40], $k[41], $k[42], $k[43], $k[44], $k[45], $k[46], $k[47], $k[48], $k[49], $k[50], $k[51], $k[52], $k[53], $k[54], $k[55], $k[56], $k[57], $k[58], $k[59], $k[60], $k[61], $k[62], $k[63], $k[64], $k[65], $k[66], $k[67], $k[68], $k[69], $k[70], $k[71], $k[72], $k[73], $k[74], $k[75], $k[76], $k[77], $k[78], $k[79], $k[80], $k[81], $k[82], $k[83], $k[84], $k[85], $k[86], $k[87], $k[88], $k[89], $k[90], $k[91], $k[92], $k[93], $k[94], $k[95], $k[96], $k[97], $k[98], $k[99], $k[100], $k[101], $k[102], $k[103], $k[104], $k[105], $k[106], $k[107], $k[108], $k[109], $k[110], $k[111], $k[112], $k[113], $k[114], $k[115], $k[116], $k[117], $k[118], $k[119], $k[120], $k[121], $k[122], $k[123], $k[124], $k[125], $k[126], $k[127], $k[128], $k[129], $k[130], $k[131], $k[132], $k[133], $k[134], $k[135], $k[136], $k[137], $k[138], $k[139], $k[140], $k[141], $k[142], $k[143], $k[144], $k[145], $k[146], $k[147], $k[148], $k[149], $k[150], $k[151], $k[152], $k[153], $k[154], $k[155], $k[156], $k[157], $k[158], $k[159], $k[160], $k[161], $k[162], $k[163], $k[164], $k[165], $k[166], $k[167], $k[168], $k[169], $k[170], $k[171], $k[172], $k[173], $k[174], $k[175], $k[176], $k[177], $k[178], $k[179], $k[180], $k[181], $k[182], $k[183], $k[184], $k[185], $k[186], $k[187], $k[188], $k[189], $k[190], $k[191], $k[192], $k[193], $k[194], $k[195], $k[196], $k[197], $k[198], $k[199], $pattern, $limit + 1 ) );
+
+	// wpdb::get_col() answers an empty list for a failed query too; the error
+	// text tells the two apart. An error is never read as "no accounts".
+	if ( ! is_array( $rows ) || '' !== (string) $wpdb->last_error ) {
+		return null;
+	}
+
+	$ids = array();
+
+	foreach ( $rows as $row ) {
+		if ( ! is_scalar( $row ) || ! ctype_digit( (string) $row ) || (int) $row < 1 ) {
+			return null;
+		}
+
+		$ids[ (int) $row ] = (int) $row;
+	}
+
+	$ids = array_values( $ids );
+	sort( $ids );
+
+	return array(
+		'ids'  => array_slice( $ids, 0, $limit ),
+		'more' => count( $rows ) > $limit,
+	);
 }
 
 /**

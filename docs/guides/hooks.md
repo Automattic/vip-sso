@@ -27,6 +27,7 @@ VIP SSO adds a small set of WordPress filters for developers, and it keeps most 
 | [`vip_sso_allow_non_ascii_email`](#vip_sso_allow_non_ascii_email) | Accept non-ASCII email addresses from the identity provider. | [Configure the identity provider](configure-identity-provider.md#requirements-for-the-email-address) |
 | [`vip_sso_identity_is_privileged`](#vip_sso_identity_is_privileged) | Mark more accounts as administrator-level for account binding. | [Configure the identity provider](configure-identity-provider.md#which-accounts-are-administrator-level) |
 | [`vip_sso_network_roles_inline_seconds`](#vip_sso_network_roles_inline_seconds) | Change how long a sign-in spends applying network-wide roles. | [Map identity provider groups to roles](role-mapping.md) |
+| [`vip_sso_sync_profile_names`](#vip_sso_sync_profile_names) | Turn off the update of first and last names at each sign-in. | [Sign in with SSO](sign-in-with-sso.md) |
 | [`vip_sso_login_button_classes`](#vip_sso_login_button_classes) | Change the classes of the SSO login button. | [Style the SSO login button](login-button.md) |
 
 ### vip_simple_saml_settings
@@ -232,6 +233,29 @@ add_filter( 'vip_sso_network_roles_inline_seconds', 'my_network_roles_inline_sec
 - **Security notes:** none beyond timing. A longer budget slows the sign-in, and a shorter one leaves more sites to cron, so a user's roles on those sites arrive later. Each deferral is recorded as `network_roles_deferred`.
 - **Related:** [Map identity provider groups to roles](role-mapping.md), [VIP SSO on multisite](multisite.md).
 
+### vip_sso_sync_profile_names
+
+```php
+apply_filters( 'vip_sso_sync_profile_names', bool $sync, WP_User $user ): bool
+```
+
+- **Default:** `true`.
+- **When it runs:** at each successful SSO sign-in of an existing account, after the identity checks pass and at the point where role mapping runs. When the filter returns `true` and the sign-in response carries a non-empty first name or last name that differs from the profile, VIP SSO updates `first_name` or `last_name`. Each name is sanitized and cut to 100 characters. It updates the display name to the new first and last name only while the display name is still a default: equal to the username, the email address, the NameID, or the previous first and last name ("First Last"). A display name edited by hand is kept. VIP Support accounts are never updated. A missing or empty attribute never blanks a field, and no change means no write.
+- **Hooks that fire:** since 0.12.1 the first and last name are written as user meta, not through `wp_update_user()`. A sign-in that changes only a name fires the user meta hooks (`update_user_meta`, `updated_user_meta`, or `added_user_meta` for a name that was never stored) and does not fire WordPress's `profile_update` action or the other `wp_update_user()` hooks. Those fire only when the display name changes too, with only that field in the update. Code that reacts to a name change at sign-in should hook the user meta actions for `first_name` and `last_name`, or read the `profile_updated` audit line.
+- **Parameters:** `$sync` (bool) is the default. `$user` (`WP_User`) is the account signing in, so a site can turn the sync off for some accounts only.
+
+client-mu-plugins/example-file.php
+
+```php
+<?php
+declare( strict_types = 1 );
+
+add_filter( 'vip_sso_sync_profile_names', '__return_false' );
+```
+
+- **Security notes:** the values are sanitized like WordPress profile fields and capped in length, and the filter changes only names, never the email address, username or role. WordPress stores `first_name`, `last_name` and the display name once for the whole network, so on a multisite the update shows on every network site, whichever site the user signs in on. That is why, in per-site mode, only a network administrator can change **First name attribute** and **Last name attribute** (read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode)): a site administrator who could repoint them could copy any attribute the identity provider releases, such as an email address or a department, into the names of accounts on every site. Each update writes a `profile_updated` audit line that names the fields and never their values.
+- **Related:** [Sign in with SSO](sign-in-with-sso.md), [Audit log](audit-log.md#audit-events), [Map profile attributes](role-mapping.md#map-profile-attributes).
+
 ### vip_sso_login_button_classes
 
 ```php
@@ -310,7 +334,7 @@ add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'my_idp_metadata_xml_path' );
 apply_filters( 'wpsimplesaml_idp_metadata_xml', string $xml ): string
 ```
 
-- **Treatment:** honored. WP Simple SAML uses it when no path is set. Its own callback returns the XML pasted in the **SSO IdP Metadata** field. VIP SSO's callback, at priority 10, returns a non-empty value unchanged, and when the value is empty builds a minimal metadata document from the `VIP_SAML_IDP_*` settings, if they are set. The final XML also decides whether `/sso/sls` accepts back-channel (SOAP) logout: only when it lists a SOAP `SingleLogoutService`. The minimal document built from the settings never does.
+- **Treatment:** honored. WP Simple SAML uses it when no path is set. Its own callback returns the XML pasted in the **SSO IdP Metadata** field. VIP SSO's callback runs at priority 11 (10 through 0.12.0), after WP Simple SAML's own and after a callback of yours at priority 10 or lower. It returns a non-empty value unchanged, and when the value is empty builds a minimal metadata document from the `VIP_SAML_IDP_*` settings, if they are set. Since 0.12.1 it also replaces a value that cannot be parsed as metadata with that minimal document, when `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL` and `VIP_SAML_IDP_CERT` are all set, and writes a `config_value_ignored` audit line. A callback of yours at priority 12 or higher decides the final value. The final XML also decides whether `/sso/sls` accepts back-channel (SOAP) logout: only when it lists a SOAP `SingleLogoutService`. The minimal document built from the settings never does.
 - **Prefer:** the **SSO IdP Metadata** field, or the `VIP_SAML_IDP_*` settings.
 - **Security notes:** the back-channel logout check runs this filter's callbacks in the same order as sign-in does, with WP Simple SAML's own callback replaced in its place by a direct read of the same pasted field, so your callback, at any priority and added at any time, decides the document both read. In 0.9.2 a callback at priority 10 added after `plugins_loaded` (from a theme or on `init`) could make the check read the pasted metadata while sign-in used the callback's; registering it at another priority, the 0.9.2 workaround, still works and is no longer needed. Signature verification always uses the metadata sign-in uses.
 - **Related:** [Configure the identity provider](configure-identity-provider.md), [Configuration reference](configuration-reference.md).
@@ -373,7 +397,7 @@ add_filter( 'wpsimplesaml_force', '__return_true' );
 apply_filters( 'wpsimplesaml_log_in_link', bool $show ): bool
 ```
 
-- **Treatment:** overridden. VIP SSO replaces WP Simple SAML's link with its own button and asks this filter before rendering it. VIP SSO's callback, at priority 20, returns `false` while the kill switch is on. A `VIP_SAML_HIDE_LOGIN_LINK` value decides next, then the **Login screen** setting, and otherwise your value stands. A callback at a higher priority number than 20 decides the final value.
+- **Treatment:** overridden. VIP SSO replaces WP Simple SAML's link with its own button and asks this filter before rendering it. VIP SSO's callback, at priority 20, returns `false` while the kill switch is on. A recognized `VIP_SAML_HIDE_LOGIN_LINK` value decides next (an empty or unrecognized one is ignored since 0.12.1), then the **Login screen** setting, and otherwise your value stands. A callback at a higher priority number than 20 decides the final value.
 - **Prefer:** the **Login screen** setting, or `VIP_SAML_HIDE_LOGIN_LINK`.
 - **Related:** [VIP SSO settings](settings.md), [Style the SSO login button](login-button.md).
 

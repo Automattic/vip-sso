@@ -9,9 +9,11 @@
  *
  *   - `wpsimplesaml_idp_metadata_xml_path` (10): env-provided metadata file
  *     wins; upstream's UI then shows "Managed via code" for the paste box.
- *   - `wpsimplesaml_idp_metadata_xml` (10, idp_metadata_xml() below):
+ *   - `wpsimplesaml_idp_metadata_xml` (11, idp_metadata_xml() below):
  *     synthesizes a minimal valid metadata XML document from the individual
  *     VIP_SAML_IDP_* env vars. Required, not cosmetic - see its docblock.
+ *     One later than upstream's paste-box callback (10), so it sees the
+ *     stored document and decides after it (IDP_METADATA_XML_PRIORITY).
  *   - `wpsimplesaml_idp_metadata` (10): explicit env IdP values override the
  *     parsed metadata.
  *   - `wpsimplesaml_config` (20, finalize): runs after upstream's builder.
@@ -46,11 +48,117 @@ use function WPVIP\SSO\source_refused;
 function idp_metadata_xml_path( $path ) {
 	$env_path = metadata_xml_path_setting();
 
-	if ( '' !== $env_path && file_exists( $env_path ) ) {
+	if ( '' !== $env_path && file_exists( $env_path ) && ! metadata_replaced_by_idp_settings( 'file', $env_path ) ) {
 		return $env_path;
 	}
 
 	return $path;
+}
+
+/**
+ * Whether a metadata document is set aside because upstream's parser cannot
+ * read it while a complete set of VIP_SAML_IDP_* settings names the identity
+ * provider anyway (verify 0.12.1 r2 V2-04).
+ *
+ * THE GAP. Upstream's builder returns a WP_Error for a document its parser
+ * throws on (pasted metadata that is not XML, a metadata file that is not).
+ * finalize() then fell back to build_from_env(), so /sso/login redirected to
+ * the IdP. But upstream's process_response() calls Admin\get_config()
+ * directly, outside the `wpsimplesaml_config` chain, got the same WP_Error,
+ * and refused every response at /sso/verify as `invalid_config`: the two
+ * ends disagreed and nobody could sign in.
+ *
+ * THE ANSWER. The complete IdP settings already outrank any document
+ * (idp_metadata() replaces the parsed IdP with them), so a document the
+ * parser cannot read is not handed to upstream at all: the metadata file is
+ * not offered (idp_metadata_xml_path()) and broken pasted XML is replaced by
+ * the carrier built from the settings (idp_metadata_xml()). Upstream's
+ * builder then succeeds on both paths, direct and filtered, with the IdP
+ * the settings name, and finalize() hardens that config like any other. The
+ * trust root is unchanged: it was the settings before and it is now.
+ *
+ * Without complete IdP settings nothing changes: a broken document is still
+ * upstream's WP_Error, there is no config, and /sso/login refuses too. A
+ * document that parses is never replaced. One `config_value_ignored` line
+ * names what was set aside (the option or setting name, never its content).
+ *
+ * Costs one extra parse of the document per build, only on a site that has
+ * both a document and the complete settings; the result is remembered for
+ * the request.
+ *
+ * @param string $kind  'xml' for a document string, 'file' for a local path.
+ * @param string $value The XML, or the path of an existing local file.
+ * @return bool True when the document must not reach upstream's parser.
+ */
+function metadata_replaced_by_idp_settings( $kind, $value ) {
+	static $unreadable = array();
+
+	if ( ! is_string( $value ) || '' === trim( $value ) || null === idp_from_env() || ! class_exists( '\\OneLogin\\Saml2\\IdPMetadataParser' ) ) {
+		return false;
+	}
+
+	// A file is identified by what stat() says of it, so an edited file is read again.
+	$key = 'file' === $kind
+		? 'file:' . $value . ':' . (int) @filemtime( $value ) . ':' . (int) @filesize( $value ) // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a file that vanished reads as 0 and is parsed (and fails) below.
+		: 'xml:' . hash( 'sha256', $value );
+
+	if ( ! isset( $unreadable[ $key ] ) ) {
+		// A broken document is the expected case here: keep libxml's parse
+		// warnings out of the PHP log; the audit line below reports it.
+		$previous = libxml_use_internal_errors( true );
+
+		try {
+			// The same two calls, with the same trim, as upstream's Admin\get_config().
+			if ( 'file' === $kind ) {
+				\OneLogin\Saml2\IdPMetadataParser::parseFileXML( $value );
+			} else {
+				\OneLogin\Saml2\IdPMetadataParser::parseXML( trim( $value ) );
+			}
+
+			$unreadable[ $key ] = false;
+		} catch ( \Throwable $e ) {
+			$unreadable[ $key ] = true;
+		}
+
+		libxml_clear_errors();
+		libxml_use_internal_errors( $previous );
+	}
+
+	if ( $unreadable[ $key ] ) {
+		$name = 'file' === $kind ? 'VIP_SAML_IDP_METADATA_XML_PATH' : 'sso_idp_metadata';
+
+		// Remembered for preflight (metadata_set_aside()), outside the hourly
+		// limit on the audit line: the name only, never the document.
+		$GLOBALS['vip_sso_metadata_set_aside'][ get_current_blog_id() ][ $name ] = true;
+
+		log_once( 'config_value_ignored', $name );
+	}
+
+	return $unreadable[ $key ];
+}
+
+/**
+ * The metadata documents set aside on this site in this request
+ * (metadata_replaced_by_idp_settings()): `sso_idp_metadata` for the pasted
+ * document, `VIP_SAML_IDP_METADATA_XML_PATH` for the file. Names only.
+ *
+ * Filled while the SSO configuration is built, so it is empty until a build
+ * ran. Preflight\build_config() clears it before its own build, so a
+ * long-running process reports the document as it is now.
+ *
+ * @param bool $reset True to forget what was recorded for this site.
+ * @return string[]
+ */
+function metadata_set_aside( $reset = false ) {
+	$site = get_current_blog_id();
+
+	if ( $reset ) {
+		unset( $GLOBALS['vip_sso_metadata_set_aside'][ $site ] );
+
+		return array();
+	}
+
+	return array_keys( $GLOBALS['vip_sso_metadata_set_aside'][ $site ] ?? array() );
 }
 
 /**
@@ -123,7 +231,24 @@ function is_local_path( $path ) {
 }
 
 /**
- * Filter callback for `wpsimplesaml_idp_metadata_xml` (priority 10).
+ * The priority of idp_metadata_xml() on `wpsimplesaml_idp_metadata_xml`:
+ * one later than upstream's Admin\get_config_from_db(), the paste-box
+ * callback, which upstream adds at the default priority (10) on
+ * `plugins_loaded`, after this plugin's bootstrap() has run. At the same
+ * priority upstream's callback ran second and returned the stored document
+ * whenever one existed, so the carrier idp_metadata_xml() returns for a
+ * broken pasted document was thrown away and /sso/verify still refused
+ * (verify 0.12.1 r3 V3-02). bin/check-upstream-contract.php pins upstream's
+ * registration, so a change of its priority fails the contract check.
+ *
+ * A site callback at 10, whenever it is added, now runs before this one and
+ * one at a later priority after it, as upstream's own does.
+ */
+const IDP_METADATA_XML_PRIORITY = 11;
+
+/**
+ * Filter callback for `wpsimplesaml_idp_metadata_xml` (priority
+ * IDP_METADATA_XML_PRIORITY, after upstream's paste box).
  *
  * Upstream's response verification validates with the instance() Auth
  * object, built through the `wpsimplesaml_config` chain (where finalize()
@@ -136,20 +261,32 @@ function is_local_path( $path ) {
  * immediately replaced by idp_metadata() with the same env values, so this
  * XML is a parse-safe carrier, never the source of truth.
  *
- * @param string $xml XML from earlier filters (upstream's paste box; empty
- *                     if unconfigured).
+ * For the same reason the carrier also replaces XML from earlier filters
+ * that the parser cannot read, when the settings are complete
+ * (metadata_replaced_by_idp_settings()).
+ *
+ * @param string $xml XML from earlier filters (upstream's paste box and any
+ *                     site callback up to priority 10; empty if
+ *                     unconfigured).
  * @return string
  */
 function idp_metadata_xml( $xml ) {
 	if ( ! empty( $xml ) ) {
+		// Pasted (or filter-supplied) XML upstream's parser cannot read,
+		// with a complete set of IdP settings: the carrier takes its place,
+		// so /sso/login and /sso/verify build from the same IdP (V2-04).
+		if ( metadata_replaced_by_idp_settings( 'xml', $xml ) ) {
+			return build_idp_metadata_xml( idp_from_env() );
+		}
+
 		return $xml;
 	}
 
 	// Same guard as idp_metadata_xml_path(): only an existing local file
-	// is handled by the path branch.
+	// the path branch offers is handled there.
 	$path = metadata_xml_path_setting();
 
-	if ( '' !== $path && file_exists( $path ) ) {
+	if ( '' !== $path && file_exists( $path ) && ! metadata_replaced_by_idp_settings( 'file', $path ) ) {
 		return $xml; // The file path branch handles it.
 	}
 
@@ -779,7 +916,10 @@ function ignored_site_settings(): array {
  * when no config was built; writes one `sign_in_response_refused` line per
  * site and request, reason `network_settings_empty_site_settings_present`,
  * naming the option names (never values). Upstream answers these requests
- * with its own "Invalid SSO settings" die, which is left as it is.
+ * with its own "Invalid SSO settings" die, which is left as it is. Like the
+ * log_once() lines it reports a standing condition on an anonymous request,
+ * so across requests it is written at most once per hour per site
+ * (Security\audit_line_recently_written()).
  *
  * Does nothing outside the /sso/* endpoints, with the kill switch on, or
  * when there is no stored site setting. The one added read, the site's
@@ -808,6 +948,10 @@ function audit_ignored_site_settings(): void {
 	}
 
 	$logged[ $site ] = true;
+
+	if ( \WPVIP\SSO\Security\audit_line_recently_written( 'ignored_site_settings|' . $site ) ) {
+		return;
+	}
 
 	\WPVIP\SSO\Security\log_event(
 		'sign_in_response_refused',
@@ -1392,24 +1536,38 @@ function idp_pinned_by() {
  * telemetry, the status ability), so without the guard one setting would
  * write several identical lines. On multisite the line carries `site_id`.
  *
- * @param string $event Audit event name.
- * @param string $name  Setting name. Never pass the value: it may be a secret.
- * @param array  $extra Further fixed labels for the line, such as `source`.
- *                      Never a configured value.
+ * Across requests the line is written at most once per hour for each site,
+ * event and setting (verify 0.12.1 V1-05): the config is built on every
+ * anonymous /sso/* request, so a standing condition would otherwise write
+ * at request rate. See Securityudit_line_recently_written(): an object
+ * cache add, never an option or transient write; without a persistent
+ * object cache the limit is once per request, as before. A caller that
+ * reports an act, not a standing condition (a refused settings save, which
+ * only a signed-in administrator can make), passes $each_request and keeps
+ * one line per request.
+ *
+ * @param string $event        Audit event name.
+ * @param string $name         Setting name. Never pass the value: it may be a secret.
+ * @param array  $extra        Further fixed labels for the line, such as `source`.
+ *                             Never a configured value.
+ * @param bool   $each_request True to skip the hourly limit across requests.
  */
-function log_once( $event, $name, array $extra = array() ) {
-	static $logged = array();
-
+function log_once( $event, $name, array $extra = array(), $each_request = false ) {
 	// Per site: one process can build the config for several sites (a
 	// multisite switch_to_blog(), a long-running WP-CLI command), and each
 	// site's downgrade deserves its own line.
 	$site = get_current_blog_id();
 
-	if ( isset( $logged[ $site ][ $event ][ $name ] ) ) {
+	// A global rather than a static so a long-running process or a test can reset it.
+	if ( isset( $GLOBALS['vip_sso_config_audit_logged'][ $site ][ $event ][ $name ] ) ) {
 		return;
 	}
 
-	$logged[ $site ][ $event ][ $name ] = true;
+	$GLOBALS['vip_sso_config_audit_logged'][ $site ][ $event ][ $name ] = true;
+
+	if ( ! $each_request && \WPVIP\SSO\Security\audit_line_recently_written( 'config|' . $site . '|' . $event . '|' . $name ) ) {
+		return;
+	}
 
 	$data = array_merge( array( 'name' => $name ), $extra );
 
@@ -1444,7 +1602,9 @@ function build_from_env() {
 				'url' => sp_home_url( '/sso/sls' ), // handled by Security\action_sls()
 			),
 			'assertionConsumerService' => array(
-				'url'     => sp_home_url( '/sso/verify/' ),
+				// No trailing slash: the one form upstream's UI builder, SP
+				// metadata and the settings screen use (PA-vip-sso-152).
+				'url'     => sp_home_url( '/sso/verify' ),
 				'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST',
 			),
 			'NameIDFormat'             => env(

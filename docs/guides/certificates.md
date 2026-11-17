@@ -28,7 +28,7 @@ VIP SSO always runs the SAML library in strict mode, which also rejects response
 1. Generate an X.509 certificate and private key pair for the site, in PEM format.
 2. Set `VIP_SAML_SP_CERT` to the certificate and `VIP_SAML_SP_KEY` to the private key. Newlines in a PEM value can be written as the two characters `\n`. Read more about how to set these values in the [configuration reference](configuration-reference.md#set-values-from-vip-dashboard-environment-variables).
 3. Deploy the change.
-4. Give the identity provider administrator the updated SP metadata from the site's `/sso/metadata/` path, which now includes the certificate.
+4. Give the identity provider administrator the updated SP metadata from the site's `/sso/metadata` path, which now includes the certificate.
 
 `wp vip-sso status` then reports `sp_cert_configured` as `yes`. In WP Admin, the **SSO Config validation** row in the **SSO Configuration** section reports **Valid config: Yes** and links to the SP metadata.
 
@@ -36,11 +36,11 @@ VIP SSO always runs the SAML library in strict mode, which also rejects response
 
 *Example screenshot of the SSO Config validation row on a site with an SP certificate and key.*
 
-In a browser, the `/sso/metadata/` path shows the SP metadata with the certificate in a `ds:X509Certificate` element for signing and another for encryption.
+In a browser, the `/sso/metadata` path shows the SP metadata with the certificate in a `ds:X509Certificate` element for signing and another for encryption.
 
 ![The SP metadata XML in a browser, with signing and encryption KeyDescriptor elements whose certificate values are covered by gray boxes.](images/certificates-2-sp-metadata.png)
 
-*Example screenshot of the SP metadata at /sso/metadata/ with the certificate values redacted.*
+*Example screenshot of the SP metadata at /sso/metadata with the certificate values redacted.*
 
 ## Signature policy options
 
@@ -53,7 +53,7 @@ In a browser, the `/sso/metadata/` path shows the SP metadata with the certifica
 | `VIP_SAML_REQUIRE_AES_GCM` | `false` | Yes | Refuse encrypted assertions unless the content is encrypted with AES-GCM. |
 | `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` | `false` | Yes | Escape hatch: decrypt an encrypted assertion even when the response is not signed and the content is not AES-GCM. Read [Encrypted assertions need a signed response or AES-GCM](#encrypted-assertions-need-a-signed-response-or-aes-gcm) first. |
 
-The two signature requirements check the identity provider's signature against the identity provider's certificate, so they don't need an SP certificate or key. Every site requires a signed assertion by default, and the SP metadata at `/sso/metadata/` advertises `WantAssertionsSigned="true"`.
+The two signature requirements check the identity provider's signature against the identity provider's certificate, so they don't need an SP certificate or key. Every site requires a signed assertion by default, and the SP metadata at `/sso/metadata` advertises `WantAssertionsSigned="true"`.
 
 `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` and `VIP_SAML_WANT_MESSAGES_SIGNED` are one-way once on: no `wpsimplesaml_config` or `vip_simple_saml_settings` code can turn either off. VIP SSO keeps it on and writes a `config_value_refused` line to the [audit log](audit-log.md). This holds for callbacks that run before VIP SSO's last one on `wpsimplesaml_config`; a callback added after it at `PHP_INT_MAX` still bypasses it. `VIP_SAML_WANT_ASSERTIONS_SIGNED` is not one-way for code: a callback can turn it off, which writes `assertion_signing_disabled`. See [Customize the final SAML settings](configuration-reference.md#customize-the-final-saml-settings).
 

@@ -317,7 +317,7 @@ class PreflightTest extends TestCase {
 	private function upstream_metadata_error( string $code = 'invalid-idp-metadata' ): void {
 		$GLOBALS['__upstream_config'] = new WP_Error( $code, 'Invalid IdP XML metadata' );
 		add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'WPVIP\\SSO\\Config\\idp_metadata_xml_path', 10 );
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', \WPVIP\SSO\Config\IDP_METADATA_XML_PRIORITY );
 	}
 
 	public function test_config_on_a_fresh_install_says_no_identity_provider_is_configured(): void {
@@ -871,7 +871,7 @@ class PreflightTest extends TestCase {
 
 	public function test_back_channel_logout_is_off_for_a_site_configured_by_individual_settings_and_says_how_to_turn_it_on(): void {
 		$this->configure_idp_env();
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', \WPVIP\SSO\Config\IDP_METADATA_XML_PRIORITY );
 
 		$check = $this->check( run(), 'back_channel_logout' );
 
@@ -908,14 +908,22 @@ class PreflightTest extends TestCase {
 
 	public function test_the_served_acs_url_passes_with_or_without_the_trailing_slash(): void {
 		$this->configure_idp_env();
-		$this->assertSame( 'pass', $this->check( run(), 'sp_endpoints' )['status'], 'env-built: /sso/verify/' );
+		$check = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'pass', $check['status'], 'env-built: /sso/verify' );
+		$this->assertSame( 'https://example.com/sso/verify', $check['detail']['acs_url'], 'the env builder advertises no trailing slash (PA-vip-sso-152)' );
 
 		$this->clear_env();
 		$GLOBALS['__upstream_config'] = $this->ui_config();
 		$check                        = $this->check( run(), 'sp_endpoints' );
 
 		$this->assertSame( 'pass', $check['status'], 'UI-built: /sso/verify' );
-		$this->assertSame( 'https://example.com/sso/verify/', $check['detail']['expected_acs_url'] );
+		$this->assertSame( 'https://example.com/sso/verify', $check['detail']['expected_acs_url'], 'one canonical form, no trailing slash (PA-vip-sso-152)' );
+
+		// A config that still carries the slash (a filter, say) names the same route.
+		$GLOBALS['__upstream_config'] = $this->ui_config( [], [ 'assertionConsumerService' => [ 'url' => 'https://example.com/sso/verify/' ] ] );
+
+		$this->assertSame( 'pass', $this->check( run(), 'sp_endpoints' )['status'], 'slashed: still the served route' );
 	}
 
 	public function test_an_acs_url_this_plugin_does_not_serve_fails(): void {
@@ -2321,12 +2329,133 @@ class PreflightTest extends TestCase {
 	}
 
 	public function test_a_group_mapped_to_super_admin_warns(): void {
+		// Network mode: the only place the entry grants Super Admin.
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
 		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","CMS-Super":{"network":["superadmin"]}}' );
 
 		$check = $this->check( run(), 'role_map' );
 
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertSame( [ 'CMS-Super' ], $check['detail']['privileged_groups'] );
+		$this->assertArrayNotHasKey( 'superadmin_ignored_groups', $check['detail'] );
+		$this->assertArrayNotHasKey( 'super_admins', $check['detail'], 'the Super Admin count is a per-site mode warning' );
+	}
+
+	// --- red-team 0.12.1 PR-05: superadmin outside network mode is flagged ---
+
+	/** @dataProvider modes_without_super_admin_grants */
+	public function test_a_superadmin_entry_outside_network_mode_is_flagged_as_ignored( bool $multisite, string $why ): void {
+		$GLOBALS['__wp_is_multisite'] = $multisite;
+		putenv( 'VIP_SAML_NETWORK_MODE=false' );
+		add_filter( 'wpsimplesaml_network_activated', 'WPVIP\\SSO\\network_mode', 10 );
+		putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","CMS-Super":{"network":["superadmin","editor"]},"CMS-Flat":["superadmin"]}' );
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 'CMS-Super', 'CMS-Flat' ], $check['detail']['superadmin_ignored_groups'] );
+		$this->assertSame( [], $check['detail']['privileged_groups'], 'the entry grants nothing here, so the group is not administrator-level for it' );
+		$this->assertSame( [], $check['detail']['missing_roles'], 'superadmin is not reported as a missing role' );
+		$this->assertStringContainsString( 'Groups mapped to superadmin: CMS-Super, CMS-Flat. Super Admin is granted in network mode only (' . $why . '), so the entry is ignored', $check['message'] );
+	}
+
+	public static function modes_without_super_admin_grants(): array {
+		return [
+			'multisite in per-site mode' => [ true, 'this network is in per-site mode' ],
+			'single site'                => [ false, 'this is a single site' ],
+		];
+	}
+
+	// --- red-team 0.12.0 V-01: Super Admins in per-site mode ---------------
+
+	public function test_per_site_mode_warns_with_the_number_of_super_admins_and_no_names(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		putenv( 'VIP_SAML_NETWORK_MODE=false' );
+		add_filter( 'wpsimplesaml_network_activated', 'WPVIP\\SSO\\network_mode', 10 );
+		$this->binding_account( 41, [ 'administrator' ], 'root-one' );
+		$this->binding_account( 42, [ 'editor' ], 'root-two' );
+		$GLOBALS['__wp_super_admins'] = [ 41 => true, 42 => true ];
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( '2 Super Admins exist; in per-site mode role mapping never revokes Super Admin.', $check['message'] );
+		$this->assertSame( 2, $check['detail']['super_admins'] );
+		$this->assertStringNotContainsString( 'root-', (string) json_encode( $check ), 'a count only: no login' );
+	}
+
+	public function test_per_site_mode_says_one_super_admin_in_the_singular(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		putenv( 'VIP_SAML_NETWORK_MODE=false' );
+		add_filter( 'wpsimplesaml_network_activated', 'WPVIP\\SSO\\network_mode', 10 );
+		$this->binding_account( 41, [ 'administrator' ], 'root-one' );
+		$GLOBALS['__wp_super_admins'] = [ 41 => true ];
+
+		$this->assertStringContainsString( '1 Super Admin exists; in per-site mode role mapping never revokes Super Admin.', $this->check( run(), 'role_map' )['message'] );
+	}
+
+	/** @dataProvider modes_where_the_super_admin_count_does_not_apply */
+	public function test_the_super_admin_count_is_a_per_site_mode_warning_only( bool $multisite, bool $network, array $super_admins ): void {
+		$GLOBALS['__wp_is_multisite'] = $multisite;
+		add_filter( 'wpsimplesaml_network_activated', $network ? '__return_true' : '__return_false' );
+		$this->binding_account( 41, [ 'administrator' ], 'root-one' );
+		$GLOBALS['__wp_super_admins'] = $super_admins;
+
+		$check = $this->check( run(), 'role_map' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertStringNotContainsString( 'Super Admin', $check['message'] );
+	}
+
+	public static function modes_where_the_super_admin_count_does_not_apply(): array {
+		return [
+			'network mode'                       => [ true, true, [ 41 => true ] ],
+			'single site'                        => [ false, false, [ 41 => true ] ],
+			'per-site mode with no Super Admins' => [ true, false, [] ],
+		];
+	}
+
+	// --- 0.12.0 followup: one wpsimplesaml_force answer per run ------------
+
+	public function test_the_jetpack_linked_users_message_reuses_the_forced_answer_of_the_run(): void {
+		$this->connect_jetpack( [ 5, 6 ] );
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_FORCE=true' );
+		add_filter( 'vip_sso_allow_alt_auth_when_forced', '__return_true' );
+
+		$asked = 0;
+		add_filter(
+			'wpsimplesaml_force',
+			static function ( $force ) use ( &$asked ) {
+				++$asked;
+				return $force;
+			},
+			5
+		);
+
+		$check = $this->check( run(), 'jetpack_connection' );
+
+		$this->assertStringContainsString( 'or remove the vip_sso_allow_alt_auth_when_forced filter so that forced SSO refuses it.', $check['message'], 'the forced wording, from the shared answer' );
+
+		$with_linked_users = $asked;
+		$asked             = 0;
+		\Automattic\Jetpack\Connection\Manager::$user_tokens = [ self::JETPACK_OWNER_ID => 'owner-token-placeholder' ];
+		run();
+
+		$this->assertSame( $asked, $with_linked_users, 'linked users add no wpsimplesaml_force call of their own' );
+	}
+
+	public function test_the_jetpack_linked_users_message_asks_the_given_resolver_and_not_the_filter(): void {
+		add_filter( 'wpsimplesaml_force', function () {
+			$this->fail( 'the filter is not applied when the run already has the answer' );
+		} );
+
+		$forced = \WPVIP\SSO\Preflight\jetpack_linked_users_message( 2, false, static fn() => true );
+		$open   = \WPVIP\SSO\Preflight\jetpack_linked_users_message( 2, false, static fn() => false );
+
+		$this->assertStringEndsWith( 'or remove the vip_sso_allow_alt_auth_when_forced filter so that forced SSO refuses it.', $forced );
+		$this->assertStringEndsWith( 'or force SSO, which refuses it.', $open );
 	}
 
 	/**
@@ -3848,6 +3977,21 @@ class PreflightTest extends TestCase {
 		// PA-vip-sso-026 added identity_binding the same way, at the end.
 		$identity = $this->take_check( $golden, 'identity_binding' );
 
+		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
+		// builder advertises and preflight expects. Assert the new form here,
+		// then hold the rest of the report to the 7e05ba2 bytes by putting
+		// back the form that commit printed in these two fields only.
+		$sp_index = array_search( 'sp_endpoints', array_column( $golden['report']['checks'], 'id' ), true );
+		$this->assertIsInt( $sp_index, 'sp_endpoints is in the report' );
+		$this->assertSame( 'https://example.com/sso/verify', $golden['report']['checks'][ $sp_index ]['detail']['acs_url'] );
+		$this->assertSame( 'https://example.com/sso/verify', $golden['report']['checks'][ $sp_index ]['detail']['expected_acs_url'] );
+		$golden['report']['checks'][ $sp_index ]['detail']['acs_url']          = 'https://example.com/sso/verify/';
+		$golden['report']['checks'][ $sp_index ]['detail']['expected_acs_url'] = 'https://example.com/sso/verify/';
+
+		// PA-vip-sso-158 dropped the trailing slash from the metadata URL the same way.
+		$this->assertSame( 'https://example.com/sso/metadata', $golden['report']['checks'][ $sp_index ]['detail']['metadata_url'] );
+		$golden['report']['checks'][ $sp_index ]['detail']['metadata_url'] = 'https://example.com/sso/metadata/';
+
 		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 
 		$this->assertSame( (string) file_get_contents( __DIR__ . '/fixtures/preflight/healthy-report-7e05ba2.json' ), $actual );
@@ -4983,10 +5127,10 @@ class PreflightTest extends TestCase {
 
 	// --- config: metadata path (PA-vip-sso-010, REV-17 follow-up, SEC-15) --
 
-	/** The plugin's own metadata filters, at priority 10 as bootstrap() registers them. */
+	/** The plugin's own metadata filters, at the priorities bootstrap() registers them. */
 	private function wire_metadata_filters(): void {
 		add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'WPVIP\\SSO\\Config\\idp_metadata_xml_path', 10 );
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 10 );
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', \WPVIP\SSO\Config\IDP_METADATA_XML_PRIORITY );
 	}
 
 	/** @return array{0: resource, 1: int} */

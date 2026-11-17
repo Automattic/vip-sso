@@ -10,6 +10,14 @@ export const UNASSIGNED = 'unassigned';
 export const USER_KEYS = [ ...ROLES, UNASSIGNED ];
 export const GROUP_FOR_ROLE = { admin: 'admins', editor: 'editors', super: 'super' };
 export const GROUP_ATTRIBUTE = 'groups';
+// PA-vip-sso-155: the SAML attribute names the plugin maps to first_name and
+// last_name by default (get_attribute_map() in the upstream plugin), and the
+// Okta expressions that fill them.
+export const NAME_ATTRIBUTES = [
+	{ name: 'firstName', expression: 'user.firstName' },
+	{ name: 'lastName', expression: 'user.lastName' },
+];
+const ATTR_NAMESPACE = 'urn:oasis:names:tc:SAML:2.0:attrname-format:unspecified';
 
 const HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:okta|oktapreview)\.com$/;
 
@@ -52,15 +60,55 @@ export const appLabel = ( key ) => `${ PREFIX }${ key }`;
 export const POLICY_NAME = `${ PREFIX }password-only`;
 
 /**
- * SP-side URLs for one local WordPress base URL. These mirror
- * build_from_env() in src/config.php: entity ID is the site root with a
- * trailing slash, ACS is /sso/verify/, SLO is /sso/sls.
+ * SP-side URLs for one local WordPress base URL. These mirror the plugin's
+ * canonical form since PA-vip-sso-152: entity ID is the site root with a
+ * trailing slash, ACS is /sso/verify with NO trailing slash, SLO is /sso/sls.
+ * The ACS is also registered with a trailing slash on request (the variant the
+ * Recipient check must keep accepting).
  *
  * @param {string} base e.g. http://localhost:8190
+ * @param {{ acsSlash?: boolean }} [opts] acsSlash true: the ACS ends in a slash.
  */
-export function spUrls( base ) {
+export function spUrls( base, opts = {} ) {
 	const b = base.replace( /\/+$/, '' );
-	return { entityId: `${ b }/`, acs: `${ b }/sso/verify/`, slo: `${ b }/sso/sls`, metadata: `${ b }/sso/metadata/` };
+	return { entityId: `${ b }/`, acs: `${ b }/sso/verify${ opts.acsSlash ? '/' : '' }`, slo: `${ b }/sso/sls`, metadata: `${ b }/sso/metadata/` };
+}
+
+/** Attribute statements that send the user's first and last name (PA-vip-sso-153 reads them). */
+export const nameAttributeStatements = () =>
+	NAME_ATTRIBUTES.map( ( a ) => ( { type: 'EXPRESSION', name: a.name, namespace: ATTR_NAMESPACE, values: [ a.expression ] } ) );
+
+/** True when the app reports both name attribute statements with the expected expressions. */
+export const hasNameAttributes = ( app ) => {
+	const list = ( app && app.settings && app.settings.signOn && app.settings.signOn.attributeStatements ) || [];
+	return NAME_ATTRIBUTES.every( ( a ) => list.some( ( s ) => s && s.name === a.name && Array.isArray( s.values ) && s.values.includes( a.expression ) ) );
+};
+
+/** `slash`, `noslash` or `other` for the ACS an app is registered with (ssoAcsUrl, recipient and destination must agree). */
+export function acsForm( app, base ) {
+	const so = ( app && app.settings && app.settings.signOn ) || {};
+	const want = { slash: spUrls( base, { acsSlash: true } ).acs, noslash: spUrls( base ).acs };
+	for ( const form of [ 'slash', 'noslash' ] ) {
+		if ( [ so.ssoAcsUrl, so.recipient, so.destination ].every( ( u ) => u === want[ form ] ) ) {
+			return form;
+		}
+	}
+	return 'other';
+}
+
+/**
+ * A copy of an existing app with its ACS, recipient and destination set to the
+ * slash or no-slash form. Nothing else changes.
+ *
+ * @param {any} app Existing app object from Okta.
+ * @param {string} base Local WordPress base URL.
+ * @param {boolean} slash True registers the trailing-slash form.
+ */
+export function withAcs( app, base, slash ) {
+	const acs = spUrls( base, { acsSlash: slash } ).acs;
+	const out = { ...app, settings: { ...( app.settings || {} ) } };
+	out.settings.signOn = { ...( ( app.settings || {} ).signOn || {} ), ssoAcsUrl: acs, recipient: acs, destination: acs };
+	return out;
 }
 
 /**
@@ -152,14 +200,16 @@ export function diffSignOn( before, after ) {
  *
  * @param {string} key  App key (single, network, site-a, site-b).
  * @param {string} base Local WordPress base URL the app signs in to.
- * @param {{ slo?: boolean, spCert?: string, encryption?: boolean }} [opts] slo false omits the SLO block.
+ * @param {{ slo?: boolean, spCert?: string, encryption?: boolean, acsSlash?: boolean }} [opts] slo false omits the SLO block.
+ *   acsSlash true registers the ACS (and recipient and destination) with a
+ *   trailing slash; the default is the canonical form without one.
  *   spCert (bare base64 of the SP certificate, PA-vip-sso-149) is sent as
  *   settings.signOn.spCertificate.x5c next to `slo`: Okta refuses SLO without
  *   an SP signing certificate. encryption true also asks for assertion
  *   encryption (settings.signOn.assertionEncryption; see ENCRYPTION_BLOCK).
  */
 export function buildSamlAppBody( key, base, opts = {} ) {
-	const sp = spUrls( base );
+	const sp = spUrls( base, { acsSlash: opts.acsSlash === true } );
 	const signOn = {
 		ssoAcsUrl: sp.acs,
 		recipient: sp.acs,
@@ -181,6 +231,8 @@ export function buildSamlAppBody( key, base, opts = {} ) {
 				filterType: 'STARTS_WITH',
 				filterValue: PREFIX,
 			},
+			// PA-vip-sso-155: the name attributes the plugin syncs at each sign-in.
+			...nameAttributeStatements(),
 		],
 	};
 	if ( opts.slo !== false ) {
