@@ -14,7 +14,7 @@ is fast but wrong.
 ```
 tests/load/
   stack/    docker-compose stack (nginx, PHP-FPM 8.2, MySQL 8.0, memcached through
-            VIP's drop-in), wp-config, probe mu-plugin
+            VIP's drop-in), wp-config, probe mu-plugin, the S10 shape D stall fixture
   minter/   mint.php: the test IdP. Signs fresh SAML responses and SOAP logouts
   seed/     generate.py (bulk users, sites, race accounts, store rows), cookies.php,
             replay-survivors.php, preflight-metrics.php
@@ -94,6 +94,7 @@ bin/seed.sh users single 1000000 --admins 50   # the first 50 users are administ
 bin/seed.sh sites 1000              # grow the network to 1,000 sites
 bin/seed.sh cookies single 500      # signed-in cookies for S7 (SAML session flag set)
 bin/seed.sh unbound single B        # S10: 100 groups of 4 accounts with no binding (IDs from 5,000,001)
+bin/seed.sh complete single --users 10000   # S5: give the seeded users the IdP, certificate and index rows a sign-in records
 bin/seed.sh store single --replay 200000 --name-id   # fill the plugin's two tables
 ```
 
@@ -103,6 +104,21 @@ writes `seed/out/pairs-<shape>.tsv` for the minter. Shape B: one NameID per
 group, `--copies` accounts. Shape A: one account per group, `--copies` NameIDs.
 Every run uses new NameIDs. The race accounts sit above every seeded user, so a
 1M-user seed never reaches them, and `users` leaves them alone.
+
+Shapes C and D (0.13.0, PA-vip-sso-165) are seeded the same way, one account per group:
+
+- **C, operator-bound.** The account has a binding row, its logout index row and its NameID claim
+  (the rows `wp vip-sso bind --name-id` writes) and no IdP and no certificate row, so its first sign-in
+  has something to record. `--copies` responses for its one NameID go in the pairs file.
+- **D, two NameIDs.** The account has no binding. The pairs file lists, group by group, the NameID that
+  will stall and the NameID that takes over; `seed/out/expect-D.tsv` holds the binding hash each account
+  must end with (the takeover's).
+
+`complete <site> [--users N]` is for S5: the seeded users are bound but hold no IdP, certificate or
+index row, so the first sign-in of each would record them (and take the account lock). `complete` gives
+users 1001..1000+N those three rows (the harness IdP's entity ID and certificate fingerprint, the one
+certificate the site configures), after which a sign-in has nothing to record. It writes `bound_rows=1`
+to `seed/out/state-<site>.env`, so `bin/run.sh P1` reseeds instead of measuring a seed with the extra rows.
 
 `store <site>` needs the plugin's tables (the plugin creates them on
 activation, `bin/install.sh`). `--replay N` replaces the rows of the harness
@@ -146,6 +162,14 @@ extra; `mint.php` also exits outside the CLI), and `stack/wp/object-cache.php`
 and `stack/client-mu-plugins/load-harness.php` return unless `wp-config.php` has
 defined the constant. `tests/FixtureGuardTest.php` pins every PHP file under
 `tests/e2e/fixtures` and `tests/load`.
+
+The S10 shape D fixture, `stack/client-mu-plugins/load-stall.php`, is guarded the
+same way and three more: it also returns unless the stack runs with `LOAD_STALL=1`
+(`bin/run.sh` sets it for shape D and puts it back to 0), and it sleeps only for a
+request that carries `X-Load-Stall: <seconds>` (k6 sends it on the first request of
+a group) and writes the binding row of a race account (user ID from 5,000,001).
+It sleeps once per request, at most 45 seconds, and logs `vip-sso-load stall` to the
+PHP log so the run can count that it fired.
 
 ## 4. Run
 
@@ -220,6 +244,7 @@ Pass, every mode (`summary.md` marks a failed bar with `FAILED A BAR`):
 | `rows_match=yes`: table rows of kind 1 equal accepted sign-ins | checkpoint facts, `S5-<mode>` |
 | `purge_expired_emptied=yes`: no row is left with `expires_at` in the past | same |
 | `deadlocks=0` (MySQL logs every deadlock, `innodb_print_all_deadlocks`); `row_lock_waits` and `row_lock_time_max_ms` are reported | same |
+| `no_lock_statements=yes`: no binding-lock release (`DELETE FROM` the replay table `AND kind = ? AND expires_at = ?`, `Store\unlock_account()`) in the mode, read from the MySQL digest table. Needs `seed.sh complete`, which `run.sh S5` runs first (0.13.0: a bound sign-in with nothing to record takes no lock) | checkpoint facts, `S5-<mode>` |
 | `replay_claims_after_fill` equals `replay_claims_before_fill` (claims are database rows, not cache) | `S5-<mode>-records` |
 | health check passes at the checkpoint | health column |
 
@@ -292,6 +317,48 @@ Put `PLUGIN_DIR` back afterwards.
 Expected time: per mode, each shape takes about 2 to 4 minutes (reseed, mint 400
 or 100 responses, 100 sequential batches of 4), so 4 to 8 minutes a mode and 20 to
 40 minutes for the default five. An estimate, not a measurement.
+
+### S10 shapes C and D (0.13.0)
+
+Not in the default `S10_SHAPES` (`B A`); list them: `S10_SHAPES="B A C D" bin/run.sh S10`, or
+`S10_SHAPES="C D" S10_MODES="single-cache" bin/run.sh S10` for these two alone. They need the 0.13.0
+plugin; on 0.12.1 they show what the release fixes.
+
+- **C, refresh contention.** 100 groups; each is one operator-bound account (binding row, index row and
+  claim, no IdP row, no certificate row) and four identical sign-ins posted at once. The winner of the
+  account lock records the IdP and the certificate set; a request that finds the lock held is refused
+  `binding_busy` (decision D2). Pass (`verdict=PASS`):
+
+  | Bar | Where |
+  |---|---|
+  | at least one sign-in accepted in every group | `groups_with_none_accepted` = 0 |
+  | every other answer is a 400, and every refusal in the audit log is `binding_busy` | `refused_other` = 0, `binding_busy_refusals` = `refused_400`, `other_refusal_lines` = 0 |
+  | every account ends with exactly the configured certificate set (the harness IdP's one certificate) | `accounts_with_the_configured_cert_set` = groups, `cert_rows_of_another_certificate` = 0 |
+  | the rows of the S10 invariant, plus no lock row left | `bound_accounts`, `accounts_with_two_bindings`, `nid_index_rows`, `orphan_binding_rows`, `name_id_claims`, `claims_matching_binding` and `lock_rows_left` as listed above |
+  | no MySQL deadlock | `deadlocks=0` |
+
+  `accounts_with_the_idp_row` is reported, not a bar.
+
+- **D, stalled holder.** 20 groups (`S10_D_GROUPS`) in waves of 5 (`S10_D_WAVE`: every stalled request holds
+  a PHP-FPM worker for 32 s, and the pool is 24). The first sign-in of each unbound account sleeps 32 s inside its
+  binding insert; the load-only fixture does that for the requests k6 flags. The lock lives 30 s, so a second
+  sign-in with another NameID, sent at 31 s, takes the account over and binds it. The first request then resumes and
+  its insert lands late. This is verify 0.11.0 r4's live case 4 (race matrix case 4, plan 3.2) made repeatable.
+  Pass (`verdict=PASS`):
+
+  | Bar | Where |
+  |---|---|
+  | the fixture really slept for every group | `stalls_fired` = groups (a run where it did not fire proves nothing) |
+  | the takeover is accepted in every group, and every account ends bound to the takeover's NameID | `second_accepted` = groups, `accounts_bound_to_the_takeover` = groups |
+  | the stalled first sign-in is refused 400, and the audit log says `binding_busy` | `first_accepted` = 0, `first_refused_400` = `binding_busy_refusals` = groups |
+  | every account holds exactly its claim, one binding row, one index row, no orphan row, no lock row | the S10 invariant facts and `lock_rows_left` = 0 |
+  | no MySQL deadlock | `deadlocks=0` |
+
+  Red-on-base evidence: point the stack at a 0.12.1 checkout (`bin/set.sh PLUGIN_DIR=<checkout>`) and run
+  `S10_SHAPES=D S10_MODES=single-cache bin/run.sh S10`. There the late first request finds two binding rows,
+  clears the account, and the takeover's NameID is free: `accounts_bound_to_the_takeover` falls below the groups.
+  Put `PLUGIN_DIR` back afterwards. Matrix cases 6, 7 and 8 (a stalled `unbind`, a node whose clock runs fast, a third
+  request at reconcile time) need a clock or a request the harness cannot place; they are unit tests only.
 
 ## P1: preflight at 1M users
 

@@ -18,6 +18,15 @@
 #                                     Bar: one NameID binds one account, every bound account holds exactly its
 #                                     claim, and no orphan index, IdP or certificate row. Shape B also needs exactly
 #                                     one accepted per group. Shape A reports, and does not fail, how many were accepted.
+#                                     Shapes C and D (PA-vip-sso-165, 0.13.0) are listed in S10_SHAPES to run:
+#                                     S10_SHAPES="B A C D" bin/run.sh S10 (the default stays "B A").
+#                                       C  refresh contention: one operator-bound account per group, four identical sign-ins at once.
+#                                          Bar: at least one accepted per group, every refusal a binding_busy one, each account ends
+#                                          with the configured certificate set, its index row and claim, no orphan and no lock row.
+#                                       D  stalled holder (S10_D_GROUPS=20, S10_D_WAVE=5): the first sign-in of an unbound account
+#                                          sleeps 32 s inside its binding insert (tests/load/stack/client-mu-plugins/load-stall.php,
+#                                          LOAD_STALL=1), a second one with another NameID arrives at 31 s. Bar: the second is accepted
+#                                          and stays bound with exactly its claim, the first is refused binding_busy, no orphan.
 #   bin/run.sh P1 [admin counts...]   `wp vip-sso preflight` timing on a large site (default 50 25000;
 #                                     P1_USERS=1000000, P1_SITES="single multi", P1_REPLAY=200000,
 #                                     P1_MULTI_SITES=100, P1_RESEED=1 to ignore the recorded seed state)
@@ -50,6 +59,7 @@ USERS="${USERS:-10000}"
 REPLAY_TABLE=wps_vip_sso_replay
 NAME_ID_TABLE=wps_vip_sso_name_id
 KIND_ASSERTION=1
+KIND_BINDING_LOCK=5
 KIND_FILLER=254
 REPLAY_CLAIMS="kind = $KIND_ASSERTION"
 # S10 accounts (seed/generate.py UNBOUND_FIRST_ID); seeded users are below it.
@@ -156,6 +166,104 @@ force_purge_at() { # seconds label
 	python3 -c "print(round($t1 - $t0, 2))" > "$RUN/purge-$2.txt"
 }
 
+# The harness IdP's certificate as the plugin records it: the SHA-256 of its DER (src/security.php signing_cert_fingerprint()).
+idp_cert_fingerprint() { openssl x509 -in "$HERE/.keys/idp.crt" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1; }
+
+# Statements that release a binding lock (Store\unlock_account(): a DELETE of the replay table by claim_key, kind AND an
+# exact expires_at; the purge and the takeover both use `expires_at <`). A bound sign-in with nothing to record must
+# issue none. Read from the digest table, which this run truncated at its start, so callers use a difference.
+lock_release_statements() {
+	local bt='`'
+	my -e "SELECT COALESCE(SUM(COUNT_STAR), 0) FROM performance_schema.events_statements_summary_by_digest WHERE DIGEST_TEXT LIKE 'DELETE FROM %' AND DIGEST_TEXT LIKE '%vip\\_sso\\_replay%' AND DIGEST_TEXT LIKE '%${bt}expires\\_at${bt} = ?%'"
+}
+
+# What every S10 shape asserts about the usermeta and claim rows of the race accounts, as key=value facts plus
+# `ok=yes|NO`. $1 prefix, $2 expected bound accounts. Sets S10_DB_FACTS and S10_DB_OK.
+s10_db_state() {
+	local p="$1" expect="$2" bound rebound nid_rows nid_shared orphans claims claim_over claim_match locks
+	S10_DB_OK=yes
+	bound=$(my -e "SELECT COUNT(DISTINCT user_id) FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key = '_vip_saml_name_id_hash'")
+	rebound=$(my -e "SELECT COUNT(*) FROM (SELECT user_id FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key = '_vip_saml_name_id_hash' GROUP BY user_id HAVING COUNT(*) > 1) t")
+	nid_rows=$(my -e "SELECT COUNT(*) FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key LIKE '\\_vip\\_saml\\_nid\\_%'")
+	nid_shared=$(my -e "SELECT COUNT(*) FROM (SELECT meta_key FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key LIKE '\\_vip\\_saml\\_nid\\_%' GROUP BY meta_key HAVING COUNT(*) > 1) t")
+	orphans=$(my -e "SELECT COUNT(*) FROM ${p}usermeta m WHERE m.user_id >= $FIRST_UNBOUND_ID AND (m.meta_key LIKE '\\_vip\\_saml\\_nid\\_%' OR m.meta_key IN ('_vip_saml_name_id_idp', '_vip_saml_name_id_cert')) AND NOT EXISTS (SELECT 1 FROM ${p}usermeta b WHERE b.user_id = m.user_id AND b.meta_key = '_vip_saml_name_id_hash')")
+	claims=$(my -e "SELECT COUNT(*) FROM ${p}vip_sso_name_id WHERE user_id >= $FIRST_UNBOUND_ID")
+	claim_over=$(my -e "SELECT COUNT(*) FROM (SELECT user_id FROM ${p}vip_sso_name_id WHERE user_id >= $FIRST_UNBOUND_ID GROUP BY user_id HAVING COUNT(*) > 1) t")
+	claim_match=$(my -e "SELECT COUNT(*) FROM ${p}vip_sso_name_id n JOIN ${p}usermeta m ON m.user_id = n.user_id AND m.meta_key = '_vip_saml_name_id_hash' WHERE n.user_id >= $FIRST_UNBOUND_ID AND n.claim_key = UNHEX(SHA2(CONCAT('nid::', m.meta_value), 256))")
+	locks=$(my -e "SELECT COUNT(*) FROM ${p}vip_sso_replay WHERE kind = $KIND_BINDING_LOCK")
+	[ "$bound" = "$expect" ] && [ "$rebound" = 0 ] && [ "$nid_rows" = "$expect" ] && [ "$nid_shared" = 0 ] && [ "$orphans" = 0 ] \
+		&& [ "$claims" = "$expect" ] && [ "$claim_over" = 0 ] && [ "$claim_match" = "$expect" ] && [ "$locks" = 0 ] || S10_DB_OK=NO
+	S10_DB_FACTS="bound_accounts=$bound accounts_with_two_bindings=$rebound nid_index_rows=$nid_rows nid_index_keys_on_two_accounts=$nid_shared orphan_binding_rows=$orphans name_id_claims=$claims accounts_with_two_claims=$claim_over claims_matching_binding=$claim_match lock_rows_left=$locks"
+}
+
+# S10 shape C, refresh contention (PA-vip-sso-165, 0.13.0 plan section 10). 100 operator-bound accounts (a binding row,
+# its index row and claim; no IdP or certificate row), the same sign-in presented four times at once for each. Whoever
+# takes the account lock records the IdP and the certificate set; a request that finds the lock held is refused
+# binding_busy (D2). Uses $n_groups, $n_copies, $mode, $site, $p, $tag of the S10 loop.
+s10_shape_c() {
+	local lock0 lock1 log0 groups_none refused400 refused_other busy_lines refusal_lines accepted fp ok=yes certs_ok certs_wrong idp_rows total
+	"$B/seed.sh" unbound "$site" C --groups "$n_groups" --copies "$n_copies" >/dev/null
+	# A lock row left by an earlier run must not read as this one's.
+	my -e "DELETE FROM ${p}vip_sso_replay WHERE kind = $KIND_BINDING_LOCK"
+	"$B/mint.sh" --kind=login --site="$site" --out="/pools/bind-C.txt" --pairs="/seed/out/pairs-C.tsv" --name-id-format=persistent
+	lock0=$(lock_facts); log0=$(php_log_lines)
+	NO_HEALTH_THIS=1 k6run "$tag" "$site" -e SCENARIO=bindrace -e POOL="bind-C.txt" -e GROUP="$n_copies" -e RACE_GROUPS="$n_groups" -e SHAPE=C
+	lock1=$(lock_facts)
+	accepted=$(k6_metric "$tag" sso_bind_accepted); refused400=$(k6_metric "$tag" sso_bind_refused_400); refused_other=$(k6_metric "$tag" sso_bind_refused_other)
+	groups_none=$(k6_metric "$tag" sso_refresh_groups_none_accepted)
+	total=$(( n_groups * n_copies ))
+	refusal_lines=$(php_log_since "$log0" | grep '"event":"identity_refused"' | grep -c . || true)
+	busy_lines=$(php_log_since "$log0" | grep '"event":"identity_refused"' | grep -c 'binding_busy' || true)
+	fp=$(idp_cert_fingerprint)
+	certs_ok=$(my -e "SELECT COUNT(*) FROM (SELECT user_id FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key = '_vip_saml_name_id_cert' GROUP BY user_id HAVING COUNT(*) = 1 AND MIN(meta_value) = '$fp') t")
+	certs_wrong=$(my -e "SELECT COUNT(*) FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key = '_vip_saml_name_id_cert' AND meta_value <> '$fp'")
+	idp_rows=$(my -e "SELECT COUNT(*) FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key = '_vip_saml_name_id_idp' AND meta_value = 'https://idp.perf.test/'")
+	s10_db_state "$p" "$n_groups"
+	[ "$S10_DB_OK" = yes ] || ok=NO
+	# Every group got at least one sign-in through, and every other answer is a 400 that the audit log calls binding_busy.
+	[ "$groups_none" = 0 ] && [ "$refused_other" = 0 ] && [ "$(( accepted + refused400 ))" = "$total" ] || ok=NO
+	[ "$busy_lines" = "$refused400" ] && [ "$refusal_lines" = "$refused400" ] || ok=NO
+	# The configured certificate set, exactly: one row per account, the harness IdP's fingerprint (the site configures that one certificate).
+	[ "$certs_ok" = "$n_groups" ] && [ "$certs_wrong" = 0 ] || ok=NO
+	[ "$(echo "$(lock_delta "$lock0" "$lock1")" | sed -n 's/.*deadlocks=\([0-9]*\).*/\1/p')" = 0 ] || ok=NO
+	fact tag="$tag" shape=C groups="$n_groups" per_group="$n_copies" accepted="$accepted" groups_with_none_accepted="$groups_none" refused_400="$refused400" refused_other="$refused_other" \
+		binding_busy_refusals="$busy_lines" other_refusal_lines="$(( refusal_lines - busy_lines ))" accounts_with_the_configured_cert_set="$certs_ok" cert_rows_of_another_certificate="$certs_wrong" \
+		accounts_with_the_idp_row="$idp_rows" $S10_DB_FACTS $(lock_delta "$lock0" "$lock1") verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
+}
+
+# S10 shape D, stalled holder (PA-vip-sso-165; verify 0.11.0 r4 live case 4 made repeatable). 20 unbound accounts. The
+# first sign-in of each sleeps 32 s inside its binding insert (the lock lives 30 s); a second sign-in, another NameID,
+# arrives at 31 s and takes the account over. When the first resumes, its late write must not undo the takeover.
+# Waves of S10_D_WAVE groups keep the stalled workers below the FPM pool (24). Pass: the second accepted and bound with
+# exactly its claim, the first refused binding_busy, no orphan, no lock row, and the fixture really slept for every group.
+s10_shape_d() {
+	local groups="${S10_D_GROUPS:-20}" wave="${S10_D_WAVE:-5}" lock0 lock1 log0 ok=yes first_acc first_400 first_other second_acc second_other busy_lines stall_lines matching want
+	"$B/set.sh" LOAD_STALL=1 >/dev/null
+	"$B/seed.sh" unbound "$site" D --groups "$groups" --copies 2 >/dev/null
+	my -e "DELETE FROM ${p}vip_sso_replay WHERE kind = $KIND_BINDING_LOCK"
+	"$B/mint.sh" --kind=login --site="$site" --out="/pools/bind-D.txt" --pairs="/seed/out/pairs-D.tsv" --name-id-format=persistent
+	lock0=$(lock_facts); log0=$(php_log_lines)
+	NO_HEALTH_THIS=1 k6run "$tag" "$site" -e SCENARIO=stall -e POOL="bind-D.txt" -e STALL_GROUPS="$groups" -e STALL_WAVE="$wave"
+	lock1=$(lock_facts)
+	"$B/set.sh" LOAD_STALL=0 >/dev/null
+	first_acc=$(k6_metric "$tag" sso_stall_first_accepted); first_400=$(k6_metric "$tag" sso_stall_first_refused_400); first_other=$(k6_metric "$tag" sso_stall_first_other)
+	second_acc=$(k6_metric "$tag" sso_stall_second_accepted); second_other=$(k6_metric "$tag" sso_stall_second_other)
+	busy_lines=$(php_log_since "$log0" | grep '"event":"identity_refused"' | grep -c 'binding_busy' || true)
+	stall_lines=$(php_log_since "$log0" | grep -c 'vip-sso-load stall ' || true)
+	# The binding each account ended with is the takeover's: user ID and binding hash against seed/out/expect-D.tsv.
+	want=$(LC_ALL=C sort "$HERE/seed/out/expect-D.tsv")
+	matching=$(comm -12 <(echo "$want") <(my -e "SELECT user_id, meta_value FROM ${p}usermeta WHERE user_id >= $FIRST_UNBOUND_ID AND meta_key = '_vip_saml_name_id_hash'" | LC_ALL=C sort) | grep -c . || true)
+	s10_db_state "$p" "$groups"
+	[ "$S10_DB_OK" = yes ] || ok=NO
+	[ "$stall_lines" = "$groups" ] || ok=NO # a fixture that did not fire proves nothing
+	[ "$second_acc" = "$groups" ] && [ "$second_other" = 0 ] || ok=NO
+	[ "$first_acc" = 0 ] && [ "$first_400" = "$groups" ] && [ "$first_other" = 0 ] && [ "$busy_lines" = "$groups" ] || ok=NO
+	[ "$matching" = "$groups" ] || ok=NO
+	[ "$(echo "$(lock_delta "$lock0" "$lock1")" | sed -n 's/.*deadlocks=\([0-9]*\).*/\1/p')" = 0 ] || ok=NO
+	fact tag="$tag" shape=D groups="$groups" wave="$wave" stalls_fired="$stall_lines" first_accepted="$first_acc" first_refused_400="$first_400" first_other="$first_other" binding_busy_refusals="$busy_lines" \
+		second_accepted="$second_acc" second_other="$second_other" accounts_bound_to_the_takeover="$matching" $S10_DB_FACTS $(lock_delta "$lock0" "$lock1") verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
+}
+
 pool_for() { echo $(( $1 * $(secs "$DURATION") * 11 / 10 + 20 )); } # rate -> messages with headroom
 
 case "$S" in
@@ -205,6 +313,10 @@ S4)
 S5)
 	RATE="${RATE:-20}"
 	ensure_users single "$USERS"
+	# 0.13.0 (PA-vip-sso-165): a bound sign-in with nothing to record takes no account lock. The seeded users are bound
+	# but hold no IdP, certificate or index row, so their first sign-in would record them (and rightly lock); give them
+	# the rows so every S5 sign-in is an ordinary one. P1 reseeds when it finds this (state-single.env bound_rows).
+	"$B/seed.sh" complete single --users "$USERS" >/dev/null
 	for mode in ${S5_MODES:-cache small-cache no-cache found-rows}; do
 		case "$mode" in
 			cache) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
@@ -218,6 +330,7 @@ S5)
 		my -e "DELETE FROM $REPLAY_TABLE"
 		"$B/seed.sh" store single --replay "${PURGE_ROWS:-100000}" --expired-share 1 --kind "$KIND_FILLER" >/dev/null
 		lock0=$(lock_facts)
+		release0=$(lock_release_statements)
 		mint_login single "$(pool_for "$RATE")" "$USERS"
 		# The purge runs halfway through the load, so its range delete overlaps live INSERT IGNOREs.
 		force_purge_at $(( $(secs "$DURATION") / 2 )) "$mode" &
@@ -250,7 +363,9 @@ S5)
 		expected=$(( accepted_load + health_signins + race_accepted ))
 		expired_left=$(my -e "SELECT COUNT(*) FROM $REPLAY_TABLE WHERE expires_at < UNIX_TIMESTAMP()")
 		lock1=$(lock_facts)
-		fact tag="S5-$mode" replay_rows_after_load="$rows_load" replay_rows="$rows" accepted_signins="$accepted_load" race_accepted="$race_accepted" expected_rows="$expected" \
+		# The bar: not one binding-lock release in the mode (the load, the health check, the old replays and the race).
+		lock_releases=$(( $(lock_release_statements) - release0 ))
+		fact tag="S5-$mode" lock_release_statements="$lock_releases" no_lock_statements="$([ "$lock_releases" = 0 ] && echo yes || echo NO)" replay_rows_after_load="$rows_load" replay_rows="$rows" accepted_signins="$accepted_load" race_accepted="$race_accepted" expected_rows="$expected" \
 			rows_match="$([ "$rows" = "$expected" ] && echo yes || echo NO)" \
 			expired_rows_left="$expired_left" purge_expired_emptied="$([ "$expired_left" = 0 ] && echo yes || echo NO)" purge_seconds="$(cat "$RUN/purge-$mode.txt" 2>/dev/null || echo na)" \
 			$(lock_delta "$lock0" "$lock1") \
@@ -309,6 +424,11 @@ S10)
 		"$B/dc" up -d --force-recreate memcached >/dev/null
 		for shape in ${S10_SHAPES:-B A}; do
 			tag="S10-$mode-$shape"
+			# PA-vip-sso-165: shapes C and D have bars of their own.
+			case "$shape" in
+				C) s10_shape_c; continue ;;
+				D) s10_shape_d; continue ;;
+			esac
 			"$B/seed.sh" unbound "$site" "$shape" --groups "$n_groups" --copies "$n_copies" >/dev/null
 			"$B/mint.sh" --kind=login --site="$site" --out="/pools/bind-$shape.txt" --pairs="/seed/out/pairs-$shape.tsv" --name-id-format=persistent
 			lock0=$(lock_facts); log0=$(php_log_lines)
@@ -356,7 +476,7 @@ S10)
 				binding_duplicate_refusals="$duplicate_lines" $facts verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
 		done
 	done
-	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null
+	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 LOAD_STALL=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null
 	;;
 
 P1)
@@ -371,7 +491,7 @@ P1)
 			# Seed the cell unless the recorded seed state already is it (seed.sh writes seed/out/state-<site>.env).
 			state="$HERE/seed/out/state-$site.env"
 			rec() { sed -n "s/^$1=//p" "$state" 2>/dev/null | tail -1; }
-			if [ "${P1_RESEED:-0}" = 1 ] || [ "$(rec users)" != "$p1_users" ] || [ "$(rec admins)" != "$admins" ]; then
+			if [ "${P1_RESEED:-0}" = 1 ] || [ "$(rec users)" != "$p1_users" ] || [ "$(rec admins)" != "$admins" ] || [ "$(rec bound_rows)" = 1 ]; then
 				"$B/seed.sh" users "$site" "$p1_users" --admins "$admins"
 				"$B/seed.sh" store "$site" --replay "${P1_REPLAY:-200000}" --expired-share 0.5 --name-id
 			fi
