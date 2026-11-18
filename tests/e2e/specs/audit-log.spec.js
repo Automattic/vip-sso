@@ -94,7 +94,7 @@ test.describe( 'Audit log', () => {
 
 		expect( mine.map( ( e ) => e.event ) ).toEqual( [ 'user_provisioned', 'login' ] );
 		// PA-vip-sso-026: an account SSO creates is bound at creation. The line carries the user ID and a source, never the NameID or the address.
-		expect( first.filter( ( e ) => e.user_id === id && 'identity_bound' === e.event ), 'bound at creation' ).toEqual( [ { event: 'identity_bound', user_id: id, source: 'created' } ] );
+		expect( first.filter( ( e ) => e.user_id === id && 'identity_bound' === e.event ), 'bound at creation' ).toEqual( [ { event: 'identity_bound', user_id: id, source: 'created', cert_source: 'primary' } ] );
 		expect( mine[ 0 ] ).toEqual( { event: 'user_provisioned', user_id: id, user_login: LOGIN } );
 		expect( mine[ 1 ] ).toEqual( { event: 'login', user_id: id, user_login: LOGIN, forced_sso: false } );
 		expect( JSON.stringify( mine ), 'SAML attributes are never logged' ).not.toContain( 'CMS-Editors' );
