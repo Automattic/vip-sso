@@ -27,6 +27,18 @@
 #                                          sleeps 36 s inside its binding insert (tests/load/stack/client-mu-plugins/load-stall.php,
 #                                          LOAD_STALL=1), a second one with another NameID arrives at 33 s. Bar: the second is accepted
 #                                          and stays bound with exactly its claim, the first is refused binding_busy, no orphan.
+#   bin/run.sh S11                    sign-in start flood past the ceiling (PA-vip-sso-175, 0.14.0): CLIENTS=100 client keys
+#                                     (S11_CLIENTS) start sign-ins cookie-less at S11_RATE=150/s for S11_SECONDS=50 inside one 60 s
+#                                     window, with VIP_SAML_REJECT_UNSOLICITED on. Bar: no 429, exactly 6,000 starts write rows
+#                                     (4 each), every later start gets a signed `v1.` cookie and writes none, 0 deadlocks, start
+#                                     p95 reported; then one client key over 120 starts a minute still gets 429.
+#   bin/run.sh P1C [admin counts...]  census cell (PA-vip-sso-175, 0.14.0; default 50 25000): 1M users, 1,000-site network,
+#                                     about 10M capability rows, 100 direct manage_options grants, unbound administrators.
+#                                     The census job to a complete snapshot (each run within 20 s + one statement), counts equal a
+#                                     reference SQL count, page loads under 0.1 s with no role_holders() statement, the preflight
+#                                     cells, promotion and 10,000 subscriber creations. P1C_USERS, P1C_SITES, P1C_SITE_CAPS,
+#                                     P1C_DIRECT, P1C_CREATES, P1C_RESEED=1, P1C_BASE_P50 (0.13.1's warm p50 on the same seed: the
+#                                     200-site preflight bar is within 30% of it, every run under the 120 s CLI budget)
 #   bin/run.sh P1 [admin counts...]   `wp vip-sso preflight` timing on a large site (default 50 25000;
 #                                     P1_USERS=1000000, P1_SITES="single multi", P1_REPLAY=200000,
 #                                     P1_MULTI_SITES=100, P1_RESEED=1 to ignore the recorded seed state)
@@ -480,6 +492,177 @@ S10)
 	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 LOAD_STALL=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null
 	;;
 
+S11)
+	# The ceiling flood (PA-vip-sso-175, 0.14.0 plan section 7). Past 6,000 row-writing starts a minute on an options table a
+	# start must not get the 429 of 0.13.1: it binds with a signed cookie and writes nothing. 100 client keys (X-Load-Client,
+	# stack/client-mu-plugins/load-client.php) keep every key under its own 120 a minute, so the ceiling is what bites.
+	p=wps_; site=single; tag=S11-flood
+	rate="${S11_RATE:-150}"; clients="${S11_CLIENTS:-100}"; seconds="${S11_SECONDS:-50}"; cap=6000
+	[ $(( rate * seconds )) -gt $(( cap + 500 )) ] || { echo "S11: S11_RATE x S11_SECONDS must pass the ceiling (6,000) with room to spare" >&2; exit 2; }
+	[ $(( rate * 60 / clients )) -lt 120 ] || { echo "S11: $rate/s over $clients keys is over each key's 120 a minute; raise S11_CLIENTS" >&2; exit 2; }
+	"$B/set.sh" LOAD_OBJECT_CACHE=1 LOAD_REJECT_UNSOLICITED=1 LOAD_CLIENT_HEADER=1 LOAD_FOUND_ROWS=0 >/dev/null
+	start_rows() { my -e "SELECT COUNT(*) FROM ${p}options WHERE option_name REGEXP '^_transient_(timeout_)?vip_sso_authn_'"; }
+	# Start in the second second of a minute, so the run sits inside one counting window (the count is per 60 s window).
+	align() { local s; s=$(date +%S); s=$(( 10#$s )); [ "$s" -le 2 ] || sleep $(( 61 - s )); }
+	reset_starts() { my -e "DELETE FROM ${p}options WHERE option_name REGEXP '^_transient_(timeout_)?vip_sso_authn_'"; printf 'flush_all\r\nquit\r\n' | nc -w 2 127.0.0.1 11411 >/dev/null || true; }
+
+	reset_starts; align
+	lock0=$(lock_facts); log0=$(php_log_lines)
+	NO_HEALTH_THIS=1 STEP_DURATION="${seconds}s" k6run "$tag" "$site" -e SCENARIO=flood -e RATE="$rate" -e CLIENTS="$clients"
+	lock1=$(lock_facts)
+	rows=$(start_rows)
+	n302=$(k6_metric "$tag" sso_flood_302); n429=$(k6_metric "$tag" sso_flood_429); nother=$(k6_metric "$tag" sso_flood_other)
+	nonce=$(k6_metric "$tag" sso_flood_nonce_cookie); token=$(k6_metric "$tag" sso_flood_token_cookie); nocookie=$(k6_metric "$tag" sso_flood_no_cookie)
+	p95=$(python3 -c 'import json,sys; print(round(json.load(open(sys.argv[1]))["metrics"]["sso_flood_ms"]["values"]["p(95)"],1))' "$RUN/$tag.k6.json" 2>/dev/null || echo na)
+	bound_lines=$(php_log_since "$log0" | grep '"event":"sign_in_start_cookie_bound"' | grep -c . || true)
+	ceiling_429_lines=$(php_log_since "$log0" | grep '"event":"sign_in_start_capped"' | grep -c '"cap":"ceiling"' || true)
+	ok=yes
+	# No 429 for the ceiling and nothing unexpected; the ceiling was crossed; the rows are exactly the starts under it, four each.
+	[ "$n429" = 0 ] && [ "$nother" = 0 ] && [ "$nocookie" = 0 ] || ok=NO
+	[ "$token" -ge 1 ] && [ "$nonce" = "$cap" ] || ok=NO
+	[ "$rows" = $(( nonce * 4 )) ] || ok=NO # zero option rows written past the ceiling
+	[ "$(( nonce + token ))" = "$n302" ] || ok=NO
+	[ "$ceiling_429_lines" = 0 ] && [ "$bound_lines" = 1 ] || ok=NO # one line an hour for the site
+	[ "$(echo "$(lock_delta "$lock0" "$lock1")" | sed -n 's/.*deadlocks=\([0-9]*\).*/\1/p')" = 0 ] || ok=NO
+	fact tag="$tag" rate="$rate" clients="$clients" seconds="$seconds" starts_302="$n302" starts_429="$n429" starts_other="$nother" row_starts_nonce="$nonce" token_starts="$token" starts_no_cookie="$nocookie" \
+		option_rows="$rows" rows_past_the_ceiling="$(( rows - nonce * 4 ))" cookie_bound_lines="$bound_lines" ceiling_429_lines="$ceiling_429_lines" start_p95_ms="$p95" $(lock_delta "$lock0" "$lock1") verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
+
+	# One client key over its 120 a minute still gets the 429 (the budget also caps request building and signing). The ceiling
+	# is spent again first by a short run of the flood's own shape, so this is the client budget at the ceiling.
+	tag=S11-client
+	reset_starts; align
+	NO_HEALTH_THIS=1 STEP_DURATION=45s k6run "$tag" "$site" -e SCENARIO=flood -e RATE=3 -e CLIENTS=1
+	one302=$(k6_metric "$tag" sso_flood_302); one429=$(k6_metric "$tag" sso_flood_429)
+	ok=yes
+	[ "$one429" -ge 1 ] && [ "$one302" -le 120 ] || ok=NO
+	fact tag="$tag" client_keys=1 starts_302="$one302" starts_429="$one429" budget=120 verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
+	reset_starts
+	"$B/set.sh" LOAD_REJECT_UNSOLICITED=0 LOAD_CLIENT_HEADER=0 >/dev/null
+	;;
+
+P1C | P1-C)
+	# The census cell (PA-vip-sso-175, 0.14.0 plan section 7). Network mode, so the multisite install (wpm_).
+	CPS=("${@:-50 25000}"); CPS=(${CPS[*]})
+	users="${P1C_USERS:-1000000}"; sites="${P1C_SITES:-1000}"; site_caps="${P1C_SITE_CAPS:-10}"; direct="${P1C_DIRECT:-100}"
+	creates="${P1C_CREATES:-10000}"; slack="${P1C_STATEMENT_SLACK:-5}"; max_examined="${P1C_MAX_EXAMINED:-20000}"
+	p=wpm_; site=multi; base=http://127.0.0.1:8580; host=sso-multi.test
+	"$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null
+	wpm() { SITE=multi "$B/wp" "$@"; }
+	census_reset() { wpm eval 'foreach ( array( \WPVIP\SSO\Census\SNAPSHOT_OPTION, \WPVIP\SSO\Census\PROGRESS_OPTION, \WPVIP\SSO\Census\GENERATION_OPTION ) as $o ) { delete_site_option( $o ); } wp_clear_scheduled_hook( \WPVIP\SSO\Census\JOB_HOOK );' >/dev/null; }
+	token() { wpm eval 'echo "TOKEN:" . get_site_option( \WPVIP\SSO\Census\GENERATION_OPTION, "" );' | sed -n 's/^TOKEN://p' | tail -1; }
+	jobs() { wpm eval 'echo "JOBS:" . count( array_filter( _get_cron_array() ?: array(), function ( $at ) { return isset( $at[ \WPVIP\SSO\Census\JOB_HOOK ] ); } ) );' | sed -n 's/^JOBS://p' | tail -1; }
+	snap() { wpm eval 'echo "SNAP:" . wp_json_encode( get_site_option( \WPVIP\SSO\Census\SNAPSHOT_OPTION, array() ) );' | sed -n 's/^SNAP://p' | tail -1; }
+	snap_field() { python3 -c 'import json,sys; d=json.loads(sys.argv[1] or "{}"); d=d if isinstance(d,dict) else {}; v=d.get(sys.argv[2]); print("" if v is None else (str(v).lower() if isinstance(v,bool) else v))' "$1" "$2"; }
+	# One run of the job, timed inside the process (the WP-CLI boot is not the job's).
+	job_run() { wpm eval '$t = microtime( true ); \WPVIP\SSO\Census\run_job(); echo "RUN:" . round( microtime( true ) - $t, 2 );' | sed -n 's/^RUN://p' | tail -1; }
+	median() { python3 -c 'import statistics,sys; print(round(statistics.median(float(x) for x in sys.argv[1:]), 3))' "$@"; }
+
+	for admins in "${CPS[@]}"; do
+		tag="P1C-$admins"
+		state="$HERE/seed/out/state-$site.env"
+		rec() { sed -n "s/^$1=//p" "$state" 2>/dev/null | tail -1; }
+		"$B/seed.sh" sites "$(( sites < 200 ? sites : 200 ))" >/dev/null
+		if [ "${P1C_RESEED:-0}" = 1 ] || [ "$(rec users)" != "$users" ] || [ "$(rec admins)" != "$admins" ] || [ "$(rec census_seed)" != 1 ]; then
+			"$B/seed.sh" users "$site" "$users" --admins "$admins" --direct-grants "$direct" --site-caps "$site_caps" --sites "$sites" --unbound-admin-level
+			"$B/seed.sh" store "$site" --replay "${P1_REPLAY:-200000}" --expired-share 0.5
+		fi
+		expect_file="$HERE/seed/out/expect-census-$p.env"
+		exp() { sed -n "s/^$1=//p" "$expect_file" | tail -1; }
+		cap_rows=$(my -e "SELECT COUNT(*) FROM ${p}usermeta WHERE meta_key REGEXP '^${p}([0-9]+_)?capabilities\$'")
+		have_sites=$(my -e "SELECT COUNT(*) FROM ${p}blogs")
+
+		# 1. The preflight cell at 200 sites (while the network is still that size), then grow to the full network.
+		if [ "$have_sites" -le 200 ]; then
+			# The bar is relative (SecUnit 0.14.0, verify r1 V1-03): within 30% of 0.13.1's warm p50 on this seed
+			# (P1C_BASE_P50, measured by verify on a 0.13.1 worktree) and every run inside the 120 s CLI budget.
+			python3 "$B/p1.py" "$site" "$admins" "$RUN" --query-budget "${P1_QUERY_BUDGET_MULTI:-28}" ${P1_SWITCH_BUDGET_MULTI:+--switch-budget "$P1_SWITCH_BUDGET_MULTI"} --baseline-p50 "${P1C_BASE_P50:-none}" --run-budget 120 || echo "P1-C preflight bars not met at $have_sites sites, $admins administrators (see summary.md)"
+		else
+			echo "P1-C: the network already has $have_sites sites; the 200-site preflight cell needs a reset stack, so it is skipped"
+		fi
+		"$B/seed.sh" sites "$sites" >/dev/null
+
+		# 2. The census job, from nothing to a complete snapshot.
+		census_reset
+		runs=0; worst=0; complete=false; run_secs=""
+		while [ "$runs" -lt "${P1C_MAX_RUNS:-60}" ]; do
+			secs=$(job_run); runs=$(( runs + 1 )); run_secs="$run_secs $secs"
+			worst=$(python3 -c 'import sys; print(max(float(sys.argv[1]), float(sys.argv[2])))' "$worst" "${secs:-0}")
+			sn=$(snap); complete=$(snap_field "$sn" complete)
+			[ "$complete" = true ] && break
+			# A run that ends because the cap bites (more accounts than MAX_EXAMINED) is complete with more=true.
+		done
+		sn=$(snap)
+		unbound=$(snap_field "$sn" unbound); more=$(snap_field "$sn" more); sites_examined=$(snap_field "$sn" sites_examined); sites_total=$(snap_field "$sn" sites_total)
+		job_budget=$(python3 -c 'import sys; print(20 + float(sys.argv[1]))' "$slack")
+		ok=yes
+		[ "$complete" = true ] || ok=NO
+		python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)' "$worst" "$job_budget" || ok=NO
+		ref_total="na"; main_admins=$(my -e "SELECT COUNT(*) FROM ${p}usermeta WHERE user_id BETWEEN 1001 AND $LAST_USER_ID AND meta_key = '${p}capabilities' AND meta_value LIKE '%\"administrator\";b:1;%'")
+		direct_grants=$(my -e "SELECT COUNT(*) FROM ${p}usermeta WHERE user_id BETWEEN 1001 AND $LAST_USER_ID AND meta_key = '${p}capabilities' AND meta_value LIKE '%\"manage_options\";b:1;%' AND meta_value NOT LIKE '%\"administrator\";b:1;%'")
+		if [ "$admins" -le "$max_examined" ]; then
+			# The reference: administrator or manage_options in any capabilities row of the network, no binding row. Plain SQL,
+			# independent of the plugin's own lists (the seed uses exactly these two).
+			ref_sql="SELECT COUNT(DISTINCT m.user_id) FROM ${p}usermeta m WHERE m.meta_key REGEXP '^${p}([0-9]+_)?capabilities\$' AND (m.meta_value LIKE '%\"administrator\";b:1;%' OR m.meta_value LIKE '%\"manage_options\";b:1;%') AND NOT EXISTS (SELECT 1 FROM ${p}usermeta b WHERE b.user_id = m.user_id AND b.meta_key = '_vip_saml_name_id_hash')"
+			ref_total=$(my -e "$ref_sql")
+			ref_seeded=$(my -e "$ref_sql AND m.user_id BETWEEN 1001 AND $LAST_USER_ID")
+			# The census equals the reference over the whole network (the harness administrator and any other account outside the seed are in both), and the seed's own accounts are all in it.
+			[ "$unbound" = "$ref_total" ] && [ "$ref_seeded" = "$(exp unbound_admin_level)" ] || ok=NO
+			[ "$main_admins" = "$(exp administrators)" ] && [ "$direct_grants" = "$(exp direct_grants)" ] || ok=NO # the main-site administrators and the direct grants are all in the count
+			[ "$more" = false ] || ok=NO
+		else
+			[ "$more" = true ] || ok=NO # more accounts than the census examines: it says so
+		fi
+		fact tag="$tag-job" admins="$admins" users="$users" capability_rows="$cap_rows" sites="$have_sites" runs_to_complete="$runs" run_seconds="$(echo $run_secs | tr ' ' ,)" worst_run_s="$worst" run_bar_s="$job_budget" \
+			complete="$complete" unbound="$unbound" reference_sql_count="$ref_total" reference_seeded_accounts="${ref_seeded:-na}" seeded_unbound="$(exp unbound_admin_level)" main_site_administrators="$main_admins" direct_grants="$direct_grants" more="$more" \
+			sites_examined="$sites_examined" sites_total="$sites_total" verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
+
+		# 3. Page loads: no census statement from any web request, and fast. Cookie of the harness super admin.
+		cookie=$(wpm eval-file /seed/admin-cookie.php | tail -1)
+		my -e "TRUNCATE performance_schema.events_statements_summary_by_digest"
+		general=(); network=()
+		for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+			general+=("$(curl -s -o /dev/null -w '%{time_total}' -H "Host: $host" -H "Cookie: $cookie" "$base/wp-admin/options-general.php")")
+			network+=("$(curl -s -o /dev/null -w '%{time_total}' -H "Host: $host" -H "Cookie: $cookie" "$base/wp-admin/network/settings.php")")
+		done
+		general_p50=$(median "${general[@]:3}"); network_p50=$(median "${network[@]:3}") # the first three are warm-up
+		holders=$(my -e "SELECT COALESCE(SUM(COUNT_STAR), 0) FROM performance_schema.events_statements_summary_by_digest WHERE DIGEST_TEXT LIKE '%FORCE INDEX%meta%key%'")
+		ok=yes
+		python3 -c 'import sys; sys.exit(0 if max(float(sys.argv[1]), float(sys.argv[2])) < 0.1 else 1)' "$general_p50" "$network_p50" || ok=NO
+		[ "$holders" = 0 ] || ok=NO
+		fact tag="$tag-pages" settings_general_p50_s="$general_p50" network_settings_p50_s="$network_p50" bar_s=0.1 role_holders_statements_from_web="$holders" verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
+
+		# 4. The preflight cell at the full network: reported, no bar.
+		python3 "$B/p1.py" "$site" "$admins" "$RUN" --report-only || true
+
+		# 5. Invalidation. Promote one account that has no binding: one token write, one job, the old count with "Updating.", then right.
+		if [ "$admins" -le "$max_examined" ]; then
+			uid=$(my -e "SELECT user_id FROM ${p}usermeta WHERE meta_key = '${p}capabilities' AND meta_value = 'a:1:{s:10:\"subscriber\";b:1;}' AND user_id BETWEEN $(( 1001 + admins + direct + 5 )) AND $(( 1001 + admins + direct + 500 )) LIMIT 1")
+			my -e "DELETE FROM ${p}usermeta WHERE user_id = $uid AND meta_key = '_vip_saml_name_id_hash'"
+			census_reset; while [ "$(snap_field "$(snap)" complete)" != true ]; do job_run >/dev/null; done # a current snapshot with no job booked
+			wpm eval 'wp_clear_scheduled_hook( \WPVIP\SSO\Census\JOB_HOOK );'
+			before_unbound=$(snap_field "$(snap)" unbound); t0=$(token)
+			wpm user set-role "$uid" administrator >/dev/null
+			t1=$(token); j1=$(jobs)
+			updating=$(curl -s -H "Host: $host" -H "Cookie: $cookie" "$base/wp-admin/network/settings.php" | grep -c 'Updating' || true)
+			while [ "$(snap_field "$(snap)" generation)" != "$t1" ]; do job_run >/dev/null; done
+			after_unbound=$(snap_field "$(snap)" unbound)
+			ok=yes
+			[ "$t0" != "$t1" ] && [ "$j1" = 1 ] && [ "$updating" -ge 1 ] && [ "$after_unbound" = $(( before_unbound + 1 )) ] || ok=NO
+			fact tag="$tag-promote" user="$uid" token_changed="$([ "$t0" != "$t1" ] && echo yes || echo NO)" jobs_booked="$j1" updating_in_notice="$updating" unbound_before="$before_unbound" unbound_after="$after_unbound" verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
+			# Subscriber creations rewrite nothing and book nothing.
+			wpm eval 'wp_clear_scheduled_hook( \WPVIP\SSO\Census\JOB_HOOK );'
+			t2=$(token)
+			wpm eval "\$n = ${creates}; for ( \$i = 0; \$i < \$n; \$i++ ) { wp_insert_user( array( 'user_login' => 'p1c-new-' . \$i, 'user_email' => 'p1c-new-' . \$i . '@perf.test', 'user_pass' => wp_generate_password(), 'role' => 'subscriber' ) ); }" >/dev/null 2>&1 || true
+			t3=$(token); j3=$(jobs)
+			made=$(my -e "SELECT COUNT(*) FROM ${p}users WHERE user_login LIKE 'p1c-new-%'")
+			ok=yes
+			[ "$t2" = "$t3" ] && [ "$j3" = 0 ] && [ "$made" -gt 0 ] || ok=NO
+			my -e "DELETE m FROM ${p}usermeta m JOIN ${p}users u ON u.ID = m.user_id WHERE u.user_login LIKE 'p1c-new-%'; DELETE FROM ${p}users WHERE user_login LIKE 'p1c-new-%'"
+			fact tag="$tag-creates" requested="$creates" created="$made" token_writes="$([ "$t2" = "$t3" ] && echo 0 || echo ">0")" jobs_booked="$j3" verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
+		fi
+	done
+	;;
+
 P1)
 	# `wp vip-sso preflight` on a large site (PLAN 0.11.0 section 7.3). Needs the object cache and nothing else running.
 	CPS=("${@:-50 25000}"); CPS=(${CPS[*]})
@@ -492,11 +675,11 @@ P1)
 			# Seed the cell unless the recorded seed state already is it (seed.sh writes seed/out/state-<site>.env).
 			state="$HERE/seed/out/state-$site.env"
 			rec() { sed -n "s/^$1=//p" "$state" 2>/dev/null | tail -1; }
-			if [ "${P1_RESEED:-0}" = 1 ] || [ "$(rec users)" != "$p1_users" ] || [ "$(rec admins)" != "$admins" ] || [ "$(rec bound_rows)" = 1 ]; then
+			if [ "${P1_RESEED:-0}" = 1 ] || [ "$(rec users)" != "$p1_users" ] || [ "$(rec admins)" != "$admins" ] || [ "$(rec bound_rows)" = 1 ] || [ "$(rec census_seed)" = 1 ]; then
 				"$B/seed.sh" users "$site" "$p1_users" --admins "$admins"
 				"$B/seed.sh" store "$site" --replay "${P1_REPLAY:-200000}" --expired-share 0.5 --name-id
 			fi
-			if [ "$site" = multi ]; then budget="${P1_QUERY_BUDGET_MULTI:-27}"; switch_args=(${P1_SWITCH_BUDGET_MULTI:+--switch-budget "$P1_SWITCH_BUDGET_MULTI"}); else budget="${P1_QUERY_BUDGET_SINGLE:-25}"; switch_args=(); fi
+			if [ "$site" = multi ]; then budget="${P1_QUERY_BUDGET_MULTI:-28}"; switch_args=(${P1_SWITCH_BUDGET_MULTI:+--switch-budget "$P1_SWITCH_BUDGET_MULTI"}); else budget="${P1_QUERY_BUDGET_SINGLE:-25}"; switch_args=(); fi
 			fact tag="P1-$site-$admins" users="$(my -e "SELECT COUNT(*) FROM ${p}users WHERE ID BETWEEN 1001 AND $LAST_USER_ID")" administrators="$admins" \
 				replay_rows="$(my -e "SELECT COUNT(*) FROM ${p}vip_sso_replay")" name_id_claims="$(my -e "SELECT COUNT(*) FROM ${p}vip_sso_name_id")" \
 				sites="$([ "$site" = multi ] && my -e "SELECT COUNT(*) FROM wpm_blogs" || echo 1)" query_budget="$budget"

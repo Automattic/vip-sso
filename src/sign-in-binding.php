@@ -50,7 +50,7 @@
  * sign-in can still be answered. Only the answer that passed every check and
  * was claimed clears the cookie, and only a sign-in start replaces the
  * record. A start that the browser says another site caused (Sec-Fetch-Site:
- * cross-site) does not replace a record that is still live: it starts
+ * cross-site or same-site) does not replace a record or token that is still live: it starts
  * nothing and shows a page with a link to start again from this site
  * (keep_outstanding_sign_in()). A browser that sends no Sec-Fetch-Site
  * header is treated as before.
@@ -75,10 +75,30 @@
  * options table, and only when it writes them (sign_in_start_budget(), red
  * team 0.13.1 VAL-02). A client past its budget (SIGN_IN_STARTS_PER_CLIENT) in one minute
  * gets a 429 page and nothing is built or written; nobody else is touched.
- * Past the table's ceiling (SIGN_IN_STARTS_PER_WINDOW) a new start gets the
- * same page, so no row is ever written past it; a browser with a request
- * to send again, and a signed-in user, still pass. On a forced site a
- * credential POST to wp-login.php starts nothing and is not counted.
+ * Past the table's ceiling (SIGN_IN_STARTS_PER_WINDOW) no row is ever
+ * written: a new start is bound by a signed cookie instead (below). On a
+ * forced site a credential POST to wp-login.php starts nothing and is not
+ * counted.
+ *
+ * PAST THE CEILING (PA-vip-sso-174). Through 0.13.1 a start past the
+ * ceiling got the 429 page, so a flood from many addresses refused every
+ * new sign-in on the site or network. Now such a start builds its request
+ * and puts a token in the same __Host- cookie instead of writing rows:
+ * `v1.<payload>.<mac>`, base64url, the payload holding SHA-256 of the
+ * request ID (never the ID itself, red team 0.14.0 VAL-I1), when
+ * it was issued and when it expires (SIGN_IN_REQUEST_TTL), and a tag of
+ * sign_in_reuse_context(), all under HMAC-SHA-256 with a key derived from
+ * wp_salt( 'auth' ) (sign_in_token_key()). Verify checks the MAC, then the
+ * expiry, then that the context is this site's now, then that the hash is
+ * that of the Response's InResponseTo, with no read keyed by the request
+ * before the MAC (configuration reads happen as on every sign-in), and refuses
+ * with the reasons and the uniform 400 above. The claim after validation is
+ * the same one-time claim. A nonce never parses as a token and a token is
+ * never a nonce. Nothing is stored server-side, so a token cannot be sent
+ * again (no reuse) and a salt rotation refuses the tokens outstanding. For
+ * SIGN_IN_REQUEST_TTL after the last such start, the multisite forwarding
+ * site does not refuse a Response only because it has no index row
+ * (cookie_bound_window_open()); the consuming site still requires its token.
  *
  * WHY __Host- (PA-vip-sso-033). A cookie without the prefix can be written
  * for this host by any host under the same registrable domain (Domain=), so
@@ -216,8 +236,17 @@ const SIGN_IN_STARTS_WINDOW = 60;
  * day. A person writes rows about once per sign-in (a second click, a second
  * tab and a quick retry within SIGN_IN_REUSE_MAX_AGE send the same request
  * again and are not counted), so 120 a minute is two people a second behind
- * one address. One address cannot use this to refuse anyone else, and a
- * flood from it writes at most 480 rows a minute (four a start). The budget
+ * one address. A client past it refuses only starts from its own address
+ * (IPv4, or IPv6 /56), and a flood from it writes at most 480 rows a minute
+ * (four a start). No page, on another site or on this origin (a sibling
+ * site of a subdirectory network, an author's post), can spend it from a
+ * visitor's browser: a request that is not a top-level navigation is never
+ * counted (request_is_subresource(), red team 0.14.0 VAL-02, verify 0.14.0
+ * r2 V2-02), and neither is a prefetch or a prerender
+ * (request_is_speculative()). What is
+ * left is the shared-address trade-off: anyone who really starts sign-ins
+ * from an address (a top-level navigation, or a client that sends no fetch
+ * metadata, such as curl) spends that address's budget. The budget
  * does not have to guard the options table: the ceiling
  * (SIGN_IN_STARTS_PER_WINDOW) is the row guard, and it never refuses.
  *
@@ -232,11 +261,15 @@ const SIGN_IN_STARTS_PER_CLIENT = 120;
  * window, 6,000 a minute (PA-vip-sso-169, red team 0.13.0 VAL-06 and 0.13.1
  * VAL-02, VAL-I7). The row guard.
  *
- * Past it a new start gets the 429 page (Chris, 2026-11-18): nothing is
- * built or written, so no row is ever written past the ceiling. A browser
+ * Past it a new start writes no row: it is bound by a signed cookie
+ * (start_cookie_bound_sign_in(), PA-vip-sso-174; through 0.13.1 it got the
+ * 429 page), so no row is ever written past the ceiling. A browser
  * whose request can be sent again writes nothing and passes, and a signed-in
- * user never starts one. The per-client budget comes first, so one address
- * cannot fill the ceiling alone; filling it takes many addresses.
+ * user never starts one. The per-client budget comes first, so filling the
+ * ceiling takes at least 51 budgets at once: 51 IPv4 addresses or IPv6 /56
+ * blocks (red team 0.14.0 VAL-03; one holder of a /50 or larger has that
+ * many). Past it nobody is refused, so what that buys is the row bound below
+ * and the forwarding window (cookie_bound_window_open()).
  *
  * Per options table, not per site: every site's records land on the main
  * site's table (peek_sign_in_row(), put_record_row()), so on a network the
@@ -262,6 +295,21 @@ const SIGN_IN_RATE_GROUP = 'vip_sso_sign_in_rate';
  * never read.
  */
 const SIGN_IN_BINDING_COOKIE = '__Host-vip_sso_sign_in';
+
+/**
+ * A cookie-bound start's token as the cookie holds it (PA-vip-sso-174):
+ * `v1.`, the base64url payload (8 bytes of times, a 32-byte context tag and
+ * the 32-byte SHA-256 of the request ID, red team 0.14.0 VAL-I1: 72 bytes,
+ * 96 characters), `.`, and the base64url HMAC-SHA-256 (43 characters).
+ * Nothing else parses.
+ */
+const SIGN_IN_TOKEN_PATTERN = '/\\Av1\\.([A-Za-z0-9_-]{96})\\.([A-Za-z0-9_-]{43})\\z/';
+
+/** Longest cookie value read as a token: exactly what the pattern allows, 143 characters. */
+const SIGN_IN_TOKEN_MAX_LENGTH = 143;
+
+/** A request ID a token may be issued for: an XML NCName as php-saml makes them, 128 characters at most. */
+const SIGN_IN_TOKEN_ID_PATTERN = '/\\A[A-Za-z_][A-Za-z0-9._-]{0,127}\\z/';
 
 /**
  * Whether unsolicited sign-in responses are refused.
@@ -451,8 +499,22 @@ function end_forced_credential_attempt( $user ) {
  *
  * In this order, each step before anything is built or written:
  *
+ * 0. A speculative request (a speculation rules prefetch or prerender, a
+ *    `<link rel="prefetch">`) never starts anything (request_is_speculative(),
+ *    verify 0.14.0 r2): the browser is only guessing the person may click, and
+ *    a page on any site can make it guess without the person doing anything.
+ *    It is ended before the keep, the reuse and the budget
+ *    (refuse_speculative_start()): no row, no cookie, no count, no redirect.
+ *    Every other response of a start carries start_response_headers(), so no
+ *    cache in front stores one.
  * 1. A request another site caused never replaces a sign-in this browser
  *    still has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
+ *    Nor does one that is not a top-level navigation start anything: an
+ *    image, a frame, a script's fetch or any other subresource request,
+ *    from another site or from this origin (a sibling site of a
+ *    subdirectory network, an author's post), is ended before it is
+ *    counted, built or written (request_is_subresource(), red team 0.14.0
+ *    VAL-02, verify 0.14.0 r2 V2-02).
  * 2. A browser with a request outstanding that this site made for the
  *    identity provider it uses now, issued at most SIGN_IN_REUSE_MAX_AGE
  *    seconds ago, is sent to the identity provider with that request again
@@ -462,14 +524,15 @@ function end_forced_credential_attempt( $user ) {
  *    step 3.
  * 3. Any other start would write rows, so it is counted (sign_in_start_budget(),
  *    red team 0.13.1 VAL-02): past its client's budget it is refused with the
- *    429 page and counted nowhere; past the ceiling of the options table the
- *    same, with the ceiling named; otherwise it writes its rows, is counted
- *    once for its client and once for the ceiling, and replaces whatever the
- *    browser had outstanding (the 0.13.0 rule).
+ *    429 page and counted nowhere; past the ceiling of the options table it
+ *    writes nothing and is bound by a signed cookie instead
+ *    (start_cookie_bound_sign_in(), PA-vip-sso-174); otherwise it writes its
+ *    rows, is counted once for its client and once for the ceiling, and
+ *    replaces whatever the browser had outstanding (the 0.13.0 rule).
  *
- * The record is read only for a well-formed cookie and never cached on a
- * miss (peek_sign_in_row()), so a made-up cookie costs one read and writes
- * nothing.
+ * The record is read only for a well-formed nonce cookie and never cached on
+ * a miss (peek_sign_in_row()), so a made-up cookie costs one read and writes
+ * nothing. A token cookie is never a read.
  *
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
@@ -480,11 +543,29 @@ function start_bound_sign_in( $redirect ) {
 		return;
 	}
 
+	// A prefetch or prerender is never a start (verify 0.14.0 r2): ended here,
+	// before the keep, the reuse and the budget, so it spends nobody's.
+	if ( request_is_speculative() ) {
+		refuse_speculative_start( $redirect );
+	}
+
+	send_start_response_headers();
+
 	$held = held_binding_nonce();
 	$live = '' !== $held ? outstanding_sign_in( $held ) : null;
 
-	if ( null !== $live && request_is_cross_site() ) {
+	// A live token is kept like a live record (PA-vip-sso-174). Never a read.
+	$token = '' === $held ? held_sign_in_token() : null;
+
+	if ( ( null !== $live || ( null !== $token && $token['expires'] > time() ) ) && request_is_cross_site() ) {
 		keep_outstanding_sign_in( $redirect );
+	}
+
+	// A subresource request, from any site, is never counted (red team 0.14.0
+	// VAL-02, verify 0.14.0 r2 V2-02): ended here, before the reuse and the
+	// budget, so it spends nobody's.
+	if ( request_is_subresource() ) {
+		refuse_subresource_start( $redirect );
 	}
 
 	$reuse = reuses_sign_in_start();
@@ -504,8 +585,12 @@ function start_bound_sign_in( $redirect ) {
 
 	$budget = sign_in_start_budget();
 
+	if ( 'ceiling' === $budget ) {
+		start_cookie_bound_sign_in( $auth, $redirect );
+	}
+
 	if ( 'row' !== $budget ) {
-		refuse_capped_sign_in_start( $redirect, $budget );
+		refuse_capped_sign_in_start( $redirect, 'client' );
 	}
 
 	$url   = (string) $auth->login( $redirect, array(), false, false, true );
@@ -553,7 +638,9 @@ function reuses_sign_in_start() {
  * - `client`: its client already started SIGN_IN_STARTS_PER_CLIENT in this
  *   window (sign_in_start_client_budget()). Refused (429); counted nowhere.
  * - `ceiling`: the options table already took SIGN_IN_STARTS_PER_WINDOW in
- *   this window. Refused (429); counted nowhere.
+ *   this window. Bound by a signed cookie, no row (PA-vip-sso-174); counted
+ *   for its client, since it still builds and may sign a request, and not for
+ *   the ceiling.
  * - `row`: it writes its rows, counted once for its client and once for the
  *   ceiling.
  *
@@ -598,10 +685,6 @@ function sign_in_start_budget() {
 	if ( is_int( $ceiling ) && $ceiling > SIGN_IN_STARTS_PER_WINDOW ) {
 		uncount_sign_in_start( sign_in_rate_key( 'ceiling' ) );
 
-		if ( is_int( $client ) ) {
-			uncount_sign_in_start( sign_in_rate_key( 'client|' . sign_in_start_client_key() ) );
-		}
-
 		return 'ceiling';
 	}
 
@@ -617,9 +700,17 @@ function sign_in_start_budget() {
  * @return string
  */
 function sign_in_rate_key( $what ) {
-	$table = is_multisite() ? 'network ' . get_main_site_id() : 'site';
+	return hash( 'sha256', 'starts|' . sign_in_table_scope() . '|' . $what . '|' . (int) floor( time() / SIGN_IN_STARTS_WINDOW ) );
+}
 
-	return hash( 'sha256', 'starts|' . $table . '|' . $what . '|' . (int) floor( time() / SIGN_IN_STARTS_WINDOW ) );
+/**
+ * The options table every site's sign-in records land in, as text: the
+ * network's main site, or this site.
+ *
+ * @return string
+ */
+function sign_in_table_scope() {
+	return is_multisite() ? 'network ' . get_main_site_id() : 'site';
 }
 
 /**
@@ -674,9 +765,12 @@ function sign_in_start_client_budget() {
 /**
  * Who a start is counted for: the connecting address, REMOTE_ADDR, and never a
  * forwarded header (anyone can send one). On the VIP Platform the edge sets
- * REMOTE_ADDR to the client's address. An IPv6 address counts by its /64,
- * the block one host or one household is usually given, so one client cannot
- * pick a fresh budget from its own prefix; an IPv4-mapped IPv6 address
+ * REMOTE_ADDR to the client's address. An IPv6 address counts by its /56
+ * (red team 0.14.0 VAL-03), the block an ISP commonly delegates to one
+ * household or small site, so one such customer cannot pick a fresh budget
+ * from each /64 of its own prefix (a /56 holds 256 of them); a holder of a
+ * larger block (a /48 is 256 /56s) still has more than one budget, which is
+ * what SIGN_IN_STARTS_PER_WINDOW is sized against. An IPv4-mapped IPv6 address
  * (`::ffff:a.b.c.d`) counts as its IPv4 address. Anything that is not an IP
  * address (no REMOTE_ADDR, such as WP-CLI) is one client, `unknown`.
  *
@@ -698,18 +792,18 @@ function sign_in_start_client_key() {
 		$packed = (string) inet_pton( $addr );
 
 		// An IPv4-mapped address (::ffff:a.b.c.d, from a dual-stack socket or a
-		// proxy) is that IPv4 client, not one /64 shared by every IPv4 client
+		// proxy) is that IPv4 client, not one /56 shared by every IPv4 client
 		// (verify 0.13.1 r2 V2-02).
 		$key = 0 === strpos( $packed, str_repeat( "\0", 10 ) . "\xff\xff" )
 			? (string) inet_ntop( substr( $packed, 12 ) )
-			: bin2hex( substr( $packed, 0, 8 ) ) . '::/64';
+			: bin2hex( substr( $packed, 0, 7 ) ) . '::/56';
 	}
 
 	/**
 	 * Filters the key a sign-in start is counted under for the per-client
 	 * budget (sign_in_start_client_budget() a minute).
 	 *
-	 * @param string $key  The default: the IPv4 address, or the IPv6 /64, from REMOTE_ADDR; `unknown` without one.
+	 * @param string $key  The default: the IPv4 address, or the IPv6 /56, from REMOTE_ADDR; `unknown` without one.
 	 * @param string $addr REMOTE_ADDR as received.
 	 */
 	$filtered = apply_filters( 'vip_sso_sign_in_start_client_key', $key, $addr );
@@ -720,7 +814,9 @@ function sign_in_start_client_key() {
 /**
  * One `sign_in_start_capped` audit line, at most once per site per hour for
  * each limit: `site_id` and `cap`, `client` (a client was refused at its
- * budget) or `ceiling` (a start was refused at the table's ceiling). Never
+ * budget) or `ceiling` (a start past the table's ceiling could not be bound
+ * by a signed cookie, start_cookie_bound_sign_in(); a start that was is
+ * note_cookie_bound_start()'s line instead). Never
  * the client: an
  * address is personal data, and one line an hour could name only one of
  * many anyway. The request is anonymous and repeatable, so a line per start
@@ -777,7 +873,7 @@ function refuse_capped_sign_in_start( $redirect, $cap = 'client' ) {
 
 	wp_die(
 		sprintf(
-			'<p>%1$s</p><p><a href="%2$s">%3$s</a></p>',
+			'<p>%1$s</p><p><a href="%2$s" target="_top">%3$s</a></p>',
 			esc_html( $text ),
 			esc_url( $again ),
 			esc_html__( 'Try signing in again', 'vip-sso' )
@@ -788,6 +884,275 @@ function refuse_capped_sign_in_start( $redirect, $cap = 'client' ) {
 
 	// A site wp_die_handler that returns must not fall through to a new sign-in start.
 	exit;
+}
+
+/**
+ * A start past the ceiling (PA-vip-sso-174): build the AuthnRequest, put a
+ * signed token for it in the binding cookie (issue_sign_in_token()), and
+ * send the browser to the identity provider. No row is written and none is
+ * read. Writes the hourly `sign_in_start_cookie_bound` line and opens the
+ * forwarding window (note_cookie_bound_start()).
+ *
+ * Fails closed to the 429 page naming the site, as every start past the
+ * ceiling got through 0.13.1, when no token can be made: php-saml has no
+ * context for this start (sign_in_reuse_context()), there is no key, or the
+ * request ID is not one a token may carry (issue_sign_in_token() is ''). So
+ * does a start whose cookie cannot be set (setcookie() fails, as it does once
+ * headers were sent): it would send the browser to the identity provider
+ * with nothing to bind the answer, which the ACS then refuses. The 429 is
+ * written before the window flag and the hourly line, so a start that fails
+ * opens no window.
+ *
+ * @param \OneLogin\Saml2\Auth $auth     php-saml instance of this start.
+ * @param string               $redirect Where the user lands after sign-in (RelayState).
+ */
+function start_cookie_bound_sign_in( $auth, $redirect ) {
+	$context = sign_in_reuse_context( $auth );
+
+	if ( '' === $context || '' === sign_in_token_key() ) {
+		refuse_capped_sign_in_start( $redirect, 'ceiling' );
+	}
+
+	$url   = (string) $auth->login( $redirect, array(), false, false, true );
+	$token = issue_sign_in_token( (string) $auth->getLastRequestID(), $context );
+
+	if ( '' === $token ) {
+		refuse_capped_sign_in_start( $redirect, 'ceiling' );
+	}
+
+	if ( ! send_binding_cookie( $token, SIGN_IN_REQUEST_TTL ) ) {
+		refuse_capped_sign_in_start( $redirect, 'ceiling' );
+	}
+
+	note_cookie_bound_start();
+
+	if ( function_exists( 'nocache_headers' ) ) {
+		nocache_headers();
+	}
+
+	wp_redirect( $url ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SSO endpoint, built by php-saml, never user input.
+	exit;
+}
+
+/**
+ * After a cookie-bound start: one `sign_in_start_cookie_bound` audit line
+ * per site per hour (`site_id` only; never anything from the token or the
+ * client), the audit_line_recently_written() limit, and the forwarding
+ * window flag: SIGN_IN_REQUEST_TTL seconds from now, in the global
+ * SIGN_IN_RATE_GROUP under the options table's scope
+ * (cookie_bound_window_open()). Object cache only, never a database write.
+ */
+function note_cookie_bound_start() {
+	if ( function_exists( 'wp_cache_set' ) ) {
+		wp_cache_set( cookie_bound_window_key(), time() + SIGN_IN_REQUEST_TTL, SIGN_IN_RATE_GROUP, SIGN_IN_REQUEST_TTL ); // phpcs:ignore WordPressVIPMinimum.Performance.LowExpiryCacheTime.CacheTimeUndetermined -- a ten-minute window flag, not cached content: it must end with the window.
+	}
+
+	$site = get_current_blog_id();
+
+	if ( ! audit_line_recently_written( 'sign_in_start_cookie_bound|' . $site ) ) {
+		log_event( 'sign_in_start_cookie_bound', array( 'site_id' => $site ) );
+	}
+}
+
+/**
+ * The object cache key of the forwarding window flag for this options table.
+ *
+ * @return string
+ */
+function cookie_bound_window_key() {
+	return hash( 'sha256', 'cookie_bound_until|' . sign_in_table_scope() );
+}
+
+/**
+ * Whether a cookie-bound start happened on this options table (this network)
+ * in the last SIGN_IN_REQUEST_TTL seconds, so a Response the forwarding site
+ * sees may answer a request that has no index row (decision D3). The flag
+ * holds its own end time, so a cache that keeps it too long changes nothing.
+ * The end time is an int as written, or a string of digits, as an object
+ * cache that hands numbers back as strings returns it (Chris, 0.14.0 review
+ * Q5); anything else (a sign, a space, a decimal point, an array) keeps the
+ * window shut.
+ *
+ * @return bool
+ */
+function cookie_bound_window_open() {
+	if ( ! function_exists( 'wp_cache_get' ) ) {
+		return false;
+	}
+
+	if ( function_exists( 'wp_cache_add_global_groups' ) ) {
+		wp_cache_add_global_groups( array( SIGN_IN_RATE_GROUP ) );
+	}
+
+	$until = wp_cache_get( cookie_bound_window_key(), SIGN_IN_RATE_GROUP );
+
+	if ( is_string( $until ) && 1 === preg_match( '/\A[0-9]{1,19}\z/', $until ) ) {
+		$until = (int) $until;
+	}
+
+	return is_int( $until ) && $until > time();
+}
+
+/**
+ * The key a token is signed with: HMAC-SHA-256 of a fixed label under
+ * wp_salt( 'auth' ) (AUTH_KEY and AUTH_SALT), so it is never stored and a
+ * salt rotation refuses every token outstanding. Whoever has those values can
+ * already forge an auth cookie. '' when WordPress has no salt function or it
+ * returns an empty salt (core never does; a key under an empty salt would be
+ * one anybody can compute), so no token is issued or opened.
+ *
+ * @return string 32 bytes, or ''.
+ */
+function sign_in_token_key() {
+	if ( ! function_exists( 'wp_salt' ) ) {
+		return '';
+	}
+
+	$salt = (string) wp_salt( 'auth' );
+
+	return '' === $salt ? '' : hash_hmac( 'sha256', 'vip-sso sign-in cookie key v1', $salt, true );
+}
+
+/**
+ * A token's tag of sign_in_reuse_context(): SHA-256 with a label.
+ *
+ * @param string $context sign_in_reuse_context().
+ * @return string 32 bytes.
+ */
+function sign_in_token_context_tag( $context ) {
+	return hash( 'sha256', "vip-sso sign-in token context v1\n" . $context, true );
+}
+
+/**
+ * Base64url without padding.
+ *
+ * @param string $bytes Raw bytes.
+ * @return string
+ */
+function sign_in_base64url( $bytes ) {
+	return rtrim( strtr( base64_encode( (string) $bytes ), '+/', '-_' ), '=' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- the token's encoding.
+}
+
+/**
+ * Decode base64url without padding, strictly: null unless the text is the
+ * one encoding of its bytes (sign_in_base64url() of the result gives it back).
+ *
+ * @param string $text Base64url text, already matched by SIGN_IN_TOKEN_PATTERN.
+ * @return string|null
+ */
+function sign_in_base64url_decode( $text ) {
+	$bytes = base64_decode( strtr( (string) $text, '-_', '+/' ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- the token's encoding, checked to be canonical below.
+
+	return is_string( $bytes ) && sign_in_base64url( $bytes ) === $text ? $bytes : null;
+}
+
+/**
+ * A token for a cookie-bound start: `v1.` . payload . `.` . MAC, where the
+ * payload is base64url of the issue time and the expiry (two 32-bit unsigned
+ * big-endian integers), sign_in_token_context_tag() and SHA-256 of the
+ * request ID (raw, 32 bytes), so the cookie never holds the ID in the clear
+ * (red team 0.14.0 VAL-I1), and
+ * the MAC is base64url of HMAC-SHA-256 over everything before it,
+ * `v1.<payload>`, under sign_in_token_key(). '' when the ID is not one a
+ * token may carry, the context is empty or there is no key.
+ *
+ * @param string $id      AuthnRequest ID.
+ * @param string $context sign_in_reuse_context() of the start that built it.
+ * @return string
+ */
+function issue_sign_in_token( $id, $context ) {
+	$key = sign_in_token_key();
+
+	if ( '' === $key || '' === (string) $context || 1 !== preg_match( SIGN_IN_TOKEN_ID_PATTERN, (string) $id ) ) {
+		return '';
+	}
+
+	$issued = time();
+	$signed = 'v1.' . sign_in_base64url( pack( 'NN', $issued, $issued + SIGN_IN_REQUEST_TTL ) . sign_in_token_context_tag( $context ) . hash( 'sha256', (string) $id, true ) );
+
+	return $signed . '.' . sign_in_base64url( hash_hmac( 'sha256', $signed, $key, true ) );
+}
+
+/**
+ * Parse and authenticate a token, or null. Strict: anything that is not a
+ * string of at most SIGN_IN_TOKEN_MAX_LENGTH characters matching
+ * SIGN_IN_TOKEN_PATTERN, with canonical base64url, is null before any key is
+ * used; then the MAC must match (hash_equals) before any field is read. A
+ * nonce never matches the pattern. Expiry and context are the caller's.
+ *
+ * @param mixed $value The cookie value.
+ * @return array{id_hash: string, issued: int, expires: int, tag: string}|null id_hash: SHA-256 of the request ID, raw.
+ */
+function open_sign_in_token( $value ) {
+	if ( ! is_string( $value ) || strlen( $value ) > SIGN_IN_TOKEN_MAX_LENGTH || 1 !== preg_match( SIGN_IN_TOKEN_PATTERN, $value, $parts ) ) {
+		return null;
+	}
+
+	$payload = sign_in_base64url_decode( $parts[1] );
+	$mac     = sign_in_base64url_decode( $parts[2] );
+	$key     = sign_in_token_key();
+
+	if ( null === $payload || 72 !== strlen( $payload ) || null === $mac || '' === $key || ! hash_equals( hash_hmac( 'sha256', 'v1.' . $parts[1], $key, true ), $mac ) ) {
+		return null;
+	}
+
+	$times = unpack( 'Nissued/Nexpires', substr( $payload, 0, 8 ) );
+
+	if ( ! is_array( $times ) || SIGN_IN_REQUEST_TTL !== $times['expires'] - $times['issued'] ) {
+		return null;
+	}
+
+	return array(
+		'id_hash' => (string) substr( $payload, 40, 32 ),
+		'issued'  => (int) $times['issued'],
+		'expires' => (int) $times['expires'],
+		'tag'     => (string) substr( $payload, 8, 32 ),
+	);
+}
+
+/**
+ * The token in the browser's __Host- binding cookie, authenticated
+ * (open_sign_in_token()), or null. Never a read.
+ *
+ * @return array{id_hash: string, issued: int, expires: int, tag: string}|null
+ */
+function held_sign_in_token() {
+	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- parsed by a strict pattern and authenticated before any field is used; on the uncached sign-in and ACS requests only.
+	return open_sign_in_token( $_COOKIE[ SIGN_IN_BINDING_COOKIE ] ?? null );
+}
+
+/**
+ * Why a token does not bind a Response, in the order checked, or '' when it
+ * does (PA-vip-sso-174): no token that parses and whose MAC matches
+ * (`unbound_request`, as for no well-formed cookie); expired
+ * (`unknown_request`); made for another context, another site of a
+ * subdirectory network or the site before its SP or identity provider
+ * settings changed (`unknown_request`: no sign-in this site started); made
+ * for another request (`unbound_request`: SHA-256 of the InResponseTo is not
+ * the token's, compared with hash_equals). No read keyed by the request;
+ * the context is built from configuration, as on every sign-in.
+ *
+ * @param array|null $token          open_sign_in_token().
+ * @param string     $in_response_to The Response's InResponseTo.
+ * @return string
+ */
+function sign_in_token_problem( $token, $in_response_to ) {
+	if ( ! is_array( $token ) ) {
+		return 'unbound_request';
+	}
+
+	if ( $token['expires'] <= time() ) {
+		return 'unknown_request';
+	}
+
+	$auth    = saml_auth();
+	$context = $auth ? sign_in_reuse_context( $auth ) : '';
+
+	if ( '' === $context || ! hash_equals( sign_in_token_context_tag( $context ), $token['tag'] ) ) {
+		return 'unknown_request';
+	}
+
+	return hash_equals( $token['id_hash'], hash( 'sha256', (string) $in_response_to, true ) ) ? '' : 'unbound_request';
 }
 
 /**
@@ -815,6 +1180,9 @@ function sign_in_seal_key( $nonce ) {
  * - Whether the site signs its AuthnRequests and with which algorithm
  *   (red team 0.13.1 VAL-01): a request made before that setting changed is
  *   not sent again under the new one.
+ * - The NameID format it asks for and the authentication context it requests,
+ *   with the comparison (verify 0.13.1 r2 V2-06): a request made before either
+ *   changed is not sent again, and a token made before is refused.
  * - Per-site mode (and a single site): the current blog ID as well. On a
  *   subdirectory network each site has its own SP and identity provider but
  *   shares the host, and with it the browser's one __Host- cookie and its one
@@ -864,10 +1232,16 @@ function sign_in_reuse_context( $auth ) {
 	// Whether requests are signed, and with what (red team 0.13.1 VAL-01).
 	$signing = empty( $security['authnRequestsSigned'] ) ? 'unsigned' : 'signed ' . (string) ( $security['signatureAlgorithm'] ?? '' );
 
+	// The NameIDPolicy format and the requested authentication context the
+	// request carries (verify 0.13.1 r2 V2-06, PA-vip-sso-174).
+	$name_id = 'nameid ' . (string) ( $sp['NameIDFormat'] ?? '' );
+	$authn   = $security['requestedAuthnContext'] ?? true;
+	$authn   = 'authn ' . (string) ( $security['requestedAuthnContextComparison'] ?? 'exact' ) . ' ' . ( is_array( $authn ) ? implode( ' ', array_map( 'strval', $authn ) ) : ( false === $authn ? 'none' : 'default' ) );
+
 	$network = is_multisite() && (bool) apply_filters( 'wpsimplesaml_network_activated', false );
 	$scope   = $network ? 'network' : 'site ' . get_current_blog_id();
 
-	return implode( "\n", array_merge( array( 'vip-sso sign-in context v1', $scope ), $values, array( $signing ) ) );
+	return implode( "\n", array_merge( array( 'vip-sso sign-in context v2', $scope ), $values, array( $signing, $name_id, $authn ) ) );
 }
 
 /**
@@ -1043,20 +1417,206 @@ function reusable_sign_in_url( $auth, $nonce, array $live, $redirect ) {
 }
 
 /**
+ * The request headers that name a speculative request, as `$_SERVER` keys,
+ * and the tokens in each that make it one (verify 0.14.0 r2):
+ *
+ * - `Sec-Purpose` (Fetch, and the Speculation Rules prefetch and prerender
+ *   of Chromium): `prefetch`, `prefetch;prerender`,
+ *   `prefetch;anonymous-client-ip` and any other list or parameters that
+ *   name `prefetch` or `prerender`.
+ * - The legacy headers: `Purpose: prefetch` (Chromium before Sec-Purpose,
+ *   and `<link rel="prefetch">`), `X-Purpose: preview` (Safari's top hit
+ *   preload) and `X-Moz: prefetch` (Firefox's link prefetch).
+ *
+ * @return array<string, string[]>
+ */
+function speculative_request_headers() {
+	return array(
+		'HTTP_SEC_PURPOSE' => array( 'prefetch', 'prerender' ),
+		'HTTP_PURPOSE'     => array( 'prefetch', 'prerender', 'preview' ),
+		'HTTP_X_PURPOSE'   => array( 'prefetch', 'prerender', 'preview' ),
+		'HTTP_X_MOZ'       => array( 'prefetch' ),
+	);
+}
+
+/**
+ * Whether the browser says this request is speculative: it is fetching or
+ * rendering the page ahead of a click that may never come
+ * (speculative_request_headers(), verify 0.14.0 r2).
+ *
+ * Chromium sends a cross-site speculation rules prefetch with
+ * `Sec-Fetch-Site: none`, `Sec-Fetch-Mode: navigate` and
+ * `Sec-Fetch-Dest: document`, the fetch metadata of an address the person
+ * typed, and with no action of theirs. So any page could make a visitor's
+ * browser start sign-ins here and spend the start budget of their egress
+ * address, past the gate for subresources (request_is_subresource()). Only `Sec-Purpose` and the legacy
+ * headers tell the two apart, and browsers set them themselves.
+ *
+ * Each header is split into its tokens (list members, parameter names and
+ * values; `,` `;` `=` and white space separate them), compared without
+ * regard to case, so `Prefetch`, `prefetch;prerender` and
+ * `prefetch;anonymous-client-ip` all count, and `noprefetch` does not.
+ *
+ * @return bool
+ */
+function request_is_speculative() {
+	foreach ( speculative_request_headers() as $name => $tokens ) {
+		if ( ! isset( $_SERVER[ $name ] ) || ! is_string( $_SERVER[ $name ] ) ) {
+			continue;
+		}
+
+		$sent = preg_split( '/[\s,;="]+/', strtolower( (string) $_SERVER[ $name ] ), -1, PREG_SPLIT_NO_EMPTY ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- split into tokens compared with fixed values, never stored or echoed.
+
+		if ( array() !== array_intersect( (array) $sent, $tokens ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * End a sign-in start that the browser made speculatively
+ * (request_is_speculative()): nothing is counted, built, recorded or sent,
+ * the cookie is left alone, and the browser is not sent to the identity
+ * provider. No audit line: the request is anonymous and repeatable, and it
+ * changed nothing.
+ *
+ * HTTP 409, never stored (start_response_headers()), the page of the other
+ * starts that change nothing. Any status outside 2xx fails a prefetch
+ * (Chromium's prefetch and the Speculation Rules prefetch both need a 2xx
+ * answer to keep it, and HTTP caches do not store a no-store answer) and
+ * cancels a prerender, so the browser throws it away and, when the person
+ * does click, makes the real navigation, which carries no Sec-Purpose and
+ * starts a sign-in as before. 409 and not 503: a 503 tells an edge cache,
+ * a load balancer and an uptime check that the origin is failing (VIP's edge
+ * may answer a 5xx with a stale copy or retry it), and this is the answer to
+ * the one request, not to the site.
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ */
+function refuse_speculative_start( $redirect ) {
+	send_start_response_headers();
+
+	end_sign_in_start_unchanged(
+		$redirect,
+		__( 'This sign-in was not started, because the browser was only preparing the page. Start it from here instead.', 'vip-sso' ),
+		__( 'Sign-in not started', 'vip-sso' ),
+		__( 'Start signing in', 'vip-sso' )
+	);
+}
+
+/**
+ * The response headers of every sign-in start (verify 0.14.0 r2): never
+ * stored by the browser or any cache in front of the site, and varying on
+ * each request header a start reads, so a cache that keeps a copy anyway
+ * never hands one person's start, or a speculative request's answer, to
+ * another request. nocache_headers() still runs on each redirect.
+ *
+ * @return string[]
+ */
+function start_response_headers() {
+	return array(
+		'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private',
+		'Vary: Cookie, Sec-Purpose, Purpose, X-Purpose, X-Moz, Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest',
+	);
+}
+
+/**
+ * Send start_response_headers(), once the response has not started.
+ */
+function send_start_response_headers() {
+	if ( headers_sent() ) {
+		return;
+	}
+
+	foreach ( start_response_headers() as $line ) {
+		// Vary is added to, never replaced: core or the site may have sent one.
+		$is_vary = 0 === strpos( $line, 'Vary:' );
+		header( $line, ! $is_vary );
+	}
+}
+
+/**
  * Whether the browser says another site caused this request: the
- * Sec-Fetch-Site request header is `cross-site`. Browsers set the header
- * themselves and a page cannot change it (a forbidden header name), so a
- * cross-site image, frame, form or navigation carries it. `same-origin`,
- * `same-site` and `none` (an address typed or a bookmark) are the user's own
- * navigation here, and so is a request with no header: a browser that does
- * not send one is treated as before PA-vip-sso-167.
+ * Sec-Fetch-Site request header is `cross-site`, or `same-site` (another
+ * host under the same registrable domain, such as a sibling subdomain, red
+ * team 0.13.1 info, PA-vip-sso-174). Browsers set the header themselves and
+ * a page cannot change it (a forbidden header name), so an image, frame, form
+ * or navigation from another host carries it. `same-origin` is the user's own
+ * navigation here. `none` is treated the same as a request with no header
+ * (a browser that does not send one is treated as before PA-vip-sso-167):
+ * the browser sends it for an address typed or a bookmark, which is the
+ * person's own top-level navigation only when the request carries no
+ * Sec-Purpose. A speculative request with `none` (Chromium's cross-site
+ * speculation rules prefetch, verify 0.14.0 r2) never gets here:
+ * start_bound_sign_in() ends it first (request_is_speculative()).
  *
  * @return bool
  */
 function request_is_cross_site() {
+	$site = isset( $_SERVER['HTTP_SEC_FETCH_SITE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_SITE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with two fixed values, never stored or echoed.
+
+	return 'cross-site' === $site || 'same-site' === $site;
+}
+
+/**
+ * Whether the browser says this request is not a top-level document
+ * navigation: `Sec-Fetch-Mode` is present and not `navigate`, or
+ * `Sec-Fetch-Dest` is present and not `document`, whatever `Sec-Fetch-Site`
+ * says (red team 0.14.0 VAL-02, verify 0.14.0 r2 V2-02). An `<img>`, an
+ * `<iframe>`, a `fetch()` or a `<script>` on any page sends one, and a page
+ * can send as many as it likes without the person doing anything. Counted,
+ * each would spend the budget of the visitor's egress address (an office
+ * NAT, a VPN or a cloud security proxy), so one open tab could refuse
+ * everyone behind that address. That includes a page of this origin: on a
+ * subdirectory network every site shares it, and an author's post may hold an
+ * `<img>`. A sign-in start has no use as a subresource, so none is one. A
+ * top-level navigation, from this site or another (a link on an intranet,
+ * the identity provider's portal), still starts a sign-in: a page gets one
+ * per action the person takes.
+ *
+ * Browsers set these headers themselves and a page cannot change them
+ * (forbidden header names). A request without them (an older browser, or a
+ * client that is not a browser, such as curl) is treated as before: counted
+ * like any other start, which is the documented shared-address trade-off and
+ * nothing more. Each header is checked only when present.
+ *
+ * @return bool
+ */
+function request_is_subresource() {
+	$mode = isset( $_SERVER['HTTP_SEC_FETCH_MODE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_MODE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
+	$dest = isset( $_SERVER['HTTP_SEC_FETCH_DEST'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_DEST'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
+
+	return ( '' !== $mode && 'navigate' !== $mode ) || ( '' !== $dest && 'document' !== $dest );
+}
+
+/**
+ * End a sign-in start that a subresource request caused, from any site
+ * (request_is_subresource()): nothing is counted, built, recorded
+ * or sent, and the cookie is left alone. HTTP 409 with a link to this site's
+ * own sign-in start, never cached, as keep_outstanding_sign_in(). No audit
+ * line: the request is anonymous and repeatable, and it changed nothing.
+ *
+ * A same-origin request (`Sec-Fetch-Site: same-origin`) was started from
+ * this site, so the page does not say otherwise: the one a person sees is
+ * WordPress's own session-expired modal, which frames `wp-login.php` on this
+ * origin (verify 0.14.0 r3 V3-02). The link opens in the top window either
+ * way (end_sign_in_start_unchanged()).
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ */
+function refuse_subresource_start( $redirect ) {
 	$site = isset( $_SERVER['HTTP_SEC_FETCH_SITE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_SITE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
 
-	return 'cross-site' === $site;
+	end_sign_in_start_unchanged(
+		$redirect,
+		'same-origin' === $site
+			? __( 'Sign-in has to open in the full browser window. Start it from here instead.', 'vip-sso' )
+			: __( 'This sign-in was not started from this site. Start it from here instead.', 'vip-sso' ),
+		__( 'Sign-in not started', 'vip-sso' ),
+		__( 'Start signing in', 'vip-sso' )
+	);
 }
 
 /**
@@ -1076,6 +1636,27 @@ function request_is_cross_site() {
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
 function keep_outstanding_sign_in( $redirect ) {
+	end_sign_in_start_unchanged(
+		$redirect,
+		__( 'A sign-in is already in progress in this browser. Finish it in the window where you started it, or start again.', 'vip-sso' ),
+		__( 'Sign-in already in progress', 'vip-sso' ),
+		__( 'Start signing in again', 'vip-sso' )
+	);
+}
+
+/**
+ * The HTTP 409 page of a sign-in start that changed nothing, never cached,
+ * with a link to this site's own sign-in start (a same-origin navigation).
+ * The link targets `_top`, so inside a frame (WordPress's session-expired
+ * modal) it opens the start in the full window instead of the frame, where
+ * it would be refused again (verify 0.14.0 r3 V3-02). Ends the request.
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ * @param string $text     The page's sentence (translated, not escaped).
+ * @param string $title    The page title (translated, not escaped).
+ * @param string $link     The link text (translated, not escaped).
+ */
+function end_sign_in_start_unchanged( $redirect, $text, $title, $link ) {
 	$again = add_query_arg( 'redirect_to', rawurlencode( (string) $redirect ), home_url( 'sso/login/' ) );
 
 	if ( function_exists( 'nocache_headers' ) ) {
@@ -1084,12 +1665,12 @@ function keep_outstanding_sign_in( $redirect ) {
 
 	wp_die(
 		sprintf(
-			'<p>%1$s</p><p><a href="%2$s">%3$s</a></p>',
-			esc_html__( 'A sign-in is already in progress in this browser. Finish it in the window where you started it, or start again.', 'vip-sso' ),
+			'<p>%1$s</p><p><a href="%2$s" target="_top">%3$s</a></p>',
+			esc_html( $text ),
 			esc_url( $again ),
-			esc_html__( 'Start signing in again', 'vip-sso' )
+			esc_html( $link )
 		),
-		esc_html__( 'Sign-in already in progress', 'vip-sso' ),
+		esc_html( $title ),
 		array( 'response' => 409 )
 	);
 
@@ -1211,9 +1792,17 @@ function outstanding_sign_in_request( $nonce ) {
  * @return string Empty when answerable, else the audit reason (`unknown_request`, `replayed`).
  */
 function forwardable_sign_in_problem( $in_response_to ) {
-	$index = (string) peek_sign_in_row( '_transient_' . SIGN_IN_INDEX_PREFIX . hash( 'sha256', $in_response_to ) );
+	$index = peek_sign_in_row( '_transient_' . SIGN_IN_INDEX_PREFIX . hash( 'sha256', $in_response_to ) );
 
-	if ( 1 !== preg_match( '/\A\d+\z/', $index ) || (int) $index <= time() ) {
+	// No index row: a cookie-bound start writes none, so while one happened in
+	// the last SIGN_IN_REQUEST_TTL seconds a missing row is not a refusal
+	// (PA-vip-sso-174, decision D3). The consuming site still requires its
+	// token. An index row that is there but expired is always refused.
+	if ( null === $index ) {
+		if ( ! cookie_bound_window_open() ) {
+			return 'unknown_request';
+		}
+	} elseif ( 1 !== preg_match( '/\A\d+\z/', $index ) || (int) $index <= time() ) {
 		return 'unknown_request';
 	}
 
@@ -1315,11 +1904,12 @@ function send_binding_cookie( $value, $max_age ) {
  * - `unsolicited`: no InResponseTo on the Response (IdP-initiated), or no
  *   Response that can be read;
  * - `unbound_request`: the browser holds no well-formed binding cookie
- *   (decided before any record is read), or its sign-in is for another
- *   request (a Response minted in another browser, or a tab whose start a
- *   newer one replaced);
+ *   (decided before any record is read), its token's MAC does not match, or
+ *   its sign-in is for another request (a Response minted in another
+ *   browser, or a tab whose start a newer one replaced);
  * - `unknown_request`: the browser's nonce has no sign-in this site started
- *   in the last SIGN_IN_REQUEST_TTL seconds.
+ *   in the last SIGN_IN_REQUEST_TTL seconds, or its token has expired or was
+ *   made for another site or other settings (sign_in_token_problem()).
  *
  * On the multisite forwarding site only `unsolicited`, `unknown_request` and
  * `replayed` apply, from the by-request-ID index and the answered claim, with
@@ -1379,9 +1969,18 @@ function refuse_unsolicited_response() {
 	$fields = array( 'request' => substr( md5( $in_response_to ), 0, 12 ) );
 	$held   = held_binding_nonce();
 
-	// Before any read: without the cookie there is nothing to look up.
+	// Not a nonce: a token from a start past the ceiling, or nothing
+	// (PA-vip-sso-174). MAC, expiry, context, request ID, in that order, and
+	// no read: a cookie that is neither is `unbound_request`, as before.
 	if ( '' === $held ) {
-		refuse_unsolicited( 'unbound_request', $fields );
+		$problem = sign_in_token_problem( held_sign_in_token(), $in_response_to );
+
+		if ( '' !== $problem ) {
+			refuse_unsolicited( $problem, $fields );
+			return;
+		}
+
+		accepted_sign_in_request( $in_response_to );
 		return;
 	}
 

@@ -453,6 +453,23 @@ class StaticGuardsTest extends TestCase {
 	);
 
 	/**
+	 * The census (src/census.php, PA-vip-sso-172) reads the user meta table
+	 * through Store\role_holders() only: it is in the R13 scan, holds no
+	 * `$wpdb`, and the store's statement list is unchanged by it.
+	 */
+	public function test_the_census_file_is_scanned_and_reaches_the_database_only_through_the_store(): void {
+		$file = dirname( __DIR__ ) . '/src/census.php';
+
+		$this->assertContains( $file, $this->layer_files(), 'src/census.php is in the R13 scan' );
+
+		$code = $this->source_without_comments( $file );
+
+		$this->assertStringNotContainsString( '$wpdb', $code );
+		$this->assertSame( array(), $this->outside_store_violations( $code ) );
+		$this->assertStringContainsString( 'role_holders(', $code, 'the one read of the user meta table it makes' );
+	}
+
+	/**
 	 * Core functions that change a user meta row named by its meta ID. The
 	 * call carries no key, so every call counts as a binding write and must be
 	 * under the lock (PA-vip-sso-167: Identity\take_back_rows() deletes the
@@ -652,7 +669,7 @@ class StaticGuardsTest extends TestCase {
 	public function test_the_binding_writer_pin_reads_the_uninstaller_the_platform_class_and_the_plugin_file(): void {
 		$files = $this->binding_writer_files();
 
-		foreach ( array( 'uninstall.php', 'vip-sso.php', 'platform/class-vip-sso-integration.php', 'src/identity.php', 'src/class-cli.php' ) as $expected ) {
+		foreach ( array( 'uninstall.php', 'vip-sso.php', 'platform/class-vip-sso-integration.php', 'src/identity.php', 'src/class-cli.php', 'src/census.php' ) as $expected ) {
 			$this->assertArrayHasKey( $expected, $files, "$expected is scanned by the binding writer pin" );
 			$this->assertFileExists( $files[ $expected ] );
 		}

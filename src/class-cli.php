@@ -639,8 +639,10 @@ class CLI {
 			WP_CLI::error( sprintf( 'Invalid --limit. Use a whole number from 1 to %d.', Identity\LIST_CAP ) );
 		}
 
-		$accounts = Identity\admin_level_accounts();
-		$overview = Identity\binding_overview( $accounts['ids'] );
+		// Counted now, with the same budget as preflight; no snapshot is read or written.
+		$census   = Census\count_live( Census\CENSUS_CLI_SECONDS );
+		$accounts = $census['accounts'];
+		$overview = $census['overview'];
 		$matching = array();
 
 		foreach ( $overview as $id => $row ) {
@@ -649,11 +651,23 @@ class CLI {
 			}
 		}
 
-		if ( ! empty( $accounts['more'] ) ) {
+		$error = (string) ( $accounts['read_error'] ?? '' );
+
+		// A failed read is incomplete too; it gets its own sentence below.
+		if ( '' === $error && isset( $accounts['complete'] ) && ! $accounts['complete'] ) {
+			WP_CLI::warning( sprintf( 'The count reached its %d-second budget with %d of %d sites examined; administrator-level accounts of the other sites are not counted.', Census\CENSUS_CLI_SECONDS, (int) $accounts['sites_examined'], (int) $accounts['sites_total'] ) );
+		}
+
+		if ( '' !== $error ) {
+			// Not "only N of N": the read failed and the list stops where it did (V4-04).
+			$failed = 'network' === ( $accounts['scope'] ?? 'site' )
+				? sprintf( 'The network\'s administrator-level accounts could not be read in full (%d of %d sites examined); the list is incomplete', (int) $accounts['sites_examined'], (int) $accounts['sites_total'] )
+				: 'This site\'s administrator-level accounts could not be read; the list is incomplete';
+
+			WP_CLI::warning( 'permanent' === $error ? $failed . ': the user meta table has no index named meta_key.' : $failed . '. Run the command again.' );
+		} elseif ( ! empty( $accounts['more'] ) ) {
 			// A network count that stopped at its cap: how many more exist is not counted.
 			WP_CLI::warning( sprintf( 'More administrator-level accounts may exist than the %d that were examined.', count( $accounts['ids'] ) ) );
-		} elseif ( $accounts['truncated'] ) {
-			WP_CLI::warning( sprintf( 'Only %d of %d administrator-level accounts were examined.', count( $accounts['ids'] ), $accounts['total'] ) );
 		}
 
 		if ( 'count' === $format ) {

@@ -99,7 +99,11 @@ const check = ( report, id ) => {
  * text); verify must run it and report the measured value.
  */
 const BINDING_QUERIES = 2;
-const MULTISITE_BINDING_USER_QUERIES = 4;
+// PA-vip-sso-175 (0.14.0, plan 3.1 and D7): the network count pages sites and puts the main site first. It is one
+// statement more than the four above: Store\role_holders() for the main site alone, get_sites() (a page of 200 other
+// sites), Store\role_holders() for that page, the Super Admin logins, the usermeta read = 5. Developer-derived from the
+// plan (28 queries at the P1 cell, 27 before); verify reports the measured value and tightens these.
+const MULTISITE_BINDING_USER_QUERIES = 5;
 // The restated NFR's total (20 plus the check's own allowance of 4) is unchanged by the tightening above.
 // PA-vip-sso-126 (0.11.0): replay_store runs one query, Store\status() (the oldest expiry and a probe of both claim tables), so the total is 20 + 4 + 1. Verify reports the measured value.
 const REPLAY_STORE_QUERIES = 1;
@@ -114,7 +118,8 @@ const BINDING_QUERY = new RegExp( [
 	"capabilities'",
 	'\\buser_id IN\\b',
 	'^SELECT user_id FROM \\S+ FORCE INDEX \\(meta_key\\) WHERE meta_key IN \\(',
-	'\\bFROM \\S*blogs\\s+WHERE site_id = \\d+\\s+ORDER BY \\S*blogs\\.blog_id ASC\\s+LIMIT 201\\b',
+	'\\bFROM \\S*blogs\\s+WHERE site_id = \\d+\\s+ORDER BY \\S*blog_id ASC\\s+LIMIT (?:\\d+,\\s*)?\\d+\\b',
+	'\\bCOUNT\\(\\*\\) FROM \\S*blogs\\b',
 	'\\bFROM \\S*users\\s+WHERE 1=1 AND user_login IN \\(',
 ].join( '|' ) );
 const otherUserTableQueries = ( m ) => m.user_or_site_table_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) );
@@ -350,7 +355,8 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 */
 	// PA-vip-sso-126 (0.11.0): +1 for replay_store's Store\status() query (21 + 1 = 22; 27 with the 5 binding queries). The 20 switch events are unchanged: the claim tables are network-wide, so the check switches no site.
 	const MULTISITE_MAIN_MEASURED = { queries: 21 + REPLAY_STORE_QUERIES, switch: 20 };
-	const MULTISITE_BINDING_QUERIES = 5;
+	// 0.14.0 (plan D7): 5 + 1, the main site's own role_holders() statement. Verify reports the measured value.
+	const MULTISITE_BINDING_QUERIES = 6;
 
 	test( 'Compatibility: multisite main site: network mode, superadmin mapping is a warn not a fail, budget per the restated NFR', () => {
 		const r = wpSplit( 'cli-multisite', `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
@@ -387,7 +393,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		const m = metrics( r );
 		expect( m.off, 'no switch_to_blog to a site other than the main site' ).toBe( 0 );
 		expect( m.switch, 'site switches' ).toBeLessThanOrEqual( 20 );
-		expect( m.queries, 'queries' ).toBeLessThanOrEqual( 27 );
+		expect( m.queries, 'queries' ).toBeLessThanOrEqual( 28 ); // 0.14.0: 27 + the main site's own role_holders() statement
 		expect( m.http ).toEqual( [] );
 	} );
 

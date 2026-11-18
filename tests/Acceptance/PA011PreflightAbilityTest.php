@@ -261,6 +261,8 @@ class PA011PreflightAbilityTest extends TestCase {
 	// ------------------------------------------------------------------
 	// AC1 / Expected Output 2, 3: execute == run()
 	// ------------------------------------------------------------------
+	// Since 0.14.0 (PA-vip-sso-173) the ability's identity_binding reads the
+	// census snapshot instead of counting: run() is compared with that source.
 
 	/**
 	 * @runInSeparateProcess
@@ -270,7 +272,7 @@ class PA011PreflightAbilityTest extends TestCase {
 		$a = $this->preflight_ability( $this->boot() );
 		$this->configure_idp_env();
 
-		$this->assertSame( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30 ] ), self::execute( $a, [] ) );
+		$this->assertSame( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30, 'census' => 'snapshot' ] ), self::execute( $a, [] ) );
 	}
 
 	/**
@@ -283,7 +285,7 @@ class PA011PreflightAbilityTest extends TestCase {
 		$a = $this->preflight_ability( $this->boot() );
 		$this->configure_idp_env();
 
-		$this->assertSame( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => $days ] ), self::execute( $a, [ 'expiry_warn_days' => $days ] ) );
+		$this->assertSame( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => $days, 'census' => 'snapshot' ] ), self::execute( $a, [ 'expiry_warn_days' => $days ] ) );
 	}
 
 	public static function provide_expiry_values(): array {
@@ -327,7 +329,7 @@ class PA011PreflightAbilityTest extends TestCase {
 
 		$far_future = time() + 20 * 365 * 86400; // every cert expired
 		$this->assertSame(
-			\WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30 ] ),
+			\WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30, 'census' => 'snapshot' ] ),
 			self::execute( $a, [ 'expiry_warn_days' => 30, 'now' => $far_future ] ),
 			'`now` is ignored'
 		);

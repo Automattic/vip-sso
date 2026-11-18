@@ -12,6 +12,9 @@ tests/e2e/playwright-report/
 # e2e: pinned clone of vip-go-mu-plugins-built, fetched by tests/e2e/run.sh
 tests/e2e/.vip-mu-plugins/
 
+# load harness: the same platform code, fetched by tests/load/bin/stack-up.sh
+tests/load/stack/.vip-mu-plugins/
+
 # e2e: Keycloak descriptor run.sh writes for wordpress-signed (VIP_SAML_IDP_METADATA_XML_PATH)
 tests/e2e/.idp-descriptor-signed.xml
 

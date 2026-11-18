@@ -232,6 +232,9 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 # Shared-cookie per-site instance (port 8101), a subdirectory network; see the file.
 . "$SCRIPT_DIR/sharedcookie-instance.sh"
 
+# Cache instance (port 8103, memcached through VIP's drop-in), a subdirectory network; see the file.
+. "$SCRIPT_DIR/cache-instance.sh"
+
 # The same test-only header stands in for the edge here, so ui-force-redirect.spec.js
 # can send proxied requests to a site forced from the settings screen.
 export WORDPRESS_CONFIG_EXTRA_UICONFIG="
@@ -280,9 +283,14 @@ define( 'VIP_SSO_CONFIG', array(
 ) );
 "
 
+# The cache instance's image is built from the pinned WordPress image with the memcached extension
+# (cache/Dockerfile): the only build in the stack. Its own step, so a build failure is named.
+echo "--- building the cache instance image (the pinned WordPress image + the memcached extension) ---"
+docker compose build wordpress-cache cli-cache
+
 echo "--- starting all wordpress instances ---"
-docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store
-docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store
+docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store wordpress-cache
+docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store cli-cache
 
 # The local administrator is "e2e-admin", not "admin": VIP's security.php
 # refuses logins for the username "admin" outright.
@@ -350,6 +358,8 @@ setup_persite > "$WORK/setup-cli-persite.log" 2>&1 &
 pids+=($!); names+=("cli-persite")
 setup_sharedcookie > "$WORK/setup-cli-sharedcookie.log" 2>&1 &
 pids+=($!); names+=("cli-sharedcookie")
+setup_cache > "$WORK/setup-cli-cache.log" 2>&1 &
+pids+=($!); names+=("cli-cache")
 failed=0
 for i in "${!pids[@]}"; do
 	if ! wait "${pids[$i]}"; then
@@ -369,7 +379,8 @@ echo "--- turning avatars off on every instance (no gravatar host in wp-admin) -
 for target in "cli" "cli-forced" "cli-killswitch" "cli-uiconfig" "cli-signed" "cli-dashboard" "cli-config" "cli-store" \
 	"cli-multisite" "cli-multisite --url=http://sub.localhost:8094/" \
 	"cli-persite" "cli-persite --url=http://sub.localhost:8100/" \
-	"cli-sharedcookie" "cli-sharedcookie --url=http://localhost:8101/forced/"; do
+	"cli-sharedcookie" "cli-sharedcookie --url=http://localhost:8101/forced/" \
+	"cli-cache" "cli-cache --url=http://localhost:8103/second/"; do
 	set -- $target
 	wpcli "$@" option update show_avatars 0 > "$WORK/avatars.log" 2>&1 \
 		|| { echo "could not turn avatars off for ${target}:" >&2; cat "$WORK/avatars.log" >&2; exit 1; }
@@ -378,7 +389,8 @@ done
 echo "--- verifying SP metadata endpoints respond ---"
 # 8095 (uiconfig) starts with zero IdP config on purpose; its metadata
 # endpoint only works once ui-configured-idp.spec.js configures it. 8097
-# (leftover Dashboard settings) has no IdP at all.
+# (leftover Dashboard settings) has no IdP at all, and neither do the per-site
+# instances (8100, 8101, 8103: the specs store each site's IdP).
 for port in 8090 8092 8094 8096 8098 8102; do
 	curl -sf "http://localhost:${port}/sso/metadata/" | grep -q 'EntityDescriptor' \
 		&& echo "SP metadata OK on ${port}" \

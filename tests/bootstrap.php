@@ -120,6 +120,14 @@ if ( ! function_exists( 'get_option' ) ) {
 if ( ! function_exists( 'get_site_option' ) ) {
 	function get_site_option( $name, $default = false ) {
 		$GLOBALS['__wp_option_reads'] = ( $GLOBALS['__wp_option_reads'] ?? 0 ) + 1;
+		$GLOBALS['__wp_site_option_names_read'][] = $name; // By name (0.14.0 V1-02: preflight reads no census token).
+
+		// Core's network `notoptions` entry ("<network>:notoptions" in the site-options group): a name it lists
+		// reads as the default whatever the row holds (0.14.0 V1-05). Only when a test seeds the entry.
+		if ( isset( $GLOBALS['__wp_object_cache'][ vip_sso_test_cache_blog( 'site-options' ) ]['site-options']['1:notoptions'][ $name ] ) ) {
+			return $default;
+		}
+
 		return $GLOBALS['__wp_site_options'][ $name ] ?? $default;
 	}
 }
@@ -199,10 +207,15 @@ if ( ! function_exists( 'add_filter' ) ) {
 }
 
 if ( ! function_exists( 'has_filter' ) ) {
-	// Core's has_filter(): the priority a callback is registered at, or false.
+	// Core's has_filter(): the priority a callback is registered at, or false; with no callback, whether the hook
+	// has any callback at all.
 	function has_filter( $hook, $callback = false ) {
 		if ( ( $GLOBALS['wp_filter'][ $hook ] ?? null ) instanceof VipSsoTestWpHook && false !== $callback ) {
 			return $GLOBALS['wp_filter'][ $hook ]->priority_of( $callback );
+		}
+
+		if ( false === $callback && ! ( ( $GLOBALS['wp_filter'][ $hook ] ?? null ) instanceof VipSsoTestWpHook ) ) {
+			return [] !== array_filter( (array) ( $GLOBALS['__wp_filters'][ $hook ] ?? [] ) );
 		}
 
 		foreach ( $GLOBALS['__wp_filters'][ $hook ] ?? [] as $priority => $callbacks ) {
@@ -608,6 +621,14 @@ if ( ! function_exists( 'get_sites' ) ) {
 			sort( $sites );
 		}
 
+		// Core's `count`: the number of sites, one COUNT query (Census\ uses it, PA-vip-sso-172).
+		if ( ! empty( $args['count'] ) ) {
+			$GLOBALS['__wp_site_count_calls'] = ( $GLOBALS['__wp_site_count_calls'] ?? 0 ) + 1;
+			return count( $sites );
+		}
+
+		$GLOBALS['__wp_get_sites_calls'][] = [ $offset, $number ];
+
 		return $number ? array_slice( $sites, $offset, $number ) : $sites;
 	}
 }
@@ -693,8 +714,15 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 		}
 		// The raw arguments, for a test that checks what a caller passed.
 		$GLOBALS['__wp_update_user_meta_calls'][] = [ $user_id, $key, $value ];
+		$existed = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
+		$changed = ! $existed || maybe_serialize( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ) !== maybe_serialize( wp_unslash( $value ) );
 		// Like core's update_metadata(): the value arrives slashed.
 		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = wp_unslash( $value );
+		// Core fires added_user_meta for a new key and updated_user_meta for a changed value, nothing for the
+		// same value (0.14.0 V1-04: a role written straight into a capabilities row).
+		if ( $changed ) {
+			do_action( $existed ? 'updated_user_meta' : 'added_user_meta', 0, $user_id, $key, wp_unslash( $value ) );
+		}
 		return true;
 	}
 }
@@ -783,6 +811,28 @@ if ( ! function_exists( 'wp_cache_add' ) ) {
 		$GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] = $data;
 
 		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_cache_set' ) ) {
+	// Set into the shim cache, per blog and group (PA-vip-sso-174, the forwarding window flag). The TTL is not
+	// applied; every call is recorded as [ blog, group, key, expire ] in $GLOBALS['__wp_cache_sets'].
+	function wp_cache_set( $key, $data, $group = '', $expire = 0 ) {
+		$blog = vip_sso_test_cache_blog( $group );
+
+		$GLOBALS['__wp_cache_sets'][] = [ $blog, $group, $key, $expire ];
+
+		$GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] = $data;
+
+		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_salt' ) ) {
+	// Core's salt for a scheme: $GLOBALS['__wp_salt'][ $scheme ] when a test sets it (a rotation), a fixed value
+	// otherwise (PA-vip-sso-174, the sign-in token key).
+	function wp_salt( $scheme = 'auth' ) {
+		return $GLOBALS['__wp_salt'][ $scheme ] ?? 'unit-test-salt-' . $scheme . '-' . str_repeat( 'k', 48 );
 	}
 }
 
@@ -1078,8 +1128,8 @@ if ( ! function_exists( 'update_meta_cache' ) ) {
 }
 
 /**
- * Only what Identity\admin_level_accounts() asks of WP_User_Query: role__in
- * (the current site's roles) and login__in, each ignored when empty like core,
+ * Only what the plugin asks of WP_User_Query (Identity\super_admin_ids() and
+ * others): role__in and login__in, each ignored when empty like core,
  * fields => 'ID', number, count_total. Every query's arguments are recorded in
  * $GLOBALS['__wp_user_queries'].
  */
@@ -1524,6 +1574,9 @@ if ( ! function_exists( 'absint' ) ) {
 if ( ! function_exists( 'update_option' ) ) {
 	function update_option( $name, $value, $autoload = null ) {
 		vip_sso_test_record_write( 'update_option' );
+		// The autoload flag each option was last written with (PA-vip-sso-172: the census options are not autoloaded).
+		$GLOBALS['__wp_option_autoload'][ $name ] = $autoload;
+		$GLOBALS['__wp_option_writes'][]          = $name;
 		// A row add_option() wrote is updated in place, as in the database.
 		$blog = $GLOBALS['__wp_current_blog'];
 		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
@@ -1538,6 +1591,17 @@ if ( ! function_exists( 'update_option' ) ) {
 if ( ! function_exists( 'update_site_option' ) ) {
 	function update_site_option( $name, $value ) {
 		vip_sso_test_record_write( 'update_site_option' );
+		$GLOBALS['__wp_option_writes'][] = $name; // By name, for the census job's write counts (PA-vip-sso-172).
+
+		// Core's update_network_option() reads the old value first; a name the network `notoptions` entry lists
+		// reads as absent, so core takes add_network_option(), which INSERTs a row (a second one when the row
+		// exists) and drops the name from the list. Each insert is counted by name (0.14.0 V1-05).
+		$blog = vip_sso_test_cache_blog( 'site-options' );
+		if ( isset( $GLOBALS['__wp_object_cache'][ $blog ]['site-options']['1:notoptions'][ $name ] ) || ! array_key_exists( $name, $GLOBALS['__wp_site_options'] ?? [] ) ) {
+			$GLOBALS['__wp_site_option_inserts'][ $name ] = ( $GLOBALS['__wp_site_option_inserts'][ $name ] ?? 0 ) + 1;
+			unset( $GLOBALS['__wp_object_cache'][ $blog ]['site-options']['1:notoptions'][ $name ] );
+		}
+
 		$GLOBALS['__wp_site_options'][ $name ] = $value;
 		return true;
 	}
@@ -1698,8 +1762,8 @@ if ( ! function_exists( 'set_transient' ) ) {
 	}
 }
 
-// The rest of the transient API, for the settings screen notice's short cache
-// (Admin\unbound_admins_count(), Identity\forget_census_notice()). A delete is
+// The rest of the transient API (uninstall deletes the 0.13.x notice cache,
+// vip_sso_unbound_admins, by name). A delete is
 // a write, and is recorded as one. `__wp_transient_ttls` holds the expiration
 // each key was last set with (a site transient keeps its own, as `ttl`).
 if ( ! function_exists( 'get_transient' ) ) {
@@ -1783,6 +1847,7 @@ require_once dirname( __DIR__ ) . '/src/audience-binding.php';
 require_once dirname( __DIR__ ) . '/src/sp-metadata.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
+require_once dirname( __DIR__ ) . '/src/census.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';
 require_once dirname( __DIR__ ) . '/src/legacy-cleanup.php';

@@ -58,6 +58,21 @@ test.describe( 'Okta: an existing local administrator is bound by an operator', 
 		return 0 === r.code ? lastLine( r.out ) : '';
 	};
 
+	/**
+	 * Since 0.14.0 the notice reads the census snapshot (plan 3.1), so the spec runs the census job until the
+	 * snapshot is complete before it reads the screen. Each run is at most 20 s; this stack needs one.
+	 */
+	function runCensus() {
+		for ( let run = 1; run <= 12; run += 1 ) {
+			wp( CLI, 'eval \'\\WPVIP\\SSO\\Census\\run_job();\'' );
+			const done = lastLine( wp( CLI, 'eval \'$s = \\WPVIP\\SSO\\Census\\snapshot(); echo ( $s && ! empty( $s["complete"] ) && ! \\WPVIP\\SSO\\Census\\is_stale( $s ) ) ? "yes" : "no";\'' ) );
+			if ( 'yes' === done ) {
+				return;
+			}
+		}
+		throw new Error( 'the census job did not produce a complete, current snapshot in 12 runs' );
+	}
+
 	/** unbound_count of the identity_binding preflight check: the notice's own source. */
 	function unboundCount() {
 		const run = wpResult( CLI, 'vip-sso preflight --format=json' );
@@ -125,6 +140,7 @@ test.describe( 'Okta: an existing local administrator is bound by an operator', 
 	test( 'before the bind the settings screen warns about the unbound accounts, with counts and commands only, and passes axe', async ( { browser } ) => {
 		unboundBefore = unboundCount();
 		expect( unboundBefore, 'preflight counts the account under test' ).toBeGreaterThanOrEqual( 1 );
+		runCensus();
 
 		await inFreshContext( browser, async ( page ) => {
 			await loginLocally( page, BASE );
@@ -171,6 +187,7 @@ test.describe( 'Okta: an existing local administrator is bound by an operator', 
 	test( 'after the bind the notice counts one account fewer, and is gone when that was the last', async ( { browser } ) => {
 		const unboundAfter = unboundCount();
 		expect( unboundAfter, 'preflight: one account fewer' ).toBe( unboundBefore - 1 );
+		runCensus();
 
 		await inFreshContext( browser, async ( page ) => {
 			await loginLocally( page, BASE );

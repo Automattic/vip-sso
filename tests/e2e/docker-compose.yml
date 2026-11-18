@@ -40,6 +40,17 @@ x-plugin-volume: &plugin-volume ../../:/var/www/html/wp-content/plugins/vip-sso:
 # meet in production: forced 2FA, Telemetry, security helpers. Test fixtures
 # load through the platform's own client-mu-plugins loader.
 x-mu-volume: &mu-volume ./.vip-mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+# The cache instance (PA-vip-sso-175) is the one image that is built, not
+# pulled: VIP's object-cache drop-in needs the memcached PHP extension, and an
+# extension compiled on another PHP patch release does not load (verify 0.13.1
+# r3 V3-07). The build starts from the same two pinned images as every other
+# instance (the anchors above), so the digests stay in one place. See
+# cache/Dockerfile and the README ("The cache instance").
+x-cache-build: &cache-build
+  context: ./cache
+  args:
+    BASE: *wp-image
+    CLI: *cli-image
 
 services:
   mysql:
@@ -487,6 +498,62 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Cache instance (PA-vip-sso-175, port 8103): a SUBDIRECTORY multisite in
+  # per-site mode (main site localhost:8103/, second site localhost:8103/second/;
+  # the two share the host-wide binding cookie, as on 8101) with a PERSISTENT
+  # object cache: memcached through VIP's own drop-in, mounted as
+  # wp-content/object-cache.php. VIP_SAML_REJECT_UNSOLICITED is a constant here
+  # (run.sh), so every /sso/login start writes its rows or, past the ceiling,
+  # takes the signed-cookie path. The sign-in start budgets, the ceiling and the
+  # kill switch line limit count in the object cache, so the specs that need
+  # them (sign-in-start-cap-and-audit-lines, sign-in-cookie-binding) run only
+  # here and no longer skip. Image: built from the pinned WordPress image with
+  # the memcached extension (cache/Dockerfile); WP-CLI is in the same image, so
+  # the sidecar shares the cache. The memcached service is this instance's own.
+  memcached:
+    image: memcached:1.6-alpine@sha256:084fb554292d1447bc2c68b80c2331b98834514f56c866bc21a61be3c2ee376d
+    # 64 MB, 1 MB items: VIP's memcached has the same item limit.
+    command: ["memcached", "-m", "64"]
+
+  wordpress-cache:
+    build: *cache-build
+    depends_on:
+      mysql:
+        condition: service_healthy
+      memcached:
+        condition: service_started
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_cache_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_CACHE:-}
+    volumes:
+      - wordpress_data_cache:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+      # The per-request kill switch for the kill switch line limit (VIP_SAML_KILL_SWITCH), as on 8090.
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+      - ./fixtures/object-cache-vip-memcached.php:/var/www/html/wp-content/object-cache.php:ro
+    ports:
+      - "8103:80"
+
+  cli-cache:
+    build: *cache-build
+    depends_on:
+      - wordpress-cache
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_cache_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_CACHE:-}
+    volumes:
+      - wordpress_data_cache:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+      - ./fixtures/object-cache-vip-memcached.php:/var/www/html/wp-content/object-cache.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
 volumes:
   wordpress_data:
   wordpress_data_forced:
@@ -499,3 +566,4 @@ volumes:
   wordpress_data_sharedcookie:
   wordpress_data_persite:
   wordpress_data_store:
+  wordpress_data_cache:

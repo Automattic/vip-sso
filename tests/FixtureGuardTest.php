@@ -20,16 +20,26 @@ class FixtureGuardTest extends TestCase {
 		return dirname( __DIR__ );
 	}
 
-	/** @return array<int, string> every PHP file in the fixture trees (absolute paths) */
-	private function fixtures(): array {
+	/**
+	 * Every PHP file in the fixture trees (absolute paths). Skipped: node_modules, and the platform code
+	 * bin/stack-up.sh fetches into tests/load/stack/.vip-mu-plugins (gitignored, not ours; verify 0.14.0 r2 V2-08).
+	 *
+	 * @param string|null $root Checkout root; the plugin's own by default.
+	 * @return array<int, string>
+	 */
+	private function fixtures( ?string $root = null ): array {
+		$root  = $root ?? $this->root();
 		$found = [];
 		foreach ( [ 'tests/e2e/fixtures', 'tests/load' ] as $dir ) {
+			if ( ! is_dir( $root . '/' . $dir ) ) {
+				continue;
+			}
 			$it = new RecursiveIteratorIterator(
-				new RecursiveDirectoryIterator( $this->root() . '/' . $dir, FilesystemIterator::SKIP_DOTS )
+				new RecursiveDirectoryIterator( $root . '/' . $dir, FilesystemIterator::SKIP_DOTS )
 			);
 			foreach ( $it as $file ) {
 				$path = $file->getPathname();
-				if ( 'php' === strtolower( $file->getExtension() ) && false === strpos( $path, '/node_modules/' ) ) {
+				if ( 'php' === strtolower( $file->getExtension() ) && false === strpos( $path, '/node_modules/' ) && 0 !== strpos( $path, $root . '/tests/load/stack/.vip-mu-plugins/' ) ) {
 					$found[] = $path;
 				}
 			}
@@ -65,6 +75,40 @@ class FixtureGuardTest extends TestCase {
 
 		foreach ( [ 'tests/load/minter/mint.php', 'tests/load/stack/wp/wp-config.php', 'tests/load/seed/preflight-metrics.php', 'tests/load/seed/replay-survivors.php' ] as $expected ) {
 			$this->assertContains( $expected, $names, 'the fixture trees moved; update this test so the guard check still finds them' );
+		}
+	}
+
+	/**
+	 * Verify 0.14.0 r2 V2-08: the fetched platform code is skipped, and only it. A copy of the trees with an
+	 * unguarded file in the fetched folder and one beside it: the scan finds the second and not the first. Red on
+	 * 50b3319: the fetched file was scanned too.
+	 */
+	public function test_the_fetched_platform_code_is_skipped_and_the_rest_of_tests_load_is_scanned(): void {
+		$root = sys_get_temp_dir() . '/vip-sso-fixture-guard-' . bin2hex( random_bytes( 6 ) );
+		$made = [
+			'tests/load/stack/.vip-mu-plugins/000-vip-init.php',
+			'tests/load/stack/.vip-mu-plugins/lib/deep.php',
+			'tests/load/stack/wp/new-fixture.php',
+			'tests/load/seed/new-seed.php',
+			'tests/load/stack/vip-mu-plugins-lookalike/x.php',
+		];
+
+		try {
+			foreach ( $made as $relative ) {
+				mkdir( dirname( $root . '/' . $relative ), 0700, true );
+				file_put_contents( $root . '/' . $relative, "<?php\necho 'unguarded';\n" );
+			}
+
+			$names = array_map( fn( $f ) => str_replace( $root . '/', '', $f ), $this->fixtures( $root ) );
+
+			$this->assertSame( [ 'tests/load/seed/new-seed.php', 'tests/load/stack/vip-mu-plugins-lookalike/x.php', 'tests/load/stack/wp/new-fixture.php' ], $names );
+		} finally {
+			foreach ( array_reverse( $made ) as $relative ) {
+				@unlink( $root . '/' . $relative ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- test cleanup of files this test made.
+			}
+			foreach ( [ 'tests/load/stack/.vip-mu-plugins/lib', 'tests/load/stack/.vip-mu-plugins', 'tests/load/stack/wp', 'tests/load/stack/vip-mu-plugins-lookalike', 'tests/load/stack', 'tests/load/seed', 'tests/load', 'tests', '' ] as $dir ) {
+				@rmdir( rtrim( $root . '/' . $dir, '/' ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- test cleanup of directories this test made.
+			}
 		}
 	}
 

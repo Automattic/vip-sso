@@ -71,7 +71,37 @@ function cliJson( service, extra = '' ) {
 	return JSON.parse( r.stdout.trim() );
 }
 
+/**
+ * 0.14.0 (decision D6): the ability's identity_binding reads the census
+ * snapshot and the CLI counts live, so that one check differs by design
+ * (message and detail). Every other check, and the rest of the report, must
+ * still be equal (verify 0.14.0 r1 V1-01).
+ */
+function withoutBinding( report ) {
+	return { ...report, checks: report.checks.filter( ( c ) => 'identity_binding' !== c.id ) };
+}
+
+function binding( report ) {
+	return report.checks.find( ( c ) => 'identity_binding' === c.id );
+}
+
+/** Run the census job on 8090 until the snapshot the ability reads is complete (the job is cron's; the spec does not wait). */
+function runCensusJob() {
+	for ( let run = 0; run < 12; run += 1 ) {
+		wp( 'cli', 'eval \'\\WPVIP\\SSO\\Census\\run_job();\'' );
+		const r = wpResult( 'cli', 'option get vip_sso_census --format=json' );
+		if ( 0 === r.code && /"complete":true/.test( r.out ) ) {
+			return;
+		}
+	}
+	throw new Error( 'the census job did not complete in 12 runs' );
+}
+
 test.describe( 'PA-011 vip-sso/preflight ability', () => {
+	test.beforeAll( () => {
+		runCensusJob();
+	} );
+
 	test( 'EO1: registered in core with category, label, input schema, and annotations', () => {
 		const r = evalJson( 'cli', [
 			'$a=wp_get_ability("vip-sso/preflight");',
@@ -87,21 +117,27 @@ test.describe( 'PA-011 vip-sso/preflight ability', () => {
 		expect( r.meta.annotations ).toMatchObject( { readonly: true, destructive: false, idempotent: true } );
 	} );
 
-	test( 'EO2: execute({}) deep-equals wp vip-sso preflight --format=json on 8090', () => {
+	test( 'EO2: execute({}) equals wp vip-sso preflight --format=json on 8090, identity_binding from the snapshot', () => {
 		const ability = executeAsAdmin( 'cli' );
 		const cli = cliJson( 'cli' );
 
 		expect( ability.registered ).toBe( true );
 		expect( ability.is_wp_error, `no WP_Error (output validated by core): ${ ability.code }` ).toBe( false );
 		expect( ability.result.checks.map( ( c ) => c.id ) ).toEqual( IDS );
-		expect( ability.result ).toEqual( cli );
+		expect( withoutBinding( ability.result ) ).toEqual( withoutBinding( cli ) );
+		expect( binding( ability.result ).detail.census_source, 'the ability reads the snapshot' ).toBe( 'snapshot' );
+		expect( binding( cli ).detail.census_source, 'the CLI counts live' ).toBe( 'live' );
+		expect( binding( ability.result ).detail.unbound_count, 'after a job run, the snapshot counts what the CLI counts' ).toBe( binding( cli ).detail.unbound_count );
 	} );
 
-	test( 'EO3: expiry_warn_days 60 equals --expiry-warn-days=60', () => {
+	test( 'EO3: expiry_warn_days 60 equals --expiry-warn-days=60, identity_binding from the snapshot', () => {
 		const ability = executeAsAdmin( 'cli', 'array("expiry_warn_days"=>60)' );
+		const cli = cliJson( 'cli', '--expiry-warn-days=60' );
 
 		expect( ability.is_wp_error ).toBe( false );
-		expect( ability.result ).toEqual( cliJson( 'cli', '--expiry-warn-days=60' ) );
+		expect( withoutBinding( ability.result ) ).toEqual( withoutBinding( cli ) );
+		expect( binding( ability.result ).detail.census_source ).toBe( 'snapshot' );
+		expect( binding( ability.result ).detail.unbound_count ).toBe( binding( cli ).detail.unbound_count );
 	} );
 
 	for ( const [ name, input ] of Object.entries( { negative: 'array("expiry_warn_days"=>-1)', string: 'array("expiry_warn_days"=>"x")', 'above max': 'array("expiry_warn_days"=>3651)', 'float': 'array("expiry_warn_days"=>1.5)' } ) ) {

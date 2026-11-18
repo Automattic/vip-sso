@@ -117,6 +117,10 @@ if ( is_file( '/keys/idp-metadata.xml' ) ) {
 }
 define( 'VIP_SAML_IDP_CERT', $vipsso_load_pem( '/keys/idp.crt' ) );
 define( 'VIP_SAML_FORCE', true );
+// S11 (PA-vip-sso-175): every /sso/login start writes rows (or, past the ceiling, takes the signed-cookie path).
+if ( '1' === getenv( 'LOAD_REJECT_UNSOLICITED' ) ) {
+	define( 'VIP_SAML_REJECT_UNSOLICITED', true );
+}
 define( 'VIP_SAML_NAMEID_FORMAT', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' );
 define( 'VIP_SAML_ROLE_ATTRIBUTE', 'groups' );
 define( 'VIP_SAML_ROLE_MAP', '{"perf-editors":"editor","perf-authors":"author"}' );

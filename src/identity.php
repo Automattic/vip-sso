@@ -71,6 +71,7 @@
 
 namespace WPVIP\SSO\Identity;
 
+use function WPVIP\SSO\Census\bump_for_account;
 use function WPVIP\SSO\Config\log_once;
 use function WPVIP\SSO\Config\setting_audit_name;
 use function WPVIP\SSO\env;
@@ -89,7 +90,6 @@ use function WPVIP\SSO\Store\name_id_key;
 use function WPVIP\SSO\Store\name_id_owner;
 use function WPVIP\SSO\Store\release_stale_name_id;
 use function WPVIP\SSO\Store\release_user;
-use function WPVIP\SSO\Store\role_holders;
 use function WPVIP\SSO\Store\unlock_account;
 
 use const WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS;
@@ -100,7 +100,6 @@ use const WPVIP\SSO\Security\NAME_ID_META_KEY;
 use const WPVIP\SSO\Store\ALREADY_OWNED;
 use const WPVIP\SSO\Store\CLAIMED;
 use const WPVIP\SSO\Store\DUPLICATE;
-use const WPVIP\SSO\Store\ROLE_HOLDER_SITES;
 use const WPVIP\SSO\Store\UNAVAILABLE;
 
 /** VIP_SAML_IDENTITY_BINDING values (src/identity.php binds an account to its NameID). */
@@ -131,15 +130,6 @@ const MAX_WINDOW_MINUTES     = 1440;
 /** Administrator-level accounts the preflight check examines at most, and the IDs it lists at most. */
 const MAX_EXAMINED = 20000;
 const LIST_CAP     = 1000;
-
-/**
- * Where the settings screen notice keeps the count it last showed
- * (Admin\unbound_admins_notice()), and for how long: a transient on a single
- * site and on a multisite in per-site mode, a site transient in network
- * mode. forget_census_notice() deletes it when a binding changes.
- */
-const CENSUS_NOTICE_TRANSIENT = 'vip_sso_unbound_admins';
-const CENSUS_NOTICE_TTL       = 300;
 
 /** Who or what wrote a binding. Stored with its time as the logout index row's value. */
 const SOURCES = array( 'created', 'first_login', 'operator', 'approved' );
@@ -1486,7 +1476,12 @@ function holds_admin_level_cap( \WP_User $user ) {
 /**
  * Multisite: whether the account is an administrator-level account on any
  * site, read from its `{prefix}capabilities` and `{prefix}{id}_capabilities`
- * user meta.
+ * user meta by WordPress core's rule, the one the census confirm uses
+ * (Census\confirms_admin_level()): a role key holds the role whatever its
+ * value (WP_User::get_role_caps()), so `administrator => false` is
+ * privileged; a capability key grants when its value is not empty
+ * (WP_User::has_cap()). Through verify 0.14.0 r3 a role stored empty was
+ * skipped here (V3-01).
  *
  * @param \WP_User $user Account.
  * @return bool
@@ -1506,11 +1501,7 @@ function holds_admin_role_elsewhere( \WP_User $user ) {
 		$caps = get_user_meta( $user->ID, $key, true );
 
 		foreach ( is_array( $caps ) ? $caps : array() as $name => $granted ) {
-			if ( ! $granted ) {
-				continue;
-			}
-
-			if ( 'administrator' === $name || in_array( $name, ADMIN_LEVEL_CAPS, true ) || grants_admin( array( (string) $name ) ) ) {
+			if ( 'administrator' === $name || grants_admin( array( (string) $name ) ) || ( ! empty( $granted ) && in_array( $name, ADMIN_LEVEL_CAPS, true ) ) ) {
 				return true;
 			}
 		}
@@ -2576,8 +2567,8 @@ function store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, $c
 
 	lock_residue( $user_id, array( 'inserted' => true ) );
 
-	// The account is bound now: the settings screen counts again.
-	forget_census_notice();
+	// The account is bound now: the census snapshot is stale (src/census.php).
+	bump_for_account( $user_id );
 
 	$rows = binding_rows( $user_id );
 
@@ -2876,8 +2867,8 @@ function remove_binding_rows( $user_id, array $rows, $keep_claim = '' ) {
 	}
 
 	// A binding removed (an unbind, a replace, a duplicate-row cleanup): the
-	// settings screen counts again. clear_binding() ends up here too.
-	forget_census_notice();
+	// census snapshot is stale. clear_binding() ends up here too.
+	bump_for_account( $user_id );
 
 	foreach ( $rows as $row ) {
 		if ( '' !== (string) $keep_claim && name_id_key( $scope, $row ) === (string) $keep_claim ) {
@@ -2938,9 +2929,9 @@ function clear_binding( $user_id, $release_claims = false ) {
 			}
 
 			// After the approval is gone too (remove_binding_rows() already
-			// forgot the count once; nothing can have cached it in between).
+			// bumped once; a job that read the census in between is stale again).
 			if ( $approval ) {
-				forget_census_notice();
+				bump_for_account( $user_id );
 			}
 
 			$released = 0;
@@ -3080,8 +3071,8 @@ function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
 		return 0;
 	}
 
-	// An approved account can sign in, so it leaves the settings screen count.
-	forget_census_notice();
+	// An approved account can sign in, so it leaves the unbound count.
+	bump_for_account( $user_id );
 
 	log_event(
 		'identity_bind_approved',
@@ -3250,8 +3241,8 @@ function claim_approval( $user_id, &$expired ) {
 	}
 
 	// The approval is used up: until the binding it pays for is written the
-	// account is unbound again, so the settings screen counts again.
-	forget_census_notice();
+	// account is unbound again, so the census snapshot is stale.
+	bump_for_account( (int) $user_id );
 
 	return true;
 }
@@ -3659,160 +3650,34 @@ function network_admin_role_names() {
 }
 
 /**
- * The first ROLE_HOLDER_SITES sites of the current network, in ID order, and
- * whether the network has more. One site query, no switch_to_blog().
+ * The account IDs of the Super Admins, on a multisite: one query over their
+ * logins (no total: its rows are counted by the caller), at most
+ * MAX_EXAMINED. None on a single site. For the census (src/census.php).
  *
- * @return array{ids: int[], more: bool}
+ * @return int[]
  */
-function census_sites() {
-	$ids = array_map(
-		'intval',
-		(array) get_sites(
-			array(
-				'network_id' => get_current_network_id(),
-				'fields'     => 'ids',
-				'number'     => ROLE_HOLDER_SITES + 1,
-				'orderby'    => 'id',
-				'order'      => 'ASC',
-			)
+function super_admin_ids() {
+	if ( ! is_multisite() ) {
+		return array();
+	}
+
+	$logins = array_slice( array_values( array_filter( (array) get_super_admins(), 'is_string' ) ), 0, MAX_EXAMINED );
+
+	if ( ! $logins ) {
+		return array();
+	}
+
+	$query = new \WP_User_Query(
+		array(
+			'blog_id'     => 0,
+			'login__in'   => $logins,
+			'fields'      => 'ID',
+			'number'      => MAX_EXAMINED,
+			'count_total' => false,
 		)
 	);
 
-	return array(
-		'ids'  => array_slice( $ids, 0, ROLE_HOLDER_SITES ),
-		'more' => count( $ids ) > ROLE_HOLDER_SITES,
-	);
-}
-
-/**
- * The administrator-level accounts sign-in would refuse while unbound: every
- * account that holds an administrator-level role, plus the Super Admins on
- * multisite. For the preflight check, the settings screen notice and
- * `wp vip-sso bindings` only; never on the sign-in path.
- *
- * Current site (a single site, or a multisite in per-site mode): one
- * WP_User_Query over admin_level_roles(), the capabilities-row match
- * WordPress runs for the role counts on its Users screen, capped at
- * MAX_EXAMINED IDs with the true total counted. An empty role list skips its
- * query: WP_User_Query ignores an empty `role__in`, which would match every
- * user.
- *
- * Whole network (counts_network_wide()): the roles of
- * network_admin_role_names() are matched in the capabilities row of the
- * network's sites by Store\role_holders(), one statement that names those
- * meta keys exactly and reads them through the user meta table's `meta_key`
- * index. It reads every capabilities row of the sites it names, so its cost
- * follows the number of accounts on those sites: about 1.1 s where one site
- * holds a million, 2.4 to 2.7 s across 200 sites (verify 0.12.1 r4, on its
- * test database). That is why the
- * settings screen notice caches its count (Admin\unbound_admins_notice());
- * preflight and `wp vip-sso bindings` pay it on every run. Bounded twice: at
- * most ROLE_HOLDER_SITES sites, the first by ID (`sites_truncated` says when
- * the network has more, and their administrators are then not counted), and
- * at most $cap matching capabilities rows (one per account per site). When
- * more rows match, `more` is true: some accounts may not have been read and
- * how many is not counted (no second statement). A read that fails counts the current
- * site instead and reports `truncated`, never a clean zero.
- *
- * Then, on multisite, one query over the Super Admin logins (no total: its
- * rows are counted here). No switch_to_blog() anywhere.
- *
- * An account that is administrator-level only through a user-level
- * capability grant, or through a role this site's definitions do not mark
- * administrator-level, is not found here; `vip_sso_identity_is_privileged`
- * still binds it by the same rule at sign-in.
- *
- * @param int $cap Most role-matched accounts to load, 1 .. MAX_EXAMINED (the
- *                 default). A parameter so a test can use a small cap.
- * @return array{ids: int[], total: int, truncated: bool, scope: string, sites_truncated: bool, more: bool}
- *         `ids` ascending, at most $cap role-matched accounts plus the Super
- *         Admins; `total` is the count of administrator-level accounts on
- *         the sites examined: the true count, except when `more` is true,
- *         where it is the number read and more may exist; `truncated` is true
- *         when `ids` is shorter than `total`, `more` is true, sites were
- *         left out or the network read failed; `scope` is `network` when the
- *         network's sites were counted, else `site`; `sites_truncated` is
- *         true when the network has more sites than were examined; `more`
- *         is true only for a network count that stopped at $cap rows.
- */
-function admin_level_accounts( $cap = MAX_EXAMINED ) {
-	$cap             = max( 1, min( MAX_EXAMINED, (int) $cap ) );
-	$ids             = array();
-	$total           = 0;
-	$network         = counts_network_wide();
-	$sites_truncated = false;
-	$read_failed     = false;
-	$counted         = false;
-	$more            = false;
-
-	if ( $network ) {
-		$sites   = census_sites();
-		$holders = $sites['ids'] ? role_holders( $sites['ids'], network_admin_role_names(), $cap ) : null;
-
-		if ( null !== $holders ) {
-			$ids             = $holders['ids'];
-			$total           = count( $ids );
-			$more            = $holders['more'];
-			$sites_truncated = $sites['more'];
-			$counted         = true;
-		} else {
-			$read_failed = true;
-		}
-	}
-
-	$roles = $counted ? array() : admin_level_roles();
-
-	if ( $roles ) {
-		$query = new \WP_User_Query(
-			array(
-				'role__in'    => $roles,
-				'fields'      => 'ID',
-				'orderby'     => 'ID',
-				'order'       => 'ASC',
-				'number'      => $cap,
-				'count_total' => true,
-			)
-		);
-
-		$ids   = array_map( 'intval', (array) $query->get_results() );
-		$total = max( (int) $query->get_total(), count( $ids ) );
-	}
-
-	if ( is_multisite() ) {
-		$logins = array_slice( array_values( array_filter( (array) get_super_admins(), 'is_string' ) ), 0, MAX_EXAMINED );
-
-		if ( $logins ) {
-			$query = new \WP_User_Query(
-				array(
-					'blog_id'     => 0,
-					'login__in'   => $logins,
-					'fields'      => 'ID',
-					'number'      => MAX_EXAMINED,
-					'count_total' => false,
-				)
-			);
-
-			$known = array_flip( $ids );
-
-			foreach ( array_map( 'intval', (array) $query->get_results() ) as $id ) {
-				if ( ! isset( $known[ $id ] ) ) {
-					$ids[] = $id;
-					++$total;
-				}
-			}
-		}
-	}
-
-	sort( $ids );
-
-	return array(
-		'ids'             => $ids,
-		'total'           => $total,
-		'truncated'       => $total > count( $ids ) || $sites_truncated || $read_failed || $more,
-		'scope'           => $counted ? 'network' : 'site',
-		'sites_truncated' => $sites_truncated,
-		'more'            => $more,
-	);
+	return array_values( array_filter( array_map( 'intval', (array) $query->get_results() ) ) );
 }
 
 /**
@@ -3862,84 +3727,4 @@ function binding_overview( array $ids ) {
 	}
 
 	return $overview;
-}
-
-/**
- * Forget the count the settings screen notice cached
- * (Admin\unbound_admins_notice()), so its next load counts again. Called
- * wherever a binding is written (store_binding_rows()), removed
- * (remove_binding_rows(), which clear_binding() and a replace go through) or
- * approved (approve_next_sign_in()), and when an approval is used up
- * (claim_approval()): the notice is right on the next load after
- * `wp vip-sso bind` or `unbind`, and after a sign-in that binds.
- *
- * Both stores are cleared on a multisite: the notice uses the site transient
- * in network mode and the current site's transient in per-site mode, and a
- * binding is one row for the whole network either way. In per-site mode only
- * the site the change was made on is cleared; another site of the network
- * that also counts this account shows its old count until
- * CENSUS_NOTICE_TTL passes. Other changes (a role granted or removed, an
- * account created or deleted, a Super Admin added, an approval that expires
- * unused) do not come through here and show after CENSUS_NOTICE_TTL at the
- * latest.
- *
- * Deletes only; never computes or stores a count. With a persistent object
- * cache that is no query.
- */
-function forget_census_notice() {
-	delete_transient( CENSUS_NOTICE_TRANSIENT );
-
-	if ( is_multisite() ) {
-		delete_site_transient( CENSUS_NOTICE_TRANSIENT );
-	}
-}
-
-/**
- * The administrator-level accounts sign-in would refuse while unbound
- * (admin_level_accounts(): the whole network in network mode, else the
- * current site, plus the Super Admins) and where each stands, with the IDs of
- * the ones no operator has bound. The one read behind both the preflight
- * identity_binding check and the settings screen notice, so the two never
- * count differently and no second query path exists.
- *
- * Cost, with no cache: admin_level_accounts() (one capped role query and its
- * FOUND_ROWS() read, plus, on a multisite that has Super Admins, one Super
- * Admin login query) and binding_overview() (one usermeta query per 500
- * accounts). Measured at 0.12.1 r1, before the network-wide count: 3 queries
- * on Settings > General (role query, FOUND_ROWS(), usermeta); 4 queries and 4
- * switch_to_blog() calls on Network Settings with the usermeta already
- * cached, 5 queries when it is not. The network-wide count replaces the
- * role query and its FOUND_ROWS() read with one site query (get_sites(),
- * served from the site query cache when warm) and one Store\role_holders()
- * statement (never a second: past the cap it says "more", it does not
- * count), adds no switch_to_blog(), and the Super Admin query no longer
- * reads FOUND_ROWS(). Verify 0.12.1 r3 measured a multisite preflight at 26
- * queries and 20 switch_to_blog() calls, with 4 statements of this census
- * naming a user or site table (sites, role_holders(), Super Admin logins,
- * usermeta). By time, role_holders() is the one that matters: see
- * admin_level_accounts(). One more usermeta query per further 500 accounts.
- *
- * `unbound` holds `unbound` rows only: an account with an unexpired approval
- * (`pending`) can sign in and is not in it.
- *
- * @param int $cap Most role-matched accounts to examine, as for
- *                 admin_level_accounts().
- * @return array{accounts: array{ids: int[], total: int, truncated: bool, scope: string, sites_truncated: bool, more: bool}, overview: array<int, array>, unbound: int[]}
- */
-function binding_census( $cap = MAX_EXAMINED ) {
-	$accounts = admin_level_accounts( $cap );
-	$overview = binding_overview( $accounts['ids'] );
-	$unbound  = array();
-
-	foreach ( $overview as $id => $row ) {
-		if ( 'unbound' === $row['status'] ) {
-			$unbound[] = $id;
-		}
-	}
-
-	return array(
-		'accounts' => $accounts,
-		'overview' => $overview,
-		'unbound'  => $unbound,
-	);
 }

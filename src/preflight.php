@@ -37,7 +37,10 @@ use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\soap_logout_advertisement;
 use function WPVIP\SSO\Config\sp_home_url;
 use function WPVIP\SSO\Config\stored_sp_base;
-use function WPVIP\SSO\Identity\binding_census;
+use function WPVIP\SSO\Census\count_live;
+use function WPVIP\SSO\Census\is_stale;
+use function WPVIP\SSO\Census\needs_recount;
+use function WPVIP\SSO\Census\snapshot;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
@@ -68,11 +71,11 @@ use function WPVIP\SSO\setting;
 use function WPVIP\SSO\source_refused;
 
 use const WPVIP\SSO\Config\METADATA_XML_FILTER_NAME;
+use const WPVIP\SSO\Census\CENSUS_CLI_SECONDS;
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
-use const WPVIP\SSO\Store\ROLE_HOLDER_SITES;
 use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\VERSION;
@@ -149,6 +152,11 @@ const INTERNAL_ERROR_MESSAGE = 'This check could not run because of an internal 
  *                                 against. Default time(). Not a CLI option;
  *                                 lets tests place a real certificate's
  *                                 expiry in the past.
+ *     @type string $census        `live` (default: the CLI counts, up to
+ *                                 Census\CENSUS_CLI_SECONDS) or `snapshot`
+ *                                 (the ability: read the stored census, count
+ *                                 nothing, so an HTTP request never pages a
+ *                                 network).
  * }
  * @return array {
  *     @type string $plugin_version Plugin version.
@@ -242,7 +250,8 @@ function run( array $args = array() ) {
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
 	$checks[] = guarded( 'dashboard_sync_removed', fn() => check_dashboard_sync_removed( $forced ) );
-	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
+	$census   = isset( $args['census'] ) && 'snapshot' === $args['census'] ? 'snapshot' : 'live';
+	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config, MAX_EXAMINED, $census ) );
 	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
 	$checks[] = $no_config['back_channel_logout'] ?? guarded( 'back_channel_logout', fn() => check_back_channel_logout() );
 
@@ -1787,6 +1796,82 @@ function want_assertions_signed_source( array $config, $effective ) {
 	return null === $parsed ? $env_source . ' (ignored value)' : $env_source;
 }
 
+/** Most sites reject_unsolicited_split() compares with the main site, in site ID order. */
+const REJECT_UNSOLICITED_SITES_EXAMINED = 100;
+
+/** Most site IDs the crypto_posture detail lists where the setting differs. */
+const REJECT_UNSOLICITED_SITES_LISTED = 20;
+
+/**
+ * Whether sites of this network disagree on VIP_SAML_REJECT_UNSOLICITED
+ * (red team 0.14.0 VAL-I4): rejects_unsolicited() on the main site and on
+ * the first REJECT_UNSOLICITED_SITES_EXAMINED sites by ID, each read after
+ * switch_to_blog(). A site where it is off checks nothing at its ACS and
+ * accepts a response it did not ask for, whatever the main site does.
+ *
+ * Only a `vip_simple_saml_config_source` filter can make sites of one
+ * request disagree: VIP_SSO_CONFIG, the constant and the environment
+ * variables are the same on every site of a process, and the filter is
+ * asked only when none of them sets the value. So the walk runs only on a
+ * multisite where none of them does (env_source() is null) and a source
+ * filter is registered; otherwise this returns null and nothing is switched
+ * or read. A constant defined per host in wp-config.php cannot be seen from
+ * one request; the guide says the setting must be network-wide.
+ *
+ * Bounded: one count of the sites, one page of at most
+ * REJECT_UNSOLICITED_SITES_EXAMINED IDs and one switch per site examined.
+ *
+ * @return array{main: bool, examined: int, total: int, differ: int[]}|null
+ */
+function reject_unsolicited_split() {
+	if ( ! is_multisite() || null !== env_source( 'VIP_SAML_REJECT_UNSOLICITED' ) || ! has_filter( 'vip_simple_saml_config_source' ) || ! function_exists( 'get_sites' ) ) {
+		return null;
+	}
+
+	$main_id = (int) get_main_site_id();
+	$on_site = static function ( $site_id ) {
+		$switch = (int) get_current_blog_id() !== (int) $site_id;
+
+		if ( $switch ) {
+			switch_to_blog( (int) $site_id );
+		}
+
+		try {
+			return rejects_unsolicited();
+		} finally {
+			if ( $switch ) {
+				restore_current_blog();
+			}
+		}
+	};
+
+	$main  = $on_site( $main_id );
+	$total = (int) get_sites( array( 'count' => true ) );
+	$ids   = (array) get_sites(
+		array(
+			'fields'  => 'ids',
+			'number'  => REJECT_UNSOLICITED_SITES_EXAMINED,
+			'orderby' => 'id',
+			'order'   => 'ASC',
+		)
+	);
+
+	$differ = array();
+
+	foreach ( $ids as $site_id ) {
+		if ( (int) $site_id !== $main_id && $on_site( (int) $site_id ) !== $main ) {
+			$differ[] = (int) $site_id;
+		}
+	}
+
+	return array(
+		'main'     => $main,
+		'examined' => count( $ids ),
+		'total'    => max( $total, count( $ids ) ),
+		'differ'   => $differ,
+	);
+}
+
 /**
  * crypto_posture: the signing, digest, encryption, and IdP trust settings
  * php-saml enforces, read from the validated settings. Report-only: it
@@ -1810,11 +1895,15 @@ function want_assertions_signed_source( array $config, $effective ) {
  * refuses every SP-initiated sign-in. With VIP_SAML_REJECT_UNSOLICITED on and
  * no persistent object cache (wp_using_ext_object_cache(), a global read and
  * no query) it warns that the sign-in start cap and the hourly audit-line
- * limits need one (PA-vip-sso-169). With it on and a `True-Client-IP` or
+ * limits need one (PA-vip-sso-169); the ceiling past which a start is bound
+ * by a signed cookie instead of rows (PA-vip-sso-174) is never reached there.
+ * With it on and a `True-Client-IP` or
  * `CF-Connecting-IP` header that differs from REMOTE_ADDR it warns that a
  * reverse proxy without request header verification makes every visitor
  * share one sign-in start budget (proxied_without_header_verification(),
- * red team 0.13.1 VAL-02).
+ * red team 0.13.1 VAL-02). On a multisite network it warns when sites of the
+ * network disagree on VIP_SAML_REJECT_UNSOLICITED
+ * (reject_unsolicited_split(), red team 0.14.0 VAL-I4).
  *
  * `allow_unauthenticated_cbc` reports the escape hatch
  * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC (PA-vip-sso-099, E1) and warns while it
@@ -1870,7 +1959,7 @@ function check_crypto_posture( $settings ) {
 	// Security\audit_line_recently_written()). Without a persistent one
 	// neither holds across requests. A global read, no query.
 	if ( $detail['reject_unsolicited_sign_in'] && ( ! function_exists( 'wp_using_ext_object_cache' ) || ! wp_using_ext_object_cache() ) ) {
-		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, but this site has no persistent object cache, so the sign-in start cap and the hourly audit-line limits need one and do not apply: every sign-in start writes its option rows, and a repeated audit line is written on every request. Every VIP Platform environment has a persistent object cache; add one.';
+		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, but this site has no persistent object cache, so the sign-in start cap and the hourly audit-line limits need one and do not apply: every sign-in start writes its option rows (none is bound by the signed cookie used past the ceiling), and a repeated audit line is written on every request. Every VIP Platform environment has a persistent object cache; add one.';
 	}
 
 	// The per-client sign-in start budget keys on REMOTE_ADDR only
@@ -1882,6 +1971,30 @@ function check_crypto_posture( $settings ) {
 
 	if ( $detail['reject_unsolicited_sign_in'] && '' !== $proxy ) {
 		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, and this request carries ' . $proxy . ' with an address other than REMOTE_ADDR: a reverse proxy is in front of the site without VIP\'s request header verification, so REMOTE_ADDR is the proxy and every visitor shares one sign-in start budget (' . sign_in_start_client_budget() . ' a minute). Configure request header verification (https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), or key the budget with the vip_sso_sign_in_start_client_key filter.';
+	}
+
+	// Sites of one network must agree on the setting (red team 0.14.0
+	// VAL-I4): a site where it is off accepts a response it did not ask for.
+	$split = reject_unsolicited_split();
+
+	// The detail says how many sites were compared; past the first
+	// REJECT_UNSOLICITED_SITES_EXAMINED none is, and that alone is no warning.
+	if ( null !== $split ) {
+		$detail['reject_unsolicited_sites_examined'] = $split['examined'];
+		$detail['reject_unsolicited_sites_total']    = $split['total'];
+		$detail['reject_unsolicited_differs_on']     = array_slice( $split['differ'], 0, REJECT_UNSOLICITED_SITES_LISTED );
+
+		if ( array() !== $split['differ'] ) {
+			$warns[] = sprintf(
+				'VIP_SAML_REJECT_UNSOLICITED is %1$s on the main site and %2$s on %3$d of the %4$d sites examined (of %5$d), set by a vip_simple_saml_config_source filter that answers per site. It must be the same on every site of a network: a site where it is off accepts a sign-in response it did not ask for. Set it for the whole network with the constant, VIP_SSO_CONFIG or the environment variable. detail.reject_unsolicited_differs_on lists the sites (at most %6$d).',
+				$split['main'] ? 'on' : 'off',
+				$split['main'] ? 'off' : 'on',
+				count( $split['differ'] ),
+				$split['examined'],
+				$split['total'],
+				REJECT_UNSOLICITED_SITES_LISTED
+			);
+		}
 	}
 
 	// The binding of an assertion to this site (src/audience-binding.php).
@@ -2970,17 +3083,20 @@ function check_back_channel_logout() {
  * it adds no query.
  *
  * Read only, and only from `wp vip-sso preflight` and the preflight ability,
- * never on a sign-in: one capped role query, then user meta in chunks of 500
- * (Identity\binding_census(), which the settings screen notice reads too).
- * Always counted now: the notice's short cache is not read or written here.
- * The mode is read without writing its audit lines.
+ * never on a sign-in. `live` (the CLI) counts now through Census\count_live()
+ * with a Census\CENSUS_CLI_SECONDS budget and writes no snapshot; past the
+ * budget it warns with the sites examined. `snapshot` (the ability) reads the
+ * census snapshot the settings notice reads and counts nothing. Both put
+ * `census_source` and `computed_at` in the detail. The mode is read without
+ * writing its audit lines.
  *
- * @param array $config Built config.
- * @param int   $cap    Most accounts to examine (Identity\MAX_EXAMINED by
- *                      default); a parameter so a test can use a small cap.
+ * @param array  $config Built config.
+ * @param int    $cap    Most accounts to examine (Identity\MAX_EXAMINED by
+ *                       default); a parameter so a test can use a small cap.
+ * @param string $source `live` or `snapshot`.
  * @return array
  */
-function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
+function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = 'live' ) {
 	$mode   = binding_mode( false );
 	$detail = array( 'mode' => $mode );
 
@@ -2999,7 +3115,11 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		$warns[] = 'The service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO. Use a persistent or emailAddress NameID.';
 	}
 
-	$census   = binding_census( $cap );
+	if ( 'snapshot' === $source ) {
+		return identity_binding_from_snapshot( $mode, $warns, $detail );
+	}
+
+	$census   = count_live( CENSUS_CLI_SECONDS, $cap );
 	$accounts = $census['accounts'];
 	$overview = $census['overview'];
 	$unbound  = $census['unbound'];
@@ -3028,7 +3148,19 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		'unbound_ids'       => array_slice( $unbound, 0, LIST_CAP ),
 		'pending_count'     => $pending,
 		'legacy_count'      => $legacy,
+		'census_source'     => 'live',
+		'computed_at'       => time(),
 	);
+
+	if ( ! empty( $accounts['more'] ) ) {
+		$detail['more_accounts'] = true;
+	}
+
+	if ( isset( $accounts['complete'] ) && ! $accounts['complete'] ) {
+		$detail['census_complete'] = false;
+		$detail['sites_examined']  = (int) $accounts['sites_examined'];
+		$detail['sites_total']     = (int) $accounts['sites_total'];
+	}
 
 	// Network mode on a multisite: the accounts of every site were counted
 	// (red-team 0.12.1 PR-02). Only then, so every other report is unchanged.
@@ -3062,21 +3194,7 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 		}
 	}
 
-	if ( ! empty( $accounts['sites_truncated'] ) ) {
-		$detail['sites_truncated'] = true;
-		$warns[]                   = sprintf( 'This network has more sites than the first %d that were examined, so administrator-level accounts of the other sites are not counted.', ROLE_HOLDER_SITES );
-	}
-
-	if ( ! empty( $accounts['more'] ) ) {
-		// A network count that stopped at its cap (Store\role_holders()): the
-		// total is then the number read, and how many more exist is not counted.
-		$detail['more_accounts'] = true;
-		$warns[]                 = sprintf( 'More administrator-level accounts may exist on the sites examined than the %d that were read; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ) );
-	} elseif ( $accounts['total'] > count( $accounts['ids'] ) ) {
-		$warns[] = sprintf( 'Only %d of %d administrator-level accounts were examined; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ), $accounts['total'] );
-	} elseif ( $accounts['truncated'] && empty( $accounts['sites_truncated'] ) ) {
-		$warns[] = 'The administrator-level accounts of the network could not be read, so only this site\'s were examined; run the check again.';
-	}
+	$warns = array_merge( $warns, identity_binding_census_warns( $accounts ) );
 
 	if ( 0 === $accounts['total'] ) {
 		return resolve( 'identity_binding', array(), $warns, 'There are no administrator-level accounts to bind.', $detail );
@@ -3091,6 +3209,133 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
 			: sprintf( 'Every administrator-level account is bound (%d checked).', count( $accounts['ids'] ) ),
 		$detail
 	);
+}
+
+/**
+ * What a live count that did not read everything says: the budget ran out,
+ * the count stopped at its row cap, or the read failed. Census\count_live()
+ * counts every account it reads, so `total` always equals the IDs read and
+ * there is no "only N of M examined" case.
+ *
+ * A failure that cannot clear on its own (the `meta_key` index of the user
+ * meta table is missing, so the FORCE INDEX statement is refused) does not
+ * tell the operator to run the check again; a transient one does (verify
+ * 0.12.1 r4 V4-04).
+ *
+ * @param array $accounts The `accounts` of Census\count_live().
+ * @return string[]
+ */
+function identity_binding_census_warns( array $accounts ) {
+	$warns = array();
+	$error = (string) ( $accounts['read_error'] ?? '' );
+
+	// Census\count_live() reports a failed read as incomplete too: only a
+	// count that ran out of time gets the budget sentence.
+	if ( '' === $error && isset( $accounts['complete'] ) && ! $accounts['complete'] ) {
+		$warns[] = sprintf( 'The count reached its %d-second budget with %d of %d sites examined, so administrator-level accounts of the other sites are not counted.', CENSUS_CLI_SECONDS, (int) $accounts['sites_examined'], (int) $accounts['sites_total'] );
+	}
+
+	if ( ! empty( $accounts['more'] ) ) {
+		// A count that stopped at its row cap: the total is then the number
+		// read, and how many more exist is not counted.
+		$warns[] = sprintf( 'More administrator-level accounts may exist on the sites examined than the %d that were read; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ) );
+	}
+
+	if ( '' !== $error ) {
+		// The walk stops at the failed page: what was read before it is
+		// counted, nothing after it (no fallback count).
+		$failed = 'network' === ( $accounts['scope'] ?? 'site' )
+			? sprintf( 'The administrator-level accounts of the network could not be read in full (%d of %d sites examined), so the count is incomplete', (int) ( $accounts['sites_examined'] ?? 0 ), (int) ( $accounts['sites_total'] ?? 0 ) )
+			: 'The administrator-level accounts of this site could not be read, so the count is incomplete';
+
+		$warns[] = 'permanent' === $error
+			? $failed . '. The failure is not temporary: the user meta table has no index named meta_key, which this count reads through.'
+			: $failed . '; run the check again.';
+	}
+
+	return $warns;
+}
+
+/**
+ * The identity_binding result from the census snapshot, for the ability
+ * (Census\snapshot(); nothing is counted). Read-only: it books no census job
+ * and writes nothing (SecUnit, 0.14.0 fix batch 1). The ability is annotated
+ * read-only and any reader with the diagnostics capability may call it over
+ * REST, so only the settings screen books (Admin\unbound_admins_notice()),
+ * besides the bumps of a change. No snapshot yet is a skip that says no count
+ * is stored and how to get one (a warn when something else already warns);
+ * a stale or incomplete one warns and says so, and one that counted no
+ * unbound account but is incomplete or failed warns that the count could not
+ * be finished (never a pass). The snapshot holds numbers
+ * only, so there are no account IDs, pending or legacy counts here.
+ *
+ * @param string   $mode   Binding mode.
+ * @param string[] $warns  Warnings so far.
+ * @param array    $detail Detail so far.
+ * @return array
+ */
+function identity_binding_from_snapshot( $mode, array $warns, array $detail ) {
+	$snapshot                = snapshot();
+	$detail['census_source'] = 'snapshot';
+
+	if ( null === $snapshot ) {
+		$detail['computed_at'] = null;
+		$warns[]               = 'No count of administrator-level accounts that are not bound is stored yet. Opening the SSO settings screen starts one; run `wp vip-sso preflight` for the count now.';
+
+		return check( 'identity_binding', count( $warns ) > 1 ? 'warn' : 'skip', implode( ' ', $warns ), $detail );
+	}
+
+	$stale   = is_stale( $snapshot );
+	$recount = needs_recount( $snapshot );
+	$error   = (string) ( $snapshot['read_error'] ?? '' );
+	$unbound = max( 0, (int) $snapshot['unbound'] );
+	$total   = max( 0, (int) $snapshot['total'] );
+	$partial = ! empty( $snapshot['more'] ) || empty( $snapshot['complete'] );
+
+	$detail += array(
+		'total_admin_level' => $total,
+		'truncated'         => $partial,
+		'unbound_count'     => $unbound,
+		'stale'             => $stale,
+		'computed_at'       => (int) $snapshot['computed_at'],
+	);
+
+	if ( 'network' === ( $snapshot['scope'] ?? 'site' ) ) {
+		$detail['scope'] = 'network';
+	}
+
+	if ( $recount ) {
+		$warns[] = 'The count is out of date; this is the previous one. Opening the SSO settings screen updates it; run `wp vip-sso preflight` for the count now.';
+	}
+
+	if ( $unbound && MODE_FIRST_LOGIN === $mode ) {
+		$warns[] = sprintf( 'Identity binding is first-login and %d administrator-level account(s) are not bound: whoever signs in to one first becomes bound to it. Bind them first with wp vip-sso bind <user> --next-sign-in. wp vip-sso bindings lists them.', $unbound );
+	} elseif ( $unbound ) {
+		$warns[] = sprintf( '%d administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. wp vip-sso bindings lists them.', $unbound );
+	}
+
+	if ( ! empty( $snapshot['more'] ) ) {
+		$warns[] = 'More administrator-level accounts may exist than were examined.';
+	}
+
+	if ( '' !== $error ) {
+		$detail['read_error'] = $error;
+		$warns[]              = 'The last count could not read every administrator-level account, so these numbers may be low. Run wp vip-sso preflight for the cause.';
+	} elseif ( empty( $snapshot['complete'] ) && (int) $snapshot['sites_total'] > 0 ) {
+		$warns[] = sprintf( '%d of %d sites examined so far.', (int) $snapshot['sites_examined'], (int) $snapshot['sites_total'] );
+	}
+
+	// Fail loud (SecUnit, 0.14.0): a zero from a count that did not finish or
+	// whose read failed is a warn that says so, never a pass.
+	if ( 0 === $unbound && ( $partial || '' !== $error ) ) {
+		$warns[] = 'VIP SSO could not finish counting administrator-level accounts that are not bound. Run `wp vip-sso preflight` for a live count.';
+	}
+
+	if ( 0 === $total && ! $partial ) {
+		return resolve( 'identity_binding', array(), $warns, 'There are no administrator-level accounts to bind.', $detail );
+	}
+
+	return resolve( 'identity_binding', array(), $warns, sprintf( 'Every administrator-level account is bound or approved for its next sign-in (%d counted).', $total ), $detail );
 }
 
 /**

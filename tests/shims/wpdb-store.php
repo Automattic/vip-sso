@@ -90,6 +90,9 @@ class VIP_SSO_Test_Store_Wpdb {
 	 */
 	public $usermeta_meta_key_index = true;
 
+	/** @var bool The last statement failed on the missing `meta_key` index (sets last_error's text). */
+	private $index_missing_hit = false;
+
 	/** @var array<string,bool> Existing tables, by full name. */
 	public $tables = array();
 
@@ -368,7 +371,9 @@ class VIP_SSO_Test_Store_Wpdb {
 	public function get_col( $sql ) {
 		$this->queries[] = $sql;
 		$result           = $this->run( $sql, 'get_col' );
-		$this->last_error = is_array( $result ) ? '' : 'query failed';
+		// MySQL's own text for a FORCE INDEX on a missing index (error 1176), else a generic failure.
+		$this->last_error = is_array( $result ) ? '' : ( $this->index_missing_hit ? "Key 'meta_key' doesn't exist in table 'wp_usermeta'" : 'query failed' );
+		$this->index_missing_hit = false;
 
 		// Like wpdb::get_col(): an empty list on an error, which last_error tells apart.
 		return is_array( $result ) ? $result : array();
@@ -517,6 +522,7 @@ class VIP_SSO_Test_Store_Wpdb {
 
 			// The statement names the index: without it the query fails.
 			if ( ! $this->usermeta_meta_key_index ) {
+				$this->index_missing_hit = true;
 				return false;
 			}
 

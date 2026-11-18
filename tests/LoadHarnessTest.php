@@ -225,6 +225,15 @@ class LoadHarnessTest extends TestCase {
 		$this->assertStringContainsString( '--warm", type=int, default=5', $p1 );
 		$this->assertStringContainsString( 'EXPLAIN FORMAT=TRADITIONAL', $p1 );
 
+		// P1-C's 200-site cell (SecUnit 0.14.0, verify r1 V1-03): within 30% of 0.13.1 on the same seed, every run
+		// inside the CLI's 120 s census budget; the run script passes both.
+		$this->assertStringContainsString( 'BASELINE_FACTOR = 1.3', $p1 );
+		$this->assertStringContainsString( '"--run-budget", type=float, default=120.0', $p1 );
+		$this->assertSame( 1, preg_match( '/^const CENSUS_CLI_SECONDS = (\d+);/m', $this->read( 'src/census.php' ), $c ), 'CENSUS_CLI_SECONDS not found' );
+		$this->assertSame( '120', $c[1], 'the run budget is the CLI census budget' );
+		$this->assertStringContainsString( '--baseline-p50 "${P1C_BASE_P50:-none}" --run-budget 120', $this->read( 'tests/load/bin/run.sh' ) );
+		$this->assertStringContainsString( 'within 30% of 0.13.1', $this->read( 'tests/load/README.md' ) );
+
 		$metrics = $this->read( 'tests/load/seed/preflight-metrics.php' );
 		$this->assertStringContainsString( 'P1_METRICS', $metrics );
 		$this->assertStringContainsString( 'vip_sso_replay', $metrics );

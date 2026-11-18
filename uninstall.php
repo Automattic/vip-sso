@@ -5,7 +5,7 @@
  *
  * Drops the replay and NameID claim tables and the schema marker, and the
  * stored data of the removed VIP Dashboard sync, and clears the plugin's
- * cron events and the cached administrator count on every site of a network. The plugin
+ * cron events, the cached administrator count and the census on every site of a network. The plugin
  * is gone, so there is nothing left for the claims to protect. The table
  * statements live in src/store.php, the plugin's only database access; this
  * file holds none (tests/StaticGuardsTest.php).
@@ -61,16 +61,24 @@ const UNINSTALL_CRON_HOOKS = array(
 	'vip_sso_index_name_ids',         // Removed in 0.13.0, the NameID index migration. Kept so a leftover event is cleared.
 	'vip_sso_apply_network_roles',    // Users\FANOUT_HOOK (scheduled with a user ID argument).
 	'vip_simple_saml_dashboard_sync', // LegacyCleanup\CRON_HOOK.
+	'vip_sso_census',                 // Census\JOB_HOOK.
 );
 
 /**
- * The cached count behind the Network Settings notice, by name
- * (Identity\CENSUS_NOTICE_TRANSIENT; src/identity.php cannot be loaded here
- * on its own). A transient on each site in per-site mode and a site
- * transient in network mode. tests/UninstallTest.php fails when the two
- * names differ.
+ * The 0.13.x cached count behind the settings screen notice, by name. 0.14.0
+ * retired it (the notice reads the census snapshot), so nothing writes it now;
+ * an upgraded site may still hold one until it expires. A transient on each
+ * site in per-site mode and a site transient in network mode.
  */
 const UNINSTALL_CENSUS_TRANSIENT = 'vip_sso_unbound_admins';
+
+/**
+ * The census options, by name (Census\SNAPSHOT_OPTION, PROGRESS_OPTION and
+ * GENERATION_OPTION; src/census.php cannot be loaded here on its own): an
+ * option on each site, and site options on a network. tests/UninstallTest.php
+ * fails when the names differ.
+ */
+const UNINSTALL_CENSUS_OPTIONS = array( 'vip_sso_census', 'vip_sso_census_progress', 'vip_sso_census_generation' );
 
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
@@ -87,15 +95,32 @@ function uninstall_clear_cron_events() {
 }
 
 /**
- * Remove the cached administrator count: the current site's transient, and
- * on a network the site transient (PA-vip-sso-169). Runs for every site the
- * cron events are cleared on.
+ * Remove the cached administrator count and the census: the current site's
+ * transient and options, and on a network the site transient and site
+ * options (PA-vip-sso-169, PA-vip-sso-172). Other sites of a network get
+ * uninstall_delete_site_census() as their cron events are cleared.
  */
 function uninstall_delete_census_transient() {
-	delete_transient( UNINSTALL_CENSUS_TRANSIENT );
+	uninstall_delete_site_census();
 
 	if ( is_multisite() ) {
 		delete_site_transient( UNINSTALL_CENSUS_TRANSIENT );
+
+		foreach ( UNINSTALL_CENSUS_OPTIONS as $option ) {
+			delete_site_option( $option );
+		}
+	}
+}
+
+/**
+ * Remove the current site's census data: the 0.13.x transient and the census
+ * options (PA-vip-sso-172).
+ */
+function uninstall_delete_site_census() {
+	delete_transient( UNINSTALL_CENSUS_TRANSIENT );
+
+	foreach ( UNINSTALL_CENSUS_OPTIONS as $option ) {
+		delete_option( $option );
 	}
 }
 
@@ -147,7 +172,7 @@ if ( is_multisite() ) {
 
 			switch_to_blog( (int) $vip_sso_site );
 			uninstall_clear_cron_events();
-			delete_transient( UNINSTALL_CENSUS_TRANSIENT );
+			uninstall_delete_site_census();
 			restore_current_blog();
 		}
 
