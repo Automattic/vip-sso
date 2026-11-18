@@ -61,6 +61,7 @@ const UNINSTALL_CRON_HOOKS = array(
 	'vip_sso_index_name_ids',         // Removed in 0.13.0, the NameID index migration. Kept so a leftover event is cleared.
 	'vip_sso_apply_network_roles',    // Users\FANOUT_HOOK (scheduled with a user ID argument).
 	'vip_simple_saml_dashboard_sync', // LegacyCleanup\CRON_HOOK.
+	'vip_sso_census',                 // Census\JOB_HOOK.
 );
 
 /**

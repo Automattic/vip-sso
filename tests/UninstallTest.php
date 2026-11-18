@@ -25,6 +25,7 @@ class UninstallTest extends TestCase {
 		'vip_sso_index_name_ids',
 		'vip_sso_apply_network_roles',
 		'vip_simple_saml_dashboard_sync',
+		'vip_sso_census',
 	];
 
 	/** Hooks no `*_HOOK` constant in src/ defines any more; uninstall still clears a leftover event (PA-vip-sso-162). */
