@@ -105,7 +105,7 @@ class SignInBindingTest extends TestCase {
 		$_COOKIE                         = [];
 		$_POST                           = [];
 		$_REQUEST                        = [];
-		unset( $_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_SEC_FETCH_SITE'], $_SERVER['HTTP_SEC_FETCH_MODE'], $_SERVER['HTTP_SEC_FETCH_DEST'] );
+		unset( $_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_SEC_FETCH_SITE'], $_SERVER['HTTP_SEC_FETCH_MODE'], $_SERVER['HTTP_SEC_FETCH_DEST'], $_SERVER['HTTP_SEC_PURPOSE'], $_SERVER['HTTP_PURPOSE'], $_SERVER['HTTP_X_PURPOSE'], $_SERVER['HTTP_X_MOZ'] );
 	}
 
 	// --- helpers ------------------------------------------------------------
@@ -1914,6 +1914,167 @@ class SignInBindingTest extends TestCase {
 			'none (typed address), odd mode'     => [ 'none', 'no-cors', 'empty' ],
 			'navigate with no Sec-Fetch-Dest'    => [ 'cross-site', 'navigate', null ],
 		];
+	}
+
+	// --- verify 0.14.0 r2: a speculative request (prefetch, prerender) is never a start ---
+
+	/** Set one speculative request header ($_SERVER key => value), or remove all four (null). */
+	private static function purpose( ?string $name = null, ?string $value = null ): void {
+		unset( $_SERVER['HTTP_SEC_PURPOSE'], $_SERVER['HTTP_PURPOSE'], $_SERVER['HTTP_X_PURPOSE'], $_SERVER['HTTP_X_MOZ'] );
+
+		if ( null !== $name ) {
+			$_SERVER[ $name ] = $value;
+		}
+	}
+
+	/**
+	 * Verify 0.14.0 r2, live in Chromium: a cross-site page with speculation rules made the browser prefetch
+	 * /sso/login with `Sec-Fetch-Site: none`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document` and
+	 * `Sec-Purpose: prefetch`, with no action of the person's, and 120 of 130 counted as real starts: the address's
+	 * budget was spent. 130 speculative starts from one address now change nothing: nothing built, no row, no
+	 * cookie, no write of any kind, nothing counted for the client or the ceiling, no audit line, no redirect, and
+	 * each ends with the 409 page. When the person then clicks (the same request with no purpose header), the real
+	 * navigation starts and is counted once. Red on 2a5ab5c: each speculative start set a cookie, wrote its rows
+	 * and was counted, so the budget ran out before the click (verify saw 120 of 130 sent to the identity provider).
+	 *
+	 * @dataProvider speculative_starts
+	 */
+	public function test_a_speculative_start_counts_nothing_and_writes_nothing( string $start, bool $forced, string $name, string $value ): void {
+		if ( $forced ) {
+			add_filter( 'wpsimplesaml_force', '__return_true' );
+			add_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+		}
+
+		$statuses                    = [];
+		$built                       = 0;
+		$GLOBALS['__wp_write_calls'] = [];
+		$GLOBALS['__wp_redirects']   = [];
+		$log                         = self::audit_log_of( function () use ( &$statuses, &$built, $start, $name, $value ) {
+			self::fetch_metadata( 'none', 'navigate', 'document' );
+			self::purpose( $name, $value );
+
+			for ( $i = 0; $i < 130; $i++ ) {
+				$out                          = $this->start_from( self::CLIENT_A, $start );
+				$statuses[ $out['status'] ?? 302 ] = ( $statuses[ $out['status'] ?? 302 ] ?? 0 ) + 1;
+				$built                       += $out['built'] ? 1 : 0;
+				$this->assertSame( [], $out['cookies'], 'no cookie' );
+			}
+
+			$this->assertStringContainsString( 'href="https://example.com/sso/login/?redirect_to=', $out['message'], 'a link to start from this site' );
+			$this->assertStringContainsString( 'only preparing the page', $out['message'] );
+		} );
+
+		$this->assertSame( [ 409 => 130 ], $statuses, 'every one ends with the 409 page' );
+		$this->assertSame( [], $GLOBALS['__wp_redirects'], 'never sent to the identity provider' );
+		$this->assertSame( 0, $built, 'nothing built' );
+		$this->assertSame( [], self::rows(), 'no vip_sso_authn_* row' );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'no write of any kind' );
+		$this->assertSame( [ 0, 0 ], [ self::client_counted(), self::ceiling_counted() ], 'nothing counted' );
+		$this->assertSame( [], self::events_in( $log ), 'no audit line' );
+
+		// The person clicks: the same navigation, now with no purpose header.
+		self::purpose();
+		$own = $this->start_from( self::CLIENT_A, $start );
+
+		$this->assertNull( $own['status'], 'sent to the identity provider' );
+		$this->assertStringStartsWith( self::IDP_SSO . '?SAMLRequest=', $own['url'] );
+		$this->assertTrue( $own['built'] );
+		$this->assertCount( 1, $own['cookies'] );
+		$this->assertCount( 4, self::rows() );
+		$this->assertSame( [ 1, 1 ], [ self::client_counted(), self::ceiling_counted() ], 'counted once' );
+	}
+
+	public static function speculative_starts(): array {
+		$headers = [
+			'Sec-Purpose prefetch'                     => [ 'HTTP_SEC_PURPOSE', 'prefetch' ],
+			'Sec-Purpose prerender'                    => [ 'HTTP_SEC_PURPOSE', 'prerender' ],
+			'Sec-Purpose prefetch;prerender'           => [ 'HTTP_SEC_PURPOSE', 'prefetch;prerender' ],
+			'Sec-Purpose prefetch;anonymous-client-ip' => [ 'HTTP_SEC_PURPOSE', 'prefetch;anonymous-client-ip' ],
+			'Sec-Purpose upper case, spaced'           => [ 'HTTP_SEC_PURPOSE', ' Prefetch ; Prerender ' ],
+			'legacy Purpose: prefetch'                 => [ 'HTTP_PURPOSE', 'prefetch' ],
+			'legacy X-Purpose: preview'                => [ 'HTTP_X_PURPOSE', 'preview' ],
+			'legacy X-Moz: prefetch'                   => [ 'HTTP_X_MOZ', 'prefetch' ],
+		];
+		$cases   = [];
+
+		foreach ( self::sign_in_starts() as $label => [ $start, $forced ] ) {
+			foreach ( $headers as $what => [ $name, $value ] ) {
+				$cases[ "$label, $what" ] = [ $start, $forced, $name, $value ];
+			}
+		}
+
+		return $cases;
+	}
+
+	/**
+	 * A speculative request from a browser with a young sign-in outstanding is not sent to the identity provider
+	 * with that request again either (the reuse of PA-vip-sso-169 redirects without counting): it gets the 409 page,
+	 * and the outstanding record and cookie stay as they were. Red on 2a5ab5c: redirected to the identity provider.
+	 *
+	 * @dataProvider sign_in_starts
+	 */
+	public function test_a_speculative_start_is_not_sent_to_the_identity_provider_with_an_outstanding_request( string $start, bool $forced ): void {
+		if ( $forced ) {
+			add_filter( 'wpsimplesaml_force', '__return_true' );
+			add_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+		}
+
+		$first                     = $this->start( $start );
+		$_COOKIE                   = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+		$GLOBALS['__wp_redirects'] = [];
+		$rows                      = self::rows();
+
+		self::fetch_metadata( 'none', 'navigate', 'document' );
+		self::purpose( 'HTTP_SEC_PURPOSE', 'prefetch' );
+		$again = $this->restart( $start );
+
+		$this->assertSame( 409, $again['status'] );
+		$this->assertSame( [], $GLOBALS['__wp_redirects'] );
+		$this->assertSame( [], $again['cookies'] );
+		$this->assertFalse( $again['built'] );
+		$this->assertSame( $rows, self::rows(), 'the outstanding record is as it was' );
+		$this->assertSame( hash( 'sha256', $first['id'] ), outstanding_sign_in_request( $first['nonce'] ) );
+	}
+
+	/**
+	 * What is not speculative starts and is counted as before: no purpose header at all (with Chromium's metadata for
+	 * a typed address, `none`, the same as no metadata), an empty one, and values that only contain the words.
+	 *
+	 * @dataProvider not_speculative
+	 */
+	public function test_a_request_that_is_not_speculative_still_starts( ?string $name, ?string $value, ?string $site ): void {
+		self::fetch_metadata( $site, null === $site ? null : 'navigate', null === $site ? null : 'document' );
+		self::purpose( $name, $value );
+		$out = $this->start_from( self::CLIENT_A );
+
+		$this->assertNull( $out['status'] );
+		$this->assertTrue( $out['built'] );
+		$this->assertCount( 4, self::rows() );
+		$this->assertSame( [ 1, 1 ], [ self::client_counted(), self::ceiling_counted() ], 'counted as before' );
+	}
+
+	public static function not_speculative(): array {
+		return [
+			'no headers at all'                      => [ null, null, null ],
+			'typed address (none), no Sec-Purpose'   => [ null, null, 'none' ],
+			'cross-site link, no Sec-Purpose'        => [ null, null, 'cross-site' ],
+			'empty Sec-Purpose'                      => [ 'HTTP_SEC_PURPOSE', '', 'none' ],
+			'a word that only contains prefetch'     => [ 'HTTP_SEC_PURPOSE', 'noprefetch', 'none' ],
+			'X-Moz with a value other than prefetch' => [ 'HTTP_X_MOZ', 'preview', 'none' ],
+		];
+	}
+
+	/** Every start response is never stored and varies on what a start reads, so no cache in front keeps one. */
+	public function test_start_responses_are_never_stored_and_vary_on_what_a_start_reads(): void {
+		$headers = \WPVIP\SSO\Security\start_response_headers();
+
+		$this->assertContains( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private', $headers );
+
+		$vary = (string) current( array_filter( $headers, static fn( $line ) => 0 === strpos( $line, 'Vary: ' ) ) );
+
+		foreach ( [ 'Cookie', 'Sec-Purpose', 'Purpose', 'X-Purpose', 'X-Moz', 'Sec-Fetch-Site', 'Sec-Fetch-Mode', 'Sec-Fetch-Dest' ] as $name ) {
+			$this->assertMatchesRegularExpression( '/[ ,]' . preg_quote( $name, '/' ) . '(,|$)/', $vary, $name );
+		}
 	}
 
 	/**

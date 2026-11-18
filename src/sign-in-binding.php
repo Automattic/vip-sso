@@ -496,6 +496,14 @@ function end_forced_credential_attempt( $user ) {
  *
  * In this order, each step before anything is built or written:
  *
+ * 0. A speculative request (a speculation rules prefetch or prerender, a
+ *    `<link rel="prefetch">`) never starts anything (request_is_speculative(),
+ *    verify 0.14.0 r2): the browser is only guessing the person may click, and
+ *    a page on any site can make it guess without the person doing anything.
+ *    It is ended before the keep, the reuse and the budget
+ *    (refuse_speculative_start()): no row, no cookie, no count, no redirect.
+ *    Every other response of a start carries start_response_headers(), so no
+ *    cache in front stores one.
  * 1. A request another site caused never replaces a sign-in this browser
  *    still has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
  *    Nor does one that is not a top-level navigation start anything: an
@@ -529,6 +537,14 @@ function start_bound_sign_in( $redirect ) {
 	if ( ! $auth ) {
 		return;
 	}
+
+	// A prefetch or prerender is never a start (verify 0.14.0 r2): ended here,
+	// before the keep, the reuse and the budget, so it spends nobody's.
+	if ( request_is_speculative() ) {
+		refuse_speculative_start( $redirect );
+	}
+
+	send_start_response_headers();
 
 	$held = held_binding_nonce();
 	$live = '' !== $held ? outstanding_sign_in( $held ) : null;
@@ -1395,15 +1411,141 @@ function reusable_sign_in_url( $auth, $nonce, array $live, $redirect ) {
 }
 
 /**
+ * The request headers that name a speculative request, as `$_SERVER` keys,
+ * and the tokens in each that make it one (verify 0.14.0 r2):
+ *
+ * - `Sec-Purpose` (Fetch, and the Speculation Rules prefetch and prerender
+ *   of Chromium): `prefetch`, `prefetch;prerender`,
+ *   `prefetch;anonymous-client-ip` and any other list or parameters that
+ *   name `prefetch` or `prerender`.
+ * - The legacy headers: `Purpose: prefetch` (Chromium before Sec-Purpose,
+ *   and `<link rel="prefetch">`), `X-Purpose: preview` (Safari's top hit
+ *   preload) and `X-Moz: prefetch` (Firefox's link prefetch).
+ *
+ * @return array<string, string[]>
+ */
+function speculative_request_headers() {
+	return array(
+		'HTTP_SEC_PURPOSE' => array( 'prefetch', 'prerender' ),
+		'HTTP_PURPOSE'     => array( 'prefetch', 'prerender', 'preview' ),
+		'HTTP_X_PURPOSE'   => array( 'prefetch', 'prerender', 'preview' ),
+		'HTTP_X_MOZ'       => array( 'prefetch' ),
+	);
+}
+
+/**
+ * Whether the browser says this request is speculative: it is fetching or
+ * rendering the page ahead of a click that may never come
+ * (speculative_request_headers(), verify 0.14.0 r2).
+ *
+ * Chromium sends a cross-site speculation rules prefetch with
+ * `Sec-Fetch-Site: none`, `Sec-Fetch-Mode: navigate` and
+ * `Sec-Fetch-Dest: document`, the fetch metadata of an address the person
+ * typed, and with no action of theirs. So any page could make a visitor's
+ * browser start sign-ins here and spend the start budget of their egress
+ * address, past the gate for another site's subresources
+ * (request_is_cross_site_subresource()). Only `Sec-Purpose` and the legacy
+ * headers tell the two apart, and browsers set them themselves.
+ *
+ * Each header is split into its tokens (list members, parameter names and
+ * values; `,` `;` `=` and white space separate them), compared without
+ * regard to case, so `Prefetch`, `prefetch;prerender` and
+ * `prefetch;anonymous-client-ip` all count, and `noprefetch` does not.
+ *
+ * @return bool
+ */
+function request_is_speculative() {
+	foreach ( speculative_request_headers() as $name => $tokens ) {
+		if ( ! isset( $_SERVER[ $name ] ) || ! is_string( $_SERVER[ $name ] ) ) {
+			continue;
+		}
+
+		$sent = preg_split( '/[\s,;="]+/', strtolower( (string) $_SERVER[ $name ] ), -1, PREG_SPLIT_NO_EMPTY ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- split into tokens compared with fixed values, never stored or echoed.
+
+		if ( array() !== array_intersect( (array) $sent, $tokens ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * End a sign-in start that the browser made speculatively
+ * (request_is_speculative()): nothing is counted, built, recorded or sent,
+ * the cookie is left alone, and the browser is not sent to the identity
+ * provider. No audit line: the request is anonymous and repeatable, and it
+ * changed nothing.
+ *
+ * HTTP 409, never stored (start_response_headers()), the page of the other
+ * starts that change nothing. Any status outside 2xx fails a prefetch
+ * (Chromium's prefetch and the Speculation Rules prefetch both need a 2xx
+ * answer to keep it, and HTTP caches do not store a no-store answer) and
+ * cancels a prerender, so the browser throws it away and, when the person
+ * does click, makes the real navigation, which carries no Sec-Purpose and
+ * starts a sign-in as before. 409 and not 503: a 503 tells an edge cache,
+ * a load balancer and an uptime check that the origin is failing (VIP's edge
+ * may answer a 5xx with a stale copy or retry it), and this is the answer to
+ * the one request, not to the site.
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ */
+function refuse_speculative_start( $redirect ) {
+	send_start_response_headers();
+
+	end_sign_in_start_unchanged(
+		$redirect,
+		__( 'This sign-in was not started, because the browser was only preparing the page. Start it from here instead.', 'vip-sso' ),
+		__( 'Sign-in not started', 'vip-sso' ),
+		__( 'Start signing in', 'vip-sso' )
+	);
+}
+
+/**
+ * The response headers of every sign-in start (verify 0.14.0 r2): never
+ * stored by the browser or any cache in front of the site, and varying on
+ * each request header a start reads, so a cache that keeps a copy anyway
+ * never hands one person's start, or a speculative request's answer, to
+ * another request. nocache_headers() still runs on each redirect.
+ *
+ * @return string[]
+ */
+function start_response_headers() {
+	return array(
+		'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private',
+		'Vary: Cookie, Sec-Purpose, Purpose, X-Purpose, X-Moz, Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest',
+	);
+}
+
+/**
+ * Send start_response_headers(), once the response has not started.
+ */
+function send_start_response_headers() {
+	if ( headers_sent() ) {
+		return;
+	}
+
+	foreach ( start_response_headers() as $line ) {
+		// Vary is added to, never replaced: core or the site may have sent one.
+		$is_vary = 0 === strpos( $line, 'Vary:' );
+		header( $line, ! $is_vary );
+	}
+}
+
+/**
  * Whether the browser says another site caused this request: the
  * Sec-Fetch-Site request header is `cross-site`, or `same-site` (another
  * host under the same registrable domain, such as a sibling subdomain, red
  * team 0.13.1 info, PA-vip-sso-174). Browsers set the header themselves and
  * a page cannot change it (a forbidden header name), so an image, frame, form
- * or navigation from another host carries it. `same-origin` and `none` (an
- * address typed or a bookmark) are the user's own navigation here, and so is
- * a request with no header: a browser that does not send one is treated as
- * before PA-vip-sso-167.
+ * or navigation from another host carries it. `same-origin` is the user's own
+ * navigation here. `none` is treated the same as a request with no header
+ * (a browser that does not send one is treated as before PA-vip-sso-167):
+ * the browser sends it for an address typed or a bookmark, which is the
+ * person's own top-level navigation only when the request carries no
+ * Sec-Purpose. A speculative request with `none` (Chromium's cross-site
+ * speculation rules prefetch, verify 0.14.0 r2) never gets here:
+ * start_bound_sign_in() ends it first (request_is_speculative()).
  *
  * @return bool
  */
