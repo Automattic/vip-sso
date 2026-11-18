@@ -261,8 +261,12 @@ class VIP_SSO_Test_Store_Wpdb {
 
 	/** Move the Store clock and the Identity clock forward together. */
 	public static function advance_clock( $seconds ) {
-		$GLOBALS['__store_clock_offset']    = (int) ( $GLOBALS['__store_clock_offset'] ?? 0 ) + (int) $seconds;
 		$GLOBALS['__identity_clock_offset'] = (int) ( $GLOBALS['__identity_clock_offset'] ?? 0 ) + (int) $seconds;
+
+		// A Store offset set on its own (a node whose clock differs) moves too; unset, it follows the Identity clock.
+		if ( isset( $GLOBALS['__store_clock_offset'] ) ) {
+			$GLOBALS['__store_clock_offset'] = (int) $GLOBALS['__store_clock_offset'] + (int) $seconds;
+		}
 	}
 
 	/**

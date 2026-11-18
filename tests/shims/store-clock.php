@@ -1,6 +1,9 @@
 <?php
 /**
- * A clock for the Store namespace: time() plus $GLOBALS['__store_clock_offset'] seconds.
+ * A clock for the Store namespace: time() plus $GLOBALS['__store_clock_offset'] seconds,
+ * or, when that is not set, plus $GLOBALS['__identity_clock_offset'] (a
+ * request has one clock, so a test that ages the Identity clock ages this one
+ * with it). Setting the Store offset alone models a node whose clock differs.
  *
  * PHP resolves an unqualified time() inside WPVIP\SSO\Store to this function
  * when it is defined, so a test can move a request past its binding lock's
@@ -18,7 +21,7 @@ namespace WPVIP\SSO\Store {
 		 * @return int
 		 */
 		function time() {
-			return \time() + (int) ( $GLOBALS['__store_clock_offset'] ?? 0 );
+			return \time() + (int) ( $GLOBALS['__store_clock_offset'] ?? $GLOBALS['__identity_clock_offset'] ?? 0 );
 		}
 	}
 }

@@ -146,7 +146,16 @@ class IdentityBindingTest extends TestCase {
 			return false;
 		}
 
-		return \WPVIP\SSO\Identity\store_binding_rows( $user_id, $hash, 'first_login', false, '', '', name_id_key( '', $hash ) );
+		// Since PA-vip-sso-161 a writer stops when it does not hold a lock inside its deadline, so the stale holder
+		// is one whose own token still looks live to it (its row was reaped early): the token is all it has.
+		$held = \WPVIP\SSO\Identity\held_binding_locks()[ $user_id ] ?? 0;
+		\WPVIP\SSO\Identity\held_binding_locks( $user_id, time() + 30 );
+
+		try {
+			return \WPVIP\SSO\Identity\store_binding_rows( $user_id, $hash, 'first_login', false, '', '', name_id_key( '', $hash ) );
+		} finally {
+			\WPVIP\SSO\Identity\held_binding_locks( $user_id, $held );
+		}
 	}
 
 	/** Run $fn with error_log() pointed at a temp file; return what was logged. */
@@ -2984,7 +2993,9 @@ class IdentityBindingTest extends TestCase {
 		$this->assert_refused( $error, $log, 'identity_mismatch', 88, 'binding_busy' );
 
 		// The holder finishes its write and lets go; the refused person signs in again.
+		\WPVIP\SSO\Identity\held_binding_locks( 88, $token );
 		$this->assertTrue( \WPVIP\SSO\Identity\write_binding_locked( 88, $hash, 'first_login', false, '', '' ) );
+		\WPVIP\SSO\Identity\held_binding_locks( 88, 0 );
 		unlock_account( 88, $token );
 
 		[ , $error, $log ] = $this->sign_in( 'pat@corp.example', 'again' );

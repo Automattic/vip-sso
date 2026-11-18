@@ -454,11 +454,19 @@ class CLI {
 			if ( 'duplicate' === $failure ) {
 				$holder = Identity\binding_held_by_other( $id, $hash, $idp );
 
-				WP_CLI::error(
-					$holder
-						? sprintf( 'User %d is already bound to that NameID and format. One identity maps to one account: run wp vip-sso unbind %d first if that binding is wrong.', $holder, $holder )
-						: 'Another account is already bound to that NameID and format, or is being bound to it right now. One identity maps to one account: check wp vip-sso bindings --status=all, run wp vip-sso unbind on the wrong account if there is one, and run the command again.'
-				);
+				if ( $holder ) {
+					WP_CLI::error( sprintf( 'User %d is already bound to that NameID and format. One identity maps to one account: run wp vip-sso unbind %d first if that binding is wrong.', $holder, $holder ) );
+				}
+
+				// No account's user meta shows the binding, so name the account the claim table says holds the NameID.
+				$owner    = \WPVIP\SSO\Store\name_id_owner( Identity\claim_scope( $idp ), $hash );
+				$claimant = is_array( $owner ) ? (int) $owner['user_id'] : 0;
+
+				if ( $claimant > 0 && $claimant !== $id ) {
+					WP_CLI::error( sprintf( 'User %1$d holds the claim on that NameID and format: it is being bound to it right now, or a request that was binding it ended before it finished. One identity maps to one account. If no sign-in of user %1$d is in progress, run wp vip-sso unbind %1$d to free the NameID at once, then run the command again.', $claimant ) );
+				}
+
+				WP_CLI::error( 'Another account is already bound to that NameID and format, or is being bound to it right now. One identity maps to one account: check wp vip-sso bindings --status=all, run wp vip-sso unbind on the wrong account if there is one, and run the command again.' );
 			}
 
 			if ( 'store_unavailable' === $failure ) {
@@ -549,7 +557,8 @@ class CLI {
 		$busy    = array();
 
 		foreach ( $ids as $id ) {
-			if ( Identity\clear_binding( $id ) ) {
+			// With every NameID claim the account holds, so a claim left by a request that died is freed at once.
+			if ( Identity\clear_binding( $id, true ) ) {
 				++$removed;
 				Security\log_event(
 					'identity_unbound',
