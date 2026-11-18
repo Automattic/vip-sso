@@ -140,22 +140,34 @@ function metadata_replaced_by_idp_settings( $kind, $value ) {
 			$name   = is_string( $stored ) && trim( $stored ) === trim( $value ) ? 'sso_idp_metadata' : METADATA_XML_FILTER_NAME;
 		}
 
-		// Remembered for preflight (metadata_set_aside()), outside the hourly
-		// limit on the audit line: the name only, never the document.
-		$GLOBALS['vip_sso_metadata_set_aside'][ get_current_blog_id() ][ $name ] = true;
-
-		log_once( 'config_value_ignored', $name );
+		record_metadata_set_aside( $name );
 	}
 
 	return $unreadable[ $key ];
 }
 
 /**
- * The name a `config_value_ignored` line and preflight give unreadable XML
- * that is not the stored `sso_idp_metadata` option: a callback on the
- * filter returned it (verify 0.12.1 r4 V4-03).
+ * Record a metadata document set aside for the VIP_SAML_IDP_* settings: one
+ * `config_value_ignored` line, and the name remembered for preflight
+ * (metadata_set_aside()) outside the hourly limit on the audit line. The
+ * name only, never the document or the path.
+ *
+ * @param string $name `sso_idp_metadata`, METADATA_XML_FILTER_NAME or
+ *                     `VIP_SAML_IDP_METADATA_XML_PATH`.
  */
-const METADATA_XML_FILTER_NAME = 'wpsimplesaml_idp_metadata_xml filter';
+function record_metadata_set_aside( $name ) {
+	$GLOBALS['vip_sso_metadata_set_aside'][ get_current_blog_id() ][ $name ] = true;
+
+	log_once( 'config_value_ignored', $name );
+}
+
+/**
+ * The name a `config_value_ignored` line and preflight's detail give XML
+ * that is not the stored `sso_idp_metadata` option: a callback on the
+ * filter returned it (verify 0.12.1 r4 V4-03). The hook name itself, so the
+ * token has no spaces.
+ */
+const METADATA_XML_FILTER_NAME = 'wpsimplesaml_idp_metadata_xml';
 
 /**
  * The pasted metadata as stored: the network option in network mode, the
@@ -353,25 +365,52 @@ function idp_metadata_xml( $xml ) {
  * remembered parse (unchanged XML is not parsed a second time) and the same
  * `config_value_ignored` line and preflight warning.
  *
+ * An empty final value (a callback at 12 or higher returned '') is the same
+ * disagreement: upstream's parser throws on an empty string at /sso/verify
+ * while finalize() builds /sso/login from the settings. It gets the carrier
+ * too, with one line naming the filter. Except when upstream reads a
+ * metadata file instead (the path filter offers one): upstream then never
+ * parses this XML, so an empty value is expected and is left alone.
+ *
  * The trust root does not change: with complete settings the identity
  * provider is the one they name whatever the document says
  * (idp_metadata()). A document that parses is returned untouched, so a
  * callback at 12 or higher still decides the final value for every real
  * document. Without complete settings nothing is replaced and both ends
- * refuse, as before. An empty value is not replaced here either.
+ * refuse, as before.
  *
  * A callback a site adds at PHP_INT_MAX after bootstrap() runs after this
  * one; its broken XML is upstream's WP_Error at /sso/verify, as before.
  *
  * @param mixed $xml XML from the whole chain before this callback.
- * @return mixed The XML, or the carrier in place of text the parser cannot read.
+ * @return mixed The XML, or the carrier in place of an empty value or of
+ *               text the parser cannot read.
  */
 function idp_metadata_xml_last( $xml ) {
-	if ( is_string( $xml ) && metadata_replaced_by_idp_settings( 'xml', $xml ) ) {
-		return build_idp_metadata_xml( idp_from_env() );
+	if ( is_string( $xml ) && '' !== trim( $xml ) ) {
+		return metadata_replaced_by_idp_settings( 'xml', $xml ) ? build_idp_metadata_xml( idp_from_env() ) : $xml;
 	}
 
-	return $xml;
+	if ( ! is_string( $xml ) && null !== $xml && false !== $xml ) {
+		return $xml; // Not a value upstream's trim() reads as empty: left as it is.
+	}
+
+	$idp = idp_from_env();
+
+	if ( null === $idp ) {
+		return $xml;
+	}
+
+	// Upstream reads the file and never this XML when a path is offered.
+	$path = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
+
+	if ( is_string( $path ) && '' !== trim( $path ) ) {
+		return $xml;
+	}
+
+	record_metadata_set_aside( METADATA_XML_FILTER_NAME );
+
+	return build_idp_metadata_xml( $idp );
 }
 
 /**

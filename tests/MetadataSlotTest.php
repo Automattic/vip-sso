@@ -37,7 +37,7 @@ class MetadataSlotTest extends TestCase {
 	private const UPSTREAM = 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db';
 	private const PLUGIN   = 'WPVIP\\SSO\\Config\\idp_metadata_xml';
 	private const LAST     = 'WPVIP\\SSO\\Config\\idp_metadata_xml_last';
-	private const FILTER   = 'wpsimplesaml_idp_metadata_xml filter';
+	private const FILTER   = 'wpsimplesaml_idp_metadata_xml';
 	private const BROKEN   = 'this is not <metadata';
 
 	private const ENV_KEYS = [
@@ -506,9 +506,102 @@ class MetadataSlotTest extends TestCase {
 		$this->assertSame( $late, apply_filters( self::HOOK, '' ) );
 		$this->assertSame( $late, idp_metadata_xml_last( $late ) );
 		$this->assertSame( '<x/>', idp_metadata_xml_last( '<x/>' ), 'parses, even with no IdP in it' );
-		$this->assertSame( '', idp_metadata_xml_last( '' ), 'an empty value is not replaced here' );
 		$this->assertSame( [], $this->audit_lines( 'config_value_ignored' ) );
 		$this->assertSame( [], \WPVIP\SSO\Config\metadata_set_aside() );
+	}
+
+	/**
+	 * An empty final value from a late callback is the same disagreement as
+	 * unreadable XML: the carrier takes its place, with one line naming the
+	 * filter, and both ends build from the settings.
+	 *
+	 * @dataProvider provide_empty_values
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_empty_value_from_a_late_callback_gets_the_carrier_with_complete_idp_settings( $empty ): void {
+		$this->configure_idp_settings();
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = self::document( 'pasted-idp.example.org' );
+		$this->hook_the_chain();
+		add_filter( self::HOOK, static fn() => $empty, 12 );
+
+		$this->assertSame( build_idp_metadata_xml( idp_from_env() ), apply_filters( self::HOOK, '' ), 'the carrier is what upstream parses' );
+
+		$login  = $this->login_end();
+		$verify = $this->verify_end();
+
+		$this->assertIsArray( $login );
+		$this->assertFalse( is_wp_error( $verify ), '/sso/verify must not refuse every response as invalid_config' );
+		$this->assertSame( idp_from_env(), $login['idp'] );
+		$this->assertSame( $login['idp'], $verify['idp'] );
+
+		$lines = $this->audit_lines( 'config_value_ignored' );
+
+		$this->assertCount( 1, $lines, 'one line for the request' );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"config_value_ignored","name":"wpsimplesaml_idp_metadata_xml"}', $lines[0] );
+		$this->assertSame( [ self::FILTER ], \WPVIP\SSO\Config\metadata_set_aside() );
+
+		$check = $this->config_check();
+		$this->assertSame( 'warn', $check['status'], $check['message'] );
+		$this->assertSame( [ self::FILTER ], $check['detail']['metadata_set_aside'] );
+	}
+
+	public static function provide_empty_values(): array {
+		return [
+			'empty string' => [ '' ],
+			'whitespace'   => [ " \n" ],
+			'null'         => [ null ],
+			'false'        => [ false ],
+		];
+	}
+
+	/**
+	 * Without complete IdP settings an empty value is left alone: both ends
+	 * refuse, as before.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_empty_value_from_a_late_callback_without_complete_idp_settings_refuses_at_both_ends(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://idp.example.gov/metadata' );
+		putenv( 'VIP_SAML_IDP_SSO_URL=https://idp.example.gov/sso' );
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = self::document( 'pasted-idp.example.org' );
+		$this->hook_the_chain();
+		add_filter( self::HOOK, static fn() => '', 12 );
+
+		$this->assertSame( '', apply_filters( self::HOOK, '' ) );
+
+		$login = $this->login_end();
+
+		$this->assertTrue( empty( $login ) || is_wp_error( $login ), '/sso/login has no config' );
+		$this->assertTrue( is_wp_error( $this->verify_end() ), '/sso/verify refuses' );
+		$this->assertSame( [], $this->audit_lines( 'config_value_ignored' ) );
+	}
+
+	/**
+	 * When upstream reads a metadata file it never parses this XML, so an
+	 * empty value is expected and is neither replaced nor reported.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_an_empty_value_is_left_alone_when_a_metadata_file_is_in_use(): void {
+		$this->configure_idp_settings();
+		$file = (string) tempnam( sys_get_temp_dir(), 'idp' );
+		file_put_contents( $file, self::document( 'file-idp.example.org' ) );
+		putenv( 'VIP_SAML_IDP_METADATA_XML_PATH=' . $file );
+
+		try {
+			$this->hook_the_chain();
+
+			$this->assertSame( $file, apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' ), 'control: the file is offered' );
+			$this->assertSame( '', apply_filters( self::HOOK, '' ) );
+			$this->assertIsArray( $this->verify_end() );
+			$this->assertSame( [], $this->audit_lines( 'config_value_ignored' ) );
+			$this->assertSame( [], \WPVIP\SSO\Config\metadata_set_aside() );
+		} finally {
+			unlink( $file );
+		}
 	}
 
 	/**
