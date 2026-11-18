@@ -8,11 +8,20 @@
  * Response documents: the check under test reads only the root
  * InResponseTo, and runs before php-saml validates anything (priority 2,
  * upstream at 10).
+ *
+ * Since PA-vip-sso-163 the answer is claimed after validation, at
+ * `wpsimplesaml_match_user` priority 3. deliver() runs that step too, for a
+ * Response the check accepted, with a stand-in for the php-saml instance
+ * that validated the same document; a Response the check did not accept
+ * never gets there, as in production. tests/SignInAnswerClaimTest.php runs
+ * the same flows through the real bootstrap with real php-saml in between.
  */
 
 use PHPUnit\Framework\TestCase;
 
+use function WPVIP\SSO\Security\accepted_sign_in_request;
 use function WPVIP\SSO\Security\assertion_is_bound_to_request;
+use function WPVIP\SSO\Security\claim_sign_in_answer;
 use function WPVIP\SSO\Security\outstanding_sign_in_request;
 use function WPVIP\SSO\Security\record_sign_in_request;
 use function WPVIP\SSO\Security\refuse_unsolicited_response;
@@ -144,7 +153,9 @@ class SignInBindingTest extends TestCase {
 	}
 
 	/**
-	 * POST a Response to the verify check from a browser holding $cookie.
+	 * POST a Response to the verify check from a browser holding $cookie
+	 * and, when the check accepted it, on to the claim as if php-saml had
+	 * validated that same document (PA-vip-sso-163).
 	 *
 	 * @return array{status: ?int, message: string, events: array}
 	 */
@@ -153,12 +164,22 @@ class SignInBindingTest extends TestCase {
 		$_COOKIE = null === $cookie ? [] : [ SIGN_IN_BINDING_COOKIE => $cookie ];
 		$out     = [ 'status' => null, 'message' => '' ];
 
-		$log = self::audit_log_of( function () use ( &$out ) {
+		$log = self::audit_log_of( function () use ( &$out, $saml_response ) {
+			$instance = $GLOBALS['__saml_instance'];
+
 			try {
 				refuse_unsolicited_response();
+
+				if ( null !== accepted_sign_in_request() ) {
+					$GLOBALS['__saml_instance'] = self::validated( (string) base64_decode( $saml_response ) );
+					claim_sign_in_answer( null );
+				}
 			} catch ( RuntimeException $e ) {
 				$out['status']  = $e->getCode();
 				$out['message'] = $e->getMessage();
+			} finally {
+				$GLOBALS['__saml_instance'] = $instance;
+				\WPVIP\SSO\Security\clear_sign_in_flags();
 			}
 		} );
 
@@ -230,11 +251,13 @@ class SignInBindingTest extends TestCase {
 			$verify = $GLOBALS['__wp_filters']['wpsimplesaml_action_verify'] ?? [];
 			$login  = $GLOBALS['__wp_filters']['wpsimplesaml_action_login'] ?? [];
 			$auth   = $GLOBALS['__wp_filters']['wp_authenticate'] ?? [];
+			$match  = $GLOBALS['__wp_filters']['wpsimplesaml_match_user'] ?? [];
 		} finally {
 			$GLOBALS['__wp_filters'] = $filters;
 		}
 
 		$this->assertContains( 'WPVIP\\SSO\\Security\\refuse_unsolicited_response', $verify[2] ?? [], 'verify check at 2, after the screen at 1' );
+		$this->assertContains( 'WPVIP\\SSO\\Security\\claim_sign_in_answer', $match[3] ?? [], 'the claim at match_user 3, after validation (PA-vip-sso-163)' );
 		$this->assertContains( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action', $login[9] ?? [], 'login start at 9, ahead of upstream at 10' );
 		$this->assertContains( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_forced_login', $auth[9] ?? [], 'forced start at 9, ahead of upstream at 10' );
 

@@ -976,6 +976,9 @@ function sign_in_die_handler( $handler ) {
  */
 function clear_sign_in_flags() {
 	unset( $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_account_creation'] );
+
+	// And the request the verify check accepted (src/sign-in-binding.php).
+	accepted_sign_in_request( false );
 }
 
 /**

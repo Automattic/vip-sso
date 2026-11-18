@@ -32,10 +32,14 @@
  *    controls keep working unchanged.
  *  - Verify, ahead of upstream (priority 2, after the sign-in screen at 1):
  *    the browser must present a well-formed nonce (checked before anything
- *    is read, so an anonymous POST cannot choose a row to look up), the
+ *    is read, so an anonymous POST cannot choose a row to look up), and the
  *    record for that nonce must be live and name the Response's
- *    InResponseTo, and the request must not have been answered. The answer
- *    is claimed atomically, once. Every refusal is the uniform 400
+ *    InResponseTo. Nothing is written here: the Response is still only
+ *    bytes anyone could have posted.
+ *  - After php-saml validated the Response (`wpsimplesaml_match_user`
+ *    priority 3, PA-vip-sso-163): the validated document must answer the
+ *    request the check above accepted, and the answer is claimed
+ *    atomically, once. Every refusal, at either step, is the uniform 400
  *    (refuse_sign_in()).
  *
  * WHY __Host- (PA-vip-sso-033). A cookie without the prefix can be written
@@ -410,18 +414,27 @@ function send_binding_cookie( $value, $max_age ) {
  *   request (a Response minted in another browser, or a tab whose start a
  *   newer one replaced);
  * - `unknown_request`: the browser's nonce has no sign-in this site started
- *   in the last SIGN_IN_REQUEST_TTL seconds;
- * - `replayed`: the request was already answered.
+ *   in the last SIGN_IN_REQUEST_TTL seconds.
  *
  * On the multisite forwarding site only `unsolicited`, `unknown_request` and
  * `replayed` apply, from the by-request-ID index and the answered claim, with
  * no cookie read and nothing claimed (refuse_unanswerable_forward()).
  *
- * The answer is claimed only after every check passes, so a refusal writes
- * nothing. The cookie is cleared on the answer and on every refusal.
- * Nothing here runs while the setting is off.
+ * Nothing is claimed here (PA-vip-sso-163, red team 0.11.0 F-05): php-saml
+ * has validated nothing yet, so a claim at this point let anyone who started
+ * a sign-in write a replay row with an unsigned Response, and let a forged
+ * Response naming a victim's request use up the victim's sign-in. The
+ * InResponseTo that passed is remembered for this request only
+ * (accepted_sign_in_request()), and claim_sign_in_answer() claims it once
+ * php-saml has validated the document. Each refusal returns, so a site
+ * `wp_die_handler` that comes back leaves nothing remembered and the claim
+ * step refuses. The cookie is cleared on every refusal. Nothing here runs
+ * while the setting is off.
  */
 function refuse_unsolicited_response() {
+	// Whatever an earlier verify in this process accepted is not this one's.
+	accepted_sign_in_request( false );
+
 	if ( ! rejects_unsolicited() ) {
 		return;
 	}
@@ -453,6 +466,7 @@ function refuse_unsolicited_response() {
 
 	if ( null === $in_response_to ) {
 		refuse_unsolicited( 'unsolicited' );
+		return;
 	}
 
 	$fields = array( 'request' => substr( md5( $in_response_to ), 0, 12 ) );
@@ -461,27 +475,139 @@ function refuse_unsolicited_response() {
 	// Before any read: without the cookie there is nothing to look up.
 	if ( '' === $held ) {
 		refuse_unsolicited( 'unbound_request', $fields );
+		return;
 	}
 
 	$request_hash = outstanding_sign_in_request( $held );
 
 	if ( null === $request_hash ) {
 		refuse_unsolicited( 'unknown_request', $fields );
+		return;
 	}
 
 	if ( ! hash_equals( $request_hash, hash( 'sha256', $in_response_to ) ) ) {
 		refuse_unsolicited( 'unbound_request', $fields );
+		return;
 	}
 
-	// Atomic: of several copies posted at once, exactly one is answered (the
-	// replay table's primary key decides; see Security\claim_replay()). Reached
-	// only for the request this browser's live record names. A store that
-	// cannot say refuses like a replay, with its own audit line.
+	// Reached only for the request this browser's live record names. Not a
+	// claim, and no write: claim_sign_in_answer() claims it after validation.
+	accepted_sign_in_request( $in_response_to );
+}
+
+/**
+ * The InResponseTo refuse_unsolicited_response() accepted for the Response
+ * this request posted, kept between that check (verify, priority 2) and the
+ * claim (claim_sign_in_answer(), `wpsimplesaml_match_user` priority 3).
+ * Static, so one request, and read once: each call hands back what was held
+ * and, given a value, replaces it. The verify check forgets it on entry, the
+ * claim takes it, and clear_sign_in_flags() forgets it when the verify
+ * action ends, so in a process that handles more than one verify (WP-CLI, a
+ * test runner) no request sees another's.
+ *
+ * @param string|false|null $set A request ID to remember, false to forget, null to leave it.
+ * @return string|null What was held before this call; null when nothing was.
+ */
+function accepted_sign_in_request( $set = null ) {
+	static $accepted = null;
+
+	$held = $accepted;
+
+	if ( null !== $set ) {
+		$accepted = is_string( $set ) && '' !== $set ? $set : null;
+	}
+
+	return $held;
+}
+
+/**
+ * `wpsimplesaml_match_user` at priority 3: claim the answer to the sign-in
+ * request, once, now that php-saml has validated the Response
+ * (PA-vip-sso-163). Upstream applies this filter only after
+ * processResponse() succeeded (bin/check-upstream-contract.php pins the
+ * order), after require_assertion_binding() (2) has required the signed
+ * assertion to name the same request, and ahead of the assertion replay
+ * claim (5) and every account step. Refuses, with the uniform 400 and an
+ * audit line `sign_in_response_refused`:
+ *
+ * - `unbound_request`: the verify check accepted no request for this
+ *   Response (it did not run, or it refused and a site `wp_die_handler`
+ *   came back), or the validated document answers another one;
+ * - `replayed`: the request was already answered, or the store could not
+ *   say (its own `replay_store_unavailable` line explains which).
+ *
+ * The value claimed is read from the document php-saml validated
+ * (getLastResponseXML(), decrypted when the assertion was encrypted), not
+ * from the posted bytes. Atomic: of several copies of one valid Response
+ * posted at once, all are validated and exactly one is answered (the replay
+ * table's primary key decides; see claim_replay()). A Response that fails
+ * validation never reaches this, so it writes no row and leaves the request
+ * answerable by the genuine one. Each refusal goes through refuse_sign_in(),
+ * which marks the sign-in refused (Identity\sign_in_refused()), so a lost
+ * claim leaves no account for the role and name writers even when a site
+ * `wp_die_handler` returns. The cookie is cleared on the answer and on
+ * every refusal. Nothing here runs while the setting is off.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback, passed through.
+ * @param string              $email      Unused.
+ * @param array               $attributes Unused.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function claim_sign_in_answer( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	// Taken before anything else, so it is never left behind for a later call.
+	$accepted = accepted_sign_in_request( false );
+
+	if ( ! rejects_unsolicited() ) {
+		return $user;
+	}
+
+	$auth           = saml_auth();
+	$in_response_to = validated_in_response_to( $auth ? (string) $auth->getLastResponseXML() : '' );
+	$fields         = null === $in_response_to ? array() : array( 'request' => substr( md5( $in_response_to ), 0, 12 ) );
+
+	// Fails closed: a sign-in that reached this point without passing the
+	// verify check, or with a document that answers another request.
+	if ( null === $accepted || null === $in_response_to || ! hash_equals( $accepted, $in_response_to ) ) {
+		refuse_unsolicited( 'unbound_request', $fields );
+		return $user;
+	}
+
+	// A store that cannot say refuses like a replay, with its own audit line.
 	if ( ! claim_replay( KIND_SIGN_IN_ANSWER, $in_response_to, time() + SIGN_IN_REQUEST_TTL ) ) {
 		refuse_unsolicited( 'replayed', $fields );
+		return $user;
 	}
 
 	send_binding_cookie( '', 0 );
+
+	return $user;
+}
+
+/**
+ * The InResponseTo on the root of the Response php-saml validated, the
+ * element response_in_response_to() reads from the posted bytes. Null when
+ * the document is unreadable, is not a SAML Response, or carries none.
+ *
+ * @param string $xml Response document as php-saml validated it (decrypted).
+ * @return string|null
+ */
+function validated_in_response_to( $xml ) {
+	$dom = new \DOMDocument();
+
+	if ( '' === $xml || ! @$dom->loadXML( $xml, LIBXML_NONET ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an unreadable document answers no request.
+		return null;
+	}
+
+	$root = $dom->documentElement;
+
+	if ( ! $root instanceof \DOMElement || \OneLogin\Saml2\Constants::NS_SAMLP !== $root->namespaceURI || 'Response' !== $root->localName ) {
+		return null;
+	}
+
+	$value = (string) $root->getAttribute( 'InResponseTo' );
+
+	return '' === $value ? null : $value;
 }
 
 /**
