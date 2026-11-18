@@ -224,7 +224,8 @@ function preflight_output_schema() {
 
 /**
  * Ability callback: the preflight report, exactly as `wp vip-sso preflight
- * --format=json` prints it. Core has already validated the input against
+ * --format=json` prints it, except that the identity_binding check reads the
+ * census snapshot instead of counting. Core has already validated the input against
  * the schema, so only the one documented argument is passed on.
  *
  * @param array $input Ability input.
@@ -236,6 +237,10 @@ function preflight( $input = array() ) {
 	return \WPVIP\SSO\Preflight\run(
 		array(
 			'expiry_warn_days' => (int) ( $input['expiry_warn_days'] ?? \WPVIP\SSO\Preflight\DEFAULT_EXPIRY_WARN_DAYS ),
+			// An HTTP request must not page a network for minutes: the
+			// identity_binding check reads the census snapshot, and says so in
+			// its detail (`census_source`, `computed_at`).
+			'census'           => 'snapshot',
 		)
 	);
 }

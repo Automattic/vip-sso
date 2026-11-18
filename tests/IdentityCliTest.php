@@ -1077,6 +1077,34 @@ class IdentityCliTest extends TestCase {
 		$this->assertStringContainsString( '1 administrator-level account(s) in all', self::last( $run, 'log' ) );
 	}
 
+	/**
+	 * Red on faa6940 (verify 0.12.1 r4 V4-04): a failed network read said
+	 * "Only 1 of 1 administrator-level accounts were examined", which is not
+	 * what happened.
+	 */
+	public function test_bindings_on_a_failed_network_read_says_the_network_could_not_be_read(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		$this->user( 10, 'a@corp.example', [ 'administrator' ] );
+		$GLOBALS['wpdb']->fault       = 'false';
+		$GLOBALS['wpdb']->fault_match = '/^SELECT user_id FROM `wp_usermeta` FORCE INDEX/';
+
+		$run = $this->bindings( [ 'status' => 'all' ] );
+
+		$this->assertNull( $run['error'] );
+		$this->assertSame( [ 10 ], self::ids_of( $run ), 'this site is still counted' );
+		$this->assertSame( 'The network\'s accounts could not be read; only this site\'s were examined.', self::last( $run, 'warning' ) );
+		$this->assertStringNotContainsString( 'Only 1 of 1', $run['text'] );
+	}
+
+	public function test_bindings_counts_through_the_budgeted_live_read(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/class-cli.php' );
+
+		$this->assertStringContainsString( 'Census\\count_live( Census\\CENSUS_CLI_SECONDS )', $source );
+		$this->assertStringContainsString( "reached its %d-second budget with %d of %d sites examined", $source, 'past the budget it warns with the sites examined' );
+		$this->assertSame( 120, \WPVIP\SSO\Census\CENSUS_CLI_SECONDS );
+	}
+
 	public function test_bindings_never_queries_the_whole_user_table(): void {
 		$this->populate();
 		$calls = $GLOBALS['__wp_get_users_calls'];

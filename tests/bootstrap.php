@@ -1783,6 +1783,7 @@ require_once dirname( __DIR__ ) . '/src/audience-binding.php';
 require_once dirname( __DIR__ ) . '/src/sp-metadata.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
+require_once dirname( __DIR__ ) . '/src/census.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';
 require_once dirname( __DIR__ ) . '/src/legacy-cleanup.php';
