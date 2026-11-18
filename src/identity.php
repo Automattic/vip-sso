@@ -71,6 +71,7 @@
 
 namespace WPVIP\SSO\Identity;
 
+use function WPVIP\SSO\Census\bump_for_account;
 use function WPVIP\SSO\Config\log_once;
 use function WPVIP\SSO\Config\setting_audit_name;
 use function WPVIP\SSO\env;
@@ -136,7 +137,8 @@ const LIST_CAP     = 1000;
  * Where the settings screen notice keeps the count it last showed
  * (Admin\unbound_admins_notice()), and for how long: a transient on a single
  * site and on a multisite in per-site mode, a site transient in network
- * mode. forget_census_notice() deletes it when a binding changes.
+ * mode. Census\bump() deletes it while the notice still reads it; the
+ * census snapshot replaces it (0.14.0) and uninstall deletes it.
  */
 const CENSUS_NOTICE_TRANSIENT = 'vip_sso_unbound_admins';
 const CENSUS_NOTICE_TTL       = 300;
@@ -2576,8 +2578,8 @@ function store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, $c
 
 	lock_residue( $user_id, array( 'inserted' => true ) );
 
-	// The account is bound now: the settings screen counts again.
-	forget_census_notice();
+	// The account is bound now: the census snapshot is stale (src/census.php).
+	bump_for_account( $user_id );
 
 	$rows = binding_rows( $user_id );
 
@@ -2876,8 +2878,8 @@ function remove_binding_rows( $user_id, array $rows, $keep_claim = '' ) {
 	}
 
 	// A binding removed (an unbind, a replace, a duplicate-row cleanup): the
-	// settings screen counts again. clear_binding() ends up here too.
-	forget_census_notice();
+	// census snapshot is stale. clear_binding() ends up here too.
+	bump_for_account( $user_id );
 
 	foreach ( $rows as $row ) {
 		if ( '' !== (string) $keep_claim && name_id_key( $scope, $row ) === (string) $keep_claim ) {
@@ -2938,9 +2940,9 @@ function clear_binding( $user_id, $release_claims = false ) {
 			}
 
 			// After the approval is gone too (remove_binding_rows() already
-			// forgot the count once; nothing can have cached it in between).
+			// bumped once; a job that read the census in between is stale again).
 			if ( $approval ) {
-				forget_census_notice();
+				bump_for_account( $user_id );
 			}
 
 			$released = 0;
@@ -3080,8 +3082,8 @@ function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
 		return 0;
 	}
 
-	// An approved account can sign in, so it leaves the settings screen count.
-	forget_census_notice();
+	// An approved account can sign in, so it leaves the unbound count.
+	bump_for_account( $user_id );
 
 	log_event(
 		'identity_bind_approved',
@@ -3250,8 +3252,8 @@ function claim_approval( $user_id, &$expired ) {
 	}
 
 	// The approval is used up: until the binding it pays for is written the
-	// account is unbound again, so the settings screen counts again.
-	forget_census_notice();
+	// account is unbound again, so the census snapshot is stale.
+	bump_for_account( (int) $user_id );
 
 	return true;
 }
@@ -3778,28 +3780,12 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
 		$total = max( (int) $query->get_total(), count( $ids ) );
 	}
 
-	if ( is_multisite() ) {
-		$logins = array_slice( array_values( array_filter( (array) get_super_admins(), 'is_string' ) ), 0, MAX_EXAMINED );
+	$known = array_flip( $ids );
 
-		if ( $logins ) {
-			$query = new \WP_User_Query(
-				array(
-					'blog_id'     => 0,
-					'login__in'   => $logins,
-					'fields'      => 'ID',
-					'number'      => MAX_EXAMINED,
-					'count_total' => false,
-				)
-			);
-
-			$known = array_flip( $ids );
-
-			foreach ( array_map( 'intval', (array) $query->get_results() ) as $id ) {
-				if ( ! isset( $known[ $id ] ) ) {
-					$ids[] = $id;
-					++$total;
-				}
-			}
+	foreach ( super_admin_ids() as $id ) {
+		if ( ! isset( $known[ $id ] ) ) {
+			$ids[] = $id;
+			++$total;
 		}
 	}
 
@@ -3813,6 +3799,38 @@ function admin_level_accounts( $cap = MAX_EXAMINED ) {
 		'sites_truncated' => $sites_truncated,
 		'more'            => $more,
 	);
+}
+
+/**
+ * The account IDs of the Super Admins, on a multisite: one query over their
+ * logins (no total: its rows are counted by the caller), at most
+ * MAX_EXAMINED. None on a single site. Shared by admin_level_accounts() and
+ * the census (src/census.php), so the two read Super Admins the same way.
+ *
+ * @return int[]
+ */
+function super_admin_ids() {
+	if ( ! is_multisite() ) {
+		return array();
+	}
+
+	$logins = array_slice( array_values( array_filter( (array) get_super_admins(), 'is_string' ) ), 0, MAX_EXAMINED );
+
+	if ( ! $logins ) {
+		return array();
+	}
+
+	$query = new \WP_User_Query(
+		array(
+			'blog_id'     => 0,
+			'login__in'   => $logins,
+			'fields'      => 'ID',
+			'number'      => MAX_EXAMINED,
+			'count_total' => false,
+		)
+	);
+
+	return array_values( array_filter( array_map( 'intval', (array) $query->get_results() ) ) );
 }
 
 /**
@@ -3862,36 +3880,6 @@ function binding_overview( array $ids ) {
 	}
 
 	return $overview;
-}
-
-/**
- * Forget the count the settings screen notice cached
- * (Admin\unbound_admins_notice()), so its next load counts again. Called
- * wherever a binding is written (store_binding_rows()), removed
- * (remove_binding_rows(), which clear_binding() and a replace go through) or
- * approved (approve_next_sign_in()), and when an approval is used up
- * (claim_approval()): the notice is right on the next load after
- * `wp vip-sso bind` or `unbind`, and after a sign-in that binds.
- *
- * Both stores are cleared on a multisite: the notice uses the site transient
- * in network mode and the current site's transient in per-site mode, and a
- * binding is one row for the whole network either way. In per-site mode only
- * the site the change was made on is cleared; another site of the network
- * that also counts this account shows its old count until
- * CENSUS_NOTICE_TTL passes. Other changes (a role granted or removed, an
- * account created or deleted, a Super Admin added, an approval that expires
- * unused) do not come through here and show after CENSUS_NOTICE_TTL at the
- * latest.
- *
- * Deletes only; never computes or stores a count. With a persistent object
- * cache that is no query.
- */
-function forget_census_notice() {
-	delete_transient( CENSUS_NOTICE_TRANSIENT );
-
-	if ( is_multisite() ) {
-		delete_site_transient( CENSUS_NOTICE_TRANSIENT );
-	}
 }
 
 /**
