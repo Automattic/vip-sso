@@ -38,7 +38,6 @@ use function WPVIP\SSO\Config\soap_logout_advertisement;
 use function WPVIP\SSO\Config\sp_home_url;
 use function WPVIP\SSO\Config\stored_sp_base;
 use function WPVIP\SSO\Census\count_live;
-use function WPVIP\SSO\Census\ensure_booked;
 use function WPVIP\SSO\Census\is_stale;
 use function WPVIP\SSO\Census\needs_recount;
 use function WPVIP\SSO\Census\snapshot;
@@ -3157,8 +3156,12 @@ function identity_binding_census_warns( array $accounts ) {
 
 /**
  * The identity_binding result from the census snapshot, for the ability
- * (Census\snapshot(); nothing is counted). No snapshot yet is a skip that says
- * the accounts are being counted (a warn when something else already warns);
+ * (Census\snapshot(); nothing is counted). Read-only: it books no census job
+ * and writes nothing (SecUnit, 0.14.0 fix batch 1). The ability is annotated
+ * read-only and any reader with the diagnostics capability may call it over
+ * REST, so only the settings screen books (Admin\unbound_admins_notice()),
+ * besides the bumps of a change. No snapshot yet is a skip that says no count
+ * is stored and how to get one (a warn when something else already warns);
  * a stale or incomplete one warns and says so, and one that counted no
  * unbound account but is incomplete or failed warns that the count could not
  * be finished (never a pass). The snapshot holds numbers
@@ -3174,10 +3177,8 @@ function identity_binding_from_snapshot( $mode, array $warns, array $detail ) {
 	$detail['census_source'] = 'snapshot';
 
 	if ( null === $snapshot ) {
-		ensure_booked();
-
 		$detail['computed_at'] = null;
-		$warns[]               = 'VIP SSO is counting administrator-level accounts that are not bound. Run `wp vip-sso preflight` for the count now.';
+		$warns[]               = 'No count of administrator-level accounts that are not bound is stored yet. Opening the SSO settings screen starts one; run `wp vip-sso preflight` for the count now.';
 
 		return check( 'identity_binding', count( $warns ) > 1 ? 'warn' : 'skip', implode( ' ', $warns ), $detail );
 	}
@@ -3202,8 +3203,7 @@ function identity_binding_from_snapshot( $mode, array $warns, array $detail ) {
 	}
 
 	if ( $recount ) {
-		ensure_booked();
-		$warns[] = 'The count is being updated; this is the previous one.';
+		$warns[] = 'The count is out of date; this is the previous one. Opening the SSO settings screen updates it; run `wp vip-sso preflight` for the count now.';
 	}
 
 	if ( $unbound && MODE_FIRST_LOGIN === $mode ) {

@@ -163,20 +163,23 @@ class CensusReadersTest extends TestCase {
 		$this->assertSame( 'There are no administrator-level accounts to bind.', $check['message'] );
 	}
 
-	/** Red on faa6940: the ability counted live, however large the network. */
-	public function test_no_snapshot_is_a_skip_that_says_the_accounts_are_being_counted_and_books_the_job(): void {
+	/**
+	 * Red on faa6940: the ability counted live, however large the network. Books nothing (SecUnit, 0.14.0 fix batch
+	 * 1; red on e16c346, which booked the census job from the ability).
+	 */
+	public function test_no_snapshot_is_a_skip_that_says_no_count_is_stored_and_books_nothing(): void {
 		$this->admin( 1 );
 		$GLOBALS['wpdb']->reset();
 
 		$check = $this->snapshot_check();
 
 		$this->assertSame( 'skip', $check['status'] );
-		$this->assertSame( 'VIP SSO is counting administrator-level accounts that are not bound. Run `wp vip-sso preflight` for the count now.', $check['message'] );
+		$this->assertSame( 'No count of administrator-level accounts that are not bound is stored yet. Opening the SSO settings screen starts one; run `wp vip-sso preflight` for the count now.', $check['message'] );
 		$this->assertSame( 'snapshot', $check['detail']['census_source'] );
 		$this->assertNull( $check['detail']['computed_at'] );
 		$this->assertSame( [], $GLOBALS['wpdb']->queries );
 		$this->assertSame( [], $GLOBALS['__wp_user_queries'] );
-		$this->assertArrayHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'] );
+		$this->assertSame( [], $GLOBALS['__wp_cron'], 'no census job booked' );
 	}
 
 	public function test_no_snapshot_still_reports_another_warning_as_a_warning(): void {
@@ -190,10 +193,11 @@ class CensusReadersTest extends TestCase {
 
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertStringContainsString( 'requests a transient NameID', $check['message'] );
-		$this->assertStringContainsString( 'VIP SSO is counting administrator-level accounts', $check['message'] );
+		$this->assertStringContainsString( 'No count of administrator-level accounts that are not bound is stored yet.', $check['message'] );
 	}
 
-	public function test_a_stale_snapshot_shows_the_old_count_says_it_is_updating_and_books_the_job(): void {
+	/** Red on e16c346: the ability booked the census job. */
+	public function test_a_stale_snapshot_shows_the_old_count_says_it_is_out_of_date_and_books_nothing(): void {
 		$this->store_snapshot( $this->fresh( [ 'unbound' => 3 ] ), true );
 
 		$check = $this->snapshot_check();
@@ -201,11 +205,14 @@ class CensusReadersTest extends TestCase {
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertTrue( $check['detail']['stale'] );
 		$this->assertSame( 3, $check['detail']['unbound_count'] );
-		$this->assertStringContainsString( 'The count is being updated; this is the previous one.', $check['message'] );
-		$this->assertArrayHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'] );
+		$this->assertStringContainsString( 'The count is out of date; this is the previous one. Opening the SSO settings screen updates it', $check['message'] );
+		$this->assertSame( [], $GLOBALS['__wp_cron'], 'no census job booked' );
 	}
 
-	/** A snapshot whose read failed: never a pass, says the numbers may be low, retries only a transient failure (assembly 0.14.0). */
+	/**
+	 * A snapshot whose read failed: never a pass, says the numbers may be low, and says it is out of date only for a
+	 * transient failure (assembly 0.14.0). The ability books no retry itself (fix batch 1): the settings screen does.
+	 */
 	public function test_a_snapshot_whose_read_failed_warns_and_retries_only_a_transient_failure(): void {
 		$this->store_snapshot( $this->fresh( [ 'unbound' => 0, 'total' => 0, 'complete' => false, 'read_error' => 'transient', 'sites_examined' => 0, 'sites_total' => 0 ] ) );
 
@@ -214,17 +221,16 @@ class CensusReadersTest extends TestCase {
 		$this->assertSame( 'warn', $check['status'], 'a failed read that counted none is not a pass' );
 		$this->assertSame( 'transient', $check['detail']['read_error'] );
 		$this->assertStringContainsString( 'The last count could not read every administrator-level account, so these numbers may be low.', $check['message'] );
-		$this->assertStringContainsString( 'The count is being updated', $check['message'] );
-		$this->assertArrayHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'] );
+		$this->assertStringContainsString( 'The count is out of date', $check['message'] );
+		$this->assertSame( [], $GLOBALS['__wp_cron'], 'no census job booked' );
 
-		$GLOBALS['__wp_cron'] = [];
 		$this->store_snapshot( $this->fresh( [ 'unbound' => 0, 'total' => 0, 'complete' => false, 'read_error' => 'permanent', 'sites_examined' => 0, 'sites_total' => 0 ] ) );
 
 		$check = $this->snapshot_check();
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertStringNotContainsString( 'being updated', $check['message'] );
-		$this->assertSame( [], $GLOBALS['__wp_cron'], 'the job would fail the same way' );
+		$this->assertStringNotContainsString( 'out of date', $check['message'], 'the job would fail the same way' );
+		$this->assertSame( [], $GLOBALS['__wp_cron'] );
 	}
 
 	public function test_needs_recount_skips_only_a_permanent_failure_under_the_current_token_and_age(): void {
@@ -304,6 +310,46 @@ class CensusReadersTest extends TestCase {
 		$this->assertSame( [], array_filter( $GLOBALS['wpdb']->queries, static fn( $q ) => false !== stripos( (string) $q, 'capabilities' ) ), 'no role_holders() statement' );
 		$this->assertSame( [], $GLOBALS['__wp_user_queries'] );
 		$this->assertSame( [], $GLOBALS['__wp_meta_cache_calls'] );
+	}
+
+	/**
+	 * The vip-sso/preflight ability is read-only (SecUnit, 0.14.0 fix batch 1): with no snapshot, a stale one, or a
+	 * failed one, the whole ability call books no census job and writes nothing. Only the settings screen books
+	 * (Admin\unbound_admins_notice()). Red on e16c346: the ability called Census\ensure_booked().
+	 *
+	 * @dataProvider snapshots_that_want_a_count
+	 */
+	public function test_the_ability_never_books_the_census_job_or_writes( ?array $stored, bool $stale ): void {
+		$this->admin( 1 );
+
+		if ( null !== $stored ) {
+			$this->store_snapshot( $this->fresh( $stored ), $stale );
+		}
+
+		$GLOBALS['__wp_cron']        = [];
+		$GLOBALS['__wp_write_calls'] = [];
+
+		$check = $this->ability_check();
+
+		$this->assertSame( 'snapshot', $check['detail']['census_source'] );
+		$this->assertSame( [], $GLOBALS['__wp_cron'], 'no census job booked' );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'no write of any kind' );
+		$this->assertStringContainsString( 'wp vip-sso preflight', $check['message'] );
+	}
+
+	public static function snapshots_that_want_a_count(): array {
+		return [
+			'no snapshot'        => [ null, false ],
+			'stale snapshot'     => [ [ 'unbound' => 3 ], true ],
+			'transient failure'  => [ [ 'unbound' => 0, 'total' => 0, 'complete' => false, 'read_error' => 'transient', 'sites_examined' => 0, 'sites_total' => 0 ], false ],
+		];
+	}
+
+	/** The source holds no ensure_booked() call: the read-only ability cannot reach one through preflight. */
+	public function test_preflight_and_the_abilities_never_call_ensure_booked(): void {
+		foreach ( [ 'preflight.php', 'abilities.php' ] as $file ) {
+			$this->assertStringNotContainsString( 'ensure_booked', (string) file_get_contents( dirname( __DIR__ ) . '/src/' . $file ), $file );
+		}
 	}
 
 	public function test_the_cli_report_counts_live_and_says_so(): void {
