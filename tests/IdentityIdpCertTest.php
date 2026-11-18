@@ -495,19 +495,36 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( 'identity_mismatch', self::events( $log, 'identity_refused' )[0]['reason'] );
 	}
 
-	public function test_a_transient_nameid_on_a_bound_account_is_held_to_its_cert_without_writing(): void {
+	/**
+	 * PA-vip-sso-167 (red team VAL-01). This test used to pin that a transient NameID on a bound account was held
+	 * to the binding's certificate only: refused `idp_cert_mismatch` under another certificate, accepted under its
+	 * own with no NameID comparison. That acceptance is the finding. A bound account is now refused for a transient
+	 * NameID whatever certificate verified it, before the certificate is looked at, and still nothing is written.
+	 */
+	public function test_a_transient_nameid_on_a_bound_account_is_refused_whatever_certificate_verified_it(): void {
 		$this->bound_user( 7, 'a' );
-		$this->verified_by( [ 'b' ], self::assertion_signed_by( 'b', 'x' ), 'x', self::TRANSIENT );
 
-		[ $code, $log ] = $this->sign_in();
+		foreach ( [ 'b', 'a' ] as $signed_by ) {
+			$this->verified_by( [ $signed_by ], self::assertion_signed_by( $signed_by, 'x' ), 'x', self::TRANSIENT );
 
-		$this->assert_refused_for_cert( $code, $log );
-		$this->assertSame( [], $this->writes() );
+			[ $code, $log ] = $this->sign_in();
 
-		$this->verified_by( [ 'a' ], self::assertion_signed_by( 'a', 'x' ), 'x', self::TRANSIENT );
-		[ $code ] = $this->sign_in();
-		$this->assertSame( 0, $code, 'its own cert passes' );
-		$this->assertSame( [], $this->writes(), 'and a transient sign-in still binds nothing' );
+			$this->assertSame( 400, $code, "signed by $signed_by" );
+			$this->assertSame(
+				[
+					[
+						'event'   => 'identity_refused',
+						'reason'  => 'identity_mismatch',
+						'user_id' => 7,
+						'mode'    => 'strict',
+						'detail'  => 'name_id_format',
+					],
+				],
+				self::events( $log, 'identity_refused' ),
+				"signed by $signed_by"
+			);
+			$this->assertSame( [], $this->writes(), 'and a transient sign-in still writes nothing' );
+		}
 	}
 
 	public function test_a_bound_cert_with_no_determinable_signer_is_refused(): void {
@@ -1107,11 +1124,34 @@ class IdentityIdpCertTest extends TestCase {
 		return self::$keys[ $label ][1];
 	}
 
+	/**
+	 * A lost race for the certificate row fails the write. PA-vip-sso-167 changed how the foreign row gets there:
+	 * it used to be planted on the unbound account before the write, and a certificate row on an account with no
+	 * binding is now removed before a binding is written (the next test; red team VAL-04). So the other request's
+	 * row lands where a race puts it, after this request's binding row.
+	 */
 	public function test_write_binding_fails_when_the_cert_row_is_taken_by_another_value(): void {
 		$this->user( 7, self::USER );
-		$GLOBALS['__wp_user_meta'][7][ self::CERT_META ] = self::fp( 'b' );
+		$GLOBALS['__after_add_user_meta'] = [
+			'_vip_saml_name_id_hash',
+			static function () {
+				$GLOBALS['__wp_user_meta'][7]['_vip_saml_name_id_cert'] = (string) openssl_x509_fingerprint( IdentityIdpCertTest::cert_of( 'b' ), 'sha256' );
+			},
+		];
 
 		$this->assertFalse( write_binding( 7, name_id_hash( self::USER, self::EMAIL_FORMAT ), 'first_login', false, self::IDP, self::fp( 'a' ) ) );
+		$this->assertSame( self::fp( 'b' ), bound_cert( 7 ), 'the winner of the row keeps it' );
+	}
+
+	/** PA-vip-sso-167 (red team VAL-04, V-05b): a certificate or IdP row left on an account with no binding joins no binding. */
+	public function test_a_certificate_row_left_on_an_unbound_account_is_removed_before_a_binding_is_written(): void {
+		$this->user( 7, self::USER );
+		$GLOBALS['__wp_user_meta'][7][ self::CERT_META ]         = self::fp( 'b' );
+		$GLOBALS['__wp_user_meta'][7]['_vip_saml_name_id_idp'] = 'https://other-idp.example/realm';
+
+		$this->assertTrue( write_binding( 7, name_id_hash( self::USER, self::EMAIL_FORMAT ), 'first_login', false, self::IDP, self::fp( 'a' ) ) );
+		$this->assertSame( [ self::fp( 'a' ) ], bound_certs( 7 ), 'the set is this binding\'s own' );
+		$this->assertSame( [ self::IDP ], vip_sso_test_meta_values( 7, '_vip_saml_name_id_idp' ), 'and so is the IdP' );
 	}
 
 	// --- clearing --------------------------------------------------------------------

@@ -53,10 +53,16 @@ trait BindingRaceHarness {
 	/** @var int How many requests of this harness are running: above zero, the next one is another request landing inside it. */
 	private $race_depth = 0;
 
+	/** @var string[] Keypair labels the site lists as extra signing certificates, as pasted IdP metadata does (PA-vip-sso-167). */
+	private array $race_extras = [];
+
+	/** @var string The NameID Format php-saml reports for the next sign-ins; '' is the email format. */
+	private string $race_format = '';
+
 	private static function race_boot(): void {
 		self::$race_roles = self::$race_roles ?: $GLOBALS['__wp_roles'];
 
-		foreach ( [ 'a', 'b' ] as $label ) {
+		foreach ( [ 'a', 'b', 'c' ] as $label ) {
 			if ( isset( self::$race_keys[ $label ] ) ) {
 				continue;
 			}
@@ -97,6 +103,8 @@ trait BindingRaceHarness {
 			$GLOBALS['__wp_meta_snapshot'],
 			$GLOBALS['vip_simple_saml_authenticating']
 		);
+		$this->race_extras                = [];
+		$this->race_format                = '';
 		$_POST                            = [];
 		$GLOBALS['__vip_env']             = [];
 		$GLOBALS['__wp_filters']          = [];
@@ -223,6 +231,17 @@ trait BindingRaceHarness {
 		$entity = '' === $entity ? self::race_idp() : $entity;
 		$xml    = null === $signed_by ? '' : self::race_signed_response( $signed_by, $name_id );
 
+		$idp    = [
+			'entityId'            => $entity,
+			'singleSignOnService' => [ 'url' => $entity . '/sso' ],
+			'x509cert'            => self::$race_keys['a'][1],
+		];
+
+		// Extra signing certificates, as pasted IdP metadata lists them (race_extras; PA-vip-sso-167).
+		if ( $this->race_extras ) {
+			$idp['x509certMulti'] = [ 'signing' => array_map( static fn( $label ) => self::$race_keys[ $label ][1], $this->race_extras ) ];
+		}
+
 		$settings = new \OneLogin\Saml2\Settings(
 			[
 				'strict' => false,
@@ -230,21 +249,18 @@ trait BindingRaceHarness {
 					'entityId'                 => 'https://sp.corp.example/',
 					'assertionConsumerService' => [ 'url' => 'https://sp.corp.example/sso/verify/' ],
 				],
-				'idp'    => [
-					'entityId'            => $entity,
-					'singleSignOnService' => [ 'url' => $entity . '/sso' ],
-					'x509cert'            => self::$race_keys['a'][1],
-				],
+				'idp'    => $idp,
 			],
 			false
 		);
 
-		$_POST = '' === $xml ? [] : [ 'SAMLResponse' => base64_encode( $xml ) ];
+		$_POST  = '' === $xml ? [] : [ 'SAMLResponse' => base64_encode( $xml ) ];
+		$format = '' === $this->race_format ? 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' : $this->race_format;
 
-		$GLOBALS['__saml_instance'] = new class( $settings, $name_id, $xml ) {
-			public function __construct( private $settings, private $value, private $xml ) {}
+		$GLOBALS['__saml_instance'] = new class( $settings, $name_id, $xml, $format ) {
+			public function __construct( private $settings, private $value, private $xml, private $format ) {}
 			public function getNameId() { return $this->value; }
-			public function getNameIdFormat() { return 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'; }
+			public function getNameIdFormat() { return $this->format; }
 			public function getSettings() { return $this->settings; }
 			public function getLastRequestXML() { return ''; }
 			public function getLastResponseXML() { return $this->xml; }
@@ -593,7 +609,7 @@ trait BindingRaceHarness {
 		return array_values(
 			array_filter(
 				$GLOBALS['__wp_write_calls'],
-				static fn( $call ) => in_array( $call, [ 'add_user_meta', 'update_user_meta', 'delete_user_meta' ], true )
+				static fn( $call ) => in_array( $call, [ 'add_user_meta', 'update_user_meta', 'delete_user_meta', 'delete_metadata_by_mid' ], true )
 			)
 		);
 	}

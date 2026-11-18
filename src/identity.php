@@ -145,7 +145,7 @@ const CENSUS_NOTICE_TTL       = 300;
 const SOURCES = array( 'created', 'first_login', 'operator', 'approved' );
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy' );
+const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy', 'name_id_format' );
 
 /**
  * Seconds a NameID claim is trusted before it can be repaired. A claim whose
@@ -924,6 +924,10 @@ function apply_cert_set( $user_id, array $held, array $kept ) {
  * - A verifying certificate is in the recorded set, or is a rotation
  *   certificate (VIP_SAML_IDP_CERT_NEW; never an extra signing certificate
  *   from pasted metadata): accepted. Otherwise refused `idp_cert_mismatch`.
+ *   A set that holds none of the configured primary and rotation certificates
+ *   was recorded under a metadata extra: it accepts only the certificates it
+ *   holds, so the rotation certificate is refused there too
+ *   (PA-vip-sso-167).
  * - A sign-in accepted on the primary or the rotation certificate unions the
  *   primary and rotation certificates the site configures now into the set,
  *   capped at CERT_SET_MAX with the oldest dropped; a change to the set is
@@ -989,7 +993,13 @@ function refresh_decision( array $stored, string $idp, array $certs ): array {
 	} else {
 		$accepted = array_values( array_intersect( $signers, $held ) );
 
-		if ( ! $accepted ) {
+		// A set that holds none of the certificates the operator names (the primary, VIP_SAML_IDP_CERT_NEW) was
+		// recorded under a metadata extra, alone. It accepts only what it holds: the rotation certificate does not
+		// open it, and the primary is not in it, so both are refused until an operator rebinds the account
+		// (PA-vip-sso-167, review 0.13.0 Q3). Derived from the configuration, never from a stored flag.
+		$extra_only = ! array_intersect( $held, (array) ( $certs['configured'] ?? array() ) );
+
+		if ( ! $accepted && ! $extra_only ) {
 			$accepted = array_values( array_intersect( $signers, (array) ( $certs['rotation'] ?? array() ) ) );
 		}
 
@@ -2735,8 +2745,9 @@ function approval_row_present( $user_id ) {
  * - Mode off: nothing is checked (index_name_id() keeps its 0.6.0 behavior).
  * - No NameID (or no php-saml instance): refused, `identity_unbindable`.
  * - A transient NameID cannot be bound: an administrator-level account is
- *   refused `identity_unbindable`; any other account signs in unbound and
- *   nothing is written.
+ *   refused `identity_unbindable`; an account that holds a binding is refused
+ *   `identity_mismatch` with `detail` `name_id_format` (PA-vip-sso-167); any
+ *   other account signs in unbound and nothing is written.
  * - An unexpired operator approval (`wp vip-sso bind --next-sign-in`) is
  *   claimed and the account is (re)bound to this NameID.
  * - Bound to this NameID: passes with no write. Bound to another:
@@ -2892,11 +2903,12 @@ function evaluate_binding( $user, $email, $write ) {
 			refuse( 'identity_mismatch', $id, array( 'mismatch' => 'idp' ) );
 		}
 
-		// Nor one bound under another certificate. Writes nothing.
-		$held = stored_binding( $id );
-
-		if ( 'bound' === $held['state'] && '' !== $held['cert'] ) {
-			refresh_bound_account( $id, $held, $idp, $certs, false );
+		// Nor any account that holds a binding (one row, or two in conflict): a bound account is held to its
+		// NameID whatever Format arrives, and a transient value can never be the one it is bound to (red team
+		// 0.13.0 VAL-01). Decided on the binding rows alone, whatever certificate or IdP is recorded with them.
+		// Read from the cached user meta: no statement, nothing written.
+		if ( 'none' !== stored_binding( $id )['state'] ) {
+			refuse( 'identity_mismatch', $id, array( 'detail' => 'name_id_format' ) );
 		}
 
 		return $user;
