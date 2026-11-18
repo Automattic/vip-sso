@@ -586,7 +586,8 @@ function sign_in_start_client_budget() {
  * forwarded header (anyone can send one). On the VIP Platform the edge sets
  * REMOTE_ADDR to the client's address. An IPv6 address counts by its /64,
  * the block one host or one household is usually given, so one client cannot
- * pick a fresh budget from its own prefix. Anything that is not an IP
+ * pick a fresh budget from its own prefix; an IPv4-mapped IPv6 address
+ * (`::ffff:a.b.c.d`) counts as its IPv4 address. Anything that is not an IP
  * address (no REMOTE_ADDR, such as WP-CLI) is one client, `unknown`.
  *
  * `vip_sso_sign_in_start_client_key` lets an operator behind another proxy,
@@ -604,7 +605,14 @@ function sign_in_start_client_key() {
 	if ( false !== filter_var( $addr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 ) ) {
 		$key = $addr;
 	} elseif ( false !== filter_var( $addr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 ) ) {
-		$key = bin2hex( substr( (string) inet_pton( $addr ), 0, 8 ) ) . '::/64';
+		$packed = (string) inet_pton( $addr );
+
+		// An IPv4-mapped address (::ffff:a.b.c.d, from a dual-stack socket or a
+		// proxy) is that IPv4 client, not one /64 shared by every IPv4 client
+		// (verify 0.13.1 r2 V2-02).
+		$key = 0 === strpos( $packed, str_repeat( "\0", 10 ) . "\xff\xff" )
+			? (string) inet_ntop( substr( $packed, 12 ) )
+			: bin2hex( substr( $packed, 0, 8 ) ) . '::/64';
 	}
 
 	/**

@@ -288,7 +288,7 @@ apply_filters( 'vip_sso_sign_in_start_client_budget', int $budget ): int
 apply_filters( 'vip_sso_sign_in_start_client_key', string $key, string $remote_addr ): string
 ```
 
-- **Default:** the IPv4 address in `REMOTE_ADDR`, or its /64 for an IPv6 address; `unknown` when `REMOTE_ADDR` is not an IP address.
+- **Default:** the IPv4 address in `REMOTE_ADDR`, or its /64 for an IPv6 address (the IPv4 address for an IPv4-mapped one, `::ffff:a.b.c.d`); `unknown` when `REMOTE_ADDR` is not an IP address.
 - **When it runs:** since 0.13.1, at each sign-in start that would write rows while `VIP_SAML_REJECT_UNSOLICITED` is on, to choose the per-client budget (120 starts a minute, or `vip_sso_sign_in_start_client_budget`) it counts against.
 - **Parameters:** `$key` (string) is the default key, and `$remote_addr` (string) is `REMOTE_ADDR` as received.
 - **Security notes:** return a value the visitor cannot choose. A header that any client can send, such as `X-Forwarded-For`, lets one client spread its starts over as many budgets as it likes; read a client-address header only when your own proxy sets it and strips the visitor's copy. On the VIP Platform, prefer VIP's [request header verification](https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), which puts the visitor's address in `REMOTE_ADDR` and needs no filter. Anything but a non-empty string keeps the default. The key is hashed before it is stored in the object cache and is never written to an audit line.

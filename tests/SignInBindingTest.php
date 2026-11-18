@@ -2115,6 +2115,40 @@ class SignInBindingTest extends TestCase {
 	}
 
 	/**
+	 * An IPv4-mapped IPv6 REMOTE_ADDR (`::ffff:a.b.c.d`, a dual-stack socket or a proxy) is its IPv4 client, not one
+	 * /64 every IPv4 client shares (verify 0.13.1 r2 V2-02). Red on c4f6c22: both mapped addresses keyed to
+	 * `0000000000000000::/64`.
+	 */
+	public function test_an_ipv4_mapped_address_is_its_ipv4_client(): void {
+		$_SERVER['REMOTE_ADDR'] = '::ffff:192.0.2.1';
+		$one                    = \WPVIP\SSO\Security\sign_in_start_client_key();
+		$_SERVER['REMOTE_ADDR'] = '::ffff:198.51.100.7';
+		$two                    = \WPVIP\SSO\Security\sign_in_start_client_key();
+
+		$this->assertNotSame( $one, $two, 'two mapped addresses are two clients' );
+		$this->assertSame( '192.0.2.1', $one );
+		$this->assertSame( '198.51.100.7', $two );
+
+		$_SERVER['REMOTE_ADDR'] = '198.51.100.7';
+		$this->assertSame( $two, \WPVIP\SSO\Security\sign_in_start_client_key(), 'a mapped address and its plain IPv4 are one client' );
+
+		$_SERVER['REMOTE_ADDR'] = '::FFFF:c633:6407';
+		$this->assertSame( $two, \WPVIP\SSO\Security\sign_in_start_client_key(), 'in hex form too' );
+
+		// In effect: one mapped client spending its budget refuses neither another mapped client nor plain IPv4.
+		self::seed_client( '192.0.2.1', SIGN_IN_STARTS_PER_CLIENT );
+		$this->assertSame( 429, $this->start_from( '::ffff:192.0.2.1' )['status'] );
+		$this->assertSame( 429, $this->start_from( '192.0.2.1' )['status'], 'the same client either way' );
+		$this->assertNull( $this->start_from( '::ffff:198.51.100.7' )['status'] );
+
+		// Not mapped: still by /64 (an IPv4-compatible or zero-prefixed address is not rewritten).
+		$_SERVER['REMOTE_ADDR'] = '::1';
+		$this->assertSame( '0000000000000000::/64', \WPVIP\SSO\Security\sign_in_start_client_key() );
+		$_SERVER['REMOTE_ADDR'] = '64:ff9b::c000:201';
+		$this->assertSame( '0064ff9b00000000::/64', \WPVIP\SSO\Security\sign_in_start_client_key() );
+	}
+
+	/**
 	 * No persistent object cache: nothing outlives the request, no count passes 1 and nothing is capped. Such a site
 	 * keeps the 0.13.0 rows and still gets the reuse. A cache that cannot count lets the start write its rows.
 	 */
