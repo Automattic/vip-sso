@@ -14,6 +14,10 @@
  *     VIP_SAML_IDP_* env vars. Required, not cosmetic - see its docblock.
  *     One later than upstream's paste-box callback (10), so it sees the
  *     stored document and decides after it (IDP_METADATA_XML_PRIORITY).
+ *   - `wpsimplesaml_idp_metadata_xml` (PHP_INT_MAX, idp_metadata_xml_last()):
+ *     sets aside XML the parser cannot read that a site callback after
+ *     idp_metadata_xml() returned, only when the VIP_SAML_IDP_* settings
+ *     are complete. A document that parses is never touched.
  *   - `wpsimplesaml_idp_metadata` (10): explicit env IdP values override the
  *     parsed metadata.
  *   - `wpsimplesaml_config` (20, finalize): runs after upstream's builder.
@@ -80,7 +84,10 @@ function idp_metadata_xml_path( $path ) {
  * Without complete IdP settings nothing changes: a broken document is still
  * upstream's WP_Error, there is no config, and /sso/login refuses too. A
  * document that parses is never replaced. One `config_value_ignored` line
- * names what was set aside (the option or setting name, never its content).
+ * names what was set aside (the option or setting name, never its content):
+ * `sso_idp_metadata` only when the unreadable text is the stored option,
+ * METADATA_XML_FILTER_NAME when a callback on the filter supplied it
+ * (verify 0.12.1 r4 V4-03), so the operator is sent to the right place.
  *
  * Costs one extra parse of the document per build, only on a site that has
  * both a document and the complete settings; the result is remembered for
@@ -125,7 +132,13 @@ function metadata_replaced_by_idp_settings( $kind, $value ) {
 	}
 
 	if ( $unreadable[ $key ] ) {
-		$name = 'file' === $kind ? 'VIP_SAML_IDP_METADATA_XML_PATH' : 'sso_idp_metadata';
+		$name = 'VIP_SAML_IDP_METADATA_XML_PATH';
+
+		if ( 'file' !== $kind ) {
+			// The stored option is already loaded for this build: no query.
+			$stored = stored_idp_metadata();
+			$name   = is_string( $stored ) && trim( $stored ) === trim( $value ) ? 'sso_idp_metadata' : METADATA_XML_FILTER_NAME;
+		}
 
 		// Remembered for preflight (metadata_set_aside()), outside the hourly
 		// limit on the audit line: the name only, never the document.
@@ -138,9 +151,30 @@ function metadata_replaced_by_idp_settings( $kind, $value ) {
 }
 
 /**
+ * The name a `config_value_ignored` line and preflight give unreadable XML
+ * that is not the stored `sso_idp_metadata` option: a callback on the
+ * filter returned it (verify 0.12.1 r4 V4-03).
+ */
+const METADATA_XML_FILTER_NAME = 'wpsimplesaml_idp_metadata_xml filter';
+
+/**
+ * The pasted metadata as stored: the network option in network mode, the
+ * site's own otherwise. The same read, with the same rule, as upstream's
+ * Admin\get_config_from_db(), without its blog switch.
+ *
+ * @return mixed The option value; '' when nothing is stored.
+ */
+function stored_idp_metadata() {
+	return is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
+		? get_site_option( 'sso_idp_metadata', '' )
+		: get_option( 'sso_idp_metadata', '' );
+}
+
+/**
  * The metadata documents set aside on this site in this request
  * (metadata_replaced_by_idp_settings()): `sso_idp_metadata` for the pasted
- * document, `VIP_SAML_IDP_METADATA_XML_PATH` for the file. Names only.
+ * document, METADATA_XML_FILTER_NAME for XML a filter callback supplied,
+ * `VIP_SAML_IDP_METADATA_XML_PATH` for the file. Names only.
  *
  * Filled while the SSO configuration is built, so it is empty until a build
  * ran. Preflight\build_config() clears it before its own build, so a
@@ -247,6 +281,12 @@ function is_local_path( $path ) {
 const IDP_METADATA_XML_PRIORITY = 11;
 
 /**
+ * The priority of idp_metadata_xml_last() on the same hook: after every
+ * site callback registered at an ordinary priority.
+ */
+const IDP_METADATA_XML_LAST_PRIORITY = PHP_INT_MAX;
+
+/**
  * Filter callback for `wpsimplesaml_idp_metadata_xml` (priority
  * IDP_METADATA_XML_PRIORITY, after upstream's paste box).
  *
@@ -297,6 +337,41 @@ function idp_metadata_xml( $xml ) {
 	}
 
 	return build_idp_metadata_xml( $idp );
+}
+
+/**
+ * Filter callback for `wpsimplesaml_idp_metadata_xml` at
+ * IDP_METADATA_XML_LAST_PRIORITY (decision D7, PA-vip-sso-168).
+ *
+ * A site callback after idp_metadata_xml() (priority 12 or higher) that
+ * returned XML upstream's parser cannot read left the two ends of a sign-in
+ * disagreeing when the VIP_SAML_IDP_* settings are complete: finalize()
+ * built /sso/login from the settings, and upstream's direct
+ * Admin\get_config() call refused every response at /sso/verify as
+ * `invalid_config`. Such text is set aside here for the carrier, exactly as
+ * idp_metadata_xml() sets aside a broken stored document, with the same
+ * remembered parse (unchanged XML is not parsed a second time) and the same
+ * `config_value_ignored` line and preflight warning.
+ *
+ * The trust root does not change: with complete settings the identity
+ * provider is the one they name whatever the document says
+ * (idp_metadata()). A document that parses is returned untouched, so a
+ * callback at 12 or higher still decides the final value for every real
+ * document. Without complete settings nothing is replaced and both ends
+ * refuse, as before. An empty value is not replaced here either.
+ *
+ * A callback a site adds at PHP_INT_MAX after bootstrap() runs after this
+ * one; its broken XML is upstream's WP_Error at /sso/verify, as before.
+ *
+ * @param mixed $xml XML from the whole chain before this callback.
+ * @return mixed The XML, or the carrier in place of text the parser cannot read.
+ */
+function idp_metadata_xml_last( $xml ) {
+	if ( is_string( $xml ) && metadata_replaced_by_idp_settings( 'xml', $xml ) ) {
+		return build_idp_metadata_xml( idp_from_env() );
+	}
+
+	return $xml;
 }
 
 /**
@@ -451,45 +526,68 @@ const UPSTREAM_PASTE_BOX = 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db';
  * which computes the SP base with get_home_url( main site ) and so switches
  * blogs on a multisite, a cost the preflight budget does not allow. The
  * replacement has the same contract (the option when it is non-empty, else
- * the incoming value) and takes upstream's place IN PLACE: the `function` of
- * upstream's entry in core's registry is replaced, keeping its priority slot,
- * its key and its position among the callbacks at that priority. So every
- * other callback, customer ones at the same priority included, runs before or
- * after it exactly as it does in upstream's own chain, and sees and may
- * replace what upstream's would have given it. A `finally` puts upstream's
- * function back in the same entry, so the order at that priority is
- * byte-identical before and after, also after a throw, and a later
- * application of the filter in the request is unchanged. A customer
- * callback that calls exit or wp_die skips the `finally`, so upstream's
- * function is not put back; the request ends there, nothing later in it
- * applies the filter, and the direct reader returns the same value as
- * upstream's, so this is not fail-open (V1-02).
- *
- * When upstream's callback is not hooked the chain is applied as is. When
- * the registry is not core's WP_Hook shape the callback is removed and added
- * back at the same priority instead (the order is then not kept). A nested
- * application of the filter during the swap finds upstream's function not
- * there and runs the chain as it stands, with the direct reader in place.
+ * the incoming value) and takes upstream's place in place
+ * (apply_filters_with_paste_box_as()), so the chain yields what upstream's
+ * own chain yields.
  *
  * @param string $hook    Filter name.
  * @param string $initial Initial value.
  * @return mixed
  */
 function apply_filters_with_direct_paste_box( $hook, $initial ) {
+	return apply_filters_with_paste_box_as(
+		$hook,
+		$initial,
+		static function ( $fallback ) {
+			$value = stored_idp_metadata();
+
+			return $value ? $value : $fallback;
+		}
+	);
+}
+
+/**
+ * Apply a filter chain with upstream's paste-box callback swapped, for this
+ * one application, for another callable that stands exactly where it stood.
+ *
+ * The swap is IN PLACE: the `function` of upstream's entry in core's
+ * registry is replaced, keeping its priority slot, its key and its position
+ * among the callbacks at that priority. So every other callback, customer
+ * ones at the same priority included, runs before or after it exactly as it
+ * does in upstream's own chain, and sees and may replace what the
+ * replacement gave it. A `finally` puts upstream's function back in the same
+ * entry, so the order at that priority is byte-identical before and after,
+ * also after a throw, and a later application of the filter in the request
+ * is unchanged. Removing the callback and adding it back, as upstream's own
+ * settings screen does, moves it to the end of its priority instead: a site
+ * callback at 10 registered after upstream's would then run before it for
+ * the rest of the request (plan 0.13.0 section 3.7).
+ *
+ * A customer callback that calls exit or wp_die skips the `finally`, so
+ * upstream's function is not put back; the request ends there and nothing
+ * later in it applies the filter (V1-02).
+ *
+ * When upstream's callback is not hooked the chain is applied as is. When
+ * the registry is not core's WP_Hook shape the callback is removed and added
+ * back at the same priority instead (the order is then not kept). A nested
+ * application of the filter during the swap finds upstream's function not
+ * there and runs the chain as it stands, with the enclosing call's
+ * replacement in place.
+ *
+ * @param string   $hook        Filter name.
+ * @param mixed    $initial     Initial value.
+ * @param callable $replacement Takes the value so far, returns the value to
+ *                              pass on. Not a callable already hooked on
+ *                              $hook at upstream's priority.
+ * @return mixed
+ */
+function apply_filters_with_paste_box_as( $hook, $initial, callable $replacement ) {
 	// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- $hook is upstream's own filter name, passed through to run its chain unchanged.
 	$priority = has_filter( $hook, UPSTREAM_PASTE_BOX );
 
 	if ( false === $priority ) {
 		return apply_filters( $hook, $initial );
 	}
-
-	$direct = static function ( $fallback ) {
-		$value = is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false )
-			? get_site_option( 'sso_idp_metadata', '' )
-			: get_option( 'sso_idp_metadata', '' );
-
-		return $value ? $value : $fallback;
-	};
 
 	$registry = $GLOBALS['wp_filter'][ $hook ] ?? null;
 
@@ -508,24 +606,24 @@ function apply_filters_with_direct_paste_box( $hook, $initial ) {
 			return apply_filters( $hook, $initial );
 		}
 
-		$registry->callbacks[ $priority ][ $id ]['function'] = $direct;
+		$registry->callbacks[ $priority ][ $id ]['function'] = $replacement;
 
 		try {
 			return apply_filters( $hook, $initial );
 		} finally {
-			if ( isset( $registry->callbacks[ $priority ][ $id ] ) && $direct === $registry->callbacks[ $priority ][ $id ]['function'] ) {
+			if ( isset( $registry->callbacks[ $priority ][ $id ] ) && $replacement === $registry->callbacks[ $priority ][ $id ]['function'] ) {
 				$registry->callbacks[ $priority ][ $id ]['function'] = UPSTREAM_PASTE_BOX;
 			}
 		}
 	}
 
 	remove_filter( $hook, UPSTREAM_PASTE_BOX, $priority );
-	add_filter( $hook, $direct, $priority );
+	add_filter( $hook, $replacement, $priority );
 
 	try {
 		return apply_filters( $hook, $initial );
 	} finally {
-		remove_filter( $hook, $direct, $priority );
+		remove_filter( $hook, $replacement, $priority );
 		add_filter( $hook, UPSTREAM_PASTE_BOX, $priority );
 	}
 	// phpcs:enable WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound
