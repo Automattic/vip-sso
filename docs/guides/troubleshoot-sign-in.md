@@ -72,7 +72,7 @@ On a site with `VIP_SAML_REJECT_UNSOLICITED` on, this message means the sign-in 
 
 - The user started at a tile or link in the identity provider's portal. With this setting on, sign-in must start at the site.
 - More than 10 minutes passed between starting the sign-in and returning from the identity provider.
-- The user started a sign-in in a second tab in the same browser, and the first one had less than 2 minutes left of its 10. Only the newer sign-in can finish. With more than 2 minutes left, since 0.13.1 the second start sends the first sign-in's request again, so the first response to arrive signs the person in and a second response to it is refused. (A start that another site caused does not count: it answers "Sign-in already in progress" with HTTP 409 and a link to start again, and the first sign-in can still finish.)
+- The user started a sign-in in a second tab in the same browser more than 3 minutes after the first, or on another site of the same network, or after the site's identity provider settings changed. Only the newer sign-in can finish. Within 3 minutes on the same site, since 0.13.1 the second start sends the first sign-in's request again, so the first response to arrive signs the person in and a second response to it is refused. (A start that another site caused does not count: it answers "Sign-in already in progress" with HTTP 409 and a link to start again, and the first sign-in can still finish.)
 - The browser blocks the site's `__Host-vip_sso_sign_in` cookie.
 - The user reloaded the page or used the back button during sign-in. With this setting on, a response that was already used shows this message instead of "This sign-in response has already been used."
 
@@ -84,7 +84,7 @@ The page says "Too many sign-ins are starting on this site right now. Wait a min
 
 ### The identity provider shows an error when a sign-in is started twice
 
-With `VIP_SAML_REJECT_UNSOLICITED` on, starting a sign-in a second time in the same browser, in a second tab or with a double click, sends the same sign-in request to the identity provider again while the first has at least 2 minutes left. An identity provider that refuses a request ID it has seen shows an error for the second one. Finish the sign-in in the tab that started it. If that tab is gone, wait until the first request has expired (10 minutes after it started) and start again, or ask the site administrator to read [what the setting costs](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for).
+With `VIP_SAML_REJECT_UNSOLICITED` on, starting a sign-in a second time in the same browser, in a second tab or with a double click, on the same site within 3 minutes of the first sends the same sign-in request to the identity provider again. An identity provider that refuses a request ID it has seen shows an error for the second one. Finish the sign-in in the tab that started it. If that tab is gone, wait until 3 minutes have passed since the first start and start again, which makes a new request, or ask the site administrator to read [what the setting costs](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for).
 
 ### The sign-in response could not be accepted. (no audience or recipient)
 
