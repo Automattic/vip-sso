@@ -420,6 +420,249 @@ class StaticGuardsTest extends TestCase {
 		}
 	}
 
+	// ---- PA-vip-sso-160: every binding row is written under the account lock ----
+
+	/** The constants that name a binding or approval user meta key, and the literal prefixes behind them. */
+	private const BINDING_META_KEYS     = array( 'NAME_ID_META_KEY', 'NAME_ID_KEY_PREFIX', 'NAME_ID_IDP_META_KEY', 'NAME_ID_CERT_META_KEY', 'APPROVAL_META', 'APPROVAL_IDP_META' );
+	private const BINDING_META_LITERALS = array( '_vip_saml_name_id', '_vip_saml_nid_', '_vip_saml_bind_next' );
+
+	/**
+	 * The functions that may write a binding or approval row, or call one that
+	 * does: each runs only while the request holds the account's lock. Every
+	 * one must be called only from the closure given to
+	 * Identity\with_binding_lock(), or from another function on this list.
+	 * Adding a name here is a claim that it is locked-only; the human review
+	 * of each release reads the list (plan 0.13.0, "Human review", item 4).
+	 */
+	private const BINDING_WRITERS = array(
+		'record_idp',
+		'record_cert',
+		'apply_cert_set',
+		'apply_refresh',
+		'store_binding_rows',
+		'write_binding_locked',
+		'remove_binding_rows',
+		'claim_approval',
+	);
+
+	/**
+	 * A writer this pin tolerates on this branch only: the one-time index
+	 * migration, which PA-vip-sso-162 deletes in the same release. The entry
+	 * has no effect once the function is gone; remove it then.
+	 */
+	private const BINDING_WRITERS_LEAVING = array( 'migrate_name_id_index' );
+
+	/** The last segment of a name token (`\WPVIP\SSO\Identity\record_idp` is `record_idp`), or '' for any other token. */
+	private function name_of( $token ): string {
+		if ( ! is_array( $token ) || ! in_array( $token[0], array( T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED ), true ) ) {
+			return '';
+		}
+
+		$parts = explode( '\\', $token[1] );
+
+		return (string) end( $parts );
+	}
+
+	/**
+	 * Where a file writes a binding or approval row, or calls a locked-only
+	 * function, outside the lock: neither inside a function on
+	 * BINDING_WRITERS nor inside the argument list of a with_binding_lock()
+	 * call. A token match, not a proof: a call through a variable or a string
+	 * callable is not seen (red team 0.11.0 F-06 says the same of the R13
+	 * pins). It exists so that an eighth writer cannot appear unnoticed.
+	 *
+	 * @return string[] One line per violation.
+	 */
+	private function binding_writer_violations( string $code, string $label ): array {
+		$tokens = array();
+
+		foreach ( token_get_all( $code ) as $token ) {
+			if ( is_array( $token ) && in_array( $token[0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true ) ) {
+				continue;
+			}
+
+			$tokens[] = $token;
+		}
+
+		$found     = array();
+		$function  = '';      // The named function or method the walk is inside.
+		$body_at   = null;    // The brace depth at which that function's body closes.
+		$pending   = '';      // A function name seen, whose body has not opened yet.
+		$braces    = 0;
+		$parens    = 0;
+		$locks     = array(); // Paren depths at which a with_binding_lock() argument list closes.
+		$count     = count( $tokens );
+		$meta_call = array( 'add_user_meta', 'update_user_meta', 'delete_user_meta' );
+
+		for ( $i = 0; $i < $count; $i++ ) {
+			$token = $tokens[ $i ];
+			$text  = is_array( $token ) ? $token[1] : $token;
+			$prev  = $i > 0 ? $tokens[ $i - 1 ] : null;
+			$next  = $tokens[ $i + 1 ] ?? null;
+
+			if ( is_array( $token ) && T_FUNCTION === $token[0] && '' !== $this->name_of( $next ) ) {
+				$pending = $this->name_of( $next );
+				continue;
+			}
+
+			if ( '{' === $text || ( is_array( $token ) && in_array( $token[0], array( T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES ), true ) ) ) {
+				if ( '' !== $pending && null === $body_at ) {
+					$function = $pending;
+					$body_at  = $braces;
+				}
+
+				$pending = '';
+				++$braces;
+				continue;
+			}
+
+			if ( '}' === $text ) {
+				--$braces;
+
+				if ( null !== $body_at && $braces === $body_at ) {
+					$function = '';
+					$body_at  = null;
+				}
+
+				continue;
+			}
+
+			if ( ';' === $text && 0 === $parens ) {
+				$pending = ''; // An abstract or interface method: no body.
+			}
+
+			if ( '(' === $text ) {
+				++$parens;
+				continue;
+			}
+
+			if ( ')' === $text ) {
+				--$parens;
+
+				if ( $locks && end( $locks ) === $parens ) {
+					array_pop( $locks );
+				}
+
+				continue;
+			}
+
+			$name = $this->name_of( $token );
+
+			if ( '' === $name || '(' !== $next ) {
+				continue;
+			}
+
+			// A declaration, a method call or a static call is not a call of the plugin's function.
+			if ( is_array( $prev ) && in_array( $prev[0], array( T_FUNCTION, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_NEW ), true ) ) {
+				continue;
+			}
+
+			$locked = (bool) $locks || in_array( $function, self::BINDING_WRITERS, true );
+
+			if ( 'with_binding_lock' === $name ) {
+				$locks[] = $parens;
+				continue;
+			}
+
+			if ( in_array( $name, self::BINDING_WRITERS, true ) ) {
+				if ( ! $locked ) {
+					$found[] = sprintf( '%s: %s() calls %s() outside the account lock', $label, '' === $function ? '(file scope)' : $function, $name );
+				}
+
+				continue;
+			}
+
+			if ( ! in_array( $name, $meta_call, true ) ) {
+				continue;
+			}
+
+			// The call's arguments: does one name a binding or approval key?
+			$depth   = 0;
+			$binding = false;
+
+			for ( $j = $i + 1; $j < $count; $j++ ) {
+				$arg  = $tokens[ $j ];
+				$text = is_array( $arg ) ? $arg[1] : $arg;
+
+				if ( '(' === $text ) {
+					++$depth;
+				} elseif ( ')' === $text ) {
+					if ( 0 === --$depth ) {
+						break;
+					}
+				} elseif ( in_array( $this->name_of( $arg ), self::BINDING_META_KEYS, true ) ) {
+					$binding = true;
+				} elseif ( is_array( $arg ) && in_array( $arg[0], array( T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE ), true ) ) {
+					foreach ( self::BINDING_META_LITERALS as $literal ) {
+						if ( false !== strpos( $arg[1], $literal ) ) {
+							$binding = true;
+						}
+					}
+				}
+			}
+
+			if ( $binding && ! $locked && ! in_array( $function, self::BINDING_WRITERS_LEAVING, true ) ) {
+				$found[] = sprintf( '%s: %s() calls %s() on a binding or approval key outside the account lock', $label, '' === $function ? '(file scope)' : $function, $name );
+			}
+		}
+
+		return $found;
+	}
+
+	public function test_every_binding_and_approval_row_is_written_under_the_account_lock(): void {
+		$found = array();
+
+		foreach ( glob( dirname( __DIR__ ) . '/src/*.php' ) as $file ) {
+			$found = array_merge( $found, $this->binding_writer_violations( (string) file_get_contents( $file ), 'src/' . basename( $file ) ) );
+		}
+
+		$this->assertSame( array(), $found, 'a binding or approval row is written, or a locked-only function is called, outside Identity\\with_binding_lock() (PA-vip-sso-160)' );
+	}
+
+	public function test_every_function_on_the_binding_writer_list_exists(): void {
+		foreach ( self::BINDING_WRITERS as $name ) {
+			$this->assertTrue( function_exists( 'WPVIP\\SSO\\Identity\\' . $name ), "$name is on the locked-only list and must exist; remove a name with its function" );
+		}
+	}
+
+	public function test_the_binding_writer_pin_catches_what_it_is_meant_to(): void {
+		$file  = dirname( __DIR__ ) . '/src/identity.php';
+		$code  = (string) file_get_contents( $file );
+		$label = 'src/identity.php';
+
+		$this->assertSame( array(), $this->binding_writer_violations( $code, $label ), 'identity.php is clean, so the probes below prove the detector' );
+
+		$planted = array(
+			'an unlocked write through the constant'       => 'function planted( $id ) { update_user_meta( $id, NAME_ID_CERT_META_KEY, "x" ); }',
+			'an unlocked add'                              => 'function planted( $id ) { add_user_meta( $id, NAME_ID_META_KEY, "x", true ); }',
+			'an unlocked delete'                           => 'function planted( $id ) { delete_user_meta( $id, APPROVAL_META ); }',
+			'an index key built from the prefix'           => 'function planted( $id, $hash ) { update_user_meta( $id, NAME_ID_KEY_PREFIX . $hash, "1" ); }',
+			'a fully qualified call and constant'          => 'function planted( $id ) { \\update_user_meta( $id, \\WPVIP\\SSO\\Security\\NAME_ID_IDP_META_KEY, "x" ); }',
+			'the key as a literal'                         => 'function planted( $id ) { update_user_meta( $id, "_vip_saml_name_id_hash", "x" ); }',
+			'the index key as a literal'                   => 'function planted( $id, $hash ) { add_user_meta( $id, "_vip_saml_nid_" . $hash, "1", true ); }',
+			'a write in a closure that is not the lock\'s' => 'function planted( $id ) { $run = static function () use ( $id ) { delete_user_meta( $id, APPROVAL_IDP_META ); }; $run(); }',
+			'a write after the locked closure has closed'  => 'function planted( $id ) { with_binding_lock( $id, static function () { return true; } ); update_user_meta( $id, APPROVAL_META, 1 ); }',
+			'a locked-only function called unlocked'       => 'function planted( $id ) { record_cert( $id, "x" ); }',
+			'another locked-only function called unlocked' => 'function planted( $id ) { return \\WPVIP\\SSO\\Identity\\write_binding_locked( $id, "h", "operator", false, "", "" ); }',
+			'a write at file scope'                        => 'update_user_meta( 1, NAME_ID_META_KEY, "x" );',
+		);
+
+		foreach ( $planted as $what => $smuggled ) {
+			$this->assertNotEmpty( $this->binding_writer_violations( $code . "\n" . $smuggled, $label ), "caught: {$what}" );
+		}
+
+		$allowed = array(
+			'a write inside the locked closure'              => 'function planted( $id ) { with_binding_lock( $id, static function () use ( $id ) { update_user_meta( $id, APPROVAL_META, 1 ); return true; } ); }',
+			'a locked-only function inside the locked closure' => 'function planted( $id ) { return with_binding_lock( $id, static function () use ( $id ) { return record_cert( $id, "x" ); } ); }',
+			'a write to another key'                         => 'function planted( $id ) { update_user_meta( $id, "first_name", "x" ); }',
+			'a read of a binding key'                        => 'function planted( $id ) { return get_user_meta( $id, NAME_ID_META_KEY, true ); }',
+		);
+
+		foreach ( $allowed as $what => $fine ) {
+			$this->assertSame( array(), $this->binding_writer_violations( $code . "\n" . $fine, $label ), "not flagged: {$what}" );
+		}
+	}
+
 	public function test_no_include_or_require_path_comes_from_request_input(): void {
 		$pattern = '/\b(include|require)(_once)?\b[^;]*\$_(GET|POST|REQUEST|COOKIE|SERVER|FILES)\b/';
 

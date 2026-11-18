@@ -146,7 +146,16 @@ class IdentityBindingTest extends TestCase {
 			return false;
 		}
 
-		return \WPVIP\SSO\Identity\store_binding_rows( $user_id, $hash, 'first_login', false, '', '', name_id_key( '', $hash ) );
+		// Since PA-vip-sso-161 a writer stops when it does not hold a lock inside its deadline, so the stale holder
+		// is one whose own token still looks live to it (its row was reaped early): the token is all it has.
+		$held = \WPVIP\SSO\Identity\held_binding_locks()[ $user_id ] ?? 0;
+		\WPVIP\SSO\Identity\held_binding_locks( $user_id, time() + 30 );
+
+		try {
+			return \WPVIP\SSO\Identity\store_binding_rows( $user_id, $hash, 'first_login', false, '', '', name_id_key( '', $hash ) );
+		} finally {
+			\WPVIP\SSO\Identity\held_binding_locks( $user_id, $held );
+		}
 	}
 
 	/** Run $fn with error_log() pointed at a temp file; return what was logged. */
@@ -563,7 +572,7 @@ class IdentityBindingTest extends TestCase {
 	}
 
 	public function test_an_account_with_no_binding_is_none(): void {
-		$this->assertSame( [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [], 'indexed' => false ], stored_binding( 5 ) );
 	}
 
 	public function test_a_binding_from_before_provenance_reads_as_legacy(): void {
@@ -571,7 +580,7 @@ class IdentityBindingTest extends TestCase {
 		update_user_meta( 5, self::KEY, $hash );
 		update_user_meta( 5, '_vip_saml_nid_' . $hash, '1' );
 
-		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => 'legacy', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => 'legacy', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [], 'indexed' => true ], stored_binding( 5 ) );
 	}
 
 	public function test_a_binding_with_no_index_row_reads_as_legacy(): void {
@@ -587,7 +596,7 @@ class IdentityBindingTest extends TestCase {
 		update_user_meta( 5, self::KEY, $hash );
 		update_user_meta( 5, '_vip_saml_nid_' . $hash, $source . ':1790000000' );
 
-		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => $source, 'at' => 1790000000, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => $source, 'at' => 1790000000, 'idp' => '', 'cert' => '', 'certs' => [], 'indexed' => true ], stored_binding( 5 ) );
 	}
 
 	public static function provide_sources(): array {
@@ -618,7 +627,7 @@ class IdentityBindingTest extends TestCase {
 		add_user_meta( 5, self::KEY, $this->hash( 'a' ) );
 		add_user_meta( 5, self::KEY, $this->hash( 'b' ) );
 
-		$this->assertSame( [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [], 'indexed' => false ], stored_binding( 5 ) );
 	}
 
 	// --- writing a binding ------------------------------------------------------
@@ -2984,7 +2993,9 @@ class IdentityBindingTest extends TestCase {
 		$this->assert_refused( $error, $log, 'identity_mismatch', 88, 'binding_busy' );
 
 		// The holder finishes its write and lets go; the refused person signs in again.
+		\WPVIP\SSO\Identity\held_binding_locks( 88, $token );
 		$this->assertTrue( \WPVIP\SSO\Identity\write_binding_locked( 88, $hash, 'first_login', false, '', '' ) );
+		\WPVIP\SSO\Identity\held_binding_locks( 88, 0 );
 		unlock_account( 88, $token );
 
 		[ , $error, $log ] = $this->sign_in( 'pat@corp.example', 'again' );

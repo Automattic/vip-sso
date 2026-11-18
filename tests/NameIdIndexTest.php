@@ -235,20 +235,34 @@ class NameIdIndexTest extends TestCase {
 		$this->assertSame( $hash, get_user_meta( 7, '_vip_saml_name_id_hash', true ) );
 	}
 
+	/**
+	 * PA-vip-sso-160: the missing index row is no longer written at
+	 * `set_logged_in_cookie`, outside the account lock. The sign-in check
+	 * itself adds it (Identity\refresh_bound_account()), under the lock.
+	 */
 	public function test_strict_a_binding_from_before_the_indexed_key_gets_its_index_row_once(): void {
 		$hash = name_id_hash( 'opaque-7', self::EMAIL_FORMAT );
 		update_user_meta( 7, '_vip_saml_name_id_hash', $hash );
 		$GLOBALS['__wp_write_calls'] = [];
+		$no_certs                    = [ 'signers' => [], 'rotation' => [], 'configured' => [] ];
 
 		$this->signing_in_as( 'opaque-7' );
 		index_name_id( 'cookie', 0, 0, 7 );
+		$this->assertSame( [], $this->meta_writes(), 'the cookie callback writes nothing outside off mode' );
+
+		\WPVIP\SSO\Identity\refresh_bound_account( 7, \WPVIP\SSO\Identity\stored_binding( 7 ), '', $no_certs );
 
 		$this->assertSame( '1', get_user_meta( 7, '_vip_saml_nid_' . $hash, true ), 'read back as legacy' );
 		$this->assertSame( [ 'add_user_meta' ], $this->meta_writes() );
+		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows( \WPVIP\SSO\Store\KIND_BINDING_LOCK ), 'written under the account lock, which is given back' );
+		$this->assertCount( 2, $GLOBALS['wpdb']->queries, 'one lock insert, one release' );
 
 		$GLOBALS['__wp_write_calls'] = [];
+		$GLOBALS['wpdb']->queries    = [];
+		\WPVIP\SSO\Identity\refresh_bound_account( 7, \WPVIP\SSO\Identity\stored_binding( 7 ), '', $no_certs );
 		index_name_id( 'cookie', 0, 0, 7 );
 		$this->assertSame( [], $this->meta_writes(), 'and not again' );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries, 'nor a lock' );
 	}
 
 	public function test_strict_a_different_name_id_neither_replaces_the_binding_nor_drops_its_index_key(): void {

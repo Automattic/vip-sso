@@ -5029,12 +5029,14 @@ function name_id_hash( $name_id, $name_id_format ) {
  *
  * `_vip_saml_name_id_hash` is also the account's binding (src/identity.php),
  * written by the sign-in check once it has accepted the NameID, so outside
- * VIP_SAML_IDENTITY_BINDING=off this only makes sure the index row exists for
- * the NameID the account is already bound to. It never moves a binding and
- * never deletes an index key: a sign-in that the check did not bind (an
- * account a late customer matcher chose, or a transient NameID) writes
- * nothing. With `off` it is the 0.6.0 behavior: the stored hash follows every
- * sign-in, and so does the IdP it was verified by (NAME_ID_IDP_META_KEY).
+ * VIP_SAML_IDENTITY_BINDING=off this writes nothing: the index row is written
+ * with the binding, and a bound account whose index row is missing gets it
+ * back from the sign-in check itself, under the account lock
+ * (Identity\refresh_bound_account(), PA-vip-sso-160). With `off` it is the
+ * 0.6.0 behavior: the stored hash follows every sign-in, and so does the IdP
+ * it was verified by (NAME_ID_IDP_META_KEY), through
+ * Identity\follow_sign_in(), which takes the account lock when a row would
+ * change.
  *
  * @param string $logged_in_cookie Unused.
  * @param int    $expire           Unused.
@@ -5046,6 +5048,10 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
 		return;
 	}
 
+	if ( \WPVIP\SSO\Identity\MODE_OFF !== \WPVIP\SSO\Identity\binding_mode( false ) ) {
+		return;
+	}
+
 	$auth    = saml_auth();
 	$name_id = $auth ? (string) $auth->getNameId() : '';
 
@@ -5053,39 +5059,11 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
 		return;
 	}
 
-	$user_id = (int) $user_id;
-	$format  = (string) $auth->getNameIdFormat();
-	$hash    = name_id_hash( $name_id, $format );
-
-	if ( \WPVIP\SSO\Identity\MODE_OFF !== \WPVIP\SSO\Identity\binding_mode( false ) ) {
-		$bound = (string) get_user_meta( $user_id, NAME_ID_META_KEY, true );
-
-		if ( \WPVIP\SSO\Identity\is_transient_format( $format ) || ! hash_equals( $bound, $hash ) ) {
-			return;
-		}
-
-		if ( '' === (string) get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, true ) ) {
-			add_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, '1', true );
-		}
-
-		return;
-	}
-
-	$previous = (string) get_user_meta( $user_id, NAME_ID_META_KEY, true );
-
-	if ( '' !== $previous && $previous !== $hash ) {
-		delete_user_meta( $user_id, NAME_ID_KEY_PREFIX . $previous );
-	}
-
-	update_user_meta( $user_id, NAME_ID_META_KEY, $hash );
-	update_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, '1' );
-
-	// The IdP follows the sign-in too, so a per-site logout lookup stays scoped.
-	$idp = \WPVIP\SSO\Identity\verified_idp( $auth );
-
-	if ( '' !== $idp ) {
-		update_user_meta( $user_id, NAME_ID_IDP_META_KEY, $idp );
-	}
+	\WPVIP\SSO\Identity\follow_sign_in(
+		(int) $user_id,
+		name_id_hash( $name_id, (string) $auth->getNameIdFormat() ),
+		\WPVIP\SSO\Identity\verified_idp( $auth )
+	);
 }
 
 /**
