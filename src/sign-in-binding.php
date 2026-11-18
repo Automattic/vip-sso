@@ -316,7 +316,9 @@ function start_bound_sign_in_from_login_action() {
  *   refuse_password_when_forced() (99) refuses the password, so each
  *   password-spray POST used to be a counted start that wrote rows. Now it
  *   writes nothing and is not counted, and upstream's redirect is unhooked
- *   for the request so the attempt gets that refusal. Where the refusal
+ *   for the request so the attempt gets that refusal, decided at the start
+ *   of the `authenticate` chain with no password evaluated
+ *   (refuse_forced_credentials_before_password_check()). Where the refusal
  *   does not apply (`vip_sso_allow_alt_auth_when_forced`), the attempt
  *   starts a sign-in as before.
  * - A signed-in user, unless wp-login.php asks for a new sign-in
@@ -343,6 +345,7 @@ function start_bound_sign_in_from_forced_login( $username = '', $password = '' )
 	// the attempt starts as it did before.
 	if ( $credentials && ! block_alt_auth_when_forced( true ) ) {
 		remove_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+		refuse_forced_credentials_before_password_check( $password );
 		return;
 	}
 
@@ -352,6 +355,88 @@ function start_bound_sign_in_from_forced_login( $username = '', $password = '' )
 	}
 
 	start_bound_sign_in( \HumanMade\SimpleSaml\get_redirection_url() );
+}
+
+/**
+ * Refuse a forced-site credential attempt at the start of the `authenticate`
+ * chain, before core evaluates the password (verify 0.13.1 r2 V2-03).
+ *
+ * Through 0.13.0 upstream's redirect exited before any `authenticate`
+ * filter ran, so a password posted to a forced site was never checked:
+ * no bcrypt per attempt, and no timing difference between an account that
+ * exists and one that does not. Called by
+ * start_bound_sign_in_from_forced_login() only after every exemption has
+ * passed it by (setting off, upstream's redirect unhooked by the kill switch
+ * or VIP Support, not forced, `vip_sso_allow_alt_auth_when_forced`), for
+ * this one attempt it:
+ *
+ * - takes core's username and email password checks (20) off the chain, so
+ *   no account's password hash is computed;
+ * - refuses at priority 1 (refuse_forced_credentials_early());
+ * - keeps refuse_password_when_forced() (99) as the one place that writes
+ *   the `password_auth_refused` audit line, as before;
+ * - at PHP_INT_MAX (end_forced_credential_attempt()) puts core's checks
+ *   back and keeps the refusal, so no later filter can turn it into a
+ *   sign-in.
+ *
+ * A blank password (after core's trim()) is left to core, which answers
+ * "the password field is empty" before looking up any account; the refusal
+ * at 99 leaves a blank password alone too.
+ *
+ * @param mixed $password The password wp_signon() passed to `wp_authenticate`.
+ */
+function refuse_forced_credentials_before_password_check( $password ) {
+	if ( ! is_string( $password ) || '' === trim( $password ) ) {
+		return;
+	}
+
+	$removed = (array) ( $GLOBALS['vip_sso_forced_credential_checks'] ?? array() );
+
+	foreach ( array( 'wp_authenticate_username_password', 'wp_authenticate_email_password' ) as $check ) {
+		if ( 20 === has_filter( 'authenticate', $check ) ) {
+			remove_filter( 'authenticate', $check, 20 );
+			$removed[] = $check;
+		}
+	}
+
+	$GLOBALS['vip_sso_forced_credential_checks'] = $removed;
+
+	add_filter( 'authenticate', __NAMESPACE__ . '\\refuse_forced_credentials_early', 1, 3 );
+	add_filter( 'authenticate', __NAMESPACE__ . '\\end_forced_credential_attempt', PHP_INT_MAX, 1 );
+}
+
+/**
+ * `authenticate` at priority 1, for a forced-site credential attempt only
+ * (refuse_forced_credentials_before_password_check()): the forced-SSO
+ * refusal, before any password is evaluated. Writes nothing; the audit line
+ * is refuse_password_when_forced()'s.
+ *
+ * @return \WP_Error
+ */
+function refuse_forced_credentials_early() {
+	return forced_password_refusal();
+}
+
+/**
+ * `authenticate` at PHP_INT_MAX, the end of a forced-site credential
+ * attempt: puts back core's password checks this attempt took off, removes
+ * this attempt's callbacks, and returns the forced-SSO refusal whatever a
+ * filter after 99 returned.
+ *
+ * @param mixed $user Result so far.
+ * @return \WP_Error
+ */
+function end_forced_credential_attempt( $user ) {
+	remove_filter( 'authenticate', __NAMESPACE__ . '\\refuse_forced_credentials_early', 1 );
+	remove_filter( 'authenticate', __NAMESPACE__ . '\\end_forced_credential_attempt', PHP_INT_MAX );
+
+	foreach ( (array) ( $GLOBALS['vip_sso_forced_credential_checks'] ?? array() ) as $check ) {
+		add_filter( 'authenticate', $check, 20, 3 );
+	}
+
+	unset( $GLOBALS['vip_sso_forced_credential_checks'] );
+
+	return is_wp_error( $user ) && 'vip_sso_forced' === $user->get_error_code() ? $user : forced_password_refusal();
 }
 
 /**

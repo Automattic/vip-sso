@@ -1154,6 +1154,10 @@ function block_alt_auth_when_forced( $value ) {
  * restricted to verified VIP Support accounts by Support\only_vip_support(),
  * which this runs itself when the `wp_authenticate` action did not register
  * it at 100. The audit line is written only for an attempt this refuses.
+ * A wp-login.php POST to a forced site with VIP_SAML_REJECT_UNSOLICITED on
+ * never reaches core's check: the attempt is refused at priority 1
+ * (refuse_forced_credentials_before_password_check()), and this still
+ * writes its audit line.
  *
  * @filter authenticate 99, 3 args
  *
@@ -1200,6 +1204,15 @@ function refuse_password_when_forced( $user, $username = '', $password = '' ) {
 		)
 	);
 
+	return forced_password_refusal();
+}
+
+/**
+ * The forced-SSO password refusal: one error, the same for every attempt.
+ *
+ * @return \WP_Error
+ */
+function forced_password_refusal() {
 	return new \WP_Error(
 		'vip_sso_forced',
 		__( 'This site requires single sign-on. Password sign-in is not available.', 'vip-sso' )
