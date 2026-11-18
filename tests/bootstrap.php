@@ -120,6 +120,14 @@ if ( ! function_exists( 'get_option' ) ) {
 if ( ! function_exists( 'get_site_option' ) ) {
 	function get_site_option( $name, $default = false ) {
 		$GLOBALS['__wp_option_reads'] = ( $GLOBALS['__wp_option_reads'] ?? 0 ) + 1;
+		$GLOBALS['__wp_site_option_names_read'][] = $name; // By name (0.14.0 V1-02: preflight reads no census token).
+
+		// Core's network `notoptions` entry ("<network>:notoptions" in the site-options group): a name it lists
+		// reads as the default whatever the row holds (0.14.0 V1-05). Only when a test seeds the entry.
+		if ( isset( $GLOBALS['__wp_object_cache'][ vip_sso_test_cache_blog( 'site-options' ) ]['site-options']['1:notoptions'][ $name ] ) ) {
+			return $default;
+		}
+
 		return $GLOBALS['__wp_site_options'][ $name ] ?? $default;
 	}
 }
@@ -706,8 +714,15 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 		}
 		// The raw arguments, for a test that checks what a caller passed.
 		$GLOBALS['__wp_update_user_meta_calls'][] = [ $user_id, $key, $value ];
+		$existed = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
+		$changed = ! $existed || maybe_serialize( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ) !== maybe_serialize( wp_unslash( $value ) );
 		// Like core's update_metadata(): the value arrives slashed.
 		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = wp_unslash( $value );
+		// Core fires added_user_meta for a new key and updated_user_meta for a changed value, nothing for the
+		// same value (0.14.0 V1-04: a role written straight into a capabilities row).
+		if ( $changed ) {
+			do_action( $existed ? 'updated_user_meta' : 'added_user_meta', 0, $user_id, $key, wp_unslash( $value ) );
+		}
 		return true;
 	}
 }
@@ -1577,6 +1592,16 @@ if ( ! function_exists( 'update_site_option' ) ) {
 	function update_site_option( $name, $value ) {
 		vip_sso_test_record_write( 'update_site_option' );
 		$GLOBALS['__wp_option_writes'][] = $name; // By name, for the census job's write counts (PA-vip-sso-172).
+
+		// Core's update_network_option() reads the old value first; a name the network `notoptions` entry lists
+		// reads as absent, so core takes add_network_option(), which INSERTs a row (a second one when the row
+		// exists) and drops the name from the list. Each insert is counted by name (0.14.0 V1-05).
+		$blog = vip_sso_test_cache_blog( 'site-options' );
+		if ( isset( $GLOBALS['__wp_object_cache'][ $blog ]['site-options']['1:notoptions'][ $name ] ) || ! array_key_exists( $name, $GLOBALS['__wp_site_options'] ?? [] ) ) {
+			$GLOBALS['__wp_site_option_inserts'][ $name ] = ( $GLOBALS['__wp_site_option_inserts'][ $name ] ?? 0 ) + 1;
+			unset( $GLOBALS['__wp_object_cache'][ $blog ]['site-options']['1:notoptions'][ $name ] );
+		}
+
 		$GLOBALS['__wp_site_options'][ $name ] = $value;
 		return true;
 	}

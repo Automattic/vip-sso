@@ -77,6 +77,11 @@ class CensusTest extends TestCase {
 		$GLOBALS['__wp_transients']       = array();
 		$GLOBALS['__wp_site_transients']  = array();
 		$GLOBALS['__wp_site_count_calls'] = 0;
+		$GLOBALS['__wp_object_cache']     = array();
+		$GLOBALS['__wp_cache_persistent'] = true;
+		$GLOBALS['__wp_site_option_names_read'] = array();
+		$GLOBALS['__wp_site_option_inserts']    = array();
+		$GLOBALS['__wp_option_names_read']      = array();
 		$GLOBALS['__wp_roles']            = self::$default_roles;
 		$GLOBALS['wpdb']->reset();
 		unset( $GLOBALS['wp_filter'] );
@@ -384,6 +389,64 @@ class CensusTest extends TestCase {
 		$this->assertSame( 2, $census['accounts']['total'] );
 	}
 
+	/**
+	 * Red on f055f10 (verify 0.14.0 r1 V1-02): count_live() read the
+	 * generation token, a statement on a cache miss that the live count never
+	 * uses, and the multisite main-site preflight ran 29 queries against the
+	 * plan's 28. The live count reads no census option at all.
+	 */
+	public function test_count_live_reads_no_census_option(): void {
+		$this->network( 200 );
+		$this->account( 1, array( 1 => array( 'administrator' => true ) ) );
+		Census\bump();
+		$GLOBALS['__wp_site_option_names_read'] = array();
+		$GLOBALS['__wp_option_names_read']      = array();
+		$GLOBALS['wpdb']->reset();
+
+		Census\count_live();
+
+		$census_reads = array_intersect( array_merge( $GLOBALS['__wp_site_option_names_read'], $GLOBALS['__wp_option_names_read'] ), array( Census\GENERATION_OPTION, Census\SNAPSHOT_OPTION, Census\PROGRESS_OPTION ) );
+		$this->assertSame( array(), array_values( $census_reads ), 'no token, snapshot or progress read' );
+		$this->assertCount( 2, $this->role_holder_statements(), 'the main page and the others page, as the plan counts them' );
+
+		$GLOBALS['__wp_is_multisite']      = false;
+		$GLOBALS['__wp_option_names_read'] = array();
+		Census\count_live();
+		$this->assertNotContains( Census\GENERATION_OPTION, $GLOBALS['__wp_option_names_read'], 'single site too' );
+	}
+
+	/**
+	 * Red on f055f10 (verify 0.14.0 r1 V1-04): a role written straight into a
+	 * capabilities row (an importer, `wp user meta update`) fires no role hook,
+	 * and the meta hook only looked for capability names, so the snapshot
+	 * stayed current for up to 24 hours.
+	 */
+	public function test_a_role_written_straight_into_the_capabilities_row_bumps(): void {
+		\WPVIP\SSO\bootstrap();
+		$this->account( 40, array( 1 => array( 'subscriber' => true ) ) );
+		$this->account( 41, array( 1 => array( 'subscriber' => true ) ) );
+		$this->run_job_to_the_end();
+		$this->assertFalse( Census\is_stale( Census\snapshot() ) );
+		$GLOBALS['__wp_option_writes'] = array();
+
+		update_user_meta( 40, capabilities_key( 1 ), array( 'administrator' => true ) );
+
+		$this->assertSame( 1, $this->writes_of( Census\GENERATION_OPTION ), 'one token write' );
+		$this->assertTrue( Census\is_stale( Census\snapshot() ), 'Updating.' );
+		$this->assertArrayHasKey( Census\JOB_HOOK, $GLOBALS['__wp_cron'] );
+
+		$GLOBALS['__wp_roles']['shop_boss'] = array( 'manage_options' => true );
+		update_user_meta( 41, 'wp_3_capabilities', array( 'shop_boss' => true ) );
+		$this->assertSame( 2, $this->writes_of( Census\GENERATION_OPTION ), 'a custom role that grants an administrator-level capability, on another site\'s row' );
+
+		update_user_meta( 41, 'wp_3_capabilities', array( 'editor' => true, 'administrator' => false ) );
+		update_user_meta( 41, 'nickname', array( 'administrator' => true ) );
+		$this->assertSame( 2, $this->writes_of( Census\GENERATION_OPTION ), 'a role that is not administrator-level, one stored as false, or another key: no token write' );
+
+		$this->run_job_to_the_end();
+		$this->assertSame( 1, Census\snapshot()['total'], 'the next job counts the account written straight into the row' );
+	}
+
 	// ---- the snapshot ----
 
 	public function test_no_snapshot_is_null_and_ensure_booked_books_without_a_token_write(): void {
@@ -590,15 +653,21 @@ class CensusTest extends TestCase {
 
 	// ---- concurrency ----
 
+	/**
+	 * Red on f055f10 (verify 0.14.0 r1 V1-06): a bump during a count threw the
+	 * count away. Now it finishes under the token it began with, its snapshot
+	 * is stale on arrival (the new numbers, flagged as out of date), and
+	 * exactly one more run is booked, which counts under the new token.
+	 */
 	public function test_a_bump_during_a_job_leaves_the_snapshot_stale_and_books_exactly_one_more_run(): void {
 		$this->account( 1, array( 1 => array( 'administrator' => true ) ) );
 		$this->run_job_to_the_end();
-		$old = Census\snapshot();
 
 		$GLOBALS['__wp_user_meta'][2]['wp_capabilities'] = array( 'administrator' => true );
 		$this->account( 2, array( 1 => array( 'administrator' => true ) ) );
 		Census\bump();
 		unset( $GLOBALS['__wp_cron'][ Census\JOB_HOOK ] );
+		$counted_under = Census\generation();
 
 		$GLOBALS['wpdb']->interleave( 'meta:read:' . NAME_ID_META_KEY, static fn() => Census\bump() );
 		$GLOBALS['__wp_write_calls'] = array();
@@ -606,8 +675,10 @@ class CensusTest extends TestCase {
 		Census\run_job( Census\CENSUS_JOB_SECONDS );
 
 		$this->assertSame( array(), $GLOBALS['wpdb']->points, 'the bump landed mid-run' );
-		$this->assertSame( $old, Census\snapshot(), 'the count read under the old token is discarded' );
-		$this->assertTrue( Census\is_stale( Census\snapshot() ) );
+		$arrived = Census\snapshot();
+		$this->assertSame( 2, $arrived['total'], 'the count is kept, not discarded' );
+		$this->assertSame( $counted_under, $arrived['generation'], 'written under the token it began with' );
+		$this->assertTrue( Census\is_stale( $arrived ), 'stale on arrival: shown with "Updating."' );
 		$this->assertSame( 1, count( array_keys( $GLOBALS['__wp_write_calls'], 'wp_schedule_single_event', true ) ), 'one more run, booked once' );
 
 		$this->run_job_to_the_end();
@@ -615,17 +686,166 @@ class CensusTest extends TestCase {
 		$this->assertFalse( Census\is_stale( Census\snapshot() ) );
 	}
 
+	/**
+	 * Red on f055f10 (V1-06): every bump sent a multi-run count back to the
+	 * main site, so a network that changes more often than a full count takes
+	 * never got a complete snapshot. A bump before every run here: the count
+	 * keeps its cursor and finishes in the runs a quiet network needs.
+	 */
+	public function test_a_count_finishes_under_sustained_bumps(): void {
+		$this->seed_450_sites();
+		$examined = array();
+
+		for ( $runs = 1; $runs <= 5; $runs++ ) {
+			Census\bump();
+			unset( $GLOBALS['__wp_cron'][ Census\JOB_HOOK ] );
+			Census\run_job( 0.0 );
+
+			$progress   = Census\load_progress();
+			$examined[] = null === $progress ? 'done' : $progress['sites_examined'];
+		}
+
+		$this->assertSame( array( 1, 201, 401, 450, 'done' ), $examined, 'the cursor moves on through every bump; it never goes back to the main site' );
+
+		$snapshot = Census\snapshot();
+		$this->assertTrue( $snapshot['complete'] );
+		$this->assertSame( 4, $snapshot['total'], 'the whole network, counted once' );
+		$this->assertTrue( Census\is_stale( $snapshot ), 'stale on arrival: tokens moved during the count' );
+		$this->assertArrayHasKey( Census\JOB_HOOK, $GLOBALS['__wp_cron'], 'one more run is booked' );
+	}
+
+	/**
+	 * Red on f055f10 (V1-06): a second runner took over a run in progress, and
+	 * the first one's work was thrown away. A second runner that finds a live
+	 * claim now leaves it: it runs no statement, keeps the claim, and books a
+	 * run only for when the claim lapses. The first run writes.
+	 */
 	public function test_two_jobs_at_once_write_the_snapshot_once(): void {
 		$this->account( 1, array( 1 => array( 'administrator' => true ) ) );
+		$seen = array();
 
-		$GLOBALS['wpdb']->interleave( 'meta:read:' . NAME_ID_META_KEY, static fn() => Census\run_job( Census\CENSUS_JOB_SECONDS ) );
+		$GLOBALS['wpdb']->interleave(
+			'meta:read:' . NAME_ID_META_KEY,
+			function () use ( &$seen ) {
+				$claim      = Census\load_progress()['run'];
+				$statements = count( $this->role_holder_statements() );
+				Census\run_job( Census\CENSUS_JOB_SECONDS );
+				$seen = array( $claim, Census\load_progress()['run'], $statements, count( $this->role_holder_statements() ) );
+			}
+		);
 
 		Census\run_job( Census\CENSUS_JOB_SECONDS );
 
 		$this->assertSame( array(), $GLOBALS['wpdb']->points, 'the second job did run inside the first' );
-		$this->assertSame( 1, $this->writes_of( Census\SNAPSHOT_OPTION ), 'the run that took over writes; the first one sees it lost its claim' );
+		$this->assertSame( $seen[0], $seen[1], 'the second runner did not take over the live claim' );
+		$this->assertSame( $seen[2], $seen[3], 'and ran no statement' );
+		$this->assertSame( 1, $this->writes_of( Census\SNAPSHOT_OPTION ), 'the first run writes' );
 		$this->assertSame( 1, Census\snapshot()['total'] );
 		$this->assertNull( Census\load_progress() );
+		$this->assertGreaterThan( time(), $GLOBALS['__wp_cron'][ Census\JOB_HOOK ], 'the second runner booked a run for when the claim lapses, not now' );
+	}
+
+	public function test_a_lapsed_claim_is_taken_over_and_its_cursor_kept(): void {
+		$this->seed_450_sites();
+		Census\run_job( 0.0 );
+		Census\run_job( 0.0 );
+
+		$progress                = Census\load_progress();
+		$progress['run']         = 'deadbeefdeadbeef';
+		$progress['claim_until'] = time() - 1;
+		Census\save_progress( $progress );
+
+		Census\run_job( 0.0 );
+
+		$this->assertSame( 401, Census\load_progress()['sites_examined'], 'a run whose holder died is continued, not restarted' );
+		$this->assertSame( '', Census\load_progress()['run'], 'and the claim is released at the end of the run' );
+	}
+
+	public function test_a_job_with_a_current_snapshot_and_no_progress_counts_nothing(): void {
+		$this->account( 1, array( 1 => array( 'administrator' => true ) ) );
+		$this->run_job_to_the_end();
+		$GLOBALS['wpdb']->reset();
+		$GLOBALS['__wp_option_writes'] = array();
+
+		Census\run_job( Census\CENSUS_JOB_SECONDS );
+
+		$this->assertSame( array(), $this->role_holder_statements(), 'a redundant run (a lapsed-claim booking) costs no count' );
+		$this->assertSame( array(), $GLOBALS['__wp_option_writes'] );
+	}
+
+	// ---- the generation token and core's notoptions race (V1-05) ----
+
+	/**
+	 * Red on f055f10 (verify 0.14.0 r1 V1-05, the P1-C wedge). The race shape:
+	 * the token's row and its cache entry hold it, but the network `notoptions`
+	 * entry lists it, written back stale by a request that read the list before
+	 * the first bump dropped the name and missed another option after it. Core
+	 * then answers "absent": the token read as '', the snapshot counted under
+	 * '' read as current (no "Updating."), and the next bump took core's add
+	 * path and inserted a second row.
+	 */
+	public function test_a_token_hidden_by_a_stale_notoptions_entry_is_still_read_and_updated_in_place(): void {
+		$this->network( 2 );
+		$this->account( 1, array( 1 => array( 'administrator' => true ) ) );
+		$this->run_job_to_the_end();
+		$GLOBALS['__wp_site_option_inserts'] = array();
+
+		$before = Census\generation();
+		$GLOBALS['__wp_object_cache'][0]['site-options']['1:notoptions'] = array(
+			Census\GENERATION_OPTION => true,
+			'some_other_option'       => true,
+		);
+		$GLOBALS['__wp_cache_global_groups']['site-options'] = true;
+
+		$this->assertSame( $before, Census\generation(), 'the token is read although notoptions lists it' );
+		$this->assertFalse( Census\is_stale( Census\snapshot() ) );
+		$this->assertSame( array( 'some_other_option' => true ), $GLOBALS['__wp_object_cache'][0]['site-options']['1:notoptions'], 'only the census name is dropped from the list' );
+
+		$GLOBALS['__wp_object_cache'][0]['site-options']['1:notoptions'][ Census\GENERATION_OPTION ] = true;
+		Census\bump();
+
+		$this->assertSame( array(), $GLOBALS['__wp_site_option_inserts'], 'the bump updates the row it has; no second row' );
+		$this->assertNotSame( $before, Census\generation() );
+		$this->assertTrue( Census\is_stale( Census\snapshot() ), 'the bump is seen: "Updating."' );
+
+		unset( $GLOBALS['__wp_cache_global_groups']['site-options'] );
+	}
+
+	public function test_a_token_that_reads_as_absent_never_vouches_for_a_snapshot_and_the_job_writes_one(): void {
+		$this->account( 1, array( 1 => array( 'administrator' => true ) ) );
+		$GLOBALS['__wp_options'][ Census\SNAPSHOT_OPTION ] = array(
+			'v'              => 1,
+			'unbound'        => 1,
+			'total'          => 1,
+			'scope'          => 'site',
+			'sites_examined' => 1,
+			'sites_total'    => 1,
+			'complete'       => true,
+			'more'           => false,
+			'read_error'     => '',
+			'computed_at'    => time(),
+			'generation'     => '',
+		);
+
+		$this->assertSame( '', Census\generation() );
+		$this->assertTrue( Census\is_stale( Census\snapshot() ), 'a snapshot under no token is not current' );
+		$this->assertTrue( Census\needs_recount( Census\snapshot() ) );
+
+		$this->assertSame( 1, $this->run_job_to_the_end( Census\CENSUS_JOB_SECONDS ), 'the job does not wedge: one run' );
+		$this->assertMatchesRegularExpression( '/\A[0-9a-f]{32}\z/', Census\generation(), 'the first run writes a token' );
+		$this->assertSame( Census\generation(), Census\snapshot()['generation'] );
+		$this->assertFalse( Census\is_stale( Census\snapshot() ) );
+		$this->assertSame( 1, $this->writes_of( Census\GENERATION_OPTION ), 'one token write' );
+	}
+
+	public function test_without_a_persistent_cache_the_notoptions_entry_is_not_read(): void {
+		$GLOBALS['__wp_cache_persistent'] = false;
+		$GLOBALS['__wp_cache_gets']       = array();
+
+		Census\generation();
+		Census\bump();
+
+		$this->assertSame( array(), array_filter( $GLOBALS['__wp_cache_gets'], static fn( $get ) => str_ends_with( (string) $get[2], 'notoptions' ) ), 'per request only: it cannot be stale' );
 	}
 
 	// ---- a failed read ----

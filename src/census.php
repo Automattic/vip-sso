@@ -20,7 +20,20 @@
  * the token is still that one, so a bump can never be lost to a concurrent
  * increment: any change after the job started leaves its result stale. A
  * snapshot is stale too after CENSUS_MAX_AGE (a direct capability grant
- * removed is not seen by any hook) and when its read failed.
+ * removed is not seen by any hook), when its read failed, and whenever the
+ * token reads as absent: '' never vouches for a snapshot. The first job run
+ * writes a token when there is none, so the steady state always has one.
+ *
+ * CORE'S `notoptions` RACE (verify 0.14.0 r1 V1-05). Core keeps one
+ * `notoptions` cache entry per site (per network for site options) and
+ * writes it back whole on every miss. A request that read it while it still
+ * listed the token, then missed another option after a bump had added the
+ * token and dropped it from the list, writes the old list back: on a
+ * persistent cache the token then reads as absent although its row and its
+ * cache entry hold it, and the next update_site_option() takes core's add
+ * path and inserts a second row. So every read and write of the census
+ * options here first drops the name from `notoptions` when a persistent
+ * cache lists it (reveal()), which costs one cache read and no statement.
  *
  * THE COUNT. One pager for the job (run_job()) and for the CLI
  * (count_live()): the main site alone first (network mode) or the current
@@ -36,9 +49,20 @@
  *
  * INVALIDATION. bump() on a binding change of an administrator-level account
  * (Identity's five binding writers), on a role change that has an
- * administrator-level role on either side, on a direct grant of an
- * administrator-level capability, and on Super Admin, account and site
- * changes. A subscriber created at sign-in writes no token.
+ * administrator-level role on either side, on a capabilities row written
+ * with an administrator-level role or capability granted (an importer, or
+ * `wp user meta update`, writes roles this way), and on Super Admin, account
+ * and site changes. A subscriber created at sign-in writes no token.
+ *
+ * ONE COUNT AT A TIME, AND IT FINISHES (verify 0.14.0 r1 V1-06). A run claims
+ * the stored progress until CLAIM_GRACE seconds past its budget; a second
+ * runner that finds a live claim leaves it alone and only books a run for
+ * when the claim lapses (in case its holder died). A bump during a count
+ * does not send it back to the start: the count finishes under the token it
+ * began with, its snapshot is stale on arrival (the old numbers are never
+ * shown as current), and one more run counts under the new token. So a
+ * network that changes more often than a full count takes still gets a
+ * snapshot at most one count old.
  *
  * Reads tolerate replica lag: the next bump corrects it. The cross-process
  * guarantees (a concurrent bump seen by a running job, a second run seen by
@@ -91,6 +115,9 @@ const CENSUS_MAX_AGE = 86400;
 /** Seconds out a bump books the job, so a burst of changes is counted once. */
 const BUMP_DELAY = 60;
 
+/** Seconds past its budget a run's claim on the progress lasts (one statement can run past the budget). */
+const CLAIM_GRACE = 60;
+
 /** Account IDs per binding meta chunk (Identity\binding_overview() reads 500 per query). */
 const CHUNK = 500;
 
@@ -113,7 +140,11 @@ function network_scope() {
  * @return mixed False when absent.
  */
 function read_value( $name ) {
-	return network_scope() ? get_site_option( $name, false ) : get_option( $name, false );
+	$network = network_scope();
+
+	reveal( $name, $network );
+
+	return $network ? get_site_option( $name, false ) : get_option( $name, false );
 }
 
 /**
@@ -123,6 +154,8 @@ function read_value( $name ) {
  * @param mixed  $value Value.
  */
 function write_value( $name, $value ) {
+	reveal( $name, network_scope() );
+
 	if ( network_scope() ) {
 		update_site_option( $name, $value );
 	} else {
@@ -136,6 +169,8 @@ function write_value( $name, $value ) {
  * @param string $name Option name.
  */
 function delete_value( $name ) {
+	reveal( $name, network_scope() );
+
 	if ( network_scope() ) {
 		delete_site_option( $name );
 	} else {
@@ -144,14 +179,66 @@ function delete_value( $name ) {
 }
 
 /**
- * The current generation token, '' before the first bump.
+ * Drop an option name from core's `notoptions` cache entry when a persistent
+ * object cache lists it, so core reads the row (or its cache entry) instead
+ * of answering "absent" from a list another request wrote back stale (see
+ * the file header). Without a persistent cache the list lives in this
+ * request only and cannot be stale, so nothing is read. One cache read; a
+ * cache write only when the name is listed.
+ *
+ * @param string $name    Option name.
+ * @param bool   $network A site option (the network's list) or an option (the site's).
+ */
+function reveal( $name, $network ) {
+	if ( ! wp_using_ext_object_cache() ) {
+		return;
+	}
+
+	$key        = $network ? get_current_network_id() . ':notoptions' : 'notoptions';
+	$group      = $network ? 'site-options' : 'options';
+	$notoptions = wp_cache_get( $key, $group );
+
+	if ( is_array( $notoptions ) && isset( $notoptions[ $name ] ) ) {
+		unset( $notoptions[ $name ] );
+		wp_cache_set( $key, $notoptions, $group );
+	}
+}
+
+/**
+ * The current generation token, '' when there is none yet.
  *
  * @return string
  */
 function generation() {
-	$token = is_multisite() ? get_site_option( GENERATION_OPTION, '' ) : get_option( GENERATION_OPTION, '' );
+	$network = is_multisite();
+
+	reveal( GENERATION_OPTION, $network );
+
+	$token = $network ? get_site_option( GENERATION_OPTION, '' ) : get_option( GENERATION_OPTION, '' );
 
 	return is_string( $token ) && 1 === preg_match( '/\A[0-9a-f]{32}\z/', $token ) ? $token : '';
+}
+
+/**
+ * Write a new generation token (a site option on a multisite, else an
+ * option, never autoloaded). reveal() first, so core updates the row it has
+ * instead of inserting a second one.
+ *
+ * @return string The token written.
+ */
+function write_generation() {
+	$token   = bin2hex( random_bytes( 16 ) );
+	$network = is_multisite();
+
+	reveal( GENERATION_OPTION, $network );
+
+	if ( $network ) {
+		update_site_option( GENERATION_OPTION, $token );
+	} else {
+		update_option( GENERATION_OPTION, $token, false );
+	}
+
+	return $token;
 }
 
 /**
@@ -159,13 +246,7 @@ function generation() {
  * write, then a cron read (and a cron write when no job is booked).
  */
 function bump() {
-	$token = bin2hex( random_bytes( 16 ) );
-
-	if ( is_multisite() ) {
-		update_site_option( GENERATION_OPTION, $token );
-	} else {
-		update_option( GENERATION_OPTION, $token, false );
-	}
+	write_generation();
 
 	book( BUMP_DELAY );
 }
@@ -260,13 +341,17 @@ function snapshot() {
 
 /**
  * Whether a snapshot no longer says how things stand: written under another
- * generation token, older than CENSUS_MAX_AGE, or from a read that failed.
+ * generation token, read while the token reads as absent ('' vouches for
+ * nothing, V1-05), older than CENSUS_MAX_AGE, or from a read that failed.
  *
  * @param array $snapshot A snapshot() value.
  * @return bool
  */
 function is_stale( array $snapshot ) {
-	return ( $snapshot['generation'] ?? null ) !== generation()
+	$token = generation();
+
+	return '' === $token
+		|| ( $snapshot['generation'] ?? null ) !== $token
 		|| time() - (int) ( $snapshot['computed_at'] ?? 0 ) > CENSUS_MAX_AGE
 		|| '' !== ( $snapshot['read_error'] ?? '' );
 }
@@ -606,30 +691,71 @@ function save_progress( array $state ) {
 }
 
 /**
- * Cron: one run of the census job. Takes over the stored progress when it
- * was counted under the current token (else starts over), claims it with a
- * run ID, pages for up to $budget seconds, then:
+ * Whether stored progress is claimed by a run that may still be paging: its
+ * claim lasts until `claim_until` (the run's budget plus CLAIM_GRACE). A run
+ * releases its claim when it stores progress at its end. Pure apart from the
+ * clock.
  *
- * - another run claimed the progress meanwhile: writes nothing (that run
- *   writes);
- * - done, token unchanged: writes the snapshot, deletes the progress;
- * - done, token changed: discards the count and books another run;
- * - not done: stores the progress, writes a partial snapshot when no
- *   complete one is stored, and books the next run now.
+ * @param array $progress A load_progress() value.
+ * @return bool
+ */
+function claim_is_live( array $progress ) {
+	return '' !== (string) ( $progress['run'] ?? '' ) && (int) ( $progress['claim_until'] ?? 0 ) > time();
+}
+
+/**
+ * Cron: one run of the census job.
+ *
+ * - No token yet (a new install, before any bump): writes one first, so the
+ *   snapshot is counted under a real token ('' vouches for nothing).
+ * - Stored progress claimed by a live run: leaves it alone and books a run
+ *   for when that claim lapses (if its holder died); the live run books the
+ *   next one itself (V1-06).
+ * - No progress and a snapshot that is not stale: nothing to count.
+ * - Otherwise continues the stored progress (counted under whichever token
+ *   it began with) or starts a count under the current token, claims it,
+ *   pages for up to $budget seconds, then:
+ *   - lost its claim meanwhile (it ran past the claim and another run took
+ *     over): writes nothing (that run writes);
+ *   - done: writes the snapshot under the token the count began with and
+ *     deletes the progress; when the token has moved since, that snapshot is
+ *     stale on arrival and one more run is booked;
+ *   - not done: stores the progress with the claim released, writes a
+ *     partial snapshot when no complete one is stored, and books the next
+ *     run now.
  *
  * @param mixed $budget Seconds; anything not numeric is CENSUS_JOB_SECONDS.
  */
 function run_job( $budget = null ) {
-	$budget = is_numeric( $budget ) ? (float) $budget : CENSUS_JOB_SECONDS;
+	$budget = is_numeric( $budget ) ? max( 0.0, (float) $budget ) : CENSUS_JOB_SECONDS;
 	$token  = generation();
-	$state  = load_progress();
 
-	if ( null === $state || ( $state['generation'] ?? null ) !== $token || ( $state['scope'] ?? null ) !== ( network_scope() ? 'network' : 'site' ) ) {
+	if ( '' === $token ) {
+		write_generation();
+		$token = generation();
+	}
+
+	$scope = network_scope() ? 'network' : 'site';
+	$state = load_progress();
+
+	if ( null !== $state && ( $state['scope'] ?? null ) === $scope && claim_is_live( $state ) ) {
+		book( (int) $state['claim_until'] - time() );
+		return;
+	}
+
+	if ( null === $state || ( $state['scope'] ?? null ) !== $scope || ! is_string( $state['generation'] ?? null ) ) {
+		$stored = snapshot();
+
+		if ( null !== $stored && ! is_stale( $stored ) ) {
+			return;
+		}
+
 		$state = new_state( $token, MAX_EXAMINED );
 	}
 
-	$run          = bin2hex( random_bytes( 8 ) );
-	$state['run'] = $run;
+	$run                  = bin2hex( random_bytes( 8 ) );
+	$state['run']         = $run;
+	$state['claim_until'] = time() + (int) ceil( $budget ) + CLAIM_GRACE;
 	save_progress( $state );
 
 	$state = advance( $state, $budget );
@@ -639,25 +765,26 @@ function run_job( $budget = null ) {
 		return;
 	}
 
-	$current = generation() === $state['generation'];
+	$current = '' !== $state['generation'] && generation() === $state['generation'];
 
 	if ( 'done' === $state['phase'] ) {
 		delete_value( PROGRESS_OPTION );
+		write_value( SNAPSHOT_OPTION, summary( $state ) );
 
-		if ( $current ) {
-			write_value( SNAPSHOT_OPTION, summary( $state ) );
-		} else {
+		if ( ! $current ) {
 			book( 0 );
 		}
 
 		return;
 	}
 
+	$state['run']         = '';
+	$state['claim_until'] = 0;
 	save_progress( $state );
 
 	$stored = snapshot();
 
-	if ( $current && ( null === $stored || ! $stored['complete'] ) ) {
+	if ( null === $stored || ! $stored['complete'] ) {
 		write_value( SNAPSHOT_OPTION, summary( $state ) );
 	}
 
@@ -667,7 +794,7 @@ function run_job( $budget = null ) {
 /**
  * Count now, for `wp vip-sso preflight` and `bindings`: the same pager as the
  * job, for up to $budget seconds, and nothing written (no snapshot, no
- * progress, no token).
+ * progress, no token). It reads no token either.
  *
  * @param float|int $budget Seconds (at least one page is read).
  * @param int|null  $cap    Most matching capabilities rows to read; null is MAX_EXAMINED.
@@ -679,8 +806,11 @@ function run_job( $budget = null ) {
  */
 function count_live( $budget = CENSUS_CLI_SECONDS, $cap = null ) {
 	$overview = array();
-	$state    = advance( new_state( generation(), null === $cap ? MAX_EXAMINED : (int) $cap ), (float) $budget, $overview );
-	$summary  = summary( $state );
+
+	// No token: only the job compares one, and reading it is a statement on a
+	// cache miss (verify 0.14.0 r1 V1-02, the 28-query preflight ceiling).
+	$state   = advance( new_state( '', null === $cap ? MAX_EXAMINED : (int) $cap ), (float) $budget, $overview );
+	$summary = summary( $state );
 
 	ksort( $overview );
 
@@ -777,8 +907,13 @@ function on_add_user_to_blog( $user_id, $role = '' ) {
 
 /**
  * Hook: added_user_meta, updated_user_meta. Bumps when a capabilities row's
- * new value grants an ADMIN_LEVEL_CAPS capability directly (WP_User::add_cap()
- * fires no role hook). A role written this way goes through set_user_role.
+ * new value grants, as true, an ADMIN_LEVEL_CAPS capability (WP_User::add_cap()
+ * fires no role hook) or an administrator-level role. A role written straight
+ * into the row (an importer, `wp user meta update`,
+ * update_user_meta( $id, '<prefix>capabilities', array( 'administrator' => true ) ))
+ * fires no role hook either (verify 0.14.0 r1 V1-04). WP_User::set_role()
+ * writes the row and then fires set_user_role, so a promotion through it
+ * writes the token twice and books one job.
  *
  * @param int    $meta_id  Meta ID.
  * @param int    $user_id  Account.
@@ -792,8 +927,8 @@ function on_capabilities_meta( $meta_id, $user_id = 0, $meta_key = '', $value = 
 		return;
 	}
 
-	foreach ( ADMIN_LEVEL_CAPS as $cap ) {
-		if ( true === ( $value[ $cap ] ?? null ) ) {
+	foreach ( $value as $name => $granted ) {
+		if ( true === $granted && ( in_array( (string) $name, ADMIN_LEVEL_CAPS, true ) || is_admin_level_role( (string) $name ) ) ) {
 			bump();
 			return;
 		}
