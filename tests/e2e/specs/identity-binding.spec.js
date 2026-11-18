@@ -190,7 +190,7 @@ test.describe( 'PA-026 account binding: a pre-existing local administrator', () 
 
 		await expect( page.locator( '#adminmenu' ), 'signed in as an administrator' ).toContainText( 'Plugins' );
 		expect( events.some( ( e ) => 'identity_refused' === e.event ) ).toBe( false );
-		expect( events.filter( ( e ) => 'identity_bound' === e.event ) ).toEqual( [ { event: 'identity_bound', user_id: id, source: 'approved', replaced: true } ] );
+		expect( events.filter( ( e ) => 'identity_bound' === e.event ) ).toEqual( [ { event: 'identity_bound', user_id: id, source: 'approved', replaced: true, cert_source: 'primary' } ] );
 
 		const after = bindingOf( id );
 		expect( after, 'bound to the identity that actually signed in' ).toMatch( /^[0-9a-f]{64}$/ );

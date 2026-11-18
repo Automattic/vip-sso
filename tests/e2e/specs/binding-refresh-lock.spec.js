@@ -151,7 +151,8 @@ const loggedIn = async ( context ) => ( await context.cookies() ).some( ( c ) =>
 
 for ( const inst of INSTANCES ) {
 	test.describe( `PA-160 ${ inst.key }: a sign-in that has to record something takes the account lock`, () => {
-		const USER = `refresh-${ inst.key }`;
+		// No hyphen: multisite refuses a username that is not lowercase letters and numbers (verify 0.13.0 r1 V1-01).
+		const USER = `refresh${ inst.key }`;
 		const EMAIL = `${ USER }@example.test`;
 		/** @type {import('@playwright/test').APIRequestContext} */
 		let api;

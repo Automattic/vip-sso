@@ -42,6 +42,18 @@
  *    atomically, once. Every refusal, at either step, is the uniform 400
  *    (refuse_sign_in()).
  *
+ * WHAT ANOTHER SITE CANNOT END (PA-vip-sso-167, red team 0.13.0 PR-01). The
+ * cookie is SameSite=None, so a page on any site can make the browser send
+ * it. A refusal therefore changes nothing: not the cookie, not the record. A
+ * forged Response naming some other request is refused and the browser's own
+ * sign-in can still be answered. Only the answer that passed every check and
+ * was claimed clears the cookie, and only a sign-in start replaces the
+ * record. A start that the browser says another site caused (Sec-Fetch-Site:
+ * cross-site) does not replace a record that is still live: it starts
+ * nothing and shows a page with a link to start again from this site
+ * (keep_outstanding_sign_in()). A browser that sends no Sec-Fetch-Site
+ * header is treated as before.
+ *
  * WHY __Host- (PA-vip-sso-033). A cookie without the prefix can be written
  * for this host by any host under the same registrable domain (Domain=), so
  * a sibling subdomain could plant a nonce the site issued to the attacker
@@ -197,6 +209,9 @@ function start_bound_sign_in_from_forced_login() {
  * cookie, and send the browser to the identity provider. Returns only when
  * SSO is not configured, leaving the request to upstream as before.
  *
+ * A request another site caused never replaces a sign-in this browser still
+ * has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
+ *
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
 function start_bound_sign_in( $redirect ) {
@@ -204,6 +219,16 @@ function start_bound_sign_in( $redirect ) {
 
 	if ( ! $auth ) {
 		return;
+	}
+
+	// Before anything is built or written. The record is read only for a well-formed cookie and never cached on
+	// a miss (peek_sign_in_row()), so a made-up cookie costs one read and writes nothing.
+	if ( request_is_cross_site() ) {
+		$held = held_binding_nonce();
+
+		if ( '' !== $held && null !== outstanding_sign_in_request( $held ) ) {
+			keep_outstanding_sign_in( $redirect );
+		}
 	}
 
 	$url   = (string) $auth->login( $redirect, array(), false, false, true );
@@ -218,6 +243,61 @@ function start_bound_sign_in( $redirect ) {
 	}
 
 	wp_redirect( $url ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SSO endpoint, built by php-saml, never user input.
+	exit;
+}
+
+/**
+ * Whether the browser says another site caused this request: the
+ * Sec-Fetch-Site request header is `cross-site`. Browsers set the header
+ * themselves and a page cannot change it (a forbidden header name), so a
+ * cross-site image, frame, form or navigation carries it. `same-origin`,
+ * `same-site` and `none` (an address typed or a bookmark) are the user's own
+ * navigation here, and so is a request with no header: a browser that does
+ * not send one is treated as before PA-vip-sso-167.
+ *
+ * @return bool
+ */
+function request_is_cross_site() {
+	$site = isset( $_SERVER['HTTP_SEC_FETCH_SITE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_SITE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
+
+	return 'cross-site' === $site;
+}
+
+/**
+ * End a sign-in start that another site caused while this browser has a
+ * sign-in outstanding: nothing is built, recorded or sent to the identity
+ * provider, and the cookie is left alone, so the response the identity
+ * provider is about to send for the outstanding request is still accepted
+ * (PA-vip-sso-167, red team 0.13.0 PR-01 vector B: an image or link on any
+ * site that requests /sso/login used to replace the record).
+ *
+ * The person who really followed a link from another site gets a page with
+ * a link to this site's own sign-in start. Following it is a same-origin
+ * navigation, which starts a new sign-in as before. HTTP 409, never cached.
+ * No audit line: the request is anonymous and repeatable, and it changed
+ * nothing.
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ */
+function keep_outstanding_sign_in( $redirect ) {
+	$again = add_query_arg( 'redirect_to', rawurlencode( (string) $redirect ), home_url( 'sso/login/' ) );
+
+	if ( function_exists( 'nocache_headers' ) ) {
+		nocache_headers();
+	}
+
+	wp_die(
+		sprintf(
+			'<p>%1$s</p><p><a href="%2$s">%3$s</a></p>',
+			esc_html__( 'A sign-in is already in progress in this browser. Finish it in the window where you started it, or start again.', 'vip-sso' ),
+			esc_url( $again ),
+			esc_html__( 'Start signing in again', 'vip-sso' )
+		),
+		esc_html__( 'Sign-in already in progress', 'vip-sso' ),
+		array( 'response' => 409 )
+	);
+
+	// A site wp_die_handler that returns must not fall through to a new sign-in start.
 	exit;
 }
 
@@ -428,8 +508,10 @@ function send_binding_cookie( $value, $max_age ) {
  * (accepted_sign_in_request()), and claim_sign_in_answer() claims it once
  * php-saml has validated the document. Each refusal returns, so a site
  * `wp_die_handler` that comes back leaves nothing remembered and the claim
- * step refuses. The cookie is cleared on every refusal. Nothing here runs
- * while the setting is off.
+ * step refuses. A refusal leaves the cookie and the record as they were
+ * (PA-vip-sso-167): the Response is bytes anyone could have made the browser
+ * post, so it must not be able to end the browser's own sign-in. Nothing
+ * here runs while the setting is off.
  */
 function refuse_unsolicited_response() {
 	// Whatever an earlier verify in this process accepted is not this one's.
@@ -545,8 +627,9 @@ function accepted_sign_in_request( $set = null ) {
  * answerable by the genuine one. Each refusal goes through refuse_sign_in(),
  * which marks the sign-in refused (Identity\sign_in_refused()), so a lost
  * claim leaves no account for the role and name writers even when a site
- * `wp_die_handler` returns. The cookie is cleared on the answer and on
- * every refusal. Nothing here runs while the setting is off.
+ * `wp_die_handler` returns. The cookie is cleared on the answer, and only
+ * then: a refusal leaves it and the record as they were (PA-vip-sso-167).
+ * Nothing here runs while the setting is off.
  *
  * @param \WP_User|null|false $user       User resolved by an earlier callback, passed through.
  * @param string              $email      Unused.
@@ -695,13 +778,17 @@ function assertion_is_bound_to_request( $xml ) {
 }
 
 /**
- * Clear the binding cookie and end the sign-in with the uniform refusal.
+ * End the sign-in with the uniform refusal. The binding cookie and the
+ * outstanding request are left as they were (PA-vip-sso-167, red team 0.13.0
+ * PR-01 vector A): 0.13.0 before the fix batch cleared the cookie here, so a
+ * forged Response that any site made the browser post ended the browser's
+ * own sign-in. Only claim_sign_in_answer() clears the cookie, for the answer
+ * it claimed.
  *
  * @param string $reason Audit reason.
  * @param array  $fields Extra fixed audit fields (the short `request` hash).
  */
 function refuse_unsolicited( $reason, array $fields = array() ) {
-	send_binding_cookie( '', 0 );
 	refuse_sign_in( $reason, $fields );
 }
 

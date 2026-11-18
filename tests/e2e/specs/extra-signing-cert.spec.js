@@ -204,8 +204,12 @@ test.describe( 'PA-164: a metadata extra certificate is recorded alone and never
 			const bound = events.filter( ( e ) => 'identity_bound' === e.event );
 			expect( bound.length, 'one identity_bound line' ).toBe( 1 );
 			expect( bound[ 0 ].cert_source, 'a fixed label' ).toBe( 'metadata_extra' );
-			expect( JSON.stringify( events ), 'no fingerprint, no address in any line' ).not.toContain( fpB );
-			expect( JSON.stringify( events ) ).not.toContain( EMAIL );
+			expect( JSON.stringify( events ), 'no fingerprint in any line' ).not.toContain( fpB );
+			// The address is absent from the identity_ lines only: user_provisioned and login carry user_login by
+			// design, and the login is the address here (verify 0.13.0 r1 V1-02).
+			const identityLines = events.filter( ( e ) => String( e.event ).startsWith( 'identity_' ) );
+			expect( identityLines.length, 'there are identity_ lines to check' ).toBeGreaterThan( 0 );
+			expect( JSON.stringify( identityLines ), 'no address in any identity_ line' ).not.toContain( EMAIL );
 		} finally {
 			await context.close();
 		}
@@ -249,6 +253,64 @@ test.describe( 'PA-164: a metadata extra certificate is recorded alone and never
 			expect( certRows( id ), 'a refusal writes nothing' ).toEqual( [ fpB ] );
 		} finally {
 			await context.close();
+		}
+	} );
+
+	/**
+	 * PA-vip-sso-167 (review 0.13.0 Q3, red team VAL-08): the rotation certificate does not open a set made under
+	 * an extra either. 0.13.0 before the fix batch accepted it and the set became [extra, primary, rotation].
+	 *
+	 * The realm has two signing keys, so the configuration is rearranged for this one test: the pasted metadata
+	 * lists a certificate that signs nothing first (the primary), then B and A, and VIP_SAML_IDP_CERT_NEW names A
+	 * (a constant from a fixture in client-mu-plugins, removed in `finally`). A is then the rotation certificate,
+	 * B is still a metadata extra, and the account's set is still [B]. The realm signs with A.
+	 */
+	test( 'with the realm signing by the rotation certificate, that account is refused idp_cert_mismatch too and its set is intact', async ( { browser } ) => {
+		const unused = execSync(
+			'openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -days 2 -subj "/CN=vip-sso-e2e-signs-nothing" 2>/dev/null',
+			{ encoding: 'utf8' }
+		).replace( /-----(BEGIN|END) CERTIFICATE-----/g, '' ).replace( /\s+/g, '' );
+		expect( unused.length, 'a throwaway certificate that signs nothing' ).toBeGreaterThan( 100 );
+
+		// The descriptor with three signing keys: the unused one first, then B and A.
+		const both = descriptorWithCerts( await descriptor( api ), [ certB, certA ] );
+		const blockA = ( both.match( /<md:KeyDescriptor\b[\s\S]*?<\/md:KeyDescriptor>/g ) || [] ).find( ( b ) => b.includes( certA ) );
+		expect( blockA, 'a signing KeyDescriptor to copy' ).toBeTruthy();
+		const three = both.replace( /(<md:IDPSSODescriptor\b[^>]*>)/, `$1${ blockA.replace( certA, unused ) }` );
+		expect( ( three.match( /<md:KeyDescriptor\b/g ) || [] ).length ).toBe( 3 );
+
+		const FIXTURE = '/var/www/html/wp-content/client-mu-plugins/e2e-rotation-cert.php';
+		const php = `<?php\n// e2e fixture (extra-signing-cert.spec.js, PA-vip-sso-167): names the rotation certificate.\ndefine( 'VIP_SAML_IDP_CERT_NEW', '${ certA }' );\n`;
+		const id = userId( EMAIL );
+		const context = await browser.newContext();
+
+		try {
+			execSync( `docker compose -f "${ COMPOSE }" exec -T -u root ${ CLI } sh -c 'mkdir -p /var/www/html/wp-content/client-mu-plugins && cat > ${ FIXTURE }'`, { input: php, encoding: 'utf8', stdio: [ 'pipe', 'pipe', 'pipe' ] } );
+			setOption( 'sso_idp_metadata', three );
+			await setRotationPriority( api, 50 );
+			expect( ( await signingCerts( api ) ).active, 'the realm signs with A, now the rotation certificate' ).toBe( certA );
+			expect( certRows( id ), 'the set made under the extra' ).toEqual( [ fpB ] );
+
+			const page = await context.newPage();
+			let response;
+			const events = await eventsDuring( async () => {
+				response = await signInToAcs( page, USER );
+			} );
+
+			expect( response.status(), 'the rotation certificate is refused for a set that holds only an extra' ).toBe( 400 );
+			await expect( page.locator( '.wp-die-message' ) ).toContainText( UNIFORM );
+			expect( await loggedIn( context ), 'no session' ).toBe( false );
+			const refused = events.filter( ( e ) => 'identity_refused' === e.event );
+			expect( refused.length, 'exactly one identity_refused line' ).toBe( 1 );
+			expect( refused[ 0 ].reason ).toBe( 'idp_cert_mismatch' );
+			expect( refused[ 0 ].user_id ).toBe( id );
+			expect( events.filter( ( e ) => 'identity_binding_rotated' === e.event ), 'no rotation line' ).toEqual( [] );
+			expect( certRows( id ), 'a refusal writes nothing: the set does not gain the primary or the rotation certificate' ).toEqual( [ fpB ] );
+		} finally {
+			await context.close();
+			try { execSync( `docker compose -f "${ COMPOSE }" exec -T -u root ${ CLI } rm -f ${ FIXTURE }`, { stdio: 'ignore' } ); } catch ( e ) { /* already gone */ }
+			// Back to the two-key metadata the tests after this one sign in under.
+			setOption( 'sso_idp_metadata', twoKeys );
 		}
 	} );
 

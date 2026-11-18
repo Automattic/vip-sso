@@ -443,7 +443,34 @@ class StaticGuardsTest extends TestCase {
 		'write_binding_locked',
 		'remove_binding_rows',
 		'claim_approval',
+		// PA-vip-sso-167: the row helpers every value-scoped or tracked write goes through, and the reconcile's accept path.
+		'add_binding_row',
+		'take_back_rows',
+		'delete_rows_read',
+		'set_row',
+		'restore_unbound_row',
+		'accept_late_binding',
 	);
+
+	/**
+	 * Core functions that change a user meta row named by its meta ID. The
+	 * call carries no key, so every call counts as a binding write and must be
+	 * under the lock (PA-vip-sso-167: Identity\take_back_rows() deletes the
+	 * rows a late request added by meta ID).
+	 */
+	private const META_ID_WRITERS = array( 'delete_metadata_by_mid', 'update_metadata_by_mid' );
+
+	/** Every shipped PHP file the writer pin reads: src/, and since PA-vip-sso-167 the uninstaller, the platform class and the plugin file. */
+	private function binding_writer_files(): array {
+		$root  = dirname( __DIR__ );
+		$files = array();
+
+		foreach ( array_merge( (array) glob( $root . '/src/*.php' ), (array) glob( $root . '/platform/*.php' ), array( $root . '/uninstall.php', $root . '/vip-sso.php' ) ) as $file ) {
+			$files[ substr( (string) $file, strlen( $root ) + 1 ) ] = (string) $file;
+		}
+
+		return $files;
+	}
 
 	/** The last segment of a name token (`\WPVIP\SSO\Identity\record_idp` is `record_idp`), or '' for any other token. */
 	private function name_of( $token ): string {
@@ -485,7 +512,8 @@ class StaticGuardsTest extends TestCase {
 		$parens    = 0;
 		$locks     = array(); // Paren depths at which a with_binding_lock() argument list closes.
 		$count     = count( $tokens );
-		$meta_call = array( 'add_user_meta', 'update_user_meta', 'delete_user_meta' );
+		// Core's generic forms too (PA-vip-sso-167): add_metadata( 'user', $id, <key>, ... ) writes the same row.
+		$meta_call = array( 'add_user_meta', 'update_user_meta', 'delete_user_meta', 'add_metadata', 'update_metadata', 'delete_metadata' );
 
 		for ( $i = 0; $i < $count; $i++ ) {
 			$token = $tokens[ $i ];
@@ -565,6 +593,14 @@ class StaticGuardsTest extends TestCase {
 				continue;
 			}
 
+			if ( in_array( $name, self::META_ID_WRITERS, true ) ) {
+				if ( ! $locked ) {
+					$found[] = sprintf( '%s: %s() calls %s() outside the account lock', $label, '' === $function ? '(file scope)' : $function, $name );
+				}
+
+				continue;
+			}
+
 			if ( ! in_array( $name, $meta_call, true ) ) {
 				continue;
 			}
@@ -605,11 +641,34 @@ class StaticGuardsTest extends TestCase {
 	public function test_every_binding_and_approval_row_is_written_under_the_account_lock(): void {
 		$found = array();
 
-		foreach ( glob( dirname( __DIR__ ) . '/src/*.php' ) as $file ) {
-			$found = array_merge( $found, $this->binding_writer_violations( (string) file_get_contents( $file ), 'src/' . basename( $file ) ) );
+		foreach ( $this->binding_writer_files() as $label => $file ) {
+			$found = array_merge( $found, $this->binding_writer_violations( (string) file_get_contents( $file ), $label ) );
 		}
 
 		$this->assertSame( array(), $found, 'a binding or approval row is written, or a locked-only function is called, outside Identity\\with_binding_lock() (PA-vip-sso-160)' );
+	}
+
+	/** Review 0.13.0 Q4 (PA-vip-sso-167): the pin reads every shipped PHP file, not only src/. */
+	public function test_the_binding_writer_pin_reads_the_uninstaller_the_platform_class_and_the_plugin_file(): void {
+		$files = $this->binding_writer_files();
+
+		foreach ( array( 'uninstall.php', 'vip-sso.php', 'platform/class-vip-sso-integration.php', 'src/identity.php', 'src/class-cli.php' ) as $expected ) {
+			$this->assertArrayHasKey( $expected, $files, "$expected is scanned by the binding writer pin" );
+			$this->assertFileExists( $files[ $expected ] );
+		}
+
+		foreach ( (array) glob( dirname( __DIR__ ) . '/platform/*.php' ) as $file ) {
+			$this->assertContains( (string) $file, $files, 'every file under platform/ is scanned' );
+		}
+
+		// The same planted writes are caught under each new label, so a write in one of those files cannot hide.
+		foreach ( array( 'uninstall.php', 'vip-sso.php', 'platform/class-vip-sso-integration.php' ) as $label ) {
+			$code = (string) file_get_contents( $files[ $label ] );
+
+			$this->assertSame( array(), $this->binding_writer_violations( $code, $label ), "$label writes no binding or approval row" );
+			$this->assertNotEmpty( $this->binding_writer_violations( $code . "\n" . 'delete_user_meta( 1, "_vip_saml_name_id_hash" );', $label ), "an unlocked delete in $label is caught" );
+			$this->assertNotEmpty( $this->binding_writer_violations( $code . "\n" . 'function planted_cleanup( $id ) { delete_user_meta( $id, \\WPVIP\\SSO\\Identity\\APPROVAL_META ); }', $label ), "an unlocked approval delete in $label is caught" );
+		}
 	}
 
 	public function test_every_function_on_the_binding_writer_list_exists(): void {
@@ -638,6 +697,13 @@ class StaticGuardsTest extends TestCase {
 			'a locked-only function called unlocked'       => 'function planted( $id ) { record_cert( $id, "x" ); }',
 			'another locked-only function called unlocked' => 'function planted( $id ) { return \\WPVIP\\SSO\\Identity\\write_binding_locked( $id, "h", "operator", false, "", "" ); }',
 			'a write at file scope'                        => 'update_user_meta( 1, NAME_ID_META_KEY, "x" );',
+			'a delete by meta ID outside the lock'         => 'function planted( $mid ) { delete_metadata_by_mid( "user", $mid ); }',
+			'an unlocked add_metadata on a binding key'    => 'function planted( $id ) { add_metadata( "user", $id, NAME_ID_META_KEY, "x", true ); }',
+			'an unlocked update_metadata on a literal key' => 'function planted( $id ) { update_metadata( "user", $id, "_vip_saml_bind_next", 1 ); }',
+			'an unlocked delete_metadata for every user'   => 'function planted() { delete_metadata( "user", 0, NAME_ID_CERT_META_KEY, "", true ); }',
+			'a tracked add called unlocked'                => 'function planted( $id ) { add_binding_row( $id, "any", "x", true ); }',
+			'a value-scoped delete called unlocked'        => 'function planted( $id ) { delete_rows_read( $id, "any" ); }',
+			'a take-back called unlocked'                  => 'function planted( $id ) { take_back_rows( $id, array(), array() ); }',
 		);
 
 		foreach ( $planted as $what => $smuggled ) {
@@ -649,6 +715,8 @@ class StaticGuardsTest extends TestCase {
 			'a locked-only function inside the locked closure' => 'function planted( $id ) { return with_binding_lock( $id, static function () use ( $id ) { return record_cert( $id, "x" ); } ); }',
 			'a write to another key'                         => 'function planted( $id ) { update_user_meta( $id, "first_name", "x" ); }',
 			'a read of a binding key'                        => 'function planted( $id ) { return get_user_meta( $id, NAME_ID_META_KEY, true ); }',
+			'delete_metadata on another key'                 => 'function planted( $id ) { delete_metadata( "user", $id, "first_name" ); }',
+			'a delete by meta ID inside the locked closure'  => 'function planted( $id, $mid ) { with_binding_lock( $id, static function () use ( $mid ) { return delete_metadata_by_mid( "user", $mid ); } ); }',
 		);
 
 		foreach ( $allowed as $what => $fine ) {

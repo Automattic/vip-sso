@@ -154,7 +154,10 @@ class NameIdIndexTest extends TestCase {
 		$this->assertSame( '1', get_user_meta( 7, '_vip_saml_nid_' . $hash, true ), 'read back as legacy' );
 		$this->assertSame( [ 'add_user_meta' ], $this->meta_writes() );
 		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows( \WPVIP\SSO\Store\KIND_BINDING_LOCK ), 'written under the account lock, which is given back' );
-		$this->assertCount( 2, $GLOBALS['wpdb']->queries, 'one lock insert, one release' );
+		// PA-vip-sso-167: a binding row with no index row may have no claim behind it, so the claim is taken (one
+		// existing store statement) before the index row is written. It was two statements: the lock and its release.
+		$this->assertCount( 3, $GLOBALS['wpdb']->queries, 'one lock insert, the claim, one release' );
+		$this->assertSame( 7, (int) ( \WPVIP\SSO\Store\name_id_owner( '', $hash )['user_id'] ?? 0 ), 'and the NameID is now claimed for the account' );
 
 		$GLOBALS['__wp_write_calls'] = [];
 		$GLOBALS['wpdb']->queries    = [];

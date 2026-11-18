@@ -145,7 +145,7 @@ const CENSUS_NOTICE_TTL       = 300;
 const SOURCES = array( 'created', 'first_login', 'operator', 'approved' );
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy' );
+const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy', 'name_id_format' );
 
 /**
  * Seconds a NameID claim is trusted before it can be repaired. A claim whose
@@ -656,7 +656,7 @@ function record_idp( $user_id, $idp ) {
 		return false;
 	}
 
-	add_user_meta( (int) $user_id, NAME_ID_IDP_META_KEY, $idp, true );
+	add_binding_row( $user_id, NAME_ID_IDP_META_KEY, $idp, true );
 
 	return bound_idp( $user_id ) === $idp;
 }
@@ -857,13 +857,13 @@ function record_cert( $user_id, $fingerprints ) {
 		return false;
 	}
 
-	if ( add_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY, $list[0], true ) ) {
+	if ( add_binding_row( $user_id, NAME_ID_CERT_META_KEY, $list[0], true ) ) {
 		foreach ( array_slice( $list, 1 ) as $fingerprint ) {
 			if ( lock_deadline_passed( $user_id ) ) {
 				return false;
 			}
 
-			add_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY, $fingerprint, false );
+			add_binding_row( $user_id, NAME_ID_CERT_META_KEY, $fingerprint, false );
 		}
 	}
 
@@ -894,7 +894,7 @@ function apply_cert_set( $user_id, array $held, array $kept ) {
 			return false;
 		}
 
-		add_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY, $added, false );
+		add_binding_row( $user_id, NAME_ID_CERT_META_KEY, $added, false );
 	}
 
 	return true;
@@ -924,6 +924,10 @@ function apply_cert_set( $user_id, array $held, array $kept ) {
  * - A verifying certificate is in the recorded set, or is a rotation
  *   certificate (VIP_SAML_IDP_CERT_NEW; never an extra signing certificate
  *   from pasted metadata): accepted. Otherwise refused `idp_cert_mismatch`.
+ *   A set that holds none of the configured primary and rotation certificates
+ *   was recorded under a metadata extra: it accepts only the certificates it
+ *   holds, so the rotation certificate is refused there too
+ *   (PA-vip-sso-167).
  * - A sign-in accepted on the primary or the rotation certificate unions the
  *   primary and rotation certificates the site configures now into the set,
  *   capped at CERT_SET_MAX with the oldest dropped; a change to the set is
@@ -989,7 +993,13 @@ function refresh_decision( array $stored, string $idp, array $certs ): array {
 	} else {
 		$accepted = array_values( array_intersect( $signers, $held ) );
 
-		if ( ! $accepted ) {
+		// A set that holds none of the certificates the operator names (the primary, VIP_SAML_IDP_CERT_NEW) was
+		// recorded under a metadata extra, alone. It accepts only what it holds: the rotation certificate does not
+		// open it, and the primary is not in it, so both are refused until an operator rebinds the account
+		// (PA-vip-sso-167, review 0.13.0 Q3). Derived from the configuration, never from a stored flag.
+		$extra_only = ! array_intersect( $held, (array) ( $certs['configured'] ?? array() ) );
+
+		if ( ! $accepted && ! $extra_only ) {
 			$accepted = array_values( array_intersect( $signers, (array) ( $certs['rotation'] ?? array() ) ) );
 		}
 
@@ -1050,7 +1060,11 @@ function apply_refresh( $user_id, array $stored, array $decision, $source = '' )
 		}
 
 		if ( ! idp_scoped() ) {
-			update_user_meta( $user_id, NAME_ID_IDP_META_KEY, $idp );
+			// One IdP, never compared: the row follows the sign-in. Replaced by the value read under the lock, so
+			// a statement that lands late changes no row another request wrote since.
+			if ( ! set_row( $user_id, NAME_ID_IDP_META_KEY, $idp ) ) {
+				return false;
+			}
 		} elseif ( ! record_idp( $user_id, $idp ) ) {
 			return false;
 		}
@@ -1067,7 +1081,7 @@ function apply_refresh( $user_id, array $stored, array $decision, $source = '' )
 			return false;
 		}
 
-		add_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, in_array( $source, SOURCES, true ) ? $source . ':' . time() : '1', true );
+		add_binding_row( $user_id, NAME_ID_KEY_PREFIX . $hash, in_array( $source, SOURCES, true ) ? $source . ':' . time() : '1', true );
 	}
 
 	if ( ! empty( $decision['rotated'] ) ) {
@@ -1103,8 +1117,13 @@ function apply_refresh( $user_id, array $stored, array $decision, $source = '' )
  *   when the lock table could not decide). The person signs in again.
  * - A request that lost its lock while it wrote (lost_binding_lock(),
  *   PA-vip-sso-161) is refused `binding_busy` too, whatever it managed to
- *   write, after reconcile_lost_lock() has removed an index row it may have
- *   left on an account that is no longer bound to this NameID.
+ *   write, after reconcile_lost_lock() has taken back the rows it added late
+ *   (PA-vip-sso-167) and an index row it may have left on an account that is
+ *   no longer bound to this NameID.
+ * - A binding row with no logout index row has the NameID's claim settled
+ *   under the lock before it is made whole (the existing claim statements,
+ *   on this path only). A NameID another account claims: the binding row is
+ *   removed and the sign-in refused `identity_mismatch`, `binding_duplicate`.
  *
  * @param int    $user_id Account.
  * @param array  $stored  stored_binding() of the account, state 'bound', bound to this sign-in's NameID.
@@ -1130,6 +1149,9 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 	last_write_failure( '' );
 	lock_residue( $user_id, false );
 
+	// What reconcile_lost_lock() takes back if this request turns out to be late: the rows it adds from here on.
+	lock_residue( $user_id, array( 'hash' => $hash ) );
+
 	$outcome = with_binding_lock(
 		$user_id,
 		static function () use ( $user_id, $hash, $idp, $certs ) {
@@ -1147,6 +1169,29 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 
 			if ( ! $again['write'] ) {
 				return 'done';
+			}
+
+			// A binding row with no logout index row was not written whole: a binding older than the index, or the
+			// one row a late request landed with no reconcile after it. Such a row may have no claim behind it, so
+			// the claim is settled before the row is made whole (PA-vip-sso-167): this account's already, or free
+			// and taken now, goes on. Another account's means the NameID is that account's: this account's binding
+			// row is removed with what is recorded with it, by the values read under this lock, and the sign-in is
+			// refused. A store that cannot say refuses and changes nothing.
+			if ( $again['index'] ) {
+				if ( lock_deadline_passed( $user_id ) ) {
+					return 'changed';
+				}
+
+				$claim = claim_binding( $user_id, $hash, claim_scope( $idp ) );
+
+				if ( 'duplicate' === $claim ) {
+					// No claim is released: the one behind this NameID is the other account's, and stays.
+					return remove_binding_rows( $user_id, array( $hash ), name_id_key( claim_scope( bound_idp( $user_id ) ), $hash ) ) ? 'unbacked' : 'changed';
+				}
+
+				if ( CLAIMED !== $claim && ALREADY_OWNED !== $claim ) {
+					return 'unavailable';
+				}
 			}
 
 			return apply_refresh( $user_id, $fresh, $again ) ? 'done' : 'changed';
@@ -1167,7 +1212,12 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 		return;
 	}
 
-	refuse( 'identity_mismatch', $user_id, array( 'detail' => 'store_unavailable' === last_write_failure() ? 'store_unavailable' : 'binding_busy' ) );
+	// The NameID is another account's: the row that named it here is gone, and this sign-in is refused as a duplicate.
+	if ( 'unbacked' === $outcome ) {
+		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_duplicate' ) );
+	}
+
+	refuse( 'identity_mismatch', $user_id, array( 'detail' => ( 'unavailable' === $outcome || 'store_unavailable' === last_write_failure() ) ? 'store_unavailable' : 'binding_busy' ) );
 }
 
 /**
@@ -1180,7 +1230,12 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
  * under the account lock and reads them again there. Off mode enforces
  * nothing and the session already exists, so a lock that is not free skips
  * the write and the next sign-in does it. A request that runs into its lock's
- * deadline stops writing; the next sign-in finishes the rows.
+ * deadline stops writing; the next sign-in finishes the rows. Each statement
+ * replaces the value read under the lock (a compare-and-swap) or adds a row
+ * where none was read, so the one statement a stalled request can land late
+ * does not change a row the request that took the lock over wrote
+ * (PA-vip-sso-167); a row it added is taken back under a fresh lock, by its
+ * meta ID, when the account no longer follows this NameID.
  *
  * @param int    $user_id Account that signed in.
  * @param string $hash    name_id_hash() of the NameID and Format it signed in with.
@@ -1196,7 +1251,7 @@ function follow_sign_in( $user_id, $hash, $idp = '' ) {
 	}
 
 	$current = static function () use ( $user_id, $hash, $idp ) {
-		return array( $hash ) === binding_rows( $user_id )
+		return array( $hash ) === array_values( array_unique( binding_rows( $user_id ) ) )
 			&& '1' === (string) get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, true )
 			&& ( '' === $idp || bound_idp( $user_id ) === $idp );
 	};
@@ -1205,48 +1260,65 @@ function follow_sign_in( $user_id, $hash, $idp = '' ) {
 		return true;
 	}
 
-	return true === with_binding_lock(
+	lock_residue( $user_id, false );
+
+	$followed = with_binding_lock(
 		$user_id,
 		static function () use ( $user_id, $hash, $idp ) {
-			$rows     = binding_rows( $user_id );
-			$previous = $rows ? $rows[0] : '';
+			$rows = array_values( array_unique( binding_rows( $user_id ) ) );
 
-			if ( '' !== $previous && $previous !== $hash ) {
-				if ( lock_deadline_passed( $user_id ) ) {
+			// The index row of a NameID the account no longer signs in with: by the value read under this lock.
+			foreach ( $rows as $previous ) {
+				if ( $previous !== $hash && ! delete_rows_read( $user_id, NAME_ID_KEY_PREFIX . $previous ) ) {
 					return false;
 				}
-
-				delete_user_meta( $user_id, NAME_ID_KEY_PREFIX . $previous );
 			}
 
-			if ( array( $hash ) !== $rows ) {
-				if ( lock_deadline_passed( $user_id ) ) {
-					return false;
-				}
-
-				update_user_meta( $user_id, NAME_ID_META_KEY, $hash );
+			// Every statement below replaces the value read under this lock, or adds a row where none was read, so
+			// one that lands late cannot change a row another request wrote since (PA-vip-sso-167).
+			if ( array( $hash ) !== $rows && ! set_row( $user_id, NAME_ID_META_KEY, $hash ) ) {
+				return false;
 			}
 
-			if ( '1' !== (string) get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, true ) ) {
-				if ( lock_deadline_passed( $user_id ) ) {
-					return false;
-				}
-
-				update_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, '1' );
+			if ( '1' !== (string) get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, true ) && ! set_row( $user_id, NAME_ID_KEY_PREFIX . $hash, '1' ) ) {
+				return false;
 			}
 
 			// The IdP follows the sign-in too, so a per-site logout lookup stays scoped.
-			if ( '' !== $idp && bound_idp( $user_id ) !== $idp ) {
-				if ( lock_deadline_passed( $user_id ) ) {
-					return false;
-				}
-
-				update_user_meta( $user_id, NAME_ID_IDP_META_KEY, $idp );
+			if ( '' !== $idp && bound_idp( $user_id ) !== $idp && ! set_row( $user_id, NAME_ID_IDP_META_KEY, $idp ) ) {
+				return false;
 			}
 
 			return true;
 		}
-	) && ! lost_binding_lock( $user_id );
+	);
+
+	if ( ! lost_binding_lock( $user_id ) ) {
+		lock_residue( $user_id, false );
+
+		return true === $followed;
+	}
+
+	// Late: the rows this request added go, by meta ID, unless the account still follows this NameID (then the
+	// next sign-in finishes them). One more lock, once; busy means they stay until that sign-in.
+	$residue = lock_residue( $user_id );
+
+	lock_residue( $user_id, false );
+
+	if ( is_array( $residue ) && ! empty( $residue['rows'] ) ) {
+		with_binding_lock(
+			$user_id,
+			static function () use ( $user_id, $hash, $residue ) {
+				if ( array( $hash ) === array_values( array_unique( binding_rows( $user_id ) ) ) ) {
+					return true;
+				}
+
+				return take_back_rows( $user_id, $residue, array( NAME_ID_META_KEY, NAME_ID_KEY_PREFIX . $hash, NAME_ID_IDP_META_KEY ) );
+			}
+		);
+	}
+
+	return false;
 }
 
 /**
@@ -1559,17 +1631,10 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 			// An operator's explicit binding supersedes an approval left over from before it. Under the same lock
 			// as the write, so no sign-in can claim the approval in between.
 			if ( $written && 'operator' === $source ) {
-				if ( lock_deadline_passed( $user_id ) ) {
+				// The rows read under this lock, by value: an approval given after a stall is not this one's to remove.
+				if ( ! delete_rows_read( $user_id, APPROVAL_META ) || ! delete_rows_read( $user_id, APPROVAL_IDP_META ) ) {
 					return false;
 				}
-
-				delete_user_meta( $user_id, APPROVAL_META );
-
-				if ( lock_deadline_passed( $user_id ) ) {
-					return false;
-				}
-
-				delete_user_meta( $user_id, APPROVAL_IDP_META );
 			}
 
 			return $written;
@@ -1827,6 +1892,12 @@ function lost_binding_lock( $user_id, $set = null ) {
  * claim (`claimed`) and the binding row (`inserted`), whether it logged
  * `identity_bound` and replaced a binding.
  *
+ * Since PA-vip-sso-167 also `rows`, every user meta row this request added
+ * in the section (add_binding_row()): its key, its meta ID, and `late`, true
+ * when the request cannot prove the row landed before its lock's deadline.
+ * And `unbound`, the binding row values whose delete it cannot prove landed
+ * before the deadline (remove_binding_rows()).
+ *
  * @param int              $user_id Account; 0 with $set false forgets every account.
  * @param array|false|null $set     Fields to merge in, false to forget; null reads.
  * @return array|null Null when nothing is recorded.
@@ -1850,37 +1921,283 @@ function lock_residue( $user_id, $set = null ) {
 }
 
 /**
+ * add_user_meta() for a binding or approval row, remembered so a request that
+ * turns out to be late can take back exactly the row it added and no other
+ * (PA-vip-sso-167). Only under the account lock.
+ *
+ * core's add_user_meta() answers with the new row's meta ID. It is kept in
+ * lock_residue() with whether the row is `late`: the lock's deadline is read
+ * again once the statement has returned, and a row that cannot be shown to
+ * have landed before it counts as late. take_back_rows() deletes by that ID,
+ * so a row another request wrote with the same value is never touched.
+ *
+ * @param int    $user_id Account.
+ * @param string $key     Meta key.
+ * @param mixed  $value   Value, as add_user_meta() takes it.
+ * @param bool   $unique  As add_user_meta().
+ * @return bool Whether the row was added.
+ */
+function add_binding_row( $user_id, $key, $value, $unique = false ) {
+	$user_id = (int) $user_id;
+	$mid     = add_user_meta( $user_id, $key, $value, $unique );
+
+	if ( ! $mid ) {
+		return false;
+	}
+
+	$residue = lock_residue( $user_id );
+	$rows    = is_array( $residue ) ? (array) ( $residue['rows'] ?? array() ) : array();
+	$rows[]  = array(
+		'key'  => (string) $key,
+		'mid'  => ( is_int( $mid ) && $mid > 0 ) ? $mid : 0,
+		'late' => lock_deadline_passed( $user_id ),
+	);
+
+	lock_residue( $user_id, array( 'rows' => $rows ) );
+
+	return true;
+}
+
+/**
+ * Delete rows this request added (add_binding_row()), each by its meta ID:
+ * the exact row, whatever another request has written under the same key or
+ * with the same value since (PA-vip-sso-167). A row that is gone already, or
+ * whose ID no longer names a row of this account and key, is skipped. Only
+ * under the account lock; the deadline is checked before every statement.
+ *
+ * @param int      $user_id   Account.
+ * @param array    $residue   lock_residue() of the request.
+ * @param string[] $keys      Meta keys to take back.
+ * @param bool     $only_late Only the rows the request cannot prove it wrote before its deadline.
+ * @return bool Whether every statement was issued; false when the deadline stopped it.
+ */
+function take_back_rows( $user_id, array $residue, array $keys, $only_late = false ) {
+	$user_id = (int) $user_id;
+
+	foreach ( (array) ( $residue['rows'] ?? array() ) as $row ) {
+		$key = (string) ( $row['key'] ?? '' );
+		$mid = (int) ( $row['mid'] ?? 0 );
+
+		if ( $mid < 1 || ( $only_late && empty( $row['late'] ) ) ) {
+			continue;
+		}
+
+		if ( ! in_array( $key, $keys, true ) ) {
+			continue;
+		}
+
+		$found = get_metadata_by_mid( 'user', $mid );
+
+		if ( ! is_object( $found ) || (int) ( $found->user_id ?? 0 ) !== $user_id || (string) ( $found->meta_key ?? '' ) !== $key ) {
+			continue;
+		}
+
+		if ( lock_deadline_passed( $user_id ) ) {
+			return false;
+		}
+
+		delete_metadata_by_mid( 'user', $mid );
+	}
+
+	return true;
+}
+
+/**
+ * The distinct values of one user meta key as a value-scoped statement can
+ * name them, read under the account lock. Null when a row holds a value WordPress cannot scope
+ * a statement to: an empty string (which delete_user_meta() and
+ * update_user_meta() read as "any value") or anything that is not a string or
+ * a number. The plugin writes no such row.
+ *
+ * @param int    $user_id Account.
+ * @param string $key     Meta key.
+ * @return array|null Distinct values, empty when the key has no row; null when a row cannot be scoped.
+ */
+function row_values( $user_id, $key ) {
+	$values = array();
+
+	foreach ( (array) get_user_meta( (int) $user_id, $key, false ) as $value ) {
+		if ( ( ! is_string( $value ) && ! is_int( $value ) ) || '' === (string) $value ) {
+			return null;
+		}
+
+		if ( ! in_array( $value, $values, true ) ) {
+			$values[] = $value;
+		}
+	}
+
+	return $values;
+}
+
+/**
+ * Delete the rows of one key that this request read under its lock, each by
+ * its value (PA-vip-sso-167): a statement that lands after the lock was taken
+ * over removes no row whose value differs from what was read, so not a row
+ * another request wrote since unless it wrote the same value. No row, no
+ * statement. Only under the account lock.
+ *
+ * A row whose value cannot be scoped (row_values()) leaves only the delete of
+ * the whole key, issued right after the deadline check like every other.
+ *
+ * @param int    $user_id Account.
+ * @param string $key     Meta key.
+ * @return bool Whether every statement was issued; false when the deadline stopped it.
+ */
+function delete_rows_read( $user_id, $key ) {
+	$user_id = (int) $user_id;
+	$values  = row_values( $user_id, $key );
+
+	foreach ( null === $values ? array( '' ) : $values as $value ) {
+		if ( lock_deadline_passed( $user_id ) ) {
+			return false;
+		}
+
+		delete_user_meta( $user_id, $key, is_string( $value ) ? wp_slash( $value ) : $value );
+	}
+
+	return true;
+}
+
+/**
+ * Make a single-valued row hold $value, scoped to what this request read
+ * under its lock (PA-vip-sso-167): no row adds one (add_binding_row(), so it
+ * can be taken back), a row is replaced with a compare-and-swap on the value
+ * read. A statement that lands late therefore changes no row another request
+ * wrote since, unless it left the value this request read. Only under the
+ * account lock.
+ *
+ * A row whose value cannot be scoped (row_values()) leaves only the plain
+ * update, issued right after the deadline check.
+ *
+ * @param int    $user_id Account.
+ * @param string $key     Meta key.
+ * @param mixed  $value   The value to hold.
+ * @return bool Whether every statement was issued; false when the deadline stopped it.
+ */
+function set_row( $user_id, $key, $value ) {
+	$user_id = (int) $user_id;
+	$values  = row_values( $user_id, $key );
+
+	if ( array() === $values ) {
+		if ( lock_deadline_passed( $user_id ) ) {
+			return false;
+		}
+
+		add_binding_row( $user_id, $key, $value, true );
+
+		return ! lock_deadline_passed( $user_id );
+	}
+
+	foreach ( null === $values ? array( '' ) : $values as $held ) {
+		if ( '' !== $held && (string) $held === (string) $value ) {
+			continue;
+		}
+
+		if ( lock_deadline_passed( $user_id ) ) {
+			return false;
+		}
+
+		update_user_meta( $user_id, $key, $value, is_string( $held ) ? wp_slash( $held ) : $held );
+	}
+
+	return true;
+}
+
+/**
+ * Put back a binding row that this request's late delete removed after
+ * another request had bound the same NameID again (PA-vip-sso-167). A delete
+ * by value cannot tell that row from the one this request read.
+ *
+ * Only when the account has no binding row, this request has exactly one such
+ * delete on record, and the logout index row of that NameID exists.
+ * remove_binding_rows() deletes the index rows it read before any binding
+ * row, so an index row there now was written by a request that bound the
+ * NameID afterward, and no unbind followed it. Only under the account lock.
+ *
+ * @param int      $user_id Account.
+ * @param string[] $unbound lock_residue() `unbound`.
+ * @return bool Whether the row was put back.
+ */
+function restore_unbound_row( $user_id, array $unbound ) {
+	$user_id = (int) $user_id;
+	$unbound = array_values( array_unique( $unbound ) );
+
+	if ( 1 !== count( $unbound ) || binding_rows( $user_id ) ) {
+		return false;
+	}
+
+	$index = get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $unbound[0], true );
+
+	if ( ! is_scalar( $index ) || '' === (string) $index || lock_deadline_passed( $user_id ) ) {
+		return false;
+	}
+
+	return add_binding_row( $user_id, NAME_ID_META_KEY, $unbound[0], true );
+}
+
+/**
  * After a section that lost its lock: take the lock again, once, and under
  * it settle what this request left behind against the rows as they are now
- * (plan 0.13.0 section 3.2, PA-vip-sso-161).
+ * (plan 0.13.0 section 3.2, PA-vip-sso-161 and 167).
  *
  * A late writer never runs the conflict cleanup: that is what destroyed the
  * binding of the request that took the lock over (verify 0.11.0 r4 V4-03).
- * For a request that tried to bind hash X ($source one of SOURCES), by the
- * fresh rows:
  *
- * - Exactly X: the claim, the index, IdP and certificate rows are made whole
- *   (apply_refresh()) and the answer is true: the account is bound to X.
- * - X more than once and nothing else (the takeover bound the same NameID):
- *   the binding rows are deleted and X added once, then as above.
- * - Another hash present (the takeover bound it): only this request's residue
- *   goes: the X row by value if this request inserted it, the X index row,
- *   the X claim if this request inserted it. The takeover's binding stays.
- * - None: the X index row and the X claim go as above, and the IdP and
- *   certificate rows this request may have left on an unbound account.
+ * First, whatever the rows show: every IdP and certificate row this request
+ * added and cannot prove it added before its deadline is deleted, by meta ID
+ * (take_back_rows()). So a late row never joins a set or an IdP another
+ * request recorded: not a metadata extra on a set made under the primary, not
+ * a certificate on a binding an operator made with none.
+ *
+ * Then, for a request that tried to bind hash X ($source one of SOURCES), by
+ * the fresh rows:
+ *
+ * - Exactly X (after this request's own row is deleted when X is there more
+ *   than once): the sign-in gets the checks a bound sign-in gets. With
+ *   per-site SSO configs the binding must not record another IdP. A binding
+ *   with a certificate set must hold the certificate that verified this
+ *   request; no certificate determined is refused there, as
+ *   refresh_decision() refuses it (`idp_cert_mismatch` for a sign-in, review
+ *   0.13.0 Q1). The NameID's claim must be this account's as it stands: it
+ *   is read and never taken again, so a claim an operator's unbind released
+ *   meanwhile refuses the late request (verify 0.13.0 r1 V1-07). Then the
+ *   index, IdP and certificate rows are made whole (apply_refresh()) and the
+ *   answer is true: the account is bound to X.
+ * - Any other outcome, and every other state of the rows: the binding row
+ *   this request added goes, by meta ID (red team 0.13.0 VAL-03: one NameID
+ *   is never left as the binding row of two accounts when its claim is
+ *   another account's, and a binding an operator removed meanwhile is not
+ *   put back, verify r1 V1-07). The one exception is a row shown to have landed
+ *   before the deadline on an account bound to exactly X whose sign-in failed
+ *   the IdP or certificate check: it stays, as the binding others may have
+ *   built on, and the sign-in is refused. When no X row is left, everything else this
+ *   request added for X goes too: its index, IdP and certificate rows by meta
+ *   ID, an X index row by the value read, and the X claim if this request
+ *   inserted it. The rows of the request that took the lock over stay.
+ * - No binding row at all: a binding row that this request's late delete took
+ *   from a request that bound the same NameID again is put back
+ *   (restore_unbound_row()); otherwise the IdP and certificate rows left on
+ *   the unbound account go (by the values read).
  * - The lock cannot be taken again, or this section runs late too: nothing
- *   more is done. Two rows then stay until the next sign-in's conflict
- *   cleanup clears the account and refuses.
+ *   more is done, and nothing is scheduled. What can stay, and what the next
+ *   sign-in does with it: two binding rows are cleared by its conflict
+ *   cleanup, which refuses; IdP and certificate rows on an account with no
+ *   binding are removed before the next binding is written
+ *   (store_binding_rows()); a late binding row alone on an account that was
+ *   unbound meanwhile has no index row, so its next sign-in settles the
+ *   NameID's claim before the row is made whole, and removes the row when the
+ *   claim is another account's (refresh_bound_account()).
  *
- * A refresh of a bound account ($source '') is never accepted here: only the
- * index row it may have left on an account that is no longer bound to X is
- * removed.
+ * A refresh of a bound account ($source '') is never accepted here: its late
+ * rows are taken back, and the index row it may have left on an account that
+ * is no longer bound to X is removed.
  *
- * Whenever the answer is false, last_write_failure() says `binding_busy`, so
- * the sign-in is refused with that detail and the person signs in again.
- * Accepting is the one place a late request's sign-in stands, and it does so
- * only on rows read under a fresh lock that show exactly its own NameID, with
- * the IdP and certificate checks a bound sign-in gets.
+ * Whenever the answer is false, last_write_failure() says `binding_busy`
+ * (`cert_mismatch` for a sign-in with no certificate determined on a binding
+ * that has a set), so the sign-in is refused. Accepting is the one place a
+ * late request's sign-in stands, and it does so only on rows read under a
+ * fresh lock that show exactly its own NameID, with the IdP and certificate
+ * checks a bound sign-in gets.
  *
  * @param int             $user_id Account.
  * @param string          $hash    The NameID hash this request tried to bind, or refreshed.
@@ -1902,108 +2219,53 @@ function reconcile_lost_lock( $user_id, $hash, $source = '', $idp = '', $cert = 
 	$settled = with_binding_lock(
 		$user_id,
 		static function () use ( $user_id, $hash, $source, $idp, $cert, $cert_source, $binds, $residue, $scope ) {
-			$rows = binding_rows( $user_id );
+			$late_keys = array( NAME_ID_IDP_META_KEY, NAME_ID_CERT_META_KEY, NAME_ID_KEY_PREFIX . $hash );
+			$verdict   = false;
+			$attempted = false;
 
-			if ( $binds && $rows && array( $hash ) === array_values( array_unique( $rows ) ) ) {
-				// Both requests bound the same NameID: one row is enough, and it is the account's binding.
-				if ( count( $rows ) > 1 ) {
-					if ( lock_deadline_passed( $user_id ) ) {
-						return false;
-					}
-
-					delete_user_meta( $user_id, NAME_ID_META_KEY );
-
-					if ( lock_deadline_passed( $user_id ) ) {
-						return false;
-					}
-
-					add_user_meta( $user_id, NAME_ID_META_KEY, $hash, true );
-				}
-
-				$fresh = stored_binding( $user_id );
-
-				if ( 'bound' !== $fresh['state'] || ! hash_equals( $fresh['hash'], $hash ) ) {
-					return false;
-				}
-
-				// The checks a bound sign-in gets: not a binding another IdP's request made, not another certificate's.
-				if ( idp_scoped() && '' !== $fresh['idp'] && ! hash_equals( $fresh['idp'], $idp ) ) {
-					return false;
-				}
-
-				$set    = cert_list( $cert );
-				$signer = $set ? $set[ count( $set ) - 1 ] : '';
-
-				if ( $fresh['certs'] && '' !== $signer && ! in_array( $signer, $fresh['certs'], true ) ) {
-					return false;
-				}
-
-				// The claim behind the binding: this account's already, or taken now. Never another account's.
-				if ( lock_deadline_passed( $user_id ) ) {
-					return false;
-				}
-
-				$claim = claim_binding( $user_id, $hash, $scope );
-
-				if ( CLAIMED !== $claim && ALREADY_OWNED !== $claim ) {
-					return false;
-				}
-
-				$whole = array(
-					'refuse'  => '',
-					'extra'   => array(),
-					'certs'   => $fresh['certs'] ? $fresh['certs'] : $set,
-					'idp'     => ( '' !== $idp && $fresh['idp'] !== $idp ) ? $idp : '',
-					'index'   => ! $fresh['indexed'],
-					'rotated' => false,
-					'write'   => true,
-				);
-
-				if ( ! apply_refresh( $user_id, $fresh, $whole, $source ) ) {
-					return false;
-				}
-
-				if ( empty( $residue['logged'] ) ) {
-					$data = array(
-						'user_id' => $user_id,
-						'source'  => $source,
-					);
-
-					if ( in_array( $source, array( 'operator', 'approved' ), true ) ) {
-						$data['replaced'] = ! empty( $residue['replaced'] );
-					}
-
-					if ( $set && in_array( $cert_source, CERT_SOURCES, true ) ) {
-						$data['cert_source'] = $cert_source;
-					}
-
-					log_event( 'identity_bound', $data );
-				}
-
-				return true;
-			}
-
-			// The account is bound to something else, or to nothing: only what this request left behind goes.
-			if ( ! empty( $residue['inserted'] ) && in_array( $hash, $rows, true ) ) {
-				if ( lock_deadline_passed( $user_id ) ) {
-					return false;
-				}
-
-				delete_user_meta( $user_id, NAME_ID_META_KEY, $hash );
-
-				$rows = binding_rows( $user_id );
-			}
-
-			if ( in_array( $hash, $rows, true ) ) {
+			// Before anything is decided: the IdP, certificate and index rows this request cannot prove it wrote in time.
+			if ( ! take_back_rows( $user_id, $residue, $late_keys, true ) ) {
 				return false;
 			}
 
-			if ( '' !== (string) get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, true ) ) {
-				if ( lock_deadline_passed( $user_id ) ) {
-					return false;
+			$rows = binding_rows( $user_id );
+
+			if ( $binds && $rows && array( $hash ) === array_values( array_unique( $rows ) ) ) {
+				$attempted = true;
+				$verdict   = accept_late_binding( $user_id, $hash, $source, $idp, $cert, $cert_source, $residue, $scope );
+
+				if ( true === $verdict ) {
+					return true;
+				}
+			}
+
+			// Not accepted, and this section is still inside its own deadline. The binding row this request added
+			// goes, by meta ID: always when the account is bound to anything but exactly this NameID, and always
+			// when this account does not hold the NameID's claim (one NameID is never left as the binding row of
+			// two accounts, and an unbind is never undone). When the account is bound to exactly this NameID and the sign-in failed a check, it goes
+			// only if it cannot be shown to have landed in time; a row written in time may be one others built on.
+			if ( lost_binding_lock( $user_id ) || ! take_back_rows( $user_id, $residue, array( NAME_ID_META_KEY ), $attempted && 'unclaimed' !== $verdict ) ) {
+				return false;
+			}
+
+			$rows = binding_rows( $user_id );
+
+			// A binding row for this NameID stands (another request's, or this one's written in time and built on
+			// since), with its index row, its claim and the rows recorded with it.
+			if ( in_array( $hash, $rows, true ) ) {
+				// With per-site SSO configs that row can be another IdP's, behind a claim of its own. The claim
+				// this request inserted under its IdP then backs nothing, and goes.
+				if ( ! empty( $residue['claimed'] ) && claim_scope( bound_idp( $user_id ) ) !== $scope && ! lock_deadline_passed( $user_id ) ) {
+					release_exact_claim( $user_id, $hash, $scope );
 				}
 
-				delete_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash );
+				return $verdict;
+			}
+
+			// The account is not bound to this NameID: nothing this request added for it stays. Its rows by meta
+			// ID, then an index row it replaced the value of, by the value read.
+			if ( ! take_back_rows( $user_id, $residue, array( NAME_ID_KEY_PREFIX . $hash, NAME_ID_IDP_META_KEY, NAME_ID_CERT_META_KEY ) ) || ! delete_rows_read( $user_id, NAME_ID_KEY_PREFIX . $hash ) ) {
+				return false;
 			}
 
 			if ( ! empty( $residue['claimed'] ) ) {
@@ -2014,12 +2276,15 @@ function reconcile_lost_lock( $user_id, $hash, $source = '', $idp = '', $cert = 
 				release_exact_claim( $user_id, $hash, $scope );
 			}
 
-			// No binding at all: an IdP or certificate row is this request's late write, and nothing else removes it.
-			if ( ! $rows && ( ! $binds || ! empty( $residue['inserted'] ) ) ) {
-				remove_binding_rows( $user_id, array() );
+			if ( ! $rows ) {
+				// A late delete of this request took the binding row of a request that bound that NameID again: back.
+				// Otherwise an IdP or certificate row on an account with no binding is a late write, and goes.
+				if ( ! restore_unbound_row( $user_id, (array) ( $residue['unbound'] ?? array() ) ) && ! lost_binding_lock( $user_id ) ) {
+					remove_binding_rows( $user_id, array() );
+				}
 			}
 
-			return false;
+			return $verdict;
 		}
 	);
 
@@ -2031,9 +2296,116 @@ function reconcile_lost_lock( $user_id, $hash, $source = '', $idp = '', $cert = 
 		return true;
 	}
 
-	last_write_failure( 'binding_busy' );
+	// No certificate determined on a binding that has a set: a sign-in is refused as a bound sign-in is. An
+	// operator's command has no certificate by design; it is told the account is busy and runs again.
+	last_write_failure( ( 'cert_mismatch' === $settled && 'operator' !== $source && ! lost_binding_lock( $user_id ) ) ? 'cert_mismatch' : 'binding_busy' );
 
 	return false;
+}
+
+/**
+ * The accept path of reconcile_lost_lock(): a late request that tried to bind
+ * $hash finds the account bound to exactly that NameID. Never call it without
+ * the account's lock.
+ *
+ * @param int             $user_id     Account.
+ * @param string          $hash        The NameID hash this request tried to bind.
+ * @param string          $source      One of SOURCES.
+ * @param string          $idp         entityId of the IdP configuration; '' records none.
+ * @param string|string[] $cert        Certificate fingerprint(s) the bind would have recorded, the one that verified last.
+ * @param string          $cert_source One of CERT_SOURCES; '' or anything else adds none.
+ * @param array           $residue     lock_residue() of the request.
+ * @param string          $scope       claim_scope() the claim was taken under.
+ * @return bool|string True when the account is bound to $hash with its rows whole. When it is not: false,
+ *         `cert_mismatch` when the binding has a certificate set and no certificate was determined for this
+ *         request, or `unclaimed` when this account does not hold the NameID's claim. The caller then removes what this
+ *         request added.
+ */
+function accept_late_binding( $user_id, $hash, $source, $idp, $cert, $cert_source, array $residue, $scope ) {
+	// Both requests bound the same NameID: this request's row goes, by meta ID, and the other one's is the binding.
+	if ( count( binding_rows( $user_id ) ) > 1 && ! take_back_rows( $user_id, $residue, array( NAME_ID_META_KEY ) ) ) {
+		return false;
+	}
+
+	// Still more than one, none of them a row this request can name: one row is enough. By value, and every row
+	// holds this value.
+	if ( count( binding_rows( $user_id ) ) > 1 ) {
+		if ( lock_deadline_passed( $user_id ) ) {
+			return false;
+		}
+
+		delete_user_meta( $user_id, NAME_ID_META_KEY, $hash );
+
+		if ( lock_deadline_passed( $user_id ) ) {
+			return false;
+		}
+
+		add_binding_row( $user_id, NAME_ID_META_KEY, $hash, true );
+	}
+
+	$fresh = stored_binding( $user_id );
+
+	if ( 'bound' !== $fresh['state'] || ! hash_equals( $fresh['hash'], $hash ) ) {
+		return false;
+	}
+
+	// The checks a bound sign-in gets: not a binding another IdP's request made, not another certificate's.
+	if ( idp_scoped() && '' !== $fresh['idp'] && ! hash_equals( $fresh['idp'], $idp ) ) {
+		return false;
+	}
+
+	$set    = cert_list( $cert );
+	$signer = $set ? $set[ count( $set ) - 1 ] : '';
+
+	// A binding with a certificate set is held to it: no certificate determined refuses, as refresh_decision() does
+	// (review 0.13.0 Q1), and so does one outside the set. The rotation certificate is not let in here; the person
+	// signs in again and the ordinary path decides.
+	if ( $fresh['certs'] && ( '' === $signer || ! in_array( $signer, $fresh['certs'], true ) ) ) {
+		return '' === $signer ? 'cert_mismatch' : false;
+	}
+
+	// The claim behind the binding must be this account's now. It is read, never taken again: a claim that is gone
+	// was released by someone else since this request took it (an operator's unbind, which wins over a late
+	// request: verify 0.13.0 r1 V1-07), and one that names another account is that account's (V1-04, red team
+	// VAL-03). Either way this request's row goes. A store that cannot say refuses too.
+	$owner = name_id_owner( $scope, $hash );
+
+	if ( ! is_array( $owner ) || (int) ( $owner['user_id'] ?? 0 ) !== (int) $user_id ) {
+		return 'unclaimed';
+	}
+
+	$whole = array(
+		'refuse'  => '',
+		'extra'   => array(),
+		'certs'   => $fresh['certs'] ? $fresh['certs'] : $set,
+		'idp'     => ( '' !== $idp && $fresh['idp'] !== $idp ) ? $idp : '',
+		'index'   => ! $fresh['indexed'],
+		'rotated' => false,
+		'write'   => true,
+	);
+
+	if ( ! apply_refresh( $user_id, $fresh, $whole, $source ) ) {
+		return false;
+	}
+
+	if ( empty( $residue['logged'] ) ) {
+		$data = array(
+			'user_id' => $user_id,
+			'source'  => $source,
+		);
+
+		if ( in_array( $source, array( 'operator', 'approved' ), true ) ) {
+			$data['replaced'] = ! empty( $residue['replaced'] );
+		}
+
+		if ( $set && in_array( $cert_source, CERT_SOURCES, true ) ) {
+			$data['cert_source'] = $cert_source;
+		}
+
+		log_event( 'identity_bound', $data );
+	}
+
+	return true;
 }
 
 /**
@@ -2072,6 +2444,13 @@ function store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, $c
 		if ( ! remove_binding_rows( $user_id, $old, $claim ) ) {
 			return false;
 		}
+	} elseif ( ! binding_rows( $user_id ) && ( array() !== row_values( $user_id, NAME_ID_IDP_META_KEY ) || array() !== row_values( $user_id, NAME_ID_CERT_META_KEY ) ) ) {
+		// An IdP or certificate row on an account with no binding belongs to no binding: a row a late request
+		// landed and could not take back (PA-vip-sso-167). It goes before this binding is written, by the value
+		// read, so it neither joins this binding's set nor fails its write. No such row, no statement.
+		if ( ! remove_binding_rows( $user_id, array() ) ) {
+			return false;
+		}
 	}
 
 	lock_residue( $user_id, array( 'replaced' => $replaced ) );
@@ -2081,7 +2460,7 @@ function store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, $c
 		return false;
 	}
 
-	if ( ! add_user_meta( $user_id, NAME_ID_META_KEY, $hash, true ) ) {
+	if ( ! add_binding_row( $user_id, NAME_ID_META_KEY, $hash, true ) ) {
 		return false;
 	}
 
@@ -2110,7 +2489,10 @@ function store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, $c
 		return false;
 	}
 
-	update_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, $source . ':' . time() );
+	// Added where there is none (so a late one can be taken back), else replaced by the value read under the lock.
+	if ( ! set_row( $user_id, NAME_ID_KEY_PREFIX . $hash, $source . ':' . time() ) ) {
+		return false;
+	}
 
 	// After the index row, so a request that wins the hash but loses the cert row still leaves the logout index whole.
 	if ( ! empty( $cert ) && ! record_cert( $user_id, $cert ) ) {
@@ -2139,8 +2521,10 @@ function store_binding_rows( $user_id, $hash, $source, $replace, $idp, $cert, $c
 /**
  * Why this request's last write_binding() returned false, when the answer is
  * not in the user meta: `duplicate` (another account holds, or is claiming,
- * the NameID), `store_unavailable` (the claim or lock table could not decide)
- * or `binding_busy` (another request holds this account's binding lock).
+ * the NameID), `store_unavailable` (the claim or lock table could not decide),
+ * `binding_busy` (another request holds this account's binding lock) or
+ * `cert_mismatch` (a late sign-in with no certificate determined found the
+ * account bound under a certificate set, reconcile_lost_lock()).
  * settle_failed_write() reads it. Reset at the start of every write_binding()
  * and clear_binding().
  *
@@ -2151,7 +2535,7 @@ function last_write_failure( $set = null ) {
 	static $reason = '';
 
 	if ( is_string( $set ) ) {
-		$reason = in_array( $set, array( 'duplicate', 'store_unavailable', 'binding_busy' ), true ) ? $set : '';
+		$reason = in_array( $set, array( 'duplicate', 'store_unavailable', 'binding_busy', 'cert_mismatch' ), true ) ? $set : '';
 	}
 
 	return $reason;
@@ -2330,7 +2714,9 @@ function release_deleted_user_claims( $user_id ) {
  * Only under the account lock. The lock's deadline is checked before every
  * statement (lock_deadline_passed(), PA-vip-sso-161): a holder that stalled
  * past its lock stops at the next one, so at most the statement it stalled in
- * lands late.
+ * lands late. Every delete names a value read under the lock
+ * (PA-vip-sso-167), so that one late statement removes only rows that still
+ * hold the value this request read.
  *
  * @param int      $user_id    Account.
  * @param string[] $rows       Hashes read from the binding rows.
@@ -2340,25 +2726,50 @@ function release_deleted_user_claims( $user_id ) {
 function remove_binding_rows( $user_id, array $rows, $keep_claim = '' ) {
 	$user_id = (int) $user_id;
 	$scope   = claim_scope( bound_idp( $user_id ) );
-	$keys    = array();
+	$rows    = array_values( array_unique( array_map( 'strval', $rows ) ) );
+	$deletes = array();
 
+	// What goes, in order: the index row of each binding row, the binding rows, the IdP, the certificates. Each is
+	// named by a value read here, under the lock, so a statement that lands after the lock was taken over deletes
+	// no row whose value differs: not another NameID's binding, not an index row another request wrote (its value
+	// carries the time), not another certificate. A row with the same value it cannot tell apart; see
+	// restore_unbound_row() for the binding row.
 	foreach ( $rows as $row ) {
-		$keys[] = NAME_ID_KEY_PREFIX . $row;
+		$deletes[] = array( NAME_ID_KEY_PREFIX . $row, row_values( $user_id, NAME_ID_KEY_PREFIX . $row ) );
 	}
 
-	foreach ( array_merge( array_unique( $keys ), array( NAME_ID_META_KEY, NAME_ID_IDP_META_KEY, NAME_ID_CERT_META_KEY ) ) as $key ) {
-		if ( lock_deadline_passed( $user_id ) ) {
-			return false;
-		}
+	$deletes[] = array( NAME_ID_META_KEY, $rows );
 
-		delete_user_meta( $user_id, $key );
+	foreach ( array( NAME_ID_IDP_META_KEY, NAME_ID_CERT_META_KEY ) as $key ) {
+		$deletes[] = array( $key, row_values( $user_id, $key ) );
+	}
+
+	foreach ( $deletes as $delete ) {
+		// A value that cannot be scoped leaves the delete of the whole key (row_values()).
+		foreach ( null === $delete[1] ? array( '' ) : $delete[1] as $value ) {
+			if ( lock_deadline_passed( $user_id ) ) {
+				return false;
+			}
+
+			$gone = delete_user_meta( $user_id, $delete[0], is_string( $value ) ? wp_slash( $value ) : $value );
+
+			// A binding row's delete that cannot be shown to have landed in time may have taken the row of a
+			// request that bound the same NameID again: remembered, so the reconcile can put that row back.
+			if ( $gone && NAME_ID_META_KEY === $delete[0] && lock_deadline_passed( $user_id ) ) {
+				$residue = lock_residue( $user_id );
+
+				lock_residue( $user_id, array( 'unbound' => array_merge( is_array( $residue ) ? (array) ( $residue['unbound'] ?? array() ) : array(), array( (string) $value ) ) ) );
+
+				return false;
+			}
+		}
 	}
 
 	// A binding removed (an unbind, a replace, a duplicate-row cleanup): the
 	// settings screen counts again. clear_binding() ends up here too.
 	forget_census_notice();
 
-	foreach ( array_unique( $rows ) as $row ) {
+	foreach ( $rows as $row ) {
 		if ( '' !== (string) $keep_claim && name_id_key( $scope, $row ) === (string) $keep_claim ) {
 			continue;
 		}
@@ -2403,6 +2814,7 @@ function clear_binding( $user_id, $release_claims = false ) {
 	$user_id = (int) $user_id;
 
 	last_write_failure( '' );
+	lock_residue( $user_id, false );
 
 	$removed = with_binding_lock(
 		$user_id,
@@ -2410,17 +2822,10 @@ function clear_binding( $user_id, $release_claims = false ) {
 			$rows     = binding_rows( $user_id );
 			$approval = (bool) get_user_meta( $user_id, APPROVAL_META, true );
 
-			if ( ! remove_binding_rows( $user_id, $rows ) || lock_deadline_passed( $user_id ) ) {
+			// The approval rows by the values read under this lock, like the binding rows.
+			if ( ! remove_binding_rows( $user_id, $rows ) || ! delete_rows_read( $user_id, APPROVAL_META ) || ! delete_rows_read( $user_id, APPROVAL_IDP_META ) ) {
 				return false;
 			}
-
-			delete_user_meta( $user_id, APPROVAL_META );
-
-			if ( lock_deadline_passed( $user_id ) ) {
-				return false;
-			}
-
-			delete_user_meta( $user_id, APPROVAL_IDP_META );
 
 			// After the approval is gone too (remove_binding_rows() already
 			// forgot the count once; nothing can have cached it in between).
@@ -2445,12 +2850,29 @@ function clear_binding( $user_id, $release_claims = false ) {
 	);
 
 	// A holder that outlived its lock stopped part-way, or cannot know what its last statements met: the caller is
-	// told the account is busy and runs the removal again.
+	// told the account is busy and runs the removal again. If its one late delete took the binding row of a request
+	// that bound the same NameID again meanwhile, that row is put back under a fresh lock (PA-vip-sso-167).
 	if ( lost_binding_lock( $user_id ) ) {
+		$residue = lock_residue( $user_id );
+		$unbound = is_array( $residue ) ? (array) ( $residue['unbound'] ?? array() ) : array();
+
+		lock_residue( $user_id, false );
+
+		if ( $unbound ) {
+			with_binding_lock(
+				$user_id,
+				static function () use ( $user_id, $unbound ) {
+					return restore_unbound_row( $user_id, $unbound );
+				}
+			);
+		}
+
 		last_write_failure( 'binding_busy' );
 
 		return false;
 	}
+
+	lock_residue( $user_id, false );
 
 	return true === $removed;
 }
@@ -2494,37 +2916,55 @@ function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
 	$expires = time() + $minutes * MINUTE_IN_SECONDS;
 
 	last_write_failure( '' );
+	lock_residue( $user_id, false );
 
 	$approved = with_binding_lock(
 		$user_id,
 		static function () use ( $user_id, $idp, $expires ) {
-			if ( lock_deadline_passed( $user_id ) ) {
-				return false;
-			}
-
-			// The IdP first, so the approval is never claimable without its scope.
+			// The IdP first, so the approval is never claimable without its scope. Each row is added where there is
+			// none, else replaced or deleted by the value read under this lock (PA-vip-sso-167).
 			if ( is_string( $idp ) && '' !== $idp ) {
-				update_user_meta( $user_id, APPROVAL_IDP_META, $idp );
-			} else {
-				delete_user_meta( $user_id, APPROVAL_IDP_META );
-			}
-
-			if ( lock_deadline_passed( $user_id ) ) {
+				if ( ! set_row( $user_id, APPROVAL_IDP_META, $idp ) ) {
+					return false;
+				}
+			} elseif ( ! delete_rows_read( $user_id, APPROVAL_IDP_META ) ) {
 				return false;
 			}
 
-			update_user_meta( $user_id, APPROVAL_META, $expires );
-
-			return true;
+			return set_row( $user_id, APPROVAL_META, $expires );
 		}
 	);
 
-	// Late (PA-vip-sso-161): the operator is told the account is busy and gives the approval again.
+	// Late (PA-vip-sso-161): the operator is told the account is busy and gives the approval again. The approval
+	// this request may have landed after its lock was taken over is taken back under a fresh lock, so "busy" never
+	// leaves an approval behind that the operator was not told about (PA-vip-sso-167).
 	if ( lost_binding_lock( $user_id ) ) {
+		$residue = lock_residue( $user_id );
+		$residue = is_array( $residue ) ? $residue : array();
+
+		with_binding_lock(
+			$user_id,
+			static function () use ( $user_id, $expires, $residue ) {
+				if ( ! take_back_rows( $user_id, $residue, array( APPROVAL_META ) ) ) {
+					return false;
+				}
+
+				// An approval row whose value this request replaced: by that value, which names its own expiry.
+				if ( (string) get_user_meta( $user_id, APPROVAL_META, true ) !== (string) $expires || lock_deadline_passed( $user_id ) ) {
+					return false;
+				}
+
+				return delete_user_meta( $user_id, APPROVAL_META, $expires );
+			}
+		);
+
+		lock_residue( $user_id, false );
 		last_write_failure( 'binding_busy' );
 
 		return 0;
 	}
+
+	lock_residue( $user_id, false );
 
 	if ( true !== $approved ) {
 		return 0;
@@ -2605,6 +3045,12 @@ function settle_failed_write( $user_id, $hash, $idp = '', array $certs = array()
 	// undone by it, so this sign-in is refused whatever they show. The person signs in again.
 	if ( 'binding_busy' === last_write_failure() ) {
 		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_busy' ) );
+	}
+
+	// A late request with no certificate determined found the account bound under a certificate set
+	// (reconcile_lost_lock()): refused as a bound sign-in in that state is.
+	if ( 'cert_mismatch' === last_write_failure() ) {
+		refuse( 'idp_cert_mismatch', $user_id );
 	}
 
 	$now = stored_binding( $user_id );
@@ -2735,8 +3181,9 @@ function approval_row_present( $user_id ) {
  * - Mode off: nothing is checked (index_name_id() keeps its 0.6.0 behavior).
  * - No NameID (or no php-saml instance): refused, `identity_unbindable`.
  * - A transient NameID cannot be bound: an administrator-level account is
- *   refused `identity_unbindable`; any other account signs in unbound and
- *   nothing is written.
+ *   refused `identity_unbindable`; an account that holds a binding is refused
+ *   `identity_mismatch` with `detail` `name_id_format` (PA-vip-sso-167); any
+ *   other account signs in unbound and nothing is written.
  * - An unexpired operator approval (`wp vip-sso bind --next-sign-in`) is
  *   claimed and the account is (re)bound to this NameID.
  * - Bound to this NameID: passes with no write. Bound to another:
@@ -2892,11 +3339,12 @@ function evaluate_binding( $user, $email, $write ) {
 			refuse( 'identity_mismatch', $id, array( 'mismatch' => 'idp' ) );
 		}
 
-		// Nor one bound under another certificate. Writes nothing.
-		$held = stored_binding( $id );
-
-		if ( 'bound' === $held['state'] && '' !== $held['cert'] ) {
-			refresh_bound_account( $id, $held, $idp, $certs, false );
+		// Nor any account that holds a binding (one row, or two in conflict): a bound account is held to its
+		// NameID whatever Format arrives, and a transient value can never be the one it is bound to (red team
+		// 0.13.0 VAL-01). Decided on the binding rows alone, whatever certificate or IdP is recorded with them.
+		// Read from the cached user meta: no statement, nothing written.
+		if ( 'none' !== stored_binding( $id )['state'] ) {
+			refuse( 'identity_mismatch', $id, array( 'detail' => 'name_id_format' ) );
 		}
 
 		return $user;
@@ -2922,11 +3370,10 @@ function evaluate_binding( $user, $email, $write ) {
 					return 'lost';
 				}
 
-				if ( lock_deadline_passed( $id ) ) {
+				// The approval's IdP row, by the value read under this lock.
+				if ( ! delete_rows_read( $id, APPROVAL_IDP_META ) ) {
 					return 'failed';
 				}
-
-				delete_user_meta( $id, APPROVAL_IDP_META );
 
 				return write_binding_locked( $id, $asserted['hash'], 'approved', true, $idp, certs_to_record( $certs ), cert_source( $certs ) ) ? 'bound' : 'failed';
 			}

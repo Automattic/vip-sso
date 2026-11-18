@@ -266,6 +266,7 @@ class SignInAnswerClaimTest extends TestCase {
 		$post     = $_POST;
 		$cookies  = $_COOKIE;
 		$before   = count( $GLOBALS['wpdb']->queries );
+		$sent     = count( $GLOBALS['__wp_cookies_set'] ?? [] );
 		$auth     = self::auth();
 		$out      = [ 'outcome' => 'signed_in', 'stage' => 'verify', 'status' => null, 'message' => '' ];
 
@@ -330,6 +331,7 @@ class SignInAnswerClaimTest extends TestCase {
 		preg_match_all( '/vip-sso audit (\{.*\})/', $log, $m );
 		$out['events']     = array_map( static fn( $line ) => json_decode( $line, true ), $m[1] );
 		$out['statements'] = array_slice( $GLOBALS['wpdb']->queries, $before );
+		$out['cookies']    = array_slice( $GLOBALS['__wp_cookies_set'] ?? [], $sent ); // every Set-Cookie this request sent (PA-vip-sso-167)
 
 		$GLOBALS['__saml_instance'] = $instance;
 		$_POST                      = $post;
@@ -366,9 +368,9 @@ class SignInAnswerClaimTest extends TestCase {
 		$this->assertSame( self::REFUSED, $result['message'], $why . ': the uniform message' );
 		$refusals = array_values( array_filter( $result['events'], static fn( $event ) => 'sign_in_response_refused' === ( $event['event'] ?? '' ) ) );
 		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => $reason, 'request' => substr( md5( $request ), 0, 12 ) ] ], $refusals, $why . ': one audit line, a short hash at most' );
-		$last = end( $GLOBALS['__wp_cookies_set'] );
-		$this->assertSame( SIGN_IN_BINDING_COOKIE, $last['name'] ?? null, $why . ': the binding cookie is cleared' );
-		$this->assertSame( '', $last['value'] );
+		// PA-vip-sso-167 (red team 0.13.0 PR-01, vector A): this helper used to require the binding cookie cleared on
+		// every refusal, which is what let a forged Response end the browser's own sign-in. A refusal sends no cookie.
+		$this->assertSame( [], $result['cookies'], $why . ': a refusal leaves the binding cookie as it was' );
 	}
 
 	// --- the hook layout ------------------------------------------------------
@@ -556,6 +558,11 @@ class SignInAnswerClaimTest extends TestCase {
 
 		$this->assertNotNull( $a, 'copy A ran inside copy B\'s claim' );
 		$this->assertSame( 'signed_in', $a['outcome'], 'copy A wins' );
+		// Copy A ran inside copy B's request here, so the cookies recorded for B include A's: the one clearing cookie
+		// is the winner's (PA-vip-sso-167: the refused copy sends none of its own).
+		$this->assertSame( $a['cookies'], $b['cookies'], 'every cookie sent while copy B ran was copy A\'s' );
+		$this->assertCount( 1, $a['cookies'], 'the answer clears the cookie, once' );
+		$b['cookies'] = [];
 		$this->assert_refused( $b, 'match_user', 'replayed', $started['id'], 'copy B, after php-saml validated it' );
 		$this->assertSame( [ 'signed_in', 'refused' ], [ $a['outcome'], $b['outcome'] ], 'exactly one' );
 		$this->assertCount( 1, self::answer_rows(), 'one claim row for the answer' );
