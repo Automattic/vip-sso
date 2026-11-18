@@ -234,8 +234,14 @@ const SIGN_IN_STARTS_WINDOW = 60;
  * day. A person writes rows about once per sign-in (a second click, a second
  * tab and a quick retry within SIGN_IN_REUSE_MAX_AGE send the same request
  * again and are not counted), so 120 a minute is two people a second behind
- * one address. One address cannot use this to refuse anyone else, and a
- * flood from it writes at most 480 rows a minute (four a start). The budget
+ * one address. A client past it refuses only starts from its own address
+ * (IPv4, or IPv6 /56), and a flood from it writes at most 480 rows a minute
+ * (four a start). Another site cannot spend it from a visitor's browser: a
+ * cross-site request that is not a top-level navigation is never counted
+ * (request_is_cross_site_subresource(), red team 0.14.0 VAL-02). What is
+ * left is the shared-address trade-off: anyone who really starts sign-ins
+ * from an address (a top-level navigation, or a client that sends no fetch
+ * metadata, such as curl) spends that address's budget. The budget
  * does not have to guard the options table: the ceiling
  * (SIGN_IN_STARTS_PER_WINDOW) is the row guard, and it never refuses.
  *
@@ -254,8 +260,11 @@ const SIGN_IN_STARTS_PER_CLIENT = 120;
  * (start_cookie_bound_sign_in(), PA-vip-sso-174; through 0.13.1 it got the
  * 429 page), so no row is ever written past the ceiling. A browser
  * whose request can be sent again writes nothing and passes, and a signed-in
- * user never starts one. The per-client budget comes first, so one address
- * cannot fill the ceiling alone; filling it takes many addresses.
+ * user never starts one. The per-client budget comes first, so filling the
+ * ceiling takes at least 51 budgets at once: 51 IPv4 addresses or IPv6 /56
+ * blocks (red team 0.14.0 VAL-03; one holder of a /50 or larger has that
+ * many). Past it nobody is refused, so what that buys is the row bound below
+ * and the forwarding window (cookie_bound_window_open()).
  *
  * Per options table, not per site: every site's records land on the main
  * site's table (peek_sign_in_row(), put_record_row()), so on a network the
@@ -731,9 +740,12 @@ function sign_in_start_client_budget() {
 /**
  * Who a start is counted for: the connecting address, REMOTE_ADDR, and never a
  * forwarded header (anyone can send one). On the VIP Platform the edge sets
- * REMOTE_ADDR to the client's address. An IPv6 address counts by its /64,
- * the block one host or one household is usually given, so one client cannot
- * pick a fresh budget from its own prefix; an IPv4-mapped IPv6 address
+ * REMOTE_ADDR to the client's address. An IPv6 address counts by its /56
+ * (red team 0.14.0 VAL-03), the block an ISP commonly delegates to one
+ * household or small site, so one such customer cannot pick a fresh budget
+ * from each /64 of its own prefix (a /56 holds 256 of them); a holder of a
+ * larger block (a /48 is 256 /56s) still has more than one budget, which is
+ * what SIGN_IN_STARTS_PER_WINDOW is sized against. An IPv4-mapped IPv6 address
  * (`::ffff:a.b.c.d`) counts as its IPv4 address. Anything that is not an IP
  * address (no REMOTE_ADDR, such as WP-CLI) is one client, `unknown`.
  *
@@ -755,18 +767,18 @@ function sign_in_start_client_key() {
 		$packed = (string) inet_pton( $addr );
 
 		// An IPv4-mapped address (::ffff:a.b.c.d, from a dual-stack socket or a
-		// proxy) is that IPv4 client, not one /64 shared by every IPv4 client
+		// proxy) is that IPv4 client, not one /56 shared by every IPv4 client
 		// (verify 0.13.1 r2 V2-02).
 		$key = 0 === strpos( $packed, str_repeat( "\0", 10 ) . "\xff\xff" )
 			? (string) inet_ntop( substr( $packed, 12 ) )
-			: bin2hex( substr( $packed, 0, 8 ) ) . '::/64';
+			: bin2hex( substr( $packed, 0, 7 ) ) . '::/56';
 	}
 
 	/**
 	 * Filters the key a sign-in start is counted under for the per-client
 	 * budget (sign_in_start_client_budget() a minute).
 	 *
-	 * @param string $key  The default: the IPv4 address, or the IPv6 /64, from REMOTE_ADDR; `unknown` without one.
+	 * @param string $key  The default: the IPv4 address, or the IPv6 /56, from REMOTE_ADDR; `unknown` without one.
 	 * @param string $addr REMOTE_ADDR as received.
 	 */
 	$filtered = apply_filters( 'vip_sso_sign_in_start_client_key', $key, $addr );

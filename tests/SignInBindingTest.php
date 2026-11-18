@@ -2196,8 +2196,11 @@ class SignInBindingTest extends TestCase {
 		unset( $GLOBALS['__wp_filters']['vip_sso_sign_in_start_client_budget'] );
 	}
 
-	/** The client is REMOTE_ADDR: an IPv6 /64 is one client, a forwarded header is ignored, the filter can re-key. */
-	public function test_the_client_key_is_remote_addr_and_an_ipv6_64(): void {
+	/**
+	 * The client is REMOTE_ADDR: an IPv6 /56 is one client (red team 0.14.0 VAL-03; red on e16c346, which keyed by
+	 * /64, so one /56 was 256 clients), a forwarded header is ignored, the filter can re-key.
+	 */
+	public function test_the_client_key_is_remote_addr_and_an_ipv6_56(): void {
 		$this->assertSame( self::CLIENT_A, \WPVIP\SSO\Security\sign_in_start_client_key() );
 
 		$_SERVER['HTTP_X_FORWARDED_FOR'] = '203.0.113.99';
@@ -2209,7 +2212,12 @@ class SignInBindingTest extends TestCase {
 		$_SERVER['REMOTE_ADDR'] = '2001:db8:1:2:bbbb::9';
 		$this->assertSame( $one, \WPVIP\SSO\Security\sign_in_start_client_key(), 'one /64' );
 		$_SERVER['REMOTE_ADDR'] = '2001:db8:1:3::1';
-		$this->assertNotSame( $one, \WPVIP\SSO\Security\sign_in_start_client_key(), 'another /64' );
+		$this->assertSame( $one, \WPVIP\SSO\Security\sign_in_start_client_key(), 'another /64 of the same /56' );
+		$_SERVER['REMOTE_ADDR'] = '2001:db8:1:ff::1';
+		$this->assertSame( $one, \WPVIP\SSO\Security\sign_in_start_client_key(), 'the last /64 of the same /56' );
+		$this->assertSame( '20010db8000100::/56', $one );
+		$_SERVER['REMOTE_ADDR'] = '2001:db8:1:100::1';
+		$this->assertNotSame( $one, \WPVIP\SSO\Security\sign_in_start_client_key(), 'another /56' );
 
 		$_SERVER['REMOTE_ADDR'] = 'not an address';
 		$this->assertSame( 'unknown', \WPVIP\SSO\Security\sign_in_start_client_key() );
@@ -2224,8 +2232,8 @@ class SignInBindingTest extends TestCase {
 
 	/**
 	 * An IPv4-mapped IPv6 REMOTE_ADDR (`::ffff:a.b.c.d`, a dual-stack socket or a proxy) is its IPv4 client, not one
-	 * /64 every IPv4 client shares (verify 0.13.1 r2 V2-02). Red on c4f6c22: both mapped addresses keyed to
-	 * `0000000000000000::/64`.
+	 * prefix every IPv4 client shares (verify 0.13.1 r2 V2-02). Red on c4f6c22: both mapped addresses keyed to
+	 * `0000000000000000::/64` (by /56 since red team 0.14.0 VAL-03).
 	 */
 	public function test_an_ipv4_mapped_address_is_its_ipv4_client(): void {
 		$_SERVER['REMOTE_ADDR'] = '::ffff:192.0.2.1';
@@ -2249,14 +2257,14 @@ class SignInBindingTest extends TestCase {
 		$this->assertSame( 429, $this->start_from( '192.0.2.1' )['status'], 'the same client either way' );
 		$this->assertNull( $this->start_from( '::ffff:198.51.100.7' )['status'] );
 
-		// Not mapped: still by /64 (an IPv4-compatible or zero-prefixed address is not rewritten).
+		// Not mapped: still by /56 (an IPv4-compatible or zero-prefixed address is not rewritten).
 		$_SERVER['REMOTE_ADDR'] = '::1';
-		$this->assertSame( '0000000000000000::/64', \WPVIP\SSO\Security\sign_in_start_client_key() );
+		$this->assertSame( '00000000000000::/56', \WPVIP\SSO\Security\sign_in_start_client_key() );
 		$_SERVER['REMOTE_ADDR'] = '64:ff9b::c000:201';
-		$this->assertSame( '0064ff9b00000000::/64', \WPVIP\SSO\Security\sign_in_start_client_key() );
-		// `ffff` in bytes 10 and 11 without the 10 zero bytes before it is not mapped: its /64 (verify 0.13.1 r3 V3-01).
+		$this->assertSame( '0064ff9b000000::/56', \WPVIP\SSO\Security\sign_in_start_client_key() );
+		// `ffff` in bytes 10 and 11 without the 10 zero bytes before it is not mapped: its /56 (verify 0.13.1 r3 V3-01).
 		$_SERVER['REMOTE_ADDR'] = '2001:db8:1:2:0:ffff:c000:201';
-		$this->assertSame( '20010db800010002::/64', \WPVIP\SSO\Security\sign_in_start_client_key() );
+		$this->assertSame( '20010db8000100::/56', \WPVIP\SSO\Security\sign_in_start_client_key() );
 	}
 
 	/**
