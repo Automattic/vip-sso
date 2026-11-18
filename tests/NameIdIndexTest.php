@@ -5,9 +5,9 @@
  * It used to match NAME_ID_META_KEY by value, and core does not index
  * usermeta.meta_value: every logout read every indexed user's row (0.92 s at
  * 1M users; load test S4 collapsed at 5 logouts/s). The hash is now also the
- * meta key of its own row, which the meta_key index finds directly. Users
- * indexed before that get the key from a batched migration; until it
- * finishes, the old lookup stays as a fallback so no session is missed.
+ * meta key of its own row, which the meta_key index finds directly. There is
+ * no migration and no by-value fallback (PA-vip-sso-162): every binding is
+ * written with its indexed row.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -15,15 +15,8 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SSO\Identity\write_binding;
 use function WPVIP\SSO\Security\find_user_by_name_id;
 use function WPVIP\SSO\Security\index_name_id;
-use function WPVIP\SSO\Security\migrate_name_id_index;
 use function WPVIP\SSO\Security\name_id_hash;
-use function WPVIP\SSO\Security\name_id_index_complete;
-use function WPVIP\SSO\Security\schedule_name_id_index;
-use function WPVIP\SSO\Security\schedule_name_id_index_when_idle;
-use function WPVIP\SSO\Security\run_name_id_index_step;
 
-use const WPVIP\SSO\Security\NAME_ID_INDEX_HOOK;
-use const WPVIP\SSO\Security\NAME_ID_INDEX_OPTION;
 
 class NameIdIndexTest extends TestCase {
 
@@ -80,10 +73,6 @@ class NameIdIndexTest extends TestCase {
 		putenv( 'VIP_SAML_IDENTITY_BINDING=off' );
 	}
 
-	private function complete(): void {
-		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 0, 'done' => true ];
-	}
-
 	public function test_a_sign_in_writes_the_indexed_key(): void {
 		$this->binding_off();
 		$this->signing_in_as( 'opaque-7' );
@@ -105,9 +94,8 @@ class NameIdIndexTest extends TestCase {
 		$this->assertArrayHasKey( '_vip_saml_nid_' . name_id_hash( 'new-id', self::EMAIL_FORMAT ), $GLOBALS['__wp_user_meta'][7] );
 	}
 
-	public function test_once_migrated_the_lookup_never_scans_by_value(): void {
+	public function test_the_lookup_never_scans_by_value(): void {
 		$this->binding_off();
-		$this->complete();
 		$this->user( 7, 'jane@example.com' );
 		$this->signing_in_as( 'opaque-7' );
 		index_name_id( 'cookie', 0, 0, 7 );
@@ -117,101 +105,12 @@ class NameIdIndexTest extends TestCase {
 		$this->assertSame( 0, $GLOBALS['__wp_meta_value_scans'], 'no by-value lookup, found or not' );
 	}
 
-	public function test_during_the_migration_an_unmigrated_user_is_still_found(): void {
+	public function test_an_account_with_only_the_by_value_row_is_not_found(): void {
 		$this->user( 9, 'old@example.com' );
-		// Indexed by an earlier version: only the by-value row exists.
 		update_user_meta( 9, '_vip_saml_name_id_hash', name_id_hash( 'opaque-9', self::EMAIL_FORMAT ) );
 
-		$this->assertSame( 9, find_user_by_name_id( 'opaque-9' )->ID );
-	}
-
-	public function test_the_migration_adds_the_key_and_finishes(): void {
-		foreach ( [ 3, 1500, 2600 ] as $id ) {
-			$this->user( $id, "u{$id}@example.com" );
-			update_user_meta( $id, '_vip_saml_name_id_hash', name_id_hash( "opaque-{$id}", self::EMAIL_FORMAT ) );
-		}
-		$this->user( 2700, 'never-signed-in@example.com' );
-
-		$this->assertTrue( migrate_name_id_index( 60.0 ) );
-		$this->assertTrue( name_id_index_complete() );
-
-		foreach ( [ 3, 1500, 2600 ] as $id ) {
-			$this->assertSame( '1', get_user_meta( $id, '_vip_saml_nid_' . name_id_hash( "opaque-{$id}", self::EMAIL_FORMAT ), true ) );
-		}
-		$this->assertArrayNotHasKey( 2700, $GLOBALS['__wp_user_meta'], 'a user who never signed in gets nothing' );
-
-		$GLOBALS['__wp_meta_value_scans'] = 0;
-		$this->assertSame( 1500, find_user_by_name_id( 'opaque-1500' )->ID );
+		$this->assertFalse( find_user_by_name_id( 'opaque-9' ), 'no migration and no by-value fallback' );
 		$this->assertSame( 0, $GLOBALS['__wp_meta_value_scans'] );
-	}
-
-	public function test_an_out_of_budget_pass_leaves_the_cursor_and_a_later_step_finishes(): void {
-		foreach ( [ 1, 1200, 2400 ] as $id ) {
-			$this->user( $id, "u{$id}@example.com" );
-			update_user_meta( $id, '_vip_saml_name_id_hash', name_id_hash( "opaque-{$id}", self::EMAIL_FORMAT ) );
-		}
-
-		$this->assertFalse( migrate_name_id_index( 0.0 ), 'no time: not finished' );
-		$this->assertFalse( name_id_index_complete() );
-
-		run_name_id_index_step();
-		$this->assertTrue( name_id_index_complete(), 'a normal step finishes a small table' );
-		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'], 'and books no further step' );
-	}
-
-	public function test_the_migration_is_started_on_the_main_site_only(): void {
-		add_filter( 'wpsimplesaml_idp_metadata_xml', static fn() => '<EntityDescriptor/>' );
-
-		$GLOBALS['__wp_current_blog'] = 2;
-		schedule_name_id_index();
-		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
-
-		$GLOBALS['__wp_current_blog'] = 1;
-		schedule_name_id_index();
-		$this->assertArrayHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
-
-		$GLOBALS['__wp_cron'] = [];
-		$this->complete();
-		schedule_name_id_index();
-		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'], 'nothing to do once complete' );
-	}
-
-	// PA-vip-sso-113 (ASR-04), reworked by PA-vip-sso-119 (red-team V96-01, verify V1-05).
-
-	public function test_a_front_end_request_reads_and_schedules_nothing(): void {
-		$GLOBALS['__wp_option_reads'] = 0;
-
-		schedule_name_id_index_when_idle();
-
-		$this->assertArrayNotHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
-		$this->assertSame( 0, $GLOBALS['__wp_option_reads'], 'no per-request scheduling check on an unconfigured site' );
-	}
-
-	public function test_an_admin_or_cron_request_starts_it_without_an_identity_provider_here(): void {
-		$GLOBALS['__wp_is_admin'] = true;
-		schedule_name_id_index_when_idle();
-		$this->assertArrayHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
-
-		$GLOBALS['__wp_cron']       = [];
-		$GLOBALS['__wp_is_admin']   = false;
-		$GLOBALS['__wp_doing_cron'] = true;
-		schedule_name_id_index_when_idle();
-		$this->assertArrayHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
-		$GLOBALS['__wp_doing_cron'] = false;
-	}
-
-	public function test_init_asks_through_the_request_gated_entry_point(): void {
-		$source = (string) file_get_contents( dirname( __DIR__ ) . '/src/namespace.php' );
-
-		$this->assertStringContainsString( "'init', __NAMESPACE__ . '\\\\Security\\\\schedule_name_id_index_when_idle'", $source );
-	}
-
-	public function test_an_unfinished_migration_continues_without_a_configuration(): void {
-		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 40 ];
-
-		schedule_name_id_index();
-
-		$this->assertArrayHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'], 'a stored cursor means rows are left to index' );
 	}
 
 	// --- strict (the default): index_name_id() never moves a binding -------------
@@ -323,14 +222,12 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_a_persistent_name_id_is_found_under_its_own_format(): void {
-		$this->complete();
 		$this->bound_user( 7, 'jane@example.com', 'opaque-p7', self::PERSISTENT_FORMAT );
 
 		$this->assertSame( 7, find_user_by_name_id( 'opaque-p7', self::PERSISTENT_FORMAT )->ID );
 	}
 
 	public function test_the_same_value_under_a_different_format_finds_nobody(): void {
-		$this->complete();
 		$this->bound_user( 7, 'jane@example.com', 'opaque-p7', self::PERSISTENT_FORMAT );
 
 		$this->assertFalse( find_user_by_name_id( 'opaque-p7', self::EMAIL_FORMAT ), 'email format' );
@@ -339,7 +236,6 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_a_request_with_a_format_is_not_matched_by_the_configured_or_email_formats(): void {
-		$this->complete();
 		putenv( 'VIP_SAML_NAMEID_FORMAT=' . self::PERSISTENT_FORMAT );
 		$this->bound_user( 7, 'jane@example.com', 'opaque-p7', self::EMAIL_FORMAT );
 
@@ -348,7 +244,6 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_an_email_format_account_is_found_as_before_with_or_without_the_format(): void {
-		$this->complete();
 		$this->bound_user( 7, 'jane@example.com', 'jane@example.com', self::EMAIL_FORMAT );
 
 		$this->assertSame( 7, find_user_by_name_id( 'jane@example.com' )->ID, 'no format given' );
@@ -357,7 +252,6 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_a_request_without_a_format_tries_the_configured_format(): void {
-		$this->complete();
 		putenv( 'VIP_SAML_NAMEID_FORMAT=' . self::PERSISTENT_FORMAT );
 		$this->bound_user( 7, 'jane@example.com', 'opaque-p7', self::PERSISTENT_FORMAT );
 
@@ -366,7 +260,6 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_a_request_without_a_format_finds_an_account_bound_without_one_or_as_unspecified(): void {
-		$this->complete();
 		$this->bound_user( 7, 'a@example.com', 'opaque-none', '' );
 		$this->bound_user( 8, 'b@example.com', 'opaque-unspec', self::UNSPECIFIED_FORMAT );
 
@@ -375,7 +268,6 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_a_request_without_a_format_still_needs_an_exact_hash_match(): void {
-		$this->complete();
 		$this->bound_user( 7, 'jane@example.com', 'opaque-p7', self::PERSISTENT_FORMAT );
 
 		$this->assertFalse( find_user_by_name_id( 'opaque-p7' ), 'persistent is not among the formats a Format-less request can mean' );
@@ -384,7 +276,6 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_the_index_row_value_does_not_matter_to_the_lookup(): void {
-		$this->complete();
 		$this->user( 7, 'a@example.com' );
 		$this->user( 8, 'b@example.com' );
 		update_user_meta( 7, '_vip_saml_nid_' . name_id_hash( 'p7', self::PERSISTENT_FORMAT ), '1' );
@@ -395,7 +286,6 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_a_value_that_is_an_email_or_login_is_not_a_match_under_a_format_it_is_not_for(): void {
-		$this->complete();
 		$this->user( 5, 'jane@example.com' );
 
 		$this->assertSame( 5, find_user_by_name_id( 'jane@example.com', self::EMAIL_FORMAT )->ID, 'an address under the email format' );
@@ -405,7 +295,6 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	public function test_a_lookup_is_one_indexed_row_per_format_and_never_a_scan(): void {
-		$this->complete();
 		$this->bound_user( 7, 'jane@example.com', 'opaque-p7', self::PERSISTENT_FORMAT );
 
 		$GLOBALS['__wp_get_users_calls'] = 0;
@@ -427,11 +316,11 @@ class NameIdIndexTest extends TestCase {
 		$this->assertSame( 0, $GLOBALS['__wp_meta_value_scans'], 'no by-value lookup anywhere' );
 	}
 
-	public function test_during_the_migration_a_persistent_account_is_found_by_its_own_format_only(): void {
+	public function test_a_persistent_account_with_only_the_by_value_row_is_not_found_under_any_format(): void {
 		$this->user( 9, 'old@example.com' );
 		update_user_meta( 9, '_vip_saml_name_id_hash', name_id_hash( 'opaque-9', self::PERSISTENT_FORMAT ) );
 
-		$this->assertSame( 9, find_user_by_name_id( 'opaque-9', self::PERSISTENT_FORMAT )->ID );
+		$this->assertFalse( find_user_by_name_id( 'opaque-9', self::PERSISTENT_FORMAT ) );
 		$this->assertFalse( find_user_by_name_id( 'opaque-9', self::EMAIL_FORMAT ) );
 		$this->assertFalse( find_user_by_name_id( 'opaque-9' ) );
 	}

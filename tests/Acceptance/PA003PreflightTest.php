@@ -41,7 +41,6 @@ class PA003PreflightTest extends TestCase {
 		'vip_support',
 		'two_factor',
 		'dashboard_sync_removed',
-		'name_id_index',
 		'identity_binding',
 		'replay_store',
 		'back_channel_logout',
@@ -169,7 +168,6 @@ class PA003PreflightTest extends TestCase {
 		putenv( 'VIP_SAML_IDP_CERT=' . self::body( $cert ) );
 
 		$GLOBALS['__wp_options']['default_role'] = 'subscriber';
-		$GLOBALS['__wp_site_options']['vip_sso_name_id_index'] = [ 'done' => true ];
 		$GLOBALS['__wp_roles'] = [
 			'administrator' => [ 'read' => true, 'edit_posts' => true, 'manage_options' => true, 'promote_users' => true ],
 			'editor'        => [ 'read' => true, 'edit_posts' => true, 'edit_others_posts' => true ],
@@ -1093,35 +1091,6 @@ class PA003PreflightTest extends TestCase {
 	}
 
 	// ------------------------------------------------------------------
-	// name_id_index
-	// ------------------------------------------------------------------
-
-	public function test_name_id_index_pass_when_slo_configured_and_index_complete(): void {
-		$this->assert_not_flagged( $this->preflight(), 'name_id_index' );
-	}
-
-	public function test_name_id_index_not_flagged_without_slo(): void {
-		putenv( 'VIP_SAML_IDP_SLO_URL' );
-		$GLOBALS['__wp_site_options']['vip_sso_name_id_index'] = [ 'cursor' => 10 ];
-
-		$this->assert_not_flagged( $this->preflight(), 'name_id_index' );
-	}
-
-	public function test_name_id_index_warn_when_slo_configured_and_migration_incomplete(): void {
-		$GLOBALS['__wp_site_options']['vip_sso_name_id_index'] = [ 'cursor' => 10 ];
-
-		$result = $this->preflight();
-		$this->assert_status( 'warn', $result, 'name_id_index' );
-		$this->assertTrue( $result['ready'] );
-	}
-
-	public function test_name_id_index_warn_when_migration_never_started(): void {
-		unset( $GLOBALS['__wp_site_options']['vip_sso_name_id_index'] );
-
-		$this->assert_status( 'warn', $this->preflight(), 'name_id_index' );
-	}
-
-	// ------------------------------------------------------------------
 	// Secret hygiene (AC5, Expected Output "no output contains ...")
 	// ------------------------------------------------------------------
 
@@ -1196,9 +1165,6 @@ class PA003PreflightTest extends TestCase {
 			case 'dashboard_leftover':
 				$this->leave_dashboard_settings_behind();
 				break;
-			case 'name_id_index_incomplete':
-				unset( $GLOBALS['__wp_site_options']['vip_sso_name_id_index'] );
-				break;
 			case 'every_fail':
 				putenv( 'VIP_SAML_IDP_CERT=MIICbroken' );
 				putenv( 'VIP_SAML_SP_CERT=MIICbroken' );
@@ -1228,7 +1194,6 @@ class PA003PreflightTest extends TestCase {
 			'healthy'                  => [ 'healthy' ],
 			'kill switch'              => [ 'kill_switch' ],
 			'dashboard leftover'       => [ 'dashboard_leftover' ],
-			'name id index incomplete' => [ 'name_id_index_incomplete' ],
 			'every fail'               => [ 'every_fail' ],
 			'upstream WP_Error'        => [ 'upstream_wp_error' ],
 			'multisite network'        => [ 'multisite_network' ],

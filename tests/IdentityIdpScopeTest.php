@@ -721,8 +721,6 @@ class IdentityIdpScopeTest extends TestCase {
 		$hash = name_id_hash( 'opaque-1', self::PERSISTENT );
 		write_binding( 20, $hash, 'first_login', false, self::IDP_A );
 		write_binding( 21, $hash, 'first_login', false, self::IDP_B );
-		// Past the NameID index migration window, so a miss is the index query alone.
-		$GLOBALS['__wp_site_options']['vip_sso_name_id_index'] = [ 'done' => true ];
 		$calls = $GLOBALS['__wp_get_users_calls'];
 
 		$this->assertSame( 20, find_user_by_name_id( 'opaque-1', self::PERSISTENT, self::IDP_A )->ID );
@@ -746,7 +744,6 @@ class IdentityIdpScopeTest extends TestCase {
 		$this->user( 7, self::VICTIM, [ 'administrator' ] );
 		// Bound under A with a persistent NameID: no email-format index row exists.
 		write_binding( 7, name_id_hash( 'opaque-7', self::PERSISTENT ), 'operator', false, self::IDP_A );
-		$GLOBALS['__wp_site_options']['vip_sso_name_id_index'] = [ 'done' => true ];
 
 		$this->assertFalse( find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT, self::IDP_B ) );
 		$this->assertSame( 7, find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT, self::IDP_A )->ID );

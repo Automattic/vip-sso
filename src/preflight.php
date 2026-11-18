@@ -46,7 +46,6 @@ use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
 use function WPVIP\SSO\Security\allows_unauthenticated_cbc;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
-use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Store\status as replay_store_status;
@@ -98,14 +97,13 @@ const CHECK_IDS = array(
 	'vip_support',
 	'two_factor',
 	'dashboard_sync_removed',
-	'name_id_index',
 	'identity_binding',
 	'replay_store',
 	'back_channel_logout',
 );
 
 /** Checks that need a built config; skipped when there is none. */
-const CONFIG_CHECKS = array( 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index', 'identity_binding', 'back_channel_logout' );
+const CONFIG_CHECKS = array( 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'identity_binding', 'back_channel_logout' );
 
 /**
  * Settings of the VIP Dashboard sync removed in 0.12.0: constant name to
@@ -240,7 +238,6 @@ function run( array $args = array() ) {
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
 	$checks[] = guarded( 'dashboard_sync_removed', fn() => check_dashboard_sync_removed( $forced ) );
-	$checks[] = $no_config['name_id_index'] ?? guarded( 'name_id_index', fn() => check_name_id_index( $config ) );
 	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config ) );
 	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
 	$checks[] = $no_config['back_channel_logout'] ?? guarded( 'back_channel_logout', fn() => check_back_channel_logout() );
@@ -251,9 +248,8 @@ function run( array $args = array() ) {
 /**
  * Network options a network-mode run reads, in the order they are first
  * needed: upstream's get_sso_settings() (six), this plugin's settings, and
- * the NameID index state that name_id_index_complete() reads
- * (PA-vip-sso-123, verify 0.9.6 r2 R2-02), and the installer self-test result
- * that Store\status() reads (PA-vip-sso-135, verify 0.11.0 r2 V2-02).
+ * the installer self-test result that Store\status() reads (PA-vip-sso-135,
+ * verify 0.11.0 r2 V2-02).
  *
  * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
  * was an uncached sitemeta read, one query apiece (8 queries). Priming them
@@ -268,12 +264,6 @@ const NETWORK_OPTIONS_READ = array(
 	'sso_role_management',
 	'sso_whitelisted_hosts',
 	'sso_idp_metadata',
-	// Security\NAME_ID_INDEX_OPTION, a literal like the one above so this list
-	// stays self-contained at file scope.
-	// Preflight's own name_id_index_complete() reads it. Since PA-vip-sso-119
-	// no WP-CLI request warms it at init, so unprimed it was a 27th query.
-	// tests/PreflightPrimesNameIdIndexTest.php pins it equal to that constant.
-	'vip_sso_name_id_index',
 	// Store\SELF_TEST_OPTION, a literal for the same reason (src/store.php is
 	// not in the composer "files" autoload). Store\status() reads it through
 	// get_site_option(); unprimed it was a 28th query on a multisite main site
@@ -2768,26 +2758,6 @@ function check_dashboard_sync_removed( ?callable $resolve_forced = null ) {
 	}
 
 	return check( 'dashboard_sync_removed', 'warn', $message, array( 'removed_settings' => $found ) );
-}
-
-/**
- * name_id_index: back-channel logout finds accounts through the indexed
- * NameID key; until the migration finishes, users indexed before it existed
- * are found by a slower scan. Read from the status option only.
- *
- * @param array $config Built config.
- * @return array
- */
-function check_name_id_index( array $config ) {
-	if ( empty( $config['idp']['singleLogoutService']['url'] ) ) {
-		return check( 'name_id_index', 'skip', 'Single logout is not configured.' );
-	}
-
-	if ( ! name_id_index_complete() ) {
-		return check( 'name_id_index', 'warn', 'The back-channel logout index is still migrating. It finishes in the background, or run wp vip-sso index-name-ids.' );
-	}
-
-	return check( 'name_id_index', 'pass', 'The back-channel logout index is complete.' );
 }
 
 /** Seconds an expired replay claim may stay stored before replay_store warns that the purge is not running: one day. */

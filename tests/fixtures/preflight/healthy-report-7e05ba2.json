@@ -5,7 +5,7 @@
         "network_mode": false,
         "ready": true,
         "summary": {
-            "pass": 13,
+            "pass": 12,
             "warn": 0,
             "fail": 0,
             "skip": 1
@@ -143,11 +143,6 @@
                 "id": "dashboard_sync_removed",
                 "status": "pass",
                 "message": "No settings from the removed VIP Dashboard sync are set."
-            },
-            {
-                "id": "name_id_index",
-                "status": "pass",
-                "message": "The back-channel logout index is complete."
             }
         ]
     },
@@ -216,11 +211,6 @@
             "id": "dashboard_sync_removed",
             "status": "pass",
             "message": "No settings from the removed VIP Dashboard sync are set."
-        },
-        {
-            "id": "name_id_index",
-            "status": "pass",
-            "message": "The back-channel logout index is complete."
         }
     ]
 }
