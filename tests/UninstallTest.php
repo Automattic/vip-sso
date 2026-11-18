@@ -206,6 +206,74 @@ class UninstallTest extends TestCase {
 		$this->assertSame( 0, $GLOBALS['__wp_switch_count'] );
 	}
 
+	// --- the cached administrator count (PA-vip-sso-169) -------------------------
+
+	/**
+	 * Red on fa22985: the transient behind the Network Settings notice outlived the plugin.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_single_site_uninstall_deletes_the_census_transient(): void {
+		$GLOBALS['__wp_transients']      = [ 'vip_sso_unbound_admins' => [ 'count' => 2 ], 'someone_elses' => 1 ];
+		$GLOBALS['__wp_site_transients'] = [ 'someone_elses' => 1 ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_transients'], 'the plugin\'s transient is gone, nothing else is' );
+		$this->assertSame( 1, count( array_keys( $GLOBALS['__wp_write_calls'], 'delete_transient', true ) ) );
+		$this->assertNotContains( 'delete_site_transient', $GLOBALS['__wp_write_calls'], 'a single site has no site transient to delete' );
+	}
+
+	/**
+	 * Per-site mode keeps a transient on each site and network mode keeps a site transient: both go, on every
+	 * site the cron events are cleared on.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_network_uninstall_deletes_the_census_transient_on_every_site_and_the_site_transient(): void {
+		$GLOBALS['__wp_is_multisite']    = true;
+		$GLOBALS['__wp_sites']           = [ 1, 2, 3, 7 ];
+		$GLOBALS['__wp_current_blog']    = 3;
+		$GLOBALS['__wp_transients']      = [ 'vip_sso_unbound_admins' => [ 'count' => 2 ] ];
+		$GLOBALS['__wp_site_transients'] = [ 'vip_sso_unbound_admins' => [ 'count' => 5 ], 'someone_elses' => 1 ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertSame( [], $GLOBALS['__wp_transients'] );
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_site_transients'] );
+		$this->assertSame( 4, count( array_keys( $GLOBALS['__wp_write_calls'], 'delete_transient', true ) ), 'once on each of the four sites' );
+		$this->assertSame( 1, count( array_keys( $GLOBALS['__wp_write_calls'], 'delete_site_transient', true ) ) );
+		$this->assertSame( [], $GLOBALS['__wp_blog_stack'] );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_second_copys_uninstall_leaves_the_census_transient(): void {
+		$GLOBALS['__wp_transients'] = [ 'vip_sso_unbound_admins' => [ 'count' => 2 ] ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require $this->second_copy() . '/uninstall.php';
+
+		$this->assertSame( [ 'vip_sso_unbound_admins' => [ 'count' => 2 ] ], $GLOBALS['__wp_transients'], 'the running copy\'s data stays' );
+	}
+
+	/** uninstall.php cannot load src/identity.php for the constant, so the name is written out; the two must agree. */
+	public function test_the_census_transient_name_in_uninstall_is_the_one_src_uses(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
+
+		$this->assertSame( 'vip_sso_unbound_admins', \WPVIP\SSO\Identity\CENSUS_NOTICE_TRANSIENT );
+		$this->assertStringContainsString( "const UNINSTALL_CENSUS_TRANSIENT = '" . \WPVIP\SSO\Identity\CENSUS_NOTICE_TRANSIENT . "';", $source );
+	}
+
 	// --- the hook list cannot drift ---------------------------------------------
 
 	/**

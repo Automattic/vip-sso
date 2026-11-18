@@ -227,7 +227,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		// no trailing slash (PA-vip-sso-158).
 		$at = array_search( 'metadata_url', array_column( $before[0][2], 'key' ), true );
 		$this->assertSame( home_url( '/sso/metadata/' ), $before[0][2][ $at ]['value'] );
-		$before[0][2][ $at ]['value'] = 'kill' === $state ? '(kill switch on)' : home_url( '/sso/metadata' );
+		$before[0][2][ $at ]['value'] = 'kill' === $state ? '(answers 503 while the kill switch is on)' : home_url( '/sso/metadata' );
 
 		$this->assertSame( $before, $after );
 	}
@@ -334,7 +334,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 
 		$this->assertSame( '', \WPVIP\SSO\Abilities\status()['metadata_url'] );
 		$rows = array_column( self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] )[0][2], 'value', 'key' );
-		$this->assertSame( '(kill switch on)', $rows['metadata_url'] );
+		$this->assertSame( '(answers 503 while the kill switch is on)', $rows['metadata_url'] );
 
 		putenv( 'VIP_SAML_KILL_SWITCH' );
 		$this->assertSame( 'https://example.com/sso/metadata', \WPVIP\SSO\Abilities\status()['metadata_url'], 'the one printed form, no trailing slash (PA-vip-sso-158)' );

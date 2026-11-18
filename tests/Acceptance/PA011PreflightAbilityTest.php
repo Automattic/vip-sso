@@ -17,8 +17,10 @@
  * WP_Error, empty, php-saml-invalid, kill switch). To recapture, on the base
  * commit only: PA011_WRITE_GOLDEN=1 vendor/bin/phpunit --filter rev11 tests/Acceptance/PA011PreflightAbilityTest.php
  * One deliberate change since: PA-vip-sso-019 hides metadata_url while the
- * kill switch is on ('' in the ability, "(kill switch on)" in the CLI row),
- * so those two kill_switch values were edited by hand; nothing else moved.
+ * kill switch is on ('' in the ability, a note in the CLI row), so those two
+ * kill_switch values were edited by hand; nothing else moved. PA-vip-sso-169
+ * reworded the CLI note to say what the endpoint answers:
+ * "(answers 503 while the kill switch is on)".
  *
  * Traceability: vault Projects/vip-sso/reports/qa-plan-followups.md.
  */
