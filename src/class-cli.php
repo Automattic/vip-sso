@@ -421,6 +421,15 @@ class CLI {
 		if ( $next ) {
 			$expires = Identity\approve_next_sign_in( $id, $minutes, $idp );
 
+			// The approval is written under the account lock, like every binding row: nothing was written.
+			if ( $expires < 1 ) {
+				if ( 'store_unavailable' === Identity\last_write_failure() ) {
+					WP_CLI::error( sprintf( 'The approval for user %d was not written because the table that makes bindings unique is not available. Run wp vip-sso install-tables, then run the command again.', $id ) );
+				}
+
+				WP_CLI::error( sprintf( 'Busy, retry: another request is changing the binding of user %d right now (a sign-in or another command). Nothing was written. Run the command again in a few seconds; a lock left by a request that died clears itself within %d seconds.', $id, \WPVIP\SSO\Store\BINDING_LOCK_TTL ) );
+			}
+
 			WP_CLI::success(
 				sprintf(
 					'Approved the next sign-in for user %d until %s. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.',
@@ -463,10 +472,8 @@ class CLI {
 			WP_CLI::error( sprintf( 'The binding for user %d could not be written. Check it with wp vip-sso bindings --status=all and run the command again.', $id ) );
 		}
 
-		// An explicit binding supersedes an approval left over from before it.
-		// (write_binding() above already made the settings screen notice count again.)
-		delete_user_meta( $id, Identity\APPROVAL_META );
-		delete_user_meta( $id, Identity\APPROVAL_IDP_META );
+		// An explicit binding supersedes an approval left over from before it: write_binding() removed it under the
+		// account lock, with the write (and made the settings screen notice count again).
 
 		WP_CLI::success(
 			sprintf(

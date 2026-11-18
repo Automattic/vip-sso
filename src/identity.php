@@ -643,36 +643,6 @@ function record_idp( $user_id, $idp ) {
 }
 
 /**
- * After a sign-in the binding accepted: record the verifying IdP with it
- * when it is not recorded yet, or (one IdP, so never compared) when it has
- * changed, for example after an IdP migration. No write when it is current.
- *
- * With per-site configs the caller has already refused a different recorded
- * IdP, so this only fills in a binding written before 0.8.0 (a
- * non-administrator account, see enforce_binding()); a concurrent request
- * that recorded another IdP first wins and this sign-in is refused.
- *
- * @param int    $user_id Account.
- * @param string $was     The recorded entityId read with the binding.
- * @param string $idp     The verifying IdP's entityId.
- */
-function remember_idp( $user_id, $was, $idp ) {
-	if ( '' === $idp || $was === $idp ) {
-		return;
-	}
-
-	if ( ! idp_scoped() ) {
-		update_user_meta( (int) $user_id, NAME_ID_IDP_META_KEY, $idp );
-
-		return;
-	}
-
-	if ( ! record_idp( $user_id, $idp ) ) {
-		refuse( 'identity_mismatch', $user_id, array( 'mismatch' => 'idp' ) );
-	}
-}
-
-/**
  * The configured IdP certificates that verified this request's response, and
  * the rotation one (only VIP_SAML_IDP_CERT_NEW, never a metadata extra), as fingerprints, and the primary plus
  * that rotation certificate, primary first (`configured`: what a binding
@@ -849,98 +819,35 @@ function apply_cert_set( $user_id, array $held, array $kept ) {
 }
 
 /**
- * Hold a sign-in that the NameID check accepted to the certificates its
- * binding was made under. Decision, in order (see the file header):
+ * What a sign-in that the NameID check accepted means for the rows recorded
+ * with the account's binding: the certificates it was made under, the IdP,
+ * the logout index row. Pure: no write and no audit line, so it can be run on
+ * the cached user meta first and again on the rows read under the account
+ * lock (refresh_bound_account(), PA-vip-sso-160).
  *
- * - No fingerprint recorded: record the configured set, the verifying
+ * The decision, in order (see the file header):
+ *
+ * - Per-site SSO configs (idp_scoped()): a binding recorded under another IdP
+ *   is refused `identity_mismatch` with `mismatch` `idp`. The caller refuses
+ *   that on the cached rows before it gets here; this is the same rule for
+ *   the rows read again under the lock.
+ * - No fingerprint recorded: the configured set is recorded, the verifying
  *   certificate last (nothing when none can be determined).
- * - The entityId changed (single site or network mode, an IdP migration that
- *   remember_idp() also accepts): the set follows it.
+ * - The entityId changed (single site or network mode, an IdP migration): the
+ *   set follows it.
  * - No verifying certificate determined: refused `idp_cert_mismatch`.
  * - A verifying certificate is in the recorded set, or is a rotation
- *   certificate (VIP_SAML_IDP_CERT_NEW; never an
- *   extra signing certificate from pasted metadata): accepted.
- * - Otherwise refused `idp_cert_mismatch`.
- *
- * An accepted sign-in then unions the primary and rotation certificates the site configures now
- * into the set, capped at CERT_SET_MAX with the oldest dropped; a change to the
- * set is audited `identity_binding_rotated`. A rollback to a certificate the
- * site configured at an earlier sign-in is therefore accepted, and a copied
- * entityId with a certificate the site never configured for the binding is not.
- *
- * Refusals return before any write. $write false (a transient NameID on an
- * account that has a binding) decides the same but writes nothing.
- *
- * @param int    $user_id Account.
- * @param array  $stored  stored_binding() of the account, state 'bound'.
- * @param string $idp     The verifying IdP's entityId.
- * @param array  $certs   verified_certs().
- * @param bool   $write   Whether this sign-in may record or change the set.
- */
-function enforce_cert( $user_id, array $stored, $idp, array $certs, $write = true ) {
-	$signers = $certs['signers'];
-	$held    = isset( $stored['certs'] ) ? (array) $stored['certs'] : ( '' !== (string) ( $stored['cert'] ?? '' ) ? array( (string) $stored['cert'] ) : array() );
-	$first   = $signers ? $signers[0] : '';
-
-	if ( ! $held ) {
-		if ( ! $write || '' === $first || record_cert( $user_id, certs_to_record( $certs ) ) ) {
-			return;
-		}
-
-		// Another request recorded first: its set must hold a certificate that verified this response.
-		if ( ! array_intersect( $signers, bound_certs( $user_id ) ) ) {
-			refuse( 'idp_cert_mismatch', $user_id );
-		}
-
-		return;
-	}
-
-	$stored_idp = (string) ( $stored['idp'] ?? '' );
-
-	if ( '' !== $stored_idp && '' !== (string) $idp && ! hash_equals( $stored_idp, (string) $idp ) && ! idp_scoped() ) {
-		if ( $write ) {
-			if ( '' === $first ) {
-				delete_user_meta( (int) $user_id, NAME_ID_CERT_META_KEY );
-			} else {
-				apply_cert_set( $user_id, $held, array_slice( certs_to_record( $certs ), -CERT_SET_MAX ) );
-			}
-		}
-
-		return;
-	}
-
-	if ( ! $signers ) {
-		refuse( 'idp_cert_mismatch', $user_id );
-	}
-
-	$accepted = array_values( array_intersect( $signers, $held ) );
-
-	if ( ! $accepted ) {
-		$accepted = array_values( array_intersect( $signers, $certs['rotation'] ) );
-	}
-
-	if ( ! $accepted ) {
-		refuse( 'idp_cert_mismatch', $user_id );
-	}
-
-	if ( ! $write ) {
-		return;
-	}
-
-	// Held entries the configuration no longer names come first, so the cap drops the oldest of them.
-	$wanted = certs_to_record( $certs, $accepted[0] );
-	$kept   = array_slice( array_values( array_merge( array_diff( $held, $wanted ), $wanted ) ), -CERT_SET_MAX );
-
-	if ( array_diff( $kept, $held ) || array_diff( $held, $kept ) ) {
-		apply_cert_set( $user_id, $held, $kept );
-		log_event( 'identity_binding_rotated', array( 'user_id' => (int) $user_id ) );
-	}
-}
-
-/**
- * What a sign-in that the NameID check accepted means for the rows recorded
- * with the account's binding: pure, no write and no audit line
- * (PA-vip-sso-160). Skeleton: refuses until the ticket lands.
+ *   certificate (VIP_SAML_IDP_CERT_NEW; never an extra signing certificate
+ *   from pasted metadata): accepted. Otherwise refused `idp_cert_mismatch`.
+ * - An accepted sign-in unions the primary and rotation certificates the site
+ *   configures now into the set, capped at CERT_SET_MAX with the oldest
+ *   dropped; a change to the set is audited `identity_binding_rotated`. A
+ *   rollback to a certificate the site configured at an earlier sign-in is
+ *   therefore accepted, and a copied entityId with a certificate the site
+ *   never configured for the binding is not.
+ * - The verifying IdP is recorded when none is, or (one IdP, so never
+ *   compared) when it has changed.
+ * - The logout index row of the bound hash is added when it is missing.
  *
  * @param array  $stored stored_binding() of the account, state 'bound'.
  * @param string $idp    The verifying IdP's entityId.
@@ -951,22 +858,74 @@ function enforce_cert( $user_id, array $stored, $idp, array $certs, $write = tru
  *         `rotated` whether a changed set is audited `identity_binding_rotated`; `write` whether anything differs
  *         from what is stored.
  */
-function refresh_decision( array $stored, string $idp, array $certs ): array { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
-	return array(
-		'refuse'  => 'identity_mismatch',
-		'extra'   => array( 'detail' => 'binding_busy' ),
+function refresh_decision( array $stored, string $idp, array $certs ): array {
+	$decision = array(
+		'refuse'  => '',
+		'extra'   => array(),
 		'certs'   => array(),
 		'idp'     => '',
 		'index'   => false,
 		'rotated' => false,
 		'write'   => false,
 	);
+	$signers  = array_values( (array) ( $certs['signers'] ?? array() ) );
+	$held     = isset( $stored['certs'] ) ? (array) $stored['certs'] : ( '' !== (string) ( $stored['cert'] ?? '' ) ? array( (string) $stored['cert'] ) : array() );
+	$first    = $signers ? $signers[0] : '';
+	$was      = (string) ( $stored['idp'] ?? '' );
+	$scoped   = idp_scoped();
+
+	if ( $scoped && '' !== $was && ! hash_equals( $was, $idp ) ) {
+		$decision['refuse'] = 'identity_mismatch';
+		$decision['extra']  = array( 'mismatch' => 'idp' );
+
+		return $decision;
+	}
+
+	$kept = $held;
+
+	if ( ! $held ) {
+		if ( '' !== $first ) {
+			$kept = array_slice( certs_to_record( $certs ), -CERT_SET_MAX );
+		}
+	} elseif ( '' !== $was && '' !== $idp && ! hash_equals( $was, $idp ) && ! $scoped ) {
+		$kept = '' === $first ? array() : array_slice( certs_to_record( $certs ), -CERT_SET_MAX );
+	} else {
+		$accepted = array_values( array_intersect( $signers, $held ) );
+
+		if ( ! $accepted ) {
+			$accepted = array_values( array_intersect( $signers, (array) ( $certs['rotation'] ?? array() ) ) );
+		}
+
+		if ( ! $accepted ) {
+			$decision['refuse'] = 'idp_cert_mismatch';
+
+			return $decision;
+		}
+
+		// Held entries the configuration no longer names come first, so the cap drops the oldest of them.
+		$wanted = certs_to_record( $certs, $accepted[0] );
+		$kept   = array_slice( array_values( array_merge( array_diff( $held, $wanted ), $wanted ) ), -CERT_SET_MAX );
+
+		$decision['rotated'] = (bool) ( array_diff( $kept, $held ) || array_diff( $held, $kept ) );
+	}
+
+	$decision['certs'] = array_values( $kept );
+	$decision['idp']   = ( '' !== $idp && $was !== $idp ) ? $idp : '';
+	$decision['index'] = ! ( $stored['indexed'] ?? true );
+	$decision['write'] = (bool) ( array_diff( $kept, $held ) || array_diff( $held, $kept ) || '' !== $decision['idp'] || $decision['index'] );
+
+	return $decision;
 }
 
 /**
  * Write what refresh_decision() decided: the IdP row, the certificate set,
- * the index row, the `identity_binding_rotated` line. Only while this request
- * holds the account's lock (with_binding_lock()). Skeleton: writes nothing.
+ * the logout index row, then the `identity_binding_rotated` line. Never call
+ * it without the account's lock (with_binding_lock()): $stored must be the
+ * rows read under that lock and $decision the decision made on them.
+ *
+ * The add-unique readbacks stay (record_idp(), record_cert()): with the lock
+ * held nothing else writes these rows, so a readback that fails means a
+ * writer outside the lock, and the caller refuses.
  *
  * @param int    $user_id  Account.
  * @param array  $stored   stored_binding() read under the lock.
@@ -974,13 +933,58 @@ function refresh_decision( array $stored, string $idp, array $certs ): array { /
  * @param string $source   One of SOURCES for an index row written with its time; '' writes the plain marker.
  * @return bool Whether the rows are now as decided.
  */
-function apply_refresh( $user_id, array $stored, array $decision, $source = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
-	return false;
+function apply_refresh( $user_id, array $stored, array $decision, $source = '' ) {
+	$user_id = (int) $user_id;
+	$held    = array_values( (array) ( $stored['certs'] ?? array() ) );
+	$kept    = array_values( (array) ( $decision['certs'] ?? array() ) );
+	$idp     = (string) ( $decision['idp'] ?? '' );
+	$hash    = (string) ( $stored['hash'] ?? '' );
+
+	if ( '' !== $idp ) {
+		if ( ! idp_scoped() ) {
+			update_user_meta( $user_id, NAME_ID_IDP_META_KEY, $idp );
+		} elseif ( ! record_idp( $user_id, $idp ) ) {
+			return false;
+		}
+	}
+
+	if ( array_diff( $kept, $held ) || array_diff( $held, $kept ) ) {
+		if ( $held ) {
+			apply_cert_set( $user_id, $held, $kept );
+		} elseif ( ! record_cert( $user_id, $kept ) ) {
+			return false;
+		}
+	}
+
+	if ( ! empty( $decision['index'] ) && '' !== $hash ) {
+		add_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, in_array( $source, SOURCES, true ) ? $source . ':' . time() : '1', true );
+	}
+
+	if ( ! empty( $decision['rotated'] ) ) {
+		log_event( 'identity_binding_rotated', array( 'user_id' => $user_id ) );
+	}
+
+	return true;
 }
 
 /**
- * Hold a bound account's sign-in to the rows recorded with its binding and
- * bring them up to date under the account lock, or refuse. Skeleton: refuses.
+ * Hold a bound account's sign-in to the rows recorded with its binding, and
+ * bring them up to date: decide first, lock only when there is something to
+ * write (PA-vip-sso-160, plan 0.13.0 section 3.1).
+ *
+ * - The decision (refresh_decision()) is made on the cached user meta. A
+ *   refusal refuses before any write.
+ * - Nothing to write, or $write false (a transient NameID on an account that
+ *   has a binding): return. No lock, no statement. That is every ordinary
+ *   sign-in of a bound account.
+ * - Something to write: under the account lock the binding is read again. An
+ *   account no longer bound to the same NameID is `changed`; otherwise the
+ *   decision is made again on the fresh rows and applied (apply_refresh()).
+ * - The closure only returns a result. A refusal is raised here, after the
+ *   lock is released, so wp_die() never runs inside a locked section.
+ * - Lock busy, `changed`, or a write that did not hold: refused
+ *   `identity_mismatch` with `detail` `binding_busy` (`store_unavailable`
+ *   when the lock table could not decide). The person signs in again.
  *
  * @param int    $user_id Account.
  * @param array  $stored  stored_binding() of the account, state 'bound', bound to this sign-in's NameID.
@@ -988,22 +992,117 @@ function apply_refresh( $user_id, array $stored, array $decision, $source = '' )
  * @param array  $certs   verified_certs().
  * @param bool   $write   Whether this sign-in may write; false decides the same and writes nothing.
  */
-function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $write = true ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
-	refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_busy' ) );
+function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $write = true ) {
+	$user_id  = (int) $user_id;
+	$idp      = (string) $idp;
+	$decision = refresh_decision( $stored, $idp, $certs );
+
+	if ( '' !== $decision['refuse'] ) {
+		refuse( $decision['refuse'], $user_id, $decision['extra'] );
+	}
+
+	if ( ! $write || ! $decision['write'] ) {
+		return;
+	}
+
+	$hash = (string) ( $stored['hash'] ?? '' );
+
+	last_write_failure( '' );
+
+	$outcome = with_binding_lock(
+		$user_id,
+		static function () use ( $user_id, $hash, $idp, $certs ) {
+			$fresh = stored_binding( $user_id );
+
+			if ( 'bound' !== $fresh['state'] || '' === $hash || ! hash_equals( $fresh['hash'], $hash ) ) {
+				return 'changed';
+			}
+
+			$again = refresh_decision( $fresh, $idp, $certs );
+
+			if ( '' !== $again['refuse'] ) {
+				return $again;
+			}
+
+			if ( ! $again['write'] ) {
+				return 'done';
+			}
+
+			return apply_refresh( $user_id, $fresh, $again ) ? 'done' : 'changed';
+		}
+	);
+
+	if ( is_array( $outcome ) ) {
+		refuse( $outcome['refuse'], $user_id, $outcome['extra'] );
+	}
+
+	if ( 'done' === $outcome ) {
+		return;
+	}
+
+	refuse( 'identity_mismatch', $user_id, array( 'detail' => 'store_unavailable' === last_write_failure() ? 'store_unavailable' : 'binding_busy' ) );
 }
 
 /**
- * VIP_SAML_IDENTITY_BINDING=off: the stored NameID, its index row and the IdP
- * follow the sign-in, under the account lock and only when a row would
- * change. Skeleton: writes nothing.
+ * VIP_SAML_IDENTITY_BINDING=off: the stored NameID, its logout index row and
+ * the IdP follow the sign-in, as they did in 0.6.0 (Security\index_name_id(),
+ * `set_logged_in_cookie`).
+ *
+ * The rows are compared on the cached user meta first; a sign-in that would
+ * change none takes no lock and issues no statement. One that would runs
+ * under the account lock and reads them again there. Off mode enforces
+ * nothing and the session already exists, so a lock that is not free skips
+ * the write and the next sign-in does it.
  *
  * @param int    $user_id Account that signed in.
  * @param string $hash    name_id_hash() of the NameID and Format it signed in with.
  * @param string $idp     The verifying IdP's entityId; '' records none.
  * @return bool Whether the rows are now this sign-in's.
  */
-function follow_sign_in( $user_id, $hash, $idp = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
-	return false;
+function follow_sign_in( $user_id, $hash, $idp = '' ) {
+	$user_id = (int) $user_id;
+	$idp     = is_string( $idp ) ? $idp : '';
+
+	if ( $user_id < 1 || ! is_string( $hash ) || 1 !== preg_match( '/^[0-9a-f]{64}$/', $hash ) ) {
+		return false;
+	}
+
+	$current = static function () use ( $user_id, $hash, $idp ) {
+		return array( $hash ) === binding_rows( $user_id )
+			&& '1' === (string) get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, true )
+			&& ( '' === $idp || bound_idp( $user_id ) === $idp );
+	};
+
+	if ( $current() ) {
+		return true;
+	}
+
+	return true === with_binding_lock(
+		$user_id,
+		static function () use ( $user_id, $hash, $idp ) {
+			$rows     = binding_rows( $user_id );
+			$previous = $rows ? $rows[0] : '';
+
+			if ( '' !== $previous && $previous !== $hash ) {
+				delete_user_meta( $user_id, NAME_ID_KEY_PREFIX . $previous );
+			}
+
+			if ( array( $hash ) !== $rows ) {
+				update_user_meta( $user_id, NAME_ID_META_KEY, $hash );
+			}
+
+			if ( '1' !== (string) get_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, true ) ) {
+				update_user_meta( $user_id, NAME_ID_KEY_PREFIX . $hash, '1' );
+			}
+
+			// The IdP follows the sign-in too, so a per-site logout lookup stays scoped.
+			if ( '' !== $idp && bound_idp( $user_id ) !== $idp ) {
+				update_user_meta( $user_id, NAME_ID_IDP_META_KEY, $idp );
+			}
+
+			return true;
+		}
+	);
 }
 
 /**
@@ -1127,37 +1226,40 @@ function binding_rows( $user_id ) {
  * `idp` is the entityId of the IdP configuration the binding was made under
  * (bound_idp()), '' when none is recorded; `cert` is the SHA-256 fingerprint
  * of the newest IdP signing certificate recorded (bound_cert()), '' when none, and
- * `certs` the whole recorded set, oldest first (bound_certs()).
+ * `certs` the whole recorded set, oldest first (bound_certs()). `indexed` is
+ * whether the logout index row of the bound hash exists, whatever its value.
  *
  * @param int $user_id Account.
- * @return array{state: string, hash: string, source: string, at: int, idp: string, cert: string, certs: string[]}
+ * @return array{state: string, hash: string, source: string, at: int, idp: string, cert: string, certs: string[], indexed: bool}
  *         `state` is 'none', 'bound', or 'conflict' (more than one row);
- *         `hash`, `source`, `at`, `idp` and `cert` are empty/0 unless 'bound'.
+ *         `hash`, `source`, `at`, `idp`, `cert` and `indexed` are empty/0/false unless 'bound'.
  */
 function stored_binding( $user_id ) {
 	$rows = binding_rows( $user_id );
 
 	if ( ! $rows ) {
 		return array(
-			'state'  => 'none',
-			'hash'   => '',
-			'source' => '',
-			'at'     => 0,
-			'idp'    => '',
-			'cert'   => '',
-			'certs'  => array(),
+			'state'   => 'none',
+			'hash'    => '',
+			'source'  => '',
+			'at'      => 0,
+			'idp'     => '',
+			'cert'    => '',
+			'certs'   => array(),
+			'indexed' => false,
 		);
 	}
 
 	if ( count( $rows ) > 1 ) {
 		return array(
-			'state'  => 'conflict',
-			'hash'   => '',
-			'source' => '',
-			'at'     => 0,
-			'idp'    => '',
-			'cert'   => '',
-			'certs'  => array(),
+			'state'   => 'conflict',
+			'hash'    => '',
+			'source'  => '',
+			'at'      => 0,
+			'idp'     => '',
+			'cert'    => '',
+			'certs'   => array(),
+			'indexed' => false,
 		);
 	}
 
@@ -1173,13 +1275,14 @@ function stored_binding( $user_id ) {
 	$certs = bound_certs( $user_id );
 
 	return array(
-		'state'  => 'bound',
-		'hash'   => $rows[0],
-		'source' => $source,
-		'at'     => $at,
-		'idp'    => bound_idp( $user_id ),
-		'cert'   => $certs ? $certs[ count( $certs ) - 1 ] : '',
-		'certs'  => $certs,
+		'state'   => 'bound',
+		'hash'    => $rows[0],
+		'source'  => $source,
+		'at'      => $at,
+		'idp'     => bound_idp( $user_id ),
+		'cert'    => $certs ? $certs[ count( $certs ) - 1 ] : '',
+		'certs'   => $certs,
+		'indexed' => is_scalar( $index ) && '' !== (string) $index,
 	);
 }
 
@@ -1299,7 +1402,16 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 	return true === with_binding_lock(
 		$user_id,
 		static function () use ( $user_id, $hash, $source, $replace, $idp, $cert ) {
-			return write_binding_locked( $user_id, $hash, $source, $replace, $idp, $cert );
+			$written = write_binding_locked( $user_id, $hash, $source, $replace, $idp, $cert );
+
+			// An operator's explicit binding supersedes an approval left over from before it. Under the same lock
+			// as the write, so no sign-in can claim the approval in between.
+			if ( $written && 'operator' === $source ) {
+				delete_user_meta( $user_id, APPROVAL_META );
+				delete_user_meta( $user_id, APPROVAL_IDP_META );
+			}
+
+			return $written;
 		}
 	);
 }
@@ -1349,9 +1461,12 @@ function write_binding_locked( $user_id, $hash, $source, $replace, $idp, $cert )
  * Run $run while this request holds the account's binding lock, and give the
  * lock back afterward (PA-vip-sso-136).
  *
- * Every code path that writes or removes an account's binding rows
- * (write_binding(), clear_binding(), the approved sign-in) runs inside this,
- * so at most one request changes one account's binding at a time. That
+ * Every code path that writes or removes an account's binding or approval
+ * rows runs inside this (write_binding(), clear_binding(), the approved
+ * sign-in, and since PA-vip-sso-160 a bound account's refresh
+ * (refresh_bound_account()), off mode (follow_sign_in()) and the operator's
+ * approval (approve_next_sign_in())), so at most one request changes one
+ * account's binding at a time. tests/StaticGuardsTest.php pins the writers. That
  * closes the orders the claim alone could not: a request relying on a claim
  * that another request's `binding_conflict` cleanup then releases (verify
  * 0.11.0 r3 V3-01), and a cleanup landing between a write's readback and its
@@ -1836,22 +1951,40 @@ function conflict_refusal_detail() {
  *
  * @param int    $user_id Account.
  * @param int    $minutes Window; clamped to 1 .. MAX_WINDOW_MINUTES.
+ * The two rows are written under the account lock (with_binding_lock()), like
+ * every other write to a binding or approval row. When the lock is not free
+ * nothing is written, the return value is 0 and last_write_failure() says
+ * `binding_busy` or `store_unavailable`.
+ *
  * @param string $idp     entityId of the IdP configured where the approval is given; '' for none.
- * @return int Unix time the approval expires.
+ * @return int Unix time the approval expires, or 0 when nothing was written.
  */
 function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
 	$user_id = (int) $user_id;
 	$minutes = max( 1, min( MAX_WINDOW_MINUTES, (int) $minutes ) );
 	$expires = time() + $minutes * MINUTE_IN_SECONDS;
 
-	// The IdP first, so the approval is never claimable without its scope.
-	if ( is_string( $idp ) && '' !== $idp ) {
-		update_user_meta( $user_id, APPROVAL_IDP_META, $idp );
-	} else {
-		delete_user_meta( $user_id, APPROVAL_IDP_META );
-	}
+	last_write_failure( '' );
 
-	update_user_meta( $user_id, APPROVAL_META, $expires );
+	$approved = with_binding_lock(
+		$user_id,
+		static function () use ( $user_id, $idp, $expires ) {
+			// The IdP first, so the approval is never claimable without its scope.
+			if ( is_string( $idp ) && '' !== $idp ) {
+				update_user_meta( $user_id, APPROVAL_IDP_META, $idp );
+			} else {
+				delete_user_meta( $user_id, APPROVAL_IDP_META );
+			}
+
+			update_user_meta( $user_id, APPROVAL_META, $expires );
+
+			return true;
+		}
+	);
+
+	if ( true !== $approved ) {
+		return 0;
+	}
 
 	// An approved account can sign in, so it leaves the settings screen count.
 	forget_census_notice();
@@ -1938,7 +2071,7 @@ function settle_failed_write( $user_id, $hash, $idp = '', array $certs = array()
 		}
 
 		if ( $certs ) {
-			enforce_cert( $user_id, $now, (string) $idp, $certs );
+			refresh_bound_account( $user_id, $now, (string) $idp, $certs );
 		}
 
 		return;
@@ -2219,7 +2352,7 @@ function evaluate_binding( $user, $email, $write ) {
 		$held = stored_binding( $id );
 
 		if ( 'bound' === $held['state'] && '' !== $held['cert'] ) {
-			enforce_cert( $id, $held, $idp, $certs, false );
+			refresh_bound_account( $id, $held, $idp, $certs, false );
 		}
 
 		return $user;
@@ -2287,8 +2420,9 @@ function evaluate_binding( $user, $email, $write ) {
 			refuse( 'identity_mismatch', $id );
 		}
 
-		enforce_cert( $id, $stored, $idp, $certs );
-		remember_idp( $id, $stored['idp'], $idp );
+		// The certificates, the IdP and the index row recorded with the binding: decided here, written under the
+		// account lock only when one of them differs.
+		refresh_bound_account( $id, $stored, $idp, $certs );
 
 		return $user;
 	}
