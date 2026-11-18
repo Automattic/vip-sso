@@ -10,6 +10,7 @@
 //   SCENARIO=browse  COOKIES=cookies-single.json RATE=50  signed-in browsing (S7)
 //   SCENARIO=support POOL=s1.txt RATE=20                   S1 storm + proxied VIP Support / ordinary password logins (S8)
 //   SCENARIO=soak    POOL=... COOKIES=... RATE=.. BROWSE_RATE=.. DURATION=45m (S9)
+//   SCENARIO=flood   RATE=150 CLIENTS=100 DURATION=50s      cookie-less /sso/login starts from CLIENTS client keys (S11, PA-vip-sso-175)
 //
 // Every request carries X-Load-Tag=$TAG so the server-side probe lines join
 // to these latencies (bin/analyze.py).
@@ -38,6 +39,15 @@ const bindDouble = new Counter( 'sso_bind_double_accept' );
 const bindRefused400 = new Counter( 'sso_bind_refused_400' );
 const bindRefusedOther = new Counter( 'sso_bind_refused_other' );
 const BIND_GROUP = Number( __ENV.GROUP || 4 );
+// S11 (PA-vip-sso-175, 0.14.0): a flood of starts from many client keys. Each iteration is a browser with no cookie.
+const floodStatus302 = new Counter( 'sso_flood_302' );
+const floodStatus429 = new Counter( 'sso_flood_429' );
+const floodStatusOther = new Counter( 'sso_flood_other' );
+const floodNonce = new Counter( 'sso_flood_nonce_cookie' );
+const floodToken = new Counter( 'sso_flood_token_cookie' );
+const floodNoCookie = new Counter( 'sso_flood_no_cookie' );
+const floodMs = new Trend( 'sso_flood_ms', true );
+const FLOOD_CLIENTS = Math.max( 1, Number( __ENV.CLIENTS || 100 ) );
 // S10 shape C (PA-vip-sso-165): groups where not one of the simultaneous sign-ins of an operator-bound account was accepted.
 const refreshNoneAccepted = new Counter( 'sso_refresh_groups_none_accepted' );
 // S10 shape D (PA-vip-sso-165): the stalled first sign-in of a group and the takeover that arrives while it sleeps.
@@ -115,6 +125,7 @@ const scenarios = {
 		},
 	},
 	stall: stallScenarios(),
+	flood: { flood: arrival( 'flood', RATE ) },
 	race: {
 		race: {
 			executor: 'shared-iterations',
@@ -303,6 +314,39 @@ export function supportLogin() {
 		check( res, { 'support: VIP Support signs in': signedIn } );
 	} else {
 		check( res, { 'support: ordinary account refused': ( r ) => ! signedIn( r ) && /only available to VIP Support/.test( r.body || '' ) } );
+	}
+}
+
+/**
+ * One cookie-less start of a sign-in. The client key is the iteration number modulo CLIENTS, sent as X-Load-Client; the
+ * load-only client mu-plugin (stack/client-mu-plugins/load-client.php, LOAD_CLIENT_HEADER=1) turns it into REMOTE_ADDR, so
+ * the plugin's per-client budget sees CLIENTS addresses, not one. A fresh cookie jar each time: a cookie would make the
+ * next start a reuse, which writes nothing and is not what the flood is about.
+ */
+export function flood() {
+	const client = ( exec.scenario.iterationInTest % FLOOD_CLIENTS ) + 1;
+	const res = http.get( `${ BASE }/sso/login/`, {
+		headers: headers( { 'X-Load-Client': String( client ) } ),
+		redirects: 0,
+		jar: new http.CookieJar(),
+		tags: { ep: 'start' },
+	} );
+	floodMs.add( res.timings.duration );
+	const setCookie = [].concat( res.headers[ 'Set-Cookie' ] || [] ).join( '\n' );
+	const value = ( setCookie.match( /__Host-vip_sso_sign_in=([^;\s]*)/ ) || [] )[ 1 ] || '';
+	if ( res.status === 302 ) {
+		floodStatus302.add( 1 );
+		if ( /^v1\./.test( value ) ) {
+			floodToken.add( 1 );
+		} else if ( /^[0-9a-f]{64}$/.test( value ) ) {
+			floodNonce.add( 1 );
+		} else {
+			floodNoCookie.add( 1 );
+		}
+	} else if ( res.status === 429 ) {
+		floodStatus429.add( 1 );
+	} else {
+		floodStatusOther.add( 1 );
 	}
 }
 

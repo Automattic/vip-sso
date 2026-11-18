@@ -26,6 +26,9 @@ x-php: &php
     LOAD_FOUND_ROWS: ${LOAD_FOUND_ROWS:-0}
     # S10 shape D (PA-vip-sso-165): lets stack/client-mu-plugins/load-stall.php stall a request that asks for it. bin/run.sh sets and clears it.
     LOAD_STALL: ${LOAD_STALL:-0}
+    # S11 (PA-vip-sso-175): VIP_SAML_REJECT_UNSOLICITED on (wp-config.php), and the client budget keyed on X-Load-Client (client-mu-plugins/load-client.php).
+    LOAD_REJECT_UNSOLICITED: ${LOAD_REJECT_UNSOLICITED:-0}
+    LOAD_CLIENT_HEADER: ${LOAD_CLIENT_HEADER:-0}
   volumes:
     - wp_core:/var/www/html
     - probe_logs:/var/log/probe

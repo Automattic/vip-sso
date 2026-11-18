@@ -187,6 +187,8 @@ bin/run.sh S8                        # VIP Support access during an S1 storm
 SOAK=45m SOAK_RATE=10 bin/run.sh S9  # soak
 bin/run.sh S10                       # two-principal binding races (V1-10)
 bin/run.sh P1                        # preflight timing at 1M users (administrators 50, then 25,000)
+bin/run.sh P1C                       # the administrator census at 1M users, 1,000 sites (0.14.0)
+bin/run.sh S11                       # the ceiling flood: past 6,000 starts a minute nobody gets a 429 (0.14.0)
 ```
 
 `DURATION` sets each checkpoint's length (default 60s). Each run writes
@@ -393,7 +395,7 @@ Pass (Decision 4 of the 0.11.0 plan), 50 administrators:
 | Bar | Where |
 |---|---|
 | warm p50 under 2 s (wall, container exec and WordPress boot included) and every run under 5 s | P1 tables |
-| warm query count at most the budget and the same on every warm run: `P1_QUERY_BUDGET_SINGLE` (25) and `P1_QUERY_BUDGET_MULTI` (27), the plan's 24 + 1 and 26 + 1; verify passes the values the e2e budget specs measure | verdict |
+| warm query count at most the budget and the same on every warm run: `P1_QUERY_BUDGET_SINGLE` (25) and `P1_QUERY_BUDGET_MULTI` (28 since 0.14.0, plan D7: the main site's own `role_holders()` statement; 27 before), the plan's 24 + 1 and 27 + 1; verify passes the values the e2e budget specs measure | verdict |
 | warm switch count the same on every warm run, and equal to `P1_SWITCH_BUDGET_MULTI` when set (the e2e-measured 20; a 100-site network may differ, so it is not defaulted) | verdict |
 | no `type=ALL` on `usermeta` or either store table | EXPLAIN |
 | `status()` (`MIN(expires_at)` on the replay table) resolved from the index | EXPLAIN |
@@ -408,6 +410,60 @@ Expected time: 25 to 40 minutes, mostly seeding (four cells, each about 5 to 8
 minutes for the users, the NameID claims and the replay rows; 1M users load in a
 few minutes); the 32 preflight runs are a few minutes together. An estimate, not
 a measurement.
+
+## P1-C: the administrator census at 1M users (0.14.0)
+
+```sh
+bin/run.sh P1C                       # administrators 50, then 25,000
+bin/run.sh P1C 50                    # the realistic cell only
+P1C_USERS=20000 P1C_SITES=60 P1C_SITE_CAPS=3 P1C_CREATES=200 bin/run.sh P1C 50   # smoke test of the harness
+```
+
+Network mode, so the multisite install. Per cell it seeds (`seed.sh users multi 1000000 --admins N
+--direct-grants 100 --site-caps 10 --sites 1000 --unbound-admin-level`: about 10M capability rows spread over
+1,000 sites, N administrators on the main site, 100 subscribers that hold `manage_options` as a direct grant
+and no administrator role, one administrator on a site per 1,000 users, and no binding row for any
+administrator-level account, so the census has accounts to count) and writes `seed/out/expect-census-wpm_.env`.
+It then measures, in this order, each as a row of `checkpoints.jsonl` (`P1C-<n>-...`) with a `verdict`:
+
+| Cell | Bar |
+|---|---|
+| preflight at the 200-site network (`p1.py`, only when the stack still has at most 200 sites) | 28 queries (`P1_QUERY_BUDGET_MULTI`), 20 switches, warm p50 under 2 s, as P1 |
+| `-job`: `Census\run_job()` from no snapshot to a complete one | each run within 20 s plus one statement (`P1C_STATEMENT_SLACK`, 5 s), the snapshot complete, the runs counted; with at most 20,000 administrators `unbound` equals the plain-SQL reference count and the seed's own count (the 50 main-site administrators and the 100 direct grants are in it), `more` false; with 25,000 `more` true |
+| `-pages`: 17 requests each of Settings > General and Network Settings as the harness Super Admin | p50 under 0.1 s, and 0 `role_holders()` statements from any web request (`performance_schema` digests, truncated just before) |
+| preflight at the full network | reported, no bar (`p1.py --report-only`) |
+| `-promote`: one account without a binding is promoted | the token changes, one job is booked, the network notice says "Updating" at once, the snapshot is the old count plus one after the job |
+| `-creates`: 10,000 (`P1C_CREATES`) subscriber creations | the token is unchanged and no job is booked |
+
+The 200-site preflight cell needs a stack whose network is still 200 sites or fewer (the cell grows it to the
+full size and a network cannot shrink): reset the stack, or the cell is skipped and says so. The seed is large
+(about 13M usermeta rows for 1M users) and takes a while; `seed/out/state-multi.env` records it (`census_seed=1`),
+and a later `P1` run reseeds instead of measuring it.
+
+## S11: the ceiling flood (0.14.0)
+
+```sh
+bin/run.sh S11                       # 100 client keys, 150 starts a second for 50 s, one minute window
+S11_RATE=200 S11_SECONDS=45 S11_CLIENTS=150 bin/run.sh S11
+```
+
+Sets `LOAD_REJECT_UNSOLICITED=1` (every `/sso/login` start writes rows, `VIP_SAML_REJECT_UNSOLICITED`) and
+`LOAD_CLIENT_HEADER=1`: `stack/client-mu-plugins/load-client.php` turns the `X-Load-Client` header into
+`REMOTE_ADDR` (10.77.x.y) for the request, so the plugin's per-client budget sees 100 clients and the table's
+ceiling (6,000 row-writing starts a minute) is what bites. Both go back to 0 at the end. The run starts in the
+second second of a minute so it sits in one counting window, k6 starts each request with no cookie, and the
+result is read from the k6 counters, the options table and the PHP log. Pass (`verdict=PASS`, `S11-flood`):
+
+| Bar | Where |
+|---|---|
+| no 429 and nothing but 302 | `starts_429` = 0, `starts_other` = 0 |
+| the ceiling was crossed and held: exactly 6,000 starts wrote rows, the rest got a signed `v1.` cookie | `row_starts_nonce` = 6000, `token_starts` at least 1, `starts_no_cookie` = 0 |
+| zero option rows past the ceiling: every row is one of the 6,000 starts' four | `option_rows` = 4 x `row_starts_nonce`, `rows_past_the_ceiling` = 0 |
+| one `sign_in_start_cookie_bound` line for the site, no `sign_in_start_capped` for the ceiling | `cookie_bound_lines` = 1, `ceiling_429_lines` = 0 |
+| no MySQL deadlock | `deadlocks=0` |
+
+The start p95 (`start_p95_ms`) is reported, not judged. `S11-client`: one client key at 3 starts a second for
+45 s (135 starts) still gets the per-client 429 (`starts_429` at least 1, `starts_302` at most 120).
 
 ## Caveats
 
