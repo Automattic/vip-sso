@@ -786,6 +786,28 @@ if ( ! function_exists( 'wp_cache_add' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_cache_set' ) ) {
+	// Set into the shim cache, per blog and group (PA-vip-sso-174, the forwarding window flag). The TTL is not
+	// applied; every call is recorded as [ blog, group, key, expire ] in $GLOBALS['__wp_cache_sets'].
+	function wp_cache_set( $key, $data, $group = '', $expire = 0 ) {
+		$blog = vip_sso_test_cache_blog( $group );
+
+		$GLOBALS['__wp_cache_sets'][] = [ $blog, $group, $key, $expire ];
+
+		$GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] = $data;
+
+		return true;
+	}
+}
+
+if ( ! function_exists( 'wp_salt' ) ) {
+	// Core's salt for a scheme: $GLOBALS['__wp_salt'][ $scheme ] when a test sets it (a rotation), a fixed value
+	// otherwise (PA-vip-sso-174, the sign-in token key).
+	function wp_salt( $scheme = 'auth' ) {
+		return $GLOBALS['__wp_salt'][ $scheme ] ?? 'unit-test-salt-' . $scheme . '-' . str_repeat( 'k', 48 );
+	}
+}
+
 if ( ! function_exists( 'wp_using_ext_object_cache' ) ) {
 	// Whether the site has a persistent object cache: the same switch wp_cache_incr() reads below
 	// ($GLOBALS['__wp_cache_persistent'], default true).

@@ -1854,12 +1854,13 @@ class SignInBindingTest extends TestCase {
 	}
 
 	/**
-	 * The ceiling (Chris, 2026-11-18): past 6,000 row-writing starts a minute on the options table, a new start from
-	 * any client gets the 429 page naming the site, and nothing is written or counted past the ceiling. A browser
-	 * with a request to send again, and a signed-in user, still pass. Red on a55c3a9 for the line and the
-	 * per-table count; the refusal itself was there.
+	 * The ceiling: past 6,000 row-writing starts a minute on the options table, a new start from any client is bound
+	 * by a signed cookie (PA-vip-sso-174; through 0.13.1 it got the 429 page naming the site): sent to the identity
+	 * provider with a `v1.` token, nothing written, counted for its client and not past the ceiling, one
+	 * `sign_in_start_cookie_bound` line an hour. A browser with a request to send again, and a signed-in user, still
+	 * pass. Red on faa6940: the three new clients got 429.
 	 */
-	public function test_at_the_ceiling_new_clients_get_429_existing_browsers_pass_and_nothing_is_written_past_it(): void {
+	public function test_past_the_ceiling_new_clients_are_cookie_bound_existing_browsers_pass_and_nothing_is_written(): void {
 		$this->assertSame( 6000, SIGN_IN_STARTS_PER_WINDOW );
 
 		// A browser that started before the ceiling filled.
@@ -1884,19 +1885,20 @@ class SignInBindingTest extends TestCase {
 		} );
 
 		foreach ( $refused as $addr => $result ) {
-			$this->assertSame( 429, $result['status'], "$addr, a new client" );
-			$this->assertStringContainsString( 'Too many sign-ins are starting on this site right now. Wait a minute, then try again.', $result['message'], 'the site\'s limit, not the client\'s' );
-			$this->assertStringContainsString( '<a href="https://example.com/sso/login/?redirect_to=' . rawurlencode( 'https://example.com/wp-admin/' ) . '">Try signing in again</a>', $result['message'] );
-			$this->assertFalse( $result['built'], 'php-saml built no request' );
-			$this->assertSame( [], $result['cookies'], 'no cookie' );
-			$this->assertSame( 0, self::client_counted( $addr ), 'not counted for its client' );
+			$this->assertNull( $result['status'], "$addr, a new client, is not refused" );
+			$this->assertStringStartsWith( self::IDP_SSO . '?SAMLRequest=', $result['url'], 'sent to the identity provider' );
+			$this->assertTrue( $result['built'], 'php-saml built its request' );
+			$this->assertCount( 1, $result['cookies'] );
+			$this->assertStringStartsWith( 'v1.', $result['cookies'][0]['value'], 'bound by a signed token' );
+			$this->assertSame( 1, self::client_counted( $addr ), 'counted for its client' );
 		}
 
 		$this->assertSame( $rows, self::rows(), 'no row written past the ceiling' );
 		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
 		$this->assertSame( [], $GLOBALS['wpdb']->queries );
 		$this->assertSame( SIGN_IN_STARTS_PER_WINDOW, self::ceiling_counted(), 'nor counted past it' );
-		$this->assertSame( [ [ 'event' => 'sign_in_start_capped', 'site_id' => 1, 'cap' => 'ceiling' ] ], self::events_in( $log ), 'one line an hour, naming the ceiling' );
+		$this->assertSame( [ [ 'event' => 'sign_in_start_cookie_bound', 'site_id' => 1 ] ], self::events_in( $log ), 'one line an hour, no client and nothing from the token' );
+		$this->assertStringNotContainsString( 'sign_in_start_capped', $log );
 
 		// The browser with a live, reusable request is sent on with it: no row, not counted.
 		$_SERVER['REMOTE_ADDR'] = self::CLIENT_B;
@@ -1938,10 +1940,12 @@ class SignInBindingTest extends TestCase {
 
 		foreach ( [ 2, 3 ] as $blog ) {
 			$GLOBALS['__wp_current_blog'] = $blog;
-			$this->assertSame( 429, $this->start_from( '203.0.113.9' . $blog )['status'], "site $blog is at the network's ceiling" );
+			$past                         = $this->start_from( '203.0.113.9' . $blog );
+			$this->assertNull( $past['status'], "site $blog is at the network's ceiling: not refused (PA-vip-sso-174)" );
+			$this->assertStringStartsWith( 'v1.', $past['cookies'][0]['value'] ?? '', "site $blog: cookie-bound" );
 		}
 
-		$this->assertSame( $rows, self::rows( 1 ), 'the network\'s ceiling holds for every site' );
+		$this->assertSame( $rows, self::rows( 1 ), 'the network\'s ceiling holds for every site: no row past it' );
 		$this->assertSame( [], self::rows( 2 ) );
 		$this->assertSame( [], self::rows( 3 ) );
 
@@ -1977,10 +1981,11 @@ class SignInBindingTest extends TestCase {
 		$this->assertSame( SIGN_IN_STARTS_PER_CLIENT, self::client_counted(), 'five refusals, nothing counted' );
 		$this->assertSame( 1, self::ceiling_counted() );
 
-		// Refused at the ceiling: counted for neither.
+		// Past the ceiling: cookie-bound (PA-vip-sso-174), so counted for its client (it builds a request), not for
+		// the ceiling (it writes no row).
 		self::seed_ceiling( SIGN_IN_STARTS_PER_WINDOW );
-		$this->assertSame( 429, $this->start_from( self::CLIENT_B )['status'] );
-		$this->assertSame( 0, self::client_counted( self::CLIENT_B ) );
+		$this->assertNull( $this->start_from( self::CLIENT_B )['status'] );
+		$this->assertSame( 1, self::client_counted( self::CLIENT_B ) );
 		$this->assertSame( SIGN_IN_STARTS_PER_WINDOW, self::ceiling_counted() );
 
 		// A count is taken back with wp_cache_decr(), never read and then written.
@@ -2181,7 +2186,11 @@ class SignInBindingTest extends TestCase {
 		$this->assertMatchesRegularExpression( '/\A[a-f0-9]{64}\z/', $result['cookies'][0]['value'], 'a recorded start' );
 	}
 
-	/** The hourly audit line: one per site and per limit, `site_id` and `cap` only. */
+	/**
+	 * The hourly audit lines: `sign_in_start_capped` once per site for the client limit (`site_id` and `cap`), and
+	 * past the ceiling `sign_in_start_cookie_bound` once per site (`site_id`), which replaces the ceiling's capped
+	 * line (PA-vip-sso-174).
+	 */
 	public function test_the_capped_line_is_hourly_per_site_and_limit(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
 		self::seed_client( self::CLIENT_A, SIGN_IN_STARTS_PER_CLIENT );
@@ -2203,7 +2212,7 @@ class SignInBindingTest extends TestCase {
 			[
 				[ 'event' => 'sign_in_start_capped', 'site_id' => 1, 'cap' => 'client' ],
 				[ 'event' => 'sign_in_start_capped', 'site_id' => 2, 'cap' => 'client' ],
-				[ 'event' => 'sign_in_start_capped', 'site_id' => 1, 'cap' => 'ceiling' ],
+				[ 'event' => 'sign_in_start_cookie_bound', 'site_id' => 1 ],
 			],
 			self::events_in( $log )
 		);

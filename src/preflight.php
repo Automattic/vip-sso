@@ -1810,7 +1810,9 @@ function want_assertions_signed_source( array $config, $effective ) {
  * refuses every SP-initiated sign-in. With VIP_SAML_REJECT_UNSOLICITED on and
  * no persistent object cache (wp_using_ext_object_cache(), a global read and
  * no query) it warns that the sign-in start cap and the hourly audit-line
- * limits need one (PA-vip-sso-169). With it on and a `True-Client-IP` or
+ * limits need one (PA-vip-sso-169); the ceiling past which a start is bound
+ * by a signed cookie instead of rows (PA-vip-sso-174) is never reached there.
+ * With it on and a `True-Client-IP` or
  * `CF-Connecting-IP` header that differs from REMOTE_ADDR it warns that a
  * reverse proxy without request header verification makes every visitor
  * share one sign-in start budget (proxied_without_header_verification(),
@@ -1870,7 +1872,7 @@ function check_crypto_posture( $settings ) {
 	// Security\audit_line_recently_written()). Without a persistent one
 	// neither holds across requests. A global read, no query.
 	if ( $detail['reject_unsolicited_sign_in'] && ( ! function_exists( 'wp_using_ext_object_cache' ) || ! wp_using_ext_object_cache() ) ) {
-		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, but this site has no persistent object cache, so the sign-in start cap and the hourly audit-line limits need one and do not apply: every sign-in start writes its option rows, and a repeated audit line is written on every request. Every VIP Platform environment has a persistent object cache; add one.';
+		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, but this site has no persistent object cache, so the sign-in start cap and the hourly audit-line limits need one and do not apply: every sign-in start writes its option rows (none is bound by the signed cookie used past the ceiling), and a repeated audit line is written on every request. Every VIP Platform environment has a persistent object cache; add one.';
 	}
 
 	// The per-client sign-in start budget keys on REMOTE_ADDR only
