@@ -14,13 +14,18 @@ const { PASSWORD, createKcUser, deleteKcUser, lastLine } = require( './keycloak-
  *     then completes: an IdP that refused a repeated request ID would fail
  *     there); a browser with none starts a request as before; another site's
  *     start is still ended with the 0.13.0 409 page, request reused or not.
- *     Once the site's cap on new starts (6,000 per site in 60 s) is spent, a
- *     start is refused with HTTP 429 "Sign-in is busy" and a Retry-After
- *     header, writes no row and one `sign_in_start_capped` line (`site_id`
- *     only, once per site per hour), while a browser with a live request
- *     still passes. The cap counts in the object cache, so the cap block
- *     needs a persistent one; this stack has none, and it says so and skips:
- *     the unit tests cover it.
+ *     The start budgets (red team 0.13.1 VAL-02): one client (REMOTE_ADDR)
+ *     past 30 starts that write rows in 60 s is refused with HTTP 429
+ *     "Sign-in is busy" and a Retry-After header, writes no row and one
+ *     `sign_in_start_capped` line (`site_id`, `cap` `client`, no address);
+ *     a browser with a live request still passes. Past the ceiling (6,000
+ *     per options table in 60 s) a start is not refused: it writes no row,
+ *     binds the browser with an unrecorded `v1.` cookie, writes one line
+ *     with `cap` `ceiling`, and the Keycloak sign-in completes. Every
+ *     request here comes from one address, so "another client is not
+ *     refused" is the unit tests' (SignInBindingTest). The budgets count in
+ *     the object cache, so these blocks need a persistent one; this stack
+ *     has none, and they say so and skip.
  *  2. The settled rebind. An account bound to a NameID whose logout index row
  *     and claim are gone (an unbind undone by a row that landed after it) is
  *     made whole by its next sign-in, which writes one `identity_bound` line,
@@ -28,8 +33,9 @@ const { PASSWORD, createKcUser, deleteKcUser, lastLine } = require( './keycloak-
  *     writes the same line without `settled`.
  *  3. The kill switch's line limit: anonymous requests refused while the
  *     switch is on write at most one `kill_switch_blocked` line per site and
- *     action per hour; a signed-in user's refusal stays one line each. Also
- *     needs a persistent object cache.
+ *     action per hour (needs a persistent object cache); a signed-in user's
+ *     refusal stays one line each, with or without one (verify 0.13.1 r1
+ *     V1-03), so that case always runs.
  *  1b. 0.13.1 (red team 0.13.1 CH-02): on the 8101 shared-cookie per-site
  *     subdirectory network, a start on site B by a browser with a sign-in
  *     outstanding on site A goes to site B's own IdP with its own request.
@@ -48,14 +54,23 @@ const COOKIE = '__Host-vip_sso_sign_in';
 const BINDING_META = '_vip_saml_name_id_hash';
 const IDP_META = '_vip_saml_name_id_idp';
 const INDEX_PREFIX = '_vip_saml_nid_';
-/** The option rows a /sso/login start writes (src/sign-in-binding.php: SIGN_IN_REQUEST_PREFIX and SIGN_IN_INDEX_PREFIX share this stem). */
-const START_ROWS = 'vip_sso_authn_*';
+/**
+ * The option rows a /sso/login start writes (src/sign-in-binding.php: SIGN_IN_REQUEST_PREFIX and SIGN_IN_INDEX_PREFIX
+ * share this stem). They are transient rows (`_transient_vip_sso_authn_...`, `_transient_timeout_...`), which
+ * `wp option list` shows only with --transients, and the search needs the leading wildcard (verify 0.13.1 r1 V1-02:
+ * without both every count was 0 and every "no row" assertion vacuous).
+ */
+const START_ROWS = '*vip_sso_authn_*';
+const START_ROW_NAME = /^_transient_(timeout_)?vip_sso_authn_/;
 /** The 429 page's title and text (src/sign-in-binding.php refuse_capped_sign_in_start()). */
 const BUSY_TITLE = 'Sign-in is busy';
 const RETRY_PAGE = /Wait a minute, then try again/;
-/** The cap and its window (SIGN_IN_STARTS_PER_WINDOW, SIGN_IN_STARTS_WINDOW). */
+/** The budgets and their window (SIGN_IN_STARTS_PER_CLIENT, SIGN_IN_STARTS_PER_WINDOW, SIGN_IN_STARTS_WINDOW). */
+const PER_CLIENT = 30;
 const CAP = 6000;
 const WINDOW = 60;
+/** An unrecorded binding (src/sign-in-binding.php SIGN_IN_UNRECORDED_PATTERN). */
+const UNRECORDED = /^v1\.[1-9]\d*\.[a-f0-9]{64}\.[a-f0-9]{64}$/;
 
 test.describe.configure( { mode: 'serial' } );
 
@@ -72,7 +87,14 @@ function setReject( on ) {
 
 /** How many sign-in start rows the site holds, read through wpResult() (an empty list prints nothing). */
 function startRows( cli = 'cli' ) {
-	const r = wpResult( cli, `option list --search='${ START_ROWS }' --format=count` );
+	const r = wpResult( cli, `option list --transients --search='${ START_ROWS }' --field=option_name` );
+	expect( r.code, r.out ).toBe( 0 );
+	return r.out.split( '\n' ).map( ( l ) => l.trim() ).filter( ( l ) => START_ROW_NAME.test( l ) ).length;
+}
+
+/** The same count through `--format=count`, to show the two agree (the search matches only start rows). */
+function startRowsCounted( cli = 'cli' ) {
+	const r = wpResult( cli, `option list --transients --search='${ START_ROWS }' --format=count` );
 	expect( r.code, r.out ).toBe( 0 );
 	const n = Number( lastLine( r.out ) );
 	expect( Number.isInteger( n ), `a row count (got: ${ r.out })` ).toBe( true );
@@ -81,8 +103,8 @@ function startRows( cli = 'cli' ) {
 
 /** Remove every start row and the rate counters a spec left behind. */
 function clearStartState( cli = 'cli' ) {
-	const list = wpResult( cli, `option list --search='${ START_ROWS }' --field=option_name` );
-	for ( const name of list.out.split( '\n' ).map( ( l ) => l.trim() ).filter( ( l ) => /^vip_sso_authn_/.test( l ) ) ) {
+	const list = wpResult( cli, `option list --transients --search='${ START_ROWS }' --field=option_name` );
+	for ( const name of list.out.split( '\n' ).map( ( l ) => l.trim() ).filter( ( l ) => START_ROW_NAME.test( l ) ) ) {
 		wpResult( cli, `option delete ${ name }` );
 	}
 	wpResult( cli, 'cache flush' );
@@ -94,23 +116,37 @@ function hasPersistentCache( cli ) {
 	return r.out.split( '\n' ).some( ( l ) => 'EXT:yes' === l.trim() );
 }
 
-const NO_CACHE = 'the limit counts in the object cache and this stack has no persistent one (wp_using_ext_object_cache() is false), so a limit across requests cannot show here; the unit tests cover them (SignInBindingTest for the start cap and its line, KillSwitchTest for the kill switch line limit)';
+const NO_CACHE = 'the limit counts in the object cache and this stack has no persistent one (wp_using_ext_object_cache() is false), so a limit across requests cannot show here; the unit tests cover them (SignInBindingTest for the start budgets and their line, KillSwitchTest for the kill switch line limit)';
 
 /**
- * Put the site's count of sign-in starts at the cap, in this window and the next (a test that crosses the
- * minute), as src/sign-in-binding.php sign_in_start_capped() keys it. Spending 6,000 real starts inside one
- * 60 s window is not something this stack can do reliably; the count is what the cap reads.
+ * Put the options table's count of row-writing starts at the ceiling, in this window and the next (a test that
+ * crosses the minute), as src/sign-in-binding.php sign_in_rate_key( 'ceiling' ) keys it in its global group.
+ * Spending 6,000 real starts inside one 60 s window is not something this stack can do reliably; the count is
+ * what the ceiling reads.
  */
-function spendCap( cli = 'cli' ) {
+function spendCeiling( cli = 'cli' ) {
 	const php = [
+		'wp_cache_add_global_groups( array( \\WPVIP\\SSO\\Security\\SIGN_IN_RATE_GROUP ) );',
 		'$w = (int) floor( time() / \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_WINDOW );',
+		'$t = is_multisite() ? "network " . get_main_site_id() : "site";',
 		'foreach ( array( 0, 1 ) as $o ) {',
-		'wp_cache_set( hash( "sha256", "starts|" . get_current_blog_id() . "|" . ( $w + $o ) ), \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_PER_WINDOW, \\WPVIP\\SSO\\Security\\SIGN_IN_RATE_GROUP, 2 * \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_WINDOW );',
+		'wp_cache_set( hash( "sha256", "starts|" . $t . "|ceiling|" . ( $w + $o ) ), \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_PER_WINDOW, \\WPVIP\\SSO\\Security\\SIGN_IN_RATE_GROUP, 2 * \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_WINDOW );',
 		'}',
-		'echo "CAP:" . \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_PER_WINDOW . ":" . \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_WINDOW;',
+		'echo "CAP:" . \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_PER_CLIENT . ":" . \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_PER_WINDOW . ":" . \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_WINDOW;',
 	].join( ' ' );
 	const r = wpResult( cli, `eval '${ php }'` );
-	expect( r.out, 'the cap and window are the ones this spec knows' ).toContain( `CAP:${ CAP }:${ WINDOW }` );
+	expect( r.out, 'the budgets and window are the ones this spec knows' ).toContain( `CAP:${ PER_CLIENT }:${ CAP }:${ WINDOW }` );
+}
+
+/** One cookie-less /sso/login from this address, on a request context of its own (no cookie carried over). */
+async function freshStart() {
+	const ctx = await pwRequest.newContext();
+	try {
+		const r = await ctx.get( `${ BASE }/sso/login`, { maxRedirects: 0 } );
+		return { status: r.status(), headers: r.headers(), body: await r.text() };
+	} finally {
+		await ctx.dispose();
+	}
 }
 
 /** The SAMLRequest a /sso/login redirect carries. */
@@ -121,7 +157,7 @@ const bindingCookie = async ( context ) => ( await context.cookies( BASE ) ).fin
 
 // --- 1. VAL-06: reuse of an outstanding request, the cap ----------------------
 
-test.describe( 'PA-169 VAL-06: /sso/login starts with VIP_SAML_REJECT_UNSOLICITED on', () => {
+test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02: /sso/login starts with VIP_SAML_REJECT_UNSOLICITED on', () => {
 	test.beforeAll( () => {
 		clearStartState();
 		setReject( true );
@@ -144,7 +180,8 @@ test.describe( 'PA-169 VAL-06: /sso/login starts with VIP_SAML_REJECT_UNSOLICITE
 			const cookie = await bindingCookie( first );
 			expect( cookie, 'the start set the binding cookie' ).toBeTruthy();
 			const afterStart = startRows();
-			expect( afterStart, 'the first start wrote its rows' ).toBeGreaterThan( 0 );
+			expect( afterStart, 'the first start wrote its rows: four (record and index, each with its timeout row)' ).toBe( 4 );
+			expect( startRowsCounted(), 'the search counts only start rows' ).toBe( afterStart );
 
 			// Same browser, request still live: no new rows, the same cookie, on to the IdP again.
 			await a.goto( `${ BASE }/sso/login` );
@@ -173,6 +210,7 @@ test.describe( 'PA-169 VAL-06: /sso/login starts with VIP_SAML_REJECT_UNSOLICITE
 			const sent = samlRequestOf( first.headers().location );
 			expect( sent, 'an AuthnRequest' ).toBeTruthy();
 			const rows = startRows();
+			expect( rows, 'the start wrote rows, so "no row" below is a real comparison' ).toBeGreaterThan( 0 );
 
 			const kept = await context.request.get( `${ BASE }/sso/login/`, { headers: { 'Sec-Fetch-Site': 'cross-site' }, maxRedirects: 0 } );
 			expect( kept.status(), 'the 0.13.0 rule comes first: nothing is started or sent again' ).toBe( 409 );
@@ -207,6 +245,7 @@ test.describe( 'PA-169 VAL-06: /sso/login starts with VIP_SAML_REJECT_UNSOLICITE
 			await page.locator( '#login-via-sso' ).click();
 			await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
 			const rows = startRows();
+			expect( rows, 'the first click wrote rows' ).toBeGreaterThan( 0 );
 
 			// The person comes back and clicks again before signing in.
 			await page.goto( `${ BASE }/wp-login.php` );
@@ -232,48 +271,105 @@ test.describe( 'PA-169 VAL-06: /sso/login starts with VIP_SAML_REJECT_UNSOLICITE
 		}
 	} );
 
-	test( 'once the cap on new starts is spent, a start is refused with 429 "Sign-in is busy", Retry-After, no rows and one audit line; a live request still passes', async ( { browser } ) => {
+	test( 'past its budget of 30 starts a minute, one client is refused with 429 "Sign-in is busy", Retry-After, no rows and one audit line; a live request still passes', async ( { browser } ) => {
 		test.skip( ! hasPersistentCache( 'cli' ), NO_CACHE );
 		clearStartState();
 
 		const holder = await browser.newContext();
-		const strangers = await pwRequest.newContext();
 
 		try {
 			const held = await holder.newPage();
 			await held.goto( `${ BASE }/sso/login` );
 			await held.waitForURL( /localhost:8091/, { timeout: 15000 } );
-			expect( await bindingCookie( holder ), 'this browser has a live request before the cap is spent' ).toBeTruthy();
+			expect( await bindingCookie( holder ), 'this browser has a live request before the budget is spent' ).toBeTruthy();
 
-			spendCap();
+			// Spend the rest of this address's budget with real starts (no cookie: each writes its rows).
+			let spent = 1;
+			for ( ; spent < PER_CLIENT; spent += 1 ) {
+				if ( 302 !== ( await freshStart() ).status ) {
+					break; // a minute boundary reset the budget part-way; the refusals below still need it spent.
+				}
+			}
 			const rows = startRows();
+			expect( rows, 'the starts inside the budget wrote rows' ).toBeGreaterThan( 0 );
 			const before = auditEvents( 'wordpress' ).length;
 
+			let refusedSeen = 0;
 			for ( let i = 0; i < 4; i += 1 ) {
-				const refused = await strangers.get( `${ BASE }/sso/login`, { maxRedirects: 0 } );
-				expect( refused.status(), `start ${ i + 1 } past the cap` ).toBe( 429 );
-				const body = await refused.text();
+				const refused = await freshStart();
+				if ( 302 === refused.status ) {
+					continue; // the window turned: a fresh budget; the unit tests pin the exact count.
+				}
+				refusedSeen += 1;
+				expect( refused.status, `start ${ i + 1 } past the budget` ).toBe( 429 );
+				const body = refused.body;
 				expect( body, 'the page title' ).toContain( BUSY_TITLE );
 				expect( body, 'a retry page' ).toMatch( RETRY_PAGE );
 				expect( body, 'with a link to start again' ).toContain( '/sso/login/?redirect_to=' );
-				const retry = Number( refused.headers()[ 'retry-after' ] );
-				expect( Number.isInteger( retry ) && retry >= 1 && retry <= WINDOW, `Retry-After is the rest of the window (got ${ refused.headers()[ 'retry-after' ] })` ).toBe( true );
-				expect( refused.headers().location || '', 'never sent to the IdP' ).not.toContain( 'localhost:8091' );
-				expect( ( refused.headers()[ 'set-cookie' ] || '' ).includes( COOKIE ), 'no binding cookie' ).toBe( false );
+				const retry = Number( refused.headers[ 'retry-after' ] );
+				expect( Number.isInteger( retry ) && retry >= 1 && retry <= WINDOW, `Retry-After is the rest of the window (got ${ refused.headers[ 'retry-after' ] })` ).toBe( true );
+				expect( refused.headers.location || '', 'never sent to the IdP' ).not.toContain( 'localhost:8091' );
+				expect( ( refused.headers[ 'set-cookie' ] || '' ).includes( COOKIE ), 'no binding cookie' ).toBe( false );
 			}
+			expect( refusedSeen, 'at least one start was refused' ).toBeGreaterThan( 0 );
 			expect( startRows(), 'a refusal writes no row' ).toBe( rows );
 
 			await sleep( 1000 );
 			const capped = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => 'sign_in_start_capped' === e.event );
-			expect( capped, 'four refusals, one line, the site only' ).toEqual( [ { event: 'sign_in_start_capped', site_id: 1 } ] );
+			expect( capped, 'refusals, one line, the site and the limit only' ).toEqual( [ { event: 'sign_in_start_capped', site_id: 1, cap: 'client' } ] );
 
-			// The browser that started before the cap was spent is not caught by it.
+			// The browser that started before the budget was spent is not caught by it.
 			await held.goto( `${ BASE }/sso/login` );
 			await held.waitForURL( /localhost:8091/, { timeout: 15000 } );
 			expect( startRows(), 'and reusing its request writes no row either' ).toBe( rows );
 		} finally {
 			await holder.close();
-			await strangers.dispose();
+			clearStartState();
+		}
+	} );
+
+	test( 'past the ceiling a start is not refused: it writes no row, binds the browser with an unrecorded cookie, and the Keycloak sign-in completes', async ( { browser, request } ) => {
+		test.skip( ! hasPersistentCache( 'cli' ), NO_CACHE );
+		clearStartState();
+		await setUserGroups( request, 'editor-user', [ 'CMS-Editors' ] );
+
+		const context = await browser.newContext();
+
+		try {
+			// A recorded start first, so the row count below is a real comparison.
+			const control = await context.request.get( `${ BASE }/sso/login/`, { maxRedirects: 0 } );
+			expect( control.status() ).toBe( 302 );
+			const rows = startRows();
+			expect( rows, 'a start under the ceiling writes rows' ).toBe( 4 );
+			await context.clearCookies();
+
+			spendCeiling();
+			const before = auditEvents( 'wordpress' ).length;
+			const page = await context.newPage();
+
+			await page.goto( `${ BASE }/wp-login.php` );
+			await page.locator( '#login-via-sso' ).click();
+			await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
+
+			const cookie = await bindingCookie( context );
+			expect( cookie, 'a binding cookie' ).toBeTruthy();
+			expect( cookie.value, 'an unrecorded binding' ).toMatch( UNRECORDED );
+			expect( startRows(), 'no row past the ceiling' ).toBe( rows );
+
+			await page.locator( '#username' ).fill( 'editor-user' );
+			await page.locator( '#password' ).fill( 'editor-pass' );
+			await page.locator( '#kc-login' ).click();
+			await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+			await expect( page.locator( '#wpadminbar' ), 'signed in' ).toBeVisible();
+
+			await sleep( 1000 );
+			const events = auditEvents( 'wordpress' ).slice( before );
+			expect( events.filter( ( e ) => 'sign_in_response_refused' === e.event ), 'not refused' ).toEqual( [] );
+			expect( events.filter( ( e ) => 'sign_in_start_capped' === e.event ), 'one line naming the ceiling' ).toEqual( [ { event: 'sign_in_start_capped', site_id: 1, cap: 'ceiling' } ] );
+			expect( startRows(), 'and the sign-in wrote no start row either' ).toBe( rows );
+		} finally {
+			await context.close();
+			clearStartState();
 		}
 	} );
 } );
@@ -353,6 +449,7 @@ test.describe( '0.13.1 CH-02: on a shared-cookie subdirectory network, a start o
 			const cookie = ( await context.cookies( SHARED ) ).find( ( c ) => c.name === COOKIE );
 			expect( cookie, 'the host-wide binding cookie' ).toBeTruthy();
 			const rows = startRows( SHARED_CLI );
+			expect( rows, 'site A\'s start wrote rows (on the main site\'s table)' ).toBeGreaterThan( 0 );
 
 			const b = await context.request.get( `${ SHARED_B }/sso/login/`, own );
 			expect( b.status(), 'site B starts a sign-in' ).toBe( 302 );
@@ -502,7 +599,7 @@ test.describe( 'PA-169: kill_switch_blocked is limited for anonymous requests, n
 	} );
 
 	test( 'a signed-in user is refused with one line each', async ( { browser } ) => {
-		test.skip( ! hasPersistentCache( 'cli-killswitch' ), NO_CACHE );
+		// No skip: a signed-in user's refusal is one line each with or without a persistent cache (verify 0.13.1 r1 V1-03).
 		const context = await browser.newContext();
 
 		try {
