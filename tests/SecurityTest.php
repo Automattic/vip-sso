@@ -547,7 +547,9 @@ class SecurityTest extends TestCase {
 	public function test_find_user_by_name_id_uses_the_index_first(): void {
 		$jane = new WP_User( 5, 'jane@example.com' );
 		$GLOBALS['__wp_users']['jane@example.com'] = $jane;
-		update_user_meta( 5, '_vip_saml_name_id_hash', name_id_hash( 'opaque-id-1', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ) );
+		$hash = name_id_hash( 'opaque-id-1', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' );
+		update_user_meta( 5, '_vip_saml_name_id_hash', $hash );
+		update_user_meta( 5, '_vip_saml_nid_' . $hash, '1' );
 
 		$found = find_user_by_name_id( 'opaque-id-1' );
 

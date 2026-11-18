@@ -392,10 +392,12 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 		// - add_replay_row() is deleted; its job is claim_replay(), pinned here in its
 		//   place: the store's CLAIMED wins, UNAVAILABLE writes one audit line, and
 		//   only a win books the purge and the NameID index.
+		// PA-vip-sso-162 (0.13.0): claim_replay() no longer books the NameID index
+		//   migration after a win (it is deleted); only the purge is booked.
 		// - purge_expired_replay_records(): Store\purge() before the same
 		//   delete_expired_transients( true ) call.
 		$this->assertSame( 'f4a1477b3bdc809e3237ae5d2c624bdf62fe3954eca4cc4cf15b629d257093dd', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() claims on the replay table (PA-vip-sso-126)' );
-		$this->assertSame( '5d1aec4c65ca0124fc7a58e579c24ed58328ddefe1d3c3d2b1c16792dc237d99', self::fingerprint( 'claim_replay' ), 'claim_replay() is the one place a claim is decided (PA-vip-sso-126)' );
+		$this->assertSame( 'c4748393adbd67f0f88cfad38eeb6ba4fe6f7deee0bf5c44669da4f34e6cff0d', self::fingerprint( 'claim_replay' ), 'claim_replay() is the one place a claim is decided (PA-vip-sso-126)' );
 		$this->assertSame( '93d816e2ac63515900779e43a8152fd77c3a2301f0f91b7769ee6a7255c1e511', self::fingerprint( 'purge_expired_replay_records' ), 'purge_expired_replay_records() runs Store\\purge() first (PA-vip-sso-126)' );
 		$this->assertNull( self::fingerprint( 'add_replay_row' ), 'add_replay_row() is deleted' );
 	}
