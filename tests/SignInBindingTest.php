@@ -1853,7 +1853,7 @@ class SignInBindingTest extends TestCase {
 			}
 
 			$this->assertStringContainsString( 'href="https://example.com/sso/login/?redirect_to=', $out['message'], 'a link to start from this site' );
-			$this->assertStringContainsString( 'not started from this site', $out['message'] );
+			$this->assertStringContainsString( 'same-origin' === $site ? 'has to open in the full browser window' : 'not started from this site', $out['message'], 'verify 0.14.0 r3 V3-02' );
 		} );
 
 		$this->assertSame( [ 409 => SIGN_IN_STARTS_PER_CLIENT + 1 ], $statuses, 'every one ends with the 409 page' );
@@ -1872,6 +1872,39 @@ class SignInBindingTest extends TestCase {
 		$this->assertTrue( $own['built'] );
 		$this->assertCount( 4, self::rows() );
 		$this->assertSame( [ 1, 1 ], [ self::client_counted(), self::ceiling_counted() ] );
+	}
+
+	/**
+	 * Verify 0.14.0 r3 V3-02. WordPress's session-expired modal frames wp-login.php on this origin; under forced SSO
+	 * that frame gets the 409 page. Its link opens in the top window (inside the frame it would be refused again), and
+	 * a same-origin request is not told it was "not started from this site". Another site's request keeps that text.
+	 * Text and link are escaped as before. Red on bc49a42: no target, and one text for every origin.
+	 *
+	 * @dataProvider refused_subresource_texts
+	 */
+	public function test_the_refused_subresource_page_opens_the_start_in_the_top_window( string $site, string $expected, string $not ): void {
+		self::fetch_metadata( $site, 'navigate', 'iframe' );
+
+		try {
+			\WPVIP\SSO\Security\refuse_subresource_start( 'https://example.com/wp-admin/?a="><script>x</script>' );
+			$this->fail( 'the refusal did not end the request' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 409, $e->getCode() );
+			$html = $e->getMessage();
+		}
+
+		$this->assertStringContainsString( $expected, $html );
+		$this->assertStringNotContainsString( $not, $html );
+		$this->assertMatchesRegularExpression( '#^<p>[^<]+</p><p><a href="https://example\.com/sso/login/\?redirect_to=[^"<>]+" target="_top">Start signing in</a></p>#', $html, 'one paragraph, one named link to the top window' );
+		$this->assertStringNotContainsString( '<script>', $html, 'the redirect is escaped' );
+	}
+
+	public static function refused_subresource_texts(): array {
+		return [
+			'same-origin frame (the interim-login modal)' => [ 'same-origin', 'Sign-in has to open in the full browser window. Start it from here instead.', 'not started from this site' ],
+			'cross-site frame'                            => [ 'cross-site', 'This sign-in was not started from this site. Start it from here instead.', 'full browser window' ],
+			'sibling subdomain frame'                     => [ 'same-site', 'This sign-in was not started from this site.', 'full browser window' ],
+		];
 	}
 
 	public static function cross_site_subresources(): array {
@@ -2113,7 +2146,7 @@ class SignInBindingTest extends TestCase {
 
 		$this->assertSame( 429, $capped['status'] );
 		$this->assertStringContainsString( 'Too many sign-ins have started from your network in the last minute. Wait a minute, then try again.', $capped['message'] );
-		$this->assertStringContainsString( '<a href="https://example.com/sso/login/?redirect_to=' . rawurlencode( 'https://example.com/wp-admin/' ) . '">Try signing in again</a>', $capped['message'] );
+		$this->assertStringContainsString( '<a href="https://example.com/sso/login/?redirect_to=' . rawurlencode( 'https://example.com/wp-admin/' ) . '" target="_top">Try signing in again</a>', $capped['message'] );
 		$this->assertFalse( $capped['built'], 'php-saml built no request' );
 		$this->assertSame( $rows, self::rows(), 'no row' );
 		$this->assertSame( [], $capped['cookies'], 'no cookie' );

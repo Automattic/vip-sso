@@ -873,7 +873,7 @@ function refuse_capped_sign_in_start( $redirect, $cap = 'client' ) {
 
 	wp_die(
 		sprintf(
-			'<p>%1$s</p><p><a href="%2$s">%3$s</a></p>',
+			'<p>%1$s</p><p><a href="%2$s" target="_top">%3$s</a></p>',
 			esc_html( $text ),
 			esc_url( $again ),
 			esc_html__( 'Try signing in again', 'vip-sso' )
@@ -1598,12 +1598,22 @@ function request_is_subresource() {
  * own sign-in start, never cached, as keep_outstanding_sign_in(). No audit
  * line: the request is anonymous and repeatable, and it changed nothing.
  *
+ * A same-origin request (`Sec-Fetch-Site: same-origin`) was started from
+ * this site, so the page does not say otherwise: the one a person sees is
+ * WordPress's own session-expired modal, which frames `wp-login.php` on this
+ * origin (verify 0.14.0 r3 V3-02). The link opens in the top window either
+ * way (end_sign_in_start_unchanged()).
+ *
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
 function refuse_subresource_start( $redirect ) {
+	$site = isset( $_SERVER['HTTP_SEC_FETCH_SITE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_SITE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
+
 	end_sign_in_start_unchanged(
 		$redirect,
-		__( 'This sign-in was not started from this site. Start it from here instead.', 'vip-sso' ),
+		'same-origin' === $site
+			? __( 'Sign-in has to open in the full browser window. Start it from here instead.', 'vip-sso' )
+			: __( 'This sign-in was not started from this site. Start it from here instead.', 'vip-sso' ),
 		__( 'Sign-in not started', 'vip-sso' ),
 		__( 'Start signing in', 'vip-sso' )
 	);
@@ -1637,7 +1647,9 @@ function keep_outstanding_sign_in( $redirect ) {
 /**
  * The HTTP 409 page of a sign-in start that changed nothing, never cached,
  * with a link to this site's own sign-in start (a same-origin navigation).
- * Ends the request.
+ * The link targets `_top`, so inside a frame (WordPress's session-expired
+ * modal) it opens the start in the full window instead of the frame, where
+ * it would be refused again (verify 0.14.0 r3 V3-02). Ends the request.
  *
  * @param string $redirect Where the user lands after sign-in (RelayState).
  * @param string $text     The page's sentence (translated, not escaped).
@@ -1653,7 +1665,7 @@ function end_sign_in_start_unchanged( $redirect, $text, $title, $link ) {
 
 	wp_die(
 		sprintf(
-			'<p>%1$s</p><p><a href="%2$s">%3$s</a></p>',
+			'<p>%1$s</p><p><a href="%2$s" target="_top">%3$s</a></p>',
 			esc_html( $text ),
 			esc_url( $again ),
 			esc_html( $link )
