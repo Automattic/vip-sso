@@ -267,6 +267,42 @@ class UninstallTest extends TestCase {
 		$this->assertSame( [ 'vip_sso_unbound_admins' => [ 'count' => 2 ] ], $GLOBALS['__wp_transients'], 'the running copy\'s data stays' );
 	}
 
+	/**
+	 * The census options (PA-vip-sso-172): each site's options and the
+	 * network's site options go, with the job's events.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_network_uninstall_deletes_the_census_options_everywhere_and_the_job(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = [ 1, 2, 3 ];
+		$GLOBALS['__wp_current_blog'] = 2;
+		$GLOBALS['__wp_options']      = [ 'vip_sso_census' => [ 'v' => 1 ], 'vip_sso_census_progress' => [ 'v' => 1 ], 'someone_elses' => 1 ];
+		$GLOBALS['__wp_site_options'] = [ 'vip_sso_census' => [ 'v' => 1 ], 'vip_sso_census_progress' => [ 'v' => 1 ], 'vip_sso_census_generation' => str_repeat( 'a', 32 ), 'someone_elses' => 1 ];
+		$GLOBALS['__wp_cron']         = [ 'vip_sso_census' => time() ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_options'] );
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_site_options'] );
+		$this->assertArrayNotHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'] );
+
+		$cleared = array_keys( array_filter( self::unscheduled_by_site(), static fn( $hooks ) => in_array( 'vip_sso_census', $hooks, true ) ) );
+		sort( $cleared );
+		$this->assertSame( [ 1, 2, 3 ], $cleared, 'the job is cleared on every site' );
+
+	}
+
+	/** uninstall.php cannot load src/census.php for the constants, so the names are written out; the two must agree. */
+	public function test_the_census_option_names_in_uninstall_are_the_ones_src_uses(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
+
+		$this->assertStringContainsString( "const UNINSTALL_CENSUS_OPTIONS = array( '" . \WPVIP\SSO\Census\SNAPSHOT_OPTION . "', '" . \WPVIP\SSO\Census\PROGRESS_OPTION . "', '" . \WPVIP\SSO\Census\GENERATION_OPTION . "' );", $source );
+	}
+
 	/** uninstall.php cannot load src/identity.php for the constant, so the name is written out; the two must agree. */
 	public function test_the_census_transient_name_in_uninstall_is_the_one_src_uses(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );

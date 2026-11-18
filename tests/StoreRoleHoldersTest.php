@@ -245,6 +245,24 @@ class StoreRoleHoldersTest extends TestCase {
 		}
 	}
 
+	/**
+	 * The census passes the administrator-level capability names with the
+	 * role names (PA-vip-sso-172), so a direct grant (WP_User::add_cap()) is
+	 * found by the same statement: only the REGEXP argument changes.
+	 */
+	public function test_capability_names_in_the_pattern_find_a_direct_grant_with_the_same_statement(): void {
+		$this->account( 10, [ 3 => [ 'subscriber' => true, 'manage_options' => true ] ] );
+		$this->account( 11, [ 3 => [ 'subscriber' => true, 'manage_options' => false ] ] );
+		$this->account( 12, [ 3 => [ 'subscriber' => true ] ] );
+
+		$names = array_merge( [ 'administrator' ], \WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS );
+
+		$this->assertSame( [ 10 ], role_holders( [ 3 ], $names, 10 )['ids'], 'granted as true only' );
+		$this->assertSame( [], role_holders( [ 3 ], [ 'administrator' ], 10 )['ids'], 'role names alone miss it (0.13.1)' );
+		$this->assertStringContainsString( '|manage_options|', role_pattern( $names ) );
+		$this->assertCount( 2, $GLOBALS['wpdb']->queries, 'one statement each' );
+	}
+
 	public function test_the_role_names_are_the_ones_sign_in_treats_as_administrator_level(): void {
 		$GLOBALS['__wp_roles']['shop_manager'] = [ 'manage_options' => true ];
 		$GLOBALS['__wp_roles']['helper']       = [ 'read' => true ];

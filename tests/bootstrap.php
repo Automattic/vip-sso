@@ -1534,6 +1534,7 @@ if ( ! function_exists( 'update_option' ) ) {
 		vip_sso_test_record_write( 'update_option' );
 		// The autoload flag each option was last written with (PA-vip-sso-172: the census options are not autoloaded).
 		$GLOBALS['__wp_option_autoload'][ $name ] = $autoload;
+		$GLOBALS['__wp_option_writes'][]          = $name;
 		// A row add_option() wrote is updated in place, as in the database.
 		$blog = $GLOBALS['__wp_current_blog'];
 		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
@@ -1548,6 +1549,7 @@ if ( ! function_exists( 'update_option' ) ) {
 if ( ! function_exists( 'update_site_option' ) ) {
 	function update_site_option( $name, $value ) {
 		vip_sso_test_record_write( 'update_site_option' );
+		$GLOBALS['__wp_option_writes'][] = $name; // By name, for the census job's write counts (PA-vip-sso-172).
 		$GLOBALS['__wp_site_options'][ $name ] = $value;
 		return true;
 	}
