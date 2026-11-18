@@ -1485,7 +1485,6 @@ class SignInBindingTest extends TestCase {
 			'no Sec-Fetch-Site header (behaves as before)' => [ null ],
 			'same-origin (the link on the page above)'      => [ 'same-origin' ],
 			'none (an address typed, a bookmark)'           => [ 'none' ],
-			'same-site'                                     => [ 'same-site' ],
 			'an unknown value'                              => [ 'elsewhere' ],
 		];
 	}
@@ -2527,5 +2526,88 @@ class SignInBindingTest extends TestCase {
 		$this->assert_refused( $this->deliver( self::response( $first['id'] ), $first['nonce'] ), 'unbound_request', 'the first tab', $first['id'] );
 		$this->assertNull( $this->deliver( self::response( $next['id'] ), $first['nonce'] )['status'], 'the newer one wins' );
 		unset( $GLOBALS['__wp_filters']['vip_sso_reuse_sign_in_start'] );
+	}
+
+	// --- PA-vip-sso-174: same-site keeps, and the NameID format and authn context are part of the reuse context ---
+
+	/**
+	 * A start the browser says a sibling host caused (Sec-Fetch-Site: same-site, red team 0.13.1 info) is ended like
+	 * a cross-site one while a record is live: the 409 page, nothing built, written or set, and the outstanding
+	 * request is still answered. Red on faa6940: same-site counted as the user's own navigation.
+	 *
+	 * @dataProvider sign_in_starts
+	 */
+	public function test_a_same_site_start_does_not_replace_a_sign_in_that_is_still_outstanding( string $start, bool $forced ): void {
+		if ( $forced ) {
+			add_filter( 'wpsimplesaml_force', '__return_true' );
+			add_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+		}
+
+		$started = $this->start( $start );
+		$rows    = self::rows();
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $started['nonce'] ];
+
+		$kept = $this->cross_site_start( $start, 'same-site' );
+
+		$this->assertSame( 409, $kept['status'], 'nothing is started' );
+		$this->assertStringContainsString( 'already in progress', $kept['message'] );
+		$this->assertSame( [], $kept['redirects'] );
+		$this->assertSame( [], $kept['cookies'] );
+		$this->assertSame( $rows, self::rows() );
+
+		$_COOKIE = [];
+		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'] );
+	}
+
+	/**
+	 * After the NameID format the site asks for changes, or the authentication context it requests (or its
+	 * comparison), a start never sends the request made for the old ones (verify 0.13.1 r2 V2-06). Red on faa6940:
+	 * the old request, with the old NameIDPolicy and RequestedAuthnContext, was sent again.
+	 */
+	public function test_a_changed_name_id_format_or_authn_context_is_never_sent_the_old_request(): void {
+		[ , $cert ] = self::keypair();
+		$base       = [
+			'strict'   => true,
+			'sp'       => [ 'entityId' => 'https://example.com/', 'assertionConsumerService' => [ 'url' => 'https://example.com/sso/verify/' ], 'NameIDFormat' => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ],
+			'idp'      => [ 'entityId' => 'https://idp.example.com', 'singleSignOnService' => [ 'url' => self::IDP_SSO ], 'x509cert' => $cert ],
+			'security' => [ 'requestedAuthnContext' => true ],
+		];
+		$changes    = [
+			'NameID format'            => static function ( array $s ): array {
+				$s['sp']['NameIDFormat'] = 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent';
+				return $s;
+			},
+			'authn context turned off' => static function ( array $s ): array {
+				$s['security']['requestedAuthnContext'] = false;
+				return $s;
+			},
+			'authn context classes'    => static function ( array $s ): array {
+				$s['security']['requestedAuthnContext'] = [ 'urn:oasis:names:tc:SAML:2.0:ac:classes:X509' ];
+				return $s;
+			},
+			'authn comparison'         => static function ( array $s ): array {
+				$s['security']['requestedAuthnContextComparison'] = 'minimum';
+				return $s;
+			},
+		];
+
+		foreach ( $changes as $label => $change ) {
+			$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( $base );
+			$_COOKIE                    = [];
+			$first                      = $this->start( self::LOGIN );
+
+			// Control: the same settings send it again.
+			$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+			$this->assertSame( $first['id'], $this->restart( self::LOGIN )['id'], "$label: control" );
+
+			$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( $change( $base ) );
+			$_COOKIE                    = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+			$next                       = $this->restart( self::LOGIN );
+
+			$this->assertTrue( $next['built'], "$label: a new request" );
+			$this->assertNotSame( $first['id'], $next['id'], $label );
+		}
+
+		$_COOKIE = [];
 	}
 }

@@ -815,6 +815,9 @@ function sign_in_seal_key( $nonce ) {
  * - Whether the site signs its AuthnRequests and with which algorithm
  *   (red team 0.13.1 VAL-01): a request made before that setting changed is
  *   not sent again under the new one.
+ * - The NameID format it asks for and the authentication context it requests,
+ *   with the comparison (verify 0.13.1 r2 V2-06): a request made before either
+ *   changed is not sent again, and a token made before is refused.
  * - Per-site mode (and a single site): the current blog ID as well. On a
  *   subdirectory network each site has its own SP and identity provider but
  *   shares the host, and with it the browser's one __Host- cookie and its one
@@ -864,10 +867,16 @@ function sign_in_reuse_context( $auth ) {
 	// Whether requests are signed, and with what (red team 0.13.1 VAL-01).
 	$signing = empty( $security['authnRequestsSigned'] ) ? 'unsigned' : 'signed ' . (string) ( $security['signatureAlgorithm'] ?? '' );
 
+	// The NameIDPolicy format and the requested authentication context the
+	// request carries (verify 0.13.1 r2 V2-06, PA-vip-sso-174).
+	$name_id = 'nameid ' . (string) ( $sp['NameIDFormat'] ?? '' );
+	$authn   = $security['requestedAuthnContext'] ?? true;
+	$authn   = 'authn ' . (string) ( $security['requestedAuthnContextComparison'] ?? 'exact' ) . ' ' . ( is_array( $authn ) ? implode( ' ', array_map( 'strval', $authn ) ) : ( false === $authn ? 'none' : 'default' ) );
+
 	$network = is_multisite() && (bool) apply_filters( 'wpsimplesaml_network_activated', false );
 	$scope   = $network ? 'network' : 'site ' . get_current_blog_id();
 
-	return implode( "\n", array_merge( array( 'vip-sso sign-in context v1', $scope ), $values, array( $signing ) ) );
+	return implode( "\n", array_merge( array( 'vip-sso sign-in context v2', $scope ), $values, array( $signing, $name_id, $authn ) ) );
 }
 
 /**
@@ -1044,19 +1053,21 @@ function reusable_sign_in_url( $auth, $nonce, array $live, $redirect ) {
 
 /**
  * Whether the browser says another site caused this request: the
- * Sec-Fetch-Site request header is `cross-site`. Browsers set the header
- * themselves and a page cannot change it (a forbidden header name), so a
- * cross-site image, frame, form or navigation carries it. `same-origin`,
- * `same-site` and `none` (an address typed or a bookmark) are the user's own
- * navigation here, and so is a request with no header: a browser that does
- * not send one is treated as before PA-vip-sso-167.
+ * Sec-Fetch-Site request header is `cross-site`, or `same-site` (another
+ * host under the same registrable domain, such as a sibling subdomain, red
+ * team 0.13.1 info, PA-vip-sso-174). Browsers set the header themselves and
+ * a page cannot change it (a forbidden header name), so an image, frame, form
+ * or navigation from another host carries it. `same-origin` and `none` (an
+ * address typed or a bookmark) are the user's own navigation here, and so is
+ * a request with no header: a browser that does not send one is treated as
+ * before PA-vip-sso-167.
  *
  * @return bool
  */
 function request_is_cross_site() {
-	$site = isset( $_SERVER['HTTP_SEC_FETCH_SITE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_SITE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
+	$site = isset( $_SERVER['HTTP_SEC_FETCH_SITE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_SITE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with two fixed values, never stored or echoed.
 
-	return 'cross-site' === $site;
+	return 'cross-site' === $site || 'same-site' === $site;
 }
 
 /**
