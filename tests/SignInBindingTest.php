@@ -101,7 +101,7 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_cache_gets']      = [];
 		$GLOBALS['__wp_cache_incrs']     = [];
 		$GLOBALS['__saml_instance']      = false;
-		unset( $GLOBALS['__wp_cache_incr_fails'], $GLOBALS['__wp_cache_persistent'], $GLOBALS['__wp_salt'], $GLOBALS['__wp_filters']['vip_sso_sign_in_start_client_key'], $GLOBALS['__wp_filters']['vip_sso_allow_alt_auth_when_forced'], $GLOBALS['__wp_filters']['vip_sso_reuse_sign_in_start'] );
+		unset( $GLOBALS['__wp_cache_incr_fails'], $GLOBALS['__wp_cache_persistent'], $GLOBALS['__wp_filters']['vip_sso_sign_in_start_client_key'], $GLOBALS['__wp_filters']['vip_sso_allow_alt_auth_when_forced'], $GLOBALS['__wp_filters']['vip_sso_reuse_sign_in_start'], $GLOBALS['__wp_filters']['vip_sso_sign_in_start_client_budget'] );
 		$_COOKIE                         = [];
 		$_POST                           = [];
 		$_REQUEST                        = [];
@@ -1772,7 +1772,7 @@ class SignInBindingTest extends TestCase {
 		return array_map( static fn( $line ) => json_decode( $line, true ), $m[1] );
 	}
 
-	/** A start from the client at $addr; returns restart()'s result. */
+	/** A start from the client at $addr (no cookie); returns restart()'s result. */
 	private function start_from( string $addr, string $start = self::LOGIN ): array {
 		$_SERVER['REMOTE_ADDR'] = $addr;
 		$_COOKIE                = [];
@@ -1782,12 +1782,12 @@ class SignInBindingTest extends TestCase {
 
 	/**
 	 * One client's flood never refuses another client. 6,001 cookie-less starts from client A in one window: the
-	 * first 30 write their rows, the rest get the 429 page and are not counted. Client B's start then goes to the
+	 * first 120 write their rows, the rest get the 429 page and are not counted. Client B's start then goes to the
 	 * identity provider and writes its record. Red on a55c3a9: one per-site counter, so client B got 429 once A had
 	 * filled it.
 	 */
 	public function test_one_clients_6001_starts_do_not_refuse_another_client(): void {
-		$this->assertSame( 30, SIGN_IN_STARTS_PER_CLIENT );
+		$this->assertSame( 120, SIGN_IN_STARTS_PER_CLIENT );
 
 		$statuses = [];
 		$log      = self::audit_log_of( function () use ( &$statuses ) {
@@ -1797,10 +1797,10 @@ class SignInBindingTest extends TestCase {
 			}
 		} );
 
-		$this->assertSame( [ 302 => 30, 429 => 5971 ], $statuses );
-		$this->assertCount( 120, self::rows(), 'four rows for each of the 30 starts the budget let through' );
-		$this->assertSame( 30, self::client_counted( self::CLIENT_A ), 'refused starts are not counted' );
-		$this->assertSame( 30, self::ceiling_counted() );
+		$this->assertSame( [ 302 => 120, 429 => 5881 ], $statuses );
+		$this->assertCount( 480, self::rows(), 'four rows for each of the 120 starts the budget let through' );
+		$this->assertSame( 120, self::client_counted( self::CLIENT_A ), 'refused starts are not counted' );
+		$this->assertSame( 120, self::ceiling_counted() );
 		$this->assertSame( [ [ 'event' => 'sign_in_start_capped', 'site_id' => 1, 'cap' => 'client' ] ], self::events_in( $log ), 'one line, no client address' );
 		$this->assertStringNotContainsString( self::CLIENT_A, $log );
 
@@ -1809,7 +1809,7 @@ class SignInBindingTest extends TestCase {
 		$this->assertNull( $b['status'], 'client B is sent to the identity provider' );
 		$this->assertTrue( $b['built'] );
 		$this->assertSame( hash( 'sha256', $b['id'] ), outstanding_sign_in_request( end( $GLOBALS['__wp_cookies_set'] )['value'] ), 'and its record is written' );
-		$this->assertCount( 124, self::rows() );
+		$this->assertCount( 484, self::rows() );
 		$this->assertSame( 1, self::client_counted( self::CLIENT_B ) );
 	}
 
@@ -1855,127 +1855,66 @@ class SignInBindingTest extends TestCase {
 	}
 
 	/**
-	 * Past the ceiling a start is not refused: it is sent to the identity provider, writes no row, and binds the
-	 * browser with an unrecorded cookie that the response check accepts for its own request only. Every client keeps
-	 * signing in, and nothing is written past the ceiling. Red on a55c3a9: 429 for everyone at 6,000.
+	 * The ceiling (Chris, 2026-11-18): past 6,000 row-writing starts a minute on the options table, a new start from
+	 * any client gets the 429 page naming the site, and nothing is written or counted past the ceiling. A browser
+	 * with a request to send again, and a signed-in user, still pass. Red on a55c3a9 for the line and the
+	 * per-table count; the refusal itself was there.
 	 */
-	public function test_at_the_ceiling_other_clients_still_sign_in_and_nothing_is_written_past_it(): void {
+	public function test_at_the_ceiling_new_clients_get_429_existing_browsers_pass_and_nothing_is_written_past_it(): void {
 		$this->assertSame( 6000, SIGN_IN_STARTS_PER_WINDOW );
+
+		// A browser that started before the ceiling filled.
+		$held = $this->start_from( self::CLIENT_B );
+		$this->assertNull( $held['status'] );
 
 		// The last start under the ceiling writes its rows.
 		self::seed_ceiling( SIGN_IN_STARTS_PER_WINDOW - 1 );
 		$this->assertNull( $this->start_from( self::CLIENT_A )['status'] );
-		$this->assertCount( 4, self::rows() );
+		$this->assertCount( 8, self::rows() );
 		$this->assertSame( SIGN_IN_STARTS_PER_WINDOW, self::ceiling_counted() );
 
-		$rows                        = self::rows();
-		$GLOBALS['__wp_write_calls'] = [];
-		$log                         = '';
-		$started                     = [];
+		$rows                           = self::rows();
+		$GLOBALS['__wp_write_calls']    = [];
+		$GLOBALS['__saml_redirect_url'] = 'https://example.com/wp-admin/';
+		$refused                        = [];
 
-		$log = self::audit_log_of( function () use ( &$started ) {
-			foreach ( [ self::CLIENT_B, '203.0.113.7', '203.0.113.8' ] as $addr ) {
-				$started[ $addr ] = $this->start_from( $addr );
+		$log = self::audit_log_of( function () use ( &$refused ) {
+			foreach ( [ '203.0.113.7', '203.0.113.8', '203.0.113.9' ] as $addr ) {
+				$refused[ $addr ] = $this->start_from( $addr );
 			}
 		} );
 
-		foreach ( $started as $addr => $result ) {
-			$this->assertNull( $result['status'], "$addr is sent to the identity provider" );
-			$this->assertTrue( $result['built'] );
-			$this->assertStringStartsWith( self::IDP_SSO . '?SAMLRequest=', $result['url'] );
-			$this->assertMatchesRegularExpression( '/\Av1\.\d+\.' . hash( 'sha256', $result['id'] ) . '\.[a-f0-9]{64}\z/', $result['cookies'][0]['value'] ?? '', 'an unrecorded binding that names its request' );
-			$this->assertEqualsWithDelta( time() + SIGN_IN_REQUEST_TTL, $result['cookies'][0]['options']['expires'], 2, 'with the ten minutes' );
+		foreach ( $refused as $addr => $result ) {
+			$this->assertSame( 429, $result['status'], "$addr, a new client" );
+			$this->assertStringContainsString( 'Too many sign-ins are starting on this site right now. Wait a minute, then try again.', $result['message'], 'the site\'s limit, not the client\'s' );
+			$this->assertStringContainsString( '<a href="https://example.com/sso/login/?redirect_to=' . rawurlencode( 'https://example.com/wp-admin/' ) . '">Try signing in again</a>', $result['message'] );
+			$this->assertFalse( $result['built'], 'php-saml built no request' );
+			$this->assertSame( [], $result['cookies'], 'no cookie' );
 			$this->assertSame( 0, self::client_counted( $addr ), 'not counted for its client' );
 		}
 
 		$this->assertSame( $rows, self::rows(), 'no row written past the ceiling' );
 		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries );
 		$this->assertSame( SIGN_IN_STARTS_PER_WINDOW, self::ceiling_counted(), 'nor counted past it' );
 		$this->assertSame( [ [ 'event' => 'sign_in_start_capped', 'site_id' => 1, 'cap' => 'ceiling' ] ], self::events_in( $log ), 'one line an hour, naming the ceiling' );
 
-		// The binding holds as a record would: its own answer is accepted once, anything else is refused.
-		$b      = $started[ self::CLIENT_B ];
-		$cookie = $b['cookies'][0]['value'];
-		$other  = $started['203.0.113.7'];
+		// The browser with a live, reusable request is sent on with it: no row, not counted.
+		$_SERVER['REMOTE_ADDR'] = self::CLIENT_B;
+		$_COOKIE                = [ SIGN_IN_BINDING_COOKIE => $held['cookies'][0]['value'] ];
+		$again                  = $this->restart( self::LOGIN );
+		$_COOKIE                = [];
 
-		$this->assert_refused( $this->deliver( self::response( $other['id'] ), $cookie ), 'unbound_request', 'another browser\'s request', $other['id'] );
-		$this->assertNull( $this->deliver( self::response( $b['id'] ), $cookie )['status'], 'its own answer is accepted' );
-		$this->assertSame( '', end( $GLOBALS['__wp_cookies_set'] )['value'], 'and the cookie cleared' );
-		$this->assertSame( 400, $this->deliver( self::response( $b['id'], '_resp2' ), $cookie )['status'], 'once' );
-		$this->assertSame( $rows, self::rows(), 'still no option row' );
-	}
+		$this->assertNull( $again['status'], 'an existing browser passes' );
+		$this->assertSame( $held['id'], $again['id'] );
+		$this->assertSame( $rows, self::rows() );
+		$this->assertNull( $this->deliver( self::response( $held['id'] ), $held['cookies'][0]['value'] )['status'], 'and signs in' );
 
-	/** An unrecorded binding counts only with the site's MAC, and only until its expiry. */
-	public function test_an_unrecorded_binding_is_refused_when_forged_or_expired(): void {
-		self::seed_ceiling( SIGN_IN_STARTS_PER_WINDOW );
-		$started = $this->start_from( self::CLIENT_B );
-		$cookie  = $started['cookies'][0]['value'];
-		[ , $expires, $hash, $mac ] = explode( '.', $cookie );
-
-		// Another request named under the same MAC, a MAC flipped, a longer life: none binds.
-		$other = hash( 'sha256', 'ONELOGIN_attacker' );
-		$this->assert_refused( $this->deliver( self::response( 'ONELOGIN_attacker' ), "v1.$expires.$other.$mac" ), 'unbound_request', 'a request the site did not bind', 'ONELOGIN_attacker' );
-		$this->assert_refused( $this->deliver( self::response( $started['id'] ), "v1.$expires.$hash." . strrev( $mac ) ), 'unbound_request', 'a MAC the site did not make', $started['id'] );
-		$this->assert_refused( $this->deliver( self::response( $started['id'] ), 'v1.' . ( $expires + 600 ) . ".$hash.$mac" ), 'unbound_request', 'an expiry moved', $started['id'] );
-
-		// Another site's salt (or a rotated one): not this site's binding.
-		$GLOBALS['__wp_salt'] = 'rotated';
-		$this->assert_refused( $this->deliver( self::response( $started['id'] ), $cookie ), 'unbound_request', 'another salt', $started['id'] );
-		unset( $GLOBALS['__wp_salt'] );
-
-		// Expired, with a valid MAC: unknown_request, as an expired record.
-		$past  = time() - 1;
-		$key   = hash_hmac( 'sha256', 'vip-sso unrecorded sign-in v1', wp_salt( 'secure_auth' ), true );
-		$stale = "v1.$past.$hash." . hash_hmac( 'sha256', "v1|$past|$hash", $key );
-		$this->assert_refused( $this->deliver( self::response( $started['id'] ), $stale ), 'unknown_request', 'expired', $started['id'] );
-
-		$this->assertNull( $this->deliver( self::response( $started['id'] ), $cookie )['status'], 'the genuine binding still answers' );
-	}
-
-	/** A cross-site start does not replace a live unrecorded binding (the 0.13.0 409 rule), and a same-site one does. */
-	public function test_a_cross_site_start_keeps_a_live_unrecorded_binding(): void {
-		self::seed_ceiling( SIGN_IN_STARTS_PER_WINDOW );
-		$started = $this->start_from( self::CLIENT_B );
-		$cookie  = $started['cookies'][0]['value'];
-
-		$_SERVER['HTTP_SEC_FETCH_SITE'] = 'cross-site';
-		$_COOKIE                        = [ SIGN_IN_BINDING_COOKIE => $cookie ];
-		$cross                          = $this->restart( self::LOGIN );
-		unset( $_SERVER['HTTP_SEC_FETCH_SITE'] );
-
-		$this->assertSame( 409, $cross['status'] );
-		$this->assertSame( [], $cross['cookies'] );
-		$this->assertFalse( $cross['built'] );
-
-		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $cookie ];
-		$again   = $this->restart( self::LOGIN );
-		$_COOKIE = [];
-
-		$this->assertTrue( $again['built'], 'no seal, so no reuse: a new request' );
-		$this->assertNotSame( $started['id'], $again['id'] );
-		$this->assert_refused( $this->deliver( self::response( $started['id'] ), $again['cookies'][0]['value'] ), 'unbound_request', 'the replaced request', $started['id'] );
-	}
-
-	/**
-	 * Network mode: the forwarding main site has no index row for a start past the ceiling. It passes the forward
-	 * when the browser sent the unrecorded binding (one host) and refuses `unknown_request` when it did not (another
-	 * host): that one sign-in fails closed.
-	 */
-	public function test_the_forwarding_site_reads_an_unrecorded_binding_or_fails_closed(): void {
-		$GLOBALS['__wp_is_multisite'] = true;
-		self::seed_ceiling( SIGN_IN_STARTS_PER_WINDOW );
-
-		$GLOBALS['__wp_current_blog'] = 2;
-		$GLOBALS['__wp_home_url']     = 'https://example.com/sub';
-		$started                      = $this->start( self::LOGIN );
-		$GLOBALS['__wp_cookies_set']  = [];
-		$this->as_forwarding_main_site();
-
-		$this->assertStringStartsWith( 'v1.', $started['nonce'] );
-		$this->assertSame( [], self::rows_named( 'authn_id_' ), 'no index row' );
-		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'], 'one host: forwarded' );
-		$this->assertSame( 'unknown_request', $this->deliver( self::response( $started['id'] ), null )['events'][0]['reason'] ?? null, 'no cookie on this host: refused' );
-		$this->assertSame( 'unknown_request', $this->deliver( self::response( '_other' ), $started['nonce'] )['events'][0]['reason'] ?? null, 'a binding for another request: refused' );
+		// A signed-in user starts nothing, so is never refused.
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$GLOBALS['__wp_redirects']       = [];
+		start_bound_sign_in_from_login_action();
+		$this->assertSame( [], $GLOBALS['__wp_redirects'] );
 	}
 
 	/**
@@ -2000,9 +1939,7 @@ class SignInBindingTest extends TestCase {
 
 		foreach ( [ 2, 3 ] as $blog ) {
 			$GLOBALS['__wp_current_blog'] = $blog;
-			$result                       = $this->start_from( '203.0.113.9' . $blog );
-			$this->assertNull( $result['status'], "site $blog still starts" );
-			$this->assertStringStartsWith( 'v1.', $result['cookies'][0]['value'] );
+			$this->assertSame( 429, $this->start_from( '203.0.113.9' . $blog )['status'], "site $blog is at the network's ceiling" );
 		}
 
 		$this->assertSame( $rows, self::rows( 1 ), 'the network\'s ceiling holds for every site' );
@@ -2016,7 +1953,7 @@ class SignInBindingTest extends TestCase {
 		$this->assertSame( 429, $this->start_from( self::CLIENT_A )['status'] );
 	}
 
-	/** Refused and reused starts are never counted, and a start past the ceiling is counted for neither. */
+	/** Refused and reused starts are never counted, for the client or the ceiling. */
 	public function test_refused_and_reused_starts_are_not_counted(): void {
 		$first = $this->start_from( self::CLIENT_A );
 		$nonce = $first['cookies'][0]['value'];
@@ -2040,6 +1977,12 @@ class SignInBindingTest extends TestCase {
 		}
 		$this->assertSame( SIGN_IN_STARTS_PER_CLIENT, self::client_counted(), 'five refusals, nothing counted' );
 		$this->assertSame( 1, self::ceiling_counted() );
+
+		// Refused at the ceiling: counted for neither.
+		self::seed_ceiling( SIGN_IN_STARTS_PER_WINDOW );
+		$this->assertSame( 429, $this->start_from( self::CLIENT_B )['status'] );
+		$this->assertSame( 0, self::client_counted( self::CLIENT_B ) );
+		$this->assertSame( SIGN_IN_STARTS_PER_WINDOW, self::ceiling_counted() );
 
 		// A count is taken back with wp_cache_decr(), never read and then written.
 		$this->assertNotEmpty( $GLOBALS['__wp_cache_decrs'] );
@@ -2112,6 +2055,37 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_removed_actions'] = [];
 		$_REQUEST                        = [ 'reauth' => '1' ];
 		$this->assertNull( $this->start_from( self::CLIENT_A, self::FORCED )['status'], 'reauth: a new sign-in' );
+	}
+
+	/**
+	 * `vip_sso_sign_in_start_client_budget` (Chris, 2026-11-18): a positive integer (or a string of digits) replaces
+	 * the 120; anything else is ignored and 120 applies. A lower budget refuses sooner, a higher one later.
+	 */
+	public function test_the_client_budget_filter_takes_a_positive_integer_and_ignores_anything_else(): void {
+		$this->assertSame( 120, \WPVIP\SSO\Security\sign_in_start_client_budget() );
+
+		foreach ( [ 'int' => [ 5, 5 ], 'digits' => [ '500', 500 ], 'zero' => [ 0, 120 ], 'negative' => [ -3, 120 ], 'float' => [ 2.5, 120 ], 'text' => [ 'lots', 120 ], 'leading zero' => [ '010', 120 ], 'null' => [ null, 120 ], 'array' => [ [ 9 ], 120 ], 'true' => [ true, 120 ] ] as $label => [ $value, $want ] ) {
+			unset( $GLOBALS['__wp_filters']['vip_sso_sign_in_start_client_budget'] );
+			add_filter( 'vip_sso_sign_in_start_client_budget', static fn() => $value );
+			$this->assertSame( $want, \WPVIP\SSO\Security\sign_in_start_client_budget(), $label );
+		}
+
+		// In effect: a budget of 5.
+		unset( $GLOBALS['__wp_filters']['vip_sso_sign_in_start_client_budget'] );
+		add_filter( 'vip_sso_sign_in_start_client_budget', static fn() => 5 );
+		$statuses = [];
+		for ( $i = 0; $i < 7; $i++ ) {
+			$statuses[] = $this->start_from( self::CLIENT_A )['status'] ?? 302;
+		}
+		$this->assertSame( [ 302, 302, 302, 302, 302, 429, 429 ], $statuses );
+
+		// An invalid value cannot turn the budget off or refuse everyone: 120 applies.
+		unset( $GLOBALS['__wp_filters']['vip_sso_sign_in_start_client_budget'] );
+		add_filter( 'vip_sso_sign_in_start_client_budget', static fn() => 0 );
+		$this->assertNull( $this->start_from( self::CLIENT_B )['status'], 'zero is ignored: not everyone refused' );
+		self::seed_client( self::CLIENT_B, SIGN_IN_STARTS_PER_CLIENT );
+		$this->assertSame( 429, $this->start_from( self::CLIENT_B )['status'], 'and the budget is still 120' );
+		unset( $GLOBALS['__wp_filters']['vip_sso_sign_in_start_client_budget'] );
 	}
 
 	/** The client is REMOTE_ADDR: an IPv6 /64 is one client, a forwarded header is ignored, the filter can re-key. */

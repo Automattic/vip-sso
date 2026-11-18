@@ -73,12 +73,12 @@
  * older one, still live, is replaced by a new request. (2) A start
  * that would write rows is counted in the object cache, per client and per
  * options table, and only when it writes them (sign_in_start_budget(), red
- * team 0.13.1 VAL-02). A client past SIGN_IN_STARTS_PER_CLIENT in one minute
+ * team 0.13.1 VAL-02). A client past its budget (SIGN_IN_STARTS_PER_CLIENT) in one minute
  * gets a 429 page and nothing is built or written; nobody else is touched.
- * Past the table's ceiling (SIGN_IN_STARTS_PER_WINDOW) a start is not
- * refused: it writes no row and the cookie carries the record instead, under
- * a MAC only the site can make (unrecorded_binding_value()). On a forced
- * site a credential POST to wp-login.php starts nothing and is not counted.
+ * Past the table's ceiling (SIGN_IN_STARTS_PER_WINDOW) a new start gets the
+ * same page, so no row is ever written past it; a browser with a request
+ * to send again, and a signed-in user, still pass. On a forced site a
+ * credential POST to wp-login.php starts nothing and is not counted.
  *
  * WHY __Host- (PA-vip-sso-033). A cookie without the prefix can be written
  * for this host by any host under the same registrable domain (Domain=), so
@@ -204,37 +204,39 @@ const SIGN_IN_REUSE_MAX_AGE = 180;
 const SIGN_IN_STARTS_WINDOW = 60;
 
 /**
- * Most sign-in starts that write rows from one client per window: 30 a
- * minute (red team 0.13.1 VAL-02). A client past it gets the 429 page;
- * every other client is unaffected.
+ * Most sign-in starts that write rows from one client (REMOTE_ADDR) per
+ * window: 120 a minute (red team 0.13.1 VAL-02; Chris, 2026-11-18). A
+ * client past it gets the 429 page; every other client is unaffected.
+ * `vip_sso_sign_in_start_client_budget` changes it
+ * (sign_in_start_client_budget()).
  *
- * Why 30. A person starts a sign-in once; a second click, a second tab and
- * a quick retry within SIGN_IN_REUSE_MAX_AGE send the same request again and
- * are not counted. So one browser writes rows about once per sign-in, and
- * 30 a minute is a person signing in every two seconds, or a few dozen
- * people behind one address starting in the same minute. A flood from one
- * address writes at most 120 rows a minute (four a start), where one
- * client could fill the old site-wide cap and refuse everyone.
+ * Why 120. The budget is set for shared corporate egress, not for one
+ * browser: an office NAT, a VPN or a cloud security proxy puts many people
+ * behind one address, and they arrive together at the start of a working
+ * day. A person writes rows about once per sign-in (a second click, a second
+ * tab and a quick retry within SIGN_IN_REUSE_MAX_AGE send the same request
+ * again and are not counted), so 120 a minute is two people a second behind
+ * one address. One address cannot use this to refuse anyone else, and a
+ * flood from it writes at most 480 rows a minute (four a start). The budget
+ * does not have to guard the options table: the ceiling
+ * (SIGN_IN_STARTS_PER_WINDOW) is the row guard, and it never refuses.
  *
- * The trade-off: many people behind one egress address (an office NAT, a
- * VPN or a cloud proxy) share one budget, and in a minute where more than
- * 30 of them start, the rest get the 429 page until the minute turns. An
- * operator whose people arrive that way can key the budget on something
- * finer with the `vip_sso_sign_in_start_client_key` filter
+ * An operator whose people arrive through fewer, busier addresses can raise
+ * it, or key it on something finer with `vip_sso_sign_in_start_client_key`
  * (sign_in_start_client_key()).
  */
-const SIGN_IN_STARTS_PER_CLIENT = 30;
+const SIGN_IN_STARTS_PER_CLIENT = 120;
 
 /**
  * The ceiling: most sign-in starts that write rows per options table and
  * window, 6,000 a minute (PA-vip-sso-169, red team 0.13.0 VAL-06 and 0.13.1
- * VAL-02, VAL-I7).
+ * VAL-02, VAL-I7). The row guard.
  *
- * A guard on rows, never a refusal. Past it a start still sends the
- * browser to the identity provider, but writes no row: the request is
- * bound to the browser by a cookie that carries its own record, sealed by
- * the site (unrecorded_binding_value()). Every client keeps signing in,
- * whoever filled the ceiling.
+ * Past it a new start gets the 429 page (Chris, 2026-11-18): nothing is
+ * built or written, so no row is ever written past the ceiling. A browser
+ * whose request can be sent again writes nothing and passes, and a signed-in
+ * user never starts one. The per-client budget comes first, so one address
+ * cannot fill the ceiling alone; filling it takes many addresses.
  *
  * Per options table, not per site: every site's records land on the main
  * site's table (peek_sign_in_row(), put_record_row()), so on a network the
@@ -243,8 +245,7 @@ const SIGN_IN_STARTS_PER_CLIENT = 30;
  * before the hourly purge has removed the first ones. 6,000 a minute is
  * 100 a second, twice the load harness's standard sign-in storm (50 a
  * second, tests/load, S1), so no rate the plugin is tested to carry
- * reaches it, and reaching it only moves the rest of the minute's starts to
- * the unrecorded binding.
+ * reaches it.
  */
 const SIGN_IN_STARTS_PER_WINDOW = 6000;
 
@@ -254,12 +255,6 @@ const SIGN_IN_STARTS_PER_WINDOW = 6000;
  * transient.
  */
 const SIGN_IN_RATE_GROUP = 'vip_sso_sign_in_rate';
-
-/**
- * An unrecorded binding (a start past the ceiling): `v1.<expiry>.<SHA-256 of
- * the request ID>.<HMAC>`, nothing else.
- */
-const SIGN_IN_UNRECORDED_PATTERN = '/\\Av1\\.([1-9]\\d{0,11})\\.([a-f0-9]{64})\\.([a-f0-9]{64})\\z/';
 
 /**
  * The browser-binding cookie. The __Host- prefix makes browsers refuse it
@@ -377,12 +372,10 @@ function start_bound_sign_in_from_forced_login( $username = '', $password = '' )
  *    step 3.
  * 3. Any other start would write rows, so it is counted (sign_in_start_budget(),
  *    red team 0.13.1 VAL-02): past its client's budget it is refused with the
- *    429 page and counted nowhere; past the ceiling of the options table it
- *    writes no row and binds the browser with an unrecorded cookie instead
- *    (unrecorded_binding_value()), also counted nowhere; otherwise it writes
- *    its rows and is counted once for its client and once for the ceiling.
- *    Either way it replaces whatever the browser had outstanding (the 0.13.0
- *    rule), because the cookie it sets names only the new request.
+ *    429 page and counted nowhere; past the ceiling of the options table the
+ *    same, with the ceiling named; otherwise it writes its rows, is counted
+ *    once for its client and once for the ceiling, and replaces whatever the
+ *    browser had outstanding (the 0.13.0 rule).
  *
  * The record is read only for a well-formed cookie and never cached on a
  * miss (peek_sign_in_row()), so a made-up cookie costs one read and writes
@@ -400,7 +393,7 @@ function start_bound_sign_in( $redirect ) {
 	$held = held_binding_nonce();
 	$live = '' !== $held ? outstanding_sign_in( $held ) : null;
 
-	if ( ( null !== $live || null !== live_unrecorded_sign_in() ) && request_is_cross_site() ) {
+	if ( null !== $live && request_is_cross_site() ) {
 		keep_outstanding_sign_in( $redirect );
 	}
 
@@ -421,27 +414,16 @@ function start_bound_sign_in( $redirect ) {
 
 	$budget = sign_in_start_budget();
 
-	if ( 'client' === $budget ) {
-		refuse_capped_sign_in_start( $redirect );
+	if ( 'row' !== $budget ) {
+		refuse_capped_sign_in_start( $redirect, $budget );
 	}
 
-	$url = (string) $auth->login( $redirect, array(), false, false, true );
-	$id  = (string) $auth->getLastRequestID();
+	$url   = (string) $auth->login( $redirect, array(), false, false, true );
+	$id    = (string) $auth->getLastRequestID();
+	$nonce = binding_nonce();
 
-	if ( 'ceiling' === $budget ) {
-		note_sign_in_start_capped( 'ceiling' );
-
-		// No row. A cookie that cannot be made (no site secret) binds nothing,
-		// so the response is refused: this one sign-in fails closed.
-		$value = unrecorded_binding_value( $id );
-
-		send_binding_cookie( $value, '' === $value ? 0 : SIGN_IN_REQUEST_TTL );
-	} else {
-		$nonce = binding_nonce();
-
-		record_sign_in_request( $id, hash( 'sha256', $nonce ), $reuse ? seal_sign_in_request( $nonce, $id, $url, sign_in_reuse_context( $auth ) ) : '' );
-		send_binding_cookie( $nonce, SIGN_IN_REQUEST_TTL );
-	}
+	record_sign_in_request( $id, hash( 'sha256', $nonce ), $reuse ? seal_sign_in_request( $nonce, $id, $url, sign_in_reuse_context( $auth ) ) : '' );
+	send_binding_cookie( $nonce, SIGN_IN_REQUEST_TTL );
 
 	if ( function_exists( 'nocache_headers' ) ) {
 		nocache_headers();
@@ -479,9 +461,9 @@ function reuses_sign_in_start() {
  * writes them (red team 0.13.1 VAL-02; PA-vip-sso-169 before it):
  *
  * - `client`: its client already started SIGN_IN_STARTS_PER_CLIENT in this
- *   window. Refused (429); counted nowhere.
+ *   window (sign_in_start_client_budget()). Refused (429); counted nowhere.
  * - `ceiling`: the options table already took SIGN_IN_STARTS_PER_WINDOW in
- *   this window. The start goes on with no row; counted nowhere.
+ *   this window. Refused (429); counted nowhere.
  * - `row`: it writes its rows, counted once for its client and once for the
  *   ceiling.
  *
@@ -515,7 +497,7 @@ function sign_in_start_budget() {
 
 	$client = count_sign_in_start( sign_in_rate_key( 'client|' . sign_in_start_client_key() ) );
 
-	if ( is_int( $client ) && $client > SIGN_IN_STARTS_PER_CLIENT ) {
+	if ( is_int( $client ) && $client > sign_in_start_client_budget() ) {
 		uncount_sign_in_start( sign_in_rate_key( 'client|' . sign_in_start_client_key() ) );
 
 		return 'client';
@@ -575,6 +557,31 @@ function uncount_sign_in_start( $key ) {
 }
 
 /**
+ * The per-client budget: SIGN_IN_STARTS_PER_CLIENT, or what
+ * `vip_sso_sign_in_start_client_budget` returns when that is a positive
+ * integer (an int, or a string of digits). Anything else (zero, a negative
+ * number, a float, text) is ignored and the constant applies, so a broken
+ * filter can neither turn the budget off nor refuse everyone.
+ *
+ * @return int
+ */
+function sign_in_start_client_budget() {
+	/**
+	 * Filters how many sign-in starts that write rows one client may make per
+	 * minute before it gets the 429 page.
+	 *
+	 * @param int $budget Default SIGN_IN_STARTS_PER_CLIENT (120).
+	 */
+	$budget = apply_filters( 'vip_sso_sign_in_start_client_budget', SIGN_IN_STARTS_PER_CLIENT );
+
+	if ( is_string( $budget ) && 1 === preg_match( '/\A[1-9]\d{0,8}\z/', $budget ) ) {
+		$budget = (int) $budget;
+	}
+
+	return is_int( $budget ) && $budget > 0 ? $budget : SIGN_IN_STARTS_PER_CLIENT;
+}
+
+/**
  * Who a start is counted for: the connecting address, REMOTE_ADDR, and never a
  * forwarded header (anyone can send one). On the VIP Platform the edge sets
  * REMOTE_ADDR to the client's address. An IPv6 address counts by its /64,
@@ -602,7 +609,7 @@ function sign_in_start_client_key() {
 
 	/**
 	 * Filters the key a sign-in start is counted under for the per-client
-	 * budget (SIGN_IN_STARTS_PER_CLIENT a minute).
+	 * budget (sign_in_start_client_budget() a minute).
 	 *
 	 * @param string $key  The default: the IPv4 address, or the IPv6 /64, from REMOTE_ADDR; `unknown` without one.
 	 * @param string $addr REMOTE_ADDR as received.
@@ -615,7 +622,8 @@ function sign_in_start_client_key() {
 /**
  * One `sign_in_start_capped` audit line, at most once per site per hour for
  * each limit: `site_id` and `cap`, `client` (a client was refused at its
- * budget) or `ceiling` (starts went on without rows). Never the client: an
+ * budget) or `ceiling` (a start was refused at the table's ceiling). Never
+ * the client: an
  * address is personal data, and one line an hour could name only one of
  * many anyway. The request is anonymous and repeatable, so a line per start
  * would let a flood write at request rate. The limit is
@@ -640,16 +648,24 @@ function note_sign_in_start_capped( $cap ) {
 }
 
 /**
- * End a sign-in start whose client is over its budget: HTTP 429 with a
- * Retry-After for the rest of the window, never cached, and a page with a
- * link to start again. Nothing was built, recorded or set, the cookie is
- * left alone, and the start is not counted (sign_in_start_budget()). Writes
- * the hourly `sign_in_start_capped` line with `cap` `client`.
+ * End a sign-in start over a limit: HTTP 429 with a Retry-After for the rest
+ * of the window, never cached, and a page with a link to start again. The
+ * text says which limit: the client's ("from your network") or the site's.
+ * Nothing was built, recorded or set, the cookie is left alone, and the
+ * start is not counted (sign_in_start_budget()). Writes the hourly
+ * `sign_in_start_capped` line naming the limit.
  *
  * @param string $redirect Where the user lands after sign-in (RelayState).
+ * @param string $cap      `client` or `ceiling`.
  */
-function refuse_capped_sign_in_start( $redirect ) {
-	note_sign_in_start_capped( 'client' );
+function refuse_capped_sign_in_start( $redirect, $cap = 'client' ) {
+	$cap = 'ceiling' === $cap ? 'ceiling' : 'client';
+
+	note_sign_in_start_capped( $cap );
+
+	$text = 'ceiling' === $cap
+		? __( 'Too many sign-ins are starting on this site right now. Wait a minute, then try again.', 'vip-sso' )
+		: __( 'Too many sign-ins have started from your network in the last minute. Wait a minute, then try again.', 'vip-sso' );
 
 	$again = add_query_arg( 'redirect_to', rawurlencode( (string) $redirect ), home_url( 'sso/login/' ) );
 
@@ -664,7 +680,7 @@ function refuse_capped_sign_in_start( $redirect ) {
 	wp_die(
 		sprintf(
 			'<p>%1$s</p><p><a href="%2$s">%3$s</a></p>',
-			esc_html__( 'Too many sign-ins have started from your network in the last minute. Wait a minute, then try again.', 'vip-sso' ),
+			esc_html( $text ),
 			esc_url( $again ),
 			esc_html__( 'Try signing in again', 'vip-sso' )
 		),
@@ -1010,111 +1026,6 @@ function binding_nonce() {
 }
 
 /**
- * The key of unrecorded bindings: HMAC-SHA-256 under the site's
- * `secure_auth` salt, with a label of its own so the salt serves no other
- * purpose here. '' when WordPress has no salt function (never in a request
- * that can start a sign-in; the start then binds nothing and fails closed).
- *
- * @return string 32 bytes, or ''.
- */
-function unrecorded_binding_key() {
-	if ( ! function_exists( 'wp_salt' ) ) {
-		return '';
-	}
-
-	$salt = (string) wp_salt( 'secure_auth' );
-
-	return '' === $salt ? '' : hash_hmac( 'sha256', 'vip-sso unrecorded sign-in v1', $salt, true );
-}
-
-/**
- * The MAC of an unrecorded binding.
- *
- * @param string $key     unrecorded_binding_key().
- * @param int    $expires Unix time the request stops being answerable.
- * @param string $id_hash SHA-256 (hex) of the request ID.
- * @return string 64 hexadecimal characters.
- */
-function unrecorded_binding_mac( $key, $expires, $id_hash ) {
-	return hash_hmac( 'sha256', 'v1|' . (int) $expires . '|' . (string) $id_hash, (string) $key );
-}
-
-/**
- * The binding cookie of a start past the ceiling (red team 0.13.1 VAL-02):
- * the record the site would have written, carried by the browser instead,
- * `v1.<expiry>.<SHA-256 of the request ID>.<HMAC>`, so the start writes no
- * row.
- *
- * What it keeps and what it gives up, against a row:
- *
- * - The response check is the same: the browser must present a binding that
- *   names the Response's InResponseTo and has not expired, and the answer is
- *   claimed once after validation (claim_sign_in_answer()). Only the site can
- *   make the MAC, so a binding names only a request this site issued, with
- *   the expiry the site gave it. Planting one in a victim's browser is what
- *   the __Host- prefix stops, as it stops planting a nonce.
- * - No reuse: nothing sealed, so the browser's next start makes a new request.
- * - Multisite forwarding: the forwarding site has no index row for it. It
- *   reads this cookie instead when the browser sent it (a subdirectory
- *   network, one host); on a network of several hosts it has none, and the
- *   forward is refused `unknown_request`: that one sign-in fails closed and
- *   the next start, in a quieter minute, writes its rows.
- *
- * '' when no key can be made: no binding, and the response is refused.
- *
- * @param string $id AuthnRequest ID.
- * @return string
- */
-function unrecorded_binding_value( $id ) {
-	$key = unrecorded_binding_key();
-
-	if ( '' === $key || '' === (string) $id ) {
-		return '';
-	}
-
-	$expires = time() + SIGN_IN_REQUEST_TTL;
-	$id_hash = hash( 'sha256', (string) $id );
-
-	return 'v1.' . $expires . '.' . $id_hash . '.' . unrecorded_binding_mac( $key, $expires, $id_hash );
-}
-
-/**
- * The unrecorded binding in the browser's cookie, when it is one this site
- * made, live or not; null otherwise.
- *
- * @return array{expires: int, hash: string}|null
- */
-function held_unrecorded_sign_in() {
-	$held = isset( $_COOKIE[ SIGN_IN_BINDING_COOKIE ] ) ? (string) $_COOKIE[ SIGN_IN_BINDING_COOKIE ] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- validated by the pattern and the MAC below; a per-browser binding on the sign-in and ACS requests, which are never served from cache.
-
-	if ( 1 !== preg_match( SIGN_IN_UNRECORDED_PATTERN, $held, $parts ) ) {
-		return null;
-	}
-
-	$key = unrecorded_binding_key();
-
-	if ( '' === $key || ! hash_equals( unrecorded_binding_mac( $key, (int) $parts[1], $parts[2] ), $parts[3] ) ) {
-		return null;
-	}
-
-	return array(
-		'expires' => (int) $parts[1],
-		'hash'    => $parts[2],
-	);
-}
-
-/**
- * held_unrecorded_sign_in() while it can still be answered, else null.
- *
- * @return array{expires: int, hash: string}|null
- */
-function live_unrecorded_sign_in() {
-	$held = held_unrecorded_sign_in();
-
-	return null !== $held && $held['expires'] > time() ? $held : null;
-}
-
-/**
  * Remember an AuthnRequest this site sent, bound to a browser: one record
  * per nonce, keyed by its hash and overwritten by the browser's next start
  * (PA-vip-sso-033), so repeated starts from one browser keep two rows, not
@@ -1204,13 +1115,7 @@ function outstanding_sign_in_request( $nonce ) {
 function forwardable_sign_in_problem( $in_response_to ) {
 	$index = (string) peek_sign_in_row( '_transient_' . SIGN_IN_INDEX_PREFIX . hash( 'sha256', $in_response_to ) );
 
-	// A start past the ceiling wrote no index row (red team 0.13.1 VAL-02).
-	// When the browser sent its unrecorded binding here (one host), that is
-	// the record; the consuming site checks it again in full.
-	$unrecorded = live_unrecorded_sign_in();
-	$bound      = null !== $unrecorded && hash_equals( $unrecorded['hash'], hash( 'sha256', $in_response_to ) );
-
-	if ( ! $bound && ( 1 !== preg_match( '/\A\d+\z/', $index ) || (int) $index <= time() ) ) {
+	if ( 1 !== preg_match( '/\A\d+\z/', $index ) || (int) $index <= time() ) {
 		return 'unknown_request';
 	}
 
@@ -1312,8 +1217,7 @@ function send_binding_cookie( $value, $max_age ) {
  * - `unsolicited`: no InResponseTo on the Response (IdP-initiated), or no
  *   Response that can be read;
  * - `unbound_request`: the browser holds no well-formed binding cookie
- *   (decided before any record is read; an unrecorded binding counts only
- *   with the site's MAC), or its sign-in is for another
+ *   (decided before any record is read), or its sign-in is for another
  *   request (a Response minted in another browser, or a tab whose start a
  *   newer one replaced);
  * - `unknown_request`: the browser's nonce has no sign-in this site started
@@ -1374,23 +1278,16 @@ function refuse_unsolicited_response() {
 		return;
 	}
 
-	$fields     = array( 'request' => substr( md5( $in_response_to ), 0, 12 ) );
-	$held       = held_binding_nonce();
-	$unrecorded = '' === $held ? held_unrecorded_sign_in() : null;
+	$fields = array( 'request' => substr( md5( $in_response_to ), 0, 12 ) );
+	$held   = held_binding_nonce();
 
-	// Before any read: without the cookie there is nothing to look up. An
-	// unrecorded binding (a start past the ceiling) carries its own record
-	// under the site's MAC, so nothing is read for it either.
-	if ( '' === $held && null === $unrecorded ) {
+	// Before any read: without the cookie there is nothing to look up.
+	if ( '' === $held ) {
 		refuse_unsolicited( 'unbound_request', $fields );
 		return;
 	}
 
-	if ( null !== $unrecorded ) {
-		$request_hash = $unrecorded['expires'] > time() ? $unrecorded['hash'] : null;
-	} else {
-		$request_hash = outstanding_sign_in_request( $held );
-	}
+	$request_hash = outstanding_sign_in_request( $held );
 
 	if ( null === $request_hash ) {
 		refuse_unsolicited( 'unknown_request', $fields );

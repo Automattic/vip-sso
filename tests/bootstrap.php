@@ -767,13 +767,6 @@ if ( ! function_exists( 'wp_cache_decr' ) ) {
 	}
 }
 
-if ( ! function_exists( 'wp_salt' ) ) {
-	// A fixed salt per scheme; a test changes $GLOBALS['__wp_salt'] for a site whose salts changed.
-	function wp_salt( $scheme = 'auth' ) {
-		return hash( 'sha256', ( $GLOBALS['__wp_salt'] ?? 'unit-test-salt' ) . '|' . $scheme );
-	}
-}
-
 if ( ! function_exists( 'wp_cache_add' ) ) {
 	// Add-if-absent into the shim cache, per blog and group. The TTL is not
 	// applied (a test that needs an expiry empties the cache); every call is

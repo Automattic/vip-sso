@@ -48,6 +48,7 @@ use function WPVIP\SSO\Security\allows_unauthenticated_cbc;
 use function WPVIP\SSO\Security\configured_signing_certs;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\rejects_unsolicited;
+use function WPVIP\SSO\Security\sign_in_start_client_budget;
 use function WPVIP\SSO\Security\signing_cert_fingerprint;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Store\status as replay_store_status;
@@ -1880,7 +1881,7 @@ function check_crypto_posture( $settings ) {
 	$proxy = proxied_without_header_verification();
 
 	if ( $detail['reject_unsolicited_sign_in'] && '' !== $proxy ) {
-		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, and this request carries ' . $proxy . ' with an address other than REMOTE_ADDR: a reverse proxy is in front of the site without VIP\'s request header verification, so REMOTE_ADDR is the proxy and every visitor shares one sign-in start budget (30 a minute). Configure request header verification (https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), or key the budget with the vip_sso_sign_in_start_client_key filter.';
+		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, and this request carries ' . $proxy . ' with an address other than REMOTE_ADDR: a reverse proxy is in front of the site without VIP\'s request header verification, so REMOTE_ADDR is the proxy and every visitor shares one sign-in start budget (' . sign_in_start_client_budget() . ' a minute). Configure request header verification (https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), or key the budget with the vip_sso_sign_in_start_client_key filter.';
 	}
 
 	// The binding of an assertion to this site (src/audience-binding.php).
