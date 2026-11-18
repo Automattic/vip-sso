@@ -45,9 +45,11 @@ use function WPVIP\SSO\Jetpack\refusal_active;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
 use function WPVIP\SSO\Security\allows_unauthenticated_cbc;
+use function WPVIP\SSO\Security\configured_signing_certs;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\name_id_index_complete;
 use function WPVIP\SSO\Security\rejects_unsolicited;
+use function WPVIP\SSO\Security\signing_cert_fingerprint;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
@@ -1152,7 +1154,17 @@ function is_https( $url ) {
 }
 
 /**
- * idp_certificate: every IdP signing certificate parses and is in date.
+ * idp_certificate: every IdP signing certificate parses and is in date, and
+ * none is an extra the operator did not name.
+ *
+ * An extra is a signing certificate after the first that
+ * VIP_SAML_IDP_CERT_NEW does not name: one that only the configured (pasted)
+ * IdP metadata lists. It can verify a response, and an account first bound
+ * under it records it alone (Identity\certs_to_record(), PA-vip-sso-164), so
+ * that account is refused `idp_cert_mismatch` when the IdP signs with the
+ * first certificate again. The warning comes before that:
+ * `detail.extra_signing_certs` is their number, never a fingerprint. Read
+ * from the configuration the check already has: no query.
  *
  * @param array $config    Built config.
  * @param int   $now       Current Unix time.
@@ -1224,6 +1236,16 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 		if ( count( $certs ) > 1 ) {
 			$detail['certificates'] = array_map( __NAMESPACE__ . '\\public_cert_info', $infos );
 		}
+	}
+
+	$extras = extra_signing_certs( $idp );
+
+	if ( $extras > 0 ) {
+		$detail['extra_signing_certs'] = $extras;
+		$warns[]                       = sprintf(
+			'The IdP configuration lists %d signing certificate(s) beyond the first that VIP_SAML_IDP_CERT_NEW does not name. An account first bound under one of them is refused when the IdP signs with another certificate. Remove them from the IdP metadata, or name the one in use in VIP_SAML_IDP_CERT_NEW.',
+			$extras
+		);
 	}
 
 	$pass = $infos
@@ -3046,6 +3068,22 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED ) {
  */
 function cert_body( $cert ) {
 	return (string) \OneLogin\Saml2\Utils::formatCert( normalize_pem( $cert ), false );
+}
+
+/**
+ * How many configured IdP signing certificates are extras: after the first
+ * (`x509cert`) and not the operator's rotation certificate
+ * (VIP_SAML_IDP_CERT_NEW). The same split Identity\verified_certs() makes at
+ * a sign-in, by the same fingerprints.
+ *
+ * @param array $idp The built config's `idp`.
+ * @return int
+ */
+function extra_signing_certs( array $idp ) {
+	$all      = array_keys( configured_signing_certs( $idp ) );
+	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
+
+	return count( array_diff( array_slice( $all, 1 ), array( $operator ) ) );
 }
 
 /**

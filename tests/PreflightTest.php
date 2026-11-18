@@ -785,6 +785,68 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'fingerprint only', $check['message'] );
 	}
 
+	// --- idp_certificate: extra signing certificates (PA-vip-sso-164, plan 0.13.0 section 3.4 rule 6) ---
+
+	/** A config from pasted metadata listing the long-lived certificate first, then $extras more. */
+	private function metadata_with_extras( array $extras ): array {
+		$first = self::long_pair()['cert'];
+
+		return $this->ui_config( [ 'x509cert' => $first, 'x509certMulti' => [ 'signing' => array_merge( [ $first ], $extras ) ] ] );
+	}
+
+	public function test_an_extra_signing_certificate_in_the_metadata_warns_with_the_count_and_no_fingerprint(): void {
+		$extra                        = self::pair( 3650, 'metadata-extra' )['cert'];
+		$GLOBALS['__upstream_config'] = $this->metadata_with_extras( [ $extra ] );
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'warn', $check['status'], '0.12.1 passes' );
+		$this->assertSame( 1, $check['detail']['extra_signing_certs'] ?? null );
+		$this->assertStringContainsString( '1 signing certificate(s) beyond the first that VIP_SAML_IDP_CERT_NEW does not name', $check['message'] );
+		$this->assertStringNotContainsString( hash( 'sha256', base64_decode( $extra ) ), (string) wp_json_encode( $check ), 'a count, never a fingerprint' );
+	}
+
+	public function test_the_extra_count_leaves_out_the_certificate_vip_saml_idp_cert_new_names(): void {
+		$named                        = self::pair( 3650, 'operator-rotation' )['cert'];
+		$extra                        = self::pair( 3650, 'metadata-extra' )['cert'];
+		$GLOBALS['__upstream_config'] = $this->metadata_with_extras( [ $named, $extra ] );
+		putenv( 'VIP_SAML_IDP_CERT_NEW=' . $named );
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( 1, $check['detail']['extra_signing_certs'] ?? null, 'three listed, one named by the operator' );
+	}
+
+	public function test_a_single_certificate_and_an_operator_rotation_certificate_raise_no_extra_warning(): void {
+		$GLOBALS['__upstream_config'] = $this->metadata_with_extras( [] );
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertArrayNotHasKey( 'extra_signing_certs', $check['detail'] );
+
+		$GLOBALS['__upstream_config'] = [];
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_IDP_CERT_NEW=' . self::pair( 3650, 'operator-rotation' )['cert'] );
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'pass', $check['status'], 'the operator named it: not an extra' );
+		$this->assertArrayNotHasKey( 'extra_signing_certs', $check['detail'] );
+	}
+
+	public function test_an_extra_alongside_an_expired_certificate_stays_visible_in_the_failure(): void {
+		$extra                        = self::pair( 3650, 'metadata-extra' )['cert'];
+		$GLOBALS['__upstream_config'] = $this->metadata_with_extras( [ $extra ] );
+
+		$check = $this->check( run( [ 'now' => time() + 3700 * DAY_IN_SECONDS ] ), 'idp_certificate' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 1, $check['detail']['extra_signing_certs'] ?? null );
+		$this->assertStringContainsString( 'VIP_SAML_IDP_CERT_NEW does not name', implode( ' ', $check['detail']['warnings'] ?? [] ) );
+	}
+
 	// --- idp_endpoints --------------------------------------------------
 
 	public function test_https_idp_endpoints_pass(): void {
