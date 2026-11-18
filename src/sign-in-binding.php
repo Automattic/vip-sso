@@ -486,6 +486,10 @@ function end_forced_credential_attempt( $user ) {
  *
  * 1. A request another site caused never replaces a sign-in this browser
  *    still has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
+ *    Nor does one that is not a top-level navigation start anything: an
+ *    image, a frame, a script's fetch or any other subresource request
+ *    from another site is ended before it is counted, built or written
+ *    (request_is_cross_site_subresource(), red team 0.14.0 VAL-02).
  * 2. A browser with a request outstanding that this site made for the
  *    identity provider it uses now, issued at most SIGN_IN_REUSE_MAX_AGE
  *    seconds ago, is sent to the identity provider with that request again
@@ -522,6 +526,12 @@ function start_bound_sign_in( $redirect ) {
 
 	if ( ( null !== $live || ( null !== $token && $token['expires'] > time() ) ) && request_is_cross_site() ) {
 		keep_outstanding_sign_in( $redirect );
+	}
+
+	// Another site's subresource request is never counted (red team 0.14.0
+	// VAL-02): ended here, before the budget, so it spends nobody's.
+	if ( request_is_cross_site_subresource() ) {
+		refuse_cross_site_subresource_start( $redirect );
 	}
 
 	$reuse = reuses_sign_in_start();
@@ -1365,6 +1375,57 @@ function request_is_cross_site() {
 }
 
 /**
+ * Whether another site caused this request (request_is_cross_site()) and the
+ * browser says it is not a top-level navigation: `Sec-Fetch-Mode` is present
+ * and not `navigate`, or `Sec-Fetch-Dest` is present and not `document`
+ * (red team 0.14.0 VAL-02). An `<img>`, an `<iframe>`, a `fetch()` in
+ * `no-cors` mode or a `<script>` on any page sends one, and a page can send
+ * as many as it likes without the person doing anything. Counted, each would
+ * spend the budget of the visitor's egress address (an office NAT, a VPN or a
+ * cloud security proxy), so one open tab could refuse everyone behind that
+ * address. A top-level navigation from another site (a link on an intranet,
+ * the identity provider's portal) still starts a sign-in: a page gets one
+ * per action the person takes.
+ *
+ * Browsers set these headers themselves and a page cannot change them
+ * (forbidden header names). A request without them (an older browser, or a
+ * client that is not a browser, such as curl) is treated as before: counted
+ * like any other start, which is the documented shared-address trade-off and
+ * nothing more. Each header is checked only when present, so a browser that
+ * sends Sec-Fetch-Site but not the other two is treated as before too.
+ *
+ * @return bool
+ */
+function request_is_cross_site_subresource() {
+	if ( ! request_is_cross_site() ) {
+		return false;
+	}
+
+	$mode = isset( $_SERVER['HTTP_SEC_FETCH_MODE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_MODE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
+	$dest = isset( $_SERVER['HTTP_SEC_FETCH_DEST'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_DEST'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
+
+	return ( '' !== $mode && 'navigate' !== $mode ) || ( '' !== $dest && 'document' !== $dest );
+}
+
+/**
+ * End a sign-in start that another site's subresource request caused
+ * (request_is_cross_site_subresource()): nothing is counted, built, recorded
+ * or sent, and the cookie is left alone. HTTP 409 with a link to this site's
+ * own sign-in start, never cached, as keep_outstanding_sign_in(). No audit
+ * line: the request is anonymous and repeatable, and it changed nothing.
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ */
+function refuse_cross_site_subresource_start( $redirect ) {
+	end_sign_in_start_unchanged(
+		$redirect,
+		__( 'This sign-in was not started from this site. Start it from here instead.', 'vip-sso' ),
+		__( 'Sign-in not started', 'vip-sso' ),
+		__( 'Start signing in', 'vip-sso' )
+	);
+}
+
+/**
  * End a sign-in start that another site caused while this browser has a
  * sign-in outstanding: nothing is built, recorded or sent to the identity
  * provider, and the cookie is left alone, so the response the identity
@@ -1381,6 +1442,25 @@ function request_is_cross_site() {
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
 function keep_outstanding_sign_in( $redirect ) {
+	end_sign_in_start_unchanged(
+		$redirect,
+		__( 'A sign-in is already in progress in this browser. Finish it in the window where you started it, or start again.', 'vip-sso' ),
+		__( 'Sign-in already in progress', 'vip-sso' ),
+		__( 'Start signing in again', 'vip-sso' )
+	);
+}
+
+/**
+ * The HTTP 409 page of a sign-in start that changed nothing, never cached,
+ * with a link to this site's own sign-in start (a same-origin navigation).
+ * Ends the request.
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ * @param string $text     The page's sentence (translated, not escaped).
+ * @param string $title    The page title (translated, not escaped).
+ * @param string $link     The link text (translated, not escaped).
+ */
+function end_sign_in_start_unchanged( $redirect, $text, $title, $link ) {
 	$again = add_query_arg( 'redirect_to', rawurlencode( (string) $redirect ), home_url( 'sso/login/' ) );
 
 	if ( function_exists( 'nocache_headers' ) ) {
@@ -1390,11 +1470,11 @@ function keep_outstanding_sign_in( $redirect ) {
 	wp_die(
 		sprintf(
 			'<p>%1$s</p><p><a href="%2$s">%3$s</a></p>',
-			esc_html__( 'A sign-in is already in progress in this browser. Finish it in the window where you started it, or start again.', 'vip-sso' ),
+			esc_html( $text ),
 			esc_url( $again ),
-			esc_html__( 'Start signing in again', 'vip-sso' )
+			esc_html( $link )
 		),
-		esc_html__( 'Sign-in already in progress', 'vip-sso' ),
+		esc_html( $title ),
 		array( 'response' => 409 )
 	);
 

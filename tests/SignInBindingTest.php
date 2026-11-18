@@ -105,7 +105,7 @@ class SignInBindingTest extends TestCase {
 		$_COOKIE                         = [];
 		$_POST                           = [];
 		$_REQUEST                        = [];
-		unset( $_SERVER['REMOTE_ADDR'] );
+		unset( $_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_SEC_FETCH_SITE'], $_SERVER['HTTP_SEC_FETCH_MODE'], $_SERVER['HTTP_SEC_FETCH_DEST'] );
 	}
 
 	// --- helpers ------------------------------------------------------------
@@ -1810,6 +1810,110 @@ class SignInBindingTest extends TestCase {
 		$this->assertSame( hash( 'sha256', $b['id'] ), outstanding_sign_in_request( end( $GLOBALS['__wp_cookies_set'] )['value'] ), 'and its record is written' );
 		$this->assertCount( 484, self::rows() );
 		$this->assertSame( 1, self::client_counted( self::CLIENT_B ) );
+	}
+
+	/** Set the three fetch metadata headers a browser sends, or remove them (null). */
+	private static function fetch_metadata( ?string $site, ?string $mode = null, ?string $dest = null ): void {
+		foreach ( [ 'HTTP_SEC_FETCH_SITE' => $site, 'HTTP_SEC_FETCH_MODE' => $mode, 'HTTP_SEC_FETCH_DEST' => $dest ] as $name => $value ) {
+			if ( null === $value ) {
+				unset( $_SERVER[ $name ] );
+			} else {
+				$_SERVER[ $name ] = $value;
+			}
+		}
+	}
+
+	/**
+	 * Red team 0.14.0 VAL-02. A page on another site that one person behind a shared address (an office NAT, a VPN, a
+	 * cloud security proxy) has open makes their browser request /sso/login with no cookie: a no-cors fetch, an image,
+	 * a frame. 121 such starts from one address change nothing: nothing built, no row, no cookie, nothing counted for
+	 * the client or the ceiling, no audit line, and each ends with the 409 page linking to this site's own start.
+	 * A colleague's own start from the same address then goes to the identity provider. Red on e16c346: each start
+	 * set a cookie and wrote its rows, counted for the address, so the 121st and the colleague's got the 429 page.
+	 *
+	 * @dataProvider cross_site_subresources
+	 */
+	public function test_cross_site_subresource_starts_are_never_counted( string $start, bool $forced, string $site, string $mode, string $dest ): void {
+		if ( $forced ) {
+			add_filter( 'wpsimplesaml_force', '__return_true' );
+			add_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+		}
+
+		$statuses                    = [];
+		$built                       = 0;
+		$GLOBALS['__wp_write_calls'] = [];
+		$log                         = self::audit_log_of( function () use ( &$statuses, &$built, $start, $site, $mode, $dest ) {
+			self::fetch_metadata( $site, $mode, $dest );
+
+			for ( $i = 0; $i < SIGN_IN_STARTS_PER_CLIENT + 1; $i++ ) {
+				$out                          = $this->start_from( self::CLIENT_A, $start );
+				$statuses[ $out['status'] ?? 302 ] = ( $statuses[ $out['status'] ?? 302 ] ?? 0 ) + 1;
+				$built                       += $out['built'] ? 1 : 0;
+				$this->assertSame( [], $out['cookies'], 'no cookie' );
+			}
+
+			$this->assertStringContainsString( 'href="https://example.com/sso/login/?redirect_to=', $out['message'], 'a link to start from this site' );
+			$this->assertStringContainsString( 'not started from this site', $out['message'] );
+		} );
+
+		$this->assertSame( [ 409 => SIGN_IN_STARTS_PER_CLIENT + 1 ], $statuses, 'every one ends with the 409 page' );
+		$this->assertSame( 0, $built, 'nothing built' );
+		$this->assertSame( [], self::rows(), 'no vip_sso_authn_* row' );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'no write of any kind' );
+		$this->assertSame( [ 0, 0 ], [ self::client_counted(), self::ceiling_counted() ], 'nothing counted' );
+		$this->assertSame( [], self::events_in( $log ), 'no audit line' );
+
+		// The colleague's own start from the same address: same-origin, a top-level navigation.
+		self::fetch_metadata( 'same-origin', 'navigate', 'document' );
+		$own = $this->start_from( self::CLIENT_A, $start );
+
+		$this->assertNull( $own['status'], 'sent to the identity provider' );
+		$this->assertStringStartsWith( self::IDP_SSO . '?SAMLRequest=', $own['url'] );
+		$this->assertTrue( $own['built'] );
+		$this->assertCount( 4, self::rows() );
+		$this->assertSame( [ 1, 1 ], [ self::client_counted(), self::ceiling_counted() ] );
+	}
+
+	public static function cross_site_subresources(): array {
+		$cases = [];
+
+		foreach ( self::sign_in_starts() as $label => [ $start, $forced ] ) {
+			$cases[ "$label, no-cors fetch" ]          = [ $start, $forced, 'cross-site', 'no-cors', 'empty' ];
+			$cases[ "$label, image" ]                  = [ $start, $forced, 'cross-site', 'no-cors', 'image' ];
+			$cases[ "$label, iframe" ]                 = [ $start, $forced, 'cross-site', 'navigate', 'iframe' ];
+			$cases[ "$label, sibling subdomain image" ] = [ $start, $forced, 'same-site', 'no-cors', 'image' ];
+		}
+
+		return $cases;
+	}
+
+	/**
+	 * What still starts a sign-in from another site, and is counted as before: a top-level navigation (a link on an
+	 * intranet, the identity provider's portal), and a request without fetch metadata (an older browser, curl). Only
+	 * a header that is present is judged.
+	 *
+	 * @dataProvider cross_site_starts_that_still_count
+	 */
+	public function test_a_cross_site_navigation_or_a_request_without_fetch_metadata_still_starts( ?string $site, ?string $mode, ?string $dest ): void {
+		self::fetch_metadata( $site, $mode, $dest );
+		$out = $this->start_from( self::CLIENT_A );
+
+		$this->assertNull( $out['status'] );
+		$this->assertTrue( $out['built'] );
+		$this->assertCount( 4, self::rows() );
+		$this->assertSame( [ 1, 1 ], [ self::client_counted(), self::ceiling_counted() ], 'counted as before' );
+	}
+
+	public static function cross_site_starts_that_still_count(): array {
+		return [
+			'cross-site top-level navigation'    => [ 'cross-site', 'navigate', 'document' ],
+			'same-site top-level navigation'     => [ 'same-site', 'navigate', 'document' ],
+			'no fetch metadata'                  => [ null, null, null ],
+			'Sec-Fetch-Site only'                => [ 'cross-site', null, null ],
+			'same-origin subresource'            => [ 'same-origin', 'no-cors', 'image' ],
+			'none (typed address), odd mode'     => [ 'none', 'no-cors', 'empty' ],
+			'navigate with no Sec-Fetch-Dest'    => [ 'cross-site', 'navigate', null ],
+		];
 	}
 
 	/**
