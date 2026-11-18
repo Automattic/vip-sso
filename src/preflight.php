@@ -66,6 +66,7 @@ use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
 use function WPVIP\SSO\source_refused;
 
+use const WPVIP\SSO\Config\METADATA_XML_FILTER_NAME;
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
@@ -806,7 +807,11 @@ function check_config( array $built, ?callable $supplied = null ) {
 				implode(
 					' and ',
 					array_map(
-						static fn( $name ) => 'sso_idp_metadata' === $name ? 'The IdP metadata saved on the settings screen (sso_idp_metadata)' : 'The file VIP_SAML_IDP_METADATA_XML_PATH points at',
+						static fn( $name ) => match ( $name ) {
+							'sso_idp_metadata' => 'The IdP metadata saved on the settings screen (sso_idp_metadata)',
+							METADATA_XML_FILTER_NAME => 'The XML a wpsimplesaml_idp_metadata_xml filter callback returned',
+							default => 'The file VIP_SAML_IDP_METADATA_XML_PATH points at',
+						},
 						$set_aside
 					)
 				),

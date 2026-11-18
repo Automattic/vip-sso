@@ -119,6 +119,8 @@ function bootstrap() {
 	// document back over the carrier (verify 0.12.1 r3 V3-02). The contract
 	// check pins upstream's priority.
 	add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\Config\\idp_metadata_xml', Config\IDP_METADATA_XML_PRIORITY );
+	// Last: unreadable XML from a site callback after ours is set aside when the IdP settings are complete (D7).
+	add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\Config\\idp_metadata_xml_last', Config\IDP_METADATA_XML_LAST_PRIORITY );
 	add_filter( 'wpsimplesaml_idp_metadata', __NAMESPACE__ . '\\Config\\idp_metadata', 10 );
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\finalize', 20 );
 	// First and last: open a build for finalize() to record into, then audit

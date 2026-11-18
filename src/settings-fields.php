@@ -25,6 +25,7 @@ use function HumanMade\SimpleSaml\instance;
 use function HumanMade\SimpleSaml\is_sso_enabled_network_wide;
 use function HumanMade\SimpleSaml\Admin\get_sso_settings;
 use function WPVIP\SSO\Admin\settings_page;
+use function WPVIP\SSO\Config\apply_filters_with_paste_box_as;
 
 /** After upstream's settings_fields() (10), before Admin\label_upstream_fields() (99) and IdpTrust\render_read_only() (100), which both work on the callback registered then. */
 const PRIORITY = 90;
@@ -94,9 +95,12 @@ function render_config_validate_field() {
 	if ( $path ) {
 		$xml = true;
 	} else {
-		remove_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db' );
-		$xml = apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
-		add_filter( 'wpsimplesaml_idp_metadata_xml', 'HumanMade\\SimpleSaml\\Admin\\get_config_from_db' );
+		// Upstream's fact: is there XML without the paste box. Upstream
+		// removes its paste-box callback and adds it back, which moves it to
+		// the end of priority 10 for the rest of the request, so the config
+		// built below could come from another chain than a sign-in uses.
+		// Swapped in place for a pass-through instead: the order is as it was.
+		$xml = apply_filters_with_paste_box_as( 'wpsimplesaml_idp_metadata_xml', '', static fn( $value ) => $value );
 	}
 
 	$config   = apply_filters( 'wpsimplesaml_config', array() );
