@@ -181,7 +181,7 @@ function bootstrap() {
 	// can be recorded and bound before the redirect.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\refuse_unsolicited_response', 2 );
 	add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_login_action', 9 );
-	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_forced_login', 9 );
+	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_forced_login', 9, 2 );
 	// After every verify handler: the flags above scope to this action only.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\clear_sign_in_flags', PHP_INT_MAX );
 	// Every handler wp_die() can pick: an attacker chooses JSON or XML with

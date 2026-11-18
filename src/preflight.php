@@ -1809,7 +1809,11 @@ function want_assertions_signed_source( array $config, $effective ) {
  * refuses every SP-initiated sign-in. With VIP_SAML_REJECT_UNSOLICITED on and
  * no persistent object cache (wp_using_ext_object_cache(), a global read and
  * no query) it warns that the sign-in start cap and the hourly audit-line
- * limits need one (PA-vip-sso-169).
+ * limits need one (PA-vip-sso-169). With it on and a `True-Client-IP` or
+ * `CF-Connecting-IP` header that differs from REMOTE_ADDR it warns that a
+ * reverse proxy without request header verification makes every visitor
+ * share one sign-in start budget (proxied_without_header_verification(),
+ * red team 0.13.1 VAL-02).
  *
  * `allow_unauthenticated_cbc` reports the escape hatch
  * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC (PA-vip-sso-099, E1) and warns while it
@@ -1861,11 +1865,22 @@ function check_crypto_posture( $settings ) {
 	}
 
 	// The cap on sign-in starts and the hourly audit line limits count in
-	// the object cache (Security\sign_in_start_capped(),
+	// the object cache (Security\sign_in_start_budget(),
 	// Security\audit_line_recently_written()). Without a persistent one
 	// neither holds across requests. A global read, no query.
 	if ( $detail['reject_unsolicited_sign_in'] && ( ! function_exists( 'wp_using_ext_object_cache' ) || ! wp_using_ext_object_cache() ) ) {
 		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, but this site has no persistent object cache, so the sign-in start cap and the hourly audit-line limits need one and do not apply: every sign-in start writes its option rows, and a repeated audit line is written on every request. Every VIP Platform environment has a persistent object cache; add one.';
+	}
+
+	// The per-client sign-in start budget keys on REMOTE_ADDR only
+	// (Security\sign_in_start_client_key()). A client-address header that
+	// differs from it means a reverse proxy in front of the VIP edge without
+	// request header verification: every visitor shares the proxy's budget.
+	// The headers are read only to compare, never to key.
+	$proxy = proxied_without_header_verification();
+
+	if ( $detail['reject_unsolicited_sign_in'] && '' !== $proxy ) {
+		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, and this request carries ' . $proxy . ' with an address other than REMOTE_ADDR: a reverse proxy is in front of the site without VIP\'s request header verification, so REMOTE_ADDR is the proxy and every visitor shares one sign-in start budget (30 a minute). Configure request header verification (https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), or key the budget with the vip_sso_sign_in_start_client_key filter.';
 	}
 
 	// The binding of an assertion to this site (src/audience-binding.php).
@@ -1899,6 +1914,37 @@ function check_crypto_posture( $settings ) {
 	}
 
 	return resolve( 'crypto_posture', array(), $warns, 'Signature and digest algorithms are SHA-256 or stronger.', $detail );
+}
+
+/**
+ * The client-address header of this request that names another address than
+ * REMOTE_ADDR, `True-Client-IP` or `CF-Connecting-IP`, or '' (red team 0.13.1
+ * VAL-02). On the VIP Platform REMOTE_ADDR is the client: the edge sets it,
+ * and behind a customer reverse proxy VIP's request header verification
+ * rewrites it before WordPress loads. Without that verification REMOTE_ADDR
+ * is the proxy's address, and such a header is usually the proxy's claim of
+ * the client. Compared only, never trusted. A WP-CLI run has no request
+ * headers, so this speaks only when preflight runs in a web request.
+ *
+ * @return string The header's name, or ''.
+ */
+function proxied_without_header_verification() {
+	$remote = isset( $_SERVER['REMOTE_ADDR'] ) ? trim( (string) $_SERVER['REMOTE_ADDR'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPressVIPMinimum.Variables.ServerVariables.UserControlledHeaders, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___SERVER__REMOTE_ADDR__ -- compared only, never stored or echoed.
+
+	$headers = array(
+		'HTTP_TRUE_CLIENT_IP'   => 'True-Client-IP',
+		'HTTP_CF_CONNECTING_IP' => 'CF-Connecting-IP',
+	);
+
+	foreach ( $headers as $key => $name ) {
+		$value = isset( $_SERVER[ $key ] ) ? trim( (string) $_SERVER[ $key ] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPressVIPMinimum.Variables.ServerVariables.UserControlledHeaders -- compared with REMOTE_ADDR only; never used as an address, stored or echoed.
+
+		if ( '' !== $value && $value !== $remote ) {
+			return $name;
+		}
+	}
+
+	return '';
 }
 
 /**

@@ -730,12 +730,56 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 	}
 }
 
+/**
+ * Where the shim cache keeps a group: under blog 0 for a group registered with
+ * wp_cache_add_global_groups() (shared by every site, as core's object cache
+ * does), under the current blog otherwise.
+ */
+function vip_sso_test_cache_blog( $group ) {
+	return isset( $GLOBALS['__wp_cache_global_groups'][ $group ] ) ? 0 : $GLOBALS['__wp_current_blog'];
+}
+
+if ( ! function_exists( 'wp_cache_add_global_groups' ) ) {
+	function wp_cache_add_global_groups( $groups ) {
+		foreach ( (array) $groups as $group ) {
+			$GLOBALS['__wp_cache_global_groups'][ $group ] = true;
+		}
+	}
+}
+
+if ( ! function_exists( 'wp_cache_decr' ) ) {
+	// Decrement a number in the shim cache, not below 0; false when the key is absent. Recorded as
+	// [ blog, group, key ] in $GLOBALS['__wp_cache_decrs'].
+	function wp_cache_decr( $key, $offset = 1, $group = '' ) {
+		$blog = vip_sso_test_cache_blog( $group );
+
+		$GLOBALS['__wp_cache_decrs'][] = [ $blog, $group, $key ];
+
+		if ( ! isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) || ! array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) ) {
+			return false;
+		}
+
+		$value = max( 0, (int) $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] - (int) $offset );
+
+		$GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] = $value;
+
+		return $value;
+	}
+}
+
+if ( ! function_exists( 'wp_salt' ) ) {
+	// A fixed salt per scheme; a test changes $GLOBALS['__wp_salt'] for a site whose salts changed.
+	function wp_salt( $scheme = 'auth' ) {
+		return hash( 'sha256', ( $GLOBALS['__wp_salt'] ?? 'unit-test-salt' ) . '|' . $scheme );
+	}
+}
+
 if ( ! function_exists( 'wp_cache_add' ) ) {
 	// Add-if-absent into the shim cache, per blog and group. The TTL is not
 	// applied (a test that needs an expiry empties the cache); every call is
 	// recorded as [ blog, group, key, expire ] in $GLOBALS['__wp_cache_adds'].
 	function wp_cache_add( $key, $data, $group = '', $expire = 0 ) {
-		$blog = $GLOBALS['__wp_current_blog'];
+		$blog = vip_sso_test_cache_blog( $group );
 
 		$GLOBALS['__wp_cache_adds'][] = [ $blog, $group, $key, $expire ];
 
@@ -764,7 +808,7 @@ if ( ! function_exists( 'wp_cache_incr' ) ) {
 	// $GLOBALS['__wp_cache_persistent'] = false for a site with no persistent object cache, where
 	// nothing outlives the request: the entry is dropped once it has been read back.
 	function wp_cache_incr( $key, $offset = 1, $group = '' ) {
-		$blog = $GLOBALS['__wp_current_blog'];
+		$blog = vip_sso_test_cache_blog( $group );
 
 		$GLOBALS['__wp_cache_incrs'][] = [ $blog, $group, $key ];
 
@@ -793,7 +837,7 @@ $GLOBALS['__wp_cache_gets']   = [];
 
 if ( ! function_exists( 'wp_cache_get' ) ) {
 	function wp_cache_get( $key, $group = '', $force = false, &$found = null ) {
-		$blog                         = $GLOBALS['__wp_current_blog'];
+		$blog                         = vip_sso_test_cache_blog( $group );
 		$GLOBALS['__wp_cache_gets'][] = [ $blog, $group, $key ];
 		$found                        = isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) && array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] );
 
