@@ -17,6 +17,12 @@
  * for a refused sub-site administrator applies to the replaced input
  * unchanged: the input keeps upstream's id and name. The field set, titles
  * and labels are untouched. Nothing under vendor/ is edited.
+ *
+ * Upstream's IdP Metadata field keeps its markup; its render is wrapped so
+ * the metadata callback order it changes is put back (red team 0.13.1
+ * VAL-I3), and the validation field swaps the paste box in place
+ * (PA-vip-sso-168). Together the "Valid config" line describes the chain a
+ * sign-in uses, whichever field renders first.
  */
 
 namespace WPVIP\SSO\SettingsFields;
@@ -31,7 +37,8 @@ use function WPVIP\SSO\Config\apply_filters_with_paste_box_as;
 const PRIORITY = 90;
 
 /**
- * Replace the two field callbacks. Idempotent.
+ * Replace the two field callbacks, and wrap upstream's IdP Metadata field so
+ * its render no longer reorders the metadata chain. Idempotent.
  *
  * @action admin_init, 90
  */
@@ -54,7 +61,73 @@ function replace_upstream_renders() {
 		$wp_settings_fields[ $page ]['sso_settings'][ $id ]['callback']                = $callback;
 		$wp_settings_fields[ $page ]['sso_settings'][ $id ]['args']['vip_sso_escaped'] = true;
 	}
+
+	// Upstream's IdP Metadata field (registered before the validation field,
+	// so rendered first) removes its paste-box callback and adds it back,
+	// which moves it to the end of priority 10 for the rest of the request.
+	// Its own markup is kept; the order is put back once it has rendered.
+	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['args']['vip_sso_order_kept'] ) ) {
+		$original = $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['callback'];
+
+		$wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['args']['vip_sso_order_kept'] = true;
+		$wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['callback']                   = static function ( ...$args ) use ( $original ) {
+			render_keeping_metadata_order( $original, $args );
+		};
+	}
 	// phpcs:enable WordPress.WP.GlobalVariablesOverride.Prohibited
+}
+
+/**
+ * Run a field render and put the `wpsimplesaml_idp_metadata_xml` callbacks
+ * back in the order they had before it (red team 0.13.1 VAL-I3, review
+ * PR-03). Whatever order the fields render in, the "Valid config" line and
+ * a sign-in later in the request then build from the same chain.
+ *
+ * Only a reordering is undone: when the render left the same callbacks at
+ * the same priorities (same keys, same functions), the registry's entries
+ * are restored as they were. A render that added or removed a callback is
+ * left as it is. A registry that is not core's WP_Hook shape is left alone.
+ *
+ * @param callable $render The field's callback.
+ * @param array    $args   Its arguments, as the Settings API passes them.
+ */
+function render_keeping_metadata_order( callable $render, array $args ) {
+	$registry = $GLOBALS['wp_filter'][ \WPVIP\SSO\Config\METADATA_XML_FILTER_NAME ] ?? null;
+	$before   = is_object( $registry ) && isset( $registry->callbacks ) && is_array( $registry->callbacks ) ? $registry->callbacks : null;
+
+	try {
+		call_user_func_array( $render, $args );
+	} finally {
+		if ( null !== $before && is_array( $registry->callbacks ) && same_callbacks( $before, $registry->callbacks ) ) {
+			$registry->callbacks = $before;
+		}
+	}
+}
+
+/**
+ * Whether two WP_Hook callback tables hold the same entries, ignoring their
+ * order within a priority.
+ *
+ * @param array $a One table: priority => key => entry.
+ * @param array $b The other.
+ * @return bool
+ */
+function same_callbacks( array $a, array $b ) {
+	$flat = static function ( array $table ) {
+		$out = array();
+
+		foreach ( $table as $priority => $entries ) {
+			foreach ( (array) $entries as $key => $entry ) {
+				$out[ $priority . '|' . $key ] = is_array( $entry ) ? ( $entry['function'] ?? null ) : null;
+			}
+		}
+
+		ksort( $out );
+
+		return $out;
+	};
+
+	return $flat( $a ) === $flat( $b );
 }
 
 /**

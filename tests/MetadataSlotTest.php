@@ -769,4 +769,69 @@ class MetadataSlotTest extends TestCase {
 			'after finalize() (25)'      => [ 25 ],
 		];
 	}
+
+	/**
+	 * Render order (red team 0.13.1 VAL-I3, review PR-03). Upstream's own IdP
+	 * Metadata field is registered before the validation field, so the
+	 * settings screen renders it first, and its render removes and adds the
+	 * paste-box callback. The whole section, rendered in the order the
+	 * Settings API renders it, with upstream's real fields: the "Valid config"
+	 * line is built from the chain a sign-in uses, and the order afterwards is
+	 * the order before. Red on a55c3a9: the field built its config from the
+	 * pasted IdP, and the paste box stood after the site callback.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_whole_settings_section_in_render_order_describes_the_sign_in_chain(): void {
+		require __DIR__ . '/shims/settings-api.php';
+
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = self::document( 'pasted-idp.example.org' );
+		$this->hook_the_chain();
+
+		$site = self::document( 'site-callback-idp.example.org' );
+		add_filter( self::HOOK, static fn() => $site, 10 );
+
+		$described = [];
+		add_filter(
+			'wpsimplesaml_config',
+			static function ( $config ) use ( &$described ) {
+				$described[] = $config;
+
+				return $config;
+			},
+			15
+		);
+
+		$sign_in      = $this->login_end();
+		$described    = [];
+		$order_before = $this->order();
+
+		\HumanMade\SimpleSaml\Admin\settings_fields();
+		\WPVIP\SSO\SettingsFields\replace_upstream_renders();
+
+		$fields = $GLOBALS['wp_settings_fields']['general']['sso_settings'];
+		$ids    = array_keys( $fields );
+		$this->assertLessThan( array_search( 'sso_config_validate', $ids, true ), array_search( 'sso_idp_metadata', $ids, true ), 'control: the metadata field renders first' );
+
+		ob_start();
+		try {
+			self::quietly(
+				static function () use ( $fields ) {
+					foreach ( $fields as $field ) {
+						call_user_func( $field['callback'], $field['args'] );
+					}
+				}
+			);
+		} finally {
+			$html = (string) ob_get_clean();
+		}
+
+		$this->assertStringContainsString( '<textarea name="sso_idp_metadata" id="sso_idp_metadata"', $html, 'upstream\'s own metadata markup' );
+		$this->assertStringContainsString( '<strong>Valid config</strong>', $html );
+		$this->assertNotEmpty( $described, 'the validation field built a config' );
+		$this->assertSame( $sign_in['idp']['entityId'], end( $described )['idp']['entityId'], 'from the sign-in chain' );
+		$this->assertSame( $order_before, $this->order(), 'and the order is as it was' );
+		$this->assertSame( $sign_in['idp']['entityId'], $this->login_end()['idp']['entityId'], 'a sign-in later in the request too' );
+	}
 }
