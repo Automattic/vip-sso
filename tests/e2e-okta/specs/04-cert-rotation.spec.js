@@ -5,7 +5,7 @@ const { execFileSync } = require( 'child_process' );
 const { test, expect } = require( '../lib/pw' );
 const { loadState, skipReason, activeCert } = require( '../lib/state' );
 const { wpResult, lastLine, setEnvOverrides, clearEnvOverrides, eventsSince, auditEvents } = require( '../lib/stack' );
-const { loginViaOkta, signInToAcs, expectRefusedAt } = require( '../lib/okta-login' );
+const { loginViaOkta, signInToAcs, expectRefusedAt, atOkta } = require( '../lib/okta-login' );
 
 const BASE = 'http://localhost:8190';
 const CLI = 'cli-single';
@@ -20,6 +20,35 @@ const why = skipReason( loaded, { apps: [ 'single' ], users: [ 'editor' ], token
 function rotate( action ) {
 	execFileSync( process.execPath, [ OKTA_CLI, 'rotate', 'single', action ], { env: process.env, stdio: [ 'ignore', 'pipe', 'pipe' ], encoding: 'utf8' } );
 	return loadState().state.apps.single;
+}
+
+/** True when the page is on Okta's "Resource not found (AppVersion)" error, which can show for a moment after a key switch. */
+async function atAppVersionError( page ) {
+	try {
+		if ( ! atOkta( new URL( page.url() ) ) ) {
+			return false;
+		}
+		const text = await page.locator( 'body' ).innerText( { timeout: 5000 } );
+		return /resource not found/i.test( text ) && /appversion/i.test( text );
+	} catch ( e ) {
+		return false;
+	}
+}
+
+/**
+ * loginViaOkta(), once more on that page after a key switch (PA-vip-sso-170).
+ * Any other failure, and a second sight of the page, fails the test as before.
+ */
+async function loginViaOktaRetryingAppVersion( page, user ) {
+	try {
+		await loginViaOkta( page, BASE, user );
+	} catch ( e ) {
+		if ( ! ( await atAppVersionError( page ) ) ) {
+			throw e;
+		}
+		await page.context().clearCookies();
+		await loginViaOkta( page, BASE, user );
+	}
 }
 
 /**
@@ -41,13 +70,13 @@ test( 'rotating the Okta signing key: accepted with the staged cert, refused wit
 		expect( staged && staged !== original, 'generate staged a different certificate as certNew' ).toBeTruthy();
 		setEnvOverrides( CLI, { VIP_SAML_IDP_CERT_NEW: staged } );
 
-		await loginViaOkta( page, BASE, S.users.editor );
+		await loginViaOktaRetryingAppVersion( page, S.users.editor );
 		await expect( page.locator( '#wpadminbar' ), 'before activate: the old key still signs and is accepted' ).toBeVisible();
 
 		const activated = rotate( 'activate' );
 		expect( activeCert( activated ), 'Okta now signs with the new key' ).not.toBe( original );
 		await page.context().clearCookies();
-		await loginViaOkta( page, BASE, S.users.editor );
+		await loginViaOktaRetryingAppVersion( page, S.users.editor );
 		await expect( page.locator( '#wpadminbar' ), 'after activate: the staged cert accepts the new signature' ).toBeVisible();
 
 		// An instance that only knows the old certificate (the staged one dropped).
@@ -82,7 +111,7 @@ test( 'rotating the Okta signing key: accepted with the staged cert, refused wit
 	const ctx2 = await browser.newContext();
 	try {
 		const again = await ctx2.newPage();
-		await loginViaOkta( again, BASE, S.users.editor );
+		await loginViaOktaRetryingAppVersion( again, S.users.editor );
 		await expect( again.locator( '#wpadminbar' ), 'after restore the site\'s primary cert signs in again' ).toBeVisible();
 	} finally {
 		await ctx2.close();
