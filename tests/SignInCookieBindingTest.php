@@ -274,12 +274,13 @@ class SignInCookieBindingTest extends TestCase {
 
 	/**
 	 * A token as the plan specifies it, made by the test: `v1.` base64url( issued (N) . expires (N) . SHA-256 of the
-	 * labelled context . request ID ) `.` base64url( HMAC-SHA-256( `v1.<payload>`, key ) ), the key being
-	 * HMAC-SHA-256 of `vip-sso sign-in cookie key v1` under wp_salt( 'auth' ).
+	 * labelled context . SHA-256 of the request ID ) `.` base64url( HMAC-SHA-256( `v1.<payload>`, key ) ), the key
+	 * being HMAC-SHA-256 of `vip-sso sign-in cookie key v1` under wp_salt( 'auth' ). The plan's payload carried the
+	 * request ID itself; red team 0.14.0 VAL-I1 replaced it with its hash. $raw_id mints that earlier form.
 	 */
-	private static function mint( string $id, int $issued, string $context, ?string $salt = null, ?int $expires = null ): string {
+	private static function mint( string $id, int $issued, string $context, ?string $salt = null, ?int $expires = null, bool $raw_id = false ): string {
 		$key    = hash_hmac( 'sha256', 'vip-sso sign-in cookie key v1', $salt ?? wp_salt( 'auth' ), true );
-		$signed = 'v1.' . self::b64url( pack( 'NN', $issued, $expires ?? $issued + SIGN_IN_REQUEST_TTL ) . hash( 'sha256', "vip-sso sign-in token context v1\n" . $context, true ) . $id );
+		$signed = 'v1.' . self::b64url( pack( 'NN', $issued, $expires ?? $issued + SIGN_IN_REQUEST_TTL ) . hash( 'sha256', "vip-sso sign-in token context v1\n" . $context, true ) . ( $raw_id ? $id : hash( 'sha256', $id, true ) ) );
 
 		return $signed . '.' . self::b64url( hash_hmac( 'sha256', $signed, $key, true ) );
 	}
@@ -310,8 +311,8 @@ class SignInCookieBindingTest extends TestCase {
 
 		$this->assertStringStartsWith( self::IDP_SSO . '?SAMLRequest=', $started['url'] );
 		$this->assertNotSame( '', $started['id'], 'php-saml built the request' );
-		$this->assertMatchesRegularExpression( '/\Av1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}\z/', $started['token'] );
-		$this->assertLessThan( 300, strlen( $started['token'] ), 'under 300 bytes' );
+		$this->assertMatchesRegularExpression( '/\Av1\.[A-Za-z0-9_-]{96}\.[A-Za-z0-9_-]{43}\z/', $started['token'] );
+		$this->assertSame( 143, strlen( $started['token'] ), '143 bytes whatever the request ID' );
 		$this->assertSame( SIGN_IN_BINDING_COOKIE, $started['cookies'][0]['name'], 'the same __Host- cookie' );
 		$this->assertSame( [ 'path' => '/', 'secure' => true, 'httponly' => true, 'samesite' => 'None' ], array_diff_key( $started['cookies'][0]['options'], [ 'expires' => 1 ] ) );
 		$this->assertEqualsWithDelta( time() + SIGN_IN_REQUEST_TTL, $started['cookies'][0]['options']['expires'], 2 );
@@ -325,7 +326,7 @@ class SignInCookieBindingTest extends TestCase {
 		$this->assertEqualsWithDelta( time() + SIGN_IN_REQUEST_TTL, $flag, 2, 'the forwarding window flag, global group' );
 
 		$token = open_sign_in_token( $started['token'] );
-		$this->assertSame( $started['id'], $token['id'] );
+		$this->assertSame( hash( 'sha256', $started['id'], true ), $token['id_hash'] );
 		$this->assertSame( SIGN_IN_REQUEST_TTL, $token['expires'] - $token['issued'] );
 		$this->assertSame( self::mint( $started['id'], $token['issued'], sign_in_reuse_context( $GLOBALS['__saml_instance'] ) ), $started['token'], 'the format of the plan, byte for byte' );
 	}
@@ -335,6 +336,33 @@ class SignInCookieBindingTest extends TestCase {
 			'the /sso/login action'  => [ self::LOGIN, false ],
 			'forced SSO at wp-login' => [ self::FORCED, true ],
 		];
+	}
+
+	/**
+	 * Red team 0.14.0 VAL-I1: the token carries SHA-256 of the request ID, never the ID. Nothing in the cookie value,
+	 * raw or decoded, holds the ID, and the token is the same length for a long ID as for a short one. A token in the
+	 * plan's first form, the ID in the clear under a valid MAC, does not parse. Red on e16c346: the decoded payload
+	 * ended with the request ID, and the clear-ID form was accepted.
+	 */
+	public function test_the_token_never_carries_the_request_id_in_the_clear(): void {
+		$started = $this->start_past_ceiling();
+		[ , $payload ] = explode( '.', $started['token'] );
+		$decoded = (string) base64_decode( strtr( $payload, '-_', '+/' ) );
+
+		$this->assertStringNotContainsString( $started['id'], $started['token'] );
+		$this->assertStringNotContainsString( $started['id'], $decoded, 'not in the decoded payload' );
+		$this->assertSame( hash( 'sha256', $started['id'], true ), substr( $decoded, 40 ), 'its SHA-256 instead' );
+		$this->assertSame( 72, strlen( $decoded ) );
+
+		$context = sign_in_reuse_context( $GLOBALS['__saml_instance'] );
+		$long    = '_' . str_repeat( 'x', 127 );
+		$this->assertSame( strlen( $started['token'] ), strlen( self::mint( $long, time(), $context ) ), 'one length for every ID' );
+		$this->assertNull( $this->deliver( self::response( $long ), self::mint( $long, time(), $context ) )['status'], 'a 128-character ID binds' );
+
+		$clear = self::mint( $started['id'], time(), $context, null, null, true );
+		$this->assertNull( open_sign_in_token( $clear ), 'the clear-ID form does not parse' );
+		$this->assert_refused( $this->deliver( self::response( $started['id'] ), $clear ), 'unbound_request', 'the clear-ID form' );
+		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['token'] )['status'], 'the genuine token signs in' );
 	}
 
 	/** The per-client 429 still applies past the ceiling, and its line is unchanged. */
@@ -394,7 +422,7 @@ class SignInCookieBindingTest extends TestCase {
 		// A payload naming another request, re-encoded canonically, under the old MAC.
 		$raw          = (string) base64_decode( strtr( $payload, '-_', '+/' ) );
 		$other_id     = 'ONELOGIN_' . str_repeat( 'f', 40 );
-		$swapped      = 'v1.' . self::b64url( substr( $raw, 0, 40 ) . $other_id ) . '.' . $mac;
+		$swapped      = 'v1.' . self::b64url( substr( $raw, 0, 40 ) . hash( 'sha256', $other_id, true ) ) . '.' . $mac;
 		$later_expiry = 'v1.' . self::b64url( pack( 'NN', time(), time() + 86400 ) . substr( $raw, 8 ) ) . '.' . $mac;
 
 		$cases = [

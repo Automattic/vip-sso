@@ -20,8 +20,8 @@ const {
  * client made from its SP metadata), site B is /second/ (realm vip-e2e-b, no client: a Response is only
  * posted to its ACS). The two share the host and so the browser's one `__Host-` cookie.
  *
- *  - accept: a start past the ceiling is a 302 to Keycloak with a `v1.<payload>.<mac>` cookie under 300
- *    bytes, writes no option row, and the Keycloak sign-in completes: signed in, the cookie cleared, one
+ *  - accept: a start past the ceiling is a 302 to Keycloak with a `v1.<payload>.<mac>` cookie of 143
+ *    bytes that does not hold the request ID (red team 0.14.0 VAL-I1), writes no option row, and the Keycloak sign-in completes: signed in, the cookie cleared, one
  *    row of kind 4 (the claim, as on the row path), one `sign_in_start_cookie_bound` line, none refused.
  *  - replay refused: the genuine Response, held and then posted by the starting browser, signs in once;
  *    the same Response from a signed-out browser that still holds the token is refused `replayed` and
@@ -161,7 +161,7 @@ test.describe( 'PA-175 (0.14.0): the signed-cookie binding past the sign-in star
 			const cookie = await bindingCookie( context );
 			expect( cookie, 'the start set the binding cookie' ).toBeTruthy();
 			expect( cookie.value, 'a signed token' ).toMatch( TOKEN_FORM );
-			expect( cookie.value.length, 'under 300 bytes' ).toBeLessThan( 300 );
+			expect( cookie.value.length, '143 bytes' ).toBe( 143 );
 			expect( cookie.value, 'never a row nonce' ).not.toMatch( NONCE_FORM );
 			expect( cookie.httpOnly ).toBe( true );
 			expect( cookie.secure ).toBe( true );

@@ -84,12 +84,13 @@
  * ceiling got the 429 page, so a flood from many addresses refused every
  * new sign-in on the site or network. Now such a start builds its request
  * and puts a token in the same __Host- cookie instead of writing rows:
- * `v1.<payload>.<mac>`, base64url, the payload holding the request ID, when
+ * `v1.<payload>.<mac>`, base64url, the payload holding SHA-256 of the
+ * request ID (never the ID itself, red team 0.14.0 VAL-I1), when
  * it was issued and when it expires (SIGN_IN_REQUEST_TTL), and a tag of
  * sign_in_reuse_context(), all under HMAC-SHA-256 with a key derived from
  * wp_salt( 'auth' ) (sign_in_token_key()). Verify checks the MAC, then the
- * expiry, then that the context is this site's now, then that the request
- * ID is the Response's InResponseTo, with no database read, and refuses
+ * expiry, then that the context is this site's now, then that the hash is
+ * that of the Response's InResponseTo, with no database read, and refuses
  * with the reasons and the uniform 400 above. The claim after validation is
  * the same one-time claim. A nonce never parses as a token and a token is
  * never a nonce. Nothing is stored server-side, so a token cannot be sent
@@ -294,15 +295,16 @@ const SIGN_IN_BINDING_COOKIE = '__Host-vip_sso_sign_in';
 /**
  * A cookie-bound start's token as the cookie holds it (PA-vip-sso-174):
  * `v1.`, the base64url payload (8 bytes of times, a 32-byte context tag and
- * a request ID of 1 to 128 characters: 55 to 224 characters), `.`, and the
- * base64url HMAC-SHA-256 (43 characters). Nothing else parses.
+ * the 32-byte SHA-256 of the request ID, red team 0.14.0 VAL-I1: 72 bytes,
+ * 96 characters), `.`, and the base64url HMAC-SHA-256 (43 characters).
+ * Nothing else parses.
  */
-const SIGN_IN_TOKEN_PATTERN = '/\\Av1\\.([A-Za-z0-9_-]{55,224})\\.([A-Za-z0-9_-]{43})\\z/';
+const SIGN_IN_TOKEN_PATTERN = '/\\Av1\\.([A-Za-z0-9_-]{96})\\.([A-Za-z0-9_-]{43})\\z/';
 
-/** Longest cookie value read as a token; the pattern allows 271 characters. */
-const SIGN_IN_TOKEN_MAX_LENGTH = 300;
+/** Longest cookie value read as a token: exactly what the pattern allows, 143 characters. */
+const SIGN_IN_TOKEN_MAX_LENGTH = 143;
 
-/** A request ID a token may carry: an XML NCName as php-saml makes them, 128 characters at most. */
+/** A request ID a token may be issued for: an XML NCName as php-saml makes them, 128 characters at most. */
 const SIGN_IN_TOKEN_ID_PATTERN = '/\\A[A-Za-z_][A-Za-z0-9._-]{0,127}\\z/';
 
 /**
@@ -1003,7 +1005,9 @@ function sign_in_base64url_decode( $text ) {
 /**
  * A token for a cookie-bound start: `v1.` . payload . `.` . MAC, where the
  * payload is base64url of the issue time and the expiry (two 32-bit unsigned
- * big-endian integers), sign_in_token_context_tag() and the request ID, and
+ * big-endian integers), sign_in_token_context_tag() and SHA-256 of the
+ * request ID (raw, 32 bytes), so the cookie never holds the ID in the clear
+ * (red team 0.14.0 VAL-I1), and
  * the MAC is base64url of HMAC-SHA-256 over everything before it,
  * `v1.<payload>`, under sign_in_token_key(). '' when the ID is not one a
  * token may carry, the context is empty or there is no key.
@@ -1020,7 +1024,7 @@ function issue_sign_in_token( $id, $context ) {
 	}
 
 	$issued = time();
-	$signed = 'v1.' . sign_in_base64url( pack( 'NN', $issued, $issued + SIGN_IN_REQUEST_TTL ) . sign_in_token_context_tag( $context ) . $id );
+	$signed = 'v1.' . sign_in_base64url( pack( 'NN', $issued, $issued + SIGN_IN_REQUEST_TTL ) . sign_in_token_context_tag( $context ) . hash( 'sha256', (string) $id, true ) );
 
 	return $signed . '.' . sign_in_base64url( hash_hmac( 'sha256', $signed, $key, true ) );
 }
@@ -1033,7 +1037,7 @@ function issue_sign_in_token( $id, $context ) {
  * nonce never matches the pattern. Expiry and context are the caller's.
  *
  * @param mixed $value The cookie value.
- * @return array{id: string, issued: int, expires: int, tag: string}|null
+ * @return array{id_hash: string, issued: int, expires: int, tag: string}|null id_hash: SHA-256 of the request ID, raw.
  */
 function open_sign_in_token( $value ) {
 	if ( ! is_string( $value ) || strlen( $value ) > SIGN_IN_TOKEN_MAX_LENGTH || 1 !== preg_match( SIGN_IN_TOKEN_PATTERN, $value, $parts ) ) {
@@ -1044,19 +1048,18 @@ function open_sign_in_token( $value ) {
 	$mac     = sign_in_base64url_decode( $parts[2] );
 	$key     = sign_in_token_key();
 
-	if ( null === $payload || null === $mac || '' === $key || ! hash_equals( hash_hmac( 'sha256', 'v1.' . $parts[1], $key, true ), $mac ) ) {
+	if ( null === $payload || 72 !== strlen( $payload ) || null === $mac || '' === $key || ! hash_equals( hash_hmac( 'sha256', 'v1.' . $parts[1], $key, true ), $mac ) ) {
 		return null;
 	}
 
 	$times = unpack( 'Nissued/Nexpires', substr( $payload, 0, 8 ) );
-	$id    = (string) substr( $payload, 40 );
 
-	if ( ! is_array( $times ) || SIGN_IN_REQUEST_TTL !== $times['expires'] - $times['issued'] || 1 !== preg_match( SIGN_IN_TOKEN_ID_PATTERN, $id ) ) {
+	if ( ! is_array( $times ) || SIGN_IN_REQUEST_TTL !== $times['expires'] - $times['issued'] ) {
 		return null;
 	}
 
 	return array(
-		'id'      => $id,
+		'id_hash' => (string) substr( $payload, 40, 32 ),
 		'issued'  => (int) $times['issued'],
 		'expires' => (int) $times['expires'],
 		'tag'     => (string) substr( $payload, 8, 32 ),
@@ -1067,7 +1070,7 @@ function open_sign_in_token( $value ) {
  * The token in the browser's __Host- binding cookie, authenticated
  * (open_sign_in_token()), or null. Never a read.
  *
- * @return array{id: string, issued: int, expires: int, tag: string}|null
+ * @return array{id_hash: string, issued: int, expires: int, tag: string}|null
  */
 function held_sign_in_token() {
 	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- parsed by a strict pattern and authenticated before any field is used; on the uncached sign-in and ACS requests only.
@@ -1081,7 +1084,8 @@ function held_sign_in_token() {
  * (`unknown_request`); made for another context, another site of a
  * subdirectory network or the site before its SP or identity provider
  * settings changed (`unknown_request`: no sign-in this site started); made
- * for another request (`unbound_request`). No database read.
+ * for another request (`unbound_request`: SHA-256 of the InResponseTo is not
+ * the token's, compared with hash_equals). No database read.
  *
  * @param array|null $token          open_sign_in_token().
  * @param string     $in_response_to The Response's InResponseTo.
@@ -1103,7 +1107,7 @@ function sign_in_token_problem( $token, $in_response_to ) {
 		return 'unknown_request';
 	}
 
-	return hash_equals( $token['id'], (string) $in_response_to ) ? '' : 'unbound_request';
+	return hash_equals( $token['id_hash'], hash( 'sha256', (string) $in_response_to, true ) ) ? '' : 'unbound_request';
 }
 
 /**
