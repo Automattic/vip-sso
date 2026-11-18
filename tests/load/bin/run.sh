@@ -37,7 +37,8 @@
 #                                     The census job to a complete snapshot (each run within 20 s + one statement), counts equal a
 #                                     reference SQL count, page loads under 0.1 s with no role_holders() statement, the preflight
 #                                     cells, promotion and 10,000 subscriber creations. P1C_USERS, P1C_SITES, P1C_SITE_CAPS,
-#                                     P1C_DIRECT, P1C_CREATES, P1C_RESEED=1
+#                                     P1C_DIRECT, P1C_CREATES, P1C_RESEED=1, P1C_BASE_P50 (0.13.1's warm p50 on the same seed: the
+#                                     200-site preflight bar is within 30% of it, every run under the 120 s CLI budget)
 #   bin/run.sh P1 [admin counts...]   `wp vip-sso preflight` timing on a large site (default 50 25000;
 #                                     P1_USERS=1000000, P1_SITES="single multi", P1_REPLAY=200000,
 #                                     P1_MULTI_SITES=100, P1_RESEED=1 to ignore the recorded seed state)
@@ -572,7 +573,9 @@ P1C | P1-C)
 
 		# 1. The preflight cell at 200 sites (while the network is still that size), then grow to the full network.
 		if [ "$have_sites" -le 200 ]; then
-			python3 "$B/p1.py" "$site" "$admins" "$RUN" --query-budget "${P1_QUERY_BUDGET_MULTI:-28}" ${P1_SWITCH_BUDGET_MULTI:+--switch-budget "$P1_SWITCH_BUDGET_MULTI"} || echo "P1-C preflight bars not met at $have_sites sites, $admins administrators (see summary.md)"
+			# The bar is relative (SecUnit 0.14.0, verify r1 V1-03): within 30% of 0.13.1's warm p50 on this seed
+			# (P1C_BASE_P50, measured by verify on a 0.13.1 worktree) and every run inside the 120 s CLI budget.
+			python3 "$B/p1.py" "$site" "$admins" "$RUN" --query-budget "${P1_QUERY_BUDGET_MULTI:-28}" ${P1_SWITCH_BUDGET_MULTI:+--switch-budget "$P1_SWITCH_BUDGET_MULTI"} --baseline-p50 "${P1C_BASE_P50:-none}" --run-budget 120 || echo "P1-C preflight bars not met at $have_sites sites, $admins administrators (see summary.md)"
 		else
 			echo "P1-C: the network already has $have_sites sites; the 200-site preflight cell needs a reset stack, so it is skipped"
 		fi
