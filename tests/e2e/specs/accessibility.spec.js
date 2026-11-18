@@ -85,6 +85,71 @@ test.describe( 'axe: no WCAG 2.2 AA violations from plugin UI', () => {
 		}
 	} );
 
+	// Verify 0.14.0 r4 (V3-02): the 409 "Sign-in not started" page with VIP_SAML_REJECT_UNSOLICITED on
+	// (8092, the env override). As WordPress's session-expired modal shows it (a same-origin frame of a
+	// forced wp-login.php?interim-login=1): the frame's document, and the link, which targets the top
+	// window and, from the keyboard, opens the start there (Keycloak), not in the frame. A cross-site
+	// frame never renders it (core sends X-Frame-Options SAMEORIGIN and frame-ancestors 'self' on
+	// wp-login.php), so both wordings are also checked as top-level documents.
+	test( 'the sign-in-not-started page (409), framed and at top level', async ( { browser } ) => {
+		test.setTimeout( 90000 );
+		const FORCED = 'http://localhost:8092';
+		const LOGIN = `${ FORCED }/wp-login.php?interim-login=1&wp_lang=en_US`;
+		const SAME = 'Sign-in has to open in the full browser window. Start it from here instead.';
+		const CROSS = 'This sign-in was not started from this site. Start it from here instead.';
+		const setReject = ( on ) => {
+			if ( on ) {
+				wp( 'cli-forced', `option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_REJECT_UNSOLICITED: 'true' } ) }' --format=json` );
+			} else {
+				try { wp( 'cli-forced', 'option delete e2e_env_overrides' ); } catch ( e ) { /* already absent */ }
+			}
+		};
+
+		setReject( true );
+		try {
+			const ctx = await browser.newContext();
+			const page = await ctx.newPage();
+			const framed = page.waitForResponse( ( r ) => r.url().startsWith( `${ FORCED }/wp-login.php` ) );
+			await page.route( `${ FORCED }/verify-a11y-frame-host/`, ( r ) => r.fulfill( {
+				status: 200,
+				contentType: 'text/html',
+				body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Frame host</title></head><body><main><iframe title="Sign in" src="${ LOGIN }" width="600" height="500"></iframe></main></body></html>`,
+			} ) );
+			await page.goto( `${ FORCED }/verify-a11y-frame-host/` );
+			expect( ( await framed ).status(), 'the framed start is refused' ).toBe( 409 );
+			const frame = page.frameLocator( 'iframe' );
+			await expect( frame.getByText( SAME ) ).toBeVisible();
+			const link = frame.getByRole( 'link', { name: 'Start signing in', exact: true } );
+			await expect( link ).toHaveAttribute( 'target', '_top' );
+			await expectNoViolations( page, '409 page in a same-origin frame' );
+			await link.focus();
+			await expect( link ).toBeFocused();
+			await page.keyboard.press( 'Enter' );
+			await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
+			expect( page.frames(), 'the frame is gone: the start opened in the top window' ).toHaveLength( 1 );
+			await ctx.close();
+
+			// Both wordings as top-level documents: title, language, axe.
+			for ( const [ site, text ] of [ [ 'same-origin', SAME ], [ 'cross-site', CROSS ] ] ) {
+				const c = await browser.newContext();
+				const p = await c.newPage();
+				const refused = await p.request.get( LOGIN, { headers: { 'Sec-Fetch-Site': site, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe' }, maxRedirects: 0 } );
+				expect( refused.status(), `${ site }: the refused start` ).toBe( 409 );
+				const body = await refused.text();
+				await p.route( `${ FORCED }/verify-a11y-409/`, ( r ) => r.fulfill( { status: 409, contentType: 'text/html', body } ) );
+				await p.goto( `${ FORCED }/verify-a11y-409/` );
+				await expect( p ).toHaveTitle( /Sign-in not started/ );
+				expect( await p.evaluate( () => document.documentElement.lang ), `${ site }: a language` ).toBeTruthy();
+				await expect( p.getByText( text ) ).toBeVisible();
+				await expect( p.getByRole( 'link', { name: 'Start signing in', exact: true } ) ).toHaveAttribute( 'target', '_top' );
+				await expectNoViolations( p, `409 page, ${ site }, top level` );
+				await c.close();
+			}
+		} finally {
+			setReject( false );
+		}
+	} );
+
 	test( 'the replayed-response error page (403)', async ( { browser } ) => {
 		const first = await browser.newContext();
 		const page = await first.newPage();
