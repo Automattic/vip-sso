@@ -1882,6 +1882,13 @@ class SignInBindingTest extends TestCase {
 			$cases[ "$label, image" ]                  = [ $start, $forced, 'cross-site', 'no-cors', 'image' ];
 			$cases[ "$label, iframe" ]                 = [ $start, $forced, 'cross-site', 'navigate', 'iframe' ];
 			$cases[ "$label, sibling subdomain image" ] = [ $start, $forced, 'same-site', 'no-cors', 'image' ];
+			// Verify 0.14.0 r2 V2-02: this origin's own pages too. A sibling site of a subdirectory network shares
+			// the origin, and so does an author's post with an <img>. Red on 50b3319: each was counted.
+			$cases[ "$label, same-origin image" ]               = [ $start, $forced, 'same-origin', 'no-cors', 'image' ];
+			$cases[ "$label, same-origin fetch" ]               = [ $start, $forced, 'same-origin', 'cors', 'empty' ];
+			$cases[ "$label, sibling subdirectory site image" ] = [ $start, $forced, 'same-origin', 'no-cors', 'image' ];
+			$cases[ "$label, same-origin iframe" ]              = [ $start, $forced, 'same-origin', 'navigate', 'iframe' ];
+			$cases[ "$label, typed address, odd mode" ]         = [ $start, $forced, 'none', 'no-cors', 'empty' ];
 		}
 
 		return $cases;
@@ -1910,8 +1917,8 @@ class SignInBindingTest extends TestCase {
 			'same-site top-level navigation'     => [ 'same-site', 'navigate', 'document' ],
 			'no fetch metadata'                  => [ null, null, null ],
 			'Sec-Fetch-Site only'                => [ 'cross-site', null, null ],
-			'same-origin subresource'            => [ 'same-origin', 'no-cors', 'image' ],
-			'none (typed address), odd mode'     => [ 'none', 'no-cors', 'empty' ],
+			'same-origin top-level navigation'   => [ 'same-origin', 'navigate', 'document' ],
+			'typed address'                      => [ 'none', 'navigate', 'document' ],
 			'navigate with no Sec-Fetch-Dest'    => [ 'cross-site', 'navigate', null ],
 		];
 	}

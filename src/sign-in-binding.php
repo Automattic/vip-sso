@@ -238,9 +238,12 @@ const SIGN_IN_STARTS_WINDOW = 60;
  * again and are not counted), so 120 a minute is two people a second behind
  * one address. A client past it refuses only starts from its own address
  * (IPv4, or IPv6 /56), and a flood from it writes at most 480 rows a minute
- * (four a start). Another site cannot spend it from a visitor's browser: a
- * cross-site request that is not a top-level navigation is never counted
- * (request_is_cross_site_subresource(), red team 0.14.0 VAL-02). What is
+ * (four a start). No page, on another site or on this origin (a sibling
+ * site of a subdirectory network, an author's post), can spend it from a
+ * visitor's browser: a request that is not a top-level navigation is never
+ * counted (request_is_subresource(), red team 0.14.0 VAL-02, verify 0.14.0
+ * r2 V2-02), and neither is a prefetch or a prerender
+ * (request_is_speculative()). What is
  * left is the shared-address trade-off: anyone who really starts sign-ins
  * from an address (a top-level navigation, or a client that sends no fetch
  * metadata, such as curl) spends that address's budget. The budget
@@ -507,9 +510,11 @@ function end_forced_credential_attempt( $user ) {
  * 1. A request another site caused never replaces a sign-in this browser
  *    still has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
  *    Nor does one that is not a top-level navigation start anything: an
- *    image, a frame, a script's fetch or any other subresource request
- *    from another site is ended before it is counted, built or written
- *    (request_is_cross_site_subresource(), red team 0.14.0 VAL-02).
+ *    image, a frame, a script's fetch or any other subresource request,
+ *    from another site or from this origin (a sibling site of a
+ *    subdirectory network, an author's post), is ended before it is
+ *    counted, built or written (request_is_subresource(), red team 0.14.0
+ *    VAL-02, verify 0.14.0 r2 V2-02).
  * 2. A browser with a request outstanding that this site made for the
  *    identity provider it uses now, issued at most SIGN_IN_REUSE_MAX_AGE
  *    seconds ago, is sent to the identity provider with that request again
@@ -556,10 +561,11 @@ function start_bound_sign_in( $redirect ) {
 		keep_outstanding_sign_in( $redirect );
 	}
 
-	// Another site's subresource request is never counted (red team 0.14.0
-	// VAL-02): ended here, before the budget, so it spends nobody's.
-	if ( request_is_cross_site_subresource() ) {
-		refuse_cross_site_subresource_start( $redirect );
+	// A subresource request, from any site, is never counted (red team 0.14.0
+	// VAL-02, verify 0.14.0 r2 V2-02): ended here, before the reuse and the
+	// budget, so it spends nobody's.
+	if ( request_is_subresource() ) {
+		refuse_subresource_start( $redirect );
 	}
 
 	$reuse = reuses_sign_in_start();
@@ -1443,8 +1449,7 @@ function speculative_request_headers() {
  * `Sec-Fetch-Dest: document`, the fetch metadata of an address the person
  * typed, and with no action of theirs. So any page could make a visitor's
  * browser start sign-ins here and spend the start budget of their egress
- * address, past the gate for another site's subresources
- * (request_is_cross_site_subresource()). Only `Sec-Purpose` and the legacy
+ * address, past the gate for subresources (request_is_subresource()). Only `Sec-Purpose` and the legacy
  * headers tell the two apart, and browsers set them themselves.
  *
  * Each header is split into its tokens (list members, parameter names and
@@ -1556,32 +1561,30 @@ function request_is_cross_site() {
 }
 
 /**
- * Whether another site caused this request (request_is_cross_site()) and the
- * browser says it is not a top-level navigation: `Sec-Fetch-Mode` is present
- * and not `navigate`, or `Sec-Fetch-Dest` is present and not `document`
- * (red team 0.14.0 VAL-02). An `<img>`, an `<iframe>`, a `fetch()` in
- * `no-cors` mode or a `<script>` on any page sends one, and a page can send
- * as many as it likes without the person doing anything. Counted, each would
- * spend the budget of the visitor's egress address (an office NAT, a VPN or a
- * cloud security proxy), so one open tab could refuse everyone behind that
- * address. A top-level navigation from another site (a link on an intranet,
- * the identity provider's portal) still starts a sign-in: a page gets one
+ * Whether the browser says this request is not a top-level document
+ * navigation: `Sec-Fetch-Mode` is present and not `navigate`, or
+ * `Sec-Fetch-Dest` is present and not `document`, whatever `Sec-Fetch-Site`
+ * says (red team 0.14.0 VAL-02, verify 0.14.0 r2 V2-02). An `<img>`, an
+ * `<iframe>`, a `fetch()` or a `<script>` on any page sends one, and a page
+ * can send as many as it likes without the person doing anything. Counted,
+ * each would spend the budget of the visitor's egress address (an office
+ * NAT, a VPN or a cloud security proxy), so one open tab could refuse
+ * everyone behind that address. That includes a page of this origin: on a
+ * subdirectory network every site shares it, and an author's post may hold an
+ * `<img>`. A sign-in start has no use as a subresource, so none is one. A
+ * top-level navigation, from this site or another (a link on an intranet,
+ * the identity provider's portal), still starts a sign-in: a page gets one
  * per action the person takes.
  *
  * Browsers set these headers themselves and a page cannot change them
  * (forbidden header names). A request without them (an older browser, or a
  * client that is not a browser, such as curl) is treated as before: counted
  * like any other start, which is the documented shared-address trade-off and
- * nothing more. Each header is checked only when present, so a browser that
- * sends Sec-Fetch-Site but not the other two is treated as before too.
+ * nothing more. Each header is checked only when present.
  *
  * @return bool
  */
-function request_is_cross_site_subresource() {
-	if ( ! request_is_cross_site() ) {
-		return false;
-	}
-
+function request_is_subresource() {
 	$mode = isset( $_SERVER['HTTP_SEC_FETCH_MODE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_MODE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
 	$dest = isset( $_SERVER['HTTP_SEC_FETCH_DEST'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_DEST'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
 
@@ -1589,15 +1592,15 @@ function request_is_cross_site_subresource() {
 }
 
 /**
- * End a sign-in start that another site's subresource request caused
- * (request_is_cross_site_subresource()): nothing is counted, built, recorded
+ * End a sign-in start that a subresource request caused, from any site
+ * (request_is_subresource()): nothing is counted, built, recorded
  * or sent, and the cookie is left alone. HTTP 409 with a link to this site's
  * own sign-in start, never cached, as keep_outstanding_sign_in(). No audit
  * line: the request is anonymous and repeatable, and it changed nothing.
  *
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
-function refuse_cross_site_subresource_start( $redirect ) {
+function refuse_subresource_start( $redirect ) {
 	end_sign_in_start_unchanged(
 		$redirect,
 		__( 'This sign-in was not started from this site. Start it from here instead.', 'vip-sso' ),
