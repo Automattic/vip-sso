@@ -86,20 +86,15 @@ function setReject( on ) {
 	}
 }
 
-/** How many sign-in start rows the site holds, read through wpResult() (an empty list prints nothing). */
+/**
+ * How many sign-in start rows the site holds, read through wpResult() (an empty list prints nothing). The names are
+ * filtered here because WP-CLI 2.12's `option list --transients` lists every `_site_transient_*` row whatever the
+ * search, so neither the raw list nor `--format=count` is a count of start rows (verify 0.13.1 r2 V2-01).
+ */
 function startRows( cli = 'cli' ) {
 	const r = wpResult( cli, `option list --transients --search='${ START_ROWS }' --field=option_name` );
 	expect( r.code, r.out ).toBe( 0 );
 	return r.out.split( '\n' ).map( ( l ) => l.trim() ).filter( ( l ) => START_ROW_NAME.test( l ) ).length;
-}
-
-/** The same count through `--format=count`, to show the two agree (the search matches only start rows). */
-function startRowsCounted( cli = 'cli' ) {
-	const r = wpResult( cli, `option list --transients --search='${ START_ROWS }' --format=count` );
-	expect( r.code, r.out ).toBe( 0 );
-	const n = Number( lastLine( r.out ) );
-	expect( Number.isInteger( n ), `a row count (got: ${ r.out })` ).toBe( true );
-	return n;
 }
 
 /** Remove every start row and the rate counters a spec left behind. */
@@ -182,7 +177,6 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02: /sso/login starts with
 			expect( cookie, 'the start set the binding cookie' ).toBeTruthy();
 			const afterStart = startRows();
 			expect( afterStart, 'the first start wrote its rows: four (record and index, each with its timeout row)' ).toBe( 4 );
-			expect( startRowsCounted(), 'the search counts only start rows' ).toBe( afterStart );
 
 			// Same browser, request still live: no new rows, the same cookie, on to the IdP again.
 			await a.goto( `${ BASE }/sso/login` );
