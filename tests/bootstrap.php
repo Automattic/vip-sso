@@ -49,6 +49,21 @@ function vip_sso_test_record_write( $function ) {
 	$GLOBALS['__wp_write_calls'][] = $function;
 }
 
+/**
+ * Tell the store shim that a user meta access reached a named point, so a
+ * test can interleave another request or stall this one there
+ * (VIP_SSO_Test_Store_Wpdb::interleave() and stall(), PA-vip-sso-160). Points:
+ * `meta:read:<key>` (after the read), `meta:add:<key>` (before the insert's
+ * unique check), `meta:insert:<key>` (the unique check passed, the row has not
+ * landed: inside the insert), `meta:added:<key>` (the row landed),
+ * `meta:update:<key>` and `meta:delete:<key>` (before the write lands).
+ */
+function vip_sso_test_point( $point ) {
+	if ( ( $GLOBALS['wpdb'] ?? null ) instanceof VIP_SSO_Test_Store_Wpdb ) {
+		$GLOBALS['wpdb']->at( $point );
+	}
+}
+
 if ( ! function_exists( 'home_url' ) ) {
 	function home_url( $path = '' ) {
 		// Matches core: a relative path is joined with exactly one slash.
@@ -650,6 +665,7 @@ if ( ! function_exists( 'status_header' ) ) {
 if ( ! function_exists( 'update_user_meta' ) ) {
 	function update_user_meta( $user_id, $key, $value, $prev_value = '' ) {
 		vip_sso_test_record_write( 'update_user_meta' );
+		vip_sso_test_point( 'meta:update:' . $key );
 		// Core's compare-and-swap: with a previous value, only that value is replaced.
 		if ( '' !== $prev_value && ( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? null ) !== $prev_value ) {
 			return false;
@@ -763,6 +779,7 @@ if ( ! function_exists( 'get_user_meta' ) ) {
 
 		$values = vip_sso_test_meta_values( $user_id, $key, true );
 		vip_sso_test_meta_race( $key ); // after the read: what the caller saw is now stale
+		vip_sso_test_point( 'meta:read:' . $key );
 
 		return $single ? ( $values[0] ?? '' ) : $values;
 	}
@@ -773,6 +790,7 @@ if ( ! function_exists( 'delete_user_meta' ) ) {
 	function delete_user_meta( $user_id, $key, $value = '' ) {
 		vip_sso_test_record_write( 'delete_user_meta' );
 		vip_sso_test_meta_race( $key ); // before the write
+		vip_sso_test_point( 'meta:delete:' . $key );
 		$rows = vip_sso_test_meta_values( $user_id, $key );
 		if ( ! $rows ) {
 			return false;
@@ -822,16 +840,23 @@ if ( ! function_exists( 'add_user_meta' ) ) {
 			unset( $GLOBALS['__before_add_user_meta'] );
 			$fire();
 		}
+		vip_sso_test_point( 'meta:add:' . $key );
 		$exists = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
 		if ( $unique && $exists ) {
 			return false;
 		}
+		// Inside the insert: core has made its unique check and the row has not landed. A request stalled here
+		// lands its row afterward whatever another request wrote meanwhile, as a second row.
+		vip_sso_test_point( 'meta:insert:' . $key );
+		$exists = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
 		if ( $exists ) {
 			// Core adds a second row for the same key.
 			$GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ][] = $value;
+			vip_sso_test_point( 'meta:added:' . $key );
 			return true;
 		}
 		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
+		vip_sso_test_point( 'meta:added:' . $key );
 		// A test lands a simultaneous request's insert right after this one:
 		// $GLOBALS['__after_add_user_meta'] = [ key, callable ], one shot.
 		if ( isset( $GLOBALS['__after_add_user_meta'] ) && $GLOBALS['__after_add_user_meta'][0] === $key ) {
@@ -1084,6 +1109,8 @@ $GLOBALS['__wp_expired_purges']   = [];
 // tests and for every caller of it (PA-vip-sso-124, 126, 127, 129). Tests call
 // $GLOBALS['wpdb']->reset() in setUp().
 require_once __DIR__ . '/shims/wpdb-store.php';
+// The Store namespace's clock, which the shim's stall hook moves (PA-vip-sso-160).
+require_once __DIR__ . '/shims/store-clock.php';
 
 $GLOBALS['wpdb'] = new VIP_SSO_Test_Store_Wpdb();
 

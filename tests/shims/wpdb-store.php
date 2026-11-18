@@ -21,6 +21,32 @@
  *    before an INSERT IGNORE is decided, so a test can interleave another
  *    writer between a caller's check and its claim.
  *
+ * Interleave and stall hooks, for the race matrix of the binding lock
+ * (PA-vip-sso-160 and 161, plan 0.13.0 section 3.2):
+ *
+ *  - interleave( $point, $run, $skip = 0 ): one shot. When the request under
+ *    test reaches $point, $run runs first: another request's whole sign-in or
+ *    command, landed between two steps of this one.
+ *  - stall( $point, $seconds, $during = null, $skip = 0 ): one shot. At
+ *    $point the clock moves forward by $seconds (both the Store and the
+ *    Identity clock), then $during runs (the takeover), then the stalled
+ *    request goes on. A stall longer than Store\BINDING_LOCK_TTL is a holder
+ *    whose lock expired under it.
+ *  - advance_clock( $seconds ): move both clocks; reset() puts the Store clock
+ *    back, a test that moved the Identity clock unsets
+ *    $GLOBALS['__identity_clock_offset'] itself.
+ *
+ * Points. A store statement, before it is decided: `store:<kind>`, and after:
+ * `store:<kind>:after`, with <kind> one of insert_replay (a replay claim or a
+ * lock insert), insert_name_id, owner, release_stale, release_user,
+ * release_user_except, reap_lock, unlock. A user meta access (fired by the
+ * bootstrap's user meta functions through vip_sso_test_point()):
+ * `meta:read:<key>`, `meta:add:<key>`, `meta:insert:<key>` (inside the insert:
+ * the unique check passed, the row lands after the hook), `meta:added:<key>`,
+ * `meta:update:<key>`, `meta:delete:<key>` (the delete lands after the hook).
+ * Armed hooks fire in the order they were armed; a hook is disarmed before it
+ * runs, so the request it lands does not fire it again.
+ *
  * The bootstrap installs one instance in $GLOBALS['wpdb']; the callers of the
  * tables (Security, the sign-in answer, the preflight) read it through the
  * helpers below, and a test calls reset() in setUp(). A test that wants its own
@@ -97,6 +123,12 @@ class VIP_SSO_Test_Store_Wpdb {
 	/** @var int Replay rows the purge removed, in total. */
 	public $purged = 0;
 
+	/** @var array<int,array{0:string,1:callable,2:int}> Armed one-shot hooks: point, callable, accesses to skip first. */
+	public $points = array();
+
+	/** @var string[] Every point reached while at least one hook was armed, in order (for a test's own assertions). */
+	public $reached = array();
+
 	public function __construct() {
 		$this->tables = array(
 			$this->base_prefix . 'vip_sso_replay'  => true,
@@ -120,6 +152,9 @@ class VIP_SSO_Test_Store_Wpdb {
 		$this->duplicate_reports_one = false;
 		$this->before_insert         = null;
 		$this->purged                = 0;
+		$this->points                = array();
+		$this->reached               = array();
+		unset( $GLOBALS['__store_clock_offset'] );
 		$this->last_error            = '';
 		$this->usermeta_meta_key_index = true;
 	}
@@ -188,6 +223,75 @@ class VIP_SSO_Test_Store_Wpdb {
 			'kind'       => $kind,
 			'expires_at' => $expires_at,
 		);
+	}
+
+	/**
+	 * Land another request at a point of the request under test, once.
+	 *
+	 * @param string   $point See the file header.
+	 * @param callable $run   The other request.
+	 * @param int      $skip  Times the point is reached before the hook fires.
+	 */
+	public function interleave( $point, callable $run, $skip = 0 ) {
+		$this->points[] = array( (string) $point, $run, (int) $skip );
+	}
+
+	/**
+	 * Stall the request under test at a point, once: the clock moves forward
+	 * by $seconds, then $during (a takeover by another request) runs.
+	 *
+	 * @param string        $point   See the file header.
+	 * @param int           $seconds How long the request stalls.
+	 * @param callable|null $during  What happens meanwhile.
+	 * @param int           $skip    Times the point is reached before the hook fires.
+	 */
+	public function stall( $point, $seconds, ?callable $during = null, $skip = 0 ) {
+		$this->interleave(
+			$point,
+			static function () use ( $seconds, $during ) {
+				self::advance_clock( (int) $seconds );
+
+				if ( null !== $during ) {
+					$during();
+				}
+			},
+			$skip
+		);
+	}
+
+	/** Move the Store clock and the Identity clock forward together. */
+	public static function advance_clock( $seconds ) {
+		$GLOBALS['__store_clock_offset']    = (int) ( $GLOBALS['__store_clock_offset'] ?? 0 ) + (int) $seconds;
+		$GLOBALS['__identity_clock_offset'] = (int) ( $GLOBALS['__identity_clock_offset'] ?? 0 ) + (int) $seconds;
+	}
+
+	/**
+	 * The request under test reached a point: fire the first hook armed for it.
+	 *
+	 * @param string $point See the file header.
+	 */
+	public function at( $point ) {
+		if ( ! $this->points ) {
+			return;
+		}
+
+		$this->reached[] = (string) $point;
+
+		foreach ( $this->points as $i => $armed ) {
+			if ( $armed[0] !== $point ) {
+				continue;
+			}
+
+			if ( $armed[2] > 0 ) {
+				--$this->points[ $i ][2];
+				return;
+			}
+
+			unset( $this->points[ $i ] );
+			$this->points = array_values( $this->points );
+			$armed[1]();
+			return;
+		}
 	}
 
 	public function role_table( $role ) {
@@ -434,6 +538,15 @@ class VIP_SSO_Test_Store_Wpdb {
 
 		$on_replay = $m[1] === $replay_t;
 
+		$this->at( 'store:' . $kind );
+		$result = $this->decide( $kind, $m, $sql, $on_replay );
+		$this->at( 'store:' . $kind . ':after' );
+
+		return $result;
+	}
+
+	/** The answer of one recognized statement on an existing table. */
+	private function decide( $kind, array $m, $sql, $on_replay ) {
 		switch ( $kind ) {
 			case 'insert_replay':
 			case 'insert_name_id':

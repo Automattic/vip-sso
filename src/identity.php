@@ -938,6 +938,75 @@ function enforce_cert( $user_id, array $stored, $idp, array $certs, $write = tru
 }
 
 /**
+ * What a sign-in that the NameID check accepted means for the rows recorded
+ * with the account's binding: pure, no write and no audit line
+ * (PA-vip-sso-160). Skeleton: refuses until the ticket lands.
+ *
+ * @param array  $stored stored_binding() of the account, state 'bound'.
+ * @param string $idp    The verifying IdP's entityId.
+ * @param array  $certs  verified_certs().
+ * @return array{refuse: string, extra: array, certs: string[], idp: string, index: bool, rotated: bool, write: bool}
+ *         `refuse` is '' or the refuse() reason with `extra` its detail; `certs` the certificate set to hold;
+ *         `idp` the entityId to record, '' for no change; `index` whether the logout index row is missing;
+ *         `rotated` whether a changed set is audited `identity_binding_rotated`; `write` whether anything differs
+ *         from what is stored.
+ */
+function refresh_decision( array $stored, string $idp, array $certs ): array { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
+	return array(
+		'refuse'  => 'identity_mismatch',
+		'extra'   => array( 'detail' => 'binding_busy' ),
+		'certs'   => array(),
+		'idp'     => '',
+		'index'   => false,
+		'rotated' => false,
+		'write'   => false,
+	);
+}
+
+/**
+ * Write what refresh_decision() decided: the IdP row, the certificate set,
+ * the index row, the `identity_binding_rotated` line. Only while this request
+ * holds the account's lock (with_binding_lock()). Skeleton: writes nothing.
+ *
+ * @param int    $user_id  Account.
+ * @param array  $stored   stored_binding() read under the lock.
+ * @param array  $decision refresh_decision() of $stored.
+ * @param string $source   One of SOURCES for an index row written with its time; '' writes the plain marker.
+ * @return bool Whether the rows are now as decided.
+ */
+function apply_refresh( $user_id, array $stored, array $decision, $source = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
+	return false;
+}
+
+/**
+ * Hold a bound account's sign-in to the rows recorded with its binding and
+ * bring them up to date under the account lock, or refuse. Skeleton: refuses.
+ *
+ * @param int    $user_id Account.
+ * @param array  $stored  stored_binding() of the account, state 'bound', bound to this sign-in's NameID.
+ * @param string $idp     The verifying IdP's entityId.
+ * @param array  $certs   verified_certs().
+ * @param bool   $write   Whether this sign-in may write; false decides the same and writes nothing.
+ */
+function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $write = true ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
+	refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_busy' ) );
+}
+
+/**
+ * VIP_SAML_IDENTITY_BINDING=off: the stored NameID, its index row and the IdP
+ * follow the sign-in, under the account lock and only when a row would
+ * change. Skeleton: writes nothing.
+ *
+ * @param int    $user_id Account that signed in.
+ * @param string $hash    name_id_hash() of the NameID and Format it signed in with.
+ * @param string $idp     The verifying IdP's entityId; '' records none.
+ * @return bool Whether the rows are now this sign-in's.
+ */
+function follow_sign_in( $user_id, $hash, $idp = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
+	return false;
+}
+
+/**
  * Whether an account is administrator-level, so SSO may not bind it on
  * first sight in strict mode.
  *
@@ -1368,6 +1437,47 @@ function release_binding_lock( $user_id ) {
 
 	held_binding_locks( (int) $user_id, 0 );
 	unlock_account( (int) $user_id, $token );
+}
+
+/**
+ * Whether this request must stop writing an account's binding rows: it does
+ * not hold the account's lock, or the lock is within its last seconds
+ * (PA-vip-sso-161). Skeleton: always true.
+ *
+ * @param int $user_id Account.
+ * @return bool
+ */
+function lock_deadline_passed( $user_id ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
+	return true;
+}
+
+/**
+ * Whether this request lost an account's lock while it held it: it ran into
+ * lock_deadline_passed(), or its release deleted nothing (PA-vip-sso-161).
+ * Skeleton: always true.
+ *
+ * @param int       $user_id Account.
+ * @param bool|null $set     True records a lost lock, false forgets it; null reads.
+ * @return bool
+ */
+function lost_binding_lock( $user_id, $set = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
+	return true;
+}
+
+/**
+ * After a write that lost its lock: take the lock again, once, and under it
+ * settle what this request left behind against the rows as they are now
+ * (plan 0.13.0 section 3.2, PA-vip-sso-161). Skeleton: accepts nothing.
+ *
+ * @param int             $user_id Account.
+ * @param string          $hash    The NameID hash this request tried to bind, or refreshed.
+ * @param string          $source  One of SOURCES for a request that tried to bind; '' for a refresh, which is never accepted here.
+ * @param string          $idp     entityId of the IdP configuration; '' records none.
+ * @param string|string[] $cert    Certificate fingerprint(s) the bind would have recorded.
+ * @return bool Whether the account is bound to exactly $hash with its rows whole, so the late request's sign-in stands.
+ */
+function reconcile_lost_lock( $user_id, $hash, $source = '', $idp = '', $cert = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- skeleton.
+	return false;
 }
 
 /**
