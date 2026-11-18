@@ -343,7 +343,8 @@ function kill_switch_notice() {
  * Strict binding (the default) refuses an existing administrator-level account
  * until an operator binds it. Shown when binding is strict, SSO is configured
  * and the census snapshot (Census\snapshot()) counts at least one such account
- * unbound; gone otherwise. A count only: no login, email or ID.
+ * unbound, or could not finish the count; gone otherwise. A count only: no
+ * login, email or ID.
  *
  * Shown to whoever may change these settings (manage_network_options on the
  * Network Settings screen, manage_options on Settings > General), on the
@@ -357,7 +358,9 @@ function kill_switch_notice() {
  * "Updating."; with an incomplete one (`more`, or a job still paging) it keeps
  * the "More administrator-level accounts" sentence and adds "N of M sites
  * examined so far"; with one whose read failed (`read_error`) it says the
- * number may be low and names preflight for the cause. A request that finds no
+ * number may be low and names preflight for the cause. A snapshot that counted
+ * none but is incomplete or failed is never silent: it says the count could
+ * not be finished and names preflight for a live count. A request that finds no
  * snapshot or a stale one books the census job (not for a read that failed
  * for good, Census\needs_recount()) (Census\ensure_booked(): no token write, a cron read when one is
  * already booked), which is how per-site mode gets its first count.
@@ -421,6 +424,21 @@ function unbound_admins_notice() {
 	}
 
 	if ( 0 === $count ) {
+		// Fail loud (SecUnit, 0.14.0): a zero from a count that did not finish
+		// or whose read failed is not "none", so the screen says so.
+		if ( '' !== $error || ! empty( $snapshot['more'] ) || empty( $snapshot['complete'] ) ) {
+			printf(
+				'<div class="notice notice-warning" id="vip-sso-unbound-admins" role="region" aria-labelledby="vip-sso-unbound-admins-title"><p id="vip-sso-unbound-admins-title"><strong>%1$s</strong> %2$s %3$s</p></div>',
+				esc_html__( 'Warning:', 'vip-sso' ),
+				esc_html__( 'VIP SSO could not finish counting administrator-level accounts that are not bound.', 'vip-sso' ),
+				sprintf(
+					/* translators: %s: the command, in code markup */
+					esc_html__( 'Run %s for a live count.', 'vip-sso' ),
+					'<code>wp vip-sso preflight</code>'
+				)
+			);
+		}
+
 		return;
 	}
 

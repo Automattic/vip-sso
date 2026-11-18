@@ -3159,7 +3159,9 @@ function identity_binding_census_warns( array $accounts ) {
  * The identity_binding result from the census snapshot, for the ability
  * (Census\snapshot(); nothing is counted). No snapshot yet is a skip that says
  * the accounts are being counted (a warn when something else already warns);
- * a stale or incomplete one warns and says so. The snapshot holds numbers
+ * a stale or incomplete one warns and says so, and one that counted no
+ * unbound account but is incomplete or failed warns that the count could not
+ * be finished (never a pass). The snapshot holds numbers
  * only, so there are no account IDs, pending or legacy counts here.
  *
  * @param string   $mode   Binding mode.
@@ -3219,6 +3221,12 @@ function identity_binding_from_snapshot( $mode, array $warns, array $detail ) {
 		$warns[]              = 'The last count could not read every administrator-level account, so these numbers may be low. Run wp vip-sso preflight for the cause.';
 	} elseif ( empty( $snapshot['complete'] ) && (int) $snapshot['sites_total'] > 0 ) {
 		$warns[] = sprintf( '%d of %d sites examined so far.', (int) $snapshot['sites_examined'], (int) $snapshot['sites_total'] );
+	}
+
+	// Fail loud (SecUnit, 0.14.0): a zero from a count that did not finish or
+	// whose read failed is a warn that says so, never a pass.
+	if ( 0 === $unbound && ( $partial || '' !== $error ) ) {
+		$warns[] = 'VIP SSO could not finish counting administrator-level accounts that are not bound. Run `wp vip-sso preflight` for a live count.';
 	}
 
 	if ( 0 === $total && ! $partial ) {

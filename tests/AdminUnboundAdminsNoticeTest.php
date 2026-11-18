@@ -489,6 +489,58 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertArrayHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'] );
 	}
 
+	/**
+	 * Red on cf2f29d (SecUnit decision, 0.14.0: fail loud): a snapshot that
+	 * counted no unbound account but did not finish, or whose read failed,
+	 * rendered nothing on the screen, and the ability could pass on it. Both
+	 * now say the count is not complete; the ability warns.
+	 *
+	 * @dataProvider unfinished_zero_counts
+	 */
+	public function test_an_unfinished_or_failed_count_of_zero_is_never_silent( array $over, bool $network ): void {
+		if ( $network ) {
+			$this->network_mode();
+			$over += [ 'scope' => 'network' ];
+		}
+		$this->store_snapshot( $over + [ 'unbound' => 0, 'total' => 0 ] );
+
+		$html = $this->notice();
+
+		$this->assertStringContainsString( 'id="vip-sso-unbound-admins"', $html );
+		$this->assertStringContainsString( 'notice-warning', $html );
+		$this->assertStringContainsString( '<strong>Warning:</strong> VIP SSO could not finish counting administrator-level accounts that are not bound.', $html );
+		$this->assertStringContainsString( 'Run <code>wp vip-sso preflight</code> for a live count.', $html );
+		$this->assertStringNotContainsString( 'cannot sign in with SSO', $html, 'no count is claimed' );
+
+		$check = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ], \WPVIP\SSO\Identity\MAX_EXAMINED, 'snapshot' );
+
+		$this->assertSame( 'warn', $check['status'], 'not a pass' );
+		$this->assertStringContainsString( 'VIP SSO could not finish counting administrator-level accounts that are not bound. Run `wp vip-sso preflight` for a live count.', $check['message'] );
+		$this->assertStringNotContainsString( 'Every administrator-level account is bound', $check['message'] );
+	}
+
+	public static function unfinished_zero_counts(): array {
+		return [
+			'a job still paging a network'      => [ [ 'complete' => false, 'sites_examined' => 1200, 'sites_total' => 5000 ], true ],
+			'incomplete with no site total'     => [ [ 'complete' => false, 'sites_examined' => 0, 'sites_total' => 0 ], false ],
+			'stopped at the row cap'            => [ [ 'more' => true ], false ],
+			'a transient read failure'          => [ [ 'complete' => false, 'read_error' => 'transient', 'sites_examined' => 0, 'sites_total' => 1 ], false ],
+			'a permanent read failure'          => [ [ 'complete' => false, 'read_error' => 'permanent', 'sites_examined' => 0, 'sites_total' => 1 ], false ],
+			'a failed read across the network'  => [ [ 'complete' => false, 'read_error' => 'transient', 'sites_examined' => 3, 'sites_total' => 40 ], true ],
+		];
+	}
+
+	public function test_a_complete_count_of_zero_stays_silent_and_the_ability_passes(): void {
+		$this->store_snapshot( [ 'unbound' => 0, 'total' => 2 ] );
+
+		$this->assertSame( '', $this->notice() );
+
+		$check = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ], \WPVIP\SSO\Identity\MAX_EXAMINED, 'snapshot' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertStringNotContainsString( 'could not finish counting', $check['message'] );
+	}
+
 	public function test_an_incomplete_snapshot_keeps_the_existing_sentences_and_says_how_far_it_got(): void {
 		$this->network_mode();
 		$this->store_snapshot( [ 'unbound' => 4, 'scope' => 'network', 'complete' => false, 'more' => true, 'sites_examined' => 1200, 'sites_total' => 5000 ] );
