@@ -389,10 +389,13 @@ function read_error_kind( $last_error ) {
 /**
  * Whether an account's capabilities rows make it administrator-level, as
  * Identity\holds_admin_role_elsewhere() judges it at sign-in: a row on one
- * of $site_keys that grants, as boolean true, a role of $role_names or an
- * ADMIN_LEVEL_CAPS capability (a direct grant). A role or capability stored
- * as false, a value that is not an array (a serialized string that contains
- * the pattern) and a key not in $site_keys do not count. Pure.
+ * of $site_keys that grants, with a value that is not empty, a role of
+ * $role_names or an ADMIN_LEVEL_CAPS capability (a direct grant). `true`,
+ * `1` and `'1'` count; a role or capability stored as `false`, `0`, `'0'` or
+ * `''`, a value that is not an array (a serialized string that contains the
+ * pattern) and a key not in $site_keys do not. Through verify 0.14.0 r2 only
+ * `=> true` counted here while sign-in counted any non-empty value (V2-03).
+ * Pure.
  *
  * @param array    $meta       Capabilities meta key => decoded value.
  * @param string[] $role_names Administrator-level role names.
@@ -408,7 +411,7 @@ function confirms_admin_level( array $meta, array $role_names, array $site_keys 
 		}
 
 		foreach ( $caps as $name => $granted ) {
-			if ( true === $granted && ( in_array( (string) $name, $role_names, true ) || in_array( (string) $name, ADMIN_LEVEL_CAPS, true ) ) ) {
+			if ( ! empty( $granted ) && ( in_array( (string) $name, $role_names, true ) || in_array( (string) $name, ADMIN_LEVEL_CAPS, true ) ) ) {
 				return true;
 			}
 		}
@@ -907,13 +910,21 @@ function on_add_user_to_blog( $user_id, $role = '' ) {
 
 /**
  * Hook: added_user_meta, updated_user_meta. Bumps when a capabilities row's
- * new value grants, as true, an ADMIN_LEVEL_CAPS capability (WP_User::add_cap()
- * fires no role hook) or an administrator-level role. A role written straight
+ * new value holds an administrator-level role or grants an ADMIN_LEVEL_CAPS
+ * capability (WP_User::add_cap() fires no role hook). A role written straight
  * into the row (an importer, `wp user meta update`,
- * update_user_meta( $id, '<prefix>capabilities', array( 'administrator' => true ) ))
+ * update_user_meta( $id, '<prefix>capabilities', array( 'administrator' => 1 ) ))
  * fires no role hook either (verify 0.14.0 r1 V1-04). WP_User::set_role()
  * writes the row and then fires set_user_role, so a promotion through it
  * writes the token twice and books one job.
+ *
+ * Judged as WordPress judges the row (verify 0.14.0 r2 V2-03): a role is held
+ * whenever its key is in the row, whatever the value, `false` included
+ * (WP_User::get_role_caps() takes roles from the keys alone), and a capability
+ * is granted when its value is not empty (WP_User::has_cap() tests
+ * `! empty()`, so `1` and `'1'` grant and `false`, `0` and `'0'` do not).
+ * Through r2 only `=> true` bumped. A bump that was not needed costs one
+ * count; a missed one leaves the snapshot current for up to CENSUS_MAX_AGE.
  *
  * @param int    $meta_id  Meta ID.
  * @param int    $user_id  Account.
@@ -928,7 +939,7 @@ function on_capabilities_meta( $meta_id, $user_id = 0, $meta_key = '', $value = 
 	}
 
 	foreach ( $value as $name => $granted ) {
-		if ( true === $granted && ( in_array( (string) $name, ADMIN_LEVEL_CAPS, true ) || is_admin_level_role( (string) $name ) ) ) {
+		if ( is_admin_level_role( (string) $name ) || ( ! empty( $granted ) && in_array( (string) $name, ADMIN_LEVEL_CAPS, true ) ) ) {
 			bump();
 			return;
 		}

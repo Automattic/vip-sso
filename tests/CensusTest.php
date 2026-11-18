@@ -329,6 +329,8 @@ class CensusTest extends TestCase {
 			'administrator on another site'   => array( array( 3 => array( 'administrator' => true ) ), true ),
 			'editor'                          => array( array( 3 => array( 'editor' => true ) ), false ),
 			'administrator stored as b:0'     => array( array( 3 => array( 'administrator' => false ) ), false ),
+			'administrator stored as i:1'     => array( array( 3 => array( 'administrator' => 1 ) ), true ),
+			'direct manage_options as i:1'    => array( array( 3 => array( 'manage_options' => 1 ) ), true ),
 			'direct manage_options'           => array(
 				array(
 					3 => array(
@@ -439,9 +441,14 @@ class CensusTest extends TestCase {
 		update_user_meta( 41, 'wp_3_capabilities', array( 'shop_boss' => true ) );
 		$this->assertSame( 2, $this->writes_of( Census\GENERATION_OPTION ), 'a custom role that grants an administrator-level capability, on another site\'s row' );
 
-		update_user_meta( 41, 'wp_3_capabilities', array( 'editor' => true, 'administrator' => false ) );
+		update_user_meta( 41, 'wp_3_capabilities', array( 'editor' => true, 'manage_options' => false ) );
 		update_user_meta( 41, 'nickname', array( 'administrator' => true ) );
-		$this->assertSame( 2, $this->writes_of( Census\GENERATION_OPTION ), 'a role that is not administrator-level, one stored as false, or another key: no token write' );
+		$this->assertSame( 2, $this->writes_of( Census\GENERATION_OPTION ), 'a role that is not administrator-level, a capability stored as false, or another key: no token write' );
+
+		// Verify 0.14.0 r2 V2-03: WordPress takes a role from the row's key whatever its value
+		// (WP_User::get_role_caps()), so a role stored as false is held and bumps. Through r2 it did not.
+		update_user_meta( 41, 'wp_3_capabilities', array( 'editor' => true, 'administrator' => false ) );
+		$this->assertSame( 3, $this->writes_of( Census\GENERATION_OPTION ), 'an administrator-level role stored as false' );
 
 		$this->run_job_to_the_end();
 		$this->assertSame( 1, Census\snapshot()['total'], 'the next job counts the account written straight into the row' );
@@ -589,6 +596,59 @@ class CensusTest extends TestCase {
 			) 
 		);
 		$this->assertSame( 1, $this->writes_of( Census\GENERATION_OPTION ) );
+	}
+
+	/**
+	 * Verify 0.14.0 r2 V2-03. WordPress takes roles from a capabilities row's keys whatever the value
+	 * (WP_User::get_role_caps()) and grants a capability on `! empty()` (WP_User::has_cap()). Red on 50b3319: only
+	 * `=> true` bumped, so a row written with `1`, `'1'` or `false` left the snapshot current.
+	 *
+	 * @dataProvider capabilities_rows_that_bump
+	 */
+	public function test_a_capabilities_row_bumps_as_wordpress_reads_it( array $row ): void {
+		$GLOBALS['__wp_roles']['shop_manager'] = array( 'manage_options' => true );
+
+		Census\on_capabilities_meta( 1, 5, 'wp_3_capabilities', $row );
+
+		$this->assertSame( 1, $this->writes_of( Census\GENERATION_OPTION ) );
+	}
+
+	/** @return array<string, array{0: array}> */
+	public static function capabilities_rows_that_bump(): array {
+		return array(
+			'administrator => true'             => array( array( 'administrator' => true ) ),
+			'administrator => 1'                => array( array( 'administrator' => 1 ) ),
+			"administrator => '1'"              => array( array( 'administrator' => '1' ) ),
+			'administrator => false (core: held)' => array( array( 'administrator' => false ) ),
+			'administrator => 0 (core: held)'   => array( array( 'administrator' => 0 ) ),
+			'custom admin-level role => 1'      => array( array( 'shop_manager' => 1 ) ),
+			'manage_options => 1'               => array( array( 'subscriber' => true, 'manage_options' => 1 ) ),
+			"manage_options => '1'"             => array( array( 'subscriber' => true, 'manage_options' => '1' ) ),
+		);
+	}
+
+	/** A capability stored empty is not granted (WP_User::has_cap()), and a role that is not administrator-level never bumps. */
+	public function test_a_capabilities_row_that_grants_nothing_administrator_level_does_not_bump(): void {
+		foreach ( array( array( 'manage_options' => 0 ), array( 'manage_options' => '0' ), array( 'manage_options' => '' ), array( 'manage_options' => null ), array( 'editor' => 1 ), array( 'subscriber' => true ) ) as $row ) {
+			Census\on_capabilities_meta( 1, 5, 'wp_3_capabilities', $row );
+		}
+
+		$this->assertSame( 0, $this->writes_of( Census\GENERATION_OPTION ) );
+	}
+
+	/**
+	 * Verify 0.14.0 r2 V2-03: the confirm counts a non-empty value, as sign-in does
+	 * (Identity\holds_admin_role_elsewhere() skips only an empty one). Red on 50b3319 for `=> 1` and `=> '1'`.
+	 */
+	public function test_the_confirm_counts_a_non_empty_value_as_sign_in_does(): void {
+		foreach ( array( 1, '1', true ) as $value ) {
+			$this->assertTrue( Census\confirms_admin_level( array( 'wp_capabilities' => array( 'administrator' => $value ) ), array( 'administrator' ), array( 'wp_capabilities' ) ), var_export( $value, true ) . ' role' );
+			$this->assertTrue( Census\confirms_admin_level( array( 'wp_capabilities' => array( 'subscriber' => true, 'manage_options' => $value ) ), array( 'administrator' ), array( 'wp_capabilities' ) ), var_export( $value, true ) . ' capability' );
+		}
+
+		foreach ( array( false, 0, '0', '', null ) as $value ) {
+			$this->assertFalse( Census\confirms_admin_level( array( 'wp_capabilities' => array( 'manage_options' => $value ) ), array( 'administrator' ), array( 'wp_capabilities' ) ), var_export( $value, true ) . ' capability' );
+		}
 	}
 
 	public function test_the_hooks_are_registered_and_filtered(): void {
