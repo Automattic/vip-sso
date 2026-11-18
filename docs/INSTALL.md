@@ -90,7 +90,7 @@ Use `vip dev-env`. For a test IdP, run a SimpleSAMLphp or Keycloak container nex
 
 ## Removing
 
-Deleting the plugin from **Plugins** in WP Admin (a `plugins/` install) drops its two tables and its schema and self-test options, and clears its scheduled events: on every site of a multisite network, 200 sites per page and at most 50 pages (10,000 sites). A `client-mu-plugins` copy is never deleted that way, so removing it from the repository leaves the data in place. When a second copy of the plugin is loaded during the delete, nothing is removed, because the data belongs to the copy that is still running. Read more in [Remove VIP SSO](guides/install.md#remove-vip-sso).
+Deleting the plugin from **Plugins** in WP Admin (a `plugins/` install) drops its two tables and its schema and self-test options, and clears its scheduled events and, since 0.13.1, the cached administrator count (the `vip_sso_unbound_admins` transient): on every site of a multisite network, 200 sites per page and at most 50 pages (10,000 sites). A `client-mu-plugins` copy is never deleted that way, so removing it from the repository leaves the data in place. When a second copy of the plugin is loaded during the delete, nothing is removed, because the data belongs to the copy that is still running. Read more in [Remove VIP SSO](guides/install.md#remove-vip-sso).
 
 ## Updating
 
