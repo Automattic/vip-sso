@@ -30,6 +30,9 @@ const { PASSWORD, createKcUser, deleteKcUser, lastLine } = require( './keycloak-
  *     switch is on write at most one `kill_switch_blocked` line per site and
  *     action per hour; a signed-in user's refusal stays one line each. Also
  *     needs a persistent object cache.
+ *  1b. 0.13.1 (red team 0.13.1 CH-02): on the 8101 shared-cookie per-site
+ *     subdirectory network, a start on site B by a browser with a sign-in
+ *     outstanding on site A goes to site B's own IdP with its own request.
  *  4. `wp vip-sso status` says the metadata URL answers 503 while the kill
  *     switch is on, and prints the URL as before when it is off.
  *
@@ -271,6 +274,108 @@ test.describe( 'PA-169 VAL-06: /sso/login starts with VIP_SAML_REJECT_UNSOLICITE
 		} finally {
 			await holder.close();
 			await strangers.dispose();
+		}
+	} );
+} );
+
+// --- 1b. 0.13.1 CH-02: the reuse is scoped to the site and its IdP ------------
+
+/**
+ * Red team 0.13.1 CH-02 / PR-01 on the 8101 shared-cookie instance: a
+ * SUBDIRECTORY network in per-site mode, so localhost:8101/ and
+ * localhost:8101/forced/ share the host and with it the browser's one
+ * __Host- binding cookie and its one record. Site A (main) trusts realm
+ * vip-e2e, site B (/forced/) realm vip-e2e-b, each from its live descriptor.
+ * With a sign-in outstanding on site A, the same browser's start on site B
+ * goes to site B's own identity provider with a request of its own (site B's
+ * ACS, another ID), never site A's. A start back on site A then makes a new
+ * request too (the record now names site B's). Only the redirects are
+ * checked (maxRedirects 0), so no Keycloak client is needed. Site B is not
+ * forced here; the spec puts back both sites' metadata and the overrides.
+ */
+test.describe( '0.13.1 CH-02: on a shared-cookie subdirectory network, a start on site B never sends site A\'s request', () => {
+	const SHARED = 'http://localhost:8101';
+	const SHARED_B = `${ SHARED }/forced`;
+	const SHARED_CLI = 'cli-sharedcookie';
+	const COMPOSE_FILE = require( 'path' ).join( __dirname, '..', 'docker-compose.yml' );
+	const SITES = [ { url: `${ SHARED }/`, realm: 'vip-e2e' }, { url: `${ SHARED_B }/`, realm: 'vip-e2e-b' } ];
+	/** @type {Record<string, string|null>} */
+	const previous = {};
+
+	/** `wp option update` on one site of 8101 with the value on stdin, so XML and quotes survive. */
+	const setSiteOption = ( url, name, value ) => require( 'child_process' ).execSync(
+		`docker compose -f "${ COMPOSE_FILE }" exec -T ${ SHARED_CLI } wp --path=/var/www/html --allow-root --url=${ url } option update ${ name }`,
+		{ input: value, encoding: 'utf8', stdio: [ 'pipe', 'pipe', 'pipe' ] }
+	);
+
+	/** The ID and ACS URL of the AuthnRequest a redirect carries (HTTP-Redirect binding, deflated). */
+	const requestOf = ( url ) => {
+		const xml = require( 'zlib' ).inflateRawSync( Buffer.from( samlRequestOf( url ), 'base64' ) ).toString( 'utf8' );
+		return {
+			id: ( xml.match( /\sID="([^"]+)"/ ) || [] )[ 1 ] || '',
+			acs: ( xml.match( /AssertionConsumerServiceURL="([^"]+)"/ ) || [] )[ 1 ] || '',
+		};
+	};
+
+	test.beforeAll( async ( { request } ) => {
+		for ( const site of SITES ) {
+			const had = wpResult( SHARED_CLI, `--url=${ site.url } option get sso_idp_metadata` );
+			previous[ site.url ] = 0 === had.code ? had.out : null;
+			const descriptor = await ( await request.get( `${ KC }/realms/${ site.realm }/protocol/saml/descriptor` ) ).text();
+			expect( descriptor, `${ site.realm } descriptor` ).toContain( 'EntityDescriptor' );
+			setSiteOption( site.url, 'sso_idp_metadata', descriptor );
+			wp( SHARED_CLI, `--url=${ site.url } option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_REJECT_UNSOLICITED: 'true' } ) }' --format=json` );
+		}
+		clearStartState( SHARED_CLI );
+	} );
+
+	test.afterAll( () => {
+		for ( const site of SITES ) {
+			for ( const step of [
+				() => wpResult( SHARED_CLI, `--url=${ site.url } option delete e2e_env_overrides` ),
+				() => ( null === previous[ site.url ] ? wpResult( SHARED_CLI, `--url=${ site.url } option delete sso_idp_metadata` ) : setSiteOption( site.url, 'sso_idp_metadata', /** @type {string} */ ( previous[ site.url ] ) ) ),
+			] ) {
+				try { step(); } catch ( e ) { console.warn( `shared-cookie cleanup: ${ e.message }` ); }
+			}
+		}
+		try { clearStartState( SHARED_CLI ); } catch ( e ) { console.warn( `shared-cookie cleanup: ${ e.message }` ); }
+	} );
+
+	test( 'two sites, same browser: the second site\'s start goes to its own IdP with its own request', async ( { browser } ) => {
+		const context = await browser.newContext();
+		const own = { headers: { 'Sec-Fetch-Site': 'same-origin' }, maxRedirects: 0 };
+
+		try {
+			const a = await context.request.get( `${ SHARED }/sso/login/`, own );
+			expect( a.status(), 'site A starts a sign-in' ).toBe( 302 );
+			expect( a.headers().location, 'at site A\'s realm' ).toContain( `${ KC }/realms/vip-e2e/` );
+			const first = requestOf( a.headers().location );
+			const cookie = ( await context.cookies( SHARED ) ).find( ( c ) => c.name === COOKIE );
+			expect( cookie, 'the host-wide binding cookie' ).toBeTruthy();
+			const rows = startRows( SHARED_CLI );
+
+			const b = await context.request.get( `${ SHARED_B }/sso/login/`, own );
+			expect( b.status(), 'site B starts a sign-in' ).toBe( 302 );
+			expect( b.headers().location, 'at site B\'s own realm' ).toContain( `${ KC }/realms/vip-e2e-b/` );
+			const second = requestOf( b.headers().location );
+			expect( second.id, 'not site A\'s request' ).not.toBe( first.id );
+			expect( samlRequestOf( b.headers().location ) ).not.toBe( samlRequestOf( a.headers().location ) );
+			expect( second.acs, 'with site B\'s ACS' ).toContain( '/forced/' );
+			expect( startRows( SHARED_CLI ), 'a start of its own writes its own rows (0.13.0)' ).toBeGreaterThan( rows );
+			expect( ( await context.cookies( SHARED ) ).find( ( c ) => c.name === COOKIE ).value, 'the same browser nonce' ).toBe( cookie.value );
+
+			// Control: site B again, its request young and its own, is sent on with the same request.
+			const again = await context.request.get( `${ SHARED_B }/sso/login/`, own );
+			expect( again.status() ).toBe( 302 );
+			expect( samlRequestOf( again.headers().location ), 'the same site may reuse its own request' ).toBe( samlRequestOf( b.headers().location ) );
+
+			// Back on site A: site B's request is not offered to site A's IdP either.
+			const back = await context.request.get( `${ SHARED }/sso/login/`, own );
+			expect( back.status() ).toBe( 302 );
+			expect( back.headers().location ).toContain( `${ KC }/realms/vip-e2e/` );
+			expect( requestOf( back.headers().location ).id, 'a new request for site A' ).not.toBe( second.id );
+		} finally {
+			await context.close();
 		}
 	} );
 } );

@@ -382,7 +382,9 @@ services:
   # both sites share the cookie path, so a sign-in on one site is a valid
   # LOGGED_IN and auth cookie on the other: the red-team 0.9.1 P-01 setup that
   # the subdomain per-site instance (wordpress-persite, COOKIE_DOMAIN empty)
-  # cannot reach. Used by persite-session-origin.spec.js.
+  # cannot reach. Used by persite-session-origin.spec.js, and by
+  # sign-in-start-cap-and-audit-lines.spec.js (the env override, per site, turns
+  # VIP_SAML_REJECT_UNSOLICITED on: two sites, one host, one binding cookie).
   wordpress-sharedcookie:
     image: *wp-image
     depends_on: *wp-depends-on-mysql
@@ -395,6 +397,7 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     ports:
       - "8101:80"
 
@@ -411,6 +414,7 @@ services:
       - *plugin-volume
       - *mu-volume
       - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
   # --- Per-site multisite instance: VIP_SAML_NETWORK_MODE=false, so each site

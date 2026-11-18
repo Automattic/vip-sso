@@ -64,7 +64,13 @@
  * record sealed under a key made from the browser's nonce, which the site
  * never stores, so only the browser that holds the cookie can have it sent
  * again, and no browser can choose it: php-saml made the ID at the first
- * start. Another site's start is still ended first, as above. (2) A start
+ * start. Another site's start is still ended first, as above. The request is
+ * sent again only by a start for the site and identity provider it was made
+ * for (sign_in_reuse_context(), red team 0.13.1 CH-02): on a subdirectory
+ * network every site shares the host and so the one __Host- cookie, and site
+ * B must never send site A's request, with site A's ACS, to site A's
+ * identity provider. And only while it is young (SIGN_IN_REUSE_MAX_AGE): an
+ * older one, still live, is replaced by a new request. (2) A start
  * that would write rows is counted per site in the object cache, and past
  * SIGN_IN_STARTS_PER_WINDOW in one window it is refused with a 429 page
  * before anything is built or written (sign_in_start_capped()).
@@ -163,9 +169,31 @@ const SIGN_IN_SEALED_PATTERN = '/\\A[A-Za-z0-9+\\/]{40,8192}={0,2}\\z/';
  * same browser to send it again (PA-vip-sso-169). With less left, the person
  * could not finish at the identity provider in time, so that start makes a
  * new request with its own SIGN_IN_REQUEST_TTL, as every start did before.
- * Sending a request again never moves its expiry.
+ * Sending a request again never moves its expiry. With SIGN_IN_REUSE_MAX_AGE
+ * at 180 and a ten-minute life this rule never decides today (a request young
+ * enough has 420 seconds left); it is kept so that a shorter
+ * SIGN_IN_REQUEST_TTL can never send a request that is about to expire.
  */
 const SIGN_IN_REUSE_MIN_LEFT = 120;
+
+/**
+ * Most seconds since an outstanding request was issued for a new start from
+ * the same browser to send it again (0.13.1, red team 0.13.1 CH-02). Older,
+ * and still live, the start makes a new request, as every start did before
+ * PA-vip-sso-169.
+ *
+ * Why 180. Identity providers commonly check an AuthnRequest's IssueInstant
+ * against their clock with a few minutes' allowance for skew, and some apply
+ * a maximum request age; a request sent again carries its first start's
+ * IssueInstant, so an old one can be refused at the identity provider for
+ * nothing the person did. Three minutes stays inside the usual allowances
+ * (Okta accepted a request sent again in testing), still covers a double
+ * click, a second tab and a quick retry, which is what the reuse is for, and
+ * keeps the age of a request in flight far below the ten minutes it can be
+ * answered for. The age is the record's expiry less SIGN_IN_REQUEST_TTL: the
+ * record holds no other time, and every record is written with that life.
+ */
+const SIGN_IN_REUSE_MAX_AGE = 180;
 
 /** Seconds in one window of the per-site count of sign-in starts that write rows. */
 const SIGN_IN_STARTS_WINDOW = 60;
@@ -264,9 +292,11 @@ function start_bound_sign_in_from_forced_login() {
  *
  * 1. A request another site caused never replaces a sign-in this browser
  *    still has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
- * 2. A browser with a request outstanding is sent to the identity provider
- *    with that request again (reusable_sign_in_url(), PA-vip-sso-169): no
- *    row, no cookie, no new expiry.
+ * 2. A browser with a request outstanding that this site made for the
+ *    identity provider it uses now, issued at most SIGN_IN_REUSE_MAX_AGE
+ *    seconds ago, is sent to the identity provider with that request again
+ *    (reusable_sign_in_url(), PA-vip-sso-169): no row, no cookie, no new
+ *    expiry. Any other outstanding request is replaced by step 3.
  * 3. Any other start writes rows, so it is counted, and past the cap it is
  *    refused (sign_in_start_capped(), refuse_capped_sign_in_start()).
  *
@@ -311,7 +341,7 @@ function start_bound_sign_in( $redirect ) {
 	$id    = (string) $auth->getLastRequestID();
 	$nonce = binding_nonce();
 
-	record_sign_in_request( $id, hash( 'sha256', $nonce ), seal_sign_in_request( $nonce, $id, $url ) );
+	record_sign_in_request( $id, hash( 'sha256', $nonce ), seal_sign_in_request( $nonce, $id, $url, sign_in_reuse_context( $auth ) ) );
 	send_binding_cookie( $nonce, SIGN_IN_REQUEST_TTL );
 
 	if ( function_exists( 'nocache_headers' ) ) {
@@ -415,20 +445,110 @@ function sign_in_seal_key( $nonce ) {
 }
 
 /**
- * Seal the AuthnRequest a start sent, for the record (PA-vip-sso-169):
- * AES-256-GCM under sign_in_seal_key(), with SHA-256 of the request ID as
- * the associated data, so a sealed request opens only beside the record that
- * names it. The plain text is the SAMLRequest parameter php-saml built, read
- * from the URL it returned. '' when anything is missing: the record is then
- * written without it and the browser's next start makes a new request.
+ * What a sealed request was made for, as text: the site that started it and
+ * the identity provider it targets (red team 0.13.1 CH-02). A request is sent
+ * again only by a start whose context is the same, byte for byte, so a start
+ * on another site, or after the site's SP or identity provider settings
+ * changed, makes a request of its own.
  *
- * @param string $nonce The browser's nonce (64 hexadecimal characters).
- * @param string $id    AuthnRequest ID.
- * @param string $url   The identity provider URL php-saml returned for it.
- * @return string Base64 of IV, tag and cipher text, or ''.
+ * - The SP entity ID and ACS URL the request carries, and the identity
+ *   provider's entity ID and SSO URL it is sent to, all as php-saml holds
+ *   them for this start.
+ * - Per-site mode (and a single site): the current blog ID as well. On a
+ *   subdirectory network each site has its own SP and identity provider but
+ *   shares the host, and with it the browser's one __Host- cookie and its one
+ *   record; the blog ID keeps two sites apart even when their settings are
+ *   alike.
+ * - Network mode: no blog ID. Every site uses the main site's SP and ACS, the
+ *   request names no site (RelayState does, and each start sends its own),
+ *   and the response comes back to the main site's ACS, is forwarded by that
+ *   RelayState to the site that started this time, and is checked there
+ *   against the browser's record, which names this request. So a request
+ *   whose SP entity ID, ACS URL and identity provider are the current ones
+ *   may be sent again from any site of the network; a site whose identity
+ *   provider differs gets its own.
+ *
+ * '' when php-saml has no value for one of them: nothing is sealed and
+ * nothing is sent again.
+ *
+ * @param \OneLogin\Saml2\Auth $auth php-saml instance of this start.
+ * @return string
  */
-function seal_sign_in_request( $nonce, $id, $url ) {
-	if ( '' === (string) $id || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', (string) $nonce ) || ! function_exists( 'openssl_encrypt' ) ) {
+function sign_in_reuse_context( $auth ) {
+	try {
+		$settings = $auth->getSettings();
+		$sp       = (array) $settings->getSPData();
+		$idp      = (array) $settings->getIdPData();
+	} catch ( \Throwable $e ) {
+		return '';
+	}
+
+	$values = array(
+		(string) ( $sp['entityId'] ?? '' ),
+		(string) ( $sp['assertionConsumerService']['url'] ?? '' ),
+		(string) ( $idp['entityId'] ?? '' ),
+		(string) ( $idp['singleSignOnService']['url'] ?? '' ),
+	);
+
+	if ( in_array( '', $values, true ) ) {
+		return '';
+	}
+
+	$network = is_multisite() && (bool) apply_filters( 'wpsimplesaml_network_activated', false );
+	$scope   = $network ? 'network' : 'site ' . get_current_blog_id();
+
+	return implode( "\n", array_merge( array( 'vip-sso sign-in context v1', $scope ), $values ) );
+}
+
+/**
+ * A browser's tag for a context: HMAC-SHA-256 of sign_in_reuse_context()
+ * under a key made from the nonce (not the sealing key, so no key serves two
+ * algorithms). Kept in the record beside the sealed request, where a start
+ * compares it before opening anything, and part of the seal's associated
+ * data, so a record whose tag was rewritten still does not open. Keyed by the
+ * nonce so the record says nothing about which site wrote it to anyone
+ * without the cookie.
+ *
+ * @param string $nonce   The browser's nonce (64 hexadecimal characters).
+ * @param string $context sign_in_reuse_context().
+ * @return string 32 bytes.
+ */
+function sign_in_context_tag( $nonce, $context ) {
+	$key = hash_hmac( 'sha256', 'vip-sso sign-in context v1', (string) hex2bin( (string) $nonce ), true );
+
+	return hash_hmac( 'sha256', (string) $context, $key, true );
+}
+
+/**
+ * The associated data of a sealed request: SHA-256 of the request ID, which
+ * the record holds beside it, and the context tag. A sealed request opens
+ * only beside the record that names it and for the context it was made for.
+ *
+ * @param string $id_hash SHA-256 (hex) of the request ID.
+ * @param string $tag     sign_in_context_tag() (32 bytes).
+ * @return string
+ */
+function sign_in_seal_aad( $id_hash, $tag ) {
+	return (string) $id_hash . ':' . bin2hex( (string) $tag );
+}
+
+/**
+ * Seal the AuthnRequest a start sent, for the record (PA-vip-sso-169):
+ * AES-256-GCM under sign_in_seal_key(), with sign_in_seal_aad() as the
+ * associated data. The sealed bytes are the context tag (32), the IV (12),
+ * the GCM tag (16) and the cipher text. The plain text is the SAMLRequest
+ * parameter php-saml built, read from the URL it returned. '' when anything
+ * is missing, the context included: the record is then written without it
+ * and the browser's next start makes a new request.
+ *
+ * @param string $nonce   The browser's nonce (64 hexadecimal characters).
+ * @param string $id      AuthnRequest ID.
+ * @param string $url     The identity provider URL php-saml returned for it.
+ * @param string $context sign_in_reuse_context() of the start that built it.
+ * @return string Base64 of the sealed bytes, or ''.
+ */
+function seal_sign_in_request( $nonce, $id, $url, $context ) {
+	if ( '' === (string) $id || '' === (string) $context || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', (string) $nonce ) || ! function_exists( 'openssl_encrypt' ) ) {
 		return '';
 	}
 
@@ -441,10 +561,12 @@ function seal_sign_in_request( $nonce, $id, $url ) {
 		return '';
 	}
 
+	$context_tag = sign_in_context_tag( $nonce, $context );
+
 	try {
 		$iv     = random_bytes( 12 );
 		$tag    = '';
-		$sealed = openssl_encrypt( $request, 'aes-256-gcm', sign_in_seal_key( $nonce ), OPENSSL_RAW_DATA, $iv, $tag, hash( 'sha256', (string) $id ), 16 );
+		$sealed = openssl_encrypt( $request, 'aes-256-gcm', sign_in_seal_key( $nonce ), OPENSSL_RAW_DATA, $iv, $tag, sign_in_seal_aad( hash( 'sha256', (string) $id ), $context_tag ), 16 );
 	} catch ( \Throwable $e ) {
 		return '';
 	}
@@ -453,16 +575,53 @@ function seal_sign_in_request( $nonce, $id, $url ) {
 		return '';
 	}
 
-	return base64_encode( $iv . $tag . $sealed ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- cipher text stored in an option value.
+	return base64_encode( $context_tag . $iv . $tag . $sealed ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- cipher text stored in an option value.
+}
+
+/**
+ * The AuthnRequest a browser's record holds, opened for this start's
+ * context, or '' (red team 0.13.1 CH-02). The context tag in the record is
+ * compared first: a record made on another site, or before the site's SP or
+ * identity provider settings changed, is not opened. Then the seal must open
+ * under this browser's nonce with this context and the record's request hash
+ * as associated data. A 0.13.0 record (no context tag) never opens.
+ *
+ * @param string $nonce   The browser's nonce (64 hexadecimal characters).
+ * @param array  $live    outstanding_sign_in() of that nonce.
+ * @param string $context sign_in_reuse_context() of this start.
+ * @return string The request (raw, as php-saml built it), or ''.
+ */
+function open_sign_in_request( $nonce, array $live, $context ) {
+	$raw = '' !== (string) ( $live['sealed'] ?? '' ) ? base64_decode( (string) $live['sealed'], true ) : false; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- cipher text from the record, authenticated below.
+
+	if ( '' === (string) $context || ! is_string( $raw ) || strlen( $raw ) < 61 || ! function_exists( 'openssl_decrypt' ) ) {
+		return '';
+	}
+
+	$context_tag = sign_in_context_tag( $nonce, $context );
+
+	if ( ! hash_equals( $context_tag, substr( $raw, 0, 32 ) ) ) {
+		return '';
+	}
+
+	try {
+		$request = openssl_decrypt( substr( $raw, 60 ), 'aes-256-gcm', sign_in_seal_key( $nonce ), OPENSSL_RAW_DATA, substr( $raw, 32, 12 ), substr( $raw, 44, 16 ), sign_in_seal_aad( (string) $live['hash'], $context_tag ) );
+	} catch ( \Throwable $e ) {
+		return '';
+	}
+
+	return is_string( $request ) ? $request : '';
 }
 
 /**
  * The identity provider URL that sends a browser's outstanding AuthnRequest
  * again, or '' when this start must make a new one (PA-vip-sso-169).
  *
- * Only for a record with at least SIGN_IN_REUSE_MIN_LEFT seconds left whose
- * sealed request opens under this browser's nonce and beside the request
- * hash the record holds. Nothing is written and the expiry is not moved:
+ * Only for a record issued at most SIGN_IN_REUSE_MAX_AGE seconds ago, with at
+ * least SIGN_IN_REUSE_MIN_LEFT seconds left, whose sealed request was made
+ * for this start's site and identity provider and opens under this
+ * browser's nonce beside the request hash the record holds
+ * (open_sign_in_request()). Nothing is written and the expiry is not moved:
  * the request can be answered until the time its first start set, no later.
  * The request is the one php-saml built then, byte for byte; the RelayState
  * is this start's, and a site that signs its requests signs this one as
@@ -480,16 +639,17 @@ function seal_sign_in_request( $nonce, $id, $url ) {
  * @return string
  */
 function reusable_sign_in_url( $auth, $nonce, array $live, $redirect ) {
-	$raw = '' !== $live['sealed'] ? base64_decode( $live['sealed'], true ) : false; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- cipher text from the record, authenticated below.
+	$now = time();
 
-	if ( $live['expires'] - time() < SIGN_IN_REUSE_MIN_LEFT || ! is_string( $raw ) || strlen( $raw ) < 29 || ! function_exists( 'openssl_decrypt' ) ) {
+	// Issued when the record was written, SIGN_IN_REQUEST_TTL before its expiry.
+	if ( $now - ( $live['expires'] - SIGN_IN_REQUEST_TTL ) > SIGN_IN_REUSE_MAX_AGE || $live['expires'] - $now < SIGN_IN_REUSE_MIN_LEFT ) {
 		return '';
 	}
 
 	try {
-		$request = openssl_decrypt( substr( $raw, 28 ), 'aes-256-gcm', sign_in_seal_key( $nonce ), OPENSSL_RAW_DATA, substr( $raw, 0, 12 ), substr( $raw, 12, 16 ), $live['hash'] );
+		$request = open_sign_in_request( $nonce, $live, sign_in_reuse_context( $auth ) );
 
-		if ( ! is_string( $request ) || '' === $request ) {
+		if ( '' === $request ) {
 			return '';
 		}
 
