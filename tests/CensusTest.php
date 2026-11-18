@@ -284,7 +284,7 @@ class CensusTest extends TestCase {
 		$this->assertStringContainsString( 'manage_options', $this->role_holder_statements()[0], 'the capability names are in the pattern, the statement is the same' );
 	}
 
-	public function test_a_serialized_look_alike_or_a_role_stored_as_false_is_not_counted(): void {
+	public function test_a_serialized_look_alike_or_a_capability_stored_empty_is_not_counted(): void {
 		$this->account(
 			9,
 			array(
@@ -292,16 +292,25 @@ class CensusTest extends TestCase {
 					'subscriber' => true,
 					'note'       => '"administrator";b:1;',
 				),
-			) 
+			)
 		);
 		$this->account(
 			10,
 			array(
 				1 => array(
-					'administrator'  => false,
+					'subscriber'     => true,
 					'manage_options' => false,
 				),
-			) 
+			)
+		);
+		$this->account(
+			11,
+			array(
+				1 => array(
+					'subscriber' => true,
+					'role'       => 'administrator',
+				),
+			)
 		);
 
 		$census = Census\count_live();
@@ -309,6 +318,42 @@ class CensusTest extends TestCase {
 		$this->assertSame( array(), $census['accounts']['ids'] );
 		$this->assertSame( 0, $census['accounts']['total'] );
 		$this->assertFalse( Census\confirms_admin_level( array( 'wp_capabilities' => array( 'note' => '"administrator";b:1;' ) ), array( 'administrator' ), array( 'wp_capabilities' ) ) );
+		$this->assertFalse( Census\confirms_admin_level( array( 'wp_capabilities' => array( 'role' => 'administrator' ) ), array( 'administrator' ), array( 'wp_capabilities' ) ), 'a string value equal to a role name is not a role' );
+	}
+
+	/**
+	 * Verify 0.14.0 r3 V3-01: the count reads a capabilities row by core's rule, as sign-in does. A role key holds
+	 * the role whatever its value (WP_User::get_role_caps()); a capability grants when not empty (WP_User::has_cap()).
+	 * Red on bc49a42: the SQL prefilter found only `=> true`, so count_live() and the job left these accounts out
+	 * while sign-in (and the bump) treated them as administrator-level; sign-in also skipped `=> false` and `=> 0`.
+	 *
+	 * @dataProvider rows_core_reads_as_administrator_level
+	 */
+	public function test_count_live_the_job_and_sign_in_agree_with_core_on_a_capabilities_row( array $row, bool $expected ): void {
+		$this->network( 3 );
+		$user = $this->account( 21, array( 3 => $row ) );
+		$this->account( 22, array( 3 => array( 'subscriber' => true ) ) );
+
+		$this->assertSame( $expected ? array( 21 ) : array(), Census\count_live()['accounts']['ids'], 'count_live()' );
+
+		$this->run_job_to_the_end();
+		$this->assertSame( $expected ? 1 : 0, Census\snapshot()['total'], 'the job' );
+
+		$this->assertSame( $expected, holds_admin_role_elsewhere( $user ), 'sign-in' );
+	}
+
+	/** @return array<string, array{0: array, 1: bool}> */
+	public static function rows_core_reads_as_administrator_level(): array {
+		return array(
+			'administrator => true'      => array( array( 'administrator' => true ), true ),
+			'administrator => 1'         => array( array( 'administrator' => 1 ), true ),
+			"administrator => '1'"       => array( array( 'administrator' => '1' ), true ),
+			'administrator => false'     => array( array( 'administrator' => false ), true ),
+			'administrator => 0'         => array( array( 'administrator' => 0 ), true ),
+			'manage_options => 1'        => array( array( 'subscriber' => true, 'manage_options' => 1 ), true ),
+			'manage_options => 0'        => array( array( 'subscriber' => true, 'manage_options' => 0 ), false ),
+			'a look-alike string value'  => array( array( 'subscriber' => true, 'role' => 'administrator' ), false ),
+		);
 	}
 
 	public function test_the_confirm_judges_only_the_keys_it_is_given(): void {
@@ -328,7 +373,11 @@ class CensusTest extends TestCase {
 		return array(
 			'administrator on another site'   => array( array( 3 => array( 'administrator' => true ) ), true ),
 			'editor'                          => array( array( 3 => array( 'editor' => true ) ), false ),
-			'administrator stored as b:0'     => array( array( 3 => array( 'administrator' => false ) ), false ),
+			'administrator stored as b:0'     => array( array( 3 => array( 'administrator' => false ) ), true ),
+			'administrator stored as i:0'     => array( array( 3 => array( 'administrator' => 0 ) ), true ),
+			"administrator stored as '1'"     => array( array( 3 => array( 'administrator' => '1' ) ), true ),
+			'direct manage_options as i:0'    => array( array( 3 => array( 'manage_options' => 0 ) ), false ),
+			'look-alike string value'         => array( array( 3 => array( 'subscriber' => true, 'role' => 'administrator' ) ), false ),
 			'administrator stored as i:1'     => array( array( 3 => array( 'administrator' => 1 ) ), true ),
 			'direct manage_options as i:1'    => array( array( 3 => array( 'manage_options' => 1 ) ), true ),
 			'direct manage_options'           => array(
@@ -637,12 +686,16 @@ class CensusTest extends TestCase {
 	}
 
 	/**
-	 * Verify 0.14.0 r2 V2-03: the confirm counts a non-empty value, as sign-in does
-	 * (Identity\holds_admin_role_elsewhere() skips only an empty one). Red on 50b3319 for `=> 1` and `=> '1'`.
+	 * Verify 0.14.0 r2 V2-03 and r3 V3-01: the confirm reads a row by core's rule, as sign-in does: a role key
+	 * whatever its value, a capability when its value is not empty. Red on 50b3319 for `=> 1` and `=> '1'`, and on
+	 * bc49a42 for a role stored empty.
 	 */
-	public function test_the_confirm_counts_a_non_empty_value_as_sign_in_does(): void {
-		foreach ( array( 1, '1', true ) as $value ) {
+	public function test_the_confirm_reads_a_row_as_core_does(): void {
+		foreach ( array( 1, '1', true, false, 0, '0', '', null ) as $value ) {
 			$this->assertTrue( Census\confirms_admin_level( array( 'wp_capabilities' => array( 'administrator' => $value ) ), array( 'administrator' ), array( 'wp_capabilities' ) ), var_export( $value, true ) . ' role' );
+		}
+
+		foreach ( array( 1, '1', true ) as $value ) {
 			$this->assertTrue( Census\confirms_admin_level( array( 'wp_capabilities' => array( 'subscriber' => true, 'manage_options' => $value ) ), array( 'administrator' ), array( 'wp_capabilities' ) ), var_export( $value, true ) . ' capability' );
 		}
 

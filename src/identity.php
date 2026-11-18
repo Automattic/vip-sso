@@ -1476,7 +1476,12 @@ function holds_admin_level_cap( \WP_User $user ) {
 /**
  * Multisite: whether the account is an administrator-level account on any
  * site, read from its `{prefix}capabilities` and `{prefix}{id}_capabilities`
- * user meta.
+ * user meta by WordPress core's rule, the one the census confirm uses
+ * (Census\confirms_admin_level()): a role key holds the role whatever its
+ * value (WP_User::get_role_caps()), so `administrator => false` is
+ * privileged; a capability key grants when its value is not empty
+ * (WP_User::has_cap()). Through verify 0.14.0 r3 a role stored empty was
+ * skipped here (V3-01).
  *
  * @param \WP_User $user Account.
  * @return bool
@@ -1496,11 +1501,7 @@ function holds_admin_role_elsewhere( \WP_User $user ) {
 		$caps = get_user_meta( $user->ID, $key, true );
 
 		foreach ( is_array( $caps ) ? $caps : array() as $name => $granted ) {
-			if ( ! $granted ) {
-				continue;
-			}
-
-			if ( 'administrator' === $name || in_array( $name, ADMIN_LEVEL_CAPS, true ) || grants_admin( array( (string) $name ) ) ) {
+			if ( 'administrator' === $name || grants_admin( array( (string) $name ) ) || ( ! empty( $granted ) && in_array( $name, ADMIN_LEVEL_CAPS, true ) ) ) {
 				return true;
 			}
 		}

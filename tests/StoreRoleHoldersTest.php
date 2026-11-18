@@ -95,9 +95,13 @@ class StoreRoleHoldersTest extends TestCase {
 		$this->assertSame( 'wp_731_capabilities', capabilities_key( 731 ) );
 	}
 
-	public function test_the_role_pattern_matches_a_granted_role_only_and_escapes_names(): void {
-		$this->assertSame( '"(administrator|shop_manager)";b:1;', role_pattern( [ 'administrator', 'shop_manager', 'administrator' ] ) );
-		$this->assertSame( '"(site\\-admin|a\\.b\\|c)";b:1;', role_pattern( [ 'site-admin', 'a.b|c' ] ), 'a name is always matched literally' );
+	/**
+	 * Verify 0.14.0 r3 V3-01: the pattern matches a name as a key whatever value follows (any serialized type tag),
+	 * so PHP can judge the row as WordPress does. Red on bc49a42, where it was `"<name>";b:1;`.
+	 */
+	public function test_the_role_pattern_matches_a_name_key_with_any_value_and_escapes_names(): void {
+		$this->assertSame( '"(administrator|shop_manager)";[A-Za-z]', role_pattern( [ 'administrator', 'shop_manager', 'administrator' ] ) );
+		$this->assertSame( '"(site\\-admin|a\\.b\\|c)";[A-Za-z]', role_pattern( [ 'site-admin', 'a.b|c' ] ), 'a name is always matched literally' );
 		$this->assertSame( '', role_pattern( [] ) );
 		$this->assertSame( '', role_pattern( [ '', 5, null ] ) );
 	}
@@ -115,12 +119,21 @@ class StoreRoleHoldersTest extends TestCase {
 		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'one statement' );
 	}
 
-	public function test_a_role_stored_as_not_granted_or_a_longer_name_does_not_match(): void {
+	/**
+	 * Verify 0.14.0 r3 V3-01: every row with the name as a key is a candidate, whatever its value (`i:1`, `s:1:"1"`,
+	 * `b:0`, `i:0`, `N`); the PHP confirm judges it. A longer name is not a candidate. Red on bc49a42: only `b:1` was.
+	 */
+	public function test_a_name_key_with_any_value_is_a_candidate_and_a_longer_name_is_not(): void {
 		$this->account( 10, [ 2 => [ 'administrator' => false ] ] );
 		$this->account( 11, [ 2 => [ 'administrator_assistant' => true ] ] );
 		$this->account( 12, [ 2 => [ 'administrator' => true ] ] );
+		$this->account( 13, [ 2 => [ 'administrator' => 1 ] ] );
+		$this->account( 14, [ 2 => [ 'administrator' => '1' ] ] );
+		$this->account( 15, [ 2 => [ 'administrator' => 0 ] ] );
+		$this->account( 16, [ 2 => [ 'administrator' => null ] ] );
+		$this->account( 17, [ 2 => [ 'editor' => true ] ] );
 
-		$this->assertSame( [ 12 ], role_holders( [ 2 ], [ 'administrator' ], 100 )['ids'] );
+		$this->assertSame( [ 10, 12, 13, 14, 15, 16 ], role_holders( [ 2 ], [ 'administrator' ], 100 )['ids'] );
 	}
 
 	public function test_the_statement_is_the_pinned_one_with_exact_keys_and_the_padded_list(): void {
@@ -132,7 +145,7 @@ class StoreRoleHoldersTest extends TestCase {
 		$keys = "'wp_capabilities', 'wp_9_capabilities'" . str_repeat( ", 'wp_capabilities'", ROLE_HOLDER_SITES - 2 );
 
 		$this->assertSame(
-			"SELECT user_id FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key IN ({$keys}) AND meta_value REGEXP '\\\"(administrator)\\\";b:1;' LIMIT 26",
+			"SELECT user_id FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key IN ({$keys}) AND meta_value REGEXP '\\\"(administrator)\\\";[A-Za-z]' LIMIT 26",
 			$sql,
 			'the meta_key index named, exact keys (a short list repeats its first key), the role pattern on the value, one row more than the limit'
 		);
@@ -257,7 +270,7 @@ class StoreRoleHoldersTest extends TestCase {
 
 		$names = array_merge( [ 'administrator' ], \WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS );
 
-		$this->assertSame( [ 10 ], role_holders( [ 3 ], $names, 10 )['ids'], 'granted as true only' );
+		$this->assertSame( [ 10, 11 ], role_holders( [ 3 ], $names, 10 )['ids'], 'a candidate whatever the value; the PHP confirm drops `=> false` (V3-01)' );
 		$this->assertSame( [], role_holders( [ 3 ], [ 'administrator' ], 10 )['ids'], 'role names alone miss it (0.13.1)' );
 		$this->assertStringContainsString( '|manage_options|', role_pattern( $names ) );
 		$this->assertCount( 2, $GLOBALS['wpdb']->queries, 'one statement each' );

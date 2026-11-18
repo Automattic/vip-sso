@@ -387,15 +387,15 @@ function read_error_kind( $last_error ) {
 }
 
 /**
- * Whether an account's capabilities rows make it administrator-level, as
- * Identity\holds_admin_role_elsewhere() judges it at sign-in: a row on one
- * of $site_keys that grants, with a value that is not empty, a role of
- * $role_names or an ADMIN_LEVEL_CAPS capability (a direct grant). `true`,
- * `1` and `'1'` count; a role or capability stored as `false`, `0`, `'0'` or
- * `''`, a value that is not an array (a serialized string that contains the
- * pattern) and a key not in $site_keys do not. Through verify 0.14.0 r2 only
- * `=> true` counted here while sign-in counted any non-empty value (V2-03).
- * Pure.
+ * Whether an account's capabilities rows make it administrator-level, by
+ * WordPress core's rule, the one Identity\holds_admin_role_elsewhere() uses
+ * at sign-in: a row on one of $site_keys holds a role of $role_names when
+ * the role is a key, whatever its value (WP_User::get_role_caps()), and
+ * grants an ADMIN_LEVEL_CAPS capability when its value is not empty
+ * (WP_User::has_cap(): `1` and `'1'` grant, `false`, `0`, `'0'` and `''` do
+ * not). A string value equal to a role name, a value that is not an array
+ * and a key not in $site_keys do not count. Through verify 0.14.0 r3 a role
+ * stored as `false` or `0` did not count here (V3-01). Pure.
  *
  * @param array    $meta       Capabilities meta key => decoded value.
  * @param string[] $role_names Administrator-level role names.
@@ -411,7 +411,7 @@ function confirms_admin_level( array $meta, array $role_names, array $site_keys 
 		}
 
 		foreach ( $caps as $name => $granted ) {
-			if ( ! empty( $granted ) && ( in_array( (string) $name, $role_names, true ) || in_array( (string) $name, ADMIN_LEVEL_CAPS, true ) ) ) {
+			if ( in_array( (string) $name, $role_names, true ) || ( ! empty( $granted ) && in_array( (string) $name, ADMIN_LEVEL_CAPS, true ) ) ) {
 				return true;
 			}
 		}

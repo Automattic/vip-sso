@@ -508,11 +508,17 @@ function capabilities_key( int $site_id ): string {
 }
 
 /**
- * The pattern that finds a granted role in a serialized capabilities row:
- * `"<role>";b:1;` for any of the roles. A role stored as not granted
- * (`b:0`) does not match, as Identity\holds_admin_role_elsewhere() skips it.
- * Every character of a role name that is not a letter, digit or underscore
- * is escaped, so a name is always matched literally.
+ * The pattern that finds a candidate row: a serialized capabilities row
+ * with one of the names as a key, `"<name>";` followed by a value of any
+ * type (`b:`, `i:`, `d:`, `s:`, `N;`, ...). The database prefilters on it;
+ * PHP decides (Census\confirms_admin_level()), as WordPress reads the row: a
+ * role key holds the role whatever its value (WP_User::get_role_caps()), a
+ * capability key grants when its value is not empty (WP_User::has_cap()).
+ * A string value equal to a name also matches here and is dropped by the
+ * PHP confirm. Through verify 0.14.0 r3 the pattern was `"<name>";b:1;`, so
+ * a row stored with `1`, `'1'` or `false` was never a candidate (V3-01).
+ * Every character of a name that is not a letter, digit or underscore is
+ * escaped, so a name is always matched literally.
  *
  * @param string[] $roles Role names.
  * @return string Empty when no usable role name is given.
@@ -528,7 +534,7 @@ function role_pattern( array $roles ): string {
 
 	$names = array_values( array_unique( $names ) );
 
-	return $names ? '"(' . implode( '|', $names ) . ')";b:1;' : '';
+	return $names ? '"(' . implode( '|', $names ) . ')";[A-Za-z]' : '';
 }
 
 /**

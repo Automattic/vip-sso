@@ -527,9 +527,24 @@ class IdentityBindingTest extends TestCase {
 		$this->assertTrue( is_privileged( $this->user( 10, 'b@corp.example', [] ) ) );
 	}
 
-	public function test_an_editor_everywhere_and_a_revoked_role_elsewhere_are_not_privileged(): void {
+	/**
+	 * Verify 0.14.0 r3 V3-01: WordPress takes roles from a capabilities row's keys whatever the value
+	 * (WP_User::get_role_caps()), so a role stored as false or 0 is held and the account is privileged, as the
+	 * census counts it. Red on bc49a42, which skipped an empty value.
+	 */
+	public function test_a_role_stored_empty_elsewhere_is_privileged_as_core_holds_it(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+
+		foreach ( [ false, 0, 1, '1' ] as $value ) {
+			$GLOBALS['__wp_user_meta'][10]['wp_3_capabilities'] = [ 'editor' => true, 'administrator' => $value ];
+
+			$this->assertTrue( is_privileged( $this->user( 10, 'b@corp.example', [ 'editor' ] ) ), var_export( $value, true ) );
+		}
+	}
+
+	public function test_an_editor_everywhere_and_a_revoked_capability_elsewhere_are_not_privileged(): void {
 		$GLOBALS['__wp_is_multisite']                       = true;
-		$GLOBALS['__wp_user_meta'][10]['wp_3_capabilities'] = [ 'editor' => true, 'administrator' => false ];
+		$GLOBALS['__wp_user_meta'][10]['wp_3_capabilities'] = [ 'editor' => true, 'manage_options' => false, 'role' => 'administrator' ];
 		$GLOBALS['__wp_user_meta'][10]['wp_4_capabilities'] = [ 'subscriber' => true ];
 		$GLOBALS['__wp_user_meta'][10]['wp_dashboard_prefs'] = [ 'administrator' => true ]; // not a capabilities key
 
