@@ -3112,7 +3112,9 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = '
 
 /**
  * What a live count that did not read everything says: the budget ran out,
- * more accounts matched than were read, or the network read failed.
+ * the count stopped at its row cap, or the read failed. Census\count_live()
+ * counts every account it reads, so `total` always equals the IDs read and
+ * there is no "only N of M examined" case.
  *
  * A failure that cannot clear on its own (the `meta_key` index of the user
  * meta table is missing, so the FORCE INDEX statement is refused) does not
@@ -3136,8 +3138,6 @@ function identity_binding_census_warns( array $accounts ) {
 		// A count that stopped at its row cap: the total is then the number
 		// read, and how many more exist is not counted.
 		$warns[] = sprintf( 'More administrator-level accounts may exist on the sites examined than the %d that were read; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ) );
-	} elseif ( $accounts['total'] > count( $accounts['ids'] ) ) {
-		$warns[] = sprintf( 'Only %d of %d administrator-level accounts were examined; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ), $accounts['total'] );
 	}
 
 	if ( '' !== $error ) {

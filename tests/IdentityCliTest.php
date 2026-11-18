@@ -1098,7 +1098,6 @@ class IdentityCliTest extends TestCase {
 		// 0.14.0 (PA-vip-sso-172): the walk stops at the failed page, with no fallback count.
 		$this->assertNull( $run['error'] );
 		$this->assertSame( 'The network\'s administrator-level accounts could not be read in full (0 of 1 sites examined); the list is incomplete. Run the command again.', self::last( $run, 'warning' ) );
-		$this->assertStringNotContainsString( 'Only 1 of 1', $run['text'] );
 		$this->assertStringNotContainsString( 'second budget', $run['text'], 'a failed read is not a budget that ran out' );
 	}
 

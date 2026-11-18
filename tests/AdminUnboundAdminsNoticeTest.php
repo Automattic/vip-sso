@@ -715,7 +715,6 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertTrue( $check['detail']['truncated'] );
 		$this->assertTrue( $check['detail']['more_accounts'] );
 		$this->assertStringContainsString( 'More administrator-level accounts may exist on the sites examined than the 2 that were read; wp vip-sso bindings lists what it can reach.', $check['message'] );
-		$this->assertStringNotContainsString( 'Only 2 of 2', $check['message'] );
 		$this->assertStringNotContainsString( 'could not be read', $check['message'], 'the read worked; it stopped at its cap' );
 	}
 

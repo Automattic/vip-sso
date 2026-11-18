@@ -406,7 +406,6 @@ class CensusReadersTest extends TestCase {
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertStringContainsString( 'The administrator-level accounts of the network could not be read in full (0 of 1 sites examined), so the count is incomplete; run the check again.', $check['message'] );
 		$this->assertStringNotContainsString( 'second budget', $check['message'], 'a failed read is not a budget that ran out' );
-		$this->assertStringNotContainsString( 'Only 1 of 1', $check['message'] );
 	}
 
 	public function test_an_incomplete_live_count_names_the_sites_in_its_warning(): void {
