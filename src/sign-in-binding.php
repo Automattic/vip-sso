@@ -359,12 +359,24 @@ function sign_in_start_capped() {
  * End a sign-in start that is over the site's cap: HTTP 429 with a
  * Retry-After for the rest of the window, never cached, and a page with a
  * link to start again. Nothing was built, recorded or set, and the cookie is
- * left alone. No audit line: the request is anonymous and repeatable, and
- * the 429 is in the access log.
+ * left alone.
+ *
+ * One `sign_in_start_capped` audit line (`site_id` only), at most once per
+ * site per hour: the request is anonymous and repeatable, so a line per
+ * refusal would let a flood write at request rate. The limit is
+ * audit_line_recently_written(), one object cache add and never a database
+ * write; without a persistent object cache no cap applies, so the line is
+ * never written there either.
  *
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
 function refuse_capped_sign_in_start( $redirect ) {
+	$site = get_current_blog_id();
+
+	if ( ! audit_line_recently_written( 'sign_in_start_capped|' . $site ) ) {
+		log_event( 'sign_in_start_capped', array( 'site_id' => $site ) );
+	}
+
 	$again = add_query_arg( 'redirect_to', rawurlencode( (string) $redirect ), home_url( 'sso/login/' ) );
 
 	if ( function_exists( 'nocache_headers' ) ) {

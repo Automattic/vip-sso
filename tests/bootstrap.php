@@ -749,6 +749,14 @@ if ( ! function_exists( 'wp_cache_add' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_using_ext_object_cache' ) ) {
+	// Whether the site has a persistent object cache: the same switch wp_cache_incr() reads below
+	// ($GLOBALS['__wp_cache_persistent'], default true).
+	function wp_using_ext_object_cache( $using = null ) {
+		return false !== ( $GLOBALS['__wp_cache_persistent'] ?? true );
+	}
+}
+
 if ( ! function_exists( 'wp_cache_incr' ) ) {
 	// Increment a number in the shim cache, as a persistent cache does: false when the key is absent
 	// (PA-vip-sso-169, the per-site count of sign-in starts). A test sets

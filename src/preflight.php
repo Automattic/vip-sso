@@ -1806,7 +1806,10 @@ function want_assertions_signed_source( array $config, $effective ) {
  * setting turns off) is configured at the identity provider and cannot be
  * seen from here, so it is reported, not judged. php-saml's own
  * rejectUnsolicitedResponsesWithInResponseTo warns: with upstream's calls it
- * refuses every SP-initiated sign-in.
+ * refuses every SP-initiated sign-in. With VIP_SAML_REJECT_UNSOLICITED on and
+ * no persistent object cache (wp_using_ext_object_cache(), a global read and
+ * no query) it warns that the sign-in start cap and the hourly audit-line
+ * limits need one (PA-vip-sso-169).
  *
  * `allow_unauthenticated_cbc` reports the escape hatch
  * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC (PA-vip-sso-099, E1) and warns while it
@@ -1855,6 +1858,14 @@ function check_crypto_posture( $settings ) {
 	// (src/sign-in-binding.php). VIP_SAML_REJECT_UNSOLICITED is the control.
 	if ( $detail['reject_unsolicited_responses'] ) {
 		$warns[] = 'rejectUnsolicitedResponsesWithInResponseTo is on in the final SAML settings, usually by a vip_simple_saml_settings filter. Upstream passes no request ID, so it refuses every SP-initiated sign-in. Turn it off and use VIP_SAML_REJECT_UNSOLICITED instead.';
+	}
+
+	// The cap on sign-in starts and the hourly audit line limits count in
+	// the object cache (Security\sign_in_start_capped(),
+	// Security\audit_line_recently_written()). Without a persistent one
+	// neither holds across requests. A global read, no query.
+	if ( $detail['reject_unsolicited_sign_in'] && ( ! function_exists( 'wp_using_ext_object_cache' ) || ! wp_using_ext_object_cache() ) ) {
+		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, but this site has no persistent object cache, so the sign-in start cap and the hourly audit-line limits need one and do not apply: every sign-in start writes its option rows, and a repeated audit line is written on every request. Every VIP Platform environment has a persistent object cache; add one.';
 	}
 
 	// The binding of an assertion to this site (src/audience-binding.php).

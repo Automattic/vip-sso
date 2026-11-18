@@ -1850,6 +1850,63 @@ class SignInBindingTest extends TestCase {
 		$this->assertNull( $this->restart( self::LOGIN )['status'] );
 	}
 
+	/**
+	 * A capped start writes one `sign_in_start_capped` line, `site_id` only, at most once per site per hour through
+	 * the hourly audit limiter (an object cache add, no database write). Red on b21785e: no line.
+	 */
+	public function test_a_capped_start_writes_one_audit_line_per_site_per_hour(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$events                       = static function ( string $log ): array {
+			preg_match_all( '/vip-sso audit (\{.*\})/', $log, $m );
+
+			return array_map( static fn( $line ) => json_decode( $line, true ), $m[1] );
+		};
+
+		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW );
+		$GLOBALS['__wp_write_calls'] = [];
+		$statuses                    = [];
+		$log      = self::audit_log_of( function () use ( &$statuses ) {
+			for ( $i = 0; $i < 5; $i++ ) {
+				$_COOKIE    = [];
+				$statuses[] = $this->restart( self::LOGIN )['status'];
+			}
+		} );
+
+		$this->assertSame( [ 429, 429, 429, 429, 429 ], $statuses );
+		$this->assertSame( [ [ 'event' => 'sign_in_start_capped', 'site_id' => 1 ] ], $events( $log ), 'five refusals, one line, the site only' );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries, 'the limit is no statement' );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'and no option or transient write' );
+
+		// Another site of the network has its own hour.
+		$GLOBALS['__wp_current_blog'] = 2;
+		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW, 2 );
+		$log = self::audit_log_of( function () {
+			for ( $i = 0; $i < 2; $i++ ) {
+				$_COOKIE = [];
+				$this->restart( self::LOGIN );
+			}
+		} );
+		$this->assertSame( [ [ 'event' => 'sign_in_start_capped', 'site_id' => 2 ] ], $events( $log ) );
+
+		// The hour has passed (the limiter's entry is gone): the next refusal writes a line again.
+		$GLOBALS['__wp_current_blog'] = 1;
+		unset( $GLOBALS['__wp_object_cache'][1]['vip_sso_audit_rate'] );
+		$log = self::audit_log_of( function () {
+			$_COOKIE = [];
+			$this->restart( self::LOGIN );
+		} );
+		$this->assertSame( [ [ 'event' => 'sign_in_start_capped', 'site_id' => 1 ] ], $events( $log ) );
+
+		// A start under the cap writes no such line.
+		self::seed_starts( 0 );
+		unset( $GLOBALS['__wp_object_cache'][1]['vip_sso_audit_rate'] );
+		$log = self::audit_log_of( function () {
+			$_COOKIE = [];
+			$this->restart( self::LOGIN );
+		} );
+		$this->assertSame( [], array_filter( $events( $log ), static fn( $e ) => 'sign_in_start_capped' === $e['event'] ) );
+	}
+
 	/** The red team's PoC (chain/poc-02), past the cap: rows stop at four a start for the starts the cap let through. */
 	public function test_anonymous_starts_stop_writing_rows_at_the_cap(): void {
 		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW - 10 );

@@ -5059,6 +5059,45 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'pass', $check['status'], 'IdP-initiated sign-in is configured at the IdP and cannot be seen here, so no warning' );
 	}
 
+	/**
+	 * 0.13.1: with VIP_SAML_REJECT_UNSOLICITED on and no persistent object cache, crypto_posture warns that the
+	 * sign-in start cap and the hourly audit-line limits need one. The setting off, or a persistent cache: no
+	 * warning. The check costs no query. Red on b21785e: pass.
+	 */
+	public function test_crypto_posture_warns_when_reject_unsolicited_has_no_persistent_object_cache(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_cache_persistent'] = false;
+
+		try {
+			$this->assertSame( 'pass', $this->check( run(), 'crypto_posture' )['status'], 'the setting off: nothing to warn about' );
+
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
+			$cost = function () {
+				$GLOBALS['wpdb']->queries     = [];
+				$GLOBALS['__wp_switch_count'] = 0;
+				$check                        = $this->check( run(), 'crypto_posture' );
+
+				return [ $check, count( $GLOBALS['wpdb']->queries ), $GLOBALS['__wp_switch_count'] ];
+			};
+
+			[ $check, $queries, $switches ] = $cost();
+
+			$this->assertSame( 'warn', $check['status'] );
+			$this->assertStringContainsString( 'VIP_SAML_REJECT_UNSOLICITED is on, but this site has no persistent object cache', $check['message'] );
+			$this->assertStringContainsString( 'sign-in start cap and the hourly audit-line limits need one', $check['message'] );
+			$this->assertTrue( $check['detail']['reject_unsolicited_sign_in'] );
+
+			$GLOBALS['__wp_cache_persistent'] = true;
+			[ $quiet, $queries_quiet, $switches_quiet ] = $cost();
+			$this->assertSame( 'pass', $quiet['status'], 'a persistent cache: no warning' );
+			$this->assertSame( $queries_quiet, $queries, 'the warning costs no query' );
+			$this->assertSame( $switches_quiet, $switches, 'and no switch' );
+		} finally {
+			unset( $GLOBALS['__wp_cache_persistent'] );
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+		}
+	}
+
 	/** PA-vip-sso-031: php-saml's flag refuses every SP-initiated sign-in under upstream, so it warns. */
 	public function test_crypto_posture_warns_when_php_saml_rejects_unsolicited_responses(): void {
 		$this->configure_idp_env();
