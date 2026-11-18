@@ -29,6 +29,9 @@ VIP SSO adds a small set of WordPress filters for developers, and it keeps most 
 | [`vip_sso_network_roles_inline_seconds`](#vip_sso_network_roles_inline_seconds) | Change how long a sign-in spends applying network-wide roles. | [Map identity provider groups to roles](role-mapping.md) |
 | [`vip_sso_sync_profile_names`](#vip_sso_sync_profile_names) | Turn off the update of first and last names at each sign-in. | [Sign in with SSO](sign-in-with-sso.md) |
 | [`vip_sso_login_button_classes`](#vip_sso_login_button_classes) | Change the classes of the SSO login button. | [Style the SSO login button](login-button.md) |
+| [`vip_sso_sign_in_start_client_budget`](#vip_sso_sign_in_start_client_budget) | Change the per-client sign-in start budget (120 a minute). | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
+| [`vip_sso_sign_in_start_client_key`](#vip_sso_sign_in_start_client_key) | Key the per-client sign-in start budget on something other than `REMOTE_ADDR`. | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
+| [`vip_sso_reuse_sign_in_start`](#vip_sso_reuse_sign_in_start) | Turn off sending an outstanding sign-in request again on a second click. | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
 
 ### vip_simple_saml_settings
 
@@ -267,6 +270,40 @@ apply_filters( 'vip_sso_login_button_classes', string[] $classes ): string[]
 - **Example:** see [Change the button classes](login-button.md#change-the-button-classes).
 - **Security notes:** none. The filter changes only the classes of the button.
 
+### vip_sso_sign_in_start_client_budget
+
+```php
+apply_filters( 'vip_sso_sign_in_start_client_budget', int $budget ): int
+```
+
+- **Default:** `120`.
+- **When it runs:** since 0.13.1, at each sign-in start that would write rows while `VIP_SAML_REJECT_UNSOLICITED` is on.
+- **Parameters:** `$budget` (int) is how many such starts one client (one `REMOTE_ADDR`, or the key `vip_sso_sign_in_start_client_key` returns) may make in a minute before it gets the 429 "Sign-in is busy" page.
+- **Example:** `add_filter( 'vip_sso_sign_in_start_client_budget', fn() => 300 );` for a site whose people sign in through a few busy egress addresses.
+- **Security notes:** return a positive integer (an int, or a string of digits). Any other value, such as `0`, a negative number, a float or text, is ignored and 120 applies, so a mistake can neither turn the budget off nor refuse everyone. The site-wide ceiling of 6,000 a minute still bounds the rows whatever the budget.
+
+### vip_sso_sign_in_start_client_key
+
+```php
+apply_filters( 'vip_sso_sign_in_start_client_key', string $key, string $remote_addr ): string
+```
+
+- **Default:** the IPv4 address in `REMOTE_ADDR`, or its /64 for an IPv6 address (the IPv4 address for an IPv4-mapped one, `::ffff:a.b.c.d`); `unknown` when `REMOTE_ADDR` is not an IP address.
+- **When it runs:** since 0.13.1, at each sign-in start that would write rows while `VIP_SAML_REJECT_UNSOLICITED` is on, to choose the per-client budget (120 starts a minute, or `vip_sso_sign_in_start_client_budget`) it counts against.
+- **Parameters:** `$key` (string) is the default key, and `$remote_addr` (string) is `REMOTE_ADDR` as received.
+- **Security notes:** return a value the visitor cannot choose. A header that any client can send, such as `X-Forwarded-For`, lets one client spread its starts over as many budgets as it likes; read a client-address header only when your own proxy sets it and strips the visitor's copy. On the VIP Platform, prefer VIP's [request header verification](https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), which puts the visitor's address in `REMOTE_ADDR` and needs no filter. Anything but a non-empty string keeps the default. The key is hashed before it is stored in the object cache and is never written to an audit line.
+
+### vip_sso_reuse_sign_in_start
+
+```php
+apply_filters( 'vip_sso_reuse_sign_in_start', bool $reuse ): bool
+```
+
+- **Default:** `true`.
+- **When it runs:** since 0.13.1, at each sign-in start while `VIP_SAML_REJECT_UNSOLICITED` is on, from a browser that has a sign-in request outstanding.
+- **Example:** `add_filter( 'vip_sso_reuse_sign_in_start', '__return_false' );` for an identity provider with a replay cache, such as Shibboleth IdP, which shows "message replay" or "stale request" when a second click sends the same request again.
+- **Security notes:** `false` gives the 0.13.0 behavior: every start makes a new request, which replaces the browser's record, so the newer start wins and a response to the older one is refused. The start budgets apply either way, and a start that another site caused still gets the "Sign-in already in progress" page.
+
 ## WP Simple SAML hooks
 
 VIP SSO bundles WP Simple SAML without modifying it and attaches to its public hooks. Every `wpsimplesaml_*` hook that WP Simple SAML applies or fires is listed below, with one of these treatments:
@@ -281,7 +318,7 @@ In every row, "prefer" names what to use on VIP, which is easier to review than 
 | Hook | Type | Treatment | Prefer |
 |---|---|---|---|
 | [`wpsimplesaml_idp_metadata_xml_path`](#wpsimplesaml_idp_metadata_xml_path) | Filter | Honored; a configured path wins | `VIP_SAML_IDP_METADATA_XML_PATH` |
-| [`wpsimplesaml_idp_metadata_xml`](#wpsimplesaml_idp_metadata_xml) | Filter | Honored; VIP SSO fills it from `VIP_SAML_IDP_*` when empty | The **SSO IdP Metadata** field, or `VIP_SAML_IDP_*` |
+| [`wpsimplesaml_idp_metadata_xml`](#wpsimplesaml_idp_metadata_xml) | Filter | Honored; VIP SSO fills it from `VIP_SAML_IDP_*` when empty, and sets aside unreadable or empty XML from a late callback when those settings are complete | The **SSO IdP Metadata** field, or `VIP_SAML_IDP_*` |
 | [`wpsimplesaml_idp_metadata`](#wpsimplesaml_idp_metadata) | Filter | Overridden by `VIP_SAML_IDP_*` (10) | `VIP_SAML_IDP_*` |
 | [`wpsimplesaml_config`](#wpsimplesaml_config) | Filter | Honored, then hardened (20) | `VIP_SAML_*` settings, then `vip_simple_saml_settings` |
 | [`wpsimplesaml_force`](#wpsimplesaml_force) | Filter | Overridden, add-only (20) | `VIP_SAML_FORCE`, or **SSO Status** |
@@ -334,9 +371,9 @@ add_filter( 'wpsimplesaml_idp_metadata_xml_path', 'my_idp_metadata_xml_path' );
 apply_filters( 'wpsimplesaml_idp_metadata_xml', string $xml ): string
 ```
 
-- **Treatment:** honored. WP Simple SAML uses it when no path is set. Its own callback returns the XML pasted in the **SSO IdP Metadata** field. VIP SSO's callback runs at priority 11 (10 through 0.12.0), after WP Simple SAML's own and after a callback of yours at priority 10 or lower. It returns a non-empty value unchanged, and when the value is empty builds a minimal metadata document from the `VIP_SAML_IDP_*` settings, if they are set. Since 0.12.1 it also replaces a value that cannot be parsed as metadata with that minimal document, when `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL` and `VIP_SAML_IDP_CERT` are all set, and writes a `config_value_ignored` audit line. A callback of yours at priority 12 or higher decides the final value. The final XML also decides whether `/sso/sls` accepts back-channel (SOAP) logout: only when it lists a SOAP `SingleLogoutService`. The minimal document built from the settings never does.
+- **Treatment:** honored. WP Simple SAML uses it when no path is set. Its own callback returns the XML pasted in the **SSO IdP Metadata** field. VIP SSO's callback runs at priority 11 (10 through 0.12.0), after WP Simple SAML's own and after a callback of yours at priority 10 or lower. It returns a non-empty value unchanged, and when the value is empty builds a minimal metadata document from the `VIP_SAML_IDP_*` settings, if they are set. Since 0.12.1 it also replaces a value that cannot be parsed as metadata with that minimal document, when `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL` and `VIP_SAML_IDP_CERT` are all set, and writes a `config_value_ignored` audit line. A callback of yours at priority 12 or higher decides the final value for every document that can be parsed. Since 0.13.1 VIP SSO has one more callback on this filter, at `PHP_INT_MAX`, that looks at the final value last. When `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL` and `VIP_SAML_IDP_CERT` are all set and the value is text that cannot be parsed as metadata, or is empty because a callback at priority 12 or higher returned `''`, it replaces the value with the same minimal document built from those settings and writes a `config_value_ignored` audit line with `name` `wpsimplesaml_idp_metadata_xml`, the name of this hook. The `config` check of `wp vip-sso preflight` warns and lists the same name in `detail.metadata_set_aside`. An empty value is left alone while a metadata file is in use, that is while the `wpsimplesaml_idp_metadata_xml_path` filter returns a path (which `VIP_SAML_IDP_METADATA_XML_PATH` sets), because WP Simple SAML then reads the file and never this value. Without the three settings nothing is replaced, and both ends of a sign-in refuse, as before. A document that can be parsed is never touched. The identity provider that signs in is the one the settings name whatever the document says, so the trust root does not change. Through 0.13.0, with the settings complete, such a callback made `/sso/login` go to the identity provider and `/sso/verify` then refuse every response as `invalid_config`. A callback you add at `PHP_INT_MAX` after VIP SSO has loaded, from a theme or on `init` for example, runs after that last look, so its broken XML is not set aside and behaves as it did through 0.13.0: register it at a lower priority. The final XML also decides whether `/sso/sls` accepts back-channel (SOAP) logout: only when it lists a SOAP `SingleLogoutService`. The minimal document built from the settings never does.
 - **Prefer:** the **SSO IdP Metadata** field, or the `VIP_SAML_IDP_*` settings.
-- **Security notes:** the back-channel logout check runs this filter's callbacks in the same order as sign-in does, with WP Simple SAML's own callback replaced in its place by a direct read of the same pasted field, so your callback, at any priority and added at any time, decides the document both read. In 0.9.2 a callback at priority 10 added after `plugins_loaded` (from a theme or on `init`) could make the check read the pasted metadata while sign-in used the callback's; registering it at another priority, the 0.9.2 workaround, still works and is no longer needed. Signature verification always uses the metadata sign-in uses.
+- **Security notes:** the back-channel logout check runs this filter's callbacks in the same order as sign-in does, with WP Simple SAML's own callback replaced in its place by a direct read of the same pasted field, so your callback, at any priority and added at any time, decides the document both read. In 0.9.2 a callback at priority 10 added after `plugins_loaded` (from a theme or on `init`) could make the check read the pasted metadata while sign-in used the callback's; registering it at another priority, the 0.9.2 workaround, still works and is no longer needed. Signature verification always uses the metadata sign-in uses. Since 0.13.1 the **SSO Config validation** row on the settings screen runs this chain with WP Simple SAML's callback replaced in its place by a pass-through, so your callbacks run in the order sign-in uses, and the row describes the chain a sign-in uses. Through 0.13.0 it removed WP Simple SAML's callback and added it back, which moved it behind a priority 10 callback of yours registered after it for the rest of that settings request.
 - **Related:** [Configure the identity provider](configure-identity-provider.md), [Configuration reference](configuration-reference.md).
 
 #### wpsimplesaml_idp_metadata

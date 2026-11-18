@@ -564,25 +564,34 @@ test( 'PA-167, setting on: a cross-site GET of /sso/login starts nothing while a
 	}
 } );
 
-test( 'PA-167, setting on: the user\'s own navigation to /sso/login still starts a new sign-in, which replaces the older one', async ( { browser } ) => {
+/**
+ * Since 0.13.1 (PA-vip-sso-169, VAL-06) the user's own start with a request still outstanding and time to spare
+ * sends that same request again instead of replacing it, so the Response the identity provider already sent for it
+ * still signs in. Before 0.13.1 the newer start won and that Response was refused as `unbound_request`.
+ */
+test( 'PA-167 and PA-169, setting on: the user\'s own navigation to /sso/login sends the outstanding request again, and its response then signs in', async ( { browser } ) => {
 	setReject( 'cli', true );
 	const { context, page, captured, acs } = await startAndHold( browser );
 
 	try {
+		const sent = [];
 		for ( const headers of [ { 'Sec-Fetch-Site': 'same-origin' }, { 'Sec-Fetch-Site': 'none' } ] ) {
 			const again = await context.request.get( `${ BASE }/sso/login/`, { headers, maxRedirects: 0 } );
 
 			expect( again.status(), JSON.stringify( headers ) ).toBe( 302 );
 			expect( again.headers().location, 'to the identity provider' ).toContain( 'localhost:8091' );
+			expect( ( again.headers()[ 'set-cookie' ] || '' ).includes( COOKIE ), 'no new binding cookie' ).toBe( false );
+			sent.push( new URL( again.headers().location ).searchParams.get( 'SAMLRequest' ) );
 		}
+		expect( sent[ 0 ], 'an AuthnRequest' ).toBeTruthy();
+		expect( sent[ 1 ], 'the same one both times' ).toBe( sent[ 0 ] );
 
-		// As before the fix batch: the newer start wins, so the older Response answers nothing.
 		const before = auditEvents( 'wordpress' ).length;
-		const refused = await postFrom( page, acs, captured );
-		expect( refused.status() ).toBe( 400 );
-		const refusals = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
-		expect( refusals.map( ( e ) => e.reason ) ).toEqual( [ 'unbound_request' ] );
-		expect( await signedIn( context ) ).toBe( false );
+		const accepted = await postFrom( page, acs, captured );
+		expect( accepted.status(), 'the outstanding request is still the one the response answers' ).toBe( 302 );
+		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+		expect( await signedIn( context ) ).toBe( true );
+		expect( auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' ), 'not refused' ).toEqual( [] );
 	} finally {
 		await context.close();
 	}

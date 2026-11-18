@@ -44,6 +44,11 @@ class KillSwitchTest extends TestCase {
 		$GLOBALS['__wp_filters']         = [];
 		$GLOBALS['__wp_removed_actions'] = [];
 		$GLOBALS['__saml_instance']      = false;
+		$GLOBALS['__wp_object_cache']    = []; // The hourly limit on the anonymous line (PA-vip-sso-169) is an object cache entry.
+		$GLOBALS['__wp_cache_adds']      = [];
+		$GLOBALS['__wp_write_calls']     = [];
+		$GLOBALS['__wp_current_user_id'] = 0;
+		$GLOBALS['__wp_current_blog']    = 1;
 		$this->log_file                  = (string) tempnam( sys_get_temp_dir(), 'vip-sso-ks' );
 		$this->previous_log              = ini_set( 'error_log', $this->log_file );
 	}
@@ -56,6 +61,9 @@ class KillSwitchTest extends TestCase {
 		$GLOBALS['__wp_filters']         = [];
 		$GLOBALS['__wp_removed_actions'] = [];
 		$GLOBALS['__saml_instance']      = false;
+		$GLOBALS['__wp_object_cache']    = [];
+		$GLOBALS['__wp_current_user_id'] = 0;
+		$GLOBALS['__wp_current_blog']    = 1;
 	}
 
 	/** The audit lines written so far, decoded. */
@@ -143,6 +151,65 @@ class KillSwitchTest extends TestCase {
 
 		$this->assertSame( 503, $status );
 		$this->assertSame( [ [ 'event' => 'kill_switch_blocked', 'action' => $logged ] ], $this->audit(), 'the action name only' );
+	}
+
+	// --- PA-vip-sso-169: the line of a request with no signed-in user, once an hour ---------------------
+
+	/**
+	 * Anyone can request /sso/login while the kill switch is on, as often as they like, and each request wrote a
+	 * line. Now a request with no signed-in user writes its line at most once an hour for each site and action.
+	 * Every request is still refused. Red on fa22985: five lines.
+	 */
+	public function test_an_anonymous_request_writes_its_line_once_an_hour_for_each_site_and_action(): void {
+		for ( $i = 0; $i < 5; $i++ ) {
+			$this->assertSame( 503, $this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'login' ] ) ) ), 'refused every time' );
+		}
+
+		$this->assertSame( [ [ 'event' => 'kill_switch_blocked', 'action' => 'login' ] ], $this->audit(), 'one line for five requests' );
+
+		// Another action is another line; the first action stays quiet.
+		$this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'metadata' ] ) ) );
+		$this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'metadata' ] ) ) );
+		$this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'login' ] ) ) );
+		$this->assertSame( [ 'login', 'metadata' ], array_column( $this->audit(), 'action' ) );
+
+		// Another site of the network has its own hour.
+		$GLOBALS['__wp_current_blog'] = 2;
+		$this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'login' ] ) ) );
+		$this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'login' ] ) ) );
+		$this->assertSame( [ 'login', 'metadata', 'login' ], array_column( $this->audit(), 'action' ) );
+
+		// The limit is an object cache add with a one hour TTL: no option, no transient.
+		$adds = array_values( array_filter( $GLOBALS['__wp_cache_adds'], static fn( $add ) => 'vip_sso_audit_rate' === $add[1] ) );
+		$this->assertCount( 10, $adds, 'one add a request' );
+		$this->assertSame( [ HOUR_IN_SECONDS ], array_values( array_unique( array_column( $adds, 3 ) ) ) );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'nothing is written to the database' );
+
+		// The hour over (the entry gone), or no persistent object cache (nothing outlives the request): the line again.
+		$GLOBALS['__wp_object_cache'] = [];
+		$this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'login' ] ) ) );
+		$this->assertCount( 4, $this->audit() );
+	}
+
+	/** A signed-in user's refusal reports an act by a known account: one line each, with no limit and no cache entry. */
+	public function test_a_signed_in_users_refusal_stays_one_line_each(): void {
+		$GLOBALS['__wp_current_user_id'] = 7;
+
+		for ( $i = 0; $i < 3; $i++ ) {
+			$this->assertSame( 503, $this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'sls' ] ) ) ) );
+		}
+
+		$this->assertSame( array_fill( 0, 3, [ 'event' => 'kill_switch_blocked', 'action' => 'sls' ] ), $this->audit() );
+		$this->assertSame( [], $GLOBALS['__wp_cache_adds'], 'the limit is not consulted for a signed-in user' );
+
+		// And it does not use up the anonymous hour, nor the other way around.
+		$GLOBALS['__wp_current_user_id'] = 0;
+		$this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'sls' ] ) ) );
+		$this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'sls' ] ) ) );
+		$GLOBALS['__wp_current_user_id'] = 7;
+		$this->refusal_status( fn() => block_sso_request_when_killed( self::request( [ 'sso' => 'sls' ] ) ) );
+
+		$this->assertCount( 5, $this->audit() );
 	}
 
 	public function test_a_request_outside_sso_is_untouched_so_password_login_works(): void {

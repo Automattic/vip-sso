@@ -16,7 +16,9 @@
  * session. The forced and multisite instances mount it so
  * unsolicited-response.spec.js can turn VIP_SAML_REJECT_UNSOLICITED on (on
  * multisite the option is per site, so the spec sets it on each site it
- * uses). Acts only when VIP_SSO_E2E is defined (run.sh sets it on every
+ * uses). The shared-cookie instance (8101) mounts it so
+ * sign-in-start-cap-and-audit-lines.spec.js can do the same on its two
+ * subdirectory sites. Acts only when VIP_SSO_E2E is defined (run.sh sets it on every
  * instance), because an override can turn SSO off. Test fixture only -
  * never deployed.
  */

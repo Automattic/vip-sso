@@ -1134,7 +1134,13 @@ function apply_refresh( $user_id, array $stored, array $decision, $source = '' )
  *   account: this sign-in binds the NameID as a first login would, under the
  *   same two checks (the held check and the claim, write_binding_locked()),
  *   and the row it finds is the binding row; a NameID another account holds
- *   removes the row and refuses `binding_duplicate`.
+ *   removes the row and refuses `binding_duplicate`. A row bound this way
+ *   gets one `identity_bound` line, `source` `first_login`, `settled` true
+ *   (PA-vip-sso-169).
+ * - A claim the store could not read decides nothing (verify 0.13.0 r3
+ *   V3-01, PA-vip-sso-169): for an account a first login may not bind, the
+ *   row stays and the sign-in is refused `store_unavailable`. A read error
+ *   never removes a row and never accepts.
  *
  * @param int    $user_id Account.
  * @param array  $stored  stored_binding() of the account, state 'bound', bound to this sign-in's NameID.
@@ -1201,13 +1207,20 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 
 				// An account a first login may not bind. The claim is read and never taken: a request that
 				// dies or runs late in here leaves no claim that would make the row look backed next time.
-				// Anything but a claim read as this account's removes the row, so a store that cannot say
-				// refuses, and costs an administrator one more approval at worst.
+				// A claim read as this account's makes the row whole. A claim that could not be read decides
+				// nothing (verify 0.13.0 r3 V3-01, PA-vip-sso-169): the row may hold its claim, so it stays,
+				// nothing is written, and the sign-in is refused `store_unavailable`. Only a claim the store
+				// did read, as nobody's or as another account's, removes the row.
 				if ( unbound_refused( $user_id ) ) {
-					$owner = name_id_owner( $scope, $hash );
+					$readable = false;
+					$owner    = name_id_owner( $scope, $hash, $readable );
 
 					if ( null !== $owner && $owner['user_id'] === $user_id ) {
 						return apply_refresh( $user_id, $fresh, $again ) ? 'done' : 'changed';
+					}
+
+					if ( true !== $readable ) {
+						return 'unavailable';
 					}
 
 					if ( ! remove_binding_rows( $user_id, array( $hash ), $kept ) ) {
@@ -1240,6 +1253,12 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 
 					return 'unbacked';
 				}
+
+				// The claim was nobody's and is this account's now: the row that had no binding behind it is
+				// one from here on. Said in the audit log once the lock is released (PA-vip-sso-169).
+				if ( CLAIMED === $claim ) {
+					return apply_refresh( $user_id, $fresh, $again ) ? 'settled' : 'changed';
+				}
 			}
 
 			return apply_refresh( $user_id, $fresh, $again ) ? 'done' : 'changed';
@@ -1257,6 +1276,24 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 	}
 
 	if ( 'done' === $outcome ) {
+		return;
+	}
+
+	// The settlement bound the account: its binding row had no claim behind it (the one row a late request landed
+	// after an operator's unbind, say) and this sign-in took the claim and made the row whole, as a first login
+	// binds an account with no row. One `identity_bound` line, `settled` true, so an operator sees an unbind
+	// undone (verify 0.13.0 r3 V3-03, PA-vip-sso-169). Written here, after the lost-lock check above: a request
+	// that ran late is refused and writes no line.
+	if ( 'settled' === $outcome ) {
+		log_event(
+			'identity_bound',
+			array(
+				'user_id' => $user_id,
+				'source'  => 'first_login',
+				'settled' => true,
+			)
+		);
+
 		return;
 	}
 

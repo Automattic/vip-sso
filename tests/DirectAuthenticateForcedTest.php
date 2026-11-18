@@ -19,6 +19,24 @@ namespace {
 		}
 	}
 
+	// Core's two password checks at `authenticate` 20, by their real names, so the code under test can take them
+	// off the chain the way it does in WordPress. Each call is counted: a call is a password evaluated.
+	if ( ! function_exists( 'wp_authenticate_username_password' ) ) {
+		function wp_authenticate_username_password( $user, $username = '', $password = '' ) {
+			$GLOBALS['__core_password_checks'][] = $username;
+
+			return DirectAuthenticateForcedTest::core_password_check( $user, $username, $password );
+		}
+	}
+
+	if ( ! function_exists( 'wp_authenticate_email_password' ) ) {
+		function wp_authenticate_email_password( $user, $username = '', $password = '' ) {
+			$GLOBALS['__core_password_checks'][] = $username;
+
+			return $user;
+		}
+	}
+
 	// Core's has_filter(): the priority a callback is registered at, or false.
 	if ( ! function_exists( 'has_filter' ) ) {
 		function has_filter( $hook, $callback = false ) {
@@ -72,7 +90,7 @@ namespace {
 		}
 
 		protected function tearDown(): void {
-			foreach ( [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_VIP_SUPPORT' ] as $name ) {
+			foreach ( [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_VIP_SUPPORT', 'VIP_SAML_REJECT_UNSOLICITED' ] as $name ) {
 				putenv( $name );
 				unset( $_ENV[ $name ] );
 			}
@@ -83,6 +101,11 @@ namespace {
 			$GLOBALS['__wp_user_meta']     = [];
 			$GLOBALS['__wp_users']         = [];
 			$GLOBALS['__wp_options']       = [];
+			$GLOBALS['__wp_removed_actions'] = [];
+			$GLOBALS['__core_password_checks'] = [];
+			$GLOBALS['__upstream_redirects']   = 0;
+			unset( $GLOBALS['vip_sso_forced_credential_checks'] );
+			$_POST = [];
 		}
 
 		/** Stand-in for core's wp_authenticate_username_password(): one known account. */
@@ -298,6 +321,171 @@ namespace {
 
 			$this->assertInstanceOf( WP_Error::class, $result );
 			$this->assertSame( 'vip_sso_forced', $result->get_error_code() );
+		}
+
+		// --- verify 0.13.1 r2 V2-03: wp-login.php on a forced site, refused before the password check ---------
+
+		/**
+		 * wp_signon()'s order on a forced site with VIP_SAML_REJECT_UNSOLICITED on: the `wp_authenticate` action
+		 * (kill switch at 1, VIP Support at 5, VIP's forced start at 9, upstream's redirect at 10), then core's
+		 * wp_authenticate(): the `authenticate` filter with core's two password checks at 20 and the gate at 99.
+		 */
+		private function wire_wp_signon(): void {
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
+			$GLOBALS['__wp_removed_actions']   = [];
+			$GLOBALS['__core_password_checks'] = [];
+			$GLOBALS['__upstream_redirects']   = 0;
+
+			$GLOBALS['__wp_filters']['wp_authenticate'] = [
+				1  => [ 'WPVIP\\SSO\\Security\\block_sso_login_redirect_when_killed' ],
+				5  => [ 'WPVIP\\SSO\\Support\\allow_vip_support_login' ],
+				9  => [ 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_forced_login' ],
+				// Upstream's redirect, unless something unhooked it for the request (it exits in WordPress).
+				10 => [ static function () {
+					if ( false !== has_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' ) ) {
+						++$GLOBALS['__upstream_redirects'];
+					}
+				} ],
+			];
+			$GLOBALS['__wp_filters']['authenticate'] = [
+				20 => [ 'wp_authenticate_username_password', 'wp_authenticate_email_password' ],
+				99 => [ self::GATE ],
+			];
+		}
+
+		/** A wp-login.php POST: wp_signon() fires the action, then wp_authenticate() runs the filter on the trimmed password. */
+		private function signon( string $login, string $password ) {
+			$_POST = [ 'log' => $login, 'pwd' => $password ];
+			do_action( 'wp_authenticate', $login, $password );
+
+			if ( $GLOBALS['__upstream_redirects'] > 0 ) {
+				return 'redirected';
+			}
+
+			return apply_filters( 'authenticate', null, $login, trim( $password ) );
+		}
+
+		/**
+		 * The forced-site credential POST is refused at `authenticate` 1 and core's password check never runs: the same
+		 * work for an account that exists (right or wrong password) as for one that does not, so no timing oracle and no
+		 * hash per attempt. Same refusal, one audit line, nothing written. Red on c4f6c22: core's check ran on every POST.
+		 */
+		public function test_a_forced_credential_post_is_refused_before_core_checks_the_password(): void {
+			$user = $this->account( 7, 'editor' );
+			$results = [];
+
+			foreach ( [ [ 'editor', 'right-password' ], [ 'editor', 'wrong-password' ], [ 'nobody', 'right-password' ], [ 'editor@customer.example', 'right-password' ] ] as [ $login, $password ] ) {
+				$this->wire_wp_signon();
+				$log = self::audit_log_of( function () use ( &$results, $login, $password ) {
+					$results[] = $this->signon( $login, $password );
+				} );
+
+				$this->assertSame( [], $GLOBALS['__core_password_checks'], "$login: core's password check not reached" );
+				$this->assertSame( 0, $GLOBALS['__upstream_redirects'], "$login: no redirect, no start" );
+				$this->assertSame( 1, substr_count( $log, '"event":"password_auth_refused"' ), "$login: one audit line" );
+				$this->assertStringNotContainsString( $password, $log );
+
+				// The attempt put core's checks back when it ended, and took its own callbacks off.
+				$this->assertSame( 20, has_filter( 'authenticate', 'wp_authenticate_username_password' ), "$login: core's check restored" );
+				$this->assertSame( 20, has_filter( 'authenticate', 'wp_authenticate_email_password' ) );
+				$this->assertFalse( has_filter( 'authenticate', 'WPVIP\\SSO\\Security\\refuse_forced_credentials_early' ) );
+				$this->assertFalse( has_filter( 'authenticate', 'WPVIP\\SSO\\Security\\end_forced_credential_attempt' ) );
+			}
+
+			foreach ( $results as $result ) {
+				$this->assertInstanceOf( WP_Error::class, $result );
+				$this->assertSame( 'vip_sso_forced', $result->get_error_code() );
+				$this->assertSame( 'This site requires single sign-on. Password sign-in is not available.', $result->get_error_message() );
+			}
+			$this->assertEquals( $results[0], $results[2], 'an existing and an unknown account get the identical refusal' );
+		}
+
+		/** Priority 1 means a filter between 1 and 99 already sees the refusal, and none after 99 can override it. */
+		public function test_no_filter_after_the_gate_turns_the_refusal_into_a_sign_in(): void {
+			$user = $this->account( 7, 'editor' );
+			$this->wire_wp_signon();
+			$seen = null;
+			$GLOBALS['__wp_filters']['authenticate'][50][]  = static function ( $u ) use ( &$seen ) {
+				$seen = $u;
+				return $u;
+			};
+			$GLOBALS['__wp_filters']['authenticate'][150][] = static fn() => $user;
+
+			$result = $this->signon( 'editor', 'right-password' );
+
+			$this->assertInstanceOf( WP_Error::class, $seen );
+			$this->assertSame( 'vip_sso_forced', $seen->get_error_code() );
+			$this->assertInstanceOf( WP_Error::class, $result );
+			$this->assertSame( 'vip_sso_forced', $result->get_error_code() );
+		}
+
+		/** A blank password is left to core, which answers "empty" without looking anyone up; the gate leaves it too. */
+		public function test_a_blank_password_keeps_core_s_answer(): void {
+			$this->account( 7, 'editor' );
+
+			foreach ( [ '', '   ' ] as $blank ) {
+				$this->wire_wp_signon();
+				$this->signon( 'editor', $blank );
+
+				$this->assertSame( 0, $GLOBALS['__upstream_redirects'], 'no start' );
+				$this->assertFalse( has_filter( 'authenticate', 'WPVIP\\SSO\\Security\\refuse_forced_credentials_early' ), 'nothing added' );
+				$this->assertSame( [ 'editor', 'editor' ], $GLOBALS['__core_password_checks'], 'core answers the blank field (both checks)' );
+			}
+		}
+
+		/**
+		 * Every exemption the gate at 99 honors still gets core's password check, exactly as before: the kill switch,
+		 * `vip_sso_allow_alt_auth_when_forced`, a site that is not forced, the setting off (upstream's redirect as
+		 * before), and VIP Support on a proxied request (support accounts in, others refused by the support gate).
+		 */
+		public function test_every_exemption_still_reaches_core_s_password_check(): void {
+			$user    = $this->account( 7, 'editor' );
+			$support = $this->support_account( 11 );
+			$early   = 'WPVIP\\SSO\\Security\\refuse_forced_credentials_early';
+
+			// Kill switch: upstream's redirect unhooked at 1, password sign-in works.
+			$this->wire_wp_signon();
+			putenv( 'VIP_SAML_KILL_SWITCH=true' );
+			$this->assertSame( $user, $this->signon( 'editor', 'right-password' ), 'kill switch' );
+			$this->assertSame( [ 'editor', 'editor' ], $GLOBALS['__core_password_checks'] );
+			$this->assertFalse( has_filter( 'authenticate', $early ) );
+			putenv( 'VIP_SAML_KILL_SWITCH' );
+
+			// The alt-auth filter: the attempt is not refused (it starts a sign-in as before; with no IdP configured
+			// here, upstream keeps the request), and on the direct path core's check decides.
+			$this->wire_wp_signon();
+			$GLOBALS['__wp_filters']['vip_sso_allow_alt_auth_when_forced'][10][] = '__return_true';
+			$this->assertSame( 'redirected', $this->signon( 'editor', 'right-password' ), 'alt auth: the forced start as before' );
+			$this->assertFalse( has_filter( 'authenticate', $early ) );
+			$this->assertSame( $user, apply_filters( 'authenticate', null, 'editor', 'right-password' ), 'alt auth: core decides' );
+			unset( $GLOBALS['__wp_filters']['vip_sso_allow_alt_auth_when_forced'] );
+
+			// Not forced: upstream does nothing, core decides.
+			$this->wire_wp_signon();
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_force'] );
+			$GLOBALS['__wp_filters']['wp_authenticate'][10] = [];
+			$this->assertSame( $user, $this->signon( 'editor', 'right-password' ), 'not forced' );
+			$this->assertFalse( has_filter( 'authenticate', $early ) );
+			$GLOBALS['__wp_filters']['wpsimplesaml_force'][20][] = '__return_true';
+
+			// Setting off: VIP stands down and upstream's redirect runs, as through 0.13.0.
+			$this->wire_wp_signon();
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+			$this->assertSame( 'redirected', $this->signon( 'editor', 'right-password' ), 'setting off' );
+			$this->assertFalse( has_filter( 'authenticate', $early ) );
+
+			// VIP Support on a proxied request: unhooked at 5, so VIP's start at 9 stands down; core's check runs and
+			// the support gate at 100 decides.
+			$GLOBALS['__a8c_proxied'] = true;
+			$this->wire_wp_signon();
+			$this->assertSame( $support, $this->signon( 'support11', 'right-password' ), 'VIP Support account' );
+			$this->assertSame( [ 'support11', 'support11' ], $GLOBALS['__core_password_checks'] );
+			$this->assertFalse( has_filter( 'authenticate', $early ) );
+
+			$this->wire_wp_signon();
+			$ordinary = $this->signon( 'editor', 'right-password' );
+			$this->assertSame( 'vip_sso_support_only', $ordinary->get_error_code(), 'others refused by the support gate' );
+			$this->assertFalse( has_filter( 'authenticate', $early ) );
 		}
 
 		public function test_the_gate_is_registered_after_core_s_password_check(): void {

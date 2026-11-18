@@ -48,6 +48,7 @@ use function WPVIP\SSO\Security\allows_unauthenticated_cbc;
 use function WPVIP\SSO\Security\configured_signing_certs;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\rejects_unsolicited;
+use function WPVIP\SSO\Security\sign_in_start_client_budget;
 use function WPVIP\SSO\Security\signing_cert_fingerprint;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Store\status as replay_store_status;
@@ -66,6 +67,7 @@ use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
 use function WPVIP\SSO\source_refused;
 
+use const WPVIP\SSO\Config\METADATA_XML_FILTER_NAME;
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
@@ -806,7 +808,11 @@ function check_config( array $built, ?callable $supplied = null ) {
 				implode(
 					' and ',
 					array_map(
-						static fn( $name ) => 'sso_idp_metadata' === $name ? 'The IdP metadata saved on the settings screen (sso_idp_metadata)' : 'The file VIP_SAML_IDP_METADATA_XML_PATH points at',
+						static fn( $name ) => match ( $name ) {
+							'sso_idp_metadata' => 'The IdP metadata saved on the settings screen (sso_idp_metadata)',
+							METADATA_XML_FILTER_NAME => 'The XML a wpsimplesaml_idp_metadata_xml filter callback returned',
+							default => 'The file VIP_SAML_IDP_METADATA_XML_PATH points at',
+						},
 						$set_aside
 					)
 				),
@@ -1801,7 +1807,14 @@ function want_assertions_signed_source( array $config, $effective ) {
  * setting turns off) is configured at the identity provider and cannot be
  * seen from here, so it is reported, not judged. php-saml's own
  * rejectUnsolicitedResponsesWithInResponseTo warns: with upstream's calls it
- * refuses every SP-initiated sign-in.
+ * refuses every SP-initiated sign-in. With VIP_SAML_REJECT_UNSOLICITED on and
+ * no persistent object cache (wp_using_ext_object_cache(), a global read and
+ * no query) it warns that the sign-in start cap and the hourly audit-line
+ * limits need one (PA-vip-sso-169). With it on and a `True-Client-IP` or
+ * `CF-Connecting-IP` header that differs from REMOTE_ADDR it warns that a
+ * reverse proxy without request header verification makes every visitor
+ * share one sign-in start budget (proxied_without_header_verification(),
+ * red team 0.13.1 VAL-02).
  *
  * `allow_unauthenticated_cbc` reports the escape hatch
  * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC (PA-vip-sso-099, E1) and warns while it
@@ -1852,6 +1865,25 @@ function check_crypto_posture( $settings ) {
 		$warns[] = 'rejectUnsolicitedResponsesWithInResponseTo is on in the final SAML settings, usually by a vip_simple_saml_settings filter. Upstream passes no request ID, so it refuses every SP-initiated sign-in. Turn it off and use VIP_SAML_REJECT_UNSOLICITED instead.';
 	}
 
+	// The cap on sign-in starts and the hourly audit line limits count in
+	// the object cache (Security\sign_in_start_budget(),
+	// Security\audit_line_recently_written()). Without a persistent one
+	// neither holds across requests. A global read, no query.
+	if ( $detail['reject_unsolicited_sign_in'] && ( ! function_exists( 'wp_using_ext_object_cache' ) || ! wp_using_ext_object_cache() ) ) {
+		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, but this site has no persistent object cache, so the sign-in start cap and the hourly audit-line limits need one and do not apply: every sign-in start writes its option rows, and a repeated audit line is written on every request. Every VIP Platform environment has a persistent object cache; add one.';
+	}
+
+	// The per-client sign-in start budget keys on REMOTE_ADDR only
+	// (Security\sign_in_start_client_key()). A client-address header that
+	// differs from it means a reverse proxy in front of the VIP edge without
+	// request header verification: every visitor shares the proxy's budget.
+	// The headers are read only to compare, never to key.
+	$proxy = proxied_without_header_verification();
+
+	if ( $detail['reject_unsolicited_sign_in'] && '' !== $proxy ) {
+		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, and this request carries ' . $proxy . ' with an address other than REMOTE_ADDR: a reverse proxy is in front of the site without VIP\'s request header verification, so REMOTE_ADDR is the proxy and every visitor shares one sign-in start budget (' . sign_in_start_client_budget() . ' a minute). Configure request header verification (https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), or key the budget with the vip_sso_sign_in_start_client_key filter.';
+	}
+
 	// The binding of an assertion to this site (src/audience-binding.php).
 	if ( $detail['allow_missing_audience'] ) {
 		$warns[] = 'VIP_SAML_ALLOW_MISSING_AUDIENCE is on: a sign-in assertion with no Audience naming this site, or no bearer Recipient, is accepted, so an assertion the identity provider issued for another service can sign in here. Configure the identity provider to always send an AudienceRestriction with this SP entity ID and a Recipient with this ACS URL, then remove the setting.';
@@ -1883,6 +1915,37 @@ function check_crypto_posture( $settings ) {
 	}
 
 	return resolve( 'crypto_posture', array(), $warns, 'Signature and digest algorithms are SHA-256 or stronger.', $detail );
+}
+
+/**
+ * The client-address header of this request that names another address than
+ * REMOTE_ADDR, `True-Client-IP` or `CF-Connecting-IP`, or '' (red team 0.13.1
+ * VAL-02). On the VIP Platform REMOTE_ADDR is the client: the edge sets it,
+ * and behind a customer reverse proxy VIP's request header verification
+ * rewrites it before WordPress loads. Without that verification REMOTE_ADDR
+ * is the proxy's address, and such a header is usually the proxy's claim of
+ * the client. Compared only, never trusted. A WP-CLI run has no request
+ * headers, so this speaks only when preflight runs in a web request.
+ *
+ * @return string The header's name, or ''.
+ */
+function proxied_without_header_verification() {
+	$remote = isset( $_SERVER['REMOTE_ADDR'] ) ? trim( (string) $_SERVER['REMOTE_ADDR'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPressVIPMinimum.Variables.ServerVariables.UserControlledHeaders, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___SERVER__REMOTE_ADDR__ -- compared only, never stored or echoed.
+
+	$headers = array(
+		'HTTP_TRUE_CLIENT_IP'   => 'True-Client-IP',
+		'HTTP_CF_CONNECTING_IP' => 'CF-Connecting-IP',
+	);
+
+	foreach ( $headers as $key => $name ) {
+		$value = isset( $_SERVER[ $key ] ) ? trim( (string) $_SERVER[ $key ] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPressVIPMinimum.Variables.ServerVariables.UserControlledHeaders -- compared with REMOTE_ADDR only; never used as an address, stored or echoed.
+
+		if ( '' !== $value && $value !== $remote ) {
+			return $name;
+		}
+	}
+
+	return '';
 }
 
 /**

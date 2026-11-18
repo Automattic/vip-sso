@@ -513,18 +513,202 @@ class BindingFixBatchRaceTest extends TestCase {
 		$this->assertSame( self::whole( 'X', [] ), $this->state( 8 ), 'account 8 and its claim are untouched' );
 	}
 
-	/** A claim that cannot be read is not this account's: fails closed. The cost is one more approval. */
-	public function test_v202_strict_an_administrators_claimless_row_is_removed_when_the_store_cannot_show_a_claim(): void {
+	// ---------------------------------------------------------------------------------------------------------------
+	// PA-vip-sso-169, verify 0.13.0 r3 V3-01: a claim that could not be read decides nothing. For an account a first
+	// login may not bind, the row stays and the sign-in is refused `store_unavailable`. (0.13.0 read the error as
+	// "nobody holds it", removed the row and refused `unbound_privileged`.)
+	// ---------------------------------------------------------------------------------------------------------------
+
+	private function claim_table_unreadable( bool $on ): void {
+		$GLOBALS['wpdb']->fault       = $on ? 'false' : null;
+		$GLOBALS['wpdb']->fault_match = $on ? '/vip_sso_name_id/' : null;
+	}
+
+	/**
+	 * Verify r3 R3-a3: an administrator's row that holds its own claim and has no index row, at a sign-in where the
+	 * claim table cannot be read. Red on fa22985: row removed, `unbound_privileged`, the claim left behind.
+	 */
+	public function test_v301_a_read_error_keeps_an_administrators_row_that_holds_its_claim_and_refuses_store_unavailable(): void {
+		$this->race_user( 7, self::EMAIL, [ 'administrator' ] );
+		$this->race_bind_raw( 7, 'x-id', false );
+		$before = $this->state( 7 );
+		$this->assertSame( array_merge( self::nothing(), [ 'binding' => [ 'X' ], 'claims' => [ 'X' ] ] ), $before );
+
+		$this->claim_table_unreadable( true );
+		$this->race_start_counting();
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$statements      = $this->race_statements();
+		$writes          = $this->race_writes();
+		$this->claim_table_unreadable( false );
+
+		$this->race_assert_refused( $error, $log, 7, 'store_unavailable' );
+		$this->assertSame( $before, $this->state( 7 ), 'the row and its claim are as they were' );
+		$this->assertSame( [ 'lock', 'owner', 'unlock' ], $statements, 'the one read, which failed' );
+		$this->assertSame( [], $writes, 'nothing removed and nothing written' );
+		$this->assertSame( [], self::race_events( $log, 'identity_bound' ) );
+
+		// The store back: the same sign-in is accepted and the binding made whole, with no new approval.
+		[ $again, $again_log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->race_assert_passed( $again, $again_log );
+		$this->assertSame( self::whole( 'X' ), $this->state( 7 ) );
+	}
+
+	/**
+	 * Verify r3 R3-a2: the same error when no claim stands behind the row. It is not accepted and not removed: the
+	 * store could not say. Once it can, the row is read as nobody's and goes, as before. (This test replaces
+	 * test_v202_strict_an_administrators_claimless_row_is_removed_when_the_store_cannot_show_a_claim, which pinned
+	 * the removal on an error.) Red on fa22985.
+	 */
+	public function test_v301_a_read_error_never_removes_a_row_and_never_accepts(): void {
 		$this->leave_a_claimless_row_on_administrator_7();
-		$GLOBALS['wpdb']->fault       = 'false';
-		$GLOBALS['wpdb']->fault_match = '/vip_sso_name_id/';
+		$before = $this->state( 7 );
+
+		$this->claim_table_unreadable( true );
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->claim_table_unreadable( false );
+
+		$this->race_assert_refused( $error, $log, 7, 'store_unavailable' );
+		$this->assertSame( $before, $this->state( 7 ) );
+		$this->assertSame( [ 'X' ], $before['binding'] );
+
+		// Readable, and nobody's: only now is the row removed and the account refused as unbound.
+		$this->race_start_counting();
+		[ $again, $again_log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->race_assert_refused( $again, $again_log, 7, '', 'unbound_privileged' );
+		$this->assertSame( self::nothing(), $this->state( 7 ) );
+		$this->assertSame( [ 'delete_user_meta' ], $this->race_writes() );
+	}
+
+	/** Readable, and another account's: the row goes as a duplicate. An error on the same read keeps it. */
+	public function test_v301_only_a_claim_the_store_did_read_removes_the_row(): void {
+		$this->leave_a_claimless_row_on_administrator_7();
+		[ $bind ] = $this->race_cli( 'bind', [ '8' ], [ 'name-id' => 'x-id' ] );
+		$this->assertNull( $bind );
+		$before = $this->state( 7 );
+
+		$this->claim_table_unreadable( true );
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->claim_table_unreadable( false );
+
+		$this->race_assert_refused( $error, $log, 7, 'store_unavailable' );
+		$this->assertSame( $before, $this->state( 7 ) );
+		$this->assertSame( self::whole( 'X', [] ), $this->state( 8 ) );
+
+		[ $again, $again_log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->race_assert_refused( $again, $again_log, 7, 'binding_duplicate' );
+		$this->assertSame( self::nothing(), $this->state( 7 ) );
+	}
+
+	/** The helper says which it was, with the statement it always issued. */
+	public function test_v301_the_store_tells_a_read_error_from_no_row(): void {
+		$this->race_bind_raw( 8, 'y-id' );
+
+		$readable = null;
+		$this->assertNull( \WPVIP\SSO\Store\name_id_owner( '', self::x(), $readable ) );
+		$this->assertTrue( $readable, 'no row, read without an error' );
+
+		$owner = \WPVIP\SSO\Store\name_id_owner( '', self::y(), $readable );
+		$this->assertSame( 8, $owner['user_id'] );
+		$this->assertTrue( $readable );
+
+		$this->claim_table_unreadable( true );
+		$readable = true;
+		$this->assertNull( \WPVIP\SSO\Store\name_id_owner( '', self::y(), $readable ) );
+		$this->assertFalse( $readable, 'an error is not "no row"' );
+		$this->claim_table_unreadable( false );
+
+		$GLOBALS['wpdb']->drop_table( 'name_id' );
+		$readable = true;
+		$this->assertNull( \WPVIP\SSO\Store\name_id_owner( '', self::y(), $readable ) );
+		$this->assertFalse( $readable, 'a missing table is an error' );
+
+		$readable = true;
+		$this->assertNull( \WPVIP\SSO\Store\name_id_owner( '', '', $readable ) );
+		$this->assertFalse( $readable, 'invalid input was not read' );
+
+		// A caller that does not ask gets what it always got.
+		$this->assertNull( \WPVIP\SSO\Store\name_id_owner( '', self::x() ) );
+	}
+
+	// ---------------------------------------------------------------------------------------------------------------
+	// PA-vip-sso-169, verify 0.13.0 r3 V3-03: the settlement that binds an account says so.
+	// ---------------------------------------------------------------------------------------------------------------
+
+	/** Red on fa22985: accepted and bound whole with no `identity_bound` line, so nothing showed the unbind undone. */
+	public function test_v303_a_claimless_row_made_whole_writes_one_identity_bound_line_marked_settled(): void {
+		$this->leave_a_claimless_row_on_account_7();
 
 		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
 
-		$GLOBALS['wpdb']->fault = null;
+		$this->race_assert_passed( $error, $log );
+		$this->assertSame( self::whole( 'X' ), $this->state( 7 ) );
+		$this->assertSame(
+			[
+				[
+					'event'   => 'identity_bound',
+					'user_id' => 7,
+					'source'  => 'first_login',
+					'settled' => true,
+				],
+			],
+			self::race_events( $log, 'identity_bound' ),
+			'one line: the account, the source a first login has, and that the settlement made it'
+		);
 
+		// Bound whole now: the next sign-in writes nothing and says nothing.
+		[ $again, $again_log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->race_assert_passed( $again, $again_log );
+		$this->assertSame( [], self::race_events( $again_log, 'identity_bound' ) );
+	}
+
+	/** First-login mode binds an administrator the same way, and says so the same way. */
+	public function test_v303_first_login_mode_an_administrators_settled_row_gets_the_line_too(): void {
+		$this->leave_a_claimless_row_on_administrator_7();
+		putenv( 'VIP_SAML_IDENTITY_BINDING=first-login' );
+
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_passed( $error, $log );
+		$this->assertSame( [ true ], array_column( self::race_events( $log, 'identity_bound' ), 'settled' ) );
+	}
+
+	/** No line where nothing was bound: a row that already held its claim, a refusal, a duplicate. */
+	public function test_v303_no_line_when_the_settlement_binds_nothing(): void {
+		// The account's own claim stood behind the row: the binding was there all along.
+		$this->race_bind_raw( 7, 'x-id', false );
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->race_assert_passed( $error, $log );
+		$this->assertSame( [], self::race_events( $log, 'identity_bound' ), 'made whole, not bound' );
+	}
+
+	public function test_v303_no_line_when_the_settlement_refuses(): void {
+		// An administrator in strict mode is not bound by it.
+		$this->leave_a_claimless_row_on_administrator_7();
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
 		$this->race_assert_refused( $error, $log, 7, '', 'unbound_privileged' );
-		$this->assertSame( self::nothing(), $this->state( 7 ) );
+		$this->assertSame( [], self::race_events( $log, 'identity_bound' ) );
+	}
+
+	public function test_v303_no_line_when_another_account_holds_the_name_id(): void {
+		$this->leave_a_claimless_row_on_account_7();
+		$GLOBALS['__wp_user_meta'][8][ self::KEY ]               = self::x();
+		$GLOBALS['__wp_user_meta'][8][ self::INDEX . self::x() ] = '1';
+
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_refused( $error, $log, 7, 'binding_duplicate' );
+		$this->assertSame( [], self::race_events( $log, 'identity_bound' ) );
+	}
+
+	/** A settlement that ran past its lock is refused `binding_busy` and writes no line: it bound nothing it can vouch for. */
+	public function test_v303_no_line_from_a_settlement_that_lost_its_lock(): void {
+		$this->leave_a_claimless_row_on_account_7();
+
+		$GLOBALS['wpdb']->stall( 'store:insert_name_id:after', self::STALL );
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_refused( $error, $log, 7, 'binding_busy' );
+		$this->assertSame( [], self::race_events( $log, 'identity_bound' ) );
 	}
 
 	/**

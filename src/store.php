@@ -343,12 +343,22 @@ function claim_name_id( string $scope, string $hash, int $user_id ): string {
 /**
  * Who holds a NameID claim.
  *
- * @param string $scope IdP scope.
- * @param string $hash  The NameID hash.
+ * Null alone does not say why: no row, invalid input and an error all answer
+ * it. A caller that must tell "nobody holds it" from "the store could not
+ * say" passes $readable (verify 0.13.0 r3 V3-01, PA-vip-sso-169): it is true
+ * only when the statement ran without an error and answered either no row
+ * or a well-formed one. The statement is the same one.
+ *
+ * @param string    $scope    IdP scope.
+ * @param string    $hash     The NameID hash.
+ * @param bool|null $readable Set to whether the claim could be read. False for invalid input, a failed
+ *                            statement and a row that is not well formed.
  * @return array|null array( 'user_id' => int, 'created_at' => int ), or null for no row, invalid input or any error.
  */
-function name_id_owner( string $scope, string $hash ): ?array {
+function name_id_owner( string $scope, string $hash, &$readable = null ): ?array {
 	global $wpdb;
+
+	$readable = false;
 
 	if ( ! is_object( $wpdb ) || '' === $hash ) {
 		return null;
@@ -356,6 +366,13 @@ function name_id_owner( string $scope, string $hash ): ?array {
 
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned NameID claim table; the owner must be read fresh, so it is not cached (R13 fence).
 	$row = $wpdb->get_row( $wpdb->prepare( 'SELECT user_id, created_at FROM %i WHERE claim_key = UNHEX(%s)', name_id_table(), name_id_key( $scope, $hash ) ), ARRAY_A );
+
+	// wpdb::get_row() answers null for no row and for a failed statement; the error text tells the two apart.
+	if ( null === $row ) {
+		$readable = '' === (string) $wpdb->last_error;
+
+		return null;
+	}
 
 	if ( ! is_array( $row ) || ! isset( $row['user_id'], $row['created_at'] ) ) {
 		return null;
@@ -370,6 +387,8 @@ function name_id_owner( string $scope, string $hash ): ?array {
 	if ( $user_id < 1 ) {
 		return null;
 	}
+
+	$readable = true;
 
 	return array(
 		'user_id'    => $user_id,

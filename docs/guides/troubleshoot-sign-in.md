@@ -72,11 +72,32 @@ On a site with `VIP_SAML_REJECT_UNSOLICITED` on, this message means the sign-in 
 
 - The user started at a tile or link in the identity provider's portal. With this setting on, sign-in must start at the site.
 - More than 10 minutes passed between starting the sign-in and returning from the identity provider.
-- The user started a sign-in in a second tab, or on a second site of the same network, in the same browser. Only the newer sign-in can finish. (A start that another site caused does not count: it answers "Sign-in already in progress" with HTTP 409 and a link to start again, and the first sign-in can still finish.)
+- The user started a sign-in in a second tab in the same browser more than 3 minutes after the first, or on another site of the same network, or after the site's identity provider settings changed. Only the newer sign-in can finish. Within 3 minutes on the same site, since 0.13.1 the second start sends the first sign-in's request again, so the first response to arrive signs the person in and a second response to it is refused. (A start that another site caused does not count: it answers "Sign-in already in progress" with HTTP 409 and a link to start again, and the first sign-in can still finish.)
 - The browser blocks the site's `__Host-vip_sso_sign_in` cookie.
 - The user reloaded the page or used the back button during sign-in. With this setting on, a response that was already used shows this message instead of "This sign-in response has already been used."
 
 The user fixes most of these by going to the site's `/wp-admin/` path and signing in again in one tab. If cookies are blocked for the site, the user allows them. The site administrator can read more in [Refuse sign-in responses the site did not ask for](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) and [Unsolicited sign-in refusals](audit-log.md#unsolicited-sign-in-refusals).
+
+### Sign-in is busy
+
+The page says "Too many sign-ins have started from your network in the last minute. Wait a minute, then try again." and the response status is 429. Since 0.13.1, with `VIP_SAML_REJECT_UNSOLICITED` on, the site starts at most 120 new sign-ins a minute for one client, and the client is the connecting address (`REMOTE_ADDR`). Other visitors are not affected. Wait a minute, then select **Try signing in again** on the page.
+
+If many real users see it at once, they most likely share one address in `REMOTE_ADDR`:
+
+- **The site is behind its own reverse proxy or CDN.** Without VIP's [request header verification](https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), `REMOTE_ADDR` is the proxy's address and every visitor shares one budget. Configure request header verification, or key the budget with the [`vip_sso_sign_in_start_client_key`](hooks.md#vip_sso_sign_in_start_client_key) filter. Run `wp vip-sso preflight` from a web request through the proxy: `crypto_posture` warns when `True-Client-IP` or `CF-Connecting-IP` differs from `REMOTE_ADDR`.
+- **The users sign in through one busy office or VPN address.** Raise the budget with the [`vip_sso_sign_in_start_client_budget`](hooks.md#vip_sso_sign_in_start_client_budget) filter, or key it more finely with `vip_sso_sign_in_start_client_key`.
+
+The `sign_in_start_capped` line in the [audit log](audit-log.md#audit-events) has `cap` `client` for this page.
+
+If the page says "Too many sign-ins are starting on this site right now." instead, the site (on a network, the whole network) passed 6,000 new sign-ins in a minute, which ordinary traffic never reaches; the line has `cap` `ceiling`. Look at the request sources in the VIP Platform logs. People who had already started a sign-in, and people already signed in, are not affected. Read [the budgets](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for).
+
+A password typed into `wp-login.php` on a forced site never reaches this page: it gets "This site requires single sign-on. Password sign-in is not available." and is not counted.
+
+### The identity provider shows an error when a sign-in is started twice
+
+With `VIP_SAML_REJECT_UNSOLICITED` on, starting a sign-in a second time in the same browser, in a second tab or with a double click, on the same site within 3 minutes of the first sends the same sign-in request to the identity provider again. An identity provider that refuses a request ID it has seen shows an error for the second one. Finish the sign-in in the tab that started it. If that tab is gone, wait until 3 minutes have passed since the first start and start again, which makes a new request, or ask the site administrator to read [what the setting costs](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for).
+
+On Shibboleth IdP this error says "message replay" or "stale request": its replay cache refuses a repeated request ID by default. The site administrator sets the [`vip_sso_reuse_sign_in_start`](hooks.md#vip_sso_reuse_sign_in_start) filter to `false`, so each start makes a new request (the 0.13.0 behavior).
 
 ### The sign-in response could not be accepted. (no audience or recipient)
 

@@ -1154,6 +1154,12 @@ function block_alt_auth_when_forced( $value ) {
  * restricted to verified VIP Support accounts by Support\only_vip_support(),
  * which this runs itself when the `wp_authenticate` action did not register
  * it at 100. The audit line is written only for an attempt this refuses.
+ * A wp-login.php POST with a password that is not blank to a forced site
+ * with VIP_SAML_REJECT_UNSOLICITED on never reaches core's check (a blank
+ * one gets core's "the password field is empty" answer): the attempt is
+ * refused at priority 1
+ * (refuse_forced_credentials_before_password_check()), and this still
+ * writes its audit line.
  *
  * @filter authenticate 99, 3 args
  *
@@ -1200,6 +1206,15 @@ function refuse_password_when_forced( $user, $username = '', $password = '' ) {
 		)
 	);
 
+	return forced_password_refusal();
+}
+
+/**
+ * The forced-SSO password refusal: one error, the same for every attempt.
+ *
+ * @return \WP_Error
+ */
+function forced_password_refusal() {
 	return new \WP_Error(
 		'vip_sso_forced',
 		__( 'This site requires single sign-on. Password sign-in is not available.', 'vip-sso' )
@@ -1362,12 +1377,22 @@ function block_sso_login_redirect_when_killed( $username = '', $password = '' ) 
  * uses when single sign-on is not available. The same text for every
  * action, so the response says nothing about the configuration.
  *
+ * The line is written for every refusal of a signed-in user. A request with
+ * no signed-in user is anonymous and repeatable (anyone can request
+ * /sso/login or /sso/metadata), so its line is written at most once an hour
+ * for each site and action (PA-vip-sso-169): one object cache add, never an
+ * option or transient write, and without a persistent object cache one line
+ * per request as before (audit_line_recently_written()). The refusal itself
+ * is the same either way.
+ *
  * @param string $action Action name.
  */
 function refuse_sso_while_killed( $action ) {
 	$action = in_array( $action, KILL_SWITCH_ACTIONS, true ) ? $action : 'other';
 
-	log_event( 'kill_switch_blocked', array( 'action' => $action ) );
+	if ( is_user_logged_in() || ! audit_line_recently_written( 'kill_switch_blocked|' . get_current_blog_id() . '|' . $action ) ) {
+		log_event( 'kill_switch_blocked', array( 'action' => $action ) );
+	}
 
 	if ( function_exists( 'nocache_headers' ) ) {
 		nocache_headers();

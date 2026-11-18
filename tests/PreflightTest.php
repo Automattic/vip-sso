@@ -5059,6 +5059,92 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'pass', $check['status'], 'IdP-initiated sign-in is configured at the IdP and cannot be seen here, so no warning' );
 	}
 
+	/**
+	 * Red team 0.13.1 VAL-02: the per-client sign-in start budget keys on REMOTE_ADDR. A True-Client-IP or
+	 * CF-Connecting-IP that differs from it means a reverse proxy without VIP's request header verification, so
+	 * crypto_posture warns with the docs link. The same address, no header, or the setting off: no warning. The
+	 * header is never used as the client key. Red on a55c3a9: no warning.
+	 */
+	public function test_crypto_posture_warns_when_a_proxy_header_differs_from_remote_addr(): void {
+		$this->configure_idp_env();
+		$keys = [ 'REMOTE_ADDR', 'HTTP_TRUE_CLIENT_IP', 'HTTP_CF_CONNECTING_IP' ];
+		$saved = array_intersect_key( $_SERVER, array_flip( $keys ) );
+
+		try {
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
+			$_SERVER['REMOTE_ADDR'] = '192.0.2.1';
+
+			foreach ( [ 'HTTP_TRUE_CLIENT_IP' => 'True-Client-IP', 'HTTP_CF_CONNECTING_IP' => 'CF-Connecting-IP' ] as $header => $name ) {
+				unset( $_SERVER['HTTP_TRUE_CLIENT_IP'], $_SERVER['HTTP_CF_CONNECTING_IP'] );
+				$_SERVER[ $header ] = '198.51.100.7';
+
+				$check = $this->check( run(), 'crypto_posture' );
+				$this->assertSame( 'warn', $check['status'], $name );
+				$this->assertStringContainsString( 'this request carries ' . $name . ' with an address other than REMOTE_ADDR', $check['message'] );
+				$this->assertStringContainsString( 'every visitor shares one sign-in start budget', $check['message'] );
+				$this->assertStringContainsString( 'https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/', $check['message'] );
+				$this->assertStringNotContainsString( '198.51.100.7', $check['message'], 'no address in the message' );
+				$this->assertSame( '192.0.2.1', \WPVIP\SSO\Security\sign_in_start_client_key(), 'the header is never the key' );
+
+				// Verified: REMOTE_ADDR is the client, the same address.
+				$_SERVER[ $header ] = '192.0.2.1';
+				$this->assertSame( 'pass', $this->check( run(), 'crypto_posture' )['status'], "$name equal to REMOTE_ADDR" );
+			}
+
+			unset( $_SERVER['HTTP_TRUE_CLIENT_IP'], $_SERVER['HTTP_CF_CONNECTING_IP'] );
+			$this->assertSame( 'pass', $this->check( run(), 'crypto_posture' )['status'], 'no header (WP-CLI)' );
+
+			$_SERVER['HTTP_TRUE_CLIENT_IP'] = '198.51.100.7';
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+			$this->assertSame( 'pass', $this->check( run(), 'crypto_posture' )['status'], 'the setting off: no budget, no warning' );
+		} finally {
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+			foreach ( $keys as $key ) {
+				unset( $_SERVER[ $key ] );
+			}
+			$_SERVER = array_merge( $_SERVER, $saved );
+		}
+	}
+
+	/**
+	 * 0.13.1: with VIP_SAML_REJECT_UNSOLICITED on and no persistent object cache, crypto_posture warns that the
+	 * sign-in start cap and the hourly audit-line limits need one. The setting off, or a persistent cache: no
+	 * warning. The check costs no query. Red on b21785e: pass.
+	 */
+	public function test_crypto_posture_warns_when_reject_unsolicited_has_no_persistent_object_cache(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_cache_persistent'] = false;
+
+		try {
+			$this->assertSame( 'pass', $this->check( run(), 'crypto_posture' )['status'], 'the setting off: nothing to warn about' );
+
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
+			$cost = function () {
+				$GLOBALS['wpdb']->queries     = [];
+				$GLOBALS['__wp_switch_count'] = 0;
+				$check                        = $this->check( run(), 'crypto_posture' );
+
+				return [ $check, count( $GLOBALS['wpdb']->queries ), $GLOBALS['__wp_switch_count'] ];
+			};
+
+			[ $check, $queries, $switches ] = $cost();
+
+			$this->assertSame( 'warn', $check['status'] );
+			$this->assertStringContainsString( 'VIP_SAML_REJECT_UNSOLICITED is on, but this site has no persistent object cache', $check['message'] );
+			$this->assertStringContainsString( 'sign-in start cap and the hourly audit-line limits need one', $check['message'] );
+			$this->assertTrue( $check['detail']['reject_unsolicited_sign_in'] );
+
+			$GLOBALS['__wp_cache_persistent'] = true;
+			[ $quiet, $queries_quiet, $switches_quiet ] = $cost();
+			$this->assertSame( 'pass', $quiet['status'], 'a persistent cache: no warning' );
+			$this->assertSame( $queries_quiet, $queries, 'the warning costs no query' );
+			$this->assertSame( $switches_quiet, $switches, 'and no switch' );
+		} finally {
+			unset( $GLOBALS['__wp_cache_persistent'] );
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+		}
+	}
+
 	/** PA-vip-sso-031: php-saml's flag refuses every SP-initiated sign-in under upstream, so it warns. */
 	public function test_crypto_posture_warns_when_php_saml_rejects_unsolicited_responses(): void {
 		$this->configure_idp_env();

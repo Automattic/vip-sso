@@ -730,12 +730,49 @@ if ( ! function_exists( 'wp_cache_delete' ) ) {
 	}
 }
 
+/**
+ * Where the shim cache keeps a group: under blog 0 for a group registered with
+ * wp_cache_add_global_groups() (shared by every site, as core's object cache
+ * does), under the current blog otherwise.
+ */
+function vip_sso_test_cache_blog( $group ) {
+	return isset( $GLOBALS['__wp_cache_global_groups'][ $group ] ) ? 0 : $GLOBALS['__wp_current_blog'];
+}
+
+if ( ! function_exists( 'wp_cache_add_global_groups' ) ) {
+	function wp_cache_add_global_groups( $groups ) {
+		foreach ( (array) $groups as $group ) {
+			$GLOBALS['__wp_cache_global_groups'][ $group ] = true;
+		}
+	}
+}
+
+if ( ! function_exists( 'wp_cache_decr' ) ) {
+	// Decrement a number in the shim cache, not below 0; false when the key is absent. Recorded as
+	// [ blog, group, key ] in $GLOBALS['__wp_cache_decrs'].
+	function wp_cache_decr( $key, $offset = 1, $group = '' ) {
+		$blog = vip_sso_test_cache_blog( $group );
+
+		$GLOBALS['__wp_cache_decrs'][] = [ $blog, $group, $key ];
+
+		if ( ! isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) || ! array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) ) {
+			return false;
+		}
+
+		$value = max( 0, (int) $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] - (int) $offset );
+
+		$GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] = $value;
+
+		return $value;
+	}
+}
+
 if ( ! function_exists( 'wp_cache_add' ) ) {
 	// Add-if-absent into the shim cache, per blog and group. The TTL is not
 	// applied (a test that needs an expiry empties the cache); every call is
 	// recorded as [ blog, group, key, expire ] in $GLOBALS['__wp_cache_adds'].
 	function wp_cache_add( $key, $data, $group = '', $expire = 0 ) {
-		$blog = $GLOBALS['__wp_current_blog'];
+		$blog = vip_sso_test_cache_blog( $group );
 
 		$GLOBALS['__wp_cache_adds'][] = [ $blog, $group, $key, $expire ];
 
@@ -749,6 +786,41 @@ if ( ! function_exists( 'wp_cache_add' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_using_ext_object_cache' ) ) {
+	// Whether the site has a persistent object cache: the same switch wp_cache_incr() reads below
+	// ($GLOBALS['__wp_cache_persistent'], default true).
+	function wp_using_ext_object_cache( $using = null ) {
+		return false !== ( $GLOBALS['__wp_cache_persistent'] ?? true );
+	}
+}
+
+if ( ! function_exists( 'wp_cache_incr' ) ) {
+	// Increment a number in the shim cache, as a persistent cache does: false when the key is absent
+	// (PA-vip-sso-169, the per-site count of sign-in starts). A test sets
+	// $GLOBALS['__wp_cache_incr_fails'] for a cache that cannot count, and
+	// $GLOBALS['__wp_cache_persistent'] = false for a site with no persistent object cache, where
+	// nothing outlives the request: the entry is dropped once it has been read back.
+	function wp_cache_incr( $key, $offset = 1, $group = '' ) {
+		$blog = vip_sso_test_cache_blog( $group );
+
+		$GLOBALS['__wp_cache_incrs'][] = [ $blog, $group, $key ];
+
+		if ( ! empty( $GLOBALS['__wp_cache_incr_fails'] ) || ! isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] ) && ! array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ?? [] ) ) {
+			return false;
+		}
+
+		$value = (int) $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] + (int) $offset;
+
+		if ( false === ( $GLOBALS['__wp_cache_persistent'] ?? true ) ) {
+			unset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] );
+		} else {
+			$GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] = $value;
+		}
+
+		return $value;
+	}
+}
+
 // A persistent object cache, per blog and group. Empty unless a test seeds
 // it (as core's add_option() and update_option() would on a persistent
 // cache), so every read falls through to the option shims as before. Each
@@ -758,7 +830,7 @@ $GLOBALS['__wp_cache_gets']   = [];
 
 if ( ! function_exists( 'wp_cache_get' ) ) {
 	function wp_cache_get( $key, $group = '', $force = false, &$found = null ) {
-		$blog                         = $GLOBALS['__wp_current_blog'];
+		$blog                         = vip_sso_test_cache_blog( $group );
 		$GLOBALS['__wp_cache_gets'][] = [ $blog, $group, $key ];
 		$found                        = isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ) && array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] );
 

@@ -119,6 +119,8 @@ function bootstrap() {
 	// document back over the carrier (verify 0.12.1 r3 V3-02). The contract
 	// check pins upstream's priority.
 	add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\Config\\idp_metadata_xml', Config\IDP_METADATA_XML_PRIORITY );
+	// Last: unreadable XML from a site callback after ours is set aside when the IdP settings are complete (D7).
+	add_filter( 'wpsimplesaml_idp_metadata_xml', __NAMESPACE__ . '\\Config\\idp_metadata_xml_last', Config\IDP_METADATA_XML_LAST_PRIORITY );
 	add_filter( 'wpsimplesaml_idp_metadata', __NAMESPACE__ . '\\Config\\idp_metadata', 10 );
 	add_filter( 'wpsimplesaml_config', __NAMESPACE__ . '\\Config\\finalize', 20 );
 	// First and last: open a build for finalize() to record into, then audit
@@ -179,7 +181,7 @@ function bootstrap() {
 	// can be recorded and bound before the redirect.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\refuse_unsolicited_response', 2 );
 	add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_login_action', 9 );
-	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_forced_login', 9 );
+	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_forced_login', 9, 2 );
 	// After every verify handler: the flags above scope to this action only.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\clear_sign_in_flags', PHP_INT_MAX );
 	// Every handler wp_die() can pick: an attacker chooses JSON or XML with
