@@ -482,11 +482,28 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertStringContainsString( '<p>Updating.</p>', $this->notice() );
 	}
 
-	public function test_a_stale_snapshot_that_counted_none_shows_nothing_yet_and_still_books_a_job(): void {
+	/**
+	 * Red on f055f10 (verify 0.14.0 r1 V1-10): a stale snapshot that counted
+	 * none was silent, while the ability warned for the same snapshot. After
+	 * the first unbound administrator is promoted the screen said nothing
+	 * until the job ran. It now says the last count found none and "Updating."
+	 */
+	public function test_a_stale_snapshot_that_counted_none_says_updating_and_books_a_job(): void {
 		$this->store_snapshot( [ 'unbound' => 0 ], true );
 
-		$this->assertSame( '', $this->notice() );
+		$html = $this->notice();
+
+		$this->assertStringContainsString( 'id="vip-sso-unbound-admins"', $html );
+		$this->assertStringContainsString( 'notice-info', $html, 'not a warning: nothing is known to be unbound yet' );
+		$this->assertStringContainsString( '<strong>Note:</strong> The last count found no administrator-level account that is not bound.', $html );
+		$this->assertStringContainsString( 'Run <code>wp vip-sso preflight</code> for the count now.', $html );
+		$this->assertStringContainsString( '<p>Updating.</p>', $html );
+		$this->assertStringNotContainsString( 'cannot sign in with SSO', $html );
+		$this->assertSame( 1, substr_count( $html, 'id="vip-sso-unbound-admins"' ) );
 		$this->assertArrayHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'] );
+
+		$this->store_snapshot( [ 'unbound' => 0, 'computed_at' => time() - \WPVIP\SSO\Census\CENSUS_MAX_AGE - 5 ] );
+		$this->assertStringContainsString( '<p>Updating.</p>', $this->notice(), 'past its maximum age too' );
 	}
 
 	/**

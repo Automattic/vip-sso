@@ -360,7 +360,9 @@ function kill_switch_notice() {
  * examined so far"; with one whose read failed (`read_error`) it says the
  * number may be low and names preflight for the cause. A snapshot that counted
  * none but is incomplete or failed is never silent: it says the count could
- * not be finished and names preflight for a live count. A request that finds no
+ * not be finished and names preflight for a live count. One that counted none
+ * and is out of date says so with "Updating." (a complete, current zero is the
+ * only silent state). A request that finds no
  * snapshot or a stale one books the census job (not for a read that failed
  * for good, Census\needs_recount()) (Census\ensure_booked(): no token write, a cron read when one is
  * already booked), which is how per-site mode gets its first count.
@@ -436,6 +438,20 @@ function unbound_admins_notice() {
 					esc_html__( 'Run %s for a live count.', 'vip-sso' ),
 					'<code>wp vip-sso preflight</code>'
 				)
+			);
+		} elseif ( $stale ) {
+			// An out-of-date zero is not "none" either (verify 0.14.0 r1 V1-10):
+			// the first unbound administrator may be the change being counted.
+			printf(
+				'<div class="notice notice-info" id="vip-sso-unbound-admins" role="region" aria-labelledby="vip-sso-unbound-admins-title"><p id="vip-sso-unbound-admins-title"><strong>%1$s</strong> %2$s %3$s</p><p>%4$s</p></div>',
+				esc_html__( 'Note:', 'vip-sso' ),
+				esc_html__( 'The last count found no administrator-level account that is not bound.', 'vip-sso' ),
+				sprintf(
+					/* translators: %s: the command, in code markup */
+					esc_html__( 'Run %s for the count now.', 'vip-sso' ),
+					'<code>wp vip-sso preflight</code>'
+				),
+				esc_html__( 'Updating.', 'vip-sso' )
 			);
 		}
 
