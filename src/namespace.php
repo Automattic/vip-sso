@@ -229,6 +229,10 @@ function bootstrap() {
 	// filter only after processResponse() succeeded, on the decrypted
 	// document, and before it matches or creates an account.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\require_assertion_binding', 2, 4 );
+	// With VIP_SAML_REJECT_UNSOLICITED on: the one-time claim of the sign-in
+	// answer, on the validated document (PA-vip-sso-163). The checks stay on
+	// the verify action at 2; nothing is claimed before validation.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\claim_sign_in_answer', 3, 4 );
 	// Keep WordPress's error code for an account-creation refusal (upstream
 	// dies with the message text only), for the audit line's upstream_code.
 	add_filter( 'wpsimplesaml_user_data', __NAMESPACE__ . '\\Security\\open_account_creation_window', PHP_INT_MAX );
