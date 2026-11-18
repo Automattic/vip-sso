@@ -749,6 +749,33 @@ if ( ! function_exists( 'wp_cache_add' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_cache_incr' ) ) {
+	// Increment a number in the shim cache, as a persistent cache does: false when the key is absent
+	// (PA-vip-sso-169, the per-site count of sign-in starts). A test sets
+	// $GLOBALS['__wp_cache_incr_fails'] for a cache that cannot count, and
+	// $GLOBALS['__wp_cache_persistent'] = false for a site with no persistent object cache, where
+	// nothing outlives the request: the entry is dropped once it has been read back.
+	function wp_cache_incr( $key, $offset = 1, $group = '' ) {
+		$blog = $GLOBALS['__wp_current_blog'];
+
+		$GLOBALS['__wp_cache_incrs'][] = [ $blog, $group, $key ];
+
+		if ( ! empty( $GLOBALS['__wp_cache_incr_fails'] ) || ! isset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] ) && ! array_key_exists( $key, $GLOBALS['__wp_object_cache'][ $blog ][ $group ] ?? [] ) ) {
+			return false;
+		}
+
+		$value = (int) $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] + (int) $offset;
+
+		if ( false === ( $GLOBALS['__wp_cache_persistent'] ?? true ) ) {
+			unset( $GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] );
+		} else {
+			$GLOBALS['__wp_object_cache'][ $blog ][ $group ][ $key ] = $value;
+		}
+
+		return $value;
+	}
+}
+
 // A persistent object cache, per blog and group. Empty unless a test seeds
 // it (as core's add_option() and update_option() would on a persistent
 // cache), so every read falls through to the option shims as before. Each

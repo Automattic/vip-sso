@@ -22,7 +22,8 @@
  *    itself with php-saml's Auth::login( ..., $stay = true ), records
  *    SHA-256 of the request ID under SHA-256 of the browser's random nonce
  *    on the main site (the PA-vip-sso-028 row layout, SIGN_IN_REQUEST_TTL;
- *    one outstanding sign-in per nonce, overwritten by the next start),
+ *    one outstanding sign-in per nonce, sent again by the browser's next
+ *    start while it has time left and overwritten once it has not),
  *    sets the nonce in a __Host- cookie (HttpOnly, Secure, SameSite=None,
  *    Path=/, no Domain), and redirects. Upstream's own callbacks would
  *    redirect and exit inside Auth::login() before anything could read the
@@ -53,6 +54,20 @@
  * nothing and shows a page with a link to start again from this site
  * (keep_outstanding_sign_in()). A browser that sends no Sec-Fetch-Site
  * header is treated as before.
+ *
+ * WHAT A START MAY WRITE (PA-vip-sso-169, red team 0.13.0 VAL-06). A start
+ * used to write four option rows whoever asked, as often as they asked. Two
+ * rules bound that. (1) A browser whose cookie names a request that can
+ * still be answered is sent to the identity provider with that same request
+ * again: nothing is built, nothing is written, the record and the cookie
+ * keep their expiry (reusable_sign_in_url()). The request is kept in the
+ * record sealed under a key made from the browser's nonce, which the site
+ * never stores, so only the browser that holds the cookie can have it sent
+ * again, and no browser can choose it: php-saml made the ID at the first
+ * start. Another site's start is still ended first, as above. (2) A start
+ * that would write rows is counted per site in the object cache, and past
+ * SIGN_IN_STARTS_PER_WINDOW in one window it is refused with a 429 page
+ * before anything is built or written (sign_in_start_capped()).
  *
  * WHY __Host- (PA-vip-sso-033). A cookie without the prefix can be written
  * for this host by any host under the same registrable domain (Domain=), so
@@ -140,6 +155,42 @@ const SIGN_IN_INDEX_PREFIX = 'vip_sso_authn_id_';
  */
 const SIGN_IN_REQUEST_TTL = 600;
 
+/** A sealed request as a record holds it: standard base64, nothing else. */
+const SIGN_IN_SEALED_PATTERN = '/\\A[A-Za-z0-9+\\/]{40,8192}={0,2}\\z/';
+
+/**
+ * Seconds an outstanding request must still have for a new start from the
+ * same browser to send it again (PA-vip-sso-169). With less left, the person
+ * could not finish at the identity provider in time, so that start makes a
+ * new request with its own SIGN_IN_REQUEST_TTL, as every start did before.
+ * Sending a request again never moves its expiry.
+ */
+const SIGN_IN_REUSE_MIN_LEFT = 120;
+
+/** Seconds in one window of the per-site count of sign-in starts that write rows. */
+const SIGN_IN_STARTS_WINDOW = 60;
+
+/**
+ * Most sign-in starts that write rows, per site and window: 6,000 a minute,
+ * 100 a second (PA-vip-sso-169, red team 0.13.0 VAL-06).
+ *
+ * Why this number. The cap bounds rows, and it must not become a cheap way
+ * to stop a site's sign-ins. The load harness drives sign-in storms at up to
+ * 50 a second as its standard ramp (tests/load, S1); the cap is twice that,
+ * so no rate the plugin is tested to carry is refused. Reaching it takes 100
+ * uncached requests a second to one site for as long as the refusals are to
+ * last: the window is a minute, not the hour the audit limiter uses, because
+ * an hourly count would let one burst refuse an hour of sign-ins. The
+ * refusals end at the next minute. A browser with a request outstanding is
+ * not counted (it writes nothing), and a signed-in user never starts one.
+ * Rows: at most 24,000 a minute per site, about 1.7 million before the
+ * hourly purge has removed the first ones, where there was no bound.
+ */
+const SIGN_IN_STARTS_PER_WINDOW = 6000;
+
+/** Object cache group of the per-site count of sign-in starts. Never an option or a transient. */
+const SIGN_IN_RATE_GROUP = 'vip_sso_sign_in_rate';
+
 /**
  * The browser-binding cookie. The __Host- prefix makes browsers refuse it
  * from any other host (PA-vip-sso-033); an unprefixed cookie of any name is
@@ -209,8 +260,19 @@ function start_bound_sign_in_from_forced_login() {
  * cookie, and send the browser to the identity provider. Returns only when
  * SSO is not configured, leaving the request to upstream as before.
  *
- * A request another site caused never replaces a sign-in this browser still
- * has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
+ * In this order, each step before anything is built or written:
+ *
+ * 1. A request another site caused never replaces a sign-in this browser
+ *    still has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
+ * 2. A browser with a request outstanding is sent to the identity provider
+ *    with that request again (reusable_sign_in_url(), PA-vip-sso-169): no
+ *    row, no cookie, no new expiry.
+ * 3. Any other start writes rows, so it is counted, and past the cap it is
+ *    refused (sign_in_start_capped(), refuse_capped_sign_in_start()).
+ *
+ * The record is read only for a well-formed cookie and never cached on a
+ * miss (peek_sign_in_row()), so a made-up cookie costs one read and writes
+ * nothing.
  *
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
@@ -221,21 +283,35 @@ function start_bound_sign_in( $redirect ) {
 		return;
 	}
 
-	// Before anything is built or written. The record is read only for a well-formed cookie and never cached on
-	// a miss (peek_sign_in_row()), so a made-up cookie costs one read and writes nothing.
-	if ( request_is_cross_site() ) {
-		$held = held_binding_nonce();
+	$held = held_binding_nonce();
+	$live = '' !== $held ? outstanding_sign_in( $held ) : null;
 
-		if ( '' !== $held && null !== outstanding_sign_in_request( $held ) ) {
+	if ( null !== $live ) {
+		if ( request_is_cross_site() ) {
 			keep_outstanding_sign_in( $redirect );
 		}
+
+		$again = reusable_sign_in_url( $auth, $held, $live, $redirect );
+
+		if ( '' !== $again ) {
+			if ( function_exists( 'nocache_headers' ) ) {
+				nocache_headers();
+			}
+
+			wp_redirect( $again ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SSO endpoint, built by php-saml, never user input.
+			exit;
+		}
+	}
+
+	if ( sign_in_start_capped() ) {
+		refuse_capped_sign_in_start( $redirect );
 	}
 
 	$url   = (string) $auth->login( $redirect, array(), false, false, true );
 	$id    = (string) $auth->getLastRequestID();
 	$nonce = binding_nonce();
 
-	record_sign_in_request( $id, hash( 'sha256', $nonce ) );
+	record_sign_in_request( $id, hash( 'sha256', $nonce ), seal_sign_in_request( $nonce, $id, $url ) );
 	send_binding_cookie( $nonce, SIGN_IN_REQUEST_TTL );
 
 	if ( function_exists( 'nocache_headers' ) ) {
@@ -244,6 +320,184 @@ function start_bound_sign_in( $redirect ) {
 
 	wp_redirect( $url ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SSO endpoint, built by php-saml, never user input.
 	exit;
+}
+
+/**
+ * Whether this start is over the site's cap of starts that write rows, and
+ * count it (PA-vip-sso-169, red team 0.13.0 VAL-06).
+ *
+ * The count is one object cache entry per site and window, added with a TTL
+ * and incremented: the pattern of audit_line_recently_written(), with a
+ * counter where that has a flag. Never an option or a transient, so a start
+ * that is refused costs two cache operations and no database statement.
+ *
+ * Without a persistent object cache the entry lasts for the request, the
+ * count never passes 1, and no cap applies: such a site keeps the 0.13.0
+ * behavior for a browser with no cookie (rows per start, purged hourly) and
+ * still gets the reuse of an outstanding request. A cache that cannot count
+ * (an increment that fails) lets the start through for the same reason the
+ * cap is high: refusing every sign-in because a cache node is away would be
+ * the worse failure. The cap protects the options table, not an account.
+ *
+ * @return bool True when the start must be refused.
+ */
+function sign_in_start_capped() {
+	if ( ! function_exists( 'wp_cache_add' ) || ! function_exists( 'wp_cache_incr' ) ) {
+		return false;
+	}
+
+	$key = hash( 'sha256', 'starts|' . get_current_blog_id() . '|' . (int) floor( time() / SIGN_IN_STARTS_WINDOW ) );
+
+	wp_cache_add( $key, 0, SIGN_IN_RATE_GROUP, 2 * SIGN_IN_STARTS_WINDOW ); // phpcs:ignore WordPressVIPMinimum.Performance.LowExpiryCacheTime.CacheTimeUndetermined -- a counter for one minute's window, not cached content: it must end with the window.
+
+	$count = wp_cache_incr( $key, 1, SIGN_IN_RATE_GROUP );
+
+	return is_int( $count ) && $count > SIGN_IN_STARTS_PER_WINDOW;
+}
+
+/**
+ * End a sign-in start that is over the site's cap: HTTP 429 with a
+ * Retry-After for the rest of the window, never cached, and a page with a
+ * link to start again. Nothing was built, recorded or set, and the cookie is
+ * left alone. No audit line: the request is anonymous and repeatable, and
+ * the 429 is in the access log.
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ */
+function refuse_capped_sign_in_start( $redirect ) {
+	$again = add_query_arg( 'redirect_to', rawurlencode( (string) $redirect ), home_url( 'sso/login/' ) );
+
+	if ( function_exists( 'nocache_headers' ) ) {
+		nocache_headers();
+	}
+
+	if ( ! headers_sent() ) {
+		header( 'Retry-After: ' . max( 1, SIGN_IN_STARTS_WINDOW - ( time() % SIGN_IN_STARTS_WINDOW ) ) );
+	}
+
+	wp_die(
+		sprintf(
+			'<p>%1$s</p><p><a href="%2$s">%3$s</a></p>',
+			esc_html__( 'Too many sign-ins are starting on this site right now. Wait a minute, then try again.', 'vip-sso' ),
+			esc_url( $again ),
+			esc_html__( 'Try signing in again', 'vip-sso' )
+		),
+		esc_html__( 'Sign-in is busy', 'vip-sso' ),
+		array( 'response' => 429 )
+	);
+
+	// A site wp_die_handler that returns must not fall through to a new sign-in start.
+	exit;
+}
+
+/**
+ * The key that seals a browser's AuthnRequest in its record: HMAC-SHA-256
+ * keyed by the browser's nonce. The site stores only SHA-256 of the nonce,
+ * so the key exists only while a request that carries the cookie is running.
+ *
+ * @param string $nonce The browser's nonce (64 hexadecimal characters).
+ * @return string 32 bytes.
+ */
+function sign_in_seal_key( $nonce ) {
+	return hash_hmac( 'sha256', 'vip-sso sign-in request v1', (string) hex2bin( (string) $nonce ), true );
+}
+
+/**
+ * Seal the AuthnRequest a start sent, for the record (PA-vip-sso-169):
+ * AES-256-GCM under sign_in_seal_key(), with SHA-256 of the request ID as
+ * the associated data, so a sealed request opens only beside the record that
+ * names it. The plain text is the SAMLRequest parameter php-saml built, read
+ * from the URL it returned. '' when anything is missing: the record is then
+ * written without it and the browser's next start makes a new request.
+ *
+ * @param string $nonce The browser's nonce (64 hexadecimal characters).
+ * @param string $id    AuthnRequest ID.
+ * @param string $url   The identity provider URL php-saml returned for it.
+ * @return string Base64 of IV, tag and cipher text, or ''.
+ */
+function seal_sign_in_request( $nonce, $id, $url ) {
+	if ( '' === (string) $id || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', (string) $nonce ) || ! function_exists( 'openssl_encrypt' ) ) {
+		return '';
+	}
+
+	$query = array();
+	parse_str( (string) wp_parse_url( (string) $url, PHP_URL_QUERY ), $query );
+
+	$request = isset( $query['SAMLRequest'] ) && is_string( $query['SAMLRequest'] ) ? base64_decode( $query['SAMLRequest'], true ) : false; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- the SAMLRequest php-saml built a moment ago (HTTP-Redirect binding).
+
+	if ( ! is_string( $request ) || '' === $request ) {
+		return '';
+	}
+
+	try {
+		$iv     = random_bytes( 12 );
+		$tag    = '';
+		$sealed = openssl_encrypt( $request, 'aes-256-gcm', sign_in_seal_key( $nonce ), OPENSSL_RAW_DATA, $iv, $tag, hash( 'sha256', (string) $id ), 16 );
+	} catch ( \Throwable $e ) {
+		return '';
+	}
+
+	if ( ! is_string( $sealed ) || '' === $sealed || 16 !== strlen( (string) $tag ) ) {
+		return '';
+	}
+
+	return base64_encode( $iv . $tag . $sealed ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- cipher text stored in an option value.
+}
+
+/**
+ * The identity provider URL that sends a browser's outstanding AuthnRequest
+ * again, or '' when this start must make a new one (PA-vip-sso-169).
+ *
+ * Only for a record with at least SIGN_IN_REUSE_MIN_LEFT seconds left whose
+ * sealed request opens under this browser's nonce and beside the request
+ * hash the record holds. Nothing is written and the expiry is not moved:
+ * the request can be answered until the time its first start set, no later.
+ * The request is the one php-saml built then, byte for byte; the RelayState
+ * is this start's, and a site that signs its requests signs this one as
+ * Auth::login() does (the signature covers the RelayState). Anything that
+ * does not open, or that php-saml cannot sign, is '': a new request.
+ *
+ * Who can get here: a request that carries the __Host- cookie, so the
+ * browser the request was made for. The redirect tells that browser nothing
+ * it was not told at the first start, and no other browser has the nonce.
+ *
+ * @param \OneLogin\Saml2\Auth $auth     php-saml instance.
+ * @param string               $nonce    The browser's nonce (64 hexadecimal characters).
+ * @param array                $live     outstanding_sign_in() of that nonce.
+ * @param string               $redirect Where the user lands after sign-in (RelayState).
+ * @return string
+ */
+function reusable_sign_in_url( $auth, $nonce, array $live, $redirect ) {
+	$raw = '' !== $live['sealed'] ? base64_decode( $live['sealed'], true ) : false; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- cipher text from the record, authenticated below.
+
+	if ( $live['expires'] - time() < SIGN_IN_REUSE_MIN_LEFT || ! is_string( $raw ) || strlen( $raw ) < 29 || ! function_exists( 'openssl_decrypt' ) ) {
+		return '';
+	}
+
+	try {
+		$request = openssl_decrypt( substr( $raw, 28 ), 'aes-256-gcm', sign_in_seal_key( $nonce ), OPENSSL_RAW_DATA, substr( $raw, 0, 12 ), substr( $raw, 12, 16 ), $live['hash'] );
+
+		if ( ! is_string( $request ) || '' === $request ) {
+			return '';
+		}
+
+		// As Auth::login() builds it, with the request it built before.
+		$saml_request = base64_encode( $request ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- SAML HTTP-Redirect binding.
+		$parameters   = array(
+			'SAMLRequest' => $saml_request,
+			'RelayState'  => '' !== (string) $redirect ? (string) $redirect : \OneLogin\Saml2\Utils::getSelfRoutedURLNoQuery(),
+		);
+		$security     = $auth->getSettings()->getSecurityData();
+
+		if ( ! empty( $security['authnRequestsSigned'] ) ) {
+			$parameters['SigAlg']    = $security['signatureAlgorithm'];
+			$parameters['Signature'] = $auth->buildRequestSignature( $saml_request, $parameters['RelayState'], $security['signatureAlgorithm'] );
+		}
+
+		return (string) $auth->redirectTo( $auth->getSSOurl(), $parameters, true );
+	} catch ( \Throwable $e ) {
+		return '';
+	}
 }
 
 /**
@@ -316,7 +570,8 @@ function held_binding_nonce() {
 /**
  * The browser's nonce: the one it already holds when well formed, or a
  * fresh 256-bit one. Reusing it keeps one outstanding sign-in per browser:
- * a start in a second tab replaces the first tab's (the newer one wins).
+ * a start in a second tab sends the first tab's request again while it has
+ * time left (PA-vip-sso-169), and replaces it once it has not.
  *
  * @return string 64 hexadecimal characters.
  */
@@ -332,14 +587,17 @@ function binding_nonce() {
  * (PA-vip-sso-033), so repeated starts from one browser keep two rows, not
  * two per start. The PA-vip-sso-028 layout on the main site (timeout row
  * first, autoload off, purged hourly with the replay rows); the value is
- * "<expiry>:<sha256 of the request ID>". Neither the request ID nor the
- * nonce is stored in the clear.
+ * "<expiry>:<sha256 of the request ID>", followed by ":<sealed request>"
+ * when the start sealed one (seal_sign_in_request(), PA-vip-sso-169).
+ * Neither the request ID nor the nonce is stored in the clear: the sealed
+ * request opens only with the nonce.
  *
  * @param string $id         AuthnRequest ID.
  * @param string $nonce_hash SHA-256 (hex) of the browser's nonce.
+ * @param string $sealed     seal_sign_in_request() of the request, or '' for none.
  * @return bool True when the record was written.
  */
-function record_sign_in_request( $id, $nonce_hash ) {
+function record_sign_in_request( $id, $nonce_hash, $sealed = '' ) {
 	if ( '' === (string) $id || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', (string) $nonce_hash ) ) {
 		return false;
 	}
@@ -356,7 +614,36 @@ function record_sign_in_request( $id, $nonce_hash ) {
 
 	put_record_row( '_transient_timeout_' . $key, (string) $expires );
 
-	return put_record_row( '_transient_' . $key, $expires . ':' . hash( 'sha256', (string) $id ) );
+	$sealed = is_string( $sealed ) && 1 === preg_match( SIGN_IN_SEALED_PATTERN, $sealed ) ? ':' . $sealed : '';
+
+	return put_record_row( '_transient_' . $key, $expires . ':' . hash( 'sha256', (string) $id ) . $sealed );
+}
+
+/**
+ * The record of the sign-in a browser's nonce is waiting for, or null when
+ * it has none that can still be answered.
+ *
+ * @param string $nonce The browser's nonce (64 hexadecimal characters).
+ * @return array{expires: int, hash: string, sealed: string}|null The expiry, SHA-256 (hex) of the
+ *                                                                 request ID, and the sealed request ('' for none).
+ */
+function outstanding_sign_in( $nonce ) {
+	$value = (string) peek_sign_in_row( '_transient_' . SIGN_IN_REQUEST_PREFIX . hash( 'sha256', (string) $nonce ) );
+	$parts = explode( ':', $value, 3 );
+
+	if ( count( $parts ) < 2 || 1 !== preg_match( '/\A\d+\z/', $parts[0] ) || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $parts[1] ) || (int) $parts[0] <= time() ) {
+		return null;
+	}
+
+	if ( isset( $parts[2] ) && 1 !== preg_match( SIGN_IN_SEALED_PATTERN, $parts[2] ) ) {
+		return null;
+	}
+
+	return array(
+		'expires' => (int) $parts[0],
+		'hash'    => $parts[1],
+		'sealed'  => $parts[2] ?? '',
+	);
 }
 
 /**
@@ -367,13 +654,9 @@ function record_sign_in_request( $id, $nonce_hash ) {
  * @return string|null SHA-256 (hex) of the request ID it is bound to.
  */
 function outstanding_sign_in_request( $nonce ) {
-	$value = (string) peek_sign_in_row( '_transient_' . SIGN_IN_REQUEST_PREFIX . hash( 'sha256', (string) $nonce ) );
+	$live = outstanding_sign_in( $nonce );
 
-	if ( 1 !== preg_match( '/\A(\d+):([a-f0-9]{64})\z/', $value, $m ) || (int) $m[1] <= time() ) {
-		return null;
-	}
-
-	return $m[2];
+	return null === $live ? null : $live['hash'];
 }
 
 /**

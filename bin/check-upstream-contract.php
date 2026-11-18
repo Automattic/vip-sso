@@ -222,6 +222,10 @@ $required_php_saml_methods = [
 		'public function getSessionIndex('              => 'OneLogin\\Saml2\\Auth::getSessionIndex() (the IdP session a single logout names, src/security.php)',
 		'public function getSLOurl('                    => 'OneLogin\\Saml2\\Auth::getSLOurl() (whether the IdP has a logout service, src/security.php)',
 		'public function login('                        => 'OneLogin\\Saml2\\Auth::login() (the bound sign-in start, src/sign-in-binding.php)',
+		// Sending a browser's outstanding AuthnRequest again (PA-vip-sso-169) builds the redirect the way login() does.
+		'public function getSSOurl('                    => 'OneLogin\\Saml2\\Auth::getSSOurl() (where an outstanding AuthnRequest is sent again, Security\\reusable_sign_in_url())',
+		'public function buildRequestSignature('        => 'OneLogin\\Saml2\\Auth::buildRequestSignature() (the signature of an AuthnRequest sent again on a site that signs its requests, Security\\reusable_sign_in_url())',
+		'public function redirectTo('                   => 'OneLogin\\Saml2\\Auth::redirectTo() (the redirect URL of an AuthnRequest sent again, Security\\reusable_sign_in_url())',
 		'public function logout('                       => 'OneLogin\\Saml2\\Auth::logout() (SP-initiated single logout, src/security.php)',
 		'public function processSLO('                   => 'OneLogin\\Saml2\\Auth::processSLO() (front-channel logout messages at /sso/sls, src/security.php)',
 		'public function buildResponseSignature('       => 'OneLogin\\Saml2\\Auth::buildResponseSignature() (the signed LogoutResponse, src/security.php)',
