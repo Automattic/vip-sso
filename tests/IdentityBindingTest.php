@@ -146,7 +146,16 @@ class IdentityBindingTest extends TestCase {
 			return false;
 		}
 
-		return \WPVIP\SSO\Identity\store_binding_rows( $user_id, $hash, 'first_login', false, '', '', name_id_key( '', $hash ) );
+		// Since PA-vip-sso-161 a writer stops when it does not hold a lock inside its deadline, so the stale holder
+		// is one whose own token still looks live to it (its row was reaped early): the token is all it has.
+		$held = \WPVIP\SSO\Identity\held_binding_locks()[ $user_id ] ?? 0;
+		\WPVIP\SSO\Identity\held_binding_locks( $user_id, time() + 30 );
+
+		try {
+			return \WPVIP\SSO\Identity\store_binding_rows( $user_id, $hash, 'first_login', false, '', '', name_id_key( '', $hash ) );
+		} finally {
+			\WPVIP\SSO\Identity\held_binding_locks( $user_id, $held );
+		}
 	}
 
 	/** Run $fn with error_log() pointed at a temp file; return what was logged. */
@@ -563,7 +572,7 @@ class IdentityBindingTest extends TestCase {
 	}
 
 	public function test_an_account_with_no_binding_is_none(): void {
-		$this->assertSame( [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'none', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [], 'indexed' => false ], stored_binding( 5 ) );
 	}
 
 	public function test_a_binding_from_before_provenance_reads_as_legacy(): void {
@@ -571,7 +580,7 @@ class IdentityBindingTest extends TestCase {
 		update_user_meta( 5, self::KEY, $hash );
 		update_user_meta( 5, '_vip_saml_nid_' . $hash, '1' );
 
-		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => 'legacy', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => 'legacy', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [], 'indexed' => true ], stored_binding( 5 ) );
 	}
 
 	public function test_a_binding_with_no_index_row_reads_as_legacy(): void {
@@ -587,7 +596,7 @@ class IdentityBindingTest extends TestCase {
 		update_user_meta( 5, self::KEY, $hash );
 		update_user_meta( 5, '_vip_saml_nid_' . $hash, $source . ':1790000000' );
 
-		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => $source, 'at' => 1790000000, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'bound', 'hash' => $hash, 'source' => $source, 'at' => 1790000000, 'idp' => '', 'cert' => '', 'certs' => [], 'indexed' => true ], stored_binding( 5 ) );
 	}
 
 	public static function provide_sources(): array {
@@ -618,11 +627,15 @@ class IdentityBindingTest extends TestCase {
 		add_user_meta( 5, self::KEY, $this->hash( 'a' ) );
 		add_user_meta( 5, self::KEY, $this->hash( 'b' ) );
 
-		$this->assertSame( [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [] ], stored_binding( 5 ) );
+		$this->assertSame( [ 'state' => 'conflict', 'hash' => '', 'source' => '', 'at' => 0, 'idp' => '', 'cert' => '', 'certs' => [], 'indexed' => false ], stored_binding( 5 ) );
 	}
 
 	// --- writing a binding ------------------------------------------------------
 
+	// PA-vip-sso-167: the logout index row of a new binding is added (Identity\set_row()), where 0.13.0 before the
+	// fix batch wrote it with update_user_meta(). Still two writes, the same two rows; the add answers with the row's
+	// meta ID, so a request that turns out to be late can take back exactly that row. The write lists in this file
+	// that read `add, update` now read `add, add` for that reason alone.
 	public function test_the_first_binding_is_two_writes_and_one_audit_line(): void {
 		$hash = $this->hash();
 
@@ -631,7 +644,7 @@ class IdentityBindingTest extends TestCase {
 		} );
 
 		$this->assertTrue( $won );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'the binding and its logout index row, as in 0.6.0' );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'the binding and its logout index row, as in 0.6.0' );
 		$this->assertSame( $hash, get_user_meta( 5, self::KEY, true ) );
 		$this->assertMatchesRegularExpression( '/^first_login:\d+$/', get_user_meta( 5, '_vip_saml_nid_' . $hash, true ) );
 		$this->assertSame( 'first_login', stored_binding( 5 )['source'] );
@@ -1218,7 +1231,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( name_id_hash( 'opaque-editor', self::EMAIL_FORMAT ), $this->bound_to( 4 ) );
 		$this->assertMatchesRegularExpression( '/^first_login:\d+$/', $GLOBALS['__wp_user_meta'][4][ '_vip_saml_nid_' . $this->bound_to( 4 ) ] );
 		$this->assertStringContainsString( '"event":"identity_bound","user_id":4,"source":"first_login"}', $log );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made' );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made' );
 
 		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
 		$this->assert_passed( $error, $log );
@@ -1402,12 +1415,14 @@ class IdentityBindingTest extends TestCase {
 
 	// 11. order
 
-	public function test_the_priorities_are_1_2_5_6_7_8_18_19_20(): void {
+	public function test_the_priorities_are_1_2_3_5_6_7_8_18_19_20(): void {
 		$registered = self::registered( 'wpsimplesaml_match_user' );
 
 		// 2: the Audience and Recipient requirement (PA-vip-sso-038), ahead of replay protection.
-		$this->assertSame( [ 1, 2, 5, 6, 7, 8, 18, 19, 20 ], array_keys( $registered ) );
+		// 3: the one-time claim of the sign-in answer (PA-vip-sso-163), between the two.
+		$this->assertSame( [ 1, 2, 3, 5, 6, 7, 8, 18, 19, 20 ], array_keys( $registered ) );
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\claim_sign_in_answer' ], $registered[3] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding_early' ], $registered[8] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\recheck_swapped_account' ], $registered[18] );
@@ -1489,7 +1504,7 @@ class IdentityBindingTest extends TestCase {
 		} );
 
 		$this->assertCount( 1, self::lines_for( $log, 'identity_bound' ), 'bound once, not once per registration' );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes() );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes() );
 	}
 
 	// the callback on its own
@@ -1773,7 +1788,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( name_id_hash( 'opaque-new', self::EMAIL_FORMAT ), $this->bound_to( 20 ) );
 		$this->assertMatchesRegularExpression( '/^created:\d+$/', $GLOBALS['__wp_user_meta'][20][ '_vip_saml_nid_' . $this->bound_to( 20 ) ] );
 		$this->assertStringContainsString( '"event":"identity_bound","user_id":20,"source":"created"}', $log );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made at the cookie' );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made at the cookie' );
 
 		[ , $error, $log ] = $this->sign_in( 'new.person@corp.example', 'opaque-new' );
 		$this->assert_passed( $error, $log );
@@ -1906,7 +1921,7 @@ class IdentityBindingTest extends TestCase {
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
 
 		$this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'the same two rows 0.6.0 wrote' );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'the same two rows 0.6.0 wrote' );
 
 		$GLOBALS['__wp_write_calls'] = [];
 		$this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
@@ -1927,16 +1942,50 @@ class IdentityBindingTest extends TestCase {
 
 	public function test_a_legacy_account_gets_no_new_binding_and_an_index_row_if_it_lacked_one(): void {
 		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$hash = name_id_hash( 'opaque-editor', self::EMAIL_FORMAT );
+		$GLOBALS['__wp_user_meta'][4][ self::KEY ] = $hash; // an earlier version, before the indexed key
+
+		[ , $error ] = $this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
+
+		$this->assertNull( $error );
+		$this->assertSame( $hash, $this->bound_to( 4 ) );
+		$this->assertSame( '1', $GLOBALS['__wp_user_meta'][4][ '_vip_saml_nid_' . $hash ] );
+		$this->assertSame( [ 'add_user_meta' ], $this->writes() );
+	}
+
+	/**
+	 * Verify 0.13.0 r2 V2-02. Through 16f4f23 this was the test above with an administrator, and it passed: the
+	 * row got its index row. A binding row with no index row and no claim cannot be told from the one row a late
+	 * request leaves on an account an operator unbound, so in strict mode an administrator-level account with such
+	 * a row is unbound: the row goes and an operator binds the account again. With its claim it is made whole.
+	 */
+	public function test_strict_a_legacy_administrator_row_with_no_index_row_and_no_claim_is_removed_and_refused_as_unbound(): void {
+		$this->install_chain();
 		$this->administrator();
 		$hash = name_id_hash( 'opaque-admin', self::EMAIL_FORMAT );
-		$GLOBALS['__wp_user_meta'][3][ self::KEY ] = $hash; // an earlier version, before the indexed key
+		$GLOBALS['__wp_user_meta'][3][ self::KEY ] = $hash;
+
+		[ , $error ] = $this->sign_in_through_the_cookie( self::ADMIN, 'opaque-admin', 3 );
+
+		$this->assertNotNull( $error );
+		$this->assertNull( $this->bound_to( 3 ) );
+		$this->assertArrayNotHasKey( '_vip_saml_nid_' . $hash, $GLOBALS['__wp_user_meta'][3] ?? [] );
+		$this->assertSame( [ 'delete_user_meta' ], $this->writes() );
+	}
+
+	public function test_first_login_mode_a_legacy_administrator_row_gets_its_index_row(): void {
+		putenv( 'VIP_SAML_IDENTITY_BINDING=first-login' );
+		$this->install_chain();
+		$this->administrator();
+		$hash = name_id_hash( 'opaque-admin', self::EMAIL_FORMAT );
+		$GLOBALS['__wp_user_meta'][3][ self::KEY ] = $hash;
 
 		[ , $error ] = $this->sign_in_through_the_cookie( self::ADMIN, 'opaque-admin', 3 );
 
 		$this->assertNull( $error );
 		$this->assertSame( $hash, $this->bound_to( 3 ) );
 		$this->assertSame( '1', $GLOBALS['__wp_user_meta'][3][ '_vip_saml_nid_' . $hash ] );
-		$this->assertSame( [ 'add_user_meta' ], $this->writes() );
 	}
 
 	// 14. PA-vip-sso-110: the first-login write is at 19; one identity, one account
@@ -1971,7 +2020,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assert_passed( $error, $log );
 		$this->assertSame( name_id_hash( 'opaque-editor', self::EMAIL_FORMAT ), $this->bound_to( 4 ) );
 		$this->assertCount( 1, self::lines_for( $log, 'identity_bound' ), 'bound once' );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes() );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes() );
 	}
 
 	public function test_a_matcher_that_swaps_the_account_leaves_the_email_matched_account_unbound_and_binds_the_final_one(): void {
@@ -2300,7 +2349,8 @@ class IdentityBindingTest extends TestCase {
 		$this->assertNull( $this->claim_owner( $h1 ), 'a removed row frees its claim' );
 		$this->assertNull( $this->claim_owner( $h2 ), 'and so does the other' );
 
-		$this->assertTrue( add_user_meta( 88, self::KEY, $h3, true ), 'request 3 now wins its unique insert' );
+		// The shim answers with the new row's meta ID, as core's add_user_meta() does (PA-vip-sso-167).
+		$this->assertGreaterThan( 0, add_user_meta( 88, self::KEY, $h3, true ), 'request 3 now wins its unique insert' );
 		$this->assertSame( 88, $this->claim_owner( $h3 ), 'request 3 is bound to H3 and keeps its claim' );
 		$this->assertSame( DUPLICATE, claim_name_id( '', $h3, 5 ), 'another account cannot take it' );
 	}
@@ -2984,7 +3034,9 @@ class IdentityBindingTest extends TestCase {
 		$this->assert_refused( $error, $log, 'identity_mismatch', 88, 'binding_busy' );
 
 		// The holder finishes its write and lets go; the refused person signs in again.
+		\WPVIP\SSO\Identity\held_binding_locks( 88, $token );
 		$this->assertTrue( \WPVIP\SSO\Identity\write_binding_locked( 88, $hash, 'first_login', false, '', '' ) );
+		\WPVIP\SSO\Identity\held_binding_locks( 88, 0 );
 		unlock_account( 88, $token );
 
 		[ , $error, $log ] = $this->sign_in( 'pat@corp.example', 'again' );

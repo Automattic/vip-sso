@@ -4,6 +4,8 @@
 //   SCENARIO=login   POOL=s1.txt RATE=20 DURATION=120s   sign-in storm (S1, S2, S3, S8)
 //   SCENARIO=race    POOL=race.txt COPIES=8               same response posted by COPIES VUs at once (S5)
 //   SCENARIO=bindrace POOL=bind-B.txt GROUP=4 RACE_GROUPS=100 SHAPE=B   one batch of GROUP responses per group at once (S10)
+//   SCENARIO=bindrace ... SHAPE=C                         shape C (PA-vip-sso-165): GROUP identical sign-ins of one operator-bound account at once
+//   SCENARIO=stall   POOL=bind-D.txt STALL_GROUPS=20 STALL_WAVE=5   shape D (PA-vip-sso-165): a stalled first sign-in, a second one 33 s later
 //   SCENARIO=logout  POOL=s4.txt RATE=5 DURATION=60s      SOAP back-channel logout (S4)
 //   SCENARIO=browse  COOKIES=cookies-single.json RATE=50  signed-in browsing (S7)
 //   SCENARIO=support POOL=s1.txt RATE=20                   S1 storm + proxied VIP Support / ordinary password logins (S8)
@@ -36,8 +38,24 @@ const bindDouble = new Counter( 'sso_bind_double_accept' );
 const bindRefused400 = new Counter( 'sso_bind_refused_400' );
 const bindRefusedOther = new Counter( 'sso_bind_refused_other' );
 const BIND_GROUP = Number( __ENV.GROUP || 4 );
+// S10 shape C (PA-vip-sso-165): groups where not one of the simultaneous sign-ins of an operator-bound account was accepted.
+const refreshNoneAccepted = new Counter( 'sso_refresh_groups_none_accepted' );
+// S10 shape D (PA-vip-sso-165): the stalled first sign-in of a group and the takeover that arrives while it sleeps.
+const stallFirstAccepted = new Counter( 'sso_stall_first_accepted' );
+const stallFirstRefused400 = new Counter( 'sso_stall_first_refused_400' );
+const stallFirstOther = new Counter( 'sso_stall_first_other' );
+const stallSecondAccepted = new Counter( 'sso_stall_second_accepted' );
+const stallSecondOther = new Counter( 'sso_stall_second_other' );
+const STALL_GROUPS = Number( __ENV.STALL_GROUPS || 20 );
+const STALL_WAVE = Math.max( 1, Number( __ENV.STALL_WAVE || 5 ) ); // groups stalled at once: each holds one PHP-FPM worker for STALL_SECONDS
+const STALL_SECONDS = Number( __ENV.STALL_SECONDS || 36 ); // how long the first request sleeps inside its binding insert (the lock lives 30 s); it must still sleep when the takeover binds
+// When the takeover is sent, seconds after its wave starts. The lock lives 30 s on a whole-second clock and is reaped only when
+// `expires_at < now`, and the first wave after the PHP container starts takes its locks up to a second late: 31 s arrived while
+// the lock was still live in 2 of 5 cells (verify 0.13.0 r2 V2-04). 33 s leaves 2 s of margin.
+const STALL_SECOND_AT = Number( __ENV.STALL_SECOND_AT || 33 );
+const STALL_GAP = Number( __ENV.STALL_GAP || 40 ); // seconds between wave starts
 
-const messages = [ 'login', 'race', 'bindrace', 'logout', 'soak', 'support' ].includes( SCENARIO ) ? pool( __ENV.POOL ) : null;
+const messages = [ 'login', 'race', 'bindrace', 'stall', 'logout', 'soak', 'support' ].includes( SCENARIO ) ? pool( __ENV.POOL ) : null;
 const cookies = [ 'browse', 'soak' ].includes( SCENARIO ) ? JSON.parse( open( `${ SEED_OUT }/${ __ENV.COOKIES }` ) ) : null;
 
 function arrival( exec, rate, extra = {} ) {
@@ -51,6 +69,24 @@ function arrival( exec, rate, extra = {} ) {
 		maxVUs: MAX_VUS,
 		gracefulStop: '60s',
 	}, extra );
+}
+
+/**
+ * Shape D: waves of STALL_WAVE groups. In a wave, every group's first sign-in starts at once and the fixture
+ * (stack/client-mu-plugins/load-stall.php) holds it inside its binding insert for STALL_SECONDS; STALL_SECOND_AT
+ * seconds in, every group's second sign-in (another NameID for the same account) arrives. Group g of wave w is
+ * iteration i of both scenarios of that wave: g = w * STALL_WAVE + i, and its messages are 2g (first), 2g + 1 (second).
+ */
+function stallScenarios() {
+	const out = {};
+	const waves = Math.ceil( STALL_GROUPS / STALL_WAVE );
+	for ( let w = 0; w < waves; w++ ) {
+		const size = Math.min( STALL_WAVE, STALL_GROUPS - w * STALL_WAVE );
+		const common = { executor: 'shared-iterations', vus: size, iterations: size, maxDuration: '5m', env: { WAVE: String( w ) } };
+		out[ `stall_first_${ w }` ] = Object.assign( {}, common, { exec: 'stallFirst', startTime: `${ w * STALL_GAP }s` } );
+		out[ `stall_second_${ w }` ] = Object.assign( {}, common, { exec: 'stallSecond', startTime: `${ w * STALL_GAP + STALL_SECOND_AT }s` } );
+	}
+	return out;
 }
 
 const scenarios = {
@@ -78,6 +114,7 @@ const scenarios = {
 			maxDuration: '10m',
 		},
 	},
+	stall: stallScenarios(),
 	race: {
 		race: {
 			executor: 'shared-iterations',
@@ -185,6 +222,54 @@ export function bindrace() {
 		check( accepted, { 'bindrace: exactly one response accepted per group': ( n ) => n === 1 } );
 		check( refused400, { 'bindrace: every loser refused 400': ( n ) => n === BIND_GROUP - 1 } );
 	}
+	if ( __ENV.SHAPE === 'C' ) {
+		// Shape C: the same operator-bound account signs in BIND_GROUP times at once. At least one may win; every other
+		// answer is a 400 (bin/run.sh then requires each of those to be a binding_busy refusal in the audit log).
+		if ( accepted < 1 ) {
+			refreshNoneAccepted.add( 1 );
+		}
+		check( accepted, { 'refresh: at least one sign-in accepted per group': ( n ) => n >= 1 } );
+		check( refused400, { 'refresh: every other answer is a 400': ( n ) => n === BIND_GROUP - accepted } );
+	}
+}
+
+function stallPost( index, extraHeaders ) {
+	const message = messages[ index ];
+	if ( ! message ) {
+		fail( `pool ${ __ENV.POOL } has no response ${ index }; mint it from the pairs file of this seed` );
+	}
+	return http.post( `${ BASE }${ ACS_PATH }`, { SAMLResponse: message }, {
+		headers: headers( extraHeaders ),
+		redirects: 0,
+		timeout: '90s',
+		tags: { ep: 'acs-stall' },
+	} );
+}
+
+const stallGroup = () => Number( __ENV.WAVE || 0 ) * STALL_WAVE + exec.scenario.iterationInTest;
+
+export function stallFirst() {
+	// Sleeps inside its binding insert for STALL_SECONDS (the header is honored only by the load stack's fixture, and only for a race account).
+	const res = stallPost( stallGroup() * 2, { 'X-Load-Stall': String( STALL_SECONDS ) } );
+	if ( res.status === 302 && signedIn( res ) ) {
+		stallFirstAccepted.add( 1 );
+	} else if ( res.status === 400 ) {
+		stallFirstRefused400.add( 1 );
+	} else {
+		stallFirstOther.add( 1 );
+	}
+	check( res, { 'stalled holder: no server error': ( r ) => r.status < 500 } );
+}
+
+export function stallSecond() {
+	// The takeover: another NameID for the same account, sent after the first one's lock has expired.
+	const res = stallPost( stallGroup() * 2 + 1, {} );
+	if ( res.status === 302 && signedIn( res ) ) {
+		stallSecondAccepted.add( 1 );
+	} else {
+		stallSecondOther.add( 1 );
+	}
+	check( res, { 'takeover: accepted': ( r ) => r.status === 302 && signedIn( r ) } );
 }
 
 export function logout() {

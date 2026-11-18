@@ -420,6 +420,310 @@ class StaticGuardsTest extends TestCase {
 		}
 	}
 
+	// ---- PA-vip-sso-160: every binding row is written under the account lock ----
+
+	/** The constants that name a binding or approval user meta key, and the literal prefixes behind them. */
+	private const BINDING_META_KEYS     = array( 'NAME_ID_META_KEY', 'NAME_ID_KEY_PREFIX', 'NAME_ID_IDP_META_KEY', 'NAME_ID_CERT_META_KEY', 'APPROVAL_META', 'APPROVAL_IDP_META' );
+	private const BINDING_META_LITERALS = array( '_vip_saml_name_id', '_vip_saml_nid_', '_vip_saml_bind_next' );
+
+	/**
+	 * The functions that may write a binding or approval row, or call one that
+	 * does: each runs only while the request holds the account's lock. Every
+	 * one must be called only from the closure given to
+	 * Identity\with_binding_lock(), or from another function on this list.
+	 * Adding a name here is a claim that it is locked-only; the human review
+	 * of each release reads the list (plan 0.13.0, "Human review", item 4).
+	 */
+	private const BINDING_WRITERS = array(
+		'record_idp',
+		'record_cert',
+		'apply_cert_set',
+		'apply_refresh',
+		'store_binding_rows',
+		'write_binding_locked',
+		'remove_binding_rows',
+		'claim_approval',
+		// PA-vip-sso-167: the row helpers every value-scoped or tracked write goes through, and the reconcile's accept path.
+		'add_binding_row',
+		'take_back_rows',
+		'delete_rows_read',
+		'set_row',
+		'restore_unbound_row',
+		'accept_late_binding',
+	);
+
+	/**
+	 * Core functions that change a user meta row named by its meta ID. The
+	 * call carries no key, so every call counts as a binding write and must be
+	 * under the lock (PA-vip-sso-167: Identity\take_back_rows() deletes the
+	 * rows a late request added by meta ID).
+	 */
+	private const META_ID_WRITERS = array( 'delete_metadata_by_mid', 'update_metadata_by_mid' );
+
+	/** Every shipped PHP file the writer pin reads: src/, and since PA-vip-sso-167 the uninstaller, the platform class and the plugin file. */
+	private function binding_writer_files(): array {
+		$root  = dirname( __DIR__ );
+		$files = array();
+
+		foreach ( array_merge( (array) glob( $root . '/src/*.php' ), (array) glob( $root . '/platform/*.php' ), array( $root . '/uninstall.php', $root . '/vip-sso.php' ) ) as $file ) {
+			$files[ substr( (string) $file, strlen( $root ) + 1 ) ] = (string) $file;
+		}
+
+		return $files;
+	}
+
+	/** The last segment of a name token (`\WPVIP\SSO\Identity\record_idp` is `record_idp`), or '' for any other token. */
+	private function name_of( $token ): string {
+		if ( ! is_array( $token ) || ! in_array( $token[0], array( T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED ), true ) ) {
+			return '';
+		}
+
+		$parts = explode( '\\', $token[1] );
+
+		return (string) end( $parts );
+	}
+
+	/**
+	 * Where a file writes a binding or approval row, or calls a locked-only
+	 * function, outside the lock: neither inside a function on
+	 * BINDING_WRITERS nor inside the argument list of a with_binding_lock()
+	 * call. A token match, not a proof: a call through a variable or a string
+	 * callable is not seen (red team 0.11.0 F-06 says the same of the R13
+	 * pins). It exists so that an eighth writer cannot appear unnoticed.
+	 *
+	 * @return string[] One line per violation.
+	 */
+	private function binding_writer_violations( string $code, string $label ): array {
+		$tokens = array();
+
+		foreach ( token_get_all( $code ) as $token ) {
+			if ( is_array( $token ) && in_array( $token[0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true ) ) {
+				continue;
+			}
+
+			$tokens[] = $token;
+		}
+
+		$found     = array();
+		$function  = '';      // The named function or method the walk is inside.
+		$body_at   = null;    // The brace depth at which that function's body closes.
+		$pending   = '';      // A function name seen, whose body has not opened yet.
+		$braces    = 0;
+		$parens    = 0;
+		$locks     = array(); // Paren depths at which a with_binding_lock() argument list closes.
+		$count     = count( $tokens );
+		// Core's generic forms too (PA-vip-sso-167): add_metadata( 'user', $id, <key>, ... ) writes the same row.
+		$meta_call = array( 'add_user_meta', 'update_user_meta', 'delete_user_meta', 'add_metadata', 'update_metadata', 'delete_metadata' );
+
+		for ( $i = 0; $i < $count; $i++ ) {
+			$token = $tokens[ $i ];
+			$text  = is_array( $token ) ? $token[1] : $token;
+			$prev  = $i > 0 ? $tokens[ $i - 1 ] : null;
+			$next  = $tokens[ $i + 1 ] ?? null;
+
+			if ( is_array( $token ) && T_FUNCTION === $token[0] && '' !== $this->name_of( $next ) ) {
+				$pending = $this->name_of( $next );
+				continue;
+			}
+
+			if ( '{' === $text || ( is_array( $token ) && in_array( $token[0], array( T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES ), true ) ) ) {
+				if ( '' !== $pending && null === $body_at ) {
+					$function = $pending;
+					$body_at  = $braces;
+				}
+
+				$pending = '';
+				++$braces;
+				continue;
+			}
+
+			if ( '}' === $text ) {
+				--$braces;
+
+				if ( null !== $body_at && $braces === $body_at ) {
+					$function = '';
+					$body_at  = null;
+				}
+
+				continue;
+			}
+
+			if ( ';' === $text && 0 === $parens ) {
+				$pending = ''; // An abstract or interface method: no body.
+			}
+
+			if ( '(' === $text ) {
+				++$parens;
+				continue;
+			}
+
+			if ( ')' === $text ) {
+				--$parens;
+
+				if ( $locks && end( $locks ) === $parens ) {
+					array_pop( $locks );
+				}
+
+				continue;
+			}
+
+			$name = $this->name_of( $token );
+
+			if ( '' === $name || '(' !== $next ) {
+				continue;
+			}
+
+			// A declaration, a method call or a static call is not a call of the plugin's function.
+			if ( is_array( $prev ) && in_array( $prev[0], array( T_FUNCTION, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_NEW ), true ) ) {
+				continue;
+			}
+
+			$locked = (bool) $locks || in_array( $function, self::BINDING_WRITERS, true );
+
+			if ( 'with_binding_lock' === $name ) {
+				$locks[] = $parens;
+				continue;
+			}
+
+			if ( in_array( $name, self::BINDING_WRITERS, true ) ) {
+				if ( ! $locked ) {
+					$found[] = sprintf( '%s: %s() calls %s() outside the account lock', $label, '' === $function ? '(file scope)' : $function, $name );
+				}
+
+				continue;
+			}
+
+			if ( in_array( $name, self::META_ID_WRITERS, true ) ) {
+				if ( ! $locked ) {
+					$found[] = sprintf( '%s: %s() calls %s() outside the account lock', $label, '' === $function ? '(file scope)' : $function, $name );
+				}
+
+				continue;
+			}
+
+			if ( ! in_array( $name, $meta_call, true ) ) {
+				continue;
+			}
+
+			// The call's arguments: does one name a binding or approval key?
+			$depth   = 0;
+			$binding = false;
+
+			for ( $j = $i + 1; $j < $count; $j++ ) {
+				$arg  = $tokens[ $j ];
+				$text = is_array( $arg ) ? $arg[1] : $arg;
+
+				if ( '(' === $text ) {
+					++$depth;
+				} elseif ( ')' === $text ) {
+					if ( 0 === --$depth ) {
+						break;
+					}
+				} elseif ( in_array( $this->name_of( $arg ), self::BINDING_META_KEYS, true ) ) {
+					$binding = true;
+				} elseif ( is_array( $arg ) && in_array( $arg[0], array( T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE ), true ) ) {
+					foreach ( self::BINDING_META_LITERALS as $literal ) {
+						if ( false !== strpos( $arg[1], $literal ) ) {
+							$binding = true;
+						}
+					}
+				}
+			}
+
+			if ( $binding && ! $locked ) {
+				$found[] = sprintf( '%s: %s() calls %s() on a binding or approval key outside the account lock', $label, '' === $function ? '(file scope)' : $function, $name );
+			}
+		}
+
+		return $found;
+	}
+
+	public function test_every_binding_and_approval_row_is_written_under_the_account_lock(): void {
+		$found = array();
+
+		foreach ( $this->binding_writer_files() as $label => $file ) {
+			$found = array_merge( $found, $this->binding_writer_violations( (string) file_get_contents( $file ), $label ) );
+		}
+
+		$this->assertSame( array(), $found, 'a binding or approval row is written, or a locked-only function is called, outside Identity\\with_binding_lock() (PA-vip-sso-160)' );
+	}
+
+	/** Review 0.13.0 Q4 (PA-vip-sso-167): the pin reads every shipped PHP file, not only src/. */
+	public function test_the_binding_writer_pin_reads_the_uninstaller_the_platform_class_and_the_plugin_file(): void {
+		$files = $this->binding_writer_files();
+
+		foreach ( array( 'uninstall.php', 'vip-sso.php', 'platform/class-vip-sso-integration.php', 'src/identity.php', 'src/class-cli.php' ) as $expected ) {
+			$this->assertArrayHasKey( $expected, $files, "$expected is scanned by the binding writer pin" );
+			$this->assertFileExists( $files[ $expected ] );
+		}
+
+		foreach ( (array) glob( dirname( __DIR__ ) . '/platform/*.php' ) as $file ) {
+			$this->assertContains( (string) $file, $files, 'every file under platform/ is scanned' );
+		}
+
+		// The same planted writes are caught under each new label, so a write in one of those files cannot hide.
+		foreach ( array( 'uninstall.php', 'vip-sso.php', 'platform/class-vip-sso-integration.php' ) as $label ) {
+			$code = (string) file_get_contents( $files[ $label ] );
+
+			$this->assertSame( array(), $this->binding_writer_violations( $code, $label ), "$label writes no binding or approval row" );
+			$this->assertNotEmpty( $this->binding_writer_violations( $code . "\n" . 'delete_user_meta( 1, "_vip_saml_name_id_hash" );', $label ), "an unlocked delete in $label is caught" );
+			$this->assertNotEmpty( $this->binding_writer_violations( $code . "\n" . 'function planted_cleanup( $id ) { delete_user_meta( $id, \\WPVIP\\SSO\\Identity\\APPROVAL_META ); }', $label ), "an unlocked approval delete in $label is caught" );
+		}
+	}
+
+	public function test_every_function_on_the_binding_writer_list_exists(): void {
+		foreach ( self::BINDING_WRITERS as $name ) {
+			$this->assertTrue( function_exists( 'WPVIP\\SSO\\Identity\\' . $name ), "$name is on the locked-only list and must exist; remove a name with its function" );
+		}
+	}
+
+	public function test_the_binding_writer_pin_catches_what_it_is_meant_to(): void {
+		$file  = dirname( __DIR__ ) . '/src/identity.php';
+		$code  = (string) file_get_contents( $file );
+		$label = 'src/identity.php';
+
+		$this->assertSame( array(), $this->binding_writer_violations( $code, $label ), 'identity.php is clean, so the probes below prove the detector' );
+
+		$planted = array(
+			'an unlocked write through the constant'       => 'function planted( $id ) { update_user_meta( $id, NAME_ID_CERT_META_KEY, "x" ); }',
+			'an unlocked add'                              => 'function planted( $id ) { add_user_meta( $id, NAME_ID_META_KEY, "x", true ); }',
+			'an unlocked delete'                           => 'function planted( $id ) { delete_user_meta( $id, APPROVAL_META ); }',
+			'an index key built from the prefix'           => 'function planted( $id, $hash ) { update_user_meta( $id, NAME_ID_KEY_PREFIX . $hash, "1" ); }',
+			'a fully qualified call and constant'          => 'function planted( $id ) { \\update_user_meta( $id, \\WPVIP\\SSO\\Security\\NAME_ID_IDP_META_KEY, "x" ); }',
+			'the key as a literal'                         => 'function planted( $id ) { update_user_meta( $id, "_vip_saml_name_id_hash", "x" ); }',
+			'the index key as a literal'                   => 'function planted( $id, $hash ) { add_user_meta( $id, "_vip_saml_nid_" . $hash, "1", true ); }',
+			'a write in a closure that is not the lock\'s' => 'function planted( $id ) { $run = static function () use ( $id ) { delete_user_meta( $id, APPROVAL_IDP_META ); }; $run(); }',
+			'a write after the locked closure has closed'  => 'function planted( $id ) { with_binding_lock( $id, static function () { return true; } ); update_user_meta( $id, APPROVAL_META, 1 ); }',
+			'a locked-only function called unlocked'       => 'function planted( $id ) { record_cert( $id, "x" ); }',
+			'another locked-only function called unlocked' => 'function planted( $id ) { return \\WPVIP\\SSO\\Identity\\write_binding_locked( $id, "h", "operator", false, "", "" ); }',
+			'a write at file scope'                        => 'update_user_meta( 1, NAME_ID_META_KEY, "x" );',
+			'a delete by meta ID outside the lock'         => 'function planted( $mid ) { delete_metadata_by_mid( "user", $mid ); }',
+			'an unlocked add_metadata on a binding key'    => 'function planted( $id ) { add_metadata( "user", $id, NAME_ID_META_KEY, "x", true ); }',
+			'an unlocked update_metadata on a literal key' => 'function planted( $id ) { update_metadata( "user", $id, "_vip_saml_bind_next", 1 ); }',
+			'an unlocked delete_metadata for every user'   => 'function planted() { delete_metadata( "user", 0, NAME_ID_CERT_META_KEY, "", true ); }',
+			'a tracked add called unlocked'                => 'function planted( $id ) { add_binding_row( $id, "any", "x", true ); }',
+			'a value-scoped delete called unlocked'        => 'function planted( $id ) { delete_rows_read( $id, "any" ); }',
+			'a take-back called unlocked'                  => 'function planted( $id ) { take_back_rows( $id, array(), array() ); }',
+		);
+
+		foreach ( $planted as $what => $smuggled ) {
+			$this->assertNotEmpty( $this->binding_writer_violations( $code . "\n" . $smuggled, $label ), "caught: {$what}" );
+		}
+
+		$allowed = array(
+			'a write inside the locked closure'              => 'function planted( $id ) { with_binding_lock( $id, static function () use ( $id ) { update_user_meta( $id, APPROVAL_META, 1 ); return true; } ); }',
+			'a locked-only function inside the locked closure' => 'function planted( $id ) { return with_binding_lock( $id, static function () use ( $id ) { return record_cert( $id, "x" ); } ); }',
+			'a write to another key'                         => 'function planted( $id ) { update_user_meta( $id, "first_name", "x" ); }',
+			'a read of a binding key'                        => 'function planted( $id ) { return get_user_meta( $id, NAME_ID_META_KEY, true ); }',
+			'delete_metadata on another key'                 => 'function planted( $id ) { delete_metadata( "user", $id, "first_name" ); }',
+			'a delete by meta ID inside the locked closure'  => 'function planted( $id, $mid ) { with_binding_lock( $id, static function () use ( $mid ) { return delete_metadata_by_mid( "user", $mid ); } ); }',
+		);
+
+		foreach ( $allowed as $what => $fine ) {
+			$this->assertSame( array(), $this->binding_writer_violations( $code . "\n" . $fine, $label ), "not flagged: {$what}" );
+		}
+	}
+
 	public function test_no_include_or_require_path_comes_from_request_input(): void {
 		$pattern = '/\b(include|require)(_once)?\b[^;]*\$_(GET|POST|REQUEST|COOKIE|SERVER|FILES)\b/';
 
@@ -595,5 +899,22 @@ class StaticGuardsTest extends TestCase {
 				basename( $file ) . ' books the removed sync event'
 			);
 		}
+	}
+
+	/** PA-vip-sso-162: the NameID index migration is gone; only uninstall.php still names its cron hook, to clear a leftover event. */
+	public function test_nothing_in_src_schedules_or_registers_the_removed_name_id_index_event(): void {
+		foreach ( $this->layer_files() as $file ) {
+			if ( 'uninstall.php' === basename( $file ) ) {
+				continue;
+			}
+
+			$code = $this->source_without_comments( $file );
+
+			$this->assertStringNotContainsString( 'vip_sso_index_name_ids', $code, basename( $file ) . ' names the removed cron hook' );
+			$this->assertDoesNotMatchRegularExpression( '/NAME_ID_INDEX_|name_id_index|migrate_name_id|find_user_by_name_id_value/', $code, basename( $file ) . ' still has the NameID index migration' );
+		}
+
+		$uninstall = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
+		$this->assertStringContainsString( "'vip_sso_index_name_ids'", $uninstall, 'uninstall still clears a leftover event' );
 	}
 }

@@ -58,7 +58,7 @@ require_once __DIR__ . '/src/legacy-cleanup.php';
 const UNINSTALL_CRON_HOOKS = array(
 	'vip_sso_install_tables',         // Store\INSTALL_HOOK.
 	'vip_sso_purge_replay_records',   // Security\REPLAY_PURGE_HOOK.
-	'vip_sso_index_name_ids',         // Security\NAME_ID_INDEX_HOOK.
+	'vip_sso_index_name_ids',         // Removed in 0.13.0, the NameID index migration. Kept so a leftover event is cleared.
 	'vip_sso_apply_network_roles',    // Users\FANOUT_HOOK (scheduled with a user ID argument).
 	'vip_simple_saml_dashboard_sync', // LegacyCleanup\CRON_HOOK.
 );

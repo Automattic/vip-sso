@@ -27,12 +27,10 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SSO\Security\is_replayed_assertion;
 use function WPVIP\SSO\Security\purge_expired_replay_records;
 use function WPVIP\SSO\Security\record_sign_in_request;
-use function WPVIP\SSO\Security\schedule_name_id_index_when_idle;
 use function WPVIP\SSO\Security\schedule_replay_purge;
 use function WPVIP\SSO\install_store;
 use function WPVIP\SSO\schedule_store_install_when_missing;
 
-use const WPVIP\SSO\Security\NAME_ID_INDEX_HOOK;
 use const WPVIP\SSO\Security\REPLAY_PURGE_HOOK;
 use const WPVIP\SSO\Store\KIND_ASSERTION;
 
@@ -173,12 +171,6 @@ class ReplayEvictionTest extends TestCase {
 		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
 	}
 
-	public function test_a_won_claim_on_the_main_site_also_keeps_the_name_id_index_scheduled(): void {
-		$this->assertFalse( is_replayed_assertion( $this->id(), time() + 300 ) );
-
-		$this->assertArrayHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
-	}
-
 	public function test_a_claim_won_on_a_subsite_schedules_nothing_and_reads_no_cron_option(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
 		$GLOBALS['__wp_current_blog'] = 4;
@@ -279,29 +271,15 @@ class ReplayEvictionTest extends TestCase {
 		putenv( 'VIP_SAML_NETWORK_MODE' );
 	}
 
-	public function test_per_site_mode_a_subsite_record_starts_the_name_id_index_on_the_main_site(): void {
+	public function test_per_site_mode_a_subsite_record_starts_the_purge_on_the_main_site(): void {
 		$this->per_site_network_with_idp_on_blog_two();
 		$GLOBALS['__wp_current_blog'] = 2;
 		unset( $GLOBALS['__wp_cron_blog'] );
 
 		record_sign_in_request( 'ONELOGIN_' . bin2hex( random_bytes( 20 ) ), hash( 'sha256', bin2hex( random_bytes( 32 ) ) ) );
 
-		$this->assertArrayHasKey( NAME_ID_INDEX_HOOK, $GLOBALS['__wp_cron'] );
-		$this->assertSame( 1, $GLOBALS['__wp_cron_blog'][ NAME_ID_INDEX_HOOK ] );
-		putenv( 'VIP_SAML_NETWORK_MODE' );
-	}
-
-	public function test_no_site_writes_no_record_and_nothing_is_scheduled_on_the_network(): void {
-		$this->per_site_network_with_idp_on_blog_two();
-		$GLOBALS['__wp_option_reads'] = 0;
-
-		foreach ( [ 1, 2 ] as $blog ) {
-			$GLOBALS['__wp_current_blog'] = $blog;
-			schedule_name_id_index_when_idle();
-		}
-
-		$this->assertSame( [], $GLOBALS['__wp_cron'] );
-		$this->assertSame( 0, $GLOBALS['__wp_option_reads'], 'front-end requests read nothing for scheduling' );
+		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
+		$this->assertSame( 1, $GLOBALS['__wp_cron_blog'][ REPLAY_PURGE_HOOK ] );
 		putenv( 'VIP_SAML_NETWORK_MODE' );
 	}
 

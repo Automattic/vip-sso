@@ -17,6 +17,14 @@ Bulk data for the VIP SSO load harness, written as TSVs for LOAD DATA.
       pairs-<shape>.tsv   "<email><TAB><NameID>" per sign-in response to mint, group by group
                     (minter --pairs). Shape B (PA-vip-sso-127, V1-10): one NameID in each group,
                     <copies> accounts. Shape A: one account in each group, <copies> NameIDs.
+      Shapes C and D (PA-vip-sso-165, 0.13.0; --shape C|D):
+        C  refresh contention: one account in each group, bound the way `wp vip-sso bind --name-id`
+           binds it on a site with no IdP configured yet (binding row, logout index row, NameID
+           claim; no IdP row and no certificate rows; on a configured site the command records the
+           IdP row too), <copies> responses for the one NameID. unbound-claims.tsv holds the claims.
+        D  stalled holder: one unbound account in each group, two responses with different
+           NameIDs (first the one that will stall, then the one that takes over). expect-D.tsv
+           holds "<user id><TAB><binding hash of the takeover NameID>" for the run's check.
 
   generate.py replay --count 200000 --expired-share 0.5 --kind 254 --out seed/out
       replay.tsv    "<64 hex claim_key><TAB><kind><TAB><expires_at>" for the replay table
@@ -38,6 +46,8 @@ import os
 import time
 
 EMAIL_FORMAT = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
+# The NameID Format bin/run.sh S10 mints with (--name-id-format=persistent); a binding hashes "<format>|<NameID>".
+PERSISTENT_FORMAT = "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent"
 FIRST_ID = 1001
 # Accounts for the two-principal races (S10) live above every seeded user, so a
 # 1M-user seed and the race accounts never share an ID. bin/seed.sh and
@@ -62,12 +72,20 @@ def users(a):
     print(f"users: {a.count} ({FIRST_ID}..{FIRST_ID + a.count - 1}), {min(a.admins, a.count)} administrators")
 
 
+def binding_hash(name_id, fmt=PERSISTENT_FORMAT):
+    """src/security.php name_id_hash(): sha256 of "<format>|<NameID>"."""
+    return hashlib.sha256(f"{fmt}|{name_id}".encode()).hexdigest()
+
+
 def unbound(a):
     os.makedirs(a.out, exist_ok=True)
     accounts_per_group = a.copies if a.shape == "B" else 1
+    now = int(time.time())
     ids = []
+    expect = []
     with open(os.path.join(a.out, "unbound-users.tsv"), "w") as u, open(os.path.join(a.out, "unbound-usermeta.tsv"), "w") as m, \
-            open(os.path.join(a.out, f"pairs-{a.shape}.tsv"), "w") as pairs:
+            open(os.path.join(a.out, f"pairs-{a.shape}.tsv"), "w") as pairs, \
+            open(os.path.join(a.out, "unbound-claims.tsv"), "w") as claims:
         uid = UNBOUND_FIRST_ID
         for g in range(1, a.groups + 1):
             emails = []
@@ -79,15 +97,37 @@ def unbound(a):
                 m.write(f"{uid}\t{a.prefix}capabilities\t{CAPS_SUBSCRIBER}\n")
                 m.write(f"{uid}\t{a.prefix}user_level\t0\n")
                 ids.append(uid)
+                if a.shape == "C":
+                    # Bound by an operator before the site had an IdP: the binding, its logout index row and its
+                    # NameID claim (an unscoped one: single site and network mode), and nothing else. The first
+                    # sign-in has the IdP and the certificate set to record.
+                    h = binding_hash(f"{a.token}-g{g}")
+                    m.write(f"{uid}\t_vip_saml_name_id_hash\t{h}\n")
+                    m.write(f"{uid}\t_vip_saml_nid_{h}\toperator:{now}\n")
+                    claims.write(f"{hashlib.sha256(f'nid::{h}'.encode()).hexdigest()}\t{uid}\t{now}\n")
+                if a.shape == "D":
+                    expect.append((uid, binding_hash(f"{a.token}-g{g}-b")))
                 uid += 1
             if a.shape == "B":
                 # One NameID, <copies> accounts: every response names the same subject for a different account.
                 for email in emails:
                     pairs.write(f"{email}\t{a.token}-g{g}\n")
+            elif a.shape == "C":
+                # One account, one NameID, <copies> responses: the same sign-in presented <copies> times at once.
+                for _ in range(a.copies):
+                    pairs.write(f"{emails[0]}\t{a.token}-g{g}\n")
+            elif a.shape == "D":
+                # One account, two NameIDs, in the order the run sends them: -a stalls, -b takes over.
+                pairs.write(f"{emails[0]}\t{a.token}-g{g}-a\n")
+                pairs.write(f"{emails[0]}\t{a.token}-g{g}-b\n")
             else:
                 # One account, <copies> NameIDs: every response names the same account for a different subject.
                 for k in range(1, a.copies + 1):
                     pairs.write(f"{emails[0]}\t{a.token}-g{g}-{k}\n")
+    if a.shape == "D":
+        with open(os.path.join(a.out, "expect-D.tsv"), "w") as f:
+            for uid, h in expect:
+                f.write(f"{uid}\t{h}\n")
     print(f"unbound shape {a.shape}: {len(ids)} accounts ({ids[0]}..{ids[-1]}), {a.groups} groups of {a.copies} responses")
 
 
@@ -151,7 +191,7 @@ pu.add_argument("--admins", type=int, default=0)
 pu.add_argument("--out", required=True)
 pb = sub.add_parser("unbound")
 pb.add_argument("--prefix", required=True)
-pb.add_argument("--shape", choices=["A", "B"], required=True)
+pb.add_argument("--shape", choices=["A", "B", "C", "D"], required=True)
 pb.add_argument("--groups", type=int, default=100)
 pb.add_argument("--copies", type=int, default=4)
 pb.add_argument("--token", required=True)

@@ -37,7 +37,7 @@ const RUN_WITH_INPUT = `${ RUN }?${ encodeURIComponent( 'input[expiry_warn_days]
 const SUB = 'http://sub.localhost:8094/';
 const IDS = [
 	'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair',
-	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor', 'dashboard_sync_removed', 'name_id_index', 'identity_binding', 'replay_store', 'back_channel_logout',
+	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor', 'dashboard_sync_removed', 'identity_binding', 'replay_store', 'back_channel_logout',
 ];
 
 /** wp-cli stdout only, with the exit code (helpers.wp merges stderr). */

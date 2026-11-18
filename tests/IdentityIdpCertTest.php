@@ -23,9 +23,12 @@ use function WPVIP\SSO\Identity\bind_created_account;
 use function WPVIP\SSO\Identity\bound_cert;
 use function WPVIP\SSO\Identity\bound_certs;
 use const WPVIP\SSO\Identity\CERT_SET_MAX;
+use const WPVIP\SSO\Identity\CERT_SOURCES;
 use function WPVIP\SSO\Identity\bound_idp;
+use function WPVIP\SSO\Identity\cert_source;
 use function WPVIP\SSO\Identity\clear_binding;
 use function WPVIP\SSO\Identity\enforce_binding;
+use function WPVIP\SSO\Identity\refresh_decision;
 use function WPVIP\SSO\Identity\reset_request_state;
 use function WPVIP\SSO\Identity\stored_binding;
 use function WPVIP\SSO\Identity\verified_certs;
@@ -236,9 +239,9 @@ class IdentityIdpCertTest extends TestCase {
 	}
 
 	/** A sign-in with no response document to inspect (the Auth only reports its Settings and NameID). */
-	private function verified_without_document( array $configured, string $value = self::USER ) {
+	private function verified_without_document( array $configured, string $value = self::USER, string $entity = self::IDP ) {
 		$this->set_operator_new( $configured, true );
-		$GLOBALS['__saml_instance'] = new class( self::settings( $configured ), $value ) {
+		$GLOBALS['__saml_instance'] = new class( self::settings( $configured, $entity ), $value ) {
 			public function __construct( private $settings, private $value ) {}
 			public function getNameId() { return $this->value; }
 			public function getNameIdFormat() { return 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'; }
@@ -492,19 +495,36 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( 'identity_mismatch', self::events( $log, 'identity_refused' )[0]['reason'] );
 	}
 
-	public function test_a_transient_nameid_on_a_bound_account_is_held_to_its_cert_without_writing(): void {
+	/**
+	 * PA-vip-sso-167 (red team VAL-01). This test used to pin that a transient NameID on a bound account was held
+	 * to the binding's certificate only: refused `idp_cert_mismatch` under another certificate, accepted under its
+	 * own with no NameID comparison. That acceptance is the finding. A bound account is now refused for a transient
+	 * NameID whatever certificate verified it, before the certificate is looked at, and still nothing is written.
+	 */
+	public function test_a_transient_nameid_on_a_bound_account_is_refused_whatever_certificate_verified_it(): void {
 		$this->bound_user( 7, 'a' );
-		$this->verified_by( [ 'b' ], self::assertion_signed_by( 'b', 'x' ), 'x', self::TRANSIENT );
 
-		[ $code, $log ] = $this->sign_in();
+		foreach ( [ 'b', 'a' ] as $signed_by ) {
+			$this->verified_by( [ $signed_by ], self::assertion_signed_by( $signed_by, 'x' ), 'x', self::TRANSIENT );
 
-		$this->assert_refused_for_cert( $code, $log );
-		$this->assertSame( [], $this->writes() );
+			[ $code, $log ] = $this->sign_in();
 
-		$this->verified_by( [ 'a' ], self::assertion_signed_by( 'a', 'x' ), 'x', self::TRANSIENT );
-		[ $code ] = $this->sign_in();
-		$this->assertSame( 0, $code, 'its own cert passes' );
-		$this->assertSame( [], $this->writes(), 'and a transient sign-in still binds nothing' );
+			$this->assertSame( 400, $code, "signed by $signed_by" );
+			$this->assertSame(
+				[
+					[
+						'event'   => 'identity_refused',
+						'reason'  => 'identity_mismatch',
+						'user_id' => 7,
+						'mode'    => 'strict',
+						'detail'  => 'name_id_format',
+					],
+				],
+				self::events( $log, 'identity_refused' ),
+				"signed by $signed_by"
+			);
+			$this->assertSame( [], $this->writes(), 'and a transient sign-in still writes nothing' );
+		}
 	}
 
 	public function test_a_bound_cert_with_no_determinable_signer_is_refused(): void {
@@ -528,7 +548,7 @@ class IdentityIdpCertTest extends TestCase {
 
 		$this->assertSame( 0, $code );
 		$this->assertSame( self::fp( 'b' ), bound_cert( 7 ) );
-		$this->assertSame( [ [ 'event' => 'identity_binding_rotated', 'user_id' => 7 ] ], self::events( $log, 'identity_binding_rotated' ) );
+		$this->assertSame( [ [ 'event' => 'identity_binding_rotated', 'user_id' => 7, 'cert_source' => 'rotation' ] ], self::events( $log, 'identity_binding_rotated' ) );
 		$this->assertSame( [], self::events( $log, 'identity_refused' ) );
 		$this->assertStringNotContainsString( self::fp( 'b' ), $log );
 	}
@@ -541,7 +561,7 @@ class IdentityIdpCertTest extends TestCase {
 
 		$this->assertSame( 0, $code );
 		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], bound_certs( 7 ) );
-		$this->assertSame( [ [ 'event' => 'identity_binding_rotated', 'user_id' => 7 ] ], self::events( $log, 'identity_binding_rotated' ) );
+		$this->assertSame( [ [ 'event' => 'identity_binding_rotated', 'user_id' => 7, 'cert_source' => 'primary' ] ], self::events( $log, 'identity_binding_rotated' ) );
 	}
 
 	public function test_a_second_sign_in_with_an_unchanged_set_writes_and_audits_nothing(): void {
@@ -647,27 +667,147 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], $certs['configured'], 'the third cert is a metadata extra' );
 	}
 
-	public function test_a_first_bind_signed_by_a_metadata_cert_records_it_with_the_primary_and_no_other_extra(): void {
-		$this->user( 7, self::USER );
-		// Pasted metadata lists [A, B, C]; no operator rotation cert; C signs the first bind.
-		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'c', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+	// --- PA-vip-sso-164 (plan 0.13.0 section 3.4, decision D8): a metadata extra is recorded alone ---
 
-		[ $code ] = $this->sign_in();
-
-		$this->assertSame( 0, $code );
-		$this->assertSame( [ self::fp( 'a' ), self::fp( 'c' ) ], bound_certs( 7 ), 'primary and the signer; the unused metadata extra B is not recorded' );
+	/** The three shapes a site has: one IdP (single site, network mode) or one per site. */
+	public static function site_modes(): array {
+		return [
+			'single site'  => [ 'single' ],
+			'network mode' => [ 'network' ],
+			'per-site'     => [ 'per_site' ],
+		];
 	}
 
-	public function test_a_first_bind_records_the_primary_and_the_operator_rotation_cert_with_a_metadata_signer_last(): void {
+	/** The two shapes with one IdP, where an entityId change is a migration and not another IdP. */
+	public static function one_idp_modes(): array {
+		return [
+			'single site'  => [ 'single' ],
+			'network mode' => [ 'network' ],
+		];
+	}
+
+	private function site_mode( string $mode ): void {
+		if ( 'network' === $mode ) {
+			$GLOBALS['__wp_is_multisite'] = true;
+			add_filter( 'wpsimplesaml_network_activated', '__return_true', 10 );
+		} elseif ( 'per_site' === $mode ) {
+			$this->per_site_network();
+		}
+
+		$this->assertSame( 'per_site' === $mode, \WPVIP\SSO\Identity\idp_scoped() );
+	}
+
+	/** The one `identity_bound` line of a log, after asserting it carries no fingerprint. */
+	private function bound_line( string $log ): array {
+		$bound = self::events( $log, 'identity_bound' );
+
+		$this->assertCount( 1, $bound );
+
+		foreach ( array_keys( self::$keys ) as $label ) {
+			$this->assertStringNotContainsString( self::fp( $label ), $log, 'no fingerprint in the audit log' );
+		}
+
+		return $bound[0];
+	}
+
+	// Rule 1: the primary or VIP_SAML_IDP_CERT_NEW signs: the configured set, signer last, as before.
+
+	public function test_rule_1_a_first_bind_signed_by_the_primary_records_the_configured_set_labeled_primary(): void {
+		$this->user( 7, self::USER );
+		// VIP_SAML_IDP_CERT_NEW is B; C is a metadata extra that signs nothing.
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'a', self::USER ) );
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'b' ), self::fp( 'a' ) ], bound_certs( 7 ), 'primary and operator rotation certificate, the signer last' );
+		$this->assertSame( 'primary', $this->bound_line( $log )['cert_source'] ?? null );
+	}
+
+	public function test_rule_1_a_first_bind_signed_by_the_operator_rotation_cert_records_the_configured_set_labeled_rotation(): void {
+		$this->user( 7, self::USER );
+		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'b', self::USER ) );
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], bound_certs( 7 ) );
+		$this->assertSame( 'rotation', $this->bound_line( $log )['cert_source'] ?? null );
+	}
+
+	public function test_rule_1_an_operator_bind_has_no_certificate_and_no_cert_source(): void {
+		$this->user( 7, self::USER );
+
+		$log = self::audit_log_of( function () {
+			$this->assertTrue( write_binding( 7, name_id_hash( self::USER, self::EMAIL_FORMAT ), 'operator', false, self::IDP ) );
+		} );
+
+		$this->assertArrayNotHasKey( 'cert_source', $this->bound_line( $log ) );
+	}
+
+	// Rule 2: a metadata extra signs a set written from nothing: the set is the signer alone.
+
+	/** @dataProvider site_modes */
+	public function test_rule_2_a_first_bind_signed_by_a_metadata_extra_records_it_alone( string $mode ): void {
+		$this->site_mode( $mode );
+		$this->user( 7, self::USER );
+		// Pasted metadata lists [A, B]; no operator rotation certificate; the extra B signs the first bind.
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'b' ) ], bound_certs( 7 ), '0.12.1 records [A, B]' );
+		$this->assertSame( 'metadata_extra', $this->bound_line( $log )['cert_source'] ?? null );
+	}
+
+	public function test_rule_2_a_metadata_signer_is_recorded_alone_even_with_an_operator_rotation_cert_configured(): void {
 		$this->user( 7, self::USER );
 		// VIP_SAML_IDP_CERT_NEW is B; C is a metadata extra and signs.
 		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'c', self::USER ) );
 
-		[ $code ] = $this->sign_in();
+		[ $code, $log ] = $this->sign_in();
 
 		$this->assertSame( 0, $code );
-		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ), self::fp( 'c' ) ], bound_certs( 7 ) );
-		$this->assertSame( self::fp( 'c' ), bound_cert( 7 ), 'the signer is the newest' );
+		$this->assertSame( [ self::fp( 'c' ) ], bound_certs( 7 ), '0.12.1 records [A, B, C]' );
+		$this->assertSame( 'metadata_extra', $this->bound_line( $log )['cert_source'] ?? null );
+	}
+
+	public function test_rule_2_an_account_created_by_sso_under_a_metadata_extra_records_it_alone(): void {
+		$user = $this->user( 9, 'new@corp.example' );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', 'new@corp.example' ), 'new@corp.example', self::EMAIL_FORMAT, self::IDP, false );
+
+		reset_request_state();
+		$log = self::audit_log_of( static fn() => bind_created_account( $user ) );
+
+		$this->assertSame( [ self::fp( 'b' ) ], bound_certs( 9 ), '0.12.1 records [A, B]' );
+		$line = $this->bound_line( $log );
+		$this->assertSame( 'created', $line['source'] );
+		$this->assertSame( 'metadata_extra', $line['cert_source'] ?? null );
+	}
+
+	public function test_rule_2_an_approved_sign_in_under_a_metadata_extra_records_it_alone(): void {
+		$this->bound_user( 7, 'a' );
+		approve_next_sign_in( 7, 15, self::IDP );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( 'approved', stored_binding( 7 )['source'] );
+		$this->assertSame( [ self::fp( 'b' ) ], bound_certs( 7 ), '0.12.1 records [A, B]' );
+		$this->assertSame( 'metadata_extra', $this->bound_line( $log )['cert_source'] ?? null );
+	}
+
+	public function test_rule_2_an_operator_bound_account_first_signed_by_a_metadata_extra_records_it_alone(): void {
+		$this->user( 8, self::ADMIN, [ 'administrator' ] );
+		write_binding( 8, name_id_hash( self::ADMIN, self::EMAIL_FORMAT ), 'operator', false, self::IDP );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::ADMIN ), self::ADMIN, self::EMAIL_FORMAT, self::IDP, false );
+
+		[ $code ] = $this->sign_in( self::ADMIN );
+
+		$this->assertSame( 0, $code );
+		$this->assertSame( [ self::fp( 'b' ) ], bound_certs( 8 ), '0.12.1 records [A, B]' );
 	}
 
 	public function test_a_first_bind_never_records_an_unused_metadata_extra_when_the_primary_signs(): void {
@@ -680,7 +820,9 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( [ self::fp( 'a' ) ], bound_certs( 7 ) );
 	}
 
-	public function test_an_entity_id_change_on_a_single_site_records_the_primary_and_the_signer_only(): void {
+	/** @dataProvider one_idp_modes */
+	public function test_rule_2_an_entity_id_change_signed_by_a_metadata_extra_records_it_alone( string $mode ): void {
+		$this->site_mode( $mode );
 		$this->bound_user( 7, 'a', self::USER, self::IDP );
 		// The new IdP's pasted metadata lists [A, B, C] and no operator cert; C signs.
 		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'c', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP_MOVED, false );
@@ -689,20 +831,136 @@ class IdentityIdpCertTest extends TestCase {
 
 		$this->assertSame( 0, $code );
 		$this->assertSame( self::IDP_MOVED, bound_idp( 7 ) );
-		$this->assertSame( [ self::fp( 'a' ), self::fp( 'c' ) ], bound_certs( 7 ), 'no other metadata extra joins the replacement set' );
+		$this->assertSame( [ self::fp( 'c' ) ], bound_certs( 7 ), '0.12.1 records [A, C]' );
 	}
 
-	public function test_an_entity_id_change_in_network_mode_follows_the_same_rule(): void {
-		$GLOBALS['__wp_is_multisite'] = true;
-		add_filter( 'wpsimplesaml_network_activated', '__return_true', 10 );
-		$this->bound_user( 7, 'a', self::USER, self::IDP );
-		$this->assertFalse( \WPVIP\SSO\Identity\idp_scoped(), 'network mode: one IdP for every site' );
-		$this->verified_by( [ 'a', 'b', 'c' ], self::assertion_signed_by( 'c', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP_MOVED, false );
+	// Rule 3: same entity, the signer is an extra already in the set: accepted, the set unchanged.
 
-		[ $code ] = $this->sign_in();
+	/** @dataProvider site_modes */
+	public function test_rule_3_a_second_sign_in_by_the_extra_leaves_the_set_alone_and_the_primary_is_then_refused( string $mode ): void {
+		$this->site_mode( $mode );
+		$this->bound_user( 7, 'b' );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+		[ $code, $log ] = $this->sign_in();
 
 		$this->assertSame( 0, $code );
-		$this->assertSame( [ self::fp( 'a' ), self::fp( 'c' ) ], bound_certs( 7 ) );
+		$this->assertSame( [ self::fp( 'b' ) ], bound_certs( 7 ), '0.12.1 unions the primary in: [B, A]' );
+		$this->assertSame( [], $this->writes(), 'nothing to write' );
+		$this->assertSame( [], self::events( $log, 'identity_binding_rotated' ) );
+
+		// The IdP now signs with the primary A, which the binding never recorded.
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'a', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assert_refused_for_cert( $code, $log );
+		$this->assertSame( [ self::fp( 'b' ) ], bound_certs( 7 ), 'a refusal writes nothing' );
+		$this->assertSame( [], $this->writes() );
+	}
+
+	public function test_rule_3_the_whole_d8_sequence_from_the_first_bind(): void {
+		$this->user( 7, self::USER );
+		$sign = function ( string $label ): array {
+			$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( $label, self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
+
+			return $this->sign_in();
+		};
+
+		$this->assertSame( 0, $sign( 'b' )[0], 'first bind under the extra' );
+		$this->assertSame( [ self::fp( 'b' ) ], bound_certs( 7 ) );
+		$this->assertSame( 0, $sign( 'b' )[0], 'the extra again' );
+		$this->assertSame( [ self::fp( 'b' ) ], bound_certs( 7 ) );
+
+		[ $code, $log ] = $sign( 'a' );
+
+		$this->assert_refused_for_cert( $code, $log );
+		$this->assertSame( [ self::fp( 'b' ) ], bound_certs( 7 ) );
+	}
+
+	public function test_rule_3_the_decision_for_an_extra_in_the_set_writes_nothing(): void {
+		$certs = [ 'signers' => [ self::fp( 'b' ) ], 'rotation' => [], 'configured' => [ self::fp( 'a' ) ] ];
+
+		$decision = refresh_decision( [ 'certs' => [ self::fp( 'b' ) ], 'idp' => self::IDP, 'indexed' => true ], self::IDP, $certs );
+
+		$this->assertSame( '', $decision['refuse'] );
+		$this->assertSame( [ self::fp( 'b' ) ], $decision['certs'] );
+		$this->assertFalse( $decision['rotated'] );
+		$this->assertFalse( $decision['write'] );
+	}
+
+	// Rule 4: an entityId change with no determinable signer is refused, the set untouched.
+
+	/** @dataProvider one_idp_modes */
+	public function test_rule_4_an_entity_id_change_with_no_determinable_signer_is_refused_and_the_set_is_intact( string $mode ): void {
+		$this->site_mode( $mode );
+		$this->bound_user( 7, 'a', self::USER, self::IDP );
+		$this->verified_without_document( [ 'a' ], self::USER, self::IDP_MOVED );
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assert_refused_for_cert( $code, $log );
+		$this->assertSame( [ self::fp( 'a' ) ], bound_certs( 7 ), '0.12.1 deletes the set and accepts' );
+		$this->assertSame( self::IDP, bound_idp( 7 ), 'the recorded IdP does not move either' );
+		$this->assertSame( [], $this->writes(), 'a refusal writes nothing' );
+		$this->assertSame( [], self::events( $log, 'identity_binding_rotated' ) );
+	}
+
+	public function test_rule_4_the_decision_refuses_before_any_write(): void {
+		$none = [ 'signers' => [], 'rotation' => [], 'configured' => [ self::fp( 'a' ) ] ];
+
+		$decision = refresh_decision( [ 'certs' => [ self::fp( 'a' ) ], 'idp' => self::IDP, 'indexed' => true ], self::IDP_MOVED, $none );
+
+		$this->assertSame( 'idp_cert_mismatch', $decision['refuse'] );
+		$this->assertSame( [], $decision['extra'] );
+		$this->assertFalse( $decision['write'] );
+		$this->assertSame( '', $decision['idp'] );
+	}
+
+	// Rule 5: `cert_source` on identity_binding_rotated, a fixed label.
+
+	public function test_rule_5_a_rotation_line_says_which_kind_of_certificate_verified(): void {
+		$this->bound_user( 7, 'a' );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ) );
+
+		[ $code, $log ] = $this->sign_in();
+
+		$this->assertSame( 0, $code );
+		$this->assertSame(
+			[ [ 'event' => 'identity_binding_rotated', 'user_id' => 7, 'cert_source' => 'rotation' ] ],
+			self::events( $log, 'identity_binding_rotated' )
+		);
+
+		$this->bound_user( 8, 'a', self::ADMIN );
+		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'a', self::ADMIN ), self::ADMIN );
+
+		[ $code, $log ] = $this->sign_in( self::ADMIN );
+
+		$this->assertSame( 0, $code );
+		$this->assertSame(
+			[ [ 'event' => 'identity_binding_rotated', 'user_id' => 8, 'cert_source' => 'primary' ] ],
+			self::events( $log, 'identity_binding_rotated' )
+		);
+		$this->assertStringNotContainsString( self::fp( 'a' ), $log );
+		$this->assertStringNotContainsString( self::fp( 'b' ), $log );
+	}
+
+	public function test_rule_5_the_label_is_one_of_three_and_never_taken_from_the_caller(): void {
+		$this->assertSame( [ 'primary', 'rotation', 'metadata_extra' ], CERT_SOURCES );
+
+		$certs = [ 'signers' => [ self::fp( 'c' ) ], 'rotation' => [ self::fp( 'b' ) ], 'configured' => [ self::fp( 'a' ), self::fp( 'b' ) ] ];
+
+		$this->assertSame( 'metadata_extra', cert_source( $certs ) );
+		$this->assertSame( 'primary', cert_source( $certs, self::fp( 'a' ) ) );
+		$this->assertSame( 'rotation', cert_source( $certs, self::fp( 'b' ) ) );
+		$this->assertSame( '', cert_source( [ 'signers' => [], 'rotation' => [], 'configured' => [ self::fp( 'a' ) ] ] ), 'no signer, no label' );
+
+		$this->user( 7, self::USER );
+		$log = self::audit_log_of( function () {
+			$this->assertTrue( write_binding( 7, name_id_hash( self::USER, self::EMAIL_FORMAT ), 'first_login', false, self::IDP, self::fp( 'a' ), self::fp( 'a' ) ) );
+		} );
+
+		$this->assertArrayNotHasKey( 'cert_source', self::events( $log, 'identity_bound' )[0], 'a value outside the list is dropped' );
 	}
 
 	public function test_an_entity_id_change_keeps_the_operator_rotation_cert_and_no_metadata_extra(): void {
@@ -866,11 +1124,34 @@ class IdentityIdpCertTest extends TestCase {
 		return self::$keys[ $label ][1];
 	}
 
+	/**
+	 * A lost race for the certificate row fails the write. PA-vip-sso-167 changed how the foreign row gets there:
+	 * it used to be planted on the unbound account before the write, and a certificate row on an account with no
+	 * binding is now removed before a binding is written (the next test; red team VAL-04). So the other request's
+	 * row lands where a race puts it, after this request's binding row.
+	 */
 	public function test_write_binding_fails_when_the_cert_row_is_taken_by_another_value(): void {
 		$this->user( 7, self::USER );
-		$GLOBALS['__wp_user_meta'][7][ self::CERT_META ] = self::fp( 'b' );
+		$GLOBALS['__after_add_user_meta'] = [
+			'_vip_saml_name_id_hash',
+			static function () {
+				$GLOBALS['__wp_user_meta'][7]['_vip_saml_name_id_cert'] = (string) openssl_x509_fingerprint( IdentityIdpCertTest::cert_of( 'b' ), 'sha256' );
+			},
+		];
 
 		$this->assertFalse( write_binding( 7, name_id_hash( self::USER, self::EMAIL_FORMAT ), 'first_login', false, self::IDP, self::fp( 'a' ) ) );
+		$this->assertSame( self::fp( 'b' ), bound_cert( 7 ), 'the winner of the row keeps it' );
+	}
+
+	/** PA-vip-sso-167 (red team VAL-04, V-05b): a certificate or IdP row left on an account with no binding joins no binding. */
+	public function test_a_certificate_row_left_on_an_unbound_account_is_removed_before_a_binding_is_written(): void {
+		$this->user( 7, self::USER );
+		$GLOBALS['__wp_user_meta'][7][ self::CERT_META ]         = self::fp( 'b' );
+		$GLOBALS['__wp_user_meta'][7]['_vip_saml_name_id_idp'] = 'https://other-idp.example/realm';
+
+		$this->assertTrue( write_binding( 7, name_id_hash( self::USER, self::EMAIL_FORMAT ), 'first_login', false, self::IDP, self::fp( 'a' ) ) );
+		$this->assertSame( [ self::fp( 'a' ) ], bound_certs( 7 ), 'the set is this binding\'s own' );
+		$this->assertSame( [ self::IDP ], vip_sso_test_meta_values( 7, '_vip_saml_name_id_idp' ), 'and so is the IdP' );
 	}
 
 	// --- clearing --------------------------------------------------------------------

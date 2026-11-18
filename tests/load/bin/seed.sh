@@ -5,9 +5,16 @@
 #   bin/seed.sh users  <single|multi> <count> [--admins N]   # replaces all seeded users (IDs 1001..), the first N are administrators
 #   bin/seed.sh sites  <count>                  # multisite: grow to <count> sites total
 #   bin/seed.sh cookies <single|multi> <count>  # -> seed/out/cookies-<site>.json
-#   bin/seed.sh unbound <single|multi> <A|B> [--groups 100] [--copies 4]
-#                                               # S10: accounts with no binding (IDs 5,000,001..) and
-#                                               # seed/out/pairs-<A|B>.tsv for `mint.sh --pairs`
+#   bin/seed.sh unbound <single|multi> <A|B|C|D> [--groups 100] [--copies 4]
+#                                               # S10: accounts (IDs 5,000,001..) and
+#                                               # seed/out/pairs-<shape>.tsv for `mint.sh --pairs`.
+#                                               # A, B: no binding. C: bound, source operator (binding, index
+#                                               # row and claim, no IdP or certificate rows). D: no binding,
+#                                               # two NameIDs for the stalled-holder run
+#   bin/seed.sh complete <single|multi> [--users N]
+#                                               # give seeded users 1001..1000+N the rows a bound sign-in
+#                                               # leaves (IdP, certificate, logout index), so a sign-in has
+#                                               # nothing to record (S5's no-lock-statement bar)
 #   bin/seed.sh store  <single|multi> [--replay N] [--expired-share F] [--kind K] [--name-id]
 #                                               # fill the plugin's replay table with N filler rows
 #                                               # (kind 254) and/or one NameID claim per seeded user
@@ -86,7 +93,7 @@ cookies)
 	;;
 unbound)
 	site="${2:?site}"; shape="${3:?shape A or B}"; p=$(prefix "$site"); shift 3
-	case "$shape" in A | B) ;; *) echo "shape must be A or B" >&2; exit 2 ;; esac
+	case "$shape" in A | B | C | D) ;; *) echo "shape must be A, B, C or D" >&2; exit 2 ;; esac
 	groups=$(flag --groups 100 "$@"); copies=$(flag --copies 4 "$@")
 	# NameIDs are new for every run, so a claim left by an earlier one can never be the one under test.
 	token="race$(date +%s)"
@@ -105,7 +112,40 @@ LOAD DATA LOCAL INFILE '/seed/out/unbound-users.tsv' INTO TABLE ${p}users
 LOAD DATA LOCAL INFILE '/seed/out/unbound-usermeta.tsv' INTO TABLE ${p}usermeta (user_id, meta_key, meta_value);
 SET foreign_key_checks=1, unique_checks=1;
 SQL
+	# Shape C accounts are bound (source operator), so each holds its NameID claim (unscoped: single site and network mode).
+	if [ "$shape" = C ]; then
+		table_exists "${p}vip_sso_name_id" || { echo "${p}vip_sso_name_id does not exist: activate the plugin first (bin/install.sh)" >&2; exit 1; }
+		my <<SQL
+LOAD DATA LOCAL INFILE '/seed/out/unbound-claims.tsv' INTO TABLE ${p}vip_sso_name_id (@k, user_id, created_at) SET claim_key = UNHEX(@k);
+SQL
+	fi
 	echo "unbound: shape $shape, $groups groups of $copies -> seed/out/pairs-$shape.tsv"
+	flush_cache
+	;;
+complete)
+	# The rows a bound sign-in leaves, for the seeded users that a scenario signs in: the IdP the harness
+	# trusts, the harness IdP certificate's SHA-256 fingerprint (the one certificate the site configures, so the
+	# set a sign-in would hold) and the logout index row. With them a sign-in has nothing to record and takes
+	# no account lock. `users` replaces every row of the range, so a later `users` undoes this.
+	site="${2:?site}"; p=$(prefix "$site"); shift 2
+	n=$(flag --users 10000 "$@")
+	last=$(( 1000 + n ))
+	[ "$last" -le "$LAST_USER_ID" ] || { echo "--users $n reaches the race accounts" >&2; exit 2; }
+	fp=$(openssl x509 -in "$HERE/.keys/idp.crt" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)
+	[ "${#fp}" = 64 ] || { echo "could not fingerprint $HERE/.keys/idp.crt (run bin/keys.sh)" >&2; exit 1; }
+	t0=$(date +%s)
+	my <<SQL
+DELETE FROM ${p}usermeta WHERE user_id BETWEEN 1001 AND ${LAST_USER_ID} AND (meta_key IN ('_vip_saml_name_id_cert', '_vip_saml_name_id_idp') OR meta_key LIKE '\_vip\_saml\_nid\_%');
+INSERT INTO ${p}usermeta (user_id, meta_key, meta_value) SELECT user_id, '_vip_saml_name_id_idp', 'https://idp.perf.test/' FROM ${p}usermeta WHERE meta_key = '_vip_saml_name_id_hash' AND user_id BETWEEN 1001 AND ${last};
+INSERT INTO ${p}usermeta (user_id, meta_key, meta_value) SELECT user_id, '_vip_saml_name_id_cert', '${fp}' FROM ${p}usermeta WHERE meta_key = '_vip_saml_name_id_hash' AND user_id BETWEEN 1001 AND ${last};
+INSERT INTO ${p}usermeta (user_id, meta_key, meta_value) SELECT user_id, CONCAT('_vip_saml_nid_', meta_value), '1' FROM ${p}usermeta WHERE meta_key = '_vip_saml_name_id_hash' AND user_id BETWEEN 1001 AND ${last};
+SQL
+	echo "complete: $n users hold an IdP, certificate and index row in $(( $(date +%s) - t0 ))s"
+	# A hint for bin/run.sh P1, which must not measure a seed with these extra rows.
+	if [ -f "$OUT/state-$site.env" ]; then
+		sed -i.bak '/^bound_rows=/d' "$OUT/state-$site.env" && rm -f "$OUT/state-$site.env.bak"
+	fi
+	echo "bound_rows=1" >> "$OUT/state-$site.env"
 	flush_cache
 	;;
 store)
@@ -147,5 +187,5 @@ SQL
 	fi
 	;;
 *)
-	sed -n '2,17p' "$0"; exit 2 ;;
+	sed -n '2,22p' "$0"; exit 2 ;;
 esac

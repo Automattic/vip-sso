@@ -24,8 +24,33 @@ const COOKIE = '__Host-vip_sso_sign_in';
  * Domain), a planted unprefixed cookie with the right nonce does not bind,
  * and the Path=/ cookie still reaches the sub-site across the multisite
  * forward.
+ * PA-vip-sso-163: the answer is claimed after php-saml validated the
+ * Response. An unsigned Response naming the browser's own outstanding
+ * request writes no row to the replay table and does not use the request
+ * up; the genuine Response then signs in and writes one row; the genuine
+ * Response again, from a browser still holding the cookie, is refused as
+ * `replayed`. Row counts are read from the table.
  */
 test.describe.configure( { mode: 'serial' } );
+
+const KIND_SIGN_IN_ANSWER = 4;
+
+/**
+ * Rows of the sign-in answer kind in {base_prefix}vip_sso_replay. Counted
+ * through `wp eval` here, in test code: the plugin's own code reaches the
+ * database only through src/store.php (R13).
+ */
+function answerRows( service ) {
+	const php = [
+		'global $wpdb;',
+		'$replay = $wpdb->base_prefix . "vip_sso_replay";',
+		`echo "ROWS:" . (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$replay} WHERE kind = %d", ${ KIND_SIGN_IN_ANSWER } ) );`,
+	].join( ' ' );
+	const out = wp( service, `eval '${ php }'` );
+	const line = out.split( '\n' ).find( ( l ) => l.startsWith( 'ROWS:' ) );
+	expect( line, `eval printed a row count (got: ${ out })` ).toBeTruthy();
+	return Number( line.slice( 'ROWS:'.length ) );
+}
 
 /** Turn the setting on or off for one site of an instance. */
 function setReject( cli, on, url = '' ) {
@@ -205,6 +230,88 @@ test( 'setting on: a Response minted in one browser and posted from another is r
 	}
 } );
 
+test( 'setting on: an unsigned Response for the browser\'s own request writes no replay row; the genuine one then signs in once (PA-vip-sso-163)', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const starter = await browser.newContext();
+	const second = await browser.newContext();
+
+	try {
+		// Start a sign-in and keep the identity provider's genuine Response.
+		const page = await starter.newPage();
+		let captured = null;
+		let acs = '';
+		await page.route( `${ BASE }/sso/verify**`, async ( route ) => {
+			if ( route.request().method() === 'POST' && ! captured ) {
+				captured = Object.fromEntries( new URLSearchParams( route.request().postData() || '' ) );
+				acs = route.request().url();
+				await route.abort();
+				return;
+			}
+			await route.continue();
+		} );
+		await page.goto( `${ BASE }/wp-login.php` );
+		await page.locator( '#login-via-sso' ).click();
+		await keycloakLogin( page );
+		await expect.poll( () => captured, { timeout: 15000 } ).toBeTruthy();
+		await page.unroute( `${ BASE }/sso/verify**` );
+
+		const binding = ( await starter.cookies( BASE ) ).find( ( c ) => c.name === COOKIE );
+		expect( binding, 'the starting browser holds the binding cookie' ).toBeTruthy();
+
+		// The request it answers, from the Response root (readable whether or
+		// not the assertion is encrypted).
+		const xml = Buffer.from( captured.SAMLResponse, 'base64' ).toString( 'utf8' );
+		const named = xml.match( /<(?:[\w-]+:)?Response\b[^>]*\bInResponseTo="([^"]+)"/ );
+		expect( named, 'the genuine Response names the request' ).toBeTruthy();
+
+		// Nothing signed, no assertion: what anyone who started a sign-in can post.
+		const unsigned = Buffer.from(
+			`<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_e2e-unsigned" Version="2.0" IssueInstant="${ new Date().toISOString() }" InResponseTo="${ named[ 1 ] }"/>`,
+			'utf8'
+		).toString( 'base64' );
+
+		const rowsBefore = answerRows( 'cli' );
+		const before = auditEvents( 'wordpress' ).length;
+		const invalid = await postFrom( page, acs, { ...captured, SAMLResponse: unsigned } );
+
+		expect( invalid.status(), 'php-saml refuses it' ).toBe( 400 );
+		expect( await signedIn( starter ) ).toBe( false );
+		expect( answerRows( 'cli' ), 'no replay row for a Response that was not validated' ).toBe( rowsBefore );
+		const bindingReasons = auditEvents( 'wordpress' ).slice( before )
+			.filter( ( e ) => e.event === 'sign_in_response_refused' )
+			.map( ( e ) => e.reason )
+			.filter( ( reason ) => [ 'unsolicited', 'unbound_request', 'unknown_request', 'replayed' ].includes( reason ) );
+		expect( bindingReasons, 'the request binding refused nothing: the check passed and php-saml refused' ).toEqual( [] );
+		expect( ( await starter.cookies( BASE ) ).some( ( c ) => c.name === COOKIE ), 'the browser keeps its binding cookie' ).toBe( true );
+
+		// The request was not used up: the genuine Response signs in, once.
+		const accepted = await postFrom( page, acs, captured );
+		expect( accepted.status() ).toBe( 302 );
+		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+		expect( await signedIn( starter ) ).toBe( true );
+		expect( answerRows( 'cli' ), 'one row for the one validated answer' ).toBe( rowsBefore + 1 );
+		expect( ( await starter.cookies( BASE ) ).some( ( c ) => c.name === COOKIE ), 'cleared once answered' ).toBe( false );
+
+		// The same Response again, from a signed-out browser that still holds
+		// the cookie: validated, then refused at the claim.
+		await second.addCookies( [ { name: COOKIE, value: binding.value, domain: 'localhost', path: '/', secure: true, httpOnly: true, sameSite: 'None' } ] );
+		const replayFrom = auditEvents( 'wordpress' ).length;
+		const replay = await postFrom( await second.newPage(), acs, captured );
+
+		expect( replay.status() ).toBe( 400 );
+		expect( await replay.text() ).toContain( REFUSED );
+		expect( await signedIn( second ) ).toBe( false );
+		const refusals = auditEvents( 'wordpress' ).slice( replayFrom ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refusals ).toHaveLength( 1 );
+		expect( refusals[ 0 ].reason ).toBe( 'replayed' );
+		expect( refusals[ 0 ].request ).toMatch( /^[0-9a-f]{12}$/ );
+		expect( answerRows( 'cli' ), 'still the one row' ).toBe( rowsBefore + 1 );
+	} finally {
+		await starter.close();
+		await second.close();
+	}
+} );
+
 test( 'setting on, subdomain multisite: a sub-site sign-in is forwarded by the main-site ACS and consumed on the sub-site', async ( { page } ) => {
 	setReject( 'cli-multisite', true, `${ MAIN }/` );
 	setReject( 'cli-multisite', true, `${ SUB }/` );
@@ -281,6 +388,244 @@ test( 'setting on, subdomain multisite: the main site refuses a Response for no 
 	} finally {
 		setReject( 'cli-multisite', false, `${ MAIN }/` );
 		setReject( 'cli-multisite', false, `${ SUB }/` );
+		await context.close();
+	}
+} );
+
+/**
+ * PA-vip-sso-163 (0.13.0, plan 3.3, red-team 0.11.0 F-05): the sign-in answer is
+ * claimed after php-saml has validated the response, not before. With the setting
+ * on, an anonymous client that started a sign-in used to be able to write a row
+ * of kind 4 (KIND_SIGN_IN_ANSWER) into the replay table with an unsigned or forged
+ * response, and a forged response that carries the victim's request ID burned the
+ * victim's sign-in. Counts are read from the table in test code (the plugin's own
+ * code reaches the database only through src/store.php, R13).
+ *
+ * The invalid response here is the genuine one with a flipped signature byte: it
+ * passes every check made at verify priority 2 (live cookie, live record, the
+ * request ID it names) and fails php-saml's validation, which is exactly the case
+ * the claim used to run before. Red on 0.12.1: one kind 4 row from the invalid
+ * response, and the genuine response then refused as a replay.
+ *
+ * Read against the code at the 0.13.0 assembly: the claim is
+ * `Security\claim_sign_in_answer()` on `wpsimplesaml_match_user` priority 3
+ * (src/sign-in-binding.php); php-saml's refusal of the invalid response is one
+ * `sign_in_response_refused` line with `reason` `upstream_refusal` (or
+ * `validation_failed` for an encrypted response), never one of the four binding
+ * reasons. This spec observes only the table rows, the status codes and the
+ * audit reasons, never the hook. The rows are counted by answerRows() above.
+ */
+
+/** Flip one character inside the signature value: well-formed XML with a forged signature (malformed-response.spec.js does the same). */
+function tamperSignature( samlResponseB64 ) {
+	const xml = Buffer.from( samlResponseB64, 'base64' ).toString( 'utf8' );
+	const tampered = xml.replace(
+		/(<(?:[a-zA-Z]+:)?SignatureValue[^>]*>\s*)([A-Za-z0-9+/=]{20})/,
+		( match, tag, sigStart ) => tag + ( sigStart[ 0 ] === 'A' ? 'B' : 'A' ) + sigStart.slice( 1 )
+	);
+	if ( tampered === xml ) {
+		throw new Error( 'tamperSignature: no SignatureValue found to tamper' );
+	}
+	return Buffer.from( tampered, 'utf8' ).toString( 'base64' );
+}
+
+/**
+ * Start a sign-in in a new browser context, log in at Keycloak and keep the Response instead of posting it.
+ * The context holds the live __Host- binding cookie; the plugin holds the live request record.
+ */
+async function startAndHold( browser ) {
+	const context = await browser.newContext();
+	const page = await context.newPage();
+	let captured = null;
+	let acs = '';
+	await page.route( `${ BASE }/sso/verify**`, async ( route ) => {
+		if ( route.request().method() === 'POST' && ! captured ) {
+			captured = Object.fromEntries( new URLSearchParams( route.request().postData() || '' ) );
+			acs = route.request().url();
+			await route.abort();
+			return;
+		}
+		await route.continue();
+	} );
+	await page.goto( `${ BASE }/wp-login.php` );
+	await page.locator( '#login-via-sso' ).click();
+	await keycloakLogin( page );
+	await expect.poll( () => captured, { timeout: 15000 } ).toBeTruthy();
+	await page.unroute( `${ BASE }/sso/verify**` );
+	expect( captured.SAMLResponse ).toBeTruthy();
+	expect( ( await context.cookies( BASE ) ).some( ( c ) => c.name === COOKIE ), 'the starting browser holds the binding cookie' ).toBe( true );
+	return { context, page, captured, acs };
+}
+
+test( 'PA-163, setting on: an invalid response for a live sign-in writes no answer row, and the genuine response then signs in', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const { context, page, captured, acs } = await startAndHold( browser );
+	let stranger = null;
+
+	try {
+		const rows = answerRows( 'cli' );
+		const before = auditEvents( 'wordpress' ).length;
+
+		// The same Response with a flipped signature byte, from the browser that started the sign-in.
+		const invalid = await postFrom( page, acs, { ...captured, SAMLResponse: tamperSignature( captured.SAMLResponse ) } );
+
+		expect( invalid.status(), 'refused with the uniform 400' ).toBe( 400 );
+		expect( await invalid.text() ).toContain( REFUSED );
+		const refusals = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refusals, 'one refusal line' ).toHaveLength( 1 );
+		expect( [ 'replayed', 'unbound_request', 'unknown_request', 'unsolicited' ], 'refused by php-saml, not by a claim or a binding check' ).not.toContain( refusals[ 0 ].reason );
+		expect( answerRows( 'cli' ), 'an invalid response writes no replay row (0.12.1 writes one at priority 2)' ).toBe( rows );
+		expect( await signedIn( context ) ).toBe( false );
+
+		// Nothing was burned: the genuine Response signs the same browser in, and writes its one row.
+		const genuine = await postFrom( page, acs, captured );
+		expect( genuine.status(), 'the genuine response is accepted (0.12.1 answers replayed)' ).toBe( 302 );
+		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+		expect( await signedIn( context ) ).toBe( true );
+		expect( answerRows( 'cli' ), 'one row for the one answer' ).toBe( rows + 1 );
+
+		// The same Response again, from a browser with no cookie: refused, nobody signed in, no new row.
+		stranger = await browser.newContext();
+		const replay = await postFrom( await stranger.newPage(), acs, captured );
+		expect( replay.status(), 'a replay is refused' ).toBeGreaterThanOrEqual( 400 );
+		expect( await signedIn( stranger ) ).toBe( false );
+		expect( answerRows( 'cli' ), 'a refusal claims nothing' ).toBe( rows + 1 );
+	} finally {
+		await context.close();
+		if ( stranger ) {
+			await stranger.close();
+		}
+	}
+} );
+
+/**
+ * PA-vip-sso-167, item 8 (red team 0.13.0 PR-01 / VAL-07): another site cannot end a sign-in in progress.
+ * Vector A: a forged Response that names some other request. 0.13.0 before the fix batch cleared the binding
+ * cookie on that refusal, and the genuine Response was then refused.
+ */
+test( 'PA-167, setting on: a forged response naming another request leaves the cookie, and the genuine response then signs in', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const { context, page, captured, acs } = await startAndHold( browser );
+
+	try {
+		const forged = Buffer.from(
+			`<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_e2e-forged" Version="2.0" IssueInstant="${ new Date().toISOString() }" InResponseTo="_e2e_made_up_request"/>`,
+			'utf8'
+		).toString( 'base64' );
+		const rowsBefore = answerRows( 'cli' );
+		const before = auditEvents( 'wordpress' ).length;
+
+		// What a page on any site can make this browser post: the cookie rides along (SameSite=None).
+		const refused = await postFrom( page, acs, { ...captured, SAMLResponse: forged } );
+
+		expect( refused.status() ).toBe( 400 );
+		expect( ( ( await refused.headerValue( 'set-cookie' ) ) || '' ).includes( COOKIE ), 'the refusal sends no binding cookie' ).toBe( false );
+		const refusals = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refusals.map( ( e ) => e.reason ) ).toEqual( [ 'unbound_request' ] );
+		expect( ( await context.cookies( BASE ) ).some( ( c ) => c.name === COOKIE ), 'the browser keeps its binding cookie' ).toBe( true );
+		expect( answerRows( 'cli' ), 'nothing claimed' ).toBe( rowsBefore );
+		expect( await signedIn( context ) ).toBe( false );
+
+		// The sign-in in progress is not ended: the identity provider's answer signs in.
+		const accepted = await postFrom( page, acs, captured );
+		expect( accepted.status() ).toBe( 302 );
+		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+		expect( await signedIn( context ) ).toBe( true );
+		expect( ( await context.cookies( BASE ) ).some( ( c ) => c.name === COOKIE ), 'cleared once answered' ).toBe( false );
+	} finally {
+		await context.close();
+	}
+} );
+
+/**
+ * Vector B: a cross-site GET of /sso/login (an image, a link). 0.13.0 before the fix batch replaced the browser's
+ * outstanding request, and the genuine Response was then refused. The request is sent from the browser context's
+ * own request API so it carries the context's cookies; the Sec-Fetch-Site header is what a browser adds itself.
+ */
+test( 'PA-167, setting on: a cross-site GET of /sso/login starts nothing while a sign-in is outstanding, and the genuine response then signs in', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const { context, page, captured, acs } = await startAndHold( browser );
+
+	try {
+		const kept = await context.request.get( `${ BASE }/sso/login/`, { headers: { 'Sec-Fetch-Site': 'cross-site' }, maxRedirects: 0 } );
+
+		expect( kept.status(), 'nothing is started' ).toBe( 409 );
+		expect( await kept.text() ).toContain( 'A sign-in is already in progress in this browser.' );
+		expect( await kept.text(), 'a link to start again from this site' ).toContain( '/sso/login/?redirect_to=' );
+		expect( kept.headers().location, 'the browser is not sent to the identity provider' ).toBeUndefined();
+		expect( ( kept.headers()[ 'set-cookie' ] || '' ).includes( COOKIE ), 'the binding cookie is not touched' ).toBe( false );
+
+		const accepted = await postFrom( page, acs, captured );
+		expect( accepted.status(), 'the outstanding request is still the browser\'s own' ).toBe( 302 );
+		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+		expect( await signedIn( context ) ).toBe( true );
+	} finally {
+		await context.close();
+	}
+} );
+
+test( 'PA-167, setting on: the user\'s own navigation to /sso/login still starts a new sign-in, which replaces the older one', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const { context, page, captured, acs } = await startAndHold( browser );
+
+	try {
+		for ( const headers of [ { 'Sec-Fetch-Site': 'same-origin' }, { 'Sec-Fetch-Site': 'none' } ] ) {
+			const again = await context.request.get( `${ BASE }/sso/login/`, { headers, maxRedirects: 0 } );
+
+			expect( again.status(), JSON.stringify( headers ) ).toBe( 302 );
+			expect( again.headers().location, 'to the identity provider' ).toContain( 'localhost:8091' );
+		}
+
+		// As before the fix batch: the newer start wins, so the older Response answers nothing.
+		const before = auditEvents( 'wordpress' ).length;
+		const refused = await postFrom( page, acs, captured );
+		expect( refused.status() ).toBe( 400 );
+		const refusals = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refusals.map( ( e ) => e.reason ) ).toEqual( [ 'unbound_request' ] );
+		expect( await signedIn( context ) ).toBe( false );
+	} finally {
+		await context.close();
+	}
+} );
+
+/**
+ * Last in the file on purpose: the file is serial, and this is the one case whose two requests race, so nothing
+ * waits on its outcome (verify 0.13.0 r2 V2-01).
+ *
+ * What matters is that the answer is used once: one `login` line and one answer row. The other copy has two right
+ * outcomes. Read before the first copy has set the session, it is refused by the claim (`replayed`). Sent after,
+ * the browser is already signed in and is redirected with a 302 before the response is read.
+ */
+test( 'PA-163, setting on: two copies of a genuine response posted at once sign in exactly once and write exactly one answer row', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const { context, page, captured, acs } = await startAndHold( browser );
+
+	try {
+		const rows = answerRows( 'cli' );
+		const before = auditEvents( 'wordpress' ).length;
+		const second = await context.newPage();
+		const [ a, b ] = await Promise.all( [ postFrom( page, acs, captured ), postFrom( second, acs, captured ) ] );
+
+		const statuses = [ a.status(), b.status() ];
+		const accepted = statuses.filter( ( s ) => 302 === s );
+		const refused = statuses.filter( ( s ) => s >= 400 );
+		const events = auditEvents( 'wordpress' ).slice( before );
+
+		expect( events.filter( ( e ) => e.event === 'login' ), 'exactly one sign-in' ).toHaveLength( 1 );
+		expect( answerRows( 'cli' ), 'one answer row, not two' ).toBe( rows + 1 );
+		expect( accepted.length, `at least one copy is accepted (${ statuses.join( ', ' ) })` ).toBeGreaterThanOrEqual( 1 );
+		expect( accepted.length + refused.length, `each copy is accepted, redirected as signed in, or refused (${ statuses.join( ', ' ) })` ).toBe( 2 );
+		expect(
+			events.filter( ( e ) => e.event === 'sign_in_response_refused' ).map( ( e ) => e.reason ),
+			'a copy that was read after the answer was used is refused by the claim; one redirected as signed in is not read'
+		).toEqual( refused.map( () => 'replayed' ) );
+		for ( const response of [ a, b ] ) {
+			if ( 302 === response.status() ) {
+				expect( await response.headerValue( 'location' ), 'the sign-in, or the signed-in redirect' ).toContain( '/wp-admin/' );
+			}
+		}
+		expect( await signedIn( context ) ).toBe( true );
+	} finally {
 		await context.close();
 	}
 } );

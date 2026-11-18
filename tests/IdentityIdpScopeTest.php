@@ -322,9 +322,13 @@ class IdentityIdpScopeTest extends TestCase {
 		$this->assertSame( 400, $code );
 		$this->assertSame( 'idp', self::events( $log, 'identity_refused' )[0]['mismatch'] );
 
-		// The account's own IdP still signs in with a transient NameID, unbound, as before.
+		// PA-vip-sso-167 (red team VAL-01): the account holds a binding, so a transient NameID is refused from its
+		// own IdP too. Before the fix batch it signed in here with no NameID comparison.
 		$this->verified_by( self::IDP_A, '_t-4d5e6f', self::TRANSIENT );
-		$this->assertSame( 0, $this->sign_in( 'author@corp.example' )[0] );
+		[ $code, $log ] = $this->sign_in( 'author@corp.example' );
+		$this->assertSame( 400, $code );
+		$this->assertSame( 'identity_mismatch', self::events( $log, 'identity_refused' )[0]['reason'] );
+		$this->assertSame( 'name_id_format', self::events( $log, 'identity_refused' )[0]['detail'] );
 	}
 
 	public function test_the_bound_idp_is_the_verifying_configuration_not_the_message_issuer(): void {
@@ -721,8 +725,6 @@ class IdentityIdpScopeTest extends TestCase {
 		$hash = name_id_hash( 'opaque-1', self::PERSISTENT );
 		write_binding( 20, $hash, 'first_login', false, self::IDP_A );
 		write_binding( 21, $hash, 'first_login', false, self::IDP_B );
-		// Past the NameID index migration window, so a miss is the index query alone.
-		$GLOBALS['__wp_site_options']['vip_sso_name_id_index'] = [ 'done' => true ];
 		$calls = $GLOBALS['__wp_get_users_calls'];
 
 		$this->assertSame( 20, find_user_by_name_id( 'opaque-1', self::PERSISTENT, self::IDP_A )->ID );
@@ -746,7 +748,6 @@ class IdentityIdpScopeTest extends TestCase {
 		$this->user( 7, self::VICTIM, [ 'administrator' ] );
 		// Bound under A with a persistent NameID: no email-format index row exists.
 		write_binding( 7, name_id_hash( 'opaque-7', self::PERSISTENT ), 'operator', false, self::IDP_A );
-		$GLOBALS['__wp_site_options']['vip_sso_name_id_index'] = [ 'done' => true ];
 
 		$this->assertFalse( find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT, self::IDP_B ) );
 		$this->assertSame( 7, find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT, self::IDP_A )->ID );

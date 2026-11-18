@@ -229,6 +229,10 @@ function bootstrap() {
 	// filter only after processResponse() succeeded, on the decrypted
 	// document, and before it matches or creates an account.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\require_assertion_binding', 2, 4 );
+	// With VIP_SAML_REJECT_UNSOLICITED on: the one-time claim of the sign-in
+	// answer, on the validated document (PA-vip-sso-163). The checks stay on
+	// the verify action at 2; nothing is claimed before validation.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\claim_sign_in_answer', 3, 4 );
 	// Keep WordPress's error code for an account-creation refusal (upstream
 	// dies with the message text only), for the audit line's upstream_code.
 	add_filter( 'wpsimplesaml_user_data', __NAMESPACE__ . '\\Security\\open_account_creation_window', PHP_INT_MAX );
@@ -264,10 +268,6 @@ function bootstrap() {
 	// right account. Same hook as audit_login()/track_login(); order among
 	// them does not matter, none depend on each other.
 	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\index_name_id', 10, 4 );
-	// Users indexed before the indexed key existed get it from a background
-	// migration (also `wp vip-sso index-name-ids`).
-	add_action( Security\NAME_ID_INDEX_HOOK, __NAMESPACE__ . '\\Security\\run_name_id_index_step' );
-	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index_when_idle' );
 	// The replay and NameID claim tables (src/store.php) are created out of
 	// band: activation, `wp vip-sso install-tables`, and this cron event, which
 	// the main site's init and a claim that finds a table missing schedule.

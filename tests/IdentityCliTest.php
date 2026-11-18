@@ -394,7 +394,9 @@ class IdentityCliTest extends TestCase {
 
 		$run = $this->bind( [ '12' ], [ 'name-id' => 'racing' ] );
 
-		$this->assertStringContainsString( 'Another account is already bound to that NameID and format', (string) $run['error'] );
+		// PA-vip-sso-161: the message names the account the claim table says holds the NameID, and the remedy.
+		$this->assertStringContainsString( 'User 13 holds the claim on that NameID and format', (string) $run['error'] );
+		$this->assertStringContainsString( 'run wp vip-sso unbind 13 to free the NameID at once', (string) $run['error'] );
 		$this->assertSame( 'none', stored_binding( 12 )['state'] );
 		$this->assertSame( 13, name_id_owner( '', $hash )['user_id'] );
 	}
@@ -1181,12 +1183,12 @@ class IdentityCliTest extends TestCase {
 			( new ReflectionClass( \WPVIP\SSO\CLI::class ) )->getMethods( ReflectionMethod::IS_PUBLIC )
 		);
 
-		foreach ( [ 'bind', 'unbind', 'bindings', 'status', 'preflight', 'index_name_ids', 'install_tables' ] as $command ) {
+		foreach ( [ 'bind', 'unbind', 'bindings', 'status', 'preflight', 'install_tables' ] as $command ) {
 			$this->assertContains( $command, $public );
 		}
 
 		$this->assertSame(
-			[ 'bind', 'bindings', 'index_name_ids', 'install_tables', 'preflight', 'status', 'unbind' ],
+			[ 'bind', 'bindings', 'install_tables', 'preflight', 'status', 'unbind' ],
 			array_values( array_diff( $this->sorted( $public ), [ '__construct' ] ) ),
 			'WP-CLI turns every public method into a subcommand: a new helper must not be public'
 		);

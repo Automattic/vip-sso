@@ -8,11 +8,20 @@
  * Response documents: the check under test reads only the root
  * InResponseTo, and runs before php-saml validates anything (priority 2,
  * upstream at 10).
+ *
+ * Since PA-vip-sso-163 the answer is claimed after validation, at
+ * `wpsimplesaml_match_user` priority 3. deliver() runs that step too, for a
+ * Response the check accepted, with a stand-in for the php-saml instance
+ * that validated the same document; a Response the check did not accept
+ * never gets there, as in production. tests/SignInAnswerClaimTest.php runs
+ * the same flows through the real bootstrap with real php-saml in between.
  */
 
 use PHPUnit\Framework\TestCase;
 
+use function WPVIP\SSO\Security\accepted_sign_in_request;
 use function WPVIP\SSO\Security\assertion_is_bound_to_request;
+use function WPVIP\SSO\Security\claim_sign_in_answer;
 use function WPVIP\SSO\Security\outstanding_sign_in_request;
 use function WPVIP\SSO\Security\record_sign_in_request;
 use function WPVIP\SSO\Security\refuse_unsolicited_response;
@@ -144,7 +153,9 @@ class SignInBindingTest extends TestCase {
 	}
 
 	/**
-	 * POST a Response to the verify check from a browser holding $cookie.
+	 * POST a Response to the verify check from a browser holding $cookie
+	 * and, when the check accepted it, on to the claim as if php-saml had
+	 * validated that same document (PA-vip-sso-163).
 	 *
 	 * @return array{status: ?int, message: string, events: array}
 	 */
@@ -152,13 +163,24 @@ class SignInBindingTest extends TestCase {
 		$_POST   = [ 'SAMLResponse' => $saml_response ];
 		$_COOKIE = null === $cookie ? [] : [ SIGN_IN_BINDING_COOKIE => $cookie ];
 		$out     = [ 'status' => null, 'message' => '' ];
+		$sent    = count( $GLOBALS['__wp_cookies_set'] ?? [] );
 
-		$log = self::audit_log_of( function () use ( &$out ) {
+		$log = self::audit_log_of( function () use ( &$out, $saml_response ) {
+			$instance = $GLOBALS['__saml_instance'];
+
 			try {
 				refuse_unsolicited_response();
+
+				if ( null !== accepted_sign_in_request() ) {
+					$GLOBALS['__saml_instance'] = self::validated( (string) base64_decode( $saml_response ) );
+					claim_sign_in_answer( null );
+				}
 			} catch ( RuntimeException $e ) {
 				$out['status']  = $e->getCode();
 				$out['message'] = $e->getMessage();
+			} finally {
+				$GLOBALS['__saml_instance'] = $instance;
+				\WPVIP\SSO\Security\clear_sign_in_flags();
 			}
 		} );
 
@@ -167,6 +189,9 @@ class SignInBindingTest extends TestCase {
 
 		preg_match_all( '/vip-sso audit (\{.*\})/', $log, $m );
 		$out['events'] = array_map( static fn( $line ) => json_decode( $line, true ), $m[1] );
+
+		// Every Set-Cookie this delivery sent (PA-vip-sso-167).
+		$out['cookies'] = array_slice( $GLOBALS['__wp_cookies_set'] ?? [], $sent );
 
 		return $out;
 	}
@@ -195,9 +220,10 @@ class SignInBindingTest extends TestCase {
 			$expected['request'] = substr( md5( $request ), 0, 12 );
 		}
 		$this->assertSame( [ $expected ], $result['events'], $why . ': one audit line, a short hash at most' );
-		$last = end( $GLOBALS['__wp_cookies_set'] );
-		$this->assertSame( SIGN_IN_BINDING_COOKIE, $last['name'] ?? null, $why . ': the binding cookie is cleared' );
-		$this->assertSame( '', $last['value'] );
+		// PA-vip-sso-167 (red team 0.13.0 PR-01, vector A). This helper used to require that every refusal cleared
+		// the binding cookie. That clearing is the finding: a forged Response any site made the browser post ended
+		// the browser's own sign-in. A refusal now sends no cookie at all.
+		$this->assertSame( [], $result['cookies'], $why . ': a refusal leaves the binding cookie as it was' );
 	}
 
 	private static function rows( int $blog = 1 ): array {
@@ -230,11 +256,13 @@ class SignInBindingTest extends TestCase {
 			$verify = $GLOBALS['__wp_filters']['wpsimplesaml_action_verify'] ?? [];
 			$login  = $GLOBALS['__wp_filters']['wpsimplesaml_action_login'] ?? [];
 			$auth   = $GLOBALS['__wp_filters']['wp_authenticate'] ?? [];
+			$match  = $GLOBALS['__wp_filters']['wpsimplesaml_match_user'] ?? [];
 		} finally {
 			$GLOBALS['__wp_filters'] = $filters;
 		}
 
 		$this->assertContains( 'WPVIP\\SSO\\Security\\refuse_unsolicited_response', $verify[2] ?? [], 'verify check at 2, after the screen at 1' );
+		$this->assertContains( 'WPVIP\\SSO\\Security\\claim_sign_in_answer', $match[3] ?? [], 'the claim at match_user 3, after validation (PA-vip-sso-163)' );
 		$this->assertContains( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action', $login[9] ?? [], 'login start at 9, ahead of upstream at 10' );
 		$this->assertContains( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_forced_login', $auth[9] ?? [], 'forced start at 9, ahead of upstream at 10' );
 
@@ -419,8 +447,9 @@ class SignInBindingTest extends TestCase {
 
 	/**
 	 * PA-vip-sso-126: when the store cannot say, the answer is refused with
-	 * the replay's own uniform 400, the cookie is cleared, and nothing
-	 * distinguishes it from a replay on the wire.
+	 * the replay's own uniform 400 and nothing distinguishes it from a replay
+	 * on the wire. Since PA-vip-sso-167 no refusal clears the cookie (the
+	 * assertion below used to require that it was cleared).
 	 *
 	 * @dataProvider unavailable_modes
 	 */
@@ -434,7 +463,7 @@ class SignInBindingTest extends TestCase {
 		$this->assertSame( self::REFUSED, $result['message'] );
 		$refusals = array_values( array_filter( $result['events'], static fn( $event ) => 'sign_in_response_refused' === ( $event['event'] ?? '' ) ) );
 		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => 'replayed', 'request' => substr( md5( $started['id'] ), 0, 12 ) ] ], $refusals, 'the same refusal code as a replay; replay_store_unavailable (once per request) says why' );
-		$this->assertSame( '', end( $GLOBALS['__wp_cookies_set'] )['value'], 'the cookie is cleared' );
+		$this->assertSame( [], $result['cookies'], 'a refusal leaves the binding cookie as it was' );
 	}
 
 	// --- Cross-browser binding (the login CSRF itself) -----------------------
@@ -1198,5 +1227,164 @@ class SignInBindingTest extends TestCase {
 		$this->assertStringContainsString( 'read the victim', $row[0] );
 		$this->assertStringContainsString( '__Host-vip_sso_sign_in', $idp );
 		$this->assertStringContainsString( 'the newer one wins', $idp );
+	}
+
+	// --- PA-vip-sso-167, item 8 (red team 0.13.0 PR-01 / VAL-07): another site cannot end a sign-in in progress ---
+
+	/** Vector A. Red on 1688a29: the refusal cleared the cookie and the genuine Response was then refused. */
+	public function test_a_forged_response_naming_another_request_leaves_the_browsers_sign_in_answerable(): void {
+		$started = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$rows    = self::rows();
+
+		// Any page can make the browser post this, cookie attached (SameSite=None): unsigned, naming a made-up request.
+		$forged = $this->deliver( self::response( '_attacker_made_up' ), $started['nonce'] );
+
+		$this->assert_refused( $forged, 'unbound_request', 'the forged Response', '_attacker_made_up' );
+		$this->assertSame( [], $forged['cookies'], 'no Set-Cookie at all: the browser keeps its nonce' );
+		$this->assertSame( $rows, self::rows(), 'the outstanding request is as it was' );
+		$this->assertSame( hash( 'sha256', $started['id'] ), outstanding_sign_in_request( $started['nonce'] ) );
+
+		// So are an IdP-initiated one and one that is not a Response.
+		$this->assert_refused( $this->deliver( self::response( null ), $started['nonce'] ), 'unsolicited', 'no InResponseTo' );
+		$this->assert_refused( $this->deliver( base64_encode( '<not-saml/>' ), $started['nonce'] ), 'unsolicited', 'not a Response' );
+		$this->assertSame( $rows, self::rows() );
+
+		// The identity provider's answer to the browser's own request is still accepted, and that clears the cookie.
+		$genuine = $this->deliver( self::response( $started['id'] ), $started['nonce'] );
+
+		$this->assertNull( $genuine['status'], 'the genuine Response goes on' );
+		$this->assertNotNull( self::answered( $started['id'] ), 'and is claimed' );
+		$this->assertCount( 1, $genuine['cookies'] );
+		$this->assertSame( '', $genuine['cookies'][0]['value'], 'only the answer that was claimed clears the cookie' );
+	}
+
+	/** Start a sign-in that the browser says another site caused; returns what ended it. */
+	private function cross_site_start( callable $start, string $site = 'cross-site' ): array {
+		$_SERVER['HTTP_SEC_FETCH_SITE'] = $site;
+		$sent                           = count( $GLOBALS['__wp_cookies_set'] );
+		$redirects                      = count( $GLOBALS['__wp_redirects'] ?? [] );
+		$out                            = [ 'status' => null, 'message' => '' ];
+
+		try {
+			$start();
+		} catch ( RuntimeException $e ) {
+			$out['status']  = $e->getCode();
+			$out['message'] = $e->getMessage();
+		} finally {
+			unset( $_SERVER['HTTP_SEC_FETCH_SITE'] );
+		}
+
+		$out['cookies']   = array_slice( $GLOBALS['__wp_cookies_set'], $sent );
+		$out['redirects'] = array_slice( $GLOBALS['__wp_redirects'] ?? [], $redirects );
+
+		return $out;
+	}
+
+	public static function sign_in_starts(): array {
+		return [
+			'the /sso/login action' => [ 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action', false ],
+			'forced SSO at wp-login' => [ 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_forced_login', true ],
+		];
+	}
+
+	/**
+	 * Vector B. Red on 1688a29: one cross-site GET of /sso/login replaced the record and the genuine Response was refused.
+	 *
+	 * @dataProvider sign_in_starts
+	 */
+	public function test_a_cross_site_start_does_not_replace_a_sign_in_that_is_still_outstanding( string $start, bool $forced ): void {
+		if ( $forced ) {
+			add_filter( 'wpsimplesaml_force', '__return_true' );
+			add_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+		}
+
+		$started = $this->start( $start );
+		$rows    = self::rows();
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $started['nonce'] ];
+
+		// An image or a link on another site: the browser attaches the cookie and says where the request came from.
+		$kept = $this->cross_site_start( $start );
+
+		$this->assertSame( 409, $kept['status'], 'nothing is started' );
+		$this->assertStringContainsString( 'already in progress', $kept['message'] );
+		$this->assertStringContainsString( 'href="https://example.com/sso/login/?redirect_to=', $kept['message'], 'a link to start again from this site' );
+		$this->assertSame( [], $kept['redirects'], 'the browser is not sent to the identity provider' );
+		$this->assertSame( [], $kept['cookies'], 'the cookie is not touched' );
+		$this->assertSame( $rows, self::rows(), 'no row written, none replaced' );
+		$this->assertSame( hash( 'sha256', $started['id'] ), outstanding_sign_in_request( $started['nonce'] ), 'the outstanding request is the browser\'s own' );
+
+		$_COOKIE = [];
+
+		// The identity provider's answer to it is accepted.
+		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'] );
+	}
+
+	/** @dataProvider own_navigations */
+	public function test_the_users_own_navigation_starts_a_new_sign_in_as_before( ?string $site ): void {
+		$first   = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+
+		if ( null !== $site ) {
+			$_SERVER['HTTP_SEC_FETCH_SITE'] = $site;
+		}
+
+		try {
+			$second = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		} finally {
+			unset( $_SERVER['HTTP_SEC_FETCH_SITE'] );
+			$_COOKIE = [];
+		}
+
+		$this->assertSame( $first['nonce'], $second['nonce'] );
+		$this->assertNotSame( $first['id'], $second['id'] );
+		$this->assertSame( hash( 'sha256', $second['id'] ), outstanding_sign_in_request( $first['nonce'] ), 'the newer start wins, as before' );
+	}
+
+	public static function own_navigations(): array {
+		return [
+			'no Sec-Fetch-Site header (behaves as before)' => [ null ],
+			'same-origin (the link on the page above)'      => [ 'same-origin' ],
+			'none (an address typed, a bookmark)'           => [ 'none' ],
+			'same-site'                                     => [ 'same-site' ],
+			'an unknown value'                              => [ 'elsewhere' ],
+		];
+	}
+
+	public function test_a_cross_site_start_with_nothing_outstanding_starts_a_sign_in(): void {
+		// No cookie: a first visit from a link on another site.
+		$none = $this->cross_site_start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$this->assertStringStartsWith( 'redirect:', $none['message'] );
+		$this->assertCount( 1, $none['cookies'] );
+
+		// A cookie whose sign-in was answered or has expired: nothing to keep.
+		$nonce   = $none['cookies'][0]['value'];
+		$key     = '_transient_vip_sso_authn_req_' . hash( 'sha256', $nonce );
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $nonce ];
+
+		$GLOBALS['__wp_option_rows'][1][ $key ]['value'] = ( time() - 1 ) . ':' . str_repeat( 'a', 64 );
+		$GLOBALS['__wp_object_cache']                    = [];
+
+		$expired = $this->cross_site_start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$this->assertStringStartsWith( 'redirect:', $expired['message'], 'an expired record is replaced' );
+
+		// A cookie that is not a nonce is never looked up.
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => 'not-a-nonce' ];
+		$reads   = count( $GLOBALS['__wp_option_names_read'] );
+		$made_up = $this->cross_site_start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$_COOKIE = [];
+
+		$this->assertStringStartsWith( 'redirect:', $made_up['message'] );
+		$this->assertSame( [], $GLOBALS['__wp_notoptions'], 'and no miss is ever cached' );
+		$this->assertGreaterThanOrEqual( $reads, count( $GLOBALS['__wp_option_names_read'] ) );
+	}
+
+	public function test_with_the_setting_off_a_cross_site_start_is_left_to_upstream(): void {
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+
+		$out = $this->cross_site_start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+
+		$this->assertNull( $out['status'] );
+		$this->assertSame( [], $out['cookies'] );
+		$this->assertSame( [], self::rows() );
 	}
 }

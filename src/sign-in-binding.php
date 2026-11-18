@@ -32,11 +32,27 @@
  *    controls keep working unchanged.
  *  - Verify, ahead of upstream (priority 2, after the sign-in screen at 1):
  *    the browser must present a well-formed nonce (checked before anything
- *    is read, so an anonymous POST cannot choose a row to look up), the
+ *    is read, so an anonymous POST cannot choose a row to look up), and the
  *    record for that nonce must be live and name the Response's
- *    InResponseTo, and the request must not have been answered. The answer
- *    is claimed atomically, once. Every refusal is the uniform 400
+ *    InResponseTo. Nothing is written here: the Response is still only
+ *    bytes anyone could have posted.
+ *  - After php-saml validated the Response (`wpsimplesaml_match_user`
+ *    priority 3, PA-vip-sso-163): the validated document must answer the
+ *    request the check above accepted, and the answer is claimed
+ *    atomically, once. Every refusal, at either step, is the uniform 400
  *    (refuse_sign_in()).
+ *
+ * WHAT ANOTHER SITE CANNOT END (PA-vip-sso-167, red team 0.13.0 PR-01). The
+ * cookie is SameSite=None, so a page on any site can make the browser send
+ * it. A refusal therefore changes nothing: not the cookie, not the record. A
+ * forged Response naming some other request is refused and the browser's own
+ * sign-in can still be answered. Only the answer that passed every check and
+ * was claimed clears the cookie, and only a sign-in start replaces the
+ * record. A start that the browser says another site caused (Sec-Fetch-Site:
+ * cross-site) does not replace a record that is still live: it starts
+ * nothing and shows a page with a link to start again from this site
+ * (keep_outstanding_sign_in()). A browser that sends no Sec-Fetch-Site
+ * header is treated as before.
  *
  * WHY __Host- (PA-vip-sso-033). A cookie without the prefix can be written
  * for this host by any host under the same registrable domain (Domain=), so
@@ -193,6 +209,9 @@ function start_bound_sign_in_from_forced_login() {
  * cookie, and send the browser to the identity provider. Returns only when
  * SSO is not configured, leaving the request to upstream as before.
  *
+ * A request another site caused never replaces a sign-in this browser still
+ * has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
+ *
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
 function start_bound_sign_in( $redirect ) {
@@ -200,6 +219,16 @@ function start_bound_sign_in( $redirect ) {
 
 	if ( ! $auth ) {
 		return;
+	}
+
+	// Before anything is built or written. The record is read only for a well-formed cookie and never cached on
+	// a miss (peek_sign_in_row()), so a made-up cookie costs one read and writes nothing.
+	if ( request_is_cross_site() ) {
+		$held = held_binding_nonce();
+
+		if ( '' !== $held && null !== outstanding_sign_in_request( $held ) ) {
+			keep_outstanding_sign_in( $redirect );
+		}
 	}
 
 	$url   = (string) $auth->login( $redirect, array(), false, false, true );
@@ -214,6 +243,61 @@ function start_bound_sign_in( $redirect ) {
 	}
 
 	wp_redirect( $url ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SSO endpoint, built by php-saml, never user input.
+	exit;
+}
+
+/**
+ * Whether the browser says another site caused this request: the
+ * Sec-Fetch-Site request header is `cross-site`. Browsers set the header
+ * themselves and a page cannot change it (a forbidden header name), so a
+ * cross-site image, frame, form or navigation carries it. `same-origin`,
+ * `same-site` and `none` (an address typed or a bookmark) are the user's own
+ * navigation here, and so is a request with no header: a browser that does
+ * not send one is treated as before PA-vip-sso-167.
+ *
+ * @return bool
+ */
+function request_is_cross_site() {
+	$site = isset( $_SERVER['HTTP_SEC_FETCH_SITE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_SITE'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- compared with one fixed value, never stored or echoed.
+
+	return 'cross-site' === $site;
+}
+
+/**
+ * End a sign-in start that another site caused while this browser has a
+ * sign-in outstanding: nothing is built, recorded or sent to the identity
+ * provider, and the cookie is left alone, so the response the identity
+ * provider is about to send for the outstanding request is still accepted
+ * (PA-vip-sso-167, red team 0.13.0 PR-01 vector B: an image or link on any
+ * site that requests /sso/login used to replace the record).
+ *
+ * The person who really followed a link from another site gets a page with
+ * a link to this site's own sign-in start. Following it is a same-origin
+ * navigation, which starts a new sign-in as before. HTTP 409, never cached.
+ * No audit line: the request is anonymous and repeatable, and it changed
+ * nothing.
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ */
+function keep_outstanding_sign_in( $redirect ) {
+	$again = add_query_arg( 'redirect_to', rawurlencode( (string) $redirect ), home_url( 'sso/login/' ) );
+
+	if ( function_exists( 'nocache_headers' ) ) {
+		nocache_headers();
+	}
+
+	wp_die(
+		sprintf(
+			'<p>%1$s</p><p><a href="%2$s">%3$s</a></p>',
+			esc_html__( 'A sign-in is already in progress in this browser. Finish it in the window where you started it, or start again.', 'vip-sso' ),
+			esc_url( $again ),
+			esc_html__( 'Start signing in again', 'vip-sso' )
+		),
+		esc_html__( 'Sign-in already in progress', 'vip-sso' ),
+		array( 'response' => 409 )
+	);
+
+	// A site wp_die_handler that returns must not fall through to a new sign-in start.
 	exit;
 }
 
@@ -410,18 +494,29 @@ function send_binding_cookie( $value, $max_age ) {
  *   request (a Response minted in another browser, or a tab whose start a
  *   newer one replaced);
  * - `unknown_request`: the browser's nonce has no sign-in this site started
- *   in the last SIGN_IN_REQUEST_TTL seconds;
- * - `replayed`: the request was already answered.
+ *   in the last SIGN_IN_REQUEST_TTL seconds.
  *
  * On the multisite forwarding site only `unsolicited`, `unknown_request` and
  * `replayed` apply, from the by-request-ID index and the answered claim, with
  * no cookie read and nothing claimed (refuse_unanswerable_forward()).
  *
- * The answer is claimed only after every check passes, so a refusal writes
- * nothing. The cookie is cleared on the answer and on every refusal.
- * Nothing here runs while the setting is off.
+ * Nothing is claimed here (PA-vip-sso-163, red team 0.11.0 F-05): php-saml
+ * has validated nothing yet, so a claim at this point let anyone who started
+ * a sign-in write a replay row with an unsigned Response, and let a forged
+ * Response naming a victim's request use up the victim's sign-in. The
+ * InResponseTo that passed is remembered for this request only
+ * (accepted_sign_in_request()), and claim_sign_in_answer() claims it once
+ * php-saml has validated the document. Each refusal returns, so a site
+ * `wp_die_handler` that comes back leaves nothing remembered and the claim
+ * step refuses. A refusal leaves the cookie and the record as they were
+ * (PA-vip-sso-167): the Response is bytes anyone could have made the browser
+ * post, so it must not be able to end the browser's own sign-in. Nothing
+ * here runs while the setting is off.
  */
 function refuse_unsolicited_response() {
+	// Whatever an earlier verify in this process accepted is not this one's.
+	accepted_sign_in_request( false );
+
 	if ( ! rejects_unsolicited() ) {
 		return;
 	}
@@ -453,6 +548,7 @@ function refuse_unsolicited_response() {
 
 	if ( null === $in_response_to ) {
 		refuse_unsolicited( 'unsolicited' );
+		return;
 	}
 
 	$fields = array( 'request' => substr( md5( $in_response_to ), 0, 12 ) );
@@ -461,27 +557,140 @@ function refuse_unsolicited_response() {
 	// Before any read: without the cookie there is nothing to look up.
 	if ( '' === $held ) {
 		refuse_unsolicited( 'unbound_request', $fields );
+		return;
 	}
 
 	$request_hash = outstanding_sign_in_request( $held );
 
 	if ( null === $request_hash ) {
 		refuse_unsolicited( 'unknown_request', $fields );
+		return;
 	}
 
 	if ( ! hash_equals( $request_hash, hash( 'sha256', $in_response_to ) ) ) {
 		refuse_unsolicited( 'unbound_request', $fields );
+		return;
 	}
 
-	// Atomic: of several copies posted at once, exactly one is answered (the
-	// replay table's primary key decides; see Security\claim_replay()). Reached
-	// only for the request this browser's live record names. A store that
-	// cannot say refuses like a replay, with its own audit line.
+	// Reached only for the request this browser's live record names. Not a
+	// claim, and no write: claim_sign_in_answer() claims it after validation.
+	accepted_sign_in_request( $in_response_to );
+}
+
+/**
+ * The InResponseTo refuse_unsolicited_response() accepted for the Response
+ * this request posted, kept between that check (verify, priority 2) and the
+ * claim (claim_sign_in_answer(), `wpsimplesaml_match_user` priority 3).
+ * Static, so one request, and read once: each call hands back what was held
+ * and, given a value, replaces it. The verify check forgets it on entry, the
+ * claim takes it, and clear_sign_in_flags() forgets it when the verify
+ * action ends, so in a process that handles more than one verify (WP-CLI, a
+ * test runner) no request sees another's.
+ *
+ * @param string|false|null $set A request ID to remember, false to forget, null to leave it.
+ * @return string|null What was held before this call; null when nothing was.
+ */
+function accepted_sign_in_request( $set = null ) {
+	static $accepted = null;
+
+	$held = $accepted;
+
+	if ( null !== $set ) {
+		$accepted = is_string( $set ) && '' !== $set ? $set : null;
+	}
+
+	return $held;
+}
+
+/**
+ * `wpsimplesaml_match_user` at priority 3: claim the answer to the sign-in
+ * request, once, now that php-saml has validated the Response
+ * (PA-vip-sso-163). Upstream applies this filter only after
+ * processResponse() succeeded (bin/check-upstream-contract.php pins the
+ * order), after require_assertion_binding() (2) has required the signed
+ * assertion to name the same request, and ahead of the assertion replay
+ * claim (5) and every account step. Refuses, with the uniform 400 and an
+ * audit line `sign_in_response_refused`:
+ *
+ * - `unbound_request`: the verify check accepted no request for this
+ *   Response (it did not run, or it refused and a site `wp_die_handler`
+ *   came back), or the validated document answers another one;
+ * - `replayed`: the request was already answered, or the store could not
+ *   say (its own `replay_store_unavailable` line explains which).
+ *
+ * The value claimed is read from the document php-saml validated
+ * (getLastResponseXML(), decrypted when the assertion was encrypted), not
+ * from the posted bytes. Atomic: of several copies of one valid Response
+ * posted at once, all are validated and exactly one is answered (the replay
+ * table's primary key decides; see claim_replay()). A Response that fails
+ * validation never reaches this, so it writes no row and leaves the request
+ * answerable by the genuine one. Each refusal goes through refuse_sign_in(),
+ * which marks the sign-in refused (Identity\sign_in_refused()), so a lost
+ * claim leaves no account for the role and name writers even when a site
+ * `wp_die_handler` returns. The cookie is cleared on the answer, and only
+ * then: a refusal leaves it and the record as they were (PA-vip-sso-167).
+ * Nothing here runs while the setting is off.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback, passed through.
+ * @param string              $email      Unused.
+ * @param array               $attributes Unused.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function claim_sign_in_answer( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	// Taken before anything else, so it is never left behind for a later call.
+	$accepted = accepted_sign_in_request( false );
+
+	if ( ! rejects_unsolicited() ) {
+		return $user;
+	}
+
+	$auth           = saml_auth();
+	$in_response_to = validated_in_response_to( $auth ? (string) $auth->getLastResponseXML() : '' );
+	$fields         = null === $in_response_to ? array() : array( 'request' => substr( md5( $in_response_to ), 0, 12 ) );
+
+	// Fails closed: a sign-in that reached this point without passing the
+	// verify check, or with a document that answers another request.
+	if ( null === $accepted || null === $in_response_to || ! hash_equals( $accepted, $in_response_to ) ) {
+		refuse_unsolicited( 'unbound_request', $fields );
+		return $user;
+	}
+
+	// A store that cannot say refuses like a replay, with its own audit line.
 	if ( ! claim_replay( KIND_SIGN_IN_ANSWER, $in_response_to, time() + SIGN_IN_REQUEST_TTL ) ) {
 		refuse_unsolicited( 'replayed', $fields );
+		return $user;
 	}
 
 	send_binding_cookie( '', 0 );
+
+	return $user;
+}
+
+/**
+ * The InResponseTo on the root of the Response php-saml validated, the
+ * element response_in_response_to() reads from the posted bytes. Null when
+ * the document is unreadable, is not a SAML Response, or carries none.
+ *
+ * @param string $xml Response document as php-saml validated it (decrypted).
+ * @return string|null
+ */
+function validated_in_response_to( $xml ) {
+	$dom = new \DOMDocument();
+
+	if ( '' === $xml || ! @$dom->loadXML( $xml, LIBXML_NONET ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an unreadable document answers no request.
+		return null;
+	}
+
+	$root = $dom->documentElement;
+
+	if ( ! $root instanceof \DOMElement || \OneLogin\Saml2\Constants::NS_SAMLP !== $root->namespaceURI || 'Response' !== $root->localName ) {
+		return null;
+	}
+
+	$value = (string) $root->getAttribute( 'InResponseTo' );
+
+	return '' === $value ? null : $value;
 }
 
 /**
@@ -569,13 +778,17 @@ function assertion_is_bound_to_request( $xml ) {
 }
 
 /**
- * Clear the binding cookie and end the sign-in with the uniform refusal.
+ * End the sign-in with the uniform refusal. The binding cookie and the
+ * outstanding request are left as they were (PA-vip-sso-167, red team 0.13.0
+ * PR-01 vector A): 0.13.0 before the fix batch cleared the cookie here, so a
+ * forged Response that any site made the browser post ended the browser's
+ * own sign-in. Only claim_sign_in_answer() clears the cookie, for the answer
+ * it claimed.
  *
  * @param string $reason Audit reason.
  * @param array  $fields Extra fixed audit fields (the short `request` hash).
  */
 function refuse_unsolicited( $reason, array $fields = array() ) {
-	send_binding_cookie( '', 0 );
 	refuse_sign_in( $reason, $fields );
 }
 
