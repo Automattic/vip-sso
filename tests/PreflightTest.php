@@ -6,7 +6,6 @@ use function WPVIP\SSO\Preflight\redact_userinfo;
 use function WPVIP\SSO\Preflight\run;
 
 use const WPVIP\SSO\Preflight\CHECK_IDS;
-use const WPVIP\SSO\Security\NAME_ID_INDEX_OPTION;
 
 /**
  * `wp vip-sso preflight` logic (src/preflight.php): every check's pass path
@@ -224,7 +223,6 @@ class PreflightTest extends TestCase {
 
 	public function test_a_healthy_site_reports_every_check_once_in_order_and_is_ready(): void {
 		$this->configure_idp_env();
-		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
 
 		$report = run();
 
@@ -292,7 +290,7 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'No SSO configuration', $this->check( $report, 'config' )['message'] );
 		$this->assertFalse( $report['ready'] );
 
-		foreach ( [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'signature_policy', 'name_id_index', 'identity_binding', 'back_channel_logout' ] as $id ) {
+		foreach ( [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'signature_policy', 'identity_binding', 'back_channel_logout' ] as $id ) {
 			$this->assertSame( 'skip', $this->check( $report, $id )['status'], $id );
 		}
 	}
@@ -3381,26 +3379,6 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['__wp_http_requests'] );
 	}
 
-	// --- name_id_index --------------------------------------------------
-
-	public function test_an_unfinished_name_id_index_warns_when_slo_is_configured(): void {
-		$this->configure_idp_env();
-		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => false ];
-
-		$this->assertSame( 'warn', $this->check( run(), 'name_id_index' )['status'] );
-
-		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
-
-		$this->assertSame( 'pass', $this->check( run(), 'name_id_index' )['status'] );
-	}
-
-	public function test_name_id_index_skips_without_single_logout(): void {
-		$this->configure_idp_env( null, false );
-
-		$this->assertSame( 'skip', $this->check( run(), 'name_id_index' )['status'] );
-		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'judged from the status option, never by scanning users' );
-	}
-
 	// --- identity_binding (PA-vip-sso-026) -------------------------------
 
 	private const NAMEID_EMAIL = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress';
@@ -3734,7 +3712,7 @@ class PreflightTest extends TestCase {
 
 	public function test_identity_binding_is_last_of_the_config_checks_and_skips_without_a_config(): void {
 		$this->assertSame( 'identity_binding', CHECK_IDS[ count( CHECK_IDS ) - 3 ], 'only replay_store (PA-vip-sso-040) and back_channel_logout (PA-vip-sso-097) follow it' );
-		$this->assertSame( 'name_id_index', CHECK_IDS[ count( CHECK_IDS ) - 4 ], 'existing checks keep their order' );
+		$this->assertSame( 'dashboard_sync_removed', CHECK_IDS[ count( CHECK_IDS ) - 4 ], 'existing checks keep their order' );
 
 		$check = $this->check( run(), 'identity_binding' );
 
@@ -3844,7 +3822,6 @@ class PreflightTest extends TestCase {
 				putenv( 'VIP_SAML_SP_KEY=' . $pair['key'] );
 				putenv( 'VIP_SAML_FORCE=true' );
 				putenv( 'VIP_SAML_ROLE_MAP={"CMS-Editors":"editor","CMS-Admins":"administrator"}' );
-				$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => false ];
 				break;
 			case 'kill':
 				$this->configure_idp_env();
@@ -3986,8 +3963,7 @@ class PreflightTest extends TestCase {
 
 	/**
 	 * A healthy site, built only from fixed inputs: a committed public
-	 * certificate, a fixed clock, a role map, single logout, and a finished
-	 * NameID index. No private key is committed, so sp_keypair skips.
+	 * certificate, a fixed clock, a role map, and single logout. No private key is committed, so sp_keypair skips.
 	 */
 	private function golden_report(): array {
 		$pem  = (string) file_get_contents( __DIR__ . '/fixtures/preflight/healthy-idp-cert.pem' );
@@ -3995,7 +3971,6 @@ class PreflightTest extends TestCase {
 
 		$this->configure_idp_env( $body );
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'staff' => 'editor', 'writers' => [ 'author', 'subscriber' ] ] ) );
-		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
 
 		$report = run( [ 'now' => self::GOLDEN_NOW ] );
 
@@ -4089,7 +4064,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'There are no administrator-level accounts to bind.', $identity['check']['message'] );
 		$this->assertSame( 'strict', $identity['check']['detail']['mode'] );
 		$this->assertSame( [ 'id' => 'identity_binding', 'status' => 'pass', 'message' => 'There are no administrator-level accounts to bind.' ], $identity['row'] );
-		$this->assertSame( 'name_id_index', $golden['report']['checks'][ $identity['index'] - 1 ]['id'], 'placed directly after name_id_index' );
+		$this->assertSame( 'dashboard_sync_removed', $golden['report']['checks'][ $identity['index'] - 1 ]['id'], 'placed directly after dashboard_sync_removed' );
 		$this->assertSame( count( $golden['report']['checks'] ), $identity['index'], 'and last' );
 
 		// PA-vip-sso-126 (0.11.0) rewrote it: the claim tables are installed (the stand-in's default), and the table is empty.
@@ -4152,7 +4127,6 @@ class PreflightTest extends TestCase {
 	 */
 	public function test_an_object_acs_url_fails_sp_endpoints_and_every_other_check_still_runs(): void {
 		$this->configure_idp_env();
-		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
 		$this->set_final_setting( 'sp.assertionConsumerService.url', new \stdClass() );
 
 		$report = run();
@@ -4169,7 +4143,7 @@ class PreflightTest extends TestCase {
 			$this->assertNotSame( self::GUARD_MESSAGE, $check['message'], $check['id'] . ' ran to completion' );
 		}
 
-		foreach ( [ 'kill_switch', 'config_sources', 'idp_certificate', 'idp_endpoints', 'role_map', 'force_sso', 'vip_support', 'two_factor', 'name_id_index' ] as $id ) {
+		foreach ( [ 'kill_switch', 'config_sources', 'idp_certificate', 'idp_endpoints', 'role_map', 'force_sso', 'vip_support', 'two_factor' ] as $id ) {
 			$this->assertSame( 'pass', $this->check( $report, $id )['status'], $id );
 		}
 	}
@@ -4737,7 +4711,7 @@ class PreflightTest extends TestCase {
 
 		$ids = array_column( $report['checks'], 'id' );
 		$this->assertSame( array_search( 'signature_policy', $ids, true ) + 1, array_search( 'crypto_posture', $ids, true ), 'directly after signature_policy' );
-		$this->assertCount( 20, CHECK_IDS );
+		$this->assertCount( 19, CHECK_IDS );
 	}
 
 	public static function sha1_settings(): array {

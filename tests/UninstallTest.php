@@ -27,6 +27,11 @@ class UninstallTest extends TestCase {
 		'vip_simple_saml_dashboard_sync',
 	];
 
+	/** Hooks no `*_HOOK` constant in src/ defines any more; uninstall still clears a leftover event (PA-vip-sso-162). */
+	private const REMOVED_HOOKS = [
+		'vip_sso_index_name_ids',
+	];
+
 	/** @var string[] Temp directories to remove. */
 	private array $copies = [];
 
@@ -218,11 +223,12 @@ class UninstallTest extends TestCase {
 			$defined = array_merge( $defined, $found[1] );
 		}
 
+		$defined = array_merge( $defined, self::REMOVED_HOOKS );
 		sort( $defined );
 		$listed = self::HOOKS;
 		sort( $listed );
 
-		$this->assertSame( $listed, $defined, 'this test knows every hook src/ defines' );
+		$this->assertSame( $listed, $defined, 'this test knows every hook src/ defines, plus the removed ones uninstall still clears' );
 
 		preg_match( '/const UNINSTALL_CRON_HOOKS = array\((.*?)\);/s', (string) file_get_contents( $root . '/uninstall.php' ), $list );
 		preg_match_all( '/^\s*\'([^\']+)\',/m', $list[1] ?? '', $in_uninstall );

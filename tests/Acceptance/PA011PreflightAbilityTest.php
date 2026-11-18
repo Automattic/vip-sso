@@ -84,7 +84,6 @@ class PA011PreflightAbilityTest extends TestCase {
 		putenv( 'VIP_SAML_IDP_SSO_URL=https://idp.example.gov/sso' );
 		putenv( 'VIP_SAML_IDP_SLO_URL=https://idp.example.gov/slo' );
 		putenv( 'VIP_SAML_IDP_CERT=' . implode( '', array_filter( explode( "\n", $cert ), fn( $l ) => false === strpos( $l, '-----' ) ) ) );
-		$GLOBALS['__wp_site_options'][ \WPVIP\SSO\Security\NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
 	}
 
 	private function preflight_ability( array $abilities ): array {

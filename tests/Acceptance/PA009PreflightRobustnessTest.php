@@ -35,7 +35,6 @@ use function WPVIP\SSO\Preflight\table_rows;
 use function WPVIP\SSO\Preflight\terminal_safe;
 
 use const WPVIP\SSO\Preflight\CHECK_IDS;
-use const WPVIP\SSO\Security\NAME_ID_INDEX_OPTION;
 
 /** A custom exception class, so detail.error_class is checked as a name, not as "Exception". */
 class PA009SentinelException extends \RuntimeException {}
@@ -95,7 +94,6 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$GLOBALS['wp_filter']['wpcom_vip_use_custom_sso'] = (object) [
 			'callbacks' => [ 10 => [ 'cb0' => [ 'function' => 'WPVIP\\SSO\\Security\\custom_sso_for_platform_2fa', 'accepted_args' => 1 ] ] ],
 		];
-		$GLOBALS['__wp_site_options'][ NAME_ID_INDEX_OPTION ] = [ 'cursor' => 10, 'done' => true ];
 
 		// env_json() logs invalid JSON; keep the console clean.
 		$this->previous_error_log = (string) ini_get( 'error_log' );
@@ -333,7 +331,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$this->assertSame( $class, $force['detail']['error_class'] ?? null, 'detail.error_class is the class name' );
 		$this->assertStringNotContainsString( self::SECRET_SENTINEL, self::out( $report ), 'the exception message is never printed (JSON or table)' );
 
-		foreach ( [ 'kill_switch', 'config', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'role_map', 'vip_support', 'two_factor', 'name_id_index' ] as $id ) {
+		foreach ( [ 'kill_switch', 'config', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'role_map', 'vip_support', 'two_factor' ] as $id ) {
 			$this->assertStringNotContainsString( 'This check could not run', $this->check( $report, $id )['message'], "{$id} still ran" );
 		}
 		$this->assertSame( 'pass', $this->check( $report, 'config' )['status'], 'checks after a throwing one keep their real result' );
@@ -386,7 +384,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 
 		$this->assertSame( 'fail', $config['status'] );
 		$this->assertSame( 'The SSO configuration could not be built: a settings filter threw PA009SentinelException.', $config['message'] );
-		foreach ( [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'name_id_index' ] as $id ) {
+		foreach ( [ 'idp_certificate', 'idp_endpoints', 'sp_endpoints' ] as $id ) {
 			$this->assertSame( 'skip', $this->check( $report, $id )['status'], "{$id} skips without a config" );
 		}
 		$this->assertStringNotContainsString( self::SECRET_SENTINEL, self::out( $report ) );
@@ -833,7 +831,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 	public function test_ac6_the_calls_and_version_are_imported(): void {
 		$code = (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/preflight.php' );
 
-		foreach ( [ 'Config\\sp_home_url', 'Users\\effective_role_map', 'Users\\fallback_role', 'Support\\is_enabled', 'Security\\name_id_index_complete' ] as $fn ) {
+		foreach ( [ 'Config\\sp_home_url', 'Users\\effective_role_map', 'Users\\fallback_role', 'Support\\is_enabled' ] as $fn ) {
 			$this->assertMatchesRegularExpression( '/^use function WPVIP\\\\SSO\\\\' . preg_quote( $fn, '/' ) . '( as \w+)?;$/m', $code, "use function for {$fn}" );
 		}
 		$this->assertMatchesRegularExpression( '/^use const WPVIP\\\\SSO\\\\VERSION( as \w+)?;$/m', $code, 'use const for VERSION' );

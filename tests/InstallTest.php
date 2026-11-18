@@ -387,7 +387,7 @@ class InstallTest extends TestCase {
 		$this->assertStringContainsString( 'schedule_store_install()', $body[1] );
 	}
 
-	public function test_the_cli_command_is_flat_like_index_name_ids(): void {
+	public function test_the_cli_command_is_flat(): void {
 		$cli = $this->source( 'src/class-cli.php' );
 
 		$this->assertStringContainsString( '@subcommand install-tables', $cli );

@@ -839,4 +839,21 @@ class StaticGuardsTest extends TestCase {
 			);
 		}
 	}
+
+	/** PA-vip-sso-162: the NameID index migration is gone; only uninstall.php still names its cron hook, to clear a leftover event. */
+	public function test_nothing_in_src_schedules_or_registers_the_removed_name_id_index_event(): void {
+		foreach ( $this->layer_files() as $file ) {
+			if ( 'uninstall.php' === basename( $file ) ) {
+				continue;
+			}
+
+			$code = $this->source_without_comments( $file );
+
+			$this->assertStringNotContainsString( 'vip_sso_index_name_ids', $code, basename( $file ) . ' names the removed cron hook' );
+			$this->assertDoesNotMatchRegularExpression( '/NAME_ID_INDEX_|name_id_index|migrate_name_id|find_user_by_name_id_value/', $code, basename( $file ) . ' still has the NameID index migration' );
+		}
+
+		$uninstall = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
+		$this->assertStringContainsString( "'vip_sso_index_name_ids'", $uninstall, 'uninstall still clears a leftover event' );
+	}
 }

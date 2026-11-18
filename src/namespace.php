@@ -268,10 +268,6 @@ function bootstrap() {
 	// right account. Same hook as audit_login()/track_login(); order among
 	// them does not matter, none depend on each other.
 	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\index_name_id', 10, 4 );
-	// Users indexed before the indexed key existed get it from a background
-	// migration (also `wp vip-sso index-name-ids`).
-	add_action( Security\NAME_ID_INDEX_HOOK, __NAMESPACE__ . '\\Security\\run_name_id_index_step' );
-	add_action( 'init', __NAMESPACE__ . '\\Security\\schedule_name_id_index_when_idle' );
 	// The replay and NameID claim tables (src/store.php) are created out of
 	// band: activation, `wp vip-sso install-tables`, and this cron event, which
 	// the main site's init and a claim that finds a table missing schedule.

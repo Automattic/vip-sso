@@ -1618,10 +1618,9 @@ function is_replayed_logout_response( $in_response_to ) {
  * than a refusal, so the caller refuses exactly as it refuses a replay (same
  * status and text) and one `replay_store_unavailable` line explains why.
  *
- * After a win on the main site the hourly purge and the NameID index
- * migration are kept scheduled: one read of the autoloaded cron option, no
- * query. They are no-ops anywhere else (schedule_replay_purge() and
- * schedule_name_id_index() act on the main site only), so a claim on a
+ * After a win on the main site the hourly purge is kept scheduled: one read
+ * of the autoloaded cron option, no query. It is a no-op anywhere else
+ * (schedule_replay_purge() acts on the main site only), so a claim on a
  * sub-site schedules nothing and switches no site. The purge does not rely
  * on this: the installer and the main site's init book it too (see
  * schedule_replay_purge()).
@@ -1636,7 +1635,6 @@ function claim_replay( $kind, $id, $expires_at ) {
 
 	if ( CLAIMED === $result ) {
 		schedule_replay_purge();
-		schedule_name_id_index();
 		return true;
 	}
 
@@ -1749,9 +1747,8 @@ function is_outgoing_logout_request( $id ) {
  *
  * Autoload off: thousands of autoloaded rows would ride along in the main
  * site's alloptions (not add_blog_option(), which cannot turn it off). When a
- * row is added rather than updated the hourly purge and the NameID index
- * migration are kept scheduled, still on the main site, which holds the rows
- * and runs the jobs (V96-01: a per-site network whose main site has no
+ * row is added rather than updated the hourly purge is kept scheduled, still
+ * on the main site, which holds the rows and runs the job (V96-01: a per-site network whose main site has no
  * identity provider still purges).
  *
  * @param string $name  Option name.
@@ -1770,7 +1767,6 @@ function put_record_row( $name, $value ) {
 
 		if ( $stored ) {
 			schedule_replay_purge();
-			schedule_name_id_index();
 		} else {
 			$stored = update_option( $name, $value, false );
 		}
@@ -5000,15 +4996,6 @@ const NAME_ID_IDP_META_KEY = '_vip_saml_name_id_idp';
  */
 const NAME_ID_CERT_META_KEY = '_vip_saml_name_id_cert';
 
-/** Network option: progress of adding NAME_ID_KEY_PREFIX rows for users indexed before it existed. */
-const NAME_ID_INDEX_OPTION = 'vip_sso_name_id_index';
-
-/** Cron hook that runs that migration in time-boxed steps. */
-const NAME_ID_INDEX_HOOK = 'vip_sso_index_name_ids';
-
-/** User IDs per migration batch. */
-const NAME_ID_INDEX_BATCH = 1000;
-
 /**
  * A NameID's value together with its Format collapsed to one lookup key.
  * The Format matters: two different IdPs (or the same IdP before/after a
@@ -5123,16 +5110,6 @@ function find_user_by_name_id( $name_id, $format = null, $idp = null ) {
 		}
 	}
 
-	// Until every earlier sign-in has its indexed key, also try the old
-	// by-value lookup, so no session is missed during the migration window.
-	if ( ! name_id_index_complete() ) {
-		$legacy = find_user_by_name_id_value( $name_id, $formats );
-
-		if ( $legacy ) {
-			return ( null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $legacy->ID, $scope ) ) ? false : $legacy;
-		}
-	}
-
 	// An account that signed in before any index existed has no row to find.
 	// Its address or login is the NameID only where the Format says the value
 	// is one (or says nothing); a persistent or other opaque identifier is
@@ -5185,33 +5162,6 @@ function name_id_idp_scope_query( $key, $idp ) {
 }
 
 /**
- * The lookup by NAME_ID_META_KEY's value that the indexed key replaced.
- * Scans every row with that key; used only while the migration runs.
- *
- * @param string        $name_id NameID value.
- * @param string[]|null $formats Formats to try; default name_id_formats_to_try().
- * @return \WP_User|false
- */
-function find_user_by_name_id_value( $name_id, $formats = null ) {
-	foreach ( ( $formats ?? name_id_formats_to_try() ) as $format ) {
-		$users = get_users(
-			array(
-				'meta_key' => NAME_ID_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
-			'meta_value'   => name_id_hash( $name_id, $format ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
-			'number'       => 1,
-			'blog_id'      => 0, // user meta is global; avoid a per-site restriction on multisite.
-			)
-		);
-
-		if ( $users ) {
-			return $users[0];
-		}
-	}
-
-	return false;
-}
-
-/**
  * The NameID value and Format of a verified LogoutRequest, as php-saml
  * exposes them (LogoutRequest::getNameIdData()). A message with no NameID, an
  * encrypted one this caller has no key for, or one php-saml cannot read gives
@@ -5256,134 +5206,6 @@ function logout_name_id_formats( $format ) {
 	}
 
 	return array_values( array_unique( array_merge( name_id_formats_to_try(), array( '', NAME_ID_FORMAT_UNSPECIFIED ) ) ) );
-}
-
-/**
- * Whether every user indexed before NAME_ID_KEY_PREFIX existed has been
- * given the indexed key.
- *
- * @return bool
- */
-function name_id_index_complete() {
-	$state = get_site_option( NAME_ID_INDEX_OPTION, array() );
-
-	return is_array( $state ) && ! empty( $state['done'] );
-}
-
-/**
- * Add the indexed key for users who only have NAME_ID_META_KEY, walking
- * user IDs in blocks (an IN list per block, not a growing OFFSET) until the
- * budget runs out. Resumes from the stored cursor. Safe to run twice at
- * once: every write is idempotent.
- *
- * @param float $budget Seconds to spend.
- * @return bool True when the whole table has been covered.
- */
-function migrate_name_id_index( $budget = 20.0 ) {
-	if ( name_id_index_complete() ) {
-		return true;
-	}
-
-	$state  = get_site_option( NAME_ID_INDEX_OPTION, array() );
-	$cursor = (int) ( is_array( $state ) ? ( $state['cursor'] ?? 0 ) : 0 );
-	$top    = get_users(
-		array(
-			'orderby' => 'ID',
-			'order'   => 'DESC',
-			'number'  => 1,
-			'fields'  => 'ID',
-			'blog_id' => 0,
-		)
-	);
-	$max    = $top ? (int) $top[0] : 0;
-	$start  = microtime( true );
-
-	while ( $cursor < $max && ( microtime( true ) - $start ) < $budget ) {
-		$ids   = range( $cursor + 1, min( $cursor + NAME_ID_INDEX_BATCH, $max ) );
-		$found = get_users(
-			array(
-				'include'  => $ids,
-				'meta_key' => NAME_ID_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- bounded by the ID list.
-			'fields'       => 'ID',
-			'number'       => NAME_ID_INDEX_BATCH,
-			'blog_id'      => 0,
-			)
-		);
-
-		if ( $found ) {
-			update_meta_cache( 'user', $found );
-		}
-
-		foreach ( $found as $id ) {
-			$hash = (string) get_user_meta( (int) $id, NAME_ID_META_KEY, true );
-
-			if ( '' !== $hash ) {
-				update_user_meta( (int) $id, NAME_ID_KEY_PREFIX . $hash, '1' );
-			}
-		}
-
-		$cursor = (int) end( $ids );
-		update_site_option(
-			NAME_ID_INDEX_OPTION,
-			array(
-				'cursor' => $cursor,
-				'done'   => false,
-			)
-		);
-	}
-
-	if ( $cursor >= $max ) {
-		update_site_option(
-			NAME_ID_INDEX_OPTION,
-			array(
-				'cursor' => $cursor,
-				'done'   => true,
-			)
-		);
-		log_event( 'name_id_index_complete', array( 'users_scanned_to' => $cursor ) );
-		return true;
-	}
-
-	return false;
-}
-
-/**
- * Cron step: one time-boxed migration pass, then another a minute later
- * until done.
- */
-function run_name_id_index_step() {
-	if ( ! migrate_name_id_index() && ! wp_next_scheduled( NAME_ID_INDEX_HOOK ) ) {
-		wp_schedule_single_event( time() + MINUTE_IN_SECONDS, NAME_ID_INDEX_HOOK );
-	}
-}
-
-/**
- * Start the migration if it has not finished. Main site only: user meta is
- * network-wide. There is no "an identity provider is configured here" gate
- * (PA-vip-sso-119, red-team V96-01): in per-site mode the main site can have
- * none while a sub-site signs users in, and the gate also cost a settings
- * read on every request (verify V1-05).
- */
-function schedule_name_id_index() {
-	if ( ! is_main_site() || wp_next_scheduled( NAME_ID_INDEX_HOOK ) || name_id_index_complete() ) {
-		return;
-	}
-
-	wp_schedule_single_event( time(), NAME_ID_INDEX_HOOK );
-}
-
-/**
- * The `init` entry for schedule_name_id_index(): only an administration or
- * cron request looks, so a front-end request on any site reads and writes
- * nothing for it. The first sign-in record also starts it
- * (claim_replay(), put_record_row()).
- *
- * @action init
- */
-function schedule_name_id_index_when_idle() {
-	if ( is_admin() || wp_doing_cron() ) {
-		schedule_name_id_index();
-	}
 }
 
 /**
