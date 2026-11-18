@@ -239,9 +239,16 @@ class BindingLockCoverageTest extends TestCase {
 		$this->assertSame( [], $this->race_writes() );
 	}
 
+	/**
+	 * PA-vip-sso-167 split this test in two. Its fixture was a binding with no index row, and such a binding now has
+	 * the NameID's claim settled before it is made whole (the test after this one), which is two store statements
+	 * more on that path only. The pin this test exists for is kept on a binding that has its index row: a bound
+	 * sign-in that records the IdP and the certificate set costs the lock insert and its release, and nothing else.
+	 */
 	public function test_a_bound_sign_in_that_writes_costs_the_lock_insert_and_its_release_and_no_other_statement(): void {
 		$this->race_user( 7, self::EMAIL );
-		$hash = $this->race_bind_raw( 7, self::EMAIL, false );
+		$hash  = $this->race_bind_raw( 7, self::EMAIL );
+		$index = $this->race_rows( 7, '_vip_saml_nid_' . $hash );
 		$this->race_start_counting();
 
 		[ $error, $log ] = $this->race_sign_in( self::EMAIL, self::EMAIL );
@@ -250,8 +257,31 @@ class BindingLockCoverageTest extends TestCase {
 		$this->assertSame( [ 'lock', 'unlock' ], $this->race_statements(), 'the lock insert and the release delete, nothing else' );
 		$this->assertSame( [ self::race_idp() ], $this->race_rows( 7, self::IDP_META ), 'the IdP is recorded' );
 		$this->assertSame( [ self::race_fp() ], $this->race_rows( 7, self::CERT_META ), 'the certificate set is recorded' );
-		$this->assertSame( [ '1' ], $this->race_rows( 7, '_vip_saml_nid_' . $hash ), 'the index row is back' );
+		$this->assertSame( $index, $this->race_rows( 7, '_vip_saml_nid_' . $hash ), 'the index row is as it was' );
 		// PA-vip-sso-167: an IdP row that does not exist yet is added (and can be taken back), not written with update_user_meta().
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->race_writes(), 'the IdP row, then the certificate' );
+		$this->assertSame( [], $this->race_lock_rows(), 'released' );
+
+		// The next sign-in has nothing left to write.
+		$this->race_start_counting();
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, self::EMAIL );
+		$this->race_assert_passed( $error, $log );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries );
+	}
+
+	/** The other half: a binding row with no index row. The claim is settled first, with the store's existing statements. */
+	public function test_a_bound_sign_in_whose_binding_has_no_index_row_settles_the_claim_before_it_writes(): void {
+		$this->race_user( 7, self::EMAIL );
+		$hash = $this->race_bind_raw( 7, self::EMAIL, false );
+		$this->race_start_counting();
+
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, self::EMAIL );
+
+		$this->race_assert_passed( $error, $log );
+		$this->assertSame( [ 'lock', 'claim', 'owner', 'unlock' ], $this->race_statements(), 'the claim insert finds a row, the owner read says it is this account\'s' );
+		$this->assertSame( [ self::race_idp() ], $this->race_rows( 7, self::IDP_META ), 'the IdP is recorded' );
+		$this->assertSame( [ self::race_fp() ], $this->race_rows( 7, self::CERT_META ), 'the certificate set is recorded' );
+		$this->assertSame( [ '1' ], $this->race_rows( 7, '_vip_saml_nid_' . $hash ), 'the index row is back' );
 		$this->assertSame( [ 'add_user_meta', 'add_user_meta', 'add_user_meta' ], $this->race_writes(), 'the IdP row, the certificate, the index row, in that order' );
 		$this->assertSame( [], $this->race_lock_rows(), 'released' );
 

@@ -512,7 +512,8 @@ class StaticGuardsTest extends TestCase {
 		$parens    = 0;
 		$locks     = array(); // Paren depths at which a with_binding_lock() argument list closes.
 		$count     = count( $tokens );
-		$meta_call = array( 'add_user_meta', 'update_user_meta', 'delete_user_meta' );
+		// Core's generic forms too (PA-vip-sso-167): add_metadata( 'user', $id, <key>, ... ) writes the same row.
+		$meta_call = array( 'add_user_meta', 'update_user_meta', 'delete_user_meta', 'add_metadata', 'update_metadata', 'delete_metadata' );
 
 		for ( $i = 0; $i < $count; $i++ ) {
 			$token = $tokens[ $i ];
@@ -697,6 +698,9 @@ class StaticGuardsTest extends TestCase {
 			'another locked-only function called unlocked' => 'function planted( $id ) { return \\WPVIP\\SSO\\Identity\\write_binding_locked( $id, "h", "operator", false, "", "" ); }',
 			'a write at file scope'                        => 'update_user_meta( 1, NAME_ID_META_KEY, "x" );',
 			'a delete by meta ID outside the lock'         => 'function planted( $mid ) { delete_metadata_by_mid( "user", $mid ); }',
+			'an unlocked add_metadata on a binding key'    => 'function planted( $id ) { add_metadata( "user", $id, NAME_ID_META_KEY, "x", true ); }',
+			'an unlocked update_metadata on a literal key' => 'function planted( $id ) { update_metadata( "user", $id, "_vip_saml_bind_next", 1 ); }',
+			'an unlocked delete_metadata for every user'   => 'function planted() { delete_metadata( "user", 0, NAME_ID_CERT_META_KEY, "", true ); }',
 			'a tracked add called unlocked'                => 'function planted( $id ) { add_binding_row( $id, "any", "x", true ); }',
 			'a value-scoped delete called unlocked'        => 'function planted( $id ) { delete_rows_read( $id, "any" ); }',
 			'a take-back called unlocked'                  => 'function planted( $id ) { take_back_rows( $id, array(), array() ); }',
@@ -711,6 +715,7 @@ class StaticGuardsTest extends TestCase {
 			'a locked-only function inside the locked closure' => 'function planted( $id ) { return with_binding_lock( $id, static function () use ( $id ) { return record_cert( $id, "x" ); } ); }',
 			'a write to another key'                         => 'function planted( $id ) { update_user_meta( $id, "first_name", "x" ); }',
 			'a read of a binding key'                        => 'function planted( $id ) { return get_user_meta( $id, NAME_ID_META_KEY, true ); }',
+			'delete_metadata on another key'                 => 'function planted( $id ) { delete_metadata( "user", $id, "first_name" ); }',
 			'a delete by meta ID inside the locked closure'  => 'function planted( $id, $mid ) { with_binding_lock( $id, static function () use ( $mid ) { return delete_metadata_by_mid( "user", $mid ); } ); }',
 		);
 

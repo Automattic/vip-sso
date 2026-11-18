@@ -1120,6 +1120,10 @@ function apply_refresh( $user_id, array $stored, array $decision, $source = '' )
  *   write, after reconcile_lost_lock() has taken back the rows it added late
  *   (PA-vip-sso-167) and an index row it may have left on an account that is
  *   no longer bound to this NameID.
+ * - A binding row with no logout index row has the NameID's claim settled
+ *   under the lock before it is made whole (the existing claim statements,
+ *   on this path only). A NameID another account claims: the binding row is
+ *   removed and the sign-in refused `identity_mismatch`, `binding_duplicate`.
  *
  * @param int    $user_id Account.
  * @param array  $stored  stored_binding() of the account, state 'bound', bound to this sign-in's NameID.
@@ -1167,6 +1171,29 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 				return 'done';
 			}
 
+			// A binding row with no logout index row was not written whole: a binding older than the index, or the
+			// one row a late request landed with no reconcile after it. Such a row may have no claim behind it, so
+			// the claim is settled before the row is made whole (PA-vip-sso-167): this account's already, or free
+			// and taken now, goes on. Another account's means the NameID is that account's: this account's binding
+			// row is removed with what is recorded with it, by the values read under this lock, and the sign-in is
+			// refused. A store that cannot say refuses and changes nothing.
+			if ( $again['index'] ) {
+				if ( lock_deadline_passed( $user_id ) ) {
+					return 'changed';
+				}
+
+				$claim = claim_binding( $user_id, $hash, claim_scope( $idp ) );
+
+				if ( 'duplicate' === $claim ) {
+					// No claim is released: the one behind this NameID is the other account's, and stays.
+					return remove_binding_rows( $user_id, array( $hash ), name_id_key( claim_scope( bound_idp( $user_id ) ), $hash ) ) ? 'unbacked' : 'changed';
+				}
+
+				if ( CLAIMED !== $claim && ALREADY_OWNED !== $claim ) {
+					return 'unavailable';
+				}
+			}
+
 			return apply_refresh( $user_id, $fresh, $again ) ? 'done' : 'changed';
 		}
 	);
@@ -1185,7 +1212,12 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 		return;
 	}
 
-	refuse( 'identity_mismatch', $user_id, array( 'detail' => 'store_unavailable' === last_write_failure() ? 'store_unavailable' : 'binding_busy' ) );
+	// The NameID is another account's: the row that named it here is gone, and this sign-in is refused as a duplicate.
+	if ( 'unbacked' === $outcome ) {
+		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_duplicate' ) );
+	}
+
+	refuse( 'identity_mismatch', $user_id, array( 'detail' => ( 'unavailable' === $outcome || 'store_unavailable' === last_write_failure() ) ? 'store_unavailable' : 'binding_busy' ) );
 }
 
 /**
@@ -2152,8 +2184,9 @@ function restore_unbound_row( $user_id, array $unbound ) {
  *   cleanup, which refuses; IdP and certificate rows on an account with no
  *   binding are removed before the next binding is written
  *   (store_binding_rows()); a late binding row alone on an account that was
- *   unbound meanwhile is a binding to that NameID, made whole at its next
- *   sign-in with no claim check (the residual: see the CHANGELOG).
+ *   unbound meanwhile has no index row, so its next sign-in settles the
+ *   NameID's claim before the row is made whole, and removes the row when the
+ *   claim is another account's (refresh_bound_account()).
  *
  * A refresh of a bound account ($source '') is never accepted here: its late
  * rows are taken back, and the index row it may have left on an account that

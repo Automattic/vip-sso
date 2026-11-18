@@ -315,6 +315,128 @@ class BindingFixBatchRaceTest extends TestCase {
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------
+	// The same invariant when the reconcile cannot run (SecUnit ruling on the residual): a late binding row left
+	// alone on an account has no index row, and the account's next sign-in settles the claim before it is made whole.
+	// ---------------------------------------------------------------------------------------------------------------
+
+	/**
+	 * H1's binding row lands late on account 7 after an unbind, and the reconcile finds the lock busy, so the row
+	 * stays: bound to X, no claim, no index row. $then runs before account 7 signs in again.
+	 */
+	private function leave_a_claimless_row_on_account_7( ?callable $during = null ): void {
+		$token = 0;
+
+		$GLOBALS['wpdb']->stall(
+			'meta:insert:' . self::KEY,
+			self::STALL,
+			function () use ( &$token, $during ) {
+				$this->race_cli( 'unbind', [ '7' ], [ 'yes' => true ] );
+
+				if ( null !== $during ) {
+					$during();
+				}
+
+				// A third request of the account is inside a locked section when H1 comes back.
+				$token = $this->race_other( fn() => $this->race_hold_lock( 7 ) );
+			}
+		);
+
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		unlock_account( 7, (int) $token );
+
+		$this->race_assert_refused( $error, $log, 7, 'binding_busy' );
+		$this->assertSame( array_merge( self::nothing(), [ 'binding' => [ 'X' ] ] ), $this->state( 7 ), 'what stays when the reconcile cannot lock: the one late row, no claim, no index row' );
+	}
+
+	public function test_a_claimless_row_is_removed_at_the_next_sign_in_when_another_account_bound_the_name_id_afterward(): void {
+		$this->leave_a_claimless_row_on_account_7();
+
+		// Order 1: the row is already there when the operator binds X to account 8. The held check looks at index
+		// rows and account 7 has none, and the claim is free: account 8 is bound.
+		[ $bind ] = $this->race_cli( 'bind', [ '8' ], [ 'name-id' => 'x-id' ] );
+		$this->assertNull( $bind );
+		$this->assertSame( self::whole( 'X', [] ), $this->state( 8 ) );
+
+		// Account 7's next sign-in as X: the claim is account 8's, so the leftover row goes and the sign-in is refused.
+		$this->race_start_counting();
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_refused( $error, $log, 7, 'binding_duplicate' );
+		$this->assertSame( self::nothing(), $this->state( 7 ), 'X is not the binding row of two accounts' );
+		$this->assertSame( self::whole( 'X', [] ), $this->state( 8 ), 'account 8 is untouched' );
+		$this->assertSame( [ 'lock', 'claim', 'owner', 'owner', 'unlock' ], $this->race_statements(), 'the statements of that path: the lock, the claim insert, the owner read by the store and again by the stale-claim check, the release. No claim is released.' );
+		$this->assertSame( [ 'delete_user_meta' ], $this->race_writes(), 'one delete, of the binding row, by its value' );
+
+		// From here it is the ordinary duplicate: refused before any lock.
+		[ $again, $again_log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->race_assert_refused( $again, $again_log, 7, 'binding_duplicate' );
+		[ $owner, $owner_log ] = $this->race_sign_in( self::OTHER, 'x-id', 'a' );
+		$this->race_assert_passed( $owner, $owner_log );
+	}
+
+	public function test_a_claimless_row_is_removed_at_the_next_sign_in_when_another_account_bound_the_name_id_first(): void {
+		// Order 2: account 8 signs in as X while H1 is stalled, before H1's row lands.
+		$this->leave_a_claimless_row_on_account_7(
+			function () {
+				[ $error ] = $this->race_sign_in( self::OTHER, 'x-id', 'a' );
+				$this->assertNull( $error );
+			}
+		);
+		$this->assertSame( self::whole( 'X' ), $this->state( 8 ) );
+
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_refused( $error, $log, 7, 'binding_duplicate' );
+		$this->assertSame( self::nothing(), $this->state( 7 ) );
+		$this->assertSame( self::whole( 'X' ), $this->state( 8 ) );
+	}
+
+	public function test_a_claimless_row_is_made_whole_with_its_claim_when_the_name_id_is_free_and_then_no_other_account_can_take_it(): void {
+		$this->leave_a_claimless_row_on_account_7();
+
+		// Account 7 signs in first: the claim is free, taken now under the lock, and the binding is whole.
+		$this->race_start_counting();
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_passed( $error, $log );
+		$this->assertSame( self::whole( 'X' ), $this->state( 7 ), 'whole, with the claim behind it' );
+		$this->assertSame( [ 'lock', 'claim', 'unlock' ], $this->race_statements() );
+
+		// The other side: account 8 cannot become a second holder, by sign-in or by an operator's bind.
+		[ $other, $other_log ] = $this->race_sign_in( self::OTHER, 'x-id', 'a' );
+		$this->race_assert_refused( $other, $other_log, 8, 'binding_duplicate' );
+		[ $bind ] = $this->race_cli( 'bind', [ '8' ], [ 'name-id' => 'x-id' ] );
+		$this->assertIsString( $bind );
+		$this->assertSame( self::nothing(), $this->state( 8 ) );
+	}
+
+	public function test_a_claimless_row_is_left_alone_and_refused_when_the_store_cannot_say_who_holds_the_claim(): void {
+		$this->leave_a_claimless_row_on_account_7();
+		$GLOBALS['wpdb']->fault       = 'false';
+		$GLOBALS['wpdb']->fault_match = '/vip_sso_name_id/';
+
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$GLOBALS['wpdb']->fault = null;
+
+		// Fails closed and destroys nothing: not accepted, not removed.
+		$this->race_assert_refused( $error, $log, 7, 'store_unavailable' );
+		$this->assertSame( array_merge( self::nothing(), [ 'binding' => [ 'X' ] ] ), $this->state( 7 ) );
+	}
+
+	public function test_an_operators_replace_of_a_claimless_row_leaves_one_holder(): void {
+		$this->leave_a_claimless_row_on_account_7();
+		[ $bind ] = $this->race_cli( 'bind', [ '8' ], [ 'name-id' => 'x-id' ] );
+		$this->assertNull( $bind );
+
+		// The bind path takes the claim itself: binding account 7 to X again is refused, replace or not.
+		[ $again ] = $this->race_cli( 'bind', [ '7' ], [ 'name-id' => 'x-id', 'replace' => true ] );
+		$this->assertIsString( $again );
+		$this->assertSame( [ 'X' ], $this->state( 8 )['binding'] );
+		$this->assertSame( [], $this->state( 7 )['claims'] );
+	}
+
+	// ---------------------------------------------------------------------------------------------------------------
 	// VAL-04: the reconcile takes back every late IdP and certificate row. PoC V-03, V-04, V-05b.
 	// ---------------------------------------------------------------------------------------------------------------
 
