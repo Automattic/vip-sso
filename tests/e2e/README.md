@@ -24,7 +24,7 @@ The Okta variant of these flows is a separate, opt-in suite in `tests/e2e-okta/`
 
 ## What it actually proves, not just "login works"
 
-64 spec files, eleven WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance).
+64 spec files, twelve WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance).
 
 | Spec | Instance | Proves |
 |---|---|---|
@@ -176,3 +176,16 @@ same extension. `run.sh` builds it in its own step (`docker compose build wordpr
 reports no persistent cache. The memcached image is pinned by digest like the rest (`E2eImagePinTest`); the Debian package behind
 `libmemcached-dev` comes from the base image's release at build time, which is the one thing not pinned. Bump the two base images on purpose,
 after a green run, as before: the build follows them.
+
+**The build needs network access once.** `cache/Dockerfile` runs `apt-get install libmemcached-dev` and `pecl install memcached-3.3.0`,
+so the first build on a machine, and the first after either base image or `cache/Dockerfile` changes, downloads from the Debian mirrors
+and PECL. Every other service only runs images already pulled. To run the stack where outbound access is not allowed (a verify run under
+the rules of engagement, a laptop offline), build it ahead once while online, from `tests/e2e/`:
+
+```
+docker compose build wordpress-cache cli-cache
+```
+
+The layers land in Docker's build cache, which is shared by every compose project name on the machine, so `run.sh`'s own build step
+afterwards finds each `RUN` step cached and downloads nothing. `docker buildx du` lists the cache; a `docker builder prune` (or a new
+base image digest) empties it, and the next build needs network again. CI builds the image on every run, with network.

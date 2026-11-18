@@ -90,7 +90,8 @@
  * sign_in_reuse_context(), all under HMAC-SHA-256 with a key derived from
  * wp_salt( 'auth' ) (sign_in_token_key()). Verify checks the MAC, then the
  * expiry, then that the context is this site's now, then that the hash is
- * that of the Response's InResponseTo, with no database read, and refuses
+ * that of the Response's InResponseTo, with no read keyed by the request
+ * before the MAC (configuration reads happen as on every sign-in), and refuses
  * with the reasons and the uniform 400 above. The claim after validation is
  * the same one-time claim. A nonce never parses as a token and a token is
  * never a nonce. Nothing is stored server-side, so a token cannot be sent
@@ -1106,7 +1107,8 @@ function held_sign_in_token() {
  * subdirectory network or the site before its SP or identity provider
  * settings changed (`unknown_request`: no sign-in this site started); made
  * for another request (`unbound_request`: SHA-256 of the InResponseTo is not
- * the token's, compared with hash_equals). No database read.
+ * the token's, compared with hash_equals). No read keyed by the request;
+ * the context is built from configuration, as on every sign-in.
  *
  * @param array|null $token          open_sign_in_token().
  * @param string     $in_response_to The Response's InResponseTo.

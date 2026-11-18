@@ -91,6 +91,10 @@ The `sign_in_start_capped` line in the [audit log](audit-log.md#audit-events) ha
 
 A password typed into `wp-login.php` on a forced site never reaches this page: it gets "This site requires single sign-on. Password sign-in is not available." and is not counted.
 
+### Sign-in already in progress
+
+A 409 "Sign-in already in progress" page after following a sign-in link from another site means a sign-in is already in progress in that browser; use the link on the page.
+
 ### Sign-in not started
 
 The page says "This sign-in was not started from this site. Start it from here instead." and the response status is 409. Since 0.14.0, with `VIP_SAML_REJECT_UNSOLICITED` on, a request to `/sso/login/` or a forced `wp-login.php` that another site caused and that is not a top-level navigation (an image, a frame or a script's request on another site's page, or a sibling subdomain's) starts no sign-in and is not counted against the network's budget. Select **Start signing in** on the page. If a portal or intranet page shows the site in a frame, link to `/sso/login/` instead, so the browser opens it as a page of its own.
