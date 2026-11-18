@@ -24,8 +24,8 @@
 #                                          Bar: at least one accepted per group, every refusal a binding_busy one, each account ends
 #                                          with the configured certificate set, its index row and claim, no orphan and no lock row.
 #                                       D  stalled holder (S10_D_GROUPS=20, S10_D_WAVE=5): the first sign-in of an unbound account
-#                                          sleeps 32 s inside its binding insert (tests/load/stack/client-mu-plugins/load-stall.php,
-#                                          LOAD_STALL=1), a second one with another NameID arrives at 31 s. Bar: the second is accepted
+#                                          sleeps 36 s inside its binding insert (tests/load/stack/client-mu-plugins/load-stall.php,
+#                                          LOAD_STALL=1), a second one with another NameID arrives at 33 s. Bar: the second is accepted
 #                                          and stays bound with exactly its claim, the first is refused binding_busy, no orphan.
 #   bin/run.sh P1 [admin counts...]   `wp vip-sso preflight` timing on a large site (default 50 25000;
 #                                     P1_USERS=1000000, P1_SITES="single multi", P1_REPLAY=200000,
@@ -233,8 +233,8 @@ s10_shape_c() {
 }
 
 # S10 shape D, stalled holder (PA-vip-sso-165; verify 0.11.0 r4 live case 4 made repeatable). 20 unbound accounts. The
-# first sign-in of each sleeps 32 s inside its binding insert (the lock lives 30 s); a second sign-in, another NameID,
-# arrives at 31 s and takes the account over. When the first resumes, its late write must not undo the takeover.
+# first sign-in of each sleeps 36 s inside its binding insert (the lock lives 30 s); a second sign-in, another NameID,
+# arrives at 33 s and takes the account over. When the first resumes, its late write must not undo the takeover.
 # Waves of S10_D_WAVE groups keep the stalled workers below the FPM pool (24). Pass: the second accepted and bound with
 # exactly its claim, the first refused binding_busy, no orphan, no lock row, and the fixture really slept for every group.
 s10_shape_d() {

@@ -5,7 +5,7 @@
 //   SCENARIO=race    POOL=race.txt COPIES=8               same response posted by COPIES VUs at once (S5)
 //   SCENARIO=bindrace POOL=bind-B.txt GROUP=4 RACE_GROUPS=100 SHAPE=B   one batch of GROUP responses per group at once (S10)
 //   SCENARIO=bindrace ... SHAPE=C                         shape C (PA-vip-sso-165): GROUP identical sign-ins of one operator-bound account at once
-//   SCENARIO=stall   POOL=bind-D.txt STALL_GROUPS=20 STALL_WAVE=5   shape D (PA-vip-sso-165): a stalled first sign-in, a second one 31 s later
+//   SCENARIO=stall   POOL=bind-D.txt STALL_GROUPS=20 STALL_WAVE=5   shape D (PA-vip-sso-165): a stalled first sign-in, a second one 33 s later
 //   SCENARIO=logout  POOL=s4.txt RATE=5 DURATION=60s      SOAP back-channel logout (S4)
 //   SCENARIO=browse  COOKIES=cookies-single.json RATE=50  signed-in browsing (S7)
 //   SCENARIO=support POOL=s1.txt RATE=20                   S1 storm + proxied VIP Support / ordinary password logins (S8)
@@ -48,8 +48,11 @@ const stallSecondAccepted = new Counter( 'sso_stall_second_accepted' );
 const stallSecondOther = new Counter( 'sso_stall_second_other' );
 const STALL_GROUPS = Number( __ENV.STALL_GROUPS || 20 );
 const STALL_WAVE = Math.max( 1, Number( __ENV.STALL_WAVE || 5 ) ); // groups stalled at once: each holds one PHP-FPM worker for STALL_SECONDS
-const STALL_SECONDS = Number( __ENV.STALL_SECONDS || 32 ); // how long the first request sleeps inside its binding insert (the lock lives 30 s)
-const STALL_SECOND_AT = Number( __ENV.STALL_SECOND_AT || 31 ); // when the takeover is sent, seconds after its wave starts
+const STALL_SECONDS = Number( __ENV.STALL_SECONDS || 36 ); // how long the first request sleeps inside its binding insert (the lock lives 30 s); it must still sleep when the takeover binds
+// When the takeover is sent, seconds after its wave starts. The lock lives 30 s on a whole-second clock and is reaped only when
+// `expires_at < now`, and the first wave after the PHP container starts takes its locks up to a second late: 31 s arrived while
+// the lock was still live in 2 of 5 cells (verify 0.13.0 r2 V2-04). 33 s leaves 2 s of margin.
+const STALL_SECOND_AT = Number( __ENV.STALL_SECOND_AT || 33 );
 const STALL_GAP = Number( __ENV.STALL_GAP || 40 ); // seconds between wave starts
 
 const messages = [ 'login', 'race', 'bindrace', 'stall', 'logout', 'soak', 'support' ].includes( SCENARIO ) ? pool( __ENV.POOL ) : null;

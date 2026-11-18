@@ -343,10 +343,13 @@ plugin; on 0.12.1 they show what the release fixes.
   `accounts_with_the_idp_row` is reported, not a bar.
 
 - **D, stalled holder.** 20 groups (`S10_D_GROUPS`) in waves of 5 (`S10_D_WAVE`: every stalled request holds
-  a PHP-FPM worker for 32 s, and the pool is 24). The first sign-in of each unbound account sleeps 32 s inside its
+  a PHP-FPM worker for 36 s, and the pool is 24). The first sign-in of each unbound account sleeps 36 s inside its
   binding insert; the load-only fixture does that for the requests k6 flags. The lock lives 30 s, so a second
-  sign-in with another NameID, sent at 31 s, takes the account over and binds it. The first request then resumes and
-  its insert lands late. This is verify 0.11.0 r4's live case 4 (race matrix case 4, plan 3.2) made repeatable.
+  sign-in with another NameID, sent at 33 s, takes the account over and binds it. The first request then resumes and
+  its insert lands late. The takeover has 2 s of margin past the lock's 30 s (`STALL_SECOND_AT=33`) because the lock is
+  timed in whole seconds and is taken over only once `expires_at < now`: sent at 31 s it can arrive while the lock is
+  still live, is then refused `binding_busy`, and the cell fails its bar with the product behaving as designed. The
+  stall (`STALL_SECONDS=36`) outlasts the takeover by 3 s, and stays under the 40 s between waves. This is verify 0.11.0 r4's live case 4 (race matrix case 4, plan 3.2) made repeatable.
   Pass (`verdict=PASS`):
 
   | Bar | Where |
