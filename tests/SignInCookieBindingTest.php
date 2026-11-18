@@ -795,9 +795,33 @@ class SignInCookieBindingTest extends TestCase {
 		$GLOBALS['__wp_object_cache'] = [];
 		$this->assertSame( 'unknown_request', $this->deliver( self::response( $started['id'] ), null )['events'][0]['reason'] ?? null, 'no flag at all' );
 
-		// A flag that is not an end time in the future never opens it.
+		// A flag that is not an end time in the future never opens it: a string of digits in the past, or a
+		// string that is not only digits (Chris, 0.14.0 review Q5).
+		$GLOBALS['__wp_cache_global_groups'][ SIGN_IN_RATE_GROUP ] = true;
+		$future = (string) ( time() + 600 );
+		foreach ( [ (string) ( time() - 1 ), ' ' . $future, $future . ' ', '+' . $future, $future . '.0', '0x' . dechex( time() + 600 ), '1e10', '-1', '', str_repeat( '9', 20 ), [ time() + 600 ], (float) ( time() + 600 ), true ] as $flag ) {
+			$GLOBALS['__wp_object_cache'][0][ SIGN_IN_RATE_GROUP ][ hash( 'sha256', 'cookie_bound_until|network 1' ) ] = $flag;
+			$this->assertSame( 'unknown_request', $this->deliver( self::response( $started['id'] ), null )['events'][0]['reason'] ?? null, 'flag ' . var_export( $flag, true ) );
+		}
+	}
+
+	/**
+	 * Red on f055f10 (Chris, 0.14.0 review Q5): an object cache that returns numbers as strings handed the flag
+	 * back as "1795...", which is_int() refused, so the window never opened and sub-site sign-ins on a subdomain
+	 * network were refused during a flood. A string of digits is an end time like the int.
+	 */
+	public function test_a_flag_returned_as_a_string_of_digits_opens_the_window(): void {
+		$started = $this->cookie_bound_on_sub_site();
 		$GLOBALS['__wp_cache_global_groups'][ SIGN_IN_RATE_GROUP ] = true;
 		$GLOBALS['__wp_object_cache'][0][ SIGN_IN_RATE_GROUP ][ hash( 'sha256', 'cookie_bound_until|network 1' ) ] = (string) ( time() + 600 );
-		$this->assertSame( 'unknown_request', $this->deliver( self::response( $started['id'] ), null )['events'][0]['reason'] ?? null, 'a string flag' );
+
+		$forwarded = $this->deliver( self::response( $started['id'] ), null );
+
+		$this->assertNull( $forwarded['status'], 'forwarded, as with the int flag' );
+		$this->assertSame( [], $forwarded['events'] );
+		$this->assertTrue( \WPVIP\SSO\Security\cookie_bound_window_open() );
+
+		$this->as_consumer();
+		$this->assert_refused( $this->deliver( self::response( $started['id'] ), null ), 'unbound_request', 'the consumer still requires its token' );
 	}
 }

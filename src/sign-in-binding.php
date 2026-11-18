@@ -945,6 +945,10 @@ function cookie_bound_window_key() {
  * in the last SIGN_IN_REQUEST_TTL seconds, so a Response the forwarding site
  * sees may answer a request that has no index row (decision D3). The flag
  * holds its own end time, so a cache that keeps it too long changes nothing.
+ * The end time is an int as written, or a string of digits, as an object
+ * cache that hands numbers back as strings returns it (Chris, 0.14.0 review
+ * Q5); anything else (a sign, a space, a decimal point, an array) keeps the
+ * window shut.
  *
  * @return bool
  */
@@ -958,6 +962,10 @@ function cookie_bound_window_open() {
 	}
 
 	$until = wp_cache_get( cookie_bound_window_key(), SIGN_IN_RATE_GROUP );
+
+	if ( is_string( $until ) && 1 === preg_match( '/\A[0-9]{1,19}\z/', $until ) ) {
+		$until = (int) $until;
+	}
 
 	return is_int( $until ) && $until > time();
 }
