@@ -608,6 +608,14 @@ if ( ! function_exists( 'get_sites' ) ) {
 			sort( $sites );
 		}
 
+		// Core's `count`: the number of sites, one COUNT query (Census\ uses it, PA-vip-sso-172).
+		if ( ! empty( $args['count'] ) ) {
+			$GLOBALS['__wp_site_count_calls'] = ( $GLOBALS['__wp_site_count_calls'] ?? 0 ) + 1;
+			return count( $sites );
+		}
+
+		$GLOBALS['__wp_get_sites_calls'][] = [ $offset, $number ];
+
 		return $number ? array_slice( $sites, $offset, $number ) : $sites;
 	}
 }
@@ -1524,6 +1532,9 @@ if ( ! function_exists( 'absint' ) ) {
 if ( ! function_exists( 'update_option' ) ) {
 	function update_option( $name, $value, $autoload = null ) {
 		vip_sso_test_record_write( 'update_option' );
+		// The autoload flag each option was last written with (PA-vip-sso-172: the census options are not autoloaded).
+		$GLOBALS['__wp_option_autoload'][ $name ] = $autoload;
+		$GLOBALS['__wp_option_writes'][]          = $name;
 		// A row add_option() wrote is updated in place, as in the database.
 		$blog = $GLOBALS['__wp_current_blog'];
 		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
@@ -1538,6 +1549,7 @@ if ( ! function_exists( 'update_option' ) ) {
 if ( ! function_exists( 'update_site_option' ) ) {
 	function update_site_option( $name, $value ) {
 		vip_sso_test_record_write( 'update_site_option' );
+		$GLOBALS['__wp_option_writes'][] = $name; // By name, for the census job's write counts (PA-vip-sso-172).
 		$GLOBALS['__wp_site_options'][ $name ] = $value;
 		return true;
 	}
@@ -1783,6 +1795,7 @@ require_once dirname( __DIR__ ) . '/src/audience-binding.php';
 require_once dirname( __DIR__ ) . '/src/sp-metadata.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
+require_once dirname( __DIR__ ) . '/src/census.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';
 require_once dirname( __DIR__ ) . '/src/legacy-cleanup.php';

@@ -630,6 +630,20 @@ function role_holders( array $site_ids, array $roles, int $limit ): ?array {
 }
 
 /**
+ * The database's error text for the last statement, '' when it succeeded.
+ * No statement: it reads `wpdb::$last_error`, so the census can tell a
+ * missing `meta_key` index from a passing error right after role_holders()
+ * returned null (Census\read_error_kind()). Read it before any other query.
+ *
+ * @return string
+ */
+function last_read_error(): string {
+	global $wpdb;
+
+	return is_object( $wpdb ) ? (string) ( $wpdb->last_error ?? '' ) : '';
+}
+
+/**
  * Whether a table exists. A failed query reads as missing.
  *
  * @internal

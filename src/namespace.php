@@ -292,6 +292,19 @@ function bootstrap() {
 	foreach ( array( 'set_user_role', 'add_user_role', 'remove_user_role', 'add_user_to_blog', 'remove_user_from_blog' ) as $role_change ) {
 		add_action( $role_change, __NAMESPACE__ . '\\Users\\invalidate_network_roles' );
 	}
+	// Administrator census (src/census.php): the job, and the changes that
+	// make its snapshot stale. Role and meta hooks bump only when an
+	// administrator-level role or capability is involved.
+	add_action( Census\JOB_HOOK, __NAMESPACE__ . '\\Census\\run_job', 10, 0 );
+	add_action( 'set_user_role', __NAMESPACE__ . '\\Census\\on_set_user_role', 10, 3 );
+	add_action( 'add_user_role', __NAMESPACE__ . '\\Census\\on_role_change', 10, 2 );
+	add_action( 'remove_user_role', __NAMESPACE__ . '\\Census\\on_role_change', 10, 2 );
+	add_action( 'add_user_to_blog', __NAMESPACE__ . '\\Census\\on_add_user_to_blog', 10, 2 );
+	add_action( 'added_user_meta', __NAMESPACE__ . '\\Census\\on_capabilities_meta', 10, 4 );
+	add_action( 'updated_user_meta', __NAMESPACE__ . '\\Census\\on_capabilities_meta', 10, 4 );
+	foreach ( array( 'remove_user_from_blog', 'granted_super_admin', 'revoked_super_admin', 'deleted_user', 'wp_initialize_site', 'wp_delete_site' ) as $census_change ) {
+		add_action( $census_change, __NAMESPACE__ . '\\Census\\bump', 10, 0 );
+	}
 	add_action(
 		'plugins_loaded',
 		function () {
