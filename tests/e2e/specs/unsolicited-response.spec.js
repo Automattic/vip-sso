@@ -24,8 +24,33 @@ const COOKIE = '__Host-vip_sso_sign_in';
  * Domain), a planted unprefixed cookie with the right nonce does not bind,
  * and the Path=/ cookie still reaches the sub-site across the multisite
  * forward.
+ * PA-vip-sso-163: the answer is claimed after php-saml validated the
+ * Response. An unsigned Response naming the browser's own outstanding
+ * request writes no row to the replay table and does not use the request
+ * up; the genuine Response then signs in and writes one row; the genuine
+ * Response again, from a browser still holding the cookie, is refused as
+ * `replayed`. Row counts are read from the table.
  */
 test.describe.configure( { mode: 'serial' } );
+
+const KIND_SIGN_IN_ANSWER = 4;
+
+/**
+ * Rows of the sign-in answer kind in {base_prefix}vip_sso_replay. Counted
+ * through `wp eval` here, in test code: the plugin's own code reaches the
+ * database only through src/store.php (R13).
+ */
+function answerRows( service ) {
+	const php = [
+		'global $wpdb;',
+		'$replay = $wpdb->base_prefix . "vip_sso_replay";',
+		`echo "ROWS:" . (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$replay} WHERE kind = %d", ${ KIND_SIGN_IN_ANSWER } ) );`,
+	].join( ' ' );
+	const out = wp( service, `eval '${ php }'` );
+	const line = out.split( '\n' ).find( ( l ) => l.startsWith( 'ROWS:' ) );
+	expect( line, `eval printed a row count (got: ${ out })` ).toBeTruthy();
+	return Number( line.slice( 'ROWS:'.length ) );
+}
 
 /** Turn the setting on or off for one site of an instance. */
 function setReject( cli, on, url = '' ) {
@@ -202,6 +227,88 @@ test( 'setting on: a Response minted in one browser and posted from another is r
 	} finally {
 		await attacker.close();
 		await victim.close();
+	}
+} );
+
+test( 'setting on: an unsigned Response for the browser\'s own request writes no replay row; the genuine one then signs in once (PA-vip-sso-163)', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const starter = await browser.newContext();
+	const second = await browser.newContext();
+
+	try {
+		// Start a sign-in and keep the identity provider's genuine Response.
+		const page = await starter.newPage();
+		let captured = null;
+		let acs = '';
+		await page.route( `${ BASE }/sso/verify**`, async ( route ) => {
+			if ( route.request().method() === 'POST' && ! captured ) {
+				captured = Object.fromEntries( new URLSearchParams( route.request().postData() || '' ) );
+				acs = route.request().url();
+				await route.abort();
+				return;
+			}
+			await route.continue();
+		} );
+		await page.goto( `${ BASE }/wp-login.php` );
+		await page.locator( '#login-via-sso' ).click();
+		await keycloakLogin( page );
+		await expect.poll( () => captured, { timeout: 15000 } ).toBeTruthy();
+		await page.unroute( `${ BASE }/sso/verify**` );
+
+		const binding = ( await starter.cookies( BASE ) ).find( ( c ) => c.name === COOKIE );
+		expect( binding, 'the starting browser holds the binding cookie' ).toBeTruthy();
+
+		// The request it answers, from the Response root (readable whether or
+		// not the assertion is encrypted).
+		const xml = Buffer.from( captured.SAMLResponse, 'base64' ).toString( 'utf8' );
+		const named = xml.match( /<(?:[\w-]+:)?Response\b[^>]*\bInResponseTo="([^"]+)"/ );
+		expect( named, 'the genuine Response names the request' ).toBeTruthy();
+
+		// Nothing signed, no assertion: what anyone who started a sign-in can post.
+		const unsigned = Buffer.from(
+			`<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_e2e-unsigned" Version="2.0" IssueInstant="${ new Date().toISOString() }" InResponseTo="${ named[ 1 ] }"/>`,
+			'utf8'
+		).toString( 'base64' );
+
+		const rowsBefore = answerRows( 'cli' );
+		const before = auditEvents( 'wordpress' ).length;
+		const invalid = await postFrom( page, acs, { ...captured, SAMLResponse: unsigned } );
+
+		expect( invalid.status(), 'php-saml refuses it' ).toBe( 400 );
+		expect( await signedIn( starter ) ).toBe( false );
+		expect( answerRows( 'cli' ), 'no replay row for a Response that was not validated' ).toBe( rowsBefore );
+		const bindingReasons = auditEvents( 'wordpress' ).slice( before )
+			.filter( ( e ) => e.event === 'sign_in_response_refused' )
+			.map( ( e ) => e.reason )
+			.filter( ( reason ) => [ 'unsolicited', 'unbound_request', 'unknown_request', 'replayed' ].includes( reason ) );
+		expect( bindingReasons, 'the request binding refused nothing: the check passed and php-saml refused' ).toEqual( [] );
+		expect( ( await starter.cookies( BASE ) ).some( ( c ) => c.name === COOKIE ), 'the browser keeps its binding cookie' ).toBe( true );
+
+		// The request was not used up: the genuine Response signs in, once.
+		const accepted = await postFrom( page, acs, captured );
+		expect( accepted.status() ).toBe( 302 );
+		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+		expect( await signedIn( starter ) ).toBe( true );
+		expect( answerRows( 'cli' ), 'one row for the one validated answer' ).toBe( rowsBefore + 1 );
+		expect( ( await starter.cookies( BASE ) ).some( ( c ) => c.name === COOKIE ), 'cleared once answered' ).toBe( false );
+
+		// The same Response again, from a signed-out browser that still holds
+		// the cookie: validated, then refused at the claim.
+		await second.addCookies( [ { name: COOKIE, value: binding.value, domain: 'localhost', path: '/', secure: true, httpOnly: true, sameSite: 'None' } ] );
+		const replayFrom = auditEvents( 'wordpress' ).length;
+		const replay = await postFrom( await second.newPage(), acs, captured );
+
+		expect( replay.status() ).toBe( 400 );
+		expect( await replay.text() ).toContain( REFUSED );
+		expect( await signedIn( second ) ).toBe( false );
+		const refusals = auditEvents( 'wordpress' ).slice( replayFrom ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refusals ).toHaveLength( 1 );
+		expect( refusals[ 0 ].reason ).toBe( 'replayed' );
+		expect( refusals[ 0 ].request ).toMatch( /^[0-9a-f]{12}$/ );
+		expect( answerRows( 'cli' ), 'still the one row' ).toBe( rowsBefore + 1 );
+	} finally {
+		await starter.close();
+		await second.close();
 	}
 } );
 
