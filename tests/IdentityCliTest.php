@@ -110,6 +110,10 @@ class IdentityCliTest extends TestCase {
 	private function user( int $id, string $email, array $roles = [], string $login = '' ): WP_User {
 		$user                            = new WP_User( $id, $email );
 		$user->roles                     = $roles;
+		// The capabilities row WordPress keeps for these roles: the census reads it (0.14.0).
+		if ( $roles ) {
+			$GLOBALS['__wp_user_meta'][ $id ][ \WPVIP\SSO\Store\capabilities_key( get_current_blog_id() ) ] = array_fill_keys( $roles, true );
+		}
 		$user->user_login                = '' === $login ? 'login' . $id : $login;
 		$GLOBALS['__wp_users'][ $email ] = $user;
 
@@ -1091,10 +1095,11 @@ class IdentityCliTest extends TestCase {
 
 		$run = $this->bindings( [ 'status' => 'all' ] );
 
+		// 0.14.0 (PA-vip-sso-172): the walk stops at the failed page, with no fallback count.
 		$this->assertNull( $run['error'] );
-		$this->assertSame( [ 10 ], self::ids_of( $run ), 'this site is still counted' );
-		$this->assertSame( 'The network\'s accounts could not be read; only this site\'s were examined.', self::last( $run, 'warning' ) );
+		$this->assertSame( 'The network\'s administrator-level accounts could not be read in full (0 of 1 sites examined); the list is incomplete. Run the command again.', self::last( $run, 'warning' ) );
 		$this->assertStringNotContainsString( 'Only 1 of 1', $run['text'] );
+		$this->assertStringNotContainsString( 'second budget', $run['text'], 'a failed read is not a budget that ran out' );
 	}
 
 	public function test_bindings_counts_through_the_budgeted_live_read(): void {
@@ -1114,10 +1119,12 @@ class IdentityCliTest extends TestCase {
 		$queries = $GLOBALS['__wp_user_queries'];
 		$this->assertSame( $calls, $GLOBALS['__wp_get_users_calls'], 'no get_users() call' );
 
-		$this->assertCount( 1, $queries, 'one role query on a single site' );
-		$this->assertSame( [ 'administrator' ], $queries[0]['role__in'] );
-		$this->assertSame( 'ID', $queries[0]['fields'] );
-		$this->assertSame( \WPVIP\SSO\Identity\MAX_EXAMINED, $queries[0]['number'] );
+		// 0.14.0 (PA-vip-sso-172): one capped Store\role_holders() statement, no WP_User_Query.
+		$this->assertSame( [], $queries, 'no WP_User_Query on a single site' );
+		$roles = array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'FORCE INDEX (meta_key)' ) ) );
+		$this->assertCount( 1, $roles, 'one role statement on a single site' );
+		$this->assertStringContainsString( "IN ('wp_capabilities', 'wp_capabilities'", $roles[0], 'the current site only, by exact key' );
+		$this->assertStringEndsWith( ' LIMIT ' . ( \WPVIP\SSO\Identity\MAX_EXAMINED + 1 ), $roles[0] );
 		$this->assertSame( 0, $GLOBALS['__wp_meta_value_scans'], 'no scan by meta value' );
 	}
 

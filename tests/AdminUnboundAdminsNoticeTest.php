@@ -8,13 +8,12 @@
  * plan 3.2). It shows only on the screen that carries the VIP SSO section,
  * only to someone who may change the settings, only while binding is strict
  * and SSO is configured, and never names an account. The live read the CLI
- * uses (binding_census(), Census\count_live()) is covered at the end.
+ * uses (Census\count_live()) is covered at the end.
  */
 
 use PHPUnit\Framework\TestCase;
 
 use function WPVIP\SSO\Admin\unbound_admins_notice;
-use function WPVIP\SSO\Identity\binding_census;
 use function WPVIP\SSO\Identity\reset_request_state;
 use function WPVIP\SSO\Identity\write_binding;
 use function WPVIP\SSO\Preflight\check_identity_binding;
@@ -50,6 +49,10 @@ require_once dirname( __DIR__ ) . '/src/admin.php';
 class AdminUnboundAdminsNoticeTest extends TestCase {
 
 	private const ENV = 'VIP_SAML_IDENTITY_BINDING';
+
+	/** Generation tokens in Census\generation()'s form (32 hex characters). */
+	private const TOKEN_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+	private const TOKEN_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
 	/** @var string */
 	private $log_file = '';
@@ -131,6 +134,10 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$email                           = $login . '@example.test';
 		$user                            = new WP_User( $id, $email );
 		$user->roles                     = $roles;
+		// The capabilities row WordPress keeps for these roles: the census reads it (0.14.0).
+		if ( $roles ) {
+			$GLOBALS['__wp_user_meta'][ $id ][ \WPVIP\SSO\Store\capabilities_key( get_current_blog_id() ) ] = array_fill_keys( $roles, true );
+		}
 		$user->user_login                = $login;
 		$GLOBALS['__wp_users'][ $email ] = $user;
 
@@ -170,16 +177,22 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 			'sites_total'    => 1,
 			'complete'       => true,
 			'more'           => false,
+			'read_error'     => '',
 			'computed_at'    => time(),
-			'generation'     => 'token-a',
+			'generation'     => self::TOKEN_A,
 		];
-		$token    = $stale ? 'token-b' : 'token-a';
+		$token    = $stale ? self::TOKEN_B : self::TOKEN_A;
 
 		if ( \WPVIP\SSO\Identity\counts_network_wide() ) {
-			$GLOBALS['__wp_site_options']['vip_sso_census']            = $snapshot;
+			$GLOBALS['__wp_site_options']['vip_sso_census'] = $snapshot;
+		} else {
+			$GLOBALS['__wp_options']['vip_sso_census'] = $snapshot;
+		}
+
+		// The token is network-wide on any multisite (per-site snapshots go stale together).
+		if ( is_multisite() ) {
 			$GLOBALS['__wp_site_options']['vip_sso_census_generation'] = $token;
 		} else {
-			$GLOBALS['__wp_options']['vip_sso_census']            = $snapshot;
 			$GLOBALS['__wp_options']['vip_sso_census_generation'] = $token;
 		}
 	}
@@ -429,6 +442,40 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertStringContainsString( '<p>Updating.</p>', $html );
 	}
 
+	/**
+	 * A snapshot whose read failed (PA-vip-sso-172's `read_error`) is stale, and
+	 * the job does not book itself again after it: the screen books the retry
+	 * for a transient failure and says so; a permanent one under the current
+	 * token books nothing (it would fail the same way). Either way the notice
+	 * says the number may be low, not "so far" (assembly 0.14.0).
+	 */
+	public function test_a_snapshot_whose_read_failed_says_the_number_may_be_low_and_retries_only_a_transient_failure(): void {
+		$this->store_snapshot( [ 'unbound' => 2, 'complete' => false, 'read_error' => 'transient', 'sites_examined' => 0, 'sites_total' => 1 ] );
+
+		$html = $this->notice();
+
+		$this->assertStringContainsString( 'The last count could not read every administrator-level account, so this number may be low.', $html );
+		$this->assertStringNotContainsString( 'examined so far', $html );
+		$this->assertStringContainsString( '<p>Updating.</p>', $html );
+		$this->assertArrayHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'], 'the screen books the retry' );
+
+		$GLOBALS['__wp_cron']        = [];
+		$GLOBALS['__wp_write_calls'] = [];
+		$this->store_snapshot( [ 'unbound' => 2, 'complete' => false, 'read_error' => 'permanent', 'sites_examined' => 0, 'sites_total' => 1 ] );
+
+		$html = $this->notice();
+
+		$this->assertStringContainsString( 'so this number may be low.', $html );
+		$this->assertStringNotContainsString( 'Updating.', $html, 'nothing is updating' );
+		$this->assertSame( [], $GLOBALS['__wp_cron'], 'a permanent failure books no run under the same token' );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+
+		$this->store_snapshot( [ 'unbound' => 2, 'complete' => false, 'read_error' => 'permanent' ], true );
+		$this->notice();
+
+		$this->assertArrayHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'], 'a bump since the failure books one' );
+	}
+
 	public function test_a_snapshot_past_its_maximum_age_is_stale_too(): void {
 		$this->store_snapshot( [ 'unbound' => 1, 'computed_at' => time() - \WPVIP\SSO\Census\CENSUS_MAX_AGE - 5 ] );
 
@@ -535,7 +582,12 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertStringContainsString( '3 administrator-level accounts', $this->notice() );
 	}
 
-	// --- the live read the CLI uses (Identity\binding_census(), Census\count_live()) ---
+	// --- the live read the CLI uses (Census\count_live()) ---
+
+	/** The CLI's live count, as preflight and `bindings` run it. */
+	private function live( int $cap = \WPVIP\SSO\Identity\MAX_EXAMINED ): array {
+		return \WPVIP\SSO\Census\count_live( \WPVIP\SSO\Census\CENSUS_CLI_SECONDS, $cap );
+	}
 
 
 	/** An unbound account whose only administrator role is on another site of the network. */
@@ -562,7 +614,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 			$this->assertTrue( \WPVIP\SSO\Identity\is_privileged( $account ), "sign-in treats account {$id} as administrator-level" );
 		}
 
-		$census = binding_census();
+		$census = $this->live();
 
 		$this->assertSame( [ 2, 21, 22, 23 ], $census['unbound'], 'every account sign-in refuses, and only those' );
 		$this->assertSame( 'network', $census['accounts']['scope'] );
@@ -580,7 +632,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->other_site_admin( 22, 6 );
 		$this->bind( 22 );
 
-		$census = binding_census();
+		$census = $this->live();
 
 		$this->assertSame( [ 21, 22 ], $census['accounts']['ids'] );
 		$this->assertSame( 2, $census['accounts']['total'] );
@@ -594,14 +646,15 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 			$this->other_site_admin( $id, 5 );
 		}
 
-		$census = binding_census( 2 );
+		$census = $this->live( 2 );
 
 		$this->assertCount( 2, $census['accounts']['ids'], 'at most the cap is loaded' );
 		$this->assertSame( [], array_diff( $census['accounts']['ids'], [ 21, 22, 23, 24, 25 ] ) );
 		$this->assertTrue( $census['accounts']['more'], 'more exist than were read' );
 		$this->assertSame( 2, $census['accounts']['total'], 'the number read: past the cap the network count says "more", it does not count (V3-03)' );
 		$this->assertTrue( $census['accounts']['truncated'] );
-		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'and no second statement' );
+		// The main site's page (no match there) and the page that reached the cap; no third statement after it.
+		$this->assertCount( 2, $GLOBALS['wpdb']->queries, 'and no statement past the cap' );
 
 		$GLOBALS['wpdb']->reset();
 		$check = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ], 2 );
@@ -618,7 +671,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->network_mode();
 		$this->other_site_admin( 21, 5 );
 
-		$census = binding_census();
+		$census = $this->live();
 		$check  = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ] );
 
 		$this->assertFalse( $census['accounts']['more'] );
@@ -632,16 +685,25 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$GLOBALS['__wp_super_admins'][9] = true;
 		$GLOBALS['__wp_switch_count']    = 0;
 
-		$census = binding_census();
+		$census = $this->live();
 
 		$this->assertSame( [ 9, 21 ], $census['unbound'], 'a Super Admin with no role anywhere is counted too' );
 
 		$statements = $GLOBALS['wpdb']->queries;
-		$this->assertCount( 1, $statements, 'one statement for every site' );
-		$this->assertStringStartsWith( "SELECT user_id FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key IN ('wp_capabilities', 'wp_5_capabilities', ", $statements[0], 'exact capabilities keys of the network\'s sites, read through the meta_key index, which the statement names' );
-		$this->assertStringNotContainsString( 'meta_key LIKE', $statements[0] );
-		$this->assertStringNotContainsString( 'meta_key REGEXP', $statements[0] );
-		$this->assertStringEndsWith( "b:1;' LIMIT " . ( \WPVIP\SSO\Identity\MAX_EXAMINED + 1 ), $statements[0], 'capped, one more row to see whether more exist; no ORDER BY' );
+		// 0.14.0 (PA-vip-sso-172): the main site alone first (V4-02), then one statement per page of up to 200 other sites.
+		$this->assertCount( 2, $statements, 'one statement for the main site, one for the page of the other sites' );
+		$this->assertStringStartsWith( "SELECT user_id FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key IN ('wp_capabilities', 'wp_capabilities', ", $statements[0], 'the main site alone, read through the meta_key index, which the statement names' );
+		$this->assertStringStartsWith( "SELECT user_id FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key IN ('wp_5_capabilities', ", $statements[1], 'exact capabilities keys of the other sites' );
+		$this->assertStringNotContainsString( "'wp_capabilities'", $statements[1], 'the main site is not read twice' );
+
+		foreach ( $statements as $statement ) {
+			$this->assertStringNotContainsString( 'meta_key LIKE', $statement );
+			$this->assertStringNotContainsString( 'meta_key REGEXP', $statement );
+			$this->assertStringNotContainsString( 'ORDER BY', $statement );
+			$this->assertMatchesRegularExpression( '/ LIMIT \d+$/', $statement, 'capped, one more row to see whether more exist' );
+		}
+
+		$this->assertStringEndsWith( ' LIMIT ' . ( \WPVIP\SSO\Identity\MAX_EXAMINED + 1 ), $statements[0], 'the whole row cap is left for the first page' );
 
 		$this->assertCount( 1, $GLOBALS['__wp_user_queries'], 'no WP_User_Query for the roles; one for the Super Admins' );
 		$this->assertFalse( $GLOBALS['__wp_user_queries'][0]['count_total'], 'the Super Admin query reads no FOUND_ROWS()' );
@@ -656,14 +718,18 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$GLOBALS['wpdb']->fault       = 'false';
 		$GLOBALS['wpdb']->fault_match = '/^SELECT user_id FROM `wp_usermeta` FORCE INDEX/';
 
-		$census = binding_census();
+		$census = $this->live();
 
-		$this->assertSame( [ 2 ], $census['unbound'], 'the current site is still counted, through WP_User_Query' );
-		$this->assertSame( 'site', $census['accounts']['scope'] );
-		$this->assertTrue( $census['accounts']['truncated'], 'and the count says it is incomplete' );
+		// 0.14.0 (PA-vip-sso-172): the walk stops at the failed page; there is no fallback count.
+		$this->assertSame( 'network', $census['accounts']['scope'] );
+		$this->assertFalse( $census['accounts']['complete'], 'the count says it is incomplete' );
+		$this->assertTrue( $census['accounts']['truncated'] );
+		$this->assertSame( 'transient', $census['accounts']['read_error'] );
 
 		$check = check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ] );
+		$this->assertSame( 'warn', $check['status'], 'never a pass' );
 		$this->assertStringContainsString( 'The administrator-level accounts of the network could not be read', $check['message'] );
+		$this->assertStringNotContainsString( 'There are no administrator-level accounts to bind.', $check['message'], 'never a clean zero' );
 	}
 
 	public function test_per_site_mode_on_a_multisite_still_counts_the_current_site(): void {
@@ -672,11 +738,15 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->user( 2, 'siteadmin' );
 		$this->other_site_admin( 21, 5 );
 
-		$census = binding_census();
+		$census = $this->live();
 
 		$this->assertSame( [ 2 ], $census['unbound'] );
 		$this->assertSame( 'site', $census['accounts']['scope'] );
-		$this->assertSame( [ 'administrator' ], $GLOBALS['__wp_user_queries'][0]['role__in'] );
+
+		$statements = $GLOBALS['wpdb']->queries;
+		$this->assertCount( 1, $statements, 'the current site only' );
+		$this->assertStringContainsString( "IN ('wp_capabilities', 'wp_capabilities'", $statements[0] );
+		$this->assertStringNotContainsString( 'wp_5_capabilities', $statements[0], 'no other site is read' );
 	}
 
 	public function test_a_super_admin_without_an_administrator_role_is_counted(): void {
@@ -685,7 +755,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->user( 9, 'rootuser', [] );
 		$GLOBALS['__wp_super_admins'][9] = true;
 
-		$this->assertSame( [ 1, 9 ], binding_census()['unbound'] );
+		$this->assertSame( [ 1, 9 ], $this->live()['unbound'] );
 	}
 
 	public function test_the_count_is_read_in_chunks_of_500_and_flags_a_truncated_read(): void {
@@ -693,7 +763,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 			$this->user( $i, 'admin' . $i );
 		}
 
-		$census = binding_census( 2 );
+		$census = $this->live( 2 );
 
 		$this->assertTrue( $census['accounts']['truncated'] );
 		$this->assertSame( [ 1, 2 ], $census['unbound'], 'only the examined accounts are counted' );
@@ -706,7 +776,8 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->reset_cost();
 		check_identity_binding( [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ] );
 
-		$this->assertCount( 1, $GLOBALS['__wp_user_queries'], 'single site: one capped role query' );
+		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'single site: one capped role_holders() statement' );
+		$this->assertSame( [], $GLOBALS['__wp_user_queries'], 'and no WP_User_Query' );
 		$this->assertCount( 1, $GLOBALS['__wp_meta_cache_calls'], 'one usermeta read for up to 500 accounts' );
 
 		$this->store_snapshot();

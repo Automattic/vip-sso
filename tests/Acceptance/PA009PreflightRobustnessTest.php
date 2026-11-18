@@ -785,6 +785,11 @@ class PA009PreflightRobustnessTest extends TestCase {
 
 		$this->assertCount( 2, $this->identity_binding, 'identity_binding present in both golden cases' );
 		foreach ( $this->identity_binding as $check ) {
+			// 0.14.0 (PA-vip-sso-173): the CLI's live count says so and when it ran.
+			$this->assertSame( 'live', $check['detail']['census_source'] );
+			$this->assertIsInt( $check['detail']['computed_at'] );
+			unset( $check['detail']['census_source'], $check['detail']['computed_at'] );
+
 			$this->assertSame( [
 				'id'      => 'identity_binding',
 				'status'  => 'pass',

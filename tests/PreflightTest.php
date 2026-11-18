@@ -3387,6 +3387,10 @@ class PreflightTest extends TestCase {
 	private function binding_account( int $id, array $roles = [ 'administrator' ], string $login = '' ): WP_User {
 		$user                                           = new WP_User( $id, "person{$id}@corp.example" );
 		$user->roles                                    = $roles;
+		// The capabilities row WordPress keeps for these roles: the census reads it (0.14.0).
+		if ( $roles ) {
+			$GLOBALS['__wp_user_meta'][ $id ][ \WPVIP\SSO\Store\capabilities_key( get_current_blog_id() ) ] = array_fill_keys( $roles, true );
+		}
 		$user->user_login                               = '' === $login ? "person{$id}" : $login;
 		$GLOBALS['__wp_users'][ $user->user_email ]     = $user;
 
@@ -3615,14 +3619,17 @@ class PreflightTest extends TestCase {
 
 		$check = \WPVIP\SSO\Preflight\check_identity_binding( \WPVIP\SSO\Preflight\build_config()['config'], 3 );
 
+		// 0.14.0 (PA-vip-sso-172): every scope reads through Store\role_holders(), which
+		// says "more" past its cap and does not count the rest (no FOUND_ROWS()).
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertTrue( $check['detail']['truncated'] );
+		$this->assertTrue( $check['detail']['more_accounts'] );
 		$this->assertSame( 3, $check['detail']['examined'] );
-		$this->assertSame( 5, $check['detail']['total_admin_level'], 'the true total comes from the query, not the cap' );
+		$this->assertSame( 3, $check['detail']['total_admin_level'], 'the number read: past the cap the count says "more"' );
 		$this->assertSame( 3, $check['detail']['unbound_count'] );
-		$this->assertStringContainsString( 'Only 3 of 5 administrator-level accounts were examined', $check['message'] );
-		$this->assertSame( 3, $GLOBALS['__wp_user_queries'][0]['number'] );
-		$this->assertTrue( $GLOBALS['__wp_user_queries'][0]['count_total'] );
+		$this->assertStringContainsString( 'More administrator-level accounts may exist on the sites examined than the 3 that were read', $check['message'] );
+		$this->assertCount( 1, $GLOBALS['wpdb']->queries );
+		$this->assertStringEndsWith( ' LIMIT 4', $GLOBALS['wpdb']->queries[0], 'capped at 3, one more row to see whether more exist' );
 	}
 
 	public function test_identity_binding_does_not_pass_a_truncated_list(): void {
@@ -3661,10 +3668,15 @@ class PreflightTest extends TestCase {
 
 		run();
 
-		$this->assertCount( 1, $GLOBALS['__wp_user_queries'], 'one role query on a single site' );
-		$query = $GLOBALS['__wp_user_queries'][0];
-		$this->assertSame( [ 'administrator', 'site_manager' ], $query['role__in'] );
-		$this->assertSame( 'ID', $query['fields'] );
+		// 0.14.0 (PA-vip-sso-172): one Store\role_holders() statement on the current site's capabilities row.
+		$this->assertSame( [], $GLOBALS['__wp_user_queries'], 'no WP_User_Query on a single site' );
+		$roles = array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'FORCE INDEX (meta_key)' ) ) );
+		$this->assertCount( 1, $roles, 'one role statement on a single site' );
+		$statement = $roles[0];
+		$this->assertStringContainsString( "IN ('wp_capabilities', 'wp_capabilities'", $statement, 'the current site only, by exact key' );
+		$this->assertStringContainsString( 'administrator', $statement );
+		$this->assertStringContainsString( 'site_manager', $statement, 'a role with an administrator-level capability is asked for' );
+		$this->assertStringNotContainsString( 'editor', $statement, 'a role without one is not' );
 		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'no get_users() call' );
 		$this->assertSame( 0, $GLOBALS['__wp_meta_value_scans'] ?? 0, 'no scan by meta value' );
 	}
@@ -3696,11 +3708,16 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertSame( [ 13 ], $check['detail']['unbound_ids'], 'the Super Admin with no role here is listed once; the one who is also an administrator is bound' );
 		$this->assertSame( 2, $check['detail']['total_admin_level'] );
-		$this->assertCount( 2, $GLOBALS['__wp_user_queries'], 'one role query and one Super Admin query' );
+		$this->assertCount( 1, array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'FORCE INDEX (meta_key)' ) ), 'one role statement' );
+		$this->assertCount( 1, $GLOBALS['__wp_user_queries'], 'and one Super Admin query' );
 	}
 
 	public function test_identity_binding_fails_alone_when_the_query_throws(): void {
 		$this->configure_idp_env();
+		// The census's WP_User_Query is the Super Admin read (0.14.0): a multisite with one.
+		$GLOBALS['__wp_is_multisite'] = true;
+		$this->binding_account( 13, [] );
+		grant_super_admin( 13 );
 		$GLOBALS['__wp_user_query_throws'] = true;
 
 		$report = run();

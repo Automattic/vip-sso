@@ -651,13 +651,20 @@ class CLI {
 			}
 		}
 
-		if ( isset( $accounts['complete'] ) && ! $accounts['complete'] ) {
+		$error = (string) ( $accounts['read_error'] ?? '' );
+
+		// A failed read is incomplete too; it gets its own sentence below.
+		if ( '' === $error && isset( $accounts['complete'] ) && ! $accounts['complete'] ) {
 			WP_CLI::warning( sprintf( 'The count reached its %d-second budget with %d of %d sites examined; administrator-level accounts of the other sites are not counted.', Census\CENSUS_CLI_SECONDS, (int) $accounts['sites_examined'], (int) $accounts['sites_total'] ) );
 		}
 
-		if ( ! empty( $accounts['read_error'] ) ) {
-			// Not "only N of N": the read failed, and this site's accounts are all there is (V4-04).
-			WP_CLI::warning( 'The network\'s accounts could not be read; only this site\'s were examined.' );
+		if ( '' !== $error ) {
+			// Not "only N of N": the read failed and the list stops where it did (V4-04).
+			$failed = 'network' === ( $accounts['scope'] ?? 'site' )
+				? sprintf( 'The network\'s administrator-level accounts could not be read in full (%d of %d sites examined); the list is incomplete', (int) $accounts['sites_examined'], (int) $accounts['sites_total'] )
+				: 'This site\'s administrator-level accounts could not be read; the list is incomplete';
+
+			WP_CLI::warning( 'permanent' === $error ? $failed . ': the user meta table has no index named meta_key.' : $failed . '. Run the command again.' );
 		} elseif ( ! empty( $accounts['more'] ) ) {
 			// A network count that stopped at its cap: how many more exist is not counted.
 			WP_CLI::warning( sprintf( 'More administrator-level accounts may exist than the %d that were examined.', count( $accounts['ids'] ) ) );

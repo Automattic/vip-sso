@@ -22,6 +22,10 @@ class CensusReadersTest extends TestCase {
 
 	private const CONFIG = [ 'idp' => [ 'entityId' => 'https://idp.example.test/' ] ];
 
+	/** Generation tokens in Census\generation()'s form (32 hex characters). */
+	private const TOKEN_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+	private const TOKEN_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
 	/** @var mixed */
 	private static $default_roles;
 
@@ -70,12 +74,16 @@ class CensusReadersTest extends TestCase {
 	private function admin( int $id ): void {
 		$user                                           = new WP_User( $id, "a{$id}@example.test" );
 		$user->roles                                    = [ 'administrator' ];
+		// The capabilities row WordPress keeps for these roles: the census reads it (0.14.0).
+		if ( [ 'administrator' ] ) {
+			$GLOBALS['__wp_user_meta'][ $id ][ \WPVIP\SSO\Store\capabilities_key( get_current_blog_id() ) ] = array_fill_keys( [ 'administrator' ], true );
+		}
 		$user->user_login                               = "admin{$id}";
 		$GLOBALS['__wp_users'][ "a{$id}@example.test" ] = $user;
 	}
 
 	private function store_snapshot( array $over = [], bool $stale = false ): void {
-		$GLOBALS['__wp_options']['vip_sso_census']            = $over + [
+		$snapshot = $over + [
 			'v'              => 1,
 			'unbound'        => 2,
 			'total'          => 5,
@@ -84,10 +92,24 @@ class CensusReadersTest extends TestCase {
 			'sites_total'    => 1,
 			'complete'       => true,
 			'more'           => false,
+			'read_error'     => '',
 			'computed_at'    => 1700000000,
-			'generation'     => 'token-a',
+			'generation'     => self::TOKEN_A,
 		];
-		$GLOBALS['__wp_options']['vip_sso_census_generation'] = $stale ? 'token-b' : 'token-a';
+		$token    = $stale ? self::TOKEN_B : self::TOKEN_A;
+
+		// The census store: site options in network mode; the token is a site option on any multisite.
+		if ( \WPVIP\SSO\Identity\counts_network_wide() ) {
+			$GLOBALS['__wp_site_options']['vip_sso_census'] = $snapshot;
+		} else {
+			$GLOBALS['__wp_options']['vip_sso_census'] = $snapshot;
+		}
+
+		if ( is_multisite() ) {
+			$GLOBALS['__wp_site_options']['vip_sso_census_generation'] = $token;
+		} else {
+			$GLOBALS['__wp_options']['vip_sso_census_generation'] = $token;
+		}
 	}
 
 	/** A snapshot is current only inside CENSUS_MAX_AGE; these tests use a fresh time. */
@@ -183,6 +205,39 @@ class CensusReadersTest extends TestCase {
 		$this->assertArrayHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'] );
 	}
 
+	/** A snapshot whose read failed: never a pass, says the numbers may be low, retries only a transient failure (assembly 0.14.0). */
+	public function test_a_snapshot_whose_read_failed_warns_and_retries_only_a_transient_failure(): void {
+		$this->store_snapshot( $this->fresh( [ 'unbound' => 0, 'total' => 0, 'complete' => false, 'read_error' => 'transient', 'sites_examined' => 0, 'sites_total' => 0 ] ) );
+
+		$check = $this->snapshot_check();
+
+		$this->assertSame( 'warn', $check['status'], 'a failed read that counted none is not a pass' );
+		$this->assertSame( 'transient', $check['detail']['read_error'] );
+		$this->assertStringContainsString( 'The last count could not read every administrator-level account, so these numbers may be low.', $check['message'] );
+		$this->assertStringContainsString( 'The count is being updated', $check['message'] );
+		$this->assertArrayHasKey( 'vip_sso_census', $GLOBALS['__wp_cron'] );
+
+		$GLOBALS['__wp_cron'] = [];
+		$this->store_snapshot( $this->fresh( [ 'unbound' => 0, 'total' => 0, 'complete' => false, 'read_error' => 'permanent', 'sites_examined' => 0, 'sites_total' => 0 ] ) );
+
+		$check = $this->snapshot_check();
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringNotContainsString( 'being updated', $check['message'] );
+		$this->assertSame( [], $GLOBALS['__wp_cron'], 'the job would fail the same way' );
+	}
+
+	public function test_needs_recount_skips_only_a_permanent_failure_under_the_current_token_and_age(): void {
+		$this->store_snapshot( $this->fresh() );
+		$current = \WPVIP\SSO\Census\snapshot();
+
+		$this->assertFalse( \WPVIP\SSO\Census\needs_recount( $current ), 'current' );
+		$this->assertTrue( \WPVIP\SSO\Census\needs_recount( [ 'read_error' => 'transient' ] + $current ) );
+		$this->assertFalse( \WPVIP\SSO\Census\needs_recount( [ 'read_error' => 'permanent' ] + $current ) );
+		$this->assertTrue( \WPVIP\SSO\Census\needs_recount( [ 'read_error' => 'permanent', 'generation' => self::TOKEN_B ] + $current ), 'a bump since' );
+		$this->assertTrue( \WPVIP\SSO\Census\needs_recount( [ 'read_error' => 'permanent', 'computed_at' => time() - \WPVIP\SSO\Census\CENSUS_MAX_AGE - 1 ] + $current ), 'past the age' );
+	}
+
 	public function test_a_stale_snapshot_that_counted_none_is_not_a_pass(): void {
 		$this->store_snapshot( $this->fresh( [ 'unbound' => 0, 'total' => 4 ] ), true );
 
@@ -190,6 +245,9 @@ class CensusReadersTest extends TestCase {
 	}
 
 	public function test_an_incomplete_snapshot_says_how_far_it_got_and_is_not_a_pass(): void {
+		// A network snapshot is read in network mode only (Census\snapshot() checks the scope).
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
 		$this->store_snapshot( $this->fresh( [ 'unbound' => 0, 'total' => 4, 'complete' => false, 'more' => true, 'sites_examined' => 40, 'sites_total' => 90, 'scope' => 'network' ] ) );
 
 		$check = $this->snapshot_check();
@@ -312,18 +370,26 @@ class CensusReadersTest extends TestCase {
 		$this->assertSame( [ 'More administrator-level accounts may exist on the sites examined than the 3 that were read; wp vip-sso bindings lists what it can reach.' ], $warns );
 	}
 
-	/** Red on faa6940 (V4-04): the same sentence, with "run the check again", whatever the cause. */
+	/**
+	 * Red on faa6940 (V4-04): the same sentence, with "run the check again", whatever the cause.
+	 * Census\count_live() stops at the failed page with no fallback count, and a
+	 * failed read is incomplete too: one sentence, not the budget one as well.
+	 */
 	public function test_a_transient_failure_keeps_run_the_check_again(): void {
-		$warns = identity_binding_census_warns( $this->accounts( [ 'scope' => 'site', 'truncated' => true, 'read_error' => 'transient' ] ) );
+		$warns = identity_binding_census_warns( $this->accounts( [ 'truncated' => true, 'complete' => false, 'sites_examined' => 1, 'sites_total' => 10, 'read_error' => 'transient' ] ) );
 
-		$this->assertSame( [ 'The administrator-level accounts of the network could not be read, so only this site\'s were examined; run the check again.' ], $warns );
+		$this->assertSame( [ 'The administrator-level accounts of the network could not be read in full (1 of 10 sites examined), so the count is incomplete; run the check again.' ], $warns );
+
+		$site = identity_binding_census_warns( $this->accounts( [ 'scope' => 'site', 'truncated' => true, 'complete' => false, 'sites_examined' => 0, 'sites_total' => 0, 'read_error' => 'transient' ] ) );
+
+		$this->assertSame( [ 'The administrator-level accounts of this site could not be read, so the count is incomplete; run the check again.' ], $site, 'a site count does not speak of the network' );
 	}
 
 	public function test_a_permanent_failure_drops_run_the_check_again_and_says_why(): void {
-		$warns = identity_binding_census_warns( $this->accounts( [ 'scope' => 'site', 'truncated' => true, 'read_error' => 'permanent' ] ) );
+		$warns = identity_binding_census_warns( $this->accounts( [ 'scope' => 'site', 'truncated' => true, 'complete' => false, 'read_error' => 'permanent' ] ) );
 
 		$this->assertCount( 1, $warns );
-		$this->assertStringContainsString( 'could not be read, so only this site\'s were examined.', $warns[0] );
+		$this->assertStringContainsString( 'could not be read, so the count is incomplete.', $warns[0] );
 		$this->assertStringContainsString( 'no index named meta_key', $warns[0] );
 		$this->assertStringNotContainsString( 'run the check again', $warns[0] );
 	}
@@ -337,7 +403,9 @@ class CensusReadersTest extends TestCase {
 
 		$check = check_identity_binding( self::CONFIG );
 
-		$this->assertStringContainsString( 'could not be read, so only this site\'s were examined; run the check again.', $check['message'] );
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'The administrator-level accounts of the network could not be read in full (0 of 1 sites examined), so the count is incomplete; run the check again.', $check['message'] );
+		$this->assertStringNotContainsString( 'second budget', $check['message'], 'a failed read is not a budget that ran out' );
 		$this->assertStringNotContainsString( 'Only 1 of 1', $check['message'] );
 	}
 

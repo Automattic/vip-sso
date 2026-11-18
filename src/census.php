@@ -60,7 +60,6 @@ use function WPVIP\SSO\Store\last_read_error;
 use function WPVIP\SSO\Store\on_main_site;
 use function WPVIP\SSO\Store\role_holders;
 
-use const WPVIP\SSO\Identity\CENSUS_NOTICE_TRANSIENT;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Preflight\ADMIN_LEVEL_CAPS;
 use const WPVIP\SSO\Store\ROLE_HOLDER_SITES;
@@ -270,6 +269,24 @@ function is_stale( array $snapshot ) {
 	return ( $snapshot['generation'] ?? null ) !== generation()
 		|| time() - (int) ( $snapshot['computed_at'] ?? 0 ) > CENSUS_MAX_AGE
 		|| '' !== ( $snapshot['read_error'] ?? '' );
+}
+
+/**
+ * Whether a reader that found this snapshot should book a run: it is stale,
+ * and not only because its read failed for good. A `permanent` read error
+ * (the `meta_key` index is missing) under the current token and inside
+ * CENSUS_MAX_AGE books nothing, since the job would fail the same way; the
+ * next bump or the age books one. Pure apart from the token read.
+ *
+ * @param array $snapshot A snapshot() value.
+ * @return bool
+ */
+function needs_recount( array $snapshot ) {
+	if ( ! is_stale( $snapshot ) ) {
+		return false;
+	}
+
+	return 'permanent' !== ( $snapshot['read_error'] ?? '' ) || is_stale( array( 'read_error' => '' ) + $snapshot );
 }
 
 /**

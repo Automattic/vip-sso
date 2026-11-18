@@ -40,6 +40,7 @@ use function WPVIP\SSO\Config\stored_sp_base;
 use function WPVIP\SSO\Census\count_live;
 use function WPVIP\SSO\Census\ensure_booked;
 use function WPVIP\SSO\Census\is_stale;
+use function WPVIP\SSO\Census\needs_recount;
 use function WPVIP\SSO\Census\snapshot;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\idp_scoped;
@@ -250,7 +251,8 @@ function run( array $args = array() ) {
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
 	$checks[] = guarded( 'dashboard_sync_removed', fn() => check_dashboard_sync_removed( $forced ) );
-	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config, MAX_EXAMINED, 'snapshot' === ( $args['census'] ?? '' ) ? 'snapshot' : 'live' ) );
+	$census   = isset( $args['census'] ) && 'snapshot' === $args['census'] ? 'snapshot' : 'live';
+	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config, MAX_EXAMINED, $census ) );
 	$checks[] = guarded( 'replay_store', fn() => check_replay_store() );
 	$checks[] = $no_config['back_channel_logout'] ?? guarded( 'back_channel_logout', fn() => check_back_channel_logout() );
 
@@ -3047,6 +3049,10 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = '
 		'computed_at'       => time(),
 	);
 
+	if ( ! empty( $accounts['more'] ) ) {
+		$detail['more_accounts'] = true;
+	}
+
 	if ( isset( $accounts['complete'] ) && ! $accounts['complete'] ) {
 		$detail['census_complete'] = false;
 		$detail['sites_examined']  = (int) $accounts['sites_examined'];
@@ -3116,8 +3122,11 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = '
  */
 function identity_binding_census_warns( array $accounts ) {
 	$warns = array();
+	$error = (string) ( $accounts['read_error'] ?? '' );
 
-	if ( isset( $accounts['complete'] ) && ! $accounts['complete'] ) {
+	// Census\count_live() reports a failed read as incomplete too: only a
+	// count that ran out of time gets the budget sentence.
+	if ( '' === $error && isset( $accounts['complete'] ) && ! $accounts['complete'] ) {
 		$warns[] = sprintf( 'The count reached its %d-second budget with %d of %d sites examined, so administrator-level accounts of the other sites are not counted.', CENSUS_CLI_SECONDS, (int) $accounts['sites_examined'], (int) $accounts['sites_total'] );
 	}
 
@@ -3127,10 +3136,18 @@ function identity_binding_census_warns( array $accounts ) {
 		$warns[] = sprintf( 'More administrator-level accounts may exist on the sites examined than the %d that were read; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ) );
 	} elseif ( $accounts['total'] > count( $accounts['ids'] ) ) {
 		$warns[] = sprintf( 'Only %d of %d administrator-level accounts were examined; wp vip-sso bindings lists what it can reach.', count( $accounts['ids'] ), $accounts['total'] );
-	} elseif ( 'permanent' === ( $accounts['read_error'] ?? '' ) ) {
-		$warns[] = 'The administrator-level accounts of the network could not be read, so only this site\'s were examined. The failure is not temporary: the user meta table has no index named meta_key, which this count reads through.';
-	} elseif ( ! empty( $accounts['read_error'] ) ) {
-		$warns[] = 'The administrator-level accounts of the network could not be read, so only this site\'s were examined; run the check again.';
+	}
+
+	if ( '' !== $error ) {
+		// The walk stops at the failed page: what was read before it is
+		// counted, nothing after it (no fallback count).
+		$failed = 'network' === ( $accounts['scope'] ?? 'site' )
+			? sprintf( 'The administrator-level accounts of the network could not be read in full (%d of %d sites examined), so the count is incomplete', (int) ( $accounts['sites_examined'] ?? 0 ), (int) ( $accounts['sites_total'] ?? 0 ) )
+			: 'The administrator-level accounts of this site could not be read, so the count is incomplete';
+
+		$warns[] = 'permanent' === $error
+			? $failed . '. The failure is not temporary: the user meta table has no index named meta_key, which this count reads through.'
+			: $failed . '; run the check again.';
 	}
 
 	return $warns;
@@ -3162,6 +3179,8 @@ function identity_binding_from_snapshot( $mode, array $warns, array $detail ) {
 	}
 
 	$stale   = is_stale( $snapshot );
+	$recount = needs_recount( $snapshot );
+	$error   = (string) ( $snapshot['read_error'] ?? '' );
 	$unbound = max( 0, (int) $snapshot['unbound'] );
 	$total   = max( 0, (int) $snapshot['total'] );
 	$partial = ! empty( $snapshot['more'] ) || empty( $snapshot['complete'] );
@@ -3178,7 +3197,7 @@ function identity_binding_from_snapshot( $mode, array $warns, array $detail ) {
 		$detail['scope'] = 'network';
 	}
 
-	if ( $stale ) {
+	if ( $recount ) {
 		ensure_booked();
 		$warns[] = 'The count is being updated; this is the previous one.';
 	}
@@ -3193,7 +3212,10 @@ function identity_binding_from_snapshot( $mode, array $warns, array $detail ) {
 		$warns[] = 'More administrator-level accounts may exist than were examined.';
 	}
 
-	if ( empty( $snapshot['complete'] ) && (int) $snapshot['sites_total'] > 0 ) {
+	if ( '' !== $error ) {
+		$detail['read_error'] = $error;
+		$warns[]              = 'The last count could not read every administrator-level account, so these numbers may be low. Run wp vip-sso preflight for the cause.';
+	} elseif ( empty( $snapshot['complete'] ) && (int) $snapshot['sites_total'] > 0 ) {
 		$warns[] = sprintf( '%d of %d sites examined so far.', (int) $snapshot['sites_examined'], (int) $snapshot['sites_total'] );
 	}
 

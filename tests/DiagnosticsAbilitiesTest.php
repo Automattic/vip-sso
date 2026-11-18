@@ -848,8 +848,9 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	public function test_preflight_with_no_input_uses_the_default_window(): void {
 		$this->arrange( 'valid' );
 
-		$this->assertSameReport( \WPVIP\SSO\Preflight\run(), \WPVIP\SSO\Abilities\preflight() );
-		$this->assertSameReport( \WPVIP\SSO\Preflight\run(), \WPVIP\SSO\Abilities\preflight( null ) );
+		// The ability's identity_binding reads the census snapshot (PA-vip-sso-173).
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'census' => 'snapshot' ] ), \WPVIP\SSO\Abilities\preflight() );
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'census' => 'snapshot' ] ), \WPVIP\SSO\Abilities\preflight( null ) );
 	}
 
 	public function test_preflight_never_passes_now_through(): void {
@@ -859,7 +860,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		// second line: a far-future `now` would fail the certificate.
 		$report = \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 30, 'now' => time() + 10 * 365 * DAY_IN_SECONDS ] );
 
-		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30 ] ), $report );
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30, 'census' => 'snapshot' ] ), $report );
 	}
 
 	public function test_preflight_casts_a_numeric_string_from_a_query_string(): void {
@@ -867,7 +868,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 
 		// GET /run?input[expiry_warn_days]=60 arrives as a string; core's
 		// integer validation accepts "60".
-		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 60 ] ), \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => '60' ] ) );
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 60, 'census' => 'snapshot' ] ), \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => '60' ] ) );
 	}
 
 	public function test_preflight_on_the_kill_switch_is_the_kill_switch_report(): void {

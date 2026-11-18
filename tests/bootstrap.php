@@ -1086,8 +1086,8 @@ if ( ! function_exists( 'update_meta_cache' ) ) {
 }
 
 /**
- * Only what Identity\admin_level_accounts() asks of WP_User_Query: role__in
- * (the current site's roles) and login__in, each ignored when empty like core,
+ * Only what the plugin asks of WP_User_Query (Identity\super_admin_ids() and
+ * others): role__in and login__in, each ignored when empty like core,
  * fields => 'ID', number, count_total. Every query's arguments are recorded in
  * $GLOBALS['__wp_user_queries'].
  */
@@ -1710,8 +1710,8 @@ if ( ! function_exists( 'set_transient' ) ) {
 	}
 }
 
-// The rest of the transient API, for the settings screen notice's short cache
-// (Admin\unbound_admins_count(), Identity\forget_census_notice()). A delete is
+// The rest of the transient API (uninstall deletes the 0.13.x notice cache,
+// vip_sso_unbound_admins, by name). A delete is
 // a write, and is recorded as one. `__wp_transient_ttls` holds the expiration
 // each key was last set with (a site transient keeps its own, as `ttl`).
 if ( ! function_exists( 'get_transient' ) ) {

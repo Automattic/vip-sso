@@ -303,12 +303,12 @@ class UninstallTest extends TestCase {
 		$this->assertStringContainsString( "const UNINSTALL_CENSUS_OPTIONS = array( '" . \WPVIP\SSO\Census\SNAPSHOT_OPTION . "', '" . \WPVIP\SSO\Census\PROGRESS_OPTION . "', '" . \WPVIP\SSO\Census\GENERATION_OPTION . "' );", $source );
 	}
 
-	/** uninstall.php cannot load src/identity.php for the constant, so the name is written out; the two must agree. */
-	public function test_the_census_transient_name_in_uninstall_is_the_one_src_uses(): void {
+	/** The 0.13.x notice cache is retired in src (0.14.0: the notice reads the census snapshot); uninstall still deletes it by its 0.13.x name. */
+	public function test_uninstall_still_names_the_retired_0_13_notice_transient(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
 
-		$this->assertSame( 'vip_sso_unbound_admins', \WPVIP\SSO\Identity\CENSUS_NOTICE_TRANSIENT );
-		$this->assertStringContainsString( "const UNINSTALL_CENSUS_TRANSIENT = '" . \WPVIP\SSO\Identity\CENSUS_NOTICE_TRANSIENT . "';", $source );
+		$this->assertStringContainsString( "const UNINSTALL_CENSUS_TRANSIENT = 'vip_sso_unbound_admins';", $source );
+		$this->assertFalse( defined( 'WPVIP\\SSO\\Identity\\CENSUS_NOTICE_TRANSIENT' ), 'nothing in src reads or writes the 0.13.x cache' );
 	}
 
 	// --- the hook list cannot drift ---------------------------------------------

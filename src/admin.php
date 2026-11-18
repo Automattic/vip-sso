@@ -356,8 +356,10 @@ function kill_switch_notice() {
  * `wp vip-sso preflight`; with a stale one it shows the old count and
  * "Updating."; with an incomplete one (`more`, or a job still paging) it keeps
  * the "More administrator-level accounts" sentence and adds "N of M sites
- * examined so far". A request that finds no snapshot or a stale one books the
- * census job (Census\ensure_booked(): no token write, a cron read when one is
+ * examined so far"; with one whose read failed (`read_error`) it says the
+ * number may be low and names preflight for the cause. A request that finds no
+ * snapshot or a stale one books the census job (not for a read that failed
+ * for good, Census\needs_recount()) (Census\ensure_booked(): no token write, a cron read when one is
  * already booked), which is how per-site mode gets its first count.
  * `wp vip-sso preflight` and `wp vip-sso bindings` count live.
  *
@@ -410,8 +412,9 @@ function unbound_admins_notice() {
 		return;
 	}
 
-	$stale = \WPVIP\SSO\Census\is_stale( $snapshot );
+	$stale = \WPVIP\SSO\Census\needs_recount( $snapshot );
 	$count = max( 0, (int) $snapshot['unbound'] );
+	$error = (string) ( $snapshot['read_error'] ?? '' );
 
 	if ( $stale ) {
 		\WPVIP\SSO\Census\ensure_booked();
@@ -428,7 +431,10 @@ function unbound_admins_notice() {
 		$notes[] = __( 'More administrator-level accounts may exist than were examined.', 'vip-sso' );
 	}
 
-	if ( empty( $snapshot['complete'] ) && (int) $snapshot['sites_total'] > 0 ) {
+	if ( '' !== $error ) {
+		// The last run stopped at a read that failed: not "so far", it is not paging.
+		$notes[] = __( 'The last count could not read every administrator-level account, so this number may be low. Run wp vip-sso preflight for the cause.', 'vip-sso' );
+	} elseif ( empty( $snapshot['complete'] ) && (int) $snapshot['sites_total'] > 0 ) {
 		$notes[] = sprintf(
 			/* translators: 1: sites examined so far, 2: sites in the network */
 			__( '%1$s of %2$s sites examined so far.', 'vip-sso' ),

@@ -160,6 +160,10 @@ class IdentityIdpScopeTest extends TestCase {
 	private function user( int $id, string $email, array $roles = [], bool $super = false ): WP_User {
 		$user                            = new WP_User( $id, $email );
 		$user->roles                     = $roles;
+		// The capabilities row WordPress keeps for these roles: the census reads it (0.14.0).
+		if ( $roles ) {
+			$GLOBALS['__wp_user_meta'][ $id ][ \WPVIP\SSO\Store\capabilities_key( get_current_blog_id() ) ] = array_fill_keys( $roles, true );
+		}
 		$user->user_login                = 'login' . $id;
 		$GLOBALS['__wp_users'][ $email ] = $user;
 

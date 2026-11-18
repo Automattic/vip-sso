@@ -65,11 +65,10 @@ const UNINSTALL_CRON_HOOKS = array(
 );
 
 /**
- * The cached count behind the Network Settings notice, by name
- * (Identity\CENSUS_NOTICE_TRANSIENT; src/identity.php cannot be loaded here
- * on its own). A transient on each site in per-site mode and a site
- * transient in network mode. tests/UninstallTest.php fails when the two
- * names differ.
+ * The 0.13.x cached count behind the settings screen notice, by name. 0.14.0
+ * retired it (the notice reads the census snapshot), so nothing writes it now;
+ * an upgraded site may still hold one until it expires. A transient on each
+ * site in per-site mode and a site transient in network mode.
  */
 const UNINSTALL_CENSUS_TRANSIENT = 'vip_sso_unbound_admins';
 
