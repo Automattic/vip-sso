@@ -445,13 +445,6 @@ class StaticGuardsTest extends TestCase {
 		'claim_approval',
 	);
 
-	/**
-	 * A writer this pin tolerates on this branch only: the one-time index
-	 * migration, which PA-vip-sso-162 deletes in the same release. The entry
-	 * has no effect once the function is gone; remove it then.
-	 */
-	private const BINDING_WRITERS_LEAVING = array( 'migrate_name_id_index' );
-
 	/** The last segment of a name token (`\WPVIP\SSO\Identity\record_idp` is `record_idp`), or '' for any other token. */
 	private function name_of( $token ): string {
 		if ( ! is_array( $token ) || ! in_array( $token[0], array( T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED ), true ) ) {
@@ -601,7 +594,7 @@ class StaticGuardsTest extends TestCase {
 				}
 			}
 
-			if ( $binding && ! $locked && ! in_array( $function, self::BINDING_WRITERS_LEAVING, true ) ) {
+			if ( $binding && ! $locked ) {
 				$found[] = sprintf( '%s: %s() calls %s() on a binding or approval key outside the account lock', $label, '' === $function ? '(file scope)' : $function, $name );
 			}
 		}

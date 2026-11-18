@@ -8,7 +8,7 @@
 #   bin/seed.sh unbound <single|multi> <A|B|C|D> [--groups 100] [--copies 4]
 #                                               # S10: accounts (IDs 5,000,001..) and
 #                                               # seed/out/pairs-<shape>.tsv for `mint.sh --pairs`.
-#                                               # A, B: no binding. C: bound by an operator (binding, index
+#                                               # A, B: no binding. C: bound, source operator (binding, index
 #                                               # row and claim, no IdP or certificate rows). D: no binding,
 #                                               # two NameIDs for the stalled-holder run
 #   bin/seed.sh complete <single|multi> [--users N]
@@ -112,7 +112,7 @@ LOAD DATA LOCAL INFILE '/seed/out/unbound-users.tsv' INTO TABLE ${p}users
 LOAD DATA LOCAL INFILE '/seed/out/unbound-usermeta.tsv' INTO TABLE ${p}usermeta (user_id, meta_key, meta_value);
 SET foreign_key_checks=1, unique_checks=1;
 SQL
-	# Shape C accounts are bound by an operator, so each holds its NameID claim (unscoped: single site and network mode).
+	# Shape C accounts are bound (source operator), so each holds its NameID claim (unscoped: single site and network mode).
 	if [ "$shape" = C ]; then
 		table_exists "${p}vip_sso_name_id" || { echo "${p}vip_sso_name_id does not exist: activate the plugin first (bin/install.sh)" >&2; exit 1; }
 		my <<SQL

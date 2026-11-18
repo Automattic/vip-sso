@@ -40,10 +40,13 @@ const {
  *  - Control: a first bind signed by the primary A records [A] with `cert_source`
  *    `primary`, as before.
  *
- * Names from the plan, not yet read from the code (PA-vip-sso-164 had not
- * committed when this was written): the `cert_source` audit field and its labels
- * `primary`, `rotation`, `metadata_extra`, and the preflight detail key
- * `extra_signing_certs`.
+ * Read against the code at the 0.13.0 assembly: `cert_source` is one of
+ * `Identity\CERT_SOURCES` (`primary`, `rotation`, `metadata_extra`) and is on
+ * `identity_bound` whenever a certificate was recorded with the binding (never on
+ * an operator's bind); `identity_binding_rotated` only ever says `primary` or
+ * `rotation`, because a sign-in an extra verifies never changes a set. The
+ * preflight detail key is `extra_signing_certs` (a count), set only when it is
+ * above zero, with the check at `warn`.
  *
  * The Keycloak users are this spec's own: made through the admin API on a request
  * context the spec owns (beforeAll), removed in afterAll step by step. The realm's

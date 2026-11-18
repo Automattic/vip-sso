@@ -407,29 +407,14 @@ test( 'setting on, subdomain multisite: the main site refuses a Response for no 
  * the claim used to run before. Red on 0.12.1: one kind 4 row from the invalid
  * response, and the genuine response then refused as a replay.
  *
- * Names from the plan, not yet read from the code (PA-vip-sso-163 had not
- * committed when this was written): the claim moves to `wpsimplesaml_match_user`
- * priority 3 (`Security\claim_sign_in_answer`); this spec observes only the
- * table rows, the status codes and the audit reasons, never the hook.
+ * Read against the code at the 0.13.0 assembly: the claim is
+ * `Security\claim_sign_in_answer()` on `wpsimplesaml_match_user` priority 3
+ * (src/sign-in-binding.php); php-saml's refusal of the invalid response is one
+ * `sign_in_response_refused` line with `reason` `upstream_refusal` (or
+ * `validation_failed` for an encrypted response), never one of the four binding
+ * reasons. This spec observes only the table rows, the status codes and the
+ * audit reasons, never the hook. The rows are counted by answerRows() above.
  */
-
-/** Run PHP in `wp eval` and parse the one line it prints after "JSON:". */
-function evalJson( service, php ) {
-	const out = wp( service, `eval '${ php }'` );
-	const line = out.split( '\n' ).find( ( l ) => l.startsWith( 'JSON:' ) );
-	expect( line, `eval printed a JSON line (got: ${ out })` ).toBeTruthy();
-	return JSON.parse( line.slice( 'JSON:'.length ) );
-}
-
-/** Rows of kind 4 (a sign-in answer) in the replay table of the default instance. */
-function answerRows() {
-	return evalJson( 'cli', [
-		'global $wpdb;',
-		'$t = $wpdb->base_prefix . "vip_sso_replay";',
-		'$n = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$t} WHERE kind = %d", \\WPVIP\\SSO\\Store\\KIND_SIGN_IN_ANSWER ) );',
-		'echo "JSON:" . wp_json_encode( array( "rows" => $n ) );',
-	].join( ' ' ) ).rows;
-}
 
 /** Flip one character inside the signature value: well-formed XML with a forged signature (malformed-response.spec.js does the same). */
 function tamperSignature( samlResponseB64 ) {
@@ -478,7 +463,7 @@ test( 'PA-163, setting on: an invalid response for a live sign-in writes no answ
 	let stranger = null;
 
 	try {
-		const rows = answerRows();
+		const rows = answerRows( 'cli' );
 		const before = auditEvents( 'wordpress' ).length;
 
 		// The same Response with a flipped signature byte, from the browser that started the sign-in.
@@ -489,7 +474,7 @@ test( 'PA-163, setting on: an invalid response for a live sign-in writes no answ
 		const refusals = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
 		expect( refusals, 'one refusal line' ).toHaveLength( 1 );
 		expect( [ 'replayed', 'unbound_request', 'unknown_request', 'unsolicited' ], 'refused by php-saml, not by a claim or a binding check' ).not.toContain( refusals[ 0 ].reason );
-		expect( answerRows(), 'an invalid response writes no replay row (0.12.1 writes one at priority 2)' ).toBe( rows );
+		expect( answerRows( 'cli' ), 'an invalid response writes no replay row (0.12.1 writes one at priority 2)' ).toBe( rows );
 		expect( await signedIn( context ) ).toBe( false );
 
 		// Nothing was burned: the genuine Response signs the same browser in, and writes its one row.
@@ -497,14 +482,14 @@ test( 'PA-163, setting on: an invalid response for a live sign-in writes no answ
 		expect( genuine.status(), 'the genuine response is accepted (0.12.1 answers replayed)' ).toBe( 302 );
 		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
 		expect( await signedIn( context ) ).toBe( true );
-		expect( answerRows(), 'one row for the one answer' ).toBe( rows + 1 );
+		expect( answerRows( 'cli' ), 'one row for the one answer' ).toBe( rows + 1 );
 
 		// The same Response again, from a browser with no cookie: refused, nobody signed in, no new row.
 		stranger = await browser.newContext();
 		const replay = await postFrom( await stranger.newPage(), acs, captured );
 		expect( replay.status(), 'a replay is refused' ).toBeGreaterThanOrEqual( 400 );
 		expect( await signedIn( stranger ) ).toBe( false );
-		expect( answerRows(), 'a refusal claims nothing' ).toBe( rows + 1 );
+		expect( answerRows( 'cli' ), 'a refusal claims nothing' ).toBe( rows + 1 );
 	} finally {
 		await context.close();
 		if ( stranger ) {
@@ -518,14 +503,14 @@ test( 'PA-163, setting on: two copies of a genuine response posted at once sign 
 	const { context, page, captured, acs } = await startAndHold( browser );
 
 	try {
-		const rows = answerRows();
+		const rows = answerRows( 'cli' );
 		const second = await context.newPage();
 		const [ a, b ] = await Promise.all( [ postFrom( page, acs, captured ), postFrom( second, acs, captured ) ] );
 
 		const statuses = [ a.status(), b.status() ];
 		expect( statuses.filter( ( s ) => 302 === s ), 'exactly one copy is accepted' ).toHaveLength( 1 );
 		expect( statuses.filter( ( s ) => s >= 400 ), 'the other is refused' ).toHaveLength( 1 );
-		expect( answerRows(), 'one answer row, not two' ).toBe( rows + 1 );
+		expect( answerRows( 'cli' ), 'one answer row, not two' ).toBe( rows + 1 );
 		expect( await signedIn( context ) ).toBe( true );
 	} finally {
 		await context.close();

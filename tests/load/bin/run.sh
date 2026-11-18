@@ -197,7 +197,8 @@ s10_db_state() {
 }
 
 # S10 shape C, refresh contention (PA-vip-sso-165, 0.13.0 plan section 10). 100 operator-bound accounts (a binding row,
-# its index row and claim; no IdP or certificate row), the same sign-in presented four times at once for each. Whoever
+# its index row and claim; no IdP or certificate row, which is what `bind --name-id` leaves on a site with no IdP
+# configured yet: on a configured site it records the IdP row too), the same sign-in presented four times at once. Whoever
 # takes the account lock records the IdP and the certificate set; a request that finds the lock held is refused
 # binding_busy (D2). Uses $n_groups, $n_copies, $mode, $site, $p, $tag of the S10 loop.
 s10_shape_c() {

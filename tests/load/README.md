@@ -107,9 +107,11 @@ Every run uses new NameIDs. The race accounts sit above every seeded user, so a
 
 Shapes C and D (0.13.0, PA-vip-sso-165) are seeded the same way, one account per group:
 
-- **C, operator-bound.** The account has a binding row, its logout index row and its NameID claim
-  (the rows `wp vip-sso bind --name-id` writes) and no IdP and no certificate row, so its first sign-in
-  has something to record. `--copies` responses for its one NameID go in the pairs file.
+- **C, operator-bound.** The account has a binding row, its logout index row (source `operator`) and
+  its NameID claim, and no IdP and no certificate row, so its first sign-in has both to record. That is
+  what `wp vip-sso bind --name-id` leaves on a site with no identity provider configured yet; on a
+  configured site the command records the IdP row too, and the first sign-in records the certificate
+  set alone. The seed keeps the wider case. `--copies` responses for its one NameID go in the pairs file.
 - **D, two NameIDs.** The account has no binding. The pairs file lists, group by group, the NameID that
   will stall and the NameID that takes over; `seed/out/expect-D.tsv` holds the binding hash each account
   must end with (the takeover's).
@@ -325,7 +327,8 @@ Not in the default `S10_SHAPES` (`B A`); list them: `S10_SHAPES="B A C D" bin/ru
 plugin; on 0.12.1 they show what the release fixes.
 
 - **C, refresh contention.** 100 groups; each is one operator-bound account (binding row, index row and
-  claim, no IdP row, no certificate row) and four identical sign-ins posted at once. The winner of the
+  claim, no IdP row, no certificate row: the seed described under "3. Seed") and four identical sign-ins
+  posted at once. The winner of the
   account lock records the IdP and the certificate set; a request that finds the lock held is refused
   `binding_busy` (decision D2). Pass (`verdict=PASS`):
 

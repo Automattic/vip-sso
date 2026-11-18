@@ -23,9 +23,10 @@ const {
  *
  * Part 1, the refresh path, on the three modes (a block each): an operator-bound
  * account (`wp vip-sso bind --name-id`: a binding row, its index row, its claim,
- * and no certificate row) signs in for the first time. The sign-in records the
- * certificate set it verified under and the IdP, keeps the one index row, and
- * leaves no lock row. Then the account is reset to that state and its lock is
+ * the entityId of the IdP the site is configured with, and no certificate row:
+ * an operator's bind has no response to take one from) signs in for the first
+ * time. The sign-in records the certificate set it verified under, leaves the
+ * IdP row at the verifying IdP, keeps the one index row, and leaves no lock row. Then the account is reset to that state and its lock is
  * held by a request that does not finish (the spec takes it through the store's
  * own `lock_account()` in a WP-CLI process that exits without releasing):
  * the sign-in, which now has something to record, is refused `binding_busy`
@@ -50,10 +51,14 @@ const {
  * and S10 shape D of the load harness; a live stall cannot be placed from a
  * browser.
  *
- * Names from the plan, not yet read from the code (the code lanes had not
- * committed when this was written): the audit `detail` value `binding_busy` is
- * in 0.12.1 already; the wording of the duplicate message is only asserted to
- * name the claiming account's ID.
+ * Read against the code at the 0.13.0 assembly: `Store\lock_account()` returns
+ * `state` and `token`, `Store\unlock_account()` takes that token,
+ * `Store\is_claimed()` reads the lock row by `KIND_BINDING_LOCK` and the user ID,
+ * `Store\claim_name_id()` and `Store\name_id_owner()` take the scope ('' with one
+ * IdP) and the hash. The refusal is `identity_refused` with `reason`
+ * `identity_mismatch`, `detail` `binding_busy`, `user_id` and `mode`. The CLI's
+ * duplicate message ("User N holds the claim on that NameID and format ...") is
+ * only asserted to name the claiming account's ID.
  *
  * The Keycloak users and the per-site client are this spec's own: made on a
  * request context the spec owns, removed in afterAll step by step.
@@ -208,7 +213,7 @@ for ( const inst of INSTANCES ) {
 			expect( lockHeld( inst.cli, id ), 'no lock row' ).toBe( false );
 		} );
 
-		test( 'its first sign-in records the certificate set and the IdP, keeps one index row and leaves no lock', async ( { browser } ) => {
+		test( 'its first sign-in records the certificate set, keeps the IdP row and one index row and leaves no lock', async ( { browser } ) => {
 			const context = await browser.newContext();
 			try {
 				const page = await context.newPage();
@@ -223,7 +228,7 @@ for ( const inst of INSTANCES ) {
 				const certs = certRows();
 				expect( certs, 'the set holds the certificate that signed' ).toContain( activeFp );
 				expect( certs.every( ( fp ) => allFps.includes( fp ) ), 'and only certificates of the realm' ).toBe( true );
-				expect( idpOf(), 'the verifying IdP is recorded' ).toBe( ENTITY );
+				expect( idpOf(), 'the IdP row names the verifying IdP' ).toBe( ENTITY );
 				expect( bindingOf(), 'the binding is the same one' ).toBe( bound );
 				expect( indexKeys(), 'still one index row' ).toEqual( [ `${ INDEX_PREFIX }${ bound }` ] );
 				expect( lockHeld( inst.cli, id ), 'the lock was given back' ).toBe( false );
@@ -235,7 +240,7 @@ for ( const inst of INSTANCES ) {
 		} );
 
 		test( 'with the account lock held by another request, the sign-in that must record is refused binding_busy and writes nothing', async ( { browser } ) => {
-			// Back to the operator-bound state: a binding, its index row and claim, no IdP, no certificate.
+			// Back to the operator-bound state: a binding, its index row, claim and IdP row, no certificate.
 			operatorBind( true );
 			expect( certRows(), 'reset: no certificate row' ).toEqual( [] );
 			const before = metaOf( inst.cli, id );

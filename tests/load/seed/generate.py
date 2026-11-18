@@ -19,8 +19,9 @@ Bulk data for the VIP SSO load harness, written as TSVs for LOAD DATA.
                     <copies> accounts. Shape A: one account in each group, <copies> NameIDs.
       Shapes C and D (PA-vip-sso-165, 0.13.0; --shape C|D):
         C  refresh contention: one account in each group, bound the way `wp vip-sso bind --name-id`
-           binds it (binding row, logout index row, NameID claim; no IdP row and no certificate
-           rows), <copies> responses for the one NameID. unbound-claims.tsv holds the claims.
+           binds it on a site with no IdP configured yet (binding row, logout index row, NameID
+           claim; no IdP row and no certificate rows; on a configured site the command records the
+           IdP row too), <copies> responses for the one NameID. unbound-claims.tsv holds the claims.
         D  stalled holder: one unbound account in each group, two responses with different
            NameIDs (first the one that will stall, then the one that takes over). expect-D.tsv
            holds "<user id><TAB><binding hash of the takeover NameID>" for the run's check.
@@ -97,9 +98,9 @@ def unbound(a):
                 m.write(f"{uid}\t{a.prefix}user_level\t0\n")
                 ids.append(uid)
                 if a.shape == "C":
-                    # Bound by an operator: the binding, its logout index row and its NameID claim (an unscoped one:
-                    # single site and network mode), and nothing else. The first sign-in has the IdP and the
-                    # certificate set to record.
+                    # Bound by an operator before the site had an IdP: the binding, its logout index row and its
+                    # NameID claim (an unscoped one: single site and network mode), and nothing else. The first
+                    # sign-in has the IdP and the certificate set to record.
                     h = binding_hash(f"{a.token}-g{g}")
                     m.write(f"{uid}\t_vip_saml_name_id_hash\t{h}\n")
                     m.write(f"{uid}\t_vip_saml_nid_{h}\toperator:{now}\n")
