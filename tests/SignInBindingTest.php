@@ -2146,6 +2146,9 @@ class SignInBindingTest extends TestCase {
 		$this->assertSame( '0000000000000000::/64', \WPVIP\SSO\Security\sign_in_start_client_key() );
 		$_SERVER['REMOTE_ADDR'] = '64:ff9b::c000:201';
 		$this->assertSame( '0064ff9b00000000::/64', \WPVIP\SSO\Security\sign_in_start_client_key() );
+		// `ffff` in bytes 10 and 11 without the 10 zero bytes before it is not mapped: its /64 (verify 0.13.1 r3 V3-01).
+		$_SERVER['REMOTE_ADDR'] = '2001:db8:1:2:0:ffff:c000:201';
+		$this->assertSame( '20010db800010002::/64', \WPVIP\SSO\Security\sign_in_start_client_key() );
 	}
 
 	/**

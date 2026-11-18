@@ -1154,8 +1154,10 @@ function block_alt_auth_when_forced( $value ) {
  * restricted to verified VIP Support accounts by Support\only_vip_support(),
  * which this runs itself when the `wp_authenticate` action did not register
  * it at 100. The audit line is written only for an attempt this refuses.
- * A wp-login.php POST to a forced site with VIP_SAML_REJECT_UNSOLICITED on
- * never reaches core's check: the attempt is refused at priority 1
+ * A wp-login.php POST with a password that is not blank to a forced site
+ * with VIP_SAML_REJECT_UNSOLICITED on never reaches core's check (a blank
+ * one gets core's "the password field is empty" answer): the attempt is
+ * refused at priority 1
  * (refuse_forced_credentials_before_password_check()), and this still
  * writes its audit line.
  *

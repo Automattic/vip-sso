@@ -376,8 +376,8 @@ function start_bound_sign_in_from_forced_login( $username = '', $password = '' )
  * - keeps refuse_password_when_forced() (99) as the one place that writes
  *   the `password_auth_refused` audit line, as before;
  * - at PHP_INT_MAX (end_forced_credential_attempt()) puts core's checks
- *   back and keeps the refusal, so no later filter can turn it into a
- *   sign-in.
+ *   back and keeps the refusal, so no filter registered before it can turn
+ *   it into a sign-in.
  *
  * A blank password (after core's trim()) is left to core, which answers
  * "the password field is empty" before looking up any account; the refusal
@@ -422,6 +422,11 @@ function refuse_forced_credentials_early() {
  * attempt: puts back core's password checks this attempt took off, removes
  * this attempt's callbacks, and returns the forced-SSO refusal whatever a
  * filter after 99 returned.
+ *
+ * One filter still runs after it: a site callback added to `authenticate`
+ * at PHP_INT_MAX after this one was (for example from a `wp_authenticate`
+ * callback after priority 9) runs last and can sign in. That takes
+ * deliberate site code and is left to it (verify 0.13.1 r3 V3-02).
  *
  * @param mixed $user Result so far.
  * @return \WP_Error
