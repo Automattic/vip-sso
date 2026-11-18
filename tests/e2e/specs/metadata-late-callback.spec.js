@@ -12,10 +12,12 @@ const { KC, loginViaKeycloak, setUserGroups, configureUiInstance, resetUiConfigu
  * On 8090 the identity provider comes from the complete VIP_SAML_IDP_*
  * settings. The late callback's broken XML is set aside, so /sso/login and
  * /sso/verify agree, a real Keycloak sign-in lands in wp-admin, and one
- * `config_value_ignored` line names `wpsimplesaml_idp_metadata_xml filter`
- * (not `sso_idp_metadata`: the unreadable text is not the stored option).
+ * `config_value_ignored` line names `wpsimplesaml_idp_metadata_xml` (the
+ * hook name, no " filter" suffix; not `sso_idp_metadata`: the unreadable text
+ * is not the stored option), as does preflight's `detail.metadata_set_aside`.
  * The label is the V4-03 fix: it names the option only when the unreadable
- * text equals the stored option. A late callback that returns a document that
+ * text equals the stored option. An empty value from the late callback is
+ * set aside the same way. A late callback that returns a document that
  * parses is never touched. On 8095, which has no VIP_SAML_IDP_* settings,
  * the same callback leaves no usable configuration and both ends refuse.
  *
@@ -28,14 +30,16 @@ const BASE = 'http://localhost:8090';
 const UI = 'http://localhost:8095';
 const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
 const FIXTURE = '/var/www/html/wp-content/client-mu-plugins/e2e-late-metadata.php';
-const FILTER_LABEL = 'wpsimplesaml_idp_metadata_xml filter';
+/** Config\METADATA_XML_FILTER_NAME: the hook name itself, in `name` and in `detail.metadata_set_aside`. */
+const FILTER_LABEL = 'wpsimplesaml_idp_metadata_xml';
 const LATE_BROKEN = 'late callback text, not IdP metadata and not XML';
 const STORED_BROKEN = 'stored text, not IdP metadata and not XML either';
 
 /*
  * A site's own callback, after the plugin's (the plugin is at 11): mode
- * `broken` returns text that is not XML, mode `valid` returns the document in
- * `e2e_late_metadata_xml`, any other value passes the document through.
+ * `broken` returns text that is not XML, mode `empty` returns '', mode `valid`
+ * returns the document in `e2e_late_metadata_xml`, any other value passes
+ * the document through.
  */
 const PHP = `<?php
 // e2e fixture (metadata-late-callback.spec.js, PA-vip-sso-170): a callback
@@ -44,6 +48,9 @@ add_filter( 'wpsimplesaml_idp_metadata_xml', function ( $xml ) {
 	$mode = get_option( 'e2e_late_metadata' );
 	if ( 'broken' === $mode ) {
 		return ${ JSON.stringify( LATE_BROKEN ).replace( /\$/g, '\\$' ) };
+	}
+	if ( 'empty' === $mode ) {
+		return '';
 	}
 	if ( 'valid' === $mode ) {
 		return (string) get_option( 'e2e_late_metadata_xml', $xml );
@@ -175,6 +182,37 @@ test.describe( '8090: complete VIP_SAML_IDP_* settings (PA-vip-sso-168 D7)', () 
 			expect( config[ 0 ].message ).toContain( 'set aside' );
 			expect( config[ 0 ].detail.metadata_set_aside ).toEqual( [ FILTER_LABEL ] );
 			expect( JSON.stringify( config[ 0 ] ), 'never the text' ).not.toContain( LATE_BROKEN );
+		} finally {
+			try { await page.context().clearCookies(); } catch ( e ) { /* page gone */ }
+		}
+	} );
+
+	test( 'a late callback returning an empty value is set aside too: the real sign-in succeeds and the line names the filter', async ( { page, request } ) => {
+		wp( 'cli', 'option update e2e_late_metadata empty' );
+		wpResult( 'cli', 'option delete e2e_late_metadata_xml' );
+
+		try {
+			const start = await request.get( `${ BASE }/sso/login`, { maxRedirects: 0 } );
+			expect( start.status(), '/sso/login redirects' ).toBe( 302 );
+			expect( start.headers().location, 'to Keycloak' ).toContain( 'localhost:8091/realms/vip-e2e/protocol/saml' );
+
+			const events = await eventsDuring( 'wordpress', () => loginViaKeycloak( page, BASE, 'editor-user' ) );
+			await expect( page.locator( '#wpadminbar' ), 'signed in' ).toBeVisible();
+			expect( page.url(), 'not stopped at /sso/verify' ).not.toContain( '/sso/verify' );
+			expect( events.filter( ( e ) => 'sign_in_response_refused' === e.event ), 'not refused as invalid_config' ).toEqual( [] );
+
+			const named = setAsideNames( events );
+			expect( named.length, 'the empty value is audited' ).toBeGreaterThanOrEqual( 1 );
+			expect( [ ...new Set( named ) ], 'by the filter' ).toEqual( [ FILTER_LABEL ] );
+			for ( const line of events.filter( ( e ) => 'config_value_ignored' === e.event && FILTER_LABEL === e.name ) ) {
+				expect( line, 'the name only' ).toEqual( { event: 'config_value_ignored', name: FILTER_LABEL } );
+			}
+
+			const config = preflightReport( 'cli' ).checks.filter( ( c ) => 'config' === c.id );
+			expect( config, 'config check present once' ).toHaveLength( 1 );
+			expect( config[ 0 ].status, config[ 0 ].message ).toBe( 'warn' );
+			expect( config[ 0 ].message ).toContain( FILTER_LABEL );
+			expect( config[ 0 ].detail.metadata_set_aside ).toEqual( [ FILTER_LABEL ] );
 		} finally {
 			try { await page.context().clearCookies(); } catch ( e ) { /* page gone */ }
 		}

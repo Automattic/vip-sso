@@ -2,7 +2,7 @@
 const { test, expect } = require( '../lib/pw' );
 const { loadState, skipReason, groupName } = require( '../lib/state' );
 const { wp, wpResult, lastLine, setEnvOverrides, clearEnvOverrides, eventsSince, auditEvents, deleteWpUser } = require( '../lib/stack' );
-const { loginViaOkta, atOkta, watchAcs, decodedResponse, samlResponseField, signInToAcs, hasSession } = require( '../lib/okta-login' );
+const { loginViaOkta, atOkta, startSignIn, completeAtOkta, watchAcs, decodedResponse, samlResponseField, signInToAcs, hasSession } = require( '../lib/okta-login' );
 const { setUserGroups } = require( '../lib/okta-api' );
 const { configurePersite, resetPersite, SITE_A } = require( '../lib/persite' );
 
@@ -91,6 +91,43 @@ test.describe( 'Okta: single site', () => {
 			expect( xml.includes( groupName( S, 'editor' ) ), 'nothing readable in transit: no group' ).toBe( false );
 		} finally {
 			clearEnvOverrides( CLI );
+		}
+	} );
+
+	/**
+	 * 0.13.1 (PA-vip-sso-169): with VIP_SAML_REJECT_UNSOLICITED on, a second click on the login link while the first
+	 * request is outstanding sends that same AuthnRequest to Okta again. The sign-in must then complete: an IdP that
+	 * refuses a repeated AuthnRequest ID would fail here.
+	 */
+	test( 'a second click on the login link within the reuse window sends the same request, and the Okta sign-in then completes', async ( { browser } ) => {
+		const context = await browser.newContext();
+		try {
+			setEnvOverrides( CLI, { VIP_SAML_REJECT_UNSOLICITED: 'true' } );
+			const page = await context.newPage();
+			const sent = [];
+			page.on( 'request', ( r ) => {
+				const url = new URL( r.url() );
+				if ( atOkta( url ) && url.searchParams.get( 'SAMLRequest' ) ) {
+					sent.push( url.searchParams.get( 'SAMLRequest' ) );
+				}
+			} );
+
+			await startSignIn( page, BASE );
+			await startSignIn( page, BASE ); // the person comes back and clicks again before signing in
+
+			expect( sent, 'two trips to Okta' ).toHaveLength( 2 );
+			expect( sent[ 1 ], 'with the same AuthnRequest' ).toBe( sent[ 0 ] );
+
+			const before = auditEvents( WEB ).length;
+			await completeAtOkta( page, asUser( 'editor' ) );
+			await page.waitForURL( /localhost:8190\/wp-admin\//, { timeout: 30000 } );
+			await expect( page.locator( '#wpadminbar' ), 'signed in' ).toBeVisible();
+			expect( await hasSession( context ) ).toBe( true );
+			const refused = ( await eventsSince( WEB, before ) ).filter( ( e ) => 'sign_in_response_refused' === e.event );
+			expect( refused, 'not refused' ).toEqual( [] );
+		} finally {
+			try { clearEnvOverrides( CLI ); } catch ( e ) { console.warn( `env override cleanup: ${ e.message }` ); }
+			await context.close();
 		}
 	} );
 

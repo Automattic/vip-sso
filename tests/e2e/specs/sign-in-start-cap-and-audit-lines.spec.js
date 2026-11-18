@@ -1,7 +1,7 @@
 // @ts-check
 const crypto = require( 'crypto' );
 const { test, expect, request: pwRequest } = require( '@playwright/test' );
-const { KC, loginViaKeycloak, loginLocally, wp, wpResult, auditEvents } = require( './helpers' );
+const { KC, loginViaKeycloak, loginLocally, setUserGroups, wp, wpResult, auditEvents } = require( './helpers' );
 const { PASSWORD, createKcUser, deleteKcUser, lastLine } = require( './keycloak-objects' );
 
 /**
@@ -9,12 +9,18 @@ const { PASSWORD, createKcUser, deleteKcUser, lastLine } = require( './keycloak-
  *
  *  1. VAL-06. With VIP_SAML_REJECT_UNSOLICITED on (the setting that makes a
  *     /sso/login start write option rows), a browser that already has a live
- *     outstanding request is sent on again with no new rows; a browser with
- *     none starts a request as before; once the site's hourly cap on new
- *     starts is spent a start is refused with a 429 retry page and writes no
- *     row, while a browser with a live request still passes. The cap counts
- *     in the object cache, so the cap blocks need a persistent one; this
- *     stack has none, and they say so and skip (see the report).
+ *     outstanding request is sent on again with no new rows (a second click
+ *     on the login link sends the same AuthnRequest, and the Keycloak sign-in
+ *     then completes: an IdP that refused a repeated request ID would fail
+ *     there); a browser with none starts a request as before; another site's
+ *     start is still ended with the 0.13.0 409 page, request reused or not.
+ *     Once the site's cap on new starts (6,000 per site in 60 s) is spent, a
+ *     start is refused with HTTP 429 "Sign-in is busy" and a Retry-After
+ *     header, writes no row and one `sign_in_start_capped` line (`site_id`
+ *     only, once per site per hour), while a browser with a live request
+ *     still passes. The cap counts in the object cache, so the cap block
+ *     needs a persistent one; this stack has none, and it says so and skips:
+ *     the unit tests cover it.
  *  2. The settled rebind. An account bound to a NameID whose logout index row
  *     and claim are gone (an unbind undone by a row that landed after it) is
  *     made whole by its next sign-in, which writes one `identity_bound` line,
@@ -41,10 +47,12 @@ const IDP_META = '_vip_saml_name_id_idp';
 const INDEX_PREFIX = '_vip_saml_nid_';
 /** The option rows a /sso/login start writes (src/sign-in-binding.php: SIGN_IN_REQUEST_PREFIX and SIGN_IN_INDEX_PREFIX share this stem). */
 const START_ROWS = 'vip_sso_authn_*';
-/** What the 429 retry page says; reconcile with PA-vip-sso-169's wording. */
-const RETRY_PAGE = /try again/i;
-/** Never expected to be reached: the loop that spends the cap stops at the first 429. */
-const MAX_STARTS = 2000;
+/** The 429 page's title and text (src/sign-in-binding.php refuse_capped_sign_in_start()). */
+const BUSY_TITLE = 'Sign-in is busy';
+const RETRY_PAGE = /Wait a minute, then try again/;
+/** The cap and its window (SIGN_IN_STARTS_PER_WINDOW, SIGN_IN_STARTS_WINDOW). */
+const CAP = 6000;
+const WINDOW = 60;
 
 test.describe.configure( { mode: 'serial' } );
 
@@ -83,7 +91,27 @@ function hasPersistentCache( cli ) {
 	return r.out.split( '\n' ).some( ( l ) => 'EXT:yes' === l.trim() );
 }
 
-const NO_CACHE = 'the hourly limit counts in the object cache and this stack has no persistent one (wp_using_ext_object_cache() is false), so a limit across requests cannot show here; the unit tests cover it';
+const NO_CACHE = 'the limit counts in the object cache and this stack has no persistent one (wp_using_ext_object_cache() is false), so a limit across requests cannot show here; the unit tests cover them (SignInBindingTest for the start cap and its line, KillSwitchTest for the kill switch line limit)';
+
+/**
+ * Put the site's count of sign-in starts at the cap, in this window and the next (a test that crosses the
+ * minute), as src/sign-in-binding.php sign_in_start_capped() keys it. Spending 6,000 real starts inside one
+ * 60 s window is not something this stack can do reliably; the count is what the cap reads.
+ */
+function spendCap( cli = 'cli' ) {
+	const php = [
+		'$w = (int) floor( time() / \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_WINDOW );',
+		'foreach ( array( 0, 1 ) as $o ) {',
+		'wp_cache_set( hash( "sha256", "starts|" . get_current_blog_id() . "|" . ( $w + $o ) ), \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_PER_WINDOW, \\WPVIP\\SSO\\Security\\SIGN_IN_RATE_GROUP, 2 * \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_WINDOW );',
+		'}',
+		'echo "CAP:" . \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_PER_WINDOW . ":" . \\WPVIP\\SSO\\Security\\SIGN_IN_STARTS_WINDOW;',
+	].join( ' ' );
+	const r = wpResult( cli, `eval '${ php }'` );
+	expect( r.out, 'the cap and window are the ones this spec knows' ).toContain( `CAP:${ CAP }:${ WINDOW }` );
+}
+
+/** The SAMLRequest a /sso/login redirect carries. */
+const samlRequestOf = ( url ) => new URL( url ).searchParams.get( 'SAMLRequest' ) || '';
 
 const signedIn = async ( context ) => ( await context.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) );
 const bindingCookie = async ( context ) => ( await context.cookies( BASE ) ).find( ( c ) => c.name === COOKIE );
@@ -133,7 +161,75 @@ test.describe( 'PA-169 VAL-06: /sso/login starts with VIP_SAML_REJECT_UNSOLICITE
 		}
 	} );
 
-	test( 'once the hourly cap on new starts is spent, a start is refused with a 429 retry page and no rows; a live request still passes', async ( { browser } ) => {
+	test( 'another site\'s start is still ended with the 409 page while a request is outstanding; the browser\'s own start then reuses it', async ( { browser } ) => {
+		const context = await browser.newContext();
+
+		try {
+			const first = await context.request.get( `${ BASE }/sso/login/`, { maxRedirects: 0 } );
+			expect( first.status(), 'a start' ).toBe( 302 );
+			const sent = samlRequestOf( first.headers().location );
+			expect( sent, 'an AuthnRequest' ).toBeTruthy();
+			const rows = startRows();
+
+			const kept = await context.request.get( `${ BASE }/sso/login/`, { headers: { 'Sec-Fetch-Site': 'cross-site' }, maxRedirects: 0 } );
+			expect( kept.status(), 'the 0.13.0 rule comes first: nothing is started or sent again' ).toBe( 409 );
+			expect( await kept.text() ).toContain( 'A sign-in is already in progress in this browser.' );
+			expect( kept.headers().location, 'the request is shown to nobody' ).toBeUndefined();
+			expect( ( kept.headers()[ 'set-cookie' ] || '' ).includes( COOKIE ), 'the binding cookie is not touched' ).toBe( false );
+			expect( startRows(), 'no row' ).toBe( rows );
+
+			const own = await context.request.get( `${ BASE }/sso/login/`, { headers: { 'Sec-Fetch-Site': 'same-origin' }, maxRedirects: 0 } );
+			expect( own.status() ).toBe( 302 );
+			expect( samlRequestOf( own.headers().location ), 'the same AuthnRequest, sent again' ).toBe( sent );
+			expect( startRows(), 'still no row' ).toBe( rows );
+		} finally {
+			await context.close();
+		}
+	} );
+
+	test( 'a second click on the login link within the reuse window sends the same request, and the Keycloak sign-in then completes', async ( { browser, request } ) => {
+		await setUserGroups( request, 'editor-user', [ 'CMS-Editors' ] );
+		const context = await browser.newContext();
+
+		try {
+			const page = await context.newPage();
+			const sent = [];
+			page.on( 'request', ( r ) => {
+				if ( /localhost:8091/.test( r.url() ) && samlRequestOf( r.url() ) ) {
+					sent.push( samlRequestOf( r.url() ) );
+				}
+			} );
+
+			await page.goto( `${ BASE }/wp-login.php` );
+			await page.locator( '#login-via-sso' ).click();
+			await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
+			const rows = startRows();
+
+			// The person comes back and clicks again before signing in.
+			await page.goto( `${ BASE }/wp-login.php` );
+			await page.locator( '#login-via-sso' ).click();
+			await page.waitForURL( /localhost:8091/, { timeout: 15000 } );
+
+			expect( sent, 'two trips to the IdP' ).toHaveLength( 2 );
+			expect( sent[ 1 ], 'with the same AuthnRequest' ).toBe( sent[ 0 ] );
+			expect( startRows(), 'the second click wrote no row' ).toBe( rows );
+
+			// The IdP replay check: Keycloak takes the repeated request ID and the sign-in completes.
+			const before = auditEvents( 'wordpress' ).length;
+			await page.locator( '#username' ).fill( 'editor-user' );
+			await page.locator( '#password' ).fill( 'editor-pass' );
+			await page.locator( '#kc-login' ).click();
+			await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+			await expect( page.locator( '#wpadminbar' ), 'signed in' ).toBeVisible();
+			expect( await signedIn( context ) ).toBe( true );
+			await sleep( 1000 );
+			expect( auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => 'sign_in_response_refused' === e.event ), 'not refused' ).toEqual( [] );
+		} finally {
+			await context.close();
+		}
+	} );
+
+	test( 'once the cap on new starts is spent, a start is refused with 429 "Sign-in is busy", Retry-After, no rows and one audit line; a live request still passes', async ( { browser } ) => {
 		test.skip( ! hasPersistentCache( 'cli' ), NO_CACHE );
 		clearStartState();
 
@@ -146,29 +242,27 @@ test.describe( 'PA-169 VAL-06: /sso/login starts with VIP_SAML_REJECT_UNSOLICITE
 			await held.waitForURL( /localhost:8091/, { timeout: 15000 } );
 			expect( await bindingCookie( holder ), 'this browser has a live request before the cap is spent' ).toBeTruthy();
 
-			// Spend the cap with anonymous starts that carry no cookie.
-			let refused = null;
-			let starts = 0;
-			while ( ! refused && starts < MAX_STARTS ) {
-				const r = await strangers.get( `${ BASE }/sso/login`, { maxRedirects: 0 } );
-				starts += 1;
-				if ( 429 === r.status() ) {
-					refused = r;
-				} else {
-					expect( r.status(), `start ${ starts } redirects to the IdP while under the cap` ).toBe( 302 );
-				}
-			}
-			expect( refused, `a 429 within ${ MAX_STARTS } starts: the site has a cap` ).toBeTruthy();
-
-			expect( await refused.text(), 'a retry page' ).toMatch( RETRY_PAGE );
-			expect( refused.headers().location || '', 'never sent to the IdP' ).not.toContain( 'localhost:8091' );
-
+			spendCap();
 			const rows = startRows();
-			for ( let i = 0; i < 3; i += 1 ) {
-				const again = await strangers.get( `${ BASE }/sso/login`, { maxRedirects: 0 } );
-				expect( again.status(), 'still refused' ).toBe( 429 );
+			const before = auditEvents( 'wordpress' ).length;
+
+			for ( let i = 0; i < 4; i += 1 ) {
+				const refused = await strangers.get( `${ BASE }/sso/login`, { maxRedirects: 0 } );
+				expect( refused.status(), `start ${ i + 1 } past the cap` ).toBe( 429 );
+				const body = await refused.text();
+				expect( body, 'the page title' ).toContain( BUSY_TITLE );
+				expect( body, 'a retry page' ).toMatch( RETRY_PAGE );
+				expect( body, 'with a link to start again' ).toContain( '/sso/login/?redirect_to=' );
+				const retry = Number( refused.headers()[ 'retry-after' ] );
+				expect( Number.isInteger( retry ) && retry >= 1 && retry <= WINDOW, `Retry-After is the rest of the window (got ${ refused.headers()[ 'retry-after' ] })` ).toBe( true );
+				expect( refused.headers().location || '', 'never sent to the IdP' ).not.toContain( 'localhost:8091' );
+				expect( ( refused.headers()[ 'set-cookie' ] || '' ).includes( COOKIE ), 'no binding cookie' ).toBe( false );
 			}
 			expect( startRows(), 'a refusal writes no row' ).toBe( rows );
+
+			await sleep( 1000 );
+			const capped = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => 'sign_in_start_capped' === e.event );
+			expect( capped, 'four refusals, one line, the site only' ).toEqual( [ { event: 'sign_in_start_capped', site_id: 1 } ] );
 
 			// The browser that started before the cap was spent is not caught by it.
 			await held.goto( `${ BASE }/sso/login` );
@@ -329,7 +423,7 @@ test.describe( 'PA-169: wp vip-sso status and the metadata URL', () => {
 		const out = wp( 'cli-killswitch', 'vip-sso status' );
 
 		expect( out ).toMatch( /kill_switch[\s|]+ON/ );
-		expect( out, 'the row says 503' ).toMatch( /metadata_url[\s|]+[^\n]*503/ );
+		expect( out, 'the row says 503' ).toMatch( /metadata_url[\s|]+\(answers 503 while the kill switch is on\)/ );
 	} );
 
 	test( 'with the kill switch off, the row is the metadata URL and does not mention 503', () => {
