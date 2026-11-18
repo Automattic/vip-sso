@@ -91,6 +91,10 @@ The `sign_in_start_capped` line in the [audit log](audit-log.md#audit-events) ha
 
 A password typed into `wp-login.php` on a forced site never reaches this page: it gets "This site requires single sign-on. Password sign-in is not available." and is not counted.
 
+### Sign-in not started
+
+The page says "This sign-in was not started from this site. Start it from here instead." and the response status is 409. Since 0.14.0, with `VIP_SAML_REJECT_UNSOLICITED` on, a request to `/sso/login/` or a forced `wp-login.php` that another site caused and that is not a top-level navigation (an image, a frame or a script's request on another site's page, or a sibling subdomain's) starts no sign-in and is not counted against the network's budget. Select **Start signing in** on the page. If a portal or intranet page shows the site in a frame, link to `/sso/login/` instead, so the browser opens it as a page of its own.
+
 ### The identity provider shows an error when a sign-in is started twice
 
 With `VIP_SAML_REJECT_UNSOLICITED` on, starting a sign-in a second time in the same browser, in a second tab or with a double click, on the same site within 3 minutes of the first sends the same sign-in request to the identity provider again. An identity provider that refuses a request ID it has seen shows an error for the second one. Finish the sign-in in the tab that started it. If that tab is gone, wait until 3 minutes have passed since the first start and start again, which makes a new request, or ask the site administrator to read [what the setting costs](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for).
