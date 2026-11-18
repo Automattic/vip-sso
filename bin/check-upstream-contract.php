@@ -197,13 +197,15 @@ if ( ! preg_match( '/WP_CLI::add_command\(\s*\'simple-saml response\',\s*\'Human
 	$missing[] = "cli: {$plugin_file} no longer calls WP_CLI::add_command( 'simple-saml response', 'HumanMade\\\\SimpleSaml\\\\Response_Command' ) - src/upstream-cli.php hooks before_/after_add_command:simple-saml response and would no longer remove it";
 }
 
-// php-saml methods the VIP layer calls on the Auth instance upstream builds:
-// every `$auth->method()` in src/. php-saml is upstream's dependency, not
-// ours: a bump of wp-simple-saml can move it to a release that renames one,
-// and a call to a method that is gone is a fatal error in the middle of a
-// sign-in or a logout. Each is pinned by its declaration in Auth.php.
-// tests/UpstreamContractPhpSamlTest.php fails when src/ calls an Auth method
-// that is not listed here.
+// php-saml members the VIP layer uses: every `$auth->method()` in src/ on the
+// Auth instance upstream builds, and (PA-vip-sso-170) what src/ calls or reads
+// on Settings, LogoutRequest, LogoutResponse, and the static Utils and
+// IdPMetadataParser. php-saml is upstream's dependency, not ours: a bump of
+// wp-simple-saml can move it to a release that renames one, and a call to a
+// member that is gone is a fatal error in the middle of a sign-in or a logout.
+// Each is pinned by its declaration in the class file.
+// tests/UpstreamContractPhpSamlTest.php fails when src/ uses a member of these
+// classes that is not listed here.
 $required_php_saml_methods = [
 	'src/Saml2/Auth.php' => [
 		// The message php-saml just validated, relied on since PA-vip-sso-150:
@@ -230,13 +232,64 @@ $required_php_saml_methods = [
 		'public function processSLO('                   => 'OneLogin\\Saml2\\Auth::processSLO() (front-channel logout messages at /sso/sls, src/security.php)',
 		'public function buildResponseSignature('       => 'OneLogin\\Saml2\\Auth::buildResponseSignature() (the signed LogoutResponse, src/security.php)',
 	],
+	'src/Saml2/Settings.php' => [
+		'public function __construct('                  => 'OneLogin\\Saml2\\Settings::__construct() (new Settings( $config ) in Preflight and Config, and the validation-only copy src/sp-metadata.php builds)',
+		'private $_security = array();'                            => 'OneLogin\\Saml2\\Settings::$_security (the property Security\\settings_with_message_signature_verified() reads and sets through reflection; a rename or removal turns the logout signature check into a refusal of every message)',
+		'public function getIdPData('                   => 'OneLogin\\Saml2\\Settings::getIdPData() (the IdP entity ID, certificates and endpoints every identity, logout and signature check reads)',
+		'public function getIdPSLOResponseUrl('         => 'OneLogin\\Saml2\\Settings::getIdPSLOResponseUrl() (whether the IdP has a logout response endpoint, src/security.php)',
+		'public function getSPData('                    => 'OneLogin\\Saml2\\Settings::getSPData() (the SP entity ID, ACS and logout URLs the audience and Destination checks read)',
+		'public function getSPMetadata('                => 'OneLogin\\Saml2\\Settings::getSPMetadata() (the SP metadata document, src/sp-metadata.php and src/preflight.php)',
+		'public function getSPcert('                    => 'OneLogin\\Saml2\\Settings::getSPcert() (the signing certificate a signed LogoutResponse carries, src/security.php)',
+		'public function getSPkey('                     => 'OneLogin\\Saml2\\Settings::getSPkey() (the key that decrypts an encrypted NameID and signs a LogoutResponse, src/security.php)',
+		'public function getSecurityData('              => 'OneLogin\\Saml2\\Settings::getSecurityData() (the signature and algorithm policy the logout and preflight checks read)',
+		'public function isDebugActive('                => 'OneLogin\\Saml2\\Settings::isDebugActive() (whether php-saml error detail is on, src/security.php)',
+		'public function isStrict('                     => 'OneLogin\\Saml2\\Settings::isStrict() (whether php-saml validates strictly, src/preflight.php)',
+		'public function validateMetadata('             => 'OneLogin\\Saml2\\Settings::validateMetadata() (the check on a generated SP metadata document, src/sp-metadata.php)',
+	],
+	'src/Saml2/LogoutRequest.php' => [
+		'public function __construct('                  => 'OneLogin\\Saml2\\LogoutRequest::__construct() (the LogoutRequest the logout handlers build from the verified bytes, src/security.php)',
+		'public $id;'                                   => 'OneLogin\\Saml2\\LogoutRequest::$id (the request ID the LogoutResponse answers, src/security.php)',
+		'public static function getNameIdData('         => 'OneLogin\\Saml2\\LogoutRequest::getNameIdData() (the NameID and format a logout request names, src/security.php)',
+		'public function isValid('                      => 'OneLogin\\Saml2\\LogoutRequest::isValid() (php-saml own validation of a LogoutRequest, src/security.php)',
+		'public function getErrorException('            => 'OneLogin\\Saml2\\LogoutRequest::getErrorException() (the refusal reason a rejected LogoutRequest audit line names, src/security.php)',
+		'public function getXML('                       => 'OneLogin\\Saml2\\LogoutRequest::getXML() (the request bytes php-saml processed, compared with the bytes the signature covered, src/security.php)',
+	],
+	'src/Saml2/LogoutResponse.php' => [
+		'public function __construct('                  => 'OneLogin\\Saml2\\LogoutResponse::__construct() (a received LogoutResponse the verifier reads, and the one a logout request is answered with, src/security.php)',
+		'public function isValid('                      => 'OneLogin\\Saml2\\LogoutResponse::isValid() (php-saml own validation of a LogoutResponse, src/security.php)',
+		'public function getErrorException('            => 'OneLogin\\Saml2\\LogoutResponse::getErrorException() (the refusal reason a rejected LogoutResponse audit line names, src/security.php)',
+		'public function getXML('                       => 'OneLogin\\Saml2\\LogoutResponse::getXML() (the response bytes php-saml processed, src/security.php)',
+		'public function getIssuer('                    => 'OneLogin\\Saml2\\LogoutResponse::getIssuer() (the issuer the post-logout checks match to the IdP, src/security.php)',
+		'public function getStatus('                    => 'OneLogin\\Saml2\\LogoutResponse::getStatus() (the status code the post-logout checks require, src/security.php)',
+		'public function build('                        => 'OneLogin\\Saml2\\LogoutResponse::build() (builds the LogoutResponse that answers an IdP logout request, src/security.php)',
+		'public function getResponse('                  => 'OneLogin\\Saml2\\LogoutResponse::getResponse() (the encoded response sent back, src/security.php)',
+	],
+	'src/Saml2/Utils.php' => [
+		'public static function addSign('               => 'OneLogin\\Saml2\\Utils::addSign() (signs the LogoutResponse, src/security.php)',
+		'public static function formatCert('            => 'OneLogin\\Saml2\\Utils::formatCert() (certificate normalization, src/preflight.php and src/sp-metadata.php)',
+		'public static function formatPrivateKey('      => 'OneLogin\\Saml2\\Utils::formatPrivateKey() (private key normalization, src/preflight.php and src/sp-metadata.php)',
+		'public static function getSelfRoutedURLNoQuery(' => 'OneLogin\\Saml2\\Utils::getSelfRoutedURLNoQuery() (the RelayState of a reused sign-in start, src/sign-in-binding.php)',
+		'public static function loadXML('               => 'OneLogin\\Saml2\\Utils::loadXML() (the hardened XML loader every message parse goes through; the one place src/ reads untrusted XML)',
+		'public static function parseSAML2Time('        => 'OneLogin\\Saml2\\Utils::parseSAML2Time() (the NotOnOrAfter and IssueInstant reads, src/security.php)',
+		'public static function redirect('              => 'OneLogin\\Saml2\\Utils::redirect() (builds the HTTP-Redirect logout response URL, src/security.php)',
+		'public static function validateBinarySign('    => 'OneLogin\\Saml2\\Utils::validateBinarySign() (the HTTP-Redirect signature check on logout messages, src/security.php)',
+		'public static function validateSign('          => 'OneLogin\\Saml2\\Utils::validateSign() (the XML signature check on logout messages and assertions, src/security.php)',
+	],
+	'src/Saml2/IdPMetadataParser.php' => [
+		'public static function parseXML('              => 'OneLogin\\Saml2\\IdPMetadataParser::parseXML() (the metadata readability test and the IdP read, src/admin.php and src/config.php)',
+		'public static function parseFileXML('          => 'OneLogin\\Saml2\\IdPMetadataParser::parseFileXML() (the metadata file readability test, src/config.php)',
+	],
 ];
 
-// Installed beside upstream (Composer), nested under it (a built zip), or in
-// this project's own vendor/ when the upstream path is a bare clone.
+// Installed beside upstream (Composer: the copy the autoloader loads), nested
+// under it, or in this project's own vendor/ when the upstream path is a bare
+// clone. Beside comes first: wp-simple-saml 0.5.5 ships a dead php-saml 3.0.2
+// under its own vendor/ (bin/build.sh strips it), which lacks members the
+// plugin calls (Settings::getIdPSLOResponseUrl()) and must not be the one
+// pinned (PA-vip-sso-170).
 $php_saml = null;
 
-foreach ( [ rtrim( $upstream, '/' ) . '/vendor/onelogin/php-saml', dirname( rtrim( $upstream, '/' ), 2 ) . '/onelogin/php-saml', dirname( __DIR__ ) . '/vendor/onelogin/php-saml' ] as $candidate ) {
+foreach ( [ dirname( rtrim( $upstream, '/' ), 2 ) . '/onelogin/php-saml', rtrim( $upstream, '/' ) . '/vendor/onelogin/php-saml', dirname( __DIR__ ) . '/vendor/onelogin/php-saml' ] as $candidate ) {
 	if ( is_dir( $candidate ) ) {
 		$php_saml = $candidate;
 		break;
