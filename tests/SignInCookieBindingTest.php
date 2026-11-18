@@ -69,7 +69,7 @@ class SignInCookieBindingTest extends TestCase {
 	protected function tearDown(): void {
 		putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
 		unset( $_ENV['VIP_SAML_REJECT_UNSOLICITED'] );
-		unset( $GLOBALS['__wp_filters']['wpsimplesaml_force'], $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'], $GLOBALS['__saml_target_blog'], $GLOBALS['__wp_home_url'], $GLOBALS['__saml_redirect_url'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__wp_salt'], $GLOBALS['__wp_cache_global_groups'][ SIGN_IN_RATE_GROUP ] );
+		unset( $GLOBALS['__wp_filters']['wpsimplesaml_force'], $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'], $GLOBALS['__saml_target_blog'], $GLOBALS['__wp_home_url'], $GLOBALS['__saml_redirect_url'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__wp_salt'], $GLOBALS['__wp_cache_global_groups'][ SIGN_IN_RATE_GROUP ], $GLOBALS['__wp_setcookie_fails'] );
 		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__wp_option_rows']       = [];
 		$GLOBALS['__wp_cookies_set']       = [];
@@ -105,15 +105,20 @@ class SignInCookieBindingTest extends TestCase {
 
 	/** A real Auth, strict like production; $sp_extra and $security change the SP and security settings. */
 	private static function auth( array $sp_extra = [], array $security = [], string $path = '' ): \OneLogin\Saml2\Auth {
+		return new \OneLogin\Saml2\Auth( self::settings( $sp_extra, $security, $path ) );
+	}
+
+	/** The php-saml settings auth() builds an Auth from. */
+	private static function settings( array $sp_extra = [], array $security = [], string $path = '' ): array {
 		[ , $cert ] = self::keypair();
 		$base       = 'https://example.com/' . ( '' === $path ? '' : $path . '/' );
 
-		return new \OneLogin\Saml2\Auth( [
+		return [
 			'strict'   => true,
 			'sp'       => array_merge( [ 'entityId' => $base, 'assertionConsumerService' => [ 'url' => $base . 'sso/verify/' ] ], $sp_extra ),
 			'idp'      => [ 'entityId' => 'https://idp.example.com', 'singleSignOnService' => [ 'url' => self::IDP_SSO ], 'x509cert' => $cert ],
 			'security' => $security,
-		] );
+		];
 	}
 
 	private static function response( ?string $in_response_to ): string {
@@ -365,6 +370,69 @@ class SignInCookieBindingTest extends TestCase {
 		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['token'] )['status'], 'the genuine token signs in' );
 	}
 
+	/**
+	 * Past the ceiling, a start that cannot make its token or cannot set its cookie fails closed to the ceiling's 429
+	 * page (human review 0.14.0 Q9, coverage gap): no sign-in context, no key (an empty auth salt), a request ID a
+	 * token may not carry, and setcookie() failing (as once headers were sent). Each: the site's text, no cookie, no
+	 * row, no write, no forwarding window, and the hourly `sign_in_start_capped` line with `cap` `ceiling`, never the
+	 * cookie-bound one. Red on e16c346 for the last two: an empty salt made a key anybody can compute and issued the
+	 * token, and a failed setcookie() still opened the window and redirected to the identity provider with no
+	 * cookie. The first two were already fail-closed and had no test.
+	 *
+	 * @dataProvider unmakeable_tokens
+	 */
+	public function test_a_start_past_the_ceiling_that_cannot_bind_gets_the_ceiling_429( string $case ): void {
+		$settings = self::settings();
+
+		switch ( $case ) {
+			case 'no context':
+				$GLOBALS['__saml_instance'] = new class( $settings ) extends \OneLogin\Saml2\Auth {
+					public function getSettings() {
+						throw new \RuntimeException( 'no settings for this start' );
+					}
+				};
+				break;
+			case 'no key':
+				$GLOBALS['__wp_salt']['auth'] = '';
+				break;
+			case 'no token':
+				$GLOBALS['__saml_instance'] = new class( $settings ) extends \OneLogin\Saml2\Auth {
+					public function getLastRequestID() {
+						return '1 not an NCName';
+					}
+				};
+				break;
+			case 'cookie not set':
+				$GLOBALS['__wp_setcookie_fails'] = true;
+				break;
+		}
+
+		self::fill_ceiling();
+		$GLOBALS['__wp_write_calls'] = [];
+		$log                         = self::audit_log_of( function () use ( &$out ) {
+			$out = $this->run_start();
+		} );
+		unset( $GLOBALS['__wp_setcookie_fails'] );
+
+		$this->assertSame( 429, $out['status'], $case );
+		$this->assertStringContainsString( 'Too many sign-ins are starting on this site right now.', $out['message'], $case );
+		$this->assertSame( [], $out['cookies'], "$case: no cookie" );
+		$this->assertSame( [], $GLOBALS['__wp_redirects'], "$case: not sent to the identity provider" );
+		$this->assertSame( [], self::rows(), "$case: no row" );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], "$case: no write" );
+		$this->assertArrayNotHasKey( hash( 'sha256', 'cookie_bound_until|site' ), $GLOBALS['__wp_object_cache'][0][ SIGN_IN_RATE_GROUP ] ?? [], "$case: no forwarding window" );
+		$this->assertSame( [ [ 'event' => 'sign_in_start_capped', 'site_id' => 1, 'cap' => 'ceiling' ] ], self::events_in( $log ), "$case: the ceiling line" );
+	}
+
+	public static function unmakeable_tokens(): array {
+		return [
+			'no sign-in context' => [ 'no context' ],
+			'no key'             => [ 'no key' ],
+			'no token'           => [ 'no token' ],
+			'cookie not set'     => [ 'cookie not set' ],
+		];
+	}
+
 	/** The per-client 429 still applies past the ceiling, and its line is unchanged. */
 	public function test_the_client_budget_still_refuses_past_the_ceiling(): void {
 		self::fill_ceiling();
@@ -464,6 +532,35 @@ class SignInCookieBindingTest extends TestCase {
 
 		// A MAC'd token whose life is not SIGN_IN_REQUEST_TTL is not one this plugin issues.
 		$this->assert_refused( $this->deliver( self::response( $id ), self::mint( $id, time(), $context, null, time() + 86400 ) ), 'unbound_request', 'a day-long life' );
+	}
+
+	/**
+	 * The exact-600 rule at its edges (human review 0.14.0, coverage gap): a MAC'd token whose life is 599 or 601
+	 * seconds does not parse and is `unbound_request` with no read; exactly SIGN_IN_REQUEST_TTL (600) signs in. Not
+	 * a fix: the rule was only proven against a day-long life. Green on 66f77f5 (on e16c346 mint() makes the later
+	 * hashed-ID form, which that code cannot open).
+	 */
+	public function test_a_token_life_of_599_or_601_seconds_is_refused_and_600_accepted(): void {
+		$this->assertSame( 600, SIGN_IN_REQUEST_TTL );
+
+		$context = sign_in_reuse_context( $GLOBALS['__saml_instance'] );
+		$issued  = time() - 1;
+
+		foreach ( [ 599, 601 ] as $life ) {
+			$id    = 'ONELOGIN_' . str_repeat( (string) ( $life % 10 ), 40 );
+			$token = self::mint( $id, $issued, $context, null, $issued + $life );
+
+			$this->assertNull( open_sign_in_token( $token ), "$life s: does not parse" );
+			$this->assert_refused( $this->deliver( self::response( $id ), $token ), 'unbound_request', "$life s" );
+			$this->assertNull( $GLOBALS['wpdb']->replay_row( KIND_SIGN_IN_ANSWER, $id ), "$life s: nothing claimed" );
+		}
+
+		$id    = 'ONELOGIN_' . str_repeat( '0', 40 );
+		$token = self::mint( $id, $issued, $context, null, $issued + 600 );
+
+		$this->assertSame( 600, open_sign_in_token( $token )['expires'] - open_sign_in_token( $token )['issued'] );
+		$this->assertNull( $this->deliver( self::response( $id ), $token )['status'], '600 s: accepted' );
+		$this->assertNotNull( $GLOBALS['wpdb']->replay_row( KIND_SIGN_IN_ANSWER, $id ), '600 s: claimed' );
 	}
 
 	/** A token for another request is `unbound_request`. */

@@ -872,7 +872,13 @@ function refuse_capped_sign_in_start( $redirect, $cap = 'client' ) {
  *
  * Fails closed to the 429 page naming the site, as every start past the
  * ceiling got through 0.13.1, when no token can be made: php-saml has no
- * context for this start (sign_in_reuse_context()) or there is no key.
+ * context for this start (sign_in_reuse_context()), there is no key, or the
+ * request ID is not one a token may carry (issue_sign_in_token() is ''). So
+ * does a start whose cookie cannot be set (setcookie() fails, as it does once
+ * headers were sent): it would send the browser to the identity provider
+ * with nothing to bind the answer, which the ACS then refuses. The 429 is
+ * written before the window flag and the hourly line, so a start that fails
+ * opens no window.
  *
  * @param \OneLogin\Saml2\Auth $auth     php-saml instance of this start.
  * @param string               $redirect Where the user lands after sign-in (RelayState).
@@ -891,8 +897,11 @@ function start_cookie_bound_sign_in( $auth, $redirect ) {
 		refuse_capped_sign_in_start( $redirect, 'ceiling' );
 	}
 
+	if ( ! send_binding_cookie( $token, SIGN_IN_REQUEST_TTL ) ) {
+		refuse_capped_sign_in_start( $redirect, 'ceiling' );
+	}
+
 	note_cookie_bound_start();
-	send_binding_cookie( $token, SIGN_IN_REQUEST_TTL );
 
 	if ( function_exists( 'nocache_headers' ) ) {
 		nocache_headers();
@@ -957,7 +966,9 @@ function cookie_bound_window_open() {
  * The key a token is signed with: HMAC-SHA-256 of a fixed label under
  * wp_salt( 'auth' ) (AUTH_KEY and AUTH_SALT), so it is never stored and a
  * salt rotation refuses every token outstanding. Whoever has those values can
- * already forge an auth cookie. '' when WordPress has no salt function.
+ * already forge an auth cookie. '' when WordPress has no salt function or it
+ * returns an empty salt (core never does; a key under an empty salt would be
+ * one anybody can compute), so no token is issued or opened.
  *
  * @return string 32 bytes, or ''.
  */
@@ -966,7 +977,9 @@ function sign_in_token_key() {
 		return '';
 	}
 
-	return hash_hmac( 'sha256', 'vip-sso sign-in cookie key v1', (string) wp_salt( 'auth' ), true );
+	$salt = (string) wp_salt( 'auth' );
+
+	return '' === $salt ? '' : hash_hmac( 'sha256', 'vip-sso sign-in cookie key v1', $salt, true );
 }
 
 /**
