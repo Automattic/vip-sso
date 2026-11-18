@@ -199,10 +199,15 @@ if ( ! function_exists( 'add_filter' ) ) {
 }
 
 if ( ! function_exists( 'has_filter' ) ) {
-	// Core's has_filter(): the priority a callback is registered at, or false.
+	// Core's has_filter(): the priority a callback is registered at, or false; with no callback, whether the hook
+	// has any callback at all.
 	function has_filter( $hook, $callback = false ) {
 		if ( ( $GLOBALS['wp_filter'][ $hook ] ?? null ) instanceof VipSsoTestWpHook && false !== $callback ) {
 			return $GLOBALS['wp_filter'][ $hook ]->priority_of( $callback );
+		}
+
+		if ( false === $callback && ! ( ( $GLOBALS['wp_filter'][ $hook ] ?? null ) instanceof VipSsoTestWpHook ) ) {
+			return [] !== array_filter( (array) ( $GLOBALS['__wp_filters'][ $hook ] ?? [] ) );
 		}
 
 		foreach ( $GLOBALS['__wp_filters'][ $hook ] ?? [] as $priority => $callbacks ) {

@@ -5079,6 +5079,113 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'pass', $check['status'], 'IdP-initiated sign-in is configured at the IdP and cannot be seen here, so no warning' );
 	}
 
+	/** A config source that turns VIP_SAML_REJECT_UNSOLICITED on for every site but those in $off (per-blog code). */
+	private static function per_site_reject_unsolicited_source( array $off ): void {
+		add_filter(
+			'vip_simple_saml_config_source',
+			static function ( $value, $name ) use ( $off ) {
+				if ( 'VIP_SAML_REJECT_UNSOLICITED' !== $name ) {
+					return $value;
+				}
+
+				return in_array( get_current_blog_id(), $off, true ) ? null : 'true';
+			},
+			10,
+			2
+		);
+	}
+
+	/**
+	 * Red team 0.14.0 VAL-I4: sites of one network can disagree on VIP_SAML_REJECT_UNSOLICITED through a
+	 * vip_simple_saml_config_source filter that answers per blog, and a site where it is off accepts a response it did
+	 * not ask for. crypto_posture warns, names the sites in detail, and says the setting must be network-wide. Red on
+	 * e16c346: a pass with no detail.
+	 */
+	public function test_crypto_posture_warns_when_sites_of_a_network_disagree_on_reject_unsolicited(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = [ 1, 2, 3, 4 ];
+		self::per_site_reject_unsolicited_source( [ 3 ] );
+
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP_SAML_REJECT_UNSOLICITED is on on the main site and off on 1 of the 4 sites examined (of 4)', $check['message'] );
+		$this->assertStringContainsString( 'It must be the same on every site of a network', $check['message'] );
+		$this->assertSame( [ 3 ], $check['detail']['reject_unsolicited_differs_on'] );
+		$this->assertSame( 4, $check['detail']['reject_unsolicited_sites_examined'] );
+		$this->assertSame( 4, $check['detail']['reject_unsolicited_sites_total'] );
+		$this->assertSame( 1, $GLOBALS['__wp_current_blog'], 'back on the site it ran on' );
+
+		// Every site agrees: no warning, and the detail says what was compared.
+		$GLOBALS['__wp_filters']['vip_simple_saml_config_source'] = [];
+		self::per_site_reject_unsolicited_source( [] );
+		$check = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( [], $check['detail']['reject_unsolicited_differs_on'] );
+
+		// Run from a sub-site, with the main site the odd one out.
+		$GLOBALS['__wp_filters']['vip_simple_saml_config_source'] = [];
+		self::per_site_reject_unsolicited_source( [ 1 ] );
+		$GLOBALS['__wp_current_blog'] = 2;
+		$check                        = $this->check( run(), 'crypto_posture' );
+		$GLOBALS['__wp_current_blog'] = 1;
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'is off on the main site and on on 3 of the 4 sites examined', $check['message'] );
+		$this->assertSame( [ 2, 3, 4 ], $check['detail']['reject_unsolicited_differs_on'] );
+	}
+
+	/**
+	 * The walk runs only where sites can disagree in one request: a multisite whose setting no constant, environment
+	 * variable or VIP_SSO_CONFIG sets, with a config source filter registered. Elsewhere no site is switched to and
+	 * the detail has no split keys. Bounded: at most REJECT_UNSOLICITED_SITES_EXAMINED sites, one switch each.
+	 */
+	public function test_the_reject_unsolicited_walk_runs_only_where_sites_can_disagree_and_is_bounded(): void {
+		$this->configure_idp_env();
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = range( 1, 150 );
+		$keys                         = [ 'reject_unsolicited_sites_examined', 'reject_unsolicited_sites_total', 'reject_unsolicited_differs_on' ];
+
+		// No config source filter: nothing to compare.
+		$GLOBALS['__wp_switch_count'] = 0;
+		$this->assertSame( [], array_intersect_key( $this->check( run(), 'crypto_posture' )['detail'], array_flip( $keys ) ), 'no filter' );
+		$switches_without = $GLOBALS['__wp_switch_count'];
+
+		// A filter, but the environment sets the value for every site of the process.
+		self::per_site_reject_unsolicited_source( [ 3 ] );
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
+
+		try {
+			$GLOBALS['__wp_switch_count'] = 0;
+			$check                        = $this->check( run(), 'crypto_posture' );
+		} finally {
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+		}
+
+		$this->assertSame( [], array_intersect_key( $check['detail'], array_flip( $keys ) ), 'set by the environment' );
+		$this->assertSame( $switches_without, $GLOBALS['__wp_switch_count'], 'no switch for it' );
+
+		// Single site: never.
+		$GLOBALS['__wp_is_multisite'] = false;
+		$this->assertSame( [], array_intersect_key( $this->check( run(), 'crypto_posture' )['detail'], array_flip( $keys ) ), 'single site' );
+
+		// 150 sites, the walk stops at the first 100 by ID; site 3 is among them, site 120 is not.
+		$GLOBALS['__wp_is_multisite']                             = true;
+		$GLOBALS['__wp_filters']['vip_simple_saml_config_source'] = [];
+		self::per_site_reject_unsolicited_source( [ 3, 120 ] );
+		$GLOBALS['__wp_switch_count'] = 0;
+		$check                        = $this->check( run(), 'crypto_posture' );
+
+		$this->assertSame( 100, \WPVIP\SSO\Preflight\REJECT_UNSOLICITED_SITES_EXAMINED );
+		$this->assertSame( 100, $check['detail']['reject_unsolicited_sites_examined'] );
+		$this->assertSame( 150, $check['detail']['reject_unsolicited_sites_total'] );
+		$this->assertSame( [ 3 ], $check['detail']['reject_unsolicited_differs_on'] );
+		$this->assertStringContainsString( 'off on 1 of the 100 sites examined (of 150)', $check['message'] );
+		$this->assertLessThanOrEqual( $switches_without + 99, $GLOBALS['__wp_switch_count'], 'one switch per site examined, the main site not switched to' );
+	}
+
 	/**
 	 * Red team 0.13.1 VAL-02: the per-client sign-in start budget keys on REMOTE_ADDR. A True-Client-IP or
 	 * CF-Connecting-IP that differs from it means a reverse proxy without VIP's request header verification, so

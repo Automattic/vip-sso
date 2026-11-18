@@ -1796,6 +1796,82 @@ function want_assertions_signed_source( array $config, $effective ) {
 	return null === $parsed ? $env_source . ' (ignored value)' : $env_source;
 }
 
+/** Most sites reject_unsolicited_split() compares with the main site, in site ID order. */
+const REJECT_UNSOLICITED_SITES_EXAMINED = 100;
+
+/** Most site IDs the crypto_posture detail lists where the setting differs. */
+const REJECT_UNSOLICITED_SITES_LISTED = 20;
+
+/**
+ * Whether sites of this network disagree on VIP_SAML_REJECT_UNSOLICITED
+ * (red team 0.14.0 VAL-I4): rejects_unsolicited() on the main site and on
+ * the first REJECT_UNSOLICITED_SITES_EXAMINED sites by ID, each read after
+ * switch_to_blog(). A site where it is off checks nothing at its ACS and
+ * accepts a response it did not ask for, whatever the main site does.
+ *
+ * Only a `vip_simple_saml_config_source` filter can make sites of one
+ * request disagree: VIP_SSO_CONFIG, the constant and the environment
+ * variables are the same on every site of a process, and the filter is
+ * asked only when none of them sets the value. So the walk runs only on a
+ * multisite where none of them does (env_source() is null) and a source
+ * filter is registered; otherwise this returns null and nothing is switched
+ * or read. A constant defined per host in wp-config.php cannot be seen from
+ * one request; the guide says the setting must be network-wide.
+ *
+ * Bounded: one count of the sites, one page of at most
+ * REJECT_UNSOLICITED_SITES_EXAMINED IDs and one switch per site examined.
+ *
+ * @return array{main: bool, examined: int, total: int, differ: int[]}|null
+ */
+function reject_unsolicited_split() {
+	if ( ! is_multisite() || null !== env_source( 'VIP_SAML_REJECT_UNSOLICITED' ) || ! has_filter( 'vip_simple_saml_config_source' ) || ! function_exists( 'get_sites' ) ) {
+		return null;
+	}
+
+	$main_id = (int) get_main_site_id();
+	$on_site = static function ( $site_id ) {
+		$switch = (int) get_current_blog_id() !== (int) $site_id;
+
+		if ( $switch ) {
+			switch_to_blog( (int) $site_id );
+		}
+
+		try {
+			return rejects_unsolicited();
+		} finally {
+			if ( $switch ) {
+				restore_current_blog();
+			}
+		}
+	};
+
+	$main  = $on_site( $main_id );
+	$total = (int) get_sites( array( 'count' => true ) );
+	$ids   = (array) get_sites(
+		array(
+			'fields'  => 'ids',
+			'number'  => REJECT_UNSOLICITED_SITES_EXAMINED,
+			'orderby' => 'id',
+			'order'   => 'ASC',
+		)
+	);
+
+	$differ = array();
+
+	foreach ( $ids as $site_id ) {
+		if ( (int) $site_id !== $main_id && $on_site( (int) $site_id ) !== $main ) {
+			$differ[] = (int) $site_id;
+		}
+	}
+
+	return array(
+		'main'     => $main,
+		'examined' => count( $ids ),
+		'total'    => max( $total, count( $ids ) ),
+		'differ'   => $differ,
+	);
+}
+
 /**
  * crypto_posture: the signing, digest, encryption, and IdP trust settings
  * php-saml enforces, read from the validated settings. Report-only: it
@@ -1825,7 +1901,9 @@ function want_assertions_signed_source( array $config, $effective ) {
  * `CF-Connecting-IP` header that differs from REMOTE_ADDR it warns that a
  * reverse proxy without request header verification makes every visitor
  * share one sign-in start budget (proxied_without_header_verification(),
- * red team 0.13.1 VAL-02).
+ * red team 0.13.1 VAL-02). On a multisite network it warns when sites of the
+ * network disagree on VIP_SAML_REJECT_UNSOLICITED
+ * (reject_unsolicited_split(), red team 0.14.0 VAL-I4).
  *
  * `allow_unauthenticated_cbc` reports the escape hatch
  * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC (PA-vip-sso-099, E1) and warns while it
@@ -1893,6 +1971,30 @@ function check_crypto_posture( $settings ) {
 
 	if ( $detail['reject_unsolicited_sign_in'] && '' !== $proxy ) {
 		$warns[] = 'VIP_SAML_REJECT_UNSOLICITED is on, and this request carries ' . $proxy . ' with an address other than REMOTE_ADDR: a reverse proxy is in front of the site without VIP\'s request header verification, so REMOTE_ADDR is the proxy and every visitor shares one sign-in start budget (' . sign_in_start_client_budget() . ' a minute). Configure request header verification (https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), or key the budget with the vip_sso_sign_in_start_client_key filter.';
+	}
+
+	// Sites of one network must agree on the setting (red team 0.14.0
+	// VAL-I4): a site where it is off accepts a response it did not ask for.
+	$split = reject_unsolicited_split();
+
+	// The detail says how many sites were compared; past the first
+	// REJECT_UNSOLICITED_SITES_EXAMINED none is, and that alone is no warning.
+	if ( null !== $split ) {
+		$detail['reject_unsolicited_sites_examined'] = $split['examined'];
+		$detail['reject_unsolicited_sites_total']    = $split['total'];
+		$detail['reject_unsolicited_differs_on']     = array_slice( $split['differ'], 0, REJECT_UNSOLICITED_SITES_LISTED );
+
+		if ( array() !== $split['differ'] ) {
+			$warns[] = sprintf(
+				'VIP_SAML_REJECT_UNSOLICITED is %1$s on the main site and %2$s on %3$d of the %4$d sites examined (of %5$d), set by a vip_simple_saml_config_source filter that answers per site. It must be the same on every site of a network: a site where it is off accepts a sign-in response it did not ask for. Set it for the whole network with the constant, VIP_SSO_CONFIG or the environment variable. detail.reject_unsolicited_differs_on lists the sites (at most %6$d).',
+				$split['main'] ? 'on' : 'off',
+				$split['main'] ? 'off' : 'on',
+				count( $split['differ'] ),
+				$split['examined'],
+				$split['total'],
+				REJECT_UNSOLICITED_SITES_LISTED
+			);
+		}
 	}
 
 	// The binding of an assertion to this site (src/audience-binding.php).
