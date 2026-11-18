@@ -1124,6 +1124,17 @@ function apply_refresh( $user_id, array $stored, array $decision, $source = '' )
  *   under the lock before it is made whole (the existing claim statements,
  *   on this path only). A NameID another account claims: the binding row is
  *   removed and the sign-in refused `identity_mismatch`, `binding_duplicate`.
+ * - A claim that is nobody's means no binding write stands behind the row
+ *   (a write that completes always holds its claim), so the account is
+ *   unbound and gets the rules of an unbound account (verify 0.13.0 r2
+ *   V2-02). One a first login may not bind, an administrator-level account
+ *   in strict mode (unbound_refused()): the row is removed, nothing is
+ *   claimed, and the sign-in is refused `unbound_privileged`, so an
+ *   operator's unbind is not undone by a row that landed after it. Any other
+ *   account: this sign-in binds the NameID as a first login would, under the
+ *   same two checks (the held check and the claim, write_binding_locked()),
+ *   and the row it finds is the binding row; a NameID another account holds
+ *   removes the row and refuses `binding_duplicate`.
  *
  * @param int    $user_id Account.
  * @param array  $stored  stored_binding() of the account, state 'bound', bound to this sign-in's NameID.
@@ -1176,21 +1187,58 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 			// the claim is settled before the row is made whole (PA-vip-sso-167): this account's already, or free
 			// and taken now, goes on. Another account's means the NameID is that account's: this account's binding
 			// row is removed with what is recorded with it, by the values read under this lock, and the sign-in is
-			// refused. A store that cannot say refuses and changes nothing.
+			// refused. A store that cannot say whether the claim can be taken refuses and changes nothing.
+			//
+			// A claim that is nobody's: no write that completed stands behind the row, so the account is unbound
+			// and the rules of an unbound account apply (verify 0.13.0 r2 V2-02, V2-05).
 			if ( $again['index'] ) {
 				if ( lock_deadline_passed( $user_id ) ) {
 					return 'changed';
 				}
 
-				$claim = claim_binding( $user_id, $hash, claim_scope( $idp ) );
+				$scope = claim_scope( $idp );
+				$kept  = name_id_key( claim_scope( bound_idp( $user_id ) ), $hash );
+
+				// An account a first login may not bind. The claim is read and never taken: a request that
+				// dies or runs late in here leaves no claim that would make the row look backed next time.
+				// Anything but a claim read as this account's removes the row, so a store that cannot say
+				// refuses, and costs an administrator one more approval at worst.
+				if ( unbound_refused( $user_id ) ) {
+					$owner = name_id_owner( $scope, $hash );
+
+					if ( null !== $owner && $owner['user_id'] === $user_id ) {
+						return apply_refresh( $user_id, $fresh, $again ) ? 'done' : 'changed';
+					}
+
+					if ( ! remove_binding_rows( $user_id, array( $hash ), $kept ) ) {
+						return 'changed';
+					}
+
+					return null === $owner ? 'unbound' : 'unbacked';
+				}
+
+				$claim = claim_binding( $user_id, $hash, $scope );
 
 				if ( 'duplicate' === $claim ) {
 					// No claim is released: the one behind this NameID is the other account's, and stays.
-					return remove_binding_rows( $user_id, array( $hash ), name_id_key( claim_scope( bound_idp( $user_id ) ), $hash ) ) ? 'unbacked' : 'changed';
+					return remove_binding_rows( $user_id, array( $hash ), $kept ) ? 'unbacked' : 'changed';
 				}
 
 				if ( CLAIMED !== $claim && ALREADY_OWNED !== $claim ) {
 					return 'unavailable';
+				}
+
+				// The claim was free: this is a first login in all but the binding row, so it gets the held
+				// check a first login gets (write_binding_locked()), for a holder no claim row records (off
+				// mode's index). Held: the row goes, then the claim taken a moment ago, and only that one.
+				if ( CLAIMED === $claim && binding_held_by_other( $user_id, $hash, $idp ) ) {
+					if ( ! remove_binding_rows( $user_id, array( $hash ), $kept ) || lock_deadline_passed( $user_id ) ) {
+						return 'changed';
+					}
+
+					release_exact_claim( $user_id, $hash, $scope );
+
+					return 'unbacked';
 				}
 			}
 
@@ -1212,12 +1260,36 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 		return;
 	}
 
+	// No claim stood behind the row and a first login may not bind this account: the row is gone, the account is
+	// unbound, and it is refused as an unbound administrator-level account is.
+	if ( 'unbound' === $outcome ) {
+		refuse( 'unbound_privileged', $user_id );
+	}
+
 	// The NameID is another account's: the row that named it here is gone, and this sign-in is refused as a duplicate.
 	if ( 'unbacked' === $outcome ) {
 		refuse( 'identity_mismatch', $user_id, array( 'detail' => 'binding_duplicate' ) );
 	}
 
 	refuse( 'identity_mismatch', $user_id, array( 'detail' => ( 'unavailable' === $outcome || 'store_unavailable' === last_write_failure() ) ? 'store_unavailable' : 'binding_busy' ) );
+}
+
+/**
+ * Whether an account with no binding is refused instead of bound at a
+ * sign-in: administrator-level in strict mode (`unbound_privileged`). Every
+ * other account is bound to the NameID it signs in with (`first_login`).
+ *
+ * @param int $user_id Account.
+ * @return bool
+ */
+function unbound_refused( $user_id ) {
+	if ( MODE_STRICT !== binding_mode() ) {
+		return false;
+	}
+
+	$user = get_userdata( (int) $user_id );
+
+	return $user instanceof \WP_User && is_privileged( $user );
 }
 
 /**
@@ -2186,7 +2258,8 @@ function restore_unbound_row( $user_id, array $unbound ) {
  *   (store_binding_rows()); a late binding row alone on an account that was
  *   unbound meanwhile has no index row, so its next sign-in settles the
  *   NameID's claim before the row is made whole, and removes the row when the
- *   claim is another account's (refresh_bound_account()).
+ *   claim is another account's, or is nobody's on an account a first login
+ *   may not bind (refresh_bound_account(), unbound_refused()).
  *
  * A refresh of a bound account ($source '') is never accepted here: its late
  * rows are taken back, and the index row it may have left on an account that

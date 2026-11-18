@@ -1942,16 +1942,50 @@ class IdentityBindingTest extends TestCase {
 
 	public function test_a_legacy_account_gets_no_new_binding_and_an_index_row_if_it_lacked_one(): void {
 		$this->install_chain();
+		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$hash = name_id_hash( 'opaque-editor', self::EMAIL_FORMAT );
+		$GLOBALS['__wp_user_meta'][4][ self::KEY ] = $hash; // an earlier version, before the indexed key
+
+		[ , $error ] = $this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
+
+		$this->assertNull( $error );
+		$this->assertSame( $hash, $this->bound_to( 4 ) );
+		$this->assertSame( '1', $GLOBALS['__wp_user_meta'][4][ '_vip_saml_nid_' . $hash ] );
+		$this->assertSame( [ 'add_user_meta' ], $this->writes() );
+	}
+
+	/**
+	 * Verify 0.13.0 r2 V2-02. Through 16f4f23 this was the test above with an administrator, and it passed: the
+	 * row got its index row. A binding row with no index row and no claim cannot be told from the one row a late
+	 * request leaves on an account an operator unbound, so in strict mode an administrator-level account with such
+	 * a row is unbound: the row goes and an operator binds the account again. With its claim it is made whole.
+	 */
+	public function test_strict_a_legacy_administrator_row_with_no_index_row_and_no_claim_is_removed_and_refused_as_unbound(): void {
+		$this->install_chain();
 		$this->administrator();
 		$hash = name_id_hash( 'opaque-admin', self::EMAIL_FORMAT );
-		$GLOBALS['__wp_user_meta'][3][ self::KEY ] = $hash; // an earlier version, before the indexed key
+		$GLOBALS['__wp_user_meta'][3][ self::KEY ] = $hash;
+
+		[ , $error ] = $this->sign_in_through_the_cookie( self::ADMIN, 'opaque-admin', 3 );
+
+		$this->assertNotNull( $error );
+		$this->assertNull( $this->bound_to( 3 ) );
+		$this->assertArrayNotHasKey( '_vip_saml_nid_' . $hash, $GLOBALS['__wp_user_meta'][3] ?? [] );
+		$this->assertSame( [ 'delete_user_meta' ], $this->writes() );
+	}
+
+	public function test_first_login_mode_a_legacy_administrator_row_gets_its_index_row(): void {
+		putenv( 'VIP_SAML_IDENTITY_BINDING=first-login' );
+		$this->install_chain();
+		$this->administrator();
+		$hash = name_id_hash( 'opaque-admin', self::EMAIL_FORMAT );
+		$GLOBALS['__wp_user_meta'][3][ self::KEY ] = $hash;
 
 		[ , $error ] = $this->sign_in_through_the_cookie( self::ADMIN, 'opaque-admin', 3 );
 
 		$this->assertNull( $error );
 		$this->assertSame( $hash, $this->bound_to( 3 ) );
 		$this->assertSame( '1', $GLOBALS['__wp_user_meta'][3][ '_vip_saml_nid_' . $hash ] );
-		$this->assertSame( [ 'add_user_meta' ], $this->writes() );
 	}
 
 	// 14. PA-vip-sso-110: the first-login write is at 19; one identity, one account

@@ -424,6 +424,129 @@ class BindingFixBatchRaceTest extends TestCase {
 		$this->assertSame( array_merge( self::nothing(), [ 'binding' => [ 'X' ] ] ), $this->state( 7 ) );
 	}
 
+	// ---------------------------------------------------------------------------------------------------------------
+	// Verify 0.13.0 r2 V2-02 and V2-05: a row with no claim behind it is no binding. The account is unbound, and its
+	// next sign-in gets the rules of an unbound account.
+	// ---------------------------------------------------------------------------------------------------------------
+
+	/** The same leftover on an administrator: its approved sign-in stalls, the operator unbinds, the reconcile cannot lock. */
+	private function leave_a_claimless_row_on_administrator_7(): void {
+		$this->race_user( 7, self::EMAIL, [ 'administrator' ] );
+		$this->assertGreaterThan( 0, approve_next_sign_in( 7, 15 ) );
+		$this->leave_a_claimless_row_on_account_7();
+	}
+
+	/** Verify r2 probe B1. Red on 16f4f23: the sign-in was accepted and the administrator bound whole with no new approval. */
+	public function test_v202_strict_an_administrators_claimless_row_is_removed_and_the_sign_in_refused_as_unbound(): void {
+		$this->leave_a_claimless_row_on_administrator_7();
+
+		$this->race_start_counting();
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_refused( $error, $log, 7, '', 'unbound_privileged' );
+		$this->assertSame( self::nothing(), $this->state( 7 ), 'the operator\'s unbind stands: no row, no claim, no approval' );
+		$this->assertSame( [], self::race_events( $log, 'identity_bound' ) );
+		$this->assertSame( [ 'lock', 'owner', 'unlock' ], $this->race_statements(), 'the claim is read, never taken: nothing to give back' );
+		$this->assertSame( [ 'delete_user_meta' ], $this->race_writes(), 'one delete, of the binding row, by its value' );
+
+		// From here it is the ordinary unbound administrator: refused before any lock, until an operator acts.
+		$this->race_start_counting();
+		[ $again, $again_log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->race_assert_refused( $again, $again_log, 7, '', 'unbound_privileged' );
+		$this->assertSame( [], $this->race_statements() );
+		$this->assertSame( self::nothing(), $this->state( 7 ) );
+
+		// And a new approval binds it, as for any unbound administrator.
+		$this->assertGreaterThan( 0, approve_next_sign_in( 7, 15 ) );
+		[ $approved, $approved_log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+		$this->race_assert_passed( $approved, $approved_log );
+		$this->assertSame( self::whole( 'X' ), $this->state( 7 ) );
+	}
+
+	/** The rule is the unbound rule, so it follows the mode: first-login mode binds an administrator on first sight. */
+	public function test_v202_first_login_mode_an_administrators_claimless_row_is_made_whole_as_a_first_login_would_bind_it(): void {
+		$this->leave_a_claimless_row_on_administrator_7();
+		putenv( 'VIP_SAML_IDENTITY_BINDING=first-login' );
+
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_passed( $error, $log );
+		$this->assertSame( self::whole( 'X' ), $this->state( 7 ) );
+	}
+
+	/** The stated rule for an account a first login may bind: bound by this sign-in, the row it finds made whole. Unchanged from 16f4f23. */
+	public function test_v202_strict_a_non_privileged_accounts_claimless_row_is_bound_as_a_first_login_would_bind_it(): void {
+		$this->leave_a_claimless_row_on_account_7();
+
+		$this->race_start_counting();
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_passed( $error, $log );
+		$this->assertSame( self::whole( 'X' ), $this->state( 7 ), 'what an unbound editor\'s first login as X leaves' );
+		$this->assertSame( [ 'lock', 'claim', 'unlock' ], $this->race_statements() );
+	}
+
+	/** Unchanged: a claim that is already the account's backs the row, and the administrator is made whole. */
+	public function test_v202_strict_an_administrators_row_with_its_claim_and_no_index_row_is_made_whole(): void {
+		$this->race_user( 7, self::EMAIL, [ 'administrator' ] );
+		$this->race_bind_raw( 7, 'x-id', false );
+		$this->assertSame( array_merge( self::nothing(), [ 'binding' => [ 'X' ], 'claims' => [ 'X' ] ] ), $this->state( 7 ) );
+
+		$this->race_start_counting();
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_passed( $error, $log );
+		$this->assertSame( self::whole( 'X' ), $this->state( 7 ) );
+		$this->assertSame( [ 'lock', 'owner', 'unlock' ], $this->race_statements(), 'one read of the claim (16f4f23: the insert and the read)' );
+		$this->assertSame( [], array_values( array_diff( $this->race_writes(), [ 'add_user_meta', 'update_user_meta' ] ) ), 'nothing is deleted' );
+	}
+
+	public function test_v202_strict_an_administrators_claimless_row_goes_as_a_duplicate_when_another_account_holds_the_claim(): void {
+		$this->leave_a_claimless_row_on_administrator_7();
+		[ $bind ] = $this->race_cli( 'bind', [ '8' ], [ 'name-id' => 'x-id' ] );
+		$this->assertNull( $bind );
+
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_refused( $error, $log, 7, 'binding_duplicate' );
+		$this->assertSame( self::nothing(), $this->state( 7 ) );
+		$this->assertSame( self::whole( 'X', [] ), $this->state( 8 ), 'account 8 and its claim are untouched' );
+	}
+
+	/** A claim that cannot be read is not this account's: fails closed. The cost is one more approval. */
+	public function test_v202_strict_an_administrators_claimless_row_is_removed_when_the_store_cannot_show_a_claim(): void {
+		$this->leave_a_claimless_row_on_administrator_7();
+		$GLOBALS['wpdb']->fault       = 'false';
+		$GLOBALS['wpdb']->fault_match = '/vip_sso_name_id/';
+
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$GLOBALS['wpdb']->fault = null;
+
+		$this->race_assert_refused( $error, $log, 7, '', 'unbound_privileged' );
+		$this->assertSame( self::nothing(), $this->state( 7 ) );
+	}
+
+	/**
+	 * Verify r2 V2-05 (probe S4): account 8 follows X from off mode, so it holds the index row and no claim. The
+	 * claim is free, and the held check a first login gets refuses account 7. Red on 16f4f23: both signed in as X.
+	 */
+	public function test_v205_a_claimless_row_is_removed_when_another_account_holds_the_name_id_with_no_claim(): void {
+		$this->leave_a_claimless_row_on_account_7();
+		$GLOBALS['__wp_user_meta'][8][ self::KEY ]               = self::x();
+		$GLOBALS['__wp_user_meta'][8][ self::INDEX . self::x() ] = '1';
+		$eight = $this->state( 8 );
+
+		$this->race_start_counting();
+		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );
+
+		$this->race_assert_refused( $error, $log, 7, 'binding_duplicate' );
+		$this->assertSame( self::nothing(), $this->state( 7 ), 'no row, and the claim taken for the check is given back' );
+		$this->assertSame( $eight, $this->state( 8 ), 'the holder is untouched' );
+		$this->assertSame( [ 'lock', 'claim', 'release', 'unlock' ], $this->race_statements() );
+		$this->assertSame( [ 'delete_user_meta' ], $this->race_writes() );
+	}
+
 	public function test_an_operators_replace_of_a_claimless_row_leaves_one_holder(): void {
 		$this->leave_a_claimless_row_on_account_7();
 		[ $bind ] = $this->race_cli( 'bind', [ '8' ], [ 'name-id' => 'x-id' ] );
