@@ -516,3 +516,93 @@ test( 'PA-163, setting on: two copies of a genuine response posted at once sign 
 		await context.close();
 	}
 } );
+
+/**
+ * PA-vip-sso-167, item 8 (red team 0.13.0 PR-01 / VAL-07): another site cannot end a sign-in in progress.
+ * Vector A: a forged Response that names some other request. 0.13.0 before the fix batch cleared the binding
+ * cookie on that refusal, and the genuine Response was then refused.
+ */
+test( 'PA-167, setting on: a forged response naming another request leaves the cookie, and the genuine response then signs in', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const { context, page, captured, acs } = await startAndHold( browser );
+
+	try {
+		const forged = Buffer.from(
+			`<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_e2e-forged" Version="2.0" IssueInstant="${ new Date().toISOString() }" InResponseTo="_e2e_made_up_request"/>`,
+			'utf8'
+		).toString( 'base64' );
+		const rowsBefore = answerRows( 'cli' );
+		const before = auditEvents( 'wordpress' ).length;
+
+		// What a page on any site can make this browser post: the cookie rides along (SameSite=None).
+		const refused = await postFrom( page, acs, { ...captured, SAMLResponse: forged } );
+
+		expect( refused.status() ).toBe( 400 );
+		expect( ( ( await refused.headerValue( 'set-cookie' ) ) || '' ).includes( COOKIE ), 'the refusal sends no binding cookie' ).toBe( false );
+		const refusals = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refusals.map( ( e ) => e.reason ) ).toEqual( [ 'unbound_request' ] );
+		expect( ( await context.cookies( BASE ) ).some( ( c ) => c.name === COOKIE ), 'the browser keeps its binding cookie' ).toBe( true );
+		expect( answerRows( 'cli' ), 'nothing claimed' ).toBe( rowsBefore );
+		expect( await signedIn( context ) ).toBe( false );
+
+		// The sign-in in progress is not ended: the identity provider's answer signs in.
+		const accepted = await postFrom( page, acs, captured );
+		expect( accepted.status() ).toBe( 302 );
+		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+		expect( await signedIn( context ) ).toBe( true );
+		expect( ( await context.cookies( BASE ) ).some( ( c ) => c.name === COOKIE ), 'cleared once answered' ).toBe( false );
+	} finally {
+		await context.close();
+	}
+} );
+
+/**
+ * Vector B: a cross-site GET of /sso/login (an image, a link). 0.13.0 before the fix batch replaced the browser's
+ * outstanding request, and the genuine Response was then refused. The request is sent from the browser context's
+ * own request API so it carries the context's cookies; the Sec-Fetch-Site header is what a browser adds itself.
+ */
+test( 'PA-167, setting on: a cross-site GET of /sso/login starts nothing while a sign-in is outstanding, and the genuine response then signs in', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const { context, page, captured, acs } = await startAndHold( browser );
+
+	try {
+		const kept = await context.request.get( `${ BASE }/sso/login/`, { headers: { 'Sec-Fetch-Site': 'cross-site' }, maxRedirects: 0 } );
+
+		expect( kept.status(), 'nothing is started' ).toBe( 409 );
+		expect( await kept.text() ).toContain( 'A sign-in is already in progress in this browser.' );
+		expect( await kept.text(), 'a link to start again from this site' ).toContain( '/sso/login/?redirect_to=' );
+		expect( kept.headers().location, 'the browser is not sent to the identity provider' ).toBeUndefined();
+		expect( ( kept.headers()[ 'set-cookie' ] || '' ).includes( COOKIE ), 'the binding cookie is not touched' ).toBe( false );
+
+		const accepted = await postFrom( page, acs, captured );
+		expect( accepted.status(), 'the outstanding request is still the browser\'s own' ).toBe( 302 );
+		await page.waitForURL( /localhost:8090\/wp-admin\//, { timeout: 15000 } );
+		expect( await signedIn( context ) ).toBe( true );
+	} finally {
+		await context.close();
+	}
+} );
+
+test( 'PA-167, setting on: the user\'s own navigation to /sso/login still starts a new sign-in, which replaces the older one', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const { context, page, captured, acs } = await startAndHold( browser );
+
+	try {
+		for ( const headers of [ { 'Sec-Fetch-Site': 'same-origin' }, { 'Sec-Fetch-Site': 'none' } ] ) {
+			const again = await context.request.get( `${ BASE }/sso/login/`, { headers, maxRedirects: 0 } );
+
+			expect( again.status(), JSON.stringify( headers ) ).toBe( 302 );
+			expect( again.headers().location, 'to the identity provider' ).toContain( 'localhost:8091' );
+		}
+
+		// As before the fix batch: the newer start wins, so the older Response answers nothing.
+		const before = auditEvents( 'wordpress' ).length;
+		const refused = await postFrom( page, acs, captured );
+		expect( refused.status() ).toBe( 400 );
+		const refusals = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refusals.map( ( e ) => e.reason ) ).toEqual( [ 'unbound_request' ] );
+		expect( await signedIn( context ) ).toBe( false );
+	} finally {
+		await context.close();
+	}
+} );
