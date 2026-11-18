@@ -47,6 +47,7 @@ ap.add_argument("--warm", type=int, default=5)
 ap.add_argument("--query-budget", type=int, default=None)
 ap.add_argument("--switch-budget", type=int, default=None)
 ap.add_argument("--max-examined", type=int, default=20000)
+ap.add_argument("--report-only", action="store_true", help="measure and report, judge nothing (P1-C: the 1,000-site cell has no bar)")
 a = ap.parse_args()
 
 PREFIX = "wpm_" if a.site == "multi" else "wps_"
@@ -166,6 +167,17 @@ verdict = {
     "metrics_missing": [r["kind"] + str(r["n"]) for r in runs if not r["metrics_seen"]],
 }
 problems = []
+if a.report_only:
+    # PA-vip-sso-175 (P1-C): the 1,000-site preflight is reported, not judged.
+    verdict["report_only"] = True
+    if verdict["metrics_missing"]:
+        problems.append("the metrics hook did not report on " + ", ".join(verdict["metrics_missing"]))
+    verdict["problems"] = problems
+    verdict["pass"] = not problems
+    with open(os.path.join(a.run_dir, "p1.jsonl"), "a") as f:
+        f.write(json.dumps(verdict) + "\n")
+    print(f"P1 REPORT ({a.site}, {a.admins} administrators): warm p50 {p50} s, max {verdict['max_s']} s, queries {queries}, switches {switches}")
+    sys.exit(0 if not problems else 1)
 if verdict["metrics_missing"]:
     problems.append("the metrics hook did not report on " + ", ".join(verdict["metrics_missing"]))
 if verdict["max_s"] is None or verdict["max_s"] >= 5:

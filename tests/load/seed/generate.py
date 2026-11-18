@@ -2,7 +2,8 @@
 """
 Bulk data for the VIP SSO load harness, written as TSVs for LOAD DATA.
 
-  generate.py users --prefix wps_ --count 100000 [--admins 50] --out seed/out
+  generate.py users --prefix wps_ --count 100000 [--admins 50] [--direct-grants 100]
+                    [--site-caps 10 --sites 1000] [--unbound-admin-level] --out seed/out
       users.tsv     wp_users rows, IDs 1001..1000+count, user<n>@perf.test
       usermeta.tsv  per user: capabilities (subscriber, main site; the first
                     --admins users get administrator and user_level 10, in ID
@@ -10,6 +11,16 @@ Bulk data for the VIP SSO load harness, written as TSVs for LOAD DATA.
                     the plugin writes it (sha256 of "<format>|<nameid>",
                     src/security.php), so the back-channel logout lookup (H2)
                     scans a realistic table.
+      0.14.0 census cell (P1-C, PA-vip-sso-175; all optional):
+        --direct-grants N   the N users after the administrators hold `manage_options` as a direct
+                            grant on the main site and no administrator role (a subscriber with a cap)
+        --site-caps K --sites S   K more `<prefix><site>_capabilities` rows per user (subscriber) on sites
+                            2..S, spread so every site holds about count*K/S of them (10M rows for
+                            1M users and K=10); the first --site-admins users also administrator on one site
+        --unbound-admin-level   no `_vip_saml_name_id_hash` row for an administrator-level account
+                            (administrators and direct grants), so the census has accounts to count
+      expect-census-<prefix>.env   what the seed made: administrators, direct_grants, site_admins,
+                            unbound_admin_level (the count a correct census reaches)
 
   generate.py unbound --prefix wps_ --shape B --groups 100 --copies 4 --token t1 --out seed/out
       unbound-users.tsv, unbound-usermeta.tsv   subscriber accounts with NO binding rows,
@@ -55,21 +66,43 @@ FIRST_ID = 1001
 UNBOUND_FIRST_ID = 5000001
 CAPS_SUBSCRIBER = 'a:1:{s:10:"subscriber";b:1;}'
 CAPS_ADMIN = 'a:1:{s:13:"administrator";b:1;}'
+# A direct grant: a subscriber that holds `manage_options` itself (WP_User::add_cap()), no administrator role.
+CAPS_DIRECT = 'a:2:{s:10:"subscriber";b:1;s:14:"manage_options";b:1;}'
 
 
 def users(a):
     os.makedirs(a.out, exist_ok=True)
+    admins = min(a.admins, a.count)
+    direct = min(a.direct_grants, a.count - admins)
+    site_admins = 0
     with open(os.path.join(a.out, "users.tsv"), "w") as u, open(os.path.join(a.out, "usermeta.tsv"), "w") as m:
         for n in range(1, a.count + 1):
             uid = FIRST_ID + n - 1
             email = f"user{n}@{a.domain}"
             u.write(f"{uid}\tuser{n}\t*\tuser{n}\t{email}\t2026-09-01 00:00:00\tUser {n}\n")
             h = hashlib.sha256(f"{EMAIL_FORMAT}|{email}".encode()).hexdigest()
-            admin = n <= a.admins
-            m.write(f"{uid}\t{a.prefix}capabilities\t{CAPS_ADMIN if admin else CAPS_SUBSCRIBER}\n")
+            admin = n <= admins
+            grant = admins < n <= admins + direct
+            caps = CAPS_ADMIN if admin else (CAPS_DIRECT if grant else CAPS_SUBSCRIBER)
+            m.write(f"{uid}\t{a.prefix}capabilities\t{caps}\n")
             m.write(f"{uid}\t{a.prefix}user_level\t{10 if admin else 0}\n")
-            m.write(f"{uid}\t_vip_saml_name_id_hash\t{h}\n")
-    print(f"users: {a.count} ({FIRST_ID}..{FIRST_ID + a.count - 1}), {min(a.admins, a.count)} administrators")
+            # One administrator on one site per 1,000 users (census cell), never one of the accounts above.
+            site_admin = bool( a.site_caps and a.sites > 1 and n % 1000 == 0 and not ( admin or grant ) )
+            site_admins += 1 if site_admin else 0
+            # The census cell needs accounts that are not bound; every other cell keeps the binding of every user.
+            if not ( a.unbound_admin_level and ( admin or grant or site_admin ) ):
+                m.write(f"{uid}\t_vip_saml_name_id_hash\t{h}\n")
+            if a.site_caps and a.sites > 1:
+                # K sites per user, deterministic and spread over 2..sites.
+                for k in range(a.site_caps):
+                    sid = 2 + (n * 7 + k * 101) % (a.sites - 1)
+                    m.write(f"{uid}\t{a.prefix}{sid}_capabilities\t{CAPS_ADMIN if (site_admin and k == 0) else CAPS_SUBSCRIBER}\n")
+    # What a correct census reaches on this seed: administrators, direct grants and the site administrators (all unbound
+    # when --unbound-admin-level). One account holds one site row per k, so a duplicate site for a user cannot double count it.
+    unbound = (admins + direct + site_admins) if a.unbound_admin_level else 0
+    with open(os.path.join(a.out, f"expect-census-{a.prefix}.env"), "w") as f:
+        f.write(f"administrators={admins}\ndirect_grants={direct}\nsite_admins={site_admins}\nunbound_admin_level={unbound}\n")
+    print(f"users: {a.count} ({FIRST_ID}..{FIRST_ID + a.count - 1}), {admins} administrators, {direct} direct grants, {site_admins} site administrators")
 
 
 def binding_hash(name_id, fmt=PERSISTENT_FORMAT):
@@ -188,6 +221,10 @@ pu.add_argument("--prefix", required=True)
 pu.add_argument("--count", type=int, required=True)
 pu.add_argument("--domain", default="perf.test")
 pu.add_argument("--admins", type=int, default=0)
+pu.add_argument("--direct-grants", dest="direct_grants", type=int, default=0)
+pu.add_argument("--site-caps", dest="site_caps", type=int, default=0)
+pu.add_argument("--sites", type=int, default=0)
+pu.add_argument("--unbound-admin-level", dest="unbound_admin_level", action="store_true")
 pu.add_argument("--out", required=True)
 pb = sub.add_parser("unbound")
 pb.add_argument("--prefix", required=True)

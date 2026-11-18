@@ -237,7 +237,8 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 		"capabilities'",
 		'\\buser_id IN\\b',
 		'^SELECT user_id FROM \\S+ FORCE INDEX \\(meta_key\\) WHERE meta_key IN \\(',
-		'\\bFROM \\S*blogs\\s+WHERE site_id = \\d+\\s+ORDER BY \\S*blogs\\.blog_id ASC\\s+LIMIT 201\\b',
+		'\\bFROM \\S*blogs\\s+WHERE site_id = \\d+\\s+ORDER BY \\S*blog_id ASC\\s+LIMIT (?:\\d+,\\s*)?\\d+\\b',
+		'\\bCOUNT\\(\\*\\) FROM \\S*blogs\\b',
 		'\\bFROM \\S*users\\s+WHERE 1=1 AND user_login IN \\(',
 	].join( '|' ) );
 
@@ -289,7 +290,8 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 */
 	const MULTISITE_MAIN_SWITCH_EVENTS = 20;
 	const MULTISITE_MAIN_QUERIES = 21 + REPLAY_STORE_QUERIES; // PA-vip-sso-126: + replay_store's Store\status() query.
-	const MULTISITE_BINDING_QUERIES = 5;
+	// PA-vip-sso-175 (0.14.0, plan D7): 5 + 1, the main site's own Store\role_holders() statement (28 queries at the P1 cell, 27 before). Verify reports the measured value.
+	const MULTISITE_BINDING_QUERIES = 6;
 
 	// Counts, for the command alone: queries, switch_blog events, and events
 	// that land on a site other than the main site or the site the command
@@ -427,6 +429,29 @@ test.describe( 'Diagnostics: the vip-sso/preflight ability', () => {
 		return JSON.parse( line.slice( prefix.length ) );
 	}
 
+	/**
+	 * 0.14.0 (PA-vip-sso-175 for PA-vip-sso-173): the ability's identity_binding check reads the census snapshot,
+	 * which holds counts and no account IDs, and the CLI counts live, so the two differ in that check's message and
+	 * detail by design (`census_source`, `computed_at`, `unbound_ids`). Everything else must still be identical, and
+	 * the check's status must agree, which is why the comparison keeps its id and status and nothing else.
+	 */
+	const comparable = ( report ) => ( {
+		...report,
+		checks: report.checks.map( ( c ) => ( 'identity_binding' === c.id ? { id: c.id, status: c.status } : c ) ),
+	} );
+
+	/** The census job, run until the snapshot the ability reads exists (the job is cron's; the spec does not wait for it). */
+	test.beforeAll( () => {
+		for ( let run = 0; run < 12; run += 1 ) {
+			wp( 'cli', 'eval \'\\WPVIP\\SSO\\Census\\run_job();\'' );
+			const r = wpResult( 'cli', 'option get vip_sso_census --format=json' );
+			if ( 0 === r.code && /"complete":true/.test( r.out ) ) {
+				return;
+			}
+		}
+		throw new Error( 'the census job did not complete in 12 runs' );
+	} );
+
 	/** stdout of `wp vip-sso preflight --format=json`, decoded. */
 	function cliReport( service, extra = '' ) {
 		const { out } = wpResult( service, `vip-sso preflight --format=json ${ extra }` );
@@ -509,32 +534,43 @@ test.describe( 'Diagnostics: the vip-sso/preflight ability', () => {
 
 		expect( r.registered ).toBe( true );
 		expect( r.error, 'core validated the input and the real report against the output schema' ).toBeNull();
-		expect( r.result ).toEqual( cliReport( 'cli' ) );
+		expect( comparable( r.result ) ).toEqual( comparable( cliReport( 'cli' ) ) );
 		expect( r.result.checks.length ).toBeGreaterThanOrEqual( 14 );
+	} );
+
+	test( 'the ability\'s identity_binding reads the snapshot and the CLI counts live (0.14.0, plan 3.2)', () => {
+		const ability = execute( 'cli', AS_ADMIN, 'array()' ).result.checks.find( ( c ) => 'identity_binding' === c.id );
+		const live = cliReport( 'cli' ).checks.find( ( c ) => 'identity_binding' === c.id );
+
+		expect( ability.detail.census_source, 'an HTTP request must not page a network' ).toBe( 'snapshot' );
+		expect( Number.isInteger( ability.detail.computed_at ) && ability.detail.computed_at > 0, 'with the snapshot\'s time' ).toBe( true );
+		expect( live.detail.census_source, 'the command counts' ).toBe( 'live' );
+		expect( ability.status, 'the two agree on the status' ).toBe( live.status );
+		expect( JSON.stringify( ability ), 'the snapshot holds no account' ).not.toMatch( /unbound_ids":\[[0-9]/ );
 	} );
 
 	test( 'no input at all runs with the defaults (EO2)', () => {
 		const r = execute( 'cli', AS_ADMIN, 'null' );
 
 		expect( r.error ).toBeNull();
-		expect( r.result ).toEqual( cliReport( 'cli' ) );
+		expect( comparable( r.result ) ).toEqual( comparable( cliReport( 'cli' ) ) );
 	} );
 
 	test( 'expiry_warn_days 60 is the CLI with --expiry-warn-days=60 (EO3)', () => {
 		const r = execute( 'cli', AS_ADMIN, 'array("expiry_warn_days"=>60)' );
 
 		expect( r.error ).toBeNull();
-		expect( r.result ).toEqual( cliReport( 'cli', '--expiry-warn-days=60' ) );
+		expect( comparable( r.result ) ).toEqual( comparable( cliReport( 'cli', '--expiry-warn-days=60' ) ) );
 	} );
 
 	test( 'the REST run endpoint answers GET with the same report, input from the query string (EO2, EO3)', () => {
 		const plain = restRun( 'cli', AS_ADMIN );
 		expect( plain.status ).toBe( 200 );
-		expect( plain.data ).toEqual( cliReport( 'cli' ) );
+		expect( comparable( plain.data ) ).toEqual( comparable( cliReport( 'cli' ) ) );
 
 		const sixty = restRun( 'cli', AS_ADMIN, '$q->set_query_params(array("input"=>array("expiry_warn_days"=>"60")));' );
 		expect( sixty.status ).toBe( 200 );
-		expect( sixty.data ).toEqual( cliReport( 'cli', '--expiry-warn-days=60' ) );
+		expect( comparable( sixty.data ) ).toEqual( comparable( cliReport( 'cli', '--expiry-warn-days=60' ) ) );
 	} );
 
 	for ( const [ what, input ] of [
@@ -584,7 +620,7 @@ test.describe( 'Diagnostics: the vip-sso/preflight ability', () => {
 		for ( const c of r.result.checks.slice( 1 ) ) {
 			expect( c.status, c.id ).toBe( 'skip' );
 		}
-		expect( r.result ).toEqual( cliReport( 'cli-killswitch' ) );
+		expect( comparable( r.result ) ).toEqual( comparable( cliReport( 'cli-killswitch' ) ) );
 	} );
 
 	test( 'with the WP_Error config on the UI instance it reports, not errors', () => {
@@ -593,6 +629,6 @@ test.describe( 'Diagnostics: the vip-sso/preflight ability', () => {
 
 		expect( r.error ).toBeNull();
 		expect( r.result.ready ).toBe( false );
-		expect( r.result ).toEqual( cliReport( 'cli-uiconfig' ) );
+		expect( comparable( r.result ) ).toEqual( comparable( cliReport( 'cli-uiconfig' ) ) );
 	} );
 } );

@@ -3,6 +3,11 @@
 # checkpoint ramp just re-runs it with a bigger number.
 #
 #   bin/seed.sh users  <single|multi> <count> [--admins N]   # replaces all seeded users (IDs 1001..), the first N are administrators
+#                      [--direct-grants N] [--site-caps K --sites S] [--unbound-admin-level]
+#                                               # P1-C (0.14.0 census): N subscribers holding manage_options as a direct
+#                                               # grant, K more capability rows per user across sites 2..S (multi), and no
+#                                               # binding for administrator-level accounts, so the census has accounts to
+#                                               # count. Writes seed/out/expect-census-<prefix>.env (the count it should reach).
 #   bin/seed.sh sites  <count>                  # multisite: grow to <count> sites total
 #   bin/seed.sh cookies <single|multi> <count>  # -> seed/out/cookies-<site>.json
 #   bin/seed.sh unbound <single|multi> <A|B|C|D> [--groups 100] [--copies 4]
@@ -50,7 +55,9 @@ case "${1:-}" in
 users)
 	site="${2:?site}"; count="${3:?count}"; p=$(prefix "$site"); shift 3
 	admins=$(flag --admins 0 "$@")
-	python3 -I "$HERE/seed/generate.py" users --prefix "$p" --count "$count" --admins "$admins" --out "$OUT"
+	extra=(--direct-grants "$(flag --direct-grants 0 "$@")" --site-caps "$(flag --site-caps 0 "$@")" --sites "$(flag --sites 0 "$@")")
+	has_flag --unbound-admin-level "$@" && extra+=(--unbound-admin-level)
+	python3 -I "$HERE/seed/generate.py" users --prefix "$p" --count "$count" --admins "$admins" "${extra[@]}" --out "$OUT"
 	t0=$(date +%s)
 	# The seeded users are about to be replaced, so their NameID claims go with them.
 	claims=""
@@ -70,6 +77,8 @@ SQL
 	echo "loaded $count users ($admins administrators) into ${p}users in $(( $(date +%s) - t0 ))s"
 	# What is in the database now, for bin/run.sh to compare with what a scenario asks for.
 	printf 'users=%s\nadmins=%s\n' "$count" "$admins" > "$OUT/state-$site.env"
+	# A P1 cell must not reuse a P1-C seed (its extra capability rows and unbound administrators change what P1 measures).
+	if [ "${extra[*]}" != "--direct-grants 0 --site-caps 0 --sites 0" ] || has_flag --unbound-admin-level "$@"; then echo "census_seed=1" >> "$OUT/state-$site.env"; fi
 	# Seeded rows bypassed WordPress; drop anything cached about users.
 	flush_cache
 	;;
