@@ -498,25 +498,6 @@ test( 'PA-163, setting on: an invalid response for a live sign-in writes no answ
 	}
 } );
 
-test( 'PA-163, setting on: two copies of a genuine response posted at once sign in exactly once and write exactly one answer row', async ( { browser } ) => {
-	setReject( 'cli', true );
-	const { context, page, captured, acs } = await startAndHold( browser );
-
-	try {
-		const rows = answerRows( 'cli' );
-		const second = await context.newPage();
-		const [ a, b ] = await Promise.all( [ postFrom( page, acs, captured ), postFrom( second, acs, captured ) ] );
-
-		const statuses = [ a.status(), b.status() ];
-		expect( statuses.filter( ( s ) => 302 === s ), 'exactly one copy is accepted' ).toHaveLength( 1 );
-		expect( statuses.filter( ( s ) => s >= 400 ), 'the other is refused' ).toHaveLength( 1 );
-		expect( answerRows( 'cli' ), 'one answer row, not two' ).toBe( rows + 1 );
-		expect( await signedIn( context ) ).toBe( true );
-	} finally {
-		await context.close();
-	}
-} );
-
 /**
  * PA-vip-sso-167, item 8 (red team 0.13.0 PR-01 / VAL-07): another site cannot end a sign-in in progress.
  * Vector A: a forged Response that names some other request. 0.13.0 before the fix batch cleared the binding
@@ -602,6 +583,48 @@ test( 'PA-167, setting on: the user\'s own navigation to /sso/login still starts
 		const refusals = auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
 		expect( refusals.map( ( e ) => e.reason ) ).toEqual( [ 'unbound_request' ] );
 		expect( await signedIn( context ) ).toBe( false );
+	} finally {
+		await context.close();
+	}
+} );
+
+/**
+ * Last in the file on purpose: the file is serial, and this is the one case whose two requests race, so nothing
+ * waits on its outcome (verify 0.13.0 r2 V2-01).
+ *
+ * What matters is that the answer is used once: one `login` line and one answer row. The other copy has two right
+ * outcomes. Read before the first copy has set the session, it is refused by the claim (`replayed`). Sent after,
+ * the browser is already signed in and is redirected with a 302 before the response is read.
+ */
+test( 'PA-163, setting on: two copies of a genuine response posted at once sign in exactly once and write exactly one answer row', async ( { browser } ) => {
+	setReject( 'cli', true );
+	const { context, page, captured, acs } = await startAndHold( browser );
+
+	try {
+		const rows = answerRows( 'cli' );
+		const before = auditEvents( 'wordpress' ).length;
+		const second = await context.newPage();
+		const [ a, b ] = await Promise.all( [ postFrom( page, acs, captured ), postFrom( second, acs, captured ) ] );
+
+		const statuses = [ a.status(), b.status() ];
+		const accepted = statuses.filter( ( s ) => 302 === s );
+		const refused = statuses.filter( ( s ) => s >= 400 );
+		const events = auditEvents( 'wordpress' ).slice( before );
+
+		expect( events.filter( ( e ) => e.event === 'login' ), 'exactly one sign-in' ).toHaveLength( 1 );
+		expect( answerRows( 'cli' ), 'one answer row, not two' ).toBe( rows + 1 );
+		expect( accepted.length, `at least one copy is accepted (${ statuses.join( ', ' ) })` ).toBeGreaterThanOrEqual( 1 );
+		expect( accepted.length + refused.length, `each copy is accepted, redirected as signed in, or refused (${ statuses.join( ', ' ) })` ).toBe( 2 );
+		expect(
+			events.filter( ( e ) => e.event === 'sign_in_response_refused' ).map( ( e ) => e.reason ),
+			'a copy that was read after the answer was used is refused by the claim; one redirected as signed in is not read'
+		).toEqual( refused.map( () => 'replayed' ) );
+		for ( const response of [ a, b ] ) {
+			if ( 302 === response.status() ) {
+				expect( await response.headerValue( 'location' ), 'the sign-in, or the signed-in redirect' ).toContain( '/wp-admin/' );
+			}
+		}
+		expect( await signedIn( context ) ).toBe( true );
 	} finally {
 		await context.close();
 	}
