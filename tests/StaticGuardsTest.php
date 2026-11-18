@@ -443,7 +443,22 @@ class StaticGuardsTest extends TestCase {
 		'write_binding_locked',
 		'remove_binding_rows',
 		'claim_approval',
+		// PA-vip-sso-167: the row helpers every value-scoped or tracked write goes through, and the reconcile's accept path.
+		'add_binding_row',
+		'take_back_rows',
+		'delete_rows_read',
+		'set_row',
+		'restore_unbound_row',
+		'accept_late_binding',
 	);
+
+	/**
+	 * Core functions that change a user meta row named by its meta ID. The
+	 * call carries no key, so every call counts as a binding write and must be
+	 * under the lock (PA-vip-sso-167: Identity\take_back_rows() deletes the
+	 * rows a late request added by meta ID).
+	 */
+	private const META_ID_WRITERS = array( 'delete_metadata_by_mid', 'update_metadata_by_mid' );
 
 	/** Every shipped PHP file the writer pin reads: src/, and since PA-vip-sso-167 the uninstaller, the platform class and the plugin file. */
 	private function binding_writer_files(): array {
@@ -577,6 +592,14 @@ class StaticGuardsTest extends TestCase {
 				continue;
 			}
 
+			if ( in_array( $name, self::META_ID_WRITERS, true ) ) {
+				if ( ! $locked ) {
+					$found[] = sprintf( '%s: %s() calls %s() outside the account lock', $label, '' === $function ? '(file scope)' : $function, $name );
+				}
+
+				continue;
+			}
+
 			if ( ! in_array( $name, $meta_call, true ) ) {
 				continue;
 			}
@@ -673,6 +696,10 @@ class StaticGuardsTest extends TestCase {
 			'a locked-only function called unlocked'       => 'function planted( $id ) { record_cert( $id, "x" ); }',
 			'another locked-only function called unlocked' => 'function planted( $id ) { return \\WPVIP\\SSO\\Identity\\write_binding_locked( $id, "h", "operator", false, "", "" ); }',
 			'a write at file scope'                        => 'update_user_meta( 1, NAME_ID_META_KEY, "x" );',
+			'a delete by meta ID outside the lock'         => 'function planted( $mid ) { delete_metadata_by_mid( "user", $mid ); }',
+			'a tracked add called unlocked'                => 'function planted( $id ) { add_binding_row( $id, "any", "x", true ); }',
+			'a value-scoped delete called unlocked'        => 'function planted( $id ) { delete_rows_read( $id, "any" ); }',
+			'a take-back called unlocked'                  => 'function planted( $id ) { take_back_rows( $id, array(), array() ); }',
 		);
 
 		foreach ( $planted as $what => $smuggled ) {
@@ -684,6 +711,7 @@ class StaticGuardsTest extends TestCase {
 			'a locked-only function inside the locked closure' => 'function planted( $id ) { return with_binding_lock( $id, static function () use ( $id ) { return record_cert( $id, "x" ); } ); }',
 			'a write to another key'                         => 'function planted( $id ) { update_user_meta( $id, "first_name", "x" ); }',
 			'a read of a binding key'                        => 'function planted( $id ) { return get_user_meta( $id, NAME_ID_META_KEY, true ); }',
+			'a delete by meta ID inside the locked closure'  => 'function planted( $id, $mid ) { with_binding_lock( $id, static function () use ( $mid ) { return delete_metadata_by_mid( "user", $mid ); } ); }',
 		);
 
 		foreach ( $allowed as $what => $fine ) {

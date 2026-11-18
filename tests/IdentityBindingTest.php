@@ -632,6 +632,10 @@ class IdentityBindingTest extends TestCase {
 
 	// --- writing a binding ------------------------------------------------------
 
+	// PA-vip-sso-167: the logout index row of a new binding is added (Identity\set_row()), where 0.13.0 before the
+	// fix batch wrote it with update_user_meta(). Still two writes, the same two rows; the add answers with the row's
+	// meta ID, so a request that turns out to be late can take back exactly that row. The write lists in this file
+	// that read `add, update` now read `add, add` for that reason alone.
 	public function test_the_first_binding_is_two_writes_and_one_audit_line(): void {
 		$hash = $this->hash();
 
@@ -640,7 +644,7 @@ class IdentityBindingTest extends TestCase {
 		} );
 
 		$this->assertTrue( $won );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'the binding and its logout index row, as in 0.6.0' );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'the binding and its logout index row, as in 0.6.0' );
 		$this->assertSame( $hash, get_user_meta( 5, self::KEY, true ) );
 		$this->assertMatchesRegularExpression( '/^first_login:\d+$/', get_user_meta( 5, '_vip_saml_nid_' . $hash, true ) );
 		$this->assertSame( 'first_login', stored_binding( 5 )['source'] );
@@ -1227,7 +1231,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( name_id_hash( 'opaque-editor', self::EMAIL_FORMAT ), $this->bound_to( 4 ) );
 		$this->assertMatchesRegularExpression( '/^first_login:\d+$/', $GLOBALS['__wp_user_meta'][4][ '_vip_saml_nid_' . $this->bound_to( 4 ) ] );
 		$this->assertStringContainsString( '"event":"identity_bound","user_id":4,"source":"first_login"}', $log );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made' );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made' );
 
 		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
 		$this->assert_passed( $error, $log );
@@ -1500,7 +1504,7 @@ class IdentityBindingTest extends TestCase {
 		} );
 
 		$this->assertCount( 1, self::lines_for( $log, 'identity_bound' ), 'bound once, not once per registration' );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes() );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes() );
 	}
 
 	// the callback on its own
@@ -1784,7 +1788,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( name_id_hash( 'opaque-new', self::EMAIL_FORMAT ), $this->bound_to( 20 ) );
 		$this->assertMatchesRegularExpression( '/^created:\d+$/', $GLOBALS['__wp_user_meta'][20][ '_vip_saml_nid_' . $this->bound_to( 20 ) ] );
 		$this->assertStringContainsString( '"event":"identity_bound","user_id":20,"source":"created"}', $log );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made at the cookie' );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made at the cookie' );
 
 		[ , $error, $log ] = $this->sign_in( 'new.person@corp.example', 'opaque-new' );
 		$this->assert_passed( $error, $log );
@@ -1917,7 +1921,7 @@ class IdentityBindingTest extends TestCase {
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
 
 		$this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes(), 'the same two rows 0.6.0 wrote' );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'the same two rows 0.6.0 wrote' );
 
 		$GLOBALS['__wp_write_calls'] = [];
 		$this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
@@ -1982,7 +1986,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assert_passed( $error, $log );
 		$this->assertSame( name_id_hash( 'opaque-editor', self::EMAIL_FORMAT ), $this->bound_to( 4 ) );
 		$this->assertCount( 1, self::lines_for( $log, 'identity_bound' ), 'bound once' );
-		$this->assertSame( [ 'add_user_meta', 'update_user_meta' ], $this->writes() );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes() );
 	}
 
 	public function test_a_matcher_that_swaps_the_account_leaves_the_email_matched_account_unbound_and_binds_the_final_one(): void {
@@ -2311,7 +2315,8 @@ class IdentityBindingTest extends TestCase {
 		$this->assertNull( $this->claim_owner( $h1 ), 'a removed row frees its claim' );
 		$this->assertNull( $this->claim_owner( $h2 ), 'and so does the other' );
 
-		$this->assertTrue( add_user_meta( 88, self::KEY, $h3, true ), 'request 3 now wins its unique insert' );
+		// The shim answers with the new row's meta ID, as core's add_user_meta() does (PA-vip-sso-167).
+		$this->assertGreaterThan( 0, add_user_meta( 88, self::KEY, $h3, true ), 'request 3 now wins its unique insert' );
 		$this->assertSame( 88, $this->claim_owner( $h3 ), 'request 3 is bound to H3 and keeps its claim' );
 		$this->assertSame( DUPLICATE, claim_name_id( '', $h3, 5 ), 'another account cannot take it' );
 	}

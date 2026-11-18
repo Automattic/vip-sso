@@ -666,9 +666,30 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 	function update_user_meta( $user_id, $key, $value, $prev_value = '' ) {
 		vip_sso_test_record_write( 'update_user_meta' );
 		vip_sso_test_point( 'meta:update:' . $key );
-		// Core's compare-and-swap: with a previous value, only that value is replaced.
-		if ( '' !== $prev_value && ( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ] ?? null ) !== $prev_value ) {
-			return false;
+		// Core's compare-and-swap: with a previous value, every row holding that value is replaced and no other
+		// (update_metadata() adds `AND meta_value = %s`); no row holding it changes nothing. Like core, the
+		// previous value arrives slashed.
+		if ( '' !== $prev_value ) {
+			$prev  = wp_unslash( $prev_value );
+			$rows  = vip_sso_test_meta_values( $user_id, $key );
+			$match = false;
+			foreach ( $rows as $i => $row ) {
+				if ( maybe_serialize( $prev ) === maybe_serialize( $row ) ) {
+					$rows[ $i ] = wp_unslash( $value );
+					$match      = true;
+				}
+			}
+			if ( ! $match ) {
+				return false;
+			}
+			$GLOBALS['__wp_update_user_meta_calls'][] = [ $user_id, $key, $value ];
+			vip_sso_test_meta_mids( $user_id, $key );
+			$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = array_shift( $rows );
+			unset( $GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ] );
+			if ( $rows ) {
+				$GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ] = $rows;
+			}
+			return true;
 		}
 		// The raw arguments, for a test that checks what a caller passed.
 		$GLOBALS['__wp_update_user_meta_calls'][] = [ $user_id, $key, $value ];
@@ -762,6 +783,115 @@ function vip_sso_test_meta_values( $user_id, $key, $frozen = false ) {
 	return array_merge( [ $meta[ $key ] ], $meta[ "\0extra\0" . $key ] ?? [] );
 }
 
+/**
+ * The meta ID of every row of one user meta key, in the order
+ * vip_sso_test_meta_values() returns the rows (PA-vip-sso-167). Core gives
+ * each row a `umeta_id` and add_user_meta() returns it; the shim keeps the
+ * IDs beside the rows. A row a test wrote straight into
+ * $GLOBALS['__wp_user_meta'] gets an ID the first time it is asked for, and
+ * IDs of rows that are gone are dropped. IDs are never reused.
+ *
+ * @return int[]
+ */
+function vip_sso_test_meta_mids( $user_id, $key ) {
+	$count = count( vip_sso_test_meta_values( $user_id, $key ) );
+	$mids  = array_slice( $GLOBALS['__wp_meta_mids'][ $user_id ][ $key ] ?? [], 0, $count );
+
+	while ( count( $mids ) < $count ) {
+		$GLOBALS['__wp_meta_mid_seq'] = (int) ( $GLOBALS['__wp_meta_mid_seq'] ?? 0 ) + 1;
+		$mids[]                       = $GLOBALS['__wp_meta_mid_seq'];
+	}
+
+	if ( $mids ) {
+		$GLOBALS['__wp_meta_mids'][ $user_id ][ $key ] = $mids;
+	} else {
+		unset( $GLOBALS['__wp_meta_mids'][ $user_id ][ $key ] );
+	}
+
+	return $mids;
+}
+
+/** Put the rows of one key back, with their meta IDs: the first under the key, the rest under the marker key. */
+function vip_sso_test_meta_store( $user_id, $key, array $rows, array $mids ) {
+	unset( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ], $GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ], $GLOBALS['__wp_meta_mids'][ $user_id ][ $key ] );
+
+	if ( ! $rows ) {
+		return;
+	}
+
+	$rows = array_values( $rows );
+
+	$GLOBALS['__wp_meta_mids'][ $user_id ][ $key ] = array_values( $mids );
+	$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = array_shift( $rows );
+
+	if ( $rows ) {
+		$GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ] = $rows;
+	}
+}
+
+/** Where the row with a meta ID is: [ user ID, key, position ], or null. */
+function vip_sso_test_meta_find( $mid ) {
+	foreach ( (array) ( $GLOBALS['__wp_meta_mids'] ?? [] ) as $user_id => $keys ) {
+		foreach ( array_keys( (array) $keys ) as $key ) {
+			$at = array_search( (int) $mid, vip_sso_test_meta_mids( $user_id, $key ), true );
+
+			if ( false !== $at ) {
+				return [ $user_id, $key, $at ];
+			}
+		}
+	}
+
+	return null;
+}
+
+if ( ! function_exists( 'get_metadata_by_mid' ) ) {
+	// Like core: the row as an object (umeta_id, user_id, meta_key, meta_value), or false.
+	function get_metadata_by_mid( $meta_type, $meta_id ) {
+		$found = ( 'user' === $meta_type && is_numeric( $meta_id ) && (int) $meta_id > 0 ) ? vip_sso_test_meta_find( $meta_id ) : null;
+
+		if ( null === $found ) {
+			return false;
+		}
+
+		return (object) [
+			'umeta_id'   => (int) $meta_id,
+			'user_id'    => $found[0],
+			'meta_key'   => $found[1],
+			'meta_value' => vip_sso_test_meta_values( $found[0], $found[1] )[ $found[2] ],
+		];
+	}
+}
+
+if ( ! function_exists( 'delete_metadata_by_mid' ) ) {
+	// Like core: deletes the one row with that meta ID, whatever its value; false when there is none.
+	function delete_metadata_by_mid( $meta_type, $meta_id ) {
+		vip_sso_test_record_write( 'delete_metadata_by_mid' );
+		$found = ( 'user' === $meta_type && is_numeric( $meta_id ) && (int) $meta_id > 0 ) ? vip_sso_test_meta_find( $meta_id ) : null;
+
+		if ( null === $found ) {
+			return false;
+		}
+
+		vip_sso_test_point( 'meta:delete:' . $found[1] );
+
+		// The row is looked up again: what landed during a stall at the point above decides.
+		$found = vip_sso_test_meta_find( $meta_id );
+
+		if ( null === $found ) {
+			return false;
+		}
+
+		[ $user_id, $key, $at ] = $found;
+		$rows                   = vip_sso_test_meta_values( $user_id, $key );
+		$mids                   = vip_sso_test_meta_mids( $user_id, $key );
+
+		unset( $rows[ $at ], $mids[ $at ] );
+		vip_sso_test_meta_store( $user_id, $key, $rows, $mids );
+
+		return true;
+	}
+}
+
 if ( ! function_exists( 'get_user_meta' ) ) {
 	function get_user_meta( $user_id, $key = '', $single = false ) {
 		// No key: every key with its list of rows, like core.
@@ -786,7 +916,8 @@ if ( ! function_exists( 'get_user_meta' ) ) {
 }
 
 if ( ! function_exists( 'delete_user_meta' ) ) {
-	// Like core: false when nothing matched; a given value must match (compare-and-delete).
+	// Like core's delete_metadata(): false when nothing matched; with a value, every row holding that value goes
+	// and no other (the value arrives slashed); with none, every row of the key.
 	function delete_user_meta( $user_id, $key, $value = '' ) {
 		vip_sso_test_record_write( 'delete_user_meta' );
 		vip_sso_test_meta_race( $key ); // before the write
@@ -795,31 +926,24 @@ if ( ! function_exists( 'delete_user_meta' ) ) {
 		if ( ! $rows ) {
 			return false;
 		}
-		if ( '' !== $value ) {
-			// One row whose value matches goes; none matching deletes nothing.
-			$kept  = [];
+		$mids = vip_sso_test_meta_mids( $user_id, $key );
+		if ( '' !== $value && null !== $value && false !== $value ) {
+			$value = wp_unslash( $value );
 			$match = false;
-			foreach ( $rows as $row ) {
-				if ( ! $match && maybe_serialize( $value ) === maybe_serialize( $row ) ) {
+			foreach ( $rows as $i => $row ) {
+				if ( maybe_serialize( $value ) === maybe_serialize( $row ) ) {
 					$match = true;
-					continue;
+					unset( $rows[ $i ], $mids[ $i ] );
 				}
-				$kept[] = $row;
 			}
 			if ( ! $match ) {
 				return false;
 			}
-			$rows = $kept;
 		} else {
 			$rows = [];
+			$mids = [];
 		}
-		unset( $GLOBALS['__wp_user_meta'][ $user_id ][ $key ], $GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ] );
-		if ( $rows ) {
-			$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = array_shift( $rows );
-			if ( $rows ) {
-				$GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ] = $rows;
-			}
-		}
+		vip_sso_test_meta_store( $user_id, $key, $rows, $mids );
 		return true;
 	}
 }
@@ -849,13 +973,19 @@ if ( ! function_exists( 'add_user_meta' ) ) {
 		// lands its row afterward whatever another request wrote meanwhile, as a second row.
 		vip_sso_test_point( 'meta:insert:' . $key );
 		$exists = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
+		// Like core: the new row's meta ID is the answer (add_metadata() returns it).
+		vip_sso_test_meta_mids( $user_id, $key );
 		if ( $exists ) {
 			// Core adds a second row for the same key.
 			$GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $key ][] = $value;
+			$mids = vip_sso_test_meta_mids( $user_id, $key );
+			$mid  = (int) end( $mids );
 			vip_sso_test_point( 'meta:added:' . $key );
-			return true;
+			return $mid;
 		}
 		$GLOBALS['__wp_user_meta'][ $user_id ][ $key ] = $value;
+		$mids = vip_sso_test_meta_mids( $user_id, $key );
+		$mid  = (int) end( $mids );
 		vip_sso_test_point( 'meta:added:' . $key );
 		// A test lands a simultaneous request's insert right after this one:
 		// $GLOBALS['__after_add_user_meta'] = [ key, callable ], one shot.
@@ -864,7 +994,7 @@ if ( ! function_exists( 'add_user_meta' ) ) {
 			unset( $GLOBALS['__after_add_user_meta'] );
 			$fire();
 		}
-		return true;
+		return $mid;
 	}
 }
 
