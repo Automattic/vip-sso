@@ -18,7 +18,7 @@ class UpstreamContractPhpSamlTest extends TestCase {
 	private const PHP_SAML = __DIR__ . '/../vendor/onelogin/php-saml';
 
 	/** How many Auth methods the contract pins: every one src/ calls. */
-	private const PINNED = 16;
+	private const PINNED = 19;
 
 	/** @var string[] Temp directories to remove. */
 	private array $copies = [];

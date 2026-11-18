@@ -5,7 +5,7 @@
  *
  * Drops the replay and NameID claim tables and the schema marker, and the
  * stored data of the removed VIP Dashboard sync, and clears the plugin's
- * cron events on every site of a network. The plugin
+ * cron events and the cached administrator count on every site of a network. The plugin
  * is gone, so there is nothing left for the claims to protect. The table
  * statements live in src/store.php, the plugin's only database access; this
  * file holds none (tests/StaticGuardsTest.php).
@@ -63,6 +63,15 @@ const UNINSTALL_CRON_HOOKS = array(
 	'vip_simple_saml_dashboard_sync', // LegacyCleanup\CRON_HOOK.
 );
 
+/**
+ * The cached count behind the Network Settings notice, by name
+ * (Identity\CENSUS_NOTICE_TRANSIENT; src/identity.php cannot be loaded here
+ * on its own). A transient on each site in per-site mode and a site
+ * transient in network mode. tests/UninstallTest.php fails when the two
+ * names differ.
+ */
+const UNINSTALL_CENSUS_TRANSIENT = 'vip_sso_unbound_admins';
+
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
 const UNINSTALL_SITES_MAX_PAGES = 50;
@@ -74,6 +83,19 @@ const UNINSTALL_SITES_MAX_PAGES = 50;
 function uninstall_clear_cron_events() {
 	foreach ( UNINSTALL_CRON_HOOKS as $hook ) {
 		wp_unschedule_hook( $hook );
+	}
+}
+
+/**
+ * Remove the cached administrator count: the current site's transient, and
+ * on a network the site transient (PA-vip-sso-169). Runs for every site the
+ * cron events are cleared on.
+ */
+function uninstall_delete_census_transient() {
+	delete_transient( UNINSTALL_CENSUS_TRANSIENT );
+
+	if ( is_multisite() ) {
+		delete_site_transient( UNINSTALL_CENSUS_TRANSIENT );
 	}
 }
 
@@ -101,6 +123,7 @@ if ( $vip_sso_switched ) {
 // network the sites past the cap keep their events; with the plugin gone
 // an event there finds no callback when it runs, which does nothing.
 uninstall_clear_cron_events();
+uninstall_delete_census_transient();
 
 if ( is_multisite() ) {
 	$vip_sso_this_site = (int) get_current_blog_id();
@@ -124,6 +147,7 @@ if ( is_multisite() ) {
 
 			switch_to_blog( (int) $vip_sso_site );
 			uninstall_clear_cron_events();
+			delete_transient( UNINSTALL_CENSUS_TRANSIENT );
 			restore_current_blog();
 		}
 

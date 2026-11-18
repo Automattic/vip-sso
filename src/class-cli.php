@@ -89,10 +89,11 @@ class CLI {
 				'key'   => 'identity_binding',
 				'value' => Abilities\identity_binding_label(),
 			),
-			// The metadata endpoint answers 503 while the kill switch is on.
+			// The metadata endpoint answers 503 while the kill switch is on. The row says so in place of the URL
+			// (QA-050-5, PA-vip-sso-169): "(kill switch on)" did not say what a request to it gets.
 			array(
 				'key'   => 'metadata_url',
-				'value' => $kill ? '(kill switch on)' : Abilities\metadata_url(),
+				'value' => $kill ? '(answers 503 while the kill switch is on)' : Abilities\metadata_url(),
 			),
 		);
 

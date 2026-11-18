@@ -1362,12 +1362,22 @@ function block_sso_login_redirect_when_killed( $username = '', $password = '' ) 
  * uses when single sign-on is not available. The same text for every
  * action, so the response says nothing about the configuration.
  *
+ * The line is written for every refusal of a signed-in user. A request with
+ * no signed-in user is anonymous and repeatable (anyone can request
+ * /sso/login or /sso/metadata), so its line is written at most once an hour
+ * for each site and action (PA-vip-sso-169): one object cache add, never an
+ * option or transient write, and without a persistent object cache one line
+ * per request as before (audit_line_recently_written()). The refusal itself
+ * is the same either way.
+ *
  * @param string $action Action name.
  */
 function refuse_sso_while_killed( $action ) {
 	$action = in_array( $action, KILL_SWITCH_ACTIONS, true ) ? $action : 'other';
 
-	log_event( 'kill_switch_blocked', array( 'action' => $action ) );
+	if ( is_user_logged_in() || ! audit_line_recently_written( 'kill_switch_blocked|' . get_current_blog_id() . '|' . $action ) ) {
+		log_event( 'kill_switch_blocked', array( 'action' => $action ) );
+	}
 
 	if ( function_exists( 'nocache_headers' ) ) {
 		nocache_headers();

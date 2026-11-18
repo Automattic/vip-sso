@@ -31,6 +31,10 @@ use function WPVIP\SSO\Security\start_bound_sign_in_from_forced_login;
 use function WPVIP\SSO\Security\start_bound_sign_in_from_login_action;
 
 use const WPVIP\SSO\Security\SIGN_IN_BINDING_COOKIE;
+use const WPVIP\SSO\Security\SIGN_IN_RATE_GROUP;
+use const WPVIP\SSO\Security\SIGN_IN_REUSE_MIN_LEFT;
+use const WPVIP\SSO\Security\SIGN_IN_STARTS_PER_WINDOW;
+use const WPVIP\SSO\Security\SIGN_IN_STARTS_WINDOW;
 use const WPVIP\SSO\Security\SIGN_IN_REQUEST_TTL;
 use const WPVIP\SSO\Store\KIND_SIGN_IN_ANSWER;
 
@@ -57,6 +61,7 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_option_names_read'] = [];
 		$GLOBALS['__wp_object_cache']    = [];
 		$GLOBALS['__wp_cache_gets']      = [];
+		$GLOBALS['__wp_cache_incrs']     = [];
 		$GLOBALS['__saml_instance']      = self::auth();
 		$_COOKIE                         = [];
 		$_POST                           = [];
@@ -81,7 +86,9 @@ class SignInBindingTest extends TestCase {
 		$GLOBALS['__wp_option_names_read'] = [];
 		$GLOBALS['__wp_object_cache']    = [];
 		$GLOBALS['__wp_cache_gets']      = [];
+		$GLOBALS['__wp_cache_incrs']     = [];
 		$GLOBALS['__saml_instance']      = false;
+		unset( $GLOBALS['__wp_cache_incr_fails'], $GLOBALS['__wp_cache_persistent'] );
 		$_COOKIE                         = [];
 		$_POST                           = [];
 	}
@@ -150,6 +157,87 @@ class SignInBindingTest extends TestCase {
 			'nonce'  => $cookie['value'],
 			'cookie' => $cookie,
 		];
+	}
+
+	/**
+	 * A start by a browser that may already have a request outstanding
+	 * (PA-vip-sso-169): where it was sent, the ID of the AuthnRequest in
+	 * that URL (read from the URL, not from php-saml, which builds nothing
+	 * when a request is sent again), and what the start itself did.
+	 *
+	 * @return array{url: string, id: string, status: ?int, message: string, cookies: array, built: bool}
+	 */
+	private function restart( callable $start ): array {
+		$sent   = count( $GLOBALS['__wp_cookies_set'] ?? [] );
+		$before = (string) $GLOBALS['__saml_instance']->getLastRequestID();
+		$out    = [ 'url' => '', 'id' => '', 'status' => null, 'message' => '' ];
+
+		try {
+			$start();
+			$this->fail( 'the sign-in start neither redirected nor refused' );
+		} catch ( RuntimeException $e ) {
+			if ( 0 === strpos( $e->getMessage(), 'redirect:' ) ) {
+				$out['url'] = substr( $e->getMessage(), 9 );
+				$out['id']  = self::request_id_in( $out['url'] );
+			} else {
+				$out['status']  = $e->getCode();
+				$out['message'] = $e->getMessage();
+			}
+		}
+
+		$out['cookies'] = array_slice( $GLOBALS['__wp_cookies_set'] ?? [], $sent );
+		$out['built']   = (string) $GLOBALS['__saml_instance']->getLastRequestID() !== $before;
+
+		return $out;
+	}
+
+	/** The ID of the AuthnRequest an identity provider URL carries (HTTP-Redirect binding, deflated). */
+	private static function request_id_in( string $url ): string {
+		parse_str( (string) parse_url( $url, PHP_URL_QUERY ), $query );
+
+		$xml = (string) gzinflate( (string) base64_decode( (string) ( $query['SAMLRequest'] ?? '' ) ) );
+		$dom = new DOMDocument();
+		$dom->loadXML( $xml );
+
+		return (string) $dom->documentElement->getAttribute( 'ID' );
+	}
+
+	/** One query parameter of a URL, decoded. */
+	private static function param( string $url, string $name ): string {
+		parse_str( (string) parse_url( $url, PHP_URL_QUERY ), $query );
+
+		return (string) ( $query[ $name ] ?? '' );
+	}
+
+	/** Leave a browser's record $left seconds to live, as if the rest of its ten minutes had passed. */
+	private function age_record( string $nonce, int $left ): void {
+		$key   = 'vip_sso_authn_req_' . hash( 'sha256', $nonce );
+		$value = explode( ':', (string) $GLOBALS['__wp_option_rows'][1][ '_transient_' . $key ]['value'], 2 );
+
+		$GLOBALS['__wp_option_rows'][1][ '_transient_' . $key ]['value']         = ( time() + $left ) . ':' . $value[1];
+		$GLOBALS['__wp_option_rows'][1][ '_transient_timeout_' . $key ]['value'] = (string) ( time() + $left );
+
+		// The record as a persistent cache holds it is dropped; the site's count of starts stays.
+		unset( $GLOBALS['__wp_object_cache'][1]['options'] );
+	}
+
+	/** The object cache key of a site's count of sign-in starts in the window $offset windows from now. */
+	private static function starts_key( int $blog = 1, int $offset = 0 ): string {
+		return hash( 'sha256', 'starts|' . $blog . '|' . ( (int) floor( time() / SIGN_IN_STARTS_WINDOW ) + $offset ) );
+	}
+
+	/** Put a site's count of sign-in starts at $count, in this window and the next (a test that crosses the minute). */
+	private static function seed_starts( int $count, int $blog = 1 ): void {
+		foreach ( [ 0, 1 ] as $offset ) {
+			$GLOBALS['__wp_object_cache'][ $blog ][ SIGN_IN_RATE_GROUP ][ self::starts_key( $blog, $offset ) ] = $count;
+		}
+	}
+
+	/** A site's count of sign-in starts: this window's and, across a minute boundary, the next one's. */
+	private static function starts_counted( int $blog = 1 ): int {
+		$group = $GLOBALS['__wp_object_cache'][ $blog ][ SIGN_IN_RATE_GROUP ] ?? [];
+
+		return (int) ( $group[ self::starts_key( $blog, -1 ) ] ?? 0 ) + (int) ( $group[ self::starts_key( $blog ) ] ?? 0 );
 	}
 
 	/**
@@ -312,7 +400,8 @@ class SignInBindingTest extends TestCase {
 		// The record: on the main site, keyed by a hash of the nonce, holding a hash of the ID (PA-vip-sso-033).
 		$key  = 'vip_sso_authn_req_' . hash( 'sha256', $started['nonce'] );
 		$rows = self::rows();
-		$this->assertSame( time() + 600 . ':' . hash( 'sha256', $started['id'] ), $rows[ '_transient_' . $key ]['value'] );
+		$this->assertMatchesRegularExpression( '/\A\d+:' . hash( 'sha256', $started['id'] ) . ':[A-Za-z0-9+\/]+={0,2}\z/', $rows[ '_transient_' . $key ]['value'], 'expiry, the hash of the ID, and the request sealed under the nonce (PA-vip-sso-169)' );
+		$this->assertEqualsWithDelta( time() + 600, (int) $rows[ '_transient_' . $key ]['value'], 2 );
 		$this->assertEqualsWithDelta( time() + 600, (int) $rows[ '_transient_timeout_' . $key ]['value'], 2 );
 		$this->assertFalse( $rows[ '_transient_' . $key ]['autoload'], 'not autoloaded' );
 		$this->assertStringNotContainsString( $started['id'], (string) json_encode( $rows ), 'the ID is not stored in the clear' );
@@ -496,25 +585,28 @@ class SignInBindingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-033: one outstanding sign-in per browser nonce. A second
-	 * tab reuses the nonce and its start replaces the first tab's, so the
-	 * newer start wins and the older tab's Response is refused (the user
-	 * starts again there). Documented in configure-identity-provider.md.
+	 * PA-vip-sso-033: one outstanding sign-in per browser nonce. Since
+	 * PA-vip-sso-169 a second tab is sent to the identity provider with the
+	 * first tab's request while it has time left, so both tabs wait for one
+	 * answer and the first one delivered is accepted. (Before, the second
+	 * start replaced the record and wrote two more rows.) A cookie that is
+	 * not a nonce is replaced, as before.
 	 */
-	public function test_a_second_tab_reuses_the_nonce_and_the_newer_start_wins(): void {
+	public function test_a_second_tab_reuses_the_nonce_and_the_outstanding_request(): void {
 		$first           = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
 		$_COOKIE         = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
-		$second          = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+		$second          = $this->restart( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
 		$_COOKIE         = [ SIGN_IN_BINDING_COOKIE => 'not-a-nonce' ];
 		$third           = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
 		$_COOKIE         = [];
 
-		$this->assertSame( $first['nonce'], $second['nonce'], 'a well-formed nonce is reused' );
-		$this->assertNotSame( $first['id'], $second['id'] );
+		$this->assertSame( $first['id'], $second['id'], 'the second tab carries the first tab\'s request' );
+		$this->assertSame( [], $second['cookies'], 'and keeps the cookie it has' );
 		$this->assertNotSame( 'not-a-nonce', $third['nonce'], 'a malformed one is replaced' );
 		$this->assertMatchesRegularExpression( '/\A[a-f0-9]{64}\z/', $third['nonce'] );
-		$this->assert_refused( $this->deliver( self::response( $first['id'] ), $first['nonce'] ), 'unbound_request', 'the older tab', $first['id'] );
-		$this->assertNull( $this->deliver( self::response( $second['id'] ), $second['nonce'] )['status'], 'the newer tab' );
+		$this->assertNotSame( $first['id'], $third['id'] );
+		$this->assertNull( $this->deliver( self::response( $first['id'] ), $first['nonce'] )['status'], 'the answer, from whichever tab' );
+		$this->assert_refused( $this->deliver( self::response( $first['id'], '_second' ), $first['nonce'] ), 'replayed', 'the other tab\'s copy', $first['id'] );
 	}
 
 	// --- Expected Output 4: multisite ----------------------------------------
@@ -793,31 +885,28 @@ class SignInBindingTest extends TestCase {
 
 	/**
 	 * V-05, sign-in side: repeated starts from one browser keep one
-	 * outstanding record (one value row and its timeout row), overwritten
-	 * in place, instead of two rows per start.
+	 * outstanding record. Since PA-vip-sso-169 they keep one request too:
+	 * four rows for five starts (the record pair and one index pair), where
+	 * 0.13.0 kept twelve (a new index pair per start). Red on fa22985.
 	 */
 	public function test_repeated_starts_from_one_browser_keep_one_record(): void {
 		$first = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
-		$ids   = [ $first['id'] ];
+		$rows  = self::rows();
 
 		for ( $i = 0; $i < 4; $i++ ) {
 			$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
-			$again   = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
-			$ids[]   = $again['id'];
-			$this->assertSame( $first['nonce'], $again['nonce'] );
+			$again   = $this->restart( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+			$this->assertSame( $first['id'], $again['id'] );
 		}
 		$_COOKIE = [];
 
 		$key = 'vip_sso_authn_req_' . hash( 'sha256', $first['nonce'] );
 		$this->assertSame( [ '_transient_timeout_' . $key, '_transient_' . $key ], array_keys( self::rows_named( 'authn_req_' ) ), 'two rows for five starts' );
-		$this->assertCount( 10, self::rows_named( 'authn_id_' ), 'the index keeps one row pair per request ID, purged hourly with the rest' );
+		$this->assertCount( 2, self::rows_named( 'authn_id_' ), 'and one index pair: the request is the same one' );
+		$this->assertSame( $rows, self::rows(), 'nothing was written after the first start' );
 		$this->assertFalse( self::rows()[ '_transient_' . $key ]['autoload'], 'still not autoloaded' );
-		$this->assertSame( hash( 'sha256', end( $ids ) ), outstanding_sign_in_request( $first['nonce'] ), 'the newest start' );
-
-		foreach ( array_slice( $ids, 0, -1 ) as $old ) {
-			$this->assert_refused( $this->deliver( self::response( $old ), $first['nonce'] ), 'unbound_request', 'superseded', $old );
-		}
-		$this->assertNull( $this->deliver( self::response( end( $ids ) ), $first['nonce'] )['status'] );
+		$this->assertSame( hash( 'sha256', $first['id'] ), outstanding_sign_in_request( $first['nonce'] ) );
+		$this->assertNull( $this->deliver( self::response( $first['id'] ), $first['nonce'] )['status'] );
 	}
 
 	// --- verify 0.6.2 r1 F-2: object cache first (red on b698578) -----------
@@ -1319,8 +1408,13 @@ class SignInBindingTest extends TestCase {
 		$this->assertNull( $this->deliver( self::response( $started['id'] ), $started['nonce'] )['status'] );
 	}
 
-	/** @dataProvider own_navigations */
-	public function test_the_users_own_navigation_starts_a_new_sign_in_as_before( ?string $site ): void {
+	/**
+	 * The user's own navigation is never ended with the 409 page. With a request outstanding it is sent on with
+	 * that request (PA-vip-sso-169); before, it replaced the record. With little time left it starts a new one.
+	 *
+	 * @dataProvider own_navigations
+	 */
+	public function test_the_users_own_navigation_is_sent_to_the_identity_provider( ?string $site ): void {
 		$first   = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
 		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
 
@@ -1329,15 +1423,21 @@ class SignInBindingTest extends TestCase {
 		}
 
 		try {
-			$second = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+			$second = $this->restart( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
+
+			// The same navigation when the outstanding request is about to end: a new request, as before.
+			$this->age_record( $first['nonce'], SIGN_IN_REUSE_MIN_LEFT - 1 );
+			$third = $this->start( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action' );
 		} finally {
 			unset( $_SERVER['HTTP_SEC_FETCH_SITE'] );
 			$_COOKIE = [];
 		}
 
-		$this->assertSame( $first['nonce'], $second['nonce'] );
-		$this->assertNotSame( $first['id'], $second['id'] );
-		$this->assertSame( hash( 'sha256', $second['id'] ), outstanding_sign_in_request( $first['nonce'] ), 'the newer start wins, as before' );
+		$this->assertStringStartsWith( self::IDP_SSO . '?SAMLRequest=', $second['url'] );
+		$this->assertSame( $first['id'], $second['id'] );
+		$this->assertSame( $first['nonce'], $third['nonce'] );
+		$this->assertNotSame( $first['id'], $third['id'] );
+		$this->assertSame( hash( 'sha256', $third['id'] ), outstanding_sign_in_request( $first['nonce'] ), 'the newer start wins, as before' );
 	}
 
 	public static function own_navigations(): array {
@@ -1385,6 +1485,393 @@ class SignInBindingTest extends TestCase {
 
 		$this->assertNull( $out['status'] );
 		$this->assertSame( [], $out['cookies'] );
+		$this->assertSame( [], self::rows() );
+	}
+
+	// --- PA-vip-sso-169, red team 0.13.0 VAL-06: what a start may write (red on fa22985) ----------------------
+
+	private const LOGIN  = 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action';
+	private const FORCED = 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_forced_login';
+
+	/** An Auth that signs its AuthnRequests, with the test key as the SP key. */
+	private static function signing_auth(): \OneLogin\Saml2\Auth {
+		[ $key, $cert ] = self::keypair();
+
+		return new \OneLogin\Saml2\Auth( [
+			'strict'   => true,
+			'sp'       => [
+				'entityId'                 => 'https://example.com/',
+				'assertionConsumerService' => [ 'url' => 'https://example.com/sso/verify/' ],
+				'x509cert'                 => $cert,
+				'privateKey'               => $key,
+			],
+			'idp'      => [
+				'entityId'            => 'https://idp.example.com',
+				'singleSignOnService' => [ 'url' => self::IDP_SSO ],
+				'x509cert'            => $cert,
+			],
+			'security' => [ 'authnRequestsSigned' => true ],
+		] );
+	}
+
+	/**
+	 * The reuse rule. A browser whose cookie names a request that can still be answered is sent to the identity
+	 * provider with that request: nothing is built, no row is written or changed, no cookie is set, and the
+	 * expiry stays where the first start put it. Red on fa22985: a new request, two more rows, a new expiry.
+	 *
+	 * @dataProvider sign_in_starts
+	 */
+	public function test_a_browser_with_a_request_outstanding_is_sent_on_with_it_and_nothing_is_written( string $start, bool $forced ): void {
+		if ( $forced ) {
+			add_filter( 'wpsimplesaml_force', '__return_true' );
+			add_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+		}
+
+		$GLOBALS['__saml_redirect_url'] = 'https://example.com/wp-admin/';
+		$first                          = $this->start( $start );
+		$rows                           = self::rows();
+		$counted                        = self::starts_counted();
+		$_COOKIE                        = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+		$GLOBALS['__wp_write_calls']    = [];
+
+		// Later, with a little of the ten minutes gone, and bound for another page.
+		$this->age_record( $first['nonce'], 400 );
+		$aged                           = self::rows();
+		$GLOBALS['__saml_redirect_url'] = 'https://example.com/wp-admin/edit.php';
+		$again                          = $this->restart( $start );
+		$_COOKIE                        = [];
+
+		$this->assertNull( $again['status'] );
+		$this->assertSame( self::param( $first['url'], 'SAMLRequest' ), self::param( $again['url'], 'SAMLRequest' ), 'the request php-saml built at the first start, byte for byte' );
+		$this->assertSame( $first['id'], $again['id'] );
+		$this->assertSame( 'https://example.com/wp-admin/edit.php', self::param( $again['url'], 'RelayState' ), 'bound for where this start was going' );
+		$this->assertFalse( $again['built'], 'php-saml built no request' );
+		$this->assertSame( [], $again['cookies'], 'no cookie is set: its Max-Age is not renewed' );
+		$this->assertSame( $aged, self::rows(), 'no row written and none changed: the expiry is the first start\'s' );
+		$this->assertCount( count( $rows ), self::rows() );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'no write of any kind' );
+		$this->assertSame( $counted, self::starts_counted(), 'and it is not counted against the site\'s cap' );
+		$this->assertNull( $this->deliver( self::response( $first['id'] ), $first['nonce'] )['status'], 'its answer is accepted' );
+	}
+
+	/**
+	 * The URL of a request sent again is the one Auth::login() would return for it: the same parameters in the
+	 * same order, and on a site that signs its requests the same signature (RSA PKCS#1 v1.5 is deterministic, so
+	 * with the same RelayState the two are equal byte for byte). A new RelayState is signed again.
+	 */
+	public function test_a_request_sent_again_is_built_and_signed_as_php_saml_builds_it(): void {
+		foreach ( [ 'unsigned' => self::auth(), 'signed' => self::signing_auth() ] as $label => $auth ) {
+			$GLOBALS['__saml_instance']     = $auth;
+			$GLOBALS['__saml_redirect_url'] = 'https://example.com/wp-admin/';
+			$_COOKIE                        = [];
+			$first                          = $this->start( self::LOGIN );
+			$_COOKIE                        = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+			$again                          = $this->restart( self::LOGIN );
+
+			$this->assertSame( $first['url'], $again['url'], "$label: the same URL for the same destination" );
+			$this->assertSame( 'signed' === $label, '' !== self::param( $first['url'], 'Signature' ), "$label: the fixture is what it says" );
+
+			$GLOBALS['__saml_redirect_url'] = 'https://example.com/wp-admin/edit.php';
+			$other                          = $this->restart( self::LOGIN );
+
+			$this->assertSame( self::param( $first['url'], 'SAMLRequest' ), self::param( $other['url'], 'SAMLRequest' ), $label );
+
+			if ( 'signed' === $label ) {
+				$signed = 'SAMLRequest=' . urlencode( self::param( $other['url'], 'SAMLRequest' ) ) . '&RelayState=' . urlencode( 'https://example.com/wp-admin/edit.php' ) . '&SigAlg=' . urlencode( self::param( $other['url'], 'SigAlg' ) );
+
+				$this->assertNotSame( self::param( $first['url'], 'Signature' ), self::param( $other['url'], 'Signature' ) );
+				$this->assertSame( 1, openssl_verify( $signed, (string) base64_decode( self::param( $other['url'], 'Signature' ) ), self::keypair()[1], OPENSSL_ALGO_SHA256 ), 'the signature covers this start\'s RelayState' );
+			}
+		}
+
+		unset( $GLOBALS['__saml_redirect_url'] );
+		$_COOKIE = [];
+	}
+
+	/**
+	 * Another browser cannot learn the request ID or have it sent: the request is sealed under a key made from the
+	 * nonce, which the site does not store. A browser with no cookie, with another nonce, or with another nonce and
+	 * the victim's sealed bytes planted in its own record gets a request of its own.
+	 */
+	public function test_another_browser_never_gets_a_browsers_outstanding_request(): void {
+		$victim = $this->start( self::LOGIN );
+		$key    = static fn( string $nonce ) => '_transient_vip_sso_authn_req_' . hash( 'sha256', $nonce );
+		$sealed = explode( ':', (string) self::rows()[ $key( $victim['nonce'] ) ]['value'] )[2];
+
+		$this->assertStringNotContainsString( $victim['id'], (string) json_encode( self::rows() ), 'the ID is in no row in the clear' );
+		$this->assertStringNotContainsString( $victim['id'], (string) base64_decode( $sealed ), 'nor in the sealed bytes' );
+		$this->assertStringNotContainsString( self::param( $victim['url'], 'SAMLRequest' ), (string) json_encode( self::rows() ) );
+
+		// No cookie.
+		$_COOKIE  = [];
+		$stranger = $this->start( self::LOGIN );
+		$this->assertNotSame( $victim['id'], $stranger['id'] );
+
+		// Its own nonce, and a database writer's best effort: the victim's whole record value under its own name.
+		$GLOBALS['__wp_option_rows'][1][ $key( $stranger['nonce'] ) ]['value'] = self::rows()[ $key( $victim['nonce'] ) ]['value'];
+		$GLOBALS['__wp_object_cache']                                          = [];
+		$_COOKIE                                                               = [ SIGN_IN_BINDING_COOKIE => $stranger['nonce'] ];
+		$planted                                                               = $this->restart( self::LOGIN );
+
+		$this->assertNotSame( $victim['id'], $planted['id'], 'the sealed request does not open under another nonce' );
+		$this->assertTrue( $planted['built'], 'a new request was built instead' );
+
+		// The victim's sealed request beside another request's hash (its own record, its own nonce) does not open either.
+		$mine    = explode( ':', (string) self::rows()[ $key( $stranger['nonce'] ) ]['value'] );
+		$theirs  = explode( ':', (string) self::rows()[ $key( $victim['nonce'] ) ]['value'] );
+		$GLOBALS['__wp_option_rows'][1][ $key( $victim['nonce'] ) ]['value'] = $theirs[0] . ':' . $mine[1] . ':' . $theirs[2];
+		$GLOBALS['__wp_object_cache']                                        = [];
+		$_COOKIE                                                             = [ SIGN_IN_BINDING_COOKIE => $victim['nonce'] ];
+		$moved                                                               = $this->restart( self::LOGIN );
+		$_COOKIE                                                             = [];
+
+		$this->assertTrue( $moved['built'], 'a sealed request opens only beside the hash of its own ID' );
+		$this->assertNotSame( $victim['id'], $moved['id'] );
+	}
+
+	/** A browser cannot choose the ID either: whatever its cookie and record say, the ID sent is one php-saml made. */
+	public function test_no_browser_can_fix_the_request_id(): void {
+		$nonce   = str_repeat( 'ab', 32 );
+		$key     = '_transient_vip_sso_authn_req_' . hash( 'sha256', $nonce );
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $nonce ];
+
+		// A made-up nonce with no record, then with records a client could describe but never write.
+		$first = $this->start( self::LOGIN );
+		$this->assertMatchesRegularExpression( '/\AONELOGIN_[a-f0-9]{40}\z/', $first['id'] );
+
+		foreach ( [ '', ':', ':' . base64_encode( str_repeat( 'x', 64 ) ), ':not base64!', ':' . str_repeat( 'A', 9000 ) ] as $tail ) {
+			$GLOBALS['__wp_option_rows'][1][ $key ]['value'] = ( time() + 600 ) . ':' . hash( 'sha256', 'chosen-id' ) . $tail;
+			$GLOBALS['__wp_object_cache']                    = [];
+
+			$next = $this->restart( self::LOGIN );
+
+			$this->assertTrue( $next['built'], "a record ending '" . substr( $tail, 0, 12 ) . "' sends nothing again" );
+			$this->assertMatchesRegularExpression( '/\AONELOGIN_[a-f0-9]{40}\z/', $next['id'] );
+			$this->assertNotSame( 'chosen-id', $next['id'] );
+		}
+
+		$_COOKIE = [];
+	}
+
+	/**
+	 * A request is never answerable past the ten minutes its first start gave it. Sent again at any point, its
+	 * record and index rows keep their expiry; with less than SIGN_IN_REUSE_MIN_LEFT left, or expired, the start
+	 * makes a new request with its own ten minutes, and the old ID is no longer the browser's.
+	 */
+	public function test_sending_a_request_again_never_extends_its_life(): void {
+		$first   = $this->start( self::LOGIN );
+		$key     = 'vip_sso_authn_req_' . hash( 'sha256', $first['nonce'] );
+		$index   = 'vip_sso_authn_id_' . hash( 'sha256', $first['id'] );
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+
+		$this->assertSame( 120, SIGN_IN_REUSE_MIN_LEFT );
+
+		foreach ( [ 599, 300, SIGN_IN_REUSE_MIN_LEFT + 1 ] as $left ) {
+			$this->age_record( $first['nonce'], $left );
+			$before = self::rows();
+			$again  = $this->restart( self::LOGIN );
+
+			$this->assertSame( $first['id'], $again['id'], "$left s left: sent again" );
+			$this->assertSame( $before, self::rows(), "$left s left: every expiry as it was" );
+			$this->assertSame( [], $again['cookies'] );
+		}
+
+		$index_expiry = (int) self::rows()[ '_transient_' . $index ]['value'];
+
+		foreach ( [ SIGN_IN_REUSE_MIN_LEFT - 1, 1, 0, -5 ] as $left ) {
+			$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ]; // deliver() below empties it.
+			$this->age_record( $first['nonce'], $left );
+			$next = $this->restart( self::LOGIN );
+
+			$this->assertTrue( $next['built'], "$left s left: a new request" );
+			$this->assertNotSame( $first['id'], $next['id'] );
+			$this->assertEqualsWithDelta( time() + SIGN_IN_REQUEST_TTL, (int) self::rows()[ '_transient_' . $key ]['value'], 2, "$left s left: with its own ten minutes" );
+			$this->assertSame( $index_expiry, (int) self::rows()[ '_transient_' . $index ]['value'], 'the old request\'s index row is not renewed' );
+			$this->assertSame( hash( 'sha256', $next['id'] ), outstanding_sign_in_request( $first['nonce'] ) );
+			$this->assert_refused( $this->deliver( self::response( $first['id'] ), $first['nonce'] ), 'unbound_request', 'the old request', $first['id'] );
+
+			$first = [ 'id' => $next['id'], 'nonce' => $first['nonce'] ];
+			$index = 'vip_sso_authn_id_' . hash( 'sha256', $first['id'] );
+
+			$index_expiry = (int) self::rows()[ '_transient_' . $index ]['value'];
+		}
+
+		$_COOKIE = [];
+	}
+
+	/** The 0.13.0 rule is checked first: another site's start is ended with the 409 page, never sent on with the request. */
+	public function test_a_cross_site_start_is_ended_before_any_request_is_sent_again(): void {
+		$first   = $this->start( self::LOGIN );
+		$rows    = self::rows();
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+
+		// With time to spare and with almost none: while the record is live, another site's start changes nothing.
+		foreach ( [ 500, SIGN_IN_REUSE_MIN_LEFT - 1, 1 ] as $left ) {
+			$this->age_record( $first['nonce'], $left );
+			$aged = self::rows();
+			$kept = $this->cross_site_start( self::LOGIN );
+
+			$this->assertSame( 409, $kept['status'], "$left s left" );
+			$this->assertSame( [], $kept['redirects'], 'the browser is not sent to the identity provider, so the request is shown to nobody' );
+			$this->assertSame( [], $kept['cookies'] );
+			$this->assertSame( $aged, self::rows() );
+		}
+
+		$this->assertCount( count( $rows ), self::rows() );
+		$_COOKIE = [];
+	}
+
+	/**
+	 * The cap. Starts that write rows are counted per site and minute in the object cache; past the cap a start is
+	 * refused with a 429 page before anything is built: no row, no cookie, no redirect, no write of any kind.
+	 * Red on fa22985: no count, no refusal, four rows.
+	 *
+	 * @dataProvider sign_in_starts
+	 */
+	public function test_a_start_over_the_sites_cap_is_refused_and_writes_nothing( string $start, bool $forced ): void {
+		if ( $forced ) {
+			add_filter( 'wpsimplesaml_force', '__return_true' );
+			add_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+		}
+
+		$this->assertSame( 6000, SIGN_IN_STARTS_PER_WINDOW );
+		$this->assertSame( 60, SIGN_IN_STARTS_WINDOW );
+
+		// The last start under the cap goes through.
+		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW - 1 );
+		$last = $this->restart( $start );
+		$this->assertNull( $last['status'] );
+		$this->assertCount( 4, self::rows() );
+
+		$rows                        = self::rows();
+		$cron                        = $GLOBALS['__wp_cron'];
+		$GLOBALS['__wp_write_calls'] = [];
+		$redirects                   = count( $GLOBALS['__wp_redirects'] );
+		$_COOKIE                     = [];
+		$GLOBALS['__saml_redirect_url'] = 'https://example.com/wp-admin/';
+
+		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW );
+		$capped = $this->restart( $start );
+
+		$this->assertSame( 429, $capped['status'] );
+		$this->assertStringContainsString( 'Too many sign-ins are starting on this site right now. Wait a minute, then try again.', $capped['message'] );
+		$this->assertStringContainsString( '<a href="https://example.com/sso/login/?redirect_to=' . rawurlencode( 'https://example.com/wp-admin/' ) . '">Try signing in again</a>', $capped['message'], 'a link to start again, bound for the same page' );
+		$this->assertFalse( $capped['built'], 'php-saml built no request' );
+		$this->assertSame( $rows, self::rows(), 'no row' );
+		$this->assertSame( [], $capped['cookies'], 'no cookie' );
+		$this->assertCount( $redirects, $GLOBALS['__wp_redirects'], 'no redirect' );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'no option, transient, meta or cron write' );
+		$this->assertSame( $cron, $GLOBALS['__wp_cron'] );
+		$this->assertSame( [], $GLOBALS['wpdb']->queries, 'no statement of the plugin\'s own' );
+		$this->assertSame( [], $GLOBALS['__wp_notoptions'] );
+	}
+
+	/** A person who is already on their way is not stopped by the cap: their start writes nothing, so it is not counted or refused. */
+	public function test_a_browser_with_a_request_outstanding_is_not_refused_at_the_cap(): void {
+		$first   = $this->start( self::LOGIN );
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
+
+		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW + 500 );
+		$again = $this->restart( self::LOGIN );
+
+		$this->assertNull( $again['status'] );
+		$this->assertSame( $first['id'], $again['id'] );
+
+		// With too little time left it needs a new request, which is a start like any other.
+		$this->age_record( $first['nonce'], SIGN_IN_REUSE_MIN_LEFT - 1 );
+		$late    = $this->restart( self::LOGIN );
+		$_COOKIE = [];
+
+		$this->assertSame( 429, $late['status'] );
+		$this->assertSame( hash( 'sha256', $first['id'] ), outstanding_sign_in_request( $first['nonce'] ), 'and the refusal left its record alone' );
+	}
+
+	/** One count per site, one cache entry per site and minute, incremented once per start that writes rows. */
+	public function test_starts_are_counted_per_site_in_the_object_cache_only(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_cache_adds']   = [];
+
+		for ( $i = 0; $i < 3; $i++ ) {
+			$_COOKIE = [];
+			$this->start( self::LOGIN );
+		}
+
+		$GLOBALS['__wp_current_blog'] = 2;
+		$_COOKIE                      = [];
+		$this->start( self::LOGIN );
+
+		$this->assertSame( 3, self::starts_counted( 1 ) );
+		$this->assertSame( 1, self::starts_counted( 2 ), 'the sub-site has its own count' );
+
+		$adds = array_values( array_filter( $GLOBALS['__wp_cache_adds'], static fn( $add ) => SIGN_IN_RATE_GROUP === $add[1] ) );
+		$this->assertCount( 4, $adds );
+		$this->assertSame( [ 2 * SIGN_IN_STARTS_WINDOW ], array_values( array_unique( array_column( $adds, 3 ) ) ), 'each entry ends with its window' );
+		$this->assertCount( 4, $GLOBALS['__wp_cache_incrs'] );
+		$this->assertSame( [], self::rows_named( 'starts' ), 'the count is never an option or a transient' );
+		$this->assertSame( [], self::rows( 2 ), 'records stay on the main site' );
+
+		// Site 2 at its cap: site 1 is not refused.
+		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW, 2 );
+		$_COOKIE = [];
+		$this->assertSame( 429, $this->restart( self::LOGIN )['status'] );
+
+		$GLOBALS['__wp_current_blog'] = 1;
+		$this->assertNull( $this->restart( self::LOGIN )['status'], 'another site of the network still starts sign-ins' );
+	}
+
+	/**
+	 * No persistent object cache: nothing outlives the request, the count never passes 1 and no start is refused.
+	 * Such a site keeps the 0.13.0 rows for a browser with no cookie and still gets the reuse. A cache that cannot
+	 * count does not refuse either.
+	 */
+	public function test_without_a_persistent_object_cache_no_cap_applies_and_the_reuse_still_does(): void {
+		$GLOBALS['__wp_cache_persistent'] = false;
+
+		for ( $i = 0; $i < 5; $i++ ) {
+			$_COOKIE = [];
+			$started = $this->restart( self::LOGIN );
+			$this->assertNull( $started['status'] );
+		}
+
+		$this->assertCount( 20, self::rows(), 'four rows a start, as in 0.13.0' );
+		$this->assertSame( 0, self::starts_counted() );
+
+		$nonce   = end( $GLOBALS['__wp_cookies_set'] )['value'];
+		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $nonce ];
+		$again   = $this->restart( self::LOGIN );
+		$this->assertSame( $started['id'], $again['id'] );
+		$this->assertCount( 20, self::rows() );
+
+		// A persistent cache whose increment fails: the start goes through.
+		unset( $GLOBALS['__wp_cache_persistent'] );
+		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW + 1 );
+		$GLOBALS['__wp_cache_incr_fails'] = true;
+		$_COOKIE                          = [];
+		$this->assertNull( $this->restart( self::LOGIN )['status'] );
+	}
+
+	/** The red team's PoC (chain/poc-02), past the cap: rows stop at four a start for the starts the cap let through. */
+	public function test_anonymous_starts_stop_writing_rows_at_the_cap(): void {
+		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW - 10 );
+
+		$refused = 0;
+
+		for ( $i = 0; $i < 250; $i++ ) {
+			$_COOKIE  = [];
+			$refused += 429 === $this->restart( self::LOGIN )['status'] ? 1 : 0;
+		}
+
+		$this->assertSame( 240, $refused );
+		$this->assertCount( 40, self::rows(), 'ten starts wrote rows; on fa22985 all 250 did (1,000 rows)' );
+	}
+
+	public function test_with_the_setting_off_nothing_is_counted(): void {
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+		self::seed_starts( SIGN_IN_STARTS_PER_WINDOW + 1 );
+
+		start_bound_sign_in_from_login_action();
+
+		$this->assertSame( [], $GLOBALS['__wp_cache_incrs'] );
 		$this->assertSame( [], self::rows() );
 	}
 }

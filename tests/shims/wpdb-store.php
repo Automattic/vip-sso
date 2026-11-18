@@ -77,7 +77,7 @@ class VIP_SSO_Test_Store_Wpdb {
 	 */
 	public $usermeta = 'wp_usermeta';
 
-	/** @var string wpdb::$last_error, set by get_col(). */
+	/** @var string wpdb::$last_error, set by get_col() and get_row(). */
 	public $last_error = '';
 
 	/**
@@ -428,6 +428,9 @@ class VIP_SSO_Test_Store_Wpdb {
 	public function get_row( $sql, $output = ARRAY_A ) {
 		$this->queries[] = $sql;
 		$result          = $this->run( $sql, 'get_row' );
+
+		// Like wpdb::get_row(): null for no row and for an error, which last_error tells apart (PA-vip-sso-169).
+		$this->last_error = false === $result ? 'query failed' : '';
 
 		return false === $result ? null : $result;
 	}
