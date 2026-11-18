@@ -3412,6 +3412,9 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( 'pass', $check['status'] );
 		$this->assertSame( 'Every administrator-level account is bound (2 checked).', $check['message'] );
+		$this->assertSame( 'live', $check['detail']['census_source'], 'the CLI counts now (PA-vip-sso-173)' );
+		$this->assertIsInt( $check['detail']['computed_at'] );
+		unset( $check['detail']['census_source'], $check['detail']['computed_at'] );
 		$this->assertSame( [
 			'mode'                       => 'strict',
 			'requested_nameid_transient' => false,

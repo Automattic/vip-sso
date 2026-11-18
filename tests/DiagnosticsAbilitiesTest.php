@@ -806,17 +806,30 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	public function test_preflight_returns_exactly_the_cli_report( string $state ): void {
 		$this->arrange( $state );
 
-		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30 ] ), \WPVIP\SSO\Abilities\preflight( [] ) );
-		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 60 ] ), \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 60 ] ) );
+		// The ability reads the census snapshot where the CLI counts (PA-vip-sso-173),
+		// so the reports are identical but for the identity_binding check and the
+		// summary that counts it; that check is compared in CensusReadersTest.
+		$snapshot = [ 'census' => 'snapshot' ];
+
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 30 ] + $snapshot ), \WPVIP\SSO\Abilities\preflight( [] ) );
+		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'expiry_warn_days' => 60 ] + $snapshot ), \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 60 ] ) );
 
 		$output = self::cli_output( function () {
 			( new \WPVIP\SSO\CLI() )->preflight( [], [ 'format' => 'json', 'expiry-warn-days' => '60' ] );
 		} );
 		$this->assertSame( 'line', $output[0][0] );
+
+		$without_binding = static function ( array $report ): array {
+			$report['checks'] = array_values( array_filter( $report['checks'], static fn( $c ) => 'identity_binding' !== $c['id'] ) );
+			unset( $report['summary'] );
+
+			return $report;
+		};
+
 		$this->assertSame(
-			json_decode( $output[0][1], true ),
-			json_decode( (string) wp_json_encode( \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 60 ] ) ), true ),
-			'the ability result, decoded, is the CLI JSON, decoded'
+			$without_binding( json_decode( $output[0][1], true ) ),
+			$without_binding( json_decode( (string) wp_json_encode( \WPVIP\SSO\Abilities\preflight( [ 'expiry_warn_days' => 60 ] ) ), true ) ),
+			'the ability result, decoded, is the CLI JSON, decoded, but for the census-backed check'
 		);
 	}
 

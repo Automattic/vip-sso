@@ -639,8 +639,10 @@ class CLI {
 			WP_CLI::error( sprintf( 'Invalid --limit. Use a whole number from 1 to %d.', Identity\LIST_CAP ) );
 		}
 
-		$accounts = Identity\admin_level_accounts();
-		$overview = Identity\binding_overview( $accounts['ids'] );
+		// Counted now, with the same budget as preflight; no snapshot is read or written.
+		$census   = Census\count_live( Census\CENSUS_CLI_SECONDS );
+		$accounts = $census['accounts'];
+		$overview = $census['overview'];
 		$matching = array();
 
 		foreach ( $overview as $id => $row ) {
@@ -649,10 +651,17 @@ class CLI {
 			}
 		}
 
-		if ( ! empty( $accounts['more'] ) ) {
+		if ( isset( $accounts['complete'] ) && ! $accounts['complete'] ) {
+			WP_CLI::warning( sprintf( 'The count reached its %d-second budget with %d of %d sites examined; administrator-level accounts of the other sites are not counted.', Census\CENSUS_CLI_SECONDS, (int) $accounts['sites_examined'], (int) $accounts['sites_total'] ) );
+		}
+
+		if ( ! empty( $accounts['read_error'] ) ) {
+			// Not "only N of N": the read failed, and this site's accounts are all there is (V4-04).
+			WP_CLI::warning( 'The network\'s accounts could not be read; only this site\'s were examined.' );
+		} elseif ( ! empty( $accounts['more'] ) ) {
 			// A network count that stopped at its cap: how many more exist is not counted.
 			WP_CLI::warning( sprintf( 'More administrator-level accounts may exist than the %d that were examined.', count( $accounts['ids'] ) ) );
-		} elseif ( $accounts['truncated'] ) {
+		} elseif ( $accounts['total'] > count( $accounts['ids'] ) ) {
 			WP_CLI::warning( sprintf( 'Only %d of %d administrator-level accounts were examined.', count( $accounts['ids'] ), $accounts['total'] ) );
 		}
 

@@ -168,14 +168,6 @@ function bump() {
 		update_option( GENERATION_OPTION, $token, false );
 	}
 
-	// The 0.13.x notice cache, while Admin\unbound_admins_count() still reads
-	// it: a stale cached count is forgotten with the snapshot.
-	delete_transient( CENSUS_NOTICE_TRANSIENT );
-
-	if ( is_multisite() ) {
-		delete_site_transient( CENSUS_NOTICE_TRANSIENT );
-	}
-
 	book( BUMP_DELAY );
 }
 
