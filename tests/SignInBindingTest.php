@@ -79,6 +79,12 @@ class SignInBindingTest extends TestCase {
 		$_REQUEST                        = [];
 		$_SERVER['REMOTE_ADDR']          = self::CLIENT_A;
 		putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
+
+		// The reuse of an outstanding request is off by default since 0.15.0 (PA-vip-sso-181, D-R1). The tests in
+		// this class that exercise the reuse (and the cap and context rules around it) opt in, as an operator
+		// would. The default is pinned in test_the_reuse_filter_defaults_to_off_true_reuses_and_false_restores_0_13_0
+		// and in RequestsEveryIdpAcceptTest.
+		add_filter( 'vip_sso_reuse_sign_in_start', '__return_true' );
 	}
 
 	protected function tearDown(): void {
@@ -2820,16 +2826,25 @@ class SignInBindingTest extends TestCase {
 	}
 
 	/**
-	 * `vip_sso_reuse_sign_in_start` (verify 0.13.1 r1 V1-05). True (the default) sends a young outstanding request
-	 * again; false is 0.13.0: every start makes a new request that replaces the record, nothing is sealed, and the
-	 * first tab's answer is refused.
+	 * `vip_sso_reuse_sign_in_start` (verify 0.13.1 r1 V1-05). Since 0.15.0 the default is false (PA-vip-sso-181): every
+	 * start makes a new request that replaces the record, nothing is sealed, and the first tab's answer is refused
+	 * (0.13.0). True (an operator's opt-in, which setUp() gives this class) sends a young outstanding request again.
 	 */
-	public function test_the_reuse_filter_true_reuses_and_false_restores_0_13_0(): void {
+	public function test_the_reuse_filter_defaults_to_off_true_reuses_and_false_restores_0_13_0(): void {
+		// The default: no filter at all.
+		unset( $GLOBALS['__wp_filters']['vip_sso_reuse_sign_in_start'] );
+		$this->assertFalse( \WPVIP\SSO\Security\reuses_sign_in_start(), 'the default is off' );
+
 		$first   = $this->start( self::LOGIN );
 		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
-		$this->assertSame( $first['id'], $this->restart( self::LOGIN )['id'], 'default: reused' );
+		$again   = $this->restart( self::LOGIN );
+		$this->assertTrue( $again['built'], 'default: a new request' );
+		$this->assertNotSame( $first['id'], $again['id'], 'default: not reused' );
 
+		// A request made with the reuse on is sealed, so only then can a second click send it again.
+		$_COOKIE = [];
 		add_filter( 'vip_sso_reuse_sign_in_start', '__return_true' );
+		$first   = $this->start( self::LOGIN );
 		$_COOKIE = [ SIGN_IN_BINDING_COOKIE => $first['nonce'] ];
 		$this->assertSame( $first['id'], $this->restart( self::LOGIN )['id'], 'true: reused' );
 		unset( $GLOBALS['__wp_filters']['vip_sso_reuse_sign_in_start'] );

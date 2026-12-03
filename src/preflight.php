@@ -29,6 +29,7 @@ use function WPVIP\SSO\kill_switch_sources;
 use function WPVIP\SSO\Config\ignored_site_settings;
 use function WPVIP\SSO\Config\is_local_path;
 use function WPVIP\SSO\Config\parse_force;
+use function WPVIP\SSO\Config\parse_requested_authn_context;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\refused_security;
 use function WPVIP\SSO\Config\late_config_supplied;
@@ -1427,6 +1428,13 @@ function check_sp_endpoints( array $config ) {
 		$warns[] = 'The site home URL does not use https://, so the IdP posts sign-in responses over plain http.';
 	}
 
+	// What the sign-in request asks the identity provider for (PA-vip-sso-181).
+	$request = sign_in_request_profile( $config );
+
+	if ( $request['authn_context_ignored'] ) {
+		$warns[] = 'VIP_SAML_REQUESTED_AUTHN_CONTEXT is not a recognized value (use none, default, or a comma-separated list of authentication context class URIs) and is ignored, so the sign-in request names no authentication context, and a config_value_ignored audit line is written.';
+	}
+
 	$pass = 'The ACS URL and SP entity ID match this site.';
 
 	if ( is_network_mode() && ! is_main_site() ) {
@@ -1439,14 +1447,59 @@ function check_sp_endpoints( array $config ) {
 		$warns,
 		$pass,
 		array(
-			'acs_url'              => $shown_acs,
-			'expected_acs_url'     => $expected,
-			'sp_entity_id'         => redact_userinfo( trim( (string) $entity ) ),
-			'metadata_url'         => $base . 'sso/metadata',
-			'sp_site'              => is_network_mode() ? 'main' : 'this',
-			'custom_sso_base'      => $shown_base,
-			'custom_sso_base_host' => $custom_host,
+			'acs_url'                        => $shown_acs,
+			'expected_acs_url'               => $expected,
+			'sp_entity_id'                   => redact_userinfo( trim( (string) $entity ) ),
+			'metadata_url'                   => $base . 'sso/metadata',
+			'sp_site'                        => is_network_mode() ? 'main' : 'this',
+			'custom_sso_base'                => $shown_base,
+			'custom_sso_base_host'           => $custom_host,
+			'nameid_policy_format'           => $request['nameid_policy_format'],
+			'nameid_format_source'           => $request['nameid_format_source'],
+			'requested_authn_context'        => $request['requested_authn_context'],
+			'requested_authn_context_source' => $request['requested_authn_context_source'],
 		)
+	);
+}
+
+/**
+ * The NameIDPolicy Format and the authentication context the sign-in request
+ * carries, as the built config says (PA-vip-sso-181). Values are read from
+ * the config, so a filter that changed them is shown as it will be sent;
+ * sources are setting sources only (a constant, VIP_SSO_CONFIG, an
+ * environment variable, a config source) or `default`, never a value.
+ *
+ * @param array $config Built config.
+ * @return array {
+ *     @type string          $nameid_policy_format           The Format, `unspecified` for the default.
+ *     @type string          $nameid_format_source           `default` or the source name of VIP_SAML_NAMEID_FORMAT.
+ *     @type string|string[] $requested_authn_context        `none`, `default`, or the class URIs.
+ *     @type string          $requested_authn_context_source `default` or the source name.
+ *     @type bool            $authn_context_ignored          Whether the setting holds a value that is not understood.
+ * }
+ */
+function sign_in_request_profile( array $config ) {
+	$sp       = is_array( $config['sp'] ?? null ) ? $config['sp'] : array();
+	$security = is_array( $config['security'] ?? null ) ? $config['security'] : array();
+	$format   = isset( $sp['NameIDFormat'] ) && is_string( $sp['NameIDFormat'] ) && '' !== $sp['NameIDFormat'] ? $sp['NameIDFormat'] : 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified';
+
+	// php-saml's own default when no `requestedAuthnContext` key reaches it is on.
+	$authn = array_key_exists( 'requestedAuthnContext', $security ) ? $security['requestedAuthnContext'] : true;
+
+	if ( is_array( $authn ) ) {
+		$shown = array_map( static fn( $class ) => terminal_safe( (string) $class ), array_values( $authn ) );
+	} else {
+		$shown = false === $authn ? 'none' : 'default';
+	}
+
+	$raw = env( 'VIP_SAML_REQUESTED_AUTHN_CONTEXT' );
+
+	return array(
+		'nameid_policy_format'           => terminal_safe( $format ),
+		'nameid_format_source'           => null === env( 'VIP_SAML_NAMEID_FORMAT' ) ? 'default' : ( env_source( 'VIP_SAML_NAMEID_FORMAT' ) ?? 'vip_simple_saml_config_source' ),
+		'requested_authn_context'        => $shown,
+		'requested_authn_context_source' => null === $raw ? 'default' : ( env_source( 'VIP_SAML_REQUESTED_AUTHN_CONTEXT' ) ?? 'vip_simple_saml_config_source' ),
+		'authn_context_ignored'          => null !== $raw && null === parse_requested_authn_context( $raw ),
 	);
 }
 

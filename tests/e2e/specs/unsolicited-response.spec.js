@@ -62,6 +62,16 @@ function setReject( cli, on, url = '' ) {
 	}
 }
 
+/** Turn the reuse of an outstanding sign-in request on or off (off is the default since 0.15.0, PA-vip-sso-181). */
+function setReuse( cli, on, url = '' ) {
+	const site = url ? `--url=${ url } ` : '';
+	if ( on ) {
+		wp( cli, `${ site }option update e2e_reuse_sign_in_start 1` );
+	} else {
+		try { wp( cli, `${ site }option delete e2e_reuse_sign_in_start` ); } catch ( e ) { /* already absent */ }
+	}
+}
+
 const signedIn = async ( context ) => ( await context.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) );
 
 /** Fill Keycloak's form when it shows (a fresh context has no IdP session). */
@@ -569,8 +579,9 @@ test( 'PA-167, setting on: a cross-site GET of /sso/login starts nothing while a
  * sends that same request again instead of replacing it, so the Response the identity provider already sent for it
  * still signs in. Before 0.13.1 the newer start won and that Response was refused as `unbound_request`.
  */
-test( 'PA-167 and PA-169, setting on: the user\'s own navigation to /sso/login sends the outstanding request again, and its response then signs in', async ( { browser } ) => {
+test( 'PA-167 and PA-169, setting on and the reuse filter on: the user\'s own navigation to /sso/login sends the outstanding request again, and its response then signs in', async ( { browser } ) => {
 	setReject( 'cli', true );
+	setReuse( 'cli', true );
 	const { context, page, captured, acs } = await startAndHold( browser );
 
 	try {
@@ -593,6 +604,7 @@ test( 'PA-167 and PA-169, setting on: the user\'s own navigation to /sso/login s
 		expect( await signedIn( context ) ).toBe( true );
 		expect( auditEvents( 'wordpress' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' ), 'not refused' ).toEqual( [] );
 	} finally {
+		setReuse( 'cli', false );
 		await context.close();
 	}
 } );

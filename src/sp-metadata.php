@@ -162,7 +162,7 @@ function sp_only_config(): array {
 			'singleLogoutService'      => array(
 				'url' => sp_endpoint_url( 'sls', $base ),
 			),
-			'NameIDFormat'             => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
+			'NameIDFormat'             => NAME_ID_FORMAT_UNSPECIFIED,
 		),
 	);
 

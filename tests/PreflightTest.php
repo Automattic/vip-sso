@@ -983,6 +983,60 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'pass', $this->check( run(), 'sp_endpoints' )['status'], 'slashed: still the served route' );
 	}
 
+	/**
+	 * PA-vip-sso-181: sp_endpoints reports the request the site sends, as built: the NameIDPolicy Format and the
+	 * authentication context, each with its source (a setting name, never a value) or `default`.
+	 */
+	public function test_sp_endpoints_reports_the_effective_request_defaults(): void {
+		$this->configure_idp_env();
+
+		$check = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified', $check['detail']['nameid_policy_format'] );
+		$this->assertSame( 'default', $check['detail']['nameid_format_source'] );
+		$this->assertSame( 'none', $check['detail']['requested_authn_context'] );
+		$this->assertSame( 'default', $check['detail']['requested_authn_context_source'] );
+
+		// Built by upstream's UI builder, which names emailAddress: still unspecified.
+		$this->clear_env();
+		$GLOBALS['__upstream_config'] = $this->ui_config();
+		$check                        = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified', $check['detail']['nameid_policy_format'] );
+	}
+
+	public function test_sp_endpoints_reports_an_override_and_where_it_came_from(): void {
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_NAMEID_FORMAT=urn:oasis:names:tc:SAML:2.0:nameid-format:persistent' );
+		$GLOBALS['__vip_env']['WPVIP_SSO_REQUESTED_AUTHN_CONTEXT'] = 'urn:oasis:names:tc:SAML:2.0:ac:classes:X509,urn:oasis:names:tc:SAML:2.0:ac:classes:Kerberos';
+
+		$check = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent', $check['detail']['nameid_policy_format'] );
+		$this->assertSame( 'VIP_SAML_NAMEID_FORMAT', $check['detail']['nameid_format_source'] );
+		$this->assertSame( [ 'urn:oasis:names:tc:SAML:2.0:ac:classes:X509', 'urn:oasis:names:tc:SAML:2.0:ac:classes:Kerberos' ], $check['detail']['requested_authn_context'] );
+		$this->assertSame( 'WPVIP_SSO_REQUESTED_AUTHN_CONTEXT', $check['detail']['requested_authn_context_source'] );
+		$this->assertSame( 'pass', $check['status'] );
+
+		$GLOBALS['__vip_env']['WPVIP_SSO_REQUESTED_AUTHN_CONTEXT'] = 'default';
+		$this->assertSame( 'default', $this->check( run(), 'sp_endpoints' )['detail']['requested_authn_context'] );
+	}
+
+	/** A value that is not understood is ignored (no context asked for); preflight says so, names the setting, and never prints the value. */
+	public function test_sp_endpoints_warns_about_an_unrecognized_authn_context_without_printing_it(): void {
+		$this->capture_error_log();
+		$this->configure_idp_env();
+		putenv( 'VIP_SAML_REQUESTED_AUTHN_CONTEXT=secret-looking<value>' );
+
+		$check = $this->check( run(), 'sp_endpoints' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP_SAML_REQUESTED_AUTHN_CONTEXT is not a recognized value', $check['message'] );
+		$this->assertStringNotContainsString( 'secret-looking', json_encode( $check ) );
+		$this->assertSame( 'none', $check['detail']['requested_authn_context'], 'the default applies' );
+	}
+
 	public function test_an_acs_url_this_plugin_does_not_serve_fails(): void {
 		$GLOBALS['__upstream_config'] = $this->ui_config( [], [ 'assertionConsumerService' => [ 'url' => 'https://other.example.com/sso/verify' ] ] );
 
@@ -4094,6 +4148,21 @@ class PreflightTest extends TestCase {
 			],
 		];
 		$golden['table'][ $policy_index ]['message'] = 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.';
+
+		// PA-vip-sso-181 added the request the site sends (NameIDPolicy Format, authentication context, and their
+		// sources) to the sp_endpoints detail. Assert the defaults here, then take the keys out so the rest of the
+		// report is still held to the 7e05ba2 bytes.
+		$detail = $golden['report']['checks'][ $sp_index ]['detail'];
+		$this->assertSame( 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified', $detail['nameid_policy_format'] );
+		$this->assertSame( 'default', $detail['nameid_format_source'] );
+		$this->assertSame( 'none', $detail['requested_authn_context'] );
+		$this->assertSame( 'default', $detail['requested_authn_context_source'] );
+		unset(
+			$golden['report']['checks'][ $sp_index ]['detail']['nameid_policy_format'],
+			$golden['report']['checks'][ $sp_index ]['detail']['nameid_format_source'],
+			$golden['report']['checks'][ $sp_index ]['detail']['requested_authn_context'],
+			$golden['report']['checks'][ $sp_index ]['detail']['requested_authn_context_source']
+		);
 
 		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 

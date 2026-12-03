@@ -68,6 +68,7 @@ class VipSsoIntegration extends Integration {
 		'sp_cert'                    => 'VIP_SAML_SP_CERT',
 		'sp_key'                     => 'VIP_SAML_SP_KEY',
 		'nameid_format'              => 'VIP_SAML_NAMEID_FORMAT',
+		'requested_authn_context'    => 'VIP_SAML_REQUESTED_AUTHN_CONTEXT',
 		'force'                      => 'VIP_SAML_FORCE',
 		'hide_login_link'            => 'VIP_SAML_HIDE_LOGIN_LINK',
 		'allow_vip_support'          => 'VIP_SAML_ALLOW_VIP_SUPPORT',
