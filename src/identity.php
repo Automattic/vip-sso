@@ -159,6 +159,9 @@ const NAME_ID_CLAIM_GRACE = 300;
  */
 const LOCK_DEADLINE_MARGIN = 5;
 
+/** IdP profiles (Preflight\IDP_PROFILES) whose unspecified-format NameID may stand in for the email: unspecified_name_id_is_email(). */
+const UNSPECIFIED_NAME_ID_EMAIL_PROFILES = array( 'google', 'okta' );
+
 /** The `mismatch` values an `identity_refused` line may carry: what did not match. A closed list. */
 const MISMATCH_CLASSES = array( 'idp' );
 
@@ -259,8 +262,8 @@ function refuse_email_lookalike( $user, $email = '', $attributes = array(), $nam
  *   fails as it always did; there is no second choice behind it);
  * - the NameID Format is `emailAddress`; or it is `unspecified` or absent
  *   (the SAML default, unspecified) and the verifying IdP configuration is
- *   one known to put the verified primary email there
- *   (unspecified_name_id_is_email(): Google Workspace, by the
+ *   one known to put an email address it manages there
+ *   (unspecified_name_id_is_email(): Google Workspace and Okta, by the
  *   Preflight\idp_profile_for() detection of its entity ID or sign-in URL).
  *   Never transient, persistent, or any other. An unspecified NameID from any
  *   other IdP is often a login name the person chose (Keycloak and others let
@@ -300,12 +303,19 @@ function name_id_email() {
 
 /**
  * Whether the IdP configuration that verified this response is one whose
- * unspecified-format NameID is the person's verified primary email: Google
- * Workspace (plan 0.15.0 section 5, class B), recognized by
+ * unspecified-format NameID is an email address the IdP manages, recognized by
  * Preflight\idp_profile_for() from the configured entity ID or sign-in URL,
- * never from the message. Section 5 confirms no other: class C IdPs (Okta and
- * the rest) and Keycloak send a username there, which may only look like an
- * address.
+ * never from the message:
+ *
+ * - Google Workspace: the verified primary email (plan 0.15.0 section 5,
+ *   class B).
+ * - Okta (hosts okta.com, oktapreview.com, okta-emea.com, okta.mil): the
+ *   default SAML app sends the Okta username, which is email-shaped and set by
+ *   an Okta administrator (self-registration verifies the address); SecUnit
+ *   decision 2026-12-03, so an Okta app with its defaults needs no change.
+ *
+ * Any other IdP (Keycloak, the rest of class C) may put a login name the
+ * person chose there, which can only look like an address.
  *
  * @return bool
  */
@@ -320,7 +330,7 @@ function unspecified_name_id_is_email() {
 
 	list( $profile ) = \WPVIP\SSO\Preflight\idp_profile_for( $idp['entityId'] ?? '', $idp['singleSignOnService']['url'] ?? '' );
 
-	return 'google' === $profile;
+	return in_array( $profile, UNSPECIFIED_NAME_ID_EMAIL_PROFILES, true );
 }
 
 /**

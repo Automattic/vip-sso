@@ -310,7 +310,7 @@ const IDP_PROFILES = array(
 		'hosts' => array( '.okta.com', '.oktapreview.com', '.okta-emea.com', '.okta.mil' ),
 		'auto'  => array(
 			'A signed assertion is accepted.',
-			'An email-address NameID stands in for a missing email attribute.',
+			'The NameID (the Okta username, unspecified or email-address format) stands in for a missing email attribute.',
 			'Okta friendly names for first name, last name, email and groups.',
 		),
 		'needs' => array( 'Add a group attribute statement (name `groups`) to send groups; Okta sends none by default.' ),

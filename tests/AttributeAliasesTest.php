@@ -421,7 +421,6 @@ class AttributeAliasesTest extends TestCase {
 	public static function not_email_idps(): array {
 		return [
 			'keycloak'   => [ 'https://sso.corp.example/realms/corp' ],
-			'okta'       => [ 'http://www.okta.com/exk1a2b3c4d5e6f7g8h9' ],
 			'shibboleth' => [ 'https://idp.example.edu/idp/shibboleth' ],
 			'none'       => [ '' ],
 		];
@@ -449,6 +448,45 @@ class AttributeAliasesTest extends TestCase {
 		$this->respond( [], 'victim@corp.example', self::UNSPECIFIED, 'https://sso.corp.example/realms/corp' );
 
 		$this->assertNull( match_name_id_email_account( null, false, [], 'victim@corp.example' ), 'PoC promises/poc-03 matched user 42' );
+	}
+
+	public static function okta_idps(): array {
+		return [
+			'okta.com entity'      => [ 'http://www.okta.com/exk1a2b3c4d5e6f7g8h9', '' ],
+			'oktapreview sso url'  => [ 'urn:corp:okta-app', 'https://corp.oktapreview.com/app/corp_vipsso_1/exk1/sso/saml' ],
+			'okta-emea entity'     => [ 'https://corp.okta-emea.com/app/exk1', '' ],
+			'okta.mil sso url'     => [ 'urn:corp:okta-mil', 'https://agency.okta.mil/app/x/exk1/sso/saml' ],
+		];
+	}
+
+	/**
+	 * SecUnit decision on V-04: Okta's default app sends the Okta username
+	 * (email-shaped, admin-managed) as an unspecified NameID, so Okta is read
+	 * like Google; a look-alike host is not.
+	 *
+	 * @dataProvider okta_idps
+	 */
+	public function test_oktas_unspecified_nameid_stands_in_for_the_email( string $entity, string $sso ): void {
+		$GLOBALS['__saml_instance'] = new class( $entity, $sso ) {
+			public function __construct( private $entity, private $sso ) {}
+			public function getAttributes() { return array(); }
+			public function getNameId() { return 'ada@corp.example'; }
+			public function getNameIdFormat() { return 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified'; }
+			public function getSettings() {
+				return new class( $this->entity, $this->sso ) {
+					public function __construct( private $entity, private $sso ) {}
+					public function getIdPData() { return array( 'entityId' => $this->entity, 'singleSignOnService' => array( 'url' => $this->sso ) ); }
+				};
+			}
+		};
+
+		$this->assertSame( 'ada@corp.example', name_id_email() );
+	}
+
+	public function test_a_host_that_only_contains_okta_is_not_okta(): void {
+		$this->respond( [], 'ada@corp.example', self::UNSPECIFIED, 'https://okta.com.attacker.example/idp' );
+
+		$this->assertSame( '', name_id_email() );
 	}
 
 	public function test_google_is_recognized_by_its_sign_in_url_too(): void {
