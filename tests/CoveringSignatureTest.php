@@ -33,6 +33,7 @@ use function WPVIP\SSO\Config\harden;
 use function WPVIP\SSO\Security\covering_signature_failure;
 use function WPVIP\SSO\Security\require_covering_signature;
 use function WPVIP\SSO\Security\verified_assertion_signature;
+use function WPVIP\SSO\Security\verified_root_signature;
 
 class CoveringSignatureTest extends TestCase {
 
@@ -370,6 +371,28 @@ class CoveringSignatureTest extends TestCase {
 	}
 
 	/** A signature on an element other than the Response or the Assertion covers nothing that matters. */
+	/** Red team 0.15.0 V-I3: xmlseclibs reads Reference `#0` as the whole document, so ID `0` is refused. */
+	public function test_an_id_of_zero_on_the_signed_assertion_or_response_is_refused(): void {
+		// xmlseclibs never writes ID="0" itself (it reads '0' as empty), so the IDs are set by hand after signing.
+		$assertion = str_replace( [ 'ID="_az"', 'URI="#_az"' ], [ 'ID="0"', 'URI="#0"' ], self::signed_assertion( '_az' ) );
+		$dom       = new DOMDocument();
+		$dom->loadXML( self::response( $assertion ) );
+		$this->assertNull( verified_assertion_signature( $dom, ( new Settings( self::config(), false ) )->getIdPData(), $failure ) );
+		$this->assertSame( 'wrong_assertion', $failure );
+		$this->assertNotNull( $this->floor( self::response( $assertion ) ) );
+
+		$signed = self::sign_response( self::response( self::assertion() ) );
+		preg_match( '/<samlp:Response [^>]*\bID="([^"]+)"/', $signed, $root );
+		$response = str_replace( [ 'ID="' . $root[1] . '"', 'URI="#' . $root[1] . '"' ], [ 'ID="0"', 'URI="#0"' ], $signed );
+		$this->assertStringContainsString( 'URI="#0"', $response );
+		$dom = new DOMDocument();
+		$dom->loadXML( $response );
+		$this->assertNull( verified_root_signature( $dom, '/samlp:Response/ds:Signature', ( new Settings( self::config(), false ) )->getIdPData(), $failure ) );
+		$this->assertSame( 'wrong_root', $failure );
+
+		$this->assertNull( $this->floor( self::response( self::signed_assertion( '_0' ) ) ), 'control: any other ID passes' );
+	}
+
 	public function test_a_signature_on_another_element_is_refused(): void {
 		$doc = new DOMDocument();
 		$doc->loadXML( self::assertion() );

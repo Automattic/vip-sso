@@ -42,7 +42,9 @@
  *      wantAssertionsSigned on): the Assertion signature, as above.
  *    - VIP_SAML_WANT_MESSAGES_SIGNED on: also the Response signature.
  *    Certificates are the configured ones only (getIdPData()); a KeyInfo
- *    certificate in the message is never trusted, php-saml's validateSign()
+ *    certificate in the message is trusted only by a fingerprint-only IdP
+ *    configuration (certFingerprint, set in code), which php-saml compares
+ *    against that fingerprint (red team 0.15.0 V-I4); php-saml's validateSign()
  *    arguments are reused as verified_root_signature() builds them.
  *
  * A refusal is refuse_sign_in( `signature_not_covering_assertion` ) with a
@@ -271,7 +273,8 @@ function verified_assertion_signature( \DOMDocument $dom, array $idp_data, ?stri
 
 	$assertions = child_elements( $root, SAML_ASSERTION_NS, 'Assertion' );
 
-	if ( 1 !== count( $assertions ) || '' === $assertions[0]->getAttribute( 'ID' ) ) {
+	// ID `0`: xmlseclibs resolves Reference `#0` to the whole document (red team 0.15.0 V-I3).
+	if ( 1 !== count( $assertions ) || in_array( $assertions[0]->getAttribute( 'ID' ), array( '', '0' ), true ) ) {
 		$failure = 'wrong_assertion';
 		return null;
 	}

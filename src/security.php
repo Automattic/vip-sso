@@ -3500,7 +3500,8 @@ function verified_root_signature( \DOMDocument $dom, string $root_xpath, array $
 
 	$root_id = $root->getAttribute( 'ID' );
 
-	if ( '' === $root_id ) {
+	// ID `0`: xmlseclibs resolves Reference `#0` to the whole document (red team 0.15.0 V-I3).
+	if ( '' === $root_id || '0' === $root_id ) {
 		$failure = 'wrong_root';
 		return null;
 	}
