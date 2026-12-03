@@ -73,7 +73,7 @@ test( 'with the Response signed too (MessageAndAssertion) the encrypted sign-in 
 	expect( user, 'provisioned' ).toBeTruthy();
 	expect( L.userMeta( inst, user.ID, 'first_name' ) ).toBe( 'Adele' );
 	expect( L.userMeta( inst, user.ID, 'last_name' ) ).toBe( 'Federation' );
-	expect( user.roles, 'the role claim mapped CMS-Editors' ).toContain( 'editor' );
+	expect( user.roles, 'the role claim mapped CMS-Editors' ).toBe( 'editor' );
 
 	const lines = await L.auditSince( inst, seen );
 	expect( L.refusals( lines ) ).toEqual( [] );

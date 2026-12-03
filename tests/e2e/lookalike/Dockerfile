@@ -1,10 +1,10 @@
 # The look-alike IdP image (PA-vip-sso-186): one SimpleSAMLphp, four hosted IdPs.
 #
-# Base: the stack's own pinned WordPress image (build argument BASE, from the
-# x-wp-image anchor in docker-compose.yml). It already carries Apache, PHP 8.2 and
-# the extensions SimpleSAMLphp needs (dom, mbstring, openssl, intl, curl), so no
-# second base image is pulled and no package is installed. WordPress itself is never
-# started: the entrypoint below replaces the WordPress one.
+# Base: the pinned WP-CLI image already in the stack's cache (build argument BASE, the
+# x-idp-base anchor in docker-compose.yml): PHP 8.4 CLI on Alpine with dom, openssl,
+# mbstring, intl, curl and zlib. SimpleSAMLphp 2.5 needs PHP 8.3 or newer (typed class
+# constants), which the stack's PHP 8.2 WordPress image cannot run. The server is PHP's
+# built-in one, which is plenty for a test IdP and needs no Apache.
 #
 # SimpleSAMLphp: the official "-full" release tarball (vendor included), fetched by
 # version and verified against the SHA-256 in ssp.pin. No third-party SimpleSAMLphp
@@ -14,6 +14,7 @@
 ARG BASE
 FROM ${BASE}
 
+USER root
 COPY ssp.pin /tmp/ssp.pin
 RUN set -eu; \
 	. /tmp/ssp.pin; \
@@ -33,17 +34,19 @@ COPY ssp/config/ /var/simplesaml/config/
 COPY ssp/metadata/ /var/simplesaml/metadata/
 COPY lib/ /var/lookalike/lib/
 COPY web/ /var/lookalike/web/
-COPY apache.conf /etc/apache2/sites-available/lookalike.conf
 COPY entrypoint.sh /usr/local/bin/lookalike-entrypoint
 
+# The server's document root holds two links: /simplesaml (SimpleSAMLphp's public
+# directory) and /lookalike (the test-only scripts). PHP's built-in server resolves
+# /simplesaml/module.php/<path> to module.php with PATH_INFO, as Apache does.
 RUN set -eu; \
-	sed -i 's/^Listen 80$/Listen 8220/' /etc/apache2/ports.conf; \
-	a2dissite 000-default; \
-	a2ensite lookalike; \
 	chmod +x /usr/local/bin/lookalike-entrypoint; \
-	mkdir -p /var/lookalike/modes /var/simplesaml/cert /tmp/simplesaml; \
-	chown -R www-data:www-data /var/lookalike/modes /tmp/simplesaml
+	mkdir -p /srv/www /var/lookalike/modes /var/simplesaml/cert /tmp/simplesaml; \
+	ln -s /var/simplesaml/public /srv/www/simplesaml; \
+	ln -s /var/lookalike/web /srv/www/lookalike; \
+	chown -R www-data:www-data /var/lookalike/modes /var/simplesaml/cert /tmp/simplesaml
 
+USER www-data
+ENV SIMPLESAMLPHP_CONFIG_DIR=/var/simplesaml/config PHP_CLI_SERVER_WORKERS=4
 EXPOSE 8220
 ENTRYPOINT ["/usr/local/bin/lookalike-entrypoint"]
-CMD ["apache2-foreground"]

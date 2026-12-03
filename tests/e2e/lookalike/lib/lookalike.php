@@ -138,9 +138,9 @@ function lookalike_nameid( $attribute, $format ) {
 		'NameIDFormat' => $format,
 		'authproc'     => array(
 			10 => array(
-				'class'     => 'saml:AttributeNameID',
-				'attribute' => $attribute,
-				'Format'    => $format,
+				'class'                => 'saml:AttributeNameID',
+				'identifyingAttribute' => $attribute,
+				'Format'               => $format,
 			),
 		),
 	);

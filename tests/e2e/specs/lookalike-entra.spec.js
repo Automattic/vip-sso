@@ -67,7 +67,7 @@ test( 'Entra defaults sign in: assertion signed, UPN NameID, claim URIs, GUID gr
 	expect( L.userMeta( inst, user.ID, 'first_name' ) ).toBe( 'Enid' );
 	expect( L.userMeta( inst, user.ID, 'last_name' ) ).toBe( 'Tenant' );
 	expect( user.display_name ).toBe( 'Enid Tenant' );
-	expect( user.roles, 'the group GUID mapped to the editor role' ).toContain( 'editor' );
+	expect( user.roles, 'the group GUID mapped to the editor role' ).toBe( 'editor' );
 
 	const lines = await L.auditSince( inst, seen );
 	expect( L.refusals( lines ) ).toEqual( [] );

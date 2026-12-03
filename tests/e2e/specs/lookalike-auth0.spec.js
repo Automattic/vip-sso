@@ -70,7 +70,7 @@ test( 'with VIP_SAML_ALLOW_SHA1 on the same IdP signs in, every use audited, and
 	const user = L.findUser( inst, EMAIL );
 	expect( user, 'provisioned' ).toBeTruthy();
 	expect( user.user_email ).toBe( EMAIL );
-	expect( user.roles, 'the configured default role' ).toEqual( [ 'author' ] );
+	expect( user.roles, 'the configured default role' ).toBe( 'author' );
 
 	expect( L.idpProfile( inst ).notes.join( ' ' ), 'preflight reports the opt-in' ).toContain( 'VIP_SAML_ALLOW_SHA1' );
 } );

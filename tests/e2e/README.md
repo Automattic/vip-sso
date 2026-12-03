@@ -150,7 +150,7 @@ Add users/groups here for new test scenarios; keep each test's user distinct fro
 | `wordpress` (WP-CLI) | WP-CLI 2.12.0 on PHP 8.2.33 | `sha256:837d55d0...` | 2026-10-01, same run |
 | `mariadb` | MariaDB 12.3.3 | `sha256:2bdff153...` | 2026-10-03, the image the `lts` tag resolved to (SEC-P5) |
 | `quay.io/keycloak/keycloak` | Keycloak 26.0.8 | `sha256:09a381c7...` | 2026-10-03, the image the `26.0` tag resolved to (SEC-P5) |
-| SimpleSAMLphp (built, not pulled: `lookalike/Dockerfile`) | the release named in `lookalike/ssp.pin`, on the pinned WordPress image | SHA-256 of the release tarball in `lookalike/ssp.pin` | **not yet pinned**: run `lookalike/pin-simplesamlphp.sh` once, online (PA-vip-sso-186) |
+| SimpleSAMLphp (built, not pulled: `lookalike/Dockerfile`) | SimpleSAMLphp 2.5.5 full release, on `wordpress:cli-php8.4@sha256:37b7e3ed...` | SHA-256 `3e76b77f...` of the release tarball, in `lookalike/ssp.pin` | 2026-12-03, PA-vip-sso-186 (23 look-alike specs passed) |
 
 The floating WordPress `php8.2-apache` tag had already moved to a newer image the day after the green run, and the specs depend on core behavior that can change between releases, such as how the Abilities API reads GET input and checks it before the permission callback. Keycloak stays on 26.0.x: the SAML specs rely on version-specific Keycloak behavior (signed AuthnRequests, encrypted assertions, SOAP back-channel logout).
 
@@ -167,7 +167,7 @@ Every instance mounts **VIP's real mu-plugins** (`Automattic/vip-go-mu-plugins-b
 
 `idp-lookalike`, one SimpleSAMLphp container hosting an Entra-like, an AD FS-like, a Google-like and an Auth0-like IdP, and `wordpress-entra`, `wordpress-adfs`, `wordpress-google` and `wordpress-auth0` (each with a WP-CLI sidecar), exist to prove that the plugin signs in against each vendor's documented default configuration with nothing changed on the IdP, or refuses exactly as the 0.15.0 plan says. `lookalike-instance.sh` builds and starts the IdP before the instances, reads its certificates and sign-in URLs (as `run.sh` reads Keycloak's), and exports the instances' constants; the IdP's keys are generated at every start. `lookalike/README.md` has the layout, what each IdP does and which vendor page that comes from, the pinning, and the first-run soft spots.
 
-**The image is the second one built, and its build needs network once** (the SimpleSAMLphp release tarball, verified against the SHA-256 in `lookalike/ssp.pin`; the build refuses an unpinned tarball). Build it ahead while online, from `tests/e2e/`, and later runs need none:
+**The image is the second one built, and its build needs network once** (the SimpleSAMLphp release tarball, verified against the SHA-256 in `lookalike/ssp.pin`). Build it ahead while online, from `tests/e2e/`, and later runs need none:
 
 ```
 docker compose build idp-lookalike

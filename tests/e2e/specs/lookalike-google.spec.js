@@ -45,7 +45,7 @@ test( 'Google defaults sign in: email NameID, no attributes, assertion signed, d
 	const user = L.findUser( inst, EMAIL );
 	expect( user, 'provisioned' ).toBeTruthy();
 	expect( user.user_email, 'the email came from the NameID' ).toBe( EMAIL );
-	expect( user.roles, 'the configured default role, since Google sends no group' ).toEqual( [ 'contributor' ] );
+	expect( user.roles, 'the configured default role, since Google sends no group' ).toBe( 'contributor' );
 
 	const lines = await L.auditSince( inst, seen );
 	expect( L.refusals( lines ) ).toEqual( [] );

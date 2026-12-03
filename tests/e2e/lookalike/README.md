@@ -33,7 +33,7 @@ Files:
 | File | Role |
 |---|---|
 | `Dockerfile`, `ssp.pin`, `pin-simplesamlphp.sh` | The image and its pin. |
-| `apache.conf`, `entrypoint.sh` | Apache on 8220; per-start throwaway signing keys (`openssl`, 2048-bit, 2 days), one per IdP, never committed. |
+| `entrypoint.sh` | PHP's built-in server on 8220; per-start throwaway signing keys (`openssl`, 2048-bit, 2 days), one per IdP, never committed. |
 | `ssp/config/*.php` | SimpleSAMLphp config; the user list (`authsources.php`). |
 | `ssp/metadata/saml20-idp-hosted.php` | The four hosted IdPs: entity ID, key, host. |
 | `ssp/metadata/saml20-sp-remote.php` | One relying party per instance, set up as the vendor sets up a relying party by default. |
@@ -48,11 +48,11 @@ Everything in `web/` and `lib/` returns at once unless the container was started
 
 ## The image: provenance and pinning
 
-- **Base:** the stack's own pinned WordPress image (`x-wp-image` in `docker-compose.yml`, passed as the
-  `BASE` build argument): Apache, PHP 8.2.33, and the extensions SimpleSAMLphp needs (dom, mbstring,
-  openssl, intl, curl). WordPress itself never starts. No second base image is pulled. (The plan
-  said "the already-pinned `php:8.2-apache` digest"; the stack has no such pin, and the WordPress
-  image is the same Apache and PHP, already pinned and cached.)
+- **Base:** the pinned WP-CLI image on PHP 8.4 (`x-idp-base` in `docker-compose.yml`,
+  `wordpress:cli-php8.4@sha256:37b7e3ed...`, passed as the `BASE` build argument): Alpine, with dom, openssl,
+  mbstring, intl and curl. SimpleSAMLphp 2.5 needs PHP 8.3 or newer, which the stack's PHP 8.2
+  WordPress image cannot run, so the server is PHP's built-in one (`php -S`, four workers) with
+  `/simplesaml` and `/lookalike` as links under its document root. No Apache, no WordPress.
 - **SimpleSAMLphp:** the official `-full` release tarball from
   `https://github.com/simplesamlphp/simplesamlphp/releases`, by version and SHA-256, both in
   `ssp.pin`. The Dockerfile verifies the digest with `sha256sum -c` and fails the build when the
@@ -97,12 +97,10 @@ No spec posts a hand-altered message. Every message is a genuine, correctly sign
 what differs from a plain one is only where the vendor differs (issuer string, missing
 `Destination`, lowercase hex, SHA-1, CBC).
 
-## Known soft spots (first real run)
+## First-run findings (2026-12-03, against release/0.15.0 at b9d0b57)
 
-Written without running (the release assembly did not exist yet). SimpleSAMLphp settings the
-configuration depends on and that the first run will confirm: the `saml:AttributeNameID` option
-names (`attribute`, `Format`), that the SP entry's `NameIDFormat` wins over the AuthnRequest's
-unspecified policy when no generator makes unspecified, `simplesaml.attributes` => false for
-Google, the SSO and metadata URLs under `module.php/saml/idp/`, and the data-encryption
-algorithm (the AD FS specs assert AES-128-CBC from what the IdP really sends, so a SimpleSAMLphp
-release that encrypts with GCM fails them loudly instead of silently changing the case).
+All 23 tests passed on a fresh stack after fixture fixes only: SimpleSAMLphp 2.5 needs PHP 8.3 (base
+image changed), `enable.saml20-idp` must be set, a hosted IdP's entity ID is its metadata key (not an
+`entityid` option), the NameID generator's option is `identifyingAttribute`, and the plugin applies a
+default role only with role management on. The AD FS lowercase percent-encoding cases passed: the
+plugin accepts them. Still unverified against the real vendors: see the table above.

@@ -39,6 +39,9 @@ $config = array(
 	'language.default'      => 'en',
 	'theme.use'             => 'default',
 
+	'enable.saml20-idp'     => true,
+	'enable.shib13-idp'     => false,
+
 	'metadata.sources'      => array( array( 'type' => 'flatfile' ) ),
 
 	'module.enable'         => array(

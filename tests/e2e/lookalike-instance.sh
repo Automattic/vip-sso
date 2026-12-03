@@ -116,11 +116,13 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 	WORDPRESS_CONFIG_EXTRA_GOOGLE="
 ${VIP_CONFIG}
 $(lookalike_idp_config "$google_id" "$google_sso" "$(lookalike_cert google)")
+define( 'VIP_SAML_MANAGE_ROLES', true );
 define( 'VIP_SAML_DEFAULT_ROLE', 'contributor' );
 "
 	WORDPRESS_CONFIG_EXTRA_AUTH0="
 ${VIP_CONFIG}
 $(lookalike_idp_config "$auth0_id" "$auth0_sso" "$(lookalike_cert auth0)")
+define( 'VIP_SAML_MANAGE_ROLES', true );
 define( 'VIP_SAML_DEFAULT_ROLE', 'author' );
 "
 	export WORDPRESS_CONFIG_EXTRA_ENTRA WORDPRESS_CONFIG_EXTRA_ADFS WORDPRESS_CONFIG_EXTRA_GOOGLE WORDPRESS_CONFIG_EXTRA_AUTH0

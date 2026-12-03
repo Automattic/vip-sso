@@ -13,12 +13,10 @@ if ( ! defined( 'LOOKALIKE_IDPS' ) ) {
 	return;
 }
 
-$n = 0;
 foreach ( LOOKALIKE_IDPS as $name => $idp ) {
-	++$n;
-	$metadata[ '__DYNAMIC:' . $n . '__' ] = array(
+	// The array key is the entity ID; `host` is what picks this IdP for a request.
+	$metadata[ $idp['entity_id'] ] = array(
 		'host'        => $idp['host'],
-		'entityid'    => $idp['entity_id'],
 		'privatekey'  => $name . '.key',
 		'certificate' => $name . '.crt',
 		'auth'        => 'lookalike-users',
