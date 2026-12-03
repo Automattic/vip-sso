@@ -33,7 +33,7 @@ docker run --rm --entrypoint sh "$BASE" -c '
 	echo "== idp home"; ls /opt/shibboleth-idp 2>&1 | head -20
 	echo "== idp version"; ls /opt/shibboleth-idp/war 2>&1; cat /opt/shibboleth-idp/VERSION 2>/dev/null
 	echo "== conf"; ls /opt/shibboleth-idp/conf /opt/shibboleth-idp/conf/authn 2>&1 | head -60
-	echo "== password validators (Dockerfile greps JAASValidator here)"; grep -n "Validator" /opt/shibboleth-idp/conf/authn/password-authn-config.xml 2>&1
+	echo "== password validators (Dockerfile replaces the one active LDAPValidator line)"; grep -n "Validator" /opt/shibboleth-idp/conf/authn/password-authn-config.xml 2>&1
 	echo "== idp.properties keys the Dockerfile appends to"; grep -n "^idp\.\(entityID\|scope\|cookie\|sealer\)" /opt/shibboleth-idp/conf/idp.properties 2>&1
 	echo "== relying-party.xml present and untouched by this harness"; ls -l /opt/shibboleth-idp/conf/relying-party.xml 2>&1
 	echo "== tomcat (kept as the image has it)"; ls /usr/local/tomcat/conf /usr/local/tomcat/webapps 2>&1 | head -40

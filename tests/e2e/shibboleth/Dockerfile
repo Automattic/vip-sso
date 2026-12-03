@@ -22,7 +22,7 @@ FROM ${BASE}
 
 COPY generated/idp-signing.key generated/idp-signing.crt generated/idp-encryption.key generated/idp-encryption.crt /opt/shibboleth-idp/credentials/
 COPY generated/idp-metadata.xml generated/sp-metadata.xml /opt/shibboleth-idp/metadata/
-COPY generated/htpasswd.txt /opt/shibboleth-idp/conf/authn/htpasswd.txt
+COPY generated/htpasswd.txt /opt/shibboleth-idp/credentials/htpasswd.txt
 COPY attribute-resolver.xml attribute-filter.xml metadata-providers.xml /opt/shibboleth-idp/conf/
 COPY idp-properties.append /tmp/idp-properties.append
 
@@ -33,17 +33,18 @@ COPY idp-properties.append /tmp/idp-properties.append
 # docker-compose.yml also gives the container no working DNS.
 #
 # The lines appended last win (java.util.Properties). The static users are an
-# htpasswd file behind Shibboleth's own HTPasswdCredentialValidator (IdP 4.0
-# and later): no LDAP, no JAAS, no second container.
+# htpasswd file behind Shibboleth's own HTPasswdValidator (the image's
+# password-authn-config.xml lists it as a commented example; the active LDAP
+# validator is replaced by it): no LDAP, no JAAS, no second container.
 RUN set -eux; \
 	home=/opt/shibboleth-idp; \
 	test -f "$home/conf/idp.properties"; \
 	cat /tmp/idp-properties.append >> "$home/conf/idp.properties"; \
 	rm -f /tmp/idp-properties.append; \
 	pw="$home/conf/authn/password-authn-config.xml"; \
-	grep -q 'shibboleth.JAASValidator' "$pw"; \
-	sed -i 's#<ref bean="shibboleth.JAASValidator" */>#<bean parent="shibboleth.HTPasswdCredentialValidator"><property name="resource" value="%{idp.home}/conf/authn/htpasswd.txt"/></bean>#' "$pw"; \
-	grep -q 'shibboleth.HTPasswdCredentialValidator' "$pw"; \
+	test "$(grep -c '<ref bean="shibboleth.LDAPValidator" */>' "$pw")" = 1; \
+	sed -i 's#<ref bean="shibboleth.LDAPValidator" */>#<bean parent="shibboleth.HTPasswdValidator"><property name="resource" value="%{idp.home}/credentials/htpasswd.txt"/></bean>#' "$pw"; \
+	grep -q 'shibboleth.HTPasswdValidator"><property' "$pw"; \
 	test -f /usr/bin/sendtierbeacon.sh; \
 	printf '#!/bin/sh\n# e2e: no outbound requests (the image sends a usage beacon to Internet2)\nexit 0\n' > /usr/bin/sendtierbeacon.sh; \
 	chmod +x /usr/bin/sendtierbeacon.sh; \

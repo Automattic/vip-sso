@@ -239,8 +239,9 @@ is a one-line change in `shibboleth/`, and `pull.sh`'s output shows each one:
 - Now known from the image's build history rather than assumed: IdP home `/opt/shibboleth-idp`; Tomcat 11 at `/usr/local/tomcat`, serving
   HTTPS on 443 with its own PEM certificate in `/opt/certs` (the harness keeps the image's `server.xml` and publishes 443 as 8105, so the
   browser contexts ignore HTTPS errors); the IdP deployed as `webapps/idp.war`; `/usr/bin/startup.sh` as the command.
-- `conf/authn/password-authn-config.xml` names `shibboleth.JAASValidator` once, which the Dockerfile swaps for
-  `shibboleth.HTPasswdCredentialValidator` over `conf/authn/htpasswd.txt` (users with `{SHA}` hashes).
+- Read from the pulled image (2026-12-03): `conf/authn/password-authn-config.xml` has one active validator, `shibboleth.LDAPValidator`, and a
+  commented `shibboleth.HTPasswdValidator` example; the Dockerfile swaps the active line for the htpasswd validator over
+  `credentials/htpasswd.txt` (users with `{SHA}` hashes).
 - `conf/idp.properties` takes appended `idp.entityID`, `idp.scope`, `idp.cookie.secure` and `idp.cookie.sameSite`, and keeps the image's own
   sealer settings.
 - The attribute registry knows the ids `mail`, `givenName`, `sn`, `eduPersonPrincipalName` and `samlPairwiseID` and encodes them under their
