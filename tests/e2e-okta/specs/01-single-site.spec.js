@@ -58,7 +58,7 @@ test.describe( 'Okta: single site', () => {
 		}
 	} );
 
-	test( 'a signed assertion is required and accepted', async ( { page } ) => {
+	test( 'a signature that covers the assertion is required and accepted', async ( { page } ) => {
 		await page.context().clearCookies();
 		const posts = watchAcs( page );
 		await loginViaOkta( page, BASE, asUser( 'editor' ) );
@@ -67,13 +67,20 @@ test.describe( 'Okta: single site', () => {
 		const xml = decodedResponse( posts );
 		const encrypted = /<(?:\w+:)?EncryptedAssertion\b/.test( xml );
 		const assertion = ( xml.match( /<(?:\w+:)?Assertion\b[\s\S]*<\/(?:\w+:)?Assertion>/ ) || [ '' ] )[ 0 ];
+		// Everything outside the plain Assertion: a Signature there is on the Response (PA-vip-sso-177, 0.15.0).
+		const responseSigned = /<(?:\w+:)?Signature\b/.test( xml.replace( assertion, '' ) );
 		if ( encrypted ) {
-			test.info().annotations.push( { type: 'note', description: 'Okta encryption is on for this app; the signature inside the assertion is not readable in transit.' } );
+			// The sign-in above was accepted, which is the proof: the plugin refuses an encrypted assertion that no
+			// verified signature covers. Which element carries it is not readable in transit.
+			test.info().annotations.push( { type: 'note', description: `Okta encryption is on for this app; a signature inside the assertion is not readable in transit (Response signed: ${ responseSigned }).` } );
 		} else {
-			expect( /<(?:\w+:)?Signature\b/.test( assertion ), 'the Assertion carries its own signature' ).toBe( true );
+			// Okta signs the assertion by default and may sign the response as well; the plugin's covering default
+			// accepts either, so assert that at least one of the two signatures is there.
+			expect( responseSigned || /<(?:\w+:)?Signature\b/.test( assertion ), 'the Response or the Assertion carries a signature' ).toBe( true );
 		}
-		// The plugin requires a signed assertion by default (no VIP_SAML_WANT_ASSERTIONS_SIGNED override on this instance).
-		expect( wpResult( CLI, 'eval \'echo defined("VIP_SAML_WANT_ASSERTIONS_SIGNED") ? "set" : "default";\'' ).out, 'the instance leaves the signed-assertion default alone' ).toContain( 'default' );
+		// The 0.15.0 default is the `covering` mode: a verified signature on the Response or the Assertion is
+		// accepted (no VIP_SAML_WANT_ASSERTIONS_SIGNED override on this instance).
+		expect( wpResult( CLI, 'eval \'echo defined("VIP_SAML_WANT_ASSERTIONS_SIGNED") ? "set" : "default";\'' ).out, 'the instance leaves the signature-mode default alone' ).toContain( 'default' );
 	} );
 
 	test( 'with VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and Okta assertion encryption on, sign-in works', async ( { page } ) => {

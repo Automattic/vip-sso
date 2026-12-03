@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { loginViaKeycloak, setClientAttributes, setUserGroups, wpResult, auditEvents, resetUiConfiguredInstance } = require( './helpers' );
+const { loginViaKeycloak, setClientAttributes, setUserGroups, wpResult, auditEvents, resetUiConfiguredInstance, withDashboardEnv, STRICT_SIGNATURE } = require( './helpers' );
 
 /**
  * PA-vip-sso-007 acceptance (PresAux QA): a refused sign-in at the ACS URL
@@ -16,6 +16,12 @@ const { loginViaKeycloak, setClientAttributes, setUserGroups, wpResult, auditEve
  * ticket's "no new spec file" applies to the dev's deliverable); SecUnit may
  * fold it in at merge. Traceability: vault
  * Projects/vip-sso/reports/qa-plan-followups.md.
+ *
+ * 0.15.0 (PA-vip-sso-177): the default signature mode accepts a response-only
+ * signature, so the cases here that used it to make a refusal now choose the
+ * strict mode (`WPVIP_SSO_WANT_ASSERTIONS_SIGNED=true`, per request through the
+ * Dashboard-env fixture). What they assert, the 400 and its audit code, is
+ * unchanged.
  *
  * Instances: 8090 default (no SP keypair), 8092 forced (no SP keypair),
  * 8095 UI-config (nothing configured after reset), 8096 SP keypair +
@@ -104,11 +110,12 @@ function tamperSignature( samlResponseB64 ) {
 }
 
 test.describe( 'PA-007 refused sign-ins answer 400', () => {
-	test( 'EO1: response-only signing on the forced keypair-less site is 400 with the uniform message, no cookie, no user', async ( { page, request } ) => {
+	test( 'EO1: response-only signing in the strict mode on the forced keypair-less site is 400 with the uniform message, no cookie, no user', async ( { page, request } ) => {
 		await setUserGroups( request, USER, [ 'CMS-Editors' ] );
 		const previous = await setClientAttributes( request, `${ FORCED }/`, { 'saml.assertion.signature': 'false' } );
 
 		try {
+			await withDashboardEnv( page, FORCED, STRICT_SIGNATURE );
 			wpResult( 'cli-forced', `user delete ${ LOGIN } --yes` );
 			expect( userSnapshot( 'cli-forced', LOGIN ).exists, 'starts with no WordPress account' ).toBe( false );
 
@@ -127,7 +134,7 @@ test.describe( 'PA-007 refused sign-ins answer 400', () => {
 		}
 	} );
 
-	test( 'EO1: an existing account is not updated by the 400 refusal', async ( { page, request } ) => {
+	test( 'EO1: an existing account is not updated by the 400 refusal (strict mode)', async ( { page, request } ) => {
 		await setUserGroups( request, USER, [ 'CMS-Editors' ] );
 		const previous = await setClientAttributes( request, `${ FORCED }/`, { 'saml.assertion.signature': 'false' } );
 
@@ -139,6 +146,7 @@ test.describe( 'PA-007 refused sign-ins answer 400', () => {
 			expect( before.exists ).toBe( true );
 
 			await page.context().clearCookies();
+			await withDashboardEnv( page, FORCED, STRICT_SIGNATURE );
 			const acs = await signInToAcs( page, FORCED, USER );
 
 			expect( acs.status() ).toBe( 400 );
@@ -148,17 +156,23 @@ test.describe( 'PA-007 refused sign-ins answer 400', () => {
 		}
 	} );
 
-	test( 'EO7: the JSON die handler also answers 400 for the response-only refusal', async ( { page, request } ) => {
+	test( 'EO7: the JSON die handler also answers 400 for the response-only refusal (strict mode)', async ( { page, request } ) => {
 		await setUserGroups( request, USER, [ 'CMS-Editors' ] );
 		const previous = await setClientAttributes( request, `${ FORCED }/`, { 'saml.assertion.signature': 'false' } );
 
 		try {
 			await page.context().clearCookies();
 			const before = auditEvents( 'wordpress-forced' ).length;
-			// Only the ACS POST asks for JSON, so the rest of the flow is a normal browser.
-			await page.context().route( `${ FORCED }/sso/verify**`, ( route ) => route.continue( {
-				headers: { ...route.request().headers(), accept: 'application/json' },
-			} ) );
+			// Only the ACS POST asks for JSON, so the rest of the flow is a normal browser. One route sets
+			// both the strict mode and the JSON Accept header: a later route does not chain to
+			// withDashboardEnv()'s.
+			await page.context().route( `${ FORCED }/**`, ( route ) => {
+				const headers = { ...route.request().headers(), 'x-e2e-dashboard-env': Object.entries( STRICT_SIGNATURE ).map( ( [ k, v ] ) => `${ k }=${ v }` ).join( ';' ) };
+				if ( route.request().url().startsWith( `${ FORCED }/sso/verify` ) ) {
+					headers.accept = 'application/json';
+				}
+				return route.continue( { headers } );
+			} );
 			const acs = await signInToAcs( page, FORCED, USER );
 
 			expect( acs.status(), 'JSON handler: 400' ).toBe( 400 );
@@ -243,11 +257,12 @@ test.describe( 'PA-007 refused sign-ins answer 400', () => {
 		}
 	} );
 
-	test( 'EO6: keypair site, encrypted response-only signing: 400 and the uniform message, reason audited', async ( { page, request } ) => {
+	test( 'EO6: keypair site, encrypted response-only signing in the strict mode: 400 and the uniform message, reason audited', async ( { page, request } ) => {
 		await setUserGroups( request, 'editor-user', [ 'CMS-Editors' ] );
 		const previous = await setClientAttributes( request, `${ SIGNED }/`, { 'saml.assertion.signature': 'false' } );
 
 		try {
+			await withDashboardEnv( page, SIGNED, STRICT_SIGNATURE );
 			await page.context().clearCookies();
 			const before = auditEvents( 'wordpress-signed' ).length;
 			const acs = await signInToAcs( page, SIGNED, 'editor-user' );

@@ -122,6 +122,24 @@ async function setClientAttributes( request, clientId, attrs ) {
 }
 
 /**
+ * Send the X-E2E-Dashboard-Env header (per-request WPVIP_SSO_* variables, the
+ * client-mu-dashboard-env.php fixture) on every request the page's context
+ * makes to `base`. `vars` is name => value; the header does nothing on an
+ * instance without the fixture or without VIP_SSO_E2E. One route per base: a
+ * test that also needs to change other headers on the same URLs sets them in
+ * its own route, because a later route does not chain to this one.
+ */
+async function withDashboardEnv( page, base, vars ) {
+	const header = Object.entries( vars ).map( ( [ k, v ] ) => `${ k }=${ v }` ).join( ';' );
+	await page.context().route( `${ base }/**`, ( route ) => route.continue( {
+		headers: { ...route.request().headers(), 'x-e2e-dashboard-env': header },
+	} ) );
+}
+
+/** The 0.15.0 strict signature mode: the Assertion itself must be signed (WPVIP_SSO_WANT_ASSERTIONS_SIGNED=true). */
+const STRICT_SIGNATURE = { WPVIP_SSO_WANT_ASSERTIONS_SIGNED: 'true' };
+
+/**
  * Like wp(), but for commands expected to fail: WP_CLI::error() exits
  * non-zero, which execSync turns into a throw. Returns the exit code and the
  * merged output either way.
@@ -169,4 +187,4 @@ function auditEvents( service ) {
 	return events;
 }
 
-module.exports = { KC, loginViaKeycloak, loginLocally, fillLoginForm, kcAdminToken, setUserGroups, setClientAttributes, wp, wpResult, sh, resetUiConfiguredInstance, configureUiInstance, auditEvents };
+module.exports = { KC, withDashboardEnv, STRICT_SIGNATURE, loginViaKeycloak, loginLocally, fillLoginForm, kcAdminToken, setUserGroups, setClientAttributes, wp, wpResult, sh, resetUiConfiguredInstance, configureUiInstance, auditEvents };
