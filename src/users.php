@@ -127,6 +127,20 @@ const GROUP_OVERAGE_ATTRIBUTES = array(
 	'http://schemas.microsoft.com/claims/groups.link',
 );
 
+/**
+ * Group aliases that carry something other than a group list: Entra's app-role
+ * claim, the friendly `Role`, and eduPersonAffiliation (a fixed vocabulary
+ * such as `staff`). They still map roles when nothing better is present, but
+ * when the IdP signals group overage they never stand in for the dropped group
+ * list (red team 0.15.0 V-03): refuse_group_overage() ignores them unless the
+ * operator named one as the role attribute.
+ */
+const NON_GROUP_LIST_ALIASES = array(
+	'http://schemas.microsoft.com/ws/2008/06/identity/claims/role',
+	'Role',
+	'urn:oid:1.3.6.1.4.1.5923.1.1.1.7',
+);
+
 /** Upstream's own attribute names (`get_attribute_map()`), which count as "not set". */
 const UPSTREAM_ATTRIBUTE_DEFAULTS = array(
 	'user_login' => 'email',
@@ -256,6 +270,19 @@ function attribute_mapping( $map ) {
 }
 
 /**
+ * Whether an operator chose the role attribute: `VIP_SAML_ROLE_ATTRIBUTE` from
+ * any source, or a settings-field value other than the screen's default,
+ * `groups`.
+ *
+ * @return bool
+ */
+function role_attribute_chosen() {
+	$name = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+
+	return null !== \WPVIP\SSO\env_source( 'VIP_SAML_ROLE_ATTRIBUTE' ) || ( is_string( $name ) && '' !== $name && 'groups' !== $name );
+}
+
+/**
  * The attribute that carries IdP groups: `VIP_SAML_ROLE_ATTRIBUTE` or the
  * settings field when an operator chose one (anything but the screen's
  * default, `groups`), else the first group alias this response carries
@@ -265,10 +292,9 @@ function attribute_mapping( $map ) {
  * @return string
  */
 function role_attribute_name( array $attributes ) {
-	$name   = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
-	$chosen = null !== \WPVIP\SSO\env_source( 'VIP_SAML_ROLE_ATTRIBUTE' ) || ( is_string( $name ) && '' !== $name && 'groups' !== $name );
+	$name = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
 
-	if ( $chosen ) {
+	if ( role_attribute_chosen() ) {
 		return is_string( $name ) ? $name : 'groups';
 	}
 
@@ -293,6 +319,13 @@ function role_attribute_name( array $attributes ) {
  * `group_overage`, no role write, no account created, no session. A response
  * that carries the group attribute (including an explicit empty list), or any
  * response while role management is off, is untouched.
+ *
+ * "The group attribute" is the one the operator named, when they named one.
+ * Otherwise it is any group alias that is a group list: an app-role claim
+ * (NON_GROUP_LIST_ALIASES) does not count, so an Entra overage user who also
+ * holds an app role is refused instead of being matched on app-role values,
+ * demoted to the default role and, in network mode, stripped of Super Admin
+ * (red team 0.15.0 V-03).
  *
  * @param \WP_User|null|false $user       Passed through.
  * @param string|false        $email      Unused.
@@ -321,8 +354,20 @@ function refuse_group_overage( $user, $email = '', $attributes = array(), $name_
 		}
 	}
 
-	if ( ! $found || array_key_exists( role_attribute_name( $attributes ), $attributes ) ) {
+	if ( ! $found ) {
 		return $user;
+	}
+
+	if ( role_attribute_chosen() ) {
+		if ( array_key_exists( role_attribute_name( $attributes ), $attributes ) ) {
+			return $user;
+		}
+	} else {
+		foreach ( array_diff( ATTRIBUTE_ALIASES['groups'], NON_GROUP_LIST_ALIASES ) as $alias ) {
+			if ( array_key_exists( $alias, $attributes ) ) {
+				return $user;
+			}
+		}
 	}
 
 	if ( ! apply_filters( 'wpsimplesaml_manage_roles', false, $user instanceof \WP_User ? $user : null ) ) {

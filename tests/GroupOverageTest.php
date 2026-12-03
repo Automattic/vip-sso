@@ -159,12 +159,48 @@ class GroupOverageTest extends TestCase {
 		$this->assertNull( $this->refused( $this->account(), [ self::LINK => [ 'x' ], 'groups' => [] ] ) );
 	}
 
-	public function test_a_group_alias_the_response_carries_counts_as_the_group_attribute(): void {
+	/**
+	 * Through 0f8e73b this list also held the app-role claim (self::ROLE), which
+	 * pinned the hole red team 0.15.0 V-03 found: an app-role claim is not a
+	 * group list, so it no longer prevents the overage refusal unless the
+	 * operator named it (test_an_operator_named_group_attribute_that_is_present_prevents_the_refusal).
+	 */
+	public function test_a_group_list_alias_the_response_carries_counts_as_the_group_attribute(): void {
 		$this->manage_roles();
 
-		foreach ( [ self::ROLE, self::GROUP, 'memberOf' ] as $alias ) {
+		foreach ( [ 'groups', self::GROUP, 'urn:oid:1.3.6.1.4.1.5923.1.5.1.1', 'memberOf' ] as $alias ) {
 			$this->assertNull( $this->refused( $this->account(), [ self::LINK => [ 'x' ], $alias => [ 'v' ] ] ), $alias );
 		}
+	}
+
+	/** Red team 0.15.0 V-03: overage plus an app-role claim, no role attribute named. */
+	public function test_an_app_role_claim_does_not_stand_in_for_the_dropped_group_list(): void {
+		$this->manage_roles();
+
+		foreach ( [ self::ROLE, 'Role', 'urn:oid:1.3.6.1.4.1.5923.1.1.1.7' ] as $alias ) {
+			$e = $this->refused( $this->account(), [ self::LINK => [ 'x' ], $alias => [ 'Reader' ] ] );
+
+			$this->assertNotNull( $e, $alias . ' is not a group list' );
+			$this->assertSame( 400, $e->getCode() );
+		}
+
+		$this->assertSame( array_fill( 0, 3, [ 'event' => 'sign_in_response_refused', 'reason' => 'group_overage' ] ), $this->audit() );
+	}
+
+	public function test_network_mode_overage_with_an_app_role_claim_keeps_super_admin(): void {
+		$GLOBALS['__wp_is_multisite']    = true;
+		$GLOBALS['__wp_super_admins'][7] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		add_filter( 'wpsimplesaml_manage_roles', '__return_true' );
+		putenv( 'VIP_SAML_ROLE_MAP={"00000000-0000-0000-0000-00000000a11d":{"network":["superadmin"]}}' );
+		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
+		$user       = $this->account();
+		$attributes = [ self::LINK => [ 'x' ], self::ROLE => [ 'Reader' ] ];
+
+		$this->assertNotNull( $this->refused( $user, $attributes ), 'refused before role application at 20' );
+		$this->assertTrue( is_super_admin( 7 ) );
+
+		unset( $GLOBALS['__wp_super_admins'][7] );
 	}
 
 	public function test_a_user_with_no_groups_and_no_overage_claim_is_not_refused(): void {
