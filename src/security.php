@@ -5122,6 +5122,14 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
  * message, or records no IdP yet (a binding written before 0.8.0), so one
  * site's IdP cannot end the sessions of an account bound through another's.
  *
+ * The email and login fallback (red team 0.15.0 V-06) holds an account to the
+ * sign-in rules: the address must be the account's under
+ * Identity\email_differs() (the database collation folds case, accents and
+ * trailing spaces), and an account that holds a binding is never found by its
+ * address or login, only by its binding: the fallback returns it when one of
+ * its binding rows is this NameID's hash under a Format the message can mean
+ * (an account bound before the index existed), and otherwise ends nothing.
+ *
  * @param string      $name_id NameID value from an incoming logout message.
  * @param string|null $format  The NameID's Format from that message; null or '' when it has none.
  * @param string|null $idp     entityId of the IdP configuration that verified the message
@@ -5166,11 +5174,31 @@ function find_user_by_name_id( $name_id, $format = null, $idp = null ) {
 
 	$user = get_user_by( 'email', $name_id );
 
+	if ( $user && \WPVIP\SSO\Identity\email_differs( $user, (string) $name_id ) ) {
+		$user = false;
+	}
+
 	if ( ! $user ) {
 		$user = get_user_by( 'login', $name_id );
 	}
 
-	return ( $user && null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $user->ID, $scope ) ) ? false : $user;
+	if ( ! $user || ( null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $user->ID, $scope ) ) ) {
+		return false;
+	}
+
+	$bindings = \WPVIP\SSO\Identity\binding_rows( (int) $user->ID );
+
+	if ( array() === $bindings ) {
+		return $user;
+	}
+
+	foreach ( $formats as $try ) {
+		if ( in_array( name_id_hash( $name_id, $try ), $bindings, true ) ) {
+			return $user;
+		}
+	}
+
+	return false;
 }
 
 /**
