@@ -91,6 +91,7 @@ class VipSsoIntegration extends Integration {
 		'identity_binding'           => 'VIP_SAML_IDENTITY_BINDING',
 		'reject_unsolicited'         => 'VIP_SAML_REJECT_UNSOLICITED',
 		'refuse_jetpack_user_tokens' => 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
+		'subject_attribute'          => 'VIP_SAML_SUBJECT_ATTRIBUTE',
 	);
 
 	public function is_loaded(): bool {

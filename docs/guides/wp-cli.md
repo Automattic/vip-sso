@@ -225,7 +225,7 @@ Tie an account to the identity provider identity that signs in to it, or approve
 ### Usage
 
 ```
-wp vip-sso bind <user> [--name-id=<value>] [--format=<uri>] [--next-sign-in] [--window=<minutes>] [--replace]
+wp vip-sso bind <user> [--name-id=<value>] [--format=<uri>] [--subject-attribute=<name>] [--next-sign-in] [--window=<minutes>] [--replace]
 ```
 
 `<user>` is a user ID, an email address, or a login name. The command prints the user ID only, never the email address, the login name, or the NameID. Give exactly one of `--name-id` and `--next-sign-in`; giving neither or both is an error. `--format` is allowed only with `--name-id`, and `--window` only with `--next-sign-in`.
@@ -236,6 +236,7 @@ wp vip-sso bind <user> [--name-id=<value>] [--format=<uri>] [--next-sign-in] [--
 |---|---|
 | `--name-id=<value>` | The exact NameID the identity provider sends for this person, for example the persistent identifier shown in the identity provider's console. Binds the account now. The value is compared byte for byte at every sign-in, so capital letters and spaces matter. Use `-` to read the value from standard input, which keeps it out of the shell history and the process list. From 1 to 1,024 bytes, with no control characters. It is not trimmed. |
 | `--format=<uri>` | With `--name-id`, the NameID format the identity provider sends. Default: the `VIP_SAML_NAMEID_FORMAT` setting when it is set, otherwise `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`. Must be a URI such as `urn:oasis:names:tc:SAML:2.0:nameid-format:persistent`, or `none` when the sign-in response carries no format. A transient format is refused with the reason, because a transient NameID changes at every sign-in and cannot be bound. |
+| `--subject-attribute=<name>` | With `--name-id`: bind the value as that assertion attribute (its `Name`, for example `urn:oasis:names:tc:SAML:attribute:pairwise-id`) instead of as a NameID, for an identity provider whose NameID is transient. It must be an attribute VIP SSO reads as a subject: the built-in list, or the one `VIP_SAML_SUBJECT_ATTRIBUTE` names. pairwise-id and subject-id values must be `unique@scope`; the scope is not case sensitive. Not with `--format`. |
 | `--next-sign-in` | Approve the account's next matching sign-in: the NameID that arrives is bound, whatever it is. The approval ends when it is used, when the window passes, or on `unbind`. Anyone whose sign-in response matches this account can use the approval, so ask the person to sign in right away. |
 | `--window=<minutes>` | With `--next-sign-in`, how long the approval lasts. From 1 to 1,440 minutes. Default: `15`. |
 | `--replace` | Replace an existing binding. Without it, `bind` refuses to change an account that is already bound, so a mistaken command cannot move a good binding. `bind --next-sign-in --replace` re-binds an account at its next sign-in. It clears the recorded identity provider and signing certificate fingerprint with the old binding, and the next sign-in records them again. |

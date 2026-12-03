@@ -80,6 +80,7 @@ use function WPVIP\SSO\Preflight\grants_admin;
 use function WPVIP\SSO\Security\configured_signing_certs;
 use function WPVIP\SSO\Security\log_event;
 use function WPVIP\SSO\Security\name_id_hash;
+use function WPVIP\SSO\Security\subject_hash;
 use function WPVIP\SSO\Security\posted_response_document;
 use function WPVIP\SSO\Security\response_signing_certs;
 use function WPVIP\SSO\Security\saml_auth;
@@ -135,7 +136,7 @@ const LIST_CAP     = 1000;
 const SOURCES = array( 'created', 'first_login', 'operator', 'approved' );
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy', 'name_id_format' );
+const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy', 'name_id_format', 'subject_ambiguous' );
 
 /**
  * Seconds a NameID claim is trusted before it can be repaired. A claim whose
@@ -563,6 +564,206 @@ function asserted_name_id() {
 		'format' => $format,
 		'hash'   => '' === $value ? '' : name_id_hash( $value, $format ),
 	);
+}
+
+/**
+ * The attributes that stand in for a transient or absent NameID, most
+ * authoritative first (PA-vip-sso-178). Compared by `Name`, exactly.
+ *
+ * - pairwise-id and subject-id: the SAML subject identifier attributes
+ *   (persistent, non-reassignable, `unique@scope`).
+ * - eduPersonTargetedID: persistent by definition.
+ * - Entra's object ID: immutable per tenant.
+ *
+ * eduPersonPrincipalName is deliberately absent: the eduPerson specification
+ * lets an institution reassign it after a gap. An operator who knows theirs
+ * never does can name it in VIP_SAML_SUBJECT_ATTRIBUTE.
+ */
+const SUBJECT_ATTRIBUTES = array(
+	'urn:oasis:names:tc:SAML:attribute:pairwise-id',
+	'urn:oasis:names:tc:SAML:attribute:subject-id',
+	'urn:oid:1.3.6.1.4.1.5923.1.1.1.10',
+	'http://schemas.microsoft.com/identity/claims/objectidentifier',
+);
+
+/** The attributes whose value must follow the SAML subject identifier profile's `unique@scope` syntax. */
+const SUBJECT_PROFILE_ATTRIBUTES = array(
+	'urn:oasis:names:tc:SAML:attribute:pairwise-id',
+	'urn:oasis:names:tc:SAML:attribute:subject-id',
+);
+
+/** The longest subject attribute value, and the longest attribute name an operator can set, in bytes. */
+const SUBJECT_VALUE_MAX = 1024;
+const SUBJECT_NAME_MAX  = 512;
+
+/**
+ * The attribute names read as a binding subject: the VIP_SAML_SUBJECT_ATTRIBUTE
+ * override when set (one name, replacing the default list), else
+ * SUBJECT_ATTRIBUTES. The override is read through env(), which never asks a
+ * `vip_simple_saml_config_source` filter for it (a source could otherwise
+ * name eduPersonPrincipalName). An override that is not a usable name (not a
+ * string, too long, a control character) turns the fallback off, with one
+ * `config_value_ignored` line: an operator who named an attribute never gets
+ * a different one silently.
+ *
+ * @return string[]
+ */
+function subject_attribute_names() {
+	$name     = 'VIP_SAML_SUBJECT_ATTRIBUTE';
+	$override = env( $name );
+
+	if ( null === $override ) {
+		return SUBJECT_ATTRIBUTES;
+	}
+
+	if ( is_string( $override ) && '' === trim( $override ) ) {
+		return SUBJECT_ATTRIBUTES;
+	}
+
+	$override = is_string( $override ) ? trim( $override ) : '';
+
+	if ( '' === $override || strlen( $override ) > SUBJECT_NAME_MAX || 1 === preg_match( '/[\x00-\x1F\x7F]/', $override ) ) {
+		log_once( 'config_value_ignored', setting_audit_name( $name ) );
+
+		return array();
+	}
+
+	return array( $override );
+}
+
+/**
+ * A subject attribute value as it is bound, or null when it cannot be one.
+ *
+ * pairwise-id and subject-id values must match the SAML subject identifier
+ * profile: a unique ID of 1 to 127 letters, digits, `=` or `-` (starting and
+ * ending with a letter or digit), `@`, and a DNS-style scope of at most 253
+ * bytes. The scope is case-insensitive by the profile, so it is lowercased
+ * here; the unique ID is compared exactly. Any other attribute's value is
+ * bound exactly as sent.
+ *
+ * @param string $attribute The attribute Name.
+ * @param string $value     One non-empty value, at most SUBJECT_VALUE_MAX bytes.
+ * @return string|null
+ */
+function canonical_subject_value( $attribute, $value ) {
+	if ( ! is_string( $value ) || '' === $value || strlen( $value ) > SUBJECT_VALUE_MAX ) {
+		return null;
+	}
+
+	if ( ! in_array( $attribute, SUBJECT_PROFILE_ATTRIBUTES, true ) ) {
+		return $value;
+	}
+
+	$label = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+
+	if ( 1 !== preg_match( '/\A([A-Za-z0-9](?:[A-Za-z0-9=-]{0,125}[A-Za-z0-9])?)@((?:' . $label . '\.)*' . $label . ')\z/D', $value, $parts ) || strlen( $parts[2] ) > 253 ) {
+		return null;
+	}
+
+	return $parts[1] . '@' . strtolower( $parts[2] );
+}
+
+/**
+ * The binding subject an assertion's attributes give, by the precedence in
+ * subject_attribute_names().
+ *
+ * An attribute with no non-empty value, or one whose only value is not a
+ * valid subject (canonical_subject_value()), falls through to the next. An
+ * attribute with two or more values, or one value over SUBJECT_VALUE_MAX
+ * bytes, ends the search: the choice must be deterministic, so there is no
+ * fall-through past it.
+ *
+ * @param array $attributes Attribute Name => values, as php-saml's getAttributes().
+ * @return array{attribute: string, value: string}|array{ambiguous: true}|null Null when none applies.
+ */
+function subject_from_attributes( array $attributes ) {
+	foreach ( subject_attribute_names() as $name ) {
+		if ( ! isset( $attributes[ $name ] ) ) {
+			continue;
+		}
+
+		$values = array_values(
+			array_filter(
+				(array) $attributes[ $name ],
+				static function ( $value ) {
+					return is_string( $value ) && '' !== $value;
+				}
+			)
+		);
+
+		if ( ! $values ) {
+			continue;
+		}
+
+		if ( count( $values ) > 1 || strlen( $values[0] ) > SUBJECT_VALUE_MAX ) {
+			return array( 'ambiguous' => true );
+		}
+
+		$value = canonical_subject_value( $name, $values[0] );
+
+		if ( null !== $value ) {
+			return array(
+				'attribute' => $name,
+				'value'     => $value,
+			);
+		}
+	}
+
+	return null;
+}
+
+/**
+ * What an account is bound to for this sign-in (PA-vip-sso-178): the NameID,
+ * or, only when the NameID is transient or absent, the first subject
+ * attribute the validated assertion carries (subject_from_attributes()).
+ * A persistent, email or unspecified NameID always wins, so no existing
+ * binding changes.
+ *
+ * `hash` is name_id_hash() of the NameID and Format, or Security\subject_hash()
+ * of the attribute and value; the two can never be equal. Same shape as
+ * asserted_name_id() plus:
+ * - `attribute`: the Name of the attribute that supplied the subject, '' for the NameID;
+ * - `transient`: the NameID is transient and no attribute stood in for it (nothing durable to bind);
+ * - `ambiguous`: the NameID is transient or absent and the attribute that would stand in has two or more values, or one over the cap.
+ *
+ * Never logged, never echoed.
+ *
+ * @return array{value: string, format: string, hash: string, attribute: string, transient: bool, ambiguous: bool}
+ */
+function asserted_subject() {
+	$subject              = asserted_name_id();
+	$subject['attribute'] = '';
+	$subject['transient'] = false;
+	$subject['ambiguous'] = false;
+	$transient            = is_transient_format( $subject['format'] );
+
+	if ( '' !== $subject['value'] && ! $transient ) {
+		return $subject;
+	}
+
+	$auth       = saml_auth();
+	$attributes = ( $auth && method_exists( $auth, 'getAttributes' ) ) ? $auth->getAttributes() : array();
+	$found      = is_array( $attributes ) ? subject_from_attributes( $attributes ) : null;
+
+	if ( null === $found ) {
+		$subject['transient'] = $transient;
+
+		return $subject;
+	}
+
+	if ( isset( $found['ambiguous'] ) ) {
+		$subject['transient'] = $transient;
+		$subject['ambiguous'] = true;
+
+		return $subject;
+	}
+
+	$subject['value']     = $found['value'];
+	$subject['format']    = '';
+	$subject['hash']      = subject_hash( $found['attribute'], $found['value'] );
+	$subject['attribute'] = $found['attribute'];
+
+	return $subject;
 }
 
 /**
@@ -3420,7 +3621,11 @@ function evaluate_binding( $user, $email, $write ) {
 
 	evaluated_accounts( $id );
 
-	$asserted = asserted_name_id();
+	$asserted = asserted_subject();
+
+	if ( $asserted['ambiguous'] ) {
+		refuse( 'identity_unbindable', $id, array( 'detail' => 'subject_ambiguous' ) );
+	}
 
 	if ( '' === $asserted['hash'] ) {
 		refuse( 'identity_unbindable', $id, array( 'detail' => 'no_name_id' ) );
@@ -3430,7 +3635,7 @@ function evaluate_binding( $user, $email, $write ) {
 	$idp        = verified_idp();
 	$certs      = verified_certs();
 
-	if ( is_transient_format( $asserted['format'] ) ) {
+	if ( $asserted['transient'] ) {
 		if ( $privileged ) {
 			refuse( 'identity_unbindable', $id, array( 'detail' => 'transient' ) );
 		}
@@ -3583,13 +3788,17 @@ function bind_created_account( $user, $attributes = array() ) { // phpcs:ignore 
 
 	evaluated_accounts( $id );
 
-	$asserted = asserted_name_id();
+	$asserted = asserted_subject();
+
+	if ( $asserted['ambiguous'] ) {
+		refuse( 'identity_unbindable', $id, array( 'detail' => 'subject_ambiguous' ) );
+	}
 
 	if ( '' === $asserted['hash'] ) {
 		refuse( 'identity_unbindable', $id, array( 'detail' => 'no_name_id' ) );
 	}
 
-	if ( is_transient_format( $asserted['format'] ) ) {
+	if ( $asserted['transient'] ) {
 		if ( is_privileged( $user ) ) {
 			refuse( 'identity_unbindable', $id, array( 'detail' => 'transient' ) );
 		}

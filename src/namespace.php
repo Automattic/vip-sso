@@ -61,6 +61,7 @@ function config_key_map() {
 		'VIP_SAML_IDENTITY_BINDING'           => 'identity_binding',
 		'VIP_SAML_REJECT_UNSOLICITED'         => 'reject_unsolicited',
 		'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' => 'refuse_jetpack_user_tokens',
+		'VIP_SAML_SUBJECT_ATTRIBUTE'          => 'subject_attribute',
 	);
 }
 
@@ -632,8 +633,11 @@ function config_source_value( $name ) {
 	// never sourced for the same reason: first-login and off weaken the
 	// account binding (src/identity.php). Nor is
 	// VIP_SAML_ALLOW_MISSING_AUDIENCE: it accepts assertions not bound to
-	// this SP or ACS (src/audience-binding.php).
-	if ( in_array( $name, array( 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE' ), true ) || ! function_exists( 'apply_filters' ) ) {
+	// this SP or ACS (src/audience-binding.php). Nor is
+	// VIP_SAML_SUBJECT_ATTRIBUTE (PA-vip-sso-178): it names the attribute an
+	// account is bound to when the NameID is transient, and a source could
+	// name one an institution reassigns.
+	if ( in_array( $name, array( 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE', 'VIP_SAML_SUBJECT_ATTRIBUTE' ), true ) || ! function_exists( 'apply_filters' ) ) {
 		return null;
 	}
 
@@ -647,7 +651,7 @@ function config_source_value( $name ) {
 	 * env() resolves before it and above everything resolved after it.
 	 *
 	 * Never asked for VIP_SAML_KILL_SWITCH, VIP_SAML_ALLOW_UNAUTHENTICATED_CBC,
-	 * VIP_SAML_IDENTITY_BINDING or VIP_SAML_ALLOW_MISSING_AUDIENCE. One way only for the names in
+	 * VIP_SAML_IDENTITY_BINDING, VIP_SAML_ALLOW_MISSING_AUDIENCE or VIP_SAML_SUBJECT_ATTRIBUTE. One way only for the names in
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
 	 * VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED and
 	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS, VIP_SAML_SIGN_REQUESTS,

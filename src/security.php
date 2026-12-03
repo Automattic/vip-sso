@@ -5035,6 +5035,27 @@ function name_id_hash( $name_id, $name_id_format ) {
 }
 
 /**
+ * The binding hash of a subject attribute value (PA-vip-sso-178): the stand-in
+ * for a transient or absent NameID. Its own namespace: the preimage starts
+ * with a NUL byte, which XML 1.0 forbids in any NameID value or Format and
+ * which `wp vip-sso bind` refuses, so name_id_hash() can never produce the
+ * same hash, whatever Format a NameID names (a Format of `attr:<name>` still
+ * hashes to something else). The attribute Name is part of the preimage, so
+ * the same value under another attribute is another subject.
+ *
+ * Rows keyed by this hash (`_vip_saml_name_id_hash`, the `_vip_saml_nid_`
+ * index key, the claim) are therefore never found by a logout lookup, which
+ * hashes the NameID of the message (find_user_by_name_id()).
+ *
+ * @param string $attribute The attribute Name.
+ * @param string $value     The canonical value (Identity\canonical_subject_value()).
+ * @return string
+ */
+function subject_hash( $attribute, $value ) {
+	return hash( 'sha256', "\0subject\0" . $attribute . "\0" . $value );
+}
+
+/**
  * Action callback for `set_logged_in_cookie`. Keeps the persistent
  * NameID -> account index, keyed by hash, so a back-channel logout - no
  * browser, no session to read a stored NameID from - can still find the
