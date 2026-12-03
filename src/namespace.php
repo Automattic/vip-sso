@@ -214,6 +214,7 @@ function bootstrap() {
 
 	// User provisioning and role mapping.
 	add_filter( 'wpsimplesaml_attribute_mapping', __NAMESPACE__ . '\\Users\\attribute_mapping', 20 );
+	add_filter( 'wpsimplesaml_user_data', __NAMESPACE__ . '\\Users\\complete_new_user_data', 20, 2 );
 	add_filter( 'wpsimplesaml_manage_roles', __NAMESPACE__ . '\\Users\\manage_roles', 20, 2 );
 	add_filter( 'wpsimplesaml_map_role', __NAMESPACE__ . '\\Users\\map_roles', 20, 4 );
 	add_filter( 'wpsimplesaml_add_users_to_site', __NAMESPACE__ . '\\Users\\add_users_to_site', 20, 2 );
@@ -236,6 +237,11 @@ function bootstrap() {
 	// answer, on the validated document (PA-vip-sso-163). The checks stay on
 	// the verify action at 2; nothing is claimed before validation.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\claim_sign_in_answer', 3, 4 );
+	// No email attribute under any name: an emailAddress or unspecified NameID
+	// that is a valid address stands in for it (PA-vip-sso-182, D-E1). Before
+	// replay protection and the support, collation and binding checks, which
+	// then judge the account it names like any other.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\match_name_id_email_account', 4, 4 );
 	// Keep WordPress's error code for an account-creation refusal (upstream
 	// dies with the message text only), for the audit line's upstream_code.
 	add_filter( 'wpsimplesaml_user_data', __NAMESPACE__ . '\\Security\\open_account_creation_window', PHP_INT_MAX );
@@ -280,6 +286,8 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	// Names follow the IdP at each sign-in (PA-vip-sso-153), after the roles.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\sync_profile_names_on_login', 20, 4 );
+	// Which attribute names matched, for preflight (PA-vip-sso-182): after every writer.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\record_attributes_matched', 21, 3 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	// An account SSO creates is bound to the NameID that created it, once the
 	// role mapping above has decided whether it is administrator-level.

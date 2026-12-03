@@ -226,7 +226,7 @@ function run( array $args = array() ) {
 		return $answer;
 	};
 
-	$checks[] = guarded( 'config', fn() => check_config( $built, $supplied ) );
+	$checks[] = guarded( 'config', fn() => with_attributes_matched( check_config( $built, $supplied ) ) );
 	$checks[] = guarded( 'config_sources', fn() => check_config_sources( $config, $supplied ) );
 
 	$no_config = array();
@@ -256,6 +256,42 @@ function run( array $args = array() ) {
 	$checks[] = $no_config['back_channel_logout'] ?? guarded( 'back_channel_logout', fn() => check_back_channel_logout() );
 
 	return report( $checks );
+}
+
+/**
+ * Add `attributes_matched` to a check's detail: which attribute names the last
+ * recorded sign-in matched (Users\record_attributes_matched(), PA-vip-sso-182).
+ * Names only, never a value and never the response. Absent until a sign-in has
+ * been recorded, so a report without one is unchanged.
+ *
+ * Keys: `email`, `first_name`, `last_name`, `display_name`, `groups` (the name
+ * matched, '' when the response carried none), `email_source` (`attribute`,
+ * `name_id`, `none`) and `at` (Unix time the matched names last changed).
+ *
+ * @param array $result A check result.
+ * @return array
+ */
+function with_attributes_matched( array $result ) {
+	$stored = get_option( \WPVIP\SSO\Users\ATTRIBUTES_MATCHED_OPTION, array() );
+
+	if ( ! is_array( $stored ) || empty( $stored ) ) {
+		return $result;
+	}
+
+	$matched = array();
+
+	foreach ( array( 'email', 'first_name', 'last_name', 'display_name', 'groups' ) as $key ) {
+		$matched[ $key ] = ( isset( $stored[ $key ] ) && is_string( $stored[ $key ] ) ) ? terminal_safe( $stored[ $key ] ) : '';
+	}
+
+	$source                  = $stored['email_source'] ?? '';
+	$matched['email_source'] = in_array( $source, array( 'attribute', 'name_id', 'none' ), true ) ? $source : 'none';
+	$matched['at']           = isset( $stored['at'] ) && is_int( $stored['at'] ) ? $stored['at'] : 0;
+
+	$result['detail']                       = isset( $result['detail'] ) && is_array( $result['detail'] ) ? $result['detail'] : array();
+	$result['detail']['attributes_matched'] = $matched;
+
+	return $result;
 }
 
 /**

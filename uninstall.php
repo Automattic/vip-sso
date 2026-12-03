@@ -80,6 +80,13 @@ const UNINSTALL_CENSUS_TRANSIENT = 'vip_sso_unbound_admins';
  */
 const UNINSTALL_CENSUS_OPTIONS = array( 'vip_sso_census', 'vip_sso_census_progress', 'vip_sso_census_generation' );
 
+/**
+ * The matched attribute names option (Users\ATTRIBUTES_MATCHED_OPTION,
+ * PA-vip-sso-182), an option on each site. tests/UninstallTest.php fails when
+ * the names differ.
+ */
+const UNINSTALL_ATTRIBUTES_MATCHED_OPTION = 'vip_sso_attributes_matched';
+
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
 const UNINSTALL_SITES_MAX_PAGES = 50;
@@ -122,6 +129,8 @@ function uninstall_delete_site_census() {
 	foreach ( UNINSTALL_CENSUS_OPTIONS as $option ) {
 		delete_option( $option );
 	}
+
+	delete_option( UNINSTALL_ATTRIBUTES_MATCHED_OPTION );
 }
 
 Store\uninstall();

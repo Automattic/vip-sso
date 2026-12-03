@@ -244,6 +244,89 @@ function refuse_email_lookalike( $user, $email = '', $attributes = array(), $nam
 }
 
 /**
+ * The address a NameID can stand in for when the response carries no email
+ * attribute (PA-vip-sso-182, D-E1: Okta and Google send the address as an
+ * unspecified-format NameID).
+ *
+ * Only when all hold, else '':
+ * - the operator named no email attribute (a name they chose that is absent
+ *   fails as it always did; there is no second choice behind it);
+ * - the NameID Format is `emailAddress`, `unspecified`, or absent (the
+ *   SAML default, unspecified). Never transient, persistent, or any other;
+ * - the value, trimmed, is at most 254 bytes with no control character and
+ *   is_email() accepts it.
+ *
+ * The address is a claim of the IdP like any email attribute: the same
+ * collation check (refuse_email_lookalike() rules), VIP Support guard and
+ * identity binding apply to the account it names. Never logged.
+ *
+ * @return string
+ */
+function name_id_email() {
+	if ( '' !== \WPVIP\SSO\Users\operator_attribute_name( 'user_email' ) ) {
+		return '';
+	}
+
+	$name_id = asserted_name_id();
+	$format  = $name_id['format'];
+	$value   = trim( $name_id['value'] );
+
+	if ( '' !== $format && 1 !== preg_match( '/(?:nameid-format:)(?:emailaddress|unspecified)\z/i', $format ) ) {
+		return '';
+	}
+
+	if ( '' === $value || strlen( $value ) > 254 || 1 === preg_match( '/[\x00-\x1F\x7F]/', $value ) ) {
+		return '';
+	}
+
+	return false !== is_email( $value ) ? $value : '';
+}
+
+/**
+ * `wpsimplesaml_match_user` callback at priority 4: when upstream found no
+ * email (no attribute under any name, PA-vip-sso-182) and the NameID can
+ * stand in for one (name_id_email()), find the account that address names,
+ * exactly as refuse_email_lookalike() would have for an attribute address:
+ * the two addresses must be the same address under normalize_email(), or the
+ * sign-in is refused `email_mismatch`. Returns the account so the checks at 6
+ * to 19 test it as they test any matched account. No account holds the
+ * address: null, the new-user flow, whose email Users\complete_new_user_data()
+ * fills.
+ *
+ * Does nothing when an earlier callback matched an account or upstream did
+ * find an email.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback.
+ * @param string|false        $email      Email upstream resolved ('' or false when none).
+ * @param array               $attributes Unused.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false
+ */
+function match_name_id_email_account( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	if ( $user instanceof \WP_User || ! empty( $email ) ) {
+		return $user;
+	}
+
+	$address = name_id_email();
+
+	if ( '' === $address ) {
+		return $user;
+	}
+
+	$matched = get_user_by( 'email', $address );
+
+	if ( ! $matched instanceof \WP_User ) {
+		return $user;
+	}
+
+	if ( email_differs( $matched, $address ) ) {
+		refuse( 'email_mismatch', (int) $matched->ID );
+	}
+
+	return $matched;
+}
+
+/**
  * Whether an asserted address is not the account's address under the
  * normalize_email() rule, with the non-ASCII opt-in applied.
  *
@@ -664,6 +747,44 @@ function canonical_subject_value( $attribute, $value ) {
 }
 
 /**
+ * The attributes of the response php-saml just validated: Name => values, as
+ * getAttributes(). The one read of them (PA-vip-sso-178), shared by the
+ * binding subject and the attribute-name aliases (PA-vip-sso-182). Empty when
+ * there is no php-saml instance or no response.
+ *
+ * @return array<string, mixed>
+ */
+function asserted_attributes() {
+	$auth       = saml_auth();
+	$attributes = ( $auth && method_exists( $auth, 'getAttributes' ) ) ? $auth->getAttributes() : array();
+
+	return is_array( $attributes ) ? $attributes : array();
+}
+
+/**
+ * The non-empty string values one attribute carries, in order. Empty when the
+ * attribute is absent, has no values, or only empty or non-string ones.
+ *
+ * @param array  $attributes Attribute Name => values.
+ * @param string $name       The attribute Name, compared exactly.
+ * @return string[]
+ */
+function attribute_values( array $attributes, $name ) {
+	if ( ! is_string( $name ) || ! isset( $attributes[ $name ] ) ) {
+		return array();
+	}
+
+	return array_values(
+		array_filter(
+			(array) $attributes[ $name ],
+			static function ( $value ) {
+				return is_string( $value ) && '' !== $value;
+			}
+		)
+	);
+}
+
+/**
  * The binding subject an assertion's attributes give, by the precedence in
  * subject_attribute_names().
  *
@@ -678,18 +799,7 @@ function canonical_subject_value( $attribute, $value ) {
  */
 function subject_from_attributes( array $attributes ) {
 	foreach ( subject_attribute_names() as $name ) {
-		if ( ! isset( $attributes[ $name ] ) ) {
-			continue;
-		}
-
-		$values = array_values(
-			array_filter(
-				(array) $attributes[ $name ],
-				static function ( $value ) {
-					return is_string( $value ) && '' !== $value;
-				}
-			)
-		);
+		$values = attribute_values( $attributes, $name );
 
 		if ( ! $values ) {
 			continue;
@@ -741,9 +851,7 @@ function asserted_subject() {
 		return $subject;
 	}
 
-	$auth       = saml_auth();
-	$attributes = ( $auth && method_exists( $auth, 'getAttributes' ) ) ? $auth->getAttributes() : array();
-	$found      = is_array( $attributes ) ? subject_from_attributes( $attributes ) : null;
+	$found = subject_from_attributes( asserted_attributes() );
 
 	if ( null === $found ) {
 		$subject['transient'] = $transient;
