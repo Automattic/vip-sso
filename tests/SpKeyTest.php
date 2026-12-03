@@ -963,11 +963,14 @@ class SpKeyTest extends TestCase {
 		$this->assertSame( 'fail', $check['status'] );
 		$this->assertStringContainsString( 'wp vip-sso sp-key rotate', $check['message'] );
 		$this->assertStringContainsString( 'decryption_failed', $check['message'] );
+		$this->assertSame( 'cannot_be_opened', $check['detail']['sp_key']['reason'], 'verify 0.15.0 r1 F-09: the JSON says which failure' );
 
 		unset( $GLOBALS['__wp_salt'] );
 		update_option( self::OPT, [ 'v' => 9 ], false );
 
-		$this->assertSame( 'fail', $this->sp_keypair_check()['status'] );
+		$damaged = $this->sp_keypair_check();
+		$this->assertSame( 'fail', $damaged['status'] );
+		$this->assertSame( 'record_invalid', $damaged['detail']['sp_key']['reason'] );
 	}
 
 	public function test_preflight_warns_before_expiry_and_fails_after_it(): void {

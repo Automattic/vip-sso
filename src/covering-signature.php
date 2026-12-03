@@ -306,8 +306,9 @@ function verified_assertion_signature( \DOMDocument $dom, array $idp_data, ?stri
 	// ID; make that the assertion by making it the only one.
 	$xpath = new \DOMXPath( $dom );
 
-	foreach ( xpath_nodes( $xpath, '//*[@ID or @Id]' ) as $element ) {
-		if ( ! $element->isSameNode( $assertion ) && ( $assertion_id === $element->getAttribute( 'ID' ) || $assertion_id === $element->getAttribute( 'Id' ) ) ) {
+	// `id` too: xmlseclibs resolves a Reference by ID, Id or id (verify 0.15.0 r1 I-02).
+	foreach ( xpath_nodes( $xpath, '//*[@ID or @Id or @id]' ) as $element ) {
+		if ( ! $element->isSameNode( $assertion ) && in_array( $assertion_id, array( $element->getAttribute( 'ID' ), $element->getAttribute( 'Id' ), $element->getAttribute( 'id' ) ), true ) ) {
 			$failure = 'duplicate_id';
 			return null;
 		}

@@ -455,6 +455,16 @@ class CoveringSignatureTest extends TestCase {
 		$this->assertSame( 'signature_not_bound', $this->floor( $xml ) );
 	}
 
+	/** Verify 0.15.0 r1 I-02: xmlseclibs also resolves a lowercase `id`, so a decoy carrying it is a duplicate too. */
+	public function test_a_duplicate_of_the_signed_assertion_id_in_a_lowercase_id_is_refused(): void {
+		$xml = self::response( self::signed_assertion(), '<samlp:Extensions><x:Decoy xmlns:x="urn:decoy" id="_a1"/></samlp:Extensions>' );
+		$dom = new DOMDocument();
+		$dom->loadXML( $xml );
+
+		$this->assertNull( verified_assertion_signature( $dom, ( new Settings( self::config(), false ) )->getIdPData(), $failure ) );
+		$this->assertSame( 'duplicate_id', $failure );
+	}
+
 	/** A signature transform outside the allowlist is never handed to the verifier. */
 	public function test_an_unsafe_transform_is_refused(): void {
 		$xml = str_replace( 'http://www.w3.org/2000/09/xmldsig#enveloped-signature', 'http://www.w3.org/TR/1999/REC-xpath-19991116', self::response( self::signed_assertion() ) );

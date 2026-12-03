@@ -3568,8 +3568,9 @@ function verified_root_signature( \DOMDocument $dom, string $root_xpath, array $
 	// 4. The root ID is unique in the document. One XPath pass.
 	$xpath = new \DOMXPath( $dom );
 
-	foreach ( xpath_nodes( $xpath, '//*[@ID or @Id]' ) as $element ) {
-		if ( ! $element->isSameNode( $root ) && ( $root_id === $element->getAttribute( 'ID' ) || $root_id === $element->getAttribute( 'Id' ) ) ) {
+	// `id` too: xmlseclibs resolves a Reference by ID, Id or id (verify 0.15.0 r1 I-02).
+	foreach ( xpath_nodes( $xpath, '//*[@ID or @Id or @id]' ) as $element ) {
+		if ( ! $element->isSameNode( $root ) && in_array( $root_id, array( $element->getAttribute( 'ID' ), $element->getAttribute( 'Id' ), $element->getAttribute( 'id' ) ), true ) ) {
 			$failure = 'duplicate_id';
 			return null;
 		}

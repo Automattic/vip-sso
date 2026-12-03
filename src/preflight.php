@@ -2089,10 +2089,14 @@ function check_managed_sp_key( array $config, $now, $warn_days ) {
 	);
 
 	if ( 'ok' !== $info['state'] ) {
+		$detail['sp_key']['reason'] = 'record_invalid'; // Verify 0.15.0 r1 F-09: the JSON says which failure, as `sp-key status` does.
+
 		return check( 'sp_keypair', 'fail', 'The managed SP encryption keypair is stored in a form VIP SSO cannot read, so no encrypted sign-in can be decrypted. Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.', $detail );
 	}
 
 	if ( ! $info['openable'] ) {
+		$detail['sp_key']['reason'] = 'cannot_be_opened';
+
 		return check( 'sp_keypair', 'fail', 'The managed SP encryption key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Encrypted sign-ins are refused (decryption_failed). Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.', $detail );
 	}
 
