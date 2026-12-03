@@ -234,8 +234,7 @@ image's layout facts. `run.sh` calls `prepare_shibboleth` first and stops with t
 8105 is built from it locally (`shibboleth/Dockerfile`: the config files laid over it; every `RUN` has a `grep` that fails the build when the
 image is not shaped as assumed).
 
-**Assumptions about the image, from its documentation and not yet from a run.** The first run on a throwaway stack settles these; a mismatch
-is a one-line change in `shibboleth/`, and `pull.sh`'s output shows each one:
+**What the harness assumes about the image** (settled by the pull and the first run; `pull.sh` prints each one):
 - Now known from the image's build history rather than assumed: IdP home `/opt/shibboleth-idp`; Tomcat 11 at `/usr/local/tomcat`, serving
   HTTPS on 443 with its own PEM certificate in `/opt/certs` (the harness keeps the image's `server.xml` and publishes 443 as 8105, so the
   browser contexts ignore HTTPS errors); the IdP deployed as `webapps/idp.war`; `/usr/bin/startup.sh` as the command.
@@ -250,18 +249,34 @@ is a one-line change in `shibboleth/`, and `pull.sh`'s output shows each one:
   `#password`, a button named `_eventId_proceed`); the attribute release consent page, if it appears, has the same button name and the spec
   clicks it.
 
-**Facts to record at the first run.** These Shibboleth behaviors were unverified when 0.15.0 was planned (plan sections 5 and 12). The spec
-records each as a `fact` annotation (the Playwright report and the list reporter's annotations) and asserts only WordPress's side, so a
-verify run's report carries them; copy them here, with the run's date and IdP version, and into the docs matrix:
-1. Whether Shibboleth encrypts when the SP publishes only an encryption key and never signs (S1 and S2 assert it did: an `EncryptedAssertion`
-   and no clear assertion; the managed key is why).
-2. The data and key-transport algorithms of an IdP 5 response (S2's `fact`: GCM or CBC, OAEP digest and MGF).
-3. What Shibboleth does with a request for NameID format `emailAddress` (S7's `fact`; the default request is `unspecified` and S2 proves it is
-   accepted).
-4. What Shibboleth does with an AuthnRequest it has already answered, the replay cache (S7's `fact`; S6 proves reuse off sends a new ID).
-5. Whether the attribute release consent page is shown by default (S2's `fact`).
+**Facts recorded at the first run (2026-12-03, IdP 5.2.3 from the pinned image, against release/0.15.0 `b9d0b57`).** The spec records each
+as a `fact` annotation and asserts only WordPress's side (read them with `--reporter=json`); these are the first-run values:
+1. **No SP signing key, encryption key only (the managed key):** Shibboleth encrypts. The Response carries its own signature and the
+   assertion is an `EncryptedAssertion` with no clear assertion (S2 asserts both). The IdP's audit log names the encryption `AES256-GCM`
+   and the NameID `transient`.
+2. **Algorithms of an IdP 5 response:** Response signature RSA-SHA256 with a SHA-256 digest and exclusive c14n; data encryption
+   AES-256-GCM (`xmlenc11#aes256-gcm`); key transport `rsa-oaep-mgf1p` with a SHA-1 `DigestMethod` (the OAEP default). VIP SSO accepted
+   all of it with its defaults.
+3. **A request for NameID format `emailAddress`:** refused. The IdP logs "unsupportable identifier format" and answers with an error
+   Response, status `InvalidNameIDPolicy`, no assertion. The default request (`unspecified`, S2) is accepted. The IdP also logs that it
+   ignores SP-metadata NameIDFormat entries that include `unspecified`; the NameID is still transient.
+4. **A replayed AuthnRequest:** refused by the IdP's replay cache ("Rejecting replayed message ID", `MessageReplay`); no second Response
+   reaches the ACS. Why reuse must stay off: two clicks with the same request ID would fail on Shibboleth (S6 asserts two different IDs and a
+   sign-in on the second).
+5. **Attribute release consent page:** not shown by default for this release. The browser does see two auto-submitting interstitial pages
+   of the IdP's own (client storage), which the spec clicks through.
+6. **Refusal wording:** on an encrypted response only the uniform text "The sign-in response could not be accepted." is shown, by design
+   (`disclosable_sign_in_refusals`); an unbound administrator's reason (`identity_refused`, `unbound_privileged`) is in the audit line
+   (S5 asserts it).
+7. **What the first run changed in the harness:** the image's `server.xml` and its HTTPS were kept (not replaced); the active
+   `shibboleth.LDAPValidator` line is swapped for `shibboleth.HTPasswdValidator` (not the JAAS comment); the resolver and filter use the
+   image's own syntax (default namespace, `permitAny`); `user get` has no `first_name` field (user meta); routes do not see the IdP's redirect
+   hops, so the specs read request IDs from the page's own requests. The first sign-in refused with `user_login_too_long` while the IdP
+   released no attributes (the NameID is transient and long), which is why a broken release shows up as a login error, not as a missing
+   attribute.
 
-Recorded at the first run: none yet. The run was not made when this was written (the image had not been pulled).
+Run alone on its own stack with `bash tests/e2e/shibboleth/run-alone.sh` (project `vipsso-shib188`, torn down on exit); the full `run.sh`
+includes it. First run result: S1 to S7, 7 passed.
 
 **Ports and teardown.** 8104 WordPress, 8105 the IdP; clear of 8090 to 8103 and Keycloak's 8091. `docker compose down -v` (the end of `run.sh`
 without `--keep`) removes both, their volume and `shibboleth/generated/`.
