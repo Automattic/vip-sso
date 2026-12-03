@@ -22,8 +22,11 @@ const { WEB, CLI, COOKIE, TOKEN_FORM, NONCE_FORM, PER_CLIENT, WINDOW, startRows,
  *     The start budgets (red team 0.13.1 VAL-02): one client (REMOTE_ADDR)
  *     past 120 starts that write rows in 60 s is refused with HTTP 429
  *     "Sign-in is busy" and a Retry-After header, writes no row and one
- *     `sign_in_start_capped` line (`site_id`, `cap` `client`, no address);
- *     a browser with a live request still passes.
+ *     `sign_in_start_capped` line (`site_id`, `cap` `client`, no address).
+ *     0.15.1 (red team 0.15.1 CH-06): a browser with a live request is sent
+ *     on again only inside the budget when the managed signing key signs the
+ *     request it resends; with no managed signing key (VIP_SAML_SIGN_REQUESTS
+ *     false, or an operator keypair) the resend is still not counted.
  *     0.14.0 (plan 3.3): past the ceiling (6,000 per options table in 60 s) a
  *     new start is no longer the 429 of 0.13.1. It gets a redirect to the IdP
  *     and a signed cookie (`v1.<payload>.<mac>`, under 300 bytes, in the same
@@ -228,7 +231,7 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 		}
 	} );
 
-	test( 'past its budget of 120 starts a minute, one client is refused with 429 "Sign-in is busy", Retry-After, no rows and one audit line; a live request still passes', async ( { browser } ) => {
+	test( 'past its budget of 120 starts a minute, one client is refused with 429 "Sign-in is busy", Retry-After, no rows and one audit line; a live request the managed key would sign again is refused too', async ( { browser } ) => {
 		clearStartState();
 
 		const holder = await browser.newContext();
@@ -275,13 +278,72 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 			const capped = auditEvents( WEB ).slice( before ).filter( ( e ) => 'sign_in_start_capped' === e.event );
 			expect( capped, 'refusals, one line, the site and the limit only' ).toEqual( [ { event: 'sign_in_start_capped', site_id: 1, cap: 'client' } ] );
 
-			// The browser that started before the budget was spent is not caught by it.
-			await held.goto( `${ BASE }/sso/login` );
-			await held.waitForURL( /localhost:8091/, { timeout: 15000 } );
-			expect( startRows(), 'and reusing its request writes no row either' ).toBe( rows );
+			// 0.15.1 (red team 0.15.1 CH-06): sending the browser's live request again
+			// signs it with the managed key, a private key operation, so it is counted
+			// in the same budget and refused past it. Without a managed signing key it
+			// is still exempt (the next test).
+			const again = await held.goto( `${ BASE }/sso/login` );
+			expect( again.status(), 'the browser with a live request is refused like any start that signs' ).toBe( 429 );
+			expect( await held.content(), 'the client\'s limit' ).toContain( CLIENT_TEXT );
+			expect( held.url(), 'never sent to the IdP' ).not.toContain( 'localhost:8091' );
+			expect( startRows(), 'and the refusal writes no row' ).toBe( rows );
 		} finally {
 			await holder.close();
 			clearStartState();
+		}
+	} );
+
+	test( 'without a managed signing key (VIP_SAML_SIGN_REQUESTS false), a browser with a live request still passes after its address spent the budget', async ( { browser } ) => {
+		clearStartState();
+		// Set before the first start: the reuse context names the signing mode, so the request must be made unsigned to be sent again unsigned.
+		wp( CLI, `option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_SIGN_REQUESTS: 'false' } ) }' --format=json` );
+
+		const holder = await browser.newContext();
+
+		try {
+			const held = await holder.newPage();
+			const sent = [];
+			held.on( 'request', ( r ) => {
+				if ( /localhost:8091/.test( r.url() ) && samlRequestOf( r.url() ) ) {
+					sent.push( r.url() );
+				}
+			} );
+			await held.goto( `${ BASE }/sso/login` );
+			await held.waitForURL( /localhost:8091/, { timeout: 15000 } );
+			expect( sent, 'an AuthnRequest went to the IdP' ).toHaveLength( 1 );
+			expect( new URL( sent[ 0 ] ).searchParams.has( 'Signature' ), 'unsigned: no managed key signs' ).toBe( false );
+			expect( await bindingCookie( holder ), 'this browser has a live request before the budget is spent' ).toBeTruthy();
+
+			let spent = 1;
+			for ( ; spent < PER_CLIENT; spent += 1 ) {
+				if ( 302 !== ( await freshStart() ).status ) {
+					break;
+				}
+			}
+			const rows = startRows();
+
+			let refusedSeen = 0;
+			for ( let i = 0; i < 2; i += 1 ) {
+				const refused = await freshStart();
+				if ( 302 === refused.status ) {
+					continue; // the window turned
+				}
+				refusedSeen += 1;
+				expect( refused.status, 'a new start past the budget is still refused' ).toBe( 429 );
+			}
+			expect( refusedSeen, 'the budget was spent' ).toBeGreaterThan( 0 );
+
+			// Sending the unsigned request again costs no private key operation and writes nothing: not counted.
+			await held.goto( `${ BASE }/sso/login` );
+			await held.waitForURL( /localhost:8091/, { timeout: 15000 } );
+			expect( sent, 'sent to the IdP again' ).toHaveLength( 2 );
+			expect( samlRequestOf( sent[ 1 ] ), 'the same AuthnRequest' ).toBe( samlRequestOf( sent[ 0 ] ) );
+			expect( new URL( sent[ 1 ] ).searchParams.has( 'Signature' ), 'still unsigned' ).toBe( false );
+			expect( startRows(), 'and reusing its request writes no row either' ).toBe( rows );
+		} finally {
+			for ( const step of [ () => holder.close(), () => wpResult( CLI, 'option delete e2e_env_overrides' ), () => clearStartState() ] ) {
+				try { await step(); } catch ( e ) { console.warn( `signing-off budget cleanup: ${ e.message }` ); }
+			}
 		}
 	} );
 
