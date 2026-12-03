@@ -226,7 +226,7 @@ function attribute_mapping( $map ) {
 	$incoming = (array) $map;
 
 	foreach ( array( 'user_email', 'first_name', 'last_name', 'display_name' ) as $field ) {
-		$set      = '' !== operator_attribute_name( $field, $env )
+		$set = '' !== operator_attribute_name( $field, $env )
 			|| ( isset( $incoming[ $field ], UPSTREAM_ATTRIBUTE_DEFAULTS[ $field ] ) && UPSTREAM_ATTRIBUTE_DEFAULTS[ $field ] !== $incoming[ $field ] )
 			|| ( ! isset( UPSTREAM_ATTRIBUTE_DEFAULTS[ $field ] ) && ! empty( $incoming[ $field ] ) );
 

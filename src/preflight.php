@@ -279,7 +279,7 @@ function run( array $args = array() ) {
  * because of a profile, and no value from the site is echoed.
  */
 const IDP_PROFILES = array(
-	'entra'       => array(
+	'entra'      => array(
 		'label' => 'Microsoft Entra ID (Azure AD, Office 365)',
 		'class' => 'B',
 		'hosts' => array( 'sts.windows.net', 'login.microsoftonline.com', 'login.microsoftonline.us', 'login.partner.microsoftonline.cn' ),
@@ -295,14 +295,14 @@ const IDP_PROFILES = array(
 			'Register the app with the SP entity ID and ACS URL; no claim renaming is needed.',
 		),
 	),
-	'azure_b2c'   => array(
+	'azure_b2c'  => array(
 		'label' => 'Azure AD B2C',
 		'class' => 'D',
 		'hosts' => array( '.b2clogin.com' ),
 		'auto'  => array( 'Standard claim and attribute names, as for any IdP.' ),
 		'needs' => array( 'B2C needs a custom policy that issues SAML assertions; set it up with the identity provider administrator before testing.' ),
 	),
-	'okta'        => array(
+	'okta'       => array(
 		'label' => 'Okta',
 		'class' => 'C',
 		'hosts' => array( '.okta.com', '.oktapreview.com', '.okta-emea.com', '.okta.mil' ),
@@ -313,101 +313,101 @@ const IDP_PROFILES = array(
 		),
 		'needs' => array( 'Add a group attribute statement (name `groups`) to send groups; Okta sends none by default.' ),
 	),
-	'onelogin'    => array(
+	'onelogin'   => array(
 		'label' => 'OneLogin',
 		'class' => 'C',
 		'hosts' => array( '.onelogin.com' ),
 		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
 		'needs' => array( 'Confirm the connector signs with SHA-256. A SHA-1 default is refused (`weak_algorithm`); change it in OneLogin, or opt in with `VIP_SAML_ALLOW_SHA1` as a bridge.' ),
 	),
-	'auth0'       => array(
+	'auth0'      => array(
 		'label' => 'Auth0',
 		'class' => 'E',
 		'hosts' => array( '.auth0.com' ),
 		'auto'  => array( 'Email, name and group attribute names are recognized.' ),
 		'needs' => array( 'Auth0 signs with rsa-sha1 and SHA-1 digests by default, which VIP SSO refuses (`weak_algorithm`). Set the SAML2 add-on to RSA-SHA256 and SHA-256 digests, or opt in with `VIP_SAML_ALLOW_SHA1` (audited on every use) while you change it.' ),
 	),
-	'google'      => array(
+	'google'     => array(
 		'label' => 'Google Workspace',
 		'class' => 'B',
 		'hosts' => array( 'accounts.google.com' ),
 		'auto'  => array( 'The primary email NameID (unspecified format) stands in for the email attribute.' ),
 		'needs' => array( 'Google sends no group attribute, so role mapping has nothing to read: use a default role.' ),
 	),
-	'pingone'     => array(
+	'pingone'    => array(
 		'label' => 'PingOne',
 		'class' => 'C',
 		'hosts' => array( '.pingone.com', '.pingone.eu', '.pingone.ca', '.pingone.asia', '.pingone.com.au' ),
 		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
 		'needs' => array( 'Map the group attribute in the PingOne application attribute mappings.' ),
 	),
-	'jumpcloud'   => array(
+	'jumpcloud'  => array(
 		'label' => 'JumpCloud',
 		'class' => 'C',
 		'hosts' => array( 'sso.jumpcloud.com' ),
 		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
 		'needs' => array( 'Add a custom attribute for groups if roles are mapped.' ),
 	),
-	'duo'         => array(
+	'duo'        => array(
 		'label' => 'Duo Single Sign-On',
 		'class' => 'C',
 		'hosts' => array( '.sso.duosecurity.com' ),
 		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
 		'needs' => array( 'Map the email, name and group attributes in the Duo application.' ),
 	),
-	'salesforce'  => array(
+	'salesforce' => array(
 		'label' => 'Salesforce',
 		'class' => 'C',
 		'hosts' => array( '.my.salesforce.com', '.force.com' ),
 		'auto'  => array( 'A signed assertion is accepted.' ),
 		'needs' => array( 'Release the email and name attributes from the connected app; role mapping needs a custom attribute.' ),
 	),
-	'cyberark'    => array(
+	'cyberark'   => array(
 		'label' => 'CyberArk Identity',
 		'class' => 'C',
 		'hosts' => array( '.id.cyberark.com', '.my.idaptive.app' ),
 		'auto'  => array( 'A signed assertion is accepted.' ),
 		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
 	),
-	'delinea'     => array(
+	'delinea'    => array(
 		'label' => 'Delinea (Centrify)',
 		'class' => 'C',
 		'hosts' => array( '.my.centrify.net', '.my.centrify.com' ),
 		'auto'  => array( 'A signed assertion is accepted.' ),
 		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
 	),
-	'secureauth'  => array(
+	'secureauth' => array(
 		'label' => 'SecureAuth',
 		'class' => 'C',
 		'hosts' => array( '.secureauth.com' ),
 		'auto'  => array( 'A signed assertion is accepted.' ),
 		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
 	),
-	'oracle'      => array(
+	'oracle'     => array(
 		'label' => 'Oracle Identity Cloud',
 		'class' => 'C',
 		'hosts' => array( '.identity.oraclecloud.com', '.identity.pgs.oraclecloud.com' ),
 		'auto'  => array( 'A signed assertion is accepted.' ),
 		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
 	),
-	'adfs'        => array(
-		'label' => 'Active Directory Federation Services (AD FS)',
-		'class' => 'D',
+	'adfs'       => array(
+		'label'    => 'Active Directory Federation Services (AD FS)',
+		'class'    => 'D',
 		'segments' => array( '/adfs/' ),
-		'auto'  => array( 'Email, name and group claim URIs and `memberOf` are recognized.' ),
-		'needs' => array(
+		'auto'     => array( 'Email, name and group claim URIs and `memberOf` are recognized.' ),
+		'needs'    => array(
 			'AD FS needs claim rules: send the email, name and group attributes as claims (a Send LDAP Attributes as Claims rule, then a Transform rule if the NameID is not an address).',
 			'Sign with SHA-256. The SP metadata publishes an encryption certificate, so a relying party imported from it encrypts with AES-CBC, which VIP SSO accepts only when the Response is signed: set signing to MessageAndAssertion, or turn encryption off on the relying party.',
 		),
 	),
-	'keycloak'    => array(
-		'label' => 'Keycloak',
-		'class' => 'F',
+	'keycloak'   => array(
+		'label'    => 'Keycloak',
+		'class'    => 'F',
 		'segments' => array( '/realms/' ),
-		'auto'  => array( 'Keycloak\'s default "Sign documents" (a signed Response) is accepted in the default `covering` signature mode, with no need to sign assertions; a NameID that is an address stands in for the email attribute.' ),
-		'needs' => array( 'Add attribute mappers for email, name and groups. The default NameID is the username. Turn on the client\'s "Sign assertions" only if VIP_SAML_WANT_ASSERTIONS_SIGNED selects the strict `assertion` mode (the `signature_policy` check shows the mode).' ),
+		'auto'     => array( 'Keycloak\'s default "Sign documents" (a signed Response) is accepted in the default `covering` signature mode, with no need to sign assertions; a NameID that is an address stands in for the email attribute.' ),
+		'needs'    => array( 'Add attribute mappers for email, name and groups. The default NameID is the username. Turn on the client\'s "Sign assertions" only if VIP_SAML_WANT_ASSERTIONS_SIGNED selects the strict `assertion` mode (the `signature_policy` check shows the mode).' ),
 	),
-	'shibboleth'  => array(
+	'shibboleth' => array(
 		'label' => 'Shibboleth IdP / InCommon',
 		'class' => 'A',
 		'paths' => array( '/idp/shibboleth', '/idp/profile/saml2/' ),
@@ -441,7 +441,7 @@ function idp_host_and_path( $value ) {
 		return array( strtolower( rtrim( $m[1], '.' ) ), '' );
 	}
 
-	$parts = parse_url( trim( $value ) );
+	$parts = wp_parse_url( trim( $value ) );
 
 	if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
 		return null;
@@ -1797,7 +1797,7 @@ function sign_in_request_profile( array $config ) {
 	$authn = array_key_exists( 'requestedAuthnContext', $security ) ? $security['requestedAuthnContext'] : true;
 
 	if ( is_array( $authn ) ) {
-		$shown = array_map( static fn( $class ) => terminal_safe( (string) $class ), array_values( $authn ) );
+		$shown = array_map( static fn( $uri ) => terminal_safe( (string) $uri ), array_values( $authn ) );
 	} else {
 		$shown = false === $authn ? 'none' : 'default';
 	}

@@ -877,7 +877,7 @@ function publish_in_metadata( string $metadata, int $now ): string {
 	}
 
 	// KeyDescriptor comes first in an SPSSODescriptor; keep the new key ahead of the old one.
-	$anchor = $sp->firstChild;
+	$anchor = $sp->firstChild; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOMNode property.
 
 	foreach ( $certs as $cert ) {
 		$descriptor = $dom->createElementNS( NS_MD, 'md:KeyDescriptor' );

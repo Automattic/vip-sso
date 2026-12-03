@@ -696,7 +696,7 @@ function operator_metadata_xml() {
 		return '';
 	}
 
-	return ( $chain === trim( $stored ) || $chain === trim( (string) select_idp_entity( trim( $stored ) ) ) ) ? $chain : '';
+	return ( trim( $stored ) === $chain || trim( (string) select_idp_entity( trim( $stored ) ) ) === $chain ) ? $chain : '';
 }
 
 /**
