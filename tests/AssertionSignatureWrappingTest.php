@@ -1,15 +1,19 @@
 <?php
 /**
- * Signed assertions are required on every site (PA-vip-sso-002). These run
- * real php-saml Response::isValid() against the settings Config\harden()
- * actually builds for a site with no SP keypair, so they prove the policy at
- * the library boundary, not only the shape of the config array:
+ * The signature policy at the library boundary (PA-vip-sso-002, amended by
+ * PA-vip-sso-177). These run real php-saml Response::isValid() against the
+ * settings Config\harden() actually builds for a site with no SP keypair, so
+ * they prove the policy at the library boundary, not only the shape of the
+ * config array:
  *
- *   - a response signed only at the response level is refused by default and
- *     accepted only after an explicit VIP_SAML_WANT_ASSERTIONS_SIGNED=false;
+ *   - in the default `covering` mode a response signed only at the response
+ *     level is accepted, and in the strict `assertion` mode
+ *     (VIP_SAML_WANT_ASSERTIONS_SIGNED=true) it is refused;
  *   - XML signature wrapping (XSW) variants that try to get an unsigned or
  *     altered assertion consumed next to a validly signed one are refused,
- *     with schema validation on and off.
+ *     with schema validation on and off, in the default covering mode and in
+ *     the strict mode (the plugin's own covering floor, with php-saml's
+ *     checks bypassed, is in CoveringSignatureTest).
  *
  * Every wrapping variant fails today at php-saml 3.8.2's single-assertion
  * count, before any digest work. That control is php-saml's, not ours; these
@@ -168,16 +172,65 @@ class AssertionSignatureWrappingTest extends TestCase {
 		$this->assertSame( 'jane@corp.test', $name_id );
 	}
 
-	public function test_a_response_only_signed_response_is_refused_unless_explicitly_allowed(): void {
+	public function test_a_response_only_signed_response_is_accepted_by_default_and_refused_in_the_strict_mode(): void {
 		$xml = Utils::addSign( self::response( self::assertion( '_a1', 'jane@corp.test' ) ), self::$key, self::$cert );
 
 		[ $valid, $error ] = $this->validate( $xml );
-		$this->assertFalse( $valid, 'refused by default' );
-		$this->assertStringContainsString( 'The Assertion of the Response is not signed and the SP requires it', $error );
+		$this->assertTrue( $valid, 'the default covering mode accepts a Response signature: ' . $error );
 
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=covering' );
 		[ $valid, $error ] = $this->validate( $xml );
-		$this->assertTrue( $valid, 'accepted only with the explicit override: ' . $error );
+		$this->assertTrue( $valid, 'covering by name: ' . $error );
+
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
+		[ $valid, $error ] = $this->validate( $xml );
+		$this->assertFalse( $valid, 'refused in the strict mode' );
+		$this->assertStringContainsString( 'The Assertion of the Response is not signed and the SP requires it', $error );
+	}
+
+	/** Nothing signed is refused in both modes, strict mode on or off in php-saml. */
+	public function test_nothing_signed_is_refused_in_both_modes(): void {
+		foreach ( [ null, 'covering', 'assertion' ] as $mode ) {
+			null === $mode ? putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) : putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=' . $mode );
+
+			[ $valid, $error ] = $this->validate( self::response( self::assertion( '_a1', 'jane@corp.test' ) ) );
+
+			$this->assertFalse( $valid, (string) $mode );
+			$this->assertNotSame( '', $error );
+		}
+	}
+
+	/**
+	 * The wrapping shapes below in the strict mode too: php-saml's single
+	 * assertion count and ID checks do not depend on the mode.
+	 *
+	 * @dataProvider schema_modes
+	 */
+	public function test_the_wrapping_shapes_are_refused_in_the_strict_mode_too( bool $schema ): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
+
+		$shapes = [
+			'unsigned assertion in extensions' => self::response(
+				self::assertion( '_evil', 'victim@corp.test' ),
+				'<samlp:Extensions>' . self::signed_assertion( '_a1', 'jane@corp.test' ) . '</samlp:Extensions>'
+			),
+			'assertion in the signature object' => self::response(
+				str_replace(
+					'</ds:Signature>',
+					'<ds:Object>' . self::assertion( '_evil', 'victim@corp.test' ) . '</ds:Object></ds:Signature>',
+					self::signed_assertion( '_a1', 'jane@corp.test' )
+				)
+			),
+			'wrapping the signed original'     => self::response(
+				str_replace( '</saml:Assertion>', self::signed_assertion( '_a1', 'jane@corp.test' ) . '</saml:Assertion>', self::assertion( '_a1', 'victim@corp.test' ) )
+			),
+		];
+
+		foreach ( $shapes as $label => $xml ) {
+			[ $valid ] = $this->validate( $xml, [ 'wantXMLValidation' => $schema ] );
+
+			$this->assertFalse( $valid, $label );
+		}
 	}
 
 	/**

@@ -71,6 +71,8 @@ use function WPVIP\SSO\setting;
 use function WPVIP\SSO\source_refused;
 
 use const WPVIP\SSO\Config\METADATA_XML_FILTER_NAME;
+use const WPVIP\SSO\Config\SIGNATURE_MODE_ASSERTION;
+use const WPVIP\SSO\Config\SIGNATURE_MODE_COVERING;
 use const WPVIP\SSO\Census\CENSUS_CLI_SECONDS;
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
@@ -1029,7 +1031,7 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 
 	if ( $refused ) {
 		$warns[] = sprintf(
-			'A vip_simple_saml_config_source filter tried to lower the protection of %s (turn it off; for VIP_SAML_ALLOW_VIP_SUPPORT, turn it on); the value is ignored, so the setting stays as the settings screen or the default leaves it (signed assertions stay required, forced SSO set on the settings screen stays forced). Only a constant, VIP_SSO_CONFIG, or an environment variable can change it that way. Remove the filter, or set the value there if that is intended.',
+			'A vip_simple_saml_config_source filter tried to lower the protection of %s (turn it off; for VIP_SAML_ALLOW_VIP_SUPPORT, turn it on); the value is ignored, so the setting stays as the settings screen or the default leaves it (forced SSO set on the settings screen stays forced). Only a constant, VIP_SSO_CONFIG, or an environment variable can change it that way. Remove the filter, or set the value there if that is intended.',
 			implode( ', ', $refused )
 		);
 	}
@@ -1663,7 +1665,16 @@ function key_matches_cert( $key, $cert ) {
  * known here, so it follows whatever Config\harden() decides. php-saml
  * enforces it, and the destination, audience, and conditions checks, only
  * in strict mode, so strict mode off fails the check whatever the signing
- * settings say. Config\harden() turns strict on and debug off; only code
+ * settings say.
+ *
+ * The signature mode (PA-vip-sso-177): `assertion` when wantAssertionsSigned
+ * is on (the Assertion itself must be signed), `covering` when it is off (a
+ * verified signature on the Response or the Assertion that covers the one
+ * assertion). `covering` is the default and passes. It is a warning only
+ * when VIP_SAML_WANT_ASSERTIONS_SIGNED chose `assertion` and code left
+ * wantAssertionsSigned off. The covering floor
+ * (Security\require_covering_signature()) runs in both modes, whatever any
+ * filter does, and `signature_floor` says so. Config\harden() turns strict on and debug off; only code
  * that runs after it, such as a vip_simple_saml_settings filter, can undo
  * that. Either one fails the check (debug: PA-vip-sso-067).
  *
@@ -1677,8 +1688,11 @@ function check_signature_policy( $settings, array $config = array() ) {
 	}
 
 	$security = $settings->getSecurityData();
+	$decided  = SIGNATURE_MODE_COVERING !== parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
 	$detail   = array(
 		'want_assertions_signed' => ! empty( $security['wantAssertionsSigned'] ),
+		'signature_mode'         => ! empty( $security['wantAssertionsSigned'] ) ? SIGNATURE_MODE_ASSERTION : SIGNATURE_MODE_COVERING,
+		'signature_floor'        => true,
 		'want_messages_signed'   => ! empty( $security['wantMessagesSigned'] ),
 		'source'                 => want_assertions_signed_source( $config, ! empty( $security['wantAssertionsSigned'] ) ),
 		'strict'                 => (bool) $settings->isStrict(),
@@ -1691,8 +1705,8 @@ function check_signature_policy( $settings, array $config = array() ) {
 		$fails[] = 'Strict mode is off in the final SAML settings, usually set by a vip_simple_saml_settings filter: php-saml does not enforce signed assertions, destination, audience, or conditions.';
 	}
 
-	if ( ! $detail['want_assertions_signed'] ) {
-		$warns[] = 'Signed assertions are not required (wantAssertionsSigned is false): a sign-in response is accepted when only the outer response is signed.';
+	if ( $decided && ! $detail['want_assertions_signed'] ) {
+		$warns[] = 'VIP_SAML_WANT_ASSERTIONS_SIGNED requires the assertion itself to be signed, but the final SAML settings do not (wantAssertionsSigned is false), usually because a filter turned it off: a sign-in response is accepted when only the outer response is signed. VIP SSO still requires that signature to cover the one assertion.';
 	}
 
 	// E3: VIP_SAML_WANT_MESSAGES_SIGNED is one-way. A layer that tried to
@@ -1711,13 +1725,18 @@ function check_signature_policy( $settings, array $config = array() ) {
 		$fails[] = 'php-saml debug mode is on in the final SAML settings, usually set by a vip_simple_saml_settings filter: php-saml prints its validation errors (such as the expected issuer and audience) to whoever posts a sign-in response, before VIP SSO can replace them with its uniform refusal. Remove the filter that sets debug.';
 	}
 
-	return resolve( 'signature_policy', $fails, $warns, 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.', $detail );
+	$ok = $detail['want_assertions_signed']
+		? 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.'
+		: 'Signature mode is covering: the identity provider signature on the Response or the Assertion is accepted when it covers the one assertion, and strict mode is on.';
+
+	return resolve( 'signature_policy', $fails, $warns, $ok, $detail );
 }
 
 /**
  * Where the effective wantAssertionsSigned comes from. Config\harden() sets
- * it, from VIP_SAML_WANT_ASSERTIONS_SIGNED or its default of true; code can
- * change it afterward. Checked in this order:
+ * it, from VIP_SAML_WANT_ASSERTIONS_SIGNED or its default (the `covering`
+ * mode, wantAssertionsSigned false); code can change it afterward. Checked
+ * in this order:
  *
  *   1. No value in the built config: php-saml's own default, false,
  *      applies. harden() always sets the key, so when a layer is recorded
@@ -1737,11 +1756,9 @@ function check_signature_policy( $settings, array $config = array() ) {
  *      "code (vip_simple_saml_config_source filter)" when that filter
  *      supplied the value; "<that name> (ignored value)", or "code
  *      (vip_simple_saml_config_source filter, ignored value)", when harden()
- *      does not understand the value, which keeps the requirement on; "default"
- *      with no value and a true result, or "default
- *      (vip_simple_saml_config_source filter value refused)" when env()
- *      refused that filter's false value. A value that still disagrees came
- *      from code nothing recorded: "code (filter)".
+ *      does not understand the value, which keeps the stricter `assertion`
+ *      mode; "default" with no value. A value that still disagrees came from
+ *      code nothing recorded: "code (filter)".
  *
  * Read only: preflight's build_config() has already run the config chain,
  * so the accessor holds that build's layer, and no audit line is written
@@ -1760,12 +1777,12 @@ function want_assertions_signed_source( array $config, $effective ) {
 		return null === $removed_by ? 'php-saml default' : 'code (' . $removed_by . ' filter, key removed)';
 	}
 
-	// Read the setting with harden()'s own parse: only an explicit false
-	// turns the requirement off, and any value it does not understand (a
-	// typo such as `disabled`) keeps it on.
+	// Read the setting with harden()'s own parse: `covering` (also the
+	// default) leaves wantAssertionsSigned off, and any value it does not
+	// understand (a typo such as `disabled`) keeps the strict mode on.
 	$value   = env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
 	$parsed  = parse_want_assertions_signed( $value );
-	$decided = false !== $parsed;
+	$decided = SIGNATURE_MODE_COVERING !== $parsed;
 	$differs = $decided !== (bool) $effective;
 	$layer   = signing_overridden_by();
 
@@ -1782,11 +1799,7 @@ function want_assertions_signed_source( array $config, $effective ) {
 	}
 
 	if ( null === $env_source ) {
-		if ( $effective && source_refused( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) ) {
-			return 'default (vip_simple_saml_config_source filter value refused)';
-		}
-
-		return $effective ? 'default' : 'code (filter)';
+		return $differs ? 'code (filter)' : 'default';
 	}
 
 	if ( $differs ) {

@@ -42,6 +42,15 @@ class ConfigTest extends TestCase {
 		// of PHPUnit's output; tests that assert on them capture their own.
 		$this->log_file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-log' );
 		$this->previous_log = ini_set( 'error_log', $this->log_file );
+
+		// PA-vip-sso-177: the default signature mode is `covering`, where
+		// php-saml's wantAssertionsSigned is off and nothing is a downgrade.
+		// This class's layer-audit tests are about the strict `assertion`
+		// mode and the code that downgrades it, so they start there; the
+		// mode table, the default and the covering behavior are in
+		// SignatureModeTest. A test that needs another start (the default,
+		// a config source) unsets or sets the variable itself.
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=assertion' );
 	}
 
 	protected function tearDown(): void {
@@ -516,9 +525,9 @@ class ConfigTest extends TestCase {
 			'typo flase' => [ 'flase' ],
 			'nope'       => [ 'nope' ],
 			'disabled'   => [ 'disabled' ],
-			'empty'      => [ '' ],
 			'true'       => [ 'true' ],
 			'1'          => [ '1' ],
+			'assertion'  => [ 'assertion' ],
 		];
 	}
 
@@ -646,10 +655,14 @@ class ConfigTest extends TestCase {
 	}
 
 	/**
+	 * PA-vip-sso-177: `false`, `off` and the other explicit false values pick
+	 * the `covering` mode. That is the default, not a downgrade: signing off
+	 * in php-saml's terms, and no line at all.
+	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_turning_signing_off_is_logged_once_per_request_by_name_only(): void {
+	public function test_covering_mode_is_not_a_downgrade_and_logs_nothing(): void {
 		$this->configure_idp_env();
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=off' );
 
@@ -661,11 +674,7 @@ class ConfigTest extends TestCase {
 
 		$this->assertFalse( $configs[0]['security']['wantAssertionsSigned'] );
 		$this->assertFalse( $configs[1]['security']['wantAssertionsSigned'] );
-
-		$disabled = self::lines_for( $lines, 'assertion_signing_disabled' );
-		$this->assertCount( 1, $disabled, 'one line per request, however many times the config is built' );
-		$this->assertStringContainsString( 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}', $disabled[0] );
-		$this->assertSame( [], self::lines_for( $lines, 'config_value_ignored' ), 'a recognized false is not an ignored value' );
+		$this->assertSame( [], $lines, 'no assertion_signing_disabled, no config_value_ignored' );
 	}
 
 	/**
@@ -695,23 +704,32 @@ class ConfigTest extends TestCase {
 	 * @dataProvider non_string_values
 	 */
 	public function test_non_string_override_values( $value, bool $expected ): void {
-		$this->assertSame( $expected, false !== \WPVIP\SSO\Config\parse_want_assertions_signed( $value ) );
+		$mode = \WPVIP\SSO\Config\parse_want_assertions_signed( $value );
+
+		// A value the parse does not understand (null) keeps the strict mode.
+		$this->assertSame( $expected, \WPVIP\SSO\Config\SIGNATURE_MODE_COVERING !== $mode );
 	}
 
 	/**
-	 * The same values from a registered config source: a source can keep
-	 * signing on, never turn it off (PA-vip-sso-030), so every one of them
-	 * builds with signing on.
+	 * The same values from a registered config source are read as the same
+	 * modes (PA-vip-sso-177): a source can pick `assertion`, and a false value
+	 * is the default mode, so nothing a source returns lowers a mode a
+	 * constant, VIP_SSO_CONFIG or an environment variable chose (those are
+	 * read first; the source is not asked).
 	 *
 	 * @dataProvider non_string_values
 	 */
-	public function test_non_string_config_source_values_never_turn_signing_off( $value, bool $expected ): void {
+	public function test_non_string_config_source_values_are_read_as_modes( $value, bool $expected ): void {
 		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
 		add_filter( 'vip_simple_saml_config_source', function ( $sourced, $name ) use ( $value ) {
 			return 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? $value : $sourced;
 		}, 10, 2 );
 
-		$this->assertTrue( finalize( [] )['security']['wantAssertionsSigned'] );
+		// A null or empty source value is no value, so the default applies.
+		$strict = $expected && null !== $value;
+
+		$this->assertSame( $strict, finalize( [] )['security']['wantAssertionsSigned'] );
 	}
 
 	public static function non_string_values(): array {
@@ -723,7 +741,7 @@ class ConfigTest extends TestCase {
 			'int 2'          => [ 2, true ],
 			'float 1.5'      => [ 1.5, true ],
 			'bool true'      => [ true, true ],
-			'null (not set)' => [ null, true ],
+			'null (not set)' => [ null, false ],
 			'empty array'    => [ [], true ],
 			'array [false]'  => [ [ false ], true ],
 			'array [x]'      => [ [ 'x' ], true ],
@@ -753,7 +771,7 @@ class ConfigTest extends TestCase {
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_int_zero_in_vip_sso_config_turns_signing_off(): void {
+	public function test_int_zero_in_vip_sso_config_picks_the_covering_mode_silently(): void {
 		$this->configure_idp_env();
 		define( 'VIP_SSO_CONFIG', [ 'want_assertions_signed' => 0 ] );
 
@@ -763,7 +781,7 @@ class ConfigTest extends TestCase {
 		} );
 
 		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
-		$this->assertCount( 1, self::lines_for( $lines, 'assertion_signing_disabled' ) );
+		$this->assertSame( [], self::lines_for( $lines, 'assertion_signing_disabled' ), 'covering is the default, not a downgrade' );
 		$this->assertSame( [], self::lines_for( $lines, 'config_value_ignored' ) );
 	}
 
@@ -864,7 +882,7 @@ class ConfigTest extends TestCase {
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_the_environment_setting_alone_names_only_the_setting(): void {
+	public function test_the_environment_setting_alone_is_the_covering_mode_with_no_line(): void {
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 		$this->chain( null );
 
@@ -874,7 +892,7 @@ class ConfigTest extends TestCase {
 		} );
 
 		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertSame( [], $lines, 'PA-vip-sso-177: false is the covering mode, not a downgrade' );
 		$this->assertNull( signing_overridden_by() );
 	}
 
@@ -885,13 +903,13 @@ class ConfigTest extends TestCase {
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_an_incoming_false_that_agrees_with_the_setting_names_only_the_setting(): void {
+	public function test_an_incoming_false_that_agrees_with_the_covering_mode_logs_nothing(): void {
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 		$this->chain( false );
 
 		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
 
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertSame( [], $lines );
 		$this->assertNull( signing_overridden_by() );
 	}
 
@@ -925,7 +943,7 @@ class ConfigTest extends TestCase {
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_a_settings_filter_that_turns_signing_back_on_logs_nothing(): void {
+	public function test_a_settings_filter_that_turns_signing_on_over_the_covering_mode_logs_nothing(): void {
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 		$this->chain( null );
 		$this->settings_filter( true );
@@ -936,7 +954,7 @@ class ConfigTest extends TestCase {
 		} );
 
 		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], self::lines_for( $lines, 'assertion_signing_disabled' ) ), 'only harden()\'s existing line; none names the filter' );
+		$this->assertSame( [], self::lines_for( $lines, 'assertion_signing_disabled' ), 'stricter than the setting: silent' );
 		$this->assertSame( 'vip_simple_saml_settings', signing_overridden_by() );
 	}
 
@@ -1090,15 +1108,15 @@ class ConfigTest extends TestCase {
 	}
 
 	/**
-	 * SEC-1 shape C: the setting is off, an incoming key turns it back on,
-	 * and a late filter turns it off again. The late downgrade is logged;
-	 * the final value is what the setting decided, so no layer is named and
-	 * preflight labels the setting.
+	 * SEC-1 shape C, in the covering mode (PA-vip-sso-177): the setting is
+	 * covering, an incoming key turns signing on, and a late filter turns it
+	 * off again. The final value is what the setting decided, so nothing was
+	 * downgraded: no line, and no layer is named.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_a_late_downgrade_back_to_the_setting_is_logged_and_names_no_layer(): void {
+	public function test_a_late_return_to_the_covering_mode_logs_nothing_and_names_no_layer(): void {
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 		$this->chain( true );
 		$this->observe();
@@ -1110,8 +1128,32 @@ class ConfigTest extends TestCase {
 		} );
 
 		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config_late"}' ], array_map( [ self::class, 'payload' ], self::lines_for( $lines, 'assertion_signing_disabled' ) ), 'harden() saw the incoming true and wrote nothing; the late filter did the downgrade' );
+		$this->assertSame( [], self::lines_for( $lines, 'assertion_signing_disabled' ) );
 		$this->assertNull( signing_overridden_by() );
+	}
+
+	/**
+	 * SEC-1 shape C in the strict mode: the setting chose `assertion`, an
+	 * incoming key keeps it, and a late filter turns it off. The downgrade is
+	 * logged under the late name, and that layer is named.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_late_downgrade_of_the_assertion_mode_is_logged_under_the_late_name(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
+		$this->chain( true );
+		$this->observe();
+		$this->late_filter( false );
+
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
+
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"wpsimplesaml_config_late"}' ], array_map( [ self::class, 'payload' ], self::lines_for( $lines, 'assertion_signing_disabled' ) ) );
+		$this->assertSame( 'wpsimplesaml_config_late', signing_overridden_by() );
 	}
 
 	/**
@@ -1502,7 +1544,8 @@ class ConfigTest extends TestCase {
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_a_downgrade_from_the_config_source_filter_is_refused_and_logged_as_that_filter(): void {
+	public function test_a_false_from_the_config_source_filter_is_the_default_mode_and_logs_nothing(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
 		$this->chain( null );
 		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'false' : $value, 10 );
 
@@ -1511,9 +1554,31 @@ class ConfigTest extends TestCase {
 			$config = apply_filters( 'wpsimplesaml_config', [] );
 		} );
 
-		// PA-vip-sso-030: a source can keep the requirement on, never turn it off.
-		$this->assertTrue( $config['security']['wantAssertionsSigned'], 'the sourced downgrade is refused' );
-		$this->assertSame( [ 'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED","source":"vip_simple_saml_config_source"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		// PA-vip-sso-177 (changes PA-vip-sso-030 for this one case): the
+		// covering mode is the default, so a sourced false equals it.
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
+		$this->assertSame( [], $lines, 'accepted, no config_value_refused, no assertion_signing_disabled' );
+	}
+
+	/**
+	 * A source can move the setting to the strict mode, and cannot move a
+	 * mode a constant or environment variable chose: env() never asks it.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_source_can_tighten_but_never_lowers_a_pinned_mode(): void {
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'false' : $value, 10 );
+
+		$this->configure_idp_env();
+		$lines = self::audit_lines( fn() => finalize( [] ) );
+		$this->assertTrue( finalize( [] )['security']['wantAssertionsSigned'], 'the environment chose assertion in setUp; the source is not asked' );
+		$this->assertSame( [], $lines );
+
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
+		unset( $GLOBALS['__wp_filters']['vip_simple_saml_config_source'] );
+		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'assertion' : $value, 10 );
+		$this->assertTrue( finalize( [] )['security']['wantAssertionsSigned'], 'a source can choose the strict mode' );
 	}
 
 	/**
@@ -1537,14 +1602,18 @@ class ConfigTest extends TestCase {
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_a_setting_that_wins_over_the_config_source_is_named_as_the_setting(): void {
+	public function test_a_setting_that_wins_over_the_config_source_is_the_mode_used(): void {
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 		$this->chain( null );
 		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'true' : $value, 10 );
 
-		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
+		$config = null;
+		$lines  = self::audit_lines( function () use ( &$config ) {
+			$config = apply_filters( 'wpsimplesaml_config', [] );
+		} );
 
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertFalse( $config['security']['wantAssertionsSigned'], 'the environment says covering; the source is not asked' );
+		$this->assertSame( [], $lines );
 	}
 
 	// --- SEC-6: per-site dedupe ------------------------------------------
@@ -1557,9 +1626,9 @@ class ConfigTest extends TestCase {
 	 * @preserveGlobalState disabled
 	 */
 	public function test_multisite_lines_are_deduped_per_site_and_carry_the_site_id(): void {
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 		$GLOBALS['__wp_is_multisite'] = true;
 		$this->chain( null );
+		$this->settings_filter( false );
 
 		$lines = self::audit_lines( function () {
 			foreach ( [ 1, 2, 2, 1, 3 ] as $site ) {
@@ -1571,9 +1640,9 @@ class ConfigTest extends TestCase {
 
 		$this->assertSame(
 			[
-				'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED","site_id":1}',
-				'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED","site_id":2}',
-				'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED","site_id":3}',
+				'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_settings","site_id":1}',
+				'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_settings","site_id":2}',
+				'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_settings","site_id":3}',
 			],
 			array_map( [ self::class, 'payload' ], $lines )
 		);
@@ -1586,12 +1655,12 @@ class ConfigTest extends TestCase {
 	 * @preserveGlobalState disabled
 	 */
 	public function test_single_site_lines_carry_no_site_id(): void {
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 		$this->chain( null );
+		$this->settings_filter( false );
 
 		$lines = self::audit_lines( fn() => apply_filters( 'wpsimplesaml_config', [] ) );
 
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], array_map( [ self::class, 'payload' ], $lines ) );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_settings"}' ], array_map( [ self::class, 'payload' ], $lines ) );
 	}
 
 	/** An audit line from the error log, with the log's timestamp prefix removed. */

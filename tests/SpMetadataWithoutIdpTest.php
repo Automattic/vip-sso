@@ -160,6 +160,15 @@ class SpMetadataWithoutIdpTest extends TestCase {
 		$this->assertSame( 'false', self::attr( $this->served(), '//md:SPSSODescriptor', 'WantAssertionsSigned' ) );
 	}
 
+	/** PA-vip-sso-177: the default covering mode publishes false; the strict mode publishes true. */
+	public function test_want_assertions_signed_follows_the_signature_mode(): void {
+		$this->assertSame( 'false', self::attr( $this->served(), '//md:SPSSODescriptor', 'WantAssertionsSigned' ), 'default: covering' );
+
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=assertion' );
+
+		$this->assertSame( 'true', self::attr( $this->served(), '//md:SPSSODescriptor', 'WantAssertionsSigned' ), 'assertion' );
+	}
+
 	public function test_the_sp_certificate_is_published_when_set_and_the_key_never_is(): void {
 		self::use_sp_keypair();
 		[ $cert, $key ] = self::keypair();

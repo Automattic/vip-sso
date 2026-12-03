@@ -800,20 +800,22 @@ class PA003PreflightTest extends TestCase {
 	// ------------------------------------------------------------------
 
 	public function test_signature_policy_pass_when_signed_assertions_are_required(): void {
-		$this->sp_keypair(); // keypair site: wantAssertionsSigned is true on main and after PA-002
+		$this->sp_keypair(); // keypair site: the default covering mode (PA-vip-sso-177) passes
 
 		$this->assert_status( 'pass', $this->preflight(), 'signature_policy' );
 	}
 
-	public function test_signature_policy_warn_when_want_assertions_signed_is_false(): void {
+	/** PA-vip-sso-177: false is the covering mode, not a relaxed one. */
+	public function test_signature_policy_passes_when_want_assertions_signed_is_false(): void {
 		$this->sp_keypair();
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 
-		$this->assert_status( 'warn', $this->preflight(), 'signature_policy' );
+		$this->assert_status( 'pass', $this->preflight(), 'signature_policy' );
 	}
 
 	public function test_signature_policy_reads_the_effective_config_after_every_filter(): void {
 		$this->sp_keypair();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=assertion' );
 		add_filter( 'vip_simple_saml_settings', function ( $c ) {
 			$c['security']['wantAssertionsSigned'] = false;
 			return $c;

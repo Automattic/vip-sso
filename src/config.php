@@ -41,7 +41,6 @@ use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
-use function WPVIP\SSO\source_refused;
 
 /**
  * Filter callback for `wpsimplesaml_idp_metadata_xml_path` (priority 10).
@@ -820,9 +819,13 @@ function finalize( $config ) {
 		$config = $env_config;
 	}
 
-	// What VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default) decided, read
-	// with the side-effect-free parse so this adds no audit line of its own.
-	$decided  = false !== parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
+	// Whether VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default) decided the
+	// strict `assertion` mode, read with the side-effect-free parse so this
+	// adds no audit line of its own. A value the parse does not understand
+	// keeps the stricter mode. Only the strict mode can be downgraded: the
+	// `covering` default turns php-saml's wantAssertionsSigned off by design
+	// (PA-vip-sso-177).
+	$decided  = SIGNATURE_MODE_COVERING !== parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
 	$incoming = isset( $config['security'] ) && is_array( $config['security'] )
 		&& array_key_exists( 'wantAssertionsSigned', $config['security'] );
 
@@ -854,7 +857,9 @@ function finalize( $config ) {
 		if ( $final_signed !== $hardened_signed ) {
 			$layer = 'vip_simple_saml_settings';
 
-			if ( $hardened_signed ) {
+			// A layer turning the requirement off is a downgrade only from
+			// the strict mode; from `covering` it only undid a stricter layer.
+			if ( $hardened_signed && $decided ) {
 				log_once( 'assertion_signing_disabled', 'vip_simple_saml_settings' );
 			}
 		}
@@ -975,7 +980,7 @@ function observe_final( $config ) {
 	if ( $final !== $frame['signed'] ) {
 		$layer = $final === $frame['decided'] ? null : $late;
 
-		if ( $frame['signed'] ) {
+		if ( $frame['signed'] && $frame['decided'] ) {
 			log_once( 'assertion_signing_disabled', $late );
 		}
 	}
@@ -1321,6 +1326,14 @@ function refused_security_holder( bool $write = false, array $refused = array() 
 }
 
 /**
+ * Signature modes of VIP_SAML_WANT_ASSERTIONS_SIGNED (PA-vip-sso-177).
+ * `covering`: a verified IdP signature on the Response or the Assertion that
+ * covers the one assertion. `assertion`: the Assertion itself is signed.
+ */
+const SIGNATURE_MODE_COVERING  = 'covering';
+const SIGNATURE_MODE_ASSERTION = 'assertion';
+
+/**
  * Which code layer, in the latest config build, left wantAssertionsSigned
  * different from what VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default)
  * decided: `wpsimplesaml_config` (a `security` key in the incoming config,
@@ -1486,51 +1499,59 @@ function harden( array $config ) {
 	$config['security'] = array_merge( $security, $config['security'] ?? array() );
 	$config             = enforce_required_security( $config, $required, 'wpsimplesaml_config' );
 
-	// An override that turns the requirement off is a security downgrade, so
-	// leave a trace of it. Only when the override is what turned it off: an
-	// incoming `security` key that turns it back on wins, and then nothing
-	// was downgraded.
-	if ( ! $want_signed && empty( $config['security']['wantAssertionsSigned'] ) ) {
-		log_once( 'assertion_signing_disabled', setting_audit_name( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
-	}
+	// No `assertion_signing_disabled` line here: the setting itself can no
+	// longer lower the protection (`covering` is the default, not a
+	// downgrade). The code layers that can are audited by finalize() and
+	// observe_final(), only when the setting decided the strict mode.
 
 	return $config;
 }
 
 /**
- * Whether php-saml must require the IdP to sign the assertion itself.
- *
- * On by default for every install. Unlike env_bool(), only an explicit
- * false value turns it off: `0`, `false`, `no`, `off` (case-insensitive) or
- * boolean false. A typo such as `flase` must not quietly downgrade a
- * security requirement, so any other value keeps it on and is reported once
- * per request as `config_value_ignored` (the setting name only, never the
- * value). An empty value counts as not set, the same rule env() applies to
- * VIP_SSO_CONFIG and WPVIP_SSO_* variables. When an explicit false does turn
- * it off, harden() reports `assertion_signing_disabled` once per request.
- *
- * Only a constant, VIP_SSO_CONFIG, or an environment variable can turn it
- * off. A `vip_simple_saml_config_source` value that reads as false is ignored
- * by env() (\WPVIP\SSO\refuses_source_value()), the requirement stays on,
- * and `config_value_refused` is written once per request with the setting
- * name and the source label, never the value.
+ * Whether php-saml must require the IdP to sign the assertion itself, which
+ * is the strict `assertion` signature mode (signature_mode()).
  *
  * @return bool
  */
 function want_assertions_signed() {
-	$name = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
+	return SIGNATURE_MODE_ASSERTION === signature_mode();
+}
 
-	// A config source can keep the requirement on, never turn it off: env()
-	// ignored its false value, so the default (on) applies. Leave a trace.
-	if ( source_refused( $name ) ) {
-		log_once( 'config_value_refused', $name, array( 'source' => 'vip_simple_saml_config_source' ) );
-	}
-
+/**
+ * The signature mode VIP_SAML_WANT_ASSERTIONS_SIGNED decides
+ * (PA-vip-sso-177, plan 3.1): `covering` or `assertion`.
+ *
+ * - `covering` (the default, when unset or empty): the IdP signature on the
+ *   Response root or on the Assertion is accepted, provided it covers the
+ *   one assertion. php-saml's wantAssertionsSigned is false. Not a downgrade:
+ *   no audit line. The covering floor (Security\require_covering_signature())
+ *   checks the covering on every sign-in whatever the mode.
+ * - `assertion` (true, 1, yes, on, assertion): the Assertion itself must be
+ *   signed, as every release before 0.15.0 required.
+ *
+ * A value this does not understand (a typo such as `flase`) keeps the
+ * stricter `assertion` mode and is reported once per request as
+ * `config_value_ignored` (the setting name only, never the value). An empty
+ * value counts as not set, the same rule env() applies to VIP_SSO_CONFIG and
+ * WPVIP_SSO_* variables.
+ *
+ * A `vip_simple_saml_config_source` value is read like any other: it can
+ * choose `assertion`, and `covering` equals the default, so a source can
+ * only tighten. env() asks the source only when no constant,
+ * VIP_SSO_CONFIG key or environment variable pinned the setting, so a source
+ * can never lower a mode one of those chose. Code that leaves php-saml's
+ * wantAssertionsSigned false when this decided `assertion` is the downgrade,
+ * audited as `assertion_signing_disabled` (finalize(), observe_final()).
+ *
+ * @return string `covering` or `assertion`.
+ */
+function signature_mode() {
+	$name   = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
 	$parsed = parse_want_assertions_signed( env( $name ) );
 
 	if ( null === $parsed ) {
 		log_once( 'config_value_ignored', setting_audit_name( $name ) );
-		return true;
+		return SIGNATURE_MODE_ASSERTION;
 	}
 
 	return $parsed;
@@ -1555,31 +1576,36 @@ function setting_audit_name( $name ) {
 }
 
 /**
- * The strict VIP_SAML_WANT_ASSERTIONS_SIGNED parse behind
- * want_assertions_signed(), with no audit side effect, so a read-only
- * caller (wp vip-sso preflight) reads the setting exactly as harden() does.
+ * The VIP_SAML_WANT_ASSERTIONS_SIGNED parse behind signature_mode(), with no
+ * audit side effect, so a read-only caller (wp vip-sso preflight, the config
+ * source rule) reads the setting exactly as harden() does.
+ *
+ * - Unset, empty, boolean false, and `0`, `false`, `no`, `off`, `covering`
+ *   (any case, surrounding spaces ignored): `covering`.
+ * - Boolean true, and `1`, `true`, `yes`, `on`, `assertion`: `assertion`.
+ * - Anything else: null, and the caller keeps the stricter `assertion` mode.
  *
  * @param mixed $value Raw value from env().
- * @return bool|null True or false when the value is understood; null when it
- *                   is not, and the requirement stays on.
+ * @return string|null SIGNATURE_MODE_COVERING or SIGNATURE_MODE_ASSERTION
+ *                     when the value is understood; null when it is not.
  */
 function parse_want_assertions_signed( $value ) {
-	if ( null === $value || '' === $value || true === $value ) {
-		return true;
+	if ( null === $value || '' === $value || false === $value ) {
+		return SIGNATURE_MODE_COVERING;
 	}
 
-	if ( false === $value ) {
-		return false;
+	if ( true === $value ) {
+		return SIGNATURE_MODE_ASSERTION;
 	}
 
 	$normalized = is_scalar( $value ) ? strtolower( trim( (string) $value ) ) : null;
 
-	if ( in_array( $normalized, array( '0', 'false', 'no', 'off' ), true ) ) {
-		return false;
+	if ( in_array( $normalized, array( '0', 'false', 'no', 'off', SIGNATURE_MODE_COVERING ), true ) ) {
+		return SIGNATURE_MODE_COVERING;
 	}
 
-	if ( in_array( $normalized, array( '1', 'true', 'yes', 'on' ), true ) ) {
-		return true;
+	if ( in_array( $normalized, array( '1', 'true', 'yes', 'on', SIGNATURE_MODE_ASSERTION ), true ) ) {
+		return SIGNATURE_MODE_ASSERTION;
 	}
 
 	return null;
