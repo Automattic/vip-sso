@@ -30,7 +30,9 @@
  *    existing `_vip_saml_name_id_hash` meta, so every sign-in recorded by an
  *    earlier version is already a binding). A later sign-in with a different
  *    NameID is refused. In strict mode (the default) an administrator-level
- *    account that no operator has bound is refused too, because "first
+ *    account that no operator has bound is refused too (administrator-level
+ *    now, or made so by this sign-in's role mapping: privileged_after_sign_in(),
+ *    red team 0.15.0 V-01), because "first
  *    accepted" is the attack when an administrator exists locally and SSO is
  *    switched on: an operator binds it (`wp vip-sso bind`) or approves its
  *    next sign-in. Accounts SSO creates are bound at creation
@@ -1772,6 +1774,30 @@ function follow_sign_in( $user_id, $hash, $idp = '' ) {
 	}
 
 	return false;
+}
+
+/**
+ * Whether an account is administrator-level now, or will be once this
+ * sign-in's role mapping is applied (Users\mapping_grants_admin(), which
+ * reads the mapping and writes nothing). The strict binding checks run at 8
+ * and 19, before reapply_roles_on_login() (20) writes roles, so they ask
+ * this rather than is_privileged() alone (red team 0.15.0 V-01). With no
+ * attributes passed, the validated assertion's are read.
+ *
+ * @param \WP_User $user       Account.
+ * @param array    $attributes SAML attributes of this sign-in.
+ * @return bool
+ */
+function privileged_after_sign_in( \WP_User $user, array $attributes ) {
+	if ( is_privileged( $user ) ) {
+		return true;
+	}
+
+	if ( array() === $attributes ) {
+		$attributes = asserted_attributes();
+	}
+
+	return \WPVIP\SSO\Users\mapping_grants_admin( $user, $attributes );
 }
 
 /**
@@ -3663,14 +3689,16 @@ function approval_row_present( $user_id ) {
  *
  * @param \WP_User|null|false $user       User resolved by an earlier callback.
  * @param string              $email      Email from the assertion.
- * @param array               $attributes Unused.
+ * @param array               $attributes SAML attributes: what role mapping will grant (privileged_after_sign_in()).
  * @param string              $name_id    Unused: the NameID and its Format are read from php-saml.
  * @return \WP_User|null|false Unchanged from $user.
  */
 function enforce_binding( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
-	settle_deferred_binding( $user, $email );
+	$attributes = is_array( $attributes ) ? $attributes : array();
 
-	$user = evaluate_binding( $user, $email, true );
+	settle_deferred_binding( $user, $email, $attributes );
+
+	$user = evaluate_binding( $user, $email, true, $attributes );
 
 	// Every identity check has returned: this is the account the role and
 	// name writers at 20 may change (resolved_account()), in every mode.
@@ -3688,12 +3716,12 @@ function enforce_binding( $user, $email = '', $attributes = array(), $name_id = 
  *
  * @param \WP_User|null|false $user       User resolved by an earlier callback.
  * @param string              $email      Email from the assertion.
- * @param array               $attributes Unused.
+ * @param array               $attributes SAML attributes: what role mapping will grant (privileged_after_sign_in()).
  * @param string              $name_id    Unused.
  * @return \WP_User|null|false Unchanged from $user.
  */
 function enforce_binding_early( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
-	return evaluate_binding( $user, $email, false );
+	return evaluate_binding( $user, $email, false, is_array( $attributes ) ? $attributes : array() );
 }
 
 /**
@@ -3704,12 +3732,15 @@ function enforce_binding_early( $user, $email = '', $attributes = array(), $name
  * written for the email-matched account.
  *
  * Before the write, an administrator-level account is refused in strict mode
- * again, since roles can change between the passes.
+ * again, since roles can change between the passes, and so is one this
+ * sign-in's role mapping will make administrator-level
+ * (privileged_after_sign_in()).
  *
- * @param \WP_User|null|false $user  User after the matchers at 9 to 18.
- * @param string              $email Email from the assertion.
+ * @param \WP_User|null|false $user       User after the matchers at 9 to 18.
+ * @param string              $email      Email from the assertion.
+ * @param array               $attributes SAML attributes of this sign-in.
  */
-function settle_deferred_binding( $user, $email ) {
+function settle_deferred_binding( $user, $email, array $attributes = array() ) {
 	$deferred = deferred_binding();
 
 	if ( null === $deferred ) {
@@ -3732,7 +3763,7 @@ function settle_deferred_binding( $user, $email ) {
 
 	$id = $deferred['id'];
 
-	if ( MODE_STRICT === binding_mode() && is_privileged( $final ) ) {
+	if ( MODE_STRICT === binding_mode() && privileged_after_sign_in( $final, $attributes ) ) {
 		refuse( 'unbound_privileged', $id );
 	}
 
@@ -3744,12 +3775,18 @@ function settle_deferred_binding( $user, $email ) {
 /**
  * The decision shared by enforce_binding() and enforce_binding_early().
  *
- * @param \WP_User|null|false $user  User resolved by an earlier callback.
- * @param string              $email Email from the assertion.
- * @param bool                $write Whether to write a first-login binding now; false defers it.
+ * The transient and `unbound_privileged` refusals judge the account as it
+ * will leave the sign-in: administrator-level now, or made administrator-level
+ * by this sign-in's role mapping (privileged_after_sign_in(), red team 0.15.0
+ * V-01). A bound account and an operator approval are unaffected.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback.
+ * @param string              $email      Email from the assertion.
+ * @param bool                $write      Whether to write a first-login binding now; false defers it.
+ * @param array               $attributes SAML attributes of this sign-in.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function evaluate_binding( $user, $email, $write ) {
+function evaluate_binding( $user, $email, $write, array $attributes = array() ) {
 	$mode = binding_mode();
 
 	if ( MODE_OFF === $mode ) {
@@ -3789,7 +3826,7 @@ function evaluate_binding( $user, $email, $write ) {
 	$certs      = verified_certs();
 
 	if ( $asserted['transient'] ) {
-		if ( $privileged ) {
+		if ( $privileged || privileged_after_sign_in( $account, $attributes ) ) {
 			refuse( 'identity_unbindable', $id, array( 'detail' => 'transient' ) );
 		}
 
@@ -3893,7 +3930,7 @@ function evaluate_binding( $user, $email, $write ) {
 		return $user;
 	}
 
-	if ( $privileged && MODE_STRICT === $mode ) {
+	if ( MODE_STRICT === $mode && ( $privileged || privileged_after_sign_in( $account, $attributes ) ) ) {
 		refuse( 'unbound_privileged', $id, $expired ? array( 'detail' => 'approval_expired' ) : array() );
 	}
 

@@ -1113,6 +1113,91 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 }
 
 /**
+ * Whether this sign-in's role mapping would leave the account
+ * administrator-level: what apply_mapped_roles() would apply, read without
+ * writing anything (red team 0.15.0 V-01). The strict binding checks
+ * (Identity\evaluate_binding() at 8, Identity\settle_deferred_binding() at 19)
+ * run before reapply_roles_on_login() (20), so judging only the roles an
+ * account holds now let a mapping promote an unbound account to administrator
+ * in the same sign-in that bound it at first login, or left it an unbound
+ * administrator after a transient NameID.
+ *
+ * Mirrors apply_mapped_roles() branch by branch:
+ *
+ * - Role management off, or an empty or unrecognized result: false (nothing
+ *   would be written).
+ * - Single site, and per-site mode on a multisite: the flat list (or the
+ *   `network` list of a multisite-shaped value) without `superadmin`, which is
+ *   not granted there.
+ * - Network mode: `superadmin` in the network-wide list; otherwise a `sites`
+ *   map when there is one (apply_mapped_network_roles() then applies only it),
+ *   else the network-wide list.
+ *
+ * A role is administrator-level when it is `administrator` or its definition
+ * on the current site holds an ADMIN_LEVEL_CAPS capability, the rule
+ * Identity\holds_admin_role_elsewhere() applies to roles on other sites.
+ *
+ * @param \WP_User $user       Existing account.
+ * @param array    $attributes SAML attributes from this sign-in.
+ * @return bool
+ */
+function mapping_grants_admin( \WP_User $user, array $attributes ) {
+	if ( ! apply_filters( 'wpsimplesaml_manage_roles', false, $user ) ) {
+		return false;
+	}
+
+	$roles   = (array) apply_filters( 'wpsimplesaml_map_role', get_option( 'default_role' ), $attributes, $user->ID, $user );
+	$is_list = array_is_list( $roles );
+	$roles   = array_unique( array_filter( $roles ), SORT_REGULAR );
+
+	if ( empty( $roles ) ) {
+		return false;
+	}
+
+	$admin_level = static function ( array $list ) {
+		return in_array( 'administrator', $list, true ) || \WPVIP\SSO\Preflight\grants_admin( $list );
+	};
+
+	if ( ! apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+		if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
+			$list = role_list( $roles['network'] ?? array() );
+		} elseif ( $is_list ) {
+			$list = role_list( $roles );
+		} else {
+			return false;
+		}
+
+		return $admin_level( array_values( array_diff( $list, array( 'superadmin' ) ) ) );
+	}
+
+	if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
+		$network_roles = $roles;
+	} elseif ( is_numeric( key( $roles ) ) ) {
+		$network_roles = is_array( current( $roles ) ) ? array( 'sites' => $roles ) : array( 'network' => $roles );
+	} else {
+		return false;
+	}
+
+	$network = isset( $network_roles['network'] ) ? role_list( $network_roles['network'] ) : array();
+
+	if ( in_array( 'superadmin', $network, true ) ) {
+		return true;
+	}
+
+	if ( isset( $network_roles['sites'] ) && is_array( $network_roles['sites'] ) ) {
+		foreach ( $network_roles['sites'] as $site_roles ) {
+			if ( $admin_level( role_list( $site_roles ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	return $admin_level( $network );
+}
+
+/**
  * An empty role result normally means "leave the account alone" (no
  * default role configured, nothing matched). The one case that must not
  * be left alone: the IdP sent a group list, none of it maps, and the user
