@@ -24,7 +24,7 @@ The Okta variant of these flows is a separate, opt-in suite in `tests/e2e-okta/`
 
 ## What it actually proves, not just "login works"
 
-70 spec files, sixteen WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance). A third kind of IdP joined in 0.15.0: four look-alike IdPs on one SimpleSAMLphp container (8220), one WordPress instance each (8210 to 8213), described in [`lookalike/README.md`](lookalike/README.md).
+71 spec files, seventeen WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance). A third kind of IdP joined in 0.15.0: four look-alike IdPs on one SimpleSAMLphp container (8220), one WordPress instance each (8210 to 8213), described in [`lookalike/README.md`](lookalike/README.md). A fourth is a real Shibboleth IdP (8105) for the Shibboleth instance (8104).
 
 | Spec | Instance | Proves |
 |---|---|---|
@@ -92,6 +92,7 @@ The Okta variant of these flows is a separate, opt-in suite in `tests/e2e-okta/`
 | `ui-force-redirect` | 8095 | "Force Redirect" chosen in upstream's SSO Status field forces SSO (`wp-login.php` goes to the IdP, a real login completes), and switching back restores the login form. On the same forced site, a request with the test-only `X-E2E-A8C-Proxied` header (run.sh defines `A8C_PROXIED_REQUEST` from it here, as on 8092) and one with `Cookie: sso_debug=force` do not lift forced SSO: an ordinary account is refused with one answer for a right password, a wrong password, and an unknown user, a VIP Support account signs in, VIP Support access off redirects to the IdP, and application passwords and XML-RPC stay closed |
 | `audit-log` | 8090 + 8092 + 8094 | The `vip-sso audit` lines as they land in the container logs: `user_provisioned`, `identity_bound` (`source` `created`, no NameID or address), then `login` on a first SSO login, `login` only on the next, `forced_sso: true` on the forced instance, and `superadmin_granted` / `superadmin_revoked` as a network user joins and leaves the super admin group; no SAML attributes in any line; names added at the IdP show on the next sign-in with a `profile_updated` line (field names, never values), a hand-edited display name is kept, and a sign-in that changes nothing writes no profile line (PA-vip-sso-153); with text that is not XML saved as `sso_idp_metadata` on 8090, whose identity provider comes from `VIP_SAML_IDP_*` settings, `/sso/login` redirects to Keycloak, the real sign-in lands on wp-admin with a `login` line and no `sign_in_response_refused`, `config_value_ignored` names `sso_idp_metadata` (never the text), and the preflight `config` check warns with `detail.metadata_set_aside`; the option is put back in `finally` (verify 0.12.1 r3 V3-02) |
 | `unbound-admin-notice` | 8090 default (+ WP-CLI sidecar) | PA-vip-sso-154, reworked for 0.14.0 by PA-vip-sso-175 (plan 3.1 and 3.2): the screen reads the census snapshot and counts nothing. With no snapshot it says it is counting and names `wp vip-sso preflight` in `<code>`, with no count. After the census job (`Census\run_job()` through `wp eval`; WP-Cron is off) an unbound administrator shows a `notice-warning` region with the count (the same number as `wp vip-sso bindings --status=unbound`, read with or without "across this network"), both `wp vip-sso bind` commands in `<code>`, and the roll-out guide named as plain text with no link; no account name, email address or ID in it or in the snapshot; axe finds no WCAG 2.2 AA violation; it shows on Settings > General only. Rendering the notice issues no `Store\role_holders()` statement and no user table query (SAVEQUERIES around the callback). After `bind --next-sign-in` the generation token changes and one job is booked; the old count stays with "Updating." until the job runs, then drops by one. It is gone when no administrator is unbound and the job has run. Subscriber creations and an editor change rewrite no token and book nothing; a promotion and a demotion each rewrite it and book one job between them. A direct `manage_options` grant is counted and a look-alike serialized string is not. The incomplete or failed count of zero (the notice says the count could not be finished) is a unit test (AdminUnboundAdminsNoticeTest): it needs a snapshot this stack does not produce |
+| `shibboleth-idp` | 8104 (+ WP-CLI sidecar) and the Shibboleth IdP on 8105 | PA-vip-sso-188, the 0.15.0 defaults proven against the InCommon TAP Shibboleth IdP with its out-of-the-box relying-party defaults (see "The Shibboleth IdP instance"). WordPress has nothing set but the IdP's published metadata. Both metadata documents are usable: the SP's managed key is published as an encryption key only, with an `EncryptionMethod`, and the NameID format is unspecified; the IdP serves its entity. A default sign-in works: the AuthnRequest's NameIDPolicy is unspecified, no `emailAddress`, no RequestedAuthnContext; the Response carries its own signature, the assertion is encrypted and none is in the clear; the account is made from the OID-named attributes (mail, givenName `urn:oid:2.5.4.42`, sn `urn:oid:2.5.4.4`) and bound to a SHA-256 hash. The second sign-in (fresh browser, new transient NameID) is the same account with the same binding and no duplicate. An account the operator bound to the pairwise ID value with `bind --subject-attribute` is the account that signs in, and no account is created (the NameID changes every time, so only the attribute can have matched). An existing administrator is refused (400, the uniform message, no session, nothing bound) until the operator binds the pairwise ID, then signs in twice to the same account. With reuse off (the default) two clicks make two AuthnRequests with different IDs and the IdP signs in on the second. Two probes record facts and assert only WordPress's side: a replayed AuthnRequest never makes a session; a request for `emailAddress` is shown to reach the AuthnRequest |
 | `identity-binding` | 8090 (+ WP-CLI sidecar) | Account binding (PA-vip-sso-026) end to end: a local administrator whose email is a Keycloak `CMS-Admins` user is refused by default (400, the uniform message, no auth cookie, no role or binding written, `identity_refused` with `reason` `unbound_privileged` and the account's ID, never the address); after `wp vip-sso bind --name-id` for a different identity the real sign-in is refused as `identity_mismatch` and the stored hash is unchanged, and `bind` without `--replace` refuses to move a binding; `bind --replace --next-sign-in` lets the real sign-in through as an administrator, binds it (`identity_bound`, `source` `approved`), consumes the approval, and `bindings` lists it; a second sign-in with the same NameID passes and writes no binding line; `unbind` returns the account to refused; an approval backdated past its window is refused with `detail` `approval_expired`; `bind --name-id` with the exact email NameID and format signs in; `wp vip-sso preflight` reports `identity_binding` as a warn that names the unbound administrators (the default `e2e-admin` among them) while `ready` stays true, and `wp vip-sso status` shows `identity_binding` as `strict (default)`; no CLI output holds the email address or the NameID |
 | `lookalike-entra` | 8210 Entra look-alike (WP-CLI sidecar `cli-entra`) | PA-vip-sso-186: the defaults of Microsoft Entra ID on SimpleSAMLphp (`https://sts.windows.net/<tenant>/` issuer, assertion signed, UPN NameID, claim URIs, GUID groups). A sign-in works with only the IdP's entity ID, URL and certificate configured: the account is built from the claim URIs, the group GUID maps the role, the AuthnRequest asks for NameIDPolicy unspecified and no authentication context, and there is no `assertion_signing_disabled` line. Response, assertion and both signing options are accepted. A transient NameID signs in twice into one account, bound on the object identifier claim. Preflight `idp_profile` is `entra`, class B. A user in more than 150 groups (no groups claim, a `groups.link` pointer) is refused `group_overage` with the uniform 400 and no account. Needs PA-vip-sso-177, 178, 181, 182 and 184 |
 | `lookalike-entra-slo` | 8210 Entra look-alike | PA-vip-sso-186 for PA-vip-sso-187: the Entra-like logout answer (Issuer `https://login.microsoftonline.com/<tenant>/`, no `Destination`, `InResponseTo` the site's request, signed or unsigned by the `slo` mode) is emitted as described, and today's handling is pinned: the WordPress session has ended, the answer is refused with a 400 (`wrong_issuer` when signed, `unsigned` when not). Ticket 187 updates the signed case in the same commit |
@@ -152,6 +153,7 @@ Add users/groups here for new test scenarios; keep each test's user distinct fro
 | `mariadb` | MariaDB 12.3.3 | `sha256:2bdff153...` | 2026-10-03, the image the `lts` tag resolved to (SEC-P5) |
 | `quay.io/keycloak/keycloak` | Keycloak 26.0.8 | `sha256:09a381c7...` | 2026-10-03, the image the `26.0` tag resolved to (SEC-P5) |
 | SimpleSAMLphp (built, not pulled: `lookalike/Dockerfile`) | SimpleSAMLphp 2.5.5 full release, on `wordpress:cli-php8.4@sha256:37b7e3ed...` | SHA-256 `3e76b77f...` of the release tarball, in `lookalike/ssp.pin` | 2026-12-03, PA-vip-sso-186 (23 look-alike specs passed) |
+| `i2incommon/shib-idp` | InCommon TAP Shibboleth IdP 5.2.3, Rocky Linux 9, multi-arch index (`5.2.3_20261117_rocky9_multiarch`) | `sha256:2dacee78...` | 2026-12-03, read from Docker Hub (PA-vip-sso-188); the one image pulled from a public registry (`shibboleth/pull.sh`) |
 
 The floating WordPress `php8.2-apache` tag had already moved to a newer image the day after the green run, and the specs depend on core behavior that can change between releases, such as how the Abilities API reads GET input and checks it before the permission callback. Keycloak stays on 26.0.x: the SAML specs rely on version-specific Keycloak behavior (signed AuthnRequests, encrypted assertions, SOAP back-channel logout).
 
@@ -206,3 +208,92 @@ docker compose build wordpress-cache cli-cache
 The layers land in Docker's build cache, which is shared by every compose project name on the machine, so `run.sh`'s own build step
 afterwards finds each `RUN` step cached and downloads nothing. `docker buildx du` lists the cache; a `docker builder prune` (or a new
 base image digest) empties it, and the next build needs network again. CI builds the image on every run, with network.
+
+## The Shibboleth IdP instance (8104 and 8105, PA-vip-sso-188)
+
+`wordpress-shib` / `cli-shib` (8104) and `shib-idp` (8105) (`tests/e2e/shibboleth-instance.sh`, `tests/e2e/shibboleth/`,
+`docker-compose.yml`) prove "works with the identity provider's defaults" with a real Shibboleth IdP, the driving customer case of 0.15.0.
+WordPress has no IdP constants, no SP keypair, no role map and no signature or reuse setting: only `VIP_SAML_IDP_METADATA_XML_PATH`,
+pointed at the IdP's metadata as an IdP publishes it (separate signing and encryption descriptors, a Scope extension, two NameID formats).
+The IdP knows one service provider, WordPress, from the SP metadata `/sso/metadata` published (the first request makes the managed
+encryption keypair), and has Shibboleth's own relying-party defaults: `relying-party.xml` is not touched, so what the IdP signs,
+encrypts and names is what Shibboleth ships. Attribute release is `mail`, `givenName`, `sn`, `eduPersonPrincipalName` and the pairwise ID
+(`shibboleth/attribute-resolver.xml`, `attribute-filter.xml`), derived from the username. Users are an htpasswd file behind Shibboleth's own
+`HTPasswdCredentialValidator`: no LDAP, no second container. The IdP's keys, metadata and users are generated on every run into
+`shibboleth/generated/` (git-ignored) and torn down with the stack.
+
+**Image provenance (decided 2026-12-03, PA-vip-sso-188).** Publisher: Internet2's InCommon Trusted Access Platform (TAP), Docker Hub
+organization `i2incommon` ("InCommon Trusted Access Platform", joined 2020-02-28), repository `i2incommon/shib-idp` (public, about 91,000
+pulls, tags republished as recently as 2026-12-02). The image's own label says Vendor=Internet2, ImageType "Shibboleth IDP Release". Version
+pinned: IdP 5.2.3 on Tomcat 11.0.29 and Amazon Corretto 17 over Rocky Linux 9, tag `5.2.3_20261117_rocky9_multiarch`, index digest
+`sha256:2dacee78da07113856e6ccf5d8acdf7f00db4f8fdf4d3a617265fc38fb50d3c6` (confirmed against the registry with
+`docker buildx imagetools inspect`, which also shows the build history read below). The newer 5.3.0 tags were a day old when this was pinned.
+
+What the image's recorded build history shows (read from the registry, 2026-12-03, before any pull): the Shibboleth distribution is fetched
+with its `.asc` and checked with `gpg --batch --verify` against shibboleth.net's `PGP_KEYS` (the key file is fetched over HTTPS from the same
+site in the same step, not pinned by fingerprint: trust on first use at build time), and Tomcat is verified the same way against Apache's
+KEYS file. So the IdP is Shibboleth's own signed release, not a rebuild from another source. Not available: a source repository label (the
+image carries its Rocky Linux base's labels) and the Internet2 repository itself, whose host did not answer; the build steps match the
+`container_files` layout of Internet2's `docker/shib-idp`.
+
+**The image phones home, and the harness stops it.** The image installs `sendtierbeacon.sh` and a cron job for it (a usage beacon to
+Internet2). The e2e stack makes no outbound requests, so the Dockerfile replaces the script with a no-op (and fails the build if the script is
+not where expected) and `docker-compose.yml` gives the container no working DNS.
+
+**The one network step.** The base image is pulled once, while online, and every run after that is offline:
+
+```
+bash tests/e2e/shibboleth/pull.sh
+```
+
+It pulls by digest (a wrong digest fails the pull, it never yields another image), prints what the tag resolves to today, and prints the
+image's layout facts. `run.sh` calls `prepare_shibboleth` first and stops with this instruction when the image is missing. The IdP image on
+8105 is built from it locally (`shibboleth/Dockerfile`: the config files laid over it; every `RUN` has a `grep` that fails the build when the
+image is not shaped as assumed).
+
+**What the harness assumes about the image** (settled by the pull and the first run; `pull.sh` prints each one):
+- Now known from the image's build history rather than assumed: IdP home `/opt/shibboleth-idp`; Tomcat 11 at `/usr/local/tomcat`, serving
+  HTTPS on 443 with its own PEM certificate in `/opt/certs` (the harness keeps the image's `server.xml` and publishes 443 as 8105, so the
+  browser contexts ignore HTTPS errors); the IdP deployed as `webapps/idp.war`; `/usr/bin/startup.sh` as the command.
+- Read from the pulled image (2026-12-03): `conf/authn/password-authn-config.xml` has one active validator, `shibboleth.LDAPValidator`, and a
+  commented `shibboleth.HTPasswdValidator` example; the Dockerfile swaps the active line for the htpasswd validator over
+  `credentials/htpasswd.txt` (users with `{SHA}` hashes).
+- `conf/idp.properties` takes appended `idp.entityID`, `idp.scope`, `idp.cookie.secure` and `idp.cookie.sameSite`, and keeps the image's own
+  sealer settings.
+- The attribute registry knows the ids `mail`, `givenName`, `sn`, `eduPersonPrincipalName` and `samlPairwiseID` and encodes them under their
+  OID and SAML subject-id names.
+- The IdP serves `metadata/idp-metadata.xml` at `/idp/shibboleth` (the readiness check) and shows the stock login form (`#username`,
+  `#password`, a button named `_eventId_proceed`); the attribute release consent page, if it appears, has the same button name and the spec
+  clicks it.
+
+**Facts recorded at the first run (2026-12-03, IdP 5.2.3 from the pinned image, against release/0.15.0 `b9d0b57`).** The spec records each
+as a `fact` annotation and asserts only WordPress's side (read them with `--reporter=json`); these are the first-run values:
+1. **No SP signing key, encryption key only (the managed key):** Shibboleth encrypts. The Response carries its own signature and the
+   assertion is an `EncryptedAssertion` with no clear assertion (S2 asserts both). The IdP's audit log names the encryption `AES256-GCM`
+   and the NameID `transient`.
+2. **Algorithms of an IdP 5 response:** Response signature RSA-SHA256 with a SHA-256 digest and exclusive c14n; data encryption
+   AES-256-GCM (`xmlenc11#aes256-gcm`); key transport `rsa-oaep-mgf1p` with a SHA-1 `DigestMethod` (the OAEP default). VIP SSO accepted
+   all of it with its defaults.
+3. **A request for NameID format `emailAddress`:** refused. The IdP logs "unsupportable identifier format" and answers with an error
+   Response, status `InvalidNameIDPolicy`, no assertion. The default request (`unspecified`, S2) is accepted. The IdP also logs that it
+   ignores SP-metadata NameIDFormat entries that include `unspecified`; the NameID is still transient.
+4. **A replayed AuthnRequest:** refused by the IdP's replay cache ("Rejecting replayed message ID", `MessageReplay`); no second Response
+   reaches the ACS. Why reuse must stay off: two clicks with the same request ID would fail on Shibboleth (S6 asserts two different IDs and a
+   sign-in on the second).
+5. **Attribute release consent page:** not shown by default for this release. The browser does see two auto-submitting interstitial pages
+   of the IdP's own (client storage), which the spec clicks through.
+6. **Refusal wording:** on an encrypted response only the uniform text "The sign-in response could not be accepted." is shown, by design
+   (`disclosable_sign_in_refusals`); an unbound administrator's reason (`identity_refused`, `unbound_privileged`) is in the audit line
+   (S5 asserts it).
+7. **What the first run changed in the harness:** the image's `server.xml` and its HTTPS were kept (not replaced); the active
+   `shibboleth.LDAPValidator` line is swapped for `shibboleth.HTPasswdValidator` (not the JAAS comment); the resolver and filter use the
+   image's own syntax (default namespace, `permitAny`); `user get` has no `first_name` field (user meta); routes do not see the IdP's redirect
+   hops, so the specs read request IDs from the page's own requests. The first sign-in refused with `user_login_too_long` while the IdP
+   released no attributes (the NameID is transient and long), which is why a broken release shows up as a login error, not as a missing
+   attribute.
+
+Run alone on its own stack with `bash tests/e2e/shibboleth/run-alone.sh` (project `vipsso-shib188`, torn down on exit); the full `run.sh`
+includes it. First run result: S1 to S7, 7 passed.
+
+**Ports and teardown.** 8104 WordPress, 8105 the IdP; clear of 8090 to 8103 and Keycloak's 8091. `docker compose down -v` (the end of `run.sh`
+without `--keep`) removes both, their volume and `shibboleth/generated/`.

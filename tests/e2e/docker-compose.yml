@@ -11,6 +11,14 @@ x-wp-image: &wp-image wordpress:7.1.0-php8.2-apache@sha256:75c755113d8644a085192
 x-idp-base: &idp-base wordpress:cli-php8.4@sha256:37b7e3ed9b537788756f9b5c6dd8ec7c3f3053ee707abc67c776e453ba8f9e55
 x-cli-image: &cli-image wordpress:cli-2.12.0-php8.2@sha256:837d55d02196b5f4c92d236317c6d089ab1471348b31d1708888d444a0390979
 
+# The Shibboleth instance's identity provider (PA-vip-sso-188): the InCommon
+# Trusted Access Platform (Internet2) Shibboleth IdP image, IdP 5.2.3 on Rocky
+# Linux 9, pinned by the index digest of its multi-arch tag as read from Docker
+# Hub on 2026-12-03. The tag is a label only. It is the one image pulled once
+# from a public registry (tests/e2e/shibboleth/pull.sh); shib-idp is built on it
+# locally (shibboleth/Dockerfile). Bump on purpose, after a green run, README.
+x-shib-image: &shib-image i2incommon/shib-idp:5.2.3_20261117_rocky9_multiarch@sha256:2dacee78da07113856e6ccf5d8acdf7f00db4f8fdf4d3a617265fc38fb50d3c6
+
 x-wp-db-env: &wp-db-env
   WORDPRESS_DB_HOST: mysql
   WORDPRESS_DB_USER: wordpress
@@ -557,6 +565,56 @@ services:
       - ./fixtures/object-cache-vip-memcached.php:/var/www/html/wp-content/object-cache.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Shibboleth instance (PA-vip-sso-188, tests/e2e/shibboleth-instance.sh):
+  # wordpress-shib (8104) has no IdP constants, no SP keypair and no role map:
+  # only the IdP's published metadata, so the sign-in runs on the plugin's own
+  # defaults. shib-idp (8105 -> 443) is the TAP Shibboleth IdP with
+  # Shibboleth's out-of-the-box relying-party defaults and a file of static
+  # users (shibboleth/). The env-override fixture lets the fact-recording probe
+  # ask for an emailAddress NameID for one request. Used by
+  # shibboleth-idp.spec.js.
+  shib-idp:
+    build:
+      context: ./shibboleth
+      args:
+        BASE: *shib-image
+    # No working DNS: the image's usage beacon (replaced by a no-op in the
+    # Dockerfile) and anything else that would call out cannot resolve a name.
+    dns:
+      - 127.0.0.1
+    ports:
+      - "8105:443"
+
+  wordpress-shib:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_shib_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SHIB:-}
+    volumes:
+      - wordpress_data_shib:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8104:80"
+
+  cli-shib:
+    image: *cli-image
+    depends_on:
+      - wordpress-shib
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_shib_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SHIB:-}
+    volumes:
+      - wordpress_data_shib:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
   # --- Look-alike IdPs (PA-vip-sso-186, ports 8210 to 8213 and 8220): one SimpleSAMLphp
   # container hosting four IdPs (Entra, AD FS, Google, Auth0), each configured with its
   # vendor's documented defaults, and one WordPress instance per IdP. Built, not pulled,
@@ -725,6 +783,7 @@ volumes:
   wordpress_data_persite:
   wordpress_data_store:
   wordpress_data_cache:
+  wordpress_data_shib:
   wordpress_data_entra:
   wordpress_data_adfs:
   wordpress_data_google:
