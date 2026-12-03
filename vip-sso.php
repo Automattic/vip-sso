@@ -52,6 +52,7 @@ require_once __DIR__ . '/src/config.php';
 require_once __DIR__ . '/src/sp-metadata.php';
 require_once __DIR__ . '/src/store.php';
 require_once __DIR__ . '/src/sp-key.php';
+require_once __DIR__ . '/src/sp-signing-key.php';
 require_once __DIR__ . '/src/security.php';
 require_once __DIR__ . '/src/sign-in-binding.php';
 require_once __DIR__ . '/src/audience-binding.php';

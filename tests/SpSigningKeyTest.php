@@ -1,0 +1,880 @@
+<?php
+/**
+ * PA-vip-sso-191: the managed SP signing key (src/sp-signing-key.php, with the
+ * storage in src/sp-key.php as USE_SIGNING).
+ *
+ * Real crypto throughout: generated keys, real sealed rows, php-saml building
+ * and signing the messages, OpenSSL and php-saml checking the signatures
+ * against the published certificates. Nothing here reaches the network. Every
+ * test fails on bb2471e (0.15.0), where no managed key signs.
+ *
+ * Covered (the ticket's Expected Output and failure cases): a second keypair,
+ * signing only, stored and sealed like the encryption keypair under its own
+ * label; made on the first metadata request or by the CLI, never on config
+ * build or a sign-in; published as use="signing" with AuthnRequestsSigned;
+ * AuthnRequests, SP-initiated LogoutRequests and LogoutResponses (Redirect,
+ * POST, SOAP) signed with it, RSA-SHA256 always; the encryption key never
+ * signs (V-I1) and the signing key never decrypts; an operator keypair wins;
+ * VIP_SAML_SIGN_REQUESTS false; a key that cannot be opened (no fallback);
+ * one certificate never in both roles; the reuse context; the CLI; preflight;
+ * uninstall.
+ */
+
+require_once dirname( __DIR__ ) . '/src/delegation.php';
+require_once __DIR__ . '/shims/wp-cli-recorder.php';
+require_once dirname( __DIR__ ) . '/src/class-cli.php';
+
+use PHPUnit\Framework\TestCase;
+use RobRichards\XMLSecLibs\XMLSecurityKey;
+use WPVIP\SSO\SpKey;
+use WPVIP\SSO\Store;
+
+use function WPVIP\SSO\Config\finalize;
+use function WPVIP\SSO\Config\observe_final;
+use function WPVIP\SSO\Config\sp_metadata_response;
+use function WPVIP\SSO\Security\action_sls_redirect;
+use function WPVIP\SSO\Security\idp_logout_url;
+use function WPVIP\SSO\Security\process_post_logout;
+use function WPVIP\SSO\Security\process_soap_logout;
+use function WPVIP\SSO\Security\sign_in_reuse_context;
+use function WPVIP\SSO\Security\soap_envelope;
+use function WPVIP\SSO\Security\start_bound_sign_in;
+
+/** The CLI with a terminal, for the sp-key tests here. */
+class SpSigningKeyCliCommand extends \WPVIP\SSO\CLI {
+
+	protected function stdin_is_tty() {
+		return true;
+	}
+}
+
+class SpSigningKeyTest extends TestCase {
+
+	private const MD     = 'urn:oasis:names:tc:SAML:2.0:metadata';
+	private const DS     = 'http://www.w3.org/2000/09/xmldsig#';
+	private const NS     = 'xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"';
+	private const IDP    = 'https://idp.example.com';
+	private const SLS    = 'https://sp.example.com/sso/sls';
+	private const JANE   = 'jane@example.com';
+	private const RSA256 = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
+
+	private const ENV_KEYS = [
+		'VIP_SAML_KILL_SWITCH',
+		'VIP_SAML_IDP_ENTITY_ID',
+		'VIP_SAML_IDP_SSO_URL',
+		'VIP_SAML_IDP_CERT',
+		'VIP_SAML_SP_ENTITY_ID',
+		'VIP_SAML_SP_CERT',
+		'VIP_SAML_SP_KEY',
+		'VIP_SAML_SIGN_REQUESTS',
+		'VIP_SAML_WANT_ASSERTIONS_SIGNED',
+		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
+		'VIP_SAML_REJECT_UNSOLICITED',
+	];
+
+	/** @var array{0: string, 1: string} The IdP's keypair (key, cert). */
+	private static array $idp = [];
+
+	/** @var array{0: string, 1: string} An operator keypair (key, cert). */
+	private static array $operator = [];
+
+	/** @var array<string, array> Records made once with real generation, re-stored per test. */
+	private static array $records = [];
+
+	private string $log_file = '';
+	private $previous_log    = false;
+	private $server_backup;
+
+	public static function setUpBeforeClass(): void {
+		self::$idp      = self::keypair( 'unit-test-idp' );
+		self::$operator = self::keypair( 'unit-test-operator' );
+	}
+
+	protected function setUp(): void {
+		$this->server_backup = $_SERVER;
+		$this->log_file      = (string) tempnam( sys_get_temp_dir(), 'vip-sso-log' );
+		$this->previous_log  = ini_set( 'error_log', $this->log_file );
+		$this->reset_state();
+	}
+
+	protected function tearDown(): void {
+		ini_set( 'error_log', (string) $this->previous_log );
+
+		if ( $this->log_file && file_exists( $this->log_file ) ) {
+			unlink( $this->log_file );
+		}
+
+		$_SERVER = $this->server_backup;
+		$this->reset_state();
+	}
+
+	private function reset_state(): void {
+		foreach ( self::ENV_KEYS as $key ) {
+			putenv( $key );
+			unset( $_ENV[ $key ] );
+		}
+
+		$GLOBALS['wpdb']->reset();
+		$GLOBALS['__wp_options']            = [];
+		$GLOBALS['__wp_option_rows']        = [];
+		$GLOBALS['__wp_site_options']       = [];
+		$GLOBALS['__wp_notoptions']         = [];
+		$GLOBALS['__wp_option_names_read']  = [];
+		$GLOBALS['__wp_is_multisite']       = false;
+		$GLOBALS['__wp_current_blog']       = 1;
+		$GLOBALS['__wp_filters']            = [];
+		$GLOBALS['__wp_write_calls']        = [];
+		$GLOBALS['__wp_object_cache']       = [];
+		$GLOBALS['__wp_cache_gets']         = [];
+		$GLOBALS['__wp_cache_incrs']        = [];
+		$GLOBALS['__wp_cache_decrs']        = [];
+		$GLOBALS['__vip_env']               = [];
+		$GLOBALS['__saml_instance']         = false;
+		$GLOBALS['__wp_cli_output']         = [];
+		$GLOBALS['__wp_cli_confirm_answer'] = true;
+		$GLOBALS['__wp_transients']         = [];
+		$GLOBALS['__wp_site_transients']    = [];
+		$GLOBALS['__wp_cookies_set']        = [];
+		$GLOBALS['__wp_redirects']          = [];
+		$GLOBALS['__wp_current_user_id']    = 0;
+		$GLOBALS['__wp_sessions']           = [];
+		$GLOBALS['__wp_users']              = [];
+		$GLOBALS['__wp_user_meta']          = [];
+		$_COOKIE                            = [];
+		$_GET                               = [];
+		$_POST                              = [];
+		$_REQUEST                           = [];
+
+		if ( function_exists( 'WPVIP\\SSO\\SpKey\\generation_attempts' ) ) {
+			SpKey\generation_attempts( false, true );
+		}
+
+		unset( $GLOBALS['__wp_salt'], $GLOBALS['wp_query'] );
+	}
+
+	// ---- fixtures ----
+
+	private static function keypair( string $cn ): array {
+		$pkey = openssl_pkey_new( [ 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA ] );
+		$x509 = openssl_csr_sign( openssl_csr_new( [ 'CN' => $cn ], $pkey ), null, $pkey, 365 );
+		openssl_x509_export( $x509, $cert );
+		openssl_pkey_export( $pkey, $key );
+
+		return [ $key, $cert ];
+	}
+
+	private static function pem( string $body ): string {
+		return "-----BEGIN CERTIFICATE-----\n" . chunk_split( $body, 64, "\n" ) . "-----END CERTIFICATE-----\n";
+	}
+
+	private static function in_request( string $sso ): void {
+		$GLOBALS['wp_query'] = (object) [ 'query_vars' => [ 'sso' => $sso ] ];
+	}
+
+	private function log(): string {
+		return (string) file_get_contents( $this->log_file );
+	}
+
+	/**
+	 * Both managed keypairs in this test's store: generated for real the first
+	 * time (as the first metadata request makes them), the same records after.
+	 *
+	 * @return array{encryption: array, signing: array}
+	 */
+	private function install_keys( bool $signing = true ): array {
+		if ( [] === self::$records ) {
+			$encryption = SpKey\ensure( time() );
+			$signed     = SpKey\ensure( time(), SpKey\USE_SIGNING );
+
+			$this->assertSame( 'ok', $encryption['state'] );
+			$this->assertSame( 'ok', $signed['state'] );
+
+			self::$records = [
+				'encryption' => $encryption['record'],
+				'signing'    => $signed['record'],
+			];
+		} else {
+			Store\sp_keypair_add( self::$records['encryption'] );
+		}
+
+		if ( $signing && null === Store\sp_keypair_read( true, 'signing' ) ) {
+			Store\sp_keypair_add( self::$records['signing'], 'signing' );
+		}
+
+		return self::$records;
+	}
+
+	private static function config( array $security = [] ): array {
+		return [
+			'strict'   => true,
+			'debug'    => false,
+			'sp'       => [
+				'entityId'                 => 'https://sp.example.com/',
+				'assertionConsumerService' => [ 'url' => 'https://sp.example.com/sso/verify/' ],
+				'singleLogoutService'      => [ 'url' => self::SLS ],
+			],
+			'idp'      => [
+				'entityId'            => self::IDP,
+				'singleSignOnService' => [ 'url' => self::IDP . '/sso' ],
+				'singleLogoutService' => [ 'url' => self::IDP . '/slo' ],
+				'x509cert'            => self::$idp[1],
+			],
+			'security' => array_merge( [ 'wantXMLValidation' => true ], $security ),
+		];
+	}
+
+	/** An Auth built from settings as finalize() leaves them for the request in $sso. */
+	private static function auth_in( string $sso, array $config = [] ): \OneLogin\Saml2\Auth {
+		self::in_request( $sso );
+
+		return new \OneLogin\Saml2\Auth( SpKey\apply_to_config( [] === $config ? self::config() : $config, time() ) );
+	}
+
+	/** Whether a Redirect-binding URL's detached signature verifies with a certificate. */
+	private static function detached_signature_verifies( string $url, string $cert_pem ): bool {
+		$query = (string) parse_url( $url, PHP_URL_QUERY );
+		$at    = strpos( $query, '&Signature=' );
+
+		if ( false === $at ) {
+			return false;
+		}
+
+		parse_str( $query, $parameters );
+
+		return 1 === openssl_verify( substr( $query, 0, $at ), base64_decode( $parameters['Signature'] ), $cert_pem, OPENSSL_ALGO_SHA256 );
+	}
+
+	private static function query_of( string $url ): array {
+		parse_str( (string) parse_url( $url, PHP_URL_QUERY ), $parameters );
+
+		return $parameters;
+	}
+
+	private function served(): DOMXPath {
+		$xml = sp_metadata_response( (object) [ 'query_vars' => [ 'sso' => 'metadata' ] ] );
+
+		$this->assertIsString( $xml );
+
+		$dom = new DOMDocument();
+		$this->assertTrue( $dom->loadXML( $xml, LIBXML_NONET ) );
+
+		$xpath = new DOMXPath( $dom );
+		$xpath->registerNamespace( 'md', self::MD );
+		$xpath->registerNamespace( 'ds', self::DS );
+
+		return $xpath;
+	}
+
+	/** @return string[] Certificate bodies of the KeyDescriptors of a use. */
+	private static function certs_for( DOMXPath $xpath, string $use ): array {
+		$out = [];
+
+		foreach ( $xpath->query( '//md:KeyDescriptor[@use="' . $use . '"]/ds:KeyInfo/ds:X509Data/ds:X509Certificate' ) as $node ) {
+			$out[] = preg_replace( '/\s+/', '', $node->textContent );
+		}
+
+		return $out;
+	}
+
+	private static function logout_request( string $id ): string {
+		return '<samlp:LogoutRequest ' . self::NS . ' ID="' . $id . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '" Destination="' . self::SLS . '">'
+			. '<saml:Issuer>' . self::IDP . '</saml:Issuer>'
+			. '<saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">' . self::JANE . '</saml:NameID>'
+			. '</samlp:LogoutRequest>';
+	}
+
+	private function seed_jane(): void {
+		$GLOBALS['__wp_users'][ self::JANE ] = new WP_User( 5, self::JANE );
+		$GLOBALS['__wp_sessions'][5]         = [ 'tok-a' => [ 'vip_saml' => true ] ];
+	}
+
+	private function server( string $method, string $query = '' ): void {
+		$_SERVER = array_merge(
+			$this->server_backup,
+			[
+				'REQUEST_METHOD' => $method,
+				'HTTP_HOST'      => 'sp.example.com',
+				'HTTPS'          => 'on',
+				'SERVER_PORT'    => 443,
+				'REQUEST_URI'    => '/sso/sls' . ( '' === $query ? '' : '?' . $query ),
+				'QUERY_STRING'   => $query,
+				'REMOTE_ADDR'    => '192.0.2.10',
+			]
+		);
+	}
+
+	/** A sign-in start through the real start path; the redirect it sends. */
+	private function start_sign_in( \OneLogin\Saml2\Auth $auth ): string {
+		$GLOBALS['__saml_instance'] = $auth;
+		$_SERVER['REMOTE_ADDR']     = '192.0.2.10';
+
+		try {
+			start_bound_sign_in( 'https://sp.example.com/wp-admin/' );
+		} catch ( RuntimeException $e ) {
+			$this->assertStringStartsWith( 'redirect:', $e->getMessage() );
+
+			return substr( $e->getMessage(), strlen( 'redirect:' ) );
+		}
+
+		$this->fail( 'the start did not redirect' );
+	}
+
+	private function sp_key( array $args, array $assoc = [] ): array {
+		$GLOBALS['__wp_cli_output'] = [];
+		$error                      = '';
+
+		try {
+			( new SpSigningKeyCliCommand() )->sp_key( $args, $assoc );
+		} catch ( WP_CLI_Recorder_Exit $e ) {
+			$error = $e->getMessage();
+		}
+
+		return [
+			'out'   => $GLOBALS['__wp_cli_output'],
+			'error' => $error,
+			'text'  => (string) json_encode( $GLOBALS['__wp_cli_output'] ),
+		];
+	}
+
+	// ---- storage: a second keypair, its own record and seal ----
+
+	public function test_a_separate_signing_keypair_is_stored_sealed_in_its_own_option(): void {
+		$keys = $this->install_keys();
+
+		$signing = Store\sp_keypair_read( true, 'signing' );
+
+		$this->assertSame( 'vip_sso_sp_signing_keypair', Store\SP_SIGNING_KEYPAIR_OPTION );
+		$this->assertSame( $keys['signing']['cert'], $signing['cert'] );
+		$this->assertNotSame( $keys['encryption']['cert'], $signing['cert'], 'no key does both jobs' );
+		$this->assertFalse( $GLOBALS['__wp_option_rows'][1]['vip_sso_sp_signing_keypair']['autoload'] ?? true, 'not autoloaded' );
+		$this->assertStringNotContainsString( 'PRIVATE KEY', json_encode( $GLOBALS['__wp_option_rows'] ), 'no plaintext key at rest' );
+
+		$x509 = openssl_x509_parse( self::pem( $signing['cert'] ) );
+		$this->assertSame( 'VIP SSO SP signing', $x509['subject']['CN'] );
+		$this->assertSame( 3072, openssl_pkey_get_details( openssl_pkey_get_public( self::pem( $signing['cert'] ) ) )['bits'] );
+	}
+
+	public function test_each_key_is_sealed_under_its_own_label_so_a_moved_key_does_not_open(): void {
+		$keys = $this->install_keys();
+
+		$this->assertNotSame( SpKey\SEAL_LABEL, SpKey\SIGNING_SEAL_LABEL );
+		$this->assertNotSame( '', SpKey\unseal( $keys['signing'], SpKey\USE_SIGNING ) );
+		$this->assertNotSame( '', SpKey\unseal( $keys['encryption'] ) );
+
+		// Each sealed entry moved into the other record: it never opens there.
+		$this->assertSame( '', SpKey\unseal( $keys['signing'] ), 'the signing key does not open as the encryption key' );
+		$this->assertSame( '', SpKey\unseal( $keys['encryption'], SpKey\USE_SIGNING ), 'the encryption key does not open as the signing key' );
+
+		Store\sp_keypair_replace( array_merge( [ 'v' => SpKey\RECORD_VERSION ], array_intersect_key( $keys['signing'], array_flip( [ 'cert', 'sealed_key', 'created' ] ) ) ) );
+		self::in_request( 'verify' );
+		$config = SpKey\apply_to_config( [ 'sp' => [] ], time() );
+
+		$this->assertArrayNotHasKey( 'privateKey', $config['sp'], 'a signing row copied over the encryption row decrypts nothing' );
+	}
+
+	// ---- when it is made ----
+
+	public function test_the_first_metadata_request_makes_both_keys_and_nothing_else_does(): void {
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+
+		finalize( [] );
+		\WPVIP\SSO\SpSigningKey\sign_with( $GLOBALS['__saml_instance'] );
+		self::in_request( 'sls' );
+		SpKey\apply_to_config( self::config(), time() );
+		\WPVIP\SSO\SpSigningKey\sign_with( new \OneLogin\Saml2\Auth( self::config() ) );
+
+		$this->assertNull( Store\sp_keypair_read( true, 'signing' ), 'a config build, a sign-in start and a logout make nothing' );
+		$this->assertSame( 0, SpKey\generation_attempts( false, false, SpKey\USE_SIGNING ) );
+
+		$GLOBALS['__saml_instance'] = false;
+		$this->served();
+
+		$this->assertSame( 1, SpKey\generation_attempts( false, false, SpKey\USE_SIGNING ) );
+		$this->assertSame( 'ok', SpKey\load( true, SpKey\USE_SIGNING )['state'] );
+		$this->assertStringContainsString( '"event":"sp_signing_key_created","scope":"site"', $this->log() );
+		$this->assertFalse( Store\sp_keypair_generation_marker( 'signing' ), 'the marker is cleared after a good generation' );
+	}
+
+	// ---- SP metadata ----
+
+	public function test_the_metadata_publishes_the_signing_key_for_signing_only_and_says_requests_are_signed(): void {
+		$keys  = $this->install_keys();
+		$xpath = $this->served();
+		$sp    = $xpath->query( '//md:SPSSODescriptor' )->item( 0 );
+
+		$this->assertSame( [ $keys['signing']['cert'] ], self::certs_for( $xpath, 'signing' ) );
+		$this->assertSame( [ $keys['encryption']['cert'] ], self::certs_for( $xpath, 'encryption' ) );
+		$this->assertSame( 'true', $sp->getAttribute( 'AuthnRequestsSigned' ) );
+		$this->assertSame( 0, $xpath->query( '//md:KeyDescriptor[@use="signing"]/md:EncryptionMethod' )->length, 'the signing key is offered for no encryption' );
+		$this->assertNotInstanceOf( WP_Error::class, \WPVIP\SSO\Config\sp_only_metadata(), 'php-saml validated the document against the schema' );
+
+		$xml = $xpath->document->saveXML();
+		$this->assertStringNotContainsString( 'PRIVATE KEY', $xml );
+		$this->assertStringNotContainsString( $keys['signing']['sealed_key'], $xml );
+	}
+
+	public function test_during_a_signing_rotation_both_certificates_are_published_new_first(): void {
+		$keys = $this->install_keys();
+		$now  = time();
+
+		$this->assertSame( [ 'ok' => true, 'reason' => 'rotated' ], SpKey\rotate( 7, $now, SpKey\USE_SIGNING ) );
+
+		$record = Store\sp_keypair_read( true, 'signing' );
+		$xpath  = $this->served();
+
+		$this->assertSame( [ $record['cert'], $keys['signing']['cert'] ], self::certs_for( $xpath, 'signing' ) );
+		$this->assertSame( $keys['encryption']['cert'], Store\sp_keypair_read( true )['cert'], 'the encryption keypair is not touched' );
+		$this->assertStringContainsString( '"event":"sp_signing_key_rotated","scope":"site","overlap_days":7', $this->log() );
+		$this->assertSame( [ $record['cert'] ], SpKey\published_certs( $record, $now + 7 * 86400 ), 'the old one is gone when the window ends' );
+	}
+
+	// ---- what it signs ----
+
+	public function test_a_sign_in_request_is_signed_with_the_signing_key_rsa_sha256_and_never_the_encryption_key(): void {
+		$keys = $this->install_keys();
+		$url  = $this->start_sign_in( new \OneLogin\Saml2\Auth( self::config() ) );
+
+		$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $url );
+		$this->assertSame( self::RSA256, self::query_of( $url )['SigAlg'] );
+		$this->assertTrue( self::detached_signature_verifies( $url, self::pem( $keys['signing']['cert'] ) ), 'signed by the published signing certificate' );
+		$this->assertFalse( self::detached_signature_verifies( $url, self::pem( $keys['encryption']['cert'] ) ), 'not by the encryption key' );
+	}
+
+	public function test_a_filter_that_chose_sha1_still_gets_rsa_sha256(): void {
+		$keys = $this->install_keys();
+		$auth = new \OneLogin\Saml2\Auth( self::config( [ 'signatureAlgorithm' => XMLSecurityKey::RSA_SHA1, 'digestAlgorithm' => 'http://www.w3.org/2000/09/xmldsig#sha1' ] ) );
+
+		$this->assertTrue( \WPVIP\SSO\SpSigningKey\sign_with( $auth ) );
+		$this->assertSame( self::RSA256, $auth->getSettings()->getSecurityData()['signatureAlgorithm'] );
+		$this->assertSame( 'http://www.w3.org/2001/04/xmlenc#sha256', $auth->getSettings()->getSecurityData()['digestAlgorithm'] );
+
+		$url = (string) $auth->login( 'https://sp.example.com/', [], false, false, true );
+
+		$this->assertSame( self::RSA256, self::query_of( $url )['SigAlg'] );
+		$this->assertTrue( self::detached_signature_verifies( $url, self::pem( $keys['signing']['cert'] ) ) );
+	}
+
+	public function test_an_sp_initiated_logout_request_is_signed_with_the_signing_key(): void {
+		$keys                       = $this->install_keys();
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+
+		$url = (string) idp_logout_url( [ 'vip_saml' => true, 'vip_saml_name_id' => self::JANE, 'vip_saml_name_id_format' => '', 'vip_saml_session_index' => '' ], 5 );
+
+		$this->assertStringStartsWith( self::IDP . '/slo?SAMLRequest=', $url );
+		$this->assertSame( self::RSA256, self::query_of( $url )['SigAlg'] );
+		$this->assertTrue( self::detached_signature_verifies( $url, self::pem( $keys['signing']['cert'] ) ) );
+	}
+
+	public function test_on_sls_the_redirect_logout_response_is_signed_with_the_signing_key_after_the_name_id_is_read(): void {
+		$keys = $this->install_keys();
+		$this->seed_jane();
+
+		$signed = 'SAMLRequest=' . rawurlencode( base64_encode( gzdeflate( self::logout_request( '_redirect-req' ) ) ) ) . '&SigAlg=' . rawurlencode( self::RSA256 );
+		openssl_sign( $signed, $signature, self::$idp[0], OPENSSL_ALGO_SHA256 );
+		$query = $signed . '&Signature=' . rawurlencode( base64_encode( $signature ) );
+
+		parse_str( $query, $_GET );
+		$_REQUEST = $_GET;
+		$this->server( 'GET', $query );
+
+		$auth = self::auth_in( 'sls' );
+
+		$this->assertTrue( SpKey\is_managed_encryption_key( (string) $auth->getSettings()->getSPkey() ), 'the managed encryption key is in the settings to decrypt' );
+
+		$url = '';
+
+		try {
+			action_sls_redirect( $auth );
+		} catch ( RuntimeException $e ) {
+			$url = substr( $e->getMessage(), strlen( 'redirect:' ) );
+		}
+
+		$this->assertStringStartsWith( self::IDP . '/slo?SAMLResponse=', $url, $this->log() );
+		$this->assertSame( [], $GLOBALS['__wp_sessions'][5], 'the named sessions ended' );
+		$this->assertSame( self::RSA256, self::query_of( $url )['SigAlg'] );
+		$this->assertTrue( self::detached_signature_verifies( $url, self::pem( $keys['signing']['cert'] ) ), 'signed by the signing key' );
+		$this->assertFalse( self::detached_signature_verifies( $url, self::pem( $keys['encryption']['cert'] ) ) );
+		$this->assertFalse( SpKey\is_managed_encryption_key( (string) $auth->getSettings()->getSPkey() ), 'the signing key replaced the encryption key' );
+	}
+
+	public function test_on_sls_the_post_logout_answer_is_signed_with_the_signing_key_by_redirect_and_by_form(): void {
+		$keys = $this->install_keys();
+
+		foreach ( [ 'redirect' => null, 'form' => \OneLogin\Saml2\Constants::BINDING_HTTP_POST ] as $label => $binding ) {
+			$this->seed_jane();
+			$config = self::config( [ 'wantMessagesSigned' => true ] );
+
+			if ( null !== $binding ) {
+				$config['idp']['singleLogoutService']['binding'] = $binding;
+			}
+
+			$body = 'SAMLRequest=' . rawurlencode( base64_encode( \OneLogin\Saml2\Utils::addSign( self::logout_request( '_post-' . $label ), self::$idp[0], self::$idp[1] ) ) );
+			parse_str( $body, $_POST );
+			$_REQUEST = $_POST;
+			$this->server( 'POST' );
+
+			$outcome = process_post_logout( self::auth_in( 'sls', $config ), $body );
+
+			if ( null === $binding ) {
+				$this->assertSame( 'redirect', $outcome['action'] ?? null, $label . ' ' . $this->log() );
+				$this->assertSame( self::RSA256, self::query_of( $outcome['url'] )['SigAlg'] );
+				$this->assertTrue( self::detached_signature_verifies( $outcome['url'], self::pem( $keys['signing']['cert'] ) ), $label );
+				$this->assertFalse( self::detached_signature_verifies( $outcome['url'], self::pem( $keys['encryption']['cert'] ) ), $label );
+				continue;
+			}
+
+			$this->assertSame( 'post', $outcome['action'] ?? null, $label . ' ' . $this->log() );
+			$dom = new DOMDocument();
+			$dom->loadXML( base64_decode( $outcome['fields']['SAMLResponse'] ) );
+			$this->assertSame( self::RSA256, $dom->getElementsByTagNameNS( self::DS, 'SignatureMethod' )->item( 0 )->getAttribute( 'Algorithm' ) );
+			$this->assertTrue( \OneLogin\Saml2\Utils::validateSign( $dom, self::pem( $keys['signing']['cert'] ), null, 'sha1', '/samlp:LogoutResponse/ds:Signature' ), $label . ': enveloped signature by the signing key' );
+		}
+	}
+
+	public function test_on_sls_the_soap_logout_answer_is_signed_with_the_signing_key(): void {
+		$keys = $this->install_keys();
+		$this->seed_jane();
+		$this->server( 'POST' );
+
+		$xml      = '<samlp:LogoutRequest ' . self::NS . ' ID="_soap-req" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"><saml:Issuer>' . self::IDP . '</saml:Issuer><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">' . self::JANE . '</saml:NameID></samlp:LogoutRequest>';
+		$signed   = preg_replace( '/^<\?xml[^>]*>\s*/', '', \OneLogin\Saml2\Utils::addSign( $xml, self::$idp[0], self::$idp[1] ) );
+		$settings = self::auth_in( 'sls' )->getSettings();
+		$auth     = new class( $settings ) {
+			public function __construct( private $settings ) {}
+			public function getSettings() {
+				return $this->settings;
+			}
+		};
+
+		[ $status, $body ] = process_soap_logout( $auth, soap_envelope( $signed ) );
+
+		$this->assertSame( 200, $status, $body . $this->log() );
+
+		$soap = new DOMDocument();
+		$soap->loadXML( $body );
+		$answer = new DOMDocument();
+		$answer->appendChild( $answer->importNode( $soap->getElementsByTagNameNS( 'urn:oasis:names:tc:SAML:2.0:protocol', 'LogoutResponse' )->item( 0 ), true ) );
+
+		$this->assertSame( self::RSA256, $answer->getElementsByTagNameNS( self::DS, 'SignatureMethod' )->item( 0 )->getAttribute( 'Algorithm' ) );
+		$this->assertTrue( \OneLogin\Saml2\Utils::validateSign( $answer, self::pem( $keys['signing']['cert'] ), null, 'sha1', '/samlp:LogoutResponse/ds:Signature' ) );
+		$this->assertFalse( @\OneLogin\Saml2\Utils::validateSign( $answer, self::pem( $keys['encryption']['cert'] ), null, 'sha1', '/samlp:LogoutResponse/ds:Signature' ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	}
+
+	// ---- the encryption key never signs (V-I1), the signing key never decrypts ----
+
+	public function test_a_late_filter_cannot_make_the_encryption_key_sign(): void {
+		$this->install_keys( false );
+		self::in_request( 'sls' );
+
+		$built = finalize( self::config() );
+		$this->assertTrue( SpKey\is_managed_encryption_key( (string) $built['sp']['privateKey'] ) );
+
+		// A wpsimplesaml_config callback above priority 20: signing on, a certificate beside the key.
+		$late                                     = $built;
+		$late['security']['logoutResponseSigned'] = true;
+		$late['security']['logoutRequestSigned']  = true;
+		$late['security']['authnRequestsSigned']  = true;
+		$late['security']['signMetadata']         = true;
+		$late['sp']['x509cert']                   = self::$operator[1];
+
+		$final = observe_final( $late );
+
+		$this->assertFalse( $final['security']['logoutResponseSigned'] );
+		$this->assertFalse( $final['security']['logoutRequestSigned'] );
+		$this->assertFalse( $final['security']['authnRequestsSigned'] );
+		$this->assertFalse( $final['security']['signMetadata'] );
+		$this->assertArrayNotHasKey( 'x509cert', $final['sp'], 'no certificate beside the encryption key, so the SOAP answer cannot sign with it' );
+		$this->assertTrue( SpKey\is_managed_encryption_key( (string) $final['sp']['privateKey'] ), 'it still decrypts' );
+
+		// An operator's own key from a late filter is not touched.
+		$operator                             = self::config( [ 'logoutResponseSigned' => true ] );
+		$operator['sp']['x509cert']           = self::$operator[1];
+		$operator['sp']['privateKey']         = self::$operator[0];
+		$this->assertSame( $operator, SpKey\keep_decrypt_only( $operator ) );
+	}
+
+	public function test_signing_never_falls_back_to_the_encryption_key_when_the_signing_key_does_not_open(): void {
+		$this->install_keys();
+
+		$GLOBALS['__wp_salt']['auth'] = 'the-salts-were-rotated-' . str_repeat( 'q', 40 );
+
+		// The encryption key does not open either here; with the salts back it does, and the signing row is altered.
+		unset( $GLOBALS['__wp_salt'] );
+		$row               = Store\sp_keypair_read( true, 'signing' );
+		$row['sealed_key'] = base64_encode( str_repeat( "\0", 80 ) );
+		Store\sp_keypair_replace( $row, 'signing' );
+
+		$auth = self::auth_in( 'sls' );
+		$this->assertTrue( SpKey\is_managed_encryption_key( (string) $auth->getSettings()->getSPkey() ) );
+
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_with( $auth ) );
+
+		$settings = $auth->getSettings();
+		$security = $settings->getSecurityData();
+
+		$this->assertFalse( $security['logoutResponseSigned'] );
+		$this->assertFalse( $security['authnRequestsSigned'] );
+		$this->assertFalse( $security['logoutRequestSigned'] );
+		$this->assertSame( '', (string) $settings->getSPcert(), 'no certificate beside the encryption key: nothing can sign with it' );
+		$this->assertStringContainsString( '"event":"sp_signing_key_unavailable","reason":"unseal_failed"', $this->log() );
+		$this->assertStringNotContainsString( 'PRIVATE KEY', $this->log() );
+	}
+
+	public function test_the_signing_module_never_decrypts_and_touches_only_the_signing_record(): void {
+		$code = (string) file_get_contents( dirname( __DIR__ ) . '/src/sp-signing-key.php' );
+		$code = (string) preg_replace( '#/\*.*?\*/|//[^\n]*#s', '', $code );
+
+		$this->assertDoesNotMatchRegularExpression( '/decrypt|XMLSecEnc|openssl_private_decrypt|openssl_open|getNameId|EncryptedAssertion/i', $code, 'the signing module never decrypts' );
+		$this->assertDoesNotMatchRegularExpression( '/\b(get|add|update|delete)_(site_)?option\s*\(|\$wpdb|set_transient/', $code, 'storage goes through SpKey and the store' );
+
+		preg_match_all( '/SpKey\\\\(load|unseal|ensure|rotate|delete_keypair|audit_unavailable)\(([^;]*)\)/', $code, $calls, PREG_SET_ORDER );
+		$this->assertNotEmpty( $calls );
+
+		foreach ( $calls as $call ) {
+			$this->assertStringContainsString( 'SpKey\\USE_SIGNING', $call[2], 'every storage call names the signing record: ' . $call[0] );
+		}
+
+		// And the encryption module still signs nothing and never sets a certificate (0.15.0's guard, kept).
+		$key_module = (string) file_get_contents( dirname( __DIR__ ) . '/src/sp-key.php' );
+		$this->assertDoesNotMatchRegularExpression( '/openssl_sign|addSign|buildMessageSignature|XMLSecurityDSig/', $key_module );
+	}
+
+	public function test_on_sls_the_signing_key_is_handed_over_only_after_the_name_id_is_read(): void {
+		$code = (string) file_get_contents( dirname( __DIR__ ) . '/src/security.php' );
+
+		// Redirect: inside the processSLO() callback, after end_sessions_named_in().
+		$this->assertMatchesRegularExpression( '/end_sessions_named_in\( \$auth \);.*?SpSigningKey\\\\sign_with\( \$auth \);.*?\},\s*true\s*\);/s', $code );
+		// POST: after the front-channel session ending, before the answer is built.
+		$this->assertMatchesRegularExpression( '/end_sessions_named_in_front_channel_request\( \$xml, \$auth \);\s*(\/\/[^\n]*\n\s*)*\\\\WPVIP\\\\SSO\\\\SpSigningKey\\\\sign_with\( \$auth \);\s*return post_logout_answer\(/', $code );
+		// SOAP: after end_sessions_named_in_request(), before the LogoutResponse.
+		$this->assertMatchesRegularExpression( '/end_sessions_named_in_request\( \$request->getXML\(\).*?SpSigningKey\\\\use_for_signing\( \$settings \);\s*\$response = new \\\\OneLogin\\\\Saml2\\\\LogoutResponse/s', $code );
+	}
+
+	// ---- an operator keypair always wins ----
+
+	public function test_an_env_operator_keypair_wins_the_managed_signing_key_is_not_made_published_or_used(): void {
+		putenv( 'VIP_SAML_SP_CERT=' . self::$operator[1] );
+		putenv( 'VIP_SAML_SP_KEY=' . self::$operator[0] );
+
+		$xpath = $this->served();
+
+		$this->assertNull( Store\sp_keypair_read( true, 'signing' ), 'not made' );
+		$this->assertSame( 0, SpKey\generation_attempts( false, false, SpKey\USE_SIGNING ) );
+		$this->assertSame( [ preg_replace( '/-----[A-Z ]+-----|\s+/', '', self::$operator[1] ) ], self::certs_for( $xpath, 'signing' ), 'only the operator certificate' );
+
+		$config                       = self::config( [ 'authnRequestsSigned' => true ] );
+		$config['sp']['x509cert']     = self::$operator[1];
+		$config['sp']['privateKey']   = self::$operator[0];
+		$auth                         = new \OneLogin\Saml2\Auth( $config );
+		$this->install_keys();
+
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_with( $auth ), 'the operator keypair signs, as before' );
+
+		$url = (string) $auth->login( 'https://sp.example.com/', [], false, false, true );
+		$this->assertTrue( self::detached_signature_verifies( $url, self::$operator[1] ) );
+		$this->assertSame( 'env', SpKey\inspect( null, time(), SpKey\USE_SIGNING )['source'] );
+	}
+
+	public function test_a_filter_keypair_wins_too(): void {
+		$keys                       = $this->install_keys();
+		$config                     = self::config( [ 'authnRequestsSigned' => true ] );
+		$config['sp']['x509cert']   = self::$operator[1];
+		$config['sp']['privateKey'] = self::$operator[0];
+		$auth                       = new \OneLogin\Saml2\Auth( $config );
+
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_with( $auth ) );
+
+		$url = (string) $auth->login( 'https://sp.example.com/', [], false, false, true );
+		$this->assertTrue( self::detached_signature_verifies( $url, self::$operator[1] ) );
+		$this->assertFalse( self::detached_signature_verifies( $url, self::pem( $keys['signing']['cert'] ) ) );
+		$this->assertSame( 'filter', SpKey\inspect( $config, time(), SpKey\USE_SIGNING )['source'] );
+	}
+
+	// ---- VIP_SAML_SIGN_REQUESTS false ----
+
+	public function test_with_request_signing_off_nothing_is_signed_and_no_signing_key_is_made_or_published(): void {
+		putenv( 'VIP_SAML_SIGN_REQUESTS=false' );
+
+		$xpath = $this->served();
+
+		$this->assertSame( [], self::certs_for( $xpath, 'signing' ) );
+		$this->assertNotSame( 'true', $xpath->query( '//md:SPSSODescriptor' )->item( 0 )->getAttribute( 'AuthnRequestsSigned' ) );
+		$this->assertNull( Store\sp_keypair_read( true, 'signing' ), 'not made' );
+		$this->assertSame( 'ok', SpKey\load( true )['state'], 'the encryption key is made as before' );
+
+		Store\sp_keypair_add( $this->install_keys()['signing'], 'signing' );
+		$url = $this->start_sign_in( new \OneLogin\Saml2\Auth( self::config() ) );
+
+		$this->assertArrayNotHasKey( 'Signature', self::query_of( $url ), 'an existing signing key is not used either' );
+		$this->assertArrayNotHasKey( 'SigAlg', self::query_of( $url ) );
+		$this->assertSame( 'disabled', SpKey\inspect( null, time(), SpKey\USE_SIGNING )['source'] );
+
+		$run = $this->sp_key( [ 'rotate' ], [ 'use' => 'signing', 'yes' => true ] );
+		$this->assertStringContainsString( 'VIP_SAML_SIGN_REQUESTS is false', $run['error'] );
+	}
+
+	// ---- a key that cannot be used ----
+
+	public function test_after_a_salt_change_requests_go_out_unsigned_preflight_fails_and_the_metadata_stops_claiming_signatures(): void {
+		$this->install_keys();
+		$GLOBALS['__wp_salt']['auth'] = 'the-salts-were-rotated-' . str_repeat( 'q', 40 );
+
+		$url = $this->start_sign_in( new \OneLogin\Saml2\Auth( self::config() ) );
+
+		$this->assertArrayNotHasKey( 'Signature', self::query_of( $url ), 'unsigned, never signed with another key' );
+		$this->assertStringContainsString( '"event":"sp_signing_key_unavailable","reason":"unseal_failed"', $this->log() );
+
+		$check = \WPVIP\SSO\Preflight\check_sp_keypair( [], time(), 30 );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'cannot_be_opened', $check['detail']['sp_signing_key']['reason'] );
+		$this->assertStringContainsString( 'wp vip-sso sp-key rotate --use=signing', $check['message'] );
+		$this->assertStringContainsString( 'nothing is ever signed with the encryption key', $check['message'] );
+
+		$GLOBALS['__saml_instance'] = false;
+		$xpath                      = $this->served();
+		$this->assertSame( [], self::certs_for( $xpath, 'signing' ) );
+		$this->assertNotSame( 'true', $xpath->query( '//md:SPSSODescriptor' )->item( 0 )->getAttribute( 'AuthnRequestsSigned' ) );
+	}
+
+	public function test_a_signing_certificate_that_is_also_an_encryption_certificate_is_never_used_or_published(): void {
+		$keys = $this->install_keys( false );
+
+		// An altered row: the encryption record copied into the signing option.
+		Store\sp_keypair_add( $keys['encryption'], 'signing' );
+
+		$auth = new \OneLogin\Saml2\Auth( self::config() );
+
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_with( $auth ) );
+		$this->assertNull( \WPVIP\SSO\SpSigningKey\pair() );
+		$this->assertStringContainsString( '"event":"sp_signing_key_unavailable","reason":"shared_certificate"', $this->log() );
+
+		$xpath = $this->served();
+		$this->assertSame( [], self::certs_for( $xpath, 'signing' ), 'no certificate in both roles' );
+		$this->assertSame( [ $keys['encryption']['cert'] ], self::certs_for( $xpath, 'encryption' ) );
+	}
+
+	public function test_an_idp_that_ignores_request_signatures_still_gets_a_valid_request(): void {
+		$this->install_keys();
+		$url = $this->start_sign_in( new \OneLogin\Saml2\Auth( self::config() ) );
+
+		// The request itself is unchanged by the signature: the same AuthnRequest an unsigned start sends.
+		$request = gzinflate( base64_decode( self::query_of( $url )['SAMLRequest'] ) );
+		$dom     = new DOMDocument();
+
+		$this->assertTrue( $dom->loadXML( $request ) );
+		$this->assertSame( 'AuthnRequest', $dom->documentElement->localName );
+		$this->assertSame( 0, $dom->getElementsByTagNameNS( self::DS, 'Signature' )->length, 'a detached signature: nothing in the XML for an IdP to choke on' );
+		$this->assertSame( 'https://sp.example.com/wp-admin/', self::query_of( $url )['RelayState'] );
+	}
+
+	// ---- request reuse ----
+
+	public function test_the_reuse_context_names_the_signing_mode_the_same_on_the_start_and_on_verify_without_a_read(): void {
+		$this->install_keys();
+
+		$start = new \OneLogin\Saml2\Auth( self::config() );
+		\WPVIP\SSO\SpSigningKey\sign_with( $start );
+		$at_start = sign_in_reuse_context( $start );
+
+		$GLOBALS['__wp_option_names_read'] = [];
+		$verify                            = self::auth_in( 'verify' );
+		$reads                             = count( $GLOBALS['__wp_option_names_read'] );
+		$at_verify                         = sign_in_reuse_context( $verify );
+
+		$this->assertSame( $reads, count( $GLOBALS['__wp_option_names_read'] ), 'the context reads no option on verify (cookie-bound verify reads nothing before its claim)' );
+		$this->assertStringContainsString( "\nsigned " . self::RSA256 . "\n", $at_start );
+		$this->assertSame( $at_start, $at_verify, 'a request signed at the start is the one verify expects' );
+
+		putenv( 'VIP_SAML_SIGN_REQUESTS=false' );
+		$off = sign_in_reuse_context( new \OneLogin\Saml2\Auth( self::config() ) );
+
+		$this->assertStringContainsString( "\nunsigned\n", $off );
+		$this->assertNotSame( $at_start, $off, 'turning signing off never reuses a signed request' );
+	}
+
+	// ---- the CLI ----
+
+	public function test_the_command_shows_both_keys_and_rotates_and_deletes_the_signing_key_with_use(): void {
+		$keys = $this->install_keys();
+
+		$rows = array_column( $this->sp_key( [ 'status' ] )['out'][0][2], 'value', 'key' );
+
+		$this->assertSame( 'managed', $rows['source'] );
+		$this->assertSame( SpKey\fingerprint( $keys['encryption']['cert'] ), $rows['fingerprint_sha256'] );
+		$this->assertSame( 'managed', $rows['signing_source'] );
+		$this->assertSame( 'ok', $rows['signing_state'] );
+		$this->assertSame( SpKey\fingerprint( $keys['signing']['cert'] ), $rows['signing_fingerprint_sha256'] );
+
+		$rotate = $this->sp_key( [ 'rotate' ], [ 'use' => 'signing', 'yes' => true, 'overlap-days' => '5' ] );
+
+		$this->assertSame( '', $rotate['error'] );
+		$this->assertStringContainsString( 'SP signing keypair', $rotate['out'][1][1] );
+		$this->assertSame( $keys['signing']['cert'], Store\sp_keypair_read( true, 'signing' )['previous']['cert'] );
+		$this->assertSame( $keys['encryption']['cert'], Store\sp_keypair_read( true )['cert'], 'the encryption keypair is not touched' );
+		$this->assertArrayNotHasKey( 'previous', Store\sp_keypair_read( true ) );
+		$this->assertStringNotContainsString( 'PRIVATE KEY', $rotate['text'] );
+
+		$json = json_decode( $this->sp_key( [ 'status' ], [ 'format' => 'json' ] )['out'][0][1], true );
+		$this->assertSame( SpKey\fingerprint( $keys['signing']['cert'] ), $json['signing_previous_fingerprint_sha256'] );
+
+		$this->assertStringContainsString( 'Invalid --use', $this->sp_key( [ 'rotate' ], [ 'use' => 'both', 'yes' => true ] )['error'] );
+
+		$delete = $this->sp_key( [ 'delete' ], [ 'use' => 'signing', 'yes' => true ] );
+
+		$this->assertSame( '', $delete['error'] );
+		$this->assertNull( Store\sp_keypair_read( true, 'signing' ) );
+		$this->assertNotNull( Store\sp_keypair_read( true ), 'delete --use=signing leaves the encryption keypair' );
+		$this->assertStringContainsString( '"event":"sp_signing_key_deleted","scope":"site"', $this->log() );
+	}
+
+	// ---- preflight and the Keycloak hint ----
+
+	public function test_preflight_reports_both_keys_with_public_facts_only(): void {
+		$keys  = $this->install_keys();
+		$check = \WPVIP\SSO\Preflight\check_sp_keypair( [], time(), 30 );
+
+		$this->assertSame( 'pass', $check['status'], $check['message'] );
+		$this->assertTrue( $check['detail']['sp_key']['decrypts'] );
+		$this->assertFalse( $check['detail']['sp_key']['signs'] );
+		$this->assertTrue( $check['detail']['sp_signing_key']['signs'] );
+		$this->assertFalse( $check['detail']['sp_signing_key']['decrypts'] );
+		$this->assertSame( SpKey\fingerprint( $keys['signing']['cert'] ), $check['detail']['sp_signing_key']['fingerprint_sha256'] );
+		$this->assertStringContainsString( 'Managed SP encryption keypair', $check['message'] );
+		$this->assertStringContainsString( 'Managed SP signing keypair', $check['message'] );
+
+		$json = json_encode( $check );
+		$this->assertStringNotContainsString( 'PRIVATE KEY', $json );
+		$this->assertStringNotContainsString( $keys['signing']['sealed_key'], $json );
+
+		putenv( 'VIP_SAML_SIGN_REQUESTS=false' );
+		$off = \WPVIP\SSO\Preflight\check_sp_keypair( [], time(), 30 );
+		$this->assertSame( 'disabled', $off['detail']['sp_signing_key']['source'] );
+	}
+
+	public function test_the_keycloak_hint_says_client_signature_required_works_as_is(): void {
+		$profile = \WPVIP\SSO\Preflight\IDP_PROFILES['keycloak'];
+		$text    = implode( ' ', array_merge( $profile['auto'], $profile['needs'] ) );
+
+		$this->assertStringContainsString( '"Client signature required" works as is', $text );
+		$this->assertStringNotContainsString( 'Turn it off', $text );
+	}
+
+	// ---- scope and uninstall ----
+
+	public function test_network_mode_keeps_the_signing_key_in_a_site_option_and_uninstall_removes_both(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+
+		Store\sp_keypair_add( [ 'v' => 1 ], 'signing' );
+		Store\sp_keypair_add( [ 'v' => 1 ] );
+
+		$this->assertSame( [ 'v' => 1 ], get_site_option( 'vip_sso_sp_signing_keypair' ) );
+		$this->assertContains( 'vip_sso_sp_signing_keypair', Store\network_options_to_prime() );
+
+		Store\sp_keypair_delete_everywhere( true );
+
+		$this->assertFalse( get_site_option( 'vip_sso_sp_signing_keypair' ) );
+		$this->assertFalse( get_site_option( 'vip_sso_sp_keypair' ) );
+	}
+}

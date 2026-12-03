@@ -79,6 +79,17 @@ const SP_KEYPAIR_OPTION = 'vip_sso_sp_keypair';
 /** Transient marking a managed keypair generation in the keypair's scope (SpKey\ensure(), red team 0.15.0 V-05). */
 const SP_KEYPAIR_GENERATION_TRANSIENT = 'vip_sso_sp_key_generation';
 
+/**
+ * The managed SP signing keypair (PA-vip-sso-191, SpKey with USE_SIGNING and
+ * SpSigningKey in src/sp-signing-key.php): a second record of the same shape,
+ * in its own option, so no key ever serves both jobs. Same scope and autoload
+ * rules as SP_KEYPAIR_OPTION.
+ */
+const SP_SIGNING_KEYPAIR_OPTION = 'vip_sso_sp_signing_keypair';
+
+/** Transient marking a managed signing keypair generation in the keypair's scope. */
+const SP_SIGNING_KEYPAIR_GENERATION_TRANSIENT = 'vip_sso_sp_signing_key_generation';
+
 /** Rows deleted per statement by release_user(), and the most statements one call issues. */
 const RELEASE_BATCH       = 100;
 const RELEASE_MAX_BATCHES = 10;
@@ -930,6 +941,29 @@ function sp_keypair_is_network(): bool {
 }
 
 /**
+ * The option holding a managed SP keypair: the encryption one, or with
+ * `signing` the signing one. Nothing else names either option.
+ *
+ * @internal
+ * @param string $purpose `encryption` or `signing`.
+ * @return string
+ */
+function sp_key_option( string $purpose ): string {
+	return 'signing' === $purpose ? SP_SIGNING_KEYPAIR_OPTION : SP_KEYPAIR_OPTION;
+}
+
+/**
+ * The generation-marker transient of a managed SP keypair.
+ *
+ * @internal
+ * @param string $purpose `encryption` or `signing`.
+ * @return string
+ */
+function sp_key_generation_transient( string $purpose ): string {
+	return 'signing' === $purpose ? SP_SIGNING_KEYPAIR_GENERATION_TRANSIENT : SP_KEYPAIR_GENERATION_TRANSIENT;
+}
+
+/**
  * Read the managed SP keypair option.
  *
  * A miss is never cached (the peek_sign_in_row() pattern): with `$fresh`, the
@@ -938,16 +972,17 @@ function sp_keypair_is_network(): bool {
  * trust a cached "no such option". Without it, core's cached read.
  *
  * @internal
- * @param bool $fresh Read past the options cache.
+ * @param bool   $fresh Read past the options cache.
+ * @param string $purpose   `encryption` (the default) or `signing`.
  * @return mixed The stored value, null when there is no row.
  */
-function sp_keypair_read( bool $fresh = false ) {
+function sp_keypair_read( bool $fresh = false, string $purpose = 'encryption' ) {
 	if ( sp_keypair_is_network() ) {
 		if ( $fresh && function_exists( 'get_current_network_id' ) ) {
 			wp_cache_delete( get_current_network_id() . ':notoptions', 'site-options' );
 		}
 
-		return get_site_option( SP_KEYPAIR_OPTION, null );
+		return get_site_option( sp_key_option( $purpose ), null );
 	}
 
 	$installing = null;
@@ -958,7 +993,7 @@ function sp_keypair_read( bool $fresh = false ) {
 			$installing = wp_installing( true );
 		}
 
-		return get_option( SP_KEYPAIR_OPTION, null );
+		return get_option( sp_key_option( $purpose ), null );
 	} finally {
 		if ( null !== $installing ) {
 			wp_installing( $installing );
@@ -973,15 +1008,16 @@ function sp_keypair_read( bool $fresh = false ) {
  * stored (SpKey\ensure()).
  *
  * @internal
- * @param array $record The record (SpKey\record()).
+ * @param array  $record The record (SpKey\record()).
+ * @param string $purpose    `encryption` (the default) or `signing`.
  * @return bool True when this call wrote the row.
  */
-function sp_keypair_add( array $record ): bool {
+function sp_keypair_add( array $record, string $purpose = 'encryption' ): bool {
 	if ( sp_keypair_is_network() ) {
-		return (bool) add_site_option( SP_KEYPAIR_OPTION, $record );
+		return (bool) add_site_option( sp_key_option( $purpose ), $record );
 	}
 
-	return (bool) add_option( SP_KEYPAIR_OPTION, $record, '', false );
+	return (bool) add_option( sp_key_option( $purpose ), $record, '', false );
 }
 
 /**
@@ -989,35 +1025,39 @@ function sp_keypair_add( array $record ): bool {
  * rotate`), which runs in WP-CLI and never in a request that anybody can make.
  *
  * @internal
- * @param array $record The record.
+ * @param array  $record The record.
+ * @param string $purpose    `encryption` (the default) or `signing`.
  * @return bool True when the row now holds the record.
  */
-function sp_keypair_replace( array $record ): bool {
-	if ( sp_keypair_is_network() ) {
-		update_site_option( SP_KEYPAIR_OPTION, $record );
+function sp_keypair_replace( array $record, string $purpose = 'encryption' ): bool {
+	$option = sp_key_option( $purpose );
 
-		return get_site_option( SP_KEYPAIR_OPTION, null ) === $record;
+	if ( sp_keypair_is_network() ) {
+		update_site_option( $option, $record );
+
+		return get_site_option( $option, null ) === $record;
 	}
 
-	update_option( SP_KEYPAIR_OPTION, $record, false );
+	update_option( $option, $record, false );
 
-	return get_option( SP_KEYPAIR_OPTION, null ) === $record;
+	return get_option( $option, null ) === $record;
 }
 
 /**
  * Delete the managed SP keypair option in the scope the plugin runs in.
  *
  * @internal
+ * @param string $purpose `encryption` (the default) or `signing`.
  * @return void
  */
-function sp_keypair_delete(): void {
+function sp_keypair_delete( string $purpose = 'encryption' ): void {
 	if ( sp_keypair_is_network() ) {
-		delete_site_option( SP_KEYPAIR_OPTION );
+		delete_site_option( sp_key_option( $purpose ) );
 
 		return;
 	}
 
-	delete_option( SP_KEYPAIR_OPTION );
+	delete_option( sp_key_option( $purpose ) );
 }
 
 /**
@@ -1029,7 +1069,7 @@ function sp_keypair_delete(): void {
  * @return string[]
  */
 function network_options_to_prime(): array {
-	return array( SP_KEYPAIR_OPTION );
+	return array( SP_KEYPAIR_OPTION, SP_SIGNING_KEYPAIR_OPTION );
 }
 
 /**
@@ -1037,10 +1077,12 @@ function network_options_to_prime(): array {
  * scope: a site transient in network mode, the site's own transient otherwise.
  *
  * @internal
+ * @param string $purpose `encryption` (the default) or `signing`.
  * @return string|false `generating`, `failed`, or false when none.
  */
-function sp_keypair_generation_marker() {
-	$value = sp_keypair_is_network() ? get_site_transient( SP_KEYPAIR_GENERATION_TRANSIENT ) : get_transient( SP_KEYPAIR_GENERATION_TRANSIENT );
+function sp_keypair_generation_marker( string $purpose = 'encryption' ) {
+	$name  = sp_key_generation_transient( $purpose );
+	$value = sp_keypair_is_network() ? get_site_transient( $name ) : get_transient( $name );
 
 	return is_string( $value ) ? $value : false;
 }
@@ -1051,46 +1093,51 @@ function sp_keypair_generation_marker() {
  * @internal
  * @param string $value   `generating` or `failed`.
  * @param int    $seconds Lifetime.
+ * @param string $purpose     `encryption` (the default) or `signing`.
  * @return void
  */
-function sp_keypair_set_generation_marker( string $value, int $seconds ): void {
+function sp_keypair_set_generation_marker( string $value, int $seconds, string $purpose = 'encryption' ): void {
 	if ( sp_keypair_is_network() ) {
-		set_site_transient( SP_KEYPAIR_GENERATION_TRANSIENT, $value, $seconds );
+		set_site_transient( sp_key_generation_transient( $purpose ), $value, $seconds );
 
 		return;
 	}
 
-	set_transient( SP_KEYPAIR_GENERATION_TRANSIENT, $value, $seconds );
+	set_transient( sp_key_generation_transient( $purpose ), $value, $seconds );
 }
 
 /**
  * Remove the managed keypair's generation marker.
  *
  * @internal
+ * @param string $purpose `encryption` (the default) or `signing`.
  * @return void
  */
-function sp_keypair_clear_generation_marker(): void {
+function sp_keypair_clear_generation_marker( string $purpose = 'encryption' ): void {
 	if ( sp_keypair_is_network() ) {
-		delete_site_transient( SP_KEYPAIR_GENERATION_TRANSIENT );
+		delete_site_transient( sp_key_generation_transient( $purpose ) );
 
 		return;
 	}
 
-	delete_transient( SP_KEYPAIR_GENERATION_TRANSIENT );
+	delete_transient( sp_key_generation_transient( $purpose ) );
 }
 
 /**
- * Delete the managed SP keypair option of the current site, and on a network
- * the site option too. Plugin uninstall only, which clears every site.
+ * Delete both managed SP keypair options (encryption and signing) of the
+ * current site, and on a network the site options too. Plugin uninstall only,
+ * which clears every site.
  *
  * @internal
  * @param bool $network Also delete the network's site option.
  * @return void
  */
 function sp_keypair_delete_everywhere( bool $network = false ): void {
-	delete_option( SP_KEYPAIR_OPTION );
+	foreach ( array( 'encryption', 'signing' ) as $purpose ) {
+		delete_option( sp_key_option( $purpose ) );
 
-	if ( $network ) {
-		delete_site_option( SP_KEYPAIR_OPTION );
+		if ( $network ) {
+			delete_site_option( sp_key_option( $purpose ) );
+		}
 	}
 }

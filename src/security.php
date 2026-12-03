@@ -2392,6 +2392,10 @@ function idp_logout_url( $session, $user_id = 0 ) {
 	}
 
 	try {
+		// Signed with the managed signing key unless an operator keypair
+		// signs, or request signing is off (PA-vip-sso-191).
+		\WPVIP\SSO\SpSigningKey\sign_with( $auth );
+
 		$url = (string) $auth->logout(
 			home_url( '/' ),
 			array(),
@@ -2558,9 +2562,16 @@ function action_sls_redirect( $auth ) {
 			false,
 			null,
 			true,
-			function () use ( $auth, &$sessions_ended ) {
+			function () use ( $auth, $type, &$sessions_ended ) {
 				end_sessions_named_in( $auth );
 				$sessions_ended = true;
+
+				// The NameID is read: the encryption key's job is done. php-saml
+				// signs the LogoutResponse next, with the managed signing key in
+				// its place (PA-vip-sso-191), or unsigned, never with that key.
+				if ( 'SAMLRequest' === $type ) {
+					\WPVIP\SSO\SpSigningKey\sign_with( $auth );
+				}
 			},
 			true
 		);
@@ -3073,6 +3084,10 @@ function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
 	}
 
 	end_sessions_named_in_front_channel_request( $xml, $auth );
+
+	// As the Redirect path: the LogoutResponse is signed with the managed
+	// signing key, after the NameID was read (PA-vip-sso-191).
+	\WPVIP\SSO\SpSigningKey\sign_with( $auth );
 
 	return post_logout_answer( $auth, (string) $message->id, $post['RelayState'] ?? null );
 }
@@ -4559,6 +4574,10 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	}
 
 	end_sessions_named_in_request( $request->getXML(), \WPVIP\SSO\Identity\verified_idp( $settings ) );
+
+	// The answer is signed below whenever the settings hold a key and a
+	// certificate: the managed signing pair, or the operator's (PA-vip-sso-191).
+	\WPVIP\SSO\SpSigningKey\use_for_signing( $settings );
 
 	$response = new \OneLogin\Saml2\LogoutResponse( $settings );
 	$response->build( $request->id );

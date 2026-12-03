@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.15.1 - Unreleased
+
+Keycloak's default SAML client now signs people in with no change on the identity provider beyond importing the SP metadata.
+
+### Added
+
+- **A managed SP signing key (PA-vip-sso-191).** Keycloak's default client has "Client signature required" on, and through 0.15.0 the site signed its requests only with an SP keypair you deployed. With no `VIP_SAML_SP_CERT` and `VIP_SAML_SP_KEY` set, VIP SSO now makes a second RSA-3072 keypair, separate from the 0.15.0 encryption keypair, the first time the SP metadata is requested, stores it sealed in the non-autoloaded option `vip_sso_sp_signing_keypair` under its own sealing label, and publishes its certificate as `use="signing"` with `AuthnRequestsSigned="true"`. Sign-in requests, the single logout requests the site sends, and the single logout responses it sends back (HTTP-Redirect, HTTP-POST and SOAP) are signed with it, always with RSA-SHA256. The signing key never decrypts and the encryption key never signs. Your own keypair still wins over both, and `VIP_SAML_SIGN_REQUESTS` set to `false` turns request signing off: nothing is signed and no signing key is made or published. Read [The managed SP signing key](docs/guides/certificates.md#the-managed-sp-signing-key).
+- **`wp vip-sso sp-key` covers both keys.** `status` prints the signing keypair after the encryption keypair, its rows prefixed `signing_`. `rotate` and `delete` take `--use=encryption|signing` (encryption by default). A rotated signing certificate stays published for the overlap; requests are signed with the new key at once.
+- **Audit lines** `sp_signing_key_created`, `sp_signing_key_rotated`, `sp_signing_key_deleted` and `sp_signing_key_unavailable`.
+
+### Changed
+
+- **The `sp_keypair` preflight check reports both managed keys** (`detail.sp_signing_key` beside `detail.sp_key`) and fails when the signing key cannot be opened: requests then go out unsigned, never signed with the encryption key.
+- **The Keycloak hint** in the `config` check's `idp_profile` now says that "Client signature required" works as is, and the compatibility guide lists Keycloak as working with its defaults.
+
+### Security
+
+- **The managed encryption key stays decrypt-only whatever a late filter does (red team 0.15.0 V-I1, info).** A `wpsimplesaml_config` callback above priority 20 could turn LogoutResponse signing on while the managed encryption key was in the settings. `Config\observe_final()` now forces every signing flag off, and removes any certificate beside that key, at the very end of config building.
+
 ## 0.15.0 - 2026-12-03
 
 **This release changes default behavior. Read the defaults under "Changed" before deploying.** VIP SSO now signs people in against each SAML identity provider's default configuration, with nothing changed on the identity provider beyond registering the site: a signature on the response is as good as one on the assertion, the request asks for no particular NameID format or authentication context, an encrypted assertion can be decrypted without any setup, and a transient NameID is bound on a stable attribute. The release covers every SAML identity provider on the MiniOrange plugin's list, and `docs/guides/identity-provider-compatibility.md` says for each one whether it works with its defaults, how it was tested and what, if anything, you must change. Two identity providers are not on the same footing: **Microsoft Entra ID is untested against a live tenant**, and AD FS, Auth0 and Azure AD B2C cannot work with defaults (read "Known issues"). Release size: 12 tickets (PA-vip-sso-177 to PA-vip-sso-188, without PA-vip-sso-187, which was decided after a discovery run, and PA-vip-sso-189, which waits for an Entra tenant; plus the documentation ticket PA-vip-sso-190) and two verify fix batches. Product code: 20 files, 4,357 lines added and 208 removed against 0.14.0, net 4,149 (`src/`, `vip-sso.php`, `uninstall.php`, `platform/`, `integration.json` and the composer files). That is almost three times the 1,500-line guide and more than twice the five-ticket guide, which Chris waived for this release on 2026-12-03 (decision D9). Tests: 12,278 lines added and 371 removed (unit, end to end and the identity provider stacks).

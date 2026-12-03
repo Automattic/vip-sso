@@ -80,7 +80,12 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		const sp = await ( await request.get( `${ WP }/sso/metadata/` ) ).text();
 		expect( sp, 'the managed keypair is published as an encryption key' ).toMatch( /KeyDescriptor[^>]*use="encryption"/ );
 		expect( sp, 'it names the algorithms it accepts' ).toContain( 'EncryptionMethod' );
-		expect( sp, 'and is never published as a signing key (it decrypts and never signs)' ).not.toMatch( /KeyDescriptor[^>]*use="signing"/ );
+		// PA-vip-sso-191: a separate managed signing key is published for signing; the encryption certificate never is.
+		const encryptionCert = ( ( sp.match( /<md:KeyDescriptor\b[^>]*use="encryption"[\s\S]*?<\/md:KeyDescriptor>/ ) || [ '' ] )[ 0 ].match( /<ds:X509Certificate>([\s\S]*?)<\/ds:X509Certificate>/ ) || [ '', '' ] )[ 1 ].replace( /\s+/g, '' );
+		const signingBlocks  = sp.match( /<md:KeyDescriptor\b[^>]*use="signing"[\s\S]*?<\/md:KeyDescriptor>/g ) || [];
+		expect( encryptionCert.length, 'an encryption certificate' ).toBeGreaterThan( 200 );
+		expect( signingBlocks.length, 'the managed signing key, for signing' ).toBe( 1 );
+		expect( signingBlocks[ 0 ].replace( /\s+/g, '' ), 'and the encryption certificate is never published as a signing key (it decrypts and never signs)' ).not.toContain( encryptionCert );
 		expect( sp, 'the SP advertises "your choice" for the NameID format' ).toContain( 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified' );
 		expect( sp, 'and never asks for emailAddress' ).not.toContain( 'nameid-format:emailAddress' );
 

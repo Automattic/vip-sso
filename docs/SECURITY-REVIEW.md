@@ -186,6 +186,26 @@ Lows: V-04 (an unspecified NameID read as an email) is restricted to Google Work
 - **Entra is untested against a live tenant.** The look-alike proves VIP SSO's handling, not Microsoft's.
 - **MiniOrange classes pinned (PA-vip-sso-179, `tests/MiniOrangeRegressionPinsTest.php`).** The flaws of the MiniOrange SAML plugin incident (2026-08-26) are closed by construction in VIP SSO, and each now has a test on every path where the plugin trusts a signature (the sign-in response and assertion, HTTP-Redirect and HTTP-POST logout, SOAP logout): the algorithm taken from the message (an HMAC signature keyed with the identity provider's public certificate; CVE-2026-15013 per Wordfence and Rapid7, CVE-2026-61979 per Patchstack and BleepingComputer, one root cause), OpenSSL's `-1` error read as a pass (CVE-2026-15981), and a certificate taken from the message (CVE-2026-75807). Every refusal writes nothing: no replay row, claim, binding, option, session or cookie. The controls were already in the code; the pins make a regression fail a test. The CVE identifiers come from the plan for this release and were not re-fetched.
 
+## The managed SP signing key (0.15.1)
+
+0.15.1 adds a second stored secret, the managed SP signing key (PA-vip-sso-191), so that an identity provider that requires signed requests by default (Keycloak's "Client signature required") signs people in with no change on its side. It adds no way to sign in and no entry point.
+
+**What changed in the security model.**
+
+- **Two keys, two jobs.** The signing keypair is generated, stored and sealed by the same code as the 0.15.0 encryption keypair (`src/sp-key.php`), in its own option, `vip_sso_sp_signing_keypair`, under a different sealing label (`vip-sso sp signing key seal v1`), so a sealed key moved from one record into the other does not open. A signing certificate that equals an encryption certificate is never used or published (`shared_certificate`).
+- **The signing key signs only.** Only `src/sp-signing-key.php` hands it to php-saml, by reflection on `Settings::$_sp` and `$_security` (pinned by the upstream contract), just before a message is signed: at a sign-in start, before an SP-initiated logout, and on `/sso/sls` after the logout request's NameID was decrypted, where it replaces the encryption key in the settings. It turns AuthnRequest, LogoutRequest and LogoutResponse signing on with RSA-SHA256 and SHA-256, whatever a filter chose.
+- **The encryption key decrypts only, now enforced at the end of config building (V-I1).** `SpKey\keep_decrypt_only()` runs in `Config\observe_final()` after every `wpsimplesaml_config` callback: when the settings carry the managed encryption key, every signing flag is off and no certificate is beside it, so neither php-saml's Redirect path nor the SOAP answer (which signs whenever it has a key and a certificate) can sign with it.
+- **No fallback.** A signing key that cannot be used sends the message unsigned, writes `sp_signing_key_unavailable`, removes `AuthnRequestsSigned="true"` and the signing certificate from the metadata, and fails preflight. Nothing signs with the encryption key.
+- **An operator keypair always wins.** `VIP_SAML_SP_CERT` or `VIP_SAML_SP_KEY` set, or a certificate or key from a filter, and the managed signing key is not made, published or used. `VIP_SAML_SIGN_REQUESTS` set to `false` turns it off entirely.
+- **Request reuse.** The sign-in reuse context and the signed sign-in cookie name the managed signing mode (`signed` RSA-SHA256 while it applies), read from the environment only, so the cookie-bound `/sso/verify` still reads nothing before its claim. Turning signing on or off, or setting an operator keypair, changes the context; a request sent again is signed afresh with the current key.
+- **Never logged.** The signing key exists unsealed only in the request that signs and in `sp-key` and preflight checks that it opens. No audit line, status field or metadata carries it.
+
+**Residuals.**
+
+- **The signing key's confidentiality** depends on the database and the salts together, as the encryption key's does. Someone with both can sign requests as the site. That lets them start sign-ins at the identity provider in the site's name; it does not let them sign in, because the identity provider still authenticates the person and signs the response.
+- **A rotation signs with the new key at once.** An identity provider that checks request signatures refuses requests until it has the new certificate. The old certificate stays published for the overlap so an identity provider that reads the metadata on a schedule picks the new one up next to it.
+- **The first `GET /sso/metadata`** on a site with no keys now makes two RSA-3072 keys, each bounded by its own generation marker (F-08 above applies to each).
+
 ## Changes from a field test (0.12.1)
 
 A field test of 0.12.0 on a VIP site with Okta (2026-11-17) led to four changes. None adds a new way to sign in.
