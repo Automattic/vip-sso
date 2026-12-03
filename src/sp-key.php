@@ -852,20 +852,25 @@ function hinted_key( string $posted, array $record, array $previous ): string {
 
 	$info = $info->item( 0 );
 
-	foreach ( array( 'current' => (string) $record['cert'], 'previous' => (string) $previous['cert'] ) as $which => $cert ) {
+	$published = array(
+		'current'  => (string) $record['cert'],
+		'previous' => (string) $previous['cert'],
+	);
+
+	foreach ( $published as $which => $cert ) {
 		$der = base64_decode( $cert, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- a certificate body, not code.
 
 		if ( ! is_string( $der ) || '' === $der ) {
 			continue;
 		}
 
-		foreach ( $xpath->query( 'ds:X509Data/ds:X509Certificate', $info ) ?: array() as $node ) {
+		foreach ( query_nodes( $xpath, 'ds:X509Data/ds:X509Certificate', $info ) as $node ) {
 			if ( cert_body( (string) $node->textContent ) === $cert ) {
 				return $which;
 			}
 		}
 
-		foreach ( $xpath->query( 'ds:X509Data/*[local-name()="X509Digest"]', $info ) ?: array() as $node ) {
+		foreach ( query_nodes( $xpath, 'ds:X509Data/*[local-name()="X509Digest"]', $info ) as $node ) {
 			$algorithm = strtolower( (string) $node->getAttribute( 'Algorithm' ) );
 			$hash      = str_ends_with( $algorithm, '#sha256' ) ? 'sha256' : ( str_ends_with( $algorithm, '#sha1' ) ? 'sha1' : '' );
 			$digest    = base64_decode( preg_replace( '/\s+/', '', (string) $node->textContent ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- XML Signature's own encoding.
@@ -875,7 +880,7 @@ function hinted_key( string $posted, array $record, array $previous ): string {
 			}
 		}
 
-		foreach ( $xpath->query( 'ds:KeyName', $info ) ?: array() as $node ) {
+		foreach ( query_nodes( $xpath, 'ds:KeyName', $info ) as $node ) {
 			if ( hash_equals( hash( 'sha256', $der ), strtolower( trim( (string) $node->textContent ) ) ) ) {
 				return $which;
 			}
@@ -883,6 +888,21 @@ function hinted_key( string $posted, array $record, array $previous ): string {
 	}
 
 	return '';
+}
+
+/**
+ * The nodes an XPath query finds under $context, as a list; empty on a query
+ * error.
+ *
+ * @param \DOMXPath $xpath   XPath over the document.
+ * @param string    $query   Relative query.
+ * @param \DOMNode  $context Context node.
+ * @return \DOMNode[]
+ */
+function query_nodes( \DOMXPath $xpath, string $query, \DOMNode $context ): array {
+	$found = $xpath->query( $query, $context );
+
+	return $found ? iterator_to_array( $found ) : array();
 }
 
 /**
