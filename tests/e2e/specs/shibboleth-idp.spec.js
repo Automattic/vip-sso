@@ -114,8 +114,8 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		// The account (PA-vip-sso-178, 182): created from the OID-named attributes, bound on the stable subject.
 		const id = idOf( mailOf( 'shibuser1' ) );
 		expect( id, 'the account was created from the mail attribute (urn:oid:0.9.2342.19200300.100.1.3)' ).toBeGreaterThan( 0 );
-		expect( last( wp( SERVICE, `user get ${ id } --field=first_name` ) ), 'givenName (urn:oid:2.5.4.42)' ).toBe( 'Shib-shibuser1' );
-		expect( last( wp( SERVICE, `user get ${ id } --field=last_name` ) ), 'sn (urn:oid:2.5.4.4)' ).toBe( 'Tester' );
+		expect( last( wp( SERVICE, `user meta get ${ id } first_name` ) ), 'givenName (urn:oid:2.5.4.42)' ).toBe( 'Shib-shibuser1' );
+		expect( last( wp( SERVICE, `user meta get ${ id } last_name` ) ), 'sn (urn:oid:2.5.4.4)' ).toBe( 'Tester' );
 		expect( bindingOf( id ), 'bound: a SHA-256 hash, not the NameID' ).toMatch( /^[0-9a-f]{64}$/ );
 	} );
 
