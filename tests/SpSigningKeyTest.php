@@ -22,6 +22,7 @@
 
 require_once dirname( __DIR__ ) . '/src/delegation.php';
 require_once __DIR__ . '/shims/wp-cli-recorder.php';
+require_once __DIR__ . '/shims/upstream-force-filter.php';
 require_once dirname( __DIR__ ) . '/src/class-cli.php';
 
 use PHPUnit\Framework\TestCase;
@@ -70,6 +71,12 @@ class SpSigningKeyTest extends TestCase {
 		'VIP_SAML_WANT_ASSERTIONS_SIGNED',
 		'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 		'VIP_SAML_REJECT_UNSOLICITED',
+	];
+
+	/** Upstream's callback on each start hook, as has_action() names it. */
+	private const UPSTREAM_START = [
+		'wpsimplesaml_action_login' => 'HumanMade\\SimpleSaml\\action_login',
+		'wp_authenticate'           => 'HumanMade\\SimpleSaml\\authenticate_with_sso',
 	];
 
 	/** @var array{0: string, 1: string} The IdP's keypair (key, cert). */
@@ -140,6 +147,8 @@ class SpSigningKeyTest extends TestCase {
 		$GLOBALS['__wp_sessions']           = [];
 		$GLOBALS['__wp_users']              = [];
 		$GLOBALS['__wp_user_meta']          = [];
+		$GLOBALS['__wp_removed_actions']    = [];
+		$GLOBALS['__saml_redirect_url']     = 'https://sp.example.com/wp-admin/';
 		$_COOKIE                            = [];
 		$_GET                               = [];
 		$_POST                              = [];
@@ -147,6 +156,10 @@ class SpSigningKeyTest extends TestCase {
 
 		if ( function_exists( 'WPVIP\\SSO\\SpKey\\generation_attempts' ) ) {
 			SpKey\generation_attempts( false, true );
+		}
+
+		if ( function_exists( 'WPVIP\\SSO\\SpKey\\managed_encryption_key_fingerprint' ) ) {
+			SpKey\managed_encryption_key_fingerprint( '' );
 		}
 
 		unset( $GLOBALS['__wp_salt'], $GLOBALS['wp_query'] );
@@ -876,5 +889,477 @@ class SpSigningKeyTest extends TestCase {
 
 		$this->assertFalse( get_site_option( 'vip_sso_sp_signing_keypair' ) );
 		$this->assertFalse( get_site_option( 'vip_sso_sp_keypair' ) );
+	}
+
+	// ---- every start signs (0.15.1 fix batch 1, V-01 / CH-01 / PR-01) ----
+
+	/**
+	 * Fire one start hook the way a real request does: every callback VIP
+	 * SSO's bootstrap() registers on it, in its real order, then upstream's
+	 * own callback at 10 (action_login() or authenticate_with_sso(), which
+	 * call instance()->login() under the same conditions; here with $stay so
+	 * the URL comes back instead of an exit). Returns the redirect URL, or the
+	 * wp_die() status as "die:<code>".
+	 */
+	private function fire_start( string $hook ): string {
+		$kept                    = $GLOBALS['__wp_filters'];
+		$GLOBALS['__wp_filters'] = [];
+		\WPVIP\SSO\bootstrap();
+		$chain                   = $GLOBALS['__wp_filters'][ $hook ] ?? [];
+		$GLOBALS['__wp_filters'] = $kept;
+
+		$upstream                                  = self::UPSTREAM_START[ $hook ];
+		$chain[10][]                               = static function () use ( $hook, $upstream ) {
+			if ( false === has_action( $hook, $upstream ) ) {
+				return;
+			}
+
+			if ( 'wp_authenticate' === $hook && ! apply_filters( 'wpsimplesaml_force', false ) ) {
+				return;
+			}
+
+			if ( 'wpsimplesaml_action_login' === $hook && is_user_logged_in() ) {
+				return;
+			}
+
+			$url = (string) \HumanMade\SimpleSaml\instance()->login( \HumanMade\SimpleSaml\get_redirection_url(), [], false, false, true );
+
+			throw new RuntimeException( 'redirect:' . $url );
+		};
+		$GLOBALS['__wp_filters'][ $hook ]          = $chain;
+		$_SERVER['REMOTE_ADDR']                    = $_SERVER['REMOTE_ADDR'] ?? '192.0.2.10';
+
+		try {
+			do_action( $hook, '', '' );
+		} catch ( RuntimeException $e ) {
+			if ( 0 === strpos( $e->getMessage(), 'redirect:' ) ) {
+				return substr( $e->getMessage(), strlen( 'redirect:' ) );
+			}
+
+			return 'die:' . $e->getCode();
+		}
+
+		return '';
+	}
+
+	/** The published use="signing" certificate, as a PEM, from the served metadata. */
+	private function published_signing_cert(): string {
+		$instance                   = $GLOBALS['__saml_instance'];
+		$GLOBALS['__saml_instance'] = false;
+		$certs                      = self::certs_for( $this->served(), 'signing' );
+		$GLOBALS['__saml_instance'] = $instance;
+
+		$this->assertCount( 1, $certs, 'one signing certificate is published' );
+
+		return self::pem( $certs[0] );
+	}
+
+	private function authn_requests_signed_attribute(): string {
+		$instance                   = $GLOBALS['__saml_instance'];
+		$GLOBALS['__saml_instance'] = false;
+		$value                      = $this->served()->query( '//md:SPSSODescriptor' )->item( 0 )->getAttribute( 'AuthnRequestsSigned' );
+		$GLOBALS['__saml_instance'] = $instance;
+
+		return $value;
+	}
+
+	public function test_bootstrap_hooks_the_signing_step_ahead_of_both_upstream_starts_after_the_bound_start(): void {
+		$kept                    = $GLOBALS['__wp_filters'];
+		$GLOBALS['__wp_filters'] = [];
+
+		try {
+			\WPVIP\SSO\bootstrap();
+			$login = $GLOBALS['__wp_filters']['wpsimplesaml_action_login'][9] ?? [];
+			$auth  = $GLOBALS['__wp_filters']['wp_authenticate'][9] ?? [];
+		} finally {
+			$GLOBALS['__wp_filters'] = $kept;
+		}
+
+		$this->assertContains( 'WPVIP\\SSO\\SpSigningKey\\sign_upstream_login_start', $login );
+		$this->assertContains( 'WPVIP\\SSO\\SpSigningKey\\sign_upstream_forced_start', $auth );
+		$this->assertGreaterThan( array_search( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_login_action', $login, true ), array_search( 'WPVIP\\SSO\\SpSigningKey\\sign_upstream_login_start', $login, true ) );
+		$this->assertGreaterThan( array_search( 'WPVIP\\SSO\\Security\\start_bound_sign_in_from_forced_login', $auth, true ), array_search( 'WPVIP\\SSO\\SpSigningKey\\sign_upstream_forced_start', $auth, true ) );
+	}
+
+	public function test_the_default_sso_login_start_is_signed_rsa_sha256_with_the_published_signing_key(): void {
+		$keys = $this->install_keys();
+		$cert = $this->published_signing_cert();
+
+		$this->assertSame( 'true', $this->authn_requests_signed_attribute() );
+
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+		$url                        = $this->fire_start( 'wpsimplesaml_action_login' );
+
+		$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $url, 'upstream redirected (VIP_SAML_REJECT_UNSOLICITED unset)' );
+		$this->assertSame( self::RSA256, self::query_of( $url )['SigAlg'] ?? null );
+		$this->assertArrayHasKey( 'Signature', self::query_of( $url ) );
+		$this->assertTrue( self::detached_signature_verifies( $url, $cert ), 'verifies with the published use="signing" certificate' );
+		$this->assertFalse( self::detached_signature_verifies( $url, self::pem( $keys['encryption']['cert'] ) ), 'never the encryption key' );
+	}
+
+	public function test_the_forced_sso_wp_login_start_is_signed_with_the_published_signing_key(): void {
+		$this->install_keys();
+		$cert = $this->published_signing_cert();
+
+		vip_sso_test_force_chain();
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		$GLOBALS['__saml_instance']             = new \OneLogin\Saml2\Auth( self::config() );
+
+		$url = $this->fire_start( 'wp_authenticate' );
+
+		$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $url );
+		$this->assertSame( self::RSA256, self::query_of( $url )['SigAlg'] ?? null );
+		$this->assertTrue( self::detached_signature_verifies( $url, $cert ) );
+	}
+
+	public function test_a_network_subsite_start_is_signed_too(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_current_blog'] = 2;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+
+		$this->install_keys();
+		$cert = $this->published_signing_cert();
+
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+		$url                        = $this->fire_start( 'wpsimplesaml_action_login' );
+
+		$this->assertTrue( self::detached_signature_verifies( $url, $cert ), 'the network key signs the subsite start' );
+	}
+
+	public function test_with_request_signing_off_the_default_start_is_unsigned_and_the_metadata_says_false(): void {
+		putenv( 'VIP_SAML_SIGN_REQUESTS=false' );
+
+		$this->assertSame( 'false', $this->authn_requests_signed_attribute() );
+
+		Store\sp_keypair_add( $this->install_keys()['signing'], 'signing' );
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+		$url                        = $this->fire_start( 'wpsimplesaml_action_login' );
+
+		$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $url );
+		$this->assertArrayNotHasKey( 'Signature', self::query_of( $url ) );
+		$this->assertArrayNotHasKey( 'SigAlg', self::query_of( $url ) );
+	}
+
+	public function test_a_signing_key_that_cannot_be_opened_leaves_the_default_start_unsigned_preflight_failing_and_no_claim_in_metadata(): void {
+		$this->install_keys();
+		$GLOBALS['__wp_salt']['auth'] = 'the-salts-were-rotated-' . str_repeat( 'q', 40 );
+
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+		$url                        = $this->fire_start( 'wpsimplesaml_action_login' );
+
+		$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $url );
+		$this->assertArrayNotHasKey( 'Signature', self::query_of( $url ), 'unsigned, never signed with another key' );
+		$this->assertStringContainsString( '"event":"sp_signing_key_unavailable","reason":"unseal_failed"', $this->log() );
+		$this->assertSame( 'fail', \WPVIP\SSO\Preflight\check_sp_keypair( [], time(), 30 )['status'] );
+		$this->assertSame( 'false', $this->authn_requests_signed_attribute() );
+	}
+
+	public function test_no_key_is_handed_over_when_upstream_starts_nothing(): void {
+		$this->install_keys();
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+
+		// Upstream's callback unhooked (the kill switch, VIP Support).
+		remove_action( 'wpsimplesaml_action_login', 'HumanMade\\SimpleSaml\\action_login' );
+		remove_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_upstream_login_start() );
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_upstream_forced_start() );
+		$GLOBALS['__wp_removed_actions'] = [];
+
+		// Not forced; a signed-in user; a posted SAMLResponse.
+		vip_sso_test_force_chain();
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_upstream_forced_start() );
+
+		$GLOBALS['__wp_current_user_id'] = 5;
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_upstream_login_start() );
+		$GLOBALS['__wp_current_user_id'] = 0;
+
+		$_POST['SAMLResponse'] = 'x';
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_upstream_login_start() );
+		$_POST = [];
+
+		$this->assertFalse( $GLOBALS['__saml_instance']->getSettings()->getSecurityData()['authnRequestsSigned'], 'nothing was handed over' );
+		$this->assertSame( '', (string) $GLOBALS['__saml_instance']->getSettings()->getSPkey() );
+
+		// The kill switch: no instance at all.
+		putenv( 'VIP_SAML_KILL_SWITCH=1' );
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_upstream_login_start() );
+	}
+
+	public function test_sp_initiated_logout_on_the_default_path_is_signed(): void {
+		$keys = $this->install_keys();
+		$this->seed_jane();
+		$GLOBALS['__saml_instance']                = new \OneLogin\Saml2\Auth( self::config() );
+		$GLOBALS['vip_simple_saml_logout_session'] = [ 'vip_saml' => true, 'vip_saml_name_id' => self::JANE, 'vip_saml_name_id_format' => '', 'vip_saml_session_index' => '' ];
+
+		try {
+			\WPVIP\SSO\Security\single_logout_at_idp( 5 );
+			$this->fail( 'no LogoutRequest was sent' );
+		} catch ( RuntimeException $e ) {
+			$url = substr( $e->getMessage(), strlen( 'redirect:' ) );
+		}
+
+		$this->assertStringStartsWith( self::IDP . '/slo?SAMLRequest=', $url );
+		$this->assertSame( self::RSA256, self::query_of( $url )['SigAlg'] );
+		$this->assertTrue( self::detached_signature_verifies( $url, self::pem( $keys['signing']['cert'] ) ) );
+	}
+
+	// ---- signing cost stays inside the start budget (V-08 / CH-06) ----
+
+	public function test_default_starts_that_sign_are_counted_in_the_client_budget_and_refused_past_it(): void {
+		$this->install_keys();
+		add_filter( 'vip_sso_sign_in_start_client_budget', static fn() => 2 );
+
+		$results = [];
+
+		for ( $i = 0; $i < 3; $i++ ) {
+			$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+			$results[]                  = $this->fire_start( 'wpsimplesaml_action_login' );
+		}
+
+		$this->assertArrayHasKey( 'Signature', self::query_of( $results[0] ) );
+		$this->assertArrayHasKey( 'Signature', self::query_of( $results[1] ) );
+		$this->assertSame( 'die:429', $results[2], 'the third signing start from one client in a minute gets the 429 page, no signature' );
+		$this->assertFalse( $GLOBALS['__saml_instance']->getSettings()->getSecurityData()['authnRequestsSigned'], 'no key was handed over to the refused start' );
+
+		// Another client is not touched.
+		$_SERVER['REMOTE_ADDR']     = '198.51.100.7';
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+		$this->assertArrayHasKey( 'Signature', self::query_of( $this->fire_start( 'wpsimplesaml_action_login' ) ) );
+	}
+
+	public function test_default_starts_that_cannot_sign_are_not_counted(): void {
+		putenv( 'VIP_SAML_SIGN_REQUESTS=false' );
+		add_filter( 'vip_sso_sign_in_start_client_budget', static fn() => 1 );
+
+		for ( $i = 0; $i < 3; $i++ ) {
+			$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+			$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $this->fire_start( 'wpsimplesaml_action_login' ), 'an unsigned upstream start costs no private key operation and is left as upstream had it' );
+		}
+	}
+
+	public function test_a_bound_request_sent_again_with_the_managed_key_is_counted_and_refused_past_the_budget(): void {
+		$this->install_keys();
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED=1' );
+		add_filter( 'vip_sso_reuse_sign_in_start', '__return_true' );
+		add_filter( 'vip_sso_sign_in_start_client_budget', static fn() => 1 );
+
+		$first   = $this->start_sign_in( new \OneLogin\Saml2\Auth( self::config() ) );
+		$cookies = array_column( $GLOBALS['__wp_cookies_set'], 'value', 'name' );
+
+		$this->assertArrayHasKey( 'Signature', self::query_of( $first ) );
+		$this->assertNotEmpty( $cookies );
+
+		$_COOKIE                    = $cookies;
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+
+		try {
+			start_bound_sign_in( 'https://sp.example.com/wp-admin/' );
+			$this->fail( 'the start went through' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 429, $e->getCode(), 'sending the request again would sign it: past the budget it is refused, ' . $e->getMessage() );
+		}
+	}
+
+	// ---- the encryption key never signs (V-03 / CH-02 / PR-05) ----
+
+	/** Point php-saml's certs/ file fallback of some settings at a directory holding sp.crt. */
+	private static function file_fallback_cert( \OneLogin\Saml2\Settings $settings, string $dir ): void {
+		if ( ! is_dir( $dir . 'certs' ) ) {
+			mkdir( $dir . 'certs', 0700, true );
+		}
+		file_put_contents( $dir . 'certs/sp.crt', self::$operator[1] );
+
+		$paths         = new ReflectionProperty( \OneLogin\Saml2\Settings::class, '_paths' );
+		$value         = $paths->getValue( $settings );
+		$value['cert'] = $dir . 'certs/';
+		$paths->setValue( $settings, $value );
+	}
+
+	private static function soap_answer( \OneLogin\Saml2\Settings $settings ): array {
+		$xml    = '<samlp:LogoutRequest ' . self::NS . ' ID="_soap-' . bin2hex( random_bytes( 4 ) ) . '" Version="2.0" IssueInstant="' . gmdate( 'Y-m-d\TH:i:s\Z' ) . '"><saml:Issuer>' . self::IDP . '</saml:Issuer><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">' . self::JANE . '</saml:NameID></samlp:LogoutRequest>';
+		$signed = preg_replace( '/^<\?xml[^>]*>\s*/', '', \OneLogin\Saml2\Utils::addSign( $xml, self::$idp[0], self::$idp[1] ) );
+		$auth   = new class( $settings ) {
+			public function __construct( private $settings ) {}
+			public function getSettings() {
+				return $this->settings;
+			}
+		};
+
+		[ $status, $body ] = process_soap_logout( $auth, soap_envelope( $signed ) );
+
+		$soap = new DOMDocument();
+		$soap->loadXML( $body );
+		$answer = new DOMDocument();
+		$node   = $soap->getElementsByTagNameNS( 'urn:oasis:names:tc:SAML:2.0:protocol', 'LogoutResponse' )->item( 0 );
+
+		if ( $node ) {
+			$answer->appendChild( $answer->importNode( $node, true ) );
+		}
+
+		return [ $status, $answer ];
+	}
+
+	private static function soap_signed_by( DOMDocument $answer, string $cert_pem ): bool {
+		if ( 0 === $answer->getElementsByTagNameNS( self::DS, 'Signature' )->length ) {
+			return false;
+		}
+
+		return (bool) @\OneLogin\Saml2\Utils::validateSign( $answer, $cert_pem, null, 'sha1', '/samlp:LogoutResponse/ds:Signature' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	}
+
+	public function test_a_php_saml_file_certificate_never_lets_the_encryption_key_sign_the_soap_answer(): void {
+		$keys = $this->install_keys();
+		$this->seed_jane();
+		$this->server( 'POST' );
+		$dir = sys_get_temp_dir() . '/vip-sso-filecert-' . bin2hex( random_bytes( 4 ) ) . '/';
+
+		try {
+			// With the signing key: it signs, the file certificate is ignored.
+			$settings = self::auth_in( 'sls' )->getSettings();
+			self::file_fallback_cert( $settings, $dir );
+			$this->assertNotSame( '', (string) $settings->getSPcert(), 'php-saml reads the file certificate' );
+			$this->assertFalse( \WPVIP\SSO\SpSigningKey\operator_keypair_in( $settings ), 'a php-saml file is not an operator keypair' );
+
+			[ $status, $answer ] = self::soap_answer( $settings );
+			$this->assertSame( 200, $status );
+			$this->assertTrue( self::soap_signed_by( $answer, self::pem( $keys['signing']['cert'] ) ) );
+			$this->assertFalse( self::soap_signed_by( $answer, self::pem( $keys['encryption']['cert'] ) ) );
+
+			// With no usable signing key: unsigned, never the encryption key.
+			$this->seed_jane();
+			Store\sp_keypair_delete( 'signing' );
+			$settings = self::auth_in( 'sls' )->getSettings();
+			self::file_fallback_cert( $settings, $dir );
+
+			[ $status, $answer ] = self::soap_answer( $settings );
+			$this->assertSame( 200, $status );
+			$this->assertSame( 0, $answer->getElementsByTagNameNS( self::DS, 'Signature' )->length, 'unsigned' );
+		} finally {
+			@unlink( $dir . 'certs/sp.crt' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			@rmdir( $dir . 'certs' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+	}
+
+	public function test_a_certificate_a_late_filter_put_beside_the_encryption_key_never_lets_it_sign(): void {
+		$keys = $this->install_keys();
+		$this->seed_jane();
+		self::in_request( 'sls' );
+
+		// A wpsimplesaml_config callback added at PHP_INT_MAX after observe_final(): the encryption key, a certificate beside it, signing on.
+		$late                                     = SpKey\apply_to_config( self::config(), time() );
+		$late['sp']['x509cert']                   = self::$operator[1];
+		$late['security']['logoutResponseSigned'] = true;
+		$auth                                     = new \OneLogin\Saml2\Auth( $late );
+
+		$this->assertTrue( SpKey\is_managed_encryption_key( (string) $auth->getSettings()->getSPkey() ) );
+		$this->assertTrue( \WPVIP\SSO\SpSigningKey\sign_with( $auth ), 'the managed signing key replaces both' );
+
+		$built = $auth->buildResponseSignature( 'SAMLResponse=x', null, self::RSA256 );
+		$data  = 'SAMLResponse=' . rawurlencode( 'SAMLResponse=x' ) . '&SigAlg=' . rawurlencode( self::RSA256 );
+		$this->assertSame( 1, openssl_verify( $data, base64_decode( $built ), self::pem( $keys['signing']['cert'] ), OPENSSL_ALGO_SHA256 ), 'signed by the signing key' );
+		$this->assertSame( 0, openssl_verify( $data, base64_decode( $built ), self::pem( $keys['encryption']['cert'] ), OPENSSL_ALGO_SHA256 ) );
+
+		// No usable signing key: nothing signs, and the late certificate is gone.
+		Store\sp_keypair_delete( 'signing' );
+		$auth = new \OneLogin\Saml2\Auth( $late );
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_with( $auth ) );
+		$this->assertFalse( $auth->getSettings()->getSecurityData()['logoutResponseSigned'] );
+		$this->assertSame( '', (string) $auth->getSettings()->getSPcert() );
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\key_may_sign( $auth->getSettings() ) );
+	}
+
+	public function test_with_an_operator_keypair_and_request_signing_off_the_soap_answer_is_unsigned(): void {
+		$this->seed_jane();
+		$this->server( 'POST' );
+		putenv( 'VIP_SAML_SIGN_REQUESTS=false' );
+
+		$config                     = self::config();
+		$config['sp']['x509cert']   = self::$operator[1];
+		$config['sp']['privateKey'] = self::$operator[0];
+		self::in_request( 'sls' );
+
+		[ $status, $answer ] = self::soap_answer( ( new \OneLogin\Saml2\Auth( $config ) )->getSettings() );
+
+		$this->assertSame( 200, $status );
+		$this->assertSame( 0, $answer->getElementsByTagNameNS( self::DS, 'Signature' )->length );
+
+		// The control: with signing on, the operator's key signs it, as in 0.15.0 (PA-005).
+		putenv( 'VIP_SAML_SIGN_REQUESTS' );
+		$this->seed_jane();
+		[ , $answer ] = self::soap_answer( ( new \OneLogin\Saml2\Auth( $config ) )->getSettings() );
+		$this->assertTrue( self::soap_signed_by( $answer, self::$operator[1] ) );
+	}
+
+	public function test_a_soap_answer_whose_signing_step_throws_still_completes_unsigned(): void {
+		$keys = $this->install_keys();
+		$this->seed_jane();
+		$this->server( 'POST' );
+		self::in_request( 'sls' );
+
+		// Settings whose first certificate read, inside the signing step, throws.
+		$settings = new class( SpKey\apply_to_config( self::config(), time() ) ) extends \OneLogin\Saml2\Settings {
+			public int $throws = 1;
+
+			public function getSPcert() {
+				if ( $this->throws > 0 ) {
+					--$this->throws;
+					throw new RuntimeException( 'store down' );
+				}
+
+				return parent::getSPcert();
+			}
+		};
+
+		[ $status, $answer ] = self::soap_answer( $settings );
+
+		$this->assertSame( 0, $settings->throws, 'the signing step did throw' );
+		$this->assertSame( 200, $status, 'the logout is answered, not faulted' );
+		$this->assertFalse( self::soap_signed_by( $answer, self::pem( $keys['encryption']['cert'] ) ), 'never by the encryption key' );
+	}
+
+	// ---- the reuse context during an encryption key overlap (V-02 / PR-03) ----
+
+	public function test_the_reuse_context_reads_signed_at_verify_after_the_overlap_retry_swaps_in_the_previous_key(): void {
+		$this->install_keys();
+
+		$start = new \OneLogin\Saml2\Auth( self::config() );
+		\WPVIP\SSO\SpSigningKey\sign_with( $start );
+		$at_start = sign_in_reuse_context( $start );
+
+		$verify   = self::auth_in( 'verify' );
+		$previous = self::keypair( 'unit-test-previous-encryption' )[0];
+
+		// What screen_sign_in_response() does on a verified Response signature during an overlap.
+		$this->assertTrue( \WPVIP\SSO\Security\use_settings_private_key( $verify->getSettings(), $previous ) );
+		SpKey\remember_managed_encryption_key( $previous );
+
+		$this->assertSame( $at_start, sign_in_reuse_context( $verify ), 'the signing mode is the start\'s, whichever managed encryption key decrypts' );
+	}
+
+	// ---- preflight sees what pair() refuses (V-04 / PR-02, V-06 / CH-05) ----
+
+	public function test_preflight_fails_when_the_signing_keypair_could_not_be_made(): void {
+		$this->install_keys( false );
+		Store\sp_keypair_set_generation_marker( 'failed', 600, 'signing' );
+
+		$this->assertNull( \WPVIP\SSO\SpSigningKey\pair() );
+
+		$check = \WPVIP\SSO\Preflight\check_sp_keypair( [], time(), 30 );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'generation_failed', $check['detail']['sp_signing_key']['reason'] );
+		$this->assertStringContainsString( 'could not be made', $check['message'] );
+	}
+
+	public function test_preflight_fails_when_the_signing_certificate_is_also_an_encryption_certificate(): void {
+		$keys = $this->install_keys( false );
+		Store\sp_keypair_add( $keys['encryption'], 'signing' );
+
+		$check = \WPVIP\SSO\Preflight\check_sp_keypair( [], time(), 30 );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'shared_certificate', $check['detail']['sp_signing_key']['reason'] );
+		$this->assertTrue( SpKey\inspect( null, time(), SpKey\USE_SIGNING )['shared'] );
 	}
 }

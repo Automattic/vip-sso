@@ -2166,18 +2166,18 @@ function managed_key_findings( array $info, $now, $warn_days, string $purpose ):
 		return $out;
 	}
 
+	if ( ! empty( $info['shared'] ) ) {
+		$out['detail']['reason'] = 'shared_certificate';
+		$out['fails'][]          = 'The managed SP signing certificate is also an encryption certificate (an altered record), so it is never used or published: requests go out unsigned, and an identity provider that requires signed requests refuses them; nothing is ever signed with the encryption key. Run wp vip-sso sp-key rotate --use=signing, then give the identity provider the new SP metadata.';
+
+		return $out;
+	}
+
 	if ( ! $info['openable'] ) {
 		$out['detail']['reason'] = 'cannot_be_opened';
 		$out['fails'][]          = $signing
 			? 'The managed SP signing key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Requests go out unsigned, and an identity provider that requires signed requests refuses them; nothing is ever signed with the encryption key. Run wp vip-sso sp-key rotate --use=signing, then give the identity provider the new SP metadata.'
 			: 'The managed SP encryption key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Encrypted sign-ins are refused (decryption_failed). Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.';
-
-		return $out;
-	}
-
-	if ( ! empty( $info['shared'] ) ) {
-		$out['detail']['reason'] = 'shared_certificate';
-		$out['fails'][]          = 'The managed SP signing certificate is also an encryption certificate (an altered record), so it is never used or published: requests go out unsigned, and an identity provider that requires signed requests refuses them; nothing is ever signed with the encryption key. Run wp vip-sso sp-key rotate --use=signing, then give the identity provider the new SP metadata.';
 
 		return $out;
 	}
