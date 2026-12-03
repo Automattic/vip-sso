@@ -40,8 +40,11 @@
  *   metadata says AuthnRequestsSigned="true" only while the key opens
  *   (SpKey\publish_in_metadata()), which is exactly when each of these signs.
  * - AN OPERATOR KEYPAIR ALWAYS WINS. VIP_SAML_SP_CERT or VIP_SAML_SP_KEY set,
- *   or a certificate or key of a filter's in the settings, and nothing here
- *   changes them: the operator's flags and key sign as in 0.15.0.
+ *   or a certificate or key of a filter's in the settings array, and nothing
+ *   here changes them: the operator's flags and key sign as in 0.15.0. Never
+ *   php-saml's certs/ file fallback, and never settings that hold a managed
+ *   encryption key, whatever certificate sits beside it (operator_keypair_in(),
+ *   red team 0.15.1 CH-02, PR-05).
  * - OFF BY CHOICE. VIP_SAML_SIGN_REQUESTS false: nothing is signed, no signing
  *   key is made or published (SpKey\publish_in_metadata()).
  * - NO FALLBACK. A signing key that cannot be used (the salts changed, an
@@ -452,10 +455,13 @@ function force_unsigned( \OneLogin\Saml2\Settings $settings ): void {
  * request signing is on (VIP_SAML_SIGN_REQUESTS not false, no operator
  * keypair), '' when it is not (the caller then reads php-saml's flags, as
  * before). The same on the start, where use_for_signing() set the flags, and
- * on /sso/verify, where the settings hold the encryption key and no flag. It
- * names the mode, not whether the key opened on this request, so it reads
- * nothing from the database: the cookie-bound /sso/verify reads nothing
- * before its claim (PA-vip-sso-174). Turning signing on or off, or setting an
+ * on /sso/verify, where the settings hold a managed encryption key (the
+ * current one, or the previous one the overlap retry swapped in) and no flag.
+ * It names the request-signing mode, not whether the key opened on this
+ * request, so it reads nothing from the database itself and adds no read
+ * keyed by the request to the cookie-bound /sso/verify (PA-vip-sso-174; the
+ * configuration build that runs on every sign-in reads the managed key option,
+ * as since 0.15.0). Turning signing on or off, or setting an
  * operator keypair, still changes it; a request sent again is signed afresh
  * with the current key (Security\reusable_sign_in_url()).
  *
