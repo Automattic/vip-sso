@@ -116,6 +116,17 @@ const ATTRIBUTE_ALIASES = array(
 	),
 );
 
+/**
+ * Attributes that say the IdP dropped the group list instead of sending it
+ * (PA-vip-sso-184, G2). Entra omits the groups claim for a user in more than
+ * 150 groups (SAML) and adds this one, a pointer to the Graph lookup, in its
+ * place [Microsoft, "Configure group claims for applications": group overage].
+ * Filterable with `vip_sso_group_overage_attributes`.
+ */
+const GROUP_OVERAGE_ATTRIBUTES = array(
+	'http://schemas.microsoft.com/claims/groups.link',
+);
+
 /** Upstream's own attribute names (`get_attribute_map()`), which count as "not set". */
 const UPSTREAM_ATTRIBUTE_DEFAULTS = array(
 	'user_login' => 'email',
@@ -264,6 +275,63 @@ function role_attribute_name( array $attributes ) {
 	$alias = first_alias_present( 'groups', $attributes );
 
 	return '' !== $alias ? $alias : ( ( is_string( $name ) && '' !== $name ) ? $name : 'groups' );
+}
+
+/**
+ * Filter callback for `wpsimplesaml_match_user` (priority 9, after replay (5),
+ * the VIP Support guard (6), the email check (7) and the early binding check
+ * (8), before the deferred binding write (19) and role application (20)):
+ * refuse a sign-in whose IdP dropped the group list for overage
+ * (PA-vip-sso-184, G2, decision D3).
+ *
+ * Roles are managed, the response carries an overage attribute
+ * (GROUP_OVERAGE_ATTRIBUTES, filterable) and no group attribute: the user's
+ * groups are unknown, and Entra also omits the claim for a user with none, so
+ * treating the absence as "no groups" would silently demote them to the
+ * default role. Fail closed instead. Uniform 400 through
+ * Security\refuse_sign_in(), audit `sign_in_response_refused` with reason
+ * `group_overage`, no role write, no account created, no session. A response
+ * that carries the group attribute (including an explicit empty list), or any
+ * response while role management is off, is untouched.
+ *
+ * @param \WP_User|null|false $user       Passed through.
+ * @param string|false        $email      Unused.
+ * @param array               $attributes SAML attributes.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false Unchanged from $user, when it returns.
+ */
+function refuse_group_overage( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	if ( ! is_array( $attributes ) || array() === $attributes ) {
+		return $user;
+	}
+
+	/**
+	 * Attribute names that mean the IdP dropped the group list for overage.
+	 *
+	 * @param string[] $names Default: Entra's `groups.link` claim.
+	 */
+	$names = apply_filters( 'vip_sso_group_overage_attributes', GROUP_OVERAGE_ATTRIBUTES );
+	$names = is_array( $names ) ? array_filter( $names, 'is_string' ) : GROUP_OVERAGE_ATTRIBUTES;
+	$found = false;
+
+	foreach ( $names as $name ) {
+		if ( array_key_exists( $name, $attributes ) ) {
+			$found = true;
+			break;
+		}
+	}
+
+	if ( ! $found || array_key_exists( role_attribute_name( $attributes ), $attributes ) ) {
+		return $user;
+	}
+
+	if ( ! apply_filters( 'wpsimplesaml_manage_roles', false, $user instanceof \WP_User ? $user : null ) ) {
+		return $user;
+	}
+
+	\WPVIP\SSO\Security\refuse_sign_in( 'group_overage' );
+
+	return $user;
 }
 
 /**

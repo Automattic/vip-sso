@@ -230,7 +230,7 @@ function run( array $args = array() ) {
 		return $answer;
 	};
 
-	$checks[] = guarded( 'config', fn() => with_attributes_matched( check_config( $built, $supplied ) ) );
+	$checks[] = guarded( 'config', fn() => with_idp_profile( with_attributes_matched( check_config( $built, $supplied ) ), $config ) );
 	$checks[] = guarded( 'config_sources', fn() => check_config_sources( $config, $supplied ) );
 
 	$no_config = array();
@@ -260,6 +260,293 @@ function run( array $args = array() ) {
 	$checks[] = $no_config['back_channel_logout'] ?? guarded( 'back_channel_logout', fn() => check_back_channel_logout() );
 
 	return report( $checks );
+}
+
+/**
+ * IdP classes that `idp_profile` can name (PA-vip-sso-184, G5; plan 0.15.0
+ * section 5), most specific first. Detection reads only the configured IdP
+ * entity ID and sign-in URL (from the metadata, constants or screen): the
+ * host, compared whole or by dot-boundary suffix, never a substring, so
+ * `login.microsoftonline.com.example.net` is not Entra; or, for IdPs that
+ * run on the customer's own host, the path (`/adfs/` or `/realms/` anywhere,
+ * `/idp/shibboleth` at its start). `urn:<tenant>.auth0.com` (Auth0's entity ID form) is
+ * read as a host. An IdP that matches nothing is `generic`.
+ *
+ * Per entry: `label`; `class`, the behavior class of plan section 5 (A to F,
+ * '' for none); `hosts` (exact or `.suffix`); `paths` (path prefixes);
+ * `segments` (path segments anywhere in the path); `auto` (what VIP SSO works out on its own); `needs` (what the
+ * IdP or the operator must still do). Hints only: no check changes status
+ * because of a profile, and no value from the site is echoed.
+ */
+const IDP_PROFILES = array(
+	'entra'       => array(
+		'label' => 'Microsoft Entra ID (Azure AD, Office 365)',
+		'class' => 'B',
+		'hosts' => array( 'sts.windows.net', 'login.microsoftonline.com', 'login.microsoftonline.us', 'login.partner.microsoftonline.cn' ),
+		'auto'  => array(
+			'A signed assertion is accepted; encryption is not needed.',
+			'The request asks for an unspecified NameID format and carries no RequestedAuthnContext, so Entra applies its own NameID and sign-in policy.',
+			'Email, first name, last name and display name from Entra claim URIs; a user principal name that is an address stands in for a missing email.',
+			'Groups or app roles from the groups or role claim, whichever the response carries.',
+			'The Entra object ID as the account binding when the NameID is transient.',
+		),
+		'needs' => array(
+			'Prefer app roles (role claim) or "Groups assigned to the application". A user in more than 150 groups gets no groups claim, and with role management on that sign-in is refused with the `group_overage` reason: nothing changes for the user and no session starts.',
+			'Register the app with the SP entity ID and ACS URL; no claim renaming is needed.',
+		),
+	),
+	'azure_b2c'   => array(
+		'label' => 'Azure AD B2C',
+		'class' => 'D',
+		'hosts' => array( '.b2clogin.com' ),
+		'auto'  => array( 'Standard claim and attribute names, as for any IdP.' ),
+		'needs' => array( 'B2C needs a custom policy that issues SAML assertions; set it up with the identity provider administrator before testing.' ),
+	),
+	'okta'        => array(
+		'label' => 'Okta',
+		'class' => 'C',
+		'hosts' => array( '.okta.com', '.oktapreview.com', '.okta-emea.com', '.okta.mil' ),
+		'auto'  => array(
+			'A signed assertion is accepted.',
+			'An email-address NameID stands in for a missing email attribute.',
+			'Okta friendly names for first name, last name, email and groups.',
+		),
+		'needs' => array( 'Add a group attribute statement (name `groups`) to send groups; Okta sends none by default.' ),
+	),
+	'onelogin'    => array(
+		'label' => 'OneLogin',
+		'class' => 'C',
+		'hosts' => array( '.onelogin.com' ),
+		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
+		'needs' => array( 'Confirm the connector signs with SHA-256. A SHA-1 default is refused (`weak_algorithm`); change it in OneLogin, or opt in with `VIP_SAML_ALLOW_SHA1` as a bridge.' ),
+	),
+	'auth0'       => array(
+		'label' => 'Auth0',
+		'class' => 'E',
+		'hosts' => array( '.auth0.com' ),
+		'auto'  => array( 'Email, name and group attribute names are recognized.' ),
+		'needs' => array( 'Auth0 signs with rsa-sha1 and SHA-1 digests by default, which VIP SSO refuses (`weak_algorithm`). Set the SAML2 add-on to RSA-SHA256 and SHA-256 digests, or opt in with `VIP_SAML_ALLOW_SHA1` (audited on every use) while you change it.' ),
+	),
+	'google'      => array(
+		'label' => 'Google Workspace',
+		'class' => 'B',
+		'hosts' => array( 'accounts.google.com' ),
+		'auto'  => array( 'The primary email NameID (unspecified format) stands in for the email attribute.' ),
+		'needs' => array( 'Google sends no group attribute, so role mapping has nothing to read: use a default role.' ),
+	),
+	'pingone'     => array(
+		'label' => 'PingOne',
+		'class' => 'C',
+		'hosts' => array( '.pingone.com', '.pingone.eu', '.pingone.ca', '.pingone.asia', '.pingone.com.au' ),
+		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
+		'needs' => array( 'Map the group attribute in the PingOne application attribute mappings.' ),
+	),
+	'jumpcloud'   => array(
+		'label' => 'JumpCloud',
+		'class' => 'C',
+		'hosts' => array( 'sso.jumpcloud.com' ),
+		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
+		'needs' => array( 'Add a custom attribute for groups if roles are mapped.' ),
+	),
+	'duo'         => array(
+		'label' => 'Duo Single Sign-On',
+		'class' => 'C',
+		'hosts' => array( '.sso.duosecurity.com' ),
+		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
+		'needs' => array( 'Map the email, name and group attributes in the Duo application.' ),
+	),
+	'salesforce'  => array(
+		'label' => 'Salesforce',
+		'class' => 'C',
+		'hosts' => array( '.my.salesforce.com', '.force.com' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Release the email and name attributes from the connected app; role mapping needs a custom attribute.' ),
+	),
+	'cyberark'    => array(
+		'label' => 'CyberArk Identity',
+		'class' => 'C',
+		'hosts' => array( '.id.cyberark.com', '.my.idaptive.app' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
+	),
+	'delinea'     => array(
+		'label' => 'Delinea (Centrify)',
+		'class' => 'C',
+		'hosts' => array( '.my.centrify.net', '.my.centrify.com' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
+	),
+	'secureauth'  => array(
+		'label' => 'SecureAuth',
+		'class' => 'C',
+		'hosts' => array( '.secureauth.com' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
+	),
+	'oracle'      => array(
+		'label' => 'Oracle Identity Cloud',
+		'class' => 'C',
+		'hosts' => array( '.identity.oraclecloud.com', '.identity.pgs.oraclecloud.com' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
+	),
+	'adfs'        => array(
+		'label' => 'Active Directory Federation Services (AD FS)',
+		'class' => 'D',
+		'segments' => array( '/adfs/' ),
+		'auto'  => array( 'Email, name and group claim URIs and `memberOf` are recognized.' ),
+		'needs' => array(
+			'AD FS needs claim rules: send the email, name and group attributes as claims (a Send LDAP Attributes as Claims rule, then a Transform rule if the NameID is not an address).',
+			'Sign with SHA-256. The SP metadata publishes an encryption certificate, so a relying party imported from it encrypts with AES-CBC, which VIP SSO accepts only when the Response is signed: set signing to MessageAndAssertion, or turn encryption off on the relying party.',
+		),
+	),
+	'keycloak'    => array(
+		'label' => 'Keycloak',
+		'class' => 'F',
+		'segments' => array( '/realms/' ),
+		'auto'  => array( 'Keycloak\'s default "Sign documents" (a signed Response) is accepted in the default `covering` signature mode, with no need to sign assertions; a NameID that is an address stands in for the email attribute.' ),
+		'needs' => array( 'Add attribute mappers for email, name and groups. The default NameID is the username. Turn on the client\'s "Sign assertions" only if VIP_SAML_WANT_ASSERTIONS_SIGNED selects the strict `assertion` mode (the `signature_policy` check shows the mode).' ),
+	),
+	'shibboleth'  => array(
+		'label' => 'Shibboleth IdP / InCommon',
+		'class' => 'A',
+		'paths' => array( '/idp/shibboleth', '/idp/profile/saml2/' ),
+		'auto'  => array(
+			'A signed Response or a signed assertion is accepted in the default `covering` signature mode (the `signature_policy` check shows the mode).',
+			'Encrypted assertions are decrypted with the SP encryption keypair VIP SSO creates and manages when VIP_SAML_SP_CERT and VIP_SAML_SP_KEY are not set; the SP metadata publishes its certificate. AES-CBC is accepted because Shibboleth signs the Response.',
+			'The request asks for an unspecified NameID format, so the IdP sends its default (transient) instead of refusing a format.',
+			'eduPerson and LDAP OID attribute names for email, name and groups.',
+			'A transient NameID is bound on pairwise-id, subject-id or eduPersonTargetedID when the IdP releases one.',
+		),
+		'needs' => array(
+			'Ask the institution to release pairwise-id or subject-id, or the account cannot be bound to a stable subject.',
+			'Register this site\'s SP metadata with the IdP (the institution\'s process); it carries the encryption certificate. Send it again after `wp vip-sso sp-key rotate`.',
+		),
+	),
+);
+
+/**
+ * Host and path of an IdP identifier or URL, lowercase, or null when it is
+ * neither. `urn:<name>` (Auth0's entity ID form) reads as a host.
+ *
+ * @param mixed $value Entity ID or URL.
+ * @return array{0:string,1:string}|null
+ */
+function idp_host_and_path( $value ) {
+	if ( ! is_string( $value ) || '' === $value || strlen( $value ) > 2048 ) {
+		return null;
+	}
+
+	if ( 1 === preg_match( '/^urn:([a-z0-9][a-z0-9.-]*)$/i', trim( $value ), $m ) ) {
+		return array( strtolower( rtrim( $m[1], '.' ) ), '' );
+	}
+
+	$parts = parse_url( trim( $value ) );
+
+	if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
+		return null;
+	}
+
+	return array( strtolower( rtrim( $parts['host'], '.' ) ), strtolower( (string) ( $parts['path'] ?? '' ) ) );
+}
+
+/**
+ * Which IdP profile an entity ID or sign-in URL names (see IDP_PROFILES).
+ *
+ * @param mixed $entity_id IdP entity ID.
+ * @param mixed $sso_url   IdP sign-in URL.
+ * @return array{0:string,1:string} Profile id (`generic` when none) and the
+ *                                  source that matched (`entity_id`, `sso_url`, or '').
+ */
+function idp_profile_for( $entity_id, $sso_url ) {
+	$sources = array(
+		'entity_id' => idp_host_and_path( $entity_id ),
+		'sso_url'   => idp_host_and_path( $sso_url ),
+	);
+
+	foreach ( IDP_PROFILES as $id => $profile ) {
+		foreach ( $sources as $source => $found ) {
+			if ( null === $found ) {
+				continue;
+			}
+
+			list( $host, $path ) = $found;
+
+			foreach ( $profile['hosts'] ?? array() as $name ) {
+				if ( $host === $name || ( '.' === $name[0] && substr( $host, -strlen( $name ) ) === $name ) ) {
+					return array( $id, $source );
+				}
+			}
+
+			foreach ( $profile['paths'] ?? array() as $prefix ) {
+				if ( 0 === strpos( $path . '/', $prefix ) ) {
+					return array( $id, $source );
+				}
+			}
+
+			foreach ( $profile['segments'] ?? array() as $segment ) {
+				if ( false !== strpos( $path . '/', $segment ) ) {
+					return array( $id, $source );
+				}
+			}
+		}
+	}
+
+	return array( 'generic', '' );
+}
+
+/**
+ * Add `idp_profile` to the config check's detail (PA-vip-sso-184, G5): the
+ * class of IdP the configured entity ID or sign-in URL names, what VIP SSO
+ * works out on its own for that class (`auto_detected`) and what the IdP or
+ * the operator still has to do (`needs`). Hints only: the status and message
+ * of the check never change, nothing is read from the database, and the
+ * entity ID and URL are not repeated (only which one matched). Keys: `idp`
+ * (profile id), `label`, `class` (plan section 5, A to F, or ''), `matched_on`
+ * (`entity_id`, `sso_url` or ''), `auto_detected`, `needs`, and `notes`,
+ * conditions found in this site's own settings (the Entra NameID format, the
+ * SHA-1 opt-in).
+ *
+ * @param array $result A check result.
+ * @param array $config Built config.
+ * @return array
+ */
+function with_idp_profile( array $result, array $config ) {
+	if ( empty( $config['idp'] ) || ! is_array( $config['idp'] ) ) {
+		return $result;
+	}
+
+	list( $id, $source ) = idp_profile_for( $config['idp']['entityId'] ?? '', $config['idp']['singleSignOnService']['url'] ?? '' );
+
+	$profile = IDP_PROFILES[ $id ] ?? array(
+		'label' => 'Generic SAML 2.0 identity provider',
+		'class' => '',
+		'auto'  => array( 'A signed Response or a signed assertion is accepted in the default `covering` signature mode; standard attribute names and an email NameID are recognized; the request asks for an unspecified NameID format and no authentication context.' ),
+		'needs' => array( 'No known IdP was recognized from the entity ID or sign-in URL. Release email, first name, last name and groups attributes, sign with SHA-256, and check `attributes_matched` after a test sign-in.' ),
+	);
+	$notes   = array();
+	$format  = config_text( $config['sp']['NameIDFormat'] ?? '' );
+
+	if ( 'entra' === $id && is_string( $format ) && 1 === preg_match( '/nameid-format:emailaddress\z/i', $format ) ) {
+		$notes[] = 'The requested NameID format is emailAddress. Entra then sends the user principal name, which is not always the mailbox address; leave the format at unspecified.';
+	}
+
+	if ( in_array( $id, array( 'auth0', 'onelogin' ), true ) && \WPVIP\SSO\Security\allows_sha1() ) {
+		$notes[] = 'VIP_SAML_ALLOW_SHA1 is on, so SHA-1 signatures from this IdP are accepted and audited on every use.';
+	}
+
+	$result['detail']                = isset( $result['detail'] ) && is_array( $result['detail'] ) ? $result['detail'] : array();
+	$result['detail']['idp_profile'] = array(
+		'idp'           => $id,
+		'label'         => $profile['label'],
+		'class'         => $profile['class'],
+		'matched_on'    => $source,
+		'auto_detected' => $profile['auto'],
+		'needs'         => $profile['needs'],
+		'notes'         => $notes,
+	);
+
+	return $result;
 }
 
 /**

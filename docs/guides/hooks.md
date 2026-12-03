@@ -187,6 +187,17 @@ apply_filters( 'vip_sso_allow_non_ascii_email', bool $allow ): bool
 - **Example:** see [Requirements for the email address](configure-identity-provider.md#requirements-for-the-email-address).
 - **Security notes:** only the boolean `true` opens it. Without it, an address with a non-ASCII character is refused for an existing account, because the database can treat such an address as equal to a plain one. With it, the address must still equal the account's address after lowercasing and trimming. Turn it on only when the identity provider sends internationalized addresses.
 
+### vip_sso_group_overage_attributes
+
+```php
+apply_filters( 'vip_sso_group_overage_attributes', string[] $names ): string[]
+```
+
+- **Default:** `array( 'http://schemas.microsoft.com/claims/groups.link' )`, the attribute Microsoft Entra sends in place of the groups claim for a user in more than 150 groups.
+- **When it runs:** at sign-in, when role management is on and the response has no group attribute.
+- **Parameters:** `$names` (string[]) is the list of attribute names that mean the identity provider dropped the group list.
+- **Security notes:** a response that carries one of these attributes and no group attribute is refused with the `group_overage` reason, so the user is not given the default role by accident. Adding a name widens the refusal. Returning an empty list turns it off for the site; a value that is not a list is ignored.
+
 ### vip_sso_identity_is_privileged
 
 ```php

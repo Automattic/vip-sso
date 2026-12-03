@@ -212,6 +212,9 @@ function bootstrap() {
 	// swapped-in account is judged. Both are ahead of role re-application (20).
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding_early', 8, 4 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 19, 4 );
+	// A group list the IdP dropped for overage (Entra, over 150 groups) is not "no groups":
+	// refuse before any role is applied or account created (PA-vip-sso-184, G2, D3).
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\refuse_group_overage', 9, 4 );
 
 	// User provisioning and role mapping.
 	add_filter( 'wpsimplesaml_attribute_mapping', __NAMESPACE__ . '\\Users\\attribute_mapping', 20 );
