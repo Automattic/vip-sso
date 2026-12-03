@@ -25,7 +25,7 @@ tar -tzf "$WORK/ssp.tgz" >/dev/null
 SUM="$(shasum -a 256 "$WORK/ssp.tgz" | cut -d' ' -f1)"
 echo "SHA-256: $SUM"
 {
-	sed -n '1,/^SSP_VERSION=/{/^SSP_VERSION=/!p}' "$HERE/ssp.pin"
+	grep -v -e '^SSP_VERSION=' -e '^SSP_SHA256=' "$HERE/ssp.pin"
 	echo "SSP_VERSION=${VERSION}"
 	echo "SSP_SHA256=${SUM}"
 } > "$WORK/ssp.pin.new"

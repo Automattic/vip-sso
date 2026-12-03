@@ -4,5 +4,5 @@
 # To pin (once, online, by a person): bash tests/e2e/lookalike/pin-simplesamlphp.sh
 # It downloads the release tarball, prints its SHA-256 for you to compare with the
 # release page, and writes both lines below. Commit the result.
-SSP_VERSION=2.2.1
-SSP_SHA256=UNPINNED
+SSP_VERSION=2.5.5
+SSP_SHA256=3e76b77f18e0759d808088717992062f50eda68a634826969745b6b8744ffcc3
