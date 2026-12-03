@@ -406,8 +406,8 @@ const IDP_PROFILES = array(
 		'label'    => 'Keycloak',
 		'class'    => 'F',
 		'segments' => array( '/realms/' ),
-		'auto'     => array( 'Keycloak\'s default "Sign documents" (a signed Response) is accepted in the default `covering` signature mode, with no need to sign assertions; a NameID that is an address stands in for the email attribute.' ),
-		'needs'    => array( 'Add attribute mappers for email, name and groups. The default NameID is the username. Turn on the client\'s "Sign assertions" only if VIP_SAML_WANT_ASSERTIONS_SIGNED selects the strict `assertion` mode (the `signature_policy` check shows the mode).' ),
+		'auto'     => array( 'Keycloak\'s default "Sign documents" (a signed Response) is accepted in the default `covering` signature mode, with no need to sign assertions; a NameID in the email address format stands in for the email attribute.' ),
+		'needs'    => array( 'Add attribute mappers for email, name and groups. The default NameID is the username, in the unspecified format, which is never read as an email address even when it looks like one (a user may choose it). Turn on the client\'s "Sign assertions" only if VIP_SAML_WANT_ASSERTIONS_SIGNED selects the strict `assertion` mode (the `signature_policy` check shows the mode).' ),
 	),
 	'shibboleth' => array(
 		'label' => 'Shibboleth IdP / InCommon',

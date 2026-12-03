@@ -76,13 +76,27 @@ class AttributeAliasesTest extends TestCase {
 		reset_request_state();
 	}
 
-	/** php-saml's instance after a response: attributes, NameID and Format. */
-	private function respond( array $attributes, ?string $name_id = null, ?string $format = null ): void {
-		$GLOBALS['__saml_instance'] = new class( $attributes, $name_id, $format ) {
-			public function __construct( private $attributes, private $value, private $format ) {}
+	/** Google Workspace's entity ID: the IdP whose unspecified NameID is the primary email (V-04). */
+	private const GOOGLE_IDP = 'https://accounts.google.com/o/saml2?idpid=C0abc123';
+
+	/**
+	 * php-saml's instance after a response: attributes, NameID and Format, and
+	 * the configured IdP that verified it. The D-E1 cases below model Google's
+	 * unspecified primary-email NameID, so the default IdP is Google's; since
+	 * red team 0.15.0 V-04 only that IdP's unspecified NameID is read as an address.
+	 */
+	private function respond( array $attributes, ?string $name_id = null, ?string $format = null, string $idp = self::GOOGLE_IDP ): void {
+		$GLOBALS['__saml_instance'] = new class( $attributes, $name_id, $format, $idp ) {
+			public function __construct( private $attributes, private $value, private $format, private $idp ) {}
 			public function getAttributes() { return $this->attributes; }
 			public function getNameId() { return $this->value; }
 			public function getNameIdFormat() { return $this->format; }
+			public function getSettings() {
+				return new class( $this->idp ) {
+					public function __construct( private $idp ) {}
+					public function getIdPData() { return '' === $this->idp ? array() : array( 'entityId' => $this->idp, 'singleSignOnService' => array( 'url' => '' ) ); }
+				};
+			}
 		};
 	}
 
@@ -402,6 +416,56 @@ class AttributeAliasesTest extends TestCase {
 		$this->respond( [], 'ada@corp.example', $format );
 
 		$this->assertSame( '', name_id_email() );
+	}
+
+	public static function not_email_idps(): array {
+		return [
+			'keycloak'   => [ 'https://sso.corp.example/realms/corp' ],
+			'okta'       => [ 'http://www.okta.com/exk1a2b3c4d5e6f7g8h9' ],
+			'shibboleth' => [ 'https://idp.example.edu/idp/shibboleth' ],
+			'none'       => [ '' ],
+		];
+	}
+
+	/**
+	 * Red team 0.15.0 V-04: an unspecified or Format-less NameID from an IdP that
+	 * may put a self-chosen login name there is not an address; an
+	 * emailAddress-format NameID still is, from any IdP.
+	 *
+	 * @dataProvider not_email_idps
+	 */
+	public function test_only_googles_unspecified_nameid_stands_in_for_the_email( string $idp ): void {
+		foreach ( [ self::UNSPECIFIED, null, '' ] as $format ) {
+			$this->respond( [], 'ada@corp.example', $format, $idp );
+			$this->assertSame( '', name_id_email(), var_export( $format, true ) );
+		}
+
+		$this->respond( [], 'ada@corp.example', self::EMAIL, $idp );
+		$this->assertSame( 'ada@corp.example', name_id_email(), 'emailAddress format keeps the fallback' );
+	}
+
+	public function test_a_keycloak_style_username_shaped_like_an_address_resolves_no_account(): void {
+		$this->account( 42, 'victim@corp.example', [ 'editor' ] );
+		$this->respond( [], 'victim@corp.example', self::UNSPECIFIED, 'https://sso.corp.example/realms/corp' );
+
+		$this->assertNull( match_name_id_email_account( null, false, [], 'victim@corp.example' ), 'PoC promises/poc-03 matched user 42' );
+	}
+
+	public function test_google_is_recognized_by_its_sign_in_url_too(): void {
+		$this->respond( [], 'ada@corp.example', self::UNSPECIFIED, 'urn:corp:google-app' );
+		$this->assertSame( '', name_id_email() );
+
+		$GLOBALS['__saml_instance'] = new class() {
+			public function getAttributes() { return array(); }
+			public function getNameId() { return 'ada@corp.example'; }
+			public function getNameIdFormat() { return null; }
+			public function getSettings() {
+				return new class() {
+					public function getIdPData() { return array( 'entityId' => 'urn:corp:google-app', 'singleSignOnService' => array( 'url' => 'https://accounts.google.com/o/saml2/idp?idpid=C0abc123' ) ); }
+				};
+			}
+		};
+		$this->assertSame( 'ada@corp.example', name_id_email() );
 	}
 
 	public static function not_addresses(): array {

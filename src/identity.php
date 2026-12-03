@@ -257,8 +257,15 @@ function refuse_email_lookalike( $user, $email = '', $attributes = array(), $nam
  * Only when all hold, else '':
  * - the operator named no email attribute (a name they chose that is absent
  *   fails as it always did; there is no second choice behind it);
- * - the NameID Format is `emailAddress`, `unspecified`, or absent (the
- *   SAML default, unspecified). Never transient, persistent, or any other;
+ * - the NameID Format is `emailAddress`; or it is `unspecified` or absent
+ *   (the SAML default, unspecified) and the verifying IdP configuration is
+ *   one known to put the verified primary email there
+ *   (unspecified_name_id_is_email(): Google Workspace, by the
+ *   Preflight\idp_profile_for() detection of its entity ID or sign-in URL).
+ *   Never transient, persistent, or any other. An unspecified NameID from any
+ *   other IdP is often a login name the person chose (Keycloak and others let
+ *   a user pick one shaped like an address), so it needs an email attribute
+ *   (red team 0.15.0 V-04);
  * - the value, trimmed, is at most 254 bytes with no control character and
  *   is_email() accepts it.
  *
@@ -278,7 +285,9 @@ function name_id_email() {
 	// Control bytes are judged before trim(), which would strip a trailing NUL or newline.
 	$value = 1 === preg_match( '/[\x00-\x1F\x7F]/', (string) $name_id['value'] ) ? '' : trim( $name_id['value'] );
 
-	if ( '' !== $format && 1 !== preg_match( '/(?:nameid-format:)(?:emailaddress|unspecified)\z/i', $format ) ) {
+	$email_format = 1 === preg_match( '/(?:nameid-format:)emailaddress\z/i', $format );
+
+	if ( ! $email_format && ( ( '' !== $format && 1 !== preg_match( '/(?:nameid-format:)unspecified\z/i', $format ) ) || ! unspecified_name_id_is_email() ) ) {
 		return '';
 	}
 
@@ -287,6 +296,31 @@ function name_id_email() {
 	}
 
 	return false !== is_email( $value ) ? $value : '';
+}
+
+/**
+ * Whether the IdP configuration that verified this response is one whose
+ * unspecified-format NameID is the person's verified primary email: Google
+ * Workspace (plan 0.15.0 section 5, class B), recognized by
+ * Preflight\idp_profile_for() from the configured entity ID or sign-in URL,
+ * never from the message. Section 5 confirms no other: class C IdPs (Okta and
+ * the rest) and Keycloak send a username there, which may only look like an
+ * address.
+ *
+ * @return bool
+ */
+function unspecified_name_id_is_email() {
+	$auth     = saml_auth();
+	$settings = ( is_object( $auth ) && method_exists( $auth, 'getSettings' ) ) ? $auth->getSettings() : null;
+	$idp      = ( is_object( $settings ) && method_exists( $settings, 'getIdPData' ) ) ? $settings->getIdPData() : array();
+
+	if ( ! is_array( $idp ) || array() === $idp ) {
+		return false;
+	}
+
+	list( $profile ) = \WPVIP\SSO\Preflight\idp_profile_for( $idp['entityId'] ?? '', $idp['singleSignOnService']['url'] ?? '' );
+
+	return 'google' === $profile;
 }
 
 /**
