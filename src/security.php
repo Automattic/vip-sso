@@ -514,7 +514,26 @@ function screen_sign_in_response() {
 		return;
 	}
 
-	$assertion = decrypt_assertion_for_screening( $dom, (string) $settings->getSPkey() );
+	$pem       = (string) $settings->getSPkey();
+	$assertion = decrypt_assertion_for_screening( $dom, $pem );
+
+	// Managed key rotation overlap (verify 0.15.0 r1 F-03): a response that
+	// named no key in its EncryptedKey's KeyInfo got the current key. Only
+	// when a verified Response signature covers the ciphertext is the
+	// previous key tried, and php-saml then decrypts with it too. Without
+	// that signature (assertion-only signed, AES-GCM) the one attempt above
+	// is all there is, as with no rotation, and the refusal is the usual one.
+	if ( ! $assertion && 'signature' === $auth_mode ) {
+		$previous = \WPVIP\SSO\SpKey\overlap_retry_pem( time(), $pem );
+
+		if ( '' !== $previous ) {
+			$assertion = decrypt_assertion_for_screening( $dom, $previous );
+
+			if ( $assertion && ! use_settings_private_key( $settings, $previous ) ) {
+				$assertion = null;
+			}
+		}
+	}
 
 	if ( ! $assertion ) {
 		refuse_sign_in( 'decryption_failed' );
@@ -4261,6 +4280,39 @@ function has_xml_encryption( \DOMDocument $dom ) {
 	$found = $xpath->query( "//*[namespace-uri()='http://www.w3.org/2001/04/xmlenc#' or namespace-uri()='http://www.w3.org/2009/xmlenc11#' or local-name()='EncryptedID']" );
 
 	return $found && $found->length > 0;
+}
+
+/**
+ * Make php-saml decrypt this request's response with $pem: the previous
+ * managed key, once the screen proved under a verified Response signature
+ * that it is the key the response was encrypted to (verify 0.15.0 r1 F-03).
+ * Changes the live Settings object the request's Auth holds, because
+ * php-saml reads the key from it when it decrypts. `Settings` has no setter
+ * for SP data, so its private `_sp` array is changed by reflection, as
+ * settings_with_message_signature_verified() does for `_security`; the
+ * upstream contract pins the property. False when that is not possible, and
+ * the caller refuses.
+ *
+ * @param \OneLogin\Saml2\Settings $settings The request's settings.
+ * @param string                   $pem      Private key, PEM.
+ * @return bool
+ */
+function use_settings_private_key( \OneLogin\Saml2\Settings $settings, string $pem ): bool {
+	try {
+		$property = new \ReflectionProperty( \OneLogin\Saml2\Settings::class, '_sp' );
+		$sp       = $property->getValue( $settings );
+
+		if ( ! is_array( $sp ) ) {
+			return false;
+		}
+
+		$sp['privateKey'] = \OneLogin\Saml2\Utils::formatPrivateKey( $pem );
+		$property->setValue( $settings, $sp );
+	} catch ( \Throwable $e ) {
+		return false;
+	}
+
+	return (string) $settings->getSPkey() === $sp['privateKey'];
 }
 
 /**

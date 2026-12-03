@@ -235,6 +235,7 @@ $required_php_saml_methods = [
 	],
 	'src/Saml2/Settings.php' => [
 		'public function __construct('                  => 'OneLogin\\Saml2\\Settings::__construct() (new Settings( $config ) in Preflight and Config, and the validation-only copy src/sp-metadata.php builds)',
+		'private $_sp = array();'                                  => 'OneLogin\\Saml2\\Settings::$_sp (the property Security\\use_settings_private_key() sets through reflection so php-saml decrypts with the previous managed key during a rotation overlap; a rename or removal refuses those sign-ins as decryption_failed)',
 		'private $_security = array();'                            => 'OneLogin\\Saml2\\Settings::$_security (the property Security\\settings_with_message_signature_verified() reads and sets through reflection; a rename or removal turns the logout signature check into a refusal of every message)',
 		'public function getIdPData('                   => 'OneLogin\\Saml2\\Settings::getIdPData() (the IdP entity ID, certificates and endpoints every identity, logout and signature check reads)',
 		'public function getIdPSLOResponseUrl('         => 'OneLogin\\Saml2\\Settings::getIdPSLOResponseUrl() (whether the IdP has a logout response endpoint, src/security.php)',

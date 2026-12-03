@@ -18,6 +18,8 @@
  * status ability, the `wp vip-sso sp-key` command and uninstall.
  */
 
+require_once dirname( __DIR__ ) . '/src/delegation.php';
+
 use PHPUnit\Framework\TestCase;
 use RobRichards\XMLSecLibs\XMLSecEnc;
 use RobRichards\XMLSecLibs\XMLSecurityKey;
@@ -28,6 +30,7 @@ use function WPVIP\SSO\Config\finalize;
 use function WPVIP\SSO\Config\sp_metadata_response;
 use function WPVIP\SSO\Config\sp_only_metadata;
 use function WPVIP\SSO\Security\decrypt_assertion_for_screening;
+use function WPVIP\SSO\Security\screen_sign_in_response;
 
 require_once __DIR__ . '/shims/wp-cli-recorder.php';
 require_once dirname( __DIR__ ) . '/src/class-cli.php';
@@ -177,7 +180,11 @@ class SpKeyTest extends TestCase {
 	}
 
 	/** A signed-or-not Response around an assertion encrypted (RSA-OAEP, AES-128-GCM) to a certificate. */
-	private static function encrypted_response( string $cert_body, string $algorithm = XMLSecurityKey::AES128_GCM ): string {
+	/**
+	 * @param string $hint '' for none, or `cert`, `digest`, `keyname`: the EncryptedKey's ds:KeyInfo names
+	 *                     the certificate it was wrapped to, as Shibboleth and most IdPs do.
+	 */
+	private static function encrypted_response( string $cert_body, string $algorithm = XMLSecurityKey::AES128_GCM, string $hint = '' ): string {
 		$assertion = '<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0" IssueInstant="2026-12-03T00:00:00Z"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:Subject><saml:NameID>jane@example.com</saml:NameID></saml:Subject></saml:Assertion>';
 		$doc       = new DOMDocument();
 		$doc->loadXML( $assertion );
@@ -192,6 +199,20 @@ class SpKeyTest extends TestCase {
 		$enc->type = XMLSecEnc::Element;
 		$enc->encryptKey( $transport, $session );
 		$node = $enc->encryptNode( $session, false );
+
+		if ( '' !== $hint ) {
+			$der  = base64_decode( $cert_body );
+			$info = [
+				'cert'    => '<ds:X509Data><ds:X509Certificate>' . chunk_split( $cert_body, 64, "\n" ) . '</ds:X509Certificate></ds:X509Data>',
+				'digest'  => '<ds:X509Data><dsig11:X509Digest xmlns:dsig11="http://www.w3.org/2009/xmldsig11#" Algorithm="http://www.w3.org/2001/04/xmlenc#sha256">' . base64_encode( hash( 'sha256', $der, true ) ) . '</dsig11:X509Digest></ds:X509Data>',
+				'keyname' => '<ds:KeyName>' . strtoupper( hash( 'sha256', $der ) ) . '</ds:KeyName>',
+			][ $hint ];
+			$key      = $node->getElementsByTagNameNS( XMLSecEnc::XMLENCNS, 'EncryptedKey' )->item( 0 );
+			$fragment = $node->ownerDocument->createDocumentFragment();
+			$fragment->appendXML( '<ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">' . $info . '</ds:KeyInfo>' );
+			$key->insertBefore( $fragment, $key->getElementsByTagNameNS( XMLSecEnc::XMLENCNS, 'CipherData' )->item( 0 ) );
+		}
+
 		$data = $node->ownerDocument->saveXML( $node );
 
 		return '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp" Version="2.0" IssueInstant="2026-12-03T00:00:00Z"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:EncryptedAssertion>' . $data . '</saml:EncryptedAssertion></samlp:Response>';
@@ -616,14 +637,19 @@ class SpKeyTest extends TestCase {
 
 		self::in_request( 'verify' );
 
+		// Picked by the EncryptedKey's KeyInfo certificate (verify 0.15.0 r1 F-03: never by trying the keys).
 		foreach ( [ 'new' => $new['cert'], 'old' => $old['cert'] ] as $which => $cert ) {
-			$_POST['SAMLResponse'] = base64_encode( self::encrypted_response( $cert ) );
+			$_POST['SAMLResponse'] = base64_encode( self::encrypted_response( $cert, XMLSecurityKey::AES128_GCM, 'cert' ) );
 
 			$config = SpKey\apply_to_config( [ 'sp' => [] ], time() );
 
 			$this->assertTrue( SpKey\key_matches( $config['sp']['privateKey'], $cert ), 'a response encrypted to the ' . $which . ' certificate gets the ' . $which . ' key' );
 			$this->assertNotNull( decrypt_assertion_for_screening( self::dom( self::encrypted_response( $cert ) ), $config['sp']['privateKey'] ) );
 		}
+
+		// No hint: the current key, even for a response encrypted to the old one (the screen retries only under a signature).
+		$_POST['SAMLResponse'] = base64_encode( self::encrypted_response( $old['cert'] ) );
+		$this->assertTrue( SpKey\key_matches( SpKey\apply_to_config( [ 'sp' => [] ], time() )['sp']['privateKey'], $new['cert'] ) );
 
 		// Encrypted to neither, or no response at all: the current key, so the refusal is the usual one.
 		$_POST['SAMLResponse'] = base64_encode( self::encrypted_response( self::operator_body() ) );
@@ -632,6 +658,110 @@ class SpKeyTest extends TestCase {
 		$this->assertTrue( SpKey\key_matches( SpKey\apply_to_config( [ 'sp' => [] ], time() )['sp']['privateKey'], $new['cert'] ) );
 		$_POST['SAMLResponse'] = '!!not base64!!';
 		$this->assertTrue( SpKey\key_matches( SpKey\apply_to_config( [ 'sp' => [] ], time() )['sp']['privateKey'], $new['cert'] ) );
+	}
+
+	// ---- verify 0.15.0 r1 F-03: no private-key operation on unauthenticated input during an overlap ----
+
+	/** A key-rotation overlap: [ old record, new record ], in a /sso/verify request. */
+	private function overlap(): array {
+		$old = $this->make_keypair();
+		SpKey\rotate( 30, time() );
+		self::in_request( 'verify' );
+
+		return [ $old, Store\sp_keypair_read() ];
+	}
+
+	public function test_overlap_a_keyinfo_hint_picks_the_key_with_no_decrypt_attempt(): void {
+		[ $old, $new ] = $this->overlap();
+
+		foreach ( [ 'cert', 'digest', 'keyname' ] as $hint ) {
+			foreach ( [ 'old' => $old['cert'], 'new' => $new['cert'] ] as $which => $cert ) {
+				$_POST['SAMLResponse'] = base64_encode( self::encrypted_response( $cert, XMLSecurityKey::AES128_GCM, $hint ) );
+				vip_sso_reset_crypto_calls();
+
+				$config = SpKey\apply_to_config( [ 'sp' => [] ], time() );
+
+				$this->assertTrue( SpKey\key_matches( $config['sp']['privateKey'], $cert ), $hint . ' hint picks the ' . $which . ' key' );
+				$this->assertSame( 0, vip_sso_crypto_calls()['openssl_private_decrypt'], $hint . ': no private-key operation to choose' );
+			}
+		}
+	}
+
+	public function test_overlap_junk_ciphertext_costs_at_most_one_private_key_operation(): void {
+		$this->overlap();
+
+		// Unsigned, labeled AES-GCM (so the screen's gate lets it reach decryption), random wrapped key.
+		$junk = '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_j" Version="2.0" IssueInstant="2026-12-03T00:00:00Z"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:EncryptedAssertion><xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#" Type="http://www.w3.org/2001/04/xmlenc#Element"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#aes128-gcm"/><ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/><xenc:CipherData><xenc:CipherValue>' . base64_encode( random_bytes( 384 ) ) . '</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo><xenc:CipherData><xenc:CipherValue>' . base64_encode( random_bytes( 64 ) ) . '</xenc:CipherValue></xenc:CipherData></xenc:EncryptedData></saml:EncryptedAssertion></samlp:Response>';
+
+		[ $refused, $calls ] = $this->screen_overlap( $junk );
+
+		$this->assertTrue( $refused, 'refused with the uniform message' );
+		$this->assertSame( 1, $calls['openssl_private_decrypt'], 'settings plus screen: one private-key operation, as with no rotation (0f8e73b: three)' );
+		$this->assertStringContainsString( '"reason":"decryption_failed"', $this->log() );
+	}
+
+	public function test_overlap_a_response_signed_response_encrypted_to_the_old_key_is_retried_after_the_signature(): void {
+		[ $old ] = $this->overlap();
+		[ $idp_cert, $idp_key ] = self::operator_pair();
+		$signed  = \OneLogin\Saml2\Utils::addSign( self::encrypted_response( $old['cert'] ), $idp_key, $idp_cert );
+
+		[ $refused, $calls, $settings ] = $this->screen_overlap( $signed, $idp_cert );
+
+		$this->assertFalse( $refused, 'accepted: the Response signature covers the ciphertext' );
+		$this->assertSame( 2, $calls['openssl_private_decrypt'], 'current key, then the previous one once the signature verified' );
+		$this->assertTrue( SpKey\key_matches( (string) $settings->getSPkey(), $old['cert'] ), 'php-saml decrypts with the previous key too' );
+	}
+
+	public function test_overlap_an_unsigned_gcm_response_encrypted_to_the_old_key_without_a_hint_is_refused(): void {
+		[ $old ] = $this->overlap();
+
+		[ $refused, $calls ] = $this->screen_overlap( self::encrypted_response( $old['cert'] ) );
+
+		$this->assertTrue( $refused, 'no verified signature: the previous key is never tried' );
+		$this->assertSame( 1, $calls['openssl_private_decrypt'] );
+	}
+
+	/**
+	 * Build the settings as upstream does (finalize() adds the managed key) and run the sign-in screen.
+	 *
+	 * @return array{0: bool, 1: array, 2: \OneLogin\Saml2\Settings} [ refused?, crypto calls, the live settings ]
+	 */
+	private function screen_overlap( string $xml, string $idp_cert = '' ): array {
+		$_POST['SAMLResponse'] = base64_encode( $xml );
+		vip_sso_reset_crypto_calls();
+
+		$config   = SpKey\apply_to_config(
+			[
+				'strict' => false,
+				'sp'     => [
+					'entityId'                 => 'https://sp.example.com/',
+					'assertionConsumerService' => [ 'url' => 'https://sp.example.com/sso/verify/' ],
+				],
+				'idp'    => [
+					'entityId'            => 'https://idp.example.com',
+					'singleSignOnService' => [ 'url' => 'https://idp.example.com/sso' ],
+					'x509cert'            => '' !== $idp_cert ? $idp_cert : self::operator_pair()[0],
+				],
+			],
+			time()
+		);
+		$settings = new \OneLogin\Saml2\Settings( $config, false );
+		$GLOBALS['__saml_instance'] = new class( $settings ) {
+			public function __construct( private $settings ) {}
+			public function getSettings() { return $this->settings; }
+		};
+
+		$refused = false;
+
+		try {
+			screen_sign_in_response();
+		} catch ( RuntimeException $e ) {
+			$refused = 400 === $e->getCode();
+		} finally {
+			unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'] );
+		}
+
+		return [ $refused, vip_sso_crypto_calls(), $settings ];
 	}
 
 	private static function operator_body(): string {

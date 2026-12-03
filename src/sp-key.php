@@ -37,8 +37,13 @@
  *   keypair off: not generated, not published, not used.
  * - ROTATION. `wp vip-sso sp-key rotate` makes a new keypair and keeps the old
  *   one as `previous` for an overlap window (30 days by default). SP metadata
- *   publishes both, new first; a sign-in response is decrypted with whichever
- *   one its EncryptedKey was wrapped to (live_pem()).
+ *   publishes both, new first. A sign-in response gets the previous key when
+ *   its EncryptedKey names it by public information (KeyInfo certificate,
+ *   digest or fingerprint, live_pem()); otherwise the current key, and the
+ *   previous one is tried only after a verified Response signature covers the
+ *   ciphertext. An assertion-only-signed response encrypted to the previous
+ *   key with no KeyInfo hint is refused `decryption_failed` (verify 0.15.0 r1
+ *   F-03).
  * - SALT ROTATION. The sealed key no longer opens. Nothing regenerates by
  *   itself (the published key would change under the IdP's feet): preflight
  *   fails, an encrypted sign-in is refused `decryption_failed`, and the
@@ -90,7 +95,7 @@ const GENERATION_BACKOFF_SECONDS = 3600;
 /** Label of the sealing key's derivation. */
 const SEAL_LABEL = 'vip-sso sp encryption key seal v1';
 
-/** Longest posted SAMLResponse looked at to pick a key during an overlap. */
+/** Longest posted SAMLResponse read for a key hint during an overlap. */
 const SELECT_MAX_RESPONSE = 2097152;
 
 /**
@@ -764,7 +769,19 @@ function apply_to_config( $config, int $now ) {
 
 /**
  * The private key to decrypt this request with: the current one, or during an
- * overlap the one the posted response's EncryptedKey was wrapped to.
+ * overlap the previous one when the posted response names it by public
+ * information (hinted_key()).
+ *
+ * No private-key operation happens here (verify 0.15.0 r1 F-03). This runs
+ * while the SAML settings are built, which saml_auth() does on the first line
+ * of the sign-in screen, before strict base64, the transform and algorithm
+ * screen and any signature check: through 0.15.0 b9d0b57 it tried RSA-OAEP
+ * with each key on the posted EncryptedKey to pick one, up to two private-key
+ * operations on unauthenticated input, and a timing signal saying which key
+ * opened it. Now a response with no hint gets the current key, the screen
+ * makes its one decryption with it as it would with no rotation, and the
+ * previous key is tried only after a verified Response signature covers the
+ * ciphertext (overlap_retry_pem(), Security\screen_sign_in_response()).
  *
  * @param array $record A valid record.
  * @param int   $now    Current Unix time.
@@ -778,46 +795,35 @@ function live_pem( array $record, int $now ): string {
 		return $current;
 	}
 
-	$old = unseal( $previous );
-
-	if ( '' === $old ) {
-		return $current;
-	}
-
-	if ( '' === $current ) {
-		return $old;
-	}
-
-	// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- SAML POST binding; read only to choose which of two keys unwraps the session key, and the bytes must be the ones php-saml reads.
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- SAML POST binding; read only for a public key hint, and the bytes must be the ones php-saml reads.
 	$posted = isset( $_POST['SAMLResponse'] ) && is_string( $_POST['SAMLResponse'] ) ? $_POST['SAMLResponse'] : '';
 
-	if ( '' === $posted || strlen( $posted ) > SELECT_MAX_RESPONSE ) {
+	if ( '' !== $current && 'previous' !== hinted_key( $posted, $record, $previous ) ) {
 		return $current;
 	}
 
-	$wrapped = wrapped_key( $posted );
+	$old = unseal( $previous );
 
-	if ( '' === $wrapped ) {
-		return $current;
-	}
-
-	if ( unwraps( $wrapped, $current ) ) {
-		return $current;
-	}
-
-	return unwraps( $wrapped, $old ) ? $old : $current;
+	return '' !== $old ? $old : $current;
 }
 
 /**
- * The first EncryptedKey's cipher value of a posted response, decoded.
+ * Which published keypair the first EncryptedKey of a posted response names
+ * in its own ds:KeyInfo, by public information only: an X509Certificate equal
+ * to a published certificate, an X509Digest of one (SHA-256 or SHA-1), or a
+ * KeyName equal to its SHA-256 fingerprint (hex). Shibboleth and most IdPs
+ * that encrypt put the certificate there. Never a key operation.
  *
- * Only to choose between two keys; the sign-in screen and php-saml read the
- * document as they always do. DOCTYPE is refused by the loader.
- *
- * @param string $posted The SAMLResponse field.
- * @return string Raw bytes, '' when there is none or the document is not usable.
+ * @param string $posted   The SAMLResponse field.
+ * @param array  $record   A valid record (its current certificate).
+ * @param array  $previous The live previous entry.
+ * @return string `current`, `previous`, or '' when there is no usable hint.
  */
-function wrapped_key( string $posted ): string {
+function hinted_key( string $posted, array $record, array $previous ): string {
+	if ( '' === $posted || strlen( $posted ) > SELECT_MAX_RESPONSE ) {
+		return '';
+	}
+
 	$xml = base64_decode( $posted, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- the SAML POST binding's own encoding, decoded strictly.
 
 	if ( ! is_string( $xml ) || '' === $xml ) {
@@ -836,37 +842,80 @@ function wrapped_key( string $posted ): string {
 
 	$xpath = new \DOMXPath( $dom );
 	$xpath->registerNamespace( 'xenc', NS_ENC );
+	$xpath->registerNamespace( 'ds', NS_DS );
 
-	$nodes = $xpath->query( '(//xenc:EncryptedKey/xenc:CipherData/xenc:CipherValue)[1]' );
+	$info = $xpath->query( '(//xenc:EncryptedKey)[1]/ds:KeyInfo' );
 
-	if ( ! $nodes || 0 === $nodes->length ) {
+	if ( ! $info || 1 !== $info->length ) {
 		return '';
 	}
 
-	$raw = base64_decode( preg_replace( '/\s+/', '', (string) $nodes->item( 0 )->textContent ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- XML Encryption's own encoding.
+	$info = $info->item( 0 );
 
-	return is_string( $raw ) ? $raw : '';
+	foreach ( array( 'current' => (string) $record['cert'], 'previous' => (string) $previous['cert'] ) as $which => $cert ) {
+		$der = base64_decode( $cert, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- a certificate body, not code.
+
+		if ( ! is_string( $der ) || '' === $der ) {
+			continue;
+		}
+
+		foreach ( $xpath->query( 'ds:X509Data/ds:X509Certificate', $info ) ?: array() as $node ) {
+			if ( cert_body( (string) $node->textContent ) === $cert ) {
+				return $which;
+			}
+		}
+
+		foreach ( $xpath->query( 'ds:X509Data/*[local-name()="X509Digest"]', $info ) ?: array() as $node ) {
+			$algorithm = strtolower( (string) $node->getAttribute( 'Algorithm' ) );
+			$hash      = str_ends_with( $algorithm, '#sha256' ) ? 'sha256' : ( str_ends_with( $algorithm, '#sha1' ) ? 'sha1' : '' );
+			$digest    = base64_decode( preg_replace( '/\s+/', '', (string) $node->textContent ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- XML Signature's own encoding.
+
+			if ( '' !== $hash && is_string( $digest ) && hash_equals( hash( $hash, $der, true ), $digest ) ) {
+				return $which;
+			}
+		}
+
+		foreach ( $xpath->query( 'ds:KeyName', $info ) ?: array() as $node ) {
+			if ( hash_equals( hash( 'sha256', $der ), strtolower( trim( (string) $node->textContent ) ) ) ) {
+				return $which;
+			}
+		}
+	}
+
+	return '';
 }
 
 /**
- * Whether a key unwraps a session key under RSA-OAEP (the only key transport
- * the plugin accepts). Nothing of the result is kept.
+ * The previous managed key, for one more decryption attempt after the current
+ * key failed, during an overlap, for a key the operator does not supply.
+ * Security\screen_sign_in_response() asks only when a verified Response
+ * signature covers the ciphertext (ciphertext_authentication() `signature`),
+ * so this private-key operation never runs on unauthenticated input
+ * (verify 0.15.0 r1 F-03). '' when there is nothing else to try: no overlap,
+ * an operator keypair, or the key in use was already the previous one.
  *
- * @param string $wrapped Cipher value, raw.
- * @param string $pem     Private key.
- * @return bool
+ * @param int    $now  Current Unix time.
+ * @param string $used The private key the first attempt used.
+ * @return string PEM, or ''.
  */
-function unwraps( string $wrapped, string $pem ): bool {
-	$out = '';
-	$ok  = openssl_private_decrypt( $wrapped, $out, $pem, OPENSSL_PKCS1_OAEP_PADDING );
-
-	drain_openssl_errors();
-
-	if ( is_string( $out ) && '' !== $out ) {
-		sodium_memzero( $out );
+function overlap_retry_pem( int $now, string $used ): string {
+	if ( operator_keypair_configured() ) {
+		return '';
 	}
 
-	return $ok;
+	$loaded = load();
+
+	if ( 'ok' !== $loaded['state'] ) {
+		return '';
+	}
+
+	$previous = live_previous( $loaded['record'], $now );
+
+	if ( null === $previous || '' === $used || ! key_matches( $used, (string) $loaded['record']['cert'] ) ) {
+		return '';
+	}
+
+	return unseal( $previous );
 }
 
 // ---- SP metadata ----
