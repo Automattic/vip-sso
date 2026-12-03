@@ -288,7 +288,7 @@ apply_filters( 'vip_sso_sign_in_start_client_budget', int $budget ): int
 ```
 
 - **Default:** `120`.
-- **When it runs:** since 0.13.1, at each sign-in start that would write rows while `VIP_SAML_REJECT_UNSOLICITED` is on.
+- **When it runs:** since 0.13.1, at each sign-in start that would write rows while `VIP_SAML_REJECT_UNSOLICITED` is on, and since 0.15.1 also at each start that sends a browser's outstanding request again when the managed SP signing key signs it (with no managed signing key, such a start is not counted). With `VIP_SAML_REJECT_UNSOLICITED` off (the default) there is no start budget and the filter does not run; that path refuses prefetches and requests that are not top-level navigations with the 409 page instead.
 - **Parameters:** `$budget` (int) is how many such starts one client (one `REMOTE_ADDR`, or the key `vip_sso_sign_in_start_client_key` returns) may make in a minute before it gets the 429 "Sign-in is busy" page.
 - **Example:** `add_filter( 'vip_sso_sign_in_start_client_budget', fn() => 300 );` for a site whose people sign in through a few busy egress addresses.
 - **Security notes:** return a positive integer (an int, or a string of digits). Any other value, such as `0`, a negative number, a float or text, is ignored and 120 applies, so a mistake can neither turn the budget off nor refuse everyone. The site-wide ceiling of 6,000 a minute still bounds the rows whatever the budget.
@@ -300,7 +300,7 @@ apply_filters( 'vip_sso_sign_in_start_client_key', string $key, string $remote_a
 ```
 
 - **Default:** the IPv4 address in `REMOTE_ADDR`, or its /56 for an IPv6 address (by its /64 through 0.13.1; the IPv4 address for an IPv4-mapped one, `::ffff:a.b.c.d`); `unknown` when `REMOTE_ADDR` is not an IP address.
-- **When it runs:** since 0.13.1, at each sign-in start that would write rows while `VIP_SAML_REJECT_UNSOLICITED` is on, to choose the per-client budget (120 starts a minute, or `vip_sso_sign_in_start_client_budget`) it counts against.
+- **When it runs:** since 0.13.1, at each sign-in start the budget counts while `VIP_SAML_REJECT_UNSOLICITED` is on (one that would write rows, and since 0.15.1 one that sends a request again signed by the managed SP signing key), to choose the per-client budget (120 starts a minute, or `vip_sso_sign_in_start_client_budget`) it counts against.
 - **Parameters:** `$key` (string) is the default key, and `$remote_addr` (string) is `REMOTE_ADDR` as received.
 - **Security notes:** return a value the visitor cannot choose. A header that any client can send, such as `X-Forwarded-For`, lets one client spread its starts over as many budgets as it likes; read a client-address header only when your own proxy sets it and strips the visitor's copy. On the VIP Platform, prefer VIP's [request header verification](https://docs.wpvip.com/reverse-proxy/configure/request-header-verification/), which puts the visitor's address in `REMOTE_ADDR` and needs no filter. Anything but a non-empty string keeps the default. The key is hashed before it is stored in the object cache and is never written to an audit line.
 
