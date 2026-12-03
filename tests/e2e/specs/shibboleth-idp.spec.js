@@ -4,7 +4,7 @@ const { test, expect } = require( '@playwright/test' );
 const { wp, wpResult, auditEvents } = require( './helpers' );
 const {
 	WP, IDP, IDP_ENTITY_ID, SERVICE, WEB, PAIRWISE_ATTRIBUTE,
-	REQUEST_URL, mailOf, pairwiseOf, newContext, captureMessages, signInThroughIdp, loggedIn, algorithms,
+	mailOf, pairwiseOf, newContext, requestId, captureMessages, signInThroughIdp, loggedIn, algorithms,
 } = require( './shibboleth-instance' );
 
 /**
@@ -217,32 +217,21 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 	test( 'S6: the replay cache case, reuse off (the default): a second click makes a new request with a new ID, and the IdP signs in on it', async ( { browser } ) => {
 		const context = await newContext( browser );
 		const page = await context.newPage();
-		/** @type {string[]} */
-		const urls = [];
+		const messages = captureMessages( page );
 		try {
-			// Both clicks go as far as the IdP's front door and no further: the request URL is the evidence.
-			await page.route( REQUEST_URL, ( route ) => {
-				urls.push( route.request().url() );
-				return route.abort();
-			} );
 			await page.goto( `${ WP }/wp-login.php` );
 			const start = await page.locator( '#login-via-sso' ).getAttribute( 'href' );
 			expect( start, 'the SSO link on the login screen' ).toBeTruthy();
+			// Two clicks, the second before anyone has signed in at the IdP: each lands on the IdP's login page.
 			for ( let click = 0; click < 2; click++ ) {
-				await page.goto( new URL( /** @type {string} */ ( start ), WP ).href ).catch( () => {} ); // the aborted IdP request fails the navigation by design
+				await page.goto( new URL( /** @type {string} */ ( start ), WP ).href );
 			}
-			await page.unroute( REQUEST_URL );
-			expect( urls, 'two starts reached the IdP' ).toHaveLength( 2 );
-
-			const ids = urls.map( ( u ) => {
-				const xml = zlib.inflateRawSync( Buffer.from( /** @type {string} */ ( new URL( u ).searchParams.get( 'SAMLRequest' ) ), 'base64' ) ).toString( 'utf8' );
-				return ( xml.match( /<[\w:]*AuthnRequest[^>]*\sID="([^"]+)"/ ) || [] )[ 1 ];
-			} );
+			const ids = messages.requests().map( requestId );
+			expect( ids, 'two AuthnRequests reached the IdP' ).toHaveLength( 2 );
 			expect( ids[ 0 ], 'an AuthnRequest ID' ).toBeTruthy();
 			expect( ids[ 1 ], 'the second click is a new request: Shibboleth keeps a replay cache of request IDs and would refuse a repeated one' ).not.toBe( ids[ 0 ] );
 
 			// The IdP takes the second one, and WordPress (whose browser record is the second) completes it.
-			await page.goto( urls[ 1 ] );
 			await signInThroughIdp( page, 'shibreplay', { start: false } );
 			await page.waitForURL( /\/wp-admin\//, { timeout: 30000 } );
 			expect( await loggedIn( context ), 'signed in on the second request' ).toBe( true );
@@ -252,25 +241,17 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 	} );
 
 	test( 'S7: fact recording: what Shibboleth does with a request it has already answered, and with a request for an emailAddress NameID', async ( { browser } ) => {
-		// 1. A replayed AuthnRequest, from a browser with no WordPress record. Whatever the IdP does, WordPress must not sign anyone in.
+		// 1. A replayed AuthnRequest. Whatever the IdP does with it, WordPress must not sign anyone in on it.
 		const replayed = await newContext( browser );
 		const page = await replayed.newPage();
 		const messages = captureMessages( page );
-		/** @type {string} */
-		let url = '';
 		try {
-			await page.route( REQUEST_URL, ( route ) => {
-				url = route.request().url();
-				return route.abort();
-			} );
 			await page.goto( `${ WP }/wp-login.php` );
-			await page.locator( '#login-via-sso' ).click().catch( () => {} );
-			await page.waitForTimeout( 1500 );
-			await page.unroute( REQUEST_URL );
+			await page.locator( '#login-via-sso' ).click();
+			const url = messages.requestUrls()[ 0 ];
 			expect( url, 'a request URL was captured' ).toBeTruthy();
 
-			// First use: a complete sign-in in this context. Second use of the same URL: the replay.
-			await page.goto( url );
+			// First use: a complete sign-in. Second use of the same URL, with the WordPress session gone: the replay.
 			await signInThroughIdp( page, 'shibreplay', { start: false, timeoutMs: 30000 } );
 			const first = messages.responses().length;
 			await page.context().clearCookies( { name: /^wordpress_/ } );
@@ -278,8 +259,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 			await page.waitForTimeout( 3000 );
 			const second = messages.responses().length;
 			fact( `Replaying an AuthnRequest URL the IdP had already answered: ${ second > first ? 'the IdP answered again (a Response reached the ACS)' : `no second Response reached the ACS; the browser ended at ${ page.url().replace( /\?.*$/, '' ) }` }` );
-			const stillIn = await loggedIn( replayed );
-			expect( stillIn, 'a replay never creates a WordPress session on its own' ).toBe( false );
+			expect( await loggedIn( replayed ), 'a replay never creates a WordPress session on its own' ).toBe( false );
 		} finally {
 			await replayed.close();
 		}

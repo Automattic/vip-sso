@@ -20,13 +20,13 @@ const PASSWORD = 'shib-e2e-pass';
 const SCOPE = 'e2e.example.test';
 const PAIRWISE_ATTRIBUTE = 'urn:oasis:names:tc:SAML:attribute:pairwise-id';
 
-/** The IdP's HTTP-Redirect SSO endpoint with a request on it (not the flow's own `?execution=` pages). Glob patterns do not match across the query string. */
-const REQUEST_URL = /^https:\/\/localhost:8105\/idp\/profile\/SAML2\/Redirect\/SSO\?SAMLRequest=/;
-
 /** The mail value the IdP releases for a username (attribute-resolver.xml). */
 const mailOf = ( user ) => `${ user }@${ SCOPE }`;
 /** The pairwise-id value the IdP releases for a username (attribute-resolver.xml): unique@scope. */
 const pairwiseOf = ( user ) => `pw-${ user }@${ SCOPE }`;
+
+/** The ID of an AuthnRequest document. */
+const requestId = ( xml ) => ( xml.match( /<[\w:]*AuthnRequest[^>]*\sID="([^"]+)"/ ) || [] )[ 1 ];
 
 /**
  * Listen, on a page, for the two messages a sign-in is made of: the
@@ -42,11 +42,14 @@ function captureMessages( page ) {
 	const requests = [];
 	/** @type {string[]} */
 	const responses = [];
+	/** @type {string[]} */
+	const requestUrls = [];
 	page.on( 'request', ( request ) => {
 		const url = request.url();
 		if ( url.startsWith( `${ IDP }/idp/profile/SAML2/Redirect/SSO` ) ) {
 			const value = new URL( url ).searchParams.get( 'SAMLRequest' );
 			if ( value ) {
+				requestUrls.push( url );
 				requests.push( zlib.inflateRawSync( Buffer.from( value, 'base64' ) ).toString( 'utf8' ) );
 			}
 		}
@@ -57,7 +60,7 @@ function captureMessages( page ) {
 			}
 		}
 	} );
-	return { requests: () => requests.slice(), responses: () => responses.slice() };
+	return { requests: () => requests.slice(), requestUrls: () => requestUrls.slice(), responses: () => responses.slice() };
 }
 
 /**
@@ -128,5 +131,5 @@ function algorithms( xml ) {
 
 module.exports = {
 	WP, IDP, IDP_ENTITY_ID, SERVICE, WEB, PASSWORD, SCOPE, PAIRWISE_ATTRIBUTE,
-	REQUEST_URL, mailOf, pairwiseOf, newContext, captureMessages, signInThroughIdp, loggedIn, algorithms,
+	mailOf, pairwiseOf, newContext, requestId, captureMessages, signInThroughIdp, loggedIn, algorithms,
 };
