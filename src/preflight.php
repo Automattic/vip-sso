@@ -589,9 +589,10 @@ function with_attributes_matched( array $result ) {
 
 /**
  * Network options a network-mode run reads, in the order they are first
- * needed: upstream's get_sso_settings() (six), this plugin's settings, and
- * the installer self-test result that Store\status() reads (PA-vip-sso-135,
- * verify 0.11.0 r2 V2-02).
+ * needed: upstream's get_sso_settings() (six), this plugin's settings, the
+ * installer self-test result that Store\status() reads (PA-vip-sso-135,
+ * verify 0.11.0 r2 V2-02), and the managed SP keypair the sp_keypair check
+ * reads (verify 0.15.0 r1 F-02).
  *
  * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
  * was an uncached sitemeta read, one query apiece (8 queries). Priming them
@@ -612,6 +613,11 @@ const NETWORK_OPTIONS_READ = array(
 	// without a persistent object cache (verify 0.11.0 r2 V2-02).
 	// tests/PreflightPrimesStoreSelfTestTest.php pins it equal to that constant.
 	'vip_sso_store_self_test',
+	// Store\SP_KEYPAIR_OPTION, a literal for the same reason. The sp_keypair check
+	// (PA-vip-sso-180) reads it through get_site_option() in network mode;
+	// unprimed it was a 29th query on a multisite main site (verify 0.15.0 r1
+	// F-02). tests/PreflightPrimesStoreSelfTestTest.php pins it too.
+	'vip_sso_sp_keypair',
 );
 
 /**

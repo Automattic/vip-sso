@@ -18,6 +18,12 @@ class PreflightPrimesStoreSelfTestTest extends TestCase {
 		$this->assertSame( 'vip_sso_store_self_test', \WPVIP\SSO\Store\SELF_TEST_OPTION );
 	}
 
+	/** Verify 0.15.0 r1 F-02: the sp_keypair check's network option was a 29th query on a multisite main site. */
+	public function test_the_managed_keypair_option_is_in_the_primed_set(): void {
+		$this->assertContains( \WPVIP\SSO\Store\SP_KEYPAIR_OPTION, \WPVIP\SSO\Preflight\NETWORK_OPTIONS_READ );
+		$this->assertSame( 'vip_sso_sp_keypair', \WPVIP\SSO\Store\SP_KEYPAIR_OPTION );
+	}
+
 	public function test_primed_set_has_no_duplicates(): void {
 		$set = \WPVIP\SSO\Preflight\NETWORK_OPTIONS_READ;
 
