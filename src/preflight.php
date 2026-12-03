@@ -293,7 +293,7 @@ const IDP_PROFILES = array(
 			'The Entra object ID as the account binding when the NameID is transient.',
 		),
 		'needs' => array(
-			'Prefer app roles (role claim) or "Groups assigned to the application". A user in more than 150 groups gets no groups claim, and with role management on that sign-in is refused with the `group_overage` reason: nothing changes for the user and no session starts.',
+			'Prefer app roles (role claim) or "Groups assigned to the application". A user in more than 150 groups gets no groups claim, and with role management on that sign-in is refused with the `group_overage` reason: nothing changes for the user and no session starts. The role claim is not a group list: to map app roles for such a user, name it in `VIP_SAML_ROLE_ATTRIBUTE`.',
 			'Register the app with the SP entity ID and ACS URL; no claim renaming is needed.',
 		),
 	),
