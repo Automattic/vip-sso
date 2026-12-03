@@ -1378,6 +1378,11 @@ function apply_mapped_network_roles( \WP_User $user, array $roles, $group_absent
 		$network_roles = is_array( current( $roles ) ) ? array( 'sites' => $roles ) : array( 'network' => $roles );
 	} else {
 		cancel_network_roles( $user->ID );
+
+		if ( $group_absent ) {
+			revoke_superadmin_group_absent( $user ); // The IdP said "no groups" (R2-01), whatever the map's shape.
+		}
+
 		return; // Associative but neither key present: nothing we recognize.
 	}
 

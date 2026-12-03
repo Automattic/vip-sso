@@ -585,6 +585,21 @@ class RoleResyncTest extends TestCase {
 		$this->assertCount( 1, $this->revoked_lines( $lines ) );
 	}
 
+	public function test_superadmin_is_revoked_when_the_group_attribute_is_absent_whatever_the_map_shape(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_super_admins'][5] = true;
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		$this->map_roles_to( [ 'foo' => [ 'editor' ] ] ); // unrecognized shape: a typo keeps Super Admin when groups are sent
+
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'g' ] ], 'name-id' );
+		$this->assertTrue( is_super_admin( 5 ), 'present attribute, unrecognized shape: kept' );
+
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'email' => [ 'staff@example.com' ] ], 'name-id' );
+		$this->assertFalse( is_super_admin( 5 ), 'absent attribute: no groups, revoked' );
+	}
+
 	public function test_network_wide_roles_reach_every_site_past_a_single_page(): void {
 		$user = new WP_User( 5, 'staff@example.com' );
 		$GLOBALS['__wp_users']['staff@example.com'] = $user;
