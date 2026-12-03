@@ -4044,7 +4044,8 @@ class PreflightTest extends TestCase {
 
 			$this->assertCount( 1, $GLOBALS['__wp_prime_network_calls'], "{$where}: primed once" );
 			$this->assertNull( $GLOBALS['__wp_prime_network_calls'][0][0], "{$where}: current network" );
-			$this->assertSame( \WPVIP\SSO\Preflight\NETWORK_OPTIONS_READ, $GLOBALS['__wp_prime_network_calls'][0][1] );
+			$this->assertSame( \WPVIP\SSO\Preflight\network_options_to_prime(), $GLOBALS['__wp_prime_network_calls'][0][1] );
+			$this->assertSame( \WPVIP\SSO\Preflight\NETWORK_OPTIONS_READ, array_slice( $GLOBALS['__wp_prime_network_calls'][0][1], 0, count( \WPVIP\SSO\Preflight\NETWORK_OPTIONS_READ ) ), 'the preflight list first' );
 			$this->assertNotContains( 'vip_simple_saml_dashboard_roles', $GLOBALS['__wp_prime_network_calls'][0][1], 'the removed role index is not read' );
 			$this->assertContains( 'sso_sp_base', $GLOBALS['__wp_prime_network_calls'][0][1] );
 		}

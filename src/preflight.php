@@ -591,8 +591,9 @@ function with_attributes_matched( array $result ) {
  * Network options a network-mode run reads, in the order they are first
  * needed: upstream's get_sso_settings() (six), this plugin's settings, the
  * installer self-test result that Store\status() reads (PA-vip-sso-135,
- * verify 0.11.0 r2 V2-02), and the managed SP keypair the sp_keypair check
- * reads (verify 0.15.0 r1 F-02).
+ * verify 0.11.0 r2 V2-02). prime_network_options() adds the store's own
+ * (Store\network_options_to_prime()): the managed SP keypair the sp_keypair
+ * check reads, which only src/store.php may name.
  *
  * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
  * was an uncached sitemeta read, one query apiece (8 queries). Priming them
@@ -613,12 +614,22 @@ const NETWORK_OPTIONS_READ = array(
 	// without a persistent object cache (verify 0.11.0 r2 V2-02).
 	// tests/PreflightPrimesStoreSelfTestTest.php pins it equal to that constant.
 	'vip_sso_store_self_test',
-	// Store\SP_KEYPAIR_OPTION, a literal for the same reason. The sp_keypair check
-	// (PA-vip-sso-180) reads it through get_site_option() in network mode;
-	// unprimed it was a 29th query on a multisite main site (verify 0.15.0 r1
-	// F-02). tests/PreflightPrimesStoreSelfTestTest.php pins it too.
-	'vip_sso_sp_keypair',
 );
+
+/**
+ * Every network option a network-mode run reads: NETWORK_OPTIONS_READ, then
+ * the store's (Store\network_options_to_prime(), when src/store.php is
+ * loaded). The managed SP keypair option was a 29th query on a multisite main
+ * site, against the 28 ceiling, while it was read outside the prime
+ * (verify 0.15.0 r1 F-02).
+ *
+ * @return string[]
+ */
+function network_options_to_prime(): array {
+	$store = function_exists( '\\WPVIP\\SSO\\Store\\network_options_to_prime' ) ? \WPVIP\SSO\Store\network_options_to_prime() : array();
+
+	return array_values( array_unique( array_merge( NETWORK_OPTIONS_READ, $store ) ) );
+}
 
 /**
  * Load the network options a run reads with one query (WordPress 6.6+, the
@@ -633,7 +644,7 @@ function prime_network_options() {
 			return;
 		}
 
-		wp_prime_network_option_caches( null, NETWORK_OPTIONS_READ );
+		wp_prime_network_option_caches( null, network_options_to_prime() );
 	} catch ( \Throwable $e ) {
 		return;
 	}

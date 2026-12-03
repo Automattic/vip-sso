@@ -1021,6 +1021,18 @@ function sp_keypair_delete(): void {
 }
 
 /**
+ * Network options of the store that Preflight\run() primes with the rest in
+ * one query (Preflight\network_options_to_prime(), verify 0.15.0 r1 F-02):
+ * the managed SP keypair, read through get_site_option() in network mode.
+ *
+ * @internal
+ * @return string[]
+ */
+function network_options_to_prime(): array {
+	return array( SP_KEYPAIR_OPTION );
+}
+
+/**
  * The managed keypair's generation marker (SpKey\ensure()) in the keypair's
  * scope: a site transient in network mode, the site's own transient otherwise.
  *
