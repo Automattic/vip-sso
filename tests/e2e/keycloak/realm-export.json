@@ -704,6 +704,61 @@
         }
       ],
       "frontchannelLogout": false
+    },
+    {
+      "clientId": "http://localhost:8106/",
+      "name": "vip-sso-keycloak-defaults",
+      "description": "PA-vip-sso-192: a SAML client left at Keycloak 26.0.8's defaults (client signature required on). run.sh registers the SP's signing certificate on it from the SP metadata. See keycloak-defaults.spec.js and the README audit.",
+      "protocol": "saml",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "redirectUris": [
+        "http://localhost:8106/sso/*"
+      ],
+      "attributes": {
+        "saml.server.signature": "true",
+        "saml.client.signature": "true",
+        "saml.signature.algorithm": "RSA_SHA256",
+        "saml.force.post.binding": "true",
+        "saml.authnstatement": "true",
+        "saml_name_id_format": "username",
+        "saml_force_name_id_format": "false",
+        "saml_assertion_consumer_url_post": "http://localhost:8106/sso/verify"
+      },
+      "protocolMappers": [
+        {
+          "name": "email",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "email",
+            "user.attribute": "email",
+            "friendly.name": "email"
+          }
+        },
+        {
+          "name": "firstName",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "firstName",
+            "user.attribute": "firstName",
+            "friendly.name": "firstName"
+          }
+        },
+        {
+          "name": "lastName",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "lastName",
+            "user.attribute": "lastName",
+            "friendly.name": "lastName"
+          }
+        }
+      ],
+      "frontchannelLogout": true
     }
   ],
   "groups": [
