@@ -225,6 +225,11 @@ function bootstrap() {
 	// Replay protection first (priority 5): a consumed assertion must be
 	// refused before roles are touched or a user is matched/created.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\reject_replayed_assertion', 5, 4 );
+	// The covering floor (src/covering-signature.php, PA-vip-sso-177), first at
+	// priority 2 and not configurable: exactly one assertion, covered by a
+	// verified IdP signature on the Response or the Assertion, whatever mode
+	// or filter php-saml's settings went through.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\require_covering_signature', 2, 4 );
 	// Before replay protection, so a refused assertion is never recorded as
 	// consumed: the assertion must name this SP as an Audience and carry a
 	// bearer Recipient (src/audience-binding.php). Upstream applies this
@@ -682,7 +687,10 @@ function config_source_value( $name ) {
  * Kept explicit on purpose: adding a name changes what a config source may
  * do, so each one needs its own ticket.
  *
- * - VIP_SAML_WANT_ASSERTIONS_SIGNED (PA-vip-sso-030).
+ * - VIP_SAML_WANT_ASSERTIONS_SIGNED (PA-vip-sso-030; a signature mode since
+ *   PA-vip-sso-177). Stays on the list because a source can still only
+ *   tighten it (`assertion`); refuses_source_value() has nothing to refuse,
+ *   because the lowest mode, `covering`, is the default.
  * - VIP_SAML_FORCE (PA-vip-sso-034): a false value from a source would lift
  *   forcing chosen on the settings screen, and Security\force_sso() promises
  *   that a site can only add forcing, never remove it.
@@ -737,12 +745,12 @@ const NEVER_APPLIED_SOURCE_SETTINGS = array(
  * downgrade security. Names in NEVER_APPLIED_SOURCE_SETTINGS are always
  * refused; otherwise only names in ONE_WAY_SOURCE_SETTINGS are.
  *
- * VIP_SAML_WANT_ASSERTIONS_SIGNED: a source can keep the requirement on,
- * never turn it off. A value Config\parse_want_assertions_signed() reads as
- * false (`false`, `0`, `no`, `off`, boolean false, integer or float zero) is
- * ignored, so the requirement stays on. A value the parse does not
- * understand is not refused here; it keeps the requirement on and is
- * reported as `config_value_ignored`, as from any other layer.
+ * VIP_SAML_WANT_ASSERTIONS_SIGNED (a signature mode since PA-vip-sso-177):
+ * never refused. `covering`, the lowest mode, is the default, so a sourced
+ * `false` or `covering` equals it, and a source can only move the setting to
+ * `assertion`. A value Config\parse_want_assertions_signed() does not
+ * understand keeps the stricter mode and is reported as
+ * `config_value_ignored`, as from any other layer.
  *
  * VIP_SAML_ALLOW_VIP_SUPPORT is the reverse: only a value that reads as off
  * applies, and a value that reads as true is refused (PA-vip-sso-104).
@@ -771,14 +779,15 @@ function refuses_source_value( $name, $value ) {
 		return false;
 	}
 
+	// PA-vip-sso-177: the setting is a mode, and the lowest mode (`covering`)
+	// is the default, so no sourced value can lower it: `false`, `covering`
+	// and an empty value equal the default, `true` and `assertion` tighten,
+	// and a value the parse does not understand keeps the stricter mode. A
+	// source is asked only when no constant, VIP_SSO_CONFIG key or
+	// environment variable pinned the setting, so it can never lower a mode
+	// one of those chose either. Nothing to refuse, no audit line.
 	if ( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ) {
-		// config.php loads right after this file; if the parse is somehow
-		// missing, refuse rather than risk a downgrade.
-		if ( ! function_exists( __NAMESPACE__ . '\\Config\\parse_want_assertions_signed' ) ) {
-			return true;
-		}
-
-		return false === Config\parse_want_assertions_signed( $value );
+		return false;
 	}
 
 	// Off only: on is the refused direction. Anything env_bool() would read as

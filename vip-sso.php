@@ -54,6 +54,7 @@ require_once __DIR__ . '/src/store.php';
 require_once __DIR__ . '/src/security.php';
 require_once __DIR__ . '/src/sign-in-binding.php';
 require_once __DIR__ . '/src/audience-binding.php';
+require_once __DIR__ . '/src/covering-signature.php';
 require_once __DIR__ . '/src/support.php';
 require_once __DIR__ . '/src/login.php';
 require_once __DIR__ . '/src/delegation.php';
