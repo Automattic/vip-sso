@@ -74,6 +74,19 @@ const OVERLAP_MAX_DAYS = 90;
 /** The record's format. */
 const RECORD_VERSION = 1;
 
+/**
+ * Transient marking a managed keypair generation in this scope (the site, or
+ * the network in network mode): `generating` while a request makes one,
+ * `failed` after generation or sealing failed (red team 0.15.0 V-05).
+ */
+const GENERATION_MARKER = Store\SP_KEYPAIR_GENERATION_TRANSIENT;
+
+/** Seconds a request generating a keypair holds the marker; other requests publish without the key meanwhile. */
+const GENERATION_LOCK_SECONDS = 60;
+
+/** Seconds after a failed generation before an SP metadata request tries again; `sp-key rotate` clears it. */
+const GENERATION_BACKOFF_SECONDS = 3600;
+
 /** Label of the sealing key's derivation. */
 const SEAL_LABEL = 'vip-sso sp encryption key seal v1';
 
@@ -505,6 +518,28 @@ function audit_unavailable( string $reason ): void {
 }
 
 /**
+ * Keypair generations this request started from ensure(): a counter for the
+ * tests, like Identity\approved_accounts().
+ *
+ * @param bool $bump  Count one more.
+ * @param bool $reset Start again from zero.
+ * @return int
+ */
+function generation_attempts( $bump = false, $reset = false ): int {
+	static $count = 0;
+
+	if ( $reset ) {
+		$count = 0;
+	}
+
+	if ( $bump ) {
+		++$count;
+	}
+
+	return $count;
+}
+
+/**
  * The record, made when there is none.
  *
  * Race-safe: the keypair is generated first (the slow part), then the row is
@@ -512,6 +547,18 @@ function audit_unavailable( string $reason ): void {
  * so a row that landed meanwhile is never replaced. The row is then read back
  * and what is stored is what this request publishes, whoever wrote it. A
  * record that exists but is not valid is never overwritten here.
+ *
+ * Bounded (red team 0.15.0 V-05): /sso/metadata is unauthenticated, and on a
+ * site with or without an IdP every uncached request made an RSA-3072 key
+ * while no row existed, forever when generation or sealing kept failing. A
+ * request first sets the GENERATION_MARKER transient (`generating`, for
+ * GENERATION_LOCK_SECONDS); while it is set, other requests generate nothing
+ * and publish the document without the managed key, as for any unavailable
+ * key. A failure turns it into `failed` for GENERATION_BACKOFF_SECONDS, so a
+ * persistent failure costs one generation an hour, not one per request, until
+ * `wp vip-sso sp-key rotate` (which clears it) or the marker expires. The
+ * check and the set are not one atomic step: two requests that arrive in the
+ * same instant can both generate, and the add-only write still keeps one.
  *
  * @param int $now Current Unix time.
  * @return array{state: string, record: array|null}
@@ -523,9 +570,17 @@ function ensure( int $now ): array {
 		return $loaded;
 	}
 
+	if ( false !== Store\sp_keypair_generation_marker() ) {
+		return $loaded;
+	}
+
+	Store\sp_keypair_set_generation_marker( 'generating', GENERATION_LOCK_SECONDS );
+	generation_attempts( true );
+
 	$pair = generate();
 
 	if ( null === $pair ) {
+		Store\sp_keypair_set_generation_marker( 'failed', GENERATION_BACKOFF_SECONDS );
 		audit_unavailable( 'generate_failed' );
 
 		return $loaded;
@@ -535,6 +590,7 @@ function ensure( int $now ): array {
 	$pair  = null;
 
 	if ( null === $entry ) {
+		Store\sp_keypair_set_generation_marker( 'failed', GENERATION_BACKOFF_SECONDS );
 		audit_unavailable( 'seal_failed' );
 
 		return $loaded;
@@ -549,6 +605,10 @@ function ensure( int $now ): array {
 
 	if ( 'ok' === $again['state'] && $again['record']['cert'] === $entry['cert'] ) {
 		\WPVIP\SSO\Security\log_event( 'sp_key_created', array( 'scope' => audit_scope() ) );
+	}
+
+	if ( 'none' !== $again['state'] ) {
+		Store\sp_keypair_clear_generation_marker();
 	}
 
 	return $again;
@@ -623,6 +683,8 @@ function rotate( int $overlap_days, int $now ): array {
 		);
 	}
 
+	Store\sp_keypair_clear_generation_marker();
+
 	\WPVIP\SSO\Security\log_event(
 		'sp_key_rotated',
 		array(
@@ -642,6 +704,7 @@ function rotate( int $overlap_days, int $now ): array {
  */
 function delete_keypair(): void {
 	Store\sp_keypair_delete();
+	Store\sp_keypair_clear_generation_marker();
 
 	\WPVIP\SSO\Security\log_event( 'sp_key_deleted', array( 'scope' => audit_scope() ) );
 }

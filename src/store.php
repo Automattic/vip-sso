@@ -76,6 +76,9 @@ const SELF_TEST_OPTION = 'vip_sso_store_self_test';
  */
 const SP_KEYPAIR_OPTION = 'vip_sso_sp_keypair';
 
+/** Transient marking a managed keypair generation in the keypair's scope (SpKey\ensure(), red team 0.15.0 V-05). */
+const SP_KEYPAIR_GENERATION_TRANSIENT = 'vip_sso_sp_key_generation';
+
 /** Rows deleted per statement by release_user(), and the most statements one call issues. */
 const RELEASE_BATCH       = 100;
 const RELEASE_MAX_BATCHES = 10;
@@ -1015,6 +1018,53 @@ function sp_keypair_delete(): void {
 	}
 
 	delete_option( SP_KEYPAIR_OPTION );
+}
+
+/**
+ * The managed keypair's generation marker (SpKey\ensure()) in the keypair's
+ * scope: a site transient in network mode, the site's own transient otherwise.
+ *
+ * @internal
+ * @return string|false `generating`, `failed`, or false when none.
+ */
+function sp_keypair_generation_marker() {
+	$value = sp_keypair_is_network() ? get_site_transient( SP_KEYPAIR_GENERATION_TRANSIENT ) : get_transient( SP_KEYPAIR_GENERATION_TRANSIENT );
+
+	return is_string( $value ) ? $value : false;
+}
+
+/**
+ * Set the managed keypair's generation marker for $seconds.
+ *
+ * @internal
+ * @param string $value   `generating` or `failed`.
+ * @param int    $seconds Lifetime.
+ * @return void
+ */
+function sp_keypair_set_generation_marker( string $value, int $seconds ): void {
+	if ( sp_keypair_is_network() ) {
+		set_site_transient( SP_KEYPAIR_GENERATION_TRANSIENT, $value, $seconds );
+
+		return;
+	}
+
+	set_transient( SP_KEYPAIR_GENERATION_TRANSIENT, $value, $seconds );
+}
+
+/**
+ * Remove the managed keypair's generation marker.
+ *
+ * @internal
+ * @return void
+ */
+function sp_keypair_clear_generation_marker(): void {
+	if ( sp_keypair_is_network() ) {
+		delete_site_transient( SP_KEYPAIR_GENERATION_TRANSIENT );
+
+		return;
+	}
+
+	delete_transient( SP_KEYPAIR_GENERATION_TRANSIENT );
 }
 
 /**

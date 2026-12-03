@@ -997,7 +997,8 @@ class StaticGuardsTest extends TestCase {
 
 		preg_match_all( '/function (sp_keypair_[a-z_]+)\(/', $code, $names );
 		$this->assertSame(
-			[ 'sp_keypair_is_network', 'sp_keypair_read', 'sp_keypair_add', 'sp_keypair_replace', 'sp_keypair_delete', 'sp_keypair_delete_everywhere' ],
+			// The three generation-marker functions (red team 0.15.0 V-05) touch transients only, never an option.
+			[ 'sp_keypair_is_network', 'sp_keypair_read', 'sp_keypair_add', 'sp_keypair_replace', 'sp_keypair_delete', 'sp_keypair_generation_marker', 'sp_keypair_set_generation_marker', 'sp_keypair_clear_generation_marker', 'sp_keypair_delete_everywhere' ],
 			$names[1]
 		);
 

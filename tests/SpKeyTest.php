@@ -103,6 +103,9 @@ class SpKeyTest extends TestCase {
 		$GLOBALS['__saml_instance']      = false;
 		$GLOBALS['__wp_cli_output']      = [];
 		$GLOBALS['__wp_cli_confirm_answer'] = true;
+		$GLOBALS['__wp_transients']      = [];
+		$GLOBALS['__wp_site_transients'] = [];
+		SpKey\generation_attempts( false, true );
 
 		unset( $GLOBALS['__wp_salt'], $GLOBALS['wp_query'], $_POST['SAMLResponse'] );
 	}
@@ -721,6 +724,60 @@ class SpKeyTest extends TestCase {
 		$this->assertIsString( $xml );
 		$this->assertSame( $record['cert'], Store\sp_keypair_read()['cert'], 'the stored keypair is untouched' );
 		$this->assertStringContainsString( $record['cert'], preg_replace( '/\s+/', '', $xml ), 'the identity provider keeps the key it has' );
+	}
+
+	// ---- red team 0.15.0 V-05: generation is bounded ----
+
+	public function test_a_failed_generation_is_not_retried_by_every_metadata_request(): void {
+		$GLOBALS['__wp_salt']['auth'] = ''; // Sealing fails: seal_secret() refuses an empty salt.
+
+		for ( $i = 0; $i < 3; $i++ ) {
+			$this->assertSame( 'none', SpKey\ensure( time() )['state'] );
+		}
+
+		$this->assertSame( 1, SpKey\generation_attempts(), '0f8e73b generated RSA-3072 on every request' );
+		$this->assertSame( 'failed', get_transient( SpKey\GENERATION_MARKER ) );
+		$this->assertSame( SpKey\GENERATION_BACKOFF_SECONDS, $GLOBALS['__wp_transient_ttls'][ SpKey\GENERATION_MARKER ] );
+		$this->assertNull( Store\sp_keypair_read(), 'nothing stored' );
+
+		// The operator fixes the salt and rotates: the marker goes, the key exists.
+		unset( $GLOBALS['__wp_salt'] );
+		$this->assertTrue( SpKey\rotate( SpKey\OVERLAP_DAYS, time() )['ok'] );
+		$this->assertFalse( get_transient( SpKey\GENERATION_MARKER ) );
+		$this->assertSame( 'ok', SpKey\ensure( time() )['state'] );
+	}
+
+	public function test_a_generation_in_progress_is_not_repeated_and_the_site_without_an_idp_still_gets_a_document(): void {
+		set_transient( SpKey\GENERATION_MARKER, 'generating', SpKey\GENERATION_LOCK_SECONDS );
+
+		$xml = sp_only_metadata();
+
+		$this->assertIsString( $xml, 'the document is served without the managed key' );
+		$this->assertSame( 0, SpKey\generation_attempts() );
+		$this->assertNull( Store\sp_keypair_read() );
+	}
+
+	public function test_a_successful_generation_takes_and_clears_the_marker(): void {
+		$this->assertSame( 'ok', SpKey\ensure( time() )['state'] );
+		$this->assertSame( 1, SpKey\generation_attempts() );
+		$this->assertSame( SpKey\GENERATION_LOCK_SECONDS, $GLOBALS['__wp_transient_ttls'][ SpKey\GENERATION_MARKER ], 'held while generating' );
+		$this->assertFalse( get_transient( SpKey\GENERATION_MARKER ), 'cleared once the row exists' );
+
+		SpKey\ensure( time() );
+		$this->assertSame( 1, SpKey\generation_attempts(), 'a stored keypair is read, not made' );
+	}
+
+	public function test_network_mode_keeps_the_marker_network_wide(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		$GLOBALS['__wp_salt']['auth'] = '';
+
+		SpKey\ensure( time() );
+		$GLOBALS['__wp_current_blog'] = 2;
+		SpKey\ensure( time() );
+
+		$this->assertSame( 1, SpKey\generation_attempts(), 'another subsite does not retry' );
+		$this->assertSame( 'failed', get_site_transient( SpKey\GENERATION_MARKER ) );
 	}
 
 	public function test_an_unreadable_record_is_reported_and_serves_the_document_unchanged(): void {
