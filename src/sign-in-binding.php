@@ -568,6 +568,11 @@ function start_bound_sign_in( $redirect ) {
 		refuse_subresource_start( $redirect );
 	}
 
+	// The managed signing key signs this start's AuthnRequest, a new one or
+	// one sent again (PA-vip-sso-191), unless an operator keypair does, or
+	// request signing is off. Before the reuse, so the context matches.
+	\WPVIP\SSO\SpSigningKey\sign_with( $auth );
+
 	$reuse = reuses_sign_in_start();
 
 	if ( null !== $live && $reuse ) {
@@ -1233,7 +1238,11 @@ function sign_in_reuse_context( $auth ) {
 	}
 
 	// Whether requests are signed, and with what (red team 0.13.1 VAL-01).
-	$signing = empty( $security['authnRequestsSigned'] ) ? 'unsigned' : 'signed ' . (string) ( $security['signatureAlgorithm'] ?? '' );
+	// With the managed signing key the state is read the same way on the
+	// start and on /sso/verify, where the settings carry no signing flag
+	// (PA-vip-sso-191); otherwise from php-saml's flags, as before.
+	$managed = \WPVIP\SSO\SpSigningKey\label( $settings );
+	$signing = '' !== $managed ? $managed : ( empty( $security['authnRequestsSigned'] ) ? 'unsigned' : 'signed ' . (string) ( $security['signatureAlgorithm'] ?? '' ) );
 
 	// The NameIDPolicy format and the requested authentication context the
 	// request carries (verify 0.13.1 r2 V2-06, PA-vip-sso-174).

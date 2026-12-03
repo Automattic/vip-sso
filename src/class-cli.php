@@ -249,34 +249,50 @@ class CLI {
 	}
 
 	/**
-	 * Show, rotate or delete the managed SP encryption keypair.
+	 * Show, rotate or delete the managed SP keypairs.
 	 *
-	 * With no VIP_SAML_SP_CERT and VIP_SAML_SP_KEY set, VIP SSO makes an RSA-3072
-	 * keypair the first time its SP metadata is requested, keeps the private key
-	 * sealed in the database and publishes the certificate as an encryption key
-	 * only, so an identity provider that encrypts assertions by default can sign
-	 * people in with nothing changed on its side. The key decrypts and never
-	 * signs. A keypair from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY always wins.
+	 * With no VIP_SAML_SP_CERT and VIP_SAML_SP_KEY set, VIP SSO makes two RSA-3072
+	 * keypairs the first time its SP metadata is requested and keeps each private
+	 * key sealed in the database. The encryption keypair is published as an
+	 * encryption key only: it decrypts and never signs, so an identity provider
+	 * that encrypts assertions by default can sign people in. The signing keypair
+	 * is published as a signing key only: it signs sign-in requests, logout
+	 * requests and logout responses with RSA-SHA256 and never decrypts, so an
+	 * identity provider that requires signed requests by default (Keycloak) can
+	 * sign people in. With VIP_SAML_SIGN_REQUESTS set to false no signing keypair
+	 * is made or used. A keypair from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY always
+	 * wins over both.
 	 *
-	 * `status` prints the source, the certificate's fingerprint and dates, and
-	 * whether the key opens. It never prints the key. `rotate` makes a new
-	 * keypair and keeps the old one published and usable for an overlap window,
-	 * so give the identity provider the new SP metadata within it. `delete` removes
-	 * the keypair; the next metadata request makes a new one. After the WordPress
-	 * salts change the sealed key no longer opens: run `rotate` and send the new
-	 * SP metadata to the identity provider.
+	 * `status` prints, for each keypair, the source, the certificate's
+	 * fingerprint and dates, and whether the key opens. It never prints a key.
+	 * `rotate` makes a new keypair (the encryption one unless --use=signing) and
+	 * keeps the old one published for an overlap window, so give the identity
+	 * provider the new SP metadata within it. A replaced encryption key still
+	 * decrypts during the window; requests are signed with a new signing key at
+	 * once. `delete` removes a keypair; the next metadata request makes a new
+	 * one. After the WordPress salts change the sealed keys no longer open: run
+	 * `rotate` for each and send the new SP metadata to the identity provider.
 	 *
-	 * In network mode the keypair is the network's; with per-site SSO configs on
-	 * a multisite (VIP_SAML_NETWORK_MODE=false) it is each site's own, so run
-	 * the command with --url.
+	 * In network mode the keypairs are the network's; with per-site SSO configs
+	 * on a multisite (VIP_SAML_NETWORK_MODE=false) they are each site's own, so
+	 * run the command with --url.
 	 *
 	 * ## OPTIONS
 	 *
 	 * <action>
 	 * : status, rotate or delete.
 	 *
+	 * [--use=<use>]
+	 * : With rotate or delete: which keypair, encryption or signing.
+	 * ---
+	 * default: encryption
+	 * options:
+	 *   - encryption
+	 *   - signing
+	 * ---
+	 *
 	 * [--overlap-days=<days>]
-	 * : With rotate: days the replaced keypair stays published and usable, 1 to 90 (default 30).
+	 * : With rotate: days the replaced keypair stays published (and, for encryption, usable), 1 to 90 (default 30).
 	 *
 	 * [--yes]
 	 * : Answer yes to the confirmation prompt of rotate and delete.
@@ -291,7 +307,8 @@ class CLI {
 	 *
 	 *     wp vip-sso sp-key status
 	 *     wp vip-sso sp-key rotate --overlap-days=14 --yes
-	 *     wp vip-sso sp-key delete --yes
+	 *     wp vip-sso sp-key rotate --use=signing --yes
+	 *     wp vip-sso sp-key delete --use=signing --yes
 	 *
 	 * @subcommand sp-key
 	 *
@@ -311,8 +328,20 @@ class CLI {
 			return;
 		}
 
+		$use = (string) ( $assoc_args['use'] ?? SpKey\USE_ENCRYPTION );
+
+		if ( ! in_array( $use, array( SpKey\USE_ENCRYPTION, SpKey\USE_SIGNING ), true ) ) {
+			WP_CLI::error( sprintf( 'Invalid --use "%s". Use encryption or signing.', $use ) );
+		}
+
+		$name = SpKey\USE_SIGNING === $use ? 'SP signing keypair' : 'SP encryption keypair';
+
 		if ( SpKey\operator_keypair_configured() && 'rotate' === $action ) {
 			WP_CLI::error( 'VIP_SAML_SP_CERT or VIP_SAML_SP_KEY is set, so the managed keypair is not in use and nothing was changed. Rotate that keypair where it is set.' );
+		}
+
+		if ( SpKey\USE_SIGNING === $use && 'rotate' === $action && ! \WPVIP\SSO\SpSigningKey\requested() ) {
+			WP_CLI::error( 'VIP_SAML_SIGN_REQUESTS is false, so requests are not signed and nothing was changed. Remove that setting to sign with the managed signing keypair.' );
 		}
 
 		$days = (string) ( $assoc_args['overlap-days'] ?? (string) SpKey\OVERLAP_DAYS );
@@ -327,15 +356,20 @@ class CLI {
 		}
 
 		if ( 'delete' === $action ) {
-			WP_CLI::confirm( 'Delete the managed SP encryption keypair? Responses encrypted to it will be refused until the identity provider has the SP metadata of a new one.', $assoc_args );
-			SpKey\delete_keypair();
-			WP_CLI::success( 'Deleted the managed SP encryption keypair. The next SP metadata request makes a new one.' );
+			WP_CLI::confirm(
+				SpKey\USE_SIGNING === $use
+					? 'Delete the managed SP signing keypair? Requests go out unsigned until a new one is made and the identity provider has the SP metadata with it.'
+					: 'Delete the managed SP encryption keypair? Responses encrypted to it will be refused until the identity provider has the SP metadata of a new one.',
+				$assoc_args
+			);
+			SpKey\delete_keypair( $use );
+			WP_CLI::success( sprintf( 'Deleted the managed %s. The next SP metadata request makes a new one.', $name ) );
 			return;
 		}
 
-		WP_CLI::confirm( 'Make a new SP encryption keypair? The identity provider must be given the new SP metadata.', $assoc_args );
+		WP_CLI::confirm( sprintf( 'Make a new %s? The identity provider must be given the new SP metadata.', $name ), $assoc_args );
 
-		$result = SpKey\rotate( (int) $days, $now );
+		$result = SpKey\rotate( (int) $days, $now, $use );
 
 		if ( ! $result['ok'] ) {
 			$hints = array(
@@ -347,11 +381,17 @@ class CLI {
 			WP_CLI::error( sprintf( 'Nothing was changed. %s', $hints[ $result['reason'] ] ?? 'The keypair was not rotated.' ) );
 		}
 
-		WP_CLI::success( sprintf( 'Made a new SP encryption keypair. The replaced one stays published and usable for %d day(s). Give the identity provider the SP metadata now (wp vip-sso status shows the URL).', (int) $days ) );
+		WP_CLI::success(
+			SpKey\USE_SIGNING === $use
+				? sprintf( 'Made a new SP signing keypair. Requests are signed with it from now on; the replaced certificate stays published for %d day(s). Give the identity provider the SP metadata now (wp vip-sso status shows the URL).', (int) $days )
+				: sprintf( 'Made a new SP encryption keypair. The replaced one stays published and usable for %d day(s). Give the identity provider the SP metadata now (wp vip-sso status shows the URL).', (int) $days )
+		);
 	}
 
 	/**
-	 * The status action of sp-key: public facts, as a table or JSON.
+	 * The status action of sp-key: public facts of both keypairs, as a table or
+	 * JSON. The encryption keypair's keys are as in 0.15.0; the signing
+	 * keypair's carry a `signing_` prefix.
 	 *
 	 * @param array $assoc_args Options.
 	 * @param int   $now        Current Unix time.
@@ -363,37 +403,10 @@ class CLI {
 			WP_CLI::error( sprintf( 'Invalid format "%s". Use table or json.', $format ) );
 		}
 
-		$info = SpKey\inspect( Preflight\build_config()['config'], $now );
-		$date = static fn( $time ) => $time > 0 ? gmdate( 'Y-m-d', (int) $time ) : '-';
-		$rows = array(
-			array(
-				'key'   => 'source',
-				'value' => $info['source'],
-			),
-			array(
-				'key'   => 'state',
-				'value' => 'managed' === $info['source'] ? ( 'ok' === $info['state'] ? ( $info['openable'] ? 'ok' : 'cannot be opened' ) : 'unreadable record' ) : '-',
-			),
-			array(
-				'key'   => 'fingerprint_sha256',
-				'value' => '' !== $info['fingerprint'] ? $info['fingerprint'] : '-',
-			),
-			array(
-				'key'   => 'created',
-				'value' => $date( $info['created'] ),
-			),
-			array(
-				'key'   => 'expires',
-				'value' => $date( $info['not_after'] ),
-			),
-			array(
-				'key'   => 'previous_until',
-				'value' => $date( $info['previous_until'] ),
-			),
-			array(
-				'key'   => 'previous_fingerprint_sha256',
-				'value' => '' !== $info['previous_fingerprint'] ? $info['previous_fingerprint'] : '-',
-			),
+		$config = Preflight\build_config()['config'];
+		$rows   = array_merge(
+			$this->sp_key_status_rows( SpKey\inspect( $config, $now ), '' ),
+			$this->sp_key_status_rows( SpKey\inspect( $config, $now, SpKey\USE_SIGNING ), 'signing_' )
 		);
 
 		if ( 'json' === $format ) {
@@ -402,6 +415,36 @@ class CLI {
 		}
 
 		WP_CLI\Utils\format_items( 'table', $rows, array( 'key', 'value' ) );
+	}
+
+	/**
+	 * The status rows of one keypair.
+	 *
+	 * @param array  $info   SpKey\inspect() of it.
+	 * @param string $prefix Key prefix.
+	 * @return array<int, array{key: string, value: string}>
+	 */
+	private function sp_key_status_rows( array $info, string $prefix ): array {
+		$date = static fn( $time ) => $time > 0 ? gmdate( 'Y-m-d', (int) $time ) : '-';
+		$rows = array(
+			'source'                      => $info['source'],
+			'state'                       => 'managed' === $info['source'] ? ( 'ok' === $info['state'] ? ( $info['openable'] ? 'ok' : 'cannot be opened' ) : 'unreadable record' ) : '-',
+			'fingerprint_sha256'          => '' !== $info['fingerprint'] ? $info['fingerprint'] : '-',
+			'created'                     => $date( $info['created'] ),
+			'expires'                     => $date( $info['not_after'] ),
+			'previous_until'              => $date( $info['previous_until'] ),
+			'previous_fingerprint_sha256' => '' !== $info['previous_fingerprint'] ? $info['previous_fingerprint'] : '-',
+		);
+		$out  = array();
+
+		foreach ( $rows as $key => $value ) {
+			$out[] = array(
+				'key'   => $prefix . $key,
+				'value' => (string) $value,
+			);
+		}
+
+		return $out;
 	}
 
 	/**

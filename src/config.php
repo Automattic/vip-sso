@@ -1295,7 +1295,7 @@ function observe_final( $config ) {
 	if ( null === $frame ) {
 		set_signing_override( null );
 		set_refused_security( array() );
-		return $config;
+		return \WPVIP\SSO\SpKey\keep_decrypt_only( $config );
 	}
 
 	if ( ! empty( $frame['declined'] ) ) {
@@ -1308,12 +1308,12 @@ function observe_final( $config ) {
 			audit_ignored_site_settings();
 		}
 
-		return $config;
+		return \WPVIP\SSO\SpKey\keep_decrypt_only( $config );
 	}
 
 	if ( ! is_array( $config ) ) {
 		set_signing_override( $frame['layer'] );
-		return $config;
+		return \WPVIP\SSO\SpKey\keep_decrypt_only( $config );
 	}
 
 	$late   = 'wpsimplesaml_config_late';
@@ -1342,7 +1342,11 @@ function observe_final( $config ) {
 		log_once( 'strict_mode_disabled', $frame['strict'] ? $late : 'vip_simple_saml_settings' );
 	}
 
-	return $config;
+	// The managed encryption key stays decrypt-only whatever a callback after
+	// finalize() did (red team 0.15.0 V-I1): signing flags off, no certificate
+	// beside it. The managed signing key is never in the settings here; it is
+	// handed to php-saml only right before something is signed (SpSigningKey).
+	return \WPVIP\SSO\SpKey\keep_decrypt_only( $config );
 }
 
 /**

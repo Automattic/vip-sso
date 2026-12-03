@@ -78,6 +78,7 @@ use const WPVIP\SSO\Config\METADATA_XML_FILTER_NAME;
 use const WPVIP\SSO\Config\SIGNATURE_MODE_ASSERTION;
 use const WPVIP\SSO\Config\SIGNATURE_MODE_COVERING;
 use const WPVIP\SSO\Census\CENSUS_CLI_SECONDS;
+use const WPVIP\SSO\SpKey\USE_SIGNING as SP_KEY_USE_SIGNING;
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
@@ -407,7 +408,10 @@ const IDP_PROFILES = array(
 		'label'    => 'Keycloak',
 		'class'    => 'F',
 		'segments' => array( '/realms/' ),
-		'auto'     => array( 'Keycloak\'s default "Sign documents" (a signed Response) is accepted in the default `covering` signature mode, with no need to sign assertions; a NameID in the email address format stands in for the email attribute.' ),
+		'auto'     => array(
+			'Keycloak\'s default "Sign documents" (a signed Response) is accepted in the default `covering` signature mode, with no need to sign assertions; a NameID in the email address format stands in for the email attribute.',
+			'Keycloak\'s default "Client signature required" works as is: requests are signed with the SP signing keypair VIP SSO creates and manages when VIP_SAML_SP_CERT and VIP_SAML_SP_KEY are not set, and the SP metadata publishes its certificate. Import the SP metadata into the client (or paste the signing certificate) so Keycloak can check the signatures.',
+		),
 		'needs'    => array( 'Add attribute mappers for email, name and groups. The default NameID is the username, in the unspecified format, which is never read as an email address even when it looks like one (a user may choose it). Turn on the client\'s "Sign assertions" only if VIP_SAML_WANT_ASSERTIONS_SIGNED selects the strict `assertion` mode (the `signature_policy` check shows the mode).' ),
 	),
 	'shibboleth' => array(
@@ -2058,11 +2062,17 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 }
 
 /**
- * sp_keypair when no operator keypair is set: the managed encryption keypair
- * (PA-vip-sso-180, SpKey). Read-only: it never makes the keypair (that happens
- * on the first SP metadata request or `wp vip-sso sp-key rotate`) and never
- * prints the key, sealed or not. Fails when the record cannot be used, because
- * an identity provider that encrypts would then be refused.
+ * sp_keypair when no operator keypair is set: the two managed keypairs, the
+ * decrypt-only encryption keypair (PA-vip-sso-180) and the sign-only signing
+ * keypair (PA-vip-sso-191), both through SpKey. Read-only: it never makes a
+ * keypair (that happens on the first SP metadata request or `wp vip-sso sp-key
+ * rotate`) and never prints a key, sealed or not. Fails when either record
+ * cannot be used: an identity provider that encrypts would be refused, or
+ * requests would go out unsigned to one that requires them signed.
+ *
+ * `detail.sp_key` describes the encryption keypair as in 0.15.0;
+ * `detail.sp_signing_key` the signing one (`source` `disabled` when
+ * VIP_SAML_SIGN_REQUESTS is false).
  *
  * @param array $config    Built config (may be empty).
  * @param int   $now       Current Unix time.
@@ -2070,71 +2080,122 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
  * @return array
  */
 function check_managed_sp_key( array $config, $now, $warn_days ) {
-	$info = sp_key_inspect( $config, $now );
+	$encryption = managed_key_findings( sp_key_inspect( $config, $now ), $now, $warn_days, 'encryption' );
+	$signing    = managed_key_findings( sp_key_inspect( $config, $now, SP_KEY_USE_SIGNING ), $now, $warn_days, 'signing' );
+	$detail     = array(
+		'sp_key'         => $encryption['detail'],
+		'sp_signing_key' => $signing['detail'],
+	);
 
-	if ( 'none' === $info['source'] ) {
+	if ( 'none' === $encryption['detail']['source'] && in_array( $signing['detail']['source'], array( 'none', 'disabled' ), true ) ) {
 		return check(
 			'sp_keypair',
 			'skip',
-			'No SP certificate and key are set. VIP SSO makes an encryption keypair the first time the SP metadata is requested, so an identity provider that encrypts assertions by default can sign people in; until then none is published.',
-			array( 'sp_key' => array( 'source' => 'none' ) )
+			'No SP certificate and key are set. VIP SSO makes an encryption keypair the first time the SP metadata is requested, and a separate signing keypair with it'
+				. ( 'disabled' === $signing['detail']['source'] ? ' unless request signing is off (VIP_SAML_SIGN_REQUESTS is false, as here)' : '' )
+				. ', so an identity provider that encrypts assertions or requires signed requests by default can sign people in; until then none is published.',
+			$detail
 		);
 	}
 
-	$detail = array(
-		'sp_key' => array(
-			'source'             => 'managed',
-			'sealed_with'        => 'wp_salt(auth)',
-			'fingerprint_sha256' => $info['fingerprint'],
-		),
+	$summaries = array_filter( array( $encryption['summary'], $signing['summary'] ) );
+
+	return resolve(
+		'sp_keypair',
+		array_merge( $encryption['fails'], $signing['fails'] ),
+		array_merge( $encryption['warns'], $signing['warns'] ),
+		implode( ' ', $summaries ),
+		$detail
+	);
+}
+
+/**
+ * What sp_keypair says about one managed keypair.
+ *
+ * @param array  $info      SpKey\inspect() of it.
+ * @param int    $now       Current Unix time.
+ * @param int    $warn_days Expiry warning window.
+ * @param string $purpose   `encryption` or `signing`.
+ * @return array{fails: string[], warns: string[], summary: string|null, detail: array} `summary` null when there is no pass message for it: not made yet, or failing.
+ */
+function managed_key_findings( array $info, $now, $warn_days, string $purpose ): array {
+	$signing = 'signing' === $purpose;
+	$out     = array(
+		'fails'   => array(),
+		'warns'   => array(),
+		'summary' => null,
+		'detail'  => array( 'source' => $info['source'] ),
+	);
+
+	if ( 'none' === $info['source'] ) {
+		return $out;
+	}
+
+	if ( 'disabled' === $info['source'] ) {
+		$out['summary'] = 'Request signing is off (VIP_SAML_SIGN_REQUESTS is false): requests are not signed and no signing key is published.';
+
+		return $out;
+	}
+
+	$name   = $signing ? 'managed SP signing keypair' : 'managed SP encryption keypair';
+	$effect = $signing
+		? 'so requests go out unsigned and an identity provider that requires signed requests (Keycloak by default) refuses them; nothing is ever signed with the encryption key'
+		: 'so no encrypted sign-in can be decrypted';
+
+	$out['detail'] = array(
+		'source'             => 'managed',
+		'sealed_with'        => 'wp_salt(auth)',
+		'fingerprint_sha256' => $info['fingerprint'],
 	);
 
 	if ( 'ok' !== $info['state'] ) {
-		$detail['sp_key']['reason'] = 'record_invalid'; // Verify 0.15.0 r1 F-09: the JSON says which failure, as `sp-key status` does.
+		$out['detail']['reason'] = 'record_invalid'; // Verify 0.15.0 r1 F-09: the JSON says which failure, as `sp-key status` does.
+		$out['fails'][]          = sprintf( 'The %s is stored in a form VIP SSO cannot read, %s. Run wp vip-sso sp-key rotate%s, then give the identity provider the new SP metadata.', $name, $effect, $signing ? ' --use=signing' : '' );
 
-		return check( 'sp_keypair', 'fail', 'The managed SP encryption keypair is stored in a form VIP SSO cannot read, so no encrypted sign-in can be decrypted. Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.', $detail );
+		return $out;
 	}
 
 	if ( ! $info['openable'] ) {
-		$detail['sp_key']['reason'] = 'cannot_be_opened';
+		$out['detail']['reason'] = 'cannot_be_opened';
+		$out['fails'][]          = $signing
+			? 'The managed SP signing key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Requests go out unsigned, and an identity provider that requires signed requests refuses them; nothing is ever signed with the encryption key. Run wp vip-sso sp-key rotate --use=signing, then give the identity provider the new SP metadata.'
+			: 'The managed SP encryption key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Encrypted sign-ins are refused (decryption_failed). Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.';
 
-		return check( 'sp_keypair', 'fail', 'The managed SP encryption key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Encrypted sign-ins are refused (decryption_failed). Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.', $detail );
+		return $out;
 	}
 
 	$days_left = days_between( $now, $info['not_after'] );
 
-	$detail['sp_key'] = array_merge(
-		$detail['sp_key'],
+	$out['detail'] = array_merge(
+		$out['detail'],
 		array(
 			'created'   => gmdate( 'Y-m-d', $info['created'] ),
 			'not_after' => gmdate( 'Y-m-d\TH:i:s\Z', $info['not_after'] ),
 			'days_left' => $days_left,
-			'decrypts'  => true,
-			'signs'     => false,
+			'decrypts'  => ! $signing,
+			'signs'     => $signing,
 		)
 	);
 
 	if ( $info['previous_until'] > 0 ) {
-		$detail['sp_key']['previous_until']              = gmdate( 'Y-m-d', $info['previous_until'] );
-		$detail['sp_key']['previous_fingerprint_sha256'] = $info['previous_fingerprint'];
+		$out['detail']['previous_until']              = gmdate( 'Y-m-d', $info['previous_until'] );
+		$out['detail']['previous_fingerprint_sha256'] = $info['previous_fingerprint'];
 	}
 
-	$fails = array();
-	$warns = array();
+	$label  = $signing ? 'signing' : 'encryption';
+	$rotate = $signing ? 'wp vip-sso sp-key rotate --use=signing' : 'wp vip-sso sp-key rotate';
 
 	if ( $info['not_after'] <= $now ) {
-		$fails[] = sprintf( 'The managed SP encryption certificate expired on %s. Run wp vip-sso sp-key rotate and give the identity provider the new SP metadata.', gmdate( 'Y-m-d', $info['not_after'] ) );
+		$out['fails'][] = sprintf( 'The managed SP %s certificate expired on %s. Run %s and give the identity provider the new SP metadata.', $label, gmdate( 'Y-m-d', $info['not_after'] ), $rotate );
 	} elseif ( $days_left <= $warn_days ) {
-		$warns[] = sprintf( 'The managed SP encryption certificate expires on %s (%s). Run wp vip-sso sp-key rotate and give the identity provider the new SP metadata.', gmdate( 'Y-m-d', $info['not_after'] ), days( $days_left ) );
+		$out['warns'][] = sprintf( 'The managed SP %s certificate expires on %s (%s). Run %s and give the identity provider the new SP metadata.', $label, gmdate( 'Y-m-d', $info['not_after'] ), days( $days_left ), $rotate );
 	}
 
-	return resolve(
-		'sp_keypair',
-		$fails,
-		$warns,
-		sprintf( 'Managed SP encryption keypair (decrypts only, never signs); the certificate is valid until %s.', gmdate( 'Y-m-d', $info['not_after'] ) ),
-		$detail
-	);
+	$out['summary'] = $signing
+		? sprintf( 'Managed SP signing keypair (signs requests with RSA-SHA256, never decrypts); the certificate is valid until %s.', gmdate( 'Y-m-d', $info['not_after'] ) )
+		: sprintf( 'Managed SP encryption keypair (decrypts only, never signs); the certificate is valid until %s.', gmdate( 'Y-m-d', $info['not_after'] ) );
+
+	return $out;
 }
 
 /**
