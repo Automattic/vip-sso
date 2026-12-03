@@ -251,7 +251,10 @@ class RoleResyncTest extends TestCase {
 		$this->allow_role_management();
 		$this->map_roles_to( [ 'network' => [ 'editor' ] ] );
 
-		vip_sso_test_roles_sign_in( 'staff@example.com', [], 'name-id' );
+		// The IdP sends the group list, which no longer holds the superadmin group. Through 0f8e73b this
+		// fixture sent no group attribute at all, the case red team 0.15.0 V-07 says must keep Super Admin
+		// (test_network_mode_an_absent_group_attribute_keeps_super_admin).
+		vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'CMS-Editors' ] ], 'name-id' );
 
 		$this->assertFalse( is_super_admin( 5 ), 'Group no longer grants superadmin: revoked on this login' );
 	}
@@ -303,6 +306,42 @@ class RoleResyncTest extends TestCase {
 		$this->assertFalse( is_super_admin( 5 ) );
 		$this->assertCount( 1, $revoked, 'the common revocation path leaves an audit line too' );
 		$this->assertStringContainsString( 'vip-sso audit {"event":"superadmin_revoked","user_id":5', $revoked[0] );
+	}
+
+	/**
+	 * Red team 0.15.0 V-07: in network mode WordPress's `default_role` is always
+	 * the fallback, so an assertion with no group attribute at all mapped to
+	 * `subscriber` and revoked Super Admin, contrary to
+	 * revoke_superadmin_on_explicit_empty()'s promise. An attribute that is
+	 * present and maps to roles without superadmin still revokes.
+	 */
+	public function test_network_mode_an_absent_group_attribute_keeps_super_admin(): void {
+		$user = new WP_User( 5, 'staff@example.com' );
+		$GLOBALS['__wp_users']['staff@example.com'] = $user;
+		$GLOBALS['__wp_sites']                      = [ 1 ];
+		$GLOBALS['__wp_super_admins'][5]            = true;
+		$GLOBALS['__wp_options']['default_role']    = 'subscriber';
+		$this->enable_network_mode();
+		$this->allow_role_management();
+		putenv( 'VIP_SAML_ROLE_MAP={"wp-supers":{"network":["superadmin"]}}' );
+		add_filter( 'wpsimplesaml_map_role', 'WPVIP\\SSO\\Users\\map_roles', 20, 4 );
+
+		try {
+			$kept = $this->capture_error_log( function () {
+				vip_sso_test_roles_sign_in( 'staff@example.com', [ 'email' => [ 'staff@example.com' ] ], 'name-id' );
+			} );
+			$this->assertTrue( is_super_admin( 5 ), 'no group attribute: Super Admin kept' );
+			$this->assertSame( [], array_values( array_filter( $kept, fn( $l ) => str_contains( $l, 'superadmin_revoked' ) ) ) );
+
+			$revoked = $this->capture_error_log( function () {
+				vip_sso_test_roles_sign_in( 'staff@example.com', [ 'groups' => [ 'other' ] ], 'name-id' );
+			} );
+			$this->assertFalse( is_super_admin( 5 ), 'present, maps to the default role only: revoked' );
+			$this->assertCount( 1, array_filter( $revoked, fn( $l ) => str_contains( $l, 'superadmin_revoked' ) ) );
+		} finally {
+			putenv( 'VIP_SAML_ROLE_MAP' );
+			unset( $GLOBALS['__wp_options']['default_role'] );
+		}
 	}
 
 	public function test_switch_to_blog_is_always_balanced_by_a_restore(): void {

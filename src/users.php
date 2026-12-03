@@ -1154,7 +1154,12 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 		return;
 	}
 
-	apply_mapped_network_roles( $user, $roles );
+	// The IdP released no group attribute at all (not an empty or unmatched
+	// list): Super Admin is kept, as revoke_superadmin_on_explicit_empty()
+	// promises for the same case (red team 0.15.0 V-07). WordPress's
+	// `default_role` is always the fallback here, so without this an assertion
+	// that merely lacked the attribute revoked every Super Admin who signed in.
+	apply_mapped_network_roles( $user, $roles, ! array_key_exists( role_attribute_name( $attributes ), $attributes ) );
 }
 
 /**
@@ -1323,11 +1328,13 @@ function role_list( $value ) {
  * Multisite branch of apply_mapped_roles(): normalize $roles into upstream's
  * network/sites contract, handle superadmin, then apply per-site.
  *
- * @param \WP_User     $user  Existing user to update.
- * @param array        $roles Raw filter result: flat array, or
- *                            [ 'network' => [...] ] / [ 'sites' => [ site_id => [...] ] ].
+ * @param \WP_User     $user             Existing user to update.
+ * @param array        $roles            Raw filter result: flat array, or
+ *                                       [ 'network' => [...] ] / [ 'sites' => [ site_id => [...] ] ].
+ * @param bool         $group_absent     The assertion carried no group attribute at all: Super Admin is
+ *                                       never revoked (it is still granted when the result grants it).
  */
-function apply_mapped_network_roles( \WP_User $user, array $roles ) {
+function apply_mapped_network_roles( \WP_User $user, array $roles, $group_absent = false ) {
 	if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
 		$network_roles = $roles;
 	} elseif ( is_numeric( key( $roles ) ) ) {
@@ -1371,7 +1378,7 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 				) 
 			);
 		}
-	} elseif ( $recognized_shape && is_super_admin( $user->ID ) ) {
+	} elseif ( $recognized_shape && ! $group_absent && is_super_admin( $user->ID ) ) {
 		// The usual way super admin is lost: the user left the granting group
 		// and now maps to an ordinary role, network-wide or per site. Audited
 		// like the explicit-empty revocation in
