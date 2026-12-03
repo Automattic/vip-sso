@@ -249,10 +249,9 @@ function sign_with( $auth ): bool {
  * upstream's own conditions only: its callback still hooked (the kill switch
  * and the VIP Support exemption unhook it), nobody signed in (upstream
  * redirects them home) and no SAMLResponse posted (cross_site_sso() and the
- * refusal at priority 1 handle that). saml_auth() is upstream's instance(),
- * the same object upstream calls login() on, and false while the kill switch
- * is on. Never throws, never exits: a request that cannot be signed goes out
- * unsigned, as upstream builds it, with the audit line pair() writes.
+ * refusal at priority 1 handle that). Then the bound start's gates
+ * (sign_upstream_start()). Never throws: a request that cannot be signed
+ * goes out unsigned, as upstream builds it, with the audit line pair() writes.
  *
  * @return bool True when the managed signing key will sign the request.
  */
@@ -273,11 +272,17 @@ function sign_upstream_login_start(): bool {
  * authenticate_with_sso() (10) is about to build for forced SSO's redirect
  * from wp-login.php. Same test as upstream's: its callback still hooked
  * (the kill switch at 1, VIP Support at 5 and the bound start's credential
- * and signed-in exits at 9 unhook it) and `wpsimplesaml_force` true.
+ * and signed-in exits at 9 unhook it) and `wpsimplesaml_force` true. A
+ * credential attempt starts, signs and counts nothing here either: it is
+ * refused before any password is checked, as on the bound path
+ * (Security\end_forced_credential_start(), red team 0.13.1 VAL-02, verify
+ * 0.15.1 r1 F-04). Then the bound start's gates (sign_upstream_start()).
  *
+ * @param mixed $username Submitted username (wp_signon() passes it).
+ * @param mixed $password Submitted password.
  * @return bool True when the managed signing key will sign the request.
  */
-function sign_upstream_forced_start(): bool {
+function sign_upstream_forced_start( $username = '', $password = '' ): bool {
 	if ( false === has_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' ) ) {
 		return false;
 	}
@@ -286,14 +291,22 @@ function sign_upstream_forced_start(): bool {
 		return false;
 	}
 
+	if ( \WPVIP\SSO\Security\end_forced_credential_start( $username, $password ) ) {
+		return false;
+	}
+
 	return sign_upstream_start();
 }
 
 /**
- * The shared step of both upstream starts: the start is counted in its
- * client's start budget when the managed key will sign it, and past that
- * budget gets the 429 page instead of a signature (red team 0.15.1 CH-06,
- * Security\signing_start_counted()); then the key goes to upstream's instance.
+ * The shared step of both upstream starts. First the gates the bound start
+ * applies (verify 0.15.1 r1 F-01, Security\gate_upstream_start()): a
+ * speculative request, or one that is not a top-level document navigation,
+ * gets the 409 page and nothing is signed. Then the key goes to upstream's
+ * instance. The default path has no start budget, as before 0.15.1: it
+ * writes no row, and with the gates no page can make its visitors' browsers
+ * spend private key operations here. Only the bound start counts a request
+ * it signs again (Security\signing_start_counted()).
  *
  * @return bool True when the managed signing key will sign the request.
  */
@@ -304,9 +317,7 @@ function sign_upstream_start(): bool {
 		return false;
 	}
 
-	if ( false === \WPVIP\SSO\Security\signing_start_counted() ) {
-		\WPVIP\SSO\Security\refuse_capped_sign_in_start( \HumanMade\SimpleSaml\get_redirection_url(), 'client' );
-	}
+	\WPVIP\SSO\Security\gate_upstream_start( \HumanMade\SimpleSaml\get_redirection_url() );
 
 	return sign_with( $auth );
 }

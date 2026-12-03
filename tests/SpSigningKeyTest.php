@@ -901,7 +901,7 @@ class SpSigningKeyTest extends TestCase {
 	 * the URL comes back instead of an exit). Returns the redirect URL, or the
 	 * wp_die() status as "die:<code>".
 	 */
-	private function fire_start( string $hook ): string {
+	private function fire_start( string $hook, string $username = '', string $password = '' ): string {
 		$kept                    = $GLOBALS['__wp_filters'];
 		$GLOBALS['__wp_filters'] = [];
 		\WPVIP\SSO\bootstrap();
@@ -930,7 +930,7 @@ class SpSigningKeyTest extends TestCase {
 		$_SERVER['REMOTE_ADDR']                    = $_SERVER['REMOTE_ADDR'] ?? '192.0.2.10';
 
 		try {
-			do_action( $hook, '', '' );
+			do_action( $hook, $username, $password );
 		} catch ( RuntimeException $e ) {
 			if ( 0 === strpos( $e->getMessage(), 'redirect:' ) ) {
 				return substr( $e->getMessage(), strlen( 'redirect:' ) );
@@ -1103,38 +1103,200 @@ class SpSigningKeyTest extends TestCase {
 		$this->assertTrue( self::detached_signature_verifies( $url, self::pem( $keys['signing']['cert'] ) ) );
 	}
 
-	// ---- signing cost stays inside the start budget (V-08 / CH-06) ----
+	// ---- default path: the bound start's gates, no budget (verify 0.15.1 r1 F-01, F-04); bound reuse counted (CH-06) ----
 
-	public function test_default_starts_that_sign_are_counted_in_the_client_budget_and_refused_past_it(): void {
-		$this->install_keys();
-		add_filter( 'vip_sso_sign_in_start_client_budget', static fn() => 2 );
+	/** Fetch metadata of one kind of request, as a browser sets it. */
+	private static function fetch_metadata( string $site, string $mode, string $dest, string $purpose = '' ): void {
+		$_SERVER['HTTP_SEC_FETCH_SITE'] = $site;
+		$_SERVER['HTTP_SEC_FETCH_MODE'] = $mode;
+		$_SERVER['HTTP_SEC_FETCH_DEST'] = $dest;
 
-		$results = [];
-
-		for ( $i = 0; $i < 3; $i++ ) {
-			$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
-			$results[]                  = $this->fire_start( 'wpsimplesaml_action_login' );
+		if ( '' === $purpose ) {
+			unset( $_SERVER['HTTP_SEC_PURPOSE'] );
+		} else {
+			$_SERVER['HTTP_SEC_PURPOSE'] = $purpose;
 		}
-
-		$this->assertArrayHasKey( 'Signature', self::query_of( $results[0] ) );
-		$this->assertArrayHasKey( 'Signature', self::query_of( $results[1] ) );
-		$this->assertSame( 'die:429', $results[2], 'the third signing start from one client in a minute gets the 429 page, no signature' );
-		$this->assertFalse( $GLOBALS['__saml_instance']->getSettings()->getSecurityData()['authnRequestsSigned'], 'no key was handed over to the refused start' );
-
-		// Another client is not touched.
-		$_SERVER['REMOTE_ADDR']     = '198.51.100.7';
-		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
-		$this->assertArrayHasKey( 'Signature', self::query_of( $this->fire_start( 'wpsimplesaml_action_login' ) ) );
 	}
 
-	public function test_default_starts_that_cannot_sign_are_not_counted(): void {
-		putenv( 'VIP_SAML_SIGN_REQUESTS=false' );
+	/** Whether the instance of the request was handed a signing key. */
+	private static function key_handed_over(): bool {
+		$settings = $GLOBALS['__saml_instance']->getSettings();
+
+		return (bool) $settings->getSecurityData()['authnRequestsSigned'] || '' !== (string) $settings->getSPkey();
+	}
+
+	public function test_cross_site_image_requests_on_the_default_path_neither_count_nor_sign_and_the_persons_navigation_then_signs(): void {
+		// Verify 0.15.1 r1 F-01 probe: with the setting off (the default), a
+		// third-party page's <img> tags used to spend the shared budget of the
+		// visitor's address, and then the person's own click got the 429.
+		$this->install_keys();
+		$cert = $this->published_signing_cert();
+		add_filter( 'vip_sso_sign_in_start_client_budget', static fn() => 3 );
+		$_SERVER['REMOTE_ADDR'] = '203.0.113.50';
+		self::fetch_metadata( 'cross-site', 'no-cors', 'image' );
+
+		for ( $i = 0; $i < 4; $i++ ) {
+			$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+			$this->assertSame( 'die:409', $this->fire_start( 'wpsimplesaml_action_login' ), 'an image request starts nothing: the 409 page' );
+			$this->assertFalse( self::key_handed_over(), 'and nothing is signed' );
+		}
+
+		$this->assertSame( [], $GLOBALS['__wp_cache_incrs'], 'nothing is counted' );
+
+		self::fetch_metadata( 'none', 'navigate', 'document' );
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+		$url                        = $this->fire_start( 'wpsimplesaml_action_login' );
+
+		$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $url, "the person's own top-level navigation from the same address starts the sign-in" );
+		$this->assertTrue( self::detached_signature_verifies( $url, $cert ), 'signed with the published signing key' );
+	}
+
+	public function test_every_non_navigation_on_the_default_path_gets_the_409_page_from_any_site_on_both_starts(): void {
+		$this->install_keys();
+		vip_sso_test_force_chain();
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		$requests = [
+			'cross-site frame'      => [ 'cross-site', 'navigate', 'iframe' ],
+			'same-origin frame'     => [ 'same-origin', 'navigate', 'iframe' ],
+			'same-site fetch'       => [ 'same-site', 'cors', 'empty' ],
+			'same-origin no-cors'   => [ 'same-origin', 'no-cors', 'script' ],
+			'none with image dest'  => [ 'none', 'no-cors', 'image' ],
+			'mode only, no dest'    => [ 'cross-site', 'no-cors', '' ],
+		];
+
+		foreach ( [ 'wpsimplesaml_action_login', 'wp_authenticate' ] as $hook ) {
+			foreach ( $requests as $label => $meta ) {
+				self::fetch_metadata( ...$meta );
+
+				if ( '' === $meta[2] ) {
+					unset( $_SERVER['HTTP_SEC_FETCH_DEST'] );
+				}
+
+				$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+				$this->assertSame( 'die:409', $this->fire_start( $hook ), "$hook, $label" );
+				$this->assertFalse( self::key_handed_over(), "$hook, $label: nothing signed" );
+			}
+		}
+
+		$this->assertSame( [], $GLOBALS['__wp_cache_incrs'], 'nothing is counted' );
+	}
+
+	public function test_speculative_requests_on_the_default_path_get_the_409_page_and_nothing_is_signed(): void {
+		$this->install_keys();
+		vip_sso_test_force_chain();
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+
+		foreach ( [ 'wpsimplesaml_action_login', 'wp_authenticate' ] as $hook ) {
+			foreach ( [ 'prefetch', 'prefetch;prerender', 'Prefetch;anonymous-client-ip' ] as $purpose ) {
+				// Chromium's cross-site speculation rules prefetch: the fetch
+				// metadata of a typed address, told apart only by Sec-Purpose.
+				self::fetch_metadata( 'none', 'navigate', 'document', $purpose );
+				$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+
+				$this->assertSame( 'die:409', $this->fire_start( $hook ), "$hook, Sec-Purpose: $purpose" );
+				$this->assertFalse( self::key_handed_over(), "$hook, $purpose: nothing signed" );
+			}
+
+			// The legacy header, with no fetch metadata at all.
+			unset( $_SERVER['HTTP_SEC_FETCH_SITE'], $_SERVER['HTTP_SEC_FETCH_MODE'], $_SERVER['HTTP_SEC_FETCH_DEST'], $_SERVER['HTTP_SEC_PURPOSE'] );
+			$_SERVER['HTTP_PURPOSE']    = 'prefetch';
+			$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+			$this->assertSame( 'die:409', $this->fire_start( $hook ), "$hook, Purpose: prefetch" );
+			$this->assertFalse( self::key_handed_over() );
+			unset( $_SERVER['HTTP_PURPOSE'] );
+		}
+
+		$this->assertSame( [], $GLOBALS['__wp_cache_incrs'], 'nothing is counted' );
+	}
+
+	public function test_a_credential_post_on_a_forced_site_on_the_default_path_starts_signs_and_counts_nothing(): void {
+		// Red team 0.13.1 VAL-02 on the default path too (verify 0.15.1 r1 F-04).
+		$this->install_keys();
+		vip_sso_test_force_chain();
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
+		self::fetch_metadata( 'same-origin', 'navigate', 'document' );
+
+		foreach ( [ [ 'log' => 'jane', 'pwd' => 'guess' ], [ 'log' => 'jane' ], [ 'pwd' => 'guess' ] ] as $post ) {
+			$_POST                           = $post;
+			$GLOBALS['__wp_removed_actions'] = [];
+			$GLOBALS['__saml_instance']      = new \OneLogin\Saml2\Auth( self::config() );
+
+			// wp_signon() passes what was posted to `wp_authenticate`.
+			$this->assertSame( '', $this->fire_start( 'wp_authenticate', $post['log'] ?? '', $post['pwd'] ?? '' ), 'no redirect to the identity provider: ' . implode( ',', array_keys( $post ) ) );
+			$this->assertFalse( self::key_handed_over(), 'nothing signed' );
+			$this->assertFalse( has_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' ), "upstream's redirect is unhooked for the request" );
+
+			if ( isset( $post['pwd'] ) ) {
+				$this->assertNotFalse( has_filter( 'authenticate', 'WPVIP\\SSO\\Security\\refuse_forced_credentials_early' ), 'refused before any password is checked' );
+			}
+
+			\WPVIP\SSO\Security\end_forced_credential_attempt( null );
+		}
+
+		$this->assertSame( [], $GLOBALS['__wp_cache_incrs'], 'nothing is counted' );
+
+		// The same POST with the username passed by wp_signon() only.
+		$_POST                           = [];
+		$GLOBALS['__wp_removed_actions'] = [];
+		$GLOBALS['__saml_instance']      = new \OneLogin\Saml2\Auth( self::config() );
+		$this->assertFalse( \WPVIP\SSO\SpSigningKey\sign_upstream_forced_start( 'jane', '' ) );
+		$this->assertFalse( self::key_handed_over() );
+		\WPVIP\SSO\Security\end_forced_credential_attempt( null );
+
+		// Where other sign-ins are allowed under forced SSO, the attempt starts as before.
+		$GLOBALS['__wp_removed_actions'] = [];
+		add_filter( 'vip_sso_allow_alt_auth_when_forced', '__return_true' );
+		$_POST                      = [ 'log' => 'jane', 'pwd' => 'guess' ];
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+		$this->assertArrayHasKey( 'Signature', self::query_of( $this->fire_start( 'wp_authenticate', 'jane', 'guess' ) ) );
+	}
+
+	public function test_the_default_path_has_no_start_budget_and_never_answers_429(): void {
+		$this->install_keys();
+		vip_sso_test_force_chain();
+		$GLOBALS['__wp_options']['sso_enabled'] = 'force';
 		add_filter( 'vip_sso_sign_in_start_client_budget', static fn() => 1 );
 
-		for ( $i = 0; $i < 3; $i++ ) {
-			$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
-			$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $this->fire_start( 'wpsimplesaml_action_login' ), 'an unsigned upstream start costs no private key operation and is left as upstream had it' );
+		$visits = [
+			'top-level navigation, same origin' => [ 'same-origin', 'navigate', 'document' ],
+			'link from another site'            => [ 'cross-site', 'navigate', 'document' ],
+			'typed address'                     => [ 'none', 'navigate', 'document' ],
+			'no fetch metadata (curl)'          => null,
+		];
+
+		foreach ( [ 'wpsimplesaml_action_login', 'wp_authenticate' ] as $hook ) {
+			foreach ( $visits as $label => $meta ) {
+				for ( $i = 0; $i < 3; $i++ ) {
+					if ( null === $meta ) {
+						unset( $_SERVER['HTTP_SEC_FETCH_SITE'], $_SERVER['HTTP_SEC_FETCH_MODE'], $_SERVER['HTTP_SEC_FETCH_DEST'], $_SERVER['HTTP_SEC_PURPOSE'] );
+					} else {
+						self::fetch_metadata( ...$meta );
+					}
+
+					$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+					$url                        = $this->fire_start( $hook );
+
+					$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $url, "$hook, $label, start $i: never a 429 on the default path" );
+					$this->assertArrayHasKey( 'Signature', self::query_of( $url ) );
+				}
+			}
 		}
+
+		$this->assertSame( [], $GLOBALS['__wp_cache_incrs'], 'the default path counts nothing' );
+	}
+
+	public function test_default_starts_without_the_managed_key_get_the_same_gates(): void {
+		putenv( 'VIP_SAML_SIGN_REQUESTS=false' );
+		self::fetch_metadata( 'cross-site', 'no-cors', 'image' );
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+		$this->assertSame( 'die:409', $this->fire_start( 'wpsimplesaml_action_login' ), 'a page cannot make browsers start a sign-in whether or not it is signed' );
+
+		self::fetch_metadata( 'same-origin', 'navigate', 'document' );
+		$GLOBALS['__saml_instance'] = new \OneLogin\Saml2\Auth( self::config() );
+		$url                        = $this->fire_start( 'wpsimplesaml_action_login' );
+		$this->assertStringStartsWith( self::IDP . '/sso?SAMLRequest=', $url );
+		$this->assertArrayNotHasKey( 'Signature', self::query_of( $url ) );
 	}
 
 	public function test_a_bound_request_sent_again_with_the_managed_key_is_counted_and_refused_past_the_budget(): void {
