@@ -4,7 +4,7 @@ const { test, expect } = require( '@playwright/test' );
 const { wp, wpResult, auditEvents } = require( './helpers' );
 const {
 	WP, IDP, IDP_ENTITY_ID, SERVICE, WEB, PAIRWISE_ATTRIBUTE,
-	mailOf, pairwiseOf, newContext, captureMessages, signInThroughIdp, loggedIn, algorithms,
+	REQUEST_URL, mailOf, pairwiseOf, newContext, captureMessages, signInThroughIdp, loggedIn, algorithms,
 } = require( './shibboleth-instance' );
 
 /**
@@ -221,7 +221,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		const urls = [];
 		try {
 			// Both clicks go as far as the IdP's front door and no further: the request URL is the evidence.
-			await page.route( `${ IDP }/idp/profile/SAML2/Redirect/SSO*`, ( route ) => {
+			await page.route( REQUEST_URL, ( route ) => {
 				urls.push( route.request().url() );
 				return route.abort();
 			} );
@@ -231,7 +231,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 			for ( let click = 0; click < 2; click++ ) {
 				await page.goto( new URL( /** @type {string} */ ( start ), WP ).href ).catch( () => {} ); // the aborted IdP request fails the navigation by design
 			}
-			await page.unroute( `${ IDP }/idp/profile/SAML2/Redirect/SSO*` );
+			await page.unroute( REQUEST_URL );
 			expect( urls, 'two starts reached the IdP' ).toHaveLength( 2 );
 
 			const ids = urls.map( ( u ) => {
@@ -259,14 +259,14 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		/** @type {string} */
 		let url = '';
 		try {
-			await page.route( `${ IDP }/idp/profile/SAML2/Redirect/SSO*`, ( route ) => {
+			await page.route( REQUEST_URL, ( route ) => {
 				url = route.request().url();
 				return route.abort();
 			} );
 			await page.goto( `${ WP }/wp-login.php` );
 			await page.locator( '#login-via-sso' ).click().catch( () => {} );
 			await page.waitForTimeout( 1500 );
-			await page.unroute( `${ IDP }/idp/profile/SAML2/Redirect/SSO*` );
+			await page.unroute( REQUEST_URL );
 			expect( url, 'a request URL was captured' ).toBeTruthy();
 
 			// First use: a complete sign-in in this context. Second use of the same URL: the replay.

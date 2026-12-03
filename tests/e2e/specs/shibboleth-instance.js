@@ -20,6 +20,9 @@ const PASSWORD = 'shib-e2e-pass';
 const SCOPE = 'e2e.example.test';
 const PAIRWISE_ATTRIBUTE = 'urn:oasis:names:tc:SAML:attribute:pairwise-id';
 
+/** The IdP's HTTP-Redirect SSO endpoint with a request on it (not the flow's own `?execution=` pages). Glob patterns do not match across the query string. */
+const REQUEST_URL = /^https:\/\/localhost:8105\/idp\/profile\/SAML2\/Redirect\/SSO\?SAMLRequest=/;
+
 /** The mail value the IdP releases for a username (attribute-resolver.xml). */
 const mailOf = ( user ) => `${ user }@${ SCOPE }`;
 /** The pairwise-id value the IdP releases for a username (attribute-resolver.xml): unique@scope. */
@@ -125,5 +128,5 @@ function algorithms( xml ) {
 
 module.exports = {
 	WP, IDP, IDP_ENTITY_ID, SERVICE, WEB, PASSWORD, SCOPE, PAIRWISE_ATTRIBUTE,
-	mailOf, pairwiseOf, newContext, captureMessages, signInThroughIdp, loggedIn, algorithms,
+	REQUEST_URL, mailOf, pairwiseOf, newContext, captureMessages, signInThroughIdp, loggedIn, algorithms,
 };
