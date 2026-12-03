@@ -509,6 +509,38 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Keycloak-defaults instance (PA-vip-sso-192, port 8106): IdP constants and
+  # nothing else (no SP keypair, role map or signature setting), against the one
+  # Keycloak client left at Keycloak 26.0.8's defaults, which requires signed
+  # AuthnRequests. keycloak-defaults.spec.js; defaults-instance.sh.
+  wordpress-defaults:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_kcdef_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_DEFAULTS:-}
+    volumes:
+      - wordpress_data_defaults:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+    ports:
+      - "8106:80"
+
+  cli-defaults:
+    image: *cli-image
+    depends_on:
+      - wordpress-defaults
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_kcdef_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_DEFAULTS:-}
+    volumes:
+      - wordpress_data_defaults:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+    entrypoint: ["tail", "-f", "/dev/null"]
+
   # --- Cache instance (PA-vip-sso-175, port 8103): a SUBDIRECTORY multisite in
   # per-site mode (main site localhost:8103/, second site localhost:8103/second/;
   # the two share the host-wide binding cookie, as on 8101) with a PERSISTENT
@@ -782,6 +814,7 @@ volumes:
   wordpress_data_sharedcookie:
   wordpress_data_persite:
   wordpress_data_store:
+  wordpress_data_defaults:
   wordpress_data_cache:
   wordpress_data_shib:
   wordpress_data_entra:

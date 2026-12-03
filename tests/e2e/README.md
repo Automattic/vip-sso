@@ -8,7 +8,7 @@ A real SP-initiated SAML login round trip against a real IdP - not stubs. `docke
 bash tests/e2e/run.sh
 ```
 
-From a clean start, this: starts MySQL + Keycloak (and builds and starts the look-alike IdP, `lookalike/README.md`), waits for Keycloak, stages a second realm signing key for the rotation scenario, reads the active and staged signing certs from the admin API and the SSO URL from the descriptor (Keycloak regenerates keys on every realm import, so nothing is baked in), starts all WordPress instances with those values wired in as `VIP_SAML_*` constants, installs WP core + activates the plugin on every instance in parallel via WP-CLI, then runs the Playwright suite. Tears everything down after. Pass `--keep` to leave the containers running (useful for debugging - WordPress is then reachable at `http://localhost:8090` (and the other instances on 8092-8098, 8100-8103 and 8210-8213; the look-alike IdP on 8220), Keycloak's admin console at `http://localhost:8091` with `admin`/`admin`; each WordPress instance's local administrator is `e2e-admin`/`e2e-admin-pass`, because VIP's platform code refuses logins for the username `admin`).
+From a clean start, this: starts MySQL + Keycloak (and builds and starts the look-alike IdP, `lookalike/README.md`), waits for Keycloak, stages a second realm signing key for the rotation scenario, reads the active and staged signing certs from the admin API and the SSO URL from the descriptor (Keycloak regenerates keys on every realm import, so nothing is baked in), starts all WordPress instances with those values wired in as `VIP_SAML_*` constants, installs WP core + activates the plugin on every instance in parallel via WP-CLI, then runs the Playwright suite. Tears everything down after. Pass `--keep` to leave the containers running (useful for debugging - WordPress is then reachable at `http://localhost:8090` (and the other instances on 8092-8098, 8100-8104, 8106 and 8210-8213; the look-alike IdP on 8220), Keycloak's admin console at `http://localhost:8091` with `admin`/`admin`; each WordPress instance's local administrator is `e2e-admin`/`e2e-admin-pass`, because VIP's platform code refuses logins for the username `admin`).
 
 `bash tests/e2e/run.sh --no-tests` brings the same stack up and stops before the suite, leaving it running. The docs screenshot script uses it (`composer docs:screenshots:stack`; see `docs/guides/images/README.md`).
 
@@ -24,7 +24,7 @@ The Okta variant of these flows is a separate, opt-in suite in `tests/e2e-okta/`
 
 ## What it actually proves, not just "login works"
 
-71 spec files, seventeen WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance). A third kind of IdP joined in 0.15.0: four look-alike IdPs on one SimpleSAMLphp container (8220), one WordPress instance each (8210 to 8213), described in [`lookalike/README.md`](lookalike/README.md). A fourth is a real Shibboleth IdP (8105) for the Shibboleth instance (8104).
+72 spec files, eighteen WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance). A third kind of IdP joined in 0.15.0: four look-alike IdPs on one SimpleSAMLphp container (8220), one WordPress instance each (8210 to 8213), described in [`lookalike/README.md`](lookalike/README.md). A fourth is a real Shibboleth IdP (8105) for the Shibboleth instance (8104). The Keycloak-defaults instance (8106, PA-vip-sso-192) is the one Keycloak client left at its defaults; see [Keycloak client audit](#keycloak-client-audit).
 
 | Spec | Instance | Proves |
 |---|---|---|
@@ -52,6 +52,7 @@ The Okta variant of these flows is a separate, opt-in suite in `tests/e2e-okta/`
 | `binding-refresh-lock` | 8090 + 8094 network main site + 8100 per-site main site (WP-CLI sidecars) | PA-vip-sso-160 and 161 (0.13.0, D2 and D4). On each mode an operator-bound account (`wp vip-sso bind --name-id`: binding, index row, claim, the IdP row of the site's identity provider, no certificate row) signs in for the first time and the sign-in records the certificate set, leaves the IdP row at the verifying IdP, keeps one index row and leaves no lock row. Reset to that state and with the account's binding lock held by a process that exited holding it (`Store\lock_account()` through `wp eval`), the sign-in that has something to record is refused `binding_busy` (400, uniform message, `identity_mismatch` with `detail` `binding_busy`, nothing written, no session; 0.12.1 accepts); after the lock is released the same sign-in is accepted and records the set. On the default instance: an account holding a NameID claim with no binding behind it (the state a request that died after its claim leaves) makes `bind` for another account refuse, naming the claiming account, and `wp vip-sso unbind` on the claimant frees the claim at once so the bind then succeeds (0.12.1 keeps the claim 300 seconds and names nobody). The matrix's stalled-holder cases are unit tests and load harness S10 shape D, not here. Keycloak users and the per-site client are the spec's own and removed in `afterAll` |
 | `removed-index-migration` | 8090 + 8094 (WP-CLI sidecars) | PA-vip-sso-162 (0.13.0, D6): `wp vip-sso index-name-ids` is "not a registered subcommand" and `wp help vip-sso` does not list it; the preflight report has no `name_id_index` check on a single site and the multisite main site; after an administrator request and a run of every due cron event no `vip_sso_index_name_ids` event is booked and the `vip_sso_name_id_index` network option is absent on both (0.12.1 books the event from `init` and its run writes the option) |
 | `ui-configured-idp` | 8095 (no env) | Pasting IdP metadata into upstream's settings screen makes SSO work end to end - the paste-box path, not env config. Before any IdP is saved, `/sso/metadata/` answers 200 with the SP half only (entity ID, ACS URL `/sso/verify` without a slash, SLS, `WantAssertionsSigned="false"`, the managed encryption key as `use="encryption"` and nothing for signing, no IdP data), while `/sso/login` and `/sso/verify` still refuse; after the paste the configured metadata names the same entity ID and ACS URL (PA-vip-sso-152) |
+| `keycloak-defaults` | 8106 (WP-CLI sidecar `cli-defaults`) | PA-vip-sso-192 for PA-vip-sso-191 (0.15.1): "works with the IdP's defaults" for Keycloak. The one client left at Keycloak 26.0.8's defaults (client signature required on, nothing switched off); WordPress has the IdP constants and nothing else, so the managed signing key signs. The client holds the certificate the SP metadata publishes (`run.sh` put it there through the admin API); the AuthnRequest carries `Signature` and an RSA-SHA256 `SigAlg`; Keycloak verifies it (the login form shows) and refuses the same request unsigned; a sign-in completes, and a second one from a clean browser (signed again, a new request) lands on the same account with no second account made |
 | `sp-signed-requests` | 8096 | AuthnRequests carry a Signature, and a signed login completes against a Keycloak client that requires one |
 | `logout` | 8090 + 8094 | SP-initiated single logout: logging out of WordPress sends the IdP a LogoutRequest, the IdP answers at `/sso/sls`, the user lands on home, and the IdP session is gone (SSO asks for credentials again); a LogoutResponse one user keeps instead of following, opened by another signed-in user, lands that user on home, leaves them signed in, and is refused with 400 the second time (V-04); on 8094, a sign-out on `sub.localhost` (Keycloak's 8094 logout URL set for the test and restored) is answered at the main site and also ends the same browser's main-site session; the other direction over the same Redirect binding: a sign-out on the main site ends the same browser's `sub.localhost` session too, the LogoutResponse arrives at the main site in the query string (nothing is POSTed), and the Keycloak session is gone |
 | `slo-idp-initiated` | 8090 + 8092 | IdP-initiated single logout: an unsigned LogoutRequest to `/sso/sls` is refused with 400 and ends nothing; a logout at another SP makes Keycloak front-channel a signed LogoutRequest here and the session ends |
@@ -112,7 +113,7 @@ Not covered: the SAML artifact binding (php-saml does not support it).
 
 ## Fixtures
 
-`keycloak/realm-export.json` defines one SAML client per instance (8090, 8092, 8094, 8095, 8096, 8097, 8098, 8102; a second client on 8092, `vip-sso-shib-default`, behaves like a Shibboleth IdP's defaults (PA-vip-sso-185): it signs the Response and not the assertion, encrypts the assertion to the SP's managed key (the export holds a placeholder certificate that `shibboleth-defaults` replaces with the key from the SP metadata), sends a transient NameID, eduPerson OID attribute names and a `pairwise-id` attribute (the Keycloak username), and its client ID is the SP entity ID the spec sets with `VIP_SAML_SP_ENTITY_ID`; the 8090 client also sends `firstName` and `lastName`; the 8098 client sends a username NameID and the attributes as `mail`/`givenName`/`surname`), four groups, and thirteen test users, all with the password `editor-pass`:
+`keycloak/realm-export.json` defines one SAML client per instance (8090, 8092, 8094, 8095, 8096, 8097, 8098, 8102, 8106; a second client on 8092, `vip-sso-shib-default`, behaves like a Shibboleth IdP's defaults (PA-vip-sso-185): it signs the Response and not the assertion, encrypts the assertion to the SP's managed key (the export holds a placeholder certificate that `shibboleth-defaults` replaces with the key from the SP metadata), sends a transient NameID, eduPerson OID attribute names and a `pairwise-id` attribute (the Keycloak username), and its client ID is the SP entity ID the spec sets with `VIP_SAML_SP_ENTITY_ID`; the 8106 client is left at Keycloak's defaults (PA-vip-sso-192; see the audit below); the 8090 client also sends `firstName` and `lastName`; the 8098 client sends a username NameID and the attributes as `mail`/`givenName`/`surname`), four groups, and thirteen test users, all with the password `editor-pass`:
 
 | Group | Mapped to (per-instance `VIP_SAML_ROLE_MAP` in `run.sh` / compose, or the UI) |
 |---|---|
@@ -165,6 +166,78 @@ To bump an image, on purpose and one at a time:
 4. Update the table above in the same commit.
 
 Every instance mounts **VIP's real mu-plugins** (`Automattic/vip-go-mu-plugins-built`, pinned in `run.sh`, cloned to `tests/e2e/.vip-mu-plugins/`) at `wp-content/mu-plugins`, with `VIP_GO_APP_ENVIRONMENT=local` and Jetpack skipped, so the plugin meets the platform code it will run under: forced 2FA, Telemetry, the security helpers. `fixtures/` holds client-mu-plugins (loaded by the platform's own loader) mounted into specific instances: a Telemetry HTTP capture, the 2FA local-testing switch, and a multisite port shim that retries bare-host site lookups with `:8094` appended (upstream's cross-site check parses the redirect host without its port; real VIP hostnames never carry one). `fixtures/client-mu-dashboard-env.php` (the `X-E2E-Dashboard-Env` header) acts only when `VIP_SSO_E2E` is defined, which `run.sh` sets for every instance, because the header can switch security settings off. The multisite instance is a subdomain install so cross-site delegation has a real second host (`sub.localhost:8094`, created by `run.sh`). Test fixtures only - never deployed.
+
+## Keycloak client audit (PA-vip-sso-192)
+
+The zero-change principle: a plugin that works only after a setting is changed on the identity provider has a bug or a documentation step, and
+a test realm that has already changed the setting cannot show which. Until 0.15.1 every Keycloak client in this realm but one (8096, which signs with an operator keypair) switched "Client
+signature required" off, so no spec noticed that Keycloak's own default (on) refused every unsigned request VIP SSO sent. The audit below lists
+each setting each client changes from Keycloak's defaults, and why. One client, `http://localhost:8106/`, changes none (the instance on 8106,
+`keycloak-defaults.spec.js`).
+
+**Keycloak 26.0.8's defaults for a new SAML client** (recorded from a real 26.0.8, not from documentation: the `record` test in
+`shibboleth-defaults.spec.js` creates a bare SAML client through the admin API and prints what Keycloak stored; the output is in the 0.15.0
+verify evidence). The audit and the unit guard (`tests/KeycloakRealmExportTest.php`) compare against these:
+
+| Setting (client attribute) | Keycloak's default |
+|---|---|
+| Sign documents (`saml.server.signature`) | on |
+| Sign assertions (`saml.assertion.signature`) | absent, which is off |
+| Client signature required (`saml.client.signature`) | on |
+| Signature algorithm (`saml.signature.algorithm`) | RSA_SHA256 |
+| Force POST binding (`saml.force.post.binding`) | on |
+| Include AuthnStatement (`saml.authnstatement`) | on |
+| Name ID format (`saml_name_id_format`) | username (sent as the unspecified format) |
+| Force name ID format (`saml_force_name_id_format`) | off |
+| Encrypt assertions (`saml.encrypt`) | absent, which is off |
+| Front channel logout | on (Keycloak's behavior for a new SAML client; **not in the recording**, so verify should record it) |
+
+A realm import may or may not fill in defaults the way the admin API does, so `realm-export.json` writes the recorded defaults out on the
+defaults client instead of leaving them to the import. The unit guard keeps those values equal to the recording and fails if the client gains
+any other attribute or turns client signatures off.
+
+**The defaults client, and how its certificate arrives.** `http://localhost:8106/` (`vip-sso-keycloak-defaults`) sets the recorded defaults, its
+redirect URI and ACS URL (which identify the site, not a security setting), and three user property mappers (`email`, `firstName`,
+`lastName`). The mappers are the one thing VIP SSO's Keycloak guide tells an admin to add: with the default username NameID the response has no
+email address otherwise. Nothing is switched off. The SP signing certificate cannot be in the export: the plugin makes its managed signing key
+per stack, on the first SP metadata request. So `run.sh` (`defaults-instance.sh`, `register_defaults_client_cert`) fetches the SP metadata, takes the
+certificate from the `use="signing"` key descriptor, and sets it as the client's `saml.signing.certificate` through Keycloak's admin API, which
+is the field an admin fills on the client's Keys tab. It changes that one attribute and stops the run if the client does not require client
+signatures. Keycloak's own "import from SP metadata" is not used, because it derives other client attributes from the metadata and the client
+is meant to stay at the defaults. If the SP metadata publishes no signing certificate (a build without PA-vip-sso-191), the script warns and
+carries on, and `keycloak-defaults.spec.js` fails with the reason.
+
+**Common changes.** Most clients share a set of changes, listed once. A client's row names only what differs from it.
+
+| Code | Change from the defaults | Why |
+|---|---|---|
+| C1 | `saml.assertion.signature` on | Keycloak signs the Response by default and the assertion not at all. Before 0.15.0 (PA-vip-sso-177) VIP SSO required a signed assertion, and the strict-mode specs (`STRICT_SIGNATURE`: `acceptance-pa-002`, `acceptance-pa-007`, `assertion-signing-default`, `malformed-response`, `response-signing-toggle`) still need one on the instances they target; specs that need it off switch it off per test and restore it. **Historical on the other clients**: a plain sign-in does not need it (the 8106 client proves that), so it is a candidate to drop client by client; kept for now so the instances keep the strict baseline. |
+| C2 | `saml.client.signature` off | The plugin sent unsigned requests until 0.15.1, and Keycloak refuses those when this is on. Now that VIP SSO signs by default, these clients also exercise "an identity provider that ignores request signatures still works". Kept off on purpose; 8096 and 8106 are the two that require signatures. |
+| C3 | `saml_name_id_format` email, `saml_force_name_id_format` on | Before 0.15.0 the plugin requested `emailAddress` and read the NameID as the account email; a number of specs assert the account's email or login from the NameID, and the persistent-NameID specs (`slo-persistent-nameid`) switch the format per test. The username (default) case is covered by 8098 and 8106. |
+| C4 | `saml_assertion_consumer_url_post` set | Names the site's ACS URL explicitly; `audience-recipient-binding` changes it per test and restores it. |
+| C5 | `groups` mapper (group membership, short names) and `email` mapper | Groups carry the role mapping every role spec exercises; email is the address VIP SSO needs, which the default username NameID does not provide for Keycloak. |
+
+| Client | Changes from the defaults | Why |
+|---|---|---|
+| `http://localhost:8090/` (default instance) | C1 to C5; `saml_single_logout_service_url_redirect` `http://localhost:8090/sso/sls` and an empty `saml_single_logout_service_url_post`; `saml_idp_initiated_sso_url_name` `vip-e2e-default`; `firstName` and `lastName` mappers; front channel logout on (the default, written out) | The logout URL is what `logout.spec.js` and the single-logout specs rely on; the IdP-initiated name gives `idp-initiated`, `unsolicited-response` and `audience-recipient-binding` a URL to start from; the name mappers feed the profile-sync and audit specs. |
+| `http://localhost:8092/` (forced instance) | C1 to C5; `saml_single_logout_service_url_redirect` `http://localhost:8092/sso/sls`; front channel logout on | Force-mode logout and the proxied-request specs. |
+| `http://localhost:8092/vip-sso-shib-default` (Shibboleth-like, same instance) | `saml.assertion.signature` off (the default, written out); `saml.client.signature` off; `saml.encrypt` on with `saml.encryption.certificate` (a placeholder that `shibboleth-defaults` replaces with the SP's managed key); `saml_name_id_format` transient, `saml_force_name_id_format` on; ACS URL; mappers `mail`, `givenName`, `sn`, `isMemberOf` and `pairwise-id` with OID attribute names (URI Reference format); front channel logout off | It exists to behave like a Shibboleth IdP's defaults (PA-vip-sso-185), so these are Shibboleth's settings on purpose, not Keycloak's. |
+| `http://localhost:8094/` (multisite) | C1 to C5 | The network instance; nothing client-specific. |
+| `http://localhost:8095/` (UI-configured) | C1 to C5 | The instance has no IdP constants; the specs configure it from Keycloak's descriptor. |
+| `http://localhost:8096/` (signed requests) | C1, C3 to C5; **`saml.client.signature` stays on (the default)**; `saml_single_logout_service_url_soap` `http://wordpress-signed/sso/sls`; front channel logout off. At run time `run.sh` adds `saml.signing.certificate` (the operator keypair it generates) and `saml.encrypt` on with `saml.encryption.certificate` (the same certificate) | Signed requests with an operator keypair (`sp-signed-requests`), encrypted assertions (`encrypted-assertions`) and SOAP back-channel logout (`slo-backchannel`). The operator-keypair path stays covered next to the managed-key path of 8106. |
+| `http://localhost:8097/` (leftover settings) | C1 to C5; front channel logout off | No IdP config on the instance; the client exists so the realm has one per port. |
+| `http://localhost:8098/` (`VIP_SSO_CONFIG`) | C1, C2, C4; `saml_force_name_id_format` on with the **default** username NameID; `groups`, `mail`, `givenName` and `surname` mappers; front channel logout off | `vip-sso-config.spec.js` needs a username NameID and attribute names (`mail`, `givenName`, `surname`) that disagree with the plugin's built-in names, to show which source wins. |
+| `http://localhost:8102/` (store) | C1 to C5; front channel logout off | The claim-table spec; nothing client-specific. |
+| `http://localhost:8106/` (Keycloak defaults) | None. The recorded defaults written out, the ACS URL, three mappers (`email`, `firstName`, `lastName`); `saml.signing.certificate` added by `run.sh` | PA-vip-sso-192. |
+| `http://sub.localhost:8100/` (realm `vip-e2e-b`, per-site instance) | C1 to C5; `saml_single_logout_service_url_soap` `http://sub.localhost:8100/sso/sls`; front channel logout off | The second identity provider of the per-site instance; the SOAP URL is the back-channel logout `cross-idp-refusal` drives. |
+
+**Clients the specs create at run time** (`keycloak-objects.js`, `cross-idp-refusal`, `persite-session-origin`, `slo-post-binding-multisite`) copy the
+realm's shape: C1 to C5 for the site they stand in for, plus a POST logout URL and front channel logout on in `slo-post-binding-multisite`.
+`shibboleth-defaults` also creates a bare client (`kc-defaults-probe`) and deletes it; that is the recording above. Specs that change a client
+in place (`setClientAttributes`) restore the value they changed.
+
+**Not changed from the defaults anywhere in this realm:** the signature algorithm (RSA_SHA256) and force POST binding are never set to anything
+else; AuthnStatement is on, as by default. No client turns off anything beyond what the rows above list.
 
 ## The look-alike IdPs (8210 to 8213 and 8220, PA-vip-sso-186)
 
