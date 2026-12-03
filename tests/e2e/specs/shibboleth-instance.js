@@ -67,14 +67,15 @@ function captureMessages( page ) {
  * Start a sign-in from wp-login.php (the SSO link), drive the IdP's pages
  * until the browser is back on WordPress, and stop there. The IdP's pages are
  * the stock ones: the login form (`#username`, `#password`, a button named
- * `_eventId_proceed`) and, whether or not this IdP shows it, the attribute
- * release consent page (the same button name). Which pages appeared is returned
+ * `_eventId_proceed`) and, the IdP's auto-submitting
+ * storage pages and, if it ever shows it, the attribute release consent page (all
+ * with the same button name). Which pages appeared is returned
  * so a spec can record it; none is asserted here.
  *
  * @param {import('@playwright/test').Page} page
  * @param {string} user
  * @param {{ start?: boolean, timeoutMs?: number }} [options] start: false when the page already is on the IdP; timeoutMs: how long to drive the IdP's pages (default 60 s).
- * @return {Promise<string[]>} the IdP pages seen, in order: 'login', 'consent'.
+ * @return {Promise<string[]>} the IdP pages seen, in order: 'login', 'interstitial', 'consent'.
  */
 async function signInThroughIdp( page, user, options = {} ) {
 	const seen = [];
@@ -97,8 +98,14 @@ async function signInThroughIdp( page, user, options = {} ) {
 					await page.locator( '#username' ).fill( user );
 					await page.locator( '#password' ).fill( PASSWORD );
 					await page.locator( '[name="_eventId_proceed"]' ).first().click();
-				} else if ( await page.locator( '[name="_eventId_proceed"]' ).count() ) {
+				} else if ( await page.locator( '[name="_shib_idp_consentOptions"], [name="_eventId_AttributeReleaseRejected"]' ).count() ) {
 					seen.push( 'consent' );
+					await page.locator( '[name="_eventId_proceed"]' ).first().click();
+				} else if ( await page.locator( '[name="_eventId_proceed"]' ).count() ) {
+					// The IdP's own auto-submitting pages (client storage read and write): a button and a script.
+					if ( 'interstitial' !== seen[ seen.length - 1 ] ) {
+						seen.push( 'interstitial' );
+					}
 					await page.locator( '[name="_eventId_proceed"]' ).first().click();
 				}
 			} catch ( e ) {

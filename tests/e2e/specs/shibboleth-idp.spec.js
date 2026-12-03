@@ -96,7 +96,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		const seen = await signInThroughIdp( page, 'shibuser1' );
 		await page.waitForURL( /\/wp-admin\//, { timeout: 30000 } );
 		expect( await loggedIn( page.context() ), 'signed in' ).toBe( true );
-		fact( `IdP pages the browser saw: ${ seen.join( ', ' ) } (consent page ${ seen.includes( 'consent' ) ? 'shown' : 'not shown' } by default)` );
+		fact( `IdP pages the browser saw: ${ seen.join( ', ' ) }; the attribute release consent page was ${ seen.includes( 'consent' ) ? 'shown' : 'not shown' } by default` );
 
 		// The request (PA-vip-sso-181).
 		const [ request ] = messages.requests();
@@ -276,8 +276,9 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 			const request = askedMessages.requests()[ 0 ] || '';
 			expect( request, 'the override reached the AuthnRequest' ).toContain( 'nameid-format:emailAddress' );
 			await signInThroughIdp( askedPage, 'shibuser2', { start: false, timeoutMs: 20000 } ).catch( () => {} );
-			const answered = askedMessages.responses().length > 0;
-			fact( `A request for NameID format emailAddress to Shibboleth with its defaults: ${ answered ? 'the IdP answered with a Response (the format was not refused)' : `no Response reached the ACS; the browser ended at ${ askedPage.url().replace( /\?.*$/, '' ) }` }` );
+			const [ response ] = askedMessages.responses();
+			const refusedByIdp = !! response && response.includes( 'InvalidNameIDPolicy' );
+			fact( `A request for NameID format emailAddress to Shibboleth with its defaults: ${ response ? ( refusedByIdp ? 'the IdP answers with an error Response, status InvalidNameIDPolicy, and no assertion (refused)' : 'the IdP answered with a Response that is not an InvalidNameIDPolicy error (not refused)' ) : `no Response reached the ACS; the browser ended at ${ askedPage.url().replace( /\?.*$/, '' ) }` }` );
 		} finally {
 			await asked.close();
 			wp( SERVICE, 'option delete e2e_env_overrides' );
