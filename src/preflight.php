@@ -57,6 +57,7 @@ use function WPVIP\SSO\Security\rejects_unsolicited;
 use function WPVIP\SSO\Security\sign_in_start_client_budget;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\SpKey\inspect as sp_key_inspect;
+use function WPVIP\SSO\Store\network_options_to_prime as store_network_options_to_prime;
 use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
@@ -626,7 +627,7 @@ const NETWORK_OPTIONS_READ = array(
  * @return string[]
  */
 function network_options_to_prime(): array {
-	$store = function_exists( '\\WPVIP\\SSO\\Store\\network_options_to_prime' ) ? \WPVIP\SSO\Store\network_options_to_prime() : array();
+	$store = function_exists( '\\WPVIP\\SSO\\Store\\network_options_to_prime' ) ? store_network_options_to_prime() : array();
 
 	return array_values( array_unique( array_merge( NETWORK_OPTIONS_READ, $store ) ) );
 }

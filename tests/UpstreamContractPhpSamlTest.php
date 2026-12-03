@@ -22,14 +22,15 @@ class UpstreamContractPhpSamlTest extends TestCase {
 
 	/**
 	 * How many php-saml members the contract pins in all (PA-vip-sso-170):
-	 * Auth 20 (16, plus the 3 PA-vip-sso-169 added, plus getAttributes for PA-vip-sso-178/182), Settings 12, LogoutRequest 6, LogoutResponse 8, Utils 9,
-	 * IdPMetadataParser 2.
+	 * Auth 20 (16, plus the 3 PA-vip-sso-169 added, plus getAttributes for PA-vip-sso-178/182), Settings 13 (12, plus
+	 * the `$_sp` property Security\use_settings_private_key() sets, verify 0.15.0 r1 F-03), LogoutRequest 6,
+	 * LogoutResponse 8, Utils 9, IdPMetadataParser 2.
 	 */
-	private const PINNED = 57;
+	private const PINNED = 58;
 
 	/** Members src/ uses beyond Auth, by class: the pins this ticket added. Statics are marked in STATIC_MEMBERS. */
 	private const MEMBERS = [
-		'Settings'          => [ '__construct', '$_security', 'getIdPData', 'getIdPSLOResponseUrl', 'getSPData', 'getSPMetadata', 'getSPcert', 'getSPkey', 'getSecurityData', 'isDebugActive', 'isStrict', 'validateMetadata' ],
+		'Settings'          => [ '__construct', '$_security', '$_sp', 'getIdPData', 'getIdPSLOResponseUrl', 'getSPData', 'getSPMetadata', 'getSPcert', 'getSPkey', 'getSecurityData', 'isDebugActive', 'isStrict', 'validateMetadata' ],
 		'LogoutRequest'     => [ '__construct', '$id', 'getNameIdData', 'isValid', 'getErrorException', 'getXML' ],
 		'LogoutResponse'    => [ '__construct', 'isValid', 'getErrorException', 'getXML', 'getIssuer', 'getStatus', 'build', 'getResponse' ],
 		'Utils'             => [ 'addSign', 'formatCert', 'formatPrivateKey', 'getSelfRoutedURLNoQuery', 'loadXML', 'parseSAML2Time', 'redirect', 'validateBinarySign', 'validateSign' ],
@@ -41,6 +42,7 @@ class UpstreamContractPhpSamlTest extends TestCase {
 		'LogoutRequest::getNameIdData' => 'public static function getNameIdData(',
 		'LogoutRequest::$id'           => 'public $id;',
 		'Settings::$_security'         => 'private $_security = array();',
+		'Settings::$_sp'               => 'private $_sp = array();',
 	];
 
 	/** @var string[] Temp directories to remove. */
