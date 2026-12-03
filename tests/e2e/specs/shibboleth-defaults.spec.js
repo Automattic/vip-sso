@@ -45,7 +45,6 @@ const ENTITY = `${ BASE }/vip-sso-shib-default`;
 const CLIENT_ID = ENTITY;
 
 const PAIRWISE = 'urn:oasis:names:tc:SAML:attribute:pairwise-id';
-const MATCH_REFUSED = 'This sign-in could not be matched to an account.';
 const UNIFORM = 'The sign-in response could not be accepted.';
 
 // Keycloak lowercases usernames; the scope part of a pairwise-id is lowercase already.
@@ -292,7 +291,9 @@ test.describe( 'PA-185: a client that behaves like Shibboleth IdP defaults', () 
 		const id = Number( wp( CLI, `user create ${ NO_SUBJECT.login } ${ NO_SUBJECT.email } --role=administrator --porcelain` ).trim().split( '\n' ).pop() );
 		const total = userCount();
 
-		const { events } = await eventsDuring( () => expectRefused( page, context, NO_SUBJECT, MATCH_REFUSED ) );
+		// The response is encrypted, so the page shows only the uniform refusal (sign_in_die_handler(), as the
+		// PA-vip-sso-188 spec found in 20587df); the reason is the audit line below.
+		const { events } = await eventsDuring( () => expectRefused( page, context, NO_SUBJECT, UNIFORM ) );
 
 		const refused = events.filter( ( e ) => 'identity_refused' === e.event );
 		expect( refused.length, 'exactly one identity_refused line' ).toBe( 1 );
