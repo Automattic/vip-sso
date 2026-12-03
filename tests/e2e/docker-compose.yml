@@ -6,7 +6,18 @@
 # tag is a label only; the digest is what Docker pulls. Bump both on
 # purpose, after a green run, as with VIP_MU_PLUGINS_REF in run.sh.
 x-wp-image: &wp-image wordpress:7.1.0-php8.2-apache@sha256:75c755113d8644a08519270d77e0c8bd14b7bea23910e3d165056870093869a2
+# The look-alike IdP's base (PA-vip-sso-186): the WP-CLI image on PHP 8.4, because SimpleSAMLphp 2.5
+# needs PHP 8.3 or newer and the WordPress images above are on 8.2. Pinned by digest like the rest.
+x-idp-base: &idp-base wordpress:cli-php8.4@sha256:37b7e3ed9b537788756f9b5c6dd8ec7c3f3053ee707abc67c776e453ba8f9e55
 x-cli-image: &cli-image wordpress:cli-2.12.0-php8.2@sha256:837d55d02196b5f4c92d236317c6d089ab1471348b31d1708888d444a0390979
+
+# The Shibboleth instance's identity provider (PA-vip-sso-188): the InCommon
+# Trusted Access Platform (Internet2) Shibboleth IdP image, IdP 5.2.3 on Rocky
+# Linux 9, pinned by the index digest of its multi-arch tag as read from Docker
+# Hub on 2026-12-03. The tag is a label only. It is the one image pulled once
+# from a public registry (tests/e2e/shibboleth/pull.sh); shib-idp is built on it
+# locally (shibboleth/Dockerfile). Bump on purpose, after a green run, README.
+x-shib-image: &shib-image i2incommon/shib-idp:5.2.3_20261117_rocky9_multiarch@sha256:2dacee78da07113856e6ccf5d8acdf7f00db4f8fdf4d3a617265fc38fb50d3c6
 
 x-wp-db-env: &wp-db-env
   WORDPRESS_DB_HOST: mysql
@@ -554,6 +565,211 @@ services:
       - ./fixtures/object-cache-vip-memcached.php:/var/www/html/wp-content/object-cache.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Shibboleth instance (PA-vip-sso-188, tests/e2e/shibboleth-instance.sh):
+  # wordpress-shib (8104) has no IdP constants, no SP keypair and no role map:
+  # only the IdP's published metadata, so the sign-in runs on the plugin's own
+  # defaults. shib-idp (8105 -> 443) is the TAP Shibboleth IdP with
+  # Shibboleth's out-of-the-box relying-party defaults and a file of static
+  # users (shibboleth/). The env-override fixture lets the fact-recording probe
+  # ask for an emailAddress NameID for one request. Used by
+  # shibboleth-idp.spec.js.
+  shib-idp:
+    build:
+      context: ./shibboleth
+      args:
+        BASE: *shib-image
+    # No working DNS: the image's usage beacon (replaced by a no-op in the
+    # Dockerfile) and anything else that would call out cannot resolve a name.
+    dns:
+      - 127.0.0.1
+    ports:
+      - "8105:443"
+
+  wordpress-shib:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_shib_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SHIB:-}
+    volumes:
+      - wordpress_data_shib:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8104:80"
+
+  cli-shib:
+    image: *cli-image
+    depends_on:
+      - wordpress-shib
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_shib_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SHIB:-}
+    volumes:
+      - wordpress_data_shib:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  # --- Look-alike IdPs (PA-vip-sso-186, ports 8210 to 8213 and 8220): one SimpleSAMLphp
+  # container hosting four IdPs (Entra, AD FS, Google, Auth0), each configured with its
+  # vendor's documented defaults, and one WordPress instance per IdP. Built, not pulled,
+  # on a pinned PHP 8.4 image (x-idp-base; lookalike/Dockerfile);
+  # the SimpleSAMLphp release is pinned by version and SHA-256 (lookalike/ssp.pin). The
+  # build needs network once; runs need none. VIP_SSO_E2E=1 arms the test-only scripts
+  # (mode switch, Entra-like and AD FS-like logout) and refuses them everywhere else.
+  # LOOKALIKE_SP_ADFS_CERT is the AD FS-like instance's throwaway SP certificate (run.sh).
+  idp-lookalike:
+    build:
+      context: ./lookalike
+      args:
+        BASE: *idp-base
+    environment:
+      VIP_SSO_E2E: "1"
+      LOOKALIKE_SP_ADFS_CERT: ${LOOKALIKE_SP_ADFS_CERT:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://localhost:8220/lookalike/mode.php?idp=entra' >/dev/null"]
+      interval: 3s
+      retries: 40
+    ports:
+      - "8220:8220"
+
+  wordpress-entra:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_entra_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_ENTRA:-}
+    volumes:
+      - wordpress_data_entra:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      # Per-request WPVIP_SSO_* settings, and e2e_env_overrides for the escape hatches the specs switch.
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8210:80"
+
+  cli-entra:
+    image: *cli-image
+    depends_on:
+      - wordpress-entra
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_entra_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_ENTRA:-}
+    volumes:
+      - wordpress_data_entra:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  wordpress-adfs:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_adfs_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_ADFS:-}
+    volumes:
+      - wordpress_data_adfs:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      # Per-request WPVIP_SSO_* settings, and e2e_env_overrides for the escape hatches the specs switch.
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8211:80"
+
+  cli-adfs:
+    image: *cli-image
+    depends_on:
+      - wordpress-adfs
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_adfs_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_ADFS:-}
+    volumes:
+      - wordpress_data_adfs:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  wordpress-google:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_google_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_GOOGLE:-}
+    volumes:
+      - wordpress_data_google:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      # Per-request WPVIP_SSO_* settings, and e2e_env_overrides for the escape hatches the specs switch.
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8212:80"
+
+  cli-google:
+    image: *cli-image
+    depends_on:
+      - wordpress-google
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_google_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_GOOGLE:-}
+    volumes:
+      - wordpress_data_google:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  wordpress-auth0:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_auth0_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_AUTH0:-}
+    volumes:
+      - wordpress_data_auth0:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      # Per-request WPVIP_SSO_* settings, and e2e_env_overrides for the escape hatches the specs switch.
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8213:80"
+
+  cli-auth0:
+    image: *cli-image
+    depends_on:
+      - wordpress-auth0
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_auth0_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_AUTH0:-}
+    volumes:
+      - wordpress_data_auth0:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
 volumes:
   wordpress_data:
   wordpress_data_forced:
@@ -567,3 +783,8 @@ volumes:
   wordpress_data_persite:
   wordpress_data_store:
   wordpress_data_cache:
+  wordpress_data_shib:
+  wordpress_data_entra:
+  wordpress_data_adfs:
+  wordpress_data_google:
+  wordpress_data_auth0:

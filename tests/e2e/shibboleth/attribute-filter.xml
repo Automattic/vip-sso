@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Attribute release to the one SP this IdP trusts (the WordPress instance under
+  test): mail, givenName, sn, eduPersonPrincipalName and the pairwise ID. The
+  rule matches any requester because the SP metadata file holds one entity.
+  Written in the style of the image's own example filter (default namespace).
+-->
+<AttributeFilterPolicyGroup id="ShibbolethFilterPolicy"
+        xmlns="urn:mace:shibboleth:2.0:afp"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="urn:mace:shibboleth:2.0:afp http://shibboleth.net/schema/idp/shibboleth-afp.xsd">
+
+    <AttributeFilterPolicy id="release-to-wordpress">
+        <PolicyRequirementRule xsi:type="ANY" />
+
+        <AttributeRule attributeID="mail" permitAny="true" />
+        <AttributeRule attributeID="givenName" permitAny="true" />
+        <AttributeRule attributeID="sn" permitAny="true" />
+        <AttributeRule attributeID="eduPersonPrincipalName" permitAny="true" />
+        <AttributeRule attributeID="samlPairwiseID" permitAny="true" />
+    </AttributeFilterPolicy>
+
+</AttributeFilterPolicyGroup>

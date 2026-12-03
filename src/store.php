@@ -67,6 +67,18 @@ const UNAVAILABLE          = 'unavailable';
 /** Network option holding the installer's last self-test result: 'ok' or 'failed' (status() reads it, install() writes it; a network option so a sub-site read never switches sites). */
 const SELF_TEST_OPTION = 'vip_sso_store_self_test';
 
+/**
+ * The managed SP encryption keypair (PA-vip-sso-180, SpKey in src/sp-key.php):
+ * one option holding the certificate and the private key sealed at rest. Not
+ * autoloaded. A site option when the plugin runs in network mode, a site's own
+ * option in per-site mode and on a single site. No statement of its own: the
+ * options API only, kept here with the plugin's other storage (R13).
+ */
+const SP_KEYPAIR_OPTION = 'vip_sso_sp_keypair';
+
+/** Transient marking a managed keypair generation in the keypair's scope (SpKey\ensure(), red team 0.15.0 V-05). */
+const SP_KEYPAIR_GENERATION_TRANSIENT = 'vip_sso_sp_key_generation';
+
 /** Rows deleted per statement by release_user(), and the most statements one call issues. */
 const RELEASE_BATCH       = 100;
 const RELEASE_MAX_BATCHES = 10;
@@ -903,4 +915,182 @@ function uninstall(): void {
 		}
 	);
 	delete_site_option( SELF_TEST_OPTION );
+}
+
+/**
+ * Whether the managed SP keypair lives in a site option (network mode on a
+ * multisite) rather than in the current site's own option. The same switch
+ * setting() reads.
+ *
+ * @internal
+ * @return bool
+ */
+function sp_keypair_is_network(): bool {
+	return is_multisite() && (bool) apply_filters( 'wpsimplesaml_network_activated', false );
+}
+
+/**
+ * Read the managed SP keypair option.
+ *
+ * A miss is never cached (the peek_sign_in_row() pattern): with `$fresh`, the
+ * row is read from the database itself, so a request that has just lost a
+ * generation race, or runs on a replica that has not caught up, does not
+ * trust a cached "no such option". Without it, core's cached read.
+ *
+ * @internal
+ * @param bool $fresh Read past the options cache.
+ * @return mixed The stored value, null when there is no row.
+ */
+function sp_keypair_read( bool $fresh = false ) {
+	if ( sp_keypair_is_network() ) {
+		if ( $fresh && function_exists( 'get_current_network_id' ) ) {
+			wp_cache_delete( get_current_network_id() . ':notoptions', 'site-options' );
+		}
+
+		return get_site_option( SP_KEYPAIR_OPTION, null );
+	}
+
+	$installing = null;
+
+	try {
+		if ( $fresh ) {
+			// While core is "installing", get_option() reads the row straight from the table and caches nothing.
+			$installing = wp_installing( true );
+		}
+
+		return get_option( SP_KEYPAIR_OPTION, null );
+	} finally {
+		if ( null !== $installing ) {
+			wp_installing( $installing );
+		}
+	}
+}
+
+/**
+ * Add the managed SP keypair option when there is none. Add-only: an existing
+ * row is never replaced here, so two requests that generated a keypair at once
+ * cannot each keep their own; the caller reads the row back and uses what is
+ * stored (SpKey\ensure()).
+ *
+ * @internal
+ * @param array $record The record (SpKey\record()).
+ * @return bool True when this call wrote the row.
+ */
+function sp_keypair_add( array $record ): bool {
+	if ( sp_keypair_is_network() ) {
+		return (bool) add_site_option( SP_KEYPAIR_OPTION, $record );
+	}
+
+	return (bool) add_option( SP_KEYPAIR_OPTION, $record, '', false );
+}
+
+/**
+ * Replace the managed SP keypair option: rotation only (`wp vip-sso sp-key
+ * rotate`), which runs in WP-CLI and never in a request that anybody can make.
+ *
+ * @internal
+ * @param array $record The record.
+ * @return bool True when the row now holds the record.
+ */
+function sp_keypair_replace( array $record ): bool {
+	if ( sp_keypair_is_network() ) {
+		update_site_option( SP_KEYPAIR_OPTION, $record );
+
+		return get_site_option( SP_KEYPAIR_OPTION, null ) === $record;
+	}
+
+	update_option( SP_KEYPAIR_OPTION, $record, false );
+
+	return get_option( SP_KEYPAIR_OPTION, null ) === $record;
+}
+
+/**
+ * Delete the managed SP keypair option in the scope the plugin runs in.
+ *
+ * @internal
+ * @return void
+ */
+function sp_keypair_delete(): void {
+	if ( sp_keypair_is_network() ) {
+		delete_site_option( SP_KEYPAIR_OPTION );
+
+		return;
+	}
+
+	delete_option( SP_KEYPAIR_OPTION );
+}
+
+/**
+ * Network options of the store that Preflight\run() primes with the rest in
+ * one query (Preflight\network_options_to_prime(), verify 0.15.0 r1 F-02):
+ * the managed SP keypair, read through get_site_option() in network mode.
+ *
+ * @internal
+ * @return string[]
+ */
+function network_options_to_prime(): array {
+	return array( SP_KEYPAIR_OPTION );
+}
+
+/**
+ * The managed keypair's generation marker (SpKey\ensure()) in the keypair's
+ * scope: a site transient in network mode, the site's own transient otherwise.
+ *
+ * @internal
+ * @return string|false `generating`, `failed`, or false when none.
+ */
+function sp_keypair_generation_marker() {
+	$value = sp_keypair_is_network() ? get_site_transient( SP_KEYPAIR_GENERATION_TRANSIENT ) : get_transient( SP_KEYPAIR_GENERATION_TRANSIENT );
+
+	return is_string( $value ) ? $value : false;
+}
+
+/**
+ * Set the managed keypair's generation marker for $seconds.
+ *
+ * @internal
+ * @param string $value   `generating` or `failed`.
+ * @param int    $seconds Lifetime.
+ * @return void
+ */
+function sp_keypair_set_generation_marker( string $value, int $seconds ): void {
+	if ( sp_keypair_is_network() ) {
+		set_site_transient( SP_KEYPAIR_GENERATION_TRANSIENT, $value, $seconds );
+
+		return;
+	}
+
+	set_transient( SP_KEYPAIR_GENERATION_TRANSIENT, $value, $seconds );
+}
+
+/**
+ * Remove the managed keypair's generation marker.
+ *
+ * @internal
+ * @return void
+ */
+function sp_keypair_clear_generation_marker(): void {
+	if ( sp_keypair_is_network() ) {
+		delete_site_transient( SP_KEYPAIR_GENERATION_TRANSIENT );
+
+		return;
+	}
+
+	delete_transient( SP_KEYPAIR_GENERATION_TRANSIENT );
+}
+
+/**
+ * Delete the managed SP keypair option of the current site, and on a network
+ * the site option too. Plugin uninstall only, which clears every site.
+ *
+ * @internal
+ * @param bool $network Also delete the network's site option.
+ * @return void
+ */
+function sp_keypair_delete_everywhere( bool $network = false ): void {
+	delete_option( SP_KEYPAIR_OPTION );
+
+	if ( $network ) {
+		delete_site_option( SP_KEYPAIR_OPTION );
+	}
 }

@@ -23,6 +23,13 @@ NO_TESTS=0
 [ "${1:-}" = "--keep" ] && KEEP=1
 if [ "${1:-}" = "--no-tests" ]; then KEEP=1; NO_TESTS=1; fi
 
+# The look-alike IdP image (PA-vip-sso-186) builds only from a pinned SimpleSAMLphp release. Fail
+# before anything starts, not halfway through the stack, when the pin has not been made.
+if grep -q '^SSP_SHA256=UNPINNED' "$SCRIPT_DIR/lookalike/ssp.pin"; then
+	echo "SimpleSAMLphp is not pinned: run tests/e2e/lookalike/pin-simplesamlphp.sh once, online, and commit lookalike/ssp.pin" >&2
+	exit 1
+fi
+
 WORK=$(mktemp -d)
 
 # VIP's real mu-plugins, pinned. The built repo resolves upstream's
@@ -35,6 +42,7 @@ cleanup() {
 	rm -rf "$WORK"
 	if [ "$KEEP" -eq 0 ]; then
 		rm -f "$SIGNED_DESCRIPTOR"
+		rm -rf "$SCRIPT_DIR/shibboleth/generated" "$SCRIPT_DIR/.shib-idp-metadata.xml"
 		echo "--- tearing down ---"
 		( cd "$SCRIPT_DIR" && docker compose down -v --remove-orphans >/dev/null 2>&1 ) || true
 	fi
@@ -235,6 +243,12 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 # Cache instance (port 8103, memcached through VIP's drop-in), a subdirectory network; see the file.
 . "$SCRIPT_DIR/cache-instance.sh"
 
+# Shibboleth instance (port 8104, IdP on 8105: the InCommon TAP Shibboleth IdP image); see the file.
+. "$SCRIPT_DIR/shibboleth-instance.sh"
+
+# Look-alike IdPs (8220) and their four WordPress instances (8210 to 8213), PA-vip-sso-186; see the file.
+. "$SCRIPT_DIR/lookalike-instance.sh"
+
 # The same test-only header stands in for the edge here, so ui-force-redirect.spec.js
 # can send proxied requests to a site forced from the settings screen.
 export WORDPRESS_CONFIG_EXTRA_UICONFIG="
@@ -283,14 +297,24 @@ define( 'VIP_SSO_CONFIG', array(
 ) );
 "
 
+# The look-alike IdP is built locally (lookalike/Dockerfile). It runs before the
+# WordPress instances start because their IdP constants come from it, like Keycloak's above.
+echo "--- building and starting the look-alike IdP (SimpleSAMLphp 4 IdPs; the build needs network once) ---"
+start_lookalike_idp
+
+# Fails here, before any WordPress instance starts, when the pinned Shibboleth IdP image
+# has not been pulled (the one network step: shibboleth/pull.sh), and makes the
+# IdP keys and metadata the Shibboleth WordPress instance is pointed at.
+prepare_shibboleth
+
 # The cache instance's image is built from the pinned WordPress image with the memcached extension
-# (cache/Dockerfile): the only build in the stack. Its own step, so a build failure is named.
+# (cache/Dockerfile). Its own step, so a build failure is named.
 echo "--- building the cache instance image (the pinned WordPress image + the memcached extension) ---"
 docker compose build wordpress-cache cli-cache
 
 echo "--- starting all wordpress instances ---"
-docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store wordpress-cache
-docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store cli-cache
+docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store wordpress-cache wordpress-shib wordpress-entra wordpress-adfs wordpress-google wordpress-auth0
+docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store cli-cache cli-shib cli-entra cli-adfs cli-google cli-auth0
 
 # The local administrator is "e2e-admin", not "admin": VIP's security.php
 # refuses logins for the username "admin" outright.
@@ -347,7 +371,7 @@ setup_multisite() {
 echo "--- installing WordPress + activating the plugin on every instance (in parallel) ---"
 pids=()
 names=()
-for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 8095" "cli-signed 8096" "cli-dashboard 8097" "cli-config 8098" "cli-store 8102"; do
+for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 8095" "cli-signed 8096" "cli-dashboard 8097" "cli-config 8098" "cli-store 8102" "cli-shib 8104" "cli-entra 8210" "cli-adfs 8211" "cli-google 8212" "cli-auth0 8213"; do
 	set -- $pair
 	setup_single_site "$1" "$2" > "$WORK/setup-$1.log" 2>&1 &
 	pids+=($!); names+=("$1")
@@ -377,21 +401,26 @@ done
 # functions above already address); sso-login.spec.js checks it.
 echo "--- turning avatars off on every instance (no gravatar host in wp-admin) ---"
 for target in "cli" "cli-forced" "cli-killswitch" "cli-uiconfig" "cli-signed" "cli-dashboard" "cli-config" "cli-store" \
+	"cli-entra" "cli-adfs" "cli-google" "cli-auth0" \
 	"cli-multisite" "cli-multisite --url=http://sub.localhost:8094/" \
 	"cli-persite" "cli-persite --url=http://sub.localhost:8100/" \
 	"cli-sharedcookie" "cli-sharedcookie --url=http://localhost:8101/forced/" \
-	"cli-cache" "cli-cache --url=http://localhost:8103/second/"; do
+	"cli-cache" "cli-cache --url=http://localhost:8103/second/" "cli-shib"; do
 	set -- $target
 	wpcli "$@" option update show_avatars 0 > "$WORK/avatars.log" 2>&1 \
 		|| { echo "could not turn avatars off for ${target}:" >&2; cat "$WORK/avatars.log" >&2; exit 1; }
 done
+
+# The Shibboleth IdP trusts the SP metadata wordpress-shib publishes, so it
+# starts after the plugin is active there (shibboleth-instance.sh).
+start_shibboleth_idp
 
 echo "--- verifying SP metadata endpoints respond ---"
 # 8095 (uiconfig) starts with zero IdP config on purpose; its metadata
 # endpoint only works once ui-configured-idp.spec.js configures it. 8097
 # (leftover Dashboard settings) has no IdP at all, and neither do the per-site
 # instances (8100, 8101, 8103: the specs store each site's IdP).
-for port in 8090 8092 8094 8096 8098 8102; do
+for port in 8090 8092 8094 8096 8098 8102 8210 8211 8212 8213; do
 	curl -sf "http://localhost:${port}/sso/metadata/" | grep -q 'EntityDescriptor' \
 		&& echo "SP metadata OK on ${port}" \
 		|| { echo "SP metadata endpoint did not respond as expected on ${port}" >&2; exit 1; }

@@ -19,6 +19,11 @@
  *
  * They pass against php-saml 3.8.2 / xmlseclibs 3.1.5 today. They exist so a
  * dependency bump that weakens either guard fails CI instead of shipping.
+ *
+ * The same techniques, driven through each of the plugin's own signature
+ * paths (sign-in Response and Assertion, Redirect, POST and SOAP logout), with
+ * the zero-writes-on-refusal assertion, are in MiniOrangeRegressionPinsTest
+ * (PA-vip-sso-179).
  */
 
 use OneLogin\Saml2\Utils;

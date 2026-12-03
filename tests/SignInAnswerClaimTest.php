@@ -407,15 +407,17 @@ class SignInAnswerClaimTest extends TestCase {
 		$this->assertSame(
 			[
 				1 => [ 'WPVIP\\SSO\\Security\\note_saml_authentication' ],
-				2 => [ 'WPVIP\\SSO\\Security\\require_assertion_binding' ],
+				2 => [ 'WPVIP\\SSO\\Security\\require_covering_signature', 'WPVIP\\SSO\\Security\\require_assertion_binding' ],
 				3 => [ 'WPVIP\\SSO\\Security\\claim_sign_in_answer' ],
 			],
 			array_map( $named, $up_to_claim )
 		);
 
-		// And the assertion replay claim is the next thing after it.
+		// And the assertion replay claim is the next thing after it, with only
+		// the NameID email lookup (PA-vip-sso-182, read-only) at 4 between.
 		$after_claim = array_keys( array_filter( $match, static fn( $priority ) => $priority > 3, ARRAY_FILTER_USE_KEY ) );
-		$this->assertSame( 5, $after_claim[0] );
+		$this->assertSame( [ 4, 5 ], array_slice( $after_claim, 0, 2 ) );
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\match_name_id_email_account' ], $named( $match[4] ) );
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\reject_replayed_assertion' ], $named( $match[5] ) );
 	}
 

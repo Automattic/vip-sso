@@ -64,12 +64,17 @@ class SignInCookieBindingTest extends TestCase {
 		$_REQUEST                          = [];
 		$_SERVER['REMOTE_ADDR']            = '192.0.2.10';
 		putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
+
+		// The reuse of an outstanding request is off by default since 0.15.0 (PA-vip-sso-181, D-R1). This class's
+		// cookie-bound starts were written with it on (the row path's reuse comes first); keep that, as an
+		// operator's opt-in. The default itself is pinned in RequestsEveryIdpAcceptTest.
+		add_filter( 'vip_sso_reuse_sign_in_start', '__return_true' );
 	}
 
 	protected function tearDown(): void {
 		putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
 		unset( $_ENV['VIP_SAML_REJECT_UNSOLICITED'] );
-		unset( $GLOBALS['__wp_filters']['wpsimplesaml_force'], $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'], $GLOBALS['__saml_target_blog'], $GLOBALS['__wp_home_url'], $GLOBALS['__saml_redirect_url'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__wp_salt'], $GLOBALS['__wp_cache_global_groups'][ SIGN_IN_RATE_GROUP ], $GLOBALS['__wp_setcookie_fails'] );
+		unset( $GLOBALS['__wp_filters']['wpsimplesaml_force'], $GLOBALS['__wp_filters']['wpsimplesaml_network_activated'], $GLOBALS['__wp_filters']['vip_sso_reuse_sign_in_start'], $GLOBALS['__saml_target_blog'], $GLOBALS['__wp_home_url'], $GLOBALS['__saml_redirect_url'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__wp_salt'], $GLOBALS['__wp_cache_global_groups'][ SIGN_IN_RATE_GROUP ], $GLOBALS['__wp_setcookie_fails'] );
 		$GLOBALS['wpdb']->reset();
 		$GLOBALS['__wp_option_rows']       = [];
 		$GLOBALS['__wp_cookies_set']       = [];

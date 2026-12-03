@@ -185,7 +185,7 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertCount( 2, $abilities, 'exactly two abilities, no mutating one' );
 		$status = $abilities['vip-sso/status'];
 		$this->assertSame( 'SAML SSO status', $status['label'] );
-		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'identity_binding' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus identity_binding (PA-vip-sso-111)' );
+		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'sp_key_source', 'sp_key_expires', 'identity_binding' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus sp_key_source and sp_key_expires (PA-vip-sso-180) and identity_binding (PA-vip-sso-111)' );
 		$this->assertTrue( $status['meta']['show_in_rest'] );
 	}
 
@@ -445,6 +445,12 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertSame( 'strict (default)', $status['identity_binding'] );
 		unset( $status['identity_binding'] );
 
+		// PA-vip-sso-180 added the managed SP key status (source and expiry,
+		// never the key): no fixture sets a keypair or has made one yet.
+		$this->assertSame( 'none', $status['sp_key_source'] );
+		$this->assertSame( '', $status['sp_key_expires'] );
+		unset( $status['sp_key_source'], $status['sp_key_expires'] );
+
 		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
 		// builder advertises: assert the new form, then hold the rest to the
 		// 7e05ba2 bytes with the form that commit printed in this one key.
@@ -498,6 +504,26 @@ class PA011PreflightAbilityTest extends TestCase {
 		}
 
 		$this->assertTrue( $seen, 'status prints the identity_binding row' );
+
+		// PA-vip-sso-180 added the sp_key_source row the same way; no fixture
+		// sets a keypair or has made one yet.
+		$sp_key = false;
+
+		foreach ( $output as $call => $entry ) {
+			if ( 'format_items' !== $entry[0] ) {
+				continue;
+			}
+
+			$at = array_search( 'sp_key_source', array_column( $entry[2], 'key' ), true );
+
+			if ( false !== $at ) {
+				$sp_key = true;
+				$this->assertSame( 'none', $entry[2][ $at ]['value'] );
+				array_splice( $output[ $call ][2], $at, 1 );
+			}
+		}
+
+		$this->assertTrue( $sp_key, 'status prints the sp_key_source row' );
 
 		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
 		// builder advertises: assert the new form in the acs_url row, then

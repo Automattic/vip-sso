@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { loginViaKeycloak, setClientAttributes, wpResult, auditEvents } = require( './helpers' );
+const { loginViaKeycloak, setClientAttributes, wpResult, auditEvents, STRICT_SIGNATURE } = require( './helpers' );
 
 const BASE = 'http://localhost:8090';
 const FORCED = 'http://localhost:8092'; // no SP keypair
@@ -152,19 +152,25 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 	 * wp_die() picks its JSON handler for an Accept: application/json
 	 * request, which skips wp_die_handler; the plugin filters that one too.
 	 * Same refusal as assertion-signing-default.spec.js (response-only
-	 * signing on the forced site, no SP keypair), with the browser's own ACS
+	 * signing on the forced site, no SP keypair, strict mode: since 0.15.0 the
+	 * default accepts a Response-only signature), with the browser's own ACS
 	 * POST rewritten to ask for JSON.
 	 */
-	test( 'a JSON request for a response-only-signed sign-in is also refused with 400', async ( { page, request } ) => {
+	test( 'a JSON request for a response-only-signed sign-in is also refused with 400 in the strict mode', async ( { page, request } ) => {
 		const previous = await setClientAttributes( request, `${ FORCED }/`, { 'saml.assertion.signature': 'false' } );
 		const login = 'editor-user@example.test';
 
 		try {
 			const existed = wpResult( 'cli-forced', `user get ${ login } --field=ID` ).code === 0;
 
-			await page.context().route( `${ FORCED }/sso/verify**`, ( route ) => route.continue( {
-				headers: { ...route.request().headers(), accept: 'application/json' },
-			} ) );
+			// One route sets the strict mode on every request and the JSON Accept header on the ACS POST only.
+			await page.context().route( `${ FORCED }/**`, ( route ) => {
+				const headers = { ...route.request().headers(), 'x-e2e-dashboard-env': Object.entries( STRICT_SIGNATURE ).map( ( [ k, v ] ) => `${ k }=${ v }` ).join( ';' ) };
+				if ( route.request().url().startsWith( `${ FORCED }/sso/verify` ) ) {
+					headers.accept = 'application/json';
+				}
+				return route.continue( { headers } );
+			} );
 			const acs = page.waitForResponse( ( r ) => r.url().startsWith( `${ FORCED }/sso/verify` ) && r.request().method() === 'POST', { timeout: 30000 } );
 			await page.goto( `${ FORCED }/wp-login.php` );
 			const link = page.locator( '#login-via-sso' );

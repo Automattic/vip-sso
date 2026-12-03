@@ -68,10 +68,152 @@ function effective_role_map() {
 }
 
 /**
+ * Attribute names recognized when the operator has named none (PA-vip-sso-182),
+ * by field, in the order they are tried. A name is taken when this response's
+ * validated attributes carry it with a value; the first present wins, so the
+ * result never depends on the order the IdP lists attributes. Names are
+ * compared exactly. Fixed vendor defaults: eduPerson OIDs (Shibboleth, most
+ * campus IdPs), Entra claim URIs, Okta and Keycloak friendly names, Google.
+ * `.../claims/name` is often a UPN in Entra, so it maps to the display name only.
+ */
+const ATTRIBUTE_ALIASES = array(
+	'user_email'   => array(
+		'email',
+		'mail',
+		'urn:oid:0.9.2342.19200300.100.1.3',
+		'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress',
+		'urn:oid:1.2.840.113549.1.9.1',
+	),
+	'first_name'   => array(
+		'firstName',
+		'givenName',
+		'given_name',
+		'urn:oid:2.5.4.42',
+		'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/givenname',
+	),
+	'last_name'    => array(
+		'lastName',
+		'sn',
+		'surname',
+		'family_name',
+		'urn:oid:2.5.4.4',
+		'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname',
+	),
+	'display_name' => array(
+		'displayName',
+		'urn:oid:2.16.840.1.113730.3.1.241',
+		'http://schemas.microsoft.com/identity/claims/displayname',
+		'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name',
+	),
+	'groups'       => array(
+		'groups',
+		'urn:oid:1.3.6.1.4.1.5923.1.5.1.1',
+		'http://schemas.microsoft.com/ws/2008/06/identity/claims/groups',
+		'http://schemas.microsoft.com/ws/2008/06/identity/claims/role',
+		'urn:oid:1.3.6.1.4.1.5923.1.1.1.7',
+		'memberOf',
+		'Role',
+	),
+);
+
+/**
+ * Attributes that say the IdP dropped the group list instead of sending it
+ * (PA-vip-sso-184, G2). Entra omits the groups claim for a user in more than
+ * 150 groups (SAML) and adds this one, a pointer to the Graph lookup, in its
+ * place [Microsoft, "Configure group claims for applications": group overage].
+ * Filterable with `vip_sso_group_overage_attributes`.
+ */
+const GROUP_OVERAGE_ATTRIBUTES = array(
+	'http://schemas.microsoft.com/claims/groups.link',
+);
+
+/**
+ * Group aliases that carry something other than a group list: Entra's app-role
+ * claim, the friendly `Role`, and eduPersonEntitlement
+ * (urn:oid:1.3.6.1.4.1.5923.1.1.1.7, entitlement values, often URIs, rather
+ * than group names). They still map roles when nothing better is present, but
+ * when the IdP signals group overage they never stand in for the dropped group
+ * list (red team 0.15.0 V-03): refuse_group_overage() ignores them unless the
+ * operator named one as the role attribute.
+ */
+const NON_GROUP_LIST_ALIASES = array(
+	'http://schemas.microsoft.com/ws/2008/06/identity/claims/role',
+	'Role',
+	'urn:oid:1.3.6.1.4.1.5923.1.1.1.7',
+);
+
+/** Upstream's own attribute names (`get_attribute_map()`), which count as "not set". */
+const UPSTREAM_ATTRIBUTE_DEFAULTS = array(
+	'user_login' => 'email',
+	'user_email' => 'email',
+	'first_name' => 'firstName',
+	'last_name'  => 'lastName',
+);
+
+/** Settings-screen key of each field the screen can name. */
+const ATTRIBUTE_SETTING_KEYS = array(
+	'user_email' => 'attr_email',
+	'first_name' => 'attr_first_name',
+	'last_name'  => 'attr_last_name',
+);
+
+/** Option holding the last sign-in's matched names (autoload on, names only, never values). */
+const ATTRIBUTES_MATCHED_OPTION = 'vip_sso_attributes_matched';
+
+/** The longest attribute name kept in the matched summary, in bytes. */
+const ATTRIBUTE_NAME_RECORD_MAX = 512;
+
+/**
+ * The attribute name the operator chose for a field, '' when none: the
+ * settings screen, then `VIP_SAML_ATTRIBUTE_MAP` on top (as
+ * attribute_mapping() merges them). Upstream's default name is not a choice.
+ *
+ * @param string     $field user_email, first_name, last_name, user_login or display_name.
+ * @param array|null $env   VIP_SAML_ATTRIBUTE_MAP when the caller already read it.
+ * @return string
+ */
+function operator_attribute_name( $field, ?array $env = null ) {
+	$env  = $env ?? env_json( 'VIP_SAML_ATTRIBUTE_MAP' );
+	$name = $env[ $field ] ?? '';
+
+	if ( ( ! is_string( $name ) || '' === $name ) && isset( ATTRIBUTE_SETTING_KEYS[ $field ] ) ) {
+		$name = setting( ATTRIBUTE_SETTING_KEYS[ $field ] );
+	}
+
+	return ( is_string( $name ) && '' !== $name ) ? $name : '';
+}
+
+/**
+ * The first alias of a field that this response carries with a value, or ''.
+ * `groups` counts a key that is present even with no value, so an IdP that
+ * sends an explicit empty group list is still the group attribute.
+ *
+ * @param string $field      A key of ATTRIBUTE_ALIASES.
+ * @param array  $attributes Validated attributes, Name => values.
+ * @return string
+ */
+function first_alias_present( $field, array $attributes ) {
+	foreach ( ATTRIBUTE_ALIASES[ $field ] ?? array() as $alias ) {
+		if ( 'groups' === $field ? array_key_exists( $alias, $attributes ) : (bool) \WPVIP\SSO\Identity\attribute_values( $attributes, $alias ) ) {
+			return $alias;
+		}
+	}
+
+	return '';
+}
+
+/**
  * Filter callback for `wpsimplesaml_attribute_mapping`.
  *
  * Merge order over upstream defaults: settings-screen fields first, then
- * env JSON (VIP_SAML_ATTRIBUTE_MAP) on top.
+ * env JSON (VIP_SAML_ATTRIBUTE_MAP) on top. Then, for each name nobody set
+ * (not the screen, not the env map, not another filter), the first alias in
+ * ATTRIBUTE_ALIASES this response carries replaces upstream's default
+ * (PA-vip-sso-182). A name an operator chose is never replaced, absent or not,
+ * and with no response (admin screens, preflight) nothing is replaced.
+ * `user_login` follows the email attribute actually present (G4) unless the
+ * operator named one. A `display_name` key is set only from an alias or the
+ * operator's map.
  *
  * @param array $map Upstream default map (WP field => SAML attribute).
  * @return array
@@ -85,7 +227,253 @@ function attribute_mapping( $map ) {
 		)
 	);
 
-	return array_merge( (array) $map, $ui, env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
+	$env    = env_json( 'VIP_SAML_ATTRIBUTE_MAP' );
+	$merged = array_merge( (array) $map, $ui, $env );
+
+	$attributes = \WPVIP\SSO\Identity\asserted_attributes();
+
+	if ( ! $attributes ) {
+		return $merged;
+	}
+
+	$chosen = array();
+
+	$incoming = (array) $map;
+
+	foreach ( array( 'user_email', 'first_name', 'last_name', 'display_name' ) as $field ) {
+		$set = '' !== operator_attribute_name( $field, $env )
+			|| ( isset( $incoming[ $field ], UPSTREAM_ATTRIBUTE_DEFAULTS[ $field ] ) && UPSTREAM_ATTRIBUTE_DEFAULTS[ $field ] !== $incoming[ $field ] )
+			|| ( ! isset( UPSTREAM_ATTRIBUTE_DEFAULTS[ $field ] ) && ! empty( $incoming[ $field ] ) );
+
+		if ( $set ) {
+			$chosen[ $field ] = $merged[ $field ] ?? '';
+			continue;
+		}
+
+		$alias = first_alias_present( $field, $attributes );
+
+		if ( '' !== $alias ) {
+			$merged[ $field ] = $alias;
+			$chosen[ $field ] = $alias;
+		}
+	}
+
+	// G4: the login follows the email attribute this response carries, unless
+	// the operator (or a site filter) named a login attribute.
+	$login_set = '' !== operator_attribute_name( 'user_login', $env )
+		|| ( isset( $map['user_login'] ) && UPSTREAM_ATTRIBUTE_DEFAULTS['user_login'] !== $map['user_login'] );
+
+	if ( ! $login_set && ! empty( $chosen['user_email'] ) && \WPVIP\SSO\Identity\attribute_values( $attributes, (string) $chosen['user_email'] ) ) {
+		$merged['user_login'] = $chosen['user_email'];
+	}
+
+	return $merged;
+}
+
+/**
+ * Whether an operator chose the role attribute: `VIP_SAML_ROLE_ATTRIBUTE` from
+ * any source, or a settings-field value other than the screen's default,
+ * `groups`.
+ *
+ * @return bool
+ */
+function role_attribute_chosen() {
+	$name = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+
+	return null !== \WPVIP\SSO\env_source( 'VIP_SAML_ROLE_ATTRIBUTE' ) || ( is_string( $name ) && '' !== $name && 'groups' !== $name );
+}
+
+/**
+ * The attribute that carries IdP groups: `VIP_SAML_ROLE_ATTRIBUTE` or the
+ * settings field when an operator chose one (anything but the screen's
+ * default, `groups`), else the first group alias this response carries
+ * (PA-vip-sso-182), else `groups`.
+ *
+ * @param array $attributes Validated attributes, Name => values.
+ * @return string
+ */
+function role_attribute_name( array $attributes ) {
+	$name = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+
+	if ( role_attribute_chosen() ) {
+		return is_string( $name ) ? $name : 'groups';
+	}
+
+	$alias = first_alias_present( 'groups', $attributes );
+
+	return '' !== $alias ? $alias : ( ( is_string( $name ) && '' !== $name ) ? $name : 'groups' );
+}
+
+/**
+ * Filter callback for `wpsimplesaml_match_user` (priority 9, after replay (5),
+ * the VIP Support guard (6), the email check (7) and the early binding check
+ * (8), before the deferred binding write (19) and role application (20)):
+ * refuse a sign-in whose IdP dropped the group list for overage
+ * (PA-vip-sso-184, G2, decision D3).
+ *
+ * Roles are managed, the response carries an overage attribute
+ * (GROUP_OVERAGE_ATTRIBUTES, filterable) and no group attribute: the user's
+ * groups are unknown, and Entra also omits the claim for a user with none, so
+ * treating the absence as "no groups" would silently demote them to the
+ * default role. Fail closed instead. Uniform 400 through
+ * Security\refuse_sign_in(), audit `sign_in_response_refused` with reason
+ * `group_overage`, no role write, no account created, no session. A response
+ * that carries the group attribute (including an explicit empty list), or any
+ * response while role management is off, is untouched.
+ *
+ * "The group attribute" is the one the operator named, when they named one.
+ * Otherwise it is any group alias that is a group list: an app-role claim
+ * (NON_GROUP_LIST_ALIASES) does not count, so an Entra overage user who also
+ * holds an app role is refused instead of being matched on app-role values,
+ * demoted to the default role and, in network mode, stripped of Super Admin
+ * (red team 0.15.0 V-03).
+ *
+ * @param \WP_User|null|false $user       Passed through.
+ * @param string|false        $email      Unused.
+ * @param array               $attributes SAML attributes.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false Unchanged from $user, when it returns.
+ */
+function refuse_group_overage( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	if ( ! is_array( $attributes ) || array() === $attributes ) {
+		return $user;
+	}
+
+	/**
+	 * Attribute names that mean the IdP dropped the group list for overage.
+	 *
+	 * @param string[] $names Default: Entra's `groups.link` claim.
+	 */
+	$names = apply_filters( 'vip_sso_group_overage_attributes', GROUP_OVERAGE_ATTRIBUTES );
+	$names = is_array( $names ) ? array_filter( $names, 'is_string' ) : GROUP_OVERAGE_ATTRIBUTES;
+	$found = false;
+
+	foreach ( $names as $name ) {
+		if ( array_key_exists( $name, $attributes ) ) {
+			$found = true;
+			break;
+		}
+	}
+
+	if ( ! $found ) {
+		return $user;
+	}
+
+	if ( role_attribute_chosen() ) {
+		if ( array_key_exists( role_attribute_name( $attributes ), $attributes ) ) {
+			return $user;
+		}
+	} else {
+		foreach ( array_diff( ATTRIBUTE_ALIASES['groups'], NON_GROUP_LIST_ALIASES ) as $alias ) {
+			if ( array_key_exists( $alias, $attributes ) ) {
+				return $user;
+			}
+		}
+	}
+
+	if ( ! apply_filters( 'wpsimplesaml_manage_roles', false, $user instanceof \WP_User ? $user : null ) ) {
+		return $user;
+	}
+
+	\WPVIP\SSO\Security\refuse_sign_in( 'group_overage' );
+
+	return $user;
+}
+
+/**
+ * `wpsimplesaml_user_data` callback (priority 20, ahead of the creation
+ * window at PHP_INT_MAX): what an alias or the NameID can add to a new
+ * account (PA-vip-sso-182).
+ *
+ * - `user_email`, when upstream found no email attribute, is the NameID
+ *   address Identity\name_id_email() allows.
+ * - `display_name`, only when the attribute map names one that carries a value.
+ *
+ * Nothing already set is replaced.
+ *
+ * @param array $user_data  User data for wp_insert_user().
+ * @param array $attributes SAML attributes.
+ * @return array
+ */
+function complete_new_user_data( $user_data, $attributes = array() ) {
+	if ( ! is_array( $user_data ) ) {
+		return $user_data;
+	}
+
+	if ( empty( $user_data['user_email'] ) ) {
+		$email = \WPVIP\SSO\Identity\name_id_email();
+
+		if ( '' !== $email ) {
+			$user_data['user_email'] = $email;
+		}
+	}
+
+	if ( empty( $user_data['display_name'] ) && is_array( $attributes ) && function_exists( '\\HumanMade\\SimpleSaml\\get_attribute_map' ) ) {
+		$map    = \HumanMade\SimpleSaml\get_attribute_map();
+		$values = isset( $map['display_name'] ) ? \WPVIP\SSO\Identity\attribute_values( $attributes, (string) $map['display_name'] ) : array();
+
+		if ( $values ) {
+			$name = trim( mb_substr( sanitize_text_field( $values[0] ), 0, PROFILE_NAME_MAX_LENGTH ) );
+
+			if ( '' !== $name ) {
+				$user_data['display_name'] = $name;
+			}
+		}
+	}
+
+	return $user_data;
+}
+
+/**
+ * `wpsimplesaml_match_user` callback (priority 21, after every identity check
+ * and the writers at 20): remember which attribute names this sign-in matched,
+ * for `wp vip-sso preflight` (`attributes_matched`). Names only, never a
+ * value, never the response. Written only when the matched names change, so a
+ * steady stream of sign-ins costs one option read and no write; a refused
+ * sign-in never reaches it.
+ *
+ * @param \WP_User|null|false $user       Passed through.
+ * @param string|false        $upstream_email Unused.
+ * @param array               $attributes     SAML attributes.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function record_attributes_matched( $user, $upstream_email = '', $attributes = array() ) {
+	$attributes = is_array( $attributes ) ? $attributes : array();
+	$map        = function_exists( '\\HumanMade\\SimpleSaml\\get_attribute_map' ) ? \HumanMade\SimpleSaml\get_attribute_map() : array();
+	$present    = static function ( $field ) use ( $map, $attributes ) {
+		$name = isset( $map[ $field ] ) && is_string( $map[ $field ] ) ? $map[ $field ] : '';
+
+		if ( '' === $name || strlen( $name ) > ATTRIBUTE_NAME_RECORD_MAX || 1 === preg_match( '/[\x00-\x1F\x7F]/', $name ) ) {
+			return '';
+		}
+
+		return \WPVIP\SSO\Identity\attribute_values( $attributes, $name ) ? $name : '';
+	};
+
+	$groups = role_attribute_name( $attributes );
+	$groups = ( strlen( $groups ) <= ATTRIBUTE_NAME_RECORD_MAX && 1 !== preg_match( '/[\x00-\x1F\x7F]/', $groups ) && array_key_exists( $groups, $attributes ) ) ? $groups : '';
+	$named  = $present( 'user_email' );
+
+	$summary = array(
+		'email'        => $named,
+		'email_source' => '' !== $named ? 'attribute' : ( '' !== \WPVIP\SSO\Identity\name_id_email() ? 'name_id' : 'none' ),
+		'first_name'   => $present( 'first_name' ),
+		'last_name'    => $present( 'last_name' ),
+		'display_name' => $present( 'display_name' ),
+		'groups'       => $groups,
+	);
+
+	$stored = get_option( ATTRIBUTES_MATCHED_OPTION, array() );
+
+	if ( is_array( $stored ) && array_diff_key( $summary, array( 'at' => 1 ) ) === array_diff_key( $stored, array( 'at' => 1 ) ) ) {
+		return $user;
+	}
+
+	$summary['at'] = time();
+
+	update_option( ATTRIBUTES_MATCHED_OPTION, $summary, true );
+
+	return $user;
 }
 
 /**
@@ -136,7 +524,7 @@ function map_roles( $fallback, array $attributes, $user_id = 0, $user = null ) {
 	$roles = array();
 
 	if ( ! empty( $map ) ) {
-		$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+		$attribute = role_attribute_name( $attributes );
 		$groups    = isset( $attributes[ $attribute ] ) ? (array) $attributes[ $attribute ] : array();
 
 		$matched = array();
@@ -767,19 +1155,115 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 		return;
 	}
 
-	apply_mapped_network_roles( $user, $roles );
+	// The IdP released no group attribute at all (not an empty or unmatched
+	// list): for Super Admin this means "no groups", and Super Admin is revoked
+	// unless the result still grants it (red team 0.15.0 V-07, verify R2-01,
+	// decision A). Keycloak, Entra and Okta omit the attribute for a user in no
+	// groups, so removing someone from every group is how they are offboarded.
+	// Site roles follow the mapped result, which here is WordPress's
+	// `default_role` fallback.
+	apply_mapped_network_roles( $user, $roles, ! array_key_exists( role_attribute_name( $attributes ), $attributes ) );
+}
+
+/**
+ * Whether this sign-in's role mapping would leave the account
+ * administrator-level: what apply_mapped_roles() would apply, read without
+ * writing anything (red team 0.15.0 V-01). The strict binding checks
+ * (Identity\evaluate_binding() at 8, Identity\settle_deferred_binding() at 19)
+ * run before reapply_roles_on_login() (20), so judging only the roles an
+ * account holds now let a mapping promote an unbound account to administrator
+ * in the same sign-in that bound it at first login, or left it an unbound
+ * administrator after a transient NameID.
+ *
+ * Mirrors apply_mapped_roles() branch by branch:
+ *
+ * - Role management off, or an empty or unrecognized result: false (nothing
+ *   would be written).
+ * - Single site, and per-site mode on a multisite: the flat list (or the
+ *   `network` list of a multisite-shaped value) without `superadmin`, which is
+ *   not granted there.
+ * - Network mode: `superadmin` in the network-wide list; otherwise a `sites`
+ *   map when there is one (apply_mapped_network_roles() then applies only it),
+ *   else the network-wide list.
+ *
+ * A role is administrator-level when it is `administrator` or its definition
+ * on the current site holds an ADMIN_LEVEL_CAPS capability, the rule
+ * Identity\holds_admin_role_elsewhere() applies to roles on other sites.
+ *
+ * @param \WP_User $user       Existing account.
+ * @param array    $attributes SAML attributes from this sign-in.
+ * @return bool
+ */
+function mapping_grants_admin( \WP_User $user, array $attributes ) {
+	if ( ! apply_filters( 'wpsimplesaml_manage_roles', false, $user ) ) {
+		return false;
+	}
+
+	$roles   = (array) apply_filters( 'wpsimplesaml_map_role', get_option( 'default_role' ), $attributes, $user->ID, $user );
+	$is_list = array_is_list( $roles );
+	$roles   = array_unique( array_filter( $roles ), SORT_REGULAR );
+
+	if ( empty( $roles ) ) {
+		return false;
+	}
+
+	$admin_level = static function ( array $slugs ) {
+		return in_array( 'administrator', $slugs, true ) || \WPVIP\SSO\Preflight\grants_admin( $slugs );
+	};
+
+	if ( ! apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+		if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
+			$list = role_list( $roles['network'] ?? array() );
+		} elseif ( $is_list ) {
+			$list = role_list( $roles );
+		} else {
+			return false;
+		}
+
+		return $admin_level( array_values( array_diff( $list, array( 'superadmin' ) ) ) );
+	}
+
+	if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
+		$network_roles = $roles;
+	} elseif ( is_numeric( key( $roles ) ) ) {
+		$network_roles = is_array( current( $roles ) ) ? array( 'sites' => $roles ) : array( 'network' => $roles );
+	} else {
+		return false;
+	}
+
+	$network = isset( $network_roles['network'] ) ? role_list( $network_roles['network'] ) : array();
+
+	if ( in_array( 'superadmin', $network, true ) ) {
+		return true;
+	}
+
+	if ( isset( $network_roles['sites'] ) && is_array( $network_roles['sites'] ) ) {
+		foreach ( $network_roles['sites'] as $site_roles ) {
+			if ( $admin_level( role_list( $site_roles ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	return $admin_level( $network );
 }
 
 /**
  * An empty role result normally means "leave the account alone" (no
- * default role configured, nothing matched). The one case that must not
- * be left alone: the IdP sent a group list, none of it maps, and the user
- * currently holds superadmin from an earlier login. Leaving that in place
- * means removing someone from the superadmin-granting group only takes
- * effect if a fallback role exists for them to land on. When the group
- * attribute is absent entirely (IdP misconfiguration, attribute not
- * released) nothing is revoked: stripping every superadmin because one
- * assertion lacked an attribute would be a lockout, not a correction.
+ * default role configured, nothing matched). The case that must not be left
+ * alone: the user currently holds superadmin from an earlier login and the
+ * IdP says they are in no granting group. Leaving that in place means
+ * removing someone from the superadmin-granting group only takes effect if a
+ * fallback role exists for them to land on.
+ *
+ * - The IdP sent a group list and none of it maps: Super Admin is revoked
+ *   and a queued network fan-out is cancelled.
+ * - The group attribute is absent entirely: for Super Admin this is "no
+ *   groups", because Keycloak, Entra and Okta omit the attribute for a user
+ *   in no groups (verify 0.15.0 R2-01, decision A). Super Admin is revoked;
+ *   nothing else changes, so a queued fan-out is left alone.
  *
  * @param \WP_User $user       User whose mapping resolved to nothing.
  * @param array    $attributes SAML attributes from this login.
@@ -789,9 +1273,10 @@ function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes 
 		return;
 	}
 
-	$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+	$attribute = role_attribute_name( $attributes );
 
 	if ( ! array_key_exists( $attribute, $attributes ) ) {
+		revoke_superadmin_group_absent( $user );
 		return;
 	}
 
@@ -810,6 +1295,33 @@ function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes 
 			'user_id' => (int) $user->ID,
 			'reason'  => 'group attribute present, nothing mapped',
 		) 
+	);
+}
+
+/**
+ * Revoke Super Admin from a network-mode sign-in whose assertion carried no
+ * group attribute at all (verify 0.15.0 R2-01, decision A). Keycloak, Entra
+ * and Okta omit the attribute for a user in no groups, so the absence is how
+ * removing someone from every group reaches VIP SSO. Callers run only with
+ * role management on and only when the mapped result does not grant
+ * superadmin. One `superadmin_revoked` line; site roles are not touched here.
+ * To restore a Super Admin locked out by an IdP that dropped the attribute
+ * by mistake: `wp super-admin add <user>`.
+ *
+ * @param \WP_User $user Account that signed in.
+ */
+function revoke_superadmin_group_absent( \WP_User $user ) {
+	if ( ! is_super_admin( $user->ID ) ) {
+		return;
+	}
+
+	revoke_super_admin( $user->ID );
+	\WPVIP\SSO\Security\log_event(
+		'superadmin_revoked',
+		array(
+			'user_id' => (int) $user->ID,
+			'reason'  => 'group attribute absent, treated as no groups',
+		)
 	);
 }
 
@@ -851,11 +1363,13 @@ function role_list( $value ) {
  * Multisite branch of apply_mapped_roles(): normalize $roles into upstream's
  * network/sites contract, handle superadmin, then apply per-site.
  *
- * @param \WP_User     $user  Existing user to update.
- * @param array        $roles Raw filter result: flat array, or
- *                            [ 'network' => [...] ] / [ 'sites' => [ site_id => [...] ] ].
+ * @param \WP_User     $user             Existing user to update.
+ * @param array        $roles            Raw filter result: flat array, or
+ *                                       [ 'network' => [...] ] / [ 'sites' => [ site_id => [...] ] ].
+ * @param bool         $group_absent     The assertion carried no group attribute at all: "no groups" for
+ *                                       Super Admin, revoked unless the result grants it (R2-01, decision A).
  */
-function apply_mapped_network_roles( \WP_User $user, array $roles ) {
+function apply_mapped_network_roles( \WP_User $user, array $roles, $group_absent = false ) {
 	if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
 		$network_roles = $roles;
 	} elseif ( is_numeric( key( $roles ) ) ) {
@@ -864,6 +1378,11 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 		$network_roles = is_array( current( $roles ) ) ? array( 'sites' => $roles ) : array( 'network' => $roles );
 	} else {
 		cancel_network_roles( $user->ID );
+
+		if ( $group_absent ) {
+			revoke_superadmin_group_absent( $user ); // The IdP said "no groups" (R2-01), whatever the map's shape.
+		}
+
 		return; // Associative but neither key present: nothing we recognize.
 	}
 
@@ -881,9 +1400,11 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 	$grants_superadmin = isset( $network_roles['network'] ) && in_array( 'superadmin', $network_roles['network'], true );
 
 	// A result with neither part left (an unrecognized shape, or a sites value
-	// that was not a map and has just been dropped) is a role map mistake. It
-	// revokes nothing: stripping every super admin who signs in because of a
-	// typo would lock the network's administrators out.
+	// that was not a map and has just been dropped) is a role map mistake. On
+	// its own it revokes nothing: stripping every super admin who signs in
+	// because of a typo would lock the network's administrators out. An absent
+	// group attribute still revokes (R2-01): that is the IdP saying "no groups",
+	// not the map.
 	$recognized_shape = isset( $network_roles['network'] ) || isset( $network_roles['sites'] );
 
 	if ( $grants_superadmin ) {
@@ -899,6 +1420,8 @@ function apply_mapped_network_roles( \WP_User $user, array $roles ) {
 				) 
 			);
 		}
+	} elseif ( $group_absent ) {
+		revoke_superadmin_group_absent( $user );
 	} elseif ( $recognized_shape && is_super_admin( $user->ID ) ) {
 		// The usual way super admin is lost: the user left the granting group
 		// and now maps to an ordinary role, network-wide or per site. Audited

@@ -68,6 +68,7 @@ class VipSsoIntegration extends Integration {
 		'sp_cert'                    => 'VIP_SAML_SP_CERT',
 		'sp_key'                     => 'VIP_SAML_SP_KEY',
 		'nameid_format'              => 'VIP_SAML_NAMEID_FORMAT',
+		'requested_authn_context'    => 'VIP_SAML_REQUESTED_AUTHN_CONTEXT',
 		'force'                      => 'VIP_SAML_FORCE',
 		'hide_login_link'            => 'VIP_SAML_HIDE_LOGIN_LINK',
 		'allow_vip_support'          => 'VIP_SAML_ALLOW_VIP_SUPPORT',
@@ -91,6 +92,7 @@ class VipSsoIntegration extends Integration {
 		'identity_binding'           => 'VIP_SAML_IDENTITY_BINDING',
 		'reject_unsolicited'         => 'VIP_SAML_REJECT_UNSOLICITED',
 		'refuse_jetpack_user_tokens' => 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
+		'subject_attribute'          => 'VIP_SAML_SUBJECT_ATTRIBUTE',
 	);
 
 	public function is_loaded(): bool {

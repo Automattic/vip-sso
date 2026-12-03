@@ -58,7 +58,7 @@ test.describe( 'Okta: single site', () => {
 		}
 	} );
 
-	test( 'a signed assertion is required and accepted', async ( { page } ) => {
+	test( 'a signature that covers the assertion is required and accepted', async ( { page } ) => {
 		await page.context().clearCookies();
 		const posts = watchAcs( page );
 		await loginViaOkta( page, BASE, asUser( 'editor' ) );
@@ -67,13 +67,20 @@ test.describe( 'Okta: single site', () => {
 		const xml = decodedResponse( posts );
 		const encrypted = /<(?:\w+:)?EncryptedAssertion\b/.test( xml );
 		const assertion = ( xml.match( /<(?:\w+:)?Assertion\b[\s\S]*<\/(?:\w+:)?Assertion>/ ) || [ '' ] )[ 0 ];
+		// Everything outside the plain Assertion: a Signature there is on the Response (PA-vip-sso-177, 0.15.0).
+		const responseSigned = /<(?:\w+:)?Signature\b/.test( xml.replace( assertion, '' ) );
 		if ( encrypted ) {
-			test.info().annotations.push( { type: 'note', description: 'Okta encryption is on for this app; the signature inside the assertion is not readable in transit.' } );
+			// The sign-in above was accepted, which is the proof: the plugin refuses an encrypted assertion that no
+			// verified signature covers. Which element carries it is not readable in transit.
+			test.info().annotations.push( { type: 'note', description: `Okta encryption is on for this app; a signature inside the assertion is not readable in transit (Response signed: ${ responseSigned }).` } );
 		} else {
-			expect( /<(?:\w+:)?Signature\b/.test( assertion ), 'the Assertion carries its own signature' ).toBe( true );
+			// Okta signs the assertion by default and may sign the response as well; the plugin's covering default
+			// accepts either, so assert that at least one of the two signatures is there.
+			expect( responseSigned || /<(?:\w+:)?Signature\b/.test( assertion ), 'the Response or the Assertion carries a signature' ).toBe( true );
 		}
-		// The plugin requires a signed assertion by default (no VIP_SAML_WANT_ASSERTIONS_SIGNED override on this instance).
-		expect( wpResult( CLI, 'eval \'echo defined("VIP_SAML_WANT_ASSERTIONS_SIGNED") ? "set" : "default";\'' ).out, 'the instance leaves the signed-assertion default alone' ).toContain( 'default' );
+		// The 0.15.0 default is the `covering` mode: a verified signature on the Response or the Assertion is
+		// accepted (no VIP_SAML_WANT_ASSERTIONS_SIGNED override on this instance).
+		expect( wpResult( CLI, 'eval \'echo defined("VIP_SAML_WANT_ASSERTIONS_SIGNED") ? "set" : "default";\'' ).out, 'the instance leaves the signature-mode default alone' ).toContain( 'default' );
 	} );
 
 	test( 'with VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and Okta assertion encryption on, sign-in works', async ( { page } ) => {
@@ -95,11 +102,13 @@ test.describe( 'Okta: single site', () => {
 	} );
 
 	/**
-	 * 0.13.1 (PA-vip-sso-169): with VIP_SAML_REJECT_UNSOLICITED on, a second click on the login link while the first
-	 * request is outstanding sends that same AuthnRequest to Okta again. The sign-in must then complete: an IdP that
-	 * refuses a repeated AuthnRequest ID would fail here.
+	 * Two clicks on the login link before the person signs in at Okta, with VIP_SAML_REJECT_UNSOLICITED on.
+	 * `sent` collects the SAMLRequest of every trip to Okta; the sign-in is then completed and must be accepted.
+	 *
+	 * @param {import('@playwright/test').Browser} browser
+	 * @param {( sent: string[] ) => void}         checkRequests What the two trips must show.
 	 */
-	test( 'a second click on the login link within the reuse window sends the same request, and the Okta sign-in then completes', async ( { browser } ) => {
+	async function twoClicksThenSignIn( browser, checkRequests ) {
 		const context = await browser.newContext();
 		try {
 			setEnvOverrides( CLI, { VIP_SAML_REJECT_UNSOLICITED: 'true' } );
@@ -116,7 +125,7 @@ test.describe( 'Okta: single site', () => {
 			await startSignIn( page, BASE ); // the person comes back and clicks again before signing in
 
 			expect( sent, 'two trips to Okta' ).toHaveLength( 2 );
-			expect( sent[ 1 ], 'with the same AuthnRequest' ).toBe( sent[ 0 ] );
+			checkRequests( sent );
 
 			const before = auditEvents( WEB ).length;
 			await completeAtOkta( page, asUser( 'editor' ) );
@@ -128,6 +137,33 @@ test.describe( 'Okta: single site', () => {
 		} finally {
 			try { clearEnvOverrides( CLI ); } catch ( e ) { console.warn( `env override cleanup: ${ e.message }` ); }
 			await context.close();
+		}
+	}
+
+	/**
+	 * 0.15.0 default (PA-vip-sso-181, D-R1): `vip_sso_reuse_sign_in_start` is false, so a second click starts a new
+	 * AuthnRequest. Okta answers the second one and the sign-in completes.
+	 */
+	test( 'a second click on the login link sends a new request by default, and the Okta sign-in then completes', async ( { browser } ) => {
+		await twoClicksThenSignIn( browser, ( sent ) => {
+			expect( sent[ 1 ], 'a different AuthnRequest: reuse is off by default since 0.15.0' ).not.toBe( sent[ 0 ] );
+		} );
+	} );
+
+	/**
+	 * 0.13.1 (PA-vip-sso-169), now opt-in: with the reuse filter on (the env-override fixture's
+	 * `e2e_reuse_sign_in_start` option), a second click while the first request is outstanding sends that same
+	 * AuthnRequest to Okta again. The sign-in must then complete: an IdP that refuses a repeated AuthnRequest ID
+	 * would fail here.
+	 */
+	test( 'with the reuse filter on, a second click within the reuse window sends the same request, and the Okta sign-in then completes', async ( { browser } ) => {
+		wp( CLI, 'option update e2e_reuse_sign_in_start 1' );
+		try {
+			await twoClicksThenSignIn( browser, ( sent ) => {
+				expect( sent[ 1 ], 'with the same AuthnRequest' ).toBe( sent[ 0 ] );
+			} );
+		} finally {
+			try { wpResult( CLI, 'option delete e2e_reuse_sign_in_start' ); } catch ( e ) { console.warn( `reuse option cleanup: ${ e.message }` ); }
 		}
 	} );
 

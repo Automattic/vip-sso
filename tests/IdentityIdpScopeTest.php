@@ -754,8 +754,22 @@ class IdentityIdpScopeTest extends TestCase {
 		write_binding( 7, name_id_hash( 'opaque-7', self::PERSISTENT ), 'operator', false, self::IDP_A );
 
 		$this->assertFalse( find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT, self::IDP_B ) );
+
+		// Through 0f8e73b the email fallback also found this account under IdP A and unscoped. It is bound to
+		// another NameID, so its address is not its identity: red team 0.15.0 V-06 ends none of its sessions.
+		$this->assertFalse( find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT, self::IDP_A ) );
+		$this->assertFalse( find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT ) );
+	}
+
+	public function test_the_email_fallback_still_finds_an_account_bound_to_that_email_name_id_under_its_idp(): void {
+		$this->per_site_network();
+		$this->user( 7, self::VICTIM, [ 'administrator' ] );
+		// Bound to the email NameID itself, with no index row (bound before the index existed).
+		update_user_meta( 7, '_vip_saml_name_id_hash', name_id_hash( self::VICTIM, self::EMAIL_FORMAT ) );
+		update_user_meta( 7, '_vip_saml_name_id_idp', self::IDP_A );
+
 		$this->assertSame( 7, find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT, self::IDP_A )->ID );
-		$this->assertSame( 7, find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT )->ID, 'no scope given: unchanged' );
+		$this->assertFalse( find_user_by_name_id( self::VICTIM, self::EMAIL_FORMAT, self::IDP_B ), 'still scoped' );
 	}
 
 	// --- binding mode off ---------------------------------------------------------------

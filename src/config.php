@@ -41,7 +41,6 @@ use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
-use function WPVIP\SSO\source_refused;
 
 /**
  * Filter callback for `wpsimplesaml_idp_metadata_xml_path` (priority 10).
@@ -53,6 +52,14 @@ function idp_metadata_xml_path( $path ) {
 	$env_path = metadata_xml_path_setting();
 
 	if ( '' !== $env_path && file_exists( $env_path ) && ! metadata_replaced_by_idp_settings( 'file', $env_path ) ) {
+		// A file that describes several identity providers is refused, not
+		// read for its first one (PA-vip-sso-183). Not offered, so upstream
+		// builds from the XML chain instead (its WP_Error when that is
+		// empty), and preflight names the count.
+		if ( null === idp_from_env() && metadata_file_is_ambiguous( $env_path ) ) {
+			return $path;
+		}
+
 		return $env_path;
 	}
 
@@ -388,7 +395,11 @@ function idp_metadata_xml( $xml ) {
  */
 function idp_metadata_xml_last( $xml ) {
 	if ( is_string( $xml ) && '' !== trim( $xml ) ) {
-		return metadata_replaced_by_idp_settings( 'xml', $xml ) ? build_idp_metadata_xml( idp_from_env() ) : $xml;
+		if ( metadata_replaced_by_idp_settings( 'xml', $xml ) ) {
+			return build_idp_metadata_xml( idp_from_env() );
+		}
+
+		return one_idp_metadata( $xml );
 	}
 
 	if ( ! is_string( $xml ) && null !== $xml && false !== $xml ) {
@@ -411,6 +422,333 @@ function idp_metadata_xml_last( $xml ) {
 	record_metadata_set_aside( METADATA_XML_FILTER_NAME );
 
 	return build_idp_metadata_xml( $idp );
+}
+
+/**
+ * The identity provider entities a metadata document describes
+ * (PA-vip-sso-183, plan 0.15.0 section 3.6): the `entityID` of every
+ * `md:EntityDescriptor` that has an `md:IDPSSODescriptor`, in document order.
+ *
+ * A single `EntityDescriptor`, an `EntitiesDescriptor` aggregate (InCommon
+ * MDQ answers one, an institution may download one), and an aggregate that
+ * also lists service providers all read the same way: entities with no IdP
+ * role are not counted. Everything else an IdP publishes is not looked at:
+ * `md:Extensions` (`shibmd:Scope`, `mdui`, `mdrpi`), a WS-Federation
+ * `md:RoleDescriptor` (Entra), `md:Organization`, a signature on the
+ * document. The document is operator-supplied, parsed with php-saml's loader
+ * (no DOCTYPE, no network), and its own signature is not verified: the paste
+ * is the trust anchor (decision D-M1).
+ *
+ * @param mixed $xml Metadata document.
+ * @return string[]|null Entity IDs ('' for one with no entityID); null when the text is not readable XML.
+ */
+function metadata_idp_entities( $xml ) {
+	$nodes = metadata_idp_entity_nodes( $xml );
+
+	if ( null === $nodes ) {
+		return null;
+	}
+
+	return array_map(
+		static fn( $node ) => $node->getAttribute( 'entityID' ),
+		$nodes
+	);
+}
+
+/**
+ * The `md:EntityDescriptor` elements of a metadata document that carry an
+ * `md:IDPSSODescriptor`.
+ *
+ * @param mixed $xml Metadata document.
+ * @return \DOMElement[]|null Null when the text is not readable XML.
+ */
+function metadata_idp_entity_nodes( $xml ) {
+	if ( ! is_string( $xml ) || '' === trim( $xml ) || ! class_exists( '\\OneLogin\\Saml2\\Utils' ) ) {
+		return null;
+	}
+
+	$previous = libxml_use_internal_errors( true );
+
+	try {
+		$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), trim( $xml ) );
+	} catch ( \Throwable $e ) {
+		$dom = false;
+	}
+
+	$nodes = null;
+
+	if ( $dom instanceof \DOMDocument ) {
+		$xpath = new \DOMXPath( $dom );
+		$xpath->registerNamespace( 'md', 'urn:oasis:names:tc:SAML:2.0:metadata' );
+		$found = $xpath->query( '//md:EntityDescriptor[md:IDPSSODescriptor]' );
+		$nodes = array();
+
+		foreach ( $found ? $found : array() as $node ) {
+			$nodes[] = $node;
+		}
+	}
+
+	libxml_clear_errors();
+	libxml_use_internal_errors( $previous );
+
+	return $nodes;
+}
+
+/**
+ * The metadata document to use when it describes more than one identity
+ * provider (PA-vip-sso-183, plan 0.15.0 section 3.6).
+ *
+ * One entity or none: the document, untouched. Several: the operator must
+ * name the one they use with `VIP_SAML_IDP_ENTITY_ID`; when that names exactly
+ * one entity the document is cut down to that `EntityDescriptor`. Otherwise
+ * '' (refused): php-saml's parser would take the first identity provider and
+ * say nothing.
+ *
+ * @param mixed $xml Metadata document.
+ * @return mixed The document, the single entity cut from it, or ''.
+ */
+function select_idp_entity( $xml ) {
+	$nodes = metadata_idp_entity_nodes( $xml );
+
+	if ( null === $nodes || count( $nodes ) <= 1 ) {
+		return $xml;
+	}
+
+	$named = env( 'VIP_SAML_IDP_ENTITY_ID' );
+
+	if ( is_string( $named ) && '' !== $named ) {
+		$match = array_values(
+			array_filter(
+				$nodes,
+				static fn( $node ) => $node->getAttribute( 'entityID' ) === $named
+			)
+		);
+
+		if ( 1 === count( $match ) ) {
+			$single = new \DOMDocument();
+			$single->appendChild( $single->importNode( $match[0], true ) );
+			$text = $single->saveXML();
+
+			return false === $text ? '' : $text;
+		}
+	}
+
+	return '';
+}
+
+/**
+ * The XML chain's last step for a document that parses: a document that
+ * describes several identity providers is cut to the one the operator names,
+ * or refused (idp_metadata_xml_last()).
+ *
+ * Complete VIP_SAML_IDP_* settings outrank any document
+ * (idp_metadata()), so with them nothing is cut or refused. A refusal returns
+ * '' (upstream's parser throws, its `invalid-idp-metadata` WP_Error), writes
+ * one `config_value_ignored` line with the entity count and remembers the
+ * count for preflight (metadata_ambiguous()). Never the entity IDs.
+ *
+ * @param string $xml A document that parses.
+ * @return string
+ */
+function one_idp_metadata( $xml ) {
+	if ( null !== idp_from_env() ) {
+		return $xml;
+	}
+
+	$entities = metadata_idp_entities( $xml );
+
+	if ( null === $entities || count( $entities ) <= 1 ) {
+		return $xml;
+	}
+
+	$single = select_idp_entity( $xml );
+
+	if ( '' !== $single ) {
+		return $single;
+	}
+
+	$stored = stored_idp_metadata();
+	$name   = is_string( $stored ) && trim( $stored ) === trim( $xml ) ? 'sso_idp_metadata' : METADATA_XML_FILTER_NAME;
+
+	record_metadata_ambiguous( $name, count( $entities ) );
+
+	return '';
+}
+
+/**
+ * Whether a metadata file describes more than one identity provider and the
+ * operator has not named one. Read once per request and file state; a file
+ * that cannot be read is not ambiguous (upstream's own error covers it).
+ *
+ * @param string $path Local path of an existing file.
+ * @return bool
+ */
+function metadata_file_is_ambiguous( $path ) {
+	static $counts = array();
+
+	// Identified by what stat() says of it, so an edited file is read again.
+	$key = $path . ':' . (int) @filemtime( $path ) . ':' . (int) @filesize( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a file that vanished reads as 0 and is not ambiguous.
+
+	if ( ! isset( $counts[ $key ] ) ) {
+		$entities       = metadata_idp_entities( read_metadata_file( $path ) );
+		$counts[ $key ] = null === $entities ? 0 : count( $entities );
+	}
+
+	if ( $counts[ $key ] <= 1 ) {
+		return false;
+	}
+
+	record_metadata_ambiguous( 'VIP_SAML_IDP_METADATA_XML_PATH', $counts[ $key ] );
+
+	return true;
+}
+
+/**
+ * A local metadata file's text, or '' when it is not a readable regular file
+ * of a size the plugin reads (MAX_METADATA_BYTES). Never a URL or stream.
+ *
+ * @param string $path Path.
+ * @return string
+ */
+function read_metadata_file( $path ) {
+	if ( ! is_string( $path ) || ! is_local_path( $path ) || ! is_file( $path ) || ! is_readable( $path ) ) {
+		return '';
+	}
+
+	$size = filesize( $path );
+
+	if ( false === $size || $size > MAX_METADATA_BYTES ) {
+		return '';
+	}
+
+	$xml = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPressVIPMinimum.Performance.FetchingRemoteData.FileGetContentsUnknown -- a local file, the same one upstream's parser reads.
+
+	return is_string( $xml ) ? $xml : '';
+}
+
+/**
+ * Record a metadata document refused because it describes several identity
+ * providers: one `config_value_ignored` line with the count, and the count
+ * remembered for preflight (metadata_ambiguous()).
+ *
+ * @param string $name  `sso_idp_metadata`, METADATA_XML_FILTER_NAME or `VIP_SAML_IDP_METADATA_XML_PATH`.
+ * @param int    $count Identity provider entities in the document.
+ */
+function record_metadata_ambiguous( $name, $count ) {
+	$GLOBALS['vip_sso_metadata_ambiguous'][ get_current_blog_id() ] = array(
+		'name'  => $name,
+		'count' => (int) $count,
+	);
+
+	log_once( 'config_value_ignored', $name, array( 'idp_entities' => (int) $count ) );
+}
+
+/**
+ * The metadata document this site refused in this request because it
+ * describes several identity providers (record_metadata_ambiguous()).
+ *
+ * @param bool $reset Forget it first (preflight, before it builds the config).
+ * @return array{name: string, count: int}|null
+ */
+function metadata_ambiguous( $reset = false ) {
+	$site = get_current_blog_id();
+
+	if ( $reset ) {
+		unset( $GLOBALS['vip_sso_metadata_ambiguous'][ $site ] );
+	}
+
+	return $GLOBALS['vip_sso_metadata_ambiguous'][ $site ] ?? null;
+}
+
+/**
+ * The IdP metadata text the operator supplied, as upstream parses it, or ''
+ * when there is none or a filter supplied it (PA-vip-sso-183, decision D-M1).
+ *
+ * Operator sources are exactly two: the file VIP_SAML_IDP_METADATA_XML_PATH
+ * names (constant, environment or VIP_SSO_CONFIG), and the metadata pasted on
+ * the settings screen (the stored `sso_idp_metadata` option). The chain's
+ * result counts as the pasted text only when it IS that text (or the single
+ * entity cut from it): a callback on the filter that changed or replaced it
+ * is code, not the operator's paste, and so is a path another filter offers.
+ * Lessons 0.9.x: name the operator-only sources, never "whatever is
+ * configured".
+ *
+ * @return string
+ */
+function operator_metadata_xml() {
+	$path = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
+
+	if ( is_string( $path ) && '' !== trim( $path ) ) {
+		$env_path = metadata_xml_path_setting();
+
+		return ( '' !== $env_path && $path === $env_path ) ? trim( read_metadata_file( $path ) ) : '';
+	}
+
+	$stored = stored_idp_metadata();
+
+	if ( ! is_string( $stored ) || '' === trim( $stored ) ) {
+		return '';
+	}
+
+	$chain = trim( (string) apply_filters_with_direct_paste_box( 'wpsimplesaml_idp_metadata_xml', '' ) );
+
+	if ( '' === $chain ) {
+		return '';
+	}
+
+	return ( trim( $stored ) === $chain || trim( (string) select_idp_entity( trim( $stored ) ) ) === $chain ) ? $chain : '';
+}
+
+/**
+ * SHA-256 fingerprints of every signing certificate in the operator-supplied
+ * IdP metadata (operator_metadata_xml()), as php-saml's parser reads them:
+ * every `KeyDescriptor` that is not encryption-only, each certificate once.
+ * Empty when there is no operator metadata. Remembered per document.
+ *
+ * Identity\operator_named_certs() keeps only those the built configuration
+ * also holds, so a certificate that is not in the verifying configuration
+ * never joins anything through this list.
+ *
+ * @return string[]
+ */
+function operator_metadata_signing_certs() {
+	static $memo = array();
+
+	$xml = operator_metadata_xml();
+
+	if ( '' === $xml || ! class_exists( '\\OneLogin\\Saml2\\IdPMetadataParser' ) ) {
+		return array();
+	}
+
+	$key = hash( 'sha256', $xml );
+
+	if ( ! isset( $memo[ $key ] ) ) {
+		$previous = libxml_use_internal_errors( true );
+
+		try {
+			$parsed = \OneLogin\Saml2\IdPMetadataParser::parseXML( $xml );
+		} catch ( \Throwable $e ) {
+			$parsed = array();
+		}
+
+		libxml_clear_errors();
+		libxml_use_internal_errors( $previous );
+
+		$idp   = is_array( $parsed['idp'] ?? null ) ? $parsed['idp'] : array();
+		$found = array();
+
+		foreach ( array_merge( array( $idp['x509cert'] ?? '' ), (array) ( $idp['x509certMulti']['signing'] ?? array() ) ) as $cert ) {
+			$fingerprint = \WPVIP\SSO\Security\signing_cert_fingerprint( $cert );
+
+			if ( '' !== $fingerprint && ! in_array( $fingerprint, $found, true ) ) {
+				$found[] = $fingerprint;
+			}
+		}
+
+		$memo[ $key ] = $found;
+	}
+
+	return $memo[ $key ];
 }
 
 /**
@@ -820,9 +1158,13 @@ function finalize( $config ) {
 		$config = $env_config;
 	}
 
-	// What VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default) decided, read
-	// with the side-effect-free parse so this adds no audit line of its own.
-	$decided  = false !== parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
+	// Whether VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default) decided the
+	// strict `assertion` mode, read with the side-effect-free parse so this
+	// adds no audit line of its own. A value the parse does not understand
+	// keeps the stricter mode. Only the strict mode can be downgraded: the
+	// `covering` default turns php-saml's wantAssertionsSigned off by design
+	// (PA-vip-sso-177).
+	$decided  = SIGNATURE_MODE_COVERING !== parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
 	$incoming = isset( $config['security'] ) && is_array( $config['security'] )
 		&& array_key_exists( 'wantAssertionsSigned', $config['security'] );
 
@@ -854,7 +1196,9 @@ function finalize( $config ) {
 		if ( $final_signed !== $hardened_signed ) {
 			$layer = 'vip_simple_saml_settings';
 
-			if ( $hardened_signed ) {
+			// A layer turning the requirement off is a downgrade only from
+			// the strict mode; from `covering` it only undid a stricter layer.
+			if ( $hardened_signed && $decided ) {
 				log_once( 'assertion_signing_disabled', 'vip_simple_saml_settings' );
 			}
 		}
@@ -874,6 +1218,11 @@ function finalize( $config ) {
 	if ( $final_signed === $decided ) {
 		$layer = null;
 	}
+
+	// The managed SP encryption key, for a request that decrypts, unless the
+	// operator's keypair (environment or filter) is already there. After the
+	// filter on purpose: an operator keypair always wins (PA-vip-sso-180).
+	$final = \WPVIP\SSO\SpKey\apply_to_config( $final, time() );
 
 	set_signing_override( $layer );
 
@@ -975,7 +1324,7 @@ function observe_final( $config ) {
 	if ( $final !== $frame['signed'] ) {
 		$layer = $final === $frame['decided'] ? null : $late;
 
-		if ( $frame['signed'] ) {
+		if ( $frame['signed'] && $frame['decided'] ) {
 			log_once( 'assertion_signing_disabled', $late );
 		}
 	}
@@ -1321,6 +1670,14 @@ function refused_security_holder( bool $write = false, array $refused = array() 
 }
 
 /**
+ * Signature modes of VIP_SAML_WANT_ASSERTIONS_SIGNED (PA-vip-sso-177).
+ * `covering`: a verified IdP signature on the Response or the Assertion that
+ * covers the one assertion. `assertion`: the Assertion itself is signed.
+ */
+const SIGNATURE_MODE_COVERING  = 'covering';
+const SIGNATURE_MODE_ASSERTION = 'assertion';
+
+/**
  * Which code layer, in the latest config build, left wantAssertionsSigned
  * different from what VIP_SAML_WANT_ASSERTIONS_SIGNED (or its default)
  * decided: `wpsimplesaml_config` (a `security` key in the incoming config,
@@ -1439,7 +1796,19 @@ function harden( array $config ) {
 	$nameid = env( 'VIP_SAML_NAMEID_FORMAT' );
 
 	if ( $nameid ) {
+		// The explicit override: whatever the operator names is requested.
 		$config['sp']['NameIDFormat'] = $nameid;
+	} else {
+		// No override: ask for no particular Format (PA-vip-sso-181), which
+		// every identity provider answers with its own default. Upstream's
+		// builder always names emailAddress, so that value (or none) is the
+		// "not chosen" state; any other value a filter between upstream's
+		// builder and this one set stays.
+		$incoming = $config['sp']['NameIDFormat'] ?? '';
+
+		if ( '' === $incoming || NAME_ID_FORMAT_UPSTREAM_DEFAULT === $incoming ) {
+			$config['sp']['NameIDFormat'] = NAME_ID_FORMAT_UNSPECIFIED;
+		}
 	}
 
 	$sp_cert = normalize_pem( env( 'VIP_SAML_SP_CERT' ) );
@@ -1448,8 +1817,11 @@ function harden( array $config ) {
 	$want_signed = want_assertions_signed();
 
 	$security = array(
-		'wantAssertionsSigned' => $want_signed,
-		'wantMessagesSigned'   => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
+		'wantAssertionsSigned'  => $want_signed,
+		'wantMessagesSigned'    => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
+		// None by default (PA-vip-sso-181): a RequestedAuthnContext the
+		// identity provider cannot satisfy is refused (Entra AADSTS75011).
+		'requestedAuthnContext' => requested_authn_context(),
 	);
 
 	if ( $sp_cert && $sp_key ) {
@@ -1486,51 +1858,175 @@ function harden( array $config ) {
 	$config['security'] = array_merge( $security, $config['security'] ?? array() );
 	$config             = enforce_required_security( $config, $required, 'wpsimplesaml_config' );
 
-	// An override that turns the requirement off is a security downgrade, so
-	// leave a trace of it. Only when the override is what turned it off: an
-	// incoming `security` key that turns it back on wins, and then nothing
-	// was downgraded.
-	if ( ! $want_signed && empty( $config['security']['wantAssertionsSigned'] ) ) {
-		log_once( 'assertion_signing_disabled', setting_audit_name( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
-	}
+	// No `assertion_signing_disabled` line here: the setting itself can no
+	// longer lower the protection (`covering` is the default, not a
+	// downgrade). The code layers that can are audited by finalize() and
+	// observe_final(), only when the setting decided the strict mode.
 
 	return $config;
 }
 
 /**
- * Whether php-saml must require the IdP to sign the assertion itself.
+ * The NameIDPolicy Format a request carries when VIP_SAML_NAMEID_FORMAT is
+ * not set (PA-vip-sso-181): `unspecified`, which php-saml sends as
+ * `Format="...unspecified"`, meaning "your choice", so every identity
+ * provider answers with its own default instead of refusing a Format it is
+ * not configured for.
+ */
+const NAME_ID_FORMAT_UNSPECIFIED = 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified';
+
+/**
+ * The Format upstream's settings builder always names. harden() reads it as
+ * "no Format chosen" and replaces it with NAME_ID_FORMAT_UNSPECIFIED.
+ */
+const NAME_ID_FORMAT_UPSTREAM_DEFAULT = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress';
+
+/**
+ * Most class URIs, and the longest one, VIP_SAML_REQUESTED_AUTHN_CONTEXT
+ * accepts. The values go into the AuthnRequest.
+ */
+const REQUESTED_AUTHN_CONTEXT_MAX_CLASSES = 16;
+const REQUESTED_AUTHN_CONTEXT_MAX_LENGTH  = 1024;
+
+/**
+ * The strict VIP_SAML_REQUESTED_AUTHN_CONTEXT parse behind
+ * requested_authn_context(), with no audit side effect, so a read-only
+ * caller (wp vip-sso preflight) reads the setting exactly as harden() does.
  *
- * On by default for every install. Unlike env_bool(), only an explicit
- * false value turns it off: `0`, `false`, `no`, `off` (case-insensitive) or
- * boolean false. A typo such as `flase` must not quietly downgrade a
- * security requirement, so any other value keeps it on and is reported once
- * per request as `config_value_ignored` (the setting name only, never the
- * value). An empty value counts as not set, the same rule env() applies to
- * VIP_SSO_CONFIG and WPVIP_SSO_* variables. When an explicit false does turn
- * it off, harden() reports `assertion_signing_disabled` once per request.
+ * Understood values: `none` (no RequestedAuthnContext in the request),
+ * `default` (php-saml's: PasswordProtectedTransport), or a comma-separated
+ * list (or a list of strings, from VIP_SSO_CONFIG) of authentication context
+ * class URIs. Case and surrounding spaces of `none` and `default` do not
+ * matter. A list entry must be an absolute URI with no white space, control
+ * character, `<`, `>`, `&` or quote, at most 1,024 characters, and the list
+ * at most 16 entries; `none` and `default` cannot be mixed into a list. One
+ * bad entry makes the whole value unrecognized: nothing is partly applied.
  *
- * Only a constant, VIP_SSO_CONFIG, or an environment variable can turn it
- * off. A `vip_simple_saml_config_source` value that reads as false is ignored
- * by env() (\WPVIP\SSO\refuses_source_value()), the requirement stays on,
- * and `config_value_refused` is written once per request with the setting
- * name and the source label, never the value.
+ * @param mixed $value Raw value from env().
+ * @return bool|string[]|null False for none, true for default, the class URIs
+ *                            for a list; null when the value is not understood.
+ */
+function parse_requested_authn_context( $value ) {
+	if ( is_array( $value ) ) {
+		$parts = array_values( $value );
+	} elseif ( is_string( $value ) ) {
+		$parts = explode( ',', $value );
+	} else {
+		return null;
+	}
+
+	$parts = array_map(
+		static fn( $part ) => is_string( $part ) ? trim( $part ) : null,
+		$parts
+	);
+
+	if ( array() === $parts || in_array( null, $parts, true ) || in_array( '', $parts, true ) ) {
+		return null;
+	}
+
+	if ( 1 === count( $parts ) ) {
+		$keyword = strtolower( $parts[0] );
+
+		if ( 'none' === $keyword ) {
+			return false;
+		}
+
+		if ( 'default' === $keyword ) {
+			return true;
+		}
+	}
+
+	$parts = array_values( array_unique( $parts ) );
+
+	if ( count( $parts ) > REQUESTED_AUTHN_CONTEXT_MAX_CLASSES ) {
+		return null;
+	}
+
+	foreach ( $parts as $part ) {
+		if ( strlen( $part ) > REQUESTED_AUTHN_CONTEXT_MAX_LENGTH || 1 !== preg_match( '/^[A-Za-z][A-Za-z0-9+.-]*:[^\s<>"\'&\x00-\x1F\x7F]+$/', $part ) ) {
+			return null;
+		}
+	}
+
+	return $parts;
+}
+
+/**
+ * What the AuthnRequest asks for as the authentication context
+ * (PA-vip-sso-181): `requestedAuthnContext` of php-saml's `security` array.
+ * False (none: the request carries no RequestedAuthnContext) unless
+ * VIP_SAML_REQUESTED_AUTHN_CONTEXT says `default` or a list of class URIs.
+ * An empty value counts as not set; a value that is not understood is
+ * ignored, the default (none) applies, and `config_value_ignored` is written
+ * once per request with the setting name, never the value. Every source can
+ * supply it: it asks the identity provider for less, so it is not a
+ * downgrade.
+ *
+ * @return bool|string[] False, true or the class URIs.
+ */
+function requested_authn_context() {
+	$name  = 'VIP_SAML_REQUESTED_AUTHN_CONTEXT';
+	$value = env( $name );
+
+	if ( null === $value || '' === $value ) {
+		return false;
+	}
+
+	$parsed = parse_requested_authn_context( $value );
+
+	if ( null === $parsed ) {
+		log_once( 'config_value_ignored', setting_audit_name( $name ) );
+		return false;
+	}
+
+	return $parsed;
+}
+
+/**
+ * Whether php-saml must require the IdP to sign the assertion itself, which
+ * is the strict `assertion` signature mode (signature_mode()).
  *
  * @return bool
  */
 function want_assertions_signed() {
-	$name = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
+	return SIGNATURE_MODE_ASSERTION === signature_mode();
+}
 
-	// A config source can keep the requirement on, never turn it off: env()
-	// ignored its false value, so the default (on) applies. Leave a trace.
-	if ( source_refused( $name ) ) {
-		log_once( 'config_value_refused', $name, array( 'source' => 'vip_simple_saml_config_source' ) );
-	}
-
+/**
+ * The signature mode VIP_SAML_WANT_ASSERTIONS_SIGNED decides
+ * (PA-vip-sso-177, plan 3.1): `covering` or `assertion`.
+ *
+ * - `covering` (the default, when unset or empty): the IdP signature on the
+ *   Response root or on the Assertion is accepted, provided it covers the
+ *   one assertion. php-saml's wantAssertionsSigned is false. Not a downgrade:
+ *   no audit line. The covering floor (Security\require_covering_signature())
+ *   checks the covering on every sign-in whatever the mode.
+ * - `assertion` (true, 1, yes, on, assertion): the Assertion itself must be
+ *   signed, as every release before 0.15.0 required.
+ *
+ * A value this does not understand (a typo such as `flase`) keeps the
+ * stricter `assertion` mode and is reported once per request as
+ * `config_value_ignored` (the setting name only, never the value). An empty
+ * value counts as not set, the same rule env() applies to VIP_SSO_CONFIG and
+ * WPVIP_SSO_* variables.
+ *
+ * A `vip_simple_saml_config_source` value is read like any other: it can
+ * choose `assertion`, and `covering` equals the default, so a source can
+ * only tighten. env() asks the source only when no constant,
+ * VIP_SSO_CONFIG key or environment variable pinned the setting, so a source
+ * can never lower a mode one of those chose. Code that leaves php-saml's
+ * wantAssertionsSigned false when this decided `assertion` is the downgrade,
+ * audited as `assertion_signing_disabled` (finalize(), observe_final()).
+ *
+ * @return string `covering` or `assertion`.
+ */
+function signature_mode() {
+	$name   = 'VIP_SAML_WANT_ASSERTIONS_SIGNED';
 	$parsed = parse_want_assertions_signed( env( $name ) );
 
 	if ( null === $parsed ) {
 		log_once( 'config_value_ignored', setting_audit_name( $name ) );
-		return true;
+		return SIGNATURE_MODE_ASSERTION;
 	}
 
 	return $parsed;
@@ -1555,31 +2051,36 @@ function setting_audit_name( $name ) {
 }
 
 /**
- * The strict VIP_SAML_WANT_ASSERTIONS_SIGNED parse behind
- * want_assertions_signed(), with no audit side effect, so a read-only
- * caller (wp vip-sso preflight) reads the setting exactly as harden() does.
+ * The VIP_SAML_WANT_ASSERTIONS_SIGNED parse behind signature_mode(), with no
+ * audit side effect, so a read-only caller (wp vip-sso preflight, the config
+ * source rule) reads the setting exactly as harden() does.
+ *
+ * - Unset, empty, boolean false, and `0`, `false`, `no`, `off`, `covering`
+ *   (any case, surrounding spaces ignored): `covering`.
+ * - Boolean true, and `1`, `true`, `yes`, `on`, `assertion`: `assertion`.
+ * - Anything else: null, and the caller keeps the stricter `assertion` mode.
  *
  * @param mixed $value Raw value from env().
- * @return bool|null True or false when the value is understood; null when it
- *                   is not, and the requirement stays on.
+ * @return string|null SIGNATURE_MODE_COVERING or SIGNATURE_MODE_ASSERTION
+ *                     when the value is understood; null when it is not.
  */
 function parse_want_assertions_signed( $value ) {
-	if ( null === $value || '' === $value || true === $value ) {
-		return true;
+	if ( null === $value || '' === $value || false === $value ) {
+		return SIGNATURE_MODE_COVERING;
 	}
 
-	if ( false === $value ) {
-		return false;
+	if ( true === $value ) {
+		return SIGNATURE_MODE_ASSERTION;
 	}
 
 	$normalized = is_scalar( $value ) ? strtolower( trim( (string) $value ) ) : null;
 
-	if ( in_array( $normalized, array( '0', 'false', 'no', 'off' ), true ) ) {
-		return false;
+	if ( in_array( $normalized, array( '0', 'false', 'no', 'off', SIGNATURE_MODE_COVERING ), true ) ) {
+		return SIGNATURE_MODE_COVERING;
 	}
 
-	if ( in_array( $normalized, array( '1', 'true', 'yes', 'on' ), true ) ) {
-		return true;
+	if ( in_array( $normalized, array( '1', 'true', 'yes', 'on', SIGNATURE_MODE_ASSERTION ), true ) ) {
+		return SIGNATURE_MODE_ASSERTION;
 	}
 
 	return null;
@@ -1744,10 +2245,7 @@ function build_from_env() {
 				'url'     => sp_home_url( '/sso/verify' ),
 				'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST',
 			),
-			'NameIDFormat'             => env(
-				'VIP_SAML_NAMEID_FORMAT',
-				'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'
-			),
+			'NameIDFormat'             => env( 'VIP_SAML_NAMEID_FORMAT', NAME_ID_FORMAT_UNSPECIFIED ),
 		),
 		'idp'     => $idp,
 	);

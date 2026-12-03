@@ -34,7 +34,7 @@ class PA002DocsContractTest extends TestCase {
 			$row = self::row( $doc, $setting );
 			$this->assertDoesNotMatchRegularExpression( '/applies only with an SP certificate/i', $row, "$setting row" );
 		}
-		$this->assertMatchesRegularExpression( '/\|\s*`true`\s*\|/', self::row( $doc, 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ), 'default true' );
+		$this->assertMatchesRegularExpression( '/\|\s*`covering`\s*\|/', self::row( $doc, 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ), 'default covering (PA-vip-sso-177)' );
 		$this->assertMatchesRegularExpression( '/\|\s*`false`\s*\|/', self::row( $doc, 'VIP_SAML_WANT_MESSAGES_SIGNED' ), 'default stays false' );
 	}
 

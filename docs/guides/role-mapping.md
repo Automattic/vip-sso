@@ -102,13 +102,34 @@ VIP SSO combines every group the user belongs to, whatever order the identity pr
 > A `sites` mapping removes the user from every network site that the mapping does not list, on every sign-in. Use it only when the mapping lists every site the user needs. While **Automatically add SSO users to network sites they visit, using the default role** is on, the default, a user who signs in on an unlisted site is added back to it with that site's default role. Read more in [VIP SSO on multisite](multisite.md#add-users-to-network-sites).
 
 > **Caution**
-> On a multisite network in network mode with role management on, Super Admin follows the mapping on every SSO sign-in. A user whose sign-in resolves to roles without `superadmin`, including the default role and a per-site (`sites`) mapping, loses Super Admin, even if Super Admin was granted by hand. Only a `network` list can grant it. Super Admin is kept only when the sign-in resolves to no role at all and the identity provider did not send the group attribute, or when the role map has a shape VIP SSO does not recognize (neither `network` nor `sites`, including a value keyed by bare site IDs such as `{"2":["editor"]}`; write it as `{"sites":{"2":["editor"]}}`), which is treated as a configuration mistake rather than a reason to remove every Super Admin. Map every Super Admin's group to `superadmin`, and keep a Super Admin account that does not sign in with SSO.
+> On a multisite network in network mode with role management on, Super Admin follows the mapping on every SSO sign-in. A user whose sign-in resolves to roles without `superadmin`, including the default role and a per-site (`sites`) mapping, loses Super Admin, even if Super Admin was granted by hand. Only a `network` list can grant it. A response that carries no group attribute at all also removes Super Admin, unless your own code grants it: a [`vip_simple_saml_mapped_roles`](hooks.md#vip_simple_saml_mapped_roles) callback (or a `wpsimplesaml_map_role` callback after priority 20) that returns `superadmin` in a `network` list. The role map reads only the group attribute, so on its own it cannot grant Super Admin to such a response. VIP SSO removes it because Keycloak, Entra ID and Okta leave the attribute out for a user who is in no groups, so removing someone from every group at the identity provider is how they are offboarded. Site roles for that sign-in follow the default role, as described above. Super Admin is kept only when the response carries a group attribute and the role map has a shape VIP SSO does not recognize (neither `network` nor `sites`, including a value keyed by bare site IDs such as `{"2":["editor"]}`; write it as `{"sites":{"2":["editor"]}}`), which is treated as a configuration mistake rather than a reason to remove every Super Admin. An identity provider that stops releasing the group attribute by mistake therefore removes Super Admin from each Super Admin who signs in. To restore one, fix the attribute at the identity provider first (otherwise the next sign-in removes Super Admin again), then run `wp super-admin add <user>` (on VIP, `vip @example-app.production -- wp super-admin add <user>`) and confirm with a test sign-in. Map every Super Admin's group to `superadmin`, and keep a Super Admin account that does not sign in with SSO.
 
-VIP SSO writes a `superadmin_granted` line to the [audit log](audit-log.md) when a sign-in grants Super Admin, and a `superadmin_revoked` line when a sign-in removes it. The `reason` field of a `superadmin_revoked` line shows whether the user's roles no longer include `superadmin` or the identity provider sent groups and none matched.
+VIP SSO writes a `superadmin_granted` line to the [audit log](audit-log.md) when a sign-in grants Super Admin, and a `superadmin_revoked` line when a sign-in removes it. The `reason` field of a `superadmin_revoked` line shows whether the user's roles no longer include `superadmin`, the identity provider sent groups and none matched, or the response carried no group attribute (`group attribute absent, treated as no groups`).
+
+## Attribute names recognized automatically
+
+Since 0.15.0, for a field you have not named, VIP SSO uses the first name in the list below that this response carries with a value, so the first sign-in works with an identity provider's default attribute names. Names are compared exactly, and the list order decides, never the order the identity provider sends them in.
+
+| Field | Names, in order |
+|---|---|
+| Email | `email`, `mail`, `urn:oid:0.9.2342.19200300.100.1.3`, `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress`, `urn:oid:1.2.840.113549.1.9.1` |
+| First name | `firstName`, `givenName`, `given_name`, `urn:oid:2.5.4.42`, `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/givenname` |
+| Last name | `lastName`, `sn`, `surname`, `family_name`, `urn:oid:2.5.4.4`, `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname` |
+| Display name (used for nothing but the display name) | `displayName`, `urn:oid:2.16.840.1.113730.3.1.241`, `http://schemas.microsoft.com/identity/claims/displayname`, `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name` |
+| Groups | `groups`, `urn:oid:1.3.6.1.4.1.5923.1.5.1.1` (`isMemberOf`), `http://schemas.microsoft.com/ws/2008/06/identity/claims/groups`, `http://schemas.microsoft.com/ws/2008/06/identity/claims/role`, `urn:oid:1.3.6.1.4.1.5923.1.1.1.7` (`eduPersonEntitlement`), `memberOf`, `Role` |
+
+- **A name you chose always wins.** A name in the **VIP SSO** section's fields or in `VIP_SAML_ATTRIBUTE_MAP`, or a **Group attribute** other than the default `groups` (or `VIP_SAML_ROLE_ATTRIBUTE`), is used as it is. If the response lacks it, nothing falls back to the list: the value is missing, as it was before 0.15.0.
+- **`.../claims/name` maps to the display name only.** Entra often puts the user principal name there.
+- **Group names that are GUIDs.** Entra can send group object IDs instead of names (from the Entra plan for this release; Microsoft's group claim options were not re-fetched). Key the role map by what the response carries.
+- **`wp vip-sso preflight` shows what matched.** The `config` check's `detail.attributes_matched` lists the names the last recorded sign-in matched (names only, never values) and whether the email came from an attribute or from the NameID.
+
+## Group overage
+
+Entra omits the groups claim for a user in more than 150 groups, and sends `http://schemas.microsoft.com/claims/groups.link` instead (Microsoft's limit; see [Microsoft Entra ID](identity-provider-compatibility.md#group-overage)). With role management on, a sign-in whose response carries that attribute and no group attribute is refused as `group_overage` (since 0.15.0). No role changes, no account is created, and no session starts, because treating the missing groups as "no groups" would silently give the user the default role, and in network mode would remove Super Admin. An app role claim does not count as the group list for this check unless you name it in `VIP_SAML_ROLE_ATTRIBUTE`. The attribute names that mean overage are filterable with [`vip_sso_group_overage_attributes`](hooks.md#vip_sso_group_overage_attributes). A response that carries a group attribute, even an empty one, and every response while role management is off, is not affected.
 
 ## Map profile attributes
 
-VIP SSO reads four profile values from the sign-in response. The defaults suit most identity providers:
+VIP SSO reads four profile values from the sign-in response. The defaults suit most identity providers, and [other common names are recognized automatically](#attribute-names-recognized-automatically):
 
 | WordPress field | Default SAML attribute | Key in `VIP_SAML_ATTRIBUTE_MAP` |
 |---|---|---|
@@ -117,8 +138,8 @@ VIP SSO reads four profile values from the sign-in response. The defaults suit m
 | Last name | `lastName` | `last_name` |
 | Username | `email` | `user_login` |
 
-- When the identity provider sends the NameID in email address format, which is the default, the email address comes from the NameID and the email attribute is not used.
-- The username comes from the username attribute. If the response does not include it, the username is the NameID.
+- When the response carries no email attribute, the email address comes from the NameID, if its format is the email address format, or the unspecified format for Google Workspace and Okta. Read [Choose the NameID](configure-identity-provider.md#choose-the-nameid). The email attribute is used whenever the response carries one.
+- The username of a new account is the email attribute the response carries (since 0.15.0), unless you name a username attribute in `VIP_SAML_ATTRIBUTE_MAP`. Before 0.15.0, a site that named an email attribute but no username attribute got the NameID as the username. If the response carries no email attribute, the username is the NameID.
 - The username is set only when the account is created. The first name and last name are set when the account is created and updated at a later sign-in when the response carries a different, non-empty value. An empty or missing attribute never blanks a name. Each name is sanitized and cut to 100 characters, and VIP Support accounts are never updated. Read more in [Sign in with SSO](sign-in-with-sso.md). The [`vip_sso_sync_profile_names`](hooks.md#vip_sso_sync_profile_names) filter turns the update off.
 - WordPress matches returning users by email address.
 

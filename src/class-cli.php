@@ -81,6 +81,11 @@ class CLI {
 				'key'   => 'sp_cert_configured',
 				'value' => is_array( $config['sp'] ?? null ) && ! empty( $config['sp']['x509cert'] ) ? 'yes' : 'no',
 			),
+			// Public facts only: which keypair decrypts, never the key (PA-vip-sso-180).
+			array(
+				'key'   => 'sp_key_source',
+				'value' => SpKey\inspect( $config, time() )['source'],
+			),
 			array(
 				'key'   => 'role_map_entries',
 				'value' => (string) count( env_json( 'VIP_SAML_ROLE_MAP' ) ),
@@ -244,9 +249,168 @@ class CLI {
 	}
 
 	/**
+	 * Show, rotate or delete the managed SP encryption keypair.
+	 *
+	 * With no VIP_SAML_SP_CERT and VIP_SAML_SP_KEY set, VIP SSO makes an RSA-3072
+	 * keypair the first time its SP metadata is requested, keeps the private key
+	 * sealed in the database and publishes the certificate as an encryption key
+	 * only, so an identity provider that encrypts assertions by default can sign
+	 * people in with nothing changed on its side. The key decrypts and never
+	 * signs. A keypair from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY always wins.
+	 *
+	 * `status` prints the source, the certificate's fingerprint and dates, and
+	 * whether the key opens. It never prints the key. `rotate` makes a new
+	 * keypair and keeps the old one published and usable for an overlap window,
+	 * so give the identity provider the new SP metadata within it. `delete` removes
+	 * the keypair; the next metadata request makes a new one. After the WordPress
+	 * salts change the sealed key no longer opens: run `rotate` and send the new
+	 * SP metadata to the identity provider.
+	 *
+	 * In network mode the keypair is the network's; with per-site SSO configs on
+	 * a multisite (VIP_SAML_NETWORK_MODE=false) it is each site's own, so run
+	 * the command with --url.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <action>
+	 * : status, rotate or delete.
+	 *
+	 * [--overlap-days=<days>]
+	 * : With rotate: days the replaced keypair stays published and usable, 1 to 90 (default 30).
+	 *
+	 * [--yes]
+	 * : Answer yes to the confirmation prompt of rotate and delete.
+	 *
+	 * [--format=<format>]
+	 * : With status: table or json.
+	 * ---
+	 * default: table
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso sp-key status
+	 *     wp vip-sso sp-key rotate --overlap-days=14 --yes
+	 *     wp vip-sso sp-key delete --yes
+	 *
+	 * @subcommand sp-key
+	 *
+	 * @param array $args       Positional arguments: the action.
+	 * @param array $assoc_args Options.
+	 */
+	public function sp_key( $args, $assoc_args ) {
+		$action = (string) ( $args[0] ?? '' );
+		$now    = time();
+
+		if ( ! in_array( $action, array( 'status', 'rotate', 'delete' ), true ) || count( $args ) > 1 ) {
+			WP_CLI::error( 'Give one action: status, rotate or delete.' );
+		}
+
+		if ( 'status' === $action ) {
+			$this->sp_key_status( $assoc_args, $now );
+			return;
+		}
+
+		if ( SpKey\operator_keypair_configured() && 'rotate' === $action ) {
+			WP_CLI::error( 'VIP_SAML_SP_CERT or VIP_SAML_SP_KEY is set, so the managed keypair is not in use and nothing was changed. Rotate that keypair where it is set.' );
+		}
+
+		$days = (string) ( $assoc_args['overlap-days'] ?? (string) SpKey\OVERLAP_DAYS );
+
+		if ( 'rotate' === $action && ( ! ctype_digit( $days ) || (int) $days < 1 || (int) $days > SpKey\OVERLAP_MAX_DAYS ) ) {
+			WP_CLI::error( sprintf( 'Invalid --overlap-days "%s". Use a whole number from 1 to %d.', $days, SpKey\OVERLAP_MAX_DAYS ) );
+		}
+
+		// As unbind: with no terminal to ask, WP_CLI::confirm() ends with exit 0 and no message.
+		if ( empty( $assoc_args['yes'] ) && ! $this->stdin_is_tty() ) {
+			WP_CLI::error( 'There is no terminal to ask for confirmation, so nothing was changed. Add --yes to continue without a prompt.' );
+		}
+
+		if ( 'delete' === $action ) {
+			WP_CLI::confirm( 'Delete the managed SP encryption keypair? Responses encrypted to it will be refused until the identity provider has the SP metadata of a new one.', $assoc_args );
+			SpKey\delete_keypair();
+			WP_CLI::success( 'Deleted the managed SP encryption keypair. The next SP metadata request makes a new one.' );
+			return;
+		}
+
+		WP_CLI::confirm( 'Make a new SP encryption keypair? The identity provider must be given the new SP metadata.', $assoc_args );
+
+		$result = SpKey\rotate( (int) $days, $now );
+
+		if ( ! $result['ok'] ) {
+			$hints = array(
+				'generate_failed' => 'OpenSSL could not generate a keypair.',
+				'seal_failed'     => 'The private key could not be sealed: libsodium or the WordPress salts are unavailable.',
+				'write_failed'    => 'The keypair could not be saved.',
+			);
+
+			WP_CLI::error( sprintf( 'Nothing was changed. %s', $hints[ $result['reason'] ] ?? 'The keypair was not rotated.' ) );
+		}
+
+		WP_CLI::success( sprintf( 'Made a new SP encryption keypair. The replaced one stays published and usable for %d day(s). Give the identity provider the SP metadata now (wp vip-sso status shows the URL).', (int) $days ) );
+	}
+
+	/**
+	 * The status action of sp-key: public facts, as a table or JSON.
+	 *
+	 * @param array $assoc_args Options.
+	 * @param int   $now        Current Unix time.
+	 */
+	private function sp_key_status( array $assoc_args, $now ) {
+		$format = (string) ( $assoc_args['format'] ?? 'table' );
+
+		if ( ! in_array( $format, array( 'table', 'json' ), true ) ) {
+			WP_CLI::error( sprintf( 'Invalid format "%s". Use table or json.', $format ) );
+		}
+
+		$info = SpKey\inspect( Preflight\build_config()['config'], $now );
+		$date = static fn( $time ) => $time > 0 ? gmdate( 'Y-m-d', (int) $time ) : '-';
+		$rows = array(
+			array(
+				'key'   => 'source',
+				'value' => $info['source'],
+			),
+			array(
+				'key'   => 'state',
+				'value' => 'managed' === $info['source'] ? ( 'ok' === $info['state'] ? ( $info['openable'] ? 'ok' : 'cannot be opened' ) : 'unreadable record' ) : '-',
+			),
+			array(
+				'key'   => 'fingerprint_sha256',
+				'value' => '' !== $info['fingerprint'] ? $info['fingerprint'] : '-',
+			),
+			array(
+				'key'   => 'created',
+				'value' => $date( $info['created'] ),
+			),
+			array(
+				'key'   => 'expires',
+				'value' => $date( $info['not_after'] ),
+			),
+			array(
+				'key'   => 'previous_until',
+				'value' => $date( $info['previous_until'] ),
+			),
+			array(
+				'key'   => 'previous_fingerprint_sha256',
+				'value' => '' !== $info['previous_fingerprint'] ? $info['previous_fingerprint'] : '-',
+			),
+		);
+
+		if ( 'json' === $format ) {
+			WP_CLI::line( (string) wp_json_encode( array_column( $rows, 'value', 'key' ), JSON_UNESCAPED_SLASHES ) );
+			return;
+		}
+
+		WP_CLI\Utils\format_items( 'table', $rows, array( 'key', 'value' ) );
+	}
+
+	/**
 	 * Bind an account to the identity provider principal allowed to sign in to it.
 	 *
 	 * With --name-id, binds the account to that exact NameID and format now.
+	 * With --name-id and --subject-attribute, binds it to that value of that
+	 * assertion attribute instead, for an identity provider whose NameID is
+	 * transient (see below).
 	 * With --next-sign-in, approves the account's next matching sign-in to bind
 	 * whatever NameID arrives, for a short window. In strict mode (the default)
 	 * an administrator-level account that is not bound cannot sign in with SSO
@@ -257,6 +421,15 @@ class CLI {
 	 * what the identity provider sends. When unsure, use --next-sign-in and have
 	 * the person sign in now. Anyone whose assertion matches the account can use
 	 * the approval until it is used or expires, so keep the window short.
+	 *
+	 * A transient NameID changes at every sign-in and cannot be bound. When the
+	 * assertion carries a stable attribute (pairwise-id, subject-id,
+	 * eduPersonTargetedID, Entra's object ID, or the one named by
+	 * VIP_SAML_SUBJECT_ATTRIBUTE), VIP SSO binds that instead, and only while
+	 * the NameID is transient or absent. bind it ahead of time with
+	 * --subject-attribute: the value and the attribute Name must be what the
+	 * assertion carries. pairwise-id and subject-id values are
+	 * unique@scope; the scope is not case sensitive.
 	 *
 	 * An account that already has a binding needs --replace. Nothing prints the
 	 * NameID, email address or login of any account: the output names the user ID.
@@ -283,7 +456,13 @@ class CLI {
 	 * urn:oasis:names:tc:SAML:2.0:nameid-format:persistent, or none when the
 	 * assertion has no Format. With --name-id only. Default: VIP_SAML_NAMEID_FORMAT
 	 * when set, else urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress.
-	 * Transient formats cannot be bound.
+	 * Transient formats cannot be bound. Not with --subject-attribute.
+	 *
+	 * [--subject-attribute=<name>]
+	 * : Bind --name-id as the value of this assertion attribute (its Name, such
+	 * as urn:oasis:names:tc:SAML:attribute:pairwise-id) instead of as a NameID.
+	 * It must be one VIP SSO reads as a subject: the built-in list, or the one
+	 * VIP_SAML_SUBJECT_ATTRIBUTE names. With --name-id only.
 	 *
 	 * [--next-sign-in]
 	 * : Approve the account's next matching sign-in to bind whatever NameID arrives.
@@ -302,6 +481,7 @@ class CLI {
 	 *     wp vip-sso bind 12 --next-sign-in
 	 *     wp vip-sso bind 12 --name-id=7c1f0a2e-5d4b-4e1a-9a52-0d5c1e3a9b10 --format=urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
 	 *     printf %s 'person@corp.example' | wp vip-sso bind 12 --name-id=-
+	 *     wp vip-sso bind 12 --name-id=k3j2h1g@gatech.edu --subject-attribute=urn:oasis:names:tc:SAML:attribute:pairwise-id
 	 *     wp vip-sso bind 12 --replace --next-sign-in --window=30
 	 *
 	 * @subcommand bind
@@ -330,6 +510,16 @@ class CLI {
 			WP_CLI::error( '--format applies only with --name-id.' );
 		}
 
+		$by_attribute = array_key_exists( 'subject-attribute', $assoc_args );
+
+		if ( $by_attribute && ! $has_id ) {
+			WP_CLI::error( '--subject-attribute applies only with --name-id.' );
+		}
+
+		if ( $by_attribute && array_key_exists( 'format', $assoc_args ) ) {
+			WP_CLI::error( '--format does not apply with --subject-attribute: an attribute value has no NameID Format.' );
+		}
+
 		// The default is applied here, not as a docblock default: WP-CLI would
 		// fill that in and --window could no longer be told from an absent one.
 		$minutes = Identity\DEFAULT_WINDOW_MINUTES;
@@ -353,8 +543,9 @@ class CLI {
 		$hash = '';
 
 		if ( $has_id ) {
-			$format = $this->bind_format( $assoc_args );
-			$name   = $assoc_args['name-id'];
+			$attribute = $by_attribute ? $this->subject_attribute( $assoc_args['subject-attribute'] ) : '';
+			$format    = $by_attribute ? '' : $this->bind_format( $assoc_args );
+			$name      = $assoc_args['name-id'];
 
 			if ( '-' === $name ) {
 				$name = $this->read_stdin();
@@ -364,7 +555,20 @@ class CLI {
 				WP_CLI::error( 'Invalid --name-id. Give 1 to 1024 bytes of text with no control characters (UTF-8, whitespace is kept as given).' );
 			}
 
-			$hash = Security\name_id_hash( $name, $format );
+			if ( $by_attribute ) {
+				// The value as a sign-in would bind it (the same function), so the hashes agree.
+				$canonical = Identity\canonical_subject_value( $attribute, $name );
+
+				if ( null === $canonical ) {
+					WP_CLI::error( 'Invalid --name-id for that attribute: pairwise-id and subject-id values are unique@scope (the unique part 1 to 127 letters, digits, = or -, starting and ending with a letter or digit; the scope a domain name).' );
+				}
+
+				$hash = Security\subject_hash( $attribute, $canonical );
+				unset( $canonical );
+			} else {
+				$hash = Security\name_id_hash( $name, $format );
+			}
+
 			unset( $name );
 		}
 
@@ -464,8 +668,9 @@ class CLI {
 
 		WP_CLI::success(
 			sprintf(
-				'Bound user %d. The next sign-in must present this NameID and format exactly, byte for byte.%s',
+				'Bound user %d. The next sign-in must present this %s exactly, byte for byte.%s',
 				$id,
+				$by_attribute ? 'attribute value (when its NameID is transient or absent)' : 'NameID and format',
 				'' === $idp ? '' : ' Identity provider: ' . $this->idp_label( $idp ) . '.'
 			)
 		);
@@ -861,6 +1066,26 @@ class CLI {
 		}
 
 		return $format;
+	}
+
+	/**
+	 * The attribute Name `bind --subject-attribute` binds under. It must be one
+	 * a sign-in reads as a subject (Identity\subject_attribute_names()), or the
+	 * binding could never match. Ends the command on one that is not.
+	 *
+	 * @param mixed $value The option value.
+	 * @return string
+	 */
+	private function subject_attribute( $value ) {
+		if ( ! is_string( $value ) || '' === $value || strlen( $value ) > Identity\SUBJECT_NAME_MAX || 1 === preg_match( '/[\x00-\x1F\x7F]/', $value ) ) {
+			WP_CLI::error( 'Invalid --subject-attribute. Give the attribute Name exactly as the assertion carries it.' );
+		}
+
+		if ( ! in_array( $value, Identity\subject_attribute_names(), true ) ) {
+			WP_CLI::error( 'That attribute is not one VIP SSO reads as a sign-in subject here: it is not in the built-in list, or VIP_SAML_SUBJECT_ATTRIBUTE names another. A binding to it would never match. Nothing was changed.' );
+		}
+
+		return $value;
 	}
 
 	/**

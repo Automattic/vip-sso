@@ -37,6 +37,22 @@ namespace RobRichards\XMLSecLibs {
 	}
 }
 
+/*
+ * The managed SP key module (src/sp-key.php) is counted too, under the same
+ * key: through 0.15.0 b9d0b57 its live_pem() tried RSA-OAEP on the posted
+ * EncryptedKey before the screen (verify 0.15.0 r1 F-03). A private-key
+ * operation it ever makes again shows up in the same count.
+ */
+namespace WPVIP\SSO\SpKey {
+
+	if ( ! function_exists( __NAMESPACE__ . '\\openssl_private_decrypt' ) ) {
+		function openssl_private_decrypt( $data, &$decrypted_data, $private_key, $padding = OPENSSL_PKCS1_PADDING ) {
+			$GLOBALS['__xmlseclibs_crypto_calls']['openssl_private_decrypt'] = ( $GLOBALS['__xmlseclibs_crypto_calls']['openssl_private_decrypt'] ?? 0 ) + 1;
+			return \openssl_private_decrypt( $data, $decrypted_data, $private_key, $padding );
+		}
+	}
+}
+
 namespace {
 	/**
 	 * Decryption calls xmlseclibs has made since the last reset.

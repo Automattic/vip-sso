@@ -101,12 +101,29 @@ class ConfigAuditRateLimitTest extends TestCase {
 	// --- V1-05: assertion_signing_disabled -----------------------------------
 
 	/**
+	 * The downgrade the line reports (PA-vip-sso-177): the setting chose the
+	 * strict `assertion` mode and a vip_simple_saml_settings filter leaves
+	 * php-saml's wantAssertionsSigned off. The setting alone (`false`) is the
+	 * covering default and writes nothing.
+	 */
+	private function downgrade_assertion_signing(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
+		add_filter(
+			'vip_simple_saml_settings',
+			static function ( $config ) {
+				$config['security']['wantAssertionsSigned'] = false;
+				return $config;
+			}
+		);
+	}
+
+	/**
 	 * Verify's probe: twenty anonymous /sso/metadata requests on a site with
 	 * VIP_SAML_WANT_ASSERTIONS_SIGNED off wrote twenty lines.
 	 */
 	public function test_twenty_requests_write_one_assertion_signing_disabled_line(): void {
 		$this->configure_idp_env();
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->downgrade_assertion_signing();
 
 		for ( $request = 0; $request < 20; $request++ ) {
 			$this->next_request();
@@ -116,7 +133,7 @@ class ConfigAuditRateLimitTest extends TestCase {
 		$lines = $this->lines( 'assertion_signing_disabled' );
 
 		$this->assertCount( 1, $lines );
-		$this->assertStringContainsString( 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}', $lines[0] );
+		$this->assertStringContainsString( 'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_settings"}', $lines[0] );
 	}
 
 	/**
@@ -130,10 +147,10 @@ class ConfigAuditRateLimitTest extends TestCase {
 	 */
 	public function test_a_request_inside_an_hour_another_request_claimed_writes_no_line(): void {
 		$this->configure_idp_env();
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->downgrade_assertion_signing();
 
 		// What the earlier request left in the persistent object cache.
-		$this->assertFalse( \WPVIP\SSO\Security\audit_line_recently_written( 'config|1|assertion_signing_disabled|VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
+		$this->assertFalse( \WPVIP\SSO\Security\audit_line_recently_written( 'config|1|assertion_signing_disabled|vip_simple_saml_settings' ) );
 
 		$config = finalize( [] );
 
@@ -141,21 +158,27 @@ class ConfigAuditRateLimitTest extends TestCase {
 		$this->assertSame( [], $this->lines( 'assertion_signing_disabled' ) );
 	}
 
-	/** The site with no IdP that V1-05 was found on: the SP-only metadata builder. */
+	/**
+	 * The site with no IdP that V1-05 was found on: the SP-only metadata
+	 * builder. It has no code-layer comparison to audit (it only serves
+	 * metadata), so the line it can still write is the unrecognized value one,
+	 * and that is limited the same way.
+	 */
 	public function test_the_sp_only_metadata_builder_is_limited_the_same_way(): void {
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=flase' );
 
 		for ( $request = 0; $request < 5; $request++ ) {
 			$this->next_request();
 			\WPVIP\SSO\Config\sp_only_config();
 		}
 
-		$this->assertCount( 1, $this->lines( 'assertion_signing_disabled' ) );
+		$this->assertCount( 1, $this->lines( 'config_value_ignored' ) );
+		$this->assertSame( [], $this->lines( 'assertion_signing_disabled' ) );
 	}
 
 	public function test_the_claim_is_one_object_cache_add_for_an_hour_and_no_database_write(): void {
 		$this->configure_idp_env();
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->downgrade_assertion_signing();
 
 		finalize( [] );
 
@@ -173,7 +196,7 @@ class ConfigAuditRateLimitTest extends TestCase {
 
 	public function test_the_line_is_written_again_once_the_hour_has_passed(): void {
 		$this->configure_idp_env();
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->downgrade_assertion_signing();
 
 		finalize( [] );
 		$this->next_request();
@@ -190,7 +213,7 @@ class ConfigAuditRateLimitTest extends TestCase {
 	/** No persistent object cache: the add never outlives the request, so the old rule holds. */
 	public function test_without_a_persistent_object_cache_the_line_is_once_per_request_as_before(): void {
 		$this->configure_idp_env();
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->downgrade_assertion_signing();
 
 		for ( $request = 0; $request < 3; $request++ ) {
 			$this->forget_claims();
@@ -204,7 +227,7 @@ class ConfigAuditRateLimitTest extends TestCase {
 
 	public function test_each_site_of_a_network_gets_its_own_line_and_its_own_hour(): void {
 		$this->configure_idp_env();
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+		$this->downgrade_assertion_signing();
 		$GLOBALS['__wp_is_multisite'] = true;
 
 		foreach ( [ 1, 2, 1, 2, 3 ] as $site ) {

@@ -3,7 +3,8 @@
  * Runs when the plugin is deleted from wp-admin (a `plugins/` install; a
  * `client-mu-plugins` copy is never "deleted", so nothing runs there).
  *
- * Drops the replay and NameID claim tables and the schema marker, and the
+ * Drops the replay and NameID claim tables and the schema marker, the managed
+ * SP encryption keypair (PA-vip-sso-180), and the
  * stored data of the removed VIP Dashboard sync, and clears the plugin's
  * cron events, the cached administrator count and the census on every site of a network. The plugin
  * is gone, so there is nothing left for the claims to protect. The table
@@ -80,6 +81,13 @@ const UNINSTALL_CENSUS_TRANSIENT = 'vip_sso_unbound_admins';
  */
 const UNINSTALL_CENSUS_OPTIONS = array( 'vip_sso_census', 'vip_sso_census_progress', 'vip_sso_census_generation' );
 
+/**
+ * The matched attribute names option (Users\ATTRIBUTES_MATCHED_OPTION,
+ * PA-vip-sso-182), an option on each site. tests/UninstallTest.php fails when
+ * the names differ.
+ */
+const UNINSTALL_ATTRIBUTES_MATCHED_OPTION = 'vip_sso_attributes_matched';
+
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
 const UNINSTALL_SITES_MAX_PAGES = 50;
@@ -109,6 +117,9 @@ function uninstall_delete_census_transient() {
 		foreach ( UNINSTALL_CENSUS_OPTIONS as $option ) {
 			delete_site_option( $option );
 		}
+
+		// The managed SP keypair of a network in network mode (PA-vip-sso-180).
+		Store\sp_keypair_delete_everywhere( true );
 	}
 }
 
@@ -122,6 +133,11 @@ function uninstall_delete_site_census() {
 	foreach ( UNINSTALL_CENSUS_OPTIONS as $option ) {
 		delete_option( $option );
 	}
+
+	delete_option( UNINSTALL_ATTRIBUTES_MATCHED_OPTION );
+
+	// The managed SP keypair of this site (per-site mode and single sites; PA-vip-sso-180).
+	Store\sp_keypair_delete_everywhere();
 }
 
 Store\uninstall();

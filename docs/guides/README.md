@@ -52,14 +52,15 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 - [Migrate from WP Simple SAML](migrate-from-wp-simple-saml.md): Move a site from the standalone WP Simple SAML plugin: what to record first, what carries over, what behaves differently, the order of the deployment, how to roll back, and what to check in the site's own code.
 - [Install VIP SSO](install.md): Add the plugin to the site's repository and activate it.
 - [Configure the identity provider](configure-identity-provider.md): Exchange metadata with the identity provider, choose the NameID, bind accounts to their identity, change the identity provider, and test the first sign-in.
+- [Identity provider compatibility and setup](identity-provider-compatibility.md): A matrix of every SAML identity provider on the MiniOrange list, with how each was tested, what you change on the identity provider (nothing, where that holds), and a setup section for each.
 - [VIP SSO settings](settings.md): Every field in the **SSO Configuration** and **VIP SSO** sections of the settings screen.
 - [Map identity provider groups to roles](role-mapping.md): Role mapping, the default role, and profile attribute mapping.
 - [VIP SSO on multisite](multisite.md): Network mode, cross-site sign-in, and adding users to network sites.
 - [Force SSO](force-sso.md): Require SSO for every sign-in, and what that closes.
-- [Signing, encryption, and certificate rotation](certificates.md): Service provider certificates, signature policy, encrypted assertions, and rotating the identity provider certificate.
+- [Signing, encryption, and certificate rotation](certificates.md): Service provider certificates, the managed encryption key, signature policy, encrypted assertions, and rotating the identity provider certificate.
 - [Kill switch](kill-switch.md): Turn off SSO from outside WordPress.
 - [Configuration reference](configuration-reference.md): Every configuration constant, the `VIP_SSO_CONFIG` array, and the order in which settings are applied.
-- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, `wp vip-sso install-tables`, and `wp vip-sso bind`, `unbind`, and `bindings` for account binding.
+- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, `wp vip-sso install-tables`, `wp vip-sso sp-key`, and `wp vip-sso bind`, `unbind`, and `bindings` for account binding.
 - [VIP SSO status ability](status-ability.md): The read-only `vip-sso/status` ability.
 - [VIP SSO preflight ability](preflight-ability.md): The read-only `vip-sso/preflight` ability, the readiness checks of `wp vip-sso preflight` for agents.
 - [Style the SSO login button](login-button.md): Classes and filters for the button on the login screen.

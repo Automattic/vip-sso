@@ -532,6 +532,17 @@ if ( ! function_exists( 'sanitize_text_field' ) ) {
 	}
 }
 
+if ( ! function_exists( 'is_email' ) ) {
+	/** Core's is_email() in outline (PA-vip-sso-182): local@domain.tld, at most 254 bytes, no spaces; returns the address or false. */
+	function is_email( $email ) {
+		if ( ! is_string( $email ) || strlen( $email ) < 6 || strlen( $email ) > 254 ) {
+			return false;
+		}
+
+		return 1 === preg_match( '/^[^@\s]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/', $email ) ? $email : false;
+	}
+}
+
 if ( ! function_exists( 'wp_slash' ) ) {
 	function wp_slash( $value ) {
 		if ( is_array( $value ) ) {
@@ -1741,6 +1752,22 @@ if ( ! function_exists( 'delete_option' ) ) {
 	function delete_option( $name ) {
 		vip_sso_test_record_write( 'delete_option' );
 		unset( $GLOBALS['__wp_options'][ $name ] );
+		// A row add_option() wrote goes too (PA-vip-sso-180: the managed SP keypair is added, then deleted).
+		unset( $GLOBALS['__wp_option_rows'][ $GLOBALS['__wp_current_blog'] ][ $name ] );
+		return true;
+	}
+}
+
+if ( ! function_exists( 'add_site_option' ) ) {
+	/** Core's add_network_option(): add-only, false when the network option exists (PA-vip-sso-180). */
+	function add_site_option( $name, $value ) {
+		vip_sso_test_record_write( 'add_site_option' );
+
+		if ( array_key_exists( $name, $GLOBALS['__wp_site_options'] ?? [] ) ) {
+			return false;
+		}
+
+		$GLOBALS['__wp_site_options'][ $name ] = $value;
 		return true;
 	}
 }
@@ -1840,10 +1867,15 @@ require_once dirname( __DIR__ ) . '/src/namespace.php';
 require_once dirname( __DIR__ ) . '/src/config.php';
 require_once dirname( __DIR__ ) . '/src/users.php';
 require_once dirname( __DIR__ ) . '/src/store.php';
+// PA-vip-sso-180: absent on the base commit, where the new tests must fail one by one, not stop the run.
+if ( is_file( dirname( __DIR__ ) . '/src/sp-key.php' ) ) {
+	require_once dirname( __DIR__ ) . '/src/sp-key.php';
+}
 require_once dirname( __DIR__ ) . '/src/security.php';
 require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
 require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';
 require_once dirname( __DIR__ ) . '/src/audience-binding.php';
+require_once dirname( __DIR__ ) . '/src/covering-signature.php';
 require_once dirname( __DIR__ ) . '/src/sp-metadata.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';

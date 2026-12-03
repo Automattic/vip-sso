@@ -1430,13 +1430,20 @@ class IdentityBindingTest extends TestCase {
 
 	// 11. order
 
-	public function test_the_priorities_are_1_2_3_5_6_7_8_18_19_20(): void {
+	public function test_the_priorities_are_1_2_3_4_5_6_7_8_9_18_19_20_21(): void {
 		$registered = self::registered( 'wpsimplesaml_match_user' );
 
 		// 2: the Audience and Recipient requirement (PA-vip-sso-038), ahead of replay protection.
 		// 3: the one-time claim of the sign-in answer (PA-vip-sso-163), between the two.
-		$this->assertSame( [ 1, 2, 3, 5, 6, 7, 8, 18, 19, 20 ], array_keys( $registered ) );
-		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
+		// 4: the NameID email fallback (PA-vip-sso-182), before the checks that judge the account it names.
+		// 9: the group overage refusal (PA-vip-sso-184), after the binding at 8 and before roles at 18.
+		// 21: the attributes-matched record (PA-vip-sso-182), after every writer.
+		$this->assertSame( [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 18, 19, 20, 21 ], array_keys( $registered ) );
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\match_name_id_email_account' ], $registered[4] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Users\\refuse_group_overage' ], $registered[9] );
+		$this->assertSame( [ 'WPVIP\\SSO\\Users\\record_attributes_matched' ], $registered[21] );
+		// The covering floor (PA-vip-sso-177) runs first at 2, then the binding.
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_covering_signature', 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\claim_sign_in_answer' ], $registered[3] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding_early' ], $registered[8] );

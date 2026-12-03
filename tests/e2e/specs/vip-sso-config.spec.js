@@ -37,31 +37,34 @@ test.describe( 'VIP_SSO_CONFIG on a real instance', () => {
 	} );
 
 	test( "a real login: the array's role map and attribute map apply, not the constants'", async ( { page, request } ) => {
+		const email = 'cfg-mapped-user@example.test';
 		await setUserGroups( request, 'cfg-mapped-user', [ 'CMS-Editors' ] );
-		try { wp( CLI, 'user delete cfg-mapped-user --yes' ); } catch ( e ) { /* first run */ }
+		try { wp( CLI, `user delete ${ email } --yes` ); } catch ( e ) { /* first run */ }
 
 		await loginViaKeycloak( page, BASE, 'cfg-mapped-user' );
 		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
 
-		// NameID is the username, so upstream uses it as the login and takes
-		// the email from the mapped "mail" attribute.
-		const user = JSON.parse( wp( CLI, 'user get cfg-mapped-user --format=json --fields=user_login,user_email,roles' ) );
-		expect( user.user_login ).toBe( 'cfg-mapped-user' );
-		expect( user.user_email ).toBe( 'cfg-mapped-user@example.test' );
+		// The email comes from the array's mapped "mail" attribute. The array names no login attribute, so the
+		// login follows that email attribute (G4, PA-vip-sso-182, plan 3.4; new installs assumed), not the
+		// username NameID upstream used through 0.14.0.
+		const user = JSON.parse( wp( CLI, `user get ${ email } --format=json --fields=user_login,user_email,roles` ) );
+		expect( user.user_login, 'G4: the login follows the email attribute' ).toBe( email );
+		expect( user.user_email ).toBe( email );
 		expect( user.roles, 'VIP_SSO_CONFIG role_map (author), not VIP_SAML_ROLE_MAP (editor)' ).toBe( 'author' );
 
 		// givenName/surname via the array; the constant's first_name ->
 		// "not-sent" would have left the name blank.
-		expect( wp( CLI, 'user meta get cfg-mapped-user first_name' ).trim() ).toBe( 'Cora' );
-		expect( wp( CLI, 'user meta get cfg-mapped-user last_name' ).trim() ).toBe( 'Figg' );
+		expect( wp( CLI, `user meta get ${ email } first_name` ).trim() ).toBe( 'Cora' );
+		expect( wp( CLI, `user meta get ${ email } last_name` ).trim() ).toBe( 'Figg' );
 	} );
 
 	test( "an unmapped user lands on the array's default role, not the constant's", async ( { page, request } ) => {
+		const email = 'cfg-unmapped-user@example.test';
 		await setUserGroups( request, 'cfg-unmapped-user', [] );
-		try { wp( CLI, 'user delete cfg-unmapped-user --yes' ); } catch ( e ) { /* first run */ }
+		try { wp( CLI, `user delete ${ email } --yes` ); } catch ( e ) { /* first run */ }
 
 		await loginViaKeycloak( page, BASE, 'cfg-unmapped-user' );
-		expect( wp( CLI, 'user get cfg-unmapped-user --field=roles' ).trim() ).toBe( 'contributor' );
-		expect( wp( CLI, 'user get cfg-unmapped-user --field=user_email' ).trim() ).toBe( 'cfg-unmapped-user@example.test' );
+		expect( wp( CLI, `user get ${ email } --field=roles` ).trim() ).toBe( 'contributor' );
+		expect( wp( CLI, `user get ${ email } --field=user_login` ).trim(), 'G4: the login follows the email attribute' ).toBe( email );
 	} );
 } );

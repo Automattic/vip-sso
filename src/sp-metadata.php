@@ -37,7 +37,8 @@
  *
  * The document holds nothing private: SP metadata is public by design, and
  * the SP private key never enters it (php-saml publishes the certificate
- * only).
+ * only). With no operator keypair it also carries the managed encryption
+ * certificate, use="encryption" (src/sp-key.php).
  */
 
 namespace WPVIP\SSO\Config;
@@ -121,7 +122,15 @@ function sp_only_metadata() {
 
 		$settings = new \OneLogin\Saml2\Settings( $config, true );
 		$metadata = $settings->getSPMetadata();
-		$errors   = $settings->validateMetadata( $metadata );
+
+		// No operator keypair: publish the managed encryption key, made now
+		// when this is the first request for it (PA-vip-sso-180). An SP
+		// certificate in $config is the operator's, and php-saml published it.
+		if ( ! \WPVIP\SSO\SpKey\config_has_keypair( $config ) ) {
+			$metadata = \WPVIP\SSO\SpKey\publish_in_metadata( $metadata, time() );
+		}
+
+		$errors = $settings->validateMetadata( $metadata );
 	} catch ( \Throwable $e ) {
 		// The class only: a php-saml message can quote settings.
 		$errors = array( get_class( $e ) );
@@ -153,7 +162,7 @@ function sp_only_config(): array {
 			'singleLogoutService'      => array(
 				'url' => sp_endpoint_url( 'sls', $base ),
 			),
-			'NameIDFormat'             => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
+			'NameIDFormat'             => NAME_ID_FORMAT_UNSPECIFIED,
 		),
 	);
 

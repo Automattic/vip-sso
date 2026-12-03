@@ -296,6 +296,57 @@ class UninstallTest extends TestCase {
 
 	}
 
+	/**
+	 * The managed SP encryption keypair (PA-vip-sso-180): the option goes with the plugin, on a single site...
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_single_site_uninstall_deletes_the_managed_sp_keypair(): void {
+		$GLOBALS['__wp_option_rows']  = [ 1 => [ 'vip_sso_sp_keypair' => [ 'value' => [ 'v' => 1 ], 'autoload' => false ] ] ];
+		$GLOBALS['__wp_options']      = [ 'someone_elses' => 1 ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertArrayNotHasKey( 'vip_sso_sp_keypair', $GLOBALS['__wp_option_rows'][1] ?? [] );
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_options'] );
+	}
+
+	/**
+	 * ...and on a network: the network's site option and every site's own option (per-site mode).
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_network_uninstall_deletes_the_managed_sp_keypair_everywhere(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = [ 1, 2, 3 ];
+		$GLOBALS['__wp_current_blog'] = 2;
+		$GLOBALS['__wp_option_rows']  = [
+			1 => [ 'vip_sso_sp_keypair' => [ 'value' => [ 'v' => 1 ], 'autoload' => false ] ],
+			2 => [ 'vip_sso_sp_keypair' => [ 'value' => [ 'v' => 1 ], 'autoload' => false ] ],
+			3 => [ 'vip_sso_sp_keypair' => [ 'value' => [ 'v' => 1 ], 'autoload' => false ] ],
+		];
+		$GLOBALS['__wp_site_options'] = [ 'vip_sso_sp_keypair' => [ 'v' => 1 ], 'someone_elses' => 1 ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		foreach ( [ 1, 2, 3 ] as $site ) {
+			$this->assertArrayNotHasKey( 'vip_sso_sp_keypair', $GLOBALS['__wp_option_rows'][ $site ] ?? [], 'site ' . $site );
+		}
+
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_site_options'] );
+	}
+
+	/** The option name in the store is the one this test and uninstall mean. */
+	public function test_the_managed_sp_keypair_option_name_is_pinned(): void {
+		$this->assertSame( 'vip_sso_sp_keypair', \WPVIP\SSO\Store\SP_KEYPAIR_OPTION );
+	}
+
 	/** uninstall.php cannot load src/census.php for the constants, so the names are written out; the two must agree. */
 	public function test_the_census_option_names_in_uninstall_are_the_ones_src_uses(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );

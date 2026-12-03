@@ -519,9 +519,9 @@ function end_forced_credential_attempt( $user ) {
  *    identity provider it uses now, issued at most SIGN_IN_REUSE_MAX_AGE
  *    seconds ago, is sent to the identity provider with that request again
  *    (reusable_sign_in_url(), PA-vip-sso-169): no row, no cookie, no new
- *    expiry, unless `vip_sso_reuse_sign_in_start` is false
- *    (reuses_sign_in_start()). Any other outstanding request is replaced by
- *    step 3.
+ *    expiry, only when `vip_sso_reuse_sign_in_start` is true, which is not
+ *    the default since 0.15.0 (reuses_sign_in_start()). Any other
+ *    outstanding request is replaced by step 3.
  * 3. Any other start would write rows, so it is counted (sign_in_start_budget(),
  *    red team 0.13.1 VAL-02): past its client's budget it is refused with the
  *    429 page and counted nowhere; past the ceiling of the options table it
@@ -610,14 +610,17 @@ function start_bound_sign_in( $redirect ) {
 
 /**
  * Whether a start from a browser with a young outstanding request sends that
- * request again (PA-vip-sso-169), `vip_sso_reuse_sign_in_start`, default true.
+ * request again (PA-vip-sso-169), `vip_sso_reuse_sign_in_start`, default
+ * false since 0.15.0 (PA-vip-sso-181, D-R1).
  *
  * An identity provider with a replay cache (Shibboleth IdP's default) refuses
  * an AuthnRequest ID it has already seen, so with reuse on a second click
  * within SIGN_IN_REUSE_MAX_AGE shows its "message replay" or "stale request"
- * page (verify 0.13.1 r1 V1-05). False gives the 0.13.0 behavior: every start
- * makes a new request, which replaces the browser's record, and no request
- * is sealed. The start cap is unchanged either way.
+ * page (verify 0.13.1 r1 V1-05). Off, the default for every identity
+ * provider: every start makes a new request, which replaces the browser's
+ * record (the 0.13.0 behavior), and no request is sealed. The start cap is
+ * unchanged either way. Return true from the filter to send the outstanding
+ * request again, for an identity provider known to accept it.
  *
  * @return bool
  */
@@ -626,9 +629,9 @@ function reuses_sign_in_start() {
 	 * Filters whether a second sign-in start from the same browser sends the
 	 * outstanding AuthnRequest again instead of making a new one.
 	 *
-	 * @param bool $reuse Default true.
+	 * @param bool $reuse Default false.
 	 */
-	return false !== apply_filters( 'vip_sso_reuse_sign_in_start', true );
+	return false !== apply_filters( 'vip_sso_reuse_sign_in_start', false );
 }
 
 /**

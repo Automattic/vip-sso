@@ -30,7 +30,9 @@
  *    existing `_vip_saml_name_id_hash` meta, so every sign-in recorded by an
  *    earlier version is already a binding). A later sign-in with a different
  *    NameID is refused. In strict mode (the default) an administrator-level
- *    account that no operator has bound is refused too, because "first
+ *    account that no operator has bound is refused too (administrator-level
+ *    now, or made so by this sign-in's role mapping: privileged_after_sign_in(),
+ *    red team 0.15.0 V-01), because "first
  *    accepted" is the attack when an administrator exists locally and SSO is
  *    switched on: an operator binds it (`wp vip-sso bind`) or approves its
  *    next sign-in. Accounts SSO creates are bound at creation
@@ -53,14 +55,17 @@
  *    sign-in, so a site configuration that copies an entityId with a
  *    certificate of its own is not the same IdP. A sign-in verified by a
  *    certificate outside the set is refused `idp_cert_mismatch`, unless it is
- *    the rotation certificate (VIP_SAML_IDP_CERT_NEW; never an extra signing certificate from pasted
- *    metadata). A set that changes is
+ *    a rotation certificate the operator named: VIP_SAML_IDP_CERT_NEW, and on
+ *    a single site or in network mode every signing certificate after the
+ *    first in operator-supplied metadata (PA-vip-sso-183); never one in
+ *    per-site mode (red team 0.15.0 V-02), see operator_named_certs(). A set that changes is
  *    audited `identity_binding_rotated`; a rollback to a certificate the
  *    site configured at an earlier sign-in stays accepted. A 0.9.0 binding's
  *    single fingerprint is a set of one. A binding with no fingerprint
  *    (0.8.0 and earlier) records the set at its next sign-in. Which configured certificate
  *    verified is found by trying each alone (Security\response_signing_certs()).
- *    An extra signing certificate from pasted metadata that verified a set's
+ *    An extra signing certificate (filter-supplied metadata, any pasted one in
+ *    per-site mode, or one past CERT_SET_MAX) that verified a set's
  *    first write is recorded alone and never widens a set; `cert_source` on
  *    the audit lines says which kind verified (PA-vip-sso-164).
  *
@@ -73,6 +78,7 @@ namespace WPVIP\SSO\Identity;
 
 use function WPVIP\SSO\Census\bump_for_account;
 use function WPVIP\SSO\Config\log_once;
+use function WPVIP\SSO\Config\operator_metadata_signing_certs;
 use function WPVIP\SSO\Config\setting_audit_name;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\normalize_pem;
@@ -80,6 +86,7 @@ use function WPVIP\SSO\Preflight\grants_admin;
 use function WPVIP\SSO\Security\configured_signing_certs;
 use function WPVIP\SSO\Security\log_event;
 use function WPVIP\SSO\Security\name_id_hash;
+use function WPVIP\SSO\Security\subject_hash;
 use function WPVIP\SSO\Security\posted_response_document;
 use function WPVIP\SSO\Security\response_signing_certs;
 use function WPVIP\SSO\Security\saml_auth;
@@ -135,7 +142,7 @@ const LIST_CAP     = 1000;
 const SOURCES = array( 'created', 'first_login', 'operator', 'approved' );
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy', 'name_id_format' );
+const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy', 'name_id_format', 'subject_ambiguous' );
 
 /**
  * Seconds a NameID claim is trusted before it can be repaired. A claim whose
@@ -151,6 +158,9 @@ const NAME_ID_CLAIM_GRACE = 300;
  * lock therefore lands at most the one statement it stalled in.
  */
 const LOCK_DEADLINE_MARGIN = 5;
+
+/** IdP profiles (Preflight\IDP_PROFILES) whose unspecified-format NameID may stand in for the email: unspecified_name_id_is_email(). */
+const UNSPECIFIED_NAME_ID_EMAIL_PROFILES = array( 'google', 'okta' );
 
 /** The `mismatch` values an `identity_refused` line may carry: what did not match. A closed list. */
 const MISMATCH_CLASSES = array( 'idp' );
@@ -240,6 +250,131 @@ function refuse_email_lookalike( $user, $email = '', $attributes = array(), $nam
 	approved_accounts( (int) $matched->ID );
 
 	return $user;
+}
+
+/**
+ * The address a NameID can stand in for when the response carries no email
+ * attribute (PA-vip-sso-182, D-E1: Okta and Google send the address as an
+ * unspecified-format NameID).
+ *
+ * Only when all hold, else '':
+ * - the operator named no email attribute (a name they chose that is absent
+ *   fails as it always did; there is no second choice behind it);
+ * - the NameID Format is `emailAddress`; or it is `unspecified` or absent
+ *   (the SAML default, unspecified) and the verifying IdP configuration is
+ *   one known to put an email address it manages there
+ *   (unspecified_name_id_is_email(): Google Workspace and Okta, by the
+ *   Preflight\idp_profile_for() detection of its entity ID or sign-in URL).
+ *   Never transient, persistent, or any other. An unspecified NameID from any
+ *   other IdP is often a login name the person chose (Keycloak and others let
+ *   a user pick one shaped like an address), so it needs an email attribute
+ *   (red team 0.15.0 V-04);
+ * - the value, trimmed, is at most 254 bytes with no control character and
+ *   is_email() accepts it.
+ *
+ * The address is a claim of the IdP like any email attribute: the same
+ * collation check (refuse_email_lookalike() rules), VIP Support guard and
+ * identity binding apply to the account it names. Never logged.
+ *
+ * @return string
+ */
+function name_id_email() {
+	if ( '' !== \WPVIP\SSO\Users\operator_attribute_name( 'user_email' ) ) {
+		return '';
+	}
+
+	$name_id = asserted_name_id();
+	$format  = $name_id['format'];
+	// Control bytes are judged before trim(), which would strip a trailing NUL or newline.
+	$value = 1 === preg_match( '/[\x00-\x1F\x7F]/', (string) $name_id['value'] ) ? '' : trim( $name_id['value'] );
+
+	$email_format = 1 === preg_match( '/(?:nameid-format:)emailaddress\z/i', $format );
+
+	if ( ! $email_format && ( ( '' !== $format && 1 !== preg_match( '/(?:nameid-format:)unspecified\z/i', $format ) ) || ! unspecified_name_id_is_email() ) ) {
+		return '';
+	}
+
+	if ( '' === $value || strlen( $value ) > 254 || 1 === preg_match( '/[\x00-\x1F\x7F]/', $value ) ) {
+		return '';
+	}
+
+	return false !== is_email( $value ) ? $value : '';
+}
+
+/**
+ * Whether the IdP configuration that verified this response is one whose
+ * unspecified-format NameID is an email address the IdP manages, recognized by
+ * Preflight\idp_profile_for() from the configured entity ID or sign-in URL,
+ * never from the message:
+ *
+ * - Google Workspace: the verified primary email (plan 0.15.0 section 5,
+ *   class B).
+ * - Okta (hosts okta.com, oktapreview.com, okta-emea.com, okta.mil): the
+ *   default SAML app sends the Okta username, which is email-shaped and set by
+ *   an Okta administrator (self-registration verifies the address); SecUnit
+ *   decision 2026-12-03, so an Okta app with its defaults needs no change.
+ *
+ * Any other IdP (Keycloak, the rest of class C) may put a login name the
+ * person chose there, which can only look like an address.
+ *
+ * @return bool
+ */
+function unspecified_name_id_is_email() {
+	$auth     = saml_auth();
+	$settings = ( is_object( $auth ) && method_exists( $auth, 'getSettings' ) ) ? $auth->getSettings() : null;
+	$idp      = ( is_object( $settings ) && method_exists( $settings, 'getIdPData' ) ) ? $settings->getIdPData() : array();
+
+	if ( ! is_array( $idp ) || array() === $idp ) {
+		return false;
+	}
+
+	list( $profile ) = \WPVIP\SSO\Preflight\idp_profile_for( $idp['entityId'] ?? '', $idp['singleSignOnService']['url'] ?? '' );
+
+	return in_array( $profile, UNSPECIFIED_NAME_ID_EMAIL_PROFILES, true );
+}
+
+/**
+ * `wpsimplesaml_match_user` callback at priority 4: when upstream found no
+ * email (no attribute under any name, PA-vip-sso-182) and the NameID can
+ * stand in for one (name_id_email()), find the account that address names,
+ * exactly as refuse_email_lookalike() would have for an attribute address:
+ * the two addresses must be the same address under normalize_email(), or the
+ * sign-in is refused `email_mismatch`. Returns the account so the checks at 6
+ * to 19 test it as they test any matched account. No account holds the
+ * address: null, the new-user flow, whose email Users\complete_new_user_data()
+ * fills.
+ *
+ * Does nothing when an earlier callback matched an account or upstream did
+ * find an email.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback.
+ * @param string|false        $email      Email upstream resolved ('' or false when none).
+ * @param array               $attributes Unused.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false
+ */
+function match_name_id_email_account( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	if ( $user instanceof \WP_User || ! empty( $email ) ) {
+		return $user;
+	}
+
+	$address = name_id_email();
+
+	if ( '' === $address ) {
+		return $user;
+	}
+
+	$matched = get_user_by( 'email', $address );
+
+	if ( ! $matched instanceof \WP_User ) {
+		return $user;
+	}
+
+	if ( email_differs( $matched, $address ) ) {
+		refuse( 'email_mismatch', (int) $matched->ID );
+	}
+
+	return $matched;
 }
 
 /**
@@ -566,6 +701,231 @@ function asserted_name_id() {
 }
 
 /**
+ * The attributes that stand in for a transient or absent NameID, most
+ * authoritative first (PA-vip-sso-178). Compared by `Name`, exactly.
+ *
+ * - pairwise-id and subject-id: the SAML subject identifier attributes
+ *   (persistent, non-reassignable, `unique@scope`).
+ * - eduPersonTargetedID: persistent by definition.
+ * - Entra's object ID: immutable per tenant.
+ *
+ * eduPersonPrincipalName is deliberately absent: the eduPerson specification
+ * lets an institution reassign it after a gap. An operator who knows theirs
+ * never does can name it in VIP_SAML_SUBJECT_ATTRIBUTE.
+ */
+const SUBJECT_ATTRIBUTES = array(
+	'urn:oasis:names:tc:SAML:attribute:pairwise-id',
+	'urn:oasis:names:tc:SAML:attribute:subject-id',
+	'urn:oid:1.3.6.1.4.1.5923.1.1.1.10',
+	'http://schemas.microsoft.com/identity/claims/objectidentifier',
+);
+
+/** The attributes whose value must follow the SAML subject identifier profile's `unique@scope` syntax. */
+const SUBJECT_PROFILE_ATTRIBUTES = array(
+	'urn:oasis:names:tc:SAML:attribute:pairwise-id',
+	'urn:oasis:names:tc:SAML:attribute:subject-id',
+);
+
+/** The longest subject attribute value, and the longest attribute name an operator can set, in bytes. */
+const SUBJECT_VALUE_MAX = 1024;
+const SUBJECT_NAME_MAX  = 512;
+
+/**
+ * The attribute names read as a binding subject: the VIP_SAML_SUBJECT_ATTRIBUTE
+ * override when set (one name, replacing the default list), else
+ * SUBJECT_ATTRIBUTES. The override is read through env(), which never asks a
+ * `vip_simple_saml_config_source` filter for it (a source could otherwise
+ * name eduPersonPrincipalName). An override that is not a usable name (not a
+ * string, too long, a control character) turns the fallback off, with one
+ * `config_value_ignored` line: an operator who named an attribute never gets
+ * a different one silently.
+ *
+ * @return string[]
+ */
+function subject_attribute_names() {
+	$name     = 'VIP_SAML_SUBJECT_ATTRIBUTE';
+	$override = env( $name );
+
+	if ( null === $override ) {
+		return SUBJECT_ATTRIBUTES;
+	}
+
+	if ( is_string( $override ) && '' === trim( $override ) ) {
+		return SUBJECT_ATTRIBUTES;
+	}
+
+	$override = is_string( $override ) ? trim( $override ) : '';
+
+	if ( '' === $override || strlen( $override ) > SUBJECT_NAME_MAX || 1 === preg_match( '/[\x00-\x1F\x7F]/', $override ) ) {
+		log_once( 'config_value_ignored', setting_audit_name( $name ) );
+
+		return array();
+	}
+
+	return array( $override );
+}
+
+/**
+ * A subject attribute value as it is bound, or null when it cannot be one.
+ *
+ * pairwise-id and subject-id values must match the SAML subject identifier
+ * profile: a unique ID of 1 to 127 letters, digits, `=` or `-` (starting and
+ * ending with a letter or digit), `@`, and a DNS-style scope of at most 253
+ * bytes. The scope is case-insensitive by the profile, so it is lowercased
+ * here; the unique ID is compared exactly. Any other attribute's value is
+ * bound exactly as sent.
+ *
+ * @param string $attribute The attribute Name.
+ * @param string $value     One non-empty value, at most SUBJECT_VALUE_MAX bytes.
+ * @return string|null
+ */
+function canonical_subject_value( $attribute, $value ) {
+	if ( ! is_string( $value ) || '' === $value || strlen( $value ) > SUBJECT_VALUE_MAX ) {
+		return null;
+	}
+
+	if ( ! in_array( $attribute, SUBJECT_PROFILE_ATTRIBUTES, true ) ) {
+		return $value;
+	}
+
+	$label = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+
+	if ( 1 !== preg_match( '/\A([A-Za-z0-9](?:[A-Za-z0-9=-]{0,125}[A-Za-z0-9])?)@((?:' . $label . '\.)*' . $label . ')\z/D', $value, $parts ) || strlen( $parts[2] ) > 253 ) {
+		return null;
+	}
+
+	return $parts[1] . '@' . strtolower( $parts[2] );
+}
+
+/**
+ * The attributes of the response php-saml just validated: Name => values, as
+ * getAttributes(). The one read of them (PA-vip-sso-178), shared by the
+ * binding subject and the attribute-name aliases (PA-vip-sso-182). Empty when
+ * there is no php-saml instance or no response.
+ *
+ * @return array<string, mixed>
+ */
+function asserted_attributes() {
+	$auth       = saml_auth();
+	$attributes = ( $auth && method_exists( $auth, 'getAttributes' ) ) ? $auth->getAttributes() : array();
+
+	return is_array( $attributes ) ? $attributes : array();
+}
+
+/**
+ * The non-empty string values one attribute carries, in order. Empty when the
+ * attribute is absent, has no values, or only empty or non-string ones.
+ *
+ * @param array  $attributes Attribute Name => values.
+ * @param string $name       The attribute Name, compared exactly.
+ * @return string[]
+ */
+function attribute_values( array $attributes, $name ) {
+	if ( ! is_string( $name ) || ! isset( $attributes[ $name ] ) ) {
+		return array();
+	}
+
+	return array_values(
+		array_filter(
+			(array) $attributes[ $name ],
+			static function ( $value ) {
+				return is_string( $value ) && '' !== $value;
+			}
+		)
+	);
+}
+
+/**
+ * The binding subject an assertion's attributes give, by the precedence in
+ * subject_attribute_names().
+ *
+ * An attribute with no non-empty value, or one whose only value is not a
+ * valid subject (canonical_subject_value()), falls through to the next. An
+ * attribute with two or more values, or one value over SUBJECT_VALUE_MAX
+ * bytes, ends the search: the choice must be deterministic, so there is no
+ * fall-through past it.
+ *
+ * @param array $attributes Attribute Name => values, as php-saml's getAttributes().
+ * @return array{attribute: string, value: string}|array{ambiguous: true}|null Null when none applies.
+ */
+function subject_from_attributes( array $attributes ) {
+	foreach ( subject_attribute_names() as $name ) {
+		$values = attribute_values( $attributes, $name );
+
+		if ( ! $values ) {
+			continue;
+		}
+
+		if ( count( $values ) > 1 || strlen( $values[0] ) > SUBJECT_VALUE_MAX ) {
+			return array( 'ambiguous' => true );
+		}
+
+		$value = canonical_subject_value( $name, $values[0] );
+
+		if ( null !== $value ) {
+			return array(
+				'attribute' => $name,
+				'value'     => $value,
+			);
+		}
+	}
+
+	return null;
+}
+
+/**
+ * What an account is bound to for this sign-in (PA-vip-sso-178): the NameID,
+ * or, only when the NameID is transient or absent, the first subject
+ * attribute the validated assertion carries (subject_from_attributes()).
+ * A persistent, email or unspecified NameID always wins, so no existing
+ * binding changes.
+ *
+ * `hash` is name_id_hash() of the NameID and Format, or Security\subject_hash()
+ * of the attribute and value; the two can never be equal. Same shape as
+ * asserted_name_id() plus:
+ * - `attribute`: the Name of the attribute that supplied the subject, '' for the NameID;
+ * - `transient`: the NameID is transient and no attribute stood in for it (nothing durable to bind);
+ * - `ambiguous`: the NameID is transient or absent and the attribute that would stand in has two or more values, or one over the cap.
+ *
+ * Never logged, never echoed.
+ *
+ * @return array{value: string, format: string, hash: string, attribute: string, transient: bool, ambiguous: bool}
+ */
+function asserted_subject() {
+	$subject              = asserted_name_id();
+	$subject['attribute'] = '';
+	$subject['transient'] = false;
+	$subject['ambiguous'] = false;
+	$transient            = is_transient_format( $subject['format'] );
+
+	if ( '' !== $subject['value'] && ! $transient ) {
+		return $subject;
+	}
+
+	$found = subject_from_attributes( asserted_attributes() );
+
+	if ( null === $found ) {
+		$subject['transient'] = $transient;
+
+		return $subject;
+	}
+
+	if ( isset( $found['ambiguous'] ) ) {
+		$subject['transient'] = $transient;
+		$subject['ambiguous'] = true;
+
+		return $subject;
+	}
+
+	$subject['value']     = $found['value'];
+	$subject['format']    = '';
+	$subject['hash']      = subject_hash( $found['attribute'], $found['value'] );
+	$subject['attribute'] = $found['attribute'];
+
+	return $subject;
+}
+
+/**
  * Whether an account's binding is scoped to the IdP it was made under: a
  * multisite with per-site SSO configs (upstream's
  * `wpsimplesaml_network_activated` false, which VIP_SAML_NETWORK_MODE=false
@@ -652,10 +1012,11 @@ function record_idp( $user_id, $idp ) {
 }
 
 /**
- * The configured IdP certificates that verified this request's response, and
- * the rotation one (only VIP_SAML_IDP_CERT_NEW, never a metadata extra), as fingerprints, and the primary plus
- * that rotation certificate, primary first (`configured`: what a binding
- * records as its set).
+ * The configured IdP certificates that verified this request's response, the
+ * rotation ones (VIP_SAML_IDP_CERT_NEW and the signing certificates of
+ * operator-supplied metadata, never a filter's metadata extra), as
+ * fingerprints, and the primary plus those, primary first (`configured`: what
+ * a binding records as its set, operator_named_certs()).
  *
  * @param object|null $auth php-saml Auth; default this request's (saml_auth()).
  * @return array{signers: string[], rotation: string[], configured: string[]} Empty lists when nothing can be determined.
@@ -702,19 +1063,68 @@ function verified_certs( $auth = null ): array {
 
 	$found = response_signing_certs( $idp_data, $documents );
 
-	// Only the primary certificate and the operator's rotation certificate
-	// (VIP_SAML_IDP_CERT_NEW) may join a binding's set. Extra signing certificates in
-	// pasted IdP metadata can verify a response but are never auto-accepted
-	// or recorded (verify r2 G-03).
+	// Only the certificates the operator named may join a binding's set
+	// (operator_named_certs()). Any other extra signing certificate can
+	// verify a response but is never auto-accepted or recorded (verify r2 G-03).
+	$named = operator_named_certs( $idp_data );
+
+	$found['rotation']   = $named['rotation'];
+	$found['configured'] = $named['configured'];
+
+	return $found;
+}
+
+/**
+ * The configured IdP signing certificates the operator named: the first
+ * (`primary`), VIP_SAML_IDP_CERT_NEW, and every signing certificate in
+ * operator-supplied IdP metadata (PA-vip-sso-183, plan 0.15.0 section 3.6,
+ * decision D-M1).
+ *
+ * Operator-supplied metadata is the settings-screen paste and the file
+ * VIP_SAML_IDP_METADATA_XML_PATH names (Config\operator_metadata_xml()); a
+ * filter's metadata or file is not, and its certificates after the first stay
+ * extras (verify r2 G-03, PA-vip-sso-164). Only certificates the built
+ * configuration holds can join, so a certificate the verifying configuration
+ * does not use (complete VIP_SAML_IDP_* settings outrank a document) never
+ * does. The set is capped at CERT_SET_MAX, primary first, then
+ * VIP_SAML_IDP_CERT_NEW, then metadata certificates in configured order; one
+ * past the cap is an extra, recorded alone as before.
+ *
+ * `rotation` holds every named certificate after the primary, so an account
+ * bound under an earlier set accepts a later one (the audit label for those
+ * is `rotation`, whether VIP_SAML_IDP_CERT_NEW or a metadata certificate
+ * named it).
+ *
+ * Per-site SSO configs (idp_scoped()): metadata certificates are never named,
+ * only VIP_SAML_IDP_CERT_NEW is. Each site's paste is its own, and a binding's
+ * set records no site, so a second IdP whose pasted metadata copies the first
+ * IdP's entityId and lists the first IdP's public certificate ahead of its own
+ * would otherwise sign in as every account bound under the first IdP and add
+ * its key to their sets (red team 0.15.0 V-02). There those certificates stay
+ * extras (recorded alone, never widening a set), as in 0.14.0.
+ *
+ * @param array $idp_data php-saml `Settings::getIdPData()`.
+ * @return array{primary: string, rotation: string[], configured: string[]} Fingerprints; `configured` is the primary then `rotation`.
+ */
+function operator_named_certs( array $idp_data ): array {
 	$all      = array_keys( configured_signing_certs( $idp_data ) );
 	$primary  = $all ? $all[0] : '';
 	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
-	$new      = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? array( $operator ) : array();
+	$named    = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? array( $operator ) : array();
 
-	$found['rotation']   = $new;
-	$found['configured'] = array_values( array_filter( array_merge( array( $primary ), $new ) ) );
+	foreach ( idp_scoped() ? array() : array_intersect( $all, operator_metadata_signing_certs() ) as $fingerprint ) {
+		if ( $fingerprint !== $primary && ! in_array( $fingerprint, $named, true ) ) {
+			$named[] = $fingerprint;
+		}
+	}
 
-	return $found;
+	$configured = array_slice( array_values( array_filter( array_merge( array( $primary ), $named ) ) ), 0, CERT_SET_MAX );
+
+	return array(
+		'primary'    => $primary,
+		'rotation'   => array_values( array_diff( $configured, array( $primary ) ) ),
+		'configured' => $configured,
+	);
 }
 
 /**
@@ -757,9 +1167,10 @@ function bound_cert( $user_id ) {
 
 /**
  * Which kind of configured certificate verified a sign-in: the primary, the
- * operator's rotation certificate (VIP_SAML_IDP_CERT_NEW), or an extra
- * signing certificate that only pasted IdP metadata lists. Anything the
- * operator did not name is an extra.
+ * certificates the operator named after it (VIP_SAML_IDP_CERT_NEW and the
+ * signing certificates of operator-supplied metadata, `rotation`), or an extra
+ * signing certificate that only filter-supplied metadata lists, or one past
+ * CERT_SET_MAX. Anything the operator did not name is an extra.
  *
  * @param array       $certs  verified_certs().
  * @param string|null $signer The certificate that verified; default the first of $certs['signers'].
@@ -1418,6 +1829,30 @@ function follow_sign_in( $user_id, $hash, $idp = '' ) {
 	}
 
 	return false;
+}
+
+/**
+ * Whether an account is administrator-level now, or will be once this
+ * sign-in's role mapping is applied (Users\mapping_grants_admin(), which
+ * reads the mapping and writes nothing). The strict binding checks run at 8
+ * and 19, before reapply_roles_on_login() (20) writes roles, so they ask
+ * this rather than is_privileged() alone (red team 0.15.0 V-01). With no
+ * attributes passed, the validated assertion's are read.
+ *
+ * @param \WP_User $user       Account.
+ * @param array    $attributes SAML attributes of this sign-in.
+ * @return bool
+ */
+function privileged_after_sign_in( \WP_User $user, array $attributes ) {
+	if ( is_privileged( $user ) ) {
+		return true;
+	}
+
+	if ( array() === $attributes ) {
+		$attributes = asserted_attributes();
+	}
+
+	return \WPVIP\SSO\Users\mapping_grants_admin( $user, $attributes );
 }
 
 /**
@@ -3309,14 +3744,16 @@ function approval_row_present( $user_id ) {
  *
  * @param \WP_User|null|false $user       User resolved by an earlier callback.
  * @param string              $email      Email from the assertion.
- * @param array               $attributes Unused.
+ * @param array               $attributes SAML attributes: what role mapping will grant (privileged_after_sign_in()).
  * @param string              $name_id    Unused: the NameID and its Format are read from php-saml.
  * @return \WP_User|null|false Unchanged from $user.
  */
 function enforce_binding( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
-	settle_deferred_binding( $user, $email );
+	$attributes = is_array( $attributes ) ? $attributes : array();
 
-	$user = evaluate_binding( $user, $email, true );
+	settle_deferred_binding( $user, $email, $attributes );
+
+	$user = evaluate_binding( $user, $email, true, $attributes );
 
 	// Every identity check has returned: this is the account the role and
 	// name writers at 20 may change (resolved_account()), in every mode.
@@ -3334,12 +3771,12 @@ function enforce_binding( $user, $email = '', $attributes = array(), $name_id = 
  *
  * @param \WP_User|null|false $user       User resolved by an earlier callback.
  * @param string              $email      Email from the assertion.
- * @param array               $attributes Unused.
+ * @param array               $attributes SAML attributes: what role mapping will grant (privileged_after_sign_in()).
  * @param string              $name_id    Unused.
  * @return \WP_User|null|false Unchanged from $user.
  */
 function enforce_binding_early( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
-	return evaluate_binding( $user, $email, false );
+	return evaluate_binding( $user, $email, false, is_array( $attributes ) ? $attributes : array() );
 }
 
 /**
@@ -3350,12 +3787,15 @@ function enforce_binding_early( $user, $email = '', $attributes = array(), $name
  * written for the email-matched account.
  *
  * Before the write, an administrator-level account is refused in strict mode
- * again, since roles can change between the passes.
+ * again, since roles can change between the passes, and so is one this
+ * sign-in's role mapping will make administrator-level
+ * (privileged_after_sign_in()).
  *
- * @param \WP_User|null|false $user  User after the matchers at 9 to 18.
- * @param string              $email Email from the assertion.
+ * @param \WP_User|null|false $user       User after the matchers at 9 to 18.
+ * @param string              $email      Email from the assertion.
+ * @param array               $attributes SAML attributes of this sign-in.
  */
-function settle_deferred_binding( $user, $email ) {
+function settle_deferred_binding( $user, $email, array $attributes = array() ) {
 	$deferred = deferred_binding();
 
 	if ( null === $deferred ) {
@@ -3378,7 +3818,7 @@ function settle_deferred_binding( $user, $email ) {
 
 	$id = $deferred['id'];
 
-	if ( MODE_STRICT === binding_mode() && is_privileged( $final ) ) {
+	if ( MODE_STRICT === binding_mode() && privileged_after_sign_in( $final, $attributes ) ) {
 		refuse( 'unbound_privileged', $id );
 	}
 
@@ -3390,12 +3830,18 @@ function settle_deferred_binding( $user, $email ) {
 /**
  * The decision shared by enforce_binding() and enforce_binding_early().
  *
- * @param \WP_User|null|false $user  User resolved by an earlier callback.
- * @param string              $email Email from the assertion.
- * @param bool                $write Whether to write a first-login binding now; false defers it.
+ * The transient and `unbound_privileged` refusals judge the account as it
+ * will leave the sign-in: administrator-level now, or made administrator-level
+ * by this sign-in's role mapping (privileged_after_sign_in(), red team 0.15.0
+ * V-01). A bound account and an operator approval are unaffected.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback.
+ * @param string              $email      Email from the assertion.
+ * @param bool                $write      Whether to write a first-login binding now; false defers it.
+ * @param array               $attributes SAML attributes of this sign-in.
  * @return \WP_User|null|false Unchanged from $user.
  */
-function evaluate_binding( $user, $email, $write ) {
+function evaluate_binding( $user, $email, $write, array $attributes = array() ) {
 	$mode = binding_mode();
 
 	if ( MODE_OFF === $mode ) {
@@ -3420,7 +3866,11 @@ function evaluate_binding( $user, $email, $write ) {
 
 	evaluated_accounts( $id );
 
-	$asserted = asserted_name_id();
+	$asserted = asserted_subject();
+
+	if ( $asserted['ambiguous'] ) {
+		refuse( 'identity_unbindable', $id, array( 'detail' => 'subject_ambiguous' ) );
+	}
 
 	if ( '' === $asserted['hash'] ) {
 		refuse( 'identity_unbindable', $id, array( 'detail' => 'no_name_id' ) );
@@ -3430,8 +3880,8 @@ function evaluate_binding( $user, $email, $write ) {
 	$idp        = verified_idp();
 	$certs      = verified_certs();
 
-	if ( is_transient_format( $asserted['format'] ) ) {
-		if ( $privileged ) {
+	if ( $asserted['transient'] ) {
+		if ( $privileged || privileged_after_sign_in( $account, $attributes ) ) {
 			refuse( 'identity_unbindable', $id, array( 'detail' => 'transient' ) );
 		}
 
@@ -3535,7 +3985,7 @@ function evaluate_binding( $user, $email, $write ) {
 		return $user;
 	}
 
-	if ( $privileged && MODE_STRICT === $mode ) {
+	if ( MODE_STRICT === $mode && ( $privileged || privileged_after_sign_in( $account, $attributes ) ) ) {
 		refuse( 'unbound_privileged', $id, $expired ? array( 'detail' => 'approval_expired' ) : array() );
 	}
 
@@ -3583,13 +4033,17 @@ function bind_created_account( $user, $attributes = array() ) { // phpcs:ignore 
 
 	evaluated_accounts( $id );
 
-	$asserted = asserted_name_id();
+	$asserted = asserted_subject();
+
+	if ( $asserted['ambiguous'] ) {
+		refuse( 'identity_unbindable', $id, array( 'detail' => 'subject_ambiguous' ) );
+	}
 
 	if ( '' === $asserted['hash'] ) {
 		refuse( 'identity_unbindable', $id, array( 'detail' => 'no_name_id' ) );
 	}
 
-	if ( is_transient_format( $asserted['format'] ) ) {
+	if ( $asserted['transient'] ) {
 		if ( is_privileged( $user ) ) {
 			refuse( 'identity_unbindable', $id, array( 'detail' => 'transient' ) );
 		}

@@ -29,7 +29,8 @@
             { "key": "sp_entity_id", "constant": "VIP_SAML_SP_ENTITY_ID", "type": "string", "secret": false, "description": "SP entity ID override" },
             { "key": "sp_cert", "constant": "VIP_SAML_SP_CERT", "type": "string", "secret": false, "description": "SP certificate (PEM); enables signed requests" },
             { "key": "sp_key", "constant": "VIP_SAML_SP_KEY", "type": "string", "secret": true, "description": "SP private key (PEM); delivered via the credentials endpoint, never persisted" },
-            { "key": "nameid_format", "constant": "VIP_SAML_NAMEID_FORMAT", "type": "string", "secret": false, "description": "SAML NameID format" },
+            { "key": "nameid_format", "constant": "VIP_SAML_NAMEID_FORMAT", "type": "string", "secret": false, "description": "NameID Format the sign-in request asks for; explicit override. Default: unspecified (the identity provider chooses)" },
+            { "key": "requested_authn_context", "constant": "VIP_SAML_REQUESTED_AUTHN_CONTEXT", "type": "string", "secret": false, "description": "Authentication context the sign-in request asks for: none (default; the request names none), default (PasswordProtectedTransport), or a comma-separated list of class URIs" },
             { "key": "force", "constant": "VIP_SAML_FORCE", "type": "boolean", "secret": false, "description": "Force SSO; wp-login.php redirects to the IdP" },
             { "key": "hide_login_link", "constant": "VIP_SAML_HIDE_LOGIN_LINK", "type": "boolean", "secret": false, "description": "Hide the SSO Login link on the login screen" },
             { "key": "allow_vip_support", "constant": "VIP_SAML_ALLOW_VIP_SUPPORT", "type": "boolean", "secret": false, "description": "Let VIP Support sign in with a password through the Automattic proxy while SSO is forced (default true)" },
@@ -42,7 +43,7 @@
             { "key": "network_mode", "constant": "VIP_SAML_NETWORK_MODE", "type": "boolean", "secret": false, "description": "Network-level vs per-site config on multisite" },
             { "key": "attribute_map", "constant": "VIP_SAML_ATTRIBUTE_MAP", "type": "string", "secret": false, "description": "JSON object: profile field to SAML attribute name (email, first name, last name)" },
             { "key": "sign_requests", "constant": "VIP_SAML_SIGN_REQUESTS", "type": "boolean", "secret": false, "description": "Sign AuthnRequests when SP certs are configured (default true)" },
-            { "key": "want_assertions_signed", "constant": "VIP_SAML_WANT_ASSERTIONS_SIGNED", "type": "boolean", "secret": false, "description": "Require the IdP to sign the assertion itself, on every install with or without SP certs (default true; only an explicit false value turns it off)" },
+            { "key": "want_assertions_signed", "constant": "VIP_SAML_WANT_ASSERTIONS_SIGNED", "type": "string", "secret": false, "description": "Signature mode. Default `covering` (unset, empty, false, 0, no, off or covering): accept the IdP signature on the Response or the Assertion when it covers the one assertion, which is what an identity provider with its default configuration sends. `assertion` (true, 1, yes, on or assertion): the Assertion itself must be signed. A value that is not recognized keeps `assertion`. The covering check runs in both modes and cannot be turned off" },
             { "key": "want_messages_signed", "constant": "VIP_SAML_WANT_MESSAGES_SIGNED", "type": "boolean", "secret": false, "description": "Require the IdP to sign whole messages (sign-in responses and single logout messages), with or without SP certs (default false); on SOAP logout, the verified signature on the LogoutRequest root satisfies it" },
             { "key": "idp_slo_url", "constant": "VIP_SAML_IDP_SLO_URL", "type": "string", "secret": false, "description": "IdP single logout URL (HTTP-Redirect binding); enables single logout in both directions" },
             { "key": "want_assertions_encrypted", "constant": "VIP_SAML_WANT_ASSERTIONS_ENCRYPTED", "type": "boolean", "secret": false, "description": "Require encrypted assertions when SP certs are configured (default false); decryption itself is automatic once an SP key exists" },
@@ -53,6 +54,7 @@
             { "key": "identity_binding", "constant": "VIP_SAML_IDENTITY_BINDING", "type": "string", "secret": false, "description": "How an account is tied to the identity provider NameID that signed in to it: strict (default; administrator-level accounts need an operator bind), first-login (every account binds on its first sign-in), or off (no binding checks). Never read from a config source filter" },
             { "key": "reject_unsolicited", "constant": "VIP_SAML_REJECT_UNSOLICITED", "type": "boolean", "secret": false, "description": "Refuse sign-in responses that do not answer a sign-in this browser started (default false): stops login CSRF; turns off IdP-initiated sign-in, and browsers that block the binding cookie cannot sign in" },
             { "key": "refuse_jetpack_user_tokens", "constant": "VIP_SAML_REFUSE_JETPACK_USER_TOKENS", "type": "boolean", "secret": false, "description": "Refuse Jetpack requests signed for a user's linked WordPress.com account on a site that is not forced SSO, exactly as forced SSO does (default false; the connection owner and the site's own token are not affected). A config source filter can turn it on, never off" },
+            { "key": "subject_attribute", "constant": "VIP_SAML_SUBJECT_ATTRIBUTE", "type": "string", "secret": false, "description": "The one assertion attribute (its Name) an account is bound to when the NameID is transient or absent, replacing the built-in list (pairwise-id, subject-id, eduPersonTargetedID, Entra object ID). Unset by default. Name eduPersonPrincipalName only if your institution never reassigns it. Never read from a config source filter" },
             { "key": "version", "constant": null, "type": "string", "secret": false, "description": "Integration version pin, consumed by the platform class, not the plugin" }
         ],
         "not_mapped": [
@@ -79,6 +81,6 @@
         { "path": "/sso/sls", "purpose": "single logout service (IdP-initiated LogoutRequests, LogoutResponses); HTTP-Redirect (browser front channel) and SOAP (server-to-server back channel), signed only" }
     ],
     "admin_ui": "Settings > General (or Network Settings): upstream SSO Configuration section plus VIP SSO section; IC/env-managed values render locked",
-    "wp_cli": [ "wp vip-sso status", "wp vip-sso preflight", "wp vip-sso install-tables", "wp vip-sso bind", "wp vip-sso unbind", "wp vip-sso bindings" ],
+    "wp_cli": [ "wp vip-sso status", "wp vip-sso preflight", "wp vip-sso install-tables", "wp vip-sso sp-key", "wp vip-sso bind", "wp vip-sso unbind", "wp vip-sso bindings" ],
     "documentation": [ "docs/INSTALL.md", "docs/CONFIGURATION.md", "docs/USER-GUIDE.md", "docs/DESIGN.md" ]
 }

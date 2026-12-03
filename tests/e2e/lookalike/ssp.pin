@@ -1,0 +1,8 @@
+# The SimpleSAMLphp release the look-alike IdP image is built from (PA-vip-sso-186).
+# Read by the Dockerfile. The build fails closed while SSP_SHA256 is UNPINNED.
+#
+# To pin (once, online, by a person): bash tests/e2e/lookalike/pin-simplesamlphp.sh
+# It downloads the release tarball, prints its SHA-256 for you to compare with the
+# release page, and writes both lines below. Commit the result.
+SSP_VERSION=2.5.5
+SSP_SHA256=3e76b77f18e0759d808088717992062f50eda68a634826969745b6b8744ffcc3

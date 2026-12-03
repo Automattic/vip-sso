@@ -514,7 +514,26 @@ function screen_sign_in_response() {
 		return;
 	}
 
-	$assertion = decrypt_assertion_for_screening( $dom, (string) $settings->getSPkey() );
+	$pem       = (string) $settings->getSPkey();
+	$assertion = decrypt_assertion_for_screening( $dom, $pem );
+
+	// Managed key rotation overlap (verify 0.15.0 r1 F-03): a response that
+	// named no key in its EncryptedKey's KeyInfo got the current key. Only
+	// when a verified Response signature covers the ciphertext is the
+	// previous key tried, and php-saml then decrypts with it too. Without
+	// that signature (assertion-only signed, AES-GCM) the one attempt above
+	// is all there is, as with no rotation, and the refusal is the usual one.
+	if ( ! $assertion && 'signature' === $auth_mode ) {
+		$previous = \WPVIP\SSO\SpKey\overlap_retry_pem( time(), $pem );
+
+		if ( '' !== $previous ) {
+			$assertion = decrypt_assertion_for_screening( $dom, $previous );
+
+			if ( $assertion && ! use_settings_private_key( $settings, $previous ) ) {
+				$assertion = null;
+			}
+		}
+	}
 
 	if ( ! $assertion ) {
 		refuse_sign_in( 'decryption_failed' );
@@ -3500,7 +3519,8 @@ function verified_root_signature( \DOMDocument $dom, string $root_xpath, array $
 
 	$root_id = $root->getAttribute( 'ID' );
 
-	if ( '' === $root_id ) {
+	// ID `0`: xmlseclibs resolves Reference `#0` to the whole document (red team 0.15.0 V-I3).
+	if ( '' === $root_id || '0' === $root_id ) {
 		$failure = 'wrong_root';
 		return null;
 	}
@@ -3548,8 +3568,9 @@ function verified_root_signature( \DOMDocument $dom, string $root_xpath, array $
 	// 4. The root ID is unique in the document. One XPath pass.
 	$xpath = new \DOMXPath( $dom );
 
-	foreach ( xpath_nodes( $xpath, '//*[@ID or @Id]' ) as $element ) {
-		if ( ! $element->isSameNode( $root ) && ( $root_id === $element->getAttribute( 'ID' ) || $root_id === $element->getAttribute( 'Id' ) ) ) {
+	// `id` too: xmlseclibs resolves a Reference by ID, Id or id (verify 0.15.0 r1 I-02).
+	foreach ( xpath_nodes( $xpath, '//*[@ID or @Id or @id]' ) as $element ) {
+		if ( ! $element->isSameNode( $root ) && in_array( $root_id, array( $element->getAttribute( 'ID' ), $element->getAttribute( 'Id' ), $element->getAttribute( 'id' ) ), true ) ) {
 			$failure = 'duplicate_id';
 			return null;
 		}
@@ -4260,6 +4281,39 @@ function has_xml_encryption( \DOMDocument $dom ) {
 	$found = $xpath->query( "//*[namespace-uri()='http://www.w3.org/2001/04/xmlenc#' or namespace-uri()='http://www.w3.org/2009/xmlenc11#' or local-name()='EncryptedID']" );
 
 	return $found && $found->length > 0;
+}
+
+/**
+ * Make php-saml decrypt this request's response with $pem: the previous
+ * managed key, once the screen proved under a verified Response signature
+ * that it is the key the response was encrypted to (verify 0.15.0 r1 F-03).
+ * Changes the live Settings object the request's Auth holds, because
+ * php-saml reads the key from it when it decrypts. `Settings` has no setter
+ * for SP data, so its private `_sp` array is changed by reflection, as
+ * settings_with_message_signature_verified() does for `_security`; the
+ * upstream contract pins the property. False when that is not possible, and
+ * the caller refuses.
+ *
+ * @param \OneLogin\Saml2\Settings $settings The request's settings.
+ * @param string                   $pem      Private key, PEM.
+ * @return bool
+ */
+function use_settings_private_key( \OneLogin\Saml2\Settings $settings, string $pem ): bool {
+	try {
+		$property = new \ReflectionProperty( \OneLogin\Saml2\Settings::class, '_sp' );
+		$sp       = $property->getValue( $settings );
+
+		if ( ! is_array( $sp ) ) {
+			return false;
+		}
+
+		$sp['privateKey'] = \OneLogin\Saml2\Utils::formatPrivateKey( $pem );
+		$property->setValue( $settings, $sp );
+	} catch ( \Throwable $e ) {
+		return false;
+	}
+
+	return (string) $settings->getSPkey() === $sp['privateKey'];
 }
 
 /**
@@ -5035,6 +5089,27 @@ function name_id_hash( $name_id, $name_id_format ) {
 }
 
 /**
+ * The binding hash of a subject attribute value (PA-vip-sso-178): the stand-in
+ * for a transient or absent NameID. Its own namespace: the preimage starts
+ * with a NUL byte, which XML 1.0 forbids in any NameID value or Format and
+ * which `wp vip-sso bind` refuses, so name_id_hash() can never produce the
+ * same hash, whatever Format a NameID names (a Format of `attr:<name>` still
+ * hashes to something else). The attribute Name is part of the preimage, so
+ * the same value under another attribute is another subject.
+ *
+ * Rows keyed by this hash (`_vip_saml_name_id_hash`, the `_vip_saml_nid_`
+ * index key, the claim) are therefore never found by a logout lookup, which
+ * hashes the NameID of the message (find_user_by_name_id()).
+ *
+ * @param string $attribute The attribute Name.
+ * @param string $value     The canonical value (Identity\canonical_subject_value()).
+ * @return string
+ */
+function subject_hash( $attribute, $value ) {
+	return hash( 'sha256', "\0subject\0" . $attribute . "\0" . $value );
+}
+
+/**
  * Action callback for `set_logged_in_cookie`. Keeps the persistent
  * NameID -> account index, keyed by hash, so a back-channel logout - no
  * browser, no session to read a stored NameID from - can still find the
@@ -5101,6 +5176,14 @@ function index_name_id( $logged_in_cookie, $expire, $expiration, $user_id ) {
  * message, or records no IdP yet (a binding written before 0.8.0), so one
  * site's IdP cannot end the sessions of an account bound through another's.
  *
+ * The email and login fallback (red team 0.15.0 V-06) holds an account to the
+ * sign-in rules: the address must be the account's under
+ * Identity\email_differs() (the database collation folds case, accents and
+ * trailing spaces), and an account that holds a binding is never found by its
+ * address or login, only by its binding: the fallback returns it when one of
+ * its binding rows is this NameID's hash under a Format the message can mean
+ * (an account bound before the index existed), and otherwise ends nothing.
+ *
  * @param string      $name_id NameID value from an incoming logout message.
  * @param string|null $format  The NameID's Format from that message; null or '' when it has none.
  * @param string|null $idp     entityId of the IdP configuration that verified the message
@@ -5145,11 +5228,31 @@ function find_user_by_name_id( $name_id, $format = null, $idp = null ) {
 
 	$user = get_user_by( 'email', $name_id );
 
+	if ( $user && \WPVIP\SSO\Identity\email_differs( $user, (string) $name_id ) ) {
+		$user = false;
+	}
+
 	if ( ! $user ) {
 		$user = get_user_by( 'login', $name_id );
 	}
 
-	return ( $user && null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $user->ID, $scope ) ) ? false : $user;
+	if ( ! $user || ( null !== $scope && \WPVIP\SSO\Identity\bound_to_other_idp( (int) $user->ID, $scope ) ) ) {
+		return false;
+	}
+
+	$bindings = \WPVIP\SSO\Identity\binding_rows( (int) $user->ID );
+
+	if ( array() === $bindings ) {
+		return $user;
+	}
+
+	foreach ( $formats as $try ) {
+		if ( in_array( name_id_hash( $name_id, $try ), $bindings, true ) ) {
+			return $user;
+		}
+	}
+
+	return false;
 }
 
 /**

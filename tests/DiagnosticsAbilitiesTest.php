@@ -146,6 +146,8 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	private static function status_without_binding(): array {
 		$status = \WPVIP\SSO\Abilities\status();
 		unset( $status['identity_binding'] );
+		// PA-vip-sso-180: the SP key source and expiry, checked on their own in tests/SpKeyTest.php.
+		unset( $status['sp_key_source'], $status['sp_key_expires'] );
 
 		return $status;
 	}
@@ -221,6 +223,12 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertNotFalse( $row, 'status prints the identity_binding row' );
 		$this->assertSame( 'strict (default)', $after[0][2][ $row ]['value'] );
 		array_splice( $after[0][2], $row, 1 );
+
+		// And the sp_key_source row (PA-vip-sso-180), checked in tests/SpKeyTest.php: 'none' here, nothing is configured.
+		$key_row = array_search( 'sp_key_source', array_column( $after[0][2], 'key' ), true );
+		$this->assertNotFalse( $key_row, 'status prints the sp_key_source row' );
+		$this->assertContains( $after[0][2][ $key_row ]['value'], [ 'none', 'env', 'filter', 'managed' ] );
+		array_splice( $after[0][2], $key_row, 1 );
 
 		// Deliberate changes since 7e05ba2 in the metadata_url row: the kill
 		// switch note (PA-vip-sso-019), and otherwise the one printed form,

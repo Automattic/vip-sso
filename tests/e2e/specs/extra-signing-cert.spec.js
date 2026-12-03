@@ -17,11 +17,21 @@ const {
 
 /**
  * PA-vip-sso-164 (0.13.0, plan 3.4, decision D8 option P1): a signing certificate
- * that only the pasted IdP metadata lists (a "metadata extra") is recorded alone
- * when it is the one that signs a first bind, and never widens a set.
+ * that only filter-supplied IdP metadata lists (a "metadata extra") is recorded
+ * alone when it is the one that signs a first bind, and never widens a set.
+ *
+ * Repointed by PA-vip-sso-185 for 0.15.0 (plan 3.6, PA-vip-sso-183): the signing
+ * certificates of operator-supplied metadata (the settings-screen paste and
+ * VIP_SAML_IDP_METADATA_XML_PATH) now join the configured set, so a paste can no
+ * longer make an extra. What still makes one is metadata that code supplies
+ * through the `wpsimplesaml_idp_metadata_xml` filter, which is what this spec
+ * now uses: a fixture mu-plugin (written into the instance by `beforeAll`,
+ * guarded by VIP_SSO_E2E, removed in `afterAll`) returns the XML held in the
+ * option `e2e_filter_idp_metadata`. The control test pastes the same two keys on
+ * the screen and shows no extra.
  *
  * The settings-configured instance (8095, no VIP_SAML_* constants): the IdP
- * metadata pasted into the settings screen lists two signing keys of realm
+ * metadata the filter supplies lists two signing keys of realm
  * `vip-e2e`, the realm's original key A first (so A is the primary certificate)
  * and the staged rotation key B second (a metadata extra). The realm is switched
  * to sign with B for the first sign-in, and back to A for the last.
@@ -57,6 +67,8 @@ const BASE = 'http://localhost:8095';
 const CLI = 'cli-uiconfig';
 const WEB = 'wordpress-uiconfig';
 const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
+const METADATA_FIXTURE = '/var/www/html/wp-content/client-mu-plugins/e2e-filter-idp-metadata.php';
+const METADATA_OPTION = 'e2e_filter_idp_metadata';
 
 const USER = 'xcert-user';
 const EMAIL = `${ USER }@example.test`;
@@ -73,6 +85,23 @@ function setOption( name, value ) {
 		`docker compose -f "${ COMPOSE }" exec -T ${ CLI } wp --path=/var/www/html --allow-root option update ${ name }`,
 		{ input: value, encoding: 'utf8', stdio: [ 'pipe', 'pipe', 'pipe' ] }
 	);
+}
+
+/** The IdP metadata as code supplies it, through the wpsimplesaml_idp_metadata_xml filter (not an operator paste). */
+const setFilterMetadata = ( xml ) => setOption( METADATA_OPTION, xml );
+
+function writeMetadataFixture() {
+	const php = `<?php
+// e2e fixture (extra-signing-cert.spec.js, PA-vip-sso-185): supplies IdP metadata through the filter, as a customer's code does.
+if ( ! defined( 'VIP_SSO_E2E' ) || ! VIP_SSO_E2E ) {
+	return;
+}
+add_filter( 'wpsimplesaml_idp_metadata_xml', static function ( $xml ) {
+	$supplied = get_option( '${ METADATA_OPTION }' );
+	return ( is_string( $supplied ) && '' !== $supplied ) ? $supplied : $xml;
+}, 99 );
+`;
+	execSync( `docker compose -f "${ COMPOSE }" exec -T -u root ${ CLI } sh -c 'mkdir -p /var/www/html/wp-content/client-mu-plugins && cat > ${ METADATA_FIXTURE }'`, { input: php, encoding: 'utf8', stdio: [ 'pipe', 'pipe', 'pipe' ] } );
 }
 
 const userId = ( email ) => Number( lastLine( wp( CLI, `user get ${ email } --field=ID` ) ) );
@@ -126,7 +155,7 @@ async function expectAccepted( page, username ) {
 	await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
 }
 
-test.describe( 'PA-164: a metadata extra certificate is recorded alone and never widens a set', () => {
+test.describe( 'PA-164 (repointed by PA-185): a filter-supplied metadata extra certificate is recorded alone and never widens a set', () => {
 	/** @type {import('@playwright/test').APIRequestContext} */
 	let api;
 	let certA = '';
@@ -157,6 +186,7 @@ test.describe( 'PA-164: a metadata extra certificate is recorded alone and never
 		for ( const email of [ EMAIL, CONTROL_EMAIL ] ) {
 			try { wp( CLI, `user delete ${ email } --yes` ); } catch ( e ) { /* first run */ }
 		}
+		writeMetadataFixture();
 		wp( CLI, 'option update sso_enabled link' );
 	} );
 
@@ -165,6 +195,8 @@ test.describe( 'PA-164: a metadata extra certificate is recorded alone and never
 		const steps = [
 			async () => { if ( api ) { await setRotationPriority( api, 50 ); } },
 			async () => { resetUiConfiguredInstance(); }, // the instance started with no IdP stored; later specs rely on that
+			async () => { wp( CLI, `option delete ${ METADATA_OPTION }` ); },
+			async () => { execSync( `docker compose -f "${ COMPOSE }" exec -T -u root ${ CLI } rm -f ${ METADATA_FIXTURE }`, { stdio: 'ignore' } ); },
 			async () => { wp( CLI, `user delete ${ EMAIL } --yes` ); },
 			async () => { wp( CLI, `user delete ${ CONTROL_EMAIL } --yes` ); },
 			async () => { if ( api ) { await deleteKcUser( api, USER ); } },
@@ -176,17 +208,30 @@ test.describe( 'PA-164: a metadata extra certificate is recorded alone and never
 		}
 	} );
 
-	test( 'preflight: one signing key raises no extra-certificate warning, two keys warn with the count of extras', async () => {
-		setOption( 'sso_idp_metadata', oneKey );
+	test( 'preflight: one signing key raises no extra-certificate warning, two keys the filter supplies warn with the count of extras', async () => {
+		setFilterMetadata( oneKey );
 		const single = preflightCheck( 'idp_certificate' );
 		expect( single.status, 'a single key is fine' ).toBe( 'pass' );
 		expect( Number( ( single.detail || {} ).extra_signing_certs || 0 ), 'no extras to count' ).toBe( 0 );
 
-		setOption( 'sso_idp_metadata', twoKeys );
+		setFilterMetadata( twoKeys );
 		const pasted = preflightCheck( 'idp_certificate' );
-		expect( pasted.status, 'an extra signing certificate in the metadata is a warning' ).toBe( 'warn' );
+		expect( pasted.status, 'an extra signing certificate in filter-supplied metadata is a warning' ).toBe( 'warn' );
 		expect( pasted.detail.extra_signing_certs, 'one certificate beyond the primary' ).toBe( 1 );
 		expect( JSON.stringify( pasted ), 'the extra count is a number, never a fingerprint' ).not.toContain( fpB );
+	} );
+
+	test( 'control (0.15.0): the same two keys pasted on the settings screen are operator-named, so the preflight counts no extra', async () => {
+		wp( CLI, `option delete ${ METADATA_OPTION }` );
+		setOption( 'sso_idp_metadata', twoKeys );
+
+		try {
+			const pasted = preflightCheck( 'idp_certificate' );
+			expect( Number( ( pasted.detail || {} ).extra_signing_certs || 0 ), 'a pasted certificate joins the set, it is no extra' ).toBe( 0 );
+		} finally {
+			wp( CLI, 'option delete sso_idp_metadata' );
+			setFilterMetadata( twoKeys );
+		}
 	} );
 
 	test( 'a first bind signed by the extra key records that key alone, labeled metadata_extra', async ( { browser } ) => {
@@ -286,7 +331,7 @@ test.describe( 'PA-164: a metadata extra certificate is recorded alone and never
 
 		try {
 			execSync( `docker compose -f "${ COMPOSE }" exec -T -u root ${ CLI } sh -c 'mkdir -p /var/www/html/wp-content/client-mu-plugins && cat > ${ FIXTURE }'`, { input: php, encoding: 'utf8', stdio: [ 'pipe', 'pipe', 'pipe' ] } );
-			setOption( 'sso_idp_metadata', three );
+			setFilterMetadata( three );
 			await setRotationPriority( api, 50 );
 			expect( ( await signingCerts( api ) ).active, 'the realm signs with A, now the rotation certificate' ).toBe( certA );
 			expect( certRows( id ), 'the set made under the extra' ).toEqual( [ fpB ] );
@@ -310,7 +355,7 @@ test.describe( 'PA-164: a metadata extra certificate is recorded alone and never
 			await context.close();
 			try { execSync( `docker compose -f "${ COMPOSE }" exec -T -u root ${ CLI } rm -f ${ FIXTURE }`, { stdio: 'ignore' } ); } catch ( e ) { /* already gone */ }
 			// Back to the two-key metadata the tests after this one sign in under.
-			setOption( 'sso_idp_metadata', twoKeys );
+			setFilterMetadata( twoKeys );
 		}
 	} );
 

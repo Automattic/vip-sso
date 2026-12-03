@@ -29,9 +29,11 @@ use function WPVIP\SSO\kill_switch_sources;
 use function WPVIP\SSO\Config\ignored_site_settings;
 use function WPVIP\SSO\Config\is_local_path;
 use function WPVIP\SSO\Config\parse_force;
+use function WPVIP\SSO\Config\parse_requested_authn_context;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\refused_security;
 use function WPVIP\SSO\Config\late_config_supplied;
+use function WPVIP\SSO\Config\metadata_ambiguous;
 use function WPVIP\SSO\Config\metadata_set_aside;
 use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\soap_logout_advertisement;
@@ -44,6 +46,7 @@ use function WPVIP\SSO\Census\snapshot;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
+use function WPVIP\SSO\Identity\operator_named_certs;
 use function WPVIP\SSO\Jetpack\refusal_active;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
@@ -52,8 +55,9 @@ use function WPVIP\SSO\Security\configured_signing_certs;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\rejects_unsolicited;
 use function WPVIP\SSO\Security\sign_in_start_client_budget;
-use function WPVIP\SSO\Security\signing_cert_fingerprint;
 use function WPVIP\SSO\Security\sso_debug_enabled;
+use function WPVIP\SSO\SpKey\inspect as sp_key_inspect;
+use function WPVIP\SSO\Store\network_options_to_prime as store_network_options_to_prime;
 use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
@@ -71,6 +75,8 @@ use function WPVIP\SSO\setting;
 use function WPVIP\SSO\source_refused;
 
 use const WPVIP\SSO\Config\METADATA_XML_FILTER_NAME;
+use const WPVIP\SSO\Config\SIGNATURE_MODE_ASSERTION;
+use const WPVIP\SSO\Config\SIGNATURE_MODE_COVERING;
 use const WPVIP\SSO\Census\CENSUS_CLI_SECONDS;
 use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
@@ -79,6 +85,7 @@ use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\VERSION;
+use const WPVIP\SSO\Users\ATTRIBUTES_MATCHED_OPTION;
 use const WPVIP\SSO\Users\ROLE_MAP_EMPTY;
 use const WPVIP\SSO\Users\ROLE_MAP_FLAT;
 use const WPVIP\SSO\Users\ROLE_MAP_MULTISITE;
@@ -226,7 +233,7 @@ function run( array $args = array() ) {
 		return $answer;
 	};
 
-	$checks[] = guarded( 'config', fn() => check_config( $built, $supplied ) );
+	$checks[] = guarded( 'config', fn() => with_idp_profile( with_attributes_matched( check_config( $built, $supplied ) ), $config ) );
 	$checks[] = guarded( 'config_sources', fn() => check_config_sources( $config, $supplied ) );
 
 	$no_config = array();
@@ -259,10 +266,335 @@ function run( array $args = array() ) {
 }
 
 /**
+ * IdP classes that `idp_profile` can name (PA-vip-sso-184, G5; plan 0.15.0
+ * section 5), most specific first. Detection reads only the configured IdP
+ * entity ID and sign-in URL (from the metadata, constants or screen): the
+ * host, compared whole or by dot-boundary suffix, never a substring, so
+ * `login.microsoftonline.com.example.net` is not Entra; or, for IdPs that
+ * run on the customer's own host, the path (`/adfs/` or `/realms/` anywhere,
+ * `/idp/shibboleth` at its start). `urn:<tenant>.auth0.com` (Auth0's entity ID form) is
+ * read as a host. An IdP that matches nothing is `generic`.
+ *
+ * Per entry: `label`; `class`, the behavior class of plan section 5 (A to F,
+ * '' for none); `hosts` (exact or `.suffix`); `paths` (path prefixes);
+ * `segments` (path segments anywhere in the path); `auto` (what VIP SSO works out on its own); `needs` (what the
+ * IdP or the operator must still do). Hints only: no check changes status
+ * because of a profile, and no value from the site is echoed.
+ */
+const IDP_PROFILES = array(
+	'entra'      => array(
+		'label' => 'Microsoft Entra ID (Azure AD, Office 365)',
+		'class' => 'B',
+		'hosts' => array( 'sts.windows.net', 'login.microsoftonline.com', 'login.microsoftonline.us', 'login.partner.microsoftonline.cn' ),
+		'auto'  => array(
+			'A signed assertion is accepted; encryption is not needed.',
+			'The request asks for an unspecified NameID format and carries no RequestedAuthnContext, so Entra sends the NameID its app is configured for and applies its own sign-in policy.',
+			'Email, first name, last name and display name from Entra claim URIs.',
+			'Groups or app roles from the groups or role claim, whichever the response carries.',
+			'When the NameID is transient, VIP SSO binds the account on the Entra object ID.',
+		),
+		'needs' => array(
+			'Prefer app roles (role claim) or "Groups assigned to the application". A user in more than 150 groups gets no groups claim, and with role management on that sign-in is refused with the `group_overage` reason: nothing changes for the user and no session starts. The role claim is not a group list: to map app roles for such a user, name it in `VIP_SAML_ROLE_ATTRIBUTE`.',
+			'Register the app with the SP entity ID and ACS URL; no claim renaming is needed.',
+		),
+	),
+	'azure_b2c'  => array(
+		'label' => 'Azure AD B2C',
+		'class' => 'D',
+		'hosts' => array( '.b2clogin.com' ),
+		'auto'  => array( 'Standard claim and attribute names, as for any IdP.' ),
+		'needs' => array( 'B2C needs a custom policy that issues SAML assertions; set it up with the identity provider administrator before testing.' ),
+	),
+	'okta'       => array(
+		'label' => 'Okta',
+		'class' => 'C',
+		'hosts' => array( '.okta.com', '.oktapreview.com', '.okta-emea.com', '.okta.mil' ),
+		'auto'  => array(
+			'A signed assertion is accepted.',
+			'The NameID (the Okta username, unspecified or email-address format) stands in for a missing email attribute.',
+			'Okta friendly names for first name, last name, email and groups.',
+		),
+		'needs' => array( 'Add a group attribute statement (name `groups`) to send groups; Okta sends none by default.' ),
+	),
+	'onelogin'   => array(
+		'label' => 'OneLogin',
+		'class' => 'C',
+		'hosts' => array( '.onelogin.com' ),
+		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
+		'needs' => array( 'Confirm the connector signs with SHA-256. A SHA-1 default is refused (`weak_algorithm`); change it in OneLogin, or opt in with `VIP_SAML_ALLOW_SHA1` as a bridge.' ),
+	),
+	'auth0'      => array(
+		'label' => 'Auth0',
+		'class' => 'E',
+		'hosts' => array( '.auth0.com' ),
+		'auto'  => array( 'Email, name and group attribute names are recognized.' ),
+		'needs' => array( 'Auth0 signs with rsa-sha1 and SHA-1 digests by default, which VIP SSO refuses (`weak_algorithm`). Set the SAML2 add-on to RSA-SHA256 and SHA-256 digests, or opt in with `VIP_SAML_ALLOW_SHA1` (audited on every use) while you change it.' ),
+	),
+	'google'     => array(
+		'label' => 'Google Workspace',
+		'class' => 'B',
+		'hosts' => array( 'accounts.google.com' ),
+		'auto'  => array( 'The primary email NameID (unspecified format) stands in for the email attribute.' ),
+		'needs' => array( 'Google sends no group attribute, so role mapping has nothing to read: use a default role.' ),
+	),
+	'pingone'    => array(
+		'label' => 'PingOne',
+		'class' => 'C',
+		'hosts' => array( '.pingone.com', '.pingone.eu', '.pingone.ca', '.pingone.asia', '.pingone.com.au' ),
+		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
+		'needs' => array( 'Map the group attribute in the PingOne application attribute mappings.' ),
+	),
+	'jumpcloud'  => array(
+		'label' => 'JumpCloud',
+		'class' => 'C',
+		'hosts' => array( 'sso.jumpcloud.com' ),
+		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
+		'needs' => array( 'Add a custom attribute for groups if roles are mapped.' ),
+	),
+	'duo'        => array(
+		'label' => 'Duo Single Sign-On',
+		'class' => 'C',
+		'hosts' => array( '.sso.duosecurity.com' ),
+		'auto'  => array( 'A signed assertion is accepted; an email NameID stands in for a missing email attribute.' ),
+		'needs' => array( 'Map the email, name and group attributes in the Duo application.' ),
+	),
+	'salesforce' => array(
+		'label' => 'Salesforce',
+		'class' => 'C',
+		'hosts' => array( '.my.salesforce.com', '.force.com' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Release the email and name attributes from the connected app; role mapping needs a custom attribute.' ),
+	),
+	'cyberark'   => array(
+		'label' => 'CyberArk Identity',
+		'class' => 'C',
+		'hosts' => array( '.id.cyberark.com', '.my.idaptive.app' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
+	),
+	'delinea'    => array(
+		'label' => 'Delinea (Centrify)',
+		'class' => 'C',
+		'hosts' => array( '.my.centrify.net', '.my.centrify.com' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
+	),
+	'secureauth' => array(
+		'label' => 'SecureAuth',
+		'class' => 'C',
+		'hosts' => array( '.secureauth.com' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
+	),
+	'oracle'     => array(
+		'label' => 'Oracle Identity Cloud',
+		'class' => 'C',
+		'hosts' => array( '.identity.oraclecloud.com', '.identity.pgs.oraclecloud.com' ),
+		'auto'  => array( 'A signed assertion is accepted.' ),
+		'needs' => array( 'Add attribute mappings for email, name and groups in the SAML application.' ),
+	),
+	'adfs'       => array(
+		'label'    => 'Active Directory Federation Services (AD FS)',
+		'class'    => 'D',
+		'segments' => array( '/adfs/' ),
+		'auto'     => array( 'Email, name and group claim URIs and `memberOf` are recognized.' ),
+		'needs'    => array(
+			'AD FS needs claim rules: send the email, name and group attributes as claims (a Send LDAP Attributes as Claims rule, then a Transform rule if the NameID is not an address).',
+			'Sign with SHA-256. The SP metadata publishes an encryption certificate, so a relying party imported from it encrypts with AES-CBC, which VIP SSO accepts only when the Response is signed: set signing to MessageAndAssertion, or turn encryption off on the relying party.',
+		),
+	),
+	'keycloak'   => array(
+		'label'    => 'Keycloak',
+		'class'    => 'F',
+		'segments' => array( '/realms/' ),
+		'auto'     => array( 'Keycloak\'s default "Sign documents" (a signed Response) is accepted in the default `covering` signature mode, with no need to sign assertions; a NameID in the email address format stands in for the email attribute.' ),
+		'needs'    => array( 'Add attribute mappers for email, name and groups. The default NameID is the username, in the unspecified format, which is never read as an email address even when it looks like one (a user may choose it). Turn on the client\'s "Sign assertions" only if VIP_SAML_WANT_ASSERTIONS_SIGNED selects the strict `assertion` mode (the `signature_policy` check shows the mode).' ),
+	),
+	'shibboleth' => array(
+		'label' => 'Shibboleth IdP / InCommon',
+		'class' => 'A',
+		'paths' => array( '/idp/shibboleth', '/idp/profile/saml2/' ),
+		'auto'  => array(
+			'A signed Response or a signed assertion is accepted in the default `covering` signature mode (the `signature_policy` check shows the mode).',
+			'Encrypted assertions are decrypted with the SP encryption keypair VIP SSO creates and manages when VIP_SAML_SP_CERT and VIP_SAML_SP_KEY are not set; the SP metadata publishes its certificate. AES-CBC is accepted because Shibboleth signs the Response.',
+			'The request asks for an unspecified NameID format, so the IdP sends its default (transient) instead of refusing a format.',
+			'eduPerson and LDAP OID attribute names for email, name and groups.',
+			'A transient NameID is bound on pairwise-id, subject-id or eduPersonTargetedID when the IdP releases one.',
+		),
+		'needs' => array(
+			'Ask the institution to release pairwise-id or subject-id, or the account cannot be bound to a stable subject.',
+			'Register this site\'s SP metadata with the IdP (the institution\'s process); it carries the encryption certificate. Send it again after `wp vip-sso sp-key rotate`.',
+		),
+	),
+);
+
+/**
+ * Host and path of an IdP identifier or URL, lowercase, or null when it is
+ * neither. `urn:<name>` (Auth0's entity ID form) reads as a host.
+ *
+ * @param mixed $value Entity ID or URL.
+ * @return array{0:string,1:string}|null
+ */
+function idp_host_and_path( $value ) {
+	if ( ! is_string( $value ) || '' === $value || strlen( $value ) > 2048 ) {
+		return null;
+	}
+
+	if ( 1 === preg_match( '/^urn:([a-z0-9][a-z0-9.-]*)$/i', trim( $value ), $m ) ) {
+		return array( strtolower( rtrim( $m[1], '.' ) ), '' );
+	}
+
+	$parts = wp_parse_url( trim( $value ) );
+
+	if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
+		return null;
+	}
+
+	return array( strtolower( rtrim( $parts['host'], '.' ) ), strtolower( (string) ( $parts['path'] ?? '' ) ) );
+}
+
+/**
+ * Which IdP profile an entity ID or sign-in URL names (see IDP_PROFILES).
+ *
+ * @param mixed $entity_id IdP entity ID.
+ * @param mixed $sso_url   IdP sign-in URL.
+ * @return array{0:string,1:string} Profile id (`generic` when none) and the
+ *                                  source that matched (`entity_id`, `sso_url`, or '').
+ */
+function idp_profile_for( $entity_id, $sso_url ) {
+	$sources = array(
+		'entity_id' => idp_host_and_path( $entity_id ),
+		'sso_url'   => idp_host_and_path( $sso_url ),
+	);
+
+	foreach ( IDP_PROFILES as $id => $profile ) {
+		foreach ( $sources as $source => $found ) {
+			if ( null === $found ) {
+				continue;
+			}
+
+			list( $host, $path ) = $found;
+
+			foreach ( $profile['hosts'] ?? array() as $name ) {
+				if ( $host === $name || ( '.' === $name[0] && substr( $host, -strlen( $name ) ) === $name ) ) {
+					return array( $id, $source );
+				}
+			}
+
+			foreach ( $profile['paths'] ?? array() as $prefix ) {
+				if ( 0 === strpos( $path . '/', $prefix ) ) {
+					return array( $id, $source );
+				}
+			}
+
+			foreach ( $profile['segments'] ?? array() as $segment ) {
+				if ( false !== strpos( $path . '/', $segment ) ) {
+					return array( $id, $source );
+				}
+			}
+		}
+	}
+
+	return array( 'generic', '' );
+}
+
+/**
+ * Add `idp_profile` to the config check's detail (PA-vip-sso-184, G5): the
+ * class of IdP the configured entity ID or sign-in URL names, what VIP SSO
+ * works out on its own for that class (`auto_detected`) and what the IdP or
+ * the operator still has to do (`needs`). Hints only: the status and message
+ * of the check never change, nothing is read from the database, and the
+ * entity ID and URL are not repeated (only which one matched). Keys: `idp`
+ * (profile id), `label`, `class` (plan section 5, A to F, or ''), `matched_on`
+ * (`entity_id`, `sso_url` or ''), `auto_detected`, `needs`, and `notes`,
+ * conditions found in this site's own settings (the Entra NameID format, the
+ * SHA-1 opt-in).
+ *
+ * @param array $result A check result.
+ * @param array $config Built config.
+ * @return array
+ */
+function with_idp_profile( array $result, array $config ) {
+	if ( empty( $config['idp'] ) || ! is_array( $config['idp'] ) ) {
+		return $result;
+	}
+
+	list( $id, $source ) = idp_profile_for( $config['idp']['entityId'] ?? '', $config['idp']['singleSignOnService']['url'] ?? '' );
+
+	$profile = IDP_PROFILES[ $id ] ?? array(
+		'label' => 'Generic SAML 2.0 identity provider',
+		'class' => '',
+		'auto'  => array( 'A signed Response or a signed assertion is accepted in the default `covering` signature mode; standard attribute names and an email NameID are recognized; the request asks for an unspecified NameID format and no authentication context.' ),
+		'needs' => array( 'No known IdP was recognized from the entity ID or sign-in URL. Release email, first name, last name and groups attributes, sign with SHA-256, and check `attributes_matched` after a test sign-in.' ),
+	);
+	$notes   = array();
+	$format  = config_text( $config['sp']['NameIDFormat'] ?? '' );
+
+	if ( 'entra' === $id && is_string( $format ) && 1 === preg_match( '/nameid-format:emailaddress\z/i', $format ) ) {
+		$notes[] = 'The requested NameID format is emailAddress. Entra then sends the user principal name, which is not always the mailbox address; leave the format at unspecified.';
+	}
+
+	if ( in_array( $id, array( 'auth0', 'onelogin' ), true ) && allows_sha1() ) {
+		$notes[] = 'VIP_SAML_ALLOW_SHA1 is on, so SHA-1 signatures from this IdP are accepted and audited on every use.';
+	}
+
+	$result['detail']                = isset( $result['detail'] ) && is_array( $result['detail'] ) ? $result['detail'] : array();
+	$result['detail']['idp_profile'] = array(
+		'idp'           => $id,
+		'label'         => $profile['label'],
+		'class'         => $profile['class'],
+		'matched_on'    => $source,
+		'auto_detected' => $profile['auto'],
+		'needs'         => $profile['needs'],
+		'notes'         => $notes,
+	);
+
+	return $result;
+}
+
+/**
+ * Add `attributes_matched` to a check's detail: which attribute names the last
+ * recorded sign-in matched (Users\record_attributes_matched(), PA-vip-sso-182).
+ * Names only, never a value and never the response. Absent until a sign-in has
+ * been recorded, so a report without one is unchanged.
+ *
+ * Keys: `email`, `first_name`, `last_name`, `display_name`, `groups` (the name
+ * matched, '' when the response carried none), `email_source` (`attribute`,
+ * `name_id`, `none`) and `at` (Unix time the matched names last changed).
+ *
+ * @param array $result A check result.
+ * @return array
+ */
+function with_attributes_matched( array $result ) {
+	$stored = get_option( ATTRIBUTES_MATCHED_OPTION, array() );
+
+	if ( ! is_array( $stored ) || empty( $stored ) ) {
+		return $result;
+	}
+
+	$matched = array();
+
+	foreach ( array( 'email', 'first_name', 'last_name', 'display_name', 'groups' ) as $key ) {
+		$matched[ $key ] = ( isset( $stored[ $key ] ) && is_string( $stored[ $key ] ) ) ? terminal_safe( $stored[ $key ] ) : '';
+	}
+
+	$source                  = $stored['email_source'] ?? '';
+	$matched['email_source'] = in_array( $source, array( 'attribute', 'name_id', 'none' ), true ) ? $source : 'none';
+	$matched['at']           = isset( $stored['at'] ) && is_int( $stored['at'] ) ? $stored['at'] : 0;
+
+	$result['detail']                       = isset( $result['detail'] ) && is_array( $result['detail'] ) ? $result['detail'] : array();
+	$result['detail']['attributes_matched'] = $matched;
+
+	return $result;
+}
+
+/**
  * Network options a network-mode run reads, in the order they are first
- * needed: upstream's get_sso_settings() (six), this plugin's settings, and
- * the installer self-test result that Store\status() reads (PA-vip-sso-135,
- * verify 0.11.0 r2 V2-02).
+ * needed: upstream's get_sso_settings() (six), this plugin's settings, the
+ * installer self-test result that Store\status() reads (PA-vip-sso-135,
+ * verify 0.11.0 r2 V2-02). prime_network_options() adds the store's own
+ * (Store\network_options_to_prime()): the managed SP keypair the sp_keypair
+ * check reads, which only src/store.php may name.
  *
  * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
  * was an uncached sitemeta read, one query apiece (8 queries). Priming them
@@ -286,6 +618,21 @@ const NETWORK_OPTIONS_READ = array(
 );
 
 /**
+ * Every network option a network-mode run reads: NETWORK_OPTIONS_READ, then
+ * the store's (Store\network_options_to_prime(), when src/store.php is
+ * loaded). The managed SP keypair option was a 29th query on a multisite main
+ * site, against the 28 ceiling, while it was read outside the prime
+ * (verify 0.15.0 r1 F-02).
+ *
+ * @return string[]
+ */
+function network_options_to_prime(): array {
+	$store = function_exists( '\\WPVIP\\SSO\\Store\\network_options_to_prime' ) ? store_network_options_to_prime() : array();
+
+	return array_values( array_unique( array_merge( NETWORK_OPTIONS_READ, $store ) ) );
+}
+
+/**
  * Load the network options a run reads with one query (WordPress 6.6+, the
  * plugin requires 6.9). Network mode only: per-site mode reads get_option(),
  * which autoloads. A throwing wpsimplesaml_network_activated filter is left
@@ -298,7 +645,7 @@ function prime_network_options() {
 			return;
 		}
 
-		wp_prime_network_option_caches( null, NETWORK_OPTIONS_READ );
+		wp_prime_network_option_caches( null, network_options_to_prime() );
 	} catch ( \Throwable $e ) {
 		return;
 	}
@@ -634,6 +981,7 @@ function build_config() {
 
 	// What this build sets aside is what check_config() reports.
 	metadata_set_aside( true );
+	metadata_ambiguous( true );
 
 	try {
 		$config      = apply_filters( 'wpsimplesaml_config', array() );
@@ -740,6 +1088,27 @@ function check_config( array $built, ?callable $supplied = null ) {
 				array( 'metadata_file' => $shown )
 			);
 		}
+	}
+
+	// A document naming several identity providers is refused, not read for
+	// its first (PA-vip-sso-183): say how many and what to do. A count and a
+	// source name, never an entity ID.
+	$ambiguous = metadata_ambiguous();
+
+	if ( $ambiguous && ( $built['upstream_error'] || empty( $built['config'] ) ) ) {
+		return check(
+			'config',
+			'fail',
+			sprintf(
+				'The IdP metadata (%1$s) describes %2$d identity providers, and VIP SSO cannot tell which one to use, so SSO cannot work. Supply the metadata of the one you use (a single-entity document), or set VIP_SAML_IDP_ENTITY_ID to its entity ID when the metadata is pasted on the settings screen.',
+				$ambiguous['name'],
+				$ambiguous['count']
+			),
+			array(
+				'metadata_idp_entities' => $ambiguous['count'],
+				'metadata_source'       => $ambiguous['name'],
+			)
+		);
 	}
 
 	if ( $built['upstream_error'] ) {
@@ -1029,7 +1398,7 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 
 	if ( $refused ) {
 		$warns[] = sprintf(
-			'A vip_simple_saml_config_source filter tried to lower the protection of %s (turn it off; for VIP_SAML_ALLOW_VIP_SUPPORT, turn it on); the value is ignored, so the setting stays as the settings screen or the default leaves it (signed assertions stay required, forced SSO set on the settings screen stays forced). Only a constant, VIP_SSO_CONFIG, or an environment variable can change it that way. Remove the filter, or set the value there if that is intended.',
+			'A vip_simple_saml_config_source filter tried to lower the protection of %s (turn it off; for VIP_SAML_ALLOW_VIP_SUPPORT, turn it on); the value is ignored, so the setting stays as the settings screen or the default leaves it (forced SSO set on the settings screen stays forced). Only a constant, VIP_SSO_CONFIG, or an environment variable can change it that way. Remove the filter, or set the value there if that is intended.',
 			implode( ', ', $refused )
 		);
 	}
@@ -1389,6 +1758,13 @@ function check_sp_endpoints( array $config ) {
 		$warns[] = 'The site home URL does not use https://, so the IdP posts sign-in responses over plain http.';
 	}
 
+	// What the sign-in request asks the identity provider for (PA-vip-sso-181).
+	$request = sign_in_request_profile( $config );
+
+	if ( $request['authn_context_ignored'] ) {
+		$warns[] = 'VIP_SAML_REQUESTED_AUTHN_CONTEXT is not a recognized value (use none, default, or a comma-separated list of authentication context class URIs) and is ignored, so the sign-in request names no authentication context, and a config_value_ignored audit line is written.';
+	}
+
 	$pass = 'The ACS URL and SP entity ID match this site.';
 
 	if ( is_network_mode() && ! is_main_site() ) {
@@ -1401,14 +1777,60 @@ function check_sp_endpoints( array $config ) {
 		$warns,
 		$pass,
 		array(
-			'acs_url'              => $shown_acs,
-			'expected_acs_url'     => $expected,
-			'sp_entity_id'         => redact_userinfo( trim( (string) $entity ) ),
-			'metadata_url'         => $base . 'sso/metadata',
-			'sp_site'              => is_network_mode() ? 'main' : 'this',
-			'custom_sso_base'      => $shown_base,
-			'custom_sso_base_host' => $custom_host,
+			'acs_url'                        => $shown_acs,
+			'expected_acs_url'               => $expected,
+			'sp_entity_id'                   => redact_userinfo( trim( (string) $entity ) ),
+			'metadata_url'                   => $base . 'sso/metadata',
+			'sp_site'                        => is_network_mode() ? 'main' : 'this',
+			'custom_sso_base'                => $shown_base,
+			'custom_sso_base_host'           => $custom_host,
+			'nameid_policy_format'           => $request['nameid_policy_format'],
+			'nameid_format_source'           => $request['nameid_format_source'],
+			'requested_authn_context'        => $request['requested_authn_context'],
+			'requested_authn_context_source' => $request['requested_authn_context_source'],
 		)
+	);
+}
+
+/**
+ * The NameIDPolicy Format and the authentication context the sign-in request
+ * carries, as the built config says (PA-vip-sso-181). Values are read from
+ * the config, so a filter that changed them is shown as it will be sent;
+ * sources are setting sources only (a constant, VIP_SSO_CONFIG, an
+ * environment variable, a config source) or `default`, never a value.
+ *
+ * @param array $config Built config.
+ * @return array {
+ *     @type string          $nameid_policy_format           The Format, `unspecified` for the default.
+ *     @type string          $nameid_format_source           `default` or the source name of VIP_SAML_NAMEID_FORMAT.
+ *     @type string|string[] $requested_authn_context        `none`, `default`, or the class URIs.
+ *     @type string          $requested_authn_context_source `default` or the source name.
+ *     @type bool            $authn_context_ignored          Whether the setting holds a value that is not understood.
+ * }
+ */
+function sign_in_request_profile( array $config ) {
+	$sp       = is_array( $config['sp'] ?? null ) ? $config['sp'] : array();
+	$security = is_array( $config['security'] ?? null ) ? $config['security'] : array();
+	$format   = isset( $sp['NameIDFormat'] ) && is_string( $sp['NameIDFormat'] ) && '' !== $sp['NameIDFormat'] ? $sp['NameIDFormat'] : 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified';
+
+	// php-saml's own default when no `requestedAuthnContext` key reaches it is on.
+	$authn = array_key_exists( 'requestedAuthnContext', $security ) ? $security['requestedAuthnContext'] : true;
+
+	if ( is_array( $authn ) ) {
+		$shown = array_map( static fn( $uri ) => terminal_safe( (string) $uri ), array_values( $authn ) );
+	} else {
+		$shown = false === $authn ? 'none' : 'default';
+	}
+
+	$raw = env( 'VIP_SAML_REQUESTED_AUTHN_CONTEXT' );
+	$raw = '' === $raw ? null : $raw; // Empty is not set, as in Config\requested_authn_context().
+
+	return array(
+		'nameid_policy_format'           => terminal_safe( $format ),
+		'nameid_format_source'           => null === env( 'VIP_SAML_NAMEID_FORMAT' ) ? 'default' : ( env_source( 'VIP_SAML_NAMEID_FORMAT' ) ?? 'vip_simple_saml_config_source' ),
+		'requested_authn_context'        => $shown,
+		'requested_authn_context_source' => null === $raw ? 'default' : ( env_source( 'VIP_SAML_REQUESTED_AUTHN_CONTEXT' ) ?? 'vip_simple_saml_config_source' ),
+		'authn_context_ignored'          => null !== $raw && null === parse_requested_authn_context( $raw ),
 	);
 }
 
@@ -1588,7 +2010,7 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 	}
 
 	if ( '' === $cert && '' === $key ) {
-		return check( 'sp_keypair', 'skip', 'No SP certificate and key are set, so sign-in requests are not signed and assertions cannot be encrypted.' );
+		return check_managed_sp_key( $config, $now, $warn_days );
 	}
 
 	if ( '' === $cert || '' === $key ) {
@@ -1636,6 +2058,86 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 }
 
 /**
+ * sp_keypair when no operator keypair is set: the managed encryption keypair
+ * (PA-vip-sso-180, SpKey). Read-only: it never makes the keypair (that happens
+ * on the first SP metadata request or `wp vip-sso sp-key rotate`) and never
+ * prints the key, sealed or not. Fails when the record cannot be used, because
+ * an identity provider that encrypts would then be refused.
+ *
+ * @param array $config    Built config (may be empty).
+ * @param int   $now       Current Unix time.
+ * @param int   $warn_days Expiry warning window.
+ * @return array
+ */
+function check_managed_sp_key( array $config, $now, $warn_days ) {
+	$info = sp_key_inspect( $config, $now );
+
+	if ( 'none' === $info['source'] ) {
+		return check(
+			'sp_keypair',
+			'skip',
+			'No SP certificate and key are set. VIP SSO makes an encryption keypair the first time the SP metadata is requested, so an identity provider that encrypts assertions by default can sign people in; until then none is published.',
+			array( 'sp_key' => array( 'source' => 'none' ) )
+		);
+	}
+
+	$detail = array(
+		'sp_key' => array(
+			'source'             => 'managed',
+			'sealed_with'        => 'wp_salt(auth)',
+			'fingerprint_sha256' => $info['fingerprint'],
+		),
+	);
+
+	if ( 'ok' !== $info['state'] ) {
+		$detail['sp_key']['reason'] = 'record_invalid'; // Verify 0.15.0 r1 F-09: the JSON says which failure, as `sp-key status` does.
+
+		return check( 'sp_keypair', 'fail', 'The managed SP encryption keypair is stored in a form VIP SSO cannot read, so no encrypted sign-in can be decrypted. Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.', $detail );
+	}
+
+	if ( ! $info['openable'] ) {
+		$detail['sp_key']['reason'] = 'cannot_be_opened';
+
+		return check( 'sp_keypair', 'fail', 'The managed SP encryption key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Encrypted sign-ins are refused (decryption_failed). Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.', $detail );
+	}
+
+	$days_left = days_between( $now, $info['not_after'] );
+
+	$detail['sp_key'] = array_merge(
+		$detail['sp_key'],
+		array(
+			'created'   => gmdate( 'Y-m-d', $info['created'] ),
+			'not_after' => gmdate( 'Y-m-d\TH:i:s\Z', $info['not_after'] ),
+			'days_left' => $days_left,
+			'decrypts'  => true,
+			'signs'     => false,
+		)
+	);
+
+	if ( $info['previous_until'] > 0 ) {
+		$detail['sp_key']['previous_until']              = gmdate( 'Y-m-d', $info['previous_until'] );
+		$detail['sp_key']['previous_fingerprint_sha256'] = $info['previous_fingerprint'];
+	}
+
+	$fails = array();
+	$warns = array();
+
+	if ( $info['not_after'] <= $now ) {
+		$fails[] = sprintf( 'The managed SP encryption certificate expired on %s. Run wp vip-sso sp-key rotate and give the identity provider the new SP metadata.', gmdate( 'Y-m-d', $info['not_after'] ) );
+	} elseif ( $days_left <= $warn_days ) {
+		$warns[] = sprintf( 'The managed SP encryption certificate expires on %s (%s). Run wp vip-sso sp-key rotate and give the identity provider the new SP metadata.', gmdate( 'Y-m-d', $info['not_after'] ), days( $days_left ) );
+	}
+
+	return resolve(
+		'sp_keypair',
+		$fails,
+		$warns,
+		sprintf( 'Managed SP encryption keypair (decrypts only, never signs); the certificate is valid until %s.', gmdate( 'Y-m-d', $info['not_after'] ) ),
+		$detail
+	);
+}
+
+/**
  * Whether a private key belongs to a certificate.
  *
  * @param string $key  Key, PEM or bare base64 body.
@@ -1663,7 +2165,16 @@ function key_matches_cert( $key, $cert ) {
  * known here, so it follows whatever Config\harden() decides. php-saml
  * enforces it, and the destination, audience, and conditions checks, only
  * in strict mode, so strict mode off fails the check whatever the signing
- * settings say. Config\harden() turns strict on and debug off; only code
+ * settings say.
+ *
+ * The signature mode (PA-vip-sso-177): `assertion` when wantAssertionsSigned
+ * is on (the Assertion itself must be signed), `covering` when it is off (a
+ * verified signature on the Response or the Assertion that covers the one
+ * assertion). `covering` is the default and passes. It is a warning only
+ * when VIP_SAML_WANT_ASSERTIONS_SIGNED chose `assertion` and code left
+ * wantAssertionsSigned off. The covering floor
+ * (Security\require_covering_signature()) runs in both modes, whatever any
+ * filter does, and `signature_floor` says so. Config\harden() turns strict on and debug off; only code
  * that runs after it, such as a vip_simple_saml_settings filter, can undo
  * that. Either one fails the check (debug: PA-vip-sso-067).
  *
@@ -1677,8 +2188,11 @@ function check_signature_policy( $settings, array $config = array() ) {
 	}
 
 	$security = $settings->getSecurityData();
+	$decided  = SIGNATURE_MODE_COVERING !== parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
 	$detail   = array(
 		'want_assertions_signed' => ! empty( $security['wantAssertionsSigned'] ),
+		'signature_mode'         => ! empty( $security['wantAssertionsSigned'] ) ? SIGNATURE_MODE_ASSERTION : SIGNATURE_MODE_COVERING,
+		'signature_floor'        => true,
 		'want_messages_signed'   => ! empty( $security['wantMessagesSigned'] ),
 		'source'                 => want_assertions_signed_source( $config, ! empty( $security['wantAssertionsSigned'] ) ),
 		'strict'                 => (bool) $settings->isStrict(),
@@ -1691,8 +2205,8 @@ function check_signature_policy( $settings, array $config = array() ) {
 		$fails[] = 'Strict mode is off in the final SAML settings, usually set by a vip_simple_saml_settings filter: php-saml does not enforce signed assertions, destination, audience, or conditions.';
 	}
 
-	if ( ! $detail['want_assertions_signed'] ) {
-		$warns[] = 'Signed assertions are not required (wantAssertionsSigned is false): a sign-in response is accepted when only the outer response is signed.';
+	if ( $decided && ! $detail['want_assertions_signed'] ) {
+		$warns[] = 'VIP_SAML_WANT_ASSERTIONS_SIGNED requires the assertion itself to be signed, but the final SAML settings do not (wantAssertionsSigned is false), usually because a filter turned it off: a sign-in response is accepted when only the outer response is signed. VIP SSO still requires that signature to cover the one assertion.';
 	}
 
 	// E3: VIP_SAML_WANT_MESSAGES_SIGNED is one-way. A layer that tried to
@@ -1711,13 +2225,18 @@ function check_signature_policy( $settings, array $config = array() ) {
 		$fails[] = 'php-saml debug mode is on in the final SAML settings, usually set by a vip_simple_saml_settings filter: php-saml prints its validation errors (such as the expected issuer and audience) to whoever posts a sign-in response, before VIP SSO can replace them with its uniform refusal. Remove the filter that sets debug.';
 	}
 
-	return resolve( 'signature_policy', $fails, $warns, 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.', $detail );
+	$ok = $detail['want_assertions_signed']
+		? 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.'
+		: 'Signature mode is covering: the identity provider signature on the Response or the Assertion is accepted when it covers the one assertion, and strict mode is on.';
+
+	return resolve( 'signature_policy', $fails, $warns, $ok, $detail );
 }
 
 /**
  * Where the effective wantAssertionsSigned comes from. Config\harden() sets
- * it, from VIP_SAML_WANT_ASSERTIONS_SIGNED or its default of true; code can
- * change it afterward. Checked in this order:
+ * it, from VIP_SAML_WANT_ASSERTIONS_SIGNED or its default (the `covering`
+ * mode, wantAssertionsSigned false); code can change it afterward. Checked
+ * in this order:
  *
  *   1. No value in the built config: php-saml's own default, false,
  *      applies. harden() always sets the key, so when a layer is recorded
@@ -1737,11 +2256,9 @@ function check_signature_policy( $settings, array $config = array() ) {
  *      "code (vip_simple_saml_config_source filter)" when that filter
  *      supplied the value; "<that name> (ignored value)", or "code
  *      (vip_simple_saml_config_source filter, ignored value)", when harden()
- *      does not understand the value, which keeps the requirement on; "default"
- *      with no value and a true result, or "default
- *      (vip_simple_saml_config_source filter value refused)" when env()
- *      refused that filter's false value. A value that still disagrees came
- *      from code nothing recorded: "code (filter)".
+ *      does not understand the value, which keeps the stricter `assertion`
+ *      mode; "default" with no value. A value that still disagrees came from
+ *      code nothing recorded: "code (filter)".
  *
  * Read only: preflight's build_config() has already run the config chain,
  * so the accessor holds that build's layer, and no audit line is written
@@ -1760,12 +2277,12 @@ function want_assertions_signed_source( array $config, $effective ) {
 		return null === $removed_by ? 'php-saml default' : 'code (' . $removed_by . ' filter, key removed)';
 	}
 
-	// Read the setting with harden()'s own parse: only an explicit false
-	// turns the requirement off, and any value it does not understand (a
-	// typo such as `disabled`) keeps it on.
+	// Read the setting with harden()'s own parse: `covering` (also the
+	// default) leaves wantAssertionsSigned off, and any value it does not
+	// understand (a typo such as `disabled`) keeps the strict mode on.
 	$value   = env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
 	$parsed  = parse_want_assertions_signed( $value );
-	$decided = false !== $parsed;
+	$decided = SIGNATURE_MODE_COVERING !== $parsed;
 	$differs = $decided !== (bool) $effective;
 	$layer   = signing_overridden_by();
 
@@ -1782,11 +2299,7 @@ function want_assertions_signed_source( array $config, $effective ) {
 	}
 
 	if ( null === $env_source ) {
-		if ( $effective && source_refused( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) ) {
-			return 'default (vip_simple_saml_config_source filter value refused)';
-		}
-
-		return $effective ? 'default' : 'code (filter)';
+		return $differs ? 'code (filter)' : 'default';
 	}
 
 	if ( $differs ) {
@@ -2091,6 +2604,8 @@ function encryption_posture( $settings, array &$detail ) {
 	$sp      = $settings->getSPData();
 	$env_set = normalize_pem( env( 'VIP_SAML_SP_CERT' ) ) && normalize_pem( env( 'VIP_SAML_SP_KEY' ) );
 	$keypair = $env_set || ( '' !== (string) config_text( $sp['x509cert'] ?? '' ) && '' !== (string) config_text( $sp['privateKey'] ?? '' ) );
+	// The managed keypair decrypts but is not an SP keypair for E2: it never turns the encryption requirement on.
+	$decrypts = $keypair || 'managed' === sp_key_inspect( array( 'sp' => $sp ), time() )['source'];
 
 	if ( $detail['allow_unauthenticated_cbc'] ) {
 		$detail['allow_unauthenticated_cbc_source'] = (string) env_source( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
@@ -2098,7 +2613,7 @@ function encryption_posture( $settings, array &$detail ) {
 
 	// With no SP keypair nothing is decrypted, so the hatch lowers nothing:
 	// the note below is all it gets (V1-02).
-	if ( $detail['allow_unauthenticated_cbc'] && $keypair ) {
+	if ( $detail['allow_unauthenticated_cbc'] && $decrypts ) {
 		$warn = 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is on: an encrypted sign-in response whose AES-CBC content is not covered by a Response signature is decrypted, which restores the timing risk of altered ciphertext. Have the identity provider sign the whole Response or encrypt with AES-GCM, then remove the setting.';
 
 		if ( $detail['require_aes_gcm'] ) {
@@ -2121,7 +2636,7 @@ function encryption_posture( $settings, array &$detail ) {
 		}
 	}
 
-	if ( ! $keypair ) {
+	if ( ! $decrypts ) {
 		foreach ( array(
 			'VIP_SAML_REQUIRE_AES_GCM'           => $detail['require_aes_gcm'],
 			'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => $detail['allow_unauthenticated_cbc'],
@@ -3349,19 +3864,17 @@ function cert_body( $cert ) {
 }
 
 /**
- * How many configured IdP signing certificates are extras: after the first
- * (`x509cert`) and not the operator's rotation certificate
- * (VIP_SAML_IDP_CERT_NEW). The same split Identity\verified_certs() makes at
- * a sign-in, by the same fingerprints.
+ * How many configured IdP signing certificates are extras: not the first
+ * (`x509cert`) and not one the operator named (VIP_SAML_IDP_CERT_NEW, the
+ * signing certificates of operator-supplied metadata, up to CERT_SET_MAX).
+ * The same split Identity\verified_certs() makes at a sign-in, by the same
+ * fingerprints (Identity\operator_named_certs()).
  *
  * @param array $idp The built config's `idp`.
  * @return int
  */
 function extra_signing_certs( array $idp ) {
-	$all      = array_keys( configured_signing_certs( $idp ) );
-	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
-
-	return count( array_diff( array_slice( $all, 1 ), array( $operator ) ) );
+	return count( configured_signing_certs( $idp ) ) - count( operator_named_certs( $idp )['configured'] );
 }
 
 /**

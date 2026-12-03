@@ -311,6 +311,42 @@ class NameIdIndexTest extends TestCase {
 		$this->assertFalse( find_user_by_name_id( 'jane@example.com', 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient' ) );
 	}
 
+	// --- red team 0.15.0 V-06: the email and login fallback ------------------------
+
+	public function test_the_email_fallback_refuses_a_collation_variant_of_the_address(): void {
+		$this->user( 5, 'jane@example.com' );
+
+		$this->assertFalse( find_user_by_name_id( 'jané@example.com', self::EMAIL_FORMAT ), 'an accent the collation folds' );
+		$this->assertSame( 5, find_user_by_name_id( 'Jane@Example.com', self::EMAIL_FORMAT )->ID, 'a case-only variant passes, as at sign-in' );
+	}
+
+	public function test_the_login_fallback_never_reaches_a_bound_account(): void {
+		$bound              = $this->user( 6, 'six@example.com' );
+		$bound->user_login  = 'jdoe';
+		update_user_meta( 6, '_vip_saml_name_id_hash', name_id_hash( 'opaque-6', self::PERSISTENT_FORMAT ) );
+
+		$this->assertFalse( find_user_by_name_id( 'jdoe' ), 'a public login is not the identity of a bound account' );
+		$this->assertFalse( find_user_by_name_id( 'jdoe', 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified' ) );
+
+		$unbound             = $this->user( 7, 'seven@example.com' );
+		$unbound->user_login = 'jroe';
+
+		$this->assertSame( 7, find_user_by_name_id( 'jroe' )->ID, 'an account that never bound is still found, as before' );
+	}
+
+	public function test_the_email_fallback_finds_a_bound_account_only_by_its_binding(): void {
+		$this->user( 8, 'eight@example.com' );
+		update_user_meta( 8, '_vip_saml_name_id_hash', name_id_hash( 'eight@example.com', self::EMAIL_FORMAT ) );
+
+		$this->assertSame( 8, find_user_by_name_id( 'eight@example.com', self::EMAIL_FORMAT )->ID, 'bound to this email NameID before the index existed' );
+		$this->assertSame( 8, find_user_by_name_id( 'eight@example.com' )->ID, 'no Format: the email Format is one it can mean' );
+
+		$this->user( 9, 'nine@example.com' );
+		update_user_meta( 9, '_vip_saml_name_id_hash', name_id_hash( 'nine@example.com', 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified' ) );
+
+		$this->assertFalse( find_user_by_name_id( 'nine@example.com', self::EMAIL_FORMAT ), 'bound under another Format: another identity' );
+	}
+
 	public function test_a_lookup_is_one_indexed_row_per_format_and_never_a_scan(): void {
 		$this->bound_user( 7, 'jane@example.com', 'opaque-p7', self::PERSISTENT_FORMAT );
 

@@ -31,7 +31,7 @@ VIP SSO adds a small set of WordPress filters for developers, and it keeps most 
 | [`vip_sso_login_button_classes`](#vip_sso_login_button_classes) | Change the classes of the SSO login button. | [Style the SSO login button](login-button.md) |
 | [`vip_sso_sign_in_start_client_budget`](#vip_sso_sign_in_start_client_budget) | Change the per-client sign-in start budget (120 a minute). | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
 | [`vip_sso_sign_in_start_client_key`](#vip_sso_sign_in_start_client_key) | Key the per-client sign-in start budget on something other than `REMOTE_ADDR`. | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
-| [`vip_sso_reuse_sign_in_start`](#vip_sso_reuse_sign_in_start) | Turn off sending an outstanding sign-in request again on a second click. | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
+| [`vip_sso_reuse_sign_in_start`](#vip_sso_reuse_sign_in_start) | Turn on sending an outstanding sign-in request again on a second click (off by default since 0.15.0). | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
 
 ### vip_simple_saml_settings
 
@@ -39,7 +39,7 @@ VIP SSO adds a small set of WordPress filters for developers, and it keeps most 
 apply_filters( 'vip_simple_saml_settings', array $settings ): array
 ```
 
-- **Default:** the php-saml settings array that VIP SSO built from every source and hardened: strict mode on, debug off, signed assertions required, and the service provider certificate pair when one is set.
+- **Default:** the php-saml settings array that VIP SSO built from every source and hardened: strict mode on, debug off, the signature mode (`wantAssertionsSigned` is false in the default `covering` mode and true in the `assertion` mode), and the service provider certificate pair when one is set.
 - **When it runs:** each time VIP SSO builds the SSO configuration, which includes sign-in, the SP metadata page, and WP-CLI commands. It runs last in VIP SSO's own `wpsimplesaml_config` callback, at priority 20.
 - **Example:** see [Customize the final SAML settings](configuration-reference.md#customize-the-final-saml-settings).
 - **Security notes:** the filter has the last word on the php-saml options, except two. It cannot turn off `security.wantAssertionsEncrypted` or `security.wantMessagesSigned` once `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` (with the SP certificate and key) or `VIP_SAML_WANT_MESSAGES_SIGNED` turned them on: VIP SSO puts the key back and writes a [`config_value_refused`](audit-log.md) audit line with the setting and the layer `vip_simple_saml_settings`, and preflight names the layer. A callback may still turn either on. Everything else is not one-way. Turning off signed assertions writes an [`assertion_signing_disabled`](audit-log.md) audit line and turning off strict mode writes a `strict_mode_disabled` line. Turning on debug makes the `signature_policy` check of [`wp vip-sso preflight`](wp-cli.md#wp-vip-sso-preflight) fail. Leave `strict` and `debug` alone. Do not make the callback depend on the request: preflight does not see request-dependent behavior.
@@ -78,7 +78,7 @@ add_filter( 'vip_simple_saml_config_source', 'my_config_source', 10, 2 );
 ```
 
 - **Security notes:** a config source is one-way for nine settings only. It can still change other settings, some of them in a way that lowers protection.
-  - The filter is never asked for `VIP_SAML_KILL_SWITCH`, `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC`, `VIP_SAML_IDENTITY_BINDING`, `VIP_SAML_ALLOW_MISSING_AUDIENCE`, or `VIP_SAML_ALLOW_SHA1`. Only a constant, `VIP_SSO_CONFIG`, or an environment variable can set them.
+  - The filter is never asked for `VIP_SAML_KILL_SWITCH`, `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC`, `VIP_SAML_IDENTITY_BINDING`, `VIP_SAML_ALLOW_MISSING_AUDIENCE`, `VIP_SAML_SUBJECT_ATTRIBUTE`, or `VIP_SAML_ALLOW_SHA1`. Only a constant, `VIP_SSO_CONFIG`, or an environment variable can set them.
   - It cannot supply `VIP_SAML_NETWORK_MODE`, in either direction. On a multisite a sourced `false` would move every read to the per-site options and lift forced SSO, the application password and XML-RPC lockdown, the password gate and Super Admin revocation. The filter is still called for this name so an attempt can be recorded, but its answer is ignored, a [`config_value_refused`](audit-log.md) line is written with the name only, and `wp vip-sso preflight` warns in `config_sources`. Only a constant, `VIP_SSO_CONFIG`, or an environment variable can set it.
   - It can turn on `VIP_SAML_WANT_ASSERTIONS_SIGNED`, `VIP_SAML_FORCE`, `VIP_SAML_REJECT_UNSOLICITED`, `VIP_SAML_REFUSE_JETPACK_USER_TOKENS`, `VIP_SAML_SIGN_REQUESTS`, `VIP_SAML_WANT_MESSAGES_SIGNED`, `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED`, and `VIP_SAML_REQUIRE_AES_GCM`, or keep them on, but never turn them off. `VIP_SAML_ALLOW_VIP_SUPPORT` is one-way the other way: it can turn it off but never on. A value that would lower protection is ignored and a [`config_value_refused`](audit-log.md) audit line is written, then the setting falls to the next place VIP SSO looks: the settings screen value or the built-in default.
   - The refusal applies to the filter's final value, not to each callback. Every `vip_simple_saml_config_source` callback runs and the filter hands VIP SSO only the last value returned. If an earlier callback returned the protective value (for example `true` for `VIP_SAML_REQUIRE_AES_GCM`) and a later one returns the lowering value (`false`), VIP SSO sees only `false`, refuses it, and writes one `config_value_refused` line. The earlier callback's value is not kept: the setting ends at the settings screen value or the built-in default, which for `VIP_SAML_REQUIRE_AES_GCM` and the other settings that default to off is off. So one-way means a lowering value is never used as given. It does not mean an earlier callback's protective value survives a later callback. To keep a setting on, set it as a constant, in `VIP_SSO_CONFIG`, or as an environment variable, or make sure no later callback returns the lowering value. The `config_sources` check of preflight reports the refusal.
@@ -186,6 +186,17 @@ apply_filters( 'vip_sso_allow_non_ascii_email', bool $allow ): bool
 - **When it runs:** at sign-in, when the email address in the response matches an existing account in the database. An address with a non-ASCII character is accepted only when the filter returns exactly `true`, and only if it is also the account's address once case and surrounding spaces are ignored. Otherwise the sign-in is refused with the `email_mismatch` reason.
 - **Example:** see [Requirements for the email address](configure-identity-provider.md#requirements-for-the-email-address).
 - **Security notes:** only the boolean `true` opens it. Without it, an address with a non-ASCII character is refused for an existing account, because the database can treat such an address as equal to a plain one. With it, the address must still equal the account's address after lowercasing and trimming. Turn it on only when the identity provider sends internationalized addresses.
+
+### vip_sso_group_overage_attributes
+
+```php
+apply_filters( 'vip_sso_group_overage_attributes', string[] $names ): string[]
+```
+
+- **Default:** `array( 'http://schemas.microsoft.com/claims/groups.link' )`, the attribute Microsoft Entra sends in place of the groups claim for a user in more than 150 groups.
+- **When it runs:** at sign-in, when role management is on and the response has no group attribute.
+- **Parameters:** `$names` (string[]) is the list of attribute names that mean the identity provider dropped the group list.
+- **Security notes:** a response that carries one of these attributes and no group attribute is refused with the `group_overage` reason, so the user is not given the default role by accident. Adding a name widens the refusal. Returning an empty list turns it off for the site; a value that is not a list is ignored.
 
 ### vip_sso_identity_is_privileged
 
@@ -299,10 +310,10 @@ apply_filters( 'vip_sso_sign_in_start_client_key', string $key, string $remote_a
 apply_filters( 'vip_sso_reuse_sign_in_start', bool $reuse ): bool
 ```
 
-- **Default:** `true`.
-- **When it runs:** since 0.13.1, at each sign-in start while `VIP_SAML_REJECT_UNSOLICITED` is on, from a browser that has a sign-in request outstanding.
-- **Example:** `add_filter( 'vip_sso_reuse_sign_in_start', '__return_false' );` for an identity provider with a replay cache, such as Shibboleth IdP, which shows "message replay" or "stale request" when a second click sends the same request again.
-- **Security notes:** `false` gives the 0.13.0 behavior: every start makes a new request, which replaces the browser's record, so the newer start wins and a response to the older one is refused. The start budgets apply either way, and a start that another site caused still gets the "Sign-in already in progress" page.
+- **Default:** `false` since 0.15.0 (`true` in 0.13.1 and 0.14.0).
+- **When it runs:** at each sign-in start while `VIP_SAML_REJECT_UNSOLICITED` is on, from a browser that has a sign-in request outstanding.
+- **Example:** `add_filter( 'vip_sso_reuse_sign_in_start', '__return_true' );` for an identity provider you know accepts a repeated request ID. Leave it off for an identity provider with a replay cache, such as Shibboleth IdP, which shows "message replay" or "stale request" when a second click sends the same request again.
+- **Security notes:** `false`, the default, gives the 0.13.0 behavior: every start makes a new request, which replaces the browser's record, so the newer start wins and a response to the older one is refused. The start budgets apply either way, and a start that another site caused still gets the "Sign-in already in progress" page.
 
 ## WP Simple SAML hooks
 
