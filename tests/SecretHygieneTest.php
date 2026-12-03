@@ -101,7 +101,7 @@ class SecretHygieneTest extends TestCase {
 	 * assert none names a secret-bearing variable or the SP private key field.
 	 */
 	public function test_no_log_emitter_references_a_secret(): void {
-		$needles    = [ '$token', 'privateKey', 'sp_key', 'SP_KEY', 'DASHBOARD_TOKEN', '$key ', '$key)', '$pem', '$secret' ];
+		$needles    = [ '$token', 'privateKey', '$sp_key', 'sealed_key', 'SP_KEY', 'DASHBOARD_TOKEN', '$key ', '$key)', '$pem', '$secret' ];
 		$dir        = dirname( __DIR__ ) . '/src';
 		$calls      = 0;
 		$multi_line = 0;

@@ -85,6 +85,14 @@ function register() {
 					'acs_url'          => array( 'type' => 'string' ),
 					'metadata_url'     => array( 'type' => 'string' ),
 					'error'            => array( 'type' => 'string' ),
+					'sp_key_source'    => array(
+						'type'        => 'string',
+						'description' => 'Where the SP encryption keypair comes from: env (VIP_SAML_SP_CERT or VIP_SAML_SP_KEY), filter (a vip_simple_saml_settings filter), managed (made and kept by VIP SSO) or none. The source only, never key material.',
+					),
+					'sp_key_expires'   => array(
+						'type'        => 'string',
+						'description' => 'Expiry date (YYYY-MM-DD) of the managed SP encryption certificate; empty when the keypair is not managed.',
+					),
 					'identity_binding' => array(
 						'type'        => 'string',
 						'description' => 'Account binding mode (strict, first-login or off) and how it was set, as the identity_binding row of wp vip-sso status shows it, such as "strict (default)". A mode name only, never an identity.',
@@ -258,7 +266,8 @@ function status() {
 	$built  = \WPVIP\SSO\Preflight\build_config();
 	$config = $built['config'];
 
-	$kill = \WPVIP\SSO\kill_switch_on();
+	$kill   = \WPVIP\SSO\kill_switch_on();
+	$sp_key = \WPVIP\SSO\SpKey\inspect( $config, time() );
 
 	return array(
 		'configured'       => ! empty( $config ),
@@ -271,6 +280,8 @@ function status() {
 		// '' while the kill switch is on: the endpoint answers 503 then.
 		'metadata_url'     => $kill ? '' : metadata_url(),
 		'error'            => $built['error'],
+		'sp_key_source'    => $sp_key['source'],
+		'sp_key_expires'   => $sp_key['not_after'] > 0 ? gmdate( 'Y-m-d', $sp_key['not_after'] ) : '',
 		'identity_binding' => identity_binding_label(),
 	);
 }

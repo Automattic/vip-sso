@@ -3,7 +3,8 @@
  * Runs when the plugin is deleted from wp-admin (a `plugins/` install; a
  * `client-mu-plugins` copy is never "deleted", so nothing runs there).
  *
- * Drops the replay and NameID claim tables and the schema marker, and the
+ * Drops the replay and NameID claim tables and the schema marker, the managed
+ * SP encryption keypair (PA-vip-sso-180), and the
  * stored data of the removed VIP Dashboard sync, and clears the plugin's
  * cron events, the cached administrator count and the census on every site of a network. The plugin
  * is gone, so there is nothing left for the claims to protect. The table
@@ -109,6 +110,9 @@ function uninstall_delete_census_transient() {
 		foreach ( UNINSTALL_CENSUS_OPTIONS as $option ) {
 			delete_site_option( $option );
 		}
+
+		// The managed SP keypair of a network in network mode (PA-vip-sso-180).
+		Store\sp_keypair_delete_everywhere( true );
 	}
 }
 
@@ -122,6 +126,9 @@ function uninstall_delete_site_census() {
 	foreach ( UNINSTALL_CENSUS_OPTIONS as $option ) {
 		delete_option( $option );
 	}
+
+	// The managed SP keypair of this site (per-site mode and single sites; PA-vip-sso-180).
+	Store\sp_keypair_delete_everywhere();
 }
 
 Store\uninstall();

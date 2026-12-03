@@ -1588,7 +1588,7 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 	}
 
 	if ( '' === $cert && '' === $key ) {
-		return check( 'sp_keypair', 'skip', 'No SP certificate and key are set, so sign-in requests are not signed and assertions cannot be encrypted.' );
+		return check_managed_sp_key( $config, $now, $warn_days );
 	}
 
 	if ( '' === $cert || '' === $key ) {
@@ -1631,6 +1631,82 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 		$fails,
 		$warns,
 		sprintf( 'SP certificate and key match; the certificate is valid until %s (%s).', $info['expires_on'], days( $info['days_left'] ) ),
+		$detail
+	);
+}
+
+/**
+ * sp_keypair when no operator keypair is set: the managed encryption keypair
+ * (PA-vip-sso-180, SpKey). Read-only: it never makes the keypair (that happens
+ * on the first SP metadata request or `wp vip-sso sp-key rotate`) and never
+ * prints the key, sealed or not. Fails when the record cannot be used, because
+ * an identity provider that encrypts would then be refused.
+ *
+ * @param array $config    Built config (may be empty).
+ * @param int   $now       Current Unix time.
+ * @param int   $warn_days Expiry warning window.
+ * @return array
+ */
+function check_managed_sp_key( array $config, $now, $warn_days ) {
+	$info = \WPVIP\SSO\SpKey\inspect( $config, $now );
+
+	if ( 'none' === $info['source'] ) {
+		return check(
+			'sp_keypair',
+			'skip',
+			'No SP certificate and key are set. VIP SSO makes an encryption keypair the first time the SP metadata is requested, so an identity provider that encrypts assertions by default can sign people in; until then none is published.',
+			array( 'sp_key' => array( 'source' => 'none' ) )
+		);
+	}
+
+	$detail = array(
+		'sp_key' => array(
+			'source'             => 'managed',
+			'sealed_with'        => 'wp_salt(auth)',
+			'fingerprint_sha256' => $info['fingerprint'],
+		),
+	);
+
+	if ( 'ok' !== $info['state'] ) {
+		return check( 'sp_keypair', 'fail', 'The managed SP encryption keypair is stored in a form VIP SSO cannot read, so no encrypted sign-in can be decrypted. Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.', $detail );
+	}
+
+	if ( ! $info['openable'] ) {
+		return check( 'sp_keypair', 'fail', 'The managed SP encryption key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Encrypted sign-ins are refused (decryption_failed). Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.', $detail );
+	}
+
+	$days_left = days_between( $now, $info['not_after'] );
+
+	$detail['sp_key'] = array_merge(
+		$detail['sp_key'],
+		array(
+			'created'   => gmdate( 'Y-m-d', $info['created'] ),
+			'not_after' => gmdate( 'Y-m-d\TH:i:s\Z', $info['not_after'] ),
+			'days_left' => $days_left,
+			'decrypts'  => true,
+			'signs'     => false,
+		)
+	);
+
+	if ( $info['previous_until'] > 0 ) {
+		$detail['sp_key']['previous_until']              = gmdate( 'Y-m-d', $info['previous_until'] );
+		$detail['sp_key']['previous_fingerprint_sha256'] = $info['previous_fingerprint'];
+	}
+
+	$fails = array();
+	$warns = array();
+
+	if ( $info['not_after'] <= $now ) {
+		$fails[] = sprintf( 'The managed SP encryption certificate expired on %s. Run wp vip-sso sp-key rotate and give the identity provider the new SP metadata.', gmdate( 'Y-m-d', $info['not_after'] ) );
+	} elseif ( $days_left <= $warn_days ) {
+		$warns[] = sprintf( 'The managed SP encryption certificate expires on %s (%s). Run wp vip-sso sp-key rotate and give the identity provider the new SP metadata.', gmdate( 'Y-m-d', $info['not_after'] ), days( $days_left ) );
+	}
+
+	return resolve(
+		'sp_keypair',
+		$fails,
+		$warns,
+		sprintf( 'Managed SP encryption keypair (decrypts only, never signs); the certificate is valid until %s.', gmdate( 'Y-m-d', $info['not_after'] ) ),
 		$detail
 	);
 }
@@ -2091,6 +2167,8 @@ function encryption_posture( $settings, array &$detail ) {
 	$sp      = $settings->getSPData();
 	$env_set = normalize_pem( env( 'VIP_SAML_SP_CERT' ) ) && normalize_pem( env( 'VIP_SAML_SP_KEY' ) );
 	$keypair = $env_set || ( '' !== (string) config_text( $sp['x509cert'] ?? '' ) && '' !== (string) config_text( $sp['privateKey'] ?? '' ) );
+	// The managed keypair decrypts but is not an SP keypair for E2: it never turns the encryption requirement on.
+	$decrypts = $keypair || 'managed' === \WPVIP\SSO\SpKey\inspect( array( 'sp' => $sp ), time() )['source'];
 
 	if ( $detail['allow_unauthenticated_cbc'] ) {
 		$detail['allow_unauthenticated_cbc_source'] = (string) env_source( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );
@@ -2098,7 +2176,7 @@ function encryption_posture( $settings, array &$detail ) {
 
 	// With no SP keypair nothing is decrypted, so the hatch lowers nothing:
 	// the note below is all it gets (V1-02).
-	if ( $detail['allow_unauthenticated_cbc'] && $keypair ) {
+	if ( $detail['allow_unauthenticated_cbc'] && $decrypts ) {
 		$warn = 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC is on: an encrypted sign-in response whose AES-CBC content is not covered by a Response signature is decrypted, which restores the timing risk of altered ciphertext. Have the identity provider sign the whole Response or encrypt with AES-GCM, then remove the setting.';
 
 		if ( $detail['require_aes_gcm'] ) {
@@ -2121,7 +2199,7 @@ function encryption_posture( $settings, array &$detail ) {
 		}
 	}
 
-	if ( ! $keypair ) {
+	if ( ! $decrypts ) {
 		foreach ( array(
 			'VIP_SAML_REQUIRE_AES_GCM'           => $detail['require_aes_gcm'],
 			'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => $detail['allow_unauthenticated_cbc'],
