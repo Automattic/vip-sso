@@ -1,11 +1,18 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { setClientAttributes, wp, auditEvents } = require( './helpers' );
+const { setClientAttributes, wp, auditEvents, withDashboardEnv, STRICT_SIGNATURE } = require( './helpers' );
 
 /**
- * PA-vip-sso-002 acceptance (PresAux QA): signed assertions are required by
- * default on a site with no SP keypair, and only an explicit false turns the
- * requirement off.
+ * PA-vip-sso-002 acceptance (PresAux QA): the signature policy on a site with
+ * no SP keypair and on one with a keypair.
+ *
+ * PA-vip-sso-177 (0.15.0) changed the default from "the Assertion itself must
+ * be signed" to the `covering` mode (a verified signature on the Response or
+ * the Assertion that covers the one assertion). The strict mode is now an
+ * explicit choice (`WPVIP_SSO_WANT_ASSERTIONS_SIGNED=true`, per request through
+ * the Dashboard-env fixture). Where a case here was about the default's
+ * strictness it now asserts the new default, and the refusal of a
+ * Response-only signature runs in the strict mode.
  *
  * Written from the ticket's Expected Output and Acceptance Criteria, not
  * from the implementation. Traceability: vault
@@ -80,14 +87,17 @@ async function expectUniformRefusal( verify, seen ) {
 	expect( JSON.stringify( refused ), 'never php-saml\'s text' ).not.toContain( NOT_SIGNED );
 }
 
-test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () => {
-	test( 'EO2: anonymous /sso/metadata/ advertises WantAssertionsSigned="true"', async ( { request } ) => {
+test.describe( 'PA-002 signature policy (no SP keypair, 8092)', () => {
+	test( 'EO2: anonymous /sso/metadata/ advertises WantAssertionsSigned="false" in the covering default and "true" in the strict mode', async ( { request } ) => {
 		const res = await request.get( `${ FORCED }/sso/metadata/` );
 
 		expect( res.status() ).toBe( 200 );
 		const xml = await res.text();
 		expect( xml ).toContain( 'EntityDescriptor' );
-		expect( xml ).toContain( 'WantAssertionsSigned="true"' );
+		expect( xml ).toContain( 'WantAssertionsSigned="false"' );
+
+		const strict = await request.get( `${ FORCED }/sso/metadata/`, { headers: dashboardEnv( STRICT_SIGNATURE ) } );
+		expect( await strict.text() ).toContain( 'WantAssertionsSigned="true"' );
 	} );
 
 	test( 'EO3: IdP signs Response and Assertion (e2e default): sign-in succeeds exactly as before', async ( { page } ) => {
@@ -99,12 +109,13 @@ test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () =
 		expect( await loggedIn( page.context() ) ).toBe( true );
 	} );
 
-	test( 'EO4: IdP signs only the Response: refused with the uniform 400 (PA-036), no auth cookie, no user created or updated', async ( { page, request } ) => {
+	test( 'EO4: IdP signs only the Response, strict mode: refused with the uniform 400 (PA-036), no auth cookie, no user created or updated', async ( { page, request } ) => {
 		const before = userSnapshot();
 		const previous = await setClientAttributes( request, FORCED_CLIENT, { 'saml.assertion.signature': 'false', 'saml.server.signature': 'true' } );
 		const seen = auditEvents( 'wordpress-forced' ).length;
 
 		try {
+			await withDashboardEnv( page, FORCED, STRICT_SIGNATURE );
 			const verify = await signInUntilVerify( page, FORCED );
 
 			await expectUniformRefusal( verify, seen );
@@ -118,7 +129,27 @@ test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () =
 		expect( userSnapshot(), 'no WordPress user created or updated' ).toEqual( before );
 	} );
 
-	test( 'EO5: response-only-signed IdP + WPVIP_SSO_WANT_ASSERTIONS_SIGNED=false (Dashboard): sign-in succeeds', async ( { page, request } ) => {
+	test( 'EO4 (default): IdP signs only the Response and the covering default accepts it', async ( { page, request } ) => {
+		const previous = await setClientAttributes( request, FORCED_CLIENT, { 'saml.assertion.signature': 'false', 'saml.server.signature': 'true' } );
+		const seen = auditEvents( 'wordpress-forced' ).length;
+
+		try {
+			const verify = await signInUntilVerify( page, FORCED );
+
+			expect( verify.status(), 'ACS POST accepted' ).toBeLessThan( 400 );
+			await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
+			await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+			expect( await loggedIn( page.context() ) ).toBe( true );
+			await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+			const lines = auditEvents( 'wordpress-forced' ).slice( seen );
+			expect( lines.filter( ( e ) => e.event === 'sign_in_response_refused' ), 'nothing refused' ).toEqual( [] );
+			expect( lines.filter( ( e ) => e.event === 'assertion_signing_disabled' ), 'the covering mode is not a downgrade' ).toEqual( [] );
+		} finally {
+			await setClientAttributes( request, FORCED_CLIENT, previous );
+		}
+	} );
+
+	test( 'EO5: response-only-signed IdP + WPVIP_SSO_WANT_ASSERTIONS_SIGNED=false (Dashboard, the covering mode): sign-in succeeds', async ( { page, request } ) => {
 		const previous = await setClientAttributes( request, FORCED_CLIENT, { 'saml.assertion.signature': 'false', 'saml.server.signature': 'true' } );
 
 		try {
@@ -142,7 +173,7 @@ test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () =
 		}
 	} );
 
-	test( 'EO5 (metadata): the explicit Dashboard override is what the SP advertises', async ( { request } ) => {
+	test( 'EO5 (metadata): the explicit Dashboard value is what the SP advertises (false is the covering default)', async ( { request } ) => {
 		const res = await request.get( `${ FORCED }/sso/metadata/`, { headers: dashboardEnv( { WPVIP_SSO_WANT_ASSERTIONS_SIGNED: 'false' } ) } );
 
 		expect( await res.text() ).toContain( 'WantAssertionsSigned="false"' );
@@ -178,11 +209,12 @@ test.describe( 'PA-002 signed assertions by default (no SP keypair, 8092)', () =
 } );
 
 test.describe( 'PA-002 keypair site (8096, encrypted assertions)', () => {
-	test( 'EO8: encrypted, response-only-signed sign-in is refused with the uniform 400 and the php-saml code is audited', async ( { page, request } ) => {
+	test( 'EO8: encrypted, response-only-signed sign-in is refused in the strict mode with the uniform 400 and the php-saml code is audited', async ( { page, request } ) => {
 		const previous = await setClientAttributes( request, SIGNED_CLIENT, { 'saml.assertion.signature': 'false', 'saml.server.signature': 'true' } );
 		const seen = auditEvents( 'wordpress-signed' ).length;
 
 		try {
+			await withDashboardEnv( page, SIGNED, STRICT_SIGNATURE );
 			const verify = await signInUntilVerify( page, SIGNED, 'editor-user' );
 			const body = await verify.text();
 
@@ -200,11 +232,32 @@ test.describe( 'PA-002 keypair site (8096, encrypted assertions)', () => {
 		}
 	} );
 
-	test( 'EO9: keypair site metadata still advertises signed assertions and signed AuthnRequests', async ( { request } ) => {
+	test( 'EO8 (default): encrypted, response-only-signed sign-in is accepted: the Response signature covers the ciphertext', async ( { page, request } ) => {
+		const previous = await setClientAttributes( request, SIGNED_CLIENT, { 'saml.assertion.signature': 'false', 'saml.server.signature': 'true' } );
+		const seen = auditEvents( 'wordpress-signed' ).length;
+
+		try {
+			const verify = await signInUntilVerify( page, SIGNED, 'editor-user' );
+
+			expect( verify.status(), 'ACS POST accepted' ).toBeLessThan( 400 );
+			await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
+			expect( await loggedIn( page.context() ) ).toBe( true );
+			await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+			expect( auditEvents( 'wordpress-signed' ).slice( seen ).filter( ( e ) => e.event === 'sign_in_response_refused' ) ).toEqual( [] );
+		} finally {
+			await setClientAttributes( request, SIGNED_CLIENT, previous );
+		}
+	} );
+
+	test( 'EO9: keypair site metadata advertises the covering default and signed AuthnRequests; the strict mode advertises signed assertions', async ( { request } ) => {
 		const xml = await ( await request.get( `${ SIGNED }/sso/metadata/` ) ).text();
 
-		expect( xml ).toContain( 'WantAssertionsSigned="true"' );
+		expect( xml ).toContain( 'WantAssertionsSigned="false"' );
 		expect( xml ).toContain( 'AuthnRequestsSigned="true"' );
+
+		const strict = await ( await request.get( `${ SIGNED }/sso/metadata/`, { headers: dashboardEnv( STRICT_SIGNATURE ) } ) ).text();
+		expect( strict ).toContain( 'WantAssertionsSigned="true"' );
+		expect( strict ).toContain( 'AuthnRequestsSigned="true"' );
 	} );
 } );
 

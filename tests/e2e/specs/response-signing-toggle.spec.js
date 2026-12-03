@@ -15,9 +15,13 @@ const { setClientAttributes, wp, wpResult, auditEvents } = require( './helpers' 
  *    the sign-in is refused before anything is decrypted, audited as
  *    `unauthenticated_ciphertext`. `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` lifts
  *    only this gate and audits every use (docs/guides/certificates.md).
- *  - The assertion itself must be signed (`saml.assertion.signature`), with
- *    or without a signed Response. Lifting the first gate must not lift this
- *    one.
+ *  - Some signature must cover the assertion: the Response's or the
+ *    assertion's own (the `covering` default since PA-vip-sso-177, 0.15.0;
+ *    before it, only the assertion's own counted). Lifting the first gate must
+ *    not lift this one: with nothing signed the sign-in is refused as
+ *    `no_signature_found`, and with `VIP_SAML_WANT_ASSERTIONS_SIGNED=true`
+ *    (the strict mode) as `no_signed_assertion`, which is the code the unsigned
+ *    case had before 0.15.0.
  *
  * The escape hatch is switched on with the env-override fixture (option
  * `e2e_env_overrides`, applied with putenv() before the plugin loads) because
@@ -32,8 +36,7 @@ const SERVICE = 'wordpress-signed';
 const CLI = 'cli-signed';
 const UNIFORM = 'The sign-in response could not be accepted.';
 
-const HATCH = JSON.stringify( { VIP_SAML_ALLOW_UNAUTHENTICATED_CBC: 'true' } );
-const hatchOn = () => wp( CLI, `option update e2e_env_overrides '${ HATCH }' --format=json` );
+const hatchOn = ( extra = {} ) => wp( CLI, `option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_ALLOW_UNAUTHENTICATED_CBC: 'true', ...extra } ) }' --format=json` );
 const hatchOff = () => {
 	try { wp( CLI, 'option delete e2e_env_overrides' ); } catch ( e ) { /* already absent */ }
 };
@@ -123,7 +126,7 @@ test( 'response signing off with VIP_SAML_ALLOW_UNAUTHENTICATED_CBC on: accepted
 	}
 } );
 
-test( 'response signing off, hatch on, assertion signing off too: still refused, because the assertion must be signed', async ( { page, request } ) => {
+test( 'response signing off, hatch on, assertion signing off too: still refused, because nothing covers the assertion', async ( { page, request } ) => {
 	const previous = await setClientAttributes( request, CLIENT, { 'saml.server.signature': 'false', 'saml.assertion.signature': 'false' } );
 	const seen = auditEvents( SERVICE ).length;
 
@@ -134,7 +137,26 @@ test( 'response signing off, hatch on, assertion signing off too: still refused,
 
 		const lines = await auditSince( seen );
 		const refused = lines.filter( ( e ) => e.event === 'sign_in_response_refused' );
-		expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ), 'the signed-assertion requirement still holds' ).toContain( 'validation_failed:no_signed_assertion' );
+		expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ), 'the signature requirement still holds' ).toContain( 'validation_failed:no_signature_found' );
+		expect( refused.map( ( e ) => e.reason ), 'the ciphertext gate was the one lifted' ).not.toContain( 'unauthenticated_ciphertext' );
+	} finally {
+		hatchOff();
+		await setClientAttributes( request, CLIENT, previous );
+	}
+} );
+
+test( 'strict mode, response signing off, hatch on, assertion signing off too: refused as no_signed_assertion', async ( { page, request } ) => {
+	const previous = await setClientAttributes( request, CLIENT, { 'saml.server.signature': 'false', 'saml.assertion.signature': 'false' } );
+	const seen = auditEvents( SERVICE ).length;
+
+	try {
+		hatchOn( { VIP_SAML_WANT_ASSERTIONS_SIGNED: 'true' } );
+
+		await expectUniformRefusal( page, await signInUntilVerify( page ) );
+
+		const lines = await auditSince( seen );
+		const refused = lines.filter( ( e ) => e.event === 'sign_in_response_refused' );
+		expect( refused.map( ( e ) => `${ e.reason }:${ e.error }` ), 'the strict mode keeps its own code' ).toContain( 'validation_failed:no_signed_assertion' );
 		expect( refused.map( ( e ) => e.reason ), 'the ciphertext gate was the one lifted' ).not.toContain( 'unauthenticated_ciphertext' );
 	} finally {
 		hatchOff();

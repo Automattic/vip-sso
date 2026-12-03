@@ -27,9 +27,11 @@ test.describe( 'UI-configured IdP (no env config)', () => {
 			expect( xml ).toMatch( /<md:EntityDescriptor\b[^>]*\bentityID="http:\/\/localhost:8095\/"/ );
 			expect( xml, 'the ACS URL has no trailing slash' ).toMatch( /<md:AssertionConsumerService\b[^>]*\bLocation="http:\/\/localhost:8095\/sso\/verify"/ );
 			expect( xml ).toMatch( /<md:SingleLogoutService\b[^>]*\bLocation="http:\/\/localhost:8095\/sso\/sls"/ );
-			expect( xml, 'signed assertions are required by default' ).toMatch( /<md:SPSSODescriptor\b[^>]*\bWantAssertionsSigned="true"/ );
+			expect( xml, 'the covering signature mode is the default (PA-vip-sso-177)' ).toMatch( /<md:SPSSODescriptor\b[^>]*\bWantAssertionsSigned="false"/ );
 			expect( xml, 'no IdP data' ).not.toContain( 'IDPSSODescriptor' );
-			expect( xml, 'no SP keypair on this instance' ).not.toContain( 'X509Certificate' );
+			// PA-vip-sso-180: with no operator keypair the managed encryption certificate is published, for encryption only.
+			expect( xml, 'the managed encryption key is published' ).toMatch( /<md:KeyDescriptor\b[^>]*use="encryption"/ );
+			expect( xml, 'no operator keypair: nothing is published for signing' ).not.toMatch( /<md:KeyDescriptor\b[^>]*use="signing"/ );
 		}
 
 		// Sign-in still has nothing to work with: upstream's not-configured answer.
