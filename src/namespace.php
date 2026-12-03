@@ -184,6 +184,11 @@ function bootstrap() {
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\refuse_unsolicited_response', 2 );
 	add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_login_action', 9 );
 	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\start_bound_sign_in_from_forced_login', 9, 2 );
+	// The default path (setting off): upstream's own starts, action_login()
+	// and authenticate_with_sso() at 10, get the managed signing key first
+	// (0.15.1). Registered after the bound start, which exits when it runs.
+	add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\SpSigningKey\\sign_upstream_login_start', 9 );
+	add_action( 'wp_authenticate', __NAMESPACE__ . '\\SpSigningKey\\sign_upstream_forced_start', 9, 0 );
 	// After every verify handler: the flags above scope to this action only.
 	add_action( 'wpsimplesaml_action_verify', __NAMESPACE__ . '\\Security\\clear_sign_in_flags', PHP_INT_MAX );
 	// Every handler wp_die() can pick: an attacker chooses JSON or XML with

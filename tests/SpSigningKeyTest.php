@@ -647,7 +647,7 @@ class SpSigningKeyTest extends TestCase {
 		// POST: after the front-channel session ending, before the answer is built.
 		$this->assertMatchesRegularExpression( '/end_sessions_named_in_front_channel_request\( \$xml, \$auth \);\s*(\/\/[^\n]*\n\s*)*\\\\WPVIP\\\\SSO\\\\SpSigningKey\\\\sign_with\( \$auth \);\s*return post_logout_answer\(/', $code );
 		// SOAP: after end_sessions_named_in_request(), before the LogoutResponse.
-		$this->assertMatchesRegularExpression( '/end_sessions_named_in_request\( \$request->getXML\(\).*?SpSigningKey\\\\use_for_signing\( \$settings \);\s*\$response = new \\\\OneLogin\\\\Saml2\\\\LogoutResponse/s', $code );
+		$this->assertMatchesRegularExpression( '/end_sessions_named_in_request\( \$request->getXML\(\).*?SpSigningKey\\\\sign_settings\( \$settings \);\s*\$response = new \\\\OneLogin\\\\Saml2\\\\LogoutResponse/s', $code );
 	}
 
 	// ---- an operator keypair always wins ----

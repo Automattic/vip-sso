@@ -20,11 +20,25 @@
  *   reflection on `_sp` and `_security`, the properties the upstream contract
  *   pins) and turns AuthnRequest, LogoutRequest and LogoutResponse signing on
  *   with RSA-SHA256 and SHA-256, whatever a filter chose. Called at the start
- *   of a sign-in (Security\start_bound_sign_in()), before an SP-initiated
- *   logout (Security\idp_logout_url()), and on /sso/sls only after the
+ *   of every sign-in VIP SSO causes (see EVERY START below), before an
+ *   SP-initiated logout (Security\idp_logout_url()), and on /sso/sls only after the
  *   LogoutRequest's NameID was read, just before the LogoutResponse is built
  *   (Redirect, POST and SOAP), so the encryption key has done its job and is
  *   replaced in the settings, never used beside the signing key.
+ * - EVERY START (0.15.1). A sign-in starts in exactly three places, and each
+ *   signs: VIP's bound start (Security\start_bound_sign_in(), with
+ *   VIP_SAML_REJECT_UNSOLICITED on, new, reused and cookie-bound requests
+ *   alike), and upstream's two calls to Auth::login(), action_login() on
+ *   /sso/login and authenticate_with_sso() on forced SSO's wp-login.php
+ *   redirect, which run when the setting is off (the default). Upstream
+ *   builds the request inside login() with no hook of its own, so
+ *   sign_upstream_login_start() and sign_upstream_forced_start() run just
+ *   ahead of them on the same actions (priority 9, after the bound start,
+ *   which exits when it runs) and hand the key to the very Auth instance
+ *   upstream is about to call, under upstream's own conditions. A network's
+ *   subsite start is the same /sso/login action on that site. The SP
+ *   metadata says AuthnRequestsSigned="true" only while the key opens
+ *   (SpKey\publish_in_metadata()), which is exactly when each of these signs.
  * - AN OPERATOR KEYPAIR ALWAYS WINS. VIP_SAML_SP_CERT or VIP_SAML_SP_KEY set,
  *   or a certificate or key of a filter's in the settings, and nothing here
  *   changes them: the operator's flags and key sign as in 0.15.0.
@@ -81,6 +95,19 @@ function applies(): bool {
 }
 
 /**
+ * Whether the managed signing key is about to sign on this site: it applies
+ * and a signing record is stored. One read of the record and no unseal, so a
+ * start can be counted before the private key operation it would cost (red
+ * team 0.15.1 CH-06). A record that turns out not to open signs nothing, and
+ * was counted anyway: the count is an upper bound.
+ *
+ * @return bool
+ */
+function will_sign(): bool {
+	return applies() && 'ok' === SpKey\load( false, SpKey\USE_SIGNING )['state'];
+}
+
+/**
  * The managed signing keypair, unsealed, or null when it cannot be used. An
  * entry whose certificate is also an encryption certificate is never used:
  * one key, one job.
@@ -126,17 +153,32 @@ function pair( bool $audit = true ): ?array {
 }
 
 /**
- * Whether php-saml settings carry an SP keypair of the operator's: a
- * certificate that is not the one use_for_signing() put there in this
- * request, or a private key with no certificate that is not the managed
- * encryption key. Reads nothing from the database.
+ * Whether php-saml settings carry an SP keypair of the operator's, judged
+ * only from what VIP SSO's configured sources put into the settings array
+ * (the environment through harden(), or a filter): a certificate that is not
+ * the one use_for_signing() put there in this request, or a private key with
+ * no certificate. Reads nothing from the database.
+ *
+ * Two things never count (red team 0.15.1 CH-02, PR-05, PR-03):
+ * - php-saml's own file fallback (`sp.crt` and `sp.key` under its certs/
+ *   directory, which getSPcert() and getSPkey() read when the array has
+ *   none): VIP SSO never configures it and never uses it.
+ * - Any settings whose private key is a managed encryption key (the current
+ *   one, or the previous one the overlap retry swapped in), whatever
+ *   certificate a late filter put beside it: that key only decrypts, so such
+ *   settings get the managed signing key or sign nothing.
  *
  * @param \OneLogin\Saml2\Settings $settings The request's settings.
  * @return bool
  */
 function operator_keypair_in( \OneLogin\Saml2\Settings $settings ): bool {
-	$cert = SpKey\cert_body( (string) $settings->getSPcert() );
-	$key  = (string) $settings->getSPkey();
+	$sp   = configured_sp( $settings );
+	$cert = SpKey\cert_body( is_string( $sp['x509cert'] ?? null ) ? $sp['x509cert'] : '' );
+	$key  = is_string( $sp['privateKey'] ?? null ) ? $sp['privateKey'] : '';
+
+	if ( '' !== trim( $key ) && SpKey\is_managed_encryption_key( $key ) ) {
+		return false;
+	}
 
 	if ( '' !== $cert ) {
 		$installed = installed_cert();
@@ -144,7 +186,25 @@ function operator_keypair_in( \OneLogin\Saml2\Settings $settings ): bool {
 		return '' === $installed || ! hash_equals( $installed, $cert );
 	}
 
-	return '' !== trim( $key ) && ! SpKey\is_managed_encryption_key( $key );
+	return '' !== trim( $key );
+}
+
+/**
+ * The `sp` array of php-saml settings as configured, read by reflection, so
+ * php-saml's file fallback in getSPcert() and getSPkey() is never mistaken
+ * for configuration.
+ *
+ * @param \OneLogin\Saml2\Settings $settings The request's settings.
+ * @return array Empty when it cannot be read.
+ */
+function configured_sp( \OneLogin\Saml2\Settings $settings ): array {
+	try {
+		$sp = ( new \ReflectionProperty( \OneLogin\Saml2\Settings::class, '_sp' ) )->getValue( $settings );
+	} catch ( \Throwable $e ) {
+		return array();
+	}
+
+	return is_array( $sp ) ? $sp : array();
 }
 
 /**
@@ -177,6 +237,115 @@ function sign_with( $auth ): bool {
 	} catch ( \Throwable $e ) {
 		return false;
 	}
+}
+
+/**
+ * `wpsimplesaml_action_login` at priority 9: sign the AuthnRequest upstream's
+ * action_login() (10) is about to build, on the default path where VIP's
+ * bound start does not run (VIP_SAML_REJECT_UNSOLICITED off). Under
+ * upstream's own conditions only: its callback still hooked (the kill switch
+ * and the VIP Support exemption unhook it), nobody signed in (upstream
+ * redirects them home) and no SAMLResponse posted (cross_site_sso() and the
+ * refusal at priority 1 handle that). saml_auth() is upstream's instance(),
+ * the same object upstream calls login() on, and false while the kill switch
+ * is on. Never throws, never exits: a request that cannot be signed goes out
+ * unsigned, as upstream builds it, with the audit line pair() writes.
+ *
+ * @return bool True when the managed signing key will sign the request.
+ */
+function sign_upstream_login_start(): bool {
+	if ( false === has_action( 'wpsimplesaml_action_login', 'HumanMade\\SimpleSaml\\action_login' ) ) {
+		return false;
+	}
+
+	if ( isset( $_POST['SAMLResponse'] ) || is_user_logged_in() ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only; upstream handles the value.
+		return false;
+	}
+
+	return sign_upstream_start();
+}
+
+/**
+ * `wp_authenticate` at priority 9: sign the AuthnRequest upstream's
+ * authenticate_with_sso() (10) is about to build for forced SSO's redirect
+ * from wp-login.php. Same test as upstream's: its callback still hooked
+ * (the kill switch at 1, VIP Support at 5 and the bound start's credential
+ * and signed-in exits at 9 unhook it) and `wpsimplesaml_force` true.
+ *
+ * @return bool True when the managed signing key will sign the request.
+ */
+function sign_upstream_forced_start(): bool {
+	if ( false === has_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' ) ) {
+		return false;
+	}
+
+	if ( ! apply_filters( 'wpsimplesaml_force', false ) ) {
+		return false;
+	}
+
+	return sign_upstream_start();
+}
+
+/**
+ * The shared step of both upstream starts: the start is counted in its
+ * client's start budget when the managed key will sign it, and past that
+ * budget gets the 429 page instead of a signature (red team 0.15.1 CH-06,
+ * Security\signing_start_counted()); then the key goes to upstream's instance.
+ *
+ * @return bool True when the managed signing key will sign the request.
+ */
+function sign_upstream_start(): bool {
+	$auth = \WPVIP\SSO\Security\saml_auth();
+
+	if ( ! $auth ) {
+		return false;
+	}
+
+	if ( false === \WPVIP\SSO\Security\signing_start_counted() ) {
+		\WPVIP\SSO\Security\refuse_capped_sign_in_start( \HumanMade\SimpleSaml\get_redirection_url(), 'client' );
+	}
+
+	return sign_with( $auth );
+}
+
+/**
+ * use_for_signing() that never throws, for a caller holding settings rather
+ * than an Auth (the SOAP answer, red team 0.15.1 CH-04): a store read that
+ * fails while the logout is being answered leaves the answer unsigned, never
+ * a fault after the sessions already ended.
+ *
+ * @param mixed $settings The request's \OneLogin\Saml2\Settings.
+ * @return bool
+ */
+function sign_settings( $settings ): bool {
+	try {
+		return use_for_signing( $settings );
+	} catch ( \Throwable $e ) {
+		try {
+			if ( $settings instanceof \OneLogin\Saml2\Settings ) {
+				force_unsigned( $settings );
+			}
+		} catch ( \Throwable $ignored ) {
+			return false;
+		}
+
+		return false;
+	}
+}
+
+/**
+ * Whether settings may sign a message with their private key now: false when
+ * that key is a managed encryption key, which only ever decrypts, whatever
+ * certificate php-saml finds beside it (its file fallback included). The last
+ * check before a message is signed by hand (the SOAP answer).
+ *
+ * @param \OneLogin\Saml2\Settings $settings The request's settings.
+ * @return bool
+ */
+function key_may_sign( \OneLogin\Saml2\Settings $settings ): bool {
+	$key = (string) $settings->getSPkey();
+
+	return '' !== trim( $key ) && ! SpKey\is_managed_encryption_key( $key );
 }
 
 /**
@@ -270,7 +439,9 @@ function force_unsigned( \OneLogin\Saml2\Settings $settings ): void {
 		)
 	);
 
-	if ( SpKey\is_managed_encryption_key( (string) $settings->getSPkey() ) ) {
+	$key = configured_sp( $settings )['privateKey'] ?? '';
+
+	if ( is_string( $key ) && SpKey\is_managed_encryption_key( $key ) ) {
 		write_settings( $settings, '_sp', array(), array( 'x509cert', 'x509certNew' ) );
 	}
 }

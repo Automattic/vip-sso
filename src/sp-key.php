@@ -952,7 +952,9 @@ function key_fingerprint( string $pem ): string {
  * from an operator's: keep_decrypt_only(), and SpSigningKey, which never
  * treats it as an operator keypair and never signs with it.
  *
- * @param string|null $set A fingerprint to remember; null to read.
+ * @param string|null $set A fingerprint to remember; '' forgets every managed
+ *                         encryption key of this request (remember_managed_encryption_key()
+ *                         included); null to read.
  * @return string '' when it has put none in.
  */
 function managed_encryption_key_fingerprint( ?string $set = null ): string {
@@ -960,28 +962,72 @@ function managed_encryption_key_fingerprint( ?string $set = null ): string {
 
 	if ( null !== $set ) {
 		$fingerprint = $set;
+
+		if ( '' === $set ) {
+			managed_encryption_key_fingerprints( '' );
+		}
 	}
 
 	return $fingerprint;
 }
 
 /**
- * Whether a private key is the managed encryption key apply_to_config() put
- * into the settings in this request.
+ * Remember another managed encryption key put into the settings in this
+ * request: the previous key the overlap retry swaps in on /sso/verify
+ * (Security\screen_sign_in_response()). Without it that key would read as an
+ * operator keypair, and the reuse context on /sso/verify would name another
+ * signing mode than the start's (red team 0.15.1 PR-03).
+ *
+ * @param string $pem Private key.
+ */
+function remember_managed_encryption_key( string $pem ): void {
+	$given = key_fingerprint( $pem );
+
+	if ( '' !== $given ) {
+		managed_encryption_key_fingerprints( $given );
+	}
+}
+
+/**
+ * The fingerprints remember_managed_encryption_key() added in this request.
+ *
+ * @param string|null $add A fingerprint to add; '' to forget them all; null to read.
+ * @return string[]
+ */
+function managed_encryption_key_fingerprints( ?string $add = null ): array {
+	static $known = array();
+
+	if ( '' === $add ) {
+		$known = array();
+	} elseif ( null !== $add ) {
+		$known[ $add ] = true;
+	}
+
+	return array_keys( $known );
+}
+
+/**
+ * Whether a private key is a managed encryption key put into the settings in
+ * this request: the one apply_to_config() put there, or the previous one the
+ * overlap retry swapped in.
  *
  * @param string $pem Private key, any PEM layout php-saml accepts.
  * @return bool
  */
 function is_managed_encryption_key( string $pem ): bool {
-	$known = managed_encryption_key_fingerprint();
+	$given = key_fingerprint( $pem );
 
-	if ( '' === $known ) {
+	if ( '' === $given ) {
 		return false;
 	}
 
-	$given = key_fingerprint( $pem );
+	foreach ( array_merge( array( managed_encryption_key_fingerprint() ), managed_encryption_key_fingerprints() ) as $known ) {
+		if ( '' !== $known && hash_equals( $known, $given ) ) {
+			return true;
+		}
+	}
 
-	return '' !== $given && hash_equals( $known, $given );
+	return false;
 }
 
 /**
@@ -1163,9 +1209,10 @@ function overlap_retry_pem( int $now, string $used ): string {
  * each with the EncryptionMethod list (AES-GCM first), and, while the managed
  * signing key is active (SpSigningKey\requested(), the record opens), one
  * KeyDescriptor use="signing" per published signing certificate (the new key
- * first) and AuthnRequestsSigned="true". Any KeyDescriptor already holding one
- * of these certificates is replaced, so each certificate is published for its
- * own job only. A signing certificate that is also an encryption certificate
+ * first) and AuthnRequestsSigned="true" (otherwise "false"). Every
+ * KeyDescriptor php-saml wrote is replaced, so each managed certificate is
+ * published for its own job only and nothing VIP SSO does not use (php-saml's
+ * certs/ files) is published. A signing certificate that is also an encryption certificate
  * (an altered row) is not published at all: no certificate in both roles.
  *
  * Makes a keypair when there is none. When one cannot be made or read the
@@ -1194,7 +1241,7 @@ function publish_in_metadata( string $metadata, int $now ): string {
 	$encryption = 'ok' === $loaded['state'] ? published_certs( $loaded['record'], $now ) : array();
 	$signing    = publishable_signing_certs( $now, $encryption );
 
-	if ( array() === $encryption && array() === $signing ) {
+	if ( array() === $encryption && array() === $signing && false === strpos( $metadata, 'KeyDescriptor' ) ) {
 		return $metadata;
 	}
 
@@ -1218,19 +1265,14 @@ function publish_in_metadata( string $metadata, int $now ): string {
 		return $metadata;
 	}
 
-	$sp   = $sp->item( 0 );
-	$ours = array_merge( $encryption, $signing );
+	$sp = $sp->item( 0 );
 
-	// A certificate of ours is published for its own job only.
+	// With no operator keypair only the managed keys sign or decrypt, so the
+	// document names only them, each for its own job: a KeyDescriptor php-saml
+	// added (one of ours, or a certificate from its certs/ files, which VIP SSO
+	// never uses, red team 0.15.1 CH-02) is replaced.
 	foreach ( iterator_to_array( $xpath->query( 'md:KeyDescriptor', $sp ) ) as $descriptor ) {
-		$bodies = $xpath->query( 'ds:KeyInfo/ds:X509Data/ds:X509Certificate', $descriptor );
-
-		foreach ( $bodies ? $bodies : array() as $body ) {
-			if ( in_array( cert_body( (string) $body->textContent ), $ours, true ) ) {
-				$sp->removeChild( $descriptor );
-				break;
-			}
-		}
+		$sp->removeChild( $descriptor );
 	}
 
 	// KeyDescriptor comes first in an SPSSODescriptor; keep each new key ahead of its old one.
@@ -1252,9 +1294,10 @@ function publish_in_metadata( string $metadata, int $now ): string {
 		$sp->insertBefore( $descriptor, $anchor );
 	}
 
-	if ( array() !== $signing ) {
-		$sp->setAttribute( 'AuthnRequestsSigned', 'true' );
-	}
+	// The promise is exact (0.15.1): every AuthnRequest VIP SSO causes is
+	// signed with the managed key exactly when it opens, which is when it is
+	// published here (SpSigningKey, EVERY START); otherwise none is.
+	$sp->setAttribute( 'AuthnRequestsSigned', array() !== $signing ? 'true' : 'false' );
 
 	$published = $dom->saveXML();
 
@@ -1369,8 +1412,11 @@ function managed_metadata_response( int $now ): ?string {
 
 		$settings = $auth->getSettings();
 
-		// A keypair in the final settings (a filter) is the operator's.
-		if ( '' !== (string) $settings->getSPcert() || '' !== (string) $settings->getSPkey() ) {
+		// A keypair in the final settings array (a filter) is the operator's.
+		// php-saml's certs/ files are not configuration: VIP SSO never signs
+		// or decrypts with them, so they never stand in for the managed keys
+		// here either (red team 0.15.1 CH-02).
+		if ( config_has_keypair( array( 'sp' => \WPVIP\SSO\SpSigningKey\configured_sp( $settings ) ) ) ) {
 			return null;
 		}
 
@@ -1429,6 +1475,7 @@ function inspect( ?array $config, int $now, string $purpose = USE_ENCRYPTION ): 
 		'fingerprint'          => '',
 		'previous_until'       => 0,
 		'previous_fingerprint' => '',
+		'shared'               => false,
 	);
 
 	if ( operator_keypair_configured() ) {
@@ -1456,11 +1503,21 @@ function inspect( ?array $config, int $now, string $purpose = USE_ENCRYPTION ): 
 	if ( 'ok' !== $loaded['state'] ) {
 		$out['source'] = 'invalid' === $loaded['state'] ? 'managed' : 'none';
 
+		// No row because the last attempt to make one failed (generate_failed,
+		// seal_failed): not "not made yet" (red team 0.15.1 PR-02).
+		if ( 'none' === $loaded['state'] && 'failed' === Store\sp_keypair_generation_marker( $purpose ) ) {
+			$out['state'] = 'failed';
+		}
+
 		return $out;
 	}
 
 	$record = $loaded['record'];
 	$pem    = unseal( $record, $purpose );
+
+	// The refusal pair() and the metadata apply: a signing certificate that is
+	// also an encryption certificate is never used (red team 0.15.1 CH-05).
+	$out['shared'] = USE_SIGNING === $purpose && in_array( $record['cert'], all_encryption_certs(), true );
 
 	$out['source']      = 'managed';
 	$out['openable']    = '' !== $pem;

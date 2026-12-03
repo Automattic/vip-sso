@@ -2127,6 +2127,17 @@ function managed_key_findings( array $info, $now, $warn_days, string $purpose ):
 		'detail'  => array( 'source' => $info['source'] ),
 	);
 
+	if ( 'none' === $info['source'] && 'failed' === ( $info['state'] ?? '' ) ) {
+		// Red team 0.15.1 PR-02: the last attempt to make the keypair failed
+		// (generate_failed or seal_failed), so there is none to use.
+		$out['detail']['reason'] = 'generation_failed';
+		$out['fails'][]          = $signing
+			? 'The managed SP signing keypair could not be made (OpenSSL or libsodium failed; the audit log has an sp_signing_key_unavailable line). Requests go out unsigned, and an identity provider that requires signed requests refuses them; nothing is ever signed with the encryption key. Fix the cause, then run wp vip-sso sp-key rotate --use=signing and give the identity provider the new SP metadata.'
+			: 'The managed SP encryption keypair could not be made (OpenSSL or libsodium failed; the audit log has an sp_key_unavailable line), so no encrypted sign-in can be decrypted. Fix the cause, then run wp vip-sso sp-key rotate and give the identity provider the new SP metadata.';
+
+		return $out;
+	}
+
 	if ( 'none' === $info['source'] ) {
 		return $out;
 	}
@@ -2160,6 +2171,13 @@ function managed_key_findings( array $info, $now, $warn_days, string $purpose ):
 		$out['fails'][]          = $signing
 			? 'The managed SP signing key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Requests go out unsigned, and an identity provider that requires signed requests refuses them; nothing is ever signed with the encryption key. Run wp vip-sso sp-key rotate --use=signing, then give the identity provider the new SP metadata.'
 			: 'The managed SP encryption key cannot be opened: the WordPress salts changed since it was made, or libsodium is unavailable. Encrypted sign-ins are refused (decryption_failed). Run wp vip-sso sp-key rotate, then give the identity provider the new SP metadata.';
+
+		return $out;
+	}
+
+	if ( ! empty( $info['shared'] ) ) {
+		$out['detail']['reason'] = 'shared_certificate';
+		$out['fails'][]          = 'The managed SP signing certificate is also an encryption certificate (an altered record), so it is never used or published: requests go out unsigned, and an identity provider that requires signed requests refuses them; nothing is ever signed with the encryption key. Run wp vip-sso sp-key rotate --use=signing, then give the identity provider the new SP metadata.';
 
 		return $out;
 	}

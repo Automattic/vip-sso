@@ -568,14 +568,23 @@ function start_bound_sign_in( $redirect ) {
 		refuse_subresource_start( $redirect );
 	}
 
-	// The managed signing key signs this start's AuthnRequest, a new one or
-	// one sent again (PA-vip-sso-191), unless an operator keypair does, or
-	// request signing is off. Before the reuse, so the context matches.
-	\WPVIP\SSO\SpSigningKey\sign_with( $auth );
-
 	$reuse = reuses_sign_in_start();
 
 	if ( null !== $live && $reuse ) {
+		// A request sent again writes nothing, but signing it costs a private
+		// key operation, so it is counted in the client's budget like any
+		// start that signs (red team 0.15.1 CH-06); taken back below when it
+		// is not sent again, so the start is not counted twice.
+		$counted = signing_start_counted();
+
+		if ( false === $counted ) {
+			refuse_capped_sign_in_start( $redirect, 'client' );
+		}
+
+		// The managed signing key signs the request sent again (PA-vip-sso-191),
+		// unless an operator keypair does, or request signing is off.
+		\WPVIP\SSO\SpSigningKey\sign_with( $auth );
+
 		$again = reusable_sign_in_url( $auth, $held, $live, $redirect );
 
 		if ( '' !== $again ) {
@@ -586,16 +595,24 @@ function start_bound_sign_in( $redirect ) {
 			wp_redirect( $again ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SSO endpoint, built by php-saml, never user input.
 			exit;
 		}
+
+		if ( true === $counted ) {
+			uncount_signing_start();
+		}
 	}
 
 	$budget = sign_in_start_budget();
 
-	if ( 'ceiling' === $budget ) {
-		start_cookie_bound_sign_in( $auth, $redirect );
+	if ( 'row' !== $budget && 'ceiling' !== $budget ) {
+		refuse_capped_sign_in_start( $redirect, 'client' );
 	}
 
-	if ( 'row' !== $budget ) {
-		refuse_capped_sign_in_start( $redirect, 'client' );
+	// Signed only once the start is inside its client's budget, which counted
+	// it (red team 0.15.1 CH-06): a new request, row-bound or cookie-bound.
+	\WPVIP\SSO\SpSigningKey\sign_with( $auth );
+
+	if ( 'ceiling' === $budget ) {
+		start_cookie_bound_sign_in( $auth, $redirect );
 	}
 
 	$url   = (string) $auth->login( $redirect, array(), false, false, true );
@@ -697,6 +714,54 @@ function sign_in_start_budget() {
 	}
 
 	return 'row';
+}
+
+/**
+ * Count a start that will sign its AuthnRequest with the managed signing key
+ * but writes no row (a request sent again, or upstream's own start on the
+ * default path, SpSigningKey\sign_upstream_login_start()) in its client's
+ * budget, the one sign_in_start_budget() counts row-writing starts in (red
+ * team 0.15.1 CH-06). Each such start costs an RSA-3072 private key
+ * operation, so one client cannot spend more of them a minute than it may
+ * start sign-ins. The ceiling is not counted: it protects the options table,
+ * which these starts never write.
+ *
+ * @return bool|null True when counted and inside the budget, false when past
+ *                   it (taken back again: the caller refuses with the 429
+ *                   page), null when nothing is counted (the managed key does
+ *                   not sign here, SpSigningKey\will_sign(), or the cache
+ *                   cannot count).
+ */
+function signing_start_counted() {
+	if ( ! \WPVIP\SSO\SpSigningKey\will_sign() || ! function_exists( 'wp_cache_add' ) || ! function_exists( 'wp_cache_incr' ) ) {
+		return null;
+	}
+
+	if ( function_exists( 'wp_cache_add_global_groups' ) ) {
+		wp_cache_add_global_groups( array( SIGN_IN_RATE_GROUP ) );
+	}
+
+	$key    = sign_in_rate_key( 'client|' . sign_in_start_client_key() );
+	$client = count_sign_in_start( $key );
+
+	if ( ! is_int( $client ) ) {
+		return null;
+	}
+
+	if ( $client > sign_in_start_client_budget() ) {
+		uncount_sign_in_start( $key );
+
+		return false;
+	}
+
+	return true;
+}
+
+/**
+ * Take back a start signing_start_counted() counted.
+ */
+function uncount_signing_start() {
+	uncount_sign_in_start( sign_in_rate_key( 'client|' . sign_in_start_client_key() ) );
 }
 
 /**
