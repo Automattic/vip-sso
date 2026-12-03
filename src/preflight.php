@@ -32,6 +32,7 @@ use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
 use function WPVIP\SSO\Config\refused_security;
 use function WPVIP\SSO\Config\late_config_supplied;
+use function WPVIP\SSO\Config\metadata_ambiguous;
 use function WPVIP\SSO\Config\metadata_set_aside;
 use function WPVIP\SSO\Config\signing_overridden_by;
 use function WPVIP\SSO\Config\soap_logout_advertisement;
@@ -44,6 +45,7 @@ use function WPVIP\SSO\Census\snapshot;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
+use function WPVIP\SSO\Identity\operator_named_certs;
 use function WPVIP\SSO\Jetpack\refusal_active;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
@@ -52,7 +54,6 @@ use function WPVIP\SSO\Security\configured_signing_certs;
 use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\rejects_unsolicited;
 use function WPVIP\SSO\Security\sign_in_start_client_budget;
-use function WPVIP\SSO\Security\signing_cert_fingerprint;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
@@ -634,6 +635,7 @@ function build_config() {
 
 	// What this build sets aside is what check_config() reports.
 	metadata_set_aside( true );
+	metadata_ambiguous( true );
 
 	try {
 		$config      = apply_filters( 'wpsimplesaml_config', array() );
@@ -740,6 +742,27 @@ function check_config( array $built, ?callable $supplied = null ) {
 				array( 'metadata_file' => $shown )
 			);
 		}
+	}
+
+	// A document naming several identity providers is refused, not read for
+	// its first (PA-vip-sso-183): say how many and what to do. A count and a
+	// source name, never an entity ID.
+	$ambiguous = metadata_ambiguous();
+
+	if ( $ambiguous && ( $built['upstream_error'] || empty( $built['config'] ) ) ) {
+		return check(
+			'config',
+			'fail',
+			sprintf(
+				'The IdP metadata (%1$s) describes %2$d identity providers, and VIP SSO cannot tell which one to use, so SSO cannot work. Supply the metadata of the one you use (a single-entity document), or set VIP_SAML_IDP_ENTITY_ID to its entity ID when the metadata is pasted on the settings screen.',
+				$ambiguous['name'],
+				$ambiguous['count']
+			),
+			array(
+				'metadata_idp_entities' => $ambiguous['count'],
+				'metadata_source'       => $ambiguous['name'],
+			)
+		);
 	}
 
 	if ( $built['upstream_error'] ) {
@@ -3349,19 +3372,17 @@ function cert_body( $cert ) {
 }
 
 /**
- * How many configured IdP signing certificates are extras: after the first
- * (`x509cert`) and not the operator's rotation certificate
- * (VIP_SAML_IDP_CERT_NEW). The same split Identity\verified_certs() makes at
- * a sign-in, by the same fingerprints.
+ * How many configured IdP signing certificates are extras: not the first
+ * (`x509cert`) and not one the operator named (VIP_SAML_IDP_CERT_NEW, the
+ * signing certificates of operator-supplied metadata, up to CERT_SET_MAX).
+ * The same split Identity\verified_certs() makes at a sign-in, by the same
+ * fingerprints (Identity\operator_named_certs()).
  *
  * @param array $idp The built config's `idp`.
  * @return int
  */
 function extra_signing_certs( array $idp ) {
-	$all      = array_keys( configured_signing_certs( $idp ) );
-	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
-
-	return count( array_diff( array_slice( $all, 1 ), array( $operator ) ) );
+	return count( configured_signing_certs( $idp ) ) - count( operator_named_certs( $idp )['configured'] );
 }
 
 /**

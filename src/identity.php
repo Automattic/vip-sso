@@ -73,6 +73,7 @@ namespace WPVIP\SSO\Identity;
 
 use function WPVIP\SSO\Census\bump_for_account;
 use function WPVIP\SSO\Config\log_once;
+use function WPVIP\SSO\Config\operator_metadata_signing_certs;
 use function WPVIP\SSO\Config\setting_audit_name;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\normalize_pem;
@@ -652,10 +653,11 @@ function record_idp( $user_id, $idp ) {
 }
 
 /**
- * The configured IdP certificates that verified this request's response, and
- * the rotation one (only VIP_SAML_IDP_CERT_NEW, never a metadata extra), as fingerprints, and the primary plus
- * that rotation certificate, primary first (`configured`: what a binding
- * records as its set).
+ * The configured IdP certificates that verified this request's response, the
+ * rotation ones (VIP_SAML_IDP_CERT_NEW and the signing certificates of
+ * operator-supplied metadata, never a filter's metadata extra), as
+ * fingerprints, and the primary plus those, primary first (`configured`: what
+ * a binding records as its set, operator_named_certs()).
  *
  * @param object|null $auth php-saml Auth; default this request's (saml_auth()).
  * @return array{signers: string[], rotation: string[], configured: string[]} Empty lists when nothing can be determined.
@@ -702,19 +704,60 @@ function verified_certs( $auth = null ): array {
 
 	$found = response_signing_certs( $idp_data, $documents );
 
-	// Only the primary certificate and the operator's rotation certificate
-	// (VIP_SAML_IDP_CERT_NEW) may join a binding's set. Extra signing certificates in
-	// pasted IdP metadata can verify a response but are never auto-accepted
-	// or recorded (verify r2 G-03).
+	// Only the certificates the operator named may join a binding's set
+	// (operator_named_certs()). Any other extra signing certificate can
+	// verify a response but is never auto-accepted or recorded (verify r2 G-03).
+	$named = operator_named_certs( $idp_data );
+
+	$found['rotation']   = $named['rotation'];
+	$found['configured'] = $named['configured'];
+
+	return $found;
+}
+
+/**
+ * The configured IdP signing certificates the operator named: the first
+ * (`primary`), VIP_SAML_IDP_CERT_NEW, and every signing certificate in
+ * operator-supplied IdP metadata (PA-vip-sso-183, plan 0.15.0 section 3.6,
+ * decision D-M1).
+ *
+ * Operator-supplied metadata is the settings-screen paste and the file
+ * VIP_SAML_IDP_METADATA_XML_PATH names (Config\operator_metadata_xml()); a
+ * filter's metadata or file is not, and its certificates after the first stay
+ * extras (verify r2 G-03, PA-vip-sso-164). Only certificates the built
+ * configuration holds can join, so a certificate the verifying configuration
+ * does not use (complete VIP_SAML_IDP_* settings outrank a document) never
+ * does. The set is capped at CERT_SET_MAX, primary first, then
+ * VIP_SAML_IDP_CERT_NEW, then metadata certificates in configured order; one
+ * past the cap is an extra, recorded alone as before.
+ *
+ * `rotation` holds every named certificate after the primary, so an account
+ * bound under an earlier set accepts a later one (the audit label for those
+ * is `rotation`, whether VIP_SAML_IDP_CERT_NEW or a metadata certificate
+ * named it).
+ *
+ * @param array $idp_data php-saml `Settings::getIdPData()`.
+ * @return array{primary: string, rotation: string[], configured: string[]} Fingerprints; `configured` is the primary then `rotation`.
+ */
+function operator_named_certs( array $idp_data ): array {
 	$all      = array_keys( configured_signing_certs( $idp_data ) );
 	$primary  = $all ? $all[0] : '';
 	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
-	$new      = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? array( $operator ) : array();
+	$named    = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? array( $operator ) : array();
 
-	$found['rotation']   = $new;
-	$found['configured'] = array_values( array_filter( array_merge( array( $primary ), $new ) ) );
+	foreach ( array_intersect( $all, operator_metadata_signing_certs() ) as $fingerprint ) {
+		if ( $fingerprint !== $primary && ! in_array( $fingerprint, $named, true ) ) {
+			$named[] = $fingerprint;
+		}
+	}
 
-	return $found;
+	$configured = array_slice( array_values( array_filter( array_merge( array( $primary ), $named ) ) ), 0, CERT_SET_MAX );
+
+	return array(
+		'primary'    => $primary,
+		'rotation'   => array_values( array_diff( $configured, array( $primary ) ) ),
+		'configured' => $configured,
+	);
 }
 
 /**
@@ -757,9 +800,10 @@ function bound_cert( $user_id ) {
 
 /**
  * Which kind of configured certificate verified a sign-in: the primary, the
- * operator's rotation certificate (VIP_SAML_IDP_CERT_NEW), or an extra
- * signing certificate that only pasted IdP metadata lists. Anything the
- * operator did not name is an extra.
+ * certificates the operator named after it (VIP_SAML_IDP_CERT_NEW and the
+ * signing certificates of operator-supplied metadata, `rotation`), or an extra
+ * signing certificate that only filter-supplied metadata lists, or one past
+ * CERT_SET_MAX. Anything the operator did not name is an extra.
  *
  * @param array       $certs  verified_certs().
  * @param string|null $signer The certificate that verified; default the first of $certs['signers'].
