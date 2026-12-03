@@ -718,6 +718,8 @@ class StaticGuardsTest extends TestCase {
 			'an unlocked add_metadata on a binding key'    => 'function planted( $id ) { add_metadata( "user", $id, NAME_ID_META_KEY, "x", true ); }',
 			'an unlocked update_metadata on a literal key' => 'function planted( $id ) { update_metadata( "user", $id, "_vip_saml_bind_next", 1 ); }',
 			'an unlocked delete_metadata for every user'   => 'function planted() { delete_metadata( "user", 0, NAME_ID_CERT_META_KEY, "", true ); }',
+			'a subject-hash index row written unlocked'    => 'function planted( $id, $v ) { update_user_meta( $id, NAME_ID_KEY_PREFIX . \\WPVIP\\SSO\\Security\\subject_hash( "a", $v ), "1" ); }',
+			'a subject-hash binding row written unlocked'  => 'function planted( $id, $v ) { add_user_meta( $id, NAME_ID_META_KEY, \\WPVIP\\SSO\\Security\\subject_hash( "a", $v ), true ); }',
 			'a tracked add called unlocked'                => 'function planted( $id ) { add_binding_row( $id, "any", "x", true ); }',
 			'a value-scoped delete called unlocked'        => 'function planted( $id ) { delete_rows_read( $id, "any" ); }',
 			'a take-back called unlocked'                  => 'function planted( $id ) { take_back_rows( $id, array(), array() ); }',
@@ -738,6 +740,39 @@ class StaticGuardsTest extends TestCase {
 
 		foreach ( $allowed as $what => $fine ) {
 			$this->assertSame( array(), $this->binding_writer_violations( $code . "\n" . $fine, $label ), "not flagged: {$what}" );
+		}
+	}
+
+	/**
+	 * PA-vip-sso-178: reading a binding subject from the assertion writes
+	 * nothing. The subject only decides which hash the existing, locked
+	 * writers (write_binding(), the approval claim, the CLI) are handed, so
+	 * every binding write keeps its per-account lock.
+	 */
+	public function test_the_subject_read_functions_write_nothing(): void {
+		$writes = '/\b(add|update|delete)_(user_)?meta(data)?(_by_mid)?\s*\(|\$wpdb|\b(set_row|add_binding_row|delete_rows_read|take_back_rows|write_binding(_locked)?|claim_name_id|lock_account|update_option|add_option|set_transient)\s*\(/';
+
+		foreach ( [
+			'WPVIP\\SSO\\Identity\\asserted_subject',
+			'WPVIP\\SSO\\Identity\\subject_from_attributes',
+			'WPVIP\\SSO\\Identity\\subject_attribute_names',
+			'WPVIP\\SSO\\Identity\\canonical_subject_value',
+			'WPVIP\\SSO\\Security\\subject_hash',
+		] as $name ) {
+			$this->assertTrue( function_exists( $name ), "$name exists" );
+
+			$function = new ReflectionFunction( $name );
+			$lines    = array_slice( (array) file( (string) $function->getFileName() ), $function->getStartLine() - 1, $function->getEndLine() - $function->getStartLine() + 1 );
+			$code     = '';
+
+			foreach ( token_get_all( '<?php ' . implode( '', $lines ) ) as $token ) {
+				if ( is_array( $token ) && in_array( $token[0], [ T_COMMENT, T_DOC_COMMENT ], true ) ) {
+					continue;
+				}
+				$code .= is_array( $token ) ? $token[1] : $token;
+			}
+
+			$this->assertSame( 0, preg_match( $writes, $code ), "$name is read-only" );
 		}
 	}
 

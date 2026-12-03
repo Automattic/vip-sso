@@ -61,6 +61,7 @@ function config_key_map() {
 		'VIP_SAML_IDENTITY_BINDING'           => 'identity_binding',
 		'VIP_SAML_REJECT_UNSOLICITED'         => 'reject_unsolicited',
 		'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' => 'refuse_jetpack_user_tokens',
+		'VIP_SAML_SUBJECT_ATTRIBUTE'          => 'subject_attribute',
 	);
 }
 
@@ -213,6 +214,7 @@ function bootstrap() {
 
 	// User provisioning and role mapping.
 	add_filter( 'wpsimplesaml_attribute_mapping', __NAMESPACE__ . '\\Users\\attribute_mapping', 20 );
+	add_filter( 'wpsimplesaml_user_data', __NAMESPACE__ . '\\Users\\complete_new_user_data', 20, 2 );
 	add_filter( 'wpsimplesaml_manage_roles', __NAMESPACE__ . '\\Users\\manage_roles', 20, 2 );
 	add_filter( 'wpsimplesaml_map_role', __NAMESPACE__ . '\\Users\\map_roles', 20, 4 );
 	add_filter( 'wpsimplesaml_add_users_to_site', __NAMESPACE__ . '\\Users\\add_users_to_site', 20, 2 );
@@ -240,6 +242,11 @@ function bootstrap() {
 	// answer, on the validated document (PA-vip-sso-163). The checks stay on
 	// the verify action at 2; nothing is claimed before validation.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\claim_sign_in_answer', 3, 4 );
+	// No email attribute under any name: an emailAddress or unspecified NameID
+	// that is a valid address stands in for it (PA-vip-sso-182, D-E1). Before
+	// replay protection and the support, collation and binding checks, which
+	// then judge the account it names like any other.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\match_name_id_email_account', 4, 4 );
 	// Keep WordPress's error code for an account-creation refusal (upstream
 	// dies with the message text only), for the audit line's upstream_code.
 	add_filter( 'wpsimplesaml_user_data', __NAMESPACE__ . '\\Security\\open_account_creation_window', PHP_INT_MAX );
@@ -284,6 +291,8 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	// Names follow the IdP at each sign-in (PA-vip-sso-153), after the roles.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\sync_profile_names_on_login', 20, 4 );
+	// Which attribute names matched, for preflight (PA-vip-sso-182): after every writer.
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\record_attributes_matched', 21, 3 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	// An account SSO creates is bound to the NameID that created it, once the
 	// role mapping above has decided whether it is administrator-level.
@@ -637,8 +646,11 @@ function config_source_value( $name ) {
 	// never sourced for the same reason: first-login and off weaken the
 	// account binding (src/identity.php). Nor is
 	// VIP_SAML_ALLOW_MISSING_AUDIENCE: it accepts assertions not bound to
-	// this SP or ACS (src/audience-binding.php).
-	if ( in_array( $name, array( 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE' ), true ) || ! function_exists( 'apply_filters' ) ) {
+	// this SP or ACS (src/audience-binding.php). Nor is
+	// VIP_SAML_SUBJECT_ATTRIBUTE (PA-vip-sso-178): it names the attribute an
+	// account is bound to when the NameID is transient, and a source could
+	// name one an institution reassigns.
+	if ( in_array( $name, array( 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE', 'VIP_SAML_SUBJECT_ATTRIBUTE' ), true ) || ! function_exists( 'apply_filters' ) ) {
 		return null;
 	}
 
@@ -652,7 +664,7 @@ function config_source_value( $name ) {
 	 * env() resolves before it and above everything resolved after it.
 	 *
 	 * Never asked for VIP_SAML_KILL_SWITCH, VIP_SAML_ALLOW_UNAUTHENTICATED_CBC,
-	 * VIP_SAML_IDENTITY_BINDING or VIP_SAML_ALLOW_MISSING_AUDIENCE. One way only for the names in
+	 * VIP_SAML_IDENTITY_BINDING, VIP_SAML_ALLOW_MISSING_AUDIENCE or VIP_SAML_SUBJECT_ATTRIBUTE. One way only for the names in
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
 	 * VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED and
 	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS, VIP_SAML_SIGN_REQUESTS,

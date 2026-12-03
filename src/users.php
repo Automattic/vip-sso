@@ -68,10 +68,126 @@ function effective_role_map() {
 }
 
 /**
+ * Attribute names recognized when the operator has named none (PA-vip-sso-182),
+ * by field, in the order they are tried. A name is taken when this response's
+ * validated attributes carry it with a value; the first present wins, so the
+ * result never depends on the order the IdP lists attributes. Names are
+ * compared exactly. Fixed vendor defaults: eduPerson OIDs (Shibboleth, most
+ * campus IdPs), Entra claim URIs, Okta and Keycloak friendly names, Google.
+ * `.../claims/name` is often a UPN in Entra, so it maps to the display name only.
+ */
+const ATTRIBUTE_ALIASES = array(
+	'user_email'   => array(
+		'email',
+		'mail',
+		'urn:oid:0.9.2342.19200300.100.1.3',
+		'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress',
+		'urn:oid:1.2.840.113549.1.9.1',
+	),
+	'first_name'   => array(
+		'firstName',
+		'givenName',
+		'given_name',
+		'urn:oid:2.5.4.42',
+		'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/givenname',
+	),
+	'last_name'    => array(
+		'lastName',
+		'sn',
+		'surname',
+		'family_name',
+		'urn:oid:2.5.4.4',
+		'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname',
+	),
+	'display_name' => array(
+		'displayName',
+		'urn:oid:2.16.840.1.113730.3.1.241',
+		'http://schemas.microsoft.com/identity/claims/displayname',
+		'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name',
+	),
+	'groups'       => array(
+		'groups',
+		'urn:oid:1.3.6.1.4.1.5923.1.5.1.1',
+		'http://schemas.microsoft.com/ws/2008/06/identity/claims/groups',
+		'http://schemas.microsoft.com/ws/2008/06/identity/claims/role',
+		'urn:oid:1.3.6.1.4.1.5923.1.1.1.7',
+		'memberOf',
+		'Role',
+	),
+);
+
+/** Upstream's own attribute names (`get_attribute_map()`), which count as "not set". */
+const UPSTREAM_ATTRIBUTE_DEFAULTS = array(
+	'user_login' => 'email',
+	'user_email' => 'email',
+	'first_name' => 'firstName',
+	'last_name'  => 'lastName',
+);
+
+/** Settings-screen key of each field the screen can name. */
+const ATTRIBUTE_SETTING_KEYS = array(
+	'user_email' => 'attr_email',
+	'first_name' => 'attr_first_name',
+	'last_name'  => 'attr_last_name',
+);
+
+/** Option holding the last sign-in's matched names (autoload on, names only, never values). */
+const ATTRIBUTES_MATCHED_OPTION = 'vip_sso_attributes_matched';
+
+/** The longest attribute name kept in the matched summary, in bytes. */
+const ATTRIBUTE_NAME_RECORD_MAX = 512;
+
+/**
+ * The attribute name the operator chose for a field, '' when none: the
+ * settings screen, then `VIP_SAML_ATTRIBUTE_MAP` on top (as
+ * attribute_mapping() merges them). Upstream's default name is not a choice.
+ *
+ * @param string     $field user_email, first_name, last_name, user_login or display_name.
+ * @param array|null $env   VIP_SAML_ATTRIBUTE_MAP when the caller already read it.
+ * @return string
+ */
+function operator_attribute_name( $field, ?array $env = null ) {
+	$env  = $env ?? env_json( 'VIP_SAML_ATTRIBUTE_MAP' );
+	$name = $env[ $field ] ?? '';
+
+	if ( ( ! is_string( $name ) || '' === $name ) && isset( ATTRIBUTE_SETTING_KEYS[ $field ] ) ) {
+		$name = setting( ATTRIBUTE_SETTING_KEYS[ $field ] );
+	}
+
+	return ( is_string( $name ) && '' !== $name ) ? $name : '';
+}
+
+/**
+ * The first alias of a field that this response carries with a value, or ''.
+ * `groups` counts a key that is present even with no value, so an IdP that
+ * sends an explicit empty group list is still the group attribute.
+ *
+ * @param string $field      A key of ATTRIBUTE_ALIASES.
+ * @param array  $attributes Validated attributes, Name => values.
+ * @return string
+ */
+function first_alias_present( $field, array $attributes ) {
+	foreach ( ATTRIBUTE_ALIASES[ $field ] ?? array() as $alias ) {
+		if ( 'groups' === $field ? array_key_exists( $alias, $attributes ) : (bool) \WPVIP\SSO\Identity\attribute_values( $attributes, $alias ) ) {
+			return $alias;
+		}
+	}
+
+	return '';
+}
+
+/**
  * Filter callback for `wpsimplesaml_attribute_mapping`.
  *
  * Merge order over upstream defaults: settings-screen fields first, then
- * env JSON (VIP_SAML_ATTRIBUTE_MAP) on top.
+ * env JSON (VIP_SAML_ATTRIBUTE_MAP) on top. Then, for each name nobody set
+ * (not the screen, not the env map, not another filter), the first alias in
+ * ATTRIBUTE_ALIASES this response carries replaces upstream's default
+ * (PA-vip-sso-182). A name an operator chose is never replaced, absent or not,
+ * and with no response (admin screens, preflight) nothing is replaced.
+ * `user_login` follows the email attribute actually present (G4) unless the
+ * operator named one. A `display_name` key is set only from an alias or the
+ * operator's map.
  *
  * @param array $map Upstream default map (WP field => SAML attribute).
  * @return array
@@ -85,7 +201,165 @@ function attribute_mapping( $map ) {
 		)
 	);
 
-	return array_merge( (array) $map, $ui, env_json( 'VIP_SAML_ATTRIBUTE_MAP' ) );
+	$env    = env_json( 'VIP_SAML_ATTRIBUTE_MAP' );
+	$merged = array_merge( (array) $map, $ui, $env );
+
+	$attributes = \WPVIP\SSO\Identity\asserted_attributes();
+
+	if ( ! $attributes ) {
+		return $merged;
+	}
+
+	$chosen = array();
+
+	$incoming = (array) $map;
+
+	foreach ( array( 'user_email', 'first_name', 'last_name', 'display_name' ) as $field ) {
+		$set      = '' !== operator_attribute_name( $field, $env )
+			|| ( isset( $incoming[ $field ], UPSTREAM_ATTRIBUTE_DEFAULTS[ $field ] ) && UPSTREAM_ATTRIBUTE_DEFAULTS[ $field ] !== $incoming[ $field ] )
+			|| ( ! isset( UPSTREAM_ATTRIBUTE_DEFAULTS[ $field ] ) && ! empty( $incoming[ $field ] ) );
+
+		if ( $set ) {
+			$chosen[ $field ] = $merged[ $field ] ?? '';
+			continue;
+		}
+
+		$alias = first_alias_present( $field, $attributes );
+
+		if ( '' !== $alias ) {
+			$merged[ $field ] = $alias;
+			$chosen[ $field ] = $alias;
+		}
+	}
+
+	// G4: the login follows the email attribute this response carries, unless
+	// the operator (or a site filter) named a login attribute.
+	$login_set = '' !== operator_attribute_name( 'user_login', $env )
+		|| ( isset( $map['user_login'] ) && UPSTREAM_ATTRIBUTE_DEFAULTS['user_login'] !== $map['user_login'] );
+
+	if ( ! $login_set && ! empty( $chosen['user_email'] ) && \WPVIP\SSO\Identity\attribute_values( $attributes, (string) $chosen['user_email'] ) ) {
+		$merged['user_login'] = $chosen['user_email'];
+	}
+
+	return $merged;
+}
+
+/**
+ * The attribute that carries IdP groups: `VIP_SAML_ROLE_ATTRIBUTE` or the
+ * settings field when an operator chose one (anything but the screen's
+ * default, `groups`), else the first group alias this response carries
+ * (PA-vip-sso-182), else `groups`.
+ *
+ * @param array $attributes Validated attributes, Name => values.
+ * @return string
+ */
+function role_attribute_name( array $attributes ) {
+	$name   = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+	$chosen = null !== \WPVIP\SSO\env_source( 'VIP_SAML_ROLE_ATTRIBUTE' ) || ( is_string( $name ) && '' !== $name && 'groups' !== $name );
+
+	if ( $chosen ) {
+		return is_string( $name ) ? $name : 'groups';
+	}
+
+	$alias = first_alias_present( 'groups', $attributes );
+
+	return '' !== $alias ? $alias : ( ( is_string( $name ) && '' !== $name ) ? $name : 'groups' );
+}
+
+/**
+ * `wpsimplesaml_user_data` callback (priority 20, ahead of the creation
+ * window at PHP_INT_MAX): what an alias or the NameID can add to a new
+ * account (PA-vip-sso-182).
+ *
+ * - `user_email`, when upstream found no email attribute, is the NameID
+ *   address Identity\name_id_email() allows.
+ * - `display_name`, only when the attribute map names one that carries a value.
+ *
+ * Nothing already set is replaced.
+ *
+ * @param array $user_data  User data for wp_insert_user().
+ * @param array $attributes SAML attributes.
+ * @return array
+ */
+function complete_new_user_data( $user_data, $attributes = array() ) {
+	if ( ! is_array( $user_data ) ) {
+		return $user_data;
+	}
+
+	if ( empty( $user_data['user_email'] ) ) {
+		$email = \WPVIP\SSO\Identity\name_id_email();
+
+		if ( '' !== $email ) {
+			$user_data['user_email'] = $email;
+		}
+	}
+
+	if ( empty( $user_data['display_name'] ) && is_array( $attributes ) && function_exists( '\\HumanMade\\SimpleSaml\\get_attribute_map' ) ) {
+		$map    = \HumanMade\SimpleSaml\get_attribute_map();
+		$values = isset( $map['display_name'] ) ? \WPVIP\SSO\Identity\attribute_values( $attributes, (string) $map['display_name'] ) : array();
+
+		if ( $values ) {
+			$name = trim( mb_substr( sanitize_text_field( $values[0] ), 0, PROFILE_NAME_MAX_LENGTH ) );
+
+			if ( '' !== $name ) {
+				$user_data['display_name'] = $name;
+			}
+		}
+	}
+
+	return $user_data;
+}
+
+/**
+ * `wpsimplesaml_match_user` callback (priority 21, after every identity check
+ * and the writers at 20): remember which attribute names this sign-in matched,
+ * for `wp vip-sso preflight` (`attributes_matched`). Names only, never a
+ * value, never the response. Written only when the matched names change, so a
+ * steady stream of sign-ins costs one option read and no write; a refused
+ * sign-in never reaches it.
+ *
+ * @param \WP_User|null|false $user       Passed through.
+ * @param string|false        $upstream_email Unused.
+ * @param array               $attributes     SAML attributes.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function record_attributes_matched( $user, $upstream_email = '', $attributes = array() ) {
+	$attributes = is_array( $attributes ) ? $attributes : array();
+	$map        = function_exists( '\\HumanMade\\SimpleSaml\\get_attribute_map' ) ? \HumanMade\SimpleSaml\get_attribute_map() : array();
+	$present    = static function ( $field ) use ( $map, $attributes ) {
+		$name = isset( $map[ $field ] ) && is_string( $map[ $field ] ) ? $map[ $field ] : '';
+
+		if ( '' === $name || strlen( $name ) > ATTRIBUTE_NAME_RECORD_MAX || 1 === preg_match( '/[\x00-\x1F\x7F]/', $name ) ) {
+			return '';
+		}
+
+		return \WPVIP\SSO\Identity\attribute_values( $attributes, $name ) ? $name : '';
+	};
+
+	$groups = role_attribute_name( $attributes );
+	$groups = ( strlen( $groups ) <= ATTRIBUTE_NAME_RECORD_MAX && 1 !== preg_match( '/[\x00-\x1F\x7F]/', $groups ) && array_key_exists( $groups, $attributes ) ) ? $groups : '';
+	$named  = $present( 'user_email' );
+
+	$summary = array(
+		'email'        => $named,
+		'email_source' => '' !== $named ? 'attribute' : ( '' !== \WPVIP\SSO\Identity\name_id_email() ? 'name_id' : 'none' ),
+		'first_name'   => $present( 'first_name' ),
+		'last_name'    => $present( 'last_name' ),
+		'display_name' => $present( 'display_name' ),
+		'groups'       => $groups,
+	);
+
+	$stored = get_option( ATTRIBUTES_MATCHED_OPTION, array() );
+
+	if ( is_array( $stored ) && array_diff_key( $summary, array( 'at' => 1 ) ) === array_diff_key( $stored, array( 'at' => 1 ) ) ) {
+		return $user;
+	}
+
+	$summary['at'] = time();
+
+	update_option( ATTRIBUTES_MATCHED_OPTION, $summary, true );
+
+	return $user;
 }
 
 /**
@@ -136,7 +410,7 @@ function map_roles( $fallback, array $attributes, $user_id = 0, $user = null ) {
 	$roles = array();
 
 	if ( ! empty( $map ) ) {
-		$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+		$attribute = role_attribute_name( $attributes );
 		$groups    = isset( $attributes[ $attribute ] ) ? (array) $attributes[ $attribute ] : array();
 
 		$matched = array();
@@ -789,7 +1063,7 @@ function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes 
 		return;
 	}
 
-	$attribute = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+	$attribute = role_attribute_name( $attributes );
 
 	if ( ! array_key_exists( $attribute, $attributes ) ) {
 		return;

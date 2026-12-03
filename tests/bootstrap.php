@@ -532,6 +532,17 @@ if ( ! function_exists( 'sanitize_text_field' ) ) {
 	}
 }
 
+if ( ! function_exists( 'is_email' ) ) {
+	/** Core's is_email() in outline (PA-vip-sso-182): local@domain.tld, at most 254 bytes, no spaces; returns the address or false. */
+	function is_email( $email ) {
+		if ( ! is_string( $email ) || strlen( $email ) < 6 || strlen( $email ) > 254 ) {
+			return false;
+		}
+
+		return 1 === preg_match( '/^[^@\s]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/', $email ) ? $email : false;
+	}
+}
+
 if ( ! function_exists( 'wp_slash' ) ) {
 	function wp_slash( $value ) {
 		if ( is_array( $value ) ) {
