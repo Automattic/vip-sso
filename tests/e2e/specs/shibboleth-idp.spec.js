@@ -1,9 +1,9 @@
 // @ts-check
 const zlib = require( 'zlib' );
 const { test, expect } = require( '@playwright/test' );
-const { wp, wpResult } = require( './helpers' );
+const { wp, wpResult, auditEvents } = require( './helpers' );
 const {
-	WP, IDP, IDP_ENTITY_ID, SERVICE, PAIRWISE_ATTRIBUTE,
+	WP, IDP, IDP_ENTITY_ID, SERVICE, WEB, PAIRWISE_ATTRIBUTE,
 	mailOf, pairwiseOf, newContext, captureMessages, signInThroughIdp, loggedIn, algorithms,
 } = require( './shibboleth-instance' );
 
@@ -34,7 +34,9 @@ const {
  * the IdP and WordPress never call each other, only the browser does.
  */
 
-const UNIFORM = 'This sign-in could not be matched to an account.';
+// The response is encrypted, and on an encrypted response only the uniform refusal may be shown (security.php,
+// disclosable_sign_in_refusals): the reason is in the audit line, not on the page.
+const UNIFORM = 'The sign-in response could not be accepted.';
 const BINDING_META = '_vip_saml_name_id_hash';
 
 const fact = ( text ) => test.info().annotations.push( { type: 'fact', description: text } );
@@ -172,6 +174,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		const id = Number( last( wp( SERVICE, `user create shib-local-admin ${ email } --role=administrator --porcelain` ) ) );
 		expect( id ).toBeGreaterThan( 0 );
 
+		const auditBefore = auditEvents( WEB ).length;
 		const refused = await newContext( browser );
 		const refusedPage = await refused.newPage();
 		try {
@@ -183,6 +186,10 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		} finally {
 			await refused.close();
 		}
+		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up
+		const refusals = auditEvents( WEB ).slice( auditBefore ).filter( ( e ) => 'identity_refused' === e.event );
+		expect( refusals, 'one identity_refused line says why' ).toHaveLength( 1 );
+		expect( refusals[ 0 ] ).toMatchObject( { reason: 'unbound_privileged', user_id: id, mode: 'strict' } );
 		expect( bindingOf( id ), 'nothing was bound' ).not.toMatch( /^[0-9a-f]{64}$/ );
 
 		const bind = wpResult( SERVICE, `vip-sso bind ${ id } --name-id=${ pairwiseOf( 'shibadmin' ) } --subject-attribute=${ PAIRWISE_ATTRIBUTE }` );
