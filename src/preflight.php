@@ -288,10 +288,10 @@ const IDP_PROFILES = array(
 		'hosts' => array( 'sts.windows.net', 'login.microsoftonline.com', 'login.microsoftonline.us', 'login.partner.microsoftonline.cn' ),
 		'auto'  => array(
 			'A signed assertion is accepted; encryption is not needed.',
-			'The request asks for an unspecified NameID format and carries no RequestedAuthnContext, so Entra applies its own NameID and sign-in policy.',
-			'Email, first name, last name and display name from Entra claim URIs; a user principal name that is an address stands in for a missing email.',
+			'The request asks for an unspecified NameID format and carries no RequestedAuthnContext, so Entra sends the NameID its app is configured for and applies its own sign-in policy.',
+			'Email, first name, last name and display name from Entra claim URIs.',
 			'Groups or app roles from the groups or role claim, whichever the response carries.',
-			'The Entra object ID as the account binding when the NameID is transient.',
+			'When the NameID is transient, VIP SSO binds the account on the Entra object ID.',
 		),
 		'needs' => array(
 			'Prefer app roles (role claim) or "Groups assigned to the application". A user in more than 150 groups gets no groups claim, and with role management on that sign-in is refused with the `group_overage` reason: nothing changes for the user and no session starts. The role claim is not a group list: to map app roles for such a user, name it in `VIP_SAML_ROLE_ATTRIBUTE`.',

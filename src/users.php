@@ -129,8 +129,9 @@ const GROUP_OVERAGE_ATTRIBUTES = array(
 
 /**
  * Group aliases that carry something other than a group list: Entra's app-role
- * claim, the friendly `Role`, and eduPersonAffiliation (a fixed vocabulary
- * such as `staff`). They still map roles when nothing better is present, but
+ * claim, the friendly `Role`, and eduPersonEntitlement
+ * (urn:oid:1.3.6.1.4.1.5923.1.1.1.7, entitlement values, often URIs, rather
+ * than group names). They still map roles when nothing better is present, but
  * when the IdP signals group overage they never stand in for the dropped group
  * list (red team 0.15.0 V-03): refuse_group_overage() ignores them unless the
  * operator named one as the role attribute.
