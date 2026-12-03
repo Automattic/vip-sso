@@ -1204,8 +1204,8 @@ function mapping_grants_admin( \WP_User $user, array $attributes ) {
 		return false;
 	}
 
-	$admin_level = static function ( array $list ) {
-		return in_array( 'administrator', $list, true ) || \WPVIP\SSO\Preflight\grants_admin( $list );
+	$admin_level = static function ( array $slugs ) {
+		return in_array( 'administrator', $slugs, true ) || \WPVIP\SSO\Preflight\grants_admin( $slugs );
 	};
 
 	if ( ! apply_filters( 'wpsimplesaml_network_activated', false ) ) {
