@@ -109,11 +109,13 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 	test.beforeAll( async ( { request } ) => {
 		expect( hasPersistentCache(), 'the cache instance has a persistent object cache: wp_using_ext_object_cache() is false, so the memcached extension or VIP\'s drop-in did not load (tests/e2e/cache/Dockerfile, fixtures/object-cache-vip-memcached.php)' ).toBe( true );
 		sites = await configureCacheSites( request );
+		// The reuse of an outstanding request is off by default since 0.15.0 (PA-vip-sso-181); these specs exercise it.
+		wp( CLI, `--url=${ BASE }/ option update e2e_reuse_sign_in_start 1` );
 		clearStartState();
 	} );
 
 	test.afterAll( async ( { request } ) => {
-		for ( const step of [ () => restoreCacheSites( request, sites ), () => clearStartState() ] ) {
+		for ( const step of [ () => wpResult( CLI, `--url=${ BASE }/ option delete e2e_reuse_sign_in_start` ), () => restoreCacheSites( request, sites ), () => clearStartState() ] ) {
 			try { await step(); } catch ( e ) { console.warn( `sign-in start cleanup: ${ e.message }` ); }
 		}
 	} );
@@ -442,6 +444,8 @@ test.describe( '0.13.1 CH-02: on a shared-cookie subdirectory network, a start o
 			expect( descriptor, `${ site.realm } descriptor` ).toContain( 'EntityDescriptor' );
 			setSiteOption( site.url, 'sso_idp_metadata', descriptor );
 			wp( SHARED_CLI, `--url=${ site.url } option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_REJECT_UNSOLICITED: 'true' } ) }' --format=json` );
+			// The same site may reuse its own request: the reuse is off by default since 0.15.0 (PA-vip-sso-181).
+			wp( SHARED_CLI, `--url=${ site.url } option update e2e_reuse_sign_in_start 1` );
 		}
 		clearStartState( SHARED_CLI );
 	} );
@@ -450,6 +454,7 @@ test.describe( '0.13.1 CH-02: on a shared-cookie subdirectory network, a start o
 		for ( const site of SITES ) {
 			for ( const step of [
 				() => wpResult( SHARED_CLI, `--url=${ site.url } option delete e2e_env_overrides` ),
+				() => wpResult( SHARED_CLI, `--url=${ site.url } option delete e2e_reuse_sign_in_start` ),
 				() => ( null === previous[ site.url ] ? wpResult( SHARED_CLI, `--url=${ site.url } option delete sso_idp_metadata` ) : setSiteOption( site.url, 'sso_idp_metadata', /** @type {string} */ ( previous[ site.url ] ) ) ),
 			] ) {
 				try { step(); } catch ( e ) { console.warn( `shared-cookie cleanup: ${ e.message }` ); }

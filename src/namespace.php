@@ -38,6 +38,7 @@ function config_key_map() {
 		'VIP_SAML_SP_CERT'                    => 'sp_cert',
 		'VIP_SAML_SP_KEY'                     => 'sp_key',
 		'VIP_SAML_NAMEID_FORMAT'              => 'nameid_format',
+		'VIP_SAML_REQUESTED_AUTHN_CONTEXT'    => 'requested_authn_context',
 		'VIP_SAML_FORCE'                      => 'force',
 		'VIP_SAML_HIDE_LOGIN_LINK'            => 'hide_login_link',
 		'VIP_SAML_ALLOW_VIP_SUPPORT'          => 'allow_vip_support',

@@ -1439,7 +1439,19 @@ function harden( array $config ) {
 	$nameid = env( 'VIP_SAML_NAMEID_FORMAT' );
 
 	if ( $nameid ) {
+		// The explicit override: whatever the operator names is requested.
 		$config['sp']['NameIDFormat'] = $nameid;
+	} else {
+		// No override: ask for no particular Format (PA-vip-sso-181), which
+		// every identity provider answers with its own default. Upstream's
+		// builder always names emailAddress, so that value (or none) is the
+		// "not chosen" state; any other value a filter between upstream's
+		// builder and this one set stays.
+		$incoming = $config['sp']['NameIDFormat'] ?? '';
+
+		if ( '' === $incoming || NAME_ID_FORMAT_UPSTREAM_DEFAULT === $incoming ) {
+			$config['sp']['NameIDFormat'] = NAME_ID_FORMAT_UNSPECIFIED;
+		}
 	}
 
 	$sp_cert = normalize_pem( env( 'VIP_SAML_SP_CERT' ) );
@@ -1448,8 +1460,11 @@ function harden( array $config ) {
 	$want_signed = want_assertions_signed();
 
 	$security = array(
-		'wantAssertionsSigned' => $want_signed,
-		'wantMessagesSigned'   => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
+		'wantAssertionsSigned'  => $want_signed,
+		'wantMessagesSigned'    => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
+		// None by default (PA-vip-sso-181): a RequestedAuthnContext the
+		// identity provider cannot satisfy is refused (Entra AADSTS75011).
+		'requestedAuthnContext' => requested_authn_context(),
 	);
 
 	if ( $sp_cert && $sp_key ) {
@@ -1495,6 +1510,122 @@ function harden( array $config ) {
 	}
 
 	return $config;
+}
+
+/**
+ * The NameIDPolicy Format a request carries when VIP_SAML_NAMEID_FORMAT is
+ * not set (PA-vip-sso-181): `unspecified`, which php-saml sends as
+ * `Format="...unspecified"`, meaning "your choice", so every identity
+ * provider answers with its own default instead of refusing a Format it is
+ * not configured for.
+ */
+const NAME_ID_FORMAT_UNSPECIFIED = 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified';
+
+/**
+ * The Format upstream's settings builder always names. harden() reads it as
+ * "no Format chosen" and replaces it with NAME_ID_FORMAT_UNSPECIFIED.
+ */
+const NAME_ID_FORMAT_UPSTREAM_DEFAULT = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress';
+
+/**
+ * Most class URIs, and the longest one, VIP_SAML_REQUESTED_AUTHN_CONTEXT
+ * accepts. The values go into the AuthnRequest.
+ */
+const REQUESTED_AUTHN_CONTEXT_MAX_CLASSES = 16;
+const REQUESTED_AUTHN_CONTEXT_MAX_LENGTH  = 1024;
+
+/**
+ * The strict VIP_SAML_REQUESTED_AUTHN_CONTEXT parse behind
+ * requested_authn_context(), with no audit side effect, so a read-only
+ * caller (wp vip-sso preflight) reads the setting exactly as harden() does.
+ *
+ * Understood values: `none` (no RequestedAuthnContext in the request),
+ * `default` (php-saml's: PasswordProtectedTransport), or a comma-separated
+ * list (or a list of strings, from VIP_SSO_CONFIG) of authentication context
+ * class URIs. Case and surrounding spaces of `none` and `default` do not
+ * matter. A list entry must be an absolute URI with no white space, control
+ * character, `<`, `>`, `&` or quote, at most 1,024 characters, and the list
+ * at most 16 entries; `none` and `default` cannot be mixed into a list. One
+ * bad entry makes the whole value unrecognized: nothing is partly applied.
+ *
+ * @param mixed $value Raw value from env().
+ * @return bool|string[]|null False for none, true for default, the class URIs
+ *                            for a list; null when the value is not understood.
+ */
+function parse_requested_authn_context( $value ) {
+	if ( is_array( $value ) ) {
+		$parts = array_values( $value );
+	} elseif ( is_string( $value ) ) {
+		$parts = explode( ',', $value );
+	} else {
+		return null;
+	}
+
+	$parts = array_map(
+		static fn( $part ) => is_string( $part ) ? trim( $part ) : null,
+		$parts
+	);
+
+	if ( in_array( null, $parts, true ) || in_array( '', $parts, true ) ) {
+		return null;
+	}
+
+	if ( 1 === count( $parts ) ) {
+		$keyword = strtolower( $parts[0] );
+
+		if ( 'none' === $keyword ) {
+			return false;
+		}
+
+		if ( 'default' === $keyword ) {
+			return true;
+		}
+	}
+
+	$parts = array_values( array_unique( $parts ) );
+
+	if ( count( $parts ) > REQUESTED_AUTHN_CONTEXT_MAX_CLASSES ) {
+		return null;
+	}
+
+	foreach ( $parts as $part ) {
+		if ( strlen( $part ) > REQUESTED_AUTHN_CONTEXT_MAX_LENGTH || 1 !== preg_match( '/^[A-Za-z][A-Za-z0-9+.-]*:[^\s<>"\'&\x00-\x1F\x7F]+$/', $part ) ) {
+			return null;
+		}
+	}
+
+	return $parts;
+}
+
+/**
+ * What the AuthnRequest asks for as the authentication context
+ * (PA-vip-sso-181): `requestedAuthnContext` of php-saml's `security` array.
+ * False (none: the request carries no RequestedAuthnContext) unless
+ * VIP_SAML_REQUESTED_AUTHN_CONTEXT says `default` or a list of class URIs.
+ * An empty value counts as not set; a value that is not understood is
+ * ignored, the default (none) applies, and `config_value_ignored` is written
+ * once per request with the setting name, never the value. Every source can
+ * supply it: it asks the identity provider for less, so it is not a
+ * downgrade.
+ *
+ * @return bool|string[] False, true or the class URIs.
+ */
+function requested_authn_context() {
+	$name  = 'VIP_SAML_REQUESTED_AUTHN_CONTEXT';
+	$value = env( $name );
+
+	if ( null === $value ) {
+		return false;
+	}
+
+	$parsed = parse_requested_authn_context( $value );
+
+	if ( null === $parsed ) {
+		log_once( 'config_value_ignored', setting_audit_name( $name ) );
+		return false;
+	}
+
+	return $parsed;
 }
 
 /**
@@ -1744,10 +1875,7 @@ function build_from_env() {
 				'url'     => sp_home_url( '/sso/verify' ),
 				'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST',
 			),
-			'NameIDFormat'             => env(
-				'VIP_SAML_NAMEID_FORMAT',
-				'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'
-			),
+			'NameIDFormat'             => env( 'VIP_SAML_NAMEID_FORMAT', NAME_ID_FORMAT_UNSPECIFIED ),
 		),
 		'idp'     => $idp,
 	);
