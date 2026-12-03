@@ -531,7 +531,7 @@ function screen_sign_in_response() {
 
 			if ( $assertion && ! use_settings_private_key( $settings, $previous ) ) {
 				$assertion = null;
-			}       
+			}
 		}
 	}
 
