@@ -71,11 +71,11 @@ The service provider (SP) values stay the same, because the same code serves the
 
 - The SP entity ID is the **SSO Base URL**, which defaults to the site's home URL (the main site's on a network in network mode).
 - The assertion consumer service (ACS) URL is that address followed by `sso/verify`, and the single logout URL is that address followed by `sso/sls`. The SP metadata is at `/sso/metadata`.
-- The requested NameID format is the email address format.
+- The requested NameID format is unspecified since 0.15.0 (the email address format through 0.14.0), so the identity provider sends its own default. Set `VIP_SAML_NAMEID_FORMAT` to keep asking for the email address format.
 
 Two settings change them: `VIP_SAML_SP_ENTITY_ID` and `VIP_SAML_NAMEID_FORMAT`. Do not set them unless the site's code did. If site code builds the SAML settings itself in a `wpsimplesaml_config` filter, the values are the ones that code sets. Run the preflight and read `sp_endpoints`: it shows `detail.acs_url` and `detail.sp_entity_id`, and it warns about a custom **SSO Base URL**. A database copied from production carries a custom **SSO Base URL** with it, which triggers the same warning. Read more in [Give the service provider details to the identity provider administrator](configure-identity-provider.md#give-the-service-provider-details-to-the-identity-provider-administrator).
 
-The SP metadata now says `WantAssertionsSigned="true"`. The identity provider must sign the assertion whether or not it reads that attribute.
+The SP metadata says `WantAssertionsSigned="false"` since 0.15.0, in the default `covering` mode, and `"true"` in the strict `assertion` mode. In either mode the identity provider must sign the response or the assertion, with a signature that covers the one assertion.
 
 ### Accounts and sessions
 
@@ -91,12 +91,12 @@ Each row names the VIP SSO behavior and where to read more. A row that says "no 
 
 | Area | WP Simple SAML 0.5.5 | VIP SSO | Read more |
 |---|---|---|---|
-| Signed assertion | Accepts a response signed at the response level or an assertion signed at the assertion level, and requires one of the two. | Requires the assertion itself to be signed. A response signed only at the response level is refused (`no_signed_assertion`). | [Signature policy options](certificates.md#signature-policy-options) |
+| Signed assertion | Accepts a response signed at the response level or an assertion signed at the assertion level, and requires one of the two. | Since 0.15.0 the same by default (`covering`), plus a check on every sign-in that exactly one assertion is present and covered by the signature. `VIP_SAML_WANT_ASSERTIONS_SIGNED` set to `true` requires the assertion itself to be signed, and a response signed only at the response level is then refused (`no_signed_assertion`). | [Signature policy options](certificates.md#signature-policy-options) |
 | SHA-1 | Accepts RSA-SHA1 signatures and SHA-1 digests. | Refuses them on sign-in and on sign-out, and requires SHA-256 or stronger. `VIP_SAML_ALLOW_SHA1` is a temporary escape hatch. | [Weak algorithm refusals](audit-log.md#weak-algorithm-refusals) |
 | Audience and recipient | Checks them only when the assertion has them, and tests only that the recipient contains the ACS URL. | Requires an audience equal to the SP entity ID and a bearer recipient equal to the ACS URL (one trailing slash is also accepted). `VIP_SAML_ALLOW_MISSING_AUDIENCE` is a temporary escape hatch. | [Audience and recipient](configure-identity-provider.md#audience-and-recipient) |
 | Encrypted assertions | Decrypts whenever the SP private key is in the settings. | Decrypts only an authenticated ciphertext: the response is signed, or the content is AES-GCM. Key transport must be RSA-OAEP. | [Encrypted assertions need a signed response or AES-GCM](certificates.md#encrypted-assertions-need-a-signed-response-or-aes-gcm) |
 | Used responses | Accepts a response again if its window is still open. | Accepts each assertion once. A second use shows "This sign-in response has already been used." An assertion with no `NotOnOrAfter` time is refused. | [Troubleshoot SSO sign-in](troubleshoot-sign-in.md#this-sign-in-response-has-already-been-used-start-the-login-again) |
-| SAML library settings | Uses what the settings or site code give it. | Sets strict mode on and debug off after the site's `wpsimplesaml_config` code at priority 19 or lower has run, and requires signed assertions unless a setting says otherwise. A later filter can still change them, and the change is audited. | [`wpsimplesaml_config`](hooks.md#wpsimplesaml_config) |
+| SAML library settings | Uses what the settings or site code give it. | Sets strict mode on and debug off after the site's `wpsimplesaml_config` code at priority 19 or lower has run, and requires a covering signature (the assertion itself too, in the `assertion` mode). A later filter can still change them, and the change is audited. | [`wpsimplesaml_config`](hooks.md#wpsimplesaml_config) |
 | Accounts | Matches by email address. | Adds the email check and the NameID binding. | [Configure the identity provider](configure-identity-provider.md#bind-accounts-to-the-identity-provider) |
 | Sign-in started from the identity provider | Accepted. | Accepted (no change by default). `VIP_SAML_REJECT_UNSOLICITED` refuses it. | [Refuse sign-in responses the site did not ask for](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
 

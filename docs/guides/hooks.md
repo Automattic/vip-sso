@@ -31,7 +31,7 @@ VIP SSO adds a small set of WordPress filters for developers, and it keeps most 
 | [`vip_sso_login_button_classes`](#vip_sso_login_button_classes) | Change the classes of the SSO login button. | [Style the SSO login button](login-button.md) |
 | [`vip_sso_sign_in_start_client_budget`](#vip_sso_sign_in_start_client_budget) | Change the per-client sign-in start budget (120 a minute). | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
 | [`vip_sso_sign_in_start_client_key`](#vip_sso_sign_in_start_client_key) | Key the per-client sign-in start budget on something other than `REMOTE_ADDR`. | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
-| [`vip_sso_reuse_sign_in_start`](#vip_sso_reuse_sign_in_start) | Turn off sending an outstanding sign-in request again on a second click. | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
+| [`vip_sso_reuse_sign_in_start`](#vip_sso_reuse_sign_in_start) | Turn on sending an outstanding sign-in request again on a second click (off by default since 0.15.0). | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
 
 ### vip_simple_saml_settings
 
@@ -39,7 +39,7 @@ VIP SSO adds a small set of WordPress filters for developers, and it keeps most 
 apply_filters( 'vip_simple_saml_settings', array $settings ): array
 ```
 
-- **Default:** the php-saml settings array that VIP SSO built from every source and hardened: strict mode on, debug off, signed assertions required, and the service provider certificate pair when one is set.
+- **Default:** the php-saml settings array that VIP SSO built from every source and hardened: strict mode on, debug off, the signature mode (`wantAssertionsSigned` is false in the default `covering` mode and true in the `assertion` mode), and the service provider certificate pair when one is set.
 - **When it runs:** each time VIP SSO builds the SSO configuration, which includes sign-in, the SP metadata page, and WP-CLI commands. It runs last in VIP SSO's own `wpsimplesaml_config` callback, at priority 20.
 - **Example:** see [Customize the final SAML settings](configuration-reference.md#customize-the-final-saml-settings).
 - **Security notes:** the filter has the last word on the php-saml options, except two. It cannot turn off `security.wantAssertionsEncrypted` or `security.wantMessagesSigned` once `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` (with the SP certificate and key) or `VIP_SAML_WANT_MESSAGES_SIGNED` turned them on: VIP SSO puts the key back and writes a [`config_value_refused`](audit-log.md) audit line with the setting and the layer `vip_simple_saml_settings`, and preflight names the layer. A callback may still turn either on. Everything else is not one-way. Turning off signed assertions writes an [`assertion_signing_disabled`](audit-log.md) audit line and turning off strict mode writes a `strict_mode_disabled` line. Turning on debug makes the `signature_policy` check of [`wp vip-sso preflight`](wp-cli.md#wp-vip-sso-preflight) fail. Leave `strict` and `debug` alone. Do not make the callback depend on the request: preflight does not see request-dependent behavior.
@@ -310,10 +310,10 @@ apply_filters( 'vip_sso_sign_in_start_client_key', string $key, string $remote_a
 apply_filters( 'vip_sso_reuse_sign_in_start', bool $reuse ): bool
 ```
 
-- **Default:** `true`.
-- **When it runs:** since 0.13.1, at each sign-in start while `VIP_SAML_REJECT_UNSOLICITED` is on, from a browser that has a sign-in request outstanding.
-- **Example:** `add_filter( 'vip_sso_reuse_sign_in_start', '__return_false' );` for an identity provider with a replay cache, such as Shibboleth IdP, which shows "message replay" or "stale request" when a second click sends the same request again.
-- **Security notes:** `false` gives the 0.13.0 behavior: every start makes a new request, which replaces the browser's record, so the newer start wins and a response to the older one is refused. The start budgets apply either way, and a start that another site caused still gets the "Sign-in already in progress" page.
+- **Default:** `false` since 0.15.0 (`true` in 0.13.1 and 0.14.0).
+- **When it runs:** at each sign-in start while `VIP_SAML_REJECT_UNSOLICITED` is on, from a browser that has a sign-in request outstanding.
+- **Example:** `add_filter( 'vip_sso_reuse_sign_in_start', '__return_true' );` for an identity provider you know accepts a repeated request ID. Leave it off for an identity provider with a replay cache, such as Shibboleth IdP, which shows "message replay" or "stale request" when a second click sends the same request again.
+- **Security notes:** `false`, the default, gives the 0.13.0 behavior: every start makes a new request, which replaces the browser's record, so the newer start wins and a response to the older one is refused. The start budgets apply either way, and a start that another site caused still gets the "Sign-in already in progress" page.
 
 ## WP Simple SAML hooks
 

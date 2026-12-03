@@ -147,7 +147,7 @@ A `wp-env` site has no VIP mu-plugins, so it does not exercise code that depends
 
    The SP metadata URL returns XML only after the identity provider's metadata is added to the site. Until then, give the identity provider the values by hand. Read more in [Configure the identity provider](configure-identity-provider.md#give-the-service-provider-details-to-the-identity-provider-administrator).
 
-2. Make the identity provider send the `email`, `firstName`, and `lastName` attributes, and optionally `groups`. Sign assertions with RSA-SHA256, because VIP SSO requires signed assertions and refuses RSA-SHA1 by default.
+2. Make the identity provider send the `email`, `firstName`, and `lastName` attributes, and optionally `groups`. Sign the response or the assertion with RSA-SHA256, because VIP SSO requires a signature that covers the assertion and refuses RSA-SHA1 by default.
 3. Export the identity provider's metadata XML and paste it into the **SSO IdP Metadata** field of the **SSO Configuration** section of **Settings** > **General**. For **SSO Status**, select **Display log-in link**, then select **Save Changes**. **SSO Config validation** shows **Yes** when the configuration is valid.
 
    To set the identity provider in code instead, use the `VIP_SAML_IDP_*` constants or `VIP_SSO_CONFIG` described in the [configuration reference](configuration-reference.md).
@@ -168,6 +168,15 @@ npx @wordpress/env run cli wp vip-sso preflight
 ```
 
 Preflight reads the configuration the way WP-CLI builds it. It sends no request to the identity provider. Run it after each change to the configuration, and read the message of each check that warns or fails. A local site can warn about conditions that only matter in production. Read more in [Roll out VIP SSO](roll-out.md#run-the-preflight) and [VIP SSO WP-CLI commands](wp-cli.md#wp-vip-sso-preflight).
+
+## Test against a Shibboleth IdP and the look-alike identity providers
+
+Since 0.15.0 the end-to-end stack has two more kinds of identity provider, both local containers that make no outbound request while they run:
+
+- **A real Shibboleth IdP 5.2.3** (WordPress on port 8104, the IdP on 8105), the InCommon Trusted Access Platform image with its out-of-the-box relying party settings. It proves a default Shibboleth signs people in: signed response, assertion encrypted to the managed SP key, transient NameID, OID attribute names, a pairwise ID as the stable subject. The image is pulled once, by digest, with `bash tests/e2e/shibboleth/pull.sh` (it needs network access that once). `bash tests/e2e/shibboleth/run-alone.sh` runs the Shibboleth specs on a stack of their own. Details are in the end-to-end `README.md`, in the "Shibboleth IdP instance" section.
+- **Four look-alike identity providers** on one SimpleSAMLphp container (port 8220): Entra-like (8210), AD FS-like (8211), Google-like (8212) and Auth0-like (8213). Each is set up as the vendor documents its defaults, to prove VIP SSO's side. The container is built, not pulled, from a pinned SimpleSAMLphp release whose checksum the build verifies (`docker compose build idp-lookalike`, which needs network access once). A look-alike does not prove what the real product does. Read [Identity provider compatibility and setup](identity-provider-compatibility.md#how-to-read-the-matrix).
+
+`bash tests/e2e/run.sh` starts both, with Keycloak, and runs their specs with the rest of the suite.
 
 ## Run the Okta suite
 
