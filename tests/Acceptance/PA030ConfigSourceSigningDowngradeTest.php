@@ -1,13 +1,21 @@
 <?php
 /**
  * PA-vip-sso-030 acceptance tests: a `vip_simple_saml_config_source` value can
- * keep VIP_SAML_WANT_ASSERTIONS_SIGNED on, never turn it off.
+ * never lower VIP_SAML_WANT_ASSERTIONS_SIGNED, as amended by PA-vip-sso-177.
  *
- * Written from the ticket's Expected Output and Acceptance Criteria. Each
- * test name quotes the criterion it covers. Audit-line assertions run in a
- * separate process: Config\log_once() dedupes per process, so an earlier
- * in-process test could hide a line. Constants cannot be undefined, so the
- * constant and VIP_SSO_CONFIG paths run in a separate process too.
+ * PA-030 made a sourced false value refused so a plugin could not turn the
+ * signed-assertion requirement off. PA-177 (0.15.0) made the setting a mode:
+ * `covering` is the default, `assertion` is the strict one. The lowest mode
+ * is now the default, so a sourced false (or `covering`) equals it and is
+ * accepted with no audit line, a source can still choose `assertion`, and a
+ * mode pinned by a constant, VIP_SSO_CONFIG or an environment variable is
+ * never lowered because the source is not asked. That one changed case is
+ * recorded in the CHANGELOG; everything else of PA-030 holds.
+ *
+ * Audit-line assertions run in a separate process: Config\log_once() dedupes
+ * per process, so an earlier in-process test could hide a line. Constants
+ * cannot be undefined, so the constant and VIP_SSO_CONFIG paths run in a
+ * separate process too.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -91,7 +99,7 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 		return false === $at ? $line : substr( $line, $at );
 	}
 
-	/** Every value parse_want_assertions_signed() reads as false. */
+	/** Every value parse_want_assertions_signed() reads as the covering mode. */
 	public static function falsy_values(): array {
 		return [
 			"'false'"        => [ 'false' ],
@@ -103,6 +111,7 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 			'bool false'     => [ false ],
 			'int 0'          => [ 0 ],
 			'float 0.0'      => [ 0.0 ],
+			"'covering'"     => [ 'covering' ],
 		];
 	}
 
@@ -114,73 +123,57 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 			"'ON'"      => [ 'ON' ],
 			'bool true' => [ true ],
 			'int 1'     => [ 1 ],
+			"'assertion'" => [ 'assertion' ],
 		];
 	}
 
-	// --- EO1 / AC1, AC2: a sourced downgrade is refused, with one line ------
+	// --- EO1 / AC1: a sourced false value is the default mode, accepted ----
 
 	/**
 	 * Given no constant/env value and a config-source callback returning a
-	 * false value, when the config is built, then wantAssertionsSigned is true
-	 * and one audit line records the refused source value.
+	 * false value, when the config is built, then the covering mode applies
+	 * (wantAssertionsSigned false) and nothing is written: no refusal line,
+	 * no downgrade line.
 	 *
 	 * @dataProvider falsy_values
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_eo1_a_sourced_false_value_is_refused_and_logged_once( $value ): void {
+	public function test_eo1_a_sourced_false_value_is_the_covering_mode_and_writes_nothing( $value ): void {
 		$this->chain();
 		$this->source( $value );
 
 		[ $signed, $lines ] = $this->build();
 
-		$this->assertTrue( $signed, 'the requirement stays on' );
-		$this->assertSame( [ self::REFUSED_LINE ], $lines, 'exactly one line: the refusal, no assertion_signing_disabled' );
+		$this->assertFalse( $signed, 'covering: php-saml does not require the assertion itself to be signed' );
+		$this->assertSame( [], $lines, 'no config_value_refused, no assertion_signing_disabled' );
 	}
 
 	/**
-	 * AC2: the line names the setting and the source label only. A second
-	 * build in the same request writes nothing more.
+	 * Multisite: the same, still nothing, so no site line either.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_ac2_refusal_line_is_written_once_per_request_and_carries_no_value(): void {
-		$this->chain();
-		$this->source( 'Off' );
-
-		$this->build();
-		[ $signed, $lines ] = $this->build();
-
-		$this->assertTrue( $signed );
-		$this->assertSame( [ self::REFUSED_LINE ], $lines );
-		$this->assertStringNotContainsStringIgnoringCase( '"off"', implode( "\n", $lines ), 'the value is never logged' );
-	}
-
-	/**
-	 * AC2 on multisite: the line carries the site, like every config line.
-	 *
-	 * @runInSeparateProcess
-	 * @preserveGlobalState disabled
-	 */
-	public function test_ac2_multisite_refusal_line_names_the_site(): void {
+	public function test_ac2_multisite_writes_nothing_for_a_sourced_false(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
 		$this->chain();
 		$this->source( 'false' );
 
 		[ $signed, $lines ] = $this->build();
 
-		$this->assertTrue( $signed );
-		$this->assertSame( [ 'vip-sso audit {"event":"config_value_refused","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED","source":"vip_simple_saml_config_source","site_id":1}' ], $lines );
+		$this->assertFalse( $signed );
+		$this->assertSame( [], $lines );
 	}
 
-	/** AC1: env() itself refuses the downgrade, so every reader agrees. */
-	public function test_ac1_env_does_not_return_a_sourced_false_value(): void {
+	/** AC1: env() returns the sourced false, and nothing reads it as refused. */
+	public function test_ac1_env_returns_a_sourced_false_value(): void {
 		$this->source( 'false' );
 
-		$this->assertNull( env( self::NAME ) );
-		$this->assertSame( 'fallback', env( self::NAME, 'fallback' ), 'the caller default applies, as with no source' );
-		$this->assertTrue( source_refused( self::NAME ) );
+		$this->assertSame( 'false', env( self::NAME ) );
+		$this->assertFalse( source_refused( self::NAME ) );
+		$this->assertFalse( \WPVIP\SSO\refuses_source_value( self::NAME, 'false' ) );
+		$this->assertContains( self::NAME, \WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS, 'still a one-way setting: a source can only tighten it' );
 	}
 
 	/** Other settings are not affected: a source still supplies 'false' for them. */
@@ -193,17 +186,18 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 		$this->assertFalse( source_refused( 'VIP_SAML_HIDE_LOGIN_LINK' ) );
 	}
 
-	// --- EO2 / AC1: a sourced truthy value still applies --------------------
+	// --- EO2 / AC1: a sourced truthy value chooses the strict mode ---------
 
 	/**
 	 * Given a config-source callback returning a truthy value, when the
-	 * config is built, then wantAssertionsSigned is true and nothing is logged.
+	 * config is built, then the strict `assertion` mode applies and nothing
+	 * is logged.
 	 *
 	 * @dataProvider truthy_values
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_eo2_a_sourced_truthy_value_still_applies( $value ): void {
+	public function test_eo2_a_sourced_truthy_value_chooses_the_strict_mode( $value ): void {
 		$this->chain();
 		$this->source( $value );
 
@@ -216,9 +210,19 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 		$this->assertSame( [], $lines );
 	}
 
+	/** The mode names work from a source too. */
+	public function test_a_sourced_mode_name_is_read_as_that_mode(): void {
+		$this->source( 'assertion' );
+		$this->assertSame( 'assertion', \WPVIP\SSO\Config\signature_mode() );
+
+		$GLOBALS['__wp_filters'] = [];
+		$this->source( 'covering' );
+		$this->assertSame( 'covering', \WPVIP\SSO\Config\signature_mode() );
+	}
+
 	/**
 	 * A sourced typo is not a downgrade: it keeps today's
-	 * config_value_ignored line and the requirement stays on.
+	 * config_value_ignored line and the strict mode applies.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
@@ -233,24 +237,25 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 		$this->assertSame( [ 'vip-sso audit {"event":"config_value_ignored","name":"vip_simple_saml_config_source"}' ], $lines );
 	}
 
-	// --- EO3 / AC3: constant, VIP_SSO_CONFIG and env paths unchanged -------
+	// --- EO3 / AC3: a pinned mode is never lowered by a source -------------
 
 	/**
-	 * The constant turns it off exactly as today, even with a source that
-	 * also says false: the source is never asked, so nothing is refused.
+	 * A constant, VIP_SSO_CONFIG, the server environment or the Dashboard
+	 * variable that chose `assertion` wins over a source that says false: the
+	 * source is never asked, so nothing is lowered and nothing is written.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_eo3_the_constant_still_turns_it_off(): void {
-		define( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', false );
+	public function test_eo3_the_constant_pins_the_strict_mode_over_a_source(): void {
+		define( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', true );
 		$this->chain();
 		$this->source( 'false' );
 
 		[ $signed, $lines ] = $this->build();
 
-		$this->assertFalse( $signed );
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], $lines );
+		$this->assertTrue( $signed );
+		$this->assertSame( [], $lines );
 		$this->assertFalse( source_refused( self::NAME ) );
 	}
 
@@ -258,45 +263,69 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_eo3_vip_sso_config_still_turns_it_off(): void {
-		define( 'VIP_SSO_CONFIG', [ 'want_assertions_signed' => 'false' ] );
+	public function test_eo3_vip_sso_config_pins_the_strict_mode_over_a_source(): void {
+		define( 'VIP_SSO_CONFIG', [ 'want_assertions_signed' => 'assertion' ] );
 		$this->chain();
 		$this->source( 'false' );
 
 		[ $signed, $lines ] = $this->build();
 
-		$this->assertFalse( $signed );
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], $lines );
+		$this->assertTrue( $signed );
+		$this->assertSame( [], $lines );
 	}
 
 	/**
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_eo3_the_server_env_var_still_turns_it_off(): void {
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
+	public function test_eo3_the_server_env_var_pins_the_strict_mode_over_a_source(): void {
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
 		$this->chain();
 		$this->source( 'false' );
 
 		[ $signed, $lines ] = $this->build();
 
-		$this->assertFalse( $signed );
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], $lines );
+		$this->assertTrue( $signed );
+		$this->assertSame( [], $lines );
 	}
 
 	/**
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
 	 */
-	public function test_eo3_the_vip_dashboard_env_var_still_turns_it_off(): void {
-		$GLOBALS['__vip_env']['WPVIP_SSO_WANT_ASSERTIONS_SIGNED'] = 'false';
+	public function test_eo3_the_vip_dashboard_env_var_pins_the_strict_mode_over_a_source(): void {
+		$GLOBALS['__vip_env']['WPVIP_SSO_WANT_ASSERTIONS_SIGNED'] = 'assertion';
 		$this->chain();
 		$this->source( 'false' );
 
 		[ $signed, $lines ] = $this->build();
 
+		$this->assertTrue( $signed );
+		$this->assertSame( [], $lines );
+	}
+
+	/**
+	 * Code that leaves wantAssertionsSigned off after a source chose the
+	 * strict mode is still the audited downgrade, named by its layer.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_filter_that_lowers_a_sourced_strict_mode_is_audited_by_layer(): void {
+		$this->chain();
+		$this->source( 'true' );
+		add_filter(
+			'vip_simple_saml_settings',
+			function ( $config ) {
+				$config['security']['wantAssertionsSigned'] = false;
+				return $config;
+			}
+		);
+
+		[ $signed, $lines ] = $this->build();
+
 		$this->assertFalse( $signed );
-		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"VIP_SAML_WANT_ASSERTIONS_SIGNED"}' ], $lines );
+		$this->assertSame( [ 'vip-sso audit {"event":"assertion_signing_disabled","name":"vip_simple_saml_settings"}' ], $lines );
 	}
 
 	// --- AC4: the rule is written down --------------------------------------
@@ -327,7 +356,8 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 		$row = $m[0] ?? '';
 
 		$this->assertStringContainsString( 'vip_simple_saml_config_source', $row );
-		$this->assertStringContainsString( 'config_value_refused', $row );
+		$this->assertStringContainsString( '`covering`', $row );
+		$this->assertStringContainsString( '`assertion`', $row );
 	}
 
 	public function test_ac4_audit_log_documents_the_refusal_line(): void {

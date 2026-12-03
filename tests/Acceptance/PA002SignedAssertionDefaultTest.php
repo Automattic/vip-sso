@@ -1,7 +1,14 @@
 <?php
 /**
- * PA-vip-sso-002 acceptance tests: signed assertions are required by default,
- * with or without an SP keypair.
+ * PA-vip-sso-002 acceptance tests: the signature policy is the same on every
+ * install, with or without an SP keypair.
+ *
+ * PA-vip-sso-177 (0.15.0) changed the default from "the assertion itself must
+ * be signed" to the `covering` mode (a signature on the Response or the
+ * Assertion that covers the one assertion). The strict mode is now
+ * VIP_SAML_WANT_ASSERTIONS_SIGNED=true or `assertion`; the tests below that
+ * were about the default's strictness now assert the new default, and the
+ * ones about refusing a Response-only signature set the strict mode.
  *
  * Written by PresAux QA from the ticket's Expected Output and Acceptance
  * Criteria only (not from the implementation). Test names quote the
@@ -207,29 +214,29 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 	// EO1 / AC1: keypair-less default, every IdP source
 	// ------------------------------------------------------------------
 
-	public function test_eo1_env_idp_without_sp_keypair_requires_signed_assertions(): void {
+	public function test_eo1_env_idp_without_sp_keypair_defaults_to_the_covering_mode(): void {
 		$this->configure_idp_env();
 
 		$config = $this->built_config();
 
 		$this->assertArrayHasKey( 'security', $config, 'a security array is set without an SP keypair' );
-		$this->assertTrue( $config['security']['wantAssertionsSigned'] ?? null );
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] ?? null, 'covering: php-saml does not require the assertion itself to be signed' );
 		$this->assertFalse( $config['security']['wantMessagesSigned'] ?? null );
 		$this->assert_keypair_less_shape( $config['security'] );
 	}
 
-	public function test_eo1_settings_screen_idp_without_sp_keypair_requires_signed_assertions(): void {
+	public function test_eo1_settings_screen_idp_without_sp_keypair_defaults_to_the_covering_mode(): void {
 		$ui = $this->ui_config();
 
 		$config = $this->built_config( fn() => $ui );
 
 		$this->assertSame( 'https://ui-idp.example.org/metadata', $config['idp']['entityId'], 'sanity: the UI config is the one built' );
-		$this->assertTrue( $config['security']['wantAssertionsSigned'] ?? null );
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] ?? null, 'covering: php-saml does not require the assertion itself to be signed' );
 		$this->assertFalse( $config['security']['wantMessagesSigned'] ?? null );
 		$this->assert_keypair_less_shape( $config['security'] );
 	}
 
-	public function test_eo1_config_source_idp_without_sp_keypair_requires_signed_assertions(): void {
+	public function test_eo1_config_source_idp_without_sp_keypair_defaults_to_the_covering_mode(): void {
 		[ , $cert ] = self::keypair( 'dash-idp.example.net' );
 		$sourced    = [
 			'VIP_SAML_IDP_ENTITY_ID' => 'https://dash-idp.example.net/metadata',
@@ -241,7 +248,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$config = $this->built_config();
 
 		$this->assertSame( 'https://dash-idp.example.net/metadata', $config['idp']['entityId'], 'sanity: a config source supplied the IdP' );
-		$this->assertTrue( $config['security']['wantAssertionsSigned'] ?? null );
+		$this->assertFalse( $config['security']['wantAssertionsSigned'] ?? null, 'covering: php-saml does not require the assertion itself to be signed' );
 		$this->assertFalse( $config['security']['wantMessagesSigned'] ?? null );
 		$this->assert_keypair_less_shape( $config['security'] );
 	}
@@ -253,7 +260,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 
 		$security = $this->built_config()['security'] ?? [];
 
-		$this->assertTrue( $security['wantAssertionsSigned'] ?? null );
+		$this->assertFalse( $security['wantAssertionsSigned'] ?? null );
 		$this->assert_keypair_less_shape( $security );
 	}
 
@@ -272,8 +279,9 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 	// EO2 (unit level): SP metadata advertises the requirement
 	// ------------------------------------------------------------------
 
-	public function test_eo2_sp_metadata_advertises_want_assertions_signed_true_without_keypair(): void {
+	public function test_eo2_sp_metadata_advertises_want_assertions_signed_true_in_the_strict_mode(): void {
 		$this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=assertion' );
 
 		$settings = new SamlSettings( $this->built_config(), true );
 		$metadata = $settings->getSPMetadata();
@@ -282,9 +290,8 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->assertTrue( $settings->getSecurityData()['wantAssertionsSigned'] );
 	}
 
-	public function test_eo2_sp_metadata_advertises_false_only_under_the_explicit_override(): void {
+	public function test_eo2_sp_metadata_advertises_false_in_the_default_covering_mode(): void {
 		$this->configure_idp_env();
-		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 
 		$metadata = ( new SamlSettings( $this->built_config(), true ) )->getSPMetadata();
 
@@ -372,13 +379,22 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->assertTrue( $valid, "a fully signed response must keep working; php-saml said: $error" );
 	}
 
-	public function test_eo4_response_only_signed_is_refused_without_keypair(): void {
+	public function test_eo4_response_only_signed_is_refused_in_the_strict_mode_without_keypair(): void {
+		[ $key, $cert ] = $this->configure_idp_env();
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
+
+		[ $valid, $error ] = $this->validate( self::saml_response( $key, $cert, true, false ) );
+
+		$this->assertFalse( $valid, 'a response whose assertion is unsigned must be refused when the strict mode is chosen' );
+		$this->assertStringContainsString( 'The Assertion of the Response is not signed and the SP requires it', $error );
+	}
+
+	public function test_eo4_response_only_signed_is_accepted_by_default(): void {
 		[ $key, $cert ] = $this->configure_idp_env();
 
 		[ $valid, $error ] = $this->validate( self::saml_response( $key, $cert, true, false ) );
 
-		$this->assertFalse( $valid, 'a response whose assertion is unsigned must be refused on a keypair-less site' );
-		$this->assertStringContainsString( 'The Assertion of the Response is not signed and the SP requires it', $error );
+		$this->assertTrue( $valid, "the covering default accepts a Response signature; php-saml said: $error" );
 	}
 
 	public function test_eo5_response_only_signed_is_accepted_under_the_explicit_override(): void {
@@ -434,11 +450,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertFalse( $this->built_config()['security']['wantAssertionsSigned'] ?? null );
-		$this->assertSame(
-			[ [ 'event' => 'assertion_signing_disabled', 'name' => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ] ],
-			$this->disabled_events(),
-			'r2: the downgrade is audited once per request, by name only'
-		);
+		$this->assertSame( [], $this->disabled_events(), 'PA-vip-sso-177: false is the covering mode, not a downgrade, so no line' );
 	}
 
 	/**
@@ -450,11 +462,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertFalse( $this->built_config()['security']['wantAssertionsSigned'] ?? null );
-		$this->assertSame(
-			[ [ 'event' => 'assertion_signing_disabled', 'name' => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ] ],
-			$this->disabled_events(),
-			'r2: the downgrade is audited once per request, by name only'
-		);
+		$this->assertSame( [], $this->disabled_events(), 'PA-vip-sso-177: false is the covering mode, not a downgrade, so no line' );
 	}
 
 	/**
@@ -467,11 +475,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertFalse( $this->built_config()['security']['wantAssertionsSigned'] ?? null, 'precedence: VIP_SSO_CONFIG > constant > Dashboard > env' );
-		$this->assertSame(
-			[ [ 'event' => 'assertion_signing_disabled', 'name' => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ] ],
-			$this->disabled_events(),
-			'r2: the downgrade is audited once per request, by name only'
-		);
+		$this->assertSame( [], $this->disabled_events(), 'PA-vip-sso-177: false is the covering mode, not a downgrade, so no line' );
 	}
 
 	/**
@@ -494,6 +498,8 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 			'NO'          => [ 'NO' ],
 			'off'         => [ 'off' ],
 			'Off'         => [ 'Off' ],
+			'covering'    => [ 'covering' ],
+			'Covering'    => [ 'Covering' ],
 		];
 	}
 
@@ -508,7 +514,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 	}
 
 	public function explicit_true_values(): array {
-		return [ [ '1' ], [ 'true' ], [ 'TRUE' ], [ 'yes' ], [ 'on' ] ];
+		return [ [ '1' ], [ 'true' ], [ 'TRUE' ], [ 'yes' ], [ 'on' ], [ 'assertion' ], [ 'Assertion' ] ];
 	}
 
 	// ------------------------------------------------------------------
@@ -657,7 +663,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->assertTrue( $security['logoutRequestSigned'] );
 		$this->assertTrue( $security['logoutResponseSigned'] );
 		$this->assertFalse( $security['wantAssertionsEncrypted'] );
-		$this->assertTrue( $security['wantAssertionsSigned'] );
+		$this->assertFalse( $security['wantAssertionsSigned'], 'covering is the default (PA-vip-sso-177)' );
 		$this->assertFalse( $security['wantMessagesSigned'] );
 	}
 
@@ -709,7 +715,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$security = $this->built_config( fn() => $ui )['security'];
 
 		$this->assertFalse( $security['wantNameId'], 'unrelated incoming key preserved' );
-		$this->assertTrue( $security['wantAssertionsSigned'] ?? null, 'default filled in around it' );
+		$this->assertFalse( $security['wantAssertionsSigned'] ?? null, 'default filled in around it' );
 		$this->assertFalse( $security['wantMessagesSigned'] ?? null );
 	}
 
@@ -738,9 +744,10 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 			$this->assertArrayHasKey( $key, $by_key );
 			$this->assertStringNotContainsStringIgnoringCase( 'when SP certs are configured', $by_key[ $key ]['description'], "$key description" );
 			$this->assertFalse( $by_key[ $key ]['secret'], "$key is not a secret" );
-			$this->assertSame( 'boolean', $by_key[ $key ]['type'] );
 		}
-		$this->assertStringContainsString( 'default true', $by_key['want_assertions_signed']['description'] );
+		$this->assertSame( 'string', $by_key['want_assertions_signed']['type'], 'a mode, not a boolean' );
+		$this->assertSame( 'boolean', $by_key['want_messages_signed']['type'] );
+		$this->assertStringContainsString( 'Default `covering`', $by_key['want_assertions_signed']['description'] );
 	}
 
 	public function test_scope_no_settings_screen_control_for_signature_policy(): void {

@@ -755,7 +755,7 @@ class MetadataSlotTest extends TestCase {
 
 		$this->assertSame( idp_from_env(), $config['idp'], 'the clean build returns the full config' );
 		$this->assertTrue( $config['strict'] );
-		$this->assertTrue( $config['security']['wantAssertionsSigned'] );
+		$this->assertFalse( $config['security']['wantAssertionsSigned'], 'the covering default (PA-vip-sso-177)' );
 		$this->assertNull( \WPVIP\SSO\Config\signing_overridden_by(), 'the frame the throw left behind is not read' );
 		$this->assertFalse( \WPVIP\SSO\Config\late_config_supplied() );
 		$this->assertSame( $config['idp'], $this->verify_end()['idp'], 'and both ends still agree' );

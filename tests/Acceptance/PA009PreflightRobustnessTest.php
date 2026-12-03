@@ -654,6 +654,23 @@ class PA009PreflightRobustnessTest extends TestCase {
 	/** sp_endpoints detail as the code printed it, before normalized() put back the 7e05ba2 ACS form, per golden case. */
 	private array $sp_endpoints = [];
 
+	/** signature_policy as the code printed it, before normalized() put back the 7e05ba2 form, per golden case. */
+	private array $signature_policy = [];
+
+	/** The signature_policy check 7e05ba2 printed: the pre-0.15.0 default was the strict mode. */
+	private const SIGNATURE_POLICY_7E05BA2 = [
+		'id'      => 'signature_policy',
+		'status'  => 'pass',
+		'message' => 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.',
+		'detail'  => [
+			'want_assertions_signed' => true,
+			'want_messages_signed'   => false,
+			'source'                 => 'default',
+			'strict'                 => true,
+			'debug'                  => false,
+		],
+	];
+
 	private function normalized( array $report ): array {
 		$report['plugin_version'] = '<VERSION>';
 
@@ -729,6 +746,16 @@ class PA009PreflightRobustnessTest extends TestCase {
 			}
 		}
 
+		// PA-vip-sso-177 made `covering` the default signature mode, which
+		// changes this check's message and adds two detail keys. The new form
+		// is kept for the test to assert, and the 7e05ba2 form put back, so
+		// every other byte is still held to the golden.
+		$index = array_search( 'signature_policy', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$this->signature_policy[]   = $report['checks'][ $index ];
+			$report['checks'][ $index ] = self::SIGNATURE_POLICY_7E05BA2;
+		}
+
 		return [
 			'json'  => json_encode( $report, JSON_UNESCAPED_SLASHES ),
 			'table' => json_encode( table_rows( $report ), JSON_UNESCAPED_SLASHES ),
@@ -749,6 +776,17 @@ class PA009PreflightRobustnessTest extends TestCase {
 		foreach ( [ 'healthy', 'custom_base' ] as $case ) {
 			$this->assertSame( $golden[ $case ]['json'], $actual[ $case ]['json'], "{$case}: JSON report byte-identical" );
 			$this->assertSame( $golden[ $case ]['table'], $actual[ $case ]['table'], "{$case}: table rows unchanged" );
+		}
+
+		// PA-vip-sso-177: the default signature mode is covering, in both cases.
+		$this->assertCount( 2, $this->signature_policy, 'signature_policy present in both golden cases' );
+		foreach ( $this->signature_policy as $policy ) {
+			$this->assertSame( 'pass', $policy['status'] );
+			$this->assertStringStartsWith( 'Signature mode is covering', $policy['message'] );
+			$this->assertFalse( $policy['detail']['want_assertions_signed'] );
+			$this->assertSame( 'covering', $policy['detail']['signature_mode'] );
+			$this->assertTrue( $policy['detail']['signature_floor'] );
+			$this->assertSame( 'default', $policy['detail']['source'] );
 		}
 
 		// PA-vip-sso-152: the ACS URL has no trailing slash, from the env

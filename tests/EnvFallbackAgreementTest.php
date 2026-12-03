@@ -199,7 +199,7 @@ class EnvFallbackAgreementTest extends TestCase {
 
 		$this->assertTrue( $login['strict'] );
 		$this->assertFalse( $login['debug'] );
-		$this->assertTrue( $login['security']['wantAssertionsSigned'] );
+		$this->assertFalse( $login['security']['wantAssertionsSigned'], 'the covering default (PA-vip-sso-177)' );
 	}
 
 	/**

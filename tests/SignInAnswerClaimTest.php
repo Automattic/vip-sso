@@ -407,7 +407,7 @@ class SignInAnswerClaimTest extends TestCase {
 		$this->assertSame(
 			[
 				1 => [ 'WPVIP\\SSO\\Security\\note_saml_authentication' ],
-				2 => [ 'WPVIP\\SSO\\Security\\require_assertion_binding' ],
+				2 => [ 'WPVIP\\SSO\\Security\\require_covering_signature', 'WPVIP\\SSO\\Security\\require_assertion_binding' ],
 				3 => [ 'WPVIP\\SSO\\Security\\claim_sign_in_answer' ],
 			],
 			array_map( $named, $up_to_claim )

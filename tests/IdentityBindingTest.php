@@ -1436,7 +1436,8 @@ class IdentityBindingTest extends TestCase {
 		// 2: the Audience and Recipient requirement (PA-vip-sso-038), ahead of replay protection.
 		// 3: the one-time claim of the sign-in answer (PA-vip-sso-163), between the two.
 		$this->assertSame( [ 1, 2, 3, 5, 6, 7, 8, 18, 19, 20 ], array_keys( $registered ) );
-		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
+		// The covering floor (PA-vip-sso-177) runs first at 2, then the binding.
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_covering_signature', 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\claim_sign_in_answer' ], $registered[3] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding_early' ], $registered[8] );
