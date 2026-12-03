@@ -18,14 +18,14 @@ class UpstreamContractPhpSamlTest extends TestCase {
 	private const PHP_SAML = __DIR__ . '/../vendor/onelogin/php-saml';
 
 	/** How many Auth methods the contract pins: every one src/ calls. */
-	private const AUTH_PINNED = 19;
+	private const AUTH_PINNED = 20;
 
 	/**
 	 * How many php-saml members the contract pins in all (PA-vip-sso-170):
-	 * Auth 19 (16 plus the 3 PA-vip-sso-169 added), Settings 12, LogoutRequest 6, LogoutResponse 8, Utils 9,
+	 * Auth 20 (16, plus the 3 PA-vip-sso-169 added, plus getAttributes for PA-vip-sso-178/182), Settings 12, LogoutRequest 6, LogoutResponse 8, Utils 9,
 	 * IdPMetadataParser 2.
 	 */
-	private const PINNED = 56;
+	private const PINNED = 57;
 
 	/** Members src/ uses beyond Auth, by class: the pins this ticket added. Statics are marked in STATIC_MEMBERS. */
 	private const MEMBERS = [

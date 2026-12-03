@@ -423,6 +423,8 @@ class ConfigTest extends TestCase {
 				'logoutResponseSigned'    => false,
 				'wantAssertionsSigned'    => false,
 				'wantMessagesSigned'      => true,
+				// PA-vip-sso-181: the request names no authentication context by default.
+				'requestedAuthnContext'   => false,
 				'wantAssertionsEncrypted' => false,
 			],
 			finalize( [] )['security']
@@ -431,12 +433,13 @@ class ConfigTest extends TestCase {
 
 	/**
 	 * The signature policy every install gets without an SP keypair: only
-	 * the two IdP-signature requirements, never a key that needs our own
-	 * private key.
+	 * the two IdP-signature requirements and the requested authentication
+	 * context (none, PA-vip-sso-181), never a key that needs our own private
+	 * key.
 	 */
 	private function assert_keypairless_default( array $config ): void {
 		$this->assertSame(
-			[ 'wantAssertionsSigned' => true, 'wantMessagesSigned' => false ],
+			[ 'wantAssertionsSigned' => true, 'wantMessagesSigned' => false, 'requestedAuthnContext' => false ],
 			$config['security']
 		);
 	}
@@ -1586,6 +1589,8 @@ class ConfigTest extends TestCase {
 	 * @preserveGlobalState disabled
 	 */
 	public function test_an_ignored_value_from_the_config_source_filter_is_logged_as_that_filter(): void {
+		// A source is asked only when no environment variable pinned the mode (setUp sets one).
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' );
 		$this->chain( null );
 		add_filter( 'vip_simple_saml_config_source', fn( $value, $name ) => 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ? 'flase' : $value, 10 );
 

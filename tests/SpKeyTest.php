@@ -112,7 +112,7 @@ class SpKeyTest extends TestCase {
 	private static function operator_pair(): array {
 		if ( null === self::$operator ) {
 			$pkey = openssl_pkey_new( [ 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA ] );
-			$x509 = openssl_csr_sign( openssl_csr_new( [ 'CN' => 'unit-test-operator' ], $pkey ), null, $pkey, 2 );
+			$x509 = openssl_csr_sign( openssl_csr_new( [ 'CN' => 'unit-test-operator' ], $pkey ), null, $pkey, 365 ); // Past preflight's 30-day expiry warning.
 			openssl_x509_export( $x509, $cert );
 			openssl_pkey_export( $pkey, $key );
 			self::$operator = [ $cert, $key ];

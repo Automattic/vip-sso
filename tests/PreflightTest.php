@@ -2176,6 +2176,8 @@ class PreflightTest extends TestCase {
 	/** F-1 control: a late filter that leaves the key alone is not named. */
 	public function test_signature_policy_keeps_the_earlier_layer_when_the_key_stays(): void {
 		$this->capture_error_log();
+		// Since PA-vip-sso-177 a layer setting false is a downgrade only in the strict mode.
+		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
 		$GLOBALS['__upstream_config'] = $this->ui_config();
 		add_filter( 'wpsimplesaml_config', function ( $config ) {
 			$config['security']['wantAssertionsSigned'] = false;
@@ -4163,6 +4165,36 @@ class PreflightTest extends TestCase {
 			$golden['report']['checks'][ $sp_index ]['detail']['requested_authn_context'],
 			$golden['report']['checks'][ $sp_index ]['detail']['requested_authn_context_source']
 		);
+
+		// PA-vip-sso-180: with no SP keypair set, sp_keypair now says the
+		// managed encryption keypair is made on the first SP metadata request,
+		// and reports its source. Assert the new form, then put back the
+		// message 7e05ba2 printed and drop the detail.
+		$key_index = array_search( 'sp_keypair', array_column( $golden['report']['checks'], 'id' ), true );
+		$this->assertIsInt( $key_index, 'sp_keypair is in the report' );
+		$key_check = $golden['report']['checks'][ $key_index ];
+		$this->assertSame( 'skip', $key_check['status'] );
+		$this->assertStringStartsWith( 'No SP certificate and key are set. VIP SSO makes an encryption keypair the first time the SP metadata is requested', $key_check['message'] );
+		$this->assertSame( [ 'sp_key' => [ 'source' => 'none' ] ], $key_check['detail'] );
+		$golden['report']['checks'][ $key_index ] = [
+			'id'      => 'sp_keypair',
+			'status'  => 'skip',
+			'message' => 'No SP certificate and key are set, so sign-in requests are not signed and assertions cannot be encrypted.',
+		];
+		$golden['table'][ $key_index ]['message'] = 'No SP certificate and key are set, so sign-in requests are not signed and assertions cannot be encrypted.';
+
+		// PA-vip-sso-184 added idp_profile to the config check's detail (hints
+		// only; the check's status and message are unchanged). The fixture's
+		// IdP matches no known profile. Assert it, then take it out.
+		$config_index = array_search( 'config', array_column( $golden['report']['checks'], 'id' ), true );
+		$this->assertIsInt( $config_index, 'config is in the report' );
+		$profile = $golden['report']['checks'][ $config_index ]['detail']['idp_profile'];
+		$this->assertSame( 'generic', $profile['idp'] );
+		$this->assertSame( '', $profile['class'] );
+		$this->assertSame( '', $profile['matched_on'] );
+		$this->assertNotEmpty( $profile['needs'] );
+		$this->assertSame( [], $profile['notes'] );
+		unset( $golden['report']['checks'][ $config_index ]['detail']['idp_profile'] );
 
 		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 

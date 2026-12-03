@@ -622,7 +622,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$security = $this->built_config()['security'] ?? [];
 
 		$this->assertTrue( $security['wantMessagesSigned'] ?? null, 'the override is no longer silently ignored' );
-		$this->assertTrue( $security['wantAssertionsSigned'] ?? null );
+		$this->assertFalse( $security['wantAssertionsSigned'] ?? null, 'covering default (PA-vip-sso-177); the message signature covers the assertion' );
 		$this->assert_keypair_less_shape( $security );
 	}
 

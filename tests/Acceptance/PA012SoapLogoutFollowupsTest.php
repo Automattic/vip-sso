@@ -519,6 +519,10 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 				if ( preg_match( '/^\s*function\s/', $line ) ) {
 					continue; // the definition line, not a call site
 				}
+				// The managed SP key's audit event names (PA-vip-sso-180) are
+				// fixed string literals, not values: only those exact quoted
+				// names are set aside; `$sp_key` or any other use still fails.
+				$line = preg_replace( "/'sp_key_(created|rotated|deleted|unavailable)'/", "''", $line );
 				foreach ( $needles as $needle ) {
 					$this->assertStringNotContainsString( $needle, $line, sprintf( '%s:%d logs a value that looks like a secret or raw message', basename( $file ), $n + 1 ) );
 				}

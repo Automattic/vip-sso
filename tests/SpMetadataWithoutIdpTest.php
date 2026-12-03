@@ -128,9 +128,12 @@ class SpMetadataWithoutIdpTest extends TestCase {
 		$this->assertSame( 'https://example.com/sso/verify', self::attr( $xpath, '//md:SPSSODescriptor/md:AssertionConsumerService', 'Location' ) );
 		$this->assertSame( 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST', self::attr( $xpath, '//md:SPSSODescriptor/md:AssertionConsumerService', 'Binding' ) );
 		$this->assertSame( 'https://example.com/sso/sls', self::attr( $xpath, '//md:SPSSODescriptor/md:SingleLogoutService', 'Location' ) );
-		$this->assertSame( 'true', self::attr( $xpath, '//md:SPSSODescriptor', 'WantAssertionsSigned' ), 'the default' );
+		$this->assertSame( 'false', self::attr( $xpath, '//md:SPSSODescriptor', 'WantAssertionsSigned' ), 'the default `covering` mode (PA-vip-sso-177): a signature on the Response or the Assertion' );
 		$this->assertSame( 1, $xpath->query( '//md:SPSSODescriptor' )->length );
-		$this->assertSame( 0, $xpath->query( '//md:KeyDescriptor' )->length, 'no SP certificate is configured' );
+		// No SP certificate is configured, so the managed keypair (PA-vip-sso-180)
+		// is published for encryption only, never for signing.
+		$this->assertSame( 1, $xpath->query( '//md:KeyDescriptor' )->length, 'the managed encryption certificate only' );
+		$this->assertSame( 1, $xpath->query( '//md:KeyDescriptor[@use="encryption"]' )->length );
 	}
 
 	public function test_the_document_carries_no_idp_data(): void {

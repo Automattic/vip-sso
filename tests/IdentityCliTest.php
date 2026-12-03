@@ -1217,12 +1217,13 @@ class IdentityCliTest extends TestCase {
 			( new ReflectionClass( \WPVIP\SSO\CLI::class ) )->getMethods( ReflectionMethod::IS_PUBLIC )
 		);
 
-		foreach ( [ 'bind', 'unbind', 'bindings', 'status', 'preflight', 'install_tables' ] as $command ) {
+		foreach ( [ 'bind', 'unbind', 'bindings', 'status', 'preflight', 'install_tables', 'sp_key' ] as $command ) {
 			$this->assertContains( $command, $public );
 		}
 
+		// sp_key is `wp vip-sso sp-key` (PA-vip-sso-180).
 		$this->assertSame(
-			[ 'bind', 'bindings', 'install_tables', 'preflight', 'status', 'unbind' ],
+			[ 'bind', 'bindings', 'install_tables', 'preflight', 'sp_key', 'status', 'unbind' ],
 			array_values( array_diff( $this->sorted( $public ), [ '__construct' ] ) ),
 			'WP-CLI turns every public method into a subcommand: a new helper must not be public'
 		);

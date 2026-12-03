@@ -190,7 +190,8 @@ class SpUrlsPrintedTest extends TestCase {
 		$this->assertStringContainsString( "\$kill ? '(answers 503 while the kill switch is on)' : Abilities\\metadata_url()", (string) file_get_contents( $root . '/src/class-cli.php' ), 'wp vip-sso status' );
 		$this->assertStringNotContainsString( "home_url( '/sso/metadata", (string) file_get_contents( $root . '/src/abilities.php' ) . file_get_contents( $root . '/src/class-cli.php' ), 'not this site\'s home URL' );
 		$this->assertSame( 'https://example.com/sso/metadata', \WPVIP\SSO\Abilities\metadata_url() );
-		$this->assertStringContainsString( "'metadata_url'         => \$base . 'sso/metadata',", (string) file_get_contents( $root . '/src/preflight.php' ), 'preflight sp_endpoints' );
+		// Any alignment: PA-vip-sso-181 added longer keys to the same array.
+		$this->assertMatchesRegularExpression( "/'metadata_url'\\s+=> \\\$base \\. 'sso\\/metadata',/", (string) file_get_contents( $root . '/src/preflight.php' ), 'preflight sp_endpoints' );
 	}
 
 	/** Printing one form does not narrow the route: the handler reads the first path segment. */

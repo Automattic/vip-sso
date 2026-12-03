@@ -756,6 +756,41 @@ class PA009PreflightRobustnessTest extends TestCase {
 			$report['checks'][ $index ] = self::SIGNATURE_POLICY_7E05BA2;
 		}
 
+		// PA-vip-sso-181 added the request the site sends to sp_endpoints;
+		// PA-vip-sso-180 the managed SP key status to sp_keypair;
+		// PA-vip-sso-184 idp_profile hints to config. Each new form is
+		// asserted, then the 7e05ba2 form put back, so every other byte is
+		// still held to the golden.
+		$index = array_search( 'sp_endpoints', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$detail = $report['checks'][ $index ]['detail'];
+			$this->assertSame( 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified', $detail['nameid_policy_format'] );
+			$this->assertSame( 'none', $detail['requested_authn_context'] );
+			unset(
+				$report['checks'][ $index ]['detail']['nameid_policy_format'],
+				$report['checks'][ $index ]['detail']['nameid_format_source'],
+				$report['checks'][ $index ]['detail']['requested_authn_context'],
+				$report['checks'][ $index ]['detail']['requested_authn_context_source']
+			);
+		}
+
+		$index = array_search( 'sp_keypair', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index && 'skip' === $report['checks'][ $index ]['status'] ) {
+			$this->assertStringStartsWith( 'No SP certificate and key are set. VIP SSO makes an encryption keypair', $report['checks'][ $index ]['message'] );
+			$this->assertSame( [ 'sp_key' => [ 'source' => 'none' ] ], $report['checks'][ $index ]['detail'] );
+			$report['checks'][ $index ] = [
+				'id'      => 'sp_keypair',
+				'status'  => 'skip',
+				'message' => 'No SP certificate and key are set, so sign-in requests are not signed and assertions cannot be encrypted.',
+			];
+		}
+
+		$index = array_search( 'config', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index && isset( $report['checks'][ $index ]['detail']['idp_profile'] ) ) {
+			$this->assertSame( 'generic', $report['checks'][ $index ]['detail']['idp_profile']['idp'] );
+			unset( $report['checks'][ $index ]['detail']['idp_profile'] );
+		}
+
 		return [
 			'json'  => json_encode( $report, JSON_UNESCAPED_SLASHES ),
 			'table' => json_encode( table_rows( $report ), JSON_UNESCAPED_SLASHES ),

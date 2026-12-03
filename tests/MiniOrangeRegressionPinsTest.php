@@ -557,7 +557,19 @@ class MiniOrangeRegressionPinsTest extends TestCase {
 
 	/** Deliver a LogoutRequest over SOAP to the plugin's decision function. */
 	private function soap_logout( string $xml, string $idp_cert ): array {
-		$auth    = self::logout_auth( $idp_cert );
+		$auth = self::logout_auth( $idp_cert );
+		// The SOAP binding posts to the SLS URL, which the LogoutRequest names as its Destination.
+		$_SERVER = array_merge(
+			$this->server_backup,
+			[
+				'REQUEST_METHOD' => 'POST',
+				'HTTP_HOST'      => 'sp.example.com',
+				'HTTPS'          => 'on',
+				'SERVER_PORT'    => 443,
+				'REQUEST_URI'    => '/sso/sls',
+				'QUERY_STRING'   => '',
+			]
+		);
 		$before  = self::state();
 		$outcome = [ 0 => 0, 1 => '' ];
 		$log     = self::audit_log_of( function () use ( $auth, $xml, &$outcome ) {
