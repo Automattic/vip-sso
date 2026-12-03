@@ -334,6 +334,63 @@ class IdpMetadataPublishedTest extends TestCase {
 		$this->assertSame( $this->fps( 'a', 'b' ), $decision['certs'] );
 	}
 
+	/**
+	 * Red team 0.15.0 V-02: per-site SSO configs on a multisite. Site 2's paste
+	 * copies IdP A's entity ID and lists A's public certificate ahead of its
+	 * own; a response its own key signs must not open the set an account
+	 * bound under A recorded, and nothing is added to it.
+	 */
+	public function test_per_site_mode_a_pasted_extra_never_opens_a_set_another_paste_recorded(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_current_blog'] = 2;
+		$xml                          = self::entity( self::IDP, [ 'a', 'b' ] );
+		$this->paste( $xml );
+		$this->verified_by( 'b', $xml );
+
+		$certs = verified_certs();
+
+		$this->assertSame( [], $certs['rotation'], 'per-site: pasted certificates after the first are never named' );
+		$this->assertSame( $this->fps( 'a' ), $certs['configured'] );
+		$this->assertSame( 'metadata_extra', cert_source( $certs ) );
+		$this->assertSame( $this->fps( 'b' ), certs_to_record( $certs ), 'an extra writes a set from nothing alone' );
+
+		$stored   = [ 'hash' => 'h', 'certs' => $this->fps( 'a' ), 'idp' => self::IDP, 'indexed' => true ];
+		$decision = refresh_decision( $stored, self::IDP, $certs );
+
+		$this->assertSame( 'idp_cert_mismatch', $decision['refuse'], '0.15.0 b9d0b57 accepted this as rotation and added b' );
+		$this->assertFalse( $decision['write'] );
+	}
+
+	public function test_per_site_mode_the_operator_rotation_cert_still_opens_the_set(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$xml                          = self::entity( self::IDP, [ 'a', 'b' ] );
+		putenv( 'VIP_SAML_IDP_CERT_NEW=' . self::$keys['b'][1] );
+		$this->paste( $xml );
+		$this->verified_by( 'b', $xml );
+
+		$stored   = [ 'hash' => 'h', 'certs' => $this->fps( 'a' ), 'idp' => self::IDP, 'indexed' => true ];
+		$decision = refresh_decision( $stored, self::IDP, verified_certs() );
+
+		$this->assertSame( '', $decision['refuse'], 'VIP_SAML_IDP_CERT_NEW is an environment value, not a paste' );
+		$this->assertSame( 'rotation', $decision['cert_source'] );
+	}
+
+	public function test_network_mode_rotation_from_pasted_metadata_still_works(): void {
+		$GLOBALS['__wp_is_multisite']                     = true;
+		$xml                                              = self::entity( self::IDP, [ 'a', 'b' ] );
+		$GLOBALS['__wp_site_options']['sso_idp_metadata'] = $xml;
+		$this->paste( $xml );
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		$this->verified_by( 'b', $xml );
+
+		$stored   = [ 'hash' => 'h', 'certs' => $this->fps( 'a' ), 'idp' => self::IDP, 'indexed' => true ];
+		$decision = refresh_decision( $stored, self::IDP, verified_certs() );
+
+		$this->assertSame( '', $decision['refuse'], 'network mode has one IdP: the PA-vip-sso-183 rotation case' );
+		$this->assertSame( 'rotation', $decision['cert_source'] );
+		$this->assertSame( $this->fps( 'a', 'b' ), $decision['certs'] );
+	}
+
 	public function test_a_cert_the_metadata_does_not_list_is_still_refused(): void {
 		$xml = self::entity( self::IDP, [ 'a', 'b' ] );
 		$this->paste( $xml );

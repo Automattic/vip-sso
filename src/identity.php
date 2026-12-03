@@ -55,14 +55,17 @@
  *    sign-in, so a site configuration that copies an entityId with a
  *    certificate of its own is not the same IdP. A sign-in verified by a
  *    certificate outside the set is refused `idp_cert_mismatch`, unless it is
- *    the rotation certificate (VIP_SAML_IDP_CERT_NEW; never an extra signing certificate from pasted
- *    metadata). A set that changes is
+ *    a rotation certificate the operator named: VIP_SAML_IDP_CERT_NEW, and on
+ *    a single site or in network mode every signing certificate after the
+ *    first in operator-supplied metadata (PA-vip-sso-183); never one in
+ *    per-site mode (red team 0.15.0 V-02), see operator_named_certs(). A set that changes is
  *    audited `identity_binding_rotated`; a rollback to a certificate the
  *    site configured at an earlier sign-in stays accepted. A 0.9.0 binding's
  *    single fingerprint is a set of one. A binding with no fingerprint
  *    (0.8.0 and earlier) records the set at its next sign-in. Which configured certificate
  *    verified is found by trying each alone (Security\response_signing_certs()).
- *    An extra signing certificate from pasted metadata that verified a set's
+ *    An extra signing certificate (filter-supplied metadata, any pasted one in
+ *    per-site mode, or one past CERT_SET_MAX) that verified a set's
  *    first write is recorded alone and never widens a set; `cert_source` on
  *    the audit lines says which kind verified (PA-vip-sso-164).
  *
@@ -1048,6 +1051,14 @@ function verified_certs( $auth = null ): array {
  * is `rotation`, whether VIP_SAML_IDP_CERT_NEW or a metadata certificate
  * named it).
  *
+ * Per-site SSO configs (idp_scoped()): metadata certificates are never named,
+ * only VIP_SAML_IDP_CERT_NEW is. Each site's paste is its own, and a binding's
+ * set records no site, so a second IdP whose pasted metadata copies the first
+ * IdP's entityId and lists the first IdP's public certificate ahead of its own
+ * would otherwise sign in as every account bound under the first IdP and add
+ * its key to their sets (red team 0.15.0 V-02). There those certificates stay
+ * extras (recorded alone, never widening a set), as in 0.14.0.
+ *
  * @param array $idp_data php-saml `Settings::getIdPData()`.
  * @return array{primary: string, rotation: string[], configured: string[]} Fingerprints; `configured` is the primary then `rotation`.
  */
@@ -1057,7 +1068,7 @@ function operator_named_certs( array $idp_data ): array {
 	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
 	$named    = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? array( $operator ) : array();
 
-	foreach ( array_intersect( $all, operator_metadata_signing_certs() ) as $fingerprint ) {
+	foreach ( idp_scoped() ? array() : array_intersect( $all, operator_metadata_signing_certs() ) as $fingerprint ) {
 		if ( $fingerprint !== $primary && ! in_array( $fingerprint, $named, true ) ) {
 			$named[] = $fingerprint;
 		}
