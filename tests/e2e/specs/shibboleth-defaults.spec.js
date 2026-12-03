@@ -1,0 +1,298 @@
+// @ts-check
+const zlib = require( 'zlib' );
+const { test, expect } = require( '@playwright/test' );
+const { wp, wpResult } = require( './helpers' );
+const {
+	WP, IDP, IDP_ENTITY_ID, SERVICE, PAIRWISE_ATTRIBUTE,
+	mailOf, pairwiseOf, captureMessages, signInThroughIdp, loggedIn, algorithms,
+} = require( './shibboleth-instance' );
+
+/**
+ * PA-vip-sso-188: "works with the identity provider's defaults", proven by a
+ * real sign-in through the InCommon TAP Shibboleth IdP image on 8105, with
+ * Shibboleth's out-of-the-box relying-party defaults (signed responses,
+ * unsigned assertions, assertions encrypted to the SP's key, transient
+ * NameID; relying-party.xml is not touched) and a release of mail, givenName,
+ * sn, eduPersonPrincipalName and the pairwise ID to WordPress on 8104.
+ *
+ * WordPress (8104) has nothing set beyond the IdP's published metadata: no
+ * IdP constants, no SP keypair, no role map, no signature or reuse setting.
+ * So every default of release 0.15.0 is on trial at once: covering signature
+ * mode (177), the stable subject on a transient NameID (178), the managed SP
+ * encryption key the IdP needs to encrypt at all (180), the unspecified
+ * NameIDPolicy and the request defaults (181), the OID attribute aliases (182)
+ * and the metadata read as published (183).
+ *
+ * The "unverified" Shibboleth behaviors of the 0.15.0 plan (section 12: no SP
+ * key, emailAddress NameID request refusal, key transport on IdP 5, replay
+ * cache) are recorded as `fact` annotations on the tests that observe them, so
+ * a verify run's report carries what the IdP actually did. They are never
+ * assertions about Shibboleth. What is asserted is always the plugin's side.
+ *
+ * Needs the stack from tests/e2e/run.sh (which builds the IdP on the pinned
+ * image, pulled once by tests/e2e/shibboleth/pull.sh). No outbound requests:
+ * the IdP and WordPress never call each other, only the browser does.
+ */
+
+const UNIFORM = 'This sign-in could not be matched to an account.';
+const BINDING_META = '_vip_saml_name_id_hash';
+
+const fact = ( text ) => test.info().annotations.push( { type: 'fact', description: text } );
+
+/** Last non-empty line of wp-cli output (helpers.wp() merges stderr, which can carry notices). */
+const last = ( out ) => out.trim().split( '\n' ).pop() || '';
+const idOf = ( email ) => {
+	const r = wpResult( SERVICE, `user get ${ email } --field=ID` );
+	return 0 === r.code ? Number( last( r.out ) ) : 0;
+};
+const userCount = () => Number( last( wp( SERVICE, 'user list --format=count' ) ) );
+const bindingOf = ( id ) => last( wpResult( SERVICE, `user meta get ${ id } ${ BINDING_META }` ).out );
+const removeUser = ( email ) => {
+	const id = idOf( email );
+	if ( id ) {
+		wp( SERVICE, `user delete ${ id } --yes` );
+	}
+};
+
+test.describe.configure( { mode: 'serial' } );
+
+test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults', () => {
+	const USERS = [ 'shibuser1', 'shibuser2', 'shibuser3', 'shibadmin', 'shibreplay' ];
+
+	test.beforeAll( () => {
+		for ( const user of USERS ) {
+			removeUser( mailOf( user ) );
+		}
+		try { wp( SERVICE, 'option delete e2e_env_overrides' ); } catch ( e ) { /* never set */ }
+	} );
+
+	test.afterAll( () => {
+		for ( const user of USERS ) {
+			try { removeUser( mailOf( user ) ); } catch ( e ) { /* already gone */ }
+		}
+		try { wp( SERVICE, 'option delete e2e_env_overrides' ); } catch ( e ) { /* already gone */ }
+	} );
+
+	test( 'S1: both sides publish metadata the other can use: a decrypt-only managed SP key and an unspecified NameID; the IdP serves its own entity', async ( { request } ) => {
+		const sp = await ( await request.get( `${ WP }/sso/metadata/` ) ).text();
+		expect( sp, 'the managed keypair is published as an encryption key' ).toMatch( /KeyDescriptor[^>]*use="encryption"/ );
+		expect( sp, 'it names the algorithms it accepts' ).toContain( 'EncryptionMethod' );
+		expect( sp, 'and is never published as a signing key (it decrypts and never signs)' ).not.toMatch( /KeyDescriptor[^>]*use="signing"/ );
+		expect( sp, 'the SP advertises "your choice" for the NameID format' ).toContain( 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified' );
+		expect( sp, 'and never asks for emailAddress' ).not.toContain( 'nameid-format:emailAddress' );
+
+		const status = wp( SERVICE, 'vip-sso sp-key status' );
+		expect( status, 'the keypair is the managed one' ).toMatch( /managed/i );
+
+		const idp = await ( await request.get( IDP_ENTITY_ID ) ).text();
+		expect( idp, 'the IdP serves its entity descriptor' ).toContain( IDP_ENTITY_ID );
+	} );
+
+	test( 'S2: a default sign-in works: the request every IdP accepts, a signed and encrypted response, the stable subject, the OID attributes', async ( { page } ) => {
+		const messages = captureMessages( page );
+		const seen = await signInThroughIdp( page, 'shibuser1' );
+		await page.waitForURL( /\/wp-admin\//, { timeout: 30000 } );
+		expect( await loggedIn( page.context() ), 'signed in' ).toBe( true );
+		fact( `IdP pages the browser saw: ${ seen.join( ', ' ) } (consent page ${ seen.includes( 'consent' ) ? 'shown' : 'not shown' } by default)` );
+
+		// The request (PA-vip-sso-181).
+		const [ request ] = messages.requests();
+		expect( request, 'one AuthnRequest reached the IdP' ).toBeTruthy();
+		expect( request, 'the NameIDPolicy leaves the format to the IdP' ).toMatch( /NameIDPolicy[^>]*Format="urn:oasis:names:tc:SAML:1\.1:nameid-format:unspecified"/ );
+		expect( request, 'no emailAddress format is requested' ).not.toContain( 'emailAddress' );
+		expect( request, 'no RequestedAuthnContext (default: none)' ).not.toContain( 'RequestedAuthnContext' );
+
+		// The response (PA-vip-sso-177, 180): what Shibboleth sends by default.
+		const [ response ] = messages.responses();
+		expect( response, 'one Response reached the ACS' ).toBeTruthy();
+		expect( response, 'the Response carries its own signature (signResponses default)' ).toMatch( /<\/\w+:Issuer>\s*<ds:Signature/ );
+		expect( response, 'the assertion is encrypted (to the managed SP key)' ).toContain( 'EncryptedAssertion' );
+		expect( response, 'and there is no clear-text assertion beside it' ).not.toMatch( /<\w+:Assertion[\s>]/ );
+		fact( `Shibboleth with no SP-published algorithm choice used these algorithms (response signature, then data and key encryption): ${ algorithms( response ).join( ' | ' ) }` );
+
+		// The account (PA-vip-sso-178, 182): created from the OID-named attributes, bound on the stable subject.
+		const id = idOf( mailOf( 'shibuser1' ) );
+		expect( id, 'the account was created from the mail attribute (urn:oid:0.9.2342.19200300.100.1.3)' ).toBeGreaterThan( 0 );
+		expect( last( wp( SERVICE, `user get ${ id } --field=first_name` ) ), 'givenName (urn:oid:2.5.4.42)' ).toBe( 'Shib-shibuser1' );
+		expect( last( wp( SERVICE, `user get ${ id } --field=last_name` ) ), 'sn (urn:oid:2.5.4.4)' ).toBe( 'Tester' );
+		expect( bindingOf( id ), 'bound: a SHA-256 hash, not the NameID' ).toMatch( /^[0-9a-f]{64}$/ );
+	} );
+
+	test( 'S3: the second sign-in matches the first: same account, no duplicate, same binding, though the NameID is transient', async ( { browser } ) => {
+		const id = idOf( mailOf( 'shibuser1' ) );
+		const binding = bindingOf( id );
+		const before = userCount();
+
+		// A fresh context: no IdP session, no WordPress session, so this is a whole new sign-in with a new transient NameID.
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		try {
+			await signInThroughIdp( page, 'shibuser1' );
+			await page.waitForURL( /\/wp-admin\//, { timeout: 30000 } );
+			expect( await loggedIn( context ) ).toBe( true );
+		} finally {
+			await context.close();
+		}
+
+		expect( userCount(), 'no second account' ).toBe( before );
+		expect( idOf( mailOf( 'shibuser1' ) ), 'the same account' ).toBe( id );
+		expect( bindingOf( id ), 'the binding is unchanged' ).toBe( binding );
+	} );
+
+	test( 'S4: the pairwise ID is the subject: an account bound to that value by the operator is the account that signs in', async ( { browser } ) => {
+		const email = mailOf( 'shibuser3' );
+		const id = Number( last( wp( SERVICE, `user create shib-local-3 ${ email } --role=subscriber --porcelain` ) ) );
+		expect( id ).toBeGreaterThan( 0 );
+
+		// The same hash the sign-in computes from the attribute, made by the CLI from the value the IdP releases.
+		const bind = wpResult( SERVICE, `vip-sso bind ${ id } --name-id=${ pairwiseOf( 'shibuser3' ) } --subject-attribute=${ PAIRWISE_ATTRIBUTE }` );
+		expect( bind.code, bind.out ).toBe( 0 );
+		const binding = bindingOf( id );
+		expect( binding ).toMatch( /^[0-9a-f]{64}$/ );
+		const before = userCount();
+
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		try {
+			await signInThroughIdp( page, 'shibuser3' );
+			await page.waitForURL( /\/wp-admin\//, { timeout: 30000 } );
+			await page.goto( `${ WP }/wp-admin/profile.php` );
+			await expect( page.locator( '#email' ), 'signed in as the bound account' ).toHaveValue( email );
+		} finally {
+			await context.close();
+		}
+
+		expect( userCount(), 'no account was created: the NameID changes every sign-in, so only the pairwise ID can have matched' ).toBe( before );
+		expect( bindingOf( id ), 'the binding is unchanged' ).toBe( binding );
+	} );
+
+	test( 'S5: an existing administrator is refused until the operator binds the pairwise ID, then signs in, again and again', async ( { browser } ) => {
+		const email = mailOf( 'shibadmin' );
+		const id = Number( last( wp( SERVICE, `user create shib-local-admin ${ email } --role=administrator --porcelain` ) ) );
+		expect( id ).toBeGreaterThan( 0 );
+
+		const refused = await browser.newContext();
+		const refusedPage = await refused.newPage();
+		try {
+			const acs = refusedPage.waitForResponse( ( r ) => r.url().startsWith( `${ WP }/sso/verify` ) && 'POST' === r.request().method(), { timeout: 60000 } );
+			await signInThroughIdp( refusedPage, 'shibadmin' );
+			expect( ( await acs ).status(), 'the ACS refuses with 400' ).toBe( 400 );
+			await expect( refusedPage.locator( '.wp-die-message' ) ).toContainText( UNIFORM );
+			expect( await loggedIn( refused ), 'no session' ).toBe( false );
+		} finally {
+			await refused.close();
+		}
+		expect( bindingOf( id ), 'nothing was bound' ).not.toMatch( /^[0-9a-f]{64}$/ );
+
+		const bind = wpResult( SERVICE, `vip-sso bind ${ id } --name-id=${ pairwiseOf( 'shibadmin' ) } --subject-attribute=${ PAIRWISE_ATTRIBUTE }` );
+		expect( bind.code, bind.out ).toBe( 0 );
+		const binding = bindingOf( id );
+		const before = userCount();
+
+		for ( let attempt = 1; attempt <= 2; attempt++ ) {
+			const context = await browser.newContext();
+			const page = await context.newPage();
+			try {
+				await signInThroughIdp( page, 'shibadmin' );
+				await page.waitForURL( /\/wp-admin\//, { timeout: 30000 } );
+				await page.goto( `${ WP }/wp-admin/profile.php` );
+				await expect( page.locator( '#email' ), `sign-in ${ attempt } is the bound administrator` ).toHaveValue( email );
+			} finally {
+				await context.close();
+			}
+		}
+
+		expect( userCount(), 'no second administrator' ).toBe( before );
+		expect( bindingOf( id ), 'the binding is unchanged' ).toBe( binding );
+	} );
+
+	test( 'S6: the replay cache case, reuse off (the default): a second click makes a new request with a new ID, and the IdP signs in on it', async ( { browser } ) => {
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		/** @type {string[]} */
+		const urls = [];
+		try {
+			// Both clicks go as far as the IdP's front door and no further: the request URL is the evidence.
+			await page.route( `${ IDP }/idp/profile/SAML2/Redirect/SSO*`, ( route ) => {
+				urls.push( route.request().url() );
+				return route.abort();
+			} );
+			await page.goto( `${ WP }/wp-login.php` );
+			const start = await page.locator( '#login-via-sso' ).getAttribute( 'href' );
+			expect( start, 'the SSO link on the login screen' ).toBeTruthy();
+			for ( let click = 0; click < 2; click++ ) {
+				await page.goto( new URL( /** @type {string} */ ( start ), WP ).href ).catch( () => {} ); // the aborted IdP request fails the navigation by design
+			}
+			await page.unroute( `${ IDP }/idp/profile/SAML2/Redirect/SSO*` );
+			expect( urls, 'two starts reached the IdP' ).toHaveLength( 2 );
+
+			const ids = urls.map( ( u ) => {
+				const xml = zlib.inflateRawSync( Buffer.from( /** @type {string} */ ( new URL( u ).searchParams.get( 'SAMLRequest' ) ), 'base64' ) ).toString( 'utf8' );
+				return ( xml.match( /<[\w:]*AuthnRequest[^>]*\sID="([^"]+)"/ ) || [] )[ 1 ];
+			} );
+			expect( ids[ 0 ], 'an AuthnRequest ID' ).toBeTruthy();
+			expect( ids[ 1 ], 'the second click is a new request: Shibboleth keeps a replay cache of request IDs and would refuse a repeated one' ).not.toBe( ids[ 0 ] );
+
+			// The IdP takes the second one, and WordPress (whose browser record is the second) completes it.
+			await page.goto( urls[ 1 ] );
+			await signInThroughIdp( page, 'shibreplay', { start: false } );
+			await page.waitForURL( /\/wp-admin\//, { timeout: 30000 } );
+			expect( await loggedIn( context ), 'signed in on the second request' ).toBe( true );
+		} finally {
+			await context.close();
+		}
+	} );
+
+	test( 'S7: fact recording: what Shibboleth does with a request it has already answered, and with a request for an emailAddress NameID', async ( { browser } ) => {
+		// 1. A replayed AuthnRequest, from a browser with no WordPress record. Whatever the IdP does, WordPress must not sign anyone in.
+		const replayed = await browser.newContext();
+		const page = await replayed.newPage();
+		const messages = captureMessages( page );
+		/** @type {string} */
+		let url = '';
+		try {
+			await page.route( `${ IDP }/idp/profile/SAML2/Redirect/SSO*`, ( route ) => {
+				url = route.request().url();
+				return route.abort();
+			} );
+			await page.goto( `${ WP }/wp-login.php` );
+			await page.locator( '#login-via-sso' ).click().catch( () => {} );
+			await page.waitForTimeout( 1500 );
+			await page.unroute( `${ IDP }/idp/profile/SAML2/Redirect/SSO*` );
+			expect( url, 'a request URL was captured' ).toBeTruthy();
+
+			// First use: a complete sign-in in this context. Second use of the same URL: the replay.
+			await page.goto( url );
+			await signInThroughIdp( page, 'shibreplay', { start: false, timeoutMs: 30000 } );
+			const first = messages.responses().length;
+			await page.context().clearCookies( { name: /^wordpress_/ } );
+			await page.goto( url );
+			await page.waitForTimeout( 3000 );
+			const second = messages.responses().length;
+			fact( `Replaying an AuthnRequest URL the IdP had already answered: ${ second > first ? 'the IdP answered again (a Response reached the ACS)' : `no second Response reached the ACS; the browser ended at ${ page.url().replace( /\?.*$/, '' ) }` }` );
+			const stillIn = await loggedIn( replayed );
+			expect( stillIn, 'a replay never creates a WordPress session on its own' ).toBe( false );
+		} finally {
+			await replayed.close();
+		}
+
+		// 2. A request for emailAddress, for one request, through the env override.
+		wp( SERVICE, 'option update e2e_env_overrides \'{"VIP_SAML_NAMEID_FORMAT":"urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"}\' --format=json' );
+		const asked = await browser.newContext();
+		const askedPage = await asked.newPage();
+		const askedMessages = captureMessages( askedPage );
+		try {
+			await askedPage.goto( `${ WP }/wp-login.php` );
+			await askedPage.locator( '#login-via-sso' ).click();
+			await askedPage.waitForTimeout( 1500 );
+			const request = askedMessages.requests()[ 0 ] || '';
+			expect( request, 'the override reached the AuthnRequest' ).toContain( 'nameid-format:emailAddress' );
+			await signInThroughIdp( askedPage, 'shibuser2', { start: false, timeoutMs: 20000 } ).catch( () => {} );
+			const answered = askedMessages.responses().length > 0;
+			fact( `A request for NameID format emailAddress to Shibboleth with its defaults: ${ answered ? 'the IdP answered with a Response (the format was not refused)' : `no Response reached the ACS; the browser ended at ${ askedPage.url().replace( /\?.*$/, '' ) }` }` );
+		} finally {
+			await asked.close();
+			wp( SERVICE, 'option delete e2e_env_overrides' );
+		}
+	} );
+} );

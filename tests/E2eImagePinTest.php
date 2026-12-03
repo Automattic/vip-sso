@@ -53,6 +53,30 @@ class E2eImagePinTest extends TestCase {
 		}
 	}
 
+	/**
+	 * PA-vip-sso-188: a service that is built (shib-idp, wordpress-cache) has no
+	 * `image:` line, so its base image is an `x-*-image` anchor passed as a
+	 * build argument. Every such anchor is pinned by digest too, and a
+	 * Dockerfile takes its base from an ARG, never from a literal tag.
+	 */
+	public function test_every_build_base_image_anchor_is_pinned_by_digest(): void {
+		$compose = (string) file_get_contents( __DIR__ . '/e2e/docker-compose.yml' );
+		$found   = [];
+		foreach ( $this->anchors( $compose ) as $name => $value ) {
+			if ( '-image' === substr( $name, -6 ) ) {
+				$found[] = $name;
+				$this->assertMatchesRegularExpression( self::DIGEST, $value, "docker-compose.yml anchor &$name ($value) is not pinned by digest" );
+			}
+		}
+		$this->assertContains( 'shib-image', $found, 'the Shibboleth IdP base image anchor is declared' );
+
+		foreach ( [ 'shibboleth/Dockerfile', 'cache/Dockerfile' ] as $file ) {
+			$dockerfile = (string) file_get_contents( __DIR__ . '/e2e/' . $file );
+			$this->assertMatchesRegularExpression( '/^FROM \$\{BASE\}\s*$/m', $dockerfile, "$file takes its base image from the BASE build argument" );
+			$this->assertDoesNotMatchRegularExpression( '/^FROM (?!\$\{|wpcli)\S+/m', $dockerfile, "$file has no literal FROM image" );
+		}
+	}
+
 	public function test_the_checker_rejects_floating_tags(): void {
 		$yaml = "x-a: &a wordpress:php8.2-apache\nservices:\n  db:\n    image: mariadb:lts\n  web:\n    image: *a\n  ok:\n    image: mariadb:12.3.3@sha256:" . str_repeat( 'a', 64 ) . "\n";
 		$refs = $this->image_refs( $yaml );

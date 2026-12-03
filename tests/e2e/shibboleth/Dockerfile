@@ -1,0 +1,43 @@
+# The e2e Shibboleth IdP (wordpress-shib's identity provider, PA-vip-sso-188).
+#
+# BASE is the InCommon Trusted Access Platform (TAP) Shibboleth IdP image,
+# published by Internet2 as i2incommon/shib-idp, pinned by digest in
+# docker-compose.yml (the x-shib-image anchor). This file only lays the e2e
+# configuration over it; the IdP keeps every Shibboleth default the files below
+# do not name, in particular relying-party.xml, which is NOT touched, so the
+# relying-party defaults (signed responses, unsigned assertions, assertions
+# encrypted to the SP's key, transient NameID) are the ones Shibboleth ships.
+#
+# generated/ is written by tests/e2e/shibboleth-instance.sh on every run and is
+# never committed: fresh IdP signing and encryption keys, the IdP metadata, the
+# SP metadata the IdP trusts (fetched from wordpress-shib), the static users.
+#
+# Every RUN step below fails loudly if the image is not shaped the way this
+# file assumes (a grep that must match). That is on purpose: the layout of the
+# TAP image was read from its documentation, not from a run, until the first
+# run on a throwaway stack (README, "The Shibboleth IdP instance").
+ARG BASE
+
+FROM ${BASE}
+
+COPY generated/idp-signing.key generated/idp-signing.crt generated/idp-encryption.key generated/idp-encryption.crt /opt/shibboleth-idp/credentials/
+COPY generated/idp-metadata.xml generated/sp-metadata.xml /opt/shibboleth-idp/metadata/
+COPY generated/htpasswd.txt /opt/shibboleth-idp/conf/authn/htpasswd.txt
+COPY attribute-resolver.xml attribute-filter.xml metadata-providers.xml /opt/shibboleth-idp/conf/
+COPY idp-properties.append /tmp/idp-properties.append
+COPY tomcat-server.xml /usr/local/tomcat/conf/server.xml
+
+# idp.properties keeps the image's own sealer settings and everything else; the
+# lines appended last win (java.util.Properties). The static users are an
+# htpasswd file behind Shibboleth's own HTPasswdCredentialValidator (IdP 4.0
+# and later): no LDAP, no JAAS, no second container.
+RUN set -eux; \
+	home=/opt/shibboleth-idp; \
+	test -f "$home/conf/idp.properties"; \
+	cat /tmp/idp-properties.append >> "$home/conf/idp.properties"; \
+	rm -f /tmp/idp-properties.append; \
+	pw="$home/conf/authn/password-authn-config.xml"; \
+	grep -q 'shibboleth.JAASValidator' "$pw"; \
+	sed -i 's#<ref bean="shibboleth.JAASValidator" */>#<bean parent="shibboleth.HTPasswdCredentialValidator"><property name="resource" value="%{idp.home}/conf/authn/htpasswd.txt"/></bean>#' "$pw"; \
+	grep -q 'shibboleth.HTPasswdCredentialValidator' "$pw"; \
+	chmod -R a+rX "$home/conf" "$home/credentials" "$home/metadata" /usr/local/tomcat/conf/server.xml

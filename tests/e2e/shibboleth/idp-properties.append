@@ -1,0 +1,10 @@
+
+# --- e2e overrides (PA-vip-sso-188), appended to the image's idp.properties ---
+# The IdP answers on plain HTTP at localhost:8105 (tomcat-server.xml): the SP
+# under test never calls it server to server, only the browser does.
+idp.entityID = http://localhost:8105/idp/shibboleth
+idp.scope = e2e.example.test
+# SameSite=None needs Secure, and Chromium drops it on plain HTTP; the sites
+# are same-site (localhost, ports ignored), so Lax is enough.
+idp.cookie.secure = false
+idp.cookie.sameSite = Lax
