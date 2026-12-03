@@ -969,4 +969,128 @@ class StaticGuardsTest extends TestCase {
 		$uninstall = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
 		$this->assertStringContainsString( "'vip_sso_index_name_ids'", $uninstall, 'uninstall still clears a leftover event' );
 	}
+
+	// ---- R13 for the managed SP encryption keypair (PA-vip-sso-180) ----
+
+	/** The options API functions that read or write a stored option. */
+	private const OPTION_FUNCTIONS = '/\b(get_option|add_option|update_option|delete_option|get_site_option|add_site_option|update_site_option|delete_site_option|get_network_option|add_network_option|update_network_option|delete_network_option)\s*\(/';
+
+	/** The row is named in the store and nowhere else; everyone else goes through Store\sp_keypair_*(). */
+	public function test_the_sp_keypair_option_is_named_only_in_the_store(): void {
+		$store = $this->source_without_comments( dirname( __DIR__ ) . '/src/store.php' );
+
+		$this->assertSame( 1, substr_count( $store, "'vip_sso_sp_keypair'" ), 'one definition' );
+
+		foreach ( $this->layer_files() as $file ) {
+			$code = $this->source_without_comments( $file );
+
+			if ( 'store.php' !== basename( $file ) ) {
+				$this->assertStringNotContainsString( 'vip_sso_sp_keypair', $code, basename( $file ) . ' names the keypair option' );
+				$this->assertStringNotContainsString( 'SP_KEYPAIR_OPTION', $code, basename( $file ) . ' reads the option constant' );
+			}
+		}
+	}
+
+	/** Exactly these store functions touch the row, with exactly these option calls, and none issues a statement. */
+	public function test_the_store_keypair_functions_are_exactly_these(): void {
+		$code = $this->source_without_comments( dirname( __DIR__ ) . '/src/store.php' );
+
+		preg_match_all( '/function (sp_keypair_[a-z_]+)\(/', $code, $names );
+		$this->assertSame(
+			[ 'sp_keypair_is_network', 'sp_keypair_read', 'sp_keypair_add', 'sp_keypair_replace', 'sp_keypair_delete', 'sp_keypair_delete_everywhere' ],
+			$names[1]
+		);
+
+		preg_match( '/function sp_keypair_is_network.*\z/s', $code, $block );
+
+		$this->assertDoesNotMatchRegularExpression( '/\$wpdb|dbDelta|->query\(|->get_(var|row|col|results)\(/', $block[0], 'the keypair functions issue no statement' );
+
+		preg_match_all( self::OPTION_FUNCTIONS, $block[0], $calls );
+		$counts = array_count_values( $calls[1] );
+		ksort( $counts );
+
+		$this->assertSame(
+			[
+				'add_option'         => 1,
+				'add_site_option'    => 1,
+				'delete_option'      => 2,
+				'delete_site_option' => 2,
+				'get_option'         => 2,
+				'get_site_option'    => 2,
+				'update_option'      => 1,
+				'update_site_option' => 1,
+			],
+			$counts
+		);
+
+		// Added without autoload (a site option has none), and updated without it too.
+		$this->assertStringContainsString( "add_option( SP_KEYPAIR_OPTION, \$record, '', false )", $block[0] );
+		$this->assertStringContainsString( 'update_option( SP_KEYPAIR_OPTION, $record, false )', $block[0] );
+	}
+
+	/** The keypair module holds no storage, no statement, and nothing that could sign. */
+	public function test_the_sp_key_module_stores_nothing_and_signs_nothing(): void {
+		$code = $this->source_without_comments( dirname( __DIR__ ) . '/src/sp-key.php' );
+
+		$this->assertDoesNotMatchRegularExpression( self::OPTION_FUNCTIONS, $code, 'storage goes through the store' );
+		$this->assertDoesNotMatchRegularExpression( '/\$wpdb|dbDelta|set_transient|set_site_transient|wp_cache_set/', $code );
+		$this->assertDoesNotMatchRegularExpression( '/openssl_sign|openssl_private_encrypt|addSign|signData|signMetadata\(|buildMessageSignature|XMLSecurityDSig|->sign\(/', $code, 'the key decrypts and never signs' );
+
+		// It puts the private key into the settings and never a certificate beside it.
+		$this->assertDoesNotMatchRegularExpression( "/\\['sp'\\]\\['x509cert'\\]\\s*=[^=]/", $code );
+		$this->assertDoesNotMatchRegularExpression( "/'x509cert'\\s*=>/", $code );
+		$this->assertSame( 1, preg_match_all( "/\\['privateKey'\\]\\s*=\\s*\\\$pem/", $code ), 'one place sets the private key' );
+	}
+
+	/** The managed key reaches the settings from one place: the end of finalize(), after the operator's filter. */
+	public function test_the_managed_key_is_applied_in_one_place(): void {
+		$calls = 0;
+
+		foreach ( $this->layer_files() as $file ) {
+			$calls += substr_count( $this->source_without_comments( $file ), 'SpKey\\apply_to_config(' );
+		}
+
+		$this->assertSame( 1, $calls );
+
+		$config = $this->source_without_comments( dirname( __DIR__ ) . '/src/config.php' );
+
+		$this->assertLessThan(
+			strpos( $config, 'SpKey\\apply_to_config(' ),
+			strpos( $config, "apply_filters( 'vip_simple_saml_settings', \$hardened )" ),
+			'after vip_simple_saml_settings, so an operator keypair wins'
+		);
+	}
+
+	/** Only the CLI writes a rotated or deleted keypair; the one request path that writes is the first metadata request. */
+	public function test_only_metadata_and_the_cli_write_the_keypair(): void {
+		$writers = [];
+
+		foreach ( $this->layer_files() as $file ) {
+			$code = $this->source_without_comments( $file );
+
+			if ( 'store.php' === basename( $file ) ) {
+				continue;
+			}
+
+			foreach ( [ 'sp_keypair_add', 'sp_keypair_replace', 'sp_keypair_delete', 'SpKey\\rotate', 'SpKey\\delete_keypair', 'SpKey\\ensure' ] as $function ) {
+				if ( preg_match( '/\b' . preg_quote( $function, '/' ) . '\(/', $code ) ) {
+					$writers[ basename( $file ) ][] = $function;
+				}
+			}
+		}
+
+		ksort( $writers );
+
+		$this->assertSame(
+			[
+				'class-cli.php' => [ 'SpKey\\rotate', 'SpKey\\delete_keypair' ],
+				'sp-key.php'    => [ 'sp_keypair_add', 'sp_keypair_replace', 'sp_keypair_delete' ],
+			],
+			$writers
+		);
+
+		$this->assertArrayNotHasKey( 'config.php', $writers );
+		$this->assertArrayNotHasKey( 'abilities.php', $writers );
+		$this->assertArrayNotHasKey( 'preflight.php', $writers, 'preflight and the status commands never write' );
+	}
 }

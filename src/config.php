@@ -880,6 +880,11 @@ function finalize( $config ) {
 		$layer = null;
 	}
 
+	// The managed SP encryption key, for a request that decrypts, unless the
+	// operator's keypair (environment or filter) is already there. After the
+	// filter on purpose: an operator keypair always wins (PA-vip-sso-180).
+	$final = \WPVIP\SSO\SpKey\apply_to_config( $final, time() );
+
 	set_signing_override( $layer );
 
 	// What observe_final() at PHP_INT_MAX compares a late filter against.

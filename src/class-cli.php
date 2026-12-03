@@ -81,6 +81,11 @@ class CLI {
 				'key'   => 'sp_cert_configured',
 				'value' => is_array( $config['sp'] ?? null ) && ! empty( $config['sp']['x509cert'] ) ? 'yes' : 'no',
 			),
+			// Public facts only: which keypair decrypts, never the key (PA-vip-sso-180).
+			array(
+				'key'   => 'sp_key_source',
+				'value' => SpKey\inspect( $config, time() )['source'],
+			),
 			array(
 				'key'   => 'role_map_entries',
 				'value' => (string) count( env_json( 'VIP_SAML_ROLE_MAP' ) ),
@@ -241,6 +246,162 @@ class CLI {
 		}
 
 		WP_CLI::success( sprintf( 'Installed the VIP SSO tables (schema %d).', Store\SCHEMA_VERSION ) );
+	}
+
+	/**
+	 * Show, rotate or delete the managed SP encryption keypair.
+	 *
+	 * With no VIP_SAML_SP_CERT and VIP_SAML_SP_KEY set, VIP SSO makes an RSA-3072
+	 * keypair the first time its SP metadata is requested, keeps the private key
+	 * sealed in the database and publishes the certificate as an encryption key
+	 * only, so an identity provider that encrypts assertions by default can sign
+	 * people in with nothing changed on its side. The key decrypts and never
+	 * signs. A keypair from VIP_SAML_SP_CERT and VIP_SAML_SP_KEY always wins.
+	 *
+	 * `status` prints the source, the certificate's fingerprint and dates, and
+	 * whether the key opens. It never prints the key. `rotate` makes a new
+	 * keypair and keeps the old one published and usable for an overlap window,
+	 * so give the identity provider the new SP metadata within it. `delete` removes
+	 * the keypair; the next metadata request makes a new one. After the WordPress
+	 * salts change the sealed key no longer opens: run `rotate` and send the new
+	 * SP metadata to the identity provider.
+	 *
+	 * In network mode the keypair is the network's; with per-site SSO configs on
+	 * a multisite (VIP_SAML_NETWORK_MODE=false) it is each site's own, so run
+	 * the command with --url.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <action>
+	 * : status, rotate or delete.
+	 *
+	 * [--overlap-days=<days>]
+	 * : With rotate: days the replaced keypair stays published and usable, 1 to 90 (default 30).
+	 *
+	 * [--yes]
+	 * : Answer yes to the confirmation prompt of rotate and delete.
+	 *
+	 * [--format=<format>]
+	 * : With status: table or json.
+	 * ---
+	 * default: table
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp vip-sso sp-key status
+	 *     wp vip-sso sp-key rotate --overlap-days=14 --yes
+	 *     wp vip-sso sp-key delete --yes
+	 *
+	 * @subcommand sp-key
+	 *
+	 * @param array $args       Positional arguments: the action.
+	 * @param array $assoc_args Options.
+	 */
+	public function sp_key( $args, $assoc_args ) {
+		$action = (string) ( $args[0] ?? '' );
+		$now    = time();
+
+		if ( ! in_array( $action, array( 'status', 'rotate', 'delete' ), true ) || count( $args ) > 1 ) {
+			WP_CLI::error( 'Give one action: status, rotate or delete.' );
+		}
+
+		if ( 'status' === $action ) {
+			$this->sp_key_status( $assoc_args, $now );
+			return;
+		}
+
+		if ( SpKey\operator_keypair_configured() && 'rotate' === $action ) {
+			WP_CLI::error( 'VIP_SAML_SP_CERT or VIP_SAML_SP_KEY is set, so the managed keypair is not in use and nothing was changed. Rotate that keypair where it is set.' );
+		}
+
+		$days = (string) ( $assoc_args['overlap-days'] ?? (string) SpKey\OVERLAP_DAYS );
+
+		if ( 'rotate' === $action && ( ! ctype_digit( $days ) || (int) $days < 1 || (int) $days > SpKey\OVERLAP_MAX_DAYS ) ) {
+			WP_CLI::error( sprintf( 'Invalid --overlap-days "%s". Use a whole number from 1 to %d.', $days, SpKey\OVERLAP_MAX_DAYS ) );
+		}
+
+		// As unbind: with no terminal to ask, WP_CLI::confirm() ends with exit 0 and no message.
+		if ( empty( $assoc_args['yes'] ) && ! $this->stdin_is_tty() ) {
+			WP_CLI::error( 'There is no terminal to ask for confirmation, so nothing was changed. Add --yes to continue without a prompt.' );
+		}
+
+		if ( 'delete' === $action ) {
+			WP_CLI::confirm( 'Delete the managed SP encryption keypair? Responses encrypted to it will be refused until the identity provider has the SP metadata of a new one.', $assoc_args );
+			SpKey\delete_keypair();
+			WP_CLI::success( 'Deleted the managed SP encryption keypair. The next SP metadata request makes a new one.' );
+			return;
+		}
+
+		WP_CLI::confirm( 'Make a new SP encryption keypair? The identity provider must be given the new SP metadata.', $assoc_args );
+
+		$result = SpKey\rotate( (int) $days, $now );
+
+		if ( ! $result['ok'] ) {
+			$hints = array(
+				'generate_failed' => 'OpenSSL could not generate a keypair.',
+				'seal_failed'     => 'The private key could not be sealed: libsodium or the WordPress salts are unavailable.',
+				'write_failed'    => 'The keypair could not be saved.',
+			);
+
+			WP_CLI::error( sprintf( 'Nothing was changed. %s', $hints[ $result['reason'] ] ?? 'The keypair was not rotated.' ) );
+		}
+
+		WP_CLI::success( sprintf( 'Made a new SP encryption keypair. The replaced one stays published and usable for %d day(s). Give the identity provider the SP metadata now (wp vip-sso status shows the URL).', (int) $days ) );
+	}
+
+	/**
+	 * The status action of sp-key: public facts, as a table or JSON.
+	 *
+	 * @param array $assoc_args Options.
+	 * @param int   $now        Current Unix time.
+	 */
+	private function sp_key_status( array $assoc_args, $now ) {
+		$format = (string) ( $assoc_args['format'] ?? 'table' );
+
+		if ( ! in_array( $format, array( 'table', 'json' ), true ) ) {
+			WP_CLI::error( sprintf( 'Invalid format "%s". Use table or json.', $format ) );
+		}
+
+		$info = SpKey\inspect( Preflight\build_config()['config'], $now );
+		$date = static fn( $time ) => $time > 0 ? gmdate( 'Y-m-d', (int) $time ) : '-';
+		$rows = array(
+			array(
+				'key'   => 'source',
+				'value' => $info['source'],
+			),
+			array(
+				'key'   => 'state',
+				'value' => 'managed' === $info['source'] ? ( 'ok' === $info['state'] ? ( $info['openable'] ? 'ok' : 'cannot be opened' ) : 'unreadable record' ) : '-',
+			),
+			array(
+				'key'   => 'fingerprint_sha256',
+				'value' => '' !== $info['fingerprint'] ? $info['fingerprint'] : '-',
+			),
+			array(
+				'key'   => 'created',
+				'value' => $date( $info['created'] ),
+			),
+			array(
+				'key'   => 'expires',
+				'value' => $date( $info['not_after'] ),
+			),
+			array(
+				'key'   => 'previous_until',
+				'value' => $date( $info['previous_until'] ),
+			),
+			array(
+				'key'   => 'previous_fingerprint_sha256',
+				'value' => '' !== $info['previous_fingerprint'] ? $info['previous_fingerprint'] : '-',
+			),
+		);
+
+		if ( 'json' === $format ) {
+			WP_CLI::line( (string) wp_json_encode( array_column( $rows, 'value', 'key' ), JSON_UNESCAPED_SLASHES ) );
+			return;
+		}
+
+		WP_CLI\Utils\format_items( 'table', $rows, array( 'key', 'value' ) );
 	}
 
 	/**

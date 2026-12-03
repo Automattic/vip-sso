@@ -51,6 +51,7 @@ require_once __DIR__ . '/src/namespace.php';
 require_once __DIR__ . '/src/config.php';
 require_once __DIR__ . '/src/sp-metadata.php';
 require_once __DIR__ . '/src/store.php';
+require_once __DIR__ . '/src/sp-key.php';
 require_once __DIR__ . '/src/security.php';
 require_once __DIR__ . '/src/sign-in-binding.php';
 require_once __DIR__ . '/src/audience-binding.php';
@@ -88,5 +89,6 @@ UpstreamSettings\bootstrap();
 Delegation\bootstrap();
 Telemetry\bootstrap();
 Abilities\bootstrap();
+SpKey\bootstrap();
 // At file load, ahead of Jetpack's first signature check (plugins_loaded 2).
 Jetpack\bootstrap();
