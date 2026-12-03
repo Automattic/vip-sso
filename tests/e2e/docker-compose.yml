@@ -554,6 +554,161 @@ services:
       - ./fixtures/object-cache-vip-memcached.php:/var/www/html/wp-content/object-cache.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Look-alike IdPs (PA-vip-sso-186, ports 8210 to 8213 and 8220): one SimpleSAMLphp
+  # container hosting four IdPs (Entra, AD FS, Google, Auth0), each configured with its
+  # vendor's documented defaults, and one WordPress instance per IdP. Built, not pulled,
+  # on the same pinned WordPress image as every other instance (lookalike/Dockerfile);
+  # the SimpleSAMLphp release is pinned by version and SHA-256 (lookalike/ssp.pin). The
+  # build needs network once; runs need none. VIP_SSO_E2E=1 arms the test-only scripts
+  # (mode switch, Entra-like and AD FS-like logout) and refuses them everywhere else.
+  # LOOKALIKE_SP_ADFS_CERT is the AD FS-like instance's throwaway SP certificate (run.sh).
+  idp-lookalike:
+    build:
+      context: ./lookalike
+      args:
+        BASE: *wp-image
+    environment:
+      VIP_SSO_E2E: "1"
+      LOOKALIKE_SP_ADFS_CERT: ${LOOKALIKE_SP_ADFS_CERT:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://localhost:8220/lookalike/mode.php?idp=entra' >/dev/null"]
+      interval: 3s
+      retries: 40
+    ports:
+      - "8220:8220"
+
+  wordpress-entra:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_entra_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_ENTRA:-}
+    volumes:
+      - wordpress_data_entra:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      # Per-request WPVIP_SSO_* settings, and e2e_env_overrides for the escape hatches the specs switch.
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8210:80"
+
+  cli-entra:
+    image: *cli-image
+    depends_on:
+      - wordpress-entra
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_entra_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_ENTRA:-}
+    volumes:
+      - wordpress_data_entra:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  wordpress-adfs:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_adfs_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_ADFS:-}
+    volumes:
+      - wordpress_data_adfs:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      # Per-request WPVIP_SSO_* settings, and e2e_env_overrides for the escape hatches the specs switch.
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8211:80"
+
+  cli-adfs:
+    image: *cli-image
+    depends_on:
+      - wordpress-adfs
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_adfs_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_ADFS:-}
+    volumes:
+      - wordpress_data_adfs:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  wordpress-google:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_google_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_GOOGLE:-}
+    volumes:
+      - wordpress_data_google:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      # Per-request WPVIP_SSO_* settings, and e2e_env_overrides for the escape hatches the specs switch.
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8212:80"
+
+  cli-google:
+    image: *cli-image
+    depends_on:
+      - wordpress-google
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_google_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_GOOGLE:-}
+    volumes:
+      - wordpress_data_google:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  wordpress-auth0:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_auth0_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_AUTH0:-}
+    volumes:
+      - wordpress_data_auth0:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      # Per-request WPVIP_SSO_* settings, and e2e_env_overrides for the escape hatches the specs switch.
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    ports:
+      - "8213:80"
+
+  cli-auth0:
+    image: *cli-image
+    depends_on:
+      - wordpress-auth0
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_auth0_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_AUTH0:-}
+    volumes:
+      - wordpress_data_auth0:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./fixtures/client-mu-dashboard-env.php:/var/www/html/wp-content/client-mu-plugins/e2e-dashboard-env.php:ro
+      - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
 volumes:
   wordpress_data:
   wordpress_data_forced:
@@ -567,3 +722,7 @@ volumes:
   wordpress_data_persite:
   wordpress_data_store:
   wordpress_data_cache:
+  wordpress_data_entra:
+  wordpress_data_adfs:
+  wordpress_data_google:
+  wordpress_data_auth0:
