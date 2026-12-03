@@ -548,7 +548,7 @@ function ensure( int $now ): array {
 	}
 
 	if ( 'ok' === $again['state'] && $again['record']['cert'] === $entry['cert'] ) {
-		\WPVIP\SSO\Security\log_event( 'sp_key_created', array( 'scope' => Store\sp_keypair_is_network() ? 'network' : 'site' ) );
+		\WPVIP\SSO\Security\log_event( 'sp_key_created', array( 'scope' => audit_scope() ) );
 	}
 
 	return $again;
@@ -626,7 +626,7 @@ function rotate( int $overlap_days, int $now ): array {
 	\WPVIP\SSO\Security\log_event(
 		'sp_key_rotated',
 		array(
-			'scope'        => Store\sp_keypair_is_network() ? 'network' : 'site',
+			'scope'        => audit_scope(),
 			'overlap_days' => isset( $record['previous'] ) ? $overlap_days : 0,
 		)
 	);
@@ -643,7 +643,7 @@ function rotate( int $overlap_days, int $now ): array {
 function delete_keypair(): void {
 	Store\sp_keypair_delete();
 
-	\WPVIP\SSO\Security\log_event( 'sp_key_deleted', array( 'scope' => Store\sp_keypair_is_network() ? 'network' : 'site' ) );
+	\WPVIP\SSO\Security\log_event( 'sp_key_deleted', array( 'scope' => audit_scope() ) );
 }
 
 // ---- the settings: the private key, for decrypting ----
@@ -1044,4 +1044,14 @@ function cert_not_after( $cert ): int {
 	drain_openssl_errors();
 
 	return is_array( $parsed ) ? (int) ( $parsed['validTo_time_t'] ?? 0 ) : 0;
+}
+
+/**
+ * The `scope` an sp_key_* audit line names: `network` when the keypair is the
+ * network's (network mode on a multisite), otherwise `site`.
+ *
+ * @return string
+ */
+function audit_scope() {
+	return Store\sp_keypair_is_network() ? 'network' : 'site';
 }

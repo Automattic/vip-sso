@@ -270,7 +270,8 @@ function name_id_email() {
 
 	$name_id = asserted_name_id();
 	$format  = $name_id['format'];
-	$value   = trim( $name_id['value'] );
+	// Control bytes are judged before trim(), which would strip a trailing NUL or newline.
+	$value = 1 === preg_match( '/[\x00-\x1F\x7F]/', (string) $name_id['value'] ) ? '' : trim( $name_id['value'] );
 
 	if ( '' !== $format && 1 !== preg_match( '/(?:nameid-format:)(?:emailaddress|unspecified)\z/i', $format ) ) {
 		return '';

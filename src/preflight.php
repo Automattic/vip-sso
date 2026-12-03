@@ -56,6 +56,7 @@ use function WPVIP\SSO\Security\jetpack_sso_refused;
 use function WPVIP\SSO\Security\rejects_unsolicited;
 use function WPVIP\SSO\Security\sign_in_start_client_budget;
 use function WPVIP\SSO\Security\sso_debug_enabled;
+use function WPVIP\SSO\SpKey\inspect as sp_key_inspect;
 use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
@@ -83,6 +84,7 @@ use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\VERSION;
+use const WPVIP\SSO\Users\ATTRIBUTES_MATCHED_OPTION;
 use const WPVIP\SSO\Users\ROLE_MAP_EMPTY;
 use const WPVIP\SSO\Users\ROLE_MAP_FLAT;
 use const WPVIP\SSO\Users\ROLE_MAP_MULTISITE;
@@ -531,7 +533,7 @@ function with_idp_profile( array $result, array $config ) {
 		$notes[] = 'The requested NameID format is emailAddress. Entra then sends the user principal name, which is not always the mailbox address; leave the format at unspecified.';
 	}
 
-	if ( in_array( $id, array( 'auth0', 'onelogin' ), true ) && \WPVIP\SSO\Security\allows_sha1() ) {
+	if ( in_array( $id, array( 'auth0', 'onelogin' ), true ) && allows_sha1() ) {
 		$notes[] = 'VIP_SAML_ALLOW_SHA1 is on, so SHA-1 signatures from this IdP are accepted and audited on every use.';
 	}
 
@@ -563,7 +565,7 @@ function with_idp_profile( array $result, array $config ) {
  * @return array
  */
 function with_attributes_matched( array $result ) {
-	$stored = get_option( \WPVIP\SSO\Users\ATTRIBUTES_MATCHED_OPTION, array() );
+	$stored = get_option( ATTRIBUTES_MATCHED_OPTION, array() );
 
 	if ( ! is_array( $stored ) || empty( $stored ) ) {
 		return $result;
@@ -1803,6 +1805,7 @@ function sign_in_request_profile( array $config ) {
 	}
 
 	$raw = env( 'VIP_SAML_REQUESTED_AUTHN_CONTEXT' );
+	$raw = '' === $raw ? null : $raw; // Empty is not set, as in Config\requested_authn_context().
 
 	return array(
 		'nameid_policy_format'           => terminal_safe( $format ),
@@ -2049,7 +2052,7 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
  * @return array
  */
 function check_managed_sp_key( array $config, $now, $warn_days ) {
-	$info = \WPVIP\SSO\SpKey\inspect( $config, $now );
+	$info = sp_key_inspect( $config, $now );
 
 	if ( 'none' === $info['source'] ) {
 		return check(
@@ -2580,7 +2583,7 @@ function encryption_posture( $settings, array &$detail ) {
 	$env_set = normalize_pem( env( 'VIP_SAML_SP_CERT' ) ) && normalize_pem( env( 'VIP_SAML_SP_KEY' ) );
 	$keypair = $env_set || ( '' !== (string) config_text( $sp['x509cert'] ?? '' ) && '' !== (string) config_text( $sp['privateKey'] ?? '' ) );
 	// The managed keypair decrypts but is not an SP keypair for E2: it never turns the encryption requirement on.
-	$decrypts = $keypair || 'managed' === \WPVIP\SSO\SpKey\inspect( array( 'sp' => $sp ), time() )['source'];
+	$decrypts = $keypair || 'managed' === sp_key_inspect( array( 'sp' => $sp ), time() )['source'];
 
 	if ( $detail['allow_unauthenticated_cbc'] ) {
 		$detail['allow_unauthenticated_cbc_source'] = (string) env_source( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' );

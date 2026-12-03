@@ -1920,7 +1920,7 @@ function parse_requested_authn_context( $value ) {
 		$parts
 	);
 
-	if ( in_array( null, $parts, true ) || in_array( '', $parts, true ) ) {
+	if ( array() === $parts || in_array( null, $parts, true ) || in_array( '', $parts, true ) ) {
 		return null;
 	}
 
@@ -1968,7 +1968,7 @@ function requested_authn_context() {
 	$name  = 'VIP_SAML_REQUESTED_AUTHN_CONTEXT';
 	$value = env( $name );
 
-	if ( null === $value ) {
+	if ( null === $value || '' === $value ) {
 		return false;
 	}
 

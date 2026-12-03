@@ -220,6 +220,7 @@ $required_php_saml_methods = [
 		'public function getErrors('                    => 'OneLogin\\Saml2\\Auth::getErrors() (whether php-saml accepted a logout message, src/security.php)',
 		'public function getSettings('                  => 'OneLogin\\Saml2\\Auth::getSettings() (the SP and IdP data the audience, signature and logout checks read)',
 		'public function getNameId('                    => 'OneLogin\\Saml2\\Auth::getNameId() (the NameID the identity binding and the session index read)',
+		'public function getAttributes('                => 'OneLogin\\Saml2\\Auth::getAttributes() (the validated attributes the binding subject and the attribute-name aliases read, Identity\\asserted_attributes())',
 		'public function getNameIdFormat('              => 'OneLogin\\Saml2\\Auth::getNameIdFormat() (transient NameIDs are never bound, src/identity.php)',
 		'public function getSessionIndex('              => 'OneLogin\\Saml2\\Auth::getSessionIndex() (the IdP session a single logout names, src/security.php)',
 		'public function getSLOurl('                    => 'OneLogin\\Saml2\\Auth::getSLOurl() (whether the IdP has a logout service, src/security.php)',
