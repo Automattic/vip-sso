@@ -1155,10 +1155,12 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 	}
 
 	// The IdP released no group attribute at all (not an empty or unmatched
-	// list): Super Admin is kept, as revoke_superadmin_on_explicit_empty()
-	// promises for the same case (red team 0.15.0 V-07). WordPress's
-	// `default_role` is always the fallback here, so without this an assertion
-	// that merely lacked the attribute revoked every Super Admin who signed in.
+	// list): for Super Admin this means "no groups", and Super Admin is revoked
+	// unless the result still grants it (red team 0.15.0 V-07, verify R2-01,
+	// decision A). Keycloak, Entra and Okta omit the attribute for a user in no
+	// groups, so removing someone from every group is how they are offboarded.
+	// Site roles follow the mapped result, which here is WordPress's
+	// `default_role` fallback.
 	apply_mapped_network_roles( $user, $roles, ! array_key_exists( role_attribute_name( $attributes ), $attributes ) );
 }
 
@@ -1249,14 +1251,18 @@ function mapping_grants_admin( \WP_User $user, array $attributes ) {
 
 /**
  * An empty role result normally means "leave the account alone" (no
- * default role configured, nothing matched). The one case that must not
- * be left alone: the IdP sent a group list, none of it maps, and the user
- * currently holds superadmin from an earlier login. Leaving that in place
- * means removing someone from the superadmin-granting group only takes
- * effect if a fallback role exists for them to land on. When the group
- * attribute is absent entirely (IdP misconfiguration, attribute not
- * released) nothing is revoked: stripping every superadmin because one
- * assertion lacked an attribute would be a lockout, not a correction.
+ * default role configured, nothing matched). The case that must not be left
+ * alone: the user currently holds superadmin from an earlier login and the
+ * IdP says they are in no granting group. Leaving that in place means
+ * removing someone from the superadmin-granting group only takes effect if a
+ * fallback role exists for them to land on.
+ *
+ * - The IdP sent a group list and none of it maps: Super Admin is revoked
+ *   and a queued network fan-out is cancelled.
+ * - The group attribute is absent entirely: for Super Admin this is "no
+ *   groups", because Keycloak, Entra and Okta omit the attribute for a user
+ *   in no groups (verify 0.15.0 R2-01, decision A). Super Admin is revoked;
+ *   nothing else changes, so a queued fan-out is left alone.
  *
  * @param \WP_User $user       User whose mapping resolved to nothing.
  * @param array    $attributes SAML attributes from this login.
@@ -1269,6 +1275,7 @@ function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes 
 	$attribute = role_attribute_name( $attributes );
 
 	if ( ! array_key_exists( $attribute, $attributes ) ) {
+		revoke_superadmin_group_absent( $user );
 		return;
 	}
 
@@ -1287,6 +1294,33 @@ function revoke_superadmin_on_explicit_empty( \WP_User $user, array $attributes 
 			'user_id' => (int) $user->ID,
 			'reason'  => 'group attribute present, nothing mapped',
 		) 
+	);
+}
+
+/**
+ * Revoke Super Admin from a network-mode sign-in whose assertion carried no
+ * group attribute at all (verify 0.15.0 R2-01, decision A). Keycloak, Entra
+ * and Okta omit the attribute for a user in no groups, so the absence is how
+ * removing someone from every group reaches VIP SSO. Callers run only with
+ * role management on and only when the mapped result does not grant
+ * superadmin. One `superadmin_revoked` line; site roles are not touched here.
+ * To restore a Super Admin locked out by an IdP that dropped the attribute
+ * by mistake: `wp super-admin add <user>`.
+ *
+ * @param \WP_User $user Account that signed in.
+ */
+function revoke_superadmin_group_absent( \WP_User $user ) {
+	if ( ! is_super_admin( $user->ID ) ) {
+		return;
+	}
+
+	revoke_super_admin( $user->ID );
+	\WPVIP\SSO\Security\log_event(
+		'superadmin_revoked',
+		array(
+			'user_id' => (int) $user->ID,
+			'reason'  => 'group attribute absent, treated as no groups',
+		)
 	);
 }
 
@@ -1331,8 +1365,8 @@ function role_list( $value ) {
  * @param \WP_User     $user             Existing user to update.
  * @param array        $roles            Raw filter result: flat array, or
  *                                       [ 'network' => [...] ] / [ 'sites' => [ site_id => [...] ] ].
- * @param bool         $group_absent     The assertion carried no group attribute at all: Super Admin is
- *                                       never revoked (it is still granted when the result grants it).
+ * @param bool         $group_absent     The assertion carried no group attribute at all: "no groups" for
+ *                                       Super Admin, revoked unless the result grants it (R2-01, decision A).
  */
 function apply_mapped_network_roles( \WP_User $user, array $roles, $group_absent = false ) {
 	if ( isset( $roles['network'] ) || isset( $roles['sites'] ) ) {
@@ -1360,9 +1394,11 @@ function apply_mapped_network_roles( \WP_User $user, array $roles, $group_absent
 	$grants_superadmin = isset( $network_roles['network'] ) && in_array( 'superadmin', $network_roles['network'], true );
 
 	// A result with neither part left (an unrecognized shape, or a sites value
-	// that was not a map and has just been dropped) is a role map mistake. It
-	// revokes nothing: stripping every super admin who signs in because of a
-	// typo would lock the network's administrators out.
+	// that was not a map and has just been dropped) is a role map mistake. On
+	// its own it revokes nothing: stripping every super admin who signs in
+	// because of a typo would lock the network's administrators out. An absent
+	// group attribute still revokes (R2-01): that is the IdP saying "no groups",
+	// not the map.
 	$recognized_shape = isset( $network_roles['network'] ) || isset( $network_roles['sites'] );
 
 	if ( $grants_superadmin ) {
@@ -1378,7 +1414,9 @@ function apply_mapped_network_roles( \WP_User $user, array $roles, $group_absent
 				) 
 			);
 		}
-	} elseif ( $recognized_shape && ! $group_absent && is_super_admin( $user->ID ) ) {
+	} elseif ( $group_absent ) {
+		revoke_superadmin_group_absent( $user );
+	} elseif ( $recognized_shape && is_super_admin( $user->ID ) ) {
 		// The usual way super admin is lost: the user left the granting group
 		// and now maps to an ordinary role, network-wide or per site. Audited
 		// like the explicit-empty revocation in
