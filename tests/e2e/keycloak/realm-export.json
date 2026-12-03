@@ -349,7 +349,7 @@
     {
       "clientId": "http://localhost:8092/vip-sso-shib-default",
       "name": "vip-sso-shib-default",
-      "description": "PA-vip-sso-185: behaves like a Shibboleth IdP's defaults. Signs the Response, not the assertion; encrypts the assertion (the certificate here is a placeholder: shibboleth-defaults.spec.js swaps in the SP's managed encryption certificate from its metadata); transient NameID; eduPerson OID attribute names; a pairwise-id attribute. The SP entity ID is set on the 8092 instance by the spec (VIP_SAML_SP_ENTITY_ID through the env-override fixture).",
+      "description": "PA-vip-sso-185: Shibboleth IdP defaults (Response signed, assertion encrypted, transient NameID, OID names, pairwise-id). See shibboleth-defaults.spec.js.",
       "protocol": "saml",
       "enabled": true,
       "publicClient": false,
