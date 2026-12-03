@@ -23,7 +23,7 @@
 SHIB_DIR="$SCRIPT_DIR/shibboleth"
 SHIB_GEN="$SHIB_DIR/generated"
 SHIB_IDP_METADATA_FILE="$SCRIPT_DIR/.shib-idp-metadata.xml" # mounted with the plugin (../../) into wordpress-shib
-SHIB_IDP_ORIGIN="http://localhost:8105"
+SHIB_IDP_ORIGIN="https://localhost:8105"
 SHIB_IDP_ENTITY_ID="${SHIB_IDP_ORIGIN}/idp/shibboleth"
 SHIB_USERS="shibuser1 shibuser2 shibuser3 shibadmin shibreplay"
 # A test password for static test users that exist only inside this throwaway
@@ -108,7 +108,7 @@ XML
 wait_for_shib_idp() {
 	local i
 	for i in $(seq 1 60); do
-		curl -sf "$SHIB_IDP_ENTITY_ID" 2>/dev/null | grep -q "$SHIB_IDP_ENTITY_ID" && return 0
+		curl -skf "$SHIB_IDP_ENTITY_ID" 2>/dev/null | grep -q "$SHIB_IDP_ENTITY_ID" && return 0
 		sleep 3
 	done
 	echo "the Shibboleth IdP never published its metadata at $SHIB_IDP_ENTITY_ID" >&2

@@ -4,7 +4,7 @@ const { test, expect } = require( '@playwright/test' );
 const { wp, wpResult } = require( './helpers' );
 const {
 	WP, IDP, IDP_ENTITY_ID, SERVICE, PAIRWISE_ATTRIBUTE,
-	mailOf, pairwiseOf, captureMessages, signInThroughIdp, loggedIn, algorithms,
+	mailOf, pairwiseOf, newContext, captureMessages, signInThroughIdp, loggedIn, algorithms,
 } = require( './shibboleth-instance' );
 
 /**
@@ -54,6 +54,7 @@ const removeUser = ( email ) => {
 	}
 };
 
+test.use( { ignoreHTTPSErrors: true } ); // the IdP's own certificate (page and request fixtures)
 test.describe.configure( { mode: 'serial' } );
 
 test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults', () => {
@@ -124,7 +125,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		const before = userCount();
 
 		// A fresh context: no IdP session, no WordPress session, so this is a whole new sign-in with a new transient NameID.
-		const context = await browser.newContext();
+		const context = await newContext( browser );
 		const page = await context.newPage();
 		try {
 			await signInThroughIdp( page, 'shibuser1' );
@@ -151,7 +152,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		expect( binding ).toMatch( /^[0-9a-f]{64}$/ );
 		const before = userCount();
 
-		const context = await browser.newContext();
+		const context = await newContext( browser );
 		const page = await context.newPage();
 		try {
 			await signInThroughIdp( page, 'shibuser3' );
@@ -171,7 +172,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		const id = Number( last( wp( SERVICE, `user create shib-local-admin ${ email } --role=administrator --porcelain` ) ) );
 		expect( id ).toBeGreaterThan( 0 );
 
-		const refused = await browser.newContext();
+		const refused = await newContext( browser );
 		const refusedPage = await refused.newPage();
 		try {
 			const acs = refusedPage.waitForResponse( ( r ) => r.url().startsWith( `${ WP }/sso/verify` ) && 'POST' === r.request().method(), { timeout: 60000 } );
@@ -190,7 +191,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		const before = userCount();
 
 		for ( let attempt = 1; attempt <= 2; attempt++ ) {
-			const context = await browser.newContext();
+			const context = await newContext( browser );
 			const page = await context.newPage();
 			try {
 				await signInThroughIdp( page, 'shibadmin' );
@@ -207,7 +208,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 	} );
 
 	test( 'S6: the replay cache case, reuse off (the default): a second click makes a new request with a new ID, and the IdP signs in on it', async ( { browser } ) => {
-		const context = await browser.newContext();
+		const context = await newContext( browser );
 		const page = await context.newPage();
 		/** @type {string[]} */
 		const urls = [];
@@ -245,7 +246,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 
 	test( 'S7: fact recording: what Shibboleth does with a request it has already answered, and with a request for an emailAddress NameID', async ( { browser } ) => {
 		// 1. A replayed AuthnRequest, from a browser with no WordPress record. Whatever the IdP does, WordPress must not sign anyone in.
-		const replayed = await browser.newContext();
+		const replayed = await newContext( browser );
 		const page = await replayed.newPage();
 		const messages = captureMessages( page );
 		/** @type {string} */
@@ -278,7 +279,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 
 		// 2. A request for emailAddress, for one request, through the env override.
 		wp( SERVICE, 'option update e2e_env_overrides \'{"VIP_SAML_NAMEID_FORMAT":"urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"}\' --format=json' );
-		const asked = await browser.newContext();
+		const asked = await newContext( browser );
 		const askedPage = await asked.newPage();
 		const askedMessages = captureMessages( askedPage );
 		try {

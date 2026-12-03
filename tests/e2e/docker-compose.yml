@@ -565,18 +565,22 @@ services:
   # --- Shibboleth instance (PA-vip-sso-188, tests/e2e/shibboleth-instance.sh):
   # wordpress-shib (8104) has no IdP constants, no SP keypair and no role map:
   # only the IdP's published metadata, so the sign-in runs on the plugin's own
-  # defaults. shib-idp (8105 -> 8080) is the TAP Shibboleth IdP with
+  # defaults. shib-idp (8105 -> 443) is the TAP Shibboleth IdP with
   # Shibboleth's out-of-the-box relying-party defaults and a file of static
   # users (shibboleth/). The env-override fixture lets the fact-recording probe
   # ask for an emailAddress NameID for one request. Used by
-  # shibboleth-defaults.spec.js.
+  # shibboleth-idp.spec.js.
   shib-idp:
     build:
       context: ./shibboleth
       args:
         BASE: *shib-image
+    # No working DNS: the image's usage beacon (replaced by a no-op in the
+    # Dockerfile) and anything else that would call out cannot resolve a name.
+    dns:
+      - 127.0.0.1
     ports:
-      - "8105:8080"
+      - "8105:443"
 
   wordpress-shib:
     image: *wp-image

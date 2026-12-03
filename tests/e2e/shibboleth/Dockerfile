@@ -25,10 +25,14 @@ COPY generated/idp-metadata.xml generated/sp-metadata.xml /opt/shibboleth-idp/me
 COPY generated/htpasswd.txt /opt/shibboleth-idp/conf/authn/htpasswd.txt
 COPY attribute-resolver.xml attribute-filter.xml metadata-providers.xml /opt/shibboleth-idp/conf/
 COPY idp-properties.append /tmp/idp-properties.append
-COPY tomcat-server.xml /usr/local/tomcat/conf/server.xml
 
 # idp.properties keeps the image's own sealer settings and everything else; the
-# lines appended last win (java.util.Properties). The static users are an
+# The image's own Tomcat 11 stays as it is: HTTPS on 443 with its own PEM
+# certificate in /opt/certs. The image's usage beacon (sendtierbeacon.sh, run
+# from cron) is replaced by a no-op: the stack makes no outbound requests, and
+# docker-compose.yml also gives the container no working DNS.
+#
+# The lines appended last win (java.util.Properties). The static users are an
 # htpasswd file behind Shibboleth's own HTPasswdCredentialValidator (IdP 4.0
 # and later): no LDAP, no JAAS, no second container.
 RUN set -eux; \
@@ -40,4 +44,7 @@ RUN set -eux; \
 	grep -q 'shibboleth.JAASValidator' "$pw"; \
 	sed -i 's#<ref bean="shibboleth.JAASValidator" */>#<bean parent="shibboleth.HTPasswdCredentialValidator"><property name="resource" value="%{idp.home}/conf/authn/htpasswd.txt"/></bean>#' "$pw"; \
 	grep -q 'shibboleth.HTPasswdCredentialValidator' "$pw"; \
-	chmod -R a+rX "$home/conf" "$home/credentials" "$home/metadata" /usr/local/tomcat/conf/server.xml
+	test -f /usr/bin/sendtierbeacon.sh; \
+	printf '#!/bin/sh\n# e2e: no outbound requests (the image sends a usage beacon to Internet2)\nexit 0\n' > /usr/bin/sendtierbeacon.sh; \
+	chmod +x /usr/bin/sendtierbeacon.sh; \
+	chmod -R a+rX "$home/conf" "$home/credentials" "$home/metadata"

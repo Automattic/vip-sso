@@ -36,8 +36,8 @@ docker run --rm --entrypoint sh "$BASE" -c '
 	echo "== password validators (Dockerfile greps JAASValidator here)"; grep -n "Validator" /opt/shibboleth-idp/conf/authn/password-authn-config.xml 2>&1
 	echo "== idp.properties keys the Dockerfile appends to"; grep -n "^idp\.\(entityID\|scope\|cookie\|sealer\)" /opt/shibboleth-idp/conf/idp.properties 2>&1
 	echo "== relying-party.xml present and untouched by this harness"; ls -l /opt/shibboleth-idp/conf/relying-party.xml 2>&1
-	echo "== tomcat"; ls /usr/local/tomcat/conf /usr/local/tomcat/conf/Catalina/localhost /usr/local/tomcat/webapps 2>&1 | head -40
-	echo "== tomcat server.xml connectors (replaced by tomcat-server.xml)"; grep -n "Connector\|keystore\|Keystore" /usr/local/tomcat/conf/server.xml 2>&1
-	echo "== tools the harness uses"; command -v curl keytool 2>&1
+	echo "== tomcat (kept as the image has it)"; ls /usr/local/tomcat/conf /usr/local/tomcat/webapps 2>&1 | head -40
+	echo "== tomcat server.xml connectors"; grep -n "Connector\|certificate" /usr/local/tomcat/conf/server.xml 2>&1
+	echo "== usage beacon the Dockerfile replaces"; cat /usr/bin/sendtierbeacon.sh 2>&1 | head -30; grep -n "beacon" /usr/bin/startup.sh /usr/bin/setupcron.sh 2>&1
 '
 echo "--- done. Next: bash tests/e2e/run.sh (the Shibboleth instance builds on this image, offline). ---"

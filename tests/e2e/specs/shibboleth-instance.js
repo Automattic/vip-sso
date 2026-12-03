@@ -11,7 +11,7 @@ const { expect } = require( '@playwright/test' );
  */
 
 const WP = 'http://localhost:8104';
-const IDP = 'http://localhost:8105';
+const IDP = 'https://localhost:8105';
 const IDP_ENTITY_ID = `${ IDP }/idp/shibboleth`;
 const SERVICE = 'cli-shib';
 const WEB = 'wordpress-shib';
@@ -105,6 +105,14 @@ async function signInThroughIdp( page, user, options = {} ) {
 	return seen;
 }
 
+/**
+ * A browser context for the IdP's own certificate: Playwright's `use` options
+ * do not reach browser.newContext(), so every context here asks for it.
+ *
+ * @param {import('@playwright/test').Browser} browser
+ */
+const newContext = ( browser ) => browser.newContext( { ignoreHTTPSErrors: true } );
+
 /** @param {import('@playwright/test').BrowserContext} context */
 async function loggedIn( context ) {
 	return ( await context.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) );
@@ -117,5 +125,5 @@ function algorithms( xml ) {
 
 module.exports = {
 	WP, IDP, IDP_ENTITY_ID, SERVICE, WEB, PASSWORD, SCOPE, PAIRWISE_ATTRIBUTE,
-	mailOf, pairwiseOf, captureMessages, signInThroughIdp, loggedIn, algorithms,
+	mailOf, pairwiseOf, newContext, captureMessages, signInThroughIdp, loggedIn, algorithms,
 };
