@@ -980,13 +980,16 @@ class StaticGuardsTest extends TestCase {
 		$store = $this->source_without_comments( dirname( __DIR__ ) . '/src/store.php' );
 
 		$this->assertSame( 1, substr_count( $store, "'vip_sso_sp_keypair'" ), 'one definition' );
+		$this->assertSame( 1, substr_count( $store, "'vip_sso_sp_signing_keypair'" ), 'one definition of the signing keypair option (PA-vip-sso-191)' );
 
 		foreach ( $this->layer_files() as $file ) {
 			$code = $this->source_without_comments( $file );
 
 			if ( 'store.php' !== basename( $file ) ) {
 				$this->assertStringNotContainsString( 'vip_sso_sp_keypair', $code, basename( $file ) . ' names the keypair option' );
+				$this->assertStringNotContainsString( 'vip_sso_sp_signing_keypair', $code, basename( $file ) . ' names the signing keypair option' );
 				$this->assertStringNotContainsString( 'SP_KEYPAIR_OPTION', $code, basename( $file ) . ' reads the option constant' );
+				$this->assertStringNotContainsString( 'SP_SIGNING_KEYPAIR_OPTION', $code, basename( $file ) . ' reads the signing option constant' );
 			}
 		}
 	}
@@ -1025,8 +1028,10 @@ class StaticGuardsTest extends TestCase {
 		);
 
 		// Added without autoload (a site option has none), and updated without it too.
-		$this->assertStringContainsString( "add_option( SP_KEYPAIR_OPTION, \$record, '', false )", $block[0] );
-		$this->assertStringContainsString( 'update_option( SP_KEYPAIR_OPTION, $record, false )', $block[0] );
+		// PA-vip-sso-191: the option is the one sp_key_option() names for the keypair's purpose.
+		$this->assertStringContainsString( "add_option( sp_key_option( \$purpose ), \$record, '', false )", $block[0] );
+		$this->assertStringContainsString( 'update_option( $option, $record, false )', $block[0] );
+		$this->assertStringContainsString( '$option = sp_key_option( $purpose );', $block[0] );
 	}
 
 	/** The keypair module holds no storage, no statement, and nothing that could sign. */

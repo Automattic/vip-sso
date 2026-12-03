@@ -166,15 +166,18 @@ test.describe( 'PA-185: a client that behaves like Shibboleth IdP defaults', () 
 		}
 	} );
 
-	test( 'the SP publishes its managed encryption key for the IdP to encrypt to, and asks for neither signed requests nor signed assertions', async () => {
+	test( 'the SP publishes its managed encryption key for the IdP to encrypt to and its separate signing key, signs requests, and asks for no signed assertions', async () => {
 		const xml = await ( await api.get( `${ BASE }/sso/metadata/` ) ).text();
 
 		expect( xml, 'the entity ID this file sets' ).toContain( `entityID="${ ENTITY }"` );
 		const block = ( xml.match( /<md:KeyDescriptor\b[^>]*use="encryption"[\s\S]*?<\/md:KeyDescriptor>/ ) || [ '' ] )[ 0 ];
 		expect( block, 'an encryption KeyDescriptor' ).toContain( 'X509Certificate' );
 		expect( block, 'with its EncryptionMethod list, GCM among them' ).toMatch( /EncryptionMethod\s+Algorithm="[^"]*gcm/i );
-		expect( xml, 'the managed key decrypts only: nothing is published for signing' ).not.toMatch( /<md:KeyDescriptor\b[^>]*use="signing"/ );
-		expect( xml, 'the managed key does not turn on signed requests' ).toContain( 'AuthnRequestsSigned="false"' );
+		// PA-vip-sso-191: the encryption key decrypts only; a separate managed key signs the requests.
+		const signing = xml.match( /<md:KeyDescriptor\b[^>]*use="signing"[\s\S]*?<\/md:KeyDescriptor>/g ) || [];
+		expect( signing.length, 'one signing KeyDescriptor, the managed signing key' ).toBe( 1 );
+		expect( signing[ 0 ].replace( /\s+/g, '' ), 'the encryption key is never published for signing' ).not.toContain( encryptionCert );
+		expect( xml, 'the managed signing key signs requests' ).toContain( 'AuthnRequestsSigned="true"' );
 		expect( xml, 'the covering default' ).toContain( 'WantAssertionsSigned="false"' );
 		expect( block.replace( /\s+/g, '' ), 'the same key on every request, not one per request' ).toContain( encryptionCert );
 	} );

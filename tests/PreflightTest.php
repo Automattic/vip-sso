@@ -4176,7 +4176,8 @@ class PreflightTest extends TestCase {
 		$key_check = $golden['report']['checks'][ $key_index ];
 		$this->assertSame( 'skip', $key_check['status'] );
 		$this->assertStringStartsWith( 'No SP certificate and key are set. VIP SSO makes an encryption keypair the first time the SP metadata is requested', $key_check['message'] );
-		$this->assertSame( [ 'sp_key' => [ 'source' => 'none' ] ], $key_check['detail'] );
+		// PA-vip-sso-191: the managed signing keypair is reported beside it.
+		$this->assertSame( [ 'sp_key' => [ 'source' => 'none' ], 'sp_signing_key' => [ 'source' => 'none' ] ], $key_check['detail'] );
 		$golden['report']['checks'][ $key_index ] = [
 			'id'      => 'sp_keypair',
 			'status'  => 'skip',

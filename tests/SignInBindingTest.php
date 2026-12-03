@@ -1519,7 +1519,15 @@ class SignInBindingTest extends TestCase {
 		$_COOKIE = [];
 
 		$this->assertStringStartsWith( 'redirect:', $made_up['message'] );
-		$this->assertSame( [], $GLOBALS['__wp_notoptions'], 'and no miss is ever cached' );
+		// PA-vip-sso-191: a start reads the managed signing keypair's option to
+		// sign its request. Its miss is cached like any option's, on purpose: a
+		// site whose metadata was never requested has none, so a cached miss
+		// keeps every later start free of a query, and add_option() clears it
+		// when the first metadata request makes the keypair. No sign-in record
+		// miss is ever cached.
+		$notoptions = $GLOBALS['__wp_notoptions'];
+		unset( $notoptions[1]['vip_sso_sp_signing_keypair'] );
+		$this->assertSame( [], array_filter( $notoptions ), 'and no miss is ever cached' );
 		$this->assertGreaterThanOrEqual( $reads, count( $GLOBALS['__wp_option_names_read'] ) );
 	}
 
