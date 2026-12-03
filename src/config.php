@@ -52,6 +52,14 @@ function idp_metadata_xml_path( $path ) {
 	$env_path = metadata_xml_path_setting();
 
 	if ( '' !== $env_path && file_exists( $env_path ) && ! metadata_replaced_by_idp_settings( 'file', $env_path ) ) {
+		// A file that describes several identity providers is refused, not
+		// read for its first one (PA-vip-sso-183). Not offered, so upstream
+		// builds from the XML chain instead (its WP_Error when that is
+		// empty), and preflight names the count.
+		if ( null === idp_from_env() && metadata_file_is_ambiguous( $env_path ) ) {
+			return $path;
+		}
+
 		return $env_path;
 	}
 
@@ -387,7 +395,11 @@ function idp_metadata_xml( $xml ) {
  */
 function idp_metadata_xml_last( $xml ) {
 	if ( is_string( $xml ) && '' !== trim( $xml ) ) {
-		return metadata_replaced_by_idp_settings( 'xml', $xml ) ? build_idp_metadata_xml( idp_from_env() ) : $xml;
+		if ( metadata_replaced_by_idp_settings( 'xml', $xml ) ) {
+			return build_idp_metadata_xml( idp_from_env() );
+		}
+
+		return one_idp_metadata( $xml );
 	}
 
 	if ( ! is_string( $xml ) && null !== $xml && false !== $xml ) {
@@ -410,6 +422,333 @@ function idp_metadata_xml_last( $xml ) {
 	record_metadata_set_aside( METADATA_XML_FILTER_NAME );
 
 	return build_idp_metadata_xml( $idp );
+}
+
+/**
+ * The identity provider entities a metadata document describes
+ * (PA-vip-sso-183, plan 0.15.0 section 3.6): the `entityID` of every
+ * `md:EntityDescriptor` that has an `md:IDPSSODescriptor`, in document order.
+ *
+ * A single `EntityDescriptor`, an `EntitiesDescriptor` aggregate (InCommon
+ * MDQ answers one, an institution may download one), and an aggregate that
+ * also lists service providers all read the same way: entities with no IdP
+ * role are not counted. Everything else an IdP publishes is not looked at:
+ * `md:Extensions` (`shibmd:Scope`, `mdui`, `mdrpi`), a WS-Federation
+ * `md:RoleDescriptor` (Entra), `md:Organization`, a signature on the
+ * document. The document is operator-supplied, parsed with php-saml's loader
+ * (no DOCTYPE, no network), and its own signature is not verified: the paste
+ * is the trust anchor (decision D-M1).
+ *
+ * @param mixed $xml Metadata document.
+ * @return string[]|null Entity IDs ('' for one with no entityID); null when the text is not readable XML.
+ */
+function metadata_idp_entities( $xml ) {
+	$nodes = metadata_idp_entity_nodes( $xml );
+
+	if ( null === $nodes ) {
+		return null;
+	}
+
+	return array_map(
+		static fn( $node ) => $node->getAttribute( 'entityID' ),
+		$nodes
+	);
+}
+
+/**
+ * The `md:EntityDescriptor` elements of a metadata document that carry an
+ * `md:IDPSSODescriptor`.
+ *
+ * @param mixed $xml Metadata document.
+ * @return \DOMElement[]|null Null when the text is not readable XML.
+ */
+function metadata_idp_entity_nodes( $xml ) {
+	if ( ! is_string( $xml ) || '' === trim( $xml ) || ! class_exists( '\\OneLogin\\Saml2\\Utils' ) ) {
+		return null;
+	}
+
+	$previous = libxml_use_internal_errors( true );
+
+	try {
+		$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), trim( $xml ) );
+	} catch ( \Throwable $e ) {
+		$dom = false;
+	}
+
+	$nodes = null;
+
+	if ( $dom instanceof \DOMDocument ) {
+		$xpath = new \DOMXPath( $dom );
+		$xpath->registerNamespace( 'md', 'urn:oasis:names:tc:SAML:2.0:metadata' );
+		$found = $xpath->query( '//md:EntityDescriptor[md:IDPSSODescriptor]' );
+		$nodes = array();
+
+		foreach ( $found ? $found : array() as $node ) {
+			$nodes[] = $node;
+		}
+	}
+
+	libxml_clear_errors();
+	libxml_use_internal_errors( $previous );
+
+	return $nodes;
+}
+
+/**
+ * The metadata document to use when it describes more than one identity
+ * provider (PA-vip-sso-183, plan 0.15.0 section 3.6).
+ *
+ * One entity or none: the document, untouched. Several: the operator must
+ * name the one they use with `VIP_SAML_IDP_ENTITY_ID`; when that names exactly
+ * one entity the document is cut down to that `EntityDescriptor`. Otherwise
+ * '' (refused): php-saml's parser would take the first identity provider and
+ * say nothing.
+ *
+ * @param mixed $xml Metadata document.
+ * @return mixed The document, the single entity cut from it, or ''.
+ */
+function select_idp_entity( $xml ) {
+	$nodes = metadata_idp_entity_nodes( $xml );
+
+	if ( null === $nodes || count( $nodes ) <= 1 ) {
+		return $xml;
+	}
+
+	$named = env( 'VIP_SAML_IDP_ENTITY_ID' );
+
+	if ( is_string( $named ) && '' !== $named ) {
+		$match = array_values(
+			array_filter(
+				$nodes,
+				static fn( $node ) => $node->getAttribute( 'entityID' ) === $named
+			)
+		);
+
+		if ( 1 === count( $match ) ) {
+			$single = new \DOMDocument();
+			$single->appendChild( $single->importNode( $match[0], true ) );
+			$text = $single->saveXML();
+
+			return false === $text ? '' : $text;
+		}
+	}
+
+	return '';
+}
+
+/**
+ * The XML chain's last step for a document that parses: a document that
+ * describes several identity providers is cut to the one the operator names,
+ * or refused (idp_metadata_xml_last()).
+ *
+ * Complete VIP_SAML_IDP_* settings outrank any document
+ * (idp_metadata()), so with them nothing is cut or refused. A refusal returns
+ * '' (upstream's parser throws, its `invalid-idp-metadata` WP_Error), writes
+ * one `config_value_ignored` line with the entity count and remembers the
+ * count for preflight (metadata_ambiguous()). Never the entity IDs.
+ *
+ * @param string $xml A document that parses.
+ * @return string
+ */
+function one_idp_metadata( $xml ) {
+	if ( null !== idp_from_env() ) {
+		return $xml;
+	}
+
+	$entities = metadata_idp_entities( $xml );
+
+	if ( null === $entities || count( $entities ) <= 1 ) {
+		return $xml;
+	}
+
+	$single = select_idp_entity( $xml );
+
+	if ( '' !== $single ) {
+		return $single;
+	}
+
+	$stored = stored_idp_metadata();
+	$name   = is_string( $stored ) && trim( $stored ) === trim( $xml ) ? 'sso_idp_metadata' : METADATA_XML_FILTER_NAME;
+
+	record_metadata_ambiguous( $name, count( $entities ) );
+
+	return '';
+}
+
+/**
+ * Whether a metadata file describes more than one identity provider and the
+ * operator has not named one. Read once per request and file state; a file
+ * that cannot be read is not ambiguous (upstream's own error covers it).
+ *
+ * @param string $path Local path of an existing file.
+ * @return bool
+ */
+function metadata_file_is_ambiguous( $path ) {
+	static $counts = array();
+
+	// Identified by what stat() says of it, so an edited file is read again.
+	$key = $path . ':' . (int) @filemtime( $path ) . ':' . (int) @filesize( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a file that vanished reads as 0 and is not ambiguous.
+
+	if ( ! isset( $counts[ $key ] ) ) {
+		$entities       = metadata_idp_entities( read_metadata_file( $path ) );
+		$counts[ $key ] = null === $entities ? 0 : count( $entities );
+	}
+
+	if ( $counts[ $key ] <= 1 ) {
+		return false;
+	}
+
+	record_metadata_ambiguous( 'VIP_SAML_IDP_METADATA_XML_PATH', $counts[ $key ] );
+
+	return true;
+}
+
+/**
+ * A local metadata file's text, or '' when it is not a readable regular file
+ * of a size the plugin reads (MAX_METADATA_BYTES). Never a URL or stream.
+ *
+ * @param string $path Path.
+ * @return string
+ */
+function read_metadata_file( $path ) {
+	if ( ! is_string( $path ) || ! is_local_path( $path ) || ! is_file( $path ) || ! is_readable( $path ) ) {
+		return '';
+	}
+
+	$size = filesize( $path );
+
+	if ( false === $size || $size > MAX_METADATA_BYTES ) {
+		return '';
+	}
+
+	$xml = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPressVIPMinimum.Performance.FetchingRemoteData.FileGetContentsUnknown -- a local file, the same one upstream's parser reads.
+
+	return is_string( $xml ) ? $xml : '';
+}
+
+/**
+ * Record a metadata document refused because it describes several identity
+ * providers: one `config_value_ignored` line with the count, and the count
+ * remembered for preflight (metadata_ambiguous()).
+ *
+ * @param string $name  `sso_idp_metadata`, METADATA_XML_FILTER_NAME or `VIP_SAML_IDP_METADATA_XML_PATH`.
+ * @param int    $count Identity provider entities in the document.
+ */
+function record_metadata_ambiguous( $name, $count ) {
+	$GLOBALS['vip_sso_metadata_ambiguous'][ get_current_blog_id() ] = array(
+		'name'  => $name,
+		'count' => (int) $count,
+	);
+
+	log_once( 'config_value_ignored', $name, array( 'idp_entities' => (int) $count ) );
+}
+
+/**
+ * The metadata document this site refused in this request because it
+ * describes several identity providers (record_metadata_ambiguous()).
+ *
+ * @param bool $reset Forget it first (preflight, before it builds the config).
+ * @return array{name: string, count: int}|null
+ */
+function metadata_ambiguous( $reset = false ) {
+	$site = get_current_blog_id();
+
+	if ( $reset ) {
+		unset( $GLOBALS['vip_sso_metadata_ambiguous'][ $site ] );
+	}
+
+	return $GLOBALS['vip_sso_metadata_ambiguous'][ $site ] ?? null;
+}
+
+/**
+ * The IdP metadata text the operator supplied, as upstream parses it, or ''
+ * when there is none or a filter supplied it (PA-vip-sso-183, decision D-M1).
+ *
+ * Operator sources are exactly two: the file VIP_SAML_IDP_METADATA_XML_PATH
+ * names (constant, environment or VIP_SSO_CONFIG), and the metadata pasted on
+ * the settings screen (the stored `sso_idp_metadata` option). The chain's
+ * result counts as the pasted text only when it IS that text (or the single
+ * entity cut from it): a callback on the filter that changed or replaced it
+ * is code, not the operator's paste, and so is a path another filter offers.
+ * Lessons 0.9.x: name the operator-only sources, never "whatever is
+ * configured".
+ *
+ * @return string
+ */
+function operator_metadata_xml() {
+	$path = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
+
+	if ( is_string( $path ) && '' !== trim( $path ) ) {
+		$env_path = metadata_xml_path_setting();
+
+		return ( '' !== $env_path && $path === $env_path ) ? trim( read_metadata_file( $path ) ) : '';
+	}
+
+	$stored = stored_idp_metadata();
+
+	if ( ! is_string( $stored ) || '' === trim( $stored ) ) {
+		return '';
+	}
+
+	$chain = trim( (string) apply_filters_with_direct_paste_box( 'wpsimplesaml_idp_metadata_xml', '' ) );
+
+	if ( '' === $chain ) {
+		return '';
+	}
+
+	return ( $chain === trim( $stored ) || $chain === trim( (string) select_idp_entity( trim( $stored ) ) ) ) ? $chain : '';
+}
+
+/**
+ * SHA-256 fingerprints of every signing certificate in the operator-supplied
+ * IdP metadata (operator_metadata_xml()), as php-saml's parser reads them:
+ * every `KeyDescriptor` that is not encryption-only, each certificate once.
+ * Empty when there is no operator metadata. Remembered per document.
+ *
+ * Identity\operator_named_certs() keeps only those the built configuration
+ * also holds, so a certificate that is not in the verifying configuration
+ * never joins anything through this list.
+ *
+ * @return string[]
+ */
+function operator_metadata_signing_certs() {
+	static $memo = array();
+
+	$xml = operator_metadata_xml();
+
+	if ( '' === $xml || ! class_exists( '\\OneLogin\\Saml2\\IdPMetadataParser' ) ) {
+		return array();
+	}
+
+	$key = hash( 'sha256', $xml );
+
+	if ( ! isset( $memo[ $key ] ) ) {
+		$previous = libxml_use_internal_errors( true );
+
+		try {
+			$parsed = \OneLogin\Saml2\IdPMetadataParser::parseXML( $xml );
+		} catch ( \Throwable $e ) {
+			$parsed = array();
+		}
+
+		libxml_clear_errors();
+		libxml_use_internal_errors( $previous );
+
+		$idp   = is_array( $parsed['idp'] ?? null ) ? $parsed['idp'] : array();
+		$found = array();
+
+		foreach ( array_merge( array( $idp['x509cert'] ?? '' ), (array) ( $idp['x509certMulti']['signing'] ?? array() ) ) as $cert ) {
+			$fingerprint = \WPVIP\SSO\Security\signing_cert_fingerprint( $cert );
+
+			if ( '' !== $fingerprint && ! in_array( $fingerprint, $found, true ) ) {
+				$found[] = $fingerprint;
+			}
+		}
+
+		$memo[ $key ] = $found;
+	}
+
+	return $memo[ $key ];
 }
 
 /**

@@ -294,6 +294,19 @@ function idp_metadata_problem( $xml ) {
 		return __( 'It has no signing certificate.', 'vip-sso' );
 	}
 
+	// An aggregate with several identity providers: refused unless the
+	// operator names one with VIP_SAML_IDP_ENTITY_ID (PA-vip-sso-183). With
+	// the complete VIP_SAML_IDP_* settings the document is not used at all.
+	$entities = \WPVIP\SSO\Config\metadata_idp_entities( $xml );
+
+	if ( is_array( $entities ) && count( $entities ) > 1 && null === \WPVIP\SSO\Config\idp_from_env() && '' === \WPVIP\SSO\Config\select_idp_entity( $xml ) ) {
+		return sprintf(
+			/* translators: %d: number of identity providers in the metadata. */
+			__( 'It describes %d identity providers, and VIP SSO cannot tell which one to use. Paste the metadata of the one you use, or set VIP_SAML_IDP_ENTITY_ID to its entity ID.', 'vip-sso' ),
+			count( $entities )
+		);
+	}
+
 	return '';
 }
 
