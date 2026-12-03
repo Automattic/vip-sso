@@ -533,11 +533,6 @@ function screen_sign_in_response() {
 				$assertion = null;
 			}
 
-			// Still a managed encryption key, never an operator's, so the
-			// signing mode reads the same here as at the start (PR-03).
-			if ( $assertion ) {
-				\WPVIP\SSO\SpKey\remember_managed_encryption_key( $previous );
-			}
 		}
 	}
 
@@ -4333,6 +4328,12 @@ function use_settings_private_key( \OneLogin\Saml2\Settings $settings, string $p
 	} catch ( \Throwable $e ) {
 		return false;
 	}
+
+	// The key swapped in is a managed encryption key (the overlap's previous
+	// one), never an operator's: remembered as such, so the signing mode in
+	// the reuse context reads the same here as at the start (red team 0.15.1
+	// PR-03) and it can never sign.
+	\WPVIP\SSO\SpKey\remember_managed_encryption_key( $pem );
 
 	return (string) $settings->getSPkey() === $sp['privateKey'];
 }

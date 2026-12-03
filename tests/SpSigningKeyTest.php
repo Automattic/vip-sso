@@ -1332,7 +1332,6 @@ class SpSigningKeyTest extends TestCase {
 
 		// What screen_sign_in_response() does on a verified Response signature during an overlap.
 		$this->assertTrue( \WPVIP\SSO\Security\use_settings_private_key( $verify->getSettings(), $previous ) );
-		SpKey\remember_managed_encryption_key( $previous );
 
 		$this->assertSame( $at_start, sign_in_reuse_context( $verify ), 'the signing mode is the start\'s, whichever managed encryption key decrypts' );
 	}
