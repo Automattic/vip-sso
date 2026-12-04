@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.15.1 - Unreleased
+## 0.15.1 - 2026-12-03
 
 Keycloak's default SAML client, with "Client signature required" on, now accepts the site's sign-in requests: import the SP metadata, and add the email mapper (or NameID format email) the Keycloak section of the compatibility guide describes.
+
+Release size: 2 tickets (PA-vip-sso-191, the managed SP signing key; PA-vip-sso-192, a Keycloak client left at its defaults and the realm audit) and two verify fix batches. Product code: 10 files, 1,507 lines added and 261 removed against 0.15.0, net 1,246 (`src/`, `vip-sso.php`, `uninstall.php`, `platform/`, `integration.json` and the composer files), at the 1,500-line guide; and 2,210 test and tooling lines added and 46 removed (`tests/`, `bin/`).
+
+**Red-team gate.** The 0.15.1 candidate (`c2973d6`, compared with 0.15.0) went through the chain and promises briefs and a validation pass on 2026-12-03: 0 critical, 0 high, 1 medium, 4 low and 4 info. The medium, V-01 (with the default settings no sign-in request was signed while the metadata said every one was), is fixed, and so are the four lows (V-02 to V-05) and the infos V-06 to V-08; V-09 (documentation) is fixed in the docs. Verify round 1 on `50529b9` failed (two mediums, F-01 and F-02, from the first fix batch's start budget) and its findings are fixed; round 2 on `feb2d80` passed with notes (one low, R2-01, a test timing flake, and one documentation info, R2-I1), both fixed at release. Read "Security" and `docs/SECURITY-REVIEW.md`.
 
 ### Added
 
@@ -27,6 +31,29 @@ Keycloak's default SAML client, with "Client signature required" on, now accepts
 - **The SOAP signing step never turns a completed logout into a fault (red team 0.15.1 V-07, info).**
 - **Request reuse during an encryption key rotation (red team 0.15.1 V-02, low).** During an overlap, a response decrypted with the previous managed encryption key made the reuse context read "unsigned" on `/sso/verify` while the start read "signed", so a cookie-bound sign-in was refused `unknown_request`. The previous key is now known as a managed encryption key, and the context names the request-signing mode only.
 - **Preflight sees every unusable managed key (red team 0.15.1 V-04, low, and V-06, info).** The `sp_keypair` check fails, with `reason` `generation_failed`, when the last attempt to make a managed keypair failed (OpenSSL or libsodium), where it used to pass with no key, and with `reason` `shared_certificate` when the signing certificate is also an encryption certificate.
+
+- **Documentation.** `certificates.md` gains "The managed SP signing key"; `identity-provider-compatibility.md` lists Keycloak as working with its defaults and says how request signing works for every identity provider; `configuration-reference.md`, `configure-identity-provider.md`, `audit-log.md`, `hooks.md`, `wp-cli.md`, `docs/SECURITY-REVIEW.md` and `tests/e2e/README.md` (the audit of every setting the test realm changes from Keycloak's defaults) describe the signing key and the start rules. At release (verify r2 R2-I1): the forced-site password sentence in `configure-identity-provider.md` and in this changelog names the `vip_sso_allow_alt_auth_when_forced` exception, and the `wp vip-sso preflight` example in `wp-cli.md` shows `0.15.1`.
+
+### Tests
+
+- **Counts.** Unit, final: 5,458 tests and 64,218 assertions with the one existing skip (`BuildNestedVendorTest`), `composer test:unit` exit 0 in verify r2 on `feb2d80` and again on the release commit. Verify r1 on `50529b9`: 5,454 tests, 64,071 assertions, the same skip. In verify r1, 16 of the 44 fix-batch tests in `SpSigningKeyTest` failed on the code before fix batch 1; in r2, 6 of 48 failed on `50529b9` (every new default-path test), and all pass on the head.
+- **End to end.** Keycloak: the full suite once on a fresh stack at `50529b9` (verify r1), 455 tests across every instance group: 444 passed, 1 failed (F-02, a spec that still expected the reused request to pass uncounted, fixed in batch 2) and 10 did not run after it in the serial spec, then passed alone. That run includes the Keycloak defaults client on 8106 (3 of 3, PA-vip-sso-192: client signature required on, the SP signing certificate imported from the metadata), the real Shibboleth IdP 5.2.3 (7 of 7), the Shibboleth-defaults Keycloak client (10 of 10) and the SimpleSAMLphp look-alikes for Entra, AD FS, Google and Auth0 (23 of 23). Then verify r2 at `feb2d80`: 270 tests in the 44 spec files that touch `/sso/login` or `wp-login.php`, 258 passed, 1 failed once (R2-01: the budget specs split their spend across a minute boundary) and 11 did not run after it; the spec run alone passed 15 of 15. R2-01 is fixed at release in the spec only (`ec7465b`). Okta: 42 of 42 at `50529b9` (run 1). The commits after `feb2d80` change one e2e spec, documentation and version strings only.
+- **Red-team gate on `c2973d6`:** 0 critical, 0 high, 1 medium (V-01), 4 low, 4 info. V-01 and the lows are fixed, each with a regression test that was red on the code before its fix; verify r1 showed every red-team PoC refused on `50529b9`.
+- **Verify.** Two rounds: r1 on `50529b9` failed (F-01 and F-02, medium; F-03 and F-04, low), fixed in batch 2; r2 on `feb2d80` passed with notes (R2-01, low, and R2-I1, info), both fixed at release. R2-I2 (info) is a known trade-off ("Known issues").
+
+### Known issues
+
+- **The default path has no start budget, by design (verify r2 R2-I2).** With `VIP_SAML_REJECT_UNSOLICITED` off (the default) a start writes no row and is not counted. A browser cannot be made to start or sign one from another page (the 409 gates), but a client that sends no fetch metadata, such as curl, can request as many signed requests as it likes, at one RSA-3072 private key operation each, about 1.5 ms on top of a request of about 10 ms. Turn `VIP_SAML_REJECT_UNSOLICITED` on for the per-client budget.
+- **Keycloak still needs an email mapper.** Its default client signs people in with no change to "Client signature required", but it sends the username as the NameID and no email attribute. Add the email mapper, or set the client's NameID format to email, as the Keycloak section of the compatibility guide says.
+- **Microsoft Entra ID is untested against a live tenant (decision D1).** It is tested only against a SimpleSAMLphp look-alike, built to Microsoft's documented behavior. The Entra suite (PA-vip-sso-189) waits for a dedicated tenant, and Entra is not called supported until it passes. Entra's single logout answer, which differs in issuer and may carry no `Destination`, is refused with HTTP 400 after the session has ended (PA-vip-sso-187).
+- **Google Workspace sends no group attribute by default, so in network mode with role management on a Super Admin who signs in through Google loses Super Admin at every sign-in.** Unchanged from 0.15.0; read the Google Workspace section of the compatibility guide.
+- **Okta and Google Workspace are the only identity providers whose unspecified NameID is read as an email address.** Every other identity provider needs an email attribute, or a NameID in the email address format.
+- **AD FS needs claim rules and a signature or encryption change, Auth0 signs with SHA-1 by default and is refused, and Azure AD B2C needs custom policies.** Unchanged from 0.15.0.
+- **Vendor defaults for OneLogin, Salesforce, Oracle, CyberArk, SecureAuth, Delinea, PingFederate, miniOrange, WordPress and Absorb LMS are unverified.** The compatibility guide says so row by row.
+- **F-07 (low, 0.15.0):** the matched attribute summary is an autoloaded option written whenever the set of matched names changes.
+- **F-08 (threat note, low, 0.15.0):** the first `GET /sso/metadata` on a site with no keys now generates two RSA-3072 keys, unauthenticated, each bounded by its own generation marker (one a minute, a `failed` marker one an hour).
+- **A rotation of the signing key signs with the new key at once.** An identity provider that checks request signatures refuses requests until it has the new certificate; the old one stays published for the overlap.
+- **A key rotation overlap needs the identity provider to name the encryption key**, uninstall leaves the keygen marker transient for up to an hour, and ECDSA-signed responses fail. Unchanged from 0.15.0.
 
 ## 0.15.0 - 2026-12-03
 

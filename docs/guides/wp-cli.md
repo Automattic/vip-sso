@@ -143,7 +143,7 @@ Example output, formatted here across several lines, with some `detail` fields l
 
 ```json
 {
-  "plugin_version": "0.15.0",
+  "plugin_version": "0.15.1",
   "site": "https://example.com",
   "network_mode": false,
   "ready": true,
