@@ -49,11 +49,11 @@ $required_strings = [
 	'function map_user_roles('        => 'HumanMade\\SimpleSaml\\map_user_roles() (removed and replaced by the VIP layer)',
 	// src/support.php unhooks this for proxied VIP Support logins; a rename
 	// would silently lock support out of forced-SSO sites again.
-	"add_action( 'wp_authenticate', __NAMESPACE__ . '\\\\authenticate_with_sso' )" => 'HumanMade\\SimpleSaml\\authenticate_with_sso() on wp_authenticate/10 (Support\\allow_vip_support_login() unhooks it; Security\\start_bound_sign_in_from_forced_login() runs at 9 only while it is hooked)',
+	"add_action( 'wp_authenticate', __NAMESPACE__ . '\\\\authenticate_with_sso' )" => 'HumanMade\\SimpleSaml\\authenticate_with_sso() on wp_authenticate/10 (Support\\allow_vip_support_login() unhooks it; Security\\start_bound_sign_in_from_forced_login() and SpSigningKey\\sign_upstream_forced_start() run at 9 only while it is hooked)',
 	// src/sign-in-binding.php starts bound sign-ins at priority 9 and stands
 	// down when upstream's login callback is unhooked; a rename would make
 	// has_action() report it gone and quietly disable the binding's start.
-	"add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\\\action_login' )" => 'HumanMade\\SimpleSaml\\action_login() on wpsimplesaml_action_login/10 (Security\\start_bound_sign_in_from_login_action() runs at 9 only while it is hooked)',
+	"add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\\\action_login' )" => 'HumanMade\\SimpleSaml\\action_login() on wpsimplesaml_action_login/10 (Security\\start_bound_sign_in_from_login_action() and SpSigningKey\\sign_upstream_login_start() run at 9 only while it is hooked)',
 	// Why php-saml's rejectUnsolicitedResponsesWithInResponseTo stays off:
 	// upstream passes no request ID, so the flag would refuse every
 	// SP-initiated sign-in. Revisit if upstream starts passing one.
@@ -180,6 +180,25 @@ if ( false === $process_call || false === $match_user_call ) {
 	$missing[] = 'order: wpsimplesaml_match_user now dispatches before processResponse() - Security\\require_assertion_binding() and Security\\reject_replayed_assertion() read the validated response there';
 }
 
+// SpSigningKey\sign_upstream_login_start() and sign_upstream_forced_start()
+// (src/sp-signing-key.php, 0.15.1) sign the AuthnRequest upstream builds in
+// Auth::login(), just ahead of action_login() and authenticate_with_sso(). A
+// third call to login() in upstream would send an unsigned request while the
+// SP metadata says AuthnRequestsSigned="true", so upstream must call it
+// exactly twice, once inside each of those two functions, on instance().
+$login_calls = preg_match_all( '/->login\s*\(/', $source );
+$login_sites = [ 'action_login', 'authenticate_with_sso' ];
+
+if ( 2 !== $login_calls ) {
+	$missing[] = "login: upstream calls ->login( {$login_calls} times, not 2 - SpSigningKey signs only the starts in action_login() and authenticate_with_sso(); hook every new call site before the managed signing key so no AuthnRequest goes out unsigned";
+}
+
+foreach ( $login_sites as $login_site ) {
+	if ( ! preg_match( '/function\s+' . $login_site . '\s*\(\)\s*\{(?:(?!\nfunction\s).)*?instance\(\)->login\s*\(/s', $flow ) ) {
+		$missing[] = "login: {$login_site}() in inc/namespace.php no longer calls instance()->login( - SpSigningKey signs the request on the instance it is about to call";
+	}
+}
+
 // src/upstream-cli.php removes `wp simple-saml response` (its decode
 // subcommand loads pasted XML with a bare loadXML()) by hooking WP-CLI's
 // add_command events for exactly that name. If upstream moves the command
@@ -235,8 +254,8 @@ $required_php_saml_methods = [
 	],
 	'src/Saml2/Settings.php' => [
 		'public function __construct('                  => 'OneLogin\\Saml2\\Settings::__construct() (new Settings( $config ) in Preflight and Config, and the validation-only copy src/sp-metadata.php builds)',
-		'private $_sp = array();'                                  => 'OneLogin\\Saml2\\Settings::$_sp (the property Security\\use_settings_private_key() sets through reflection so php-saml decrypts with the previous managed key during a rotation overlap; a rename or removal refuses those sign-ins as decryption_failed)',
-		'private $_security = array();'                            => 'OneLogin\\Saml2\\Settings::$_security (the property Security\\settings_with_message_signature_verified() reads and sets through reflection; a rename or removal turns the logout signature check into a refusal of every message)',
+		'private $_sp = array();'                                  => 'OneLogin\\Saml2\\Settings::$_sp (the property Security\\use_settings_private_key() sets through reflection so php-saml decrypts with the previous managed key during a rotation overlap, and SpSigningKey\\use_for_signing() sets to hand php-saml the managed signing key; a rename or removal refuses those sign-ins as decryption_failed and sends every request unsigned)',
+		'private $_security = array();'                            => 'OneLogin\\Saml2\\Settings::$_security (the property Security\\settings_with_message_signature_verified() reads and sets through reflection, and SpSigningKey\\use_for_signing() and force_unsigned() set; a rename or removal turns the logout signature check into a refusal of every message and sends every request unsigned)',
 		'public function getIdPData('                   => 'OneLogin\\Saml2\\Settings::getIdPData() (the IdP entity ID, certificates and endpoints every identity, logout and signature check reads)',
 		'public function getIdPSLOResponseUrl('         => 'OneLogin\\Saml2\\Settings::getIdPSLOResponseUrl() (whether the IdP has a logout response endpoint, src/security.php)',
 		'public function getSPData('                    => 'OneLogin\\Saml2\\Settings::getSPData() (the SP entity ID, ACS and logout URLs the audience and Destination checks read)',
@@ -338,5 +357,5 @@ if ( $missing ) {
 	exit( 1 );
 }
 
-echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 2 CLI removal checks, {$php_saml_checked} php-saml method checks, e2e check ids in sync).\n";
+echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 3 login call checks, 2 CLI removal checks, {$php_saml_checked} php-saml method checks, e2e check ids in sync).\n";
 exit( 0 );

@@ -2392,6 +2392,10 @@ function idp_logout_url( $session, $user_id = 0 ) {
 	}
 
 	try {
+		// Signed with the managed signing key unless an operator keypair
+		// signs, or request signing is off (PA-vip-sso-191).
+		\WPVIP\SSO\SpSigningKey\sign_with( $auth );
+
 		$url = (string) $auth->logout(
 			home_url( '/' ),
 			array(),
@@ -2558,9 +2562,16 @@ function action_sls_redirect( $auth ) {
 			false,
 			null,
 			true,
-			function () use ( $auth, &$sessions_ended ) {
+			function () use ( $auth, $type, &$sessions_ended ) {
 				end_sessions_named_in( $auth );
 				$sessions_ended = true;
+
+				// The NameID is read: the encryption key's job is done. php-saml
+				// signs the LogoutResponse next, with the managed signing key in
+				// its place (PA-vip-sso-191), or unsigned, never with that key.
+				if ( 'SAMLRequest' === $type ) {
+					\WPVIP\SSO\SpSigningKey\sign_with( $auth );
+				}
 			},
 			true
 		);
@@ -3073,6 +3084,10 @@ function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
 	}
 
 	end_sessions_named_in_front_channel_request( $xml, $auth );
+
+	// As the Redirect path: the LogoutResponse is signed with the managed
+	// signing key, after the NameID was read (PA-vip-sso-191).
+	\WPVIP\SSO\SpSigningKey\sign_with( $auth );
 
 	return post_logout_answer( $auth, (string) $message->id, $post['RelayState'] ?? null );
 }
@@ -4313,6 +4328,12 @@ function use_settings_private_key( \OneLogin\Saml2\Settings $settings, string $p
 		return false;
 	}
 
+	// The key swapped in is a managed encryption key (the overlap's previous
+	// one), never an operator's: remembered as such, so the signing mode in
+	// the reuse context reads the same here as at the start (red team 0.15.1
+	// PR-03) and it can never sign.
+	\WPVIP\SSO\SpKey\remember_managed_encryption_key( $pem );
+
 	return (string) $settings->getSPkey() === $sp['privateKey'];
 }
 
@@ -4560,6 +4581,14 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 
 	end_sessions_named_in_request( $request->getXML(), \WPVIP\SSO\Identity\verified_idp( $settings ) );
 
+	// The answer is signed whenever the settings hold a key and a
+	// certificate (the managed signing pair, or the operator's, PA-005) and
+	// VIP_SAML_SIGN_REQUESTS is not false: with it false, unsigned, with any
+	// key (red team 0.15.1 CH-03). Never with a managed encryption key,
+	// whatever certificate php-saml finds beside it (CH-02, PR-05). Never a
+	// fault after the sessions ended (CH-04).
+	\WPVIP\SSO\SpSigningKey\sign_settings( $settings );
+
 	$response = new \OneLogin\Saml2\LogoutResponse( $settings );
 	$response->build( $request->id );
 	$response_xml = $response->getXML();
@@ -4567,7 +4596,7 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	$sp_key  = $settings->getSPkey();
 	$sp_cert = $settings->getSPcert();
 
-	if ( $sp_key && $sp_cert ) {
+	if ( $sp_key && $sp_cert && \WPVIP\SSO\SpSigningKey\requested() && \WPVIP\SSO\SpSigningKey\key_may_sign( $settings ) ) {
 		$response_xml = \OneLogin\Saml2\Utils::addSign( $response_xml, $sp_key, $sp_cert );
 	}
 

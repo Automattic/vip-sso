@@ -218,6 +218,27 @@ class SpKeyTest extends TestCase {
 		return '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp" Version="2.0" IssueInstant="2026-12-03T00:00:00Z"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:EncryptedAssertion>' . $data . '</saml:EncryptedAssertion></samlp:Response>';
 	}
 
+	/**
+	 * Certificate bodies in the KeyDescriptors of a use.
+	 *
+	 * @return string[]
+	 */
+	private static function certs_for( DOMXPath $xpath, string $use ): array {
+		$out = [];
+
+		foreach ( $xpath->query( '//md:KeyDescriptor[@use="' . $use . '"]/ds:KeyInfo/ds:X509Data/ds:X509Certificate' ) as $node ) {
+			$out[] = preg_replace( '/\s+/', '', $node->textContent );
+		}
+
+		return $out;
+	}
+
+	/** PA-vip-sso-191: no encryption certificate is ever published for signing, and the reverse. */
+	private static function assert_one_job_per_certificate( DOMXPath $xpath ): void {
+		self::assertSame( [], array_intersect( self::certs_for( $xpath, 'encryption' ), self::certs_for( $xpath, 'signing' ) ), 'no certificate in both roles' );
+		self::assertSame( 0, $xpath->query( '//md:KeyDescriptor[not(@use)]' )->length, 'never published with use unset' );
+	}
+
 	private static function dom( string $xml ): DOMDocument {
 		return \OneLogin\Saml2\Utils::loadXML( new DOMDocument(), $xml );
 	}
@@ -371,9 +392,10 @@ class SpKeyTest extends TestCase {
 		$xpath  = $this->served();
 		$record = Store\sp_keypair_read();
 
-		$this->assertSame( 1, $xpath->query( '//md:SPSSODescriptor/md:KeyDescriptor' )->length );
-		$this->assertSame( 0, $xpath->query( '//md:KeyDescriptor[@use="signing"]' )->length, 'never published for signing' );
-		$this->assertSame( 0, $xpath->query( '//md:KeyDescriptor[not(@use)]' )->length, 'never published with use unset' );
+		// PA-vip-sso-191: the managed signing key is published beside it, as its own KeyDescriptor.
+		$this->assertSame( 2, $xpath->query( '//md:SPSSODescriptor/md:KeyDescriptor' )->length );
+		$this->assertNotContains( $record['cert'], self::certs_for( $xpath, 'signing' ), 'never published for signing' );
+		self::assert_one_job_per_certificate( $xpath );
 
 		$cert = $xpath->query( '//md:KeyDescriptor[@use="encryption"]/ds:KeyInfo/ds:X509Data/ds:X509Certificate' );
 		$this->assertSame( 1, $cert->length );
@@ -387,7 +409,9 @@ class SpKeyTest extends TestCase {
 		$this->assertSame( SpKey\ENCRYPTION_METHODS, $methods );
 		$this->assertSame( 'http://www.w3.org/2009/xmlenc11#aes256-gcm', $methods[0], 'GCM first' );
 		$this->assertLessThan( array_search( 'http://www.w3.org/2001/04/xmlenc#aes256-cbc', $methods, true ), array_search( 'http://www.w3.org/2009/xmlenc11#aes128-gcm', $methods, true ), 'both GCM entries before any CBC one' );
-		$this->assertSame( 'false', $xpath->query( '//md:SPSSODescriptor' )->item( 0 )->getAttribute( 'AuthnRequestsSigned' ), 'requests stay unsigned: the key is for decryption' );
+		// PA-vip-sso-191: requests are signed, by the separate signing key; the encryption key still decrypts only.
+		$this->assertSame( 'true', $xpath->query( '//md:SPSSODescriptor' )->item( 0 )->getAttribute( 'AuthnRequestsSigned' ) );
+		$this->assertSame( [ Store\sp_keypair_read( false, 'signing' )['cert'] ], self::certs_for( $xpath, 'signing' ) );
 	}
 
 	public function test_the_metadata_document_is_schema_valid_and_carries_no_key_material(): void {
@@ -432,9 +456,12 @@ class SpKeyTest extends TestCase {
 		$dom   = self::dom( $xml );
 		$xpath = new DOMXPath( $dom );
 		$xpath->registerNamespace( 'md', self::MD );
+		$xpath->registerNamespace( 'ds', self::DS );
 
 		$this->assertSame( 1, $xpath->query( '//md:KeyDescriptor[@use="encryption"]' )->length );
-		$this->assertSame( 0, $xpath->query( '//md:KeyDescriptor[@use="signing"]' )->length );
+		// PA-vip-sso-191: one signing KeyDescriptor, the managed signing key's, never the encryption key's.
+		$this->assertSame( [ Store\sp_keypair_read( false, 'signing' )['cert'] ], self::certs_for( $xpath, 'signing' ) );
+		self::assert_one_job_per_certificate( $xpath );
 		$this->assertSame( SpKey\ENCRYPTION_METHODS[0], $xpath->query( '//md:KeyDescriptor/md:EncryptionMethod' )->item( 0 )->getAttribute( 'Algorithm' ) );
 	}
 
@@ -627,7 +654,9 @@ class SpKeyTest extends TestCase {
 		$this->assertSame( 2, $certs->length );
 		$this->assertSame( $record['cert'], preg_replace( '/\s+/', '', $certs->item( 0 )->textContent ) );
 		$this->assertSame( $old['cert'], preg_replace( '/\s+/', '', $certs->item( 1 )->textContent ) );
-		$this->assertSame( 0, $xpath->query( '//md:KeyDescriptor[@use="signing"]' )->length );
+		// PA-vip-sso-191: neither encryption certificate is published for signing; the signing key was not rotated.
+		$this->assertSame( [ Store\sp_keypair_read( false, 'signing' )['cert'] ], self::certs_for( $xpath, 'signing' ) );
+		self::assert_one_job_per_certificate( $xpath );
 	}
 
 	public function test_during_the_overlap_a_response_is_decrypted_with_the_key_it_was_encrypted_to(): void {
@@ -919,7 +948,9 @@ class SpKeyTest extends TestCase {
 
 		$xpath = $this->served();
 
-		$this->assertSame( 0, $xpath->query( '//md:KeyDescriptor' )->length, 'no key is published, as before 0.15.0' );
+		$this->assertSame( 0, $xpath->query( '//md:KeyDescriptor[@use="encryption"]' )->length, 'no encryption key is published, as before 0.15.0' );
+		// PA-vip-sso-191: the separate signing key does not depend on the encryption record.
+		$this->assertSame( [ Store\sp_keypair_read( false, 'signing' )['cert'] ], self::certs_for( $xpath, 'signing' ) );
 	}
 
 	// ---- preflight ----

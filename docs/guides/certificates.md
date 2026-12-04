@@ -1,6 +1,6 @@
 # Signing, encryption, and certificate rotation
 
-VIP SSO validates the **signature** on every Security Assertion Markup Language (SAML) single sign-on (SSO) response from the identity provider (IdP) against the identity provider's certificate. The site also has a service provider (SP) key to decrypt encrypted assertions: one that VIP SSO makes and manages by itself (since 0.15.0), or one you supply, which can also sign the requests the site sends. This page covers the certificates, the managed key, the signature policy, and how to rotate the identity provider's certificate and the managed key without an outage.
+VIP SSO validates the **signature** on every Security Assertion Markup Language (SAML) single sign-on (SSO) response from the identity provider (IdP) against the identity provider's certificate. The site also has service provider (SP) keys: one to decrypt encrypted assertions and one to sign the requests the site sends. VIP SSO makes and manages both by itself (the encryption key since 0.15.0, the signing key since 0.15.1), or you supply one keypair that does both jobs. This page covers the certificates, the managed keys, the signature policy, and how to rotate the identity provider's certificate and the managed keys without an outage.
 
 > **Prerequisites**
 > - The identity provider is [configured](configure-identity-provider.md).
@@ -8,8 +8,8 @@ VIP SSO validates the **signature** on every Security Assertion Markup Language 
 
 ## Limitations
 
-- An SP private key you supply is read only from a constant or the environment. It is never stored in the database. The managed key (since 0.15.0) is the one exception: it is stored in the database, with the private key sealed, and it decrypts only. No private key, sealed or not, is shown on the settings screen, in `wp vip-sso status`, in `wp vip-sso preflight`, in the audit log, or in the `vip-sso/status` ability.
-- `VIP_SAML_SIGN_REQUESTS`, `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED`, `VIP_SAML_REQUIRE_AES_GCM`, and `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` apply only while both the SP certificate and the SP private key are set. `VIP_SAML_WANT_ASSERTIONS_SIGNED` and `VIP_SAML_WANT_MESSAGES_SIGNED` apply on every site.
+- An SP private key you supply is read only from a constant or the environment. It is never stored in the database. The managed keys are the one exception: they are stored in the database, with the private keys sealed. The encryption key decrypts only and the signing key signs only. No private key, sealed or not, is shown on the settings screen, in `wp vip-sso status`, in `wp vip-sso sp-key status`, in `wp vip-sso preflight`, in the audit log, or in the `vip-sso/status` ability.
+- `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED`, `VIP_SAML_REQUIRE_AES_GCM`, and `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` apply only while both the SP certificate and the SP private key are set. `VIP_SAML_SIGN_REQUESTS` applies on every site since 0.15.1: with your keypair it signs with that, otherwise with the managed signing key. `VIP_SAML_WANT_ASSERTIONS_SIGNED` and `VIP_SAML_WANT_MESSAGES_SIGNED` apply on every site.
 - The SAML library in VIP SSO does not check certificate expiry dates. An expired identity provider certificate keeps working until the identity provider signs with a different certificate.
 - Single logout supports the HTTP-Redirect binding, plus the SOAP binding for sign-out requests from the identity provider. SOAP sign-out requests must be signed on the `LogoutRequest` element and must not contain encrypted content, such as an encrypted NameID.
 
@@ -17,7 +17,7 @@ VIP SSO validates the **signature** on every Security Assertion Markup Language 
 
 Without an SP certificate and key that you set:
 
-- Sign-in requests to the identity provider are not signed.
+- Sign-in requests, single logout requests and single logout responses to the identity provider are signed with the managed SP signing key (since 0.15.1), with RSA-SHA256, once the site's SP metadata has been requested. Read [The managed SP signing key](#the-managed-sp-signing-key). Set `VIP_SAML_SIGN_REQUESTS` to `false` to send them unsigned.
 - The identity provider's signature must cover the one assertion in the response: a signature on the response or on the assertion is accepted, and anything else is refused. To require the assertion itself to be signed, see `VIP_SAML_WANT_ASSERTIONS_SIGNED` under [Signature policy options](#signature-policy-options).
 - Encrypted assertions are decrypted with the managed SP key, which the site makes the first time its SP metadata is requested. Read [The managed SP encryption key](#the-managed-sp-encryption-key).
 
@@ -49,6 +49,21 @@ If the WordPress salts change (a security rotation, a site restored with other k
 
 The first request for `/sso/metadata` makes the key, which is one RSA-3072 generation. That request is public, so VIP SSO marks the work in a transient (`generating` for a minute, or `failed` for an hour after OpenSSL or libsodium failed), and other requests meanwhile publish the document without the key. If two requests arrive at the same instant, both can generate, and one key is kept. Uninstalling the plugin removes the option but not that short transient, which expires within the hour. `wp vip-sso sp-key rotate` clears a `failed` marker.
 
+## The managed SP signing key
+
+Some identity providers refuse a request that is not signed, and Keycloak's default SAML client does ("Client signature required"). So that this works with no setup, VIP SSO also makes a signing key for you (since 0.15.1). It is a separate keypair from the managed encryption key, and no key ever does both jobs. Setting `VIP_SAML_SP_CERT` or `VIP_SAML_SP_KEY` turns it off, as it does the encryption key: your keypair always wins. Setting `VIP_SAML_SIGN_REQUESTS` to `false` turns it off too: nothing is signed, and no signing key is made or published.
+
+- **What it is.** An RSA-3072 key and a self-signed certificate valid for 10 years, made with the managed encryption key the first time `/sso/metadata` is requested, or by `wp vip-sso sp-key rotate --use=signing`. Never by a sign-in or by building the configuration.
+- **Where it lives.** Its own option, `vip_sso_sp_signing_keypair`, stored the same way as the encryption key (not autoloaded, a network option in network mode, sealed under `wp_salt( 'auth' )`), with a different sealing label, so the two sealed keys cannot be swapped. Uninstalling the plugin deletes it.
+- **What it does.** It signs and never decrypts. The SP metadata publishes its certificate as a signing key only (`use="signing"`) and says `AuthnRequestsSigned="true"`. VIP SSO signs each sign-in request (HTTP-Redirect) on every path that starts one (`/sso/login`, the forced SSO redirect from `wp-login.php`, and the bound start of `VIP_SAML_REJECT_UNSOLICITED`), each single logout request it sends, and each single logout response it sends back (HTTP-Redirect, HTTP-POST and SOAP), always with RSA-SHA256 (SHA-256 digests for the HTTP-POST response). The private key is handed to the SAML library only just before one of those is signed. On `/sso/sls` that happens after the logout request's NameID has been decrypted, and the signing key then replaces the encryption key in the settings, so the two are never in use together.
+- **When it cannot be used.** If the sealed key no longer opens (the salts changed) or its record is unreadable, requests go out unsigned, an `sp_signing_key_unavailable` line is written (at most once an hour per reason), the SP metadata stops saying that requests are signed, and the `sp_keypair` check of `wp vip-sso preflight` fails. VIP SSO never signs with the encryption key instead. An identity provider that ignores request signatures still signs people in. Run `wp vip-sso sp-key rotate --use=signing`, then give the identity provider the new SP metadata.
+- **Show it.** `wp vip-sso sp-key status` prints both keys: the encryption key's rows as before, and the signing key's with a `signing_` prefix (`signing_source` is `env`, `filter`, `managed`, `disabled` or `none`). `wp vip-sso preflight` reports both in `sp_keypair`, the signing key in `detail.sp_signing_key`.
+
+### Rotate the managed signing key
+
+1. Run `wp vip-sso sp-key rotate --use=signing` (optionally `--overlap-days=<days>`, 1 to 90, 30 by default). Requests are signed with the new key from then on. The old certificate stays published for the overlap, after the new one.
+2. Give the identity provider the new SP metadata from `/sso/metadata`, or upload the new certificate. An identity provider that checks request signatures (Keycloak with "Client signature required") refuses requests signed with the new key until it has the new certificate, so do this straight away.
+
 ## Add an SP certificate and key
 
 1. Generate an X.509 certificate and private key pair for the site, in PEM format.
@@ -74,7 +89,7 @@ In a browser, the `/sso/metadata` path shows the SP metadata with the certificat
 |---|---|---|---|
 | `VIP_SAML_WANT_ASSERTIONS_SIGNED` | `covering` | No | The signature mode. `covering` accepts a verified signature on the response or on the assertion that covers the one assertion. `assertion` requires the assertion itself to be signed. |
 | `VIP_SAML_WANT_MESSAGES_SIGNED` | `false` | No | Require the identity provider to sign whole messages: sign-in responses, and single logout requests and responses. For a SOAP sign-out request, the signature on the `LogoutRequest` element satisfies it. |
-| `VIP_SAML_SIGN_REQUESTS` | `true` | Yes | Sign sign-in requests, single logout requests, and single logout responses sent to the identity provider. |
+| `VIP_SAML_SIGN_REQUESTS` | `true` | No (since 0.15.1) | Sign sign-in requests, single logout requests, and single logout responses sent to the identity provider: with your SP certificate and key when they are set, otherwise with the managed SP signing key. `false` sends them unsigned, and no managed signing key is made or published. |
 | `VIP_SAML_WANT_ASSERTIONS_ENCRYPTED` | `false` | Yes | Reject assertions that are not encrypted to the SP certificate. |
 | `VIP_SAML_REQUIRE_AES_GCM` | `false` | Yes | Refuse encrypted assertions unless the content is encrypted with AES-GCM. |
 | `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` | `false` | Yes | Escape hatch: decrypt an encrypted assertion even when the response is not signed and the content is not AES-GCM. Read [Encrypted assertions need a signed response or AES-GCM](#encrypted-assertions-need-a-signed-response-or-aes-gcm) first. |

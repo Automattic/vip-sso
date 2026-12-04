@@ -1871,6 +1871,10 @@ require_once dirname( __DIR__ ) . '/src/store.php';
 if ( is_file( dirname( __DIR__ ) . '/src/sp-key.php' ) ) {
 	require_once dirname( __DIR__ ) . '/src/sp-key.php';
 }
+// PA-vip-sso-191: likewise absent on the base commit.
+if ( is_file( dirname( __DIR__ ) . '/src/sp-signing-key.php' ) ) {
+	require_once dirname( __DIR__ ) . '/src/sp-signing-key.php';
+}
 require_once dirname( __DIR__ ) . '/src/security.php';
 require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
 require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';

@@ -31,7 +31,9 @@ test.describe( 'UI-configured IdP (no env config)', () => {
 			expect( xml, 'no IdP data' ).not.toContain( 'IDPSSODescriptor' );
 			// PA-vip-sso-180: with no operator keypair the managed encryption certificate is published, for encryption only.
 			expect( xml, 'the managed encryption key is published' ).toMatch( /<md:KeyDescriptor\b[^>]*use="encryption"/ );
-			expect( xml, 'no operator keypair: nothing is published for signing' ).not.toMatch( /<md:KeyDescriptor\b[^>]*use="signing"/ );
+			// PA-vip-sso-191: no operator keypair, so the separate managed signing key is published for signing only.
+			expect( ( xml.match( /<md:KeyDescriptor\b[^>]*use="signing"/g ) || [] ).length, 'the managed signing key is published for signing' ).toBe( 1 );
+			expect( xml, 'requests are signed' ).toMatch( /<md:SPSSODescriptor\b[^>]*\bAuthnRequestsSigned="true"/ );
 		}
 
 		// Sign-in still has nothing to work with: upstream's not-configured answer.

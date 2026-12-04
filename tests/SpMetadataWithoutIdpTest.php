@@ -130,10 +130,17 @@ class SpMetadataWithoutIdpTest extends TestCase {
 		$this->assertSame( 'https://example.com/sso/sls', self::attr( $xpath, '//md:SPSSODescriptor/md:SingleLogoutService', 'Location' ) );
 		$this->assertSame( 'false', self::attr( $xpath, '//md:SPSSODescriptor', 'WantAssertionsSigned' ), 'the default `covering` mode (PA-vip-sso-177): a signature on the Response or the Assertion' );
 		$this->assertSame( 1, $xpath->query( '//md:SPSSODescriptor' )->length );
-		// No SP certificate is configured, so the managed keypair (PA-vip-sso-180)
-		// is published for encryption only, never for signing.
-		$this->assertSame( 1, $xpath->query( '//md:KeyDescriptor' )->length, 'the managed encryption certificate only' );
+		// No SP certificate is configured, so the managed encryption keypair
+		// (PA-vip-sso-180) is published for encryption only, and the separate
+		// managed signing keypair (PA-vip-sso-191) for signing only.
+		$this->assertSame( 2, $xpath->query( '//md:KeyDescriptor' )->length, 'the two managed certificates' );
 		$this->assertSame( 1, $xpath->query( '//md:KeyDescriptor[@use="encryption"]' )->length );
+		$this->assertSame( 1, $xpath->query( '//md:KeyDescriptor[@use="signing"]' )->length );
+		$this->assertNotSame(
+			$xpath->query( '//md:KeyDescriptor[@use="encryption"]//ds:X509Certificate' )->item( 0 )->textContent,
+			$xpath->query( '//md:KeyDescriptor[@use="signing"]//ds:X509Certificate' )->item( 0 )->textContent,
+			'no certificate in both roles'
+		);
 	}
 
 	public function test_the_document_carries_no_idp_data(): void {

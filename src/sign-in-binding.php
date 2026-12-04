@@ -385,15 +385,7 @@ function start_bound_sign_in_from_forced_login( $username = '', $password = '' )
 		return;
 	}
 
-	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only; core's own login form, refused by refuse_password_when_forced().
-	$credentials = ( is_string( $username ) && '' !== $username ) || ( is_string( $password ) && '' !== $password ) || isset( $_POST['log'] ) || isset( $_POST['pwd'] );
-
-	// block_alt_auth_when_forced( true ) is true only where a site lets other
-	// sign-ins through under forced SSO; there the password is not refused, so
-	// the attempt starts as it did before.
-	if ( $credentials && ! block_alt_auth_when_forced( true ) ) {
-		remove_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
-		refuse_forced_credentials_before_password_check( $password );
+	if ( end_forced_credential_start( $username, $password ) ) {
 		return;
 	}
 
@@ -403,6 +395,65 @@ function start_bound_sign_in_from_forced_login( $username = '', $password = '' )
 	}
 
 	start_bound_sign_in( \HumanMade\SimpleSaml\get_redirection_url() );
+}
+
+/**
+ * A forced-site credential attempt starts nothing, signs nothing and is
+ * counted nowhere, on either path (red team 0.13.1 VAL-02; the default path
+ * since verify 0.15.1 r1 F-04): wp_signon() with a username or password, or
+ * a POST carrying `log` or `pwd`. Upstream's redirect is unhooked for the
+ * request and the attempt is refused at the start of the `authenticate`
+ * chain, with no password evaluated
+ * (refuse_forced_credentials_before_password_check()). Where the refusal does
+ * not apply (`vip_sso_allow_alt_auth_when_forced`, block_alt_auth_when_forced()
+ * true), the attempt starts a sign-in as before and this returns false.
+ *
+ * The caller has checked that SSO is forced and upstream's redirect is hooked.
+ *
+ * @param mixed $username Submitted username (wp_signon() passes it).
+ * @param mixed $password Submitted password.
+ * @return bool True when the attempt was ended here: the caller starts nothing.
+ */
+function end_forced_credential_start( $username, $password ) {
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only; core's own login form, refused by refuse_password_when_forced().
+	$credentials = ( is_string( $username ) && '' !== $username ) || ( is_string( $password ) && '' !== $password ) || isset( $_POST['log'] ) || isset( $_POST['pwd'] );
+
+	// block_alt_auth_when_forced( true ) is true only where a site lets other
+	// sign-ins through under forced SSO; there the password is not refused, so
+	// the attempt starts as it did before.
+	if ( ! $credentials || block_alt_auth_when_forced( true ) ) {
+		return false;
+	}
+
+	remove_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
+	refuse_forced_credentials_before_password_check( $password );
+
+	return true;
+}
+
+/**
+ * The gates of upstream's own starts on the default path
+ * (VIP_SAML_REJECT_UNSOLICITED off; SpSigningKey\sign_upstream_login_start()
+ * and sign_upstream_forced_start()), the same two the bound start applies
+ * first (verify 0.15.1 r1 F-01): a speculative request
+ * (request_is_speculative()) and a request that is not a top-level document
+ * navigation (request_is_subresource(), whatever Sec-Fetch-Site says) get the
+ * HTTP 409 "Sign-in not started" page, never stored, and nothing is built,
+ * signed or counted. So no page can make its visitors' browsers start or sign
+ * a sign-in here. A request without fetch metadata (an older browser, curl)
+ * passes, as before. The default path has no start budget: it writes no row.
+ *
+ * @param string $redirect Where the user lands after sign-in (RelayState).
+ */
+function gate_upstream_start( $redirect ) {
+	if ( request_is_speculative() ) {
+		refuse_speculative_start( $redirect );
+	}
+
+	if ( request_is_subresource() ) {
+		send_start_response_headers();
+		refuse_subresource_start( $redirect );
+	}
 }
 
 /**
@@ -571,6 +622,20 @@ function start_bound_sign_in( $redirect ) {
 	$reuse = reuses_sign_in_start();
 
 	if ( null !== $live && $reuse ) {
+		// A request sent again writes nothing, but signing it costs a private
+		// key operation, so it is counted in the client's budget like any
+		// start that signs (red team 0.15.1 CH-06); taken back below when it
+		// is not sent again, so the start is not counted twice.
+		$counted = signing_start_counted();
+
+		if ( false === $counted ) {
+			refuse_capped_sign_in_start( $redirect, 'client' );
+		}
+
+		// The managed signing key signs the request sent again (PA-vip-sso-191),
+		// unless an operator keypair does, or request signing is off.
+		\WPVIP\SSO\SpSigningKey\sign_with( $auth );
+
 		$again = reusable_sign_in_url( $auth, $held, $live, $redirect );
 
 		if ( '' !== $again ) {
@@ -581,16 +646,24 @@ function start_bound_sign_in( $redirect ) {
 			wp_redirect( $again ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- the configured IdP's own SSO endpoint, built by php-saml, never user input.
 			exit;
 		}
+
+		if ( true === $counted ) {
+			uncount_signing_start();
+		}
 	}
 
 	$budget = sign_in_start_budget();
 
-	if ( 'ceiling' === $budget ) {
-		start_cookie_bound_sign_in( $auth, $redirect );
+	if ( 'row' !== $budget && 'ceiling' !== $budget ) {
+		refuse_capped_sign_in_start( $redirect, 'client' );
 	}
 
-	if ( 'row' !== $budget ) {
-		refuse_capped_sign_in_start( $redirect, 'client' );
+	// Signed only once the start is inside its client's budget, which counted
+	// it (red team 0.15.1 CH-06): a new request, row-bound or cookie-bound.
+	\WPVIP\SSO\SpSigningKey\sign_with( $auth );
+
+	if ( 'ceiling' === $budget ) {
+		start_cookie_bound_sign_in( $auth, $redirect );
 	}
 
 	$url   = (string) $auth->login( $redirect, array(), false, false, true );
@@ -695,6 +768,55 @@ function sign_in_start_budget() {
 }
 
 /**
+ * Count a bound start that will sign its AuthnRequest with the managed
+ * signing key but writes no row (a request sent again, reusable_sign_in_url())
+ * in its client's budget, the one sign_in_start_budget() counts row-writing
+ * starts in (red team 0.15.1 CH-06). Each such start costs an RSA-3072
+ * private key operation, so one client cannot spend more of them a minute
+ * than it may start sign-ins. The ceiling is not counted: it protects the
+ * options table, which these starts never write. Only with
+ * VIP_SAML_REJECT_UNSOLICITED on: the default path has no start budget, only
+ * the gates (gate_upstream_start(), verify 0.15.1 r1 F-01).
+ *
+ * @return bool|null True when counted and inside the budget, false when past
+ *                   it (taken back again: the caller refuses with the 429
+ *                   page), null when nothing is counted (the managed key does
+ *                   not sign here, SpSigningKey\will_sign(), or the cache
+ *                   cannot count).
+ */
+function signing_start_counted() {
+	if ( ! \WPVIP\SSO\SpSigningKey\will_sign() || ! function_exists( 'wp_cache_add' ) || ! function_exists( 'wp_cache_incr' ) ) {
+		return null;
+	}
+
+	if ( function_exists( 'wp_cache_add_global_groups' ) ) {
+		wp_cache_add_global_groups( array( SIGN_IN_RATE_GROUP ) );
+	}
+
+	$key    = sign_in_rate_key( 'client|' . sign_in_start_client_key() );
+	$client = count_sign_in_start( $key );
+
+	if ( ! is_int( $client ) ) {
+		return null;
+	}
+
+	if ( $client > sign_in_start_client_budget() ) {
+		uncount_sign_in_start( $key );
+
+		return false;
+	}
+
+	return true;
+}
+
+/**
+ * Take back a start signing_start_counted() counted.
+ */
+function uncount_signing_start() {
+	uncount_sign_in_start( sign_in_rate_key( 'client|' . sign_in_start_client_key() ) );
+}
+
+/**
  * The object cache key of one count of sign-in starts in this window: the
  * options table the rows land in (the main site's, on a network) and what is
  * counted, hashed, so no client key is ever stored as written.
@@ -751,8 +873,10 @@ function uncount_sign_in_start( $key ) {
  */
 function sign_in_start_client_budget() {
 	/**
-	 * Filters how many sign-in starts that write rows one client may make per
-	 * minute before it gets the 429 page.
+	 * Filters how many sign-in starts one client may make per minute before
+	 * it gets the 429 page, while VIP_SAML_REJECT_UNSOLICITED is on: starts
+	 * that write rows, and a request sent again when the managed signing key
+	 * signs it. The default path (the setting off) has no start budget.
 	 *
 	 * @param int $budget Default SIGN_IN_STARTS_PER_CLIENT (120).
 	 */
@@ -1233,7 +1357,11 @@ function sign_in_reuse_context( $auth ) {
 	}
 
 	// Whether requests are signed, and with what (red team 0.13.1 VAL-01).
-	$signing = empty( $security['authnRequestsSigned'] ) ? 'unsigned' : 'signed ' . (string) ( $security['signatureAlgorithm'] ?? '' );
+	// With the managed signing key the state is read the same way on the
+	// start and on /sso/verify, where the settings carry no signing flag
+	// (PA-vip-sso-191); otherwise from php-saml's flags, as before.
+	$managed = \WPVIP\SSO\SpSigningKey\label( $settings );
+	$signing = '' !== $managed ? $managed : ( empty( $security['authnRequestsSigned'] ) ? 'unsigned' : 'signed ' . (string) ( $security['signatureAlgorithm'] ?? '' ) );
 
 	// The NameIDPolicy format and the requested authentication context the
 	// request carries (verify 0.13.1 r2 V2-06, PA-vip-sso-174).

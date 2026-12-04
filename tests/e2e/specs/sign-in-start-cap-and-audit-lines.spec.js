@@ -22,8 +22,11 @@ const { WEB, CLI, COOKIE, TOKEN_FORM, NONCE_FORM, PER_CLIENT, WINDOW, startRows,
  *     The start budgets (red team 0.13.1 VAL-02): one client (REMOTE_ADDR)
  *     past 120 starts that write rows in 60 s is refused with HTTP 429
  *     "Sign-in is busy" and a Retry-After header, writes no row and one
- *     `sign_in_start_capped` line (`site_id`, `cap` `client`, no address);
- *     a browser with a live request still passes.
+ *     `sign_in_start_capped` line (`site_id`, `cap` `client`, no address).
+ *     0.15.1 (red team 0.15.1 CH-06): a browser with a live request is sent
+ *     on again only inside the budget when the managed signing key signs the
+ *     request it resends; with no managed signing key (VIP_SAML_SIGN_REQUESTS
+ *     false, or an operator keypair) the resend is still not counted.
  *     0.14.0 (plan 3.3): past the ceiling (6,000 per options table in 60 s) a
  *     new start is no longer the 429 of 0.13.1. It gets a redirect to the IdP
  *     and a signed cookie (`v1.<payload>.<mac>`, under 300 bytes, in the same
@@ -79,6 +82,35 @@ const CLIENT_TEXT = 'Too many sign-ins have started from your network in the las
 test.describe.configure( { mode: 'serial' } );
 
 const sleep = ( ms ) => new Promise( ( resolve ) => setTimeout( resolve, ms ) );
+
+/**
+ * Verify 0.15.1 r2 R2-01: the start budgets count per wall-clock minute on the
+ * server (src/sign-in-binding.php sign_in_rate_key(): floor( time() / 60 )). A
+ * spend that crosses a minute boundary splits across two windows, finishes all
+ * 120 starts without a 429, and the starts meant to be refused land in the
+ * fresh window. So before a test spends the budget, wait by the server's clock
+ * until at least `need` seconds of the current window are left. The spend of
+ * 120 starts takes about 6 s; everything a test counts, up to its last
+ * refusal, fits in 40 s. The wait (at most one window) is added to the
+ * test's timeout.
+ *
+ * @param {number} need Seconds of the window the test needs.
+ */
+async function startInsideOneWindow( need = 40 ) {
+	const before = Date.now();
+	const r = wpResult( CLI, 'eval \'echo "NOW:" . microtime( true );\'' );
+	const after = Date.now();
+	const m = r.out.match( /NOW:([0-9.]+)/ );
+	expect( m, `the server clock (got ${ r.out.trim() })` ).toBeTruthy();
+	// The server read its clock somewhere between before and after; assume the earliest, so the wait errs long.
+	const offset = Number( m[ 1 ] ) * 1000 - before;
+	const span = WINDOW * 1000;
+	const left = span - ( ( after + offset ) % span );
+	if ( left < need * 1000 ) {
+		test.info().setTimeout( test.info().timeout + left + 2000 );
+		await sleep( left + 1000 );
+	}
+}
 
 /** One cookie-less /sso/login from this address, on a request context of its own (no cookie carried over). */
 async function freshStart() {
@@ -228,8 +260,9 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 		}
 	} );
 
-	test( 'past its budget of 120 starts a minute, one client is refused with 429 "Sign-in is busy", Retry-After, no rows and one audit line; a live request still passes', async ( { browser } ) => {
+	test( 'past its budget of 120 starts a minute, one client is refused with 429 "Sign-in is busy", Retry-After, no rows and one audit line; a live request the managed key would sign again is refused too', async ( { browser } ) => {
 		clearStartState();
+		await startInsideOneWindow(); // R2-01: the held start, the spend and every refusal below count in one window.
 
 		const holder = await browser.newContext();
 
@@ -243,7 +276,7 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 			let spent = 1;
 			for ( ; spent < PER_CLIENT; spent += 1 ) {
 				if ( 302 !== ( await freshStart() ).status ) {
-					break; // a minute boundary reset the budget part-way; the refusals below still need it spent.
+					break; // an early refusal; startInsideOneWindow() keeps the window from turning during the spend.
 				}
 			}
 			const rows = startRows();
@@ -254,7 +287,7 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 			for ( let i = 0; i < 4; i += 1 ) {
 				const refused = await freshStart();
 				if ( 302 === refused.status ) {
-					continue; // the window turned: a fresh budget; the unit tests pin the exact count.
+					continue; // not expected inside one window; the refusedSeen check below fails if none was refused.
 				}
 				refusedSeen += 1;
 				expect( refused.status, `start ${ i + 1 } past the budget` ).toBe( 429 );
@@ -275,13 +308,73 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 			const capped = auditEvents( WEB ).slice( before ).filter( ( e ) => 'sign_in_start_capped' === e.event );
 			expect( capped, 'refusals, one line, the site and the limit only' ).toEqual( [ { event: 'sign_in_start_capped', site_id: 1, cap: 'client' } ] );
 
-			// The browser that started before the budget was spent is not caught by it.
-			await held.goto( `${ BASE }/sso/login` );
-			await held.waitForURL( /localhost:8091/, { timeout: 15000 } );
-			expect( startRows(), 'and reusing its request writes no row either' ).toBe( rows );
+			// 0.15.1 (red team 0.15.1 CH-06): sending the browser's live request again
+			// signs it with the managed key, a private key operation, so it is counted
+			// in the same budget and refused past it. Without a managed signing key it
+			// is still exempt (the next test).
+			const again = await held.goto( `${ BASE }/sso/login` );
+			expect( again.status(), 'the browser with a live request is refused like any start that signs' ).toBe( 429 );
+			expect( await held.content(), 'the client\'s limit' ).toContain( CLIENT_TEXT );
+			expect( held.url(), 'never sent to the IdP' ).not.toContain( 'localhost:8091' );
+			expect( startRows(), 'and the refusal writes no row' ).toBe( rows );
 		} finally {
 			await holder.close();
 			clearStartState();
+		}
+	} );
+
+	test( 'without a managed signing key (VIP_SAML_SIGN_REQUESTS false), a browser with a live request still passes after its address spent the budget', async ( { browser } ) => {
+		clearStartState();
+		// Set before the first start: the reuse context names the signing mode, so the request must be made unsigned to be sent again unsigned.
+		wp( CLI, `option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_SIGN_REQUESTS: 'false' } ) }' --format=json` );
+		await startInsideOneWindow(); // R2-01: the held start, the spend and the refusals count in one window.
+
+		const holder = await browser.newContext();
+
+		try {
+			const held = await holder.newPage();
+			const sent = [];
+			held.on( 'request', ( r ) => {
+				if ( /localhost:8091/.test( r.url() ) && samlRequestOf( r.url() ) ) {
+					sent.push( r.url() );
+				}
+			} );
+			await held.goto( `${ BASE }/sso/login` );
+			await held.waitForURL( /localhost:8091/, { timeout: 15000 } );
+			expect( sent, 'an AuthnRequest went to the IdP' ).toHaveLength( 1 );
+			expect( new URL( sent[ 0 ] ).searchParams.has( 'Signature' ), 'unsigned: no managed key signs' ).toBe( false );
+			expect( await bindingCookie( holder ), 'this browser has a live request before the budget is spent' ).toBeTruthy();
+
+			let spent = 1;
+			for ( ; spent < PER_CLIENT; spent += 1 ) {
+				if ( 302 !== ( await freshStart() ).status ) {
+					break;
+				}
+			}
+			const rows = startRows();
+
+			let refusedSeen = 0;
+			for ( let i = 0; i < 2; i += 1 ) {
+				const refused = await freshStart();
+				if ( 302 === refused.status ) {
+					continue; // not expected inside one window; checked below.
+				}
+				refusedSeen += 1;
+				expect( refused.status, 'a new start past the budget is still refused' ).toBe( 429 );
+			}
+			expect( refusedSeen, 'the budget was spent' ).toBeGreaterThan( 0 );
+
+			// Sending the unsigned request again costs no private key operation and writes nothing: not counted.
+			await held.goto( `${ BASE }/sso/login` );
+			await held.waitForURL( /localhost:8091/, { timeout: 15000 } );
+			expect( sent, 'sent to the IdP again' ).toHaveLength( 2 );
+			expect( samlRequestOf( sent[ 1 ] ), 'the same AuthnRequest' ).toBe( samlRequestOf( sent[ 0 ] ) );
+			expect( new URL( sent[ 1 ] ).searchParams.has( 'Signature' ), 'still unsigned' ).toBe( false );
+			expect( startRows(), 'and reusing its request writes no row either' ).toBe( rows );
+		} finally {
+			for ( const step of [ () => holder.close(), () => wpResult( CLI, 'option delete e2e_env_overrides' ), () => clearStartState() ] ) {
+				try { await step(); } catch ( e ) { console.warn( `signing-off budget cleanup: ${ e.message }` ); }
+			}
 		}
 	} );
 
@@ -355,6 +448,7 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 
 	test( 'past the ceiling one client past its budget of 120 starts a minute still gets 429 "Sign-in is busy" and the client\'s text, with no cookie and no row', async () => {
 		clearStartState();
+		await startInsideOneWindow(); // R2-01: the ceiling's count, the spend and every refusal below in one window.
 		spendCeiling();
 		const rows = startRows();
 		const before = auditEvents( WEB ).length;
@@ -364,7 +458,7 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 			let spent = 0;
 			for ( ; spent < PER_CLIENT; spent += 1 ) {
 				if ( 302 !== ( await freshStart() ).status ) {
-					break; // a minute boundary or a count made earlier; the refusals below still need the budget spent.
+					break; // a count made earlier; startInsideOneWindow() keeps the window from turning during the spend.
 				}
 			}
 
@@ -372,7 +466,7 @@ test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance:
 			for ( let i = 0; i < 4; i += 1 ) {
 				const refused = await freshStart();
 				if ( 302 === refused.status ) {
-					continue; // the window turned: a fresh budget; the unit tests pin the exact count.
+					continue; // not expected inside one window; the refusedSeen check below fails if none was refused.
 				}
 				refusedSeen += 1;
 				expect( refused.status, `start ${ i + 1 } past the client's budget, at the ceiling` ).toBe( 429 );

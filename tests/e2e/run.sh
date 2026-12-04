@@ -243,6 +243,9 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 # Cache instance (port 8103, memcached through VIP's drop-in), a subdirectory network; see the file.
 . "$SCRIPT_DIR/cache-instance.sh"
 
+# Keycloak-defaults instance (port 8106, PA-vip-sso-192; its client keeps Keycloak's defaults); see the file.
+. "$SCRIPT_DIR/defaults-instance.sh"
+
 # Shibboleth instance (port 8104, IdP on 8105: the InCommon TAP Shibboleth IdP image); see the file.
 . "$SCRIPT_DIR/shibboleth-instance.sh"
 
@@ -313,8 +316,8 @@ echo "--- building the cache instance image (the pinned WordPress image + the me
 docker compose build wordpress-cache cli-cache
 
 echo "--- starting all wordpress instances ---"
-docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store wordpress-cache wordpress-shib wordpress-entra wordpress-adfs wordpress-google wordpress-auth0
-docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store cli-cache cli-shib cli-entra cli-adfs cli-google cli-auth0
+docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store wordpress-cache wordpress-defaults wordpress-shib wordpress-entra wordpress-adfs wordpress-google wordpress-auth0
+docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store cli-cache cli-defaults cli-shib cli-entra cli-adfs cli-google cli-auth0
 
 # The local administrator is "e2e-admin", not "admin": VIP's security.php
 # refuses logins for the username "admin" outright.
@@ -371,7 +374,7 @@ setup_multisite() {
 echo "--- installing WordPress + activating the plugin on every instance (in parallel) ---"
 pids=()
 names=()
-for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 8095" "cli-signed 8096" "cli-dashboard 8097" "cli-config 8098" "cli-store 8102" "cli-shib 8104" "cli-entra 8210" "cli-adfs 8211" "cli-google 8212" "cli-auth0 8213"; do
+for pair in "cli 8090" "cli-forced 8092" "cli-killswitch 8093" "cli-uiconfig 8095" "cli-signed 8096" "cli-dashboard 8097" "cli-config 8098" "cli-store 8102" "cli-defaults 8106" "cli-shib 8104" "cli-entra 8210" "cli-adfs 8211" "cli-google 8212" "cli-auth0 8213"; do
 	set -- $pair
 	setup_single_site "$1" "$2" > "$WORK/setup-$1.log" 2>&1 &
 	pids+=($!); names+=("$1")
@@ -400,7 +403,7 @@ done
 # instance, and on the second site of each network (the URLs the setup
 # functions above already address); sso-login.spec.js checks it.
 echo "--- turning avatars off on every instance (no gravatar host in wp-admin) ---"
-for target in "cli" "cli-forced" "cli-killswitch" "cli-uiconfig" "cli-signed" "cli-dashboard" "cli-config" "cli-store" \
+for target in "cli" "cli-forced" "cli-killswitch" "cli-uiconfig" "cli-signed" "cli-dashboard" "cli-config" "cli-store" "cli-defaults" \
 	"cli-entra" "cli-adfs" "cli-google" "cli-auth0" \
 	"cli-multisite" "cli-multisite --url=http://sub.localhost:8094/" \
 	"cli-persite" "cli-persite --url=http://sub.localhost:8100/" \
@@ -411,6 +414,10 @@ for target in "cli" "cli-forced" "cli-killswitch" "cli-uiconfig" "cli-signed" "c
 		|| { echo "could not turn avatars off for ${target}:" >&2; cat "$WORK/avatars.log" >&2; exit 1; }
 done
 
+# The managed signing key exists once the plugin is active; the Keycloak-defaults client
+# needs its certificate before any sign-in (defaults-instance.sh).
+register_defaults_client_cert
+
 # The Shibboleth IdP trusts the SP metadata wordpress-shib publishes, so it
 # starts after the plugin is active there (shibboleth-instance.sh).
 start_shibboleth_idp
@@ -420,7 +427,7 @@ echo "--- verifying SP metadata endpoints respond ---"
 # endpoint only works once ui-configured-idp.spec.js configures it. 8097
 # (leftover Dashboard settings) has no IdP at all, and neither do the per-site
 # instances (8100, 8101, 8103: the specs store each site's IdP).
-for port in 8090 8092 8094 8096 8098 8102 8210 8211 8212 8213; do
+for port in 8090 8092 8094 8096 8098 8102 8106 8210 8211 8212 8213; do
 	curl -sf "http://localhost:${port}/sso/metadata/" | grep -q 'EntityDescriptor' \
 		&& echo "SP metadata OK on ${port}" \
 		|| { echo "SP metadata endpoint did not respond as expected on ${port}" >&2; exit 1; }

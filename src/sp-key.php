@@ -54,6 +54,27 @@
  * audit line, status field, ability output, preflight detail or metadata
  * carries it, or the sealed form of it. Audit lines carry fixed codes.
  *
+ * THE SIGNING KEYPAIR (PA-vip-sso-191). Keycloak's default client requires
+ * signed requests, so VIP SSO also manages a second keypair that only signs.
+ * This module stores both, by the same rules: generation (USE_SIGNING), a
+ * sealed record in its own option (Store\SP_SIGNING_KEYPAIR_OPTION), its own
+ * generation marker, rotation with an overlap, deletion and status. Each record
+ * is sealed under its own label (seal_label()), so a sealed key moved from one
+ * record into the other does not open. What uses each key is kept apart:
+ *
+ * - the encryption key decrypts only, and reaches the settings from
+ *   apply_to_config() alone; keep_decrypt_only() turns every signing flag off
+ *   again at the end of config building whenever it is there (red team 0.15.0
+ *   V-I1).
+ * - the signing key signs only, and reaches php-saml from
+ *   src/sp-signing-key.php alone, just before a request or a LogoutResponse is
+ *   signed, never while anything is decrypted.
+ * - the SP metadata publishes the encryption certificates as use="encryption"
+ *   and the signing certificates as use="signing", and never one certificate
+ *   in both roles (publish_in_metadata()).
+ *
+ * This module never signs anything.
+ *
  * @package WPVIP\SSO
  */
 
@@ -94,6 +115,15 @@ const GENERATION_BACKOFF_SECONDS = 3600;
 
 /** Label of the sealing key's derivation. */
 const SEAL_LABEL = 'vip-sso sp encryption key seal v1';
+
+/** Label of the signing keypair's sealing key: never the encryption one's. */
+const SIGNING_SEAL_LABEL = 'vip-sso sp signing key seal v1';
+
+/** The decrypt-only keypair (0.15.0). */
+const USE_ENCRYPTION = 'encryption';
+
+/** The sign-only keypair (0.15.1). */
+const USE_SIGNING = 'signing';
 
 /** Longest posted SAMLResponse read for a key hint during an overlap. */
 const SELECT_MAX_RESPONSE = 2097152;
@@ -205,15 +235,27 @@ function fingerprint( $cert ): string {
 }
 
 /**
- * The key a record's private key is sealed with: HMAC-SHA-256 of a fixed label
- * and the certificate's fingerprint under wp_salt( 'auth' ). Never stored.
- * '' when libsodium or the salt is missing (core never returns an empty salt;
- * a key under one would be one anybody could compute).
+ * The sealing label of a keypair: one per use, so a key sealed for one job
+ * never opens as the other.
+ *
+ * @param string $purpose USE_ENCRYPTION or USE_SIGNING.
+ * @return string
+ */
+function seal_label( string $purpose ): string {
+	return USE_SIGNING === $purpose ? SIGNING_SEAL_LABEL : SEAL_LABEL;
+}
+
+/**
+ * The key a record's private key is sealed with: HMAC-SHA-256 of the use's
+ * fixed label and the certificate's fingerprint under wp_salt( 'auth' ). Never
+ * stored. '' when libsodium or the salt is missing (core never returns an
+ * empty salt; a key under one would be one anybody could compute).
  *
  * @param string $cert Certificate the sealed key belongs to.
+ * @param string $purpose  USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return string 32 bytes, or ''.
  */
-function seal_secret( $cert ): string {
+function seal_secret( $cert, string $purpose = USE_ENCRYPTION ): string {
 	if ( ! function_exists( 'sodium_crypto_secretbox' ) || ! function_exists( 'wp_salt' ) ) {
 		return '';
 	}
@@ -225,7 +267,7 @@ function seal_secret( $cert ): string {
 		return '';
 	}
 
-	return hash_hmac( 'sha256', SEAL_LABEL . "\n" . $print, $salt, true );
+	return hash_hmac( 'sha256', seal_label( $purpose ) . "\n" . $print, $salt, true );
 }
 
 /**
@@ -234,10 +276,11 @@ function seal_secret( $cert ): string {
  *
  * @param string $pem  Private key, PEM.
  * @param string $cert The certificate it belongs to.
+ * @param string $purpose  USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return string '' when it cannot be sealed.
  */
-function seal_key( $pem, $cert ): string {
-	$secret = seal_secret( $cert );
+function seal_key( $pem, $cert, string $purpose = USE_ENCRYPTION ): string {
+	$secret = seal_secret( $cert, $purpose );
 
 	if ( '' === $secret || '' === (string) $pem ) {
 		return '';
@@ -257,10 +300,11 @@ function seal_key( $pem, $cert ): string {
  *
  * @param string $sealed What seal_key() returned.
  * @param string $cert   The certificate the key was sealed for.
+ * @param string $purpose    USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return string The private key (PEM), or ''.
  */
-function open_key( $sealed, $cert ): string {
-	$secret = seal_secret( $cert );
+function open_key( $sealed, $cert, string $purpose = USE_ENCRYPTION ): string {
+	$secret = seal_secret( $cert, $purpose );
 	$raw    = base64_decode( (string) $sealed, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- the sealed key's storage encoding, decoded strictly.
 
 	if ( '' === $secret || ! is_string( $raw ) || strlen( $raw ) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES + SODIUM_CRYPTO_SECRETBOX_MACBYTES ) {
@@ -315,9 +359,10 @@ function key_matches( $pem, $cert ): bool {
  * Generate a keypair with OpenSSL: RSA-3072 and a self-signed SHA-256
  * certificate valid CERT_DAYS.
  *
+ * @param string $purpose USE_ENCRYPTION (the default) or USE_SIGNING: only the certificate's name differs.
  * @return array{cert: string, key: string}|null PEM strings, null when OpenSSL fails.
  */
-function generate(): ?array {
+function generate( string $purpose = USE_ENCRYPTION ): ?array {
 	$pkey = openssl_pkey_new(
 		array(
 			'private_key_bits' => KEY_BITS,
@@ -331,7 +376,7 @@ function generate(): ?array {
 		return null;
 	}
 
-	$csr  = openssl_csr_new( array( 'commonName' => 'VIP SSO SP encryption' ), $pkey, array( 'digest_alg' => 'sha256' ) );
+	$csr  = openssl_csr_new( array( 'commonName' => USE_SIGNING === $purpose ? 'VIP SSO SP signing' : 'VIP SSO SP encryption' ), $pkey, array( 'digest_alg' => 'sha256' ) );
 	$x509 = false === $csr ? false : openssl_csr_sign( $csr, null, $pkey, CERT_DAYS, array( 'digest_alg' => 'sha256' ), random_int( 1, PHP_INT_MAX ) );
 	$cert = '';
 	$key  = '';
@@ -357,11 +402,12 @@ function generate(): ?array {
  *
  * @param array{cert: string, key: string} $pair PEM strings.
  * @param int                              $now  Creation time.
+ * @param string                           $purpose  USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return array|null Null when the key cannot be sealed.
  */
-function entry( array $pair, int $now ): ?array {
+function entry( array $pair, int $now, string $purpose = USE_ENCRYPTION ): ?array {
 	$cert   = cert_body( $pair['cert'] );
-	$sealed = '' === $cert ? '' : seal_key( $pair['key'], $cert );
+	$sealed = '' === $cert ? '' : seal_key( $pair['key'], $cert, $purpose );
 
 	if ( '' === $sealed ) {
 		return null;
@@ -434,11 +480,12 @@ function valid_entry( $value ): ?array {
 /**
  * Read the stored record.
  *
- * @param bool $fresh Read the row from the database, not the cache.
+ * @param bool   $fresh Read the row from the database, not the cache.
+ * @param string $purpose   USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return array{state: string, record: array|null} `state` is `none` (no row), `invalid` (a row that is not a record) or `ok`.
  */
-function load( bool $fresh = false ): array {
-	$raw = Store\sp_keypair_read( $fresh );
+function load( bool $fresh = false, string $purpose = USE_ENCRYPTION ): array {
+	$raw = Store\sp_keypair_read( $fresh, $purpose );
 
 	if ( null === $raw || false === $raw || '' === $raw ) {
 		return array(
@@ -493,11 +540,12 @@ function published_certs( array $record, int $now ): array {
 /**
  * Open an entry's private key and check it belongs to its certificate.
  *
- * @param array $entry Record entry.
+ * @param array  $entry Record entry.
+ * @param string $purpose   USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return string PEM, '' when it cannot be opened (salt changed, libsodium missing, altered row).
  */
-function unseal( array $entry ): string {
-	$pem = open_key( $entry['sealed_key'], $entry['cert'] );
+function unseal( array $entry, string $purpose = USE_ENCRYPTION ): string {
+	$pem = open_key( $entry['sealed_key'], $entry['cert'], $purpose );
 
 	if ( '' !== $pem && ! key_matches( $pem, $entry['cert'] ) ) {
 		sodium_memzero( $pem );
@@ -509,39 +557,105 @@ function unseal( array $entry ): string {
 }
 
 /**
- * Write the audit line for a managed key that cannot be used. At most one per
- * hour per reason and site, a fixed code and nothing from the record.
+ * The audit event of a keypair: `sp_key_<what>` for the encryption keypair (as
+ * in 0.15.0), `sp_signing_key_<what>` for the signing one.
  *
- * @param string $reason `record_invalid`, `unseal_failed`, `generate_failed` or `seal_failed`.
+ * @param string $what `created`, `rotated`, `deleted` or `unavailable`.
+ * @param string $purpose  USE_ENCRYPTION or USE_SIGNING.
+ * @return string
  */
-function audit_unavailable( string $reason ): void {
-	if ( \WPVIP\SSO\Security\audit_line_recently_written( 'sp_key_unavailable|' . get_current_blog_id() . '|' . $reason ) ) {
-		return;
-	}
+function event_name( string $what, string $purpose ): string {
+	$events = USE_SIGNING === $purpose
+		? array(
+			'created'     => 'sp_signing_key_created',
+			'rotated'     => 'sp_signing_key_rotated',
+			'deleted'     => 'sp_signing_key_deleted',
+			'unavailable' => 'sp_signing_key_unavailable',
+		)
+		: array(
+			'created'     => 'sp_key_created',
+			'rotated'     => 'sp_key_rotated',
+			'deleted'     => 'sp_key_deleted',
+			'unavailable' => 'sp_key_unavailable',
+		);
 
-	\WPVIP\SSO\Security\log_event( 'sp_key_unavailable', array( 'reason' => $reason ) );
+	return $events[ $what ] ?? 'sp_key_unavailable';
 }
 
 /**
- * Keypair generations this request started from ensure(): a counter for the
- * tests, like Identity\approved_accounts().
+ * Write a keypair's audit line (event_name()), each event named literally so
+ * the audit log reference can be checked against the code.
  *
- * @param bool $bump  Count one more.
- * @param bool $reset Start again from zero.
+ * @param string $what    `created`, `rotated`, `deleted` or `unavailable`.
+ * @param string $purpose USE_ENCRYPTION or USE_SIGNING.
+ * @param array  $fields  Fixed fields: never key material.
+ */
+function log_key_event( string $what, string $purpose, array $fields ): void {
+	$signing = USE_SIGNING === $purpose;
+
+	if ( 'created' === $what ) {
+		if ( $signing ) {
+			\WPVIP\SSO\Security\log_event( 'sp_signing_key_created', $fields );
+		} else {
+			\WPVIP\SSO\Security\log_event( 'sp_key_created', $fields );
+		}
+	} elseif ( 'rotated' === $what ) {
+		if ( $signing ) {
+			\WPVIP\SSO\Security\log_event( 'sp_signing_key_rotated', $fields );
+		} else {
+			\WPVIP\SSO\Security\log_event( 'sp_key_rotated', $fields );
+		}
+	} elseif ( 'deleted' === $what ) {
+		if ( $signing ) {
+			\WPVIP\SSO\Security\log_event( 'sp_signing_key_deleted', $fields );
+		} else {
+			\WPVIP\SSO\Security\log_event( 'sp_key_deleted', $fields );
+		}
+	} elseif ( $signing ) {
+		\WPVIP\SSO\Security\log_event( 'sp_signing_key_unavailable', $fields );
+	} else {
+		\WPVIP\SSO\Security\log_event( 'sp_key_unavailable', $fields );
+	}
+}
+
+/**
+ * Write the audit line for a managed key that cannot be used. At most one per
+ * hour per reason, key and site, a fixed code and nothing from the record.
+ *
+ * @param string $reason `record_invalid`, `unseal_failed`, `generate_failed`, `seal_failed`, or for the signing key `shared_certificate`.
+ * @param string $purpose    USE_ENCRYPTION (the default) or USE_SIGNING.
+ */
+function audit_unavailable( string $reason, string $purpose = USE_ENCRYPTION ): void {
+	$event = event_name( 'unavailable', $purpose );
+
+	if ( \WPVIP\SSO\Security\audit_line_recently_written( $event . '|' . get_current_blog_id() . '|' . $reason ) ) {
+		return;
+	}
+
+	log_key_event( 'unavailable', $purpose, array( 'reason' => $reason ) );
+}
+
+/**
+ * Keypair generations this request started from ensure(), per keypair: a
+ * counter for the tests, like Identity\approved_accounts().
+ *
+ * @param bool   $bump  Count one more.
+ * @param bool   $reset Start every keypair's count again from zero.
+ * @param string $purpose   USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return int
  */
-function generation_attempts( $bump = false, $reset = false ): int {
-	static $count = 0;
+function generation_attempts( $bump = false, $reset = false, string $purpose = USE_ENCRYPTION ): int {
+	static $count = array();
 
 	if ( $reset ) {
-		$count = 0;
+		$count = array();
 	}
 
 	if ( $bump ) {
-		++$count;
+		$count[ $purpose ] = ( $count[ $purpose ] ?? 0 ) + 1;
 	}
 
-	return $count;
+	return $count[ $purpose ] ?? 0;
 }
 
 /**
@@ -565,55 +679,59 @@ function generation_attempts( $bump = false, $reset = false ): int {
  * check and the set are not one atomic step: two requests that arrive in the
  * same instant can both generate, and the add-only write still keeps one.
  *
- * @param int $now Current Unix time.
+ * The signing keypair (USE_SIGNING) follows the same steps with its own
+ * record, marker and counter.
+ *
+ * @param int    $now Current Unix time.
+ * @param string $purpose USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return array{state: string, record: array|null}
  */
-function ensure( int $now ): array {
-	$loaded = load();
+function ensure( int $now, string $purpose = USE_ENCRYPTION ): array {
+	$loaded = load( false, $purpose );
 
 	if ( 'none' !== $loaded['state'] ) {
 		return $loaded;
 	}
 
-	if ( false !== Store\sp_keypair_generation_marker() ) {
+	if ( false !== Store\sp_keypair_generation_marker( $purpose ) ) {
 		return $loaded;
 	}
 
-	Store\sp_keypair_set_generation_marker( 'generating', GENERATION_LOCK_SECONDS );
-	generation_attempts( true );
+	Store\sp_keypair_set_generation_marker( 'generating', GENERATION_LOCK_SECONDS, $purpose );
+	generation_attempts( true, false, $purpose );
 
-	$pair = generate();
+	$pair = generate( $purpose );
 
 	if ( null === $pair ) {
-		Store\sp_keypair_set_generation_marker( 'failed', GENERATION_BACKOFF_SECONDS );
-		audit_unavailable( 'generate_failed' );
+		Store\sp_keypair_set_generation_marker( 'failed', GENERATION_BACKOFF_SECONDS, $purpose );
+		audit_unavailable( 'generate_failed', $purpose );
 
 		return $loaded;
 	}
 
-	$entry = entry( $pair, $now );
+	$entry = entry( $pair, $now, $purpose );
 	$pair  = null;
 
 	if ( null === $entry ) {
-		Store\sp_keypair_set_generation_marker( 'failed', GENERATION_BACKOFF_SECONDS );
-		audit_unavailable( 'seal_failed' );
+		Store\sp_keypair_set_generation_marker( 'failed', GENERATION_BACKOFF_SECONDS, $purpose );
+		audit_unavailable( 'seal_failed', $purpose );
 
 		return $loaded;
 	}
 
-	$again = load( true );
+	$again = load( true, $purpose );
 
 	if ( 'none' === $again['state'] ) {
-		Store\sp_keypair_add( array_merge( array( 'v' => RECORD_VERSION ), $entry ) );
-		$again = load( true );
+		Store\sp_keypair_add( array_merge( array( 'v' => RECORD_VERSION ), $entry ), $purpose );
+		$again = load( true, $purpose );
 	}
 
 	if ( 'ok' === $again['state'] && $again['record']['cert'] === $entry['cert'] ) {
-		\WPVIP\SSO\Security\log_event( 'sp_key_created', array( 'scope' => audit_scope() ) );
+		log_key_event( 'created', $purpose, array( 'scope' => audit_scope() ) );
 	}
 
 	if ( 'none' !== $again['state'] ) {
-		Store\sp_keypair_clear_generation_marker();
+		Store\sp_keypair_clear_generation_marker( $purpose );
 	}
 
 	return $again;
@@ -625,11 +743,17 @@ function ensure( int $now ): array {
  * rotation during an overlap drops the older previous. A current keypair that
  * cannot be opened (salts changed) is not kept: nothing could use it.
  *
- * @param int $overlap_days Days the replaced keypair stays, 1 to OVERLAP_MAX_DAYS.
- * @param int $now          Current Unix time.
+ * For the signing keypair (USE_SIGNING) the replaced certificate stays
+ * published for the overlap so an identity provider that reads the metadata
+ * again trusts either; requests are signed with the new key at once, never the
+ * previous one.
+ *
+ * @param int    $overlap_days Days the replaced keypair stays, 1 to OVERLAP_MAX_DAYS.
+ * @param int    $now          Current Unix time.
+ * @param string $purpose          USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return array{ok: bool, reason: string} `reason` is `rotated`, `generate_failed`, `seal_failed`, `write_failed` or `bad_overlap`.
  */
-function rotate( int $overlap_days, int $now ): array {
+function rotate( int $overlap_days, int $now, string $purpose = USE_ENCRYPTION ): array {
 	if ( $overlap_days < 1 || $overlap_days > OVERLAP_MAX_DAYS ) {
 		return array(
 			'ok'     => false,
@@ -637,10 +761,10 @@ function rotate( int $overlap_days, int $now ): array {
 		);
 	}
 
-	$pair = generate();
+	$pair = generate( $purpose );
 
 	if ( null === $pair ) {
-		audit_unavailable( 'generate_failed' );
+		audit_unavailable( 'generate_failed', $purpose );
 
 		return array(
 			'ok'     => false,
@@ -648,11 +772,11 @@ function rotate( int $overlap_days, int $now ): array {
 		);
 	}
 
-	$entry = entry( $pair, $now );
+	$entry = entry( $pair, $now, $purpose );
 	$pair  = null;
 
 	if ( null === $entry ) {
-		audit_unavailable( 'seal_failed' );
+		audit_unavailable( 'seal_failed', $purpose );
 
 		return array(
 			'ok'     => false,
@@ -660,12 +784,12 @@ function rotate( int $overlap_days, int $now ): array {
 		);
 	}
 
-	$loaded = load( true );
+	$loaded = load( true, $purpose );
 	$record = array_merge( array( 'v' => RECORD_VERSION ), $entry );
 
 	if ( 'ok' === $loaded['state'] ) {
 		$old    = $loaded['record'];
-		$opened = unseal( $old );
+		$opened = unseal( $old, $purpose );
 
 		if ( '' !== $opened ) {
 			sodium_memzero( $opened );
@@ -679,7 +803,7 @@ function rotate( int $overlap_days, int $now ): array {
 		}
 	}
 
-	$stored = 'none' === $loaded['state'] ? Store\sp_keypair_add( $record ) : Store\sp_keypair_replace( $record );
+	$stored = 'none' === $loaded['state'] ? Store\sp_keypair_add( $record, $purpose ) : Store\sp_keypair_replace( $record, $purpose );
 
 	if ( ! $stored ) {
 		return array(
@@ -688,10 +812,11 @@ function rotate( int $overlap_days, int $now ): array {
 		);
 	}
 
-	Store\sp_keypair_clear_generation_marker();
+	Store\sp_keypair_clear_generation_marker( $purpose );
 
-	\WPVIP\SSO\Security\log_event(
-		'sp_key_rotated',
+	log_key_event(
+		'rotated',
+		$purpose,
 		array(
 			'scope'        => audit_scope(),
 			'overlap_days' => isset( $record['previous'] ) ? $overlap_days : 0,
@@ -705,13 +830,15 @@ function rotate( int $overlap_days, int $now ): array {
 }
 
 /**
- * Delete the managed keypair. The next SP metadata request makes a new one.
+ * Delete a managed keypair. The next SP metadata request makes a new one.
+ *
+ * @param string $purpose USE_ENCRYPTION (the default) or USE_SIGNING.
  */
-function delete_keypair(): void {
-	Store\sp_keypair_delete();
-	Store\sp_keypair_clear_generation_marker();
+function delete_keypair( string $purpose = USE_ENCRYPTION ): void {
+	Store\sp_keypair_delete( $purpose );
+	Store\sp_keypair_clear_generation_marker( $purpose );
 
-	\WPVIP\SSO\Security\log_event( 'sp_key_deleted', array( 'scope' => audit_scope() ) );
+	log_key_event( 'deleted', $purpose, array( 'scope' => audit_scope() ) );
 }
 
 // ---- the settings: the private key, for decrypting ----
@@ -756,8 +883,24 @@ function apply_to_config( $config, int $now ) {
 		return $config;
 	}
 
-	$config['sp']                               = is_array( $config['sp'] ?? null ) ? $config['sp'] : array();
-	$config['sp']['privateKey']                 = $pem;
+	$config['sp']               = is_array( $config['sp'] ?? null ) ? $config['sp'] : array();
+	$config['sp']['privateKey'] = $pem;
+
+	managed_encryption_key_fingerprint( key_fingerprint( $pem ) );
+
+	return without_signing( $config );
+}
+
+/**
+ * The settings with every signing flag off and no certificate beside the
+ * private key, so nothing php-saml or VIP SSO does can sign with it.
+ *
+ * @param array $config php-saml settings.
+ * @return array
+ */
+function without_signing( array $config ): array {
+	unset( $config['sp']['x509cert'], $config['sp']['x509certNew'] );
+
 	$config['security']                         = is_array( $config['security'] ?? null ) ? $config['security'] : array();
 	$config['security']['authnRequestsSigned']  = false;
 	$config['security']['logoutRequestSigned']  = false;
@@ -765,6 +908,126 @@ function apply_to_config( $config, int $now ) {
 	$config['security']['signMetadata']         = false;
 
 	return $config;
+}
+
+/**
+ * Keep the managed encryption key decrypt-only at the very end of config
+ * building (red team 0.15.0 V-I1): Config\observe_final() calls this after
+ * every `wpsimplesaml_config` callback, so a callback above priority 20 that
+ * turned a signing flag on, or put a certificate beside the key, cannot make
+ * php-saml sign with it (a LogoutResponse signed by the Redirect path, the
+ * SOAP answer that signs whenever it has a key and a certificate). Changes
+ * nothing when the private key in the settings is not the managed encryption
+ * key.
+ *
+ * @param mixed $config php-saml settings.
+ * @return mixed
+ */
+function keep_decrypt_only( $config ) {
+	if ( ! is_array( $config ) || ! is_array( $config['sp'] ?? null ) || ! is_string( $config['sp']['privateKey'] ?? null ) ) {
+		return $config;
+	}
+
+	return is_managed_encryption_key( $config['sp']['privateKey'] ) ? without_signing( $config ) : $config;
+}
+
+/**
+ * A private key's identity for comparison within this request: SHA-256 of its
+ * base64 body, with no header, footer or whitespace, so the PEM given to the
+ * settings and the one php-saml reformatted (Utils::formatPrivateKey())
+ * compare equal. Never stored, never logged.
+ *
+ * @param string $pem Private key.
+ * @return string Hex, '' for an empty key.
+ */
+function key_fingerprint( string $pem ): string {
+	$body = preg_replace( '/-----[A-Z ]+-----|\s+/', '', $pem );
+
+	return is_string( $body ) && '' !== $body ? hash( 'sha256', $body ) : '';
+}
+
+/**
+ * The key_fingerprint() of the managed encryption key apply_to_config() last
+ * put into settings in this request, kept so later code can tell that key
+ * from an operator's: keep_decrypt_only(), and SpSigningKey, which never
+ * treats it as an operator keypair and never signs with it.
+ *
+ * @param string|null $set A fingerprint to remember; '' forgets every managed
+ *                         encryption key of this request (remember_managed_encryption_key()
+ *                         included); null to read.
+ * @return string '' when it has put none in.
+ */
+function managed_encryption_key_fingerprint( ?string $set = null ): string {
+	static $fingerprint = '';
+
+	if ( null !== $set ) {
+		$fingerprint = $set;
+
+		if ( '' === $set ) {
+			managed_encryption_key_fingerprints( '' );
+		}
+	}
+
+	return $fingerprint;
+}
+
+/**
+ * Remember another managed encryption key put into the settings in this
+ * request: the previous key the overlap retry swaps in on /sso/verify
+ * (Security\screen_sign_in_response()). Without it that key would read as an
+ * operator keypair, and the reuse context on /sso/verify would name another
+ * signing mode than the start's (red team 0.15.1 PR-03).
+ *
+ * @param string $pem Private key.
+ */
+function remember_managed_encryption_key( string $pem ): void {
+	$given = key_fingerprint( $pem );
+
+	if ( '' !== $given ) {
+		managed_encryption_key_fingerprints( $given );
+	}
+}
+
+/**
+ * The fingerprints remember_managed_encryption_key() added in this request.
+ *
+ * @param string|null $add A fingerprint to add; '' to forget them all; null to read.
+ * @return string[]
+ */
+function managed_encryption_key_fingerprints( ?string $add = null ): array {
+	static $known = array();
+
+	if ( '' === $add ) {
+		$known = array();
+	} elseif ( null !== $add ) {
+		$known[ $add ] = true;
+	}
+
+	return array_keys( $known );
+}
+
+/**
+ * Whether a private key is a managed encryption key put into the settings in
+ * this request: the one apply_to_config() put there, or the previous one the
+ * overlap retry swapped in.
+ *
+ * @param string $pem Private key, any PEM layout php-saml accepts.
+ * @return bool
+ */
+function is_managed_encryption_key( string $pem ): bool {
+	$given = key_fingerprint( $pem );
+
+	if ( '' === $given ) {
+		return false;
+	}
+
+	foreach ( array_merge( array( managed_encryption_key_fingerprint() ), managed_encryption_key_fingerprints() ) as $known ) {
+		if ( '' !== $known && hash_equals( $known, $given ) ) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 /**
@@ -941,18 +1204,24 @@ function overlap_retry_pem( int $now, string $used ): string {
 // ---- SP metadata ----
 
 /**
- * Put the managed encryption key into an SP metadata document: one
- * KeyDescriptor use="encryption" per published certificate (the new key
- * first), each with the EncryptionMethod list (AES-GCM first). Any
- * KeyDescriptor already holding one of these certificates is replaced, so a
- * certificate is never published as `signing`.
+ * Put the managed keys into an SP metadata document: one KeyDescriptor
+ * use="encryption" per published encryption certificate (the new key first),
+ * each with the EncryptionMethod list (AES-GCM first), and, while the managed
+ * signing key is active (SpSigningKey\requested(), the record opens), one
+ * KeyDescriptor use="signing" per published signing certificate (the new key
+ * first) and AuthnRequestsSigned="true" (otherwise "false"). Every
+ * KeyDescriptor php-saml wrote is replaced, so each managed certificate is
+ * published for its own job only and nothing VIP SSO does not use (php-saml's
+ * certs/ files) is published. A signing certificate that is also an encryption certificate
+ * (an altered row) is not published at all: no certificate in both roles.
  *
- * Makes the keypair when there is none. When it cannot be made or read the
- * document comes back as it was, with an `sp_key_unavailable` audit line:
- * the identity provider keeps polling this URL, and a refusal here would only
- * stop a site that does not encrypt. Preflight fails loudly instead.
+ * Makes a keypair when there is none. When one cannot be made or read the
+ * document comes back without it, with an `sp_key_unavailable` or
+ * `sp_signing_key_unavailable` audit line: the identity provider keeps polling
+ * this URL, and a refusal here would only stop a site that neither encrypts
+ * nor needs signed requests. Preflight fails loudly instead.
  *
- * The caller has already decided the managed key applies (no operator keypair).
+ * The caller has already decided the managed keys apply (no operator keypair).
  *
  * @param string $metadata SP metadata XML from php-saml.
  * @param int    $now      Current Unix time.
@@ -969,7 +1238,10 @@ function publish_in_metadata( string $metadata, int $now ): string {
 		audit_unavailable( 'record_invalid' );
 	}
 
-	if ( 'ok' !== $loaded['state'] ) {
+	$encryption = 'ok' === $loaded['state'] ? published_certs( $loaded['record'], $now ) : array();
+	$signing    = publishable_signing_certs( $now, $encryption );
+
+	if ( array() === $encryption && array() === $signing && false === strpos( $metadata, 'KeyDescriptor' ) ) {
 		return $metadata;
 	}
 
@@ -993,33 +1265,25 @@ function publish_in_metadata( string $metadata, int $now ): string {
 		return $metadata;
 	}
 
-	$sp    = $sp->item( 0 );
-	$certs = published_certs( $loaded['record'], $now );
+	$sp = $sp->item( 0 );
 
-	// A certificate of ours is published for encryption only.
+	// With no operator keypair only the managed keys sign or decrypt, so the
+	// document names only them, each for its own job: a KeyDescriptor php-saml
+	// added (one of ours, or a certificate from its certs/ files, which VIP SSO
+	// never uses, red team 0.15.1 CH-02) is replaced.
 	foreach ( iterator_to_array( $xpath->query( 'md:KeyDescriptor', $sp ) ) as $descriptor ) {
-		$bodies = $xpath->query( 'ds:KeyInfo/ds:X509Data/ds:X509Certificate', $descriptor );
-
-		foreach ( $bodies ? $bodies : array() as $body ) {
-			if ( in_array( cert_body( (string) $body->textContent ), $certs, true ) ) {
-				$sp->removeChild( $descriptor );
-				break;
-			}
-		}
+		$sp->removeChild( $descriptor );
 	}
 
-	// KeyDescriptor comes first in an SPSSODescriptor; keep the new key ahead of the old one.
+	// KeyDescriptor comes first in an SPSSODescriptor; keep each new key ahead of its old one.
 	$anchor = $sp->firstChild; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOMNode property.
 
-	foreach ( $certs as $cert ) {
-		$descriptor = $dom->createElementNS( NS_MD, 'md:KeyDescriptor' );
-		$descriptor->setAttribute( 'use', 'encryption' );
+	foreach ( $signing as $cert ) {
+		$sp->insertBefore( key_descriptor( $dom, 'signing', $cert ), $anchor );
+	}
 
-		$info = $dom->createElementNS( NS_DS, 'ds:KeyInfo' );
-		$data = $dom->createElementNS( NS_DS, 'ds:X509Data' );
-		$data->appendChild( $dom->createElementNS( NS_DS, 'ds:X509Certificate', $cert ) );
-		$info->appendChild( $data );
-		$descriptor->appendChild( $info );
+	foreach ( $encryption as $cert ) {
+		$descriptor = key_descriptor( $dom, 'encryption', $cert );
 
 		foreach ( ENCRYPTION_METHODS as $algorithm ) {
 			$method = $dom->createElementNS( NS_MD, 'md:EncryptionMethod' );
@@ -1030,9 +1294,99 @@ function publish_in_metadata( string $metadata, int $now ): string {
 		$sp->insertBefore( $descriptor, $anchor );
 	}
 
+	// The promise is exact (0.15.1): every AuthnRequest VIP SSO causes is
+	// signed with the managed key exactly when it opens, which is when it is
+	// published here (SpSigningKey, EVERY START); otherwise none is.
+	$sp->setAttribute( 'AuthnRequestsSigned', array() !== $signing ? 'true' : 'false' );
+
 	$published = $dom->saveXML();
 
 	return is_string( $published ) && '' !== $published ? $published : $metadata;
+}
+
+/**
+ * A KeyDescriptor for one certificate.
+ *
+ * @param \DOMDocument $dom  The metadata document.
+ * @param string       $purpose  `encryption` or `signing`.
+ * @param string       $cert Certificate body.
+ * @return \DOMElement
+ */
+function key_descriptor( \DOMDocument $dom, string $purpose, string $cert ): \DOMElement {
+	$descriptor = $dom->createElementNS( NS_MD, 'md:KeyDescriptor' );
+	$descriptor->setAttribute( 'use', $purpose );
+
+	$info = $dom->createElementNS( NS_DS, 'ds:KeyInfo' );
+	$data = $dom->createElementNS( NS_DS, 'ds:X509Data' );
+	$data->appendChild( $dom->createElementNS( NS_DS, 'ds:X509Certificate', $cert ) );
+	$info->appendChild( $data );
+	$descriptor->appendChild( $info );
+
+	return $descriptor;
+}
+
+/**
+ * The signing certificates SP metadata publishes: the current one, then the
+ * previous one during a rotation overlap, made first when there is none.
+ * Empty when request signing is off (VIP_SAML_SIGN_REQUESTS false), when the
+ * record is unreadable or its key does not open (requests then go out
+ * unsigned, so the metadata does not say they are signed), or when one of
+ * them is also an encryption certificate.
+ *
+ * @param int      $now        Current Unix time.
+ * @param string[] $encryption The encryption certificates being published.
+ * @return string[] Certificate bodies.
+ */
+function publishable_signing_certs( int $now, array $encryption ): array {
+	if ( ! \WPVIP\SSO\SpSigningKey\requested() ) {
+		return array();
+	}
+
+	$loaded = ensure( $now, USE_SIGNING );
+
+	if ( 'invalid' === $loaded['state'] ) {
+		audit_unavailable( 'record_invalid', USE_SIGNING );
+	}
+
+	if ( 'ok' !== $loaded['state'] ) {
+		return array();
+	}
+
+	$certs = published_certs( $loaded['record'], $now );
+
+	if ( array() !== array_intersect( $certs, array_merge( $encryption, all_encryption_certs() ) ) ) {
+		audit_unavailable( 'shared_certificate', USE_SIGNING );
+
+		return array();
+	}
+
+	$pem = unseal( $loaded['record'], USE_SIGNING );
+
+	if ( '' === $pem ) {
+		audit_unavailable( 'unseal_failed', USE_SIGNING );
+
+		return array();
+	}
+
+	sodium_memzero( $pem );
+
+	return $certs;
+}
+
+/**
+ * Every certificate of the stored encryption record, the previous one
+ * included whatever its window: what a signing certificate must never be.
+ *
+ * @return string[] Certificate bodies.
+ */
+function all_encryption_certs(): array {
+	$loaded = load();
+
+	if ( 'ok' !== $loaded['state'] ) {
+		return array();
+	}
+
+	return array_values( array_filter( array( $loaded['record']['cert'], $loaded['record']['previous']['cert'] ?? '' ) ) );
 }
 
 /**
@@ -1058,8 +1412,11 @@ function managed_metadata_response( int $now ): ?string {
 
 		$settings = $auth->getSettings();
 
-		// A keypair in the final settings (a filter) is the operator's.
-		if ( '' !== (string) $settings->getSPcert() || '' !== (string) $settings->getSPkey() ) {
+		// A keypair in the final settings array (a filter) is the operator's.
+		// php-saml's certs/ files are not configuration: VIP SSO never signs
+		// or decrypts with them, so they never stand in for the managed keys
+		// here either (red team 0.15.1 CH-02).
+		if ( config_has_keypair( array( 'sp' => \WPVIP\SSO\SpSigningKey\configured_sp( $settings ) ) ) ) {
 			return null;
 		}
 
@@ -1093,18 +1450,21 @@ function serve_managed_metadata() {
 // ---- status, for the CLI, preflight and the abilities ----
 
 /**
- * What the managed keypair is in this site's configuration, with public
- * facts only.
+ * What a managed keypair is in this site's configuration, with public facts
+ * only.
  *
  * `source`: `env` (VIP_SAML_SP_CERT or VIP_SAML_SP_KEY), `filter` (a keypair in
- * the final settings that the environment did not set), `managed`, or `none`.
- * Reads the option only when nothing else supplies a keypair.
+ * the final settings that the environment did not set), `managed`, `none`,
+ * or for the signing keypair `disabled` (VIP_SAML_SIGN_REQUESTS false: requests
+ * are not signed and no signing key is made or published). Reads the option
+ * only when nothing else supplies a keypair.
  *
  * @param array|null $config The built settings, to see a filter's keypair; null to skip that.
  * @param int        $now    Current Unix time.
+ * @param string     $purpose    USE_ENCRYPTION (the default) or USE_SIGNING.
  * @return array{source: string, state: string, openable: bool, matches: bool, created: int, not_after: int, fingerprint: string, previous_until: int, previous_fingerprint: string}
  */
-function inspect( ?array $config, int $now ): array {
+function inspect( ?array $config, int $now, string $purpose = USE_ENCRYPTION ): array {
 	$out = array(
 		'source'               => 'none',
 		'state'                => 'none',
@@ -1115,6 +1475,7 @@ function inspect( ?array $config, int $now ): array {
 		'fingerprint'          => '',
 		'previous_until'       => 0,
 		'previous_fingerprint' => '',
+		'shared'               => false,
 	);
 
 	if ( operator_keypair_configured() ) {
@@ -1123,24 +1484,40 @@ function inspect( ?array $config, int $now ): array {
 		return $out;
 	}
 
-	if ( null !== $config && config_has_keypair( $config ) ) {
+	if ( null !== $config && config_has_keypair( $config ) && ! only_managed_encryption_key( $config ) ) {
 		$out['source'] = 'filter';
 
 		return $out;
 	}
 
-	$loaded = load();
+	if ( USE_SIGNING === $purpose && ! \WPVIP\SSO\SpSigningKey\requested() ) {
+		$out['source'] = 'disabled';
+
+		return $out;
+	}
+
+	$loaded = load( false, $purpose );
 
 	$out['state'] = $loaded['state'];
 
 	if ( 'ok' !== $loaded['state'] ) {
 		$out['source'] = 'invalid' === $loaded['state'] ? 'managed' : 'none';
 
+		// No row because the last attempt to make one failed (generate_failed,
+		// seal_failed): not "not made yet" (red team 0.15.1 PR-02).
+		if ( 'none' === $loaded['state'] && 'failed' === Store\sp_keypair_generation_marker( $purpose ) ) {
+			$out['state'] = 'failed';
+		}
+
 		return $out;
 	}
 
 	$record = $loaded['record'];
-	$pem    = unseal( $record );
+	$pem    = unseal( $record, $purpose );
+
+	// The refusal pair() and the metadata apply: a signing certificate that is
+	// also an encryption certificate is never used (red team 0.15.1 CH-05).
+	$out['shared'] = USE_SIGNING === $purpose && in_array( $record['cert'], all_encryption_certs(), true );
 
 	$out['source']      = 'managed';
 	$out['openable']    = '' !== $pem;
@@ -1161,6 +1538,20 @@ function inspect( ?array $config, int $now ): array {
 	}
 
 	return $out;
+}
+
+/**
+ * Whether the only SP key in the settings is the managed encryption key that
+ * apply_to_config() put there (a status read during /sso/verify or /sso/sls),
+ * which is not an operator keypair.
+ *
+ * @param array $config php-saml settings.
+ * @return bool
+ */
+function only_managed_encryption_key( array $config ): bool {
+	$sp = is_array( $config['sp'] ?? null ) ? $config['sp'] : array();
+
+	return empty( $sp['x509cert'] ) && is_string( $sp['privateKey'] ?? null ) && is_managed_encryption_key( $sp['privateKey'] );
 }
 
 /**

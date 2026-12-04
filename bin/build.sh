@@ -111,8 +111,8 @@ echo "--- checking the zip ships the table installer and uninstaller ---"
 # src/store.php creates the replay and NameID claim tables; uninstall.php drops
 # them when the plugin is deleted from wp-admin. Both are tracked files, so the
 # copy above ships them; this fails the build if a future strip rule loses one.
-# src/sp-metadata.php (0.12.1), src/covering-signature.php and src/sp-key.php (0.15.0) are required by vip-sso.php, like every src file.
-for REQUIRED in uninstall.php src/store.php src/legacy-cleanup.php src/sp-metadata.php src/covering-signature.php src/sp-key.php; do
+# src/sp-metadata.php (0.12.1), src/covering-signature.php and src/sp-key.php (0.15.0) and src/sp-signing-key.php (0.15.1) are required by vip-sso.php, like every src file.
+for REQUIRED in uninstall.php src/store.php src/legacy-cleanup.php src/sp-metadata.php src/covering-signature.php src/sp-key.php src/sp-signing-key.php; do
 	if ! printf '%s\n' "$ZIP_LISTING" | grep -qx "${PKG_NAME}/${REQUIRED}"; then
 		echo "the zip is missing ${PKG_NAME}/${REQUIRED}" >&2
 		exit 1

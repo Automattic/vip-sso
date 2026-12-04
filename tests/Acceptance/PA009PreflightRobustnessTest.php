@@ -777,7 +777,8 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$index = array_search( 'sp_keypair', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index && 'skip' === $report['checks'][ $index ]['status'] ) {
 			$this->assertStringStartsWith( 'No SP certificate and key are set. VIP SSO makes an encryption keypair', $report['checks'][ $index ]['message'] );
-			$this->assertSame( [ 'sp_key' => [ 'source' => 'none' ] ], $report['checks'][ $index ]['detail'] );
+			// PA-vip-sso-191: the managed signing keypair is reported beside it.
+			$this->assertSame( [ 'sp_key' => [ 'source' => 'none' ], 'sp_signing_key' => [ 'source' => 'none' ] ], $report['checks'][ $index ]['detail'] );
 			$report['checks'][ $index ] = [
 				'id'      => 'sp_keypair',
 				'status'  => 'skip',
