@@ -611,6 +611,8 @@ if ( ! function_exists( 'wp_update_user' ) ) {
 
 if ( ! function_exists( 'get_sites' ) ) {
 	function get_sites( $args = [] ) {
+		$GLOBALS['__wp_get_sites_args'][] = $args;
+
 		$number = (int) ( $args['number'] ?? 0 );
 		$offset = (int) ( $args['offset'] ?? 0 );
 		$sites  = $GLOBALS['__wp_sites'];

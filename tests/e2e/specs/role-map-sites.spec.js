@@ -1,11 +1,12 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
 const AxeBuilder = require( '@axe-core/playwright' ).default;
-const { loginLocally, loginViaKeycloak, setUserGroups, wp, wpResult, auditEvents } = require( './helpers' );
+const { loginLocally, loginViaKeycloak, setUserGroups, wp, wpResult, sh, auditEvents } = require( './helpers' );
 
 const BASE = 'http://localhost:8094';
 const SUB = 'http://sub.localhost:8094';
 const CLI = 'cli-multisite';
+const UNLOCK_FLAG = '/var/www/html/wp-content/e2e-role-map-unlocked';
 const OPTION_NAME = 'vip_simple_saml_settings';
 const SCREEN = `${ BASE }/wp-admin/network/settings.php`;
 const USER = 'editor-user';
@@ -17,10 +18,16 @@ const TAGS = [ 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa' ];
  * Network Settings table, on the multisite instance (8094, network mode).
  *
  * The instance defines VIP_SAML_ROLE_MAP as a constant, which locks the
- * table, so the spec removes that constant from wp-config.php for its run
- * (`wp config delete`) and puts it back byte for byte in afterAll. The
- * stored network option is saved and restored the same way. The spec runs
- * serially; nothing else may use 8094 meanwhile.
+ * table. The constant comes from the instance's WORDPRESS_CONFIG_EXTRA
+ * (run.sh), not from a line in wp-config.php, so nothing in the file can be
+ * edited to remove it. run.sh defines it only while the flag file
+ * /var/www/html/wp-content/e2e-role-map-unlocked is absent: the spec
+ * creates that file (as root, on the shared volume) for the tests that save
+ * through the table, and afterAll deletes it, so the constant is back for
+ * every later request and spec. The stored network option and the test user
+ * are restored in afterAll too, each step on its own so one failure skips
+ * none of the others. The spec runs serially; nothing else may use 8094
+ * meanwhile.
  *
  * Proves: the Sites picker searches and adds a site by keyboard-reachable
  * controls; Save stores {"sites":{"<id>":["editor"]}}; a real Keycloak
@@ -30,7 +37,6 @@ const TAGS = [ 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa' ];
  * AA) at 320px; a locked table shows the scope read-only.
  */
 test.describe.serial( 'Role mapping row scoped to sites (PA-vip-sso-203)', () => {
-	let constantJson = '';
 	let originalOption = null;
 	let subId = 0;
 
@@ -45,21 +51,32 @@ test.describe.serial( 'Role mapping row scoped to sites (PA-vip-sso-203)', () =>
 		expect( sub, 'run.sh creates sub.localhost:8094' ).toBeTruthy();
 		subId = Number( sub.blog_id );
 
-		// Plain value of the constant, quoted exactly as `wp config get` prints it.
-		constantJson = wp( CLI, 'config get VIP_SAML_ROLE_MAP' ).trim().split( '\n' ).pop();
+		// A flag left by an aborted earlier run would lock nothing: start locked.
+		sh( CLI, `rm -f ${ UNLOCK_FLAG }` );
 		const result = wpResult( CLI, `site option get ${ OPTION_NAME } --format=json` );
 		originalOption = result.code === 0 ? result.out.trim().split( '\n' ).pop() : null;
 	} );
 
 	test.afterAll( () => {
-		try { wp( CLI, 'config delete VIP_SAML_ROLE_MAP' ); } catch ( e ) { /* already absent */ }
-		wp( CLI, `config set VIP_SAML_ROLE_MAP '${ constantJson }'` );
-		if ( originalOption ) {
-			wp( CLI, `site option update ${ OPTION_NAME } '${ originalOption }' --format=json` );
-		} else {
-			try { wp( CLI, `site option delete ${ OPTION_NAME }` ); } catch ( e ) { /* never saved */ }
+		// Every step runs, whatever the one before did.
+		const steps = [
+			() => sh( CLI, `rm -f ${ UNLOCK_FLAG }` ),
+			() => {
+				if ( originalOption ) {
+					wp( CLI, `site option update ${ OPTION_NAME } '${ originalOption }' --format=json` );
+				} else {
+					try { wp( CLI, `site option delete ${ OPTION_NAME }` ); } catch ( e ) { /* never saved */ }
+				}
+			},
+			() => { try { wp( CLI, `user delete ${ USER_EMAIL } --network --yes` ); } catch ( e ) { /* not present */ } },
+		];
+		const failures = [];
+		for ( const step of steps ) {
+			try { step(); } catch ( e ) { failures.push( String( e.message || e ) ); }
 		}
-		try { wp( CLI, `user delete ${ USER_EMAIL } --network --yes` ); } catch ( e ) { /* not present */ }
+		if ( failures.length ) {
+			throw new Error( `role-map-sites cleanup failed: ${ failures.join( ' | ' ) }` );
+		}
 	} );
 
 	test( 'locked by the constant: the scope shows read-only', async ( { page } ) => {
@@ -76,7 +93,7 @@ test.describe.serial( 'Role mapping row scoped to sites (PA-vip-sso-203)', () =>
 	} );
 
 	test( 'a row limited to a site is saved through the picker, and the sign-in follows it', async ( { page, request } ) => {
-		wp( CLI, 'config delete VIP_SAML_ROLE_MAP' );
+		sh( CLI, `touch ${ UNLOCK_FLAG }` );
 		try { wp( CLI, `site option delete ${ OPTION_NAME }` ); } catch ( e ) { /* never saved */ }
 
 		await loginLocally( page, BASE );
@@ -120,7 +137,7 @@ test.describe.serial( 'Role mapping row scoped to sites (PA-vip-sso-203)', () =>
 		// Load, render: the saved scope comes back on the screen.
 		await page.goto( SCREEN );
 		await expect( page.locator( '#vip-sso-role-map' ).getByText( /Only these sites \(1\)/ ) ).toBeVisible();
-		await expect( page.locator( '.vip-sso-role-map-sites' ) ).toHaveValue( String( subId ) );
+		await expect( page.locator( '#vip-sso-role-map-sites-1' ) ).toHaveValue( String( subId ) );
 
 		// Sign-in: Editor on the chosen site, not on the main site.
 		await setUserGroups( request, USER, [ 'CMS-Editors' ] );

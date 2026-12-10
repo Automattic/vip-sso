@@ -91,7 +91,7 @@ In the settings screen, the **SSO Role Management** description in **SSO Configu
 
 In network mode, each row of the **Role mapping** table has a **Sites** column (since 0.15.3). The default is **All sites**, which saves the plain role and behaves as before. To limit a row to some sites:
 
-1. In **Sites**, enter part of a site's address or its site ID in **Search sites to add**. The search shows at most 20 matches and never lists the whole network, so it works on a network of any size. With JavaScript off, type the site IDs in the **Sites** box, separated by commas.
+1. In **Sites**, enter part of a site's address, or a whole site ID, in **Search sites to add**. A number that is the ID of a site on this network (not deleted) finds that site, in addition to any sites whose address contains it. The search shows at most 20 matches and never lists the whole network, so it works on a network of any size. With JavaScript off there is no search: type the site IDs in the **Sites** box, separated by commas.
 2. Select a match to add it. Add as many sites as the row needs, up to 100. Select **Remove** next to a chosen site to take it out. A row with no chosen sites is **All sites**.
 3. Select **Save Changes**.
 

@@ -1139,7 +1139,7 @@ function enqueue_role_map_sites_assets() {
 				'more'        => __( 'Showing the first %d matches. Type more of the address to narrow them.', 'vip-sso' ),
 				/* translators: %d: most sites one row can have. */
 				'limit'       => __( 'A row can be limited to at most %d sites. Remove one to add another.', 'vip-sso' ),
-				'failed'      => __( 'The site search failed. Reload the page and try again, or type site IDs.', 'vip-sso' ),
+				'failed'      => __( 'The site search failed. Reload the page and try again.', 'vip-sso' ),
 			),
 		)
 	);
@@ -1175,6 +1175,26 @@ function ajax_role_map_sites() {
 	}
 
 	$found = array_values( (array) get_sites( $args ) );
+
+	// WP_Site_Query searches domain and path only, so a whole number is also
+	// looked up as a site ID: an exact match on a live site of this network
+	// (same test as saving a row), listed first and never twice.
+	if ( 1 === preg_match( '/^[1-9][0-9]{0,9}$/', $term ) && role_map_site_is_live( (int) $term ) ) {
+		$by_id = get_site( (int) $term );
+
+		if ( is_object( $by_id ) ) {
+			$found = array_values(
+				array_filter(
+					$found,
+					static function ( $site ) use ( $by_id ) {
+						return (int) $site->blog_id !== (int) $by_id->blog_id;
+					}
+				)
+			);
+			array_unshift( $found, $by_id );
+		}
+	}
+
 	$more  = count( $found ) > ROLE_MAP_SITES_PAGE;
 	$out   = array();
 
@@ -1349,7 +1369,7 @@ function role_map_sites_help( $locked ) {
 		return __( 'Sites shows where each mapping applies: all sites, or only the sites listed.', 'vip-sso' );
 	}
 
-	return __( 'Sites limits a mapping to some sites of the network. Leave it as All sites to give the role on every site. With sites chosen, the group gets the role on those sites only and no other. Search for a site by its address or ID and choose it to add it, or type site IDs separated by commas.', 'vip-sso' );
+	return __( 'Sites limits a mapping to some sites of the network. Leave it as All sites to give the role on every site. With sites chosen, the group gets the role on those sites only and no other. Search for a site by its address or ID and choose it to add it. With JavaScript off, type site IDs separated by commas in the box instead.', 'vip-sso' );
 }
 
 /**

@@ -85,6 +85,7 @@ class PA003PreflightTest extends TestCase {
 			$GLOBALS[ $g ] = [];
 		}
 		$GLOBALS['__wp_is_multisite']   = false;
+		$GLOBALS['__wp_sites']          = []; // the multisite network data set lists three (verify 0.15.3 V-01)
 		$GLOBALS['__wp_current_blog']   = 1;
 		$GLOBALS['__wp_blog_stack']     = [];
 		$GLOBALS['__wp_switch_count']   = 0;

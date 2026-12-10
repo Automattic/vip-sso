@@ -20,6 +20,11 @@
  * - Multisite mode (`__wp_is_multisite`), which every class sets for itself
  *   in setUp() and a few turned on without turning off again (ConfigTest's
  *   ACS URL case read the main site's home URL).
+ * - `__wp_sites`, the site IDs get_sites() returns: a multisite data set
+ *   that listed three sites made the next class's site count read 3
+ *   (verify 0.15.3 V-01).
+ * - The metadata-SLO-dropped memo (a per-blog static in Config), for every
+ *   blog a test can make current (verify 0.15.3 V-06).
  * - The own-keys and main-home memos, through the existing
  *   slo_own_keys( true ) seam (which also clears sp_main_home_root()).
  * - The identity layer's per-request state, through its own
@@ -40,6 +45,14 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 		$GLOBALS['vip_sso_config_audit_logged']   = [];
 
 		$GLOBALS['__wp_is_multisite']             = false;
+		$GLOBALS['__wp_sites']                    = [];
+
+		$blog = $GLOBALS['__wp_current_blog'] ?? 1;
+		for ( $id = 0; $id <= 10; $id++ ) {
+			$GLOBALS['__wp_current_blog'] = $id;
+			\WPVIP\SSO\Config\metadata_slo_dropped( false );
+		}
+		$GLOBALS['__wp_current_blog'] = $blog;
 
 		\WPVIP\SSO\Config\slo_own_keys( true );
 		\WPVIP\SSO\Identity\reset_request_state();
