@@ -88,6 +88,13 @@ const UNINSTALL_CENSUS_OPTIONS = array( 'vip_sso_census', 'vip_sso_census_progre
  */
 const UNINSTALL_ATTRIBUTES_MATCHED_OPTION = 'vip_sso_attributes_matched';
 
+/**
+ * The rewrite self-heal marker (REWRITE_HEALED_OPTION in src/namespace.php,
+ * PA-vip-sso-193), an option on each site that healed. tests/UninstallTest.php
+ * fails when the names differ.
+ */
+const UNINSTALL_REWRITE_HEALED_OPTION = 'vip_sso_rewrite_healed';
+
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
 const UNINSTALL_SITES_MAX_PAGES = 50;
@@ -125,7 +132,8 @@ function uninstall_delete_census_transient() {
 
 /**
  * Remove the current site's census data: the 0.13.x transient and the census
- * options (PA-vip-sso-172).
+ * options (PA-vip-sso-172), plus the matched attribute names and the rewrite
+ * self-heal marker (PA-vip-sso-200), which every site of a network gets here.
  */
 function uninstall_delete_site_census() {
 	delete_transient( UNINSTALL_CENSUS_TRANSIENT );
@@ -135,6 +143,7 @@ function uninstall_delete_site_census() {
 	}
 
 	delete_option( UNINSTALL_ATTRIBUTES_MATCHED_OPTION );
+	delete_option( UNINSTALL_REWRITE_HEALED_OPTION );
 
 	// The managed SP keypair of this site (per-site mode and single sites; PA-vip-sso-180).
 	Store\sp_keypair_delete_everywhere();

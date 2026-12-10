@@ -347,6 +347,59 @@ class UninstallTest extends TestCase {
 		$this->assertSame( 'vip_sso_sp_keypair', \WPVIP\SSO\Store\SP_KEYPAIR_OPTION );
 	}
 
+	/**
+	 * The rewrite self-heal marker (PA-vip-sso-200): a single site's option goes.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_single_site_uninstall_deletes_the_rewrite_heal_marker(): void {
+		$GLOBALS['__wp_options'] = [ 'vip_sso_rewrite_healed' => '0.15.2', 'someone_elses' => 1 ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_options'] );
+	}
+
+	/**
+	 * ...and on a network the marker goes on every site the uninstall walks,
+	 * the one it runs on and every other.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_network_uninstall_deletes_the_rewrite_heal_marker_on_every_site(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = [ 1, 2, 3 ];
+		$GLOBALS['__wp_current_blog'] = 2;
+		$GLOBALS['__wp_option_rows']  = [];
+
+		foreach ( [ 1, 2, 3 ] as $site ) {
+			$GLOBALS['__wp_option_rows'][ $site ] = [
+				'vip_sso_rewrite_healed' => [ 'value' => '0.15.2', 'autoload' => false ],
+				'someone_elses'          => [ 'value' => 1, 'autoload' => true ],
+			];
+		}
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		foreach ( [ 1, 2, 3 ] as $site ) {
+			$this->assertArrayNotHasKey( 'vip_sso_rewrite_healed', $GLOBALS['__wp_option_rows'][ $site ], 'site ' . $site );
+			$this->assertArrayHasKey( 'someone_elses', $GLOBALS['__wp_option_rows'][ $site ], 'site ' . $site );
+		}
+	}
+
+	/** uninstall.php cannot load src/namespace.php for the constant, so the name is written out; the two must agree. */
+	public function test_the_rewrite_heal_option_name_in_uninstall_is_the_one_src_uses(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
+
+		$this->assertStringContainsString( "const UNINSTALL_REWRITE_HEALED_OPTION = '" . \WPVIP\SSO\REWRITE_HEALED_OPTION . "';", $source );
+	}
+
 	/** uninstall.php cannot load src/census.php for the constants, so the names are written out; the two must agree. */
 	public function test_the_census_option_names_in_uninstall_are_the_ones_src_uses(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
