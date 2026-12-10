@@ -6,6 +6,10 @@
 
 - **The single logout field asks for the identity provider's URL (PA-vip-sso-195, Okta test report F4).** The field is now labeled "Identity provider single logout URL", and its help text says it is the identity provider's logout endpoint, needed only when the metadata has no SingleLogoutService. A value that is this site's own `/sso/sls` (any case, with or without a trailing slash, http or https; the main site's in network mode) is refused on save with a settings error, and the previous value is kept. When `VIP_SAML_IDP_SLO_URL` or an older stored value supplies it, the field shows a warning, `wp vip-sso preflight` warns in `idp_endpoints`, and sign-out ignores it, so no logout request is sent to the site itself.
 
+### Docs
+
+- **An Okta setup guide (PA-vip-sso-197).** New `docs/guides/okta.md` walks an administrator through Okta from the **Create App Integration** > **SAML 2.0** app (not the Integration Wizard type, which has no single logout setting) to the audit log and the Okta System Log: ACS URL, audience, **Name ID format**, signed response and assertion with RSA-SHA256, the `email`, `firstName` and `lastName` statements, the `groups` statement with a **Matches regex** `.*` filter (a blank filter sends no groups), single logout (the **Allow application to initiate Single Logout** checkbox needs the site's signing certificate first), pasting raw metadata XML, multisite role mapping, and a troubleshooting table. It is linked from the guides index, `configure-identity-provider.md` and `identity-provider-compatibility.md`, and the Okta section of `configure-identity-provider.md` now uses the same labels.
+
 ## 0.15.1 - 2026-12-03
 
 Keycloak's default SAML client, with "Client signature required" on, now accepts the site's sign-in requests: import the SP metadata, and add the email mapper (or NameID format email) the Keycloak section of the compatibility guide describes.
