@@ -1084,7 +1084,8 @@ function idp_metadata( $settings ) {
 	$idp = idp_from_env();
 
 	if ( $idp ) {
-		$settings = is_array( $settings ) ? $settings : array();
+		$settings = drop_own_metadata_slo( is_array( $settings ) ? $settings : array() );
+
 		if ( empty( $idp['singleLogoutService'] ) && ! empty( $settings['idp']['singleLogoutService'] ) ) {
 			$idp['singleLogoutService'] = $settings['idp']['singleLogoutService']; // from pasted metadata
 		}
@@ -1093,6 +1094,11 @@ function idp_metadata( $settings ) {
 
 		return $settings;
 	}
+
+	// A SingleLogoutService in the metadata that names this site is never
+	// used (PA-vip-sso-199), so a genuine one from env or the settings screen
+	// can still fill the gap below.
+	$settings = drop_own_metadata_slo( $settings );
 
 	// Not env-configured (pasted-metadata mode): an SLO URL from env or the
 	// settings screen still applies, without requiring the rest of the IdP
@@ -1109,6 +1115,53 @@ function idp_metadata( $settings ) {
 	}
 
 	return $settings;
+}
+
+/**
+ * Drop a SingleLogoutService from parsed IdP metadata when its Location is
+ * this site's own single logout address (PA-vip-sso-199). Pasted metadata
+ * and VIP_SAML_IDP_METADATA_XML_PATH both reach the config through the
+ * `wpsimplesaml_idp_metadata` filter, so this one place covers both. A
+ * LogoutRequest sent to the site itself would loop. Remembers, for this
+ * build, whether it dropped one (metadata_slo_dropped()).
+ *
+ * @param mixed $settings Parsed metadata settings ([ 'idp' => ... ]).
+ * @return mixed The settings, without an own SingleLogoutService.
+ */
+function drop_own_metadata_slo( $settings ) {
+	$url = is_array( $settings ) && is_array( $settings['idp'] ?? null ) && is_array( $settings['idp']['singleLogoutService'] ?? null )
+		? ( $settings['idp']['singleLogoutService']['url'] ?? '' )
+		: '';
+	$own = is_string( $url ) && slo_url_is_own( $url );
+
+	metadata_slo_dropped( $own );
+
+	if ( $own ) {
+		unset( $settings['idp']['singleLogoutService'] );
+	}
+
+	return $settings;
+}
+
+/**
+ * Whether the latest config build for the current site dropped a
+ * SingleLogoutService from the IdP metadata because it named this site
+ * (PA-vip-sso-199). The settings status block and preflight read it after a
+ * build; it adds no read of its own.
+ *
+ * @param bool|null $set True or false to record a build's result; null to read it.
+ * @return bool
+ */
+function metadata_slo_dropped( $set = null ) {
+	static $dropped = array();
+
+	$blog = get_current_blog_id();
+
+	if ( null !== $set ) {
+		$dropped[ $blog ] = (bool) $set;
+	}
+
+	return ! empty( $dropped[ $blog ] );
 }
 
 /**
@@ -1142,23 +1195,42 @@ function idp_slo_url_setting() {
 }
 
 /**
- * Whether a URL names this site's own single logout endpoint: the SP's
- * /sso/sls (the main site's in network mode, and under a custom SSO Base URL
- * that base's), or its ?sso=sls form. Scheme, letter case, a trailing slash,
- * the query string (other than that form) and the fragment do not matter;
- * the host and path do.
+ * Whether a URL names this site's own single logout endpoint: any address
+ * that WordPress routes to the `sls` action (PA-vip-sso-199). Upstream
+ * registers `add_rewrite_endpoint( 'sso', EP_ROOT )`, so the rule matches
+ * `sso` as the first path segment and the action is the first segment after
+ * it; `index.php` before the path, repeated slashes, percent-encoded
+ * characters (WordPress matches the decoded path too) and anything after the
+ * action all still reach it. The `sso` query variable reaches it from any
+ * path of the site. Scheme, letter case, a trailing slash and the fragment do
+ * not matter; the host and the path do.
  *
  * @param mixed $url A configured URL.
  * @return bool
  */
 function slo_url_is_own( $url ) {
-	$target = slo_url_key( $url );
+	$route = slo_url_route( $url );
 
-	if ( null === $target ) {
+	if ( null === $route ) {
 		return false;
 	}
 
-	return in_array( $target, slo_own_keys(), true );
+	$keys = slo_own_keys();
+
+	if ( ! $route['query_route'] ) {
+		return in_array( $route['key'], $keys, true );
+	}
+
+	// ?sso=sls: the site answers it from any path under its own base.
+	foreach ( $keys as $key ) {
+		$base = substr( $key, 0, -strlen( '/sso/sls' ) );
+
+		if ( $route['key'] === $base || 0 === strpos( $route['key'], $base . '/' ) ) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 /**
@@ -1229,14 +1301,36 @@ function slo_own_keys( $reset = false ) {
 }
 
 /**
- * A comparison key for a URL: lowercase host plus the path without trailing
- * slashes, with the ?sso=sls form folded into /sso/sls. Null for anything
- * that is not a URL with a host.
+ * A comparison key for a URL: lowercase host plus the path, normalized the
+ * way WordPress routes it, and cut after the `sso/sls` pair so anything
+ * following the action does not matter. The ?sso=sls form on a path with no
+ * `sso` segment is folded into /sso/sls. Null for anything that is not a URL
+ * with a host.
  *
  * @param mixed $url A URL.
  * @return string|null
  */
 function slo_url_key( $url ) {
+	$route = slo_url_route( $url );
+
+	if ( null === $route ) {
+		return null;
+	}
+
+	if ( $route['query_route'] && ! $route['path_route'] ) {
+		return $route['key'] . '/sso/sls';
+	}
+
+	return $route['key'];
+}
+
+/**
+ * How a URL reaches the site's `sls` action, if it can (PA-vip-sso-199).
+ *
+ * @param mixed $url A URL.
+ * @return array|null { key: string, path_route: bool, query_route: bool }, or null when it is not a URL with a host.
+ */
+function slo_url_route( $url ) {
 	if ( ! is_string( $url ) || '' === trim( $url ) ) {
 		return null;
 	}
@@ -1247,17 +1341,43 @@ function slo_url_key( $url ) {
 		return null;
 	}
 
-	$path = strtolower( rtrim( (string) ( $parts['path'] ?? '' ), '/' ) );
+	// WordPress matches the rewrite rule on the raw path and on the path
+	// decoded once; the decoded form is the superset. Case-insensitive on
+	// purpose: matching more than WordPress routes only warns more.
+	$path     = strtolower( rawurldecode( (string) ( $parts['path'] ?? '' ) ) );
+	$segments = array();
+
+	foreach ( explode( '/', $path ) as $segment ) {
+		if ( '' !== $segment && 'index.php' !== $segment ) {
+			$segments[] = $segment;
+		}
+	}
+
+	$path_route = false;
+
+	foreach ( $segments as $i => $segment ) {
+		if ( 'sso' === $segment && 'sls' === ( $segments[ $i + 1 ] ?? '' ) ) {
+			$segments   = array_slice( $segments, 0, $i + 2 );
+			$path_route = true;
+			break;
+		}
+	}
+
+	$query_route = false;
 
 	if ( isset( $parts['query'] ) ) {
 		parse_str( (string) $parts['query'], $query );
 
-		if ( isset( $query['sso'] ) && 'sls' === strtolower( (string) $query['sso'] ) ) {
-			$path .= '/sso/sls';
+		if ( isset( $query['sso'] ) && is_string( $query['sso'] ) ) {
+			$query_route = 'sls' === strtolower( current( explode( '/', ltrim( $query['sso'], '/' ) ) ) );
 		}
 	}
 
-	return strtolower( rtrim( (string) $parts['host'], '.' ) ) . $path;
+	return array(
+		'key'         => strtolower( rtrim( (string) $parts['host'], '.' ) ) . ( $segments ? '/' . implode( '/', $segments ) : '' ),
+		'path_route'  => $path_route,
+		'query_route' => $query_route,
+	);
 }
 
 /**
@@ -2416,6 +2536,14 @@ function sp_home_url( $path = '/' ) {
  * get_home_url( main ) is a switch_to_blog() and back on every call; the
  * config is built several times a request, so sp_home_url() shares this one
  * read among all its callers, including the own-URL check (V-01).
+ *
+ * The memo is unkeyed: it assumes the main site's home URL is constant within
+ * a request (verify 0.15.2 r3 V3-02). It goes stale only if a `home_url` or
+ * `option_home` filter changes the main site's home URL mid-request, or a
+ * plugin calls switch_to_network(); sp_home_url() then keeps the first value
+ * for the rest of the request. Core switch_to_blog() does not change
+ * get_main_site_id(), so ordinary switching is unaffected. Needs site code,
+ * so there is no attacker path.
  *
  * @param bool $reset Test-only: forget the read (slo_own_keys( true ) does).
  * @return string
