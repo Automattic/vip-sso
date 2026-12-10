@@ -536,7 +536,7 @@ shot( 'settings-3-environment-overrides', { base: 'overrides' }, async ( { page 
 	await annotate( page, { marks: [
 		// Tight vertically: the field description sits directly above each note.
 		{ target: locked, padY: 0 },
-		{ target: row( page, 'Single logout URL' ).locator( 'p.description', { hasText: 'Locked' } ), padY: 0 },
+		{ target: row( page, 'Identity provider single logout URL' ).locator( 'p.description', { hasText: 'Locked' } ), padY: 0 },
 		{ target: row( page, 'Environment overrides' ).locator( 'td' ) },
 	] } );
 	await shoot( page, 'settings-3-environment-overrides.png', [ row( page, 'Role mapping' ), row( page, 'Environment overrides' ) ], 16 );
@@ -546,9 +546,9 @@ shot( 'settings-4-login-screen-slo', { base: 'base' }, async ( { page } ) => {
 	await settingsPage( page, CFG.base );
 	await annotate( page, { marks: [
 		{ target: row( page, 'Login screen' ).locator( 'td' ) },
-		{ target: row( page, 'Single logout URL' ).locator( 'td' ) },
+		{ target: row( page, 'Identity provider single logout URL' ).locator( 'td' ) },
 	] } );
-	await shoot( page, 'settings-4-login-screen-slo.png', [ row( page, 'Login screen' ), row( page, 'Single logout URL' ) ], 16 );
+	await shoot( page, 'settings-4-login-screen-slo.png', [ row( page, 'Login screen' ), row( page, 'Identity provider single logout URL' ) ], 16 );
 } );
 
 // ---- role-mapping.md -------------------------------------------------------
@@ -590,6 +590,38 @@ shot( 'role-mapping-3-profile-attributes', { base: 'base' }, async ( { page } ) 
 	await settingsPage( page, CFG.base );
 	await annotate( page, { marks: [ { target: row( page, 'Profile attributes' ).locator( 'td' ) } ] } );
 	await shoot( page, 'role-mapping-3-profile-attributes.png', [ row( page, 'Profile attributes' ) ], 16 );
+} );
+
+shot( 'role-mapping-4-sites', { base: 'network', e2eOnly: true }, async ( { page } ) => {
+	// The 8094 network locks the table with a VIP_SAML_ROLE_MAP constant
+	// unless this flag file exists (tests/e2e/run.sh); unlocked for this
+	// capture only. Filled in the browser only; nothing is saved.
+	const flag = '/var/www/html/wp-content/e2e-role-map-unlocked';
+	execSync( `docker compose -f "${ COMPOSE }" exec -T -u root cli-multisite touch ${ flag }`, { stdio: 'ignore' } );
+	try {
+		await settingsPage( page, CFG.network, '/wp-admin/network/settings.php' );
+		const table = page.locator( '#vip-sso-role-map' );
+		const groups = table.locator( `input[name="${ OPTION }[role_map_groups][]"]` );
+		const roles = table.locator( `select[name="${ OPTION }[role_map_roles][]"]` );
+		await groups.nth( 0 ).fill( 'CMS-Editors' );
+		await roles.nth( 0 ).selectOption( 'editor' );
+		const first = table.locator( 'tbody tr' ).nth( 0 );
+		await first.locator( '.vip-sso-sites-search' ).fill( 'sub.localhost' );
+		const add = first.locator( '.vip-sso-sites-add' ).first();
+		await add.waitFor( { state: 'visible', timeout: 15000 } );
+		await add.click();
+		await first.locator( '.vip-sso-sites-chosen li' ).first().waitFor( { state: 'visible', timeout: 15000 } );
+		await page.locator( '#vip-sso-add-row' ).click();
+		await groups.nth( 1 ).fill( 'Staff' );
+		await roles.nth( 1 ).selectOption( 'subscriber' );
+		await stabilise( page );
+		await page.addStyleTag( { content: '#adminmenumain { visibility: hidden !important; }' } );
+		// One outline without a badge: a badge would cover the picker's labels.
+		await annotate( page, { marks: [ { target: first.locator( 'td' ).nth( 2 ) } ] } );
+		await shoot( page, 'role-mapping-4-sites.png', [ row( page, 'Role mapping' ) ], 16 );
+	} finally {
+		execSync( `docker compose -f "${ COMPOSE }" exec -T -u root cli-multisite rm -f ${ flag }`, { stdio: 'ignore' } );
+	}
 } );
 
 // ---- force-sso.md ----------------------------------------------------------

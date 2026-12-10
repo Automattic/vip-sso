@@ -108,7 +108,7 @@ If **Valid config** says **No**, the **Errors** line of the status block gives t
 
 ## 6. Multisite
 
-In network mode, which is the default, the main site is the only service provider: create one Okta app, with the main site's values, for the whole network. Every row of the **Role mapping** table applies to every site in the network, so a group mapped to a role sets that role on each network site. To limit a group to some sites, use a `sites` mapping in `VIP_SAML_ROLE_MAP`. Read [Multisite role mapping](role-mapping.md#multisite-role-mapping) and [VIP SSO on multisite](multisite.md).
+In network mode, which is the default, the main site is the only service provider: create one Okta app, with the main site's values, for the whole network. Every row of the **Role mapping** table applies to every site in the network, so a group mapped to a role sets that role on each network site. To limit a group to some sites, choose the sites in the **Sites** column of its row, or use a `sites` mapping in `VIP_SAML_ROLE_MAP`. Read [Multisite role mapping](role-mapping.md#multisite-role-mapping) and [VIP SSO on multisite](multisite.md).
 
 In per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`), create one Okta app for each site, and paste each app's metadata on its own site.
 

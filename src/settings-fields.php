@@ -262,6 +262,14 @@ function config_validate_block( $path, $xml, $config, $instance, $errors, $probl
 		esc_html( home_url( '/sso/metadata' ) )
 	);
 	// phpcs:enable WordPress.WP.I18n.TextDomainMismatch
+
+	// PA-vip-sso-199: set by the config build that ran just before this block.
+	if ( \WPVIP\SSO\Config\metadata_slo_dropped() ) {
+		printf(
+			'<br/><strong id="vip-sso-metadata-slo-own-warning">%s</strong>',
+			esc_html__( 'Warning: the identity provider metadata lists a single logout service at this site\'s own address, so it is ignored. Sign-out sends no logout request to this site. Correct the single logout location in the metadata, or enter the identity provider\'s logout URL in the single logout URL field.', 'vip-sso' )
+		);
+	}
 }
 
 /**

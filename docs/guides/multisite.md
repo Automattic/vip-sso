@@ -85,9 +85,9 @@ When a user completes an SSO sign-in on a network site they do not belong to, VI
 2. In the **VIP SSO** section, uncheck **Automatically add SSO users to network sites they visit, using the default role** under **Multisite access**.
 3. Select **Save Changes**.
 
-![The Multisite access row with a checked option to automatically add SSO users to network sites they visit, marked as step 2.](images/multisite-3-multisite-access.png)
+![The Multisite access row with a checked auto-add option, marked as step 2, and a network description of what the option does not control.](images/multisite-3-multisite-access.png)
 
-*Example screenshot of the Multisite access option in the VIP SSO section.*
+*Example screenshot of the Multisite access option and its network description in the VIP SSO section.*
 
 A network administrator must then add each user to the sites they need. `VIP_SAML_ADD_USERS_TO_SITE` overrides this setting.
 
@@ -95,8 +95,8 @@ A network administrator must then add each user to the sites they need. `VIP_SAM
 > This setting overrides a `sites` [role mapping](role-mapping.md#multisite-role-mapping) when a user signs in on a site the mapping leaves out. VIP SSO removes the user from the sites the mapping does not list, and then, while the setting is on (the default), adds them back to the site they sign in on with that site's WordPress **New User Default Role**. On a site whose default role is Administrator, that is an administrator account. To keep the mapping in control of site membership, uncheck **Automatically add SSO users to network sites they visit, using the default role** or set `VIP_SAML_ADD_USERS_TO_SITE` to `false`, and keep each site's **New User Default Role** at the least access that site needs.
 
 > **Note**
-> With role management on, a mapped role that applies to the whole network is set on every network site, which adds the user to every site regardless of this setting. Use `sites` mappings to limit access to specific network sites. Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).
+> With role management on, a mapped role that applies to the whole network is set on every network site, which adds the user to every site regardless of this setting. Use the **Sites** column of the **Role mapping** table, or `sites` mappings in `VIP_SAML_ROLE_MAP`, to limit access to specific network sites. Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).
 
 ### Site membership in network mode
 
-With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever the **Automatically add SSO users to network sites they visit, using the default role** checkbox says. The checkbox only controls sites where no role is mapped to the user. To scope roles to specific sites, use a `sites` mapping in `VIP_SAML_ROLE_MAP`. Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).
+With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever the **Automatically add SSO users to network sites they visit, using the default role** checkbox says. The checkbox only controls sites where no role is mapped to the user. To limit a mapping to specific sites, choose them in the **Sites** column of the **Role mapping** table, or use a `sites` mapping in `VIP_SAML_ROLE_MAP`. When a user also matches a row limited to sites, the **All sites** rows and the default role do not apply to them, and they are removed from the sites that row does not list ([several groups](role-mapping.md#when-a-user-belongs-to-several-groups)). Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).

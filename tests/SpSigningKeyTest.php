@@ -210,6 +210,12 @@ class SpSigningKeyTest extends TestCase {
 			Store\sp_keypair_add( self::$records['encryption'] );
 		}
 
+		// The first call generated both keys for real: without a signing key
+		// asked for, drop it, so the result does not depend on test order.
+		if ( ! $signing ) {
+			delete_option( Store\sp_key_option( 'signing' ) );
+		}
+
 		if ( $signing && null === Store\sp_keypair_read( true, 'signing' ) ) {
 			Store\sp_keypair_add( self::$records['signing'], 'signing' );
 		}

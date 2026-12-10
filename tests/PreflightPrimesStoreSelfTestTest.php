@@ -13,6 +13,13 @@ use PHPUnit\Framework\TestCase;
 
 class PreflightPrimesStoreSelfTestTest extends TestCase {
 
+	/** PA-vip-sso-201: these cases turn multisite and network mode on and left both on for the next class. */
+	protected function tearDown(): void {
+		$GLOBALS['__wp_is_multisite']        = false;
+		$GLOBALS['__wp_filters']             = [];
+		$GLOBALS['__wp_prime_network_calls'] = [];
+	}
+
 	public function test_self_test_option_is_in_the_primed_set(): void {
 		$this->assertContains( \WPVIP\SSO\Store\SELF_TEST_OPTION, \WPVIP\SSO\Preflight\NETWORK_OPTIONS_READ );
 		$this->assertSame( 'vip_sso_store_self_test', \WPVIP\SSO\Store\SELF_TEST_OPTION );

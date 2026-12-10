@@ -219,7 +219,12 @@ ${VIP_CONFIG}
 define( 'WP_ALLOW_MULTISITE', true );
 define( 'COOKIE_DOMAIN', '' );
 ${IDP_CONFIG}
-define( 'VIP_SAML_ROLE_MAP', '{\"CMS-Editors\":\"editor\",\"CMS-Super\":{\"network\":[\"superadmin\"]}}' );
+// role-map-sites.spec.js unlocks the Role mapping table by creating this
+// flag file for its run (a constant cannot be undefined at runtime) and
+// deletes it after. Absent, the constant is defined exactly as before.
+if ( ! file_exists( '/var/www/html/wp-content/e2e-role-map-unlocked' ) ) {
+	define( 'VIP_SAML_ROLE_MAP', '{\"CMS-Editors\":\"editor\",\"CMS-Super\":{\"network\":[\"superadmin\"]}}' );
+}
 define( 'VIP_SAML_MANAGE_ROLES', true );
 define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "

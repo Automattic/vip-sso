@@ -1,7 +1,7 @@
 {
     "name": "wpvip/vip-sso",
     "description": "WordPress VIP integration layer for humanmade/wp-simple-saml. Upstream is vendored, pinned, and never modified.",
-    "version": "0.15.2",
+    "version": "0.15.3",
     "type": "wordpress-plugin",
     "license": "GPL-3.0-or-later",
     "repositories": [
@@ -53,6 +53,7 @@
         "contract": "php bin/check-upstream-contract.php",
         "drift": "php bin/check-upstream-drift.php",
         "test:unit": "phpunit",
+        "test:unit:random": "phpunit --order-by=random",
         "test:e2e": "tests/e2e/node_modules/.bin/playwright test --config=tests/e2e/playwright.config.js",
         "test": [
             "@test:unit",

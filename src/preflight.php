@@ -25,11 +25,13 @@ namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\kill_switch_on;
 use function WPVIP\SSO\Users\role_map_value_kind;
+use function WPVIP\SSO\Users\site_takes_mapped_roles;
 use function WPVIP\SSO\kill_switch_sources;
 use function WPVIP\SSO\Config\ignored_site_settings;
 use function WPVIP\SSO\Config\is_local_path;
 use function WPVIP\SSO\Config\slo_url_is_own;
 use function WPVIP\SSO\Config\idp_slo_url_configured;
+use function WPVIP\SSO\Config\metadata_slo_dropped;
 use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_requested_authn_context;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
@@ -63,6 +65,8 @@ use function WPVIP\SSO\Store\network_options_to_prime as store_network_options_t
 use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
+use function WPVIP\SSO\Users\default_role_start;
+use function WPVIP\SSO\Users\default_role_unknown;
 use function WPVIP\SSO\Users\fallback_role;
 use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\config_value;
@@ -1674,6 +1678,13 @@ function check_idp_endpoints( array $config ) {
 		$warns[] = 'The configured single logout URL (VIP_SAML_IDP_SLO_URL or the setting) is this site\'s own /sso/sls address, so it is ignored. Unless the identity provider\'s metadata supplies its own logout service, sign-out sends no logout request to the identity provider. Set the identity provider\'s logout URL instead.';
 	}
 
+	// PA-vip-sso-199: the same for a SingleLogoutService in the identity
+	// provider metadata (pasted or from the file). Recorded by the config
+	// build above, so no extra read.
+	if ( metadata_slo_dropped() ) {
+		$warns[] = 'The identity provider metadata lists a single logout service at this site\'s own address, so it is ignored. Sign-out sends no logout request to this site. Fix the single logout location in the identity provider metadata, or set VIP_SAML_IDP_SLO_URL to the identity provider\'s logout URL.';
+	}
+
 	return resolve(
 		'idp_endpoints',
 		$fails,
@@ -2802,9 +2813,13 @@ function check_role_map() {
 		}
 	}
 
-	$default            = fallback_role( get_option( 'default_role' ) );
+	$gone_sites = role_map_unavailable_sites( $map );
+
+	$start              = default_role_start( false );
+	$default            = fallback_role( $start );
 	$default_roles      = mapped_roles( $default )['roles'];
 	$default_privileged = grants_admin( $default_roles );
+	$default_unknown    = default_role_unknown( (string) $start, (string) $default );
 
 	foreach ( $default_roles as $role ) {
 		if ( null === get_role( $role ) ) {
@@ -2822,6 +2837,19 @@ function check_role_map() {
 
 	if ( $unrecognized ) {
 		$warns[] = sprintf( 'Groups mapped to a value VIP SSO does not recognize, so signing in with them changes no role (use a role slug, a list of role slugs, or an object with a network or sites key): %s.', implode( ', ', $unrecognized ) );
+	}
+
+	if ( $gone_sites ) {
+		$parts = array();
+
+		foreach ( $gone_sites as $group => $ids ) {
+			$parts[] = sprintf( '%s (site %s)', $group, implode( ', ', $ids ) );
+		}
+
+		$warns[] = sprintf(
+			'Groups mapped to sites that do not exist on this network (deleted, or on another network): %s. Signing in skips those sites and writes a role_map_site_skipped audit line; the other sites of the row still apply. Edit the row in Network Settings, or in VIP_SAML_ROLE_MAP.',
+			implode( '; ', $parts )
+		);
 	}
 
 	if ( $superadmin ) {
@@ -2846,6 +2874,12 @@ function check_role_map() {
 		);
 	}
 
+	// A sub-site with no copy of the main site's default role yet cannot say
+	// what a no-match user gets. Not a pass: the answer is unknown, not safe.
+	if ( $default_unknown ) {
+		$warns[] = 'The main site\'s default role is not known yet from this site: it is copied on the next main-site sign-in, or when the main site\'s default role changes. Check it on the main site, or run preflight there.';
+	}
+
 	if ( $default_privileged ) {
 		$warns[] = sprintf( 'The default role, %s, has manage_options: every user whose groups match nothing becomes an administrator.', implode( ', ', $default_roles ) );
 	}
@@ -2865,14 +2899,22 @@ function check_role_map() {
 	$detail = array(
 		'source'             => $env_map ? (string) env_source( 'VIP_SAML_ROLE_MAP' ) : ( $map ? 'settings screen' : 'none' ),
 		'groups'             => count( $map ),
-		'default_role'       => implode( ', ', $default_roles ),
+		'default_role'       => $default_unknown ? DEFAULT_ROLE_UNKNOWN : implode( ', ', $default_roles ),
 		'missing_roles'      => array_keys( $missing ),
 		'privileged_groups'  => $privileged,
 		'default_privileged' => $default_privileged,
 	);
 
+	if ( $default_unknown ) {
+		$detail['default_role_known'] = false;
+	}
+
 	if ( $superadmin ) {
 		$detail['superadmin_ignored_groups'] = $superadmin;
+	}
+
+	if ( $gone_sites ) {
+		$detail['unavailable_sites'] = $gone_sites;
 	}
 
 	if ( is_multisite() && ! $network_mode ) {
@@ -2884,6 +2926,54 @@ function check_role_map() {
 		: 'No role map; every user gets the default role.';
 
 	return resolve( 'role_map', $fails, $warns, $pass, $detail );
+}
+
+/** What the role map check reports for the main default role while a sub-site has no copy of it. */
+const DEFAULT_ROLE_UNKNOWN = 'unknown until the next main-site sign-in';
+
+/** Most distinct site IDs of the role map check_role_map() looks up (one cached read each, no blog switch). */
+const ROLE_MAP_SITES_EXAMINED = 200;
+
+/**
+ * Site IDs of `sites` mappings that are not live sites of this network:
+ * deleted, never existed, or on another network (PA-vip-sso-203). Reads each
+ * with get_site() (cached, no blog switch, so the multisite blog-switch
+ * budget is untouched) for at most ROLE_MAP_SITES_EXAMINED distinct IDs.
+ *
+ * @param array $map Role map, group => value.
+ * @return array<string,int[]> Group => unavailable site IDs; empty on a single site.
+ */
+function role_map_unavailable_sites( array $map ) {
+	if ( ! is_multisite() || ! function_exists( 'get_site' ) ) {
+		return array();
+	}
+
+	$verdict = array();
+	$gone    = array();
+
+	foreach ( $map as $group => $value ) {
+		if ( ! is_array( $value ) || ! is_array( $value['sites'] ?? null ) ) {
+			continue;
+		}
+
+		foreach ( array_keys( $value['sites'] ) as $site_id ) {
+			$site_id = (int) $site_id;
+
+			if ( ! isset( $verdict[ $site_id ] ) ) {
+				if ( count( $verdict ) >= ROLE_MAP_SITES_EXAMINED ) {
+					continue;
+				}
+
+				$verdict[ $site_id ] = site_takes_mapped_roles( $site_id );
+			}
+
+			if ( ! $verdict[ $site_id ] ) {
+				$gone[ (string) $group ][] = $site_id;
+			}
+		}
+	}
+
+	return $gone;
 }
 
 /**

@@ -10,7 +10,7 @@
 ## Limitations
 
 - Roles are applied only during an SSO sign-in. A change to a user's groups takes effect the next time that user signs in with SSO. Signed-in sessions keep their current role until then.
-- The **Role mapping** table stores one role per group. Several roles for one group, per-site roles on a multisite network, and the Super Admin role are set in `VIP_SAML_ROLE_MAP` only.
+- The **Role mapping** table stores one role per group. On a multisite network in network mode, a row can be limited to chosen sites with its **Sites** control (since 0.15.3). Several roles for one group, different roles on different sites for one group, and the Super Admin role are set in `VIP_SAML_ROLE_MAP` only.
 - Role mapping matches group names exactly, including capitalization.
 
 ## How roles are applied
@@ -21,14 +21,14 @@ Role management is on when any of these is true, checked in this order:
 2. A role mapping exists in `VIP_SAML_ROLE_MAP` or in the **Role mapping** table.
 3. **SSO Role Management** in the **SSO Configuration** section is set to either enabled option.
 
-![The SSO Role Management field in the SSO Configuration section, set to Disabled.](images/role-mapping-2-sso-role-management.png)
+![The SSO Role Management field in the SSO Configuration section, set to Disabled, with a description that links to the Role mapping table.](images/role-mapping-2-sso-role-management.png)
 
-*Example screenshot of the SSO Role Management field.*
+*Example screenshot of the SSO Role Management field and its description with the Role mapping link.*
 
 While role management is on, VIP SSO sets roles on **every** SSO sign-in, for new and existing accounts. On each sign-in, VIP SSO resolves the user's roles in this order:
 
 1. **Group mapping**: Every role mapped to a group the user belongs to, combined across all of the user's groups. The order in which the identity provider lists the groups never changes the result. `VIP_SAML_ROLE_MAP` replaces the **Role mapping** table when it is set.
-2. **Default role**: When nothing above produced a role: `VIP_SAML_DEFAULT_ROLE`, then the **Default role** field, then the WordPress **New User Default Role** setting.
+2. **Default role**: When nothing above produced a role: `VIP_SAML_DEFAULT_ROLE`, then the **Default role** field, then the WordPress **New User Default Role** setting. On a multisite network in network mode (since 0.15.3) that setting is the **main site's**, whichever site the sign-in finishes on, because the role is applied to every site. A sub-site's own **New User Default Role** is not used. VIP SSO keeps a copy of the main site's value in the network option `vip_sso_main_default_role`, updated when the main site's setting changes and on each sign-in on the main site. A sign-in on a sub-site reads the copy and needs no switch to the main site; only the first one on a network with no copy yet reads the main site's setting directly and writes the copy. Before 0.15.3 it was the setting of the site the sign-in finished on, so one sub-site's value could spread to every site; set the network **Default role** field or `VIP_SAML_DEFAULT_ROLE` to close that on 0.15.2 and earlier. In per-site mode and on a single site it is each site's own setting, as before. The default role never grants Super Admin, whatever its value: only a `network` mapping or `VIP_SAML_DEFAULT_ROLE` set by the operator can.
 
 On a single site, the first resolved role replaces the user's current roles and any further roles are added.
 
@@ -83,9 +83,33 @@ A plain role or list of roles, without a `network` or `sites` key, applies to ev
 
 #### Site membership in network mode
 
-With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever the **Automatically add SSO users to network sites they visit, using the default role** checkbox says. The checkbox only controls sites where no role is mapped to the user. To scope roles to specific sites, use a `sites` mapping in `VIP_SAML_ROLE_MAP`. Read more about [adding users to network sites](multisite.md#add-users-to-network-sites).
+With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever the **Automatically add SSO users to network sites they visit, using the default role** checkbox says. The checkbox only controls sites where no role is mapped to the user. To limit a mapping to specific sites, choose them in the **Sites** column of the **Role mapping** table, or use a `sites` mapping in `VIP_SAML_ROLE_MAP`. When a user also matches a row limited to sites, the **All sites** rows and the default role do not apply to them, and they are removed from the sites that row does not list (see [When a user belongs to several groups](#when-a-user-belongs-to-several-groups)). Read more about [adding users to network sites](multisite.md#add-users-to-network-sites).
 
 In the settings screen, the **SSO Role Management** description in **SSO Configuration** links to the **Role mapping** table in the **VIP SSO** section.
+
+#### Limit a mapping to sites in the settings screen
+
+In network mode, each row of the **Role mapping** table has a **Sites** column (since 0.15.3). The default is **All sites**, which saves the plain role and behaves as before. To limit a row to some sites:
+
+1. In **Sites**, enter part of a site's address, or a whole site ID, in **Search sites to add**. A number that is the ID of a site on this network (not deleted) finds that site, in addition to any sites whose address contains it. The search shows at most 20 matches and never lists the whole network, so it works on a network of any size. With JavaScript off there is no search: type the site IDs in the **Sites** box, separated by commas.
+2. Select a match to add it. Add as many sites as the row needs, up to 100. Select **Remove** next to a chosen site to take it out. A row with no chosen sites is **All sites**.
+3. Select **Save Changes**.
+
+![The Role mapping table on a network with a Sites column: a CMS-Editors row limited to one chosen site, and a Staff row on All sites.](images/role-mapping-4-sites.png)
+
+*Example screenshot of the Sites column of the Role mapping table in Network Settings.*
+
+A row with chosen sites is saved as the same `sites` value that `VIP_SAML_ROLE_MAP` takes, for example `{"CMS-Editors":{"sites":{"2":["editor"],"5":["editor"]}}}`, and sign-in applies it through the same code. The group gets the role on those sites only, and the [`sites` rules](#when-a-user-belongs-to-several-groups) below apply, including the removal of the user from sites the mapping does not list.
+
+The screen saves a row with chosen sites only when all of these are true. Otherwise it reports "was not saved" at the top of the screen and keeps what the group had before:
+
+- The save comes from a network administrator (`manage_network_options`) in network mode. On a single site, or a network in per-site mode, there is no **Sites** control and a posted one is refused.
+- Every site ID is a whole number and a site of this network that is not deleted. An ID of a site on another network, or one that does not exist, is refused.
+- The role is one the saver can assign.
+
+The table shows a `sites` value in `VIP_SAML_ROLE_MAP` as a role with its sites when every site gets the same one role, and the table is locked as before: the **Sites** column then shows the scope read-only. A value with different roles per site, several roles, or a `network` key shows **Set in code** and is kept as it is when other rows are saved.
+
+If a site in a saved row is later deleted, sign-in skips that site, writes a `role_map_site_skipped` audit line, and still applies the row's other sites. `wp vip-sso preflight` warns in its `role_map` check and lists the sites in `detail.unavailable_sites`.
 
 ### When a user belongs to several groups
 
@@ -108,7 +132,7 @@ VIP SSO combines every group the user belongs to, whatever order the identity pr
 > A `sites` mapping removes the user from every network site that the mapping does not list, on every sign-in. Use it only when the mapping lists every site the user needs. While **Automatically add SSO users to network sites they visit, using the default role** is on, the default, a user who signs in on an unlisted site is added back to it with that site's default role. Read more in [VIP SSO on multisite](multisite.md#add-users-to-network-sites).
 
 > **Caution**
-> On a multisite network in network mode with role management on, Super Admin follows the mapping on every SSO sign-in. A user whose sign-in resolves to roles without `superadmin`, including the default role and a per-site (`sites`) mapping, loses Super Admin, even if Super Admin was granted by hand. Only a `network` list can grant it. A response that carries no group attribute at all also removes Super Admin, unless your own code grants it: a [`vip_simple_saml_mapped_roles`](hooks.md#vip_simple_saml_mapped_roles) callback (or a `wpsimplesaml_map_role` callback after priority 20) that returns `superadmin` in a `network` list. The role map reads only the group attribute, so on its own it cannot grant Super Admin to such a response. VIP SSO removes it because Keycloak, Entra ID and Okta leave the attribute out for a user who is in no groups, so removing someone from every group at the identity provider is how they are offboarded. Site roles for that sign-in follow the default role, as described above. Super Admin is kept only when the response carries a group attribute and the role map has a shape VIP SSO does not recognize (neither `network` nor `sites`, including a value keyed by bare site IDs such as `{"2":["editor"]}`; write it as `{"sites":{"2":["editor"]}}`), which is treated as a configuration mistake rather than a reason to remove every Super Admin. An identity provider that stops releasing the group attribute by mistake therefore removes Super Admin from each Super Admin who signs in. To restore one, fix the attribute at the identity provider first (otherwise the next sign-in removes Super Admin again), then run `wp super-admin add <user>` (on VIP, `vip @example-app.production -- wp super-admin add <user>`) and confirm with a test sign-in. Map every Super Admin's group to `superadmin`, and keep a Super Admin account that does not sign in with SSO.
+> On a multisite network in network mode with role management on, Super Admin follows the mapping on every SSO sign-in. A user whose sign-in resolves to roles without `superadmin`, including the default role and a per-site (`sites`) mapping, loses Super Admin, even if Super Admin was granted by hand. Only a `network` list, or `VIP_SAML_DEFAULT_ROLE` set to `superadmin` by the operator, can grant it. A response that carries no group attribute at all also removes Super Admin, unless your own code grants it: a [`vip_simple_saml_mapped_roles`](hooks.md#vip_simple_saml_mapped_roles) callback (or a `wpsimplesaml_map_role` callback after priority 20) that returns `superadmin` in a `network` list. The role map reads only the group attribute, so on its own it cannot grant Super Admin to such a response. VIP SSO removes it because Keycloak, Entra ID and Okta leave the attribute out for a user who is in no groups, so removing someone from every group at the identity provider is how they are offboarded. Site roles for that sign-in follow the default role, as described above. Super Admin is kept only when the response carries a group attribute and the role map has a shape VIP SSO does not recognize (neither `network` nor `sites`, including a value keyed by bare site IDs such as `{"2":["editor"]}`; write it as `{"sites":{"2":["editor"]}}`), which is treated as a configuration mistake rather than a reason to remove every Super Admin. An identity provider that stops releasing the group attribute by mistake therefore removes Super Admin from each Super Admin who signs in. To restore one, fix the attribute at the identity provider first (otherwise the next sign-in removes Super Admin again), then run `wp super-admin add <user>` (on VIP, `vip @example-app.production -- wp super-admin add <user>`) and confirm with a test sign-in. Map every Super Admin's group to `superadmin`, and keep a Super Admin account that does not sign in with SSO.
 
 VIP SSO writes a `superadmin_granted` line to the [audit log](audit-log.md) when a sign-in grants Super Admin, and a `superadmin_revoked` line when a sign-in removes it. The `reason` field of a `superadmin_revoked` line shows whether the user's roles no longer include `superadmin`, the identity provider sent groups and none matched, or the response carried no group attribute (`group attribute absent, treated as no groups`).
 
