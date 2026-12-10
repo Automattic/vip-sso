@@ -26,6 +26,8 @@ class NetworkModeSourceTest extends TestCase {
 		$GLOBALS['__wp_options']      = [];
 		$GLOBALS['__vip_env']         = [];
 		$GLOBALS['__wp_filters']      = [];
+		// PA-vip-sso-201: config_audit() logs an event once per request, so an earlier case's line hid this one's.
+		$GLOBALS['vip_sso_config_audit_logged'] = [];
 		putenv( 'VIP_SAML_NETWORK_MODE' );
 		$this->log_file = (string) tempnam( sys_get_temp_dir(), 'vipsso147' );
 		ini_set( 'error_log', $this->log_file );

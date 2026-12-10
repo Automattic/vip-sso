@@ -9,4 +9,7 @@
             <directory>tests</directory>
         </testsuite>
     </testsuites>
+    <extensions>
+        <extension class="VipSsoResetBetweenTests" file="tests/shims/reset-between-tests.php"/>
+    </extensions>
 </phpunit>
