@@ -30,7 +30,7 @@ Install VIP SSO in the [`plugins/` directory](https://docs.wpvip.com/wordpress-s
 
 2. Commit the plugin, including the `vendor/` directory, or add `composer install --no-dev --working-dir=plugins/vip-sso` to the repository's build step.
 3. Deploy the change to a non-production environment first.
-4. Activate the plugin. On a multisite network, activate it for the network. Activation creates the two database tables VIP SSO keeps replay protection and NameID claims in (`vip_sso_replay` and `vip_sso_name_id`, with the network's base prefix).
+4. Activate the plugin. On a multisite network, activate it for the network. Activation creates the two database tables VIP SSO keeps replay protection and NameID claims in (`vip_sso_replay` and `vip_sso_name_id`, with the network's base prefix). The `/sso/metadata`, `/sso/verify` and `/sso/sls` routes work from the first request after activation; you do not need to save **Settings** > **Permalinks**. A site whose stored rewrite rules lack the `sso` rule is flushed once per plugin version on its own next request. If a cache outside WordPress still serves the old rules, run `vip @example-app.develop -- wp rewrite flush` once.
 
 ![The Plugins screen in WP Admin with the active VIP SSO plugin row, which shows a Deactivate link, marked as step 4.](images/install-1-plugins-screen.png)
 

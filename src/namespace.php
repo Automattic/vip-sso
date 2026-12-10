@@ -297,6 +297,10 @@ function bootstrap() {
 	// No request that handles a sign-in runs DDL (PA-vip-sso-125).
 	add_action( Store\INSTALL_HOOK, __NAMESPACE__ . '\\run_scheduled_store_install' );
 	add_action( 'init', __NAMESPACE__ . '\\schedule_store_install_when_missing' );
+	// Self-heal the /sso/* rewrite rule (PA-vip-sso-193). After upstream's own
+	// rewrites() (init, 10), so the endpoint is registered and its one-shot
+	// flush has had its turn.
+	add_action( 'init', __NAMESPACE__ . '\\heal_missing_sso_rewrite', 20 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
 	// Names follow the IdP at each sign-in (PA-vip-sso-153), after the roles.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\sync_profile_names_on_login', 20, 4 );
@@ -358,6 +362,69 @@ function bootstrap() {
 	// Audit trail (PubSec accountability requirement).
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\audit_user_created', 10, 2 );
 	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\audit_login', 10, 4 );
+}
+
+/**
+ * Per-site option holding the plugin version that last healed this site's
+ * rewrite rules (PA-vip-sso-193). Autoloaded, so the guard costs no query.
+ */
+const REWRITE_HEALED_OPTION = 'vip_sso_rewrite_healed';
+
+/**
+ * Whether the stored rewrite rules contain the `sso` endpoint rule.
+ *
+ * add_rewrite_endpoint( 'sso', EP_ROOT, true ) stores a rule whose pattern
+ * starts `sso(`. Rules that are not a non-empty array (plain permalinks, or
+ * rules WordPress will build on demand) are not "missing": there is nothing
+ * stored to be stale.
+ *
+ * @return bool|null True when present, false when stored rules lack it, null when there is nothing to judge.
+ */
+function sso_rewrite_rule_present() {
+	$rules = get_option( 'rewrite_rules' );
+
+	if ( ! is_array( $rules ) || array() === $rules ) {
+		return null;
+	}
+
+	foreach ( array_keys( $rules ) as $pattern ) {
+		if ( 0 === strpos( (string) $pattern, 'sso(' ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Schedule one rewrite flush when this site's stored rules lack /sso/*.
+ *
+ * Upstream flushes once per site behind `wpsimplesaml_rr_flushed` and never
+ * looks at whether the rule exists, so a site where that option is already set
+ * or where the flush did not persist (network activation, VIP's asynchronous
+ * flush) answers 404 on /sso/metadata until Permalinks is saved. This keys on
+ * the rule being missing. It runs lazily on each site's own request, so
+ * activating on a large network iterates nothing, and it flushes at most once
+ * per site per plugin version: the marker is written before the flush, so a
+ * flush that does not stick cannot loop.
+ *
+ * @action init, 20
+ */
+function heal_missing_sso_rewrite() {
+	if ( wp_installing() || VERSION === get_option( REWRITE_HEALED_OPTION ) ) {
+		return;
+	}
+
+	if ( false !== sso_rewrite_rule_present() ) {
+		return;
+	}
+
+	update_option( REWRITE_HEALED_OPTION, VERSION, true );
+
+	flush_rewrite_rules( false ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.flush_rewrite_rules_flush_rewrite_rules -- the one guarded self-heal flush, once per site per plugin version.
+	do_action( 'rri_flush_rules' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- VIP platform hook, fired as upstream fires it.
+
+	Security\log_event( 'sso_rewrite_healed', array( 'version' => VERSION ) );
 }
 
 /**
