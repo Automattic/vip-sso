@@ -30,8 +30,19 @@
  * - The identity layer's per-request state, through its own
  *   reset_request_state().
  *
- * It never touches `__wp_options`, `__wp_site_options`, filters, the
- * environment or the current blog: a test's own setUp() decides those.
+ * - The request context, back to the bootstrap defaults: the current blog
+ *   (1) and the switch stack, the current user (0), and the admin, cron,
+ *   network-admin, environment-type and home-URL overrides. NetworkModeSourceTest
+ *   set blog 2 and never put it back, and the V-06 loop above used to save and
+ *   restore the leaked value, so SecurityTest ran on blog 2 under some orders
+ *   (verify 0.15.3 r2 V2-01).
+ *
+ * - The in-memory option, filter, user, session, cron and write-call stores.
+ * - The stand-in SAML auth object (`__saml_instance`) and the sign-in-in-progress flag.
+ * - The plugin's process environment (`VIP_SAML_*`, `WPVIP_SSO_*`) and the
+ *   Dashboard env-var shim (`__vip_env`).
+ *
+ * It never touches constants: a test's own setUp() decides what it needs.
  */
 
 use PHPUnit\Runner\AfterTestHook;
@@ -47,12 +58,49 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 		$GLOBALS['__wp_is_multisite']             = false;
 		$GLOBALS['__wp_sites']                    = [];
 
-		$blog = $GLOBALS['__wp_current_blog'] ?? 1;
 		for ( $id = 0; $id <= 10; $id++ ) {
 			$GLOBALS['__wp_current_blog'] = $id;
 			\WPVIP\SSO\Config\metadata_slo_dropped( false );
 		}
-		$GLOBALS['__wp_current_blog'] = $blog;
+
+		// Request context back to the bootstrap defaults (verify 0.15.3 r2 V2-01).
+		$GLOBALS['__wp_current_blog']    = 1;
+		$GLOBALS['__wp_blog_stack']      = [];
+		$GLOBALS['__wp_current_user_id'] = 0;
+		unset(
+			$GLOBALS['__wp_is_admin'],
+			$GLOBALS['__wp_doing_cron'],
+			$GLOBALS['__wp_is_network_admin'],
+			$GLOBALS['__wp_environment_type'],
+			$GLOBALS['__wp_home_url']
+		);
+
+		// Process environment a test set with putenv() and did not clear: the
+		// plugin's own names only (verify 0.15.3 r2: a pinned IdP left by one
+		// class showed up in IdpMetadataReasonTest's settings field).
+		foreach ( array_keys( array_merge( (array) getenv(), $_ENV ) ) as $name ) {
+			if ( 0 === strpos( (string) $name, 'VIP_SAML_' ) || 0 === strpos( (string) $name, 'WPVIP_SSO_' ) ) {
+				putenv( (string) $name );
+				unset( $_ENV[ $name ] );
+			}
+		}
+		$GLOBALS['__vip_env'] = [];
+
+		// The in-memory stores every class resets for itself in setUp(), and a
+		// few did not reset in tearDown(): a filter such as
+		// `wpsimplesaml_network_activated` left on by PA012SoapLogoutFollowupsTest
+		// turned network mode on for SignInCookieBindingTest (seed 123456789).
+		// Back to the bootstrap defaults; nothing registers any of them at load
+		// time or in setUpBeforeClass().
+		foreach ( [ '__wp_filters', '__wp_removed_actions', '__wp_options', '__wp_site_options', '__wp_users', '__wp_super_admins', '__wp_blogs_of_user', '__wp_user_meta', '__wp_site_transients', '__wp_transients', '__wp_sessions', '__wp_redirects', '__wp_cookies_set', '__wp_write_calls', '__wp_cron', '__wp_cron_blog', '__wp_get_home_url_calls', '__wp_destroyed_all' ] as $store ) {
+			$GLOBALS[ $store ] = [];
+		}
+
+		// The stand-in SAML auth object and the "sign-in in progress" flag a
+		// test installed (SetCurrentUserGateTest met a neighbor's stub that
+		// had no getSessionIndex(), seed 42).
+		$GLOBALS['__saml_instance'] = false;
+		unset( $GLOBALS['vip_simple_saml_authenticating'] );
 
 		\WPVIP\SSO\Config\slo_own_keys( true );
 		\WPVIP\SSO\Identity\reset_request_state();

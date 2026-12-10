@@ -66,6 +66,7 @@ use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
 use function WPVIP\SSO\Users\default_role_start;
+use function WPVIP\SSO\Users\default_role_unknown;
 use function WPVIP\SSO\Users\fallback_role;
 use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\config_value;
@@ -2814,9 +2815,11 @@ function check_role_map() {
 
 	$gone_sites = role_map_unavailable_sites( $map );
 
-	$default            = fallback_role( default_role_start( false ) );
+	$start              = default_role_start( false );
+	$default            = fallback_role( $start );
 	$default_roles      = mapped_roles( $default )['roles'];
 	$default_privileged = grants_admin( $default_roles );
+	$default_unknown    = default_role_unknown( (string) $start, (string) $default );
 
 	foreach ( $default_roles as $role ) {
 		if ( null === get_role( $role ) ) {
@@ -2871,6 +2874,12 @@ function check_role_map() {
 		);
 	}
 
+	// A sub-site with no copy of the main site's default role yet cannot say
+	// what a no-match user gets. Not a pass: the answer is unknown, not safe.
+	if ( $default_unknown ) {
+		$warns[] = 'The main site\'s default role is not known yet from this site: it is copied on the next main-site sign-in, or when the main site\'s default role changes. Check it on the main site, or run preflight there.';
+	}
+
 	if ( $default_privileged ) {
 		$warns[] = sprintf( 'The default role, %s, has manage_options: every user whose groups match nothing becomes an administrator.', implode( ', ', $default_roles ) );
 	}
@@ -2890,11 +2899,15 @@ function check_role_map() {
 	$detail = array(
 		'source'             => $env_map ? (string) env_source( 'VIP_SAML_ROLE_MAP' ) : ( $map ? 'settings screen' : 'none' ),
 		'groups'             => count( $map ),
-		'default_role'       => implode( ', ', $default_roles ),
+		'default_role'       => $default_unknown ? DEFAULT_ROLE_UNKNOWN : implode( ', ', $default_roles ),
 		'missing_roles'      => array_keys( $missing ),
 		'privileged_groups'  => $privileged,
 		'default_privileged' => $default_privileged,
 	);
+
+	if ( $default_unknown ) {
+		$detail['default_role_known'] = false;
+	}
 
 	if ( $superadmin ) {
 		$detail['superadmin_ignored_groups'] = $superadmin;
@@ -2914,6 +2927,9 @@ function check_role_map() {
 
 	return resolve( 'role_map', $fails, $warns, $pass, $detail );
 }
+
+/** What the role map check reports for the main default role while a sub-site has no copy of it. */
+const DEFAULT_ROLE_UNKNOWN = 'unknown until the next main-site sign-in';
 
 /** Most distinct site IDs of the role map check_role_map() looks up (one cached read each, no blog switch). */
 const ROLE_MAP_SITES_EXAMINED = 200;

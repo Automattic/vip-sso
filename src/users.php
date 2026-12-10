@@ -822,6 +822,32 @@ function default_role_start( $sign_in = true ) {
 }
 
 /**
+ * Whether a read-only caller cannot know the main site's default role yet:
+ * network mode, on a sub-site, `default_role_start( false )` came back empty
+ * (no usable `vip_sso_main_default_role` copy), and nothing else (the network
+ * Default role field, `VIP_SAML_DEFAULT_ROLE`) decided the fallback. The first
+ * main-site sign-in, or a change to the main site's default role, fills the
+ * copy. Preflight reports this as unknown, never as an empty role (verify
+ * 0.15.3 r2 V2-02). Takes the two values the caller already read, so it costs
+ * no further option read.
+ *
+ * @param string $start    What default_role_start( false ) returned.
+ * @param string $resolved What fallback_role() made of it.
+ * @return bool
+ */
+function default_role_unknown( $start, $resolved ) {
+	if ( '' !== $start || '' !== $resolved ) {
+		return false;
+	}
+
+	if ( ! fallback_is_network_wide() || (int) get_current_blog_id() === (int) get_main_site_id() ) {
+		return false;
+	}
+
+	return null === env( 'VIP_SAML_DEFAULT_ROLE' );
+}
+
+/**
  * Keep the mirror in step when the main site's default role changes
  * (`add_option_default_role`, `update_option_default_role`,
  * `delete_option_default_role`). Other sites' changes are ignored.

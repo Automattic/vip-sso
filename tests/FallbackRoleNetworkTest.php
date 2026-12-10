@@ -186,6 +186,43 @@ class FallbackRoleNetworkTest extends TestCase {
 		$this->assertFalse( $check['detail']['default_privileged'], 'the sub-site administrator default is not read' );
 	}
 
+	public function test_preflight_on_a_subsite_with_no_mirror_reports_the_default_role_as_unknown(): void {
+		$this->network_mode();
+		$this->default_roles( [ 1 => 'subscriber', 9 => 'administrator' ] );
+		$GLOBALS['__wp_current_blog'] = 9;
+		$GLOBALS['__wp_write_calls']  = [];
+
+		$check = check_role_map();
+
+		$this->assertSame( 'unknown until the next main-site sign-in', $check['detail']['default_role'] );
+		$this->assertFalse( $check['detail']['default_role_known'] );
+		$this->assertSame( 'warn', $check['status'], 'unknown is not a pass' );
+		$this->assertStringContainsString( 'not known yet', $check['message'] );
+		$this->assertSame( 0, $GLOBALS['__wp_switch_count'] );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] ?? [], 'no writes' );
+		$this->assertArrayNotHasKey( MAIN_DEFAULT_ROLE_OPTION, $GLOBALS['__wp_site_options'] );
+	}
+
+	public function test_preflight_knows_the_default_role_when_a_mirror_the_main_site_or_a_field_decides_it(): void {
+		$this->network_mode();
+		$this->default_roles( [ 1 => 'subscriber', 9 => 'administrator' ] );
+
+		$GLOBALS['__wp_current_blog'] = 1;
+		$this->assertArrayNotHasKey( 'default_role_known', check_role_map()['detail'], 'main site' );
+
+		$GLOBALS['__wp_current_blog']                             = 9;
+		$GLOBALS['__wp_site_options'][ MAIN_DEFAULT_ROLE_OPTION ] = 'subscriber';
+		$check = check_role_map();
+		$this->assertSame( 'subscriber', $check['detail']['default_role'], 'mirror' );
+		$this->assertArrayNotHasKey( 'default_role_known', $check['detail'] );
+
+		$GLOBALS['__wp_site_options'] = [];
+		putenv( 'VIP_SAML_DEFAULT_ROLE=contributor' );
+		$check = check_role_map();
+		$this->assertSame( 'contributor', $check['detail']['default_role'], 'operator setting' );
+		$this->assertArrayNotHasKey( 'default_role_known', $check['detail'] );
+	}
+
 	public function test_the_network_default_role_field_and_the_operator_setting_still_win(): void {
 		$this->network_mode( [ 'default_role' => 'author' ] );
 		$this->default_roles( [ 1 => 'subscriber', 9 => 'editor' ] );

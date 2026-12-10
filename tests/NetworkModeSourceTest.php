@@ -35,6 +35,8 @@ class NetworkModeSourceTest extends TestCase {
 
 	protected function tearDown(): void {
 		$GLOBALS['__wp_is_multisite'] = false;
+		$GLOBALS['__wp_current_blog'] = 1;
+		$GLOBALS['__wp_blog_stack']   = [];
 		$GLOBALS['__wp_site_options'] = [];
 		$GLOBALS['__vip_env']         = [];
 		$GLOBALS['__wp_filters']      = [];
