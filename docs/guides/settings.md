@@ -137,15 +137,15 @@ When **Hide the "SSO Login" link on the WordPress login screen** is checked, the
 
 When **Allow WordPress VIP Support to sign in while SSO is forced** is checked, which is the default, WordPress VIP Support can sign in with a password while SSO is forced. Only temporary VIP Support accounts can sign in this way, and only through the Automattic network. Uncheck it to require the identity provider for every sign-in, including VIP Support and requests through the Automattic network. This setting has no effect when SSO is not forced. Overridden by `VIP_SAML_ALLOW_VIP_SUPPORT`. An empty or unrecognized value of that setting keeps VIP Support access off, whatever is saved here: the field stays locked and unchecked, and a warning under it says the value is not recognized. Set it to `true` or `false`, or remove it. Read more in [Force SSO](force-sso.md#vip-support-access).
 
-### Single logout URL
+### Identity provider single logout URL
 
-The identity provider's single logout URL, for the HTTP-Redirect binding, for example `https://idp.example.com/slo`. The site sends its sign-out request to this URL. The identity provider can answer, or send its own sign-out request, over the HTTP-Redirect, HTTP-POST or SOAP binding at `/sso/sls`. Needed only when the pasted identity provider metadata does not include a single logout URL. When pasted metadata includes one, the metadata's URL is used. Overridden by `VIP_SAML_IDP_SLO_URL`.
+The identity provider's single logout URL, for the HTTP-Redirect binding, for example `https://idp.example.com/slo`. The site sends its sign-out request to this URL. The identity provider can answer, or send its own sign-out request, over the HTTP-Redirect, HTTP-POST or SOAP binding at `/sso/sls`. Needed only when the pasted identity provider metadata does not include a SingleLogoutService. Do not enter this site's own `/sso/sls` address: it is the endpoint where the site receives messages, not where the identity provider's logout lives. A save with that address, in any letter case, with or without a trailing slash, over http or https (on a network, the main site's address), is refused with a settings error and the previous value is kept. If `VIP_SAML_IDP_SLO_URL` supplies it, the field shows a warning, the value is ignored, and sign-out sends no logout request to the site itself. When pasted metadata includes one, the metadata's URL is used. Overridden by `VIP_SAML_IDP_SLO_URL`.
 
 With a single logout URL, signing out of WordPress also ends the identity provider session. The site accepts sign-out requests from the identity provider at `/sso/sls` whether or not this field is set. Without a single logout URL, a sign-out request from the identity provider still ends the sessions it names, and the browser lands on the site's home page with no sign-out response sent. Read more about [signing out](sign-in-with-sso.md#sign-out).
 
 ![The Login screen row with an unchecked option to hide the SSO Login link, and an empty Single logout URL field that shows an example address as a hint.](images/settings-4-login-screen-slo.png)
 
-*Example screenshot of the Login screen and Single logout URL fields in the VIP SSO section.*
+*Example screenshot of the Login screen and single logout URL fields in the VIP SSO section.*
 
 ### Environment overrides
 

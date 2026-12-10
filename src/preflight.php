@@ -1666,6 +1666,12 @@ function check_idp_endpoints( array $config ) {
 		$warns[] = 'The IdP single logout URL does not use https://.';
 	}
 
+	// PA-vip-sso-195: a supplied value that names this site was dropped, so
+	// sign-out never sends a LogoutRequest to the site itself.
+	if ( \WPVIP\SSO\Config\slo_url_is_own( \WPVIP\SSO\Config\idp_slo_url_configured() ) ) {
+		$warns[] = 'The configured single logout URL (VIP_SAML_IDP_SLO_URL or the setting) is this site\'s own /sso/sls address, so it is ignored and sign-out sends no logout request to the identity provider. Set the identity provider\'s logout URL instead.';
+	}
+
 	return resolve(
 		'idp_endpoints',
 		$fails,

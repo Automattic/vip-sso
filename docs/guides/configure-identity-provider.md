@@ -390,7 +390,7 @@ Okta can encrypt the assertion for the site. This needs an SP certificate and ke
 2. In the Okta app's **SAML Settings**, select **Show Advanced Settings** and select **Enable Single Logout**.
 3. Set **Single Logout URL** to the site's single logout service URL, `https://example.com/sso/sls`, and **SP Issuer** to the SP entity ID.
 4. Upload the SP certificate as the **Signature Certificate**.
-5. Paste the app's metadata again so the site learns Okta's single logout URL, or set **Single logout URL** in the **VIP SSO** section. Read more in [Single logout URL](settings.md#single-logout-url).
+5. Paste the app's metadata again so the site learns Okta's single logout URL, or set **Identity provider single logout URL** in the **VIP SSO** section. Read more in [Identity provider single logout URL](settings.md#identity-provider-single-logout-url).
 
 Okta turns on single logout for an app only when the app has the site's SP signing certificate: Okta refuses to save the setting without it. Without single logout, a sign-out on the site ends the WordPress session and leaves the Okta session in place. With the certificate uploaded, Okta answers the site's logout request by POST: it posts the `LogoutResponse` to `https://example.com/sso/sls`, and the user lands on the site's home page. The site accepts a POSTed logout message from 0.12.0. When Okta's own session has already ended, it can answer with a status other than Success; from 0.12.0 the site still lands the user on the home page and writes `slo_response_warning` with `reason` `logout_not_success`. Earlier versions read only the query string and refused Okta's answer with HTTP 400 and `No logout message received.` Read more in [Single logout over HTTP-POST](audit-log.md#http-post-sign-out-refusals). The Okta suite proved each of these statements.
 
@@ -449,5 +449,5 @@ If the sign-in fails, read [Troubleshoot VIP SSO](troubleshooting.md).
 ## Next steps
 
 - [Map identity provider groups to roles](role-mapping.md).
-- Set up [single logout](settings.md#single-logout-url) if the pasted metadata does not include a single logout URL.
+- Set up [single logout](settings.md#identity-provider-single-logout-url) if the pasted metadata does not include a single logout URL.
 - After a pilot group has signed in successfully, [force SSO](force-sso.md) for every sign-in.
