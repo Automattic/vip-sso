@@ -119,7 +119,7 @@ Mapped roles are applied on every SSO sign-in while role management is on, as th
 
 ### Default role
 
-The role for SSO users whose groups match no row in **Role mapping**. The first option, **Site default (Settings > General)**, uses the WordPress **New User Default Role** setting. Used only while role management is on. Overridden by `VIP_SAML_DEFAULT_ROLE`.
+The role for SSO users whose groups match no row in **Role mapping**. The first option, **Site default (Settings > General)**, uses the WordPress **New User Default Role** setting. On a multisite network in network mode it is the main site's **New User Default Role**, whichever site the sign-in finishes on (since 0.15.3). Used only while role management is on. Overridden by `VIP_SAML_DEFAULT_ROLE`. Read more in [How roles are applied](role-mapping.md#how-roles-are-applied).
 
 ### Profile attributes
 

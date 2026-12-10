@@ -51,5 +51,6 @@ Set any site variable to `skip` to leave out the images that need that site. The
 - The two-factor notice, which switches on the e2e fixture `tests/e2e/fixtures/client-mu-2fa-switch.php` on 8090 for the capture only.
 - The invalid configuration in the troubleshooting guide, which pastes truncated metadata on 8095 and restores the Keycloak metadata afterwards.
 - The settings screen error in the troubleshooting guide, which saves a role mapping row without a role on 8095 and deletes the VIP SSO settings afterwards.
+- The **Sites** column of the role mapping table, which creates the e2e flag file `wp-content/e2e-role-map-unlocked` on 8094 so its `VIP_SAML_ROLE_MAP` constant does not lock the table, fills in two rows in the browser without saving, and deletes the flag afterwards.
 
 Pass the credentials in the environment of the shell that runs the script. Never commit them. Review every new image for customer data, personal data, and secrets before committing it.
