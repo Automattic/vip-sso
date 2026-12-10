@@ -36,14 +36,16 @@ test.describe( 'UI-configured IdP (no env config)', () => {
 			expect( xml, 'requests are signed' ).toMatch( /<md:SPSSODescriptor\b[^>]*\bAuthnRequestsSigned="true"/ );
 		}
 
-		// Sign-in still has nothing to work with: upstream's not-configured answer.
+		// Sign-in still has nothing to work with: the not-configured answer (400 since PA-vip-sso-198).
 		const login = await request.get( `${ BASE }/sso/login/`, { maxRedirects: 0 } );
 		expect( login.ok(), '/sso/login without an IdP' ).toBe( false );
-		expect( await login.text() ).toContain( 'Invalid SSO settings' );
+		expect( login.status() ).toBe( 400 );
+		expect( await login.text() ).toContain( 'Single sign-on is not configured.' );
 
 		const verify = await request.post( `${ BASE }/sso/verify`, { form: { SAMLResponse: 'eA==' }, maxRedirects: 0 } );
 		expect( verify.ok(), '/sso/verify without an IdP' ).toBe( false );
-		expect( await verify.text() ).toContain( 'Invalid SSO settings' );
+		expect( verify.status() ).toBe( 400 );
+		expect( await verify.text() ).toContain( 'Single sign-on is not configured.' );
 
 		// The settings screen hands the IdP administrator the same ACS URL.
 		await loginLocally( page, BASE );

@@ -280,20 +280,25 @@ test.describe( 'PA-007 refused sign-ins answer 400', () => {
 	} );
 
 	/**
-	 * EO8: upstream's endpoint() dies with "Invalid SSO settings" before the
-	 * verify action runs, so the verify flag is never set and core's 500
-	 * stays. The UI-config instance has no IdP after a reset.
-	 * Precondition to confirm at verify: 8095 routes /sso/verify to endpoint()
-	 * while unconfigured.
+	 * EO8 (PA-vip-sso-198): upstream's endpoint() dies with "Invalid SSO
+	 * settings" and no status before any action runs, which core answers with
+	 * 500. With no configuration at all VIP SSO now refuses the request first,
+	 * with 400 and one fixed text, for a POST and for a plain GET to /sso/verify,
+	 * /sso/sls and /sso/login. The UI-config instance has no IdP after a reset.
 	 */
-	test( 'EO8: a wp_die before the verify action (Invalid SSO settings) keeps 500', async ( { request } ) => {
+	test( 'EO8: with no IdP configured, /sso/verify, /sso/sls and /sso/login answer 400, never 500', async ( { request } ) => {
 		resetUiConfiguredInstance();
-		const response = await request.post( `${ UICONFIG }/sso/verify/`, {
+
+		const post = await request.post( `${ UICONFIG }/sso/verify/`, {
 			form: { SAMLResponse: Buffer.from( 'x' ).toString( 'base64' ) },
 		} );
-		const body = await response.text();
+		expect( wpDieMessage( await post.text() ) ).toContain( 'Single sign-on is not configured.' );
+		expect( post.status() ).toBe( 400 );
 
-		expect( wpDieMessage( body ) ).toContain( 'Invalid SSO settings' );
-		expect( response.status(), 'outside the verify action: unchanged 500' ).toBe( 500 );
+		for ( const action of [ 'verify', 'sls', 'login' ] ) {
+			const get = await request.get( `${ UICONFIG }/sso/${ action }/`, { maxRedirects: 0 } );
+			expect( get.status(), `GET /sso/${ action }/` ).toBe( 400 );
+			expect( wpDieMessage( await get.text() ) ).toContain( 'Single sign-on is not configured.' );
+		}
 	} );
 } );
