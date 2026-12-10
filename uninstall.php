@@ -95,6 +95,13 @@ const UNINSTALL_ATTRIBUTES_MATCHED_OPTION = 'vip_sso_attributes_matched';
  */
 const UNINSTALL_REWRITE_HEALED_OPTION = 'vip_sso_rewrite_healed';
 
+/**
+ * The network option mirroring the main site's default role
+ * (Users\MAIN_DEFAULT_ROLE_OPTION, PA-vip-sso-204). tests/UninstallTest.php
+ * fails when the names differ.
+ */
+const UNINSTALL_MAIN_DEFAULT_ROLE_OPTION = 'vip_sso_main_default_role';
+
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
 const UNINSTALL_SITES_MAX_PAGES = 50;
@@ -124,6 +131,8 @@ function uninstall_delete_census_transient() {
 		foreach ( UNINSTALL_CENSUS_OPTIONS as $option ) {
 			delete_site_option( $option );
 		}
+
+		delete_site_option( UNINSTALL_MAIN_DEFAULT_ROLE_OPTION );
 
 		// The managed SP keypair of a network in network mode (PA-vip-sso-180).
 		Store\sp_keypair_delete_everywhere( true );

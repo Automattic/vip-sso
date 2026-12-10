@@ -749,15 +749,145 @@ function combine_group_roles( array $map, array $matched ) {
 }
 
 /**
+ * Network option that mirrors the main site's New User Default Role, so a
+ * sign-in that finishes on another site reads it without a blog switch
+ * (PA-vip-sso-204). Written only from the main site.
+ */
+const MAIN_DEFAULT_ROLE_OPTION = 'vip_sso_main_default_role';
+
+/**
+ * Whether the fallback role must come from the main site: a multisite network
+ * in network mode. Per-site mode and a single site keep the current site's
+ * own New User Default Role.
+ *
+ * @return bool
+ */
+function fallback_is_network_wide() {
+	return is_multisite() && (bool) apply_filters( 'wpsimplesaml_network_activated', false );
+}
+
+/**
+ * The New User Default Role a no-match sign-in starts from (the value
+ * `wpsimplesaml_map_role` receives, and so what fallback_role() falls back to).
+ *
+ * Single site and per-site mode: this site's `default_role`, as before.
+ * Network mode: the MAIN site's, never the completing site's. The mapping is
+ * applied to every site, so one sub-site's setting must not become a
+ * network-wide role (red-team 0.15.3 CH-01).
+ *
+ * The main site is read without a blog switch: on the main site straight from
+ * its option (refreshing the mirror when it differs), anywhere else from the
+ * network option that mirrors it. Only a network with no mirror yet pays one
+ * switch, once, and the read fills the mirror. A read-only caller (preflight,
+ * `$sign_in` false) never switches or writes: with no mirror it gets '' for
+ * "not known yet".
+ *
+ * @param bool $sign_in True on the sign-in path, false for a read-only caller.
+ * @return string
+ */
+function default_role_start( $sign_in = true ) {
+	if ( ! fallback_is_network_wide() ) {
+		return (string) get_option( 'default_role' );
+	}
+
+	$main = (int) get_main_site_id();
+
+	if ( (int) get_current_blog_id() === $main ) {
+		$role = (string) get_option( 'default_role' );
+
+		if ( $sign_in && get_site_option( MAIN_DEFAULT_ROLE_OPTION, null ) !== $role ) {
+			update_site_option( MAIN_DEFAULT_ROLE_OPTION, $role );
+		}
+
+		return $role;
+	}
+
+	$mirror = get_site_option( MAIN_DEFAULT_ROLE_OPTION, null );
+
+	if ( is_string( $mirror ) && '' !== $mirror ) {
+		return $mirror;
+	}
+
+	if ( ! $sign_in ) {
+		return '';
+	}
+
+	$role = (string) get_blog_option( $main, 'default_role' );
+
+	if ( '' !== $role ) {
+		update_site_option( MAIN_DEFAULT_ROLE_OPTION, $role );
+	}
+
+	return $role;
+}
+
+/**
+ * Keep the mirror in step when the main site's default role changes
+ * (`add_option_default_role`, `update_option_default_role`,
+ * `delete_option_default_role`). Other sites' changes are ignored.
+ */
+function sync_main_default_role() {
+	if ( ! is_multisite() || (int) get_current_blog_id() !== (int) get_main_site_id() ) {
+		return;
+	}
+
+	$role = get_option( 'default_role' );
+
+	if ( is_string( $role ) && '' !== $role ) {
+		update_site_option( MAIN_DEFAULT_ROLE_OPTION, $role );
+		return;
+	}
+
+	delete_site_option( MAIN_DEFAULT_ROLE_OPTION );
+}
+
+/**
+ * Drop the `superadmin` keyword from a fallback role (red-team 0.15.3 VAL-01).
+ * A role that came from a `default_role` option or the network Default role
+ * field is a role slug, never the Super Admin keyword.
+ *
+ * @param mixed $value Role slug, list of slugs, or anything else.
+ * @return mixed Same shape, keyword removed.
+ */
+function without_superadmin_keyword( $value ) {
+	if ( is_string( $value ) ) {
+		return 'superadmin' === strtolower( trim( $value ) ) ? '' : $value;
+	}
+
+	if ( is_array( $value ) ) {
+		return array_values(
+			array_filter(
+				$value,
+				static function ( $role ) {
+					return ! is_string( $role ) || 'superadmin' !== strtolower( trim( $role ) );
+				}
+			)
+		);
+	}
+
+	return $value;
+}
+
+/**
  * Role for users whose IdP groups match nothing in the map.
+ *
+ * The role may come from `VIP_SAML_DEFAULT_ROLE` (operator, may name
+ * `superadmin`), the network Default role field, or the New User Default Role
+ * option. Only the first can grant Super Admin; the other two lose the keyword.
  *
  * @param string|array $fallback Upstream-provided default.
  * @return string|array
  */
 function fallback_role( $fallback ) {
 	$configured = setting( 'default_role' );
+	$operator   = env( 'VIP_SAML_DEFAULT_ROLE' );
 
-	return env( 'VIP_SAML_DEFAULT_ROLE', $configured ? $configured : $fallback );
+	// The operator's own setting wins, as before, and may name the keyword.
+	if ( null !== $operator ) {
+		return $operator;
+	}
+
+	return without_superadmin_keyword( $configured ? $configured : $fallback );
 }
 
 /**
@@ -1104,7 +1234,7 @@ function on_user_created( $user, array $attributes = array() ) {
  * @param array    $attributes SAML attributes from this login.
  */
 function apply_mapped_roles( \WP_User $user, array $attributes ) {
-	$roles = (array) apply_filters( 'wpsimplesaml_map_role', get_option( 'default_role' ), $attributes, $user->ID, $user );
+	$roles = (array) apply_filters( 'wpsimplesaml_map_role', default_role_start(), $attributes, $user->ID, $user );
 	// Read before array_filter() and array_unique() drop entries and leave
 	// gaps in the keys of a plain list (PA-vip-sso-118).
 	$is_list = array_is_list( $roles );
@@ -1199,7 +1329,7 @@ function mapping_grants_admin( \WP_User $user, array $attributes ) {
 		return false;
 	}
 
-	$roles   = (array) apply_filters( 'wpsimplesaml_map_role', get_option( 'default_role' ), $attributes, $user->ID, $user );
+	$roles   = (array) apply_filters( 'wpsimplesaml_map_role', default_role_start(), $attributes, $user->ID, $user );
 	$is_list = array_is_list( $roles );
 	$roles   = array_unique( array_filter( $roles ), SORT_REGULAR );
 

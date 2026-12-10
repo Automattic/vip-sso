@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security
+
+- **The fallback role comes from the network, never from the site the sign-in finishes on (PA-vip-sso-204, red team 0.15.3 CH-01, Medium, since 0.2.0).** In network mode, a user whose groups match nothing got the New User Default Role of the site the sign-in completed on, and that role was applied on every site, so one sub-site's setting (for example Editor) spread across the network. The sign-in now reads the main site's New User Default Role, in `apply_mapped_roles()`, `mapping_grants_admin()` and the preflight `role_map` check alike. It adds no blog switch: the main site's value is kept in the network option `vip_sso_main_default_role` (refreshed on the main site's sign-ins and whenever its `default_role` changes; a network with no copy yet pays one switch once). Per-site mode and single sites are unchanged. Operators on 0.15.2 and earlier can close it by setting the network **Default role** field or `VIP_SAML_DEFAULT_ROLE`; the network option is deleted with the plugin.
+- **A fallback role from a `default_role` option never grants Super Admin (PA-vip-sso-204, red team 0.15.3 VAL-01, Info).** The `superadmin` keyword is dropped from the role taken from a site's New User Default Role or the network **Default role** field. Only a `network` mapping or `VIP_SAML_DEFAULT_ROLE` set by the operator can grant Super Admin.
+
+### Docs
+
+- **The 0.15.3 screen text and `role-mapping.md`, `multisite.md` say what a `sites` row does to a user in several groups (PA-vip-sso-204, red team PR-01).** When a user also matches a row limited to sites, the All sites rows and the default role do not apply to them, and they are removed from the sites that row does not list. Behavior is unchanged.
+
 ### Fixed
 
 - **Deleting the plugin removes the rewrite self-heal marker (PA-vip-sso-200).** `uninstall.php` now deletes the per-site option `vip_sso_rewrite_healed` (written by PA-vip-sso-193 since 0.15.2) on the site the delete runs on and on every other site of a network it already walks for the census options, with the same paging and cap. A site that was uninstalled on 0.15.2 keeps the option, which holds only a version string; `wp option delete vip_sso_rewrite_healed` removes it. The 0.15.2 Known issue "Deleting the plugin leaves `vip_sso_rewrite_healed`" is fixed in this release. `docs/guides/install.md` says so.

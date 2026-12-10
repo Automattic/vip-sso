@@ -314,6 +314,9 @@ function bootstrap() {
 	add_action( 'deleted_user', __NAMESPACE__ . '\\Identity\\release_deleted_user_claims' );
 	// Network-wide roles: skip when unchanged, finish big networks on cron.
 	add_action( Users\FANOUT_HOOK, __NAMESPACE__ . '\\Users\\run_network_roles_job' );
+	foreach ( array( 'add_option_default_role', 'update_option_default_role', 'delete_option_default_role' ) as $default_role_hook ) {
+		add_action( $default_role_hook, __NAMESPACE__ . '\\Users\\sync_main_default_role' );
+	}
 	add_action( 'wp_initialize_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
 	add_action( 'wp_delete_site', __NAMESPACE__ . '\\Users\\bump_sites_version' );
 	foreach ( array( 'set_user_role', 'add_user_role', 'remove_user_role', 'add_user_to_blog', 'remove_user_from_blog' ) as $role_change ) {
