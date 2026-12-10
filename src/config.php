@@ -1163,10 +1163,10 @@ function slo_url_is_own( $url ) {
 
 /**
  * The comparison keys of this site's own single logout URLs, worked out once
- * per request (V-01). Each URL read here goes through sp_home_url() or
- * sp_base_url(), and on a network each of those is a switch_to_blog() to the
- * main site; the config is built several times a request, so recomputing
- * them for every check multiplied the switches.
+ * per request (V-01). The main site's home URL comes from the per-request
+ * read sp_home_url() already shares with the config build, so this check
+ * adds no switch_to_blog() of its own; the config is built several times a
+ * request, so recomputing the keys for every check multiplied the work.
  *
  * The memo is keyed on the inputs that are cheap to read (current site, the
  * network-mode flag, raw-read mode, the stored SSO Base URL and this site's
@@ -1181,6 +1181,7 @@ function slo_own_keys( $reset = false ) {
 
 	if ( $reset ) {
 		$memo = null;
+		sp_main_home_root( true );
 
 		return array();
 	}
@@ -1192,7 +1193,18 @@ function slo_own_keys( $reset = false ) {
 		return $memo['keys'];
 	}
 
-	$own = array( sp_home_url( '/sso/sls' ), sp_endpoint_url( 'sls' ) );
+	// The SSO Base URL is read from the store, not through sp_base_url():
+	// upstream's get_sso_settings() looks up the main site's home URL on
+	// every call, a blog switch this check does not need. A blank or absent
+	// value falls back to the SP root, as sp_base_url() does, and that read
+	// is shared with the config build (sp_main_home_root()).
+	$base = stored_sp_base( '' );
+
+	if ( ! is_string( $base ) || '' === trim( $base ) ) {
+		$base = sp_home_url( '/' );
+	}
+
+	$own = array( sp_home_url( '/sso/sls' ), sp_endpoint_url( 'sls', $base ) );
 
 	if ( ! $network ) {
 		$own[] = home_url( '/sso/sls' );
@@ -2391,10 +2403,37 @@ function build_from_env() {
  */
 function sp_home_url( $path = '/' ) {
 	if ( is_multisite() && apply_filters( 'wpsimplesaml_network_activated', false ) ) {
-		return get_home_url( get_main_site_id(), $path );
+		$root = sp_main_home_root();
+
+		return '' === (string) $path ? untrailingslashit( $root ) : untrailingslashit( $root ) . '/' . ltrim( (string) $path, '/' );
 	}
 
 	return home_url( $path );
+}
+
+/**
+ * The main site's home URL with a trailing slash, read once per request.
+ * get_home_url( main ) is a switch_to_blog() and back on every call; the
+ * config is built several times a request, so sp_home_url() shares this one
+ * read among all its callers, including the own-URL check (V-01).
+ *
+ * @param bool $reset Test-only: forget the read (slo_own_keys( true ) does).
+ * @return string
+ */
+function sp_main_home_root( $reset = false ) {
+	static $root = null;
+
+	if ( $reset ) {
+		$root = null;
+
+		return '';
+	}
+
+	if ( null === $root ) {
+		$root = untrailingslashit( (string) get_home_url( get_main_site_id(), '/' ) ) . '/';
+	}
+
+	return $root;
 }
 
 /**

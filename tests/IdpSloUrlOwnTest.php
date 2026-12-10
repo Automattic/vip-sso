@@ -120,6 +120,40 @@ class IdpSloUrlOwnTest extends TestCase {
 		$this->assertSame( $first, count( $GLOBALS['__wp_get_home_url_calls'] ), 'later checks add no switch_to_blog()' );
 	}
 
+	public function test_own_url_checks_add_no_blog_switch_to_a_full_config_build_in_network_mode(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_home_url']     = 'https://sub.example.com';
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+
+		// A full config build: the env-built SP block reads the SP root several times.
+		$GLOBALS['__wp_get_home_url_calls'] = [];
+		\WPVIP\SSO\Config\sp_home_url( '/sso/sls' );
+		\WPVIP\SSO\Config\sp_home_url( '/sso/verify' );
+		\WPVIP\SSO\Config\sp_home_url( '/' );
+		$build = count( $GLOBALS['__wp_get_home_url_calls'] );
+		$this->assertSame( 1, $build, 'the config build reads the main site once per request' );
+
+		// N own-URL checks on the subsite, memo cold: the first one computes the keys.
+		$GLOBALS['__wp_switch_count'] = 0;
+		for ( $i = 0; $i < 10; $i++ ) {
+			slo_url_is_own( 'https://idp.example.org/slo' );
+			slo_url_is_own( 'https://main.example.com/sso/sls' );
+		}
+
+		$this->assertSame( $build, count( $GLOBALS['__wp_get_home_url_calls'] ), 'own-URL checks add 0 main-site switches (delta 0)' );
+		$this->assertSame( 0, $GLOBALS['__wp_switch_count'], 'no switch_to_blog() from the checks' );
+		$this->assertTrue( slo_url_is_own( 'https://main.example.com/sso/sls' ) );
+		$this->assertFalse( slo_url_is_own( 'https://sub.example.com/sso/sls' ) );
+	}
+
+	public function test_a_stored_sso_base_url_is_an_own_url_without_a_main_site_read(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+		$GLOBALS['__wp_site_options']['sso_sp_base'] = 'https://sso.customer.example/';
+
+		$this->assertTrue( slo_url_is_own( 'https://sso.customer.example/sso/sls' ) );
+	}
+
 	public function test_the_memo_follows_the_current_site(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
 		$GLOBALS['__wp_home_url']     = 'https://one.example.com';
