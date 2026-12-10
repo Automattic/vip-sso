@@ -28,6 +28,8 @@ use function WPVIP\SSO\Users\role_map_value_kind;
 use function WPVIP\SSO\kill_switch_sources;
 use function WPVIP\SSO\Config\ignored_site_settings;
 use function WPVIP\SSO\Config\is_local_path;
+use function WPVIP\SSO\Config\slo_url_is_own;
+use function WPVIP\SSO\Config\idp_slo_url_configured;
 use function WPVIP\SSO\Config\parse_force;
 use function WPVIP\SSO\Config\parse_requested_authn_context;
 use function WPVIP\SSO\Config\parse_want_assertions_signed;
@@ -1664,6 +1666,12 @@ function check_idp_endpoints( array $config ) {
 		$warns[] = 'The IdP single logout URL is not configured, so signing out of WordPress does not end the IdP session.';
 	} elseif ( ! is_local() && ! is_https( $slo ) ) {
 		$warns[] = 'The IdP single logout URL does not use https://.';
+	}
+
+	// PA-vip-sso-195: a supplied value that names this site was dropped, so
+	// sign-out never sends a LogoutRequest to the site itself.
+	if ( slo_url_is_own( idp_slo_url_configured() ) ) {
+		$warns[] = 'The configured single logout URL (VIP_SAML_IDP_SLO_URL or the setting) is this site\'s own /sso/sls address, so it is ignored. Unless the identity provider\'s metadata supplies its own logout service, sign-out sends no logout request to the identity provider. Set the identity provider\'s logout URL instead.';
 	}
 
 	return resolve(

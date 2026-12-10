@@ -81,6 +81,12 @@ On a multisite network in network mode, a mapping value can also be an object wi
 
 A plain role or list of roles, without a `network` or `sites` key, applies to every site in the network, the same as a `network` list. The default role does too.
 
+#### Site membership in network mode
+
+With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever the **Automatically add SSO users to network sites they visit, using the default role** checkbox says. The checkbox only controls sites where no role is mapped to the user. To scope roles to specific sites, use a `sites` mapping in `VIP_SAML_ROLE_MAP`. Read more about [adding users to network sites](multisite.md#add-users-to-network-sites).
+
+In the settings screen, the **SSO Role Management** description in **SSO Configuration** links to the **Role mapping** table in the **VIP SSO** section.
+
 ### When a user belongs to several groups
 
 VIP SSO combines every group the user belongs to, whatever order the identity provider lists them in. Groups are read in the order they appear in the role mapping, so a list of roles also keeps that order.

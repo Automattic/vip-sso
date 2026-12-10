@@ -38,7 +38,7 @@ VIP SSO is built to sign people in against each SAML 2.0 identity provider's def
 | Shibboleth IdP (InCommon, campus identity providers) | **Yes** | It signs the response, encrypts the assertion, and sends a transient NameID. VIP SSO accepts a signed response, publishes an encryption key, and binds on a stable attribute. | Real IdP container (5.2.3); Keycloak client set to Shibboleth's defaults | The institution decides attribute release. Read [Shibboleth IdP and InCommon](#shibboleth-idp-and-incommon). |
 | Microsoft Entra ID (Azure AD) | **Yes**, untested live | It signs the assertion. A request for an unspecified NameID is answered with a pairwise identifier. The request names no authentication context: the SAML library's default, `PasswordProtectedTransport`, is not among the classes Entra supports. | Look-alike only. **Untested against a live tenant** until the Entra suite runs. | Read [Microsoft Entra ID and Office 365](#microsoft-entra-id-and-office-365). |
 | Office 365 | **Yes**, untested live | People sign in to Office 365 through Entra ID. | Look-alike (Entra) | Same as Entra ID. |
-| Okta | **Yes** | Okta's NameID format defaults to unspecified, the value is the Okta username, and VIP SSO reads it as the email address for Okta. | Live suite | Add a group attribute statement to send groups. Read [Okta](#okta). |
+| Okta | **Yes** | Okta's NameID format defaults to unspecified, the value is the Okta username, and VIP SSO reads it as the email address for Okta. | Live suite | Add a group attribute statement to send groups. Read [Okta](#okta) and [Set up Okta](okta.md). |
 | Google Workspace | **Yes** | "Signed response" is unchecked by default, so the assertion is signed. The NameID is the primary email address. | Look-alike | Google sends no group attribute and no single logout. Read [Google Workspace](#google-workspace). |
 | Keycloak | **Yes**, with defaults | It signs the response. A client created through the admin API on 26.0.8 has "Client signature required" on, and VIP SSO signs its requests with the managed SP signing key, whose certificate the SP metadata publishes. The default NameID is the username. | Live suite | Import the SP metadata into the client. Add attribute mappers for the email address (required: the default NameID is the username). Read [Keycloak](#keycloak). |
 | AD FS (Windows) | **No** | A relying party issues no claims until claim rules exist, and an assertion encrypted to the published key is refused while only the assertion is signed. | Look-alike | Read [AD FS](#ad-fs-and-windows). |
@@ -213,7 +213,7 @@ Fix it on the Entra side: assign groups to the application ("Groups assigned to 
 
 ## Okta
 
-Okta is tested live. The full setup, with the Okta Admin Console steps, is [Configure Okta](configure-identity-provider.md#configure-okta).
+Okta is tested live. The step-by-step setup is [Set up Okta as the identity provider](okta.md); the reference section is [Configure Okta](configure-identity-provider.md#configure-okta).
 
 ### What you change on the identity provider
 

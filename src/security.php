@@ -903,7 +903,10 @@ function sign_in_refusal_is_disclosable( $message, $encrypted ) {
  *   `upstream_refusal`.
  *
  * Upstream's "Invalid SSO settings" die in endpoint() runs before the
- * verify action, so it never sees the flag and stays 500.
+ * verify action, so it never sees the flag. With no configuration at all
+ * it is answered before it can happen, with 400 (see
+ * refuse_sso_endpoint_when_unconfigured()). A configuration php-saml
+ * refuses to load still ends there with 500.
  *
  * Any wp_die() that reaches the wrapped handler also marks the sign-in
  * refused (Identity\sign_in_refused()), before the handler runs. The
@@ -1418,6 +1421,83 @@ function refuse_sso_while_killed( $action ) {
 	}
 
 	wp_die( esc_html__( 'Single sign-on is turned off on this site.', 'vip-sso' ), '', array( 'response' => 503 ) );
+}
+
+/**
+ * The /sso/ actions the unconfigured-site refusal names in its audit line.
+ * Anything else under /sso/ is logged as `other`: the path is request input.
+ */
+const UNCONFIGURED_ACTIONS = array( 'login', 'verify', 'sls' );
+
+/**
+ * Answer a request to an /sso/ action on a site with no SSO configuration
+ * with a 400 instead of upstream's 500 (PA-vip-sso-198).
+ *
+ * ROOT CAUSE. Upstream's endpoint() (`template_redirect` 9) calls
+ * `instance()` before it dispatches any action. With no identity provider
+ * configured, `instance()` returns false (the `wpsimplesaml_config` filter
+ * yields an empty config) and endpoint() calls wp_die() with a message and
+ * no status. Core defaults that to 500. It runs before every
+ * `wpsimplesaml_action_*` hook, so VIP SSO's verify-time die handler
+ * (sign_in_die_handler(), which turns a no-status refusal into 400) never
+ * armed: the same plain GET answered 500 on a site with no IdP and 400 once
+ * one was configured.
+ *
+ * THE ANSWER. On `template_redirect` at priority 8, one ahead of upstream,
+ * refuse /sso/login, /sso/verify, /sso/sls and any other action but
+ * metadata with 400 and one fixed text. Why 400 and not 503 or 404: the
+ * request is one no site in this state can serve, the same status and kind
+ * of text the configured site already gives a request with no response in
+ * it, and monitoring reads a 5xx as a server fault. 503 stays the kill
+ * switch's status (the operator turned SSO off on purpose), so a
+ * client can still tell the two apart. 404 would claim the route does not
+ * exist. Metadata is answered by Config\serve_sp_metadata_without_idp()
+ * (priority 8, registered first), which keeps upstream's text and status
+ * for SP settings it cannot build.
+ *
+ * What does not change: a configured site (this returns before output and
+ * upstream runs), a valid IdP-posted response, the kill switch (refused
+ * earlier at parse_request with 503), and a configuration php-saml refuses
+ * to load (the exception is upstream's to report, as before).
+ *
+ * The audit line `sso_endpoint_unconfigured` carries the action name only
+ * (a fixed list, else `other`). Anyone can repeat the request, so it is
+ * written at most once an hour for each site and action
+ * (audit_line_recently_written()).
+ *
+ * @action template_redirect 8
+ */
+function refuse_sso_endpoint_when_unconfigured() {
+	$query = $GLOBALS['wp_query'] ?? null;
+	$vars  = is_object( $query ) && isset( $query->query_vars ) && is_array( $query->query_vars ) ? $query->query_vars : array();
+
+	if ( ! isset( $vars['sso'] ) ) {
+		return;
+	}
+
+	// The action upstream would dispatch: the first path segment, login when empty.
+	$request = is_string( $vars['sso'] ) && '' !== $vars['sso'] ? $vars['sso'] : 'login';
+	$action  = current( explode( '/', $request ) );
+
+	if ( 'metadata' === $action || \WPVIP\SSO\kill_switch_on() ) {
+		return;
+	}
+
+	try {
+		if ( saml_auth() ) {
+			return;
+		}
+	} catch ( \Throwable $e ) {
+		return;
+	}
+
+	$action = in_array( $action, UNCONFIGURED_ACTIONS, true ) ? $action : 'other';
+
+	if ( ! audit_line_recently_written( 'sso_endpoint_unconfigured|' . get_current_blog_id() . '|' . $action ) ) {
+		log_event( 'sso_endpoint_unconfigured', array( 'action' => $action ) );
+	}
+
+	wp_die( esc_html__( 'Single sign-on is not configured.', 'vip-sso' ), '', array( 'response' => 400 ) );
 }
 
 /**

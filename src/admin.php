@@ -94,6 +94,17 @@ function label_upstream_fields() {
 		};
 	}
 
+	// SSO Role Management: a description that points to the role mapping
+	// table (PA-vip-sso-196). Upstream's select is printed unchanged.
+	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_role_management'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['args']['vip_sso_wrapped'] ) ) {
+		$role_management = $wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['callback'];
+
+		$wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['args']['vip_sso_wrapped'] = true;
+		$wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['callback']                = function ( $args = array() ) use ( $role_management ) {
+			render_role_management_field( $role_management, $args );
+		};
+	}
+
 	// Decided when the field renders, not here: this runs on every admin
 	// request, and the check reads the stored snapshot.
 	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['args']['vip_sso_wrapped'] ) ) {
@@ -105,6 +116,42 @@ function label_upstream_fields() {
 		};
 	}
 	// phpcs:enable WordPress.WP.GlobalVariablesOverride.Prohibited
+}
+
+/**
+ * Upstream's "SSO Role Management" select, followed by a description that
+ * points to the Role mapping table on the same screen (PA-vip-sso-196).
+ * Upstream's markup is unchanged apart from aria-describedby on the select.
+ *
+ * @param callable $original Upstream's field callback.
+ * @param mixed    $args     The field's arguments, as the Settings API passes them.
+ */
+function render_role_management_field( $original, $args ) {
+	ob_start();
+	call_user_func( $original, $args );
+	$html = (string) ob_get_clean();
+
+	echo preg_replace( '/<select\b/', '<select aria-describedby="sso_role_management-description"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
+
+	printf(
+		'<p class="description" id="sso_role_management-description">%s</p>',
+		role_management_description() // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_management_description().
+	);
+}
+
+/**
+ * Where the role mapping table is, as escaped HTML with one in-page link to
+ * the table's id (see field_role_map()).
+ *
+ * @return string
+ */
+function role_management_description() {
+	return sprintf(
+		/* translators: 1: link to the Role mapping table, 2: guide path */
+		esc_html__( 'When on, roles come from the %1$s table in the VIP SSO section of this screen and from the default role. Read "Multisite role mapping" in %2$s.', 'vip-sso' ),
+		'<a href="#vip-sso-role-map">' . esc_html__( 'Role mapping', 'vip-sso' ) . '</a>',
+		'<code>docs/guides/role-mapping.md</code>'
+	);
 }
 
 /**
@@ -157,6 +204,11 @@ function render_idp_metadata_field( $original, $args ) {
 	}
 
 	call_user_func( $original, $args );
+
+	printf(
+		'<p class="description">%s</p>',
+		esc_html__( 'Paste the raw XML file from your identity provider, not the browser\'s rendered view of it.', 'vip-sso' )
+	);
 }
 
 /**
@@ -270,6 +322,7 @@ function idp_metadata_problem( $xml ) {
 	// A broken paste is the expected case here: keep libxml's parse
 	// warnings out of the PHP log, they are reported to the admin instead.
 	$previous = libxml_use_internal_errors( true );
+	libxml_clear_errors();
 
 	try {
 		$parsed = \OneLogin\Saml2\IdPMetadataParser::parseXML( trim( $xml ) );
@@ -277,11 +330,19 @@ function idp_metadata_problem( $xml ) {
 		$parsed = null;
 	}
 
+	// Name the failure class from the document itself (PA-vip-sso-194).
+	// The reasons are fixed sentences: they never repeat the paste.
+	$reason = null === $parsed ? '' : idp_metadata_structure_problem( trim( $xml ) );
+
 	libxml_clear_errors();
 	libxml_use_internal_errors( $previous );
 
 	if ( null === $parsed ) {
 		return __( 'It is not well-formed XML.', 'vip-sso' );
+	}
+
+	if ( '' !== $reason ) {
+		return $reason;
 	}
 
 	$idp = $parsed['idp'] ?? array();
@@ -305,6 +366,75 @@ function idp_metadata_problem( $xml ) {
 			__( 'It describes %d identity providers, and VIP SSO cannot tell which one to use. Paste the metadata of the one you use, or set VIP_SAML_IDP_ENTITY_ID to its entity ID.', 'vip-sso' ),
 			count( $entities )
 		);
+	}
+
+	return '';
+}
+
+/**
+ * Which part of well-formed pasted metadata is missing, as one fixed
+ * sentence, or '' when the structure is there. Runs inside the caller's
+ * libxml internal-errors scope. Never repeats any of the paste.
+ *
+ * The stripped-namespace paste is the common one: a browser's XML viewer
+ * drops the xmlns:md and xmlns:ds declarations, so the prefixes are
+ * undefined and every element reads as having no namespace.
+ *
+ * @param string $xml Trimmed metadata XML that php-saml parsed.
+ * @return string One sentence, or ''.
+ */
+function idp_metadata_structure_problem( $xml ) {
+	$dom = new \DOMDocument();
+
+	if ( ! \OneLogin\Saml2\Utils::loadXML( $dom, $xml ) ) {
+		return __( 'It is not well-formed XML.', 'vip-sso' );
+	}
+
+	// libxml error 201: a namespace prefix is used without a declaration.
+	// Only the two prefixes a metadata file uses are named.
+	$missing = array();
+
+	foreach ( libxml_get_errors() as $error ) {
+		if ( 201 === $error->code && 1 === preg_match( '/^Namespace prefix (md|ds) on /', $error->message, $found ) ) {
+			$missing[ $found[1] ] = 'xmlns:' . $found[1];
+		}
+	}
+
+	if ( $missing ) {
+		$order = array(
+			'md' => 'xmlns:md',
+			'ds' => 'xmlns:ds',
+		);
+
+		$missing = array_values( array_intersect_key( $order, $missing ) );
+
+		return sprintf(
+			/* translators: %s: the missing namespace declarations, for example "xmlns:md, xmlns:ds". */
+			__( 'The XML is missing its namespace declarations (%s). Paste the raw metadata file, not the browser\'s rendered view.', 'vip-sso' ),
+			implode( ', ', $missing )
+		);
+	}
+
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'md', 'urn:oasis:names:tc:SAML:2.0:metadata' );
+	$xpath->registerNamespace( 'ds', 'http://www.w3.org/2000/09/xmldsig#' );
+
+	if ( 0 === $xpath->query( '//md:EntityDescriptor' )->length ) {
+		return __( 'It has no EntityDescriptor element, so it is not SAML metadata. Paste the metadata of an identity provider (an IDPSSODescriptor).', 'vip-sso' );
+	}
+
+	if ( 0 === $xpath->query( '//md:EntityDescriptor/md:IDPSSODescriptor' )->length ) {
+		return __( 'It has no IDPSSODescriptor element, so it does not describe an identity provider. It may be the metadata of a service provider.', 'vip-sso' );
+	}
+
+	if ( 0 === $xpath->query( '//md:IDPSSODescriptor/md:SingleSignOnService[string-length(normalize-space(@Location)) > 0]' )->length ) {
+		return __( 'It has no SingleSignOnService with a Location, so there is no sign-in URL.', 'vip-sso' );
+	}
+
+	$certs = '//md:IDPSSODescriptor/md:KeyDescriptor[not(@use) or @use="signing"]/ds:KeyInfo/ds:X509Data/ds:X509Certificate[string-length(normalize-space(.)) > 0]';
+
+	if ( 0 === $xpath->query( $certs )->length ) {
+		return __( 'It has no signing certificate.', 'vip-sso' );
 	}
 
 	return '';
@@ -560,7 +690,7 @@ function register_settings() {
 
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_vip_support', __( 'VIP Support access', 'vip-sso' ), __NAMESPACE__ . '\\field_vip_support', $page, 'vip_sso_settings' );
-	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-idp-slo-url' ) );
+	add_settings_field( 'vip_sso_idp_slo_url', __( 'Identity provider single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-idp-slo-url' ) );
 	add_settings_field( 'vip_sso_status', __( 'Environment overrides', 'vip-sso' ), __NAMESPACE__ . '\\field_env_status', $page, 'vip_sso_settings' );
 }
 
@@ -640,10 +770,12 @@ function ignored_flag_note( $env_name, $effect, $id ) {
  *                        "{$id}-locked" and "{$id}-ignored".
  * @param bool   $locked  Whether the lock note is rendered.
  * @param bool   $ignored Whether the ignored-value warning is rendered.
+ * @param string $extra   Id suffix of one more rendered note ("own-warning"
+ *                        gives "{$id}-own-warning"); '' for none.
  * @return string Escaped attribute, with a leading space.
  */
-function describedby( $id, $locked, $ignored = false ) {
-	$ids = $id . '-description' . ( $locked ? ' ' . $id . '-locked' : '' ) . ( $ignored ? ' ' . $id . '-ignored' : '' );
+function describedby( $id, $locked, $ignored = false, $extra = '' ) {
+	$ids = $id . '-description' . ( $locked ? ' ' . $id . '-locked' : '' ) . ( $ignored ? ' ' . $id . '-ignored' : '' ) . ( '' !== $extra ? ' ' . $id . '-' . $extra : '' );
 
 	return ' aria-describedby="' . esc_attr( $ids ) . '"';
 }
@@ -966,6 +1098,19 @@ function field_attribute_map() {
 }
 
 /**
+ * What the Multisite access checkbox does not control in network mode
+ * (PA-vip-sso-196). With role management on, a plain mapping row and the
+ * default role are applied to every site of the network by
+ * Users\apply_network_roles(), which adds the user to each site whatever the
+ * checkbox says; only a `sites` mapping scopes roles to named sites.
+ *
+ * @return string
+ */
+function add_users_network_description() {
+	return __( 'With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever this checkbox says. The checkbox only controls sites where no role is mapped to the user. To scope roles to specific sites, set VIP_SAML_ROLE_MAP with a "sites" mapping. Read "Multisite role mapping" in docs/guides/role-mapping.md.', 'vip-sso' );
+}
+
+/**
  * Field: multisite auto-add behavior.
  */
 function field_add_users_to_site() {
@@ -976,10 +1121,13 @@ function field_add_users_to_site() {
 	$value   = $locked ? env_bool( 'VIP_SAML_ADD_USERS_TO_SITE' ) : (bool) setting( 'add_users_to_site', true );
 	?>
 	<label>
-		<input type="checkbox" id="vip-sso-add-users-to-site" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-add-users-to-site', $locked, $ignored ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<input type="checkbox" id="vip-sso-add-users-to-site" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-add-users-to-site', $locked, $ignored, is_network_mode() ? 'network' : '' ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Automatically add SSO users to network sites they visit, using the default role', 'vip-sso' ); ?>
 	</label>
 	<p class="description" id="vip-sso-add-users-to-site-description"><?php esc_html_e( 'Uncheck on large networks where site membership should be managed explicitly.', 'vip-sso' ); ?></p>
+	<?php if ( is_network_mode() ) : ?>
+	<p class="description" id="vip-sso-add-users-to-site-network"><?php echo esc_html( add_users_network_description() ); ?></p>
+	<?php endif; ?>
 	<?php
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_ADD_USERS_TO_SITE', 'vip-sso-add-users-to-site-locked' );
@@ -1055,11 +1203,18 @@ function field_vip_support() {
 function field_idp_slo_url() {
 	$locked = null !== env( 'VIP_SAML_IDP_SLO_URL' );
 	$value  = $locked ? env( 'VIP_SAML_IDP_SLO_URL' ) : setting( 'idp_slo_url', '' );
+	$own    = \WPVIP\SSO\Config\slo_url_is_own( \WPVIP\SSO\Config\idp_slo_url_configured() );
 	?>
 	<input type="url" class="regular-text" id="vip-sso-idp-slo-url" name="<?php echo esc_attr( OPTION_NAME ); ?>[idp_slo_url]"
-		value="<?php echo esc_attr( $value ); ?>" placeholder="https://idp.example.com/slo" <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-idp-slo-url', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
-	<p class="description" id="vip-sso-idp-slo-url-description"><?php esc_html_e( 'Optional. Only needed if your identity provider\'s metadata does not already include a single logout URL.', 'vip-sso' ); ?></p>
+		value="<?php echo esc_attr( $value ); ?>" placeholder="https://idp.example.com/slo" <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-idp-slo-url', $locked, false, $own ? 'own-warning' : '' ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+	<p class="description" id="vip-sso-idp-slo-url-description"><?php esc_html_e( 'The logout endpoint of your identity provider, not this site\'s own /sso/sls. Only needed when the identity provider\'s metadata does not include a SingleLogoutService.', 'vip-sso' ); ?></p>
 	<?php
+	if ( $own ) {
+		?>
+		<p class="description" id="vip-sso-idp-slo-url-own-warning"><strong><?php esc_html_e( 'Warning: this is this site\'s own /sso/sls address, so it is ignored. Unless your identity provider\'s metadata supplies its own logout service, sign-out sends no logout request to the identity provider. Enter the identity provider\'s logout URL instead.', 'vip-sso' ); ?></strong></p>
+		<?php
+	}
+
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_IDP_SLO_URL', 'vip-sso-idp-slo-url-locked' );
 	}
@@ -1185,6 +1340,24 @@ function sanitize_settings( $input ) {
 		'idp_slo_url'       => esc_url_raw( $input['idp_slo_url'] ?? '' ),
 		'role_map'          => array(),
 	);
+
+	// The site's own /sso/sls is not an IdP endpoint: refuse it and keep the
+	// stored value (PA-vip-sso-195). A locked field posts nothing, so it is
+	// skipped here and warned about on the screen and in preflight instead.
+	if ( '' !== $clean['idp_slo_url'] && ! is_field_locked( 'idp_slo_url' ) && \WPVIP\SSO\Config\slo_url_is_own( $clean['idp_slo_url'] ) ) {
+		report_setting_error(
+			'vip_sso_idp_slo_url_own',
+			__( 'The identity provider single logout URL was not saved: it is this site\'s own /sso/sls address. Enter the logout URL of your identity provider instead.', 'vip-sso' )
+		);
+
+		$previous = \WPVIP\SSO\setting( 'idp_slo_url', null );
+
+		if ( is_string( $previous ) ) {
+			$clean['idp_slo_url'] = $previous;
+		} else {
+			unset( $clean['idp_slo_url'] );
+		}
+	}
 
 	// A field the environment locks posts nothing (its control is disabled),
 	// so keep whatever is stored, and store nothing if nothing was stored.

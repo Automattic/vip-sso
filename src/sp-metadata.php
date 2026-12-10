@@ -30,8 +30,9 @@
  * WHAT IT DOES NOT TOUCH. With a configuration in place (an IdP from the
  * settings screen, the environment, or a filter) this returns without
  * output and upstream serves its own document, unchanged. /sso/login,
- * /sso/verify and /sso/sls are never answered here: without an IdP they keep
- * upstream's not-configured refusal. With the kill switch on the request was
+ * /sso/verify and /sso/sls are never answered here: without an IdP they are
+ * refused with 400 by Security\refuse_sso_endpoint_when_unconfigured()
+ * (PA-vip-sso-198). With the kill switch on the request was
  * already refused at parse_request (503); the same refusal is repeated here
  * for a request that reached this hook another way.
  *

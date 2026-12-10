@@ -878,6 +878,20 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'pass', $this->check( run(), 'idp_endpoints' )['status'], 'local development may use http' );
 	}
 
+	public function test_an_idp_slo_url_that_is_the_sites_own_sls_warns_and_is_not_used(): void {
+		// PA-vip-sso-195: the value is dropped from the config (no LogoutRequest
+		// to the site itself) and preflight says so.
+		$this->configure_idp_env( null, false );
+		putenv( 'VIP_SAML_IDP_SLO_URL=HTTP://Example.COM/sso/sls/' );
+
+		$check = $this->check( run(), 'idp_endpoints' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'own /sso/sls', $check['message'] );
+		$this->assertSame( '', \WPVIP\SSO\Config\idp_slo_url_setting() );
+		$this->assertArrayNotHasKey( 'singleLogoutService', \WPVIP\SSO\Config\idp_from_env() );
+	}
+
 	public function test_no_idp_slo_url_warns(): void {
 		$this->configure_idp_env( null, false );
 
@@ -3992,6 +4006,7 @@ class PreflightTest extends TestCase {
 				$GLOBALS['__wp_switch_count']       = 0;
 				$GLOBALS['__wp_option_reads']       = 0;
 				$GLOBALS['__wp_get_users_calls']    = 0;
+				\WPVIP\SSO\Config\slo_own_keys( true ); // each size is a fresh request
 
 				$report = run();
 
