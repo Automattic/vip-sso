@@ -25,6 +25,7 @@ namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\kill_switch_on;
 use function WPVIP\SSO\Users\role_map_value_kind;
+use function WPVIP\SSO\Users\site_takes_mapped_roles;
 use function WPVIP\SSO\kill_switch_sources;
 use function WPVIP\SSO\Config\ignored_site_settings;
 use function WPVIP\SSO\Config\is_local_path;
@@ -2810,6 +2811,8 @@ function check_role_map() {
 		}
 	}
 
+	$gone_sites = role_map_unavailable_sites( $map );
+
 	$default            = fallback_role( get_option( 'default_role' ) );
 	$default_roles      = mapped_roles( $default )['roles'];
 	$default_privileged = grants_admin( $default_roles );
@@ -2830,6 +2833,19 @@ function check_role_map() {
 
 	if ( $unrecognized ) {
 		$warns[] = sprintf( 'Groups mapped to a value VIP SSO does not recognize, so signing in with them changes no role (use a role slug, a list of role slugs, or an object with a network or sites key): %s.', implode( ', ', $unrecognized ) );
+	}
+
+	if ( $gone_sites ) {
+		$parts = array();
+
+		foreach ( $gone_sites as $group => $ids ) {
+			$parts[] = sprintf( '%s (site %s)', $group, implode( ', ', $ids ) );
+		}
+
+		$warns[] = sprintf(
+			'Groups mapped to sites that do not exist on this network (deleted, or on another network): %s. Signing in skips those sites and writes a role_map_site_skipped audit line; the other sites of the row still apply. Edit the row in Network Settings, or in VIP_SAML_ROLE_MAP.',
+			implode( '; ', $parts )
+		);
 	}
 
 	if ( $superadmin ) {
@@ -2883,6 +2899,10 @@ function check_role_map() {
 		$detail['superadmin_ignored_groups'] = $superadmin;
 	}
 
+	if ( $gone_sites ) {
+		$detail['unavailable_sites'] = $gone_sites;
+	}
+
 	if ( is_multisite() && ! $network_mode ) {
 		$detail['super_admins'] = $super_admins;
 	}
@@ -2892,6 +2912,51 @@ function check_role_map() {
 		: 'No role map; every user gets the default role.';
 
 	return resolve( 'role_map', $fails, $warns, $pass, $detail );
+}
+
+/** Most distinct site IDs of the role map check_role_map() looks up (one cached read each, no blog switch). */
+const ROLE_MAP_SITES_EXAMINED = 200;
+
+/**
+ * Site IDs of `sites` mappings that are not live sites of this network:
+ * deleted, never existed, or on another network (PA-vip-sso-203). Reads each
+ * with get_site() (cached, no blog switch, so the multisite blog-switch
+ * budget is untouched) for at most ROLE_MAP_SITES_EXAMINED distinct IDs.
+ *
+ * @param array $map Role map, group => value.
+ * @return array<string,int[]> Group => unavailable site IDs; empty on a single site.
+ */
+function role_map_unavailable_sites( array $map ) {
+	if ( ! is_multisite() || ! function_exists( 'get_site' ) ) {
+		return array();
+	}
+
+	$verdict = array();
+	$gone    = array();
+
+	foreach ( $map as $group => $value ) {
+		if ( ! is_array( $value ) || ! is_array( $value['sites'] ?? null ) ) {
+			continue;
+		}
+
+		foreach ( array_keys( $value['sites'] ) as $site_id ) {
+			$site_id = (int) $site_id;
+
+			if ( ! isset( $verdict[ $site_id ] ) ) {
+				if ( count( $verdict ) >= ROLE_MAP_SITES_EXAMINED ) {
+					continue;
+				}
+
+				$verdict[ $site_id ] = site_takes_mapped_roles( $site_id );
+			}
+
+			if ( ! $verdict[ $site_id ] ) {
+				$gone[ (string) $group ][] = $site_id;
+			}
+		}
+	}
+
+	return $gone;
 }
 
 /**

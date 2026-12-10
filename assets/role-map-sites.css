@@ -1,0 +1,24 @@
+/* Role mapping table: Sites column and picker (PA-vip-sso-203). Core admin colors and focus styles only. */
+#vip-sso-role-map .vip-sso-role-map-sites-cell { min-width: 14em; }
+#vip-sso-role-map .vip-sso-sites-summary { margin: 0 0 4px; font-weight: 600; }
+#vip-sso-role-map .vip-sso-sites-chosen,
+#vip-sso-role-map .vip-sso-sites-results { margin: 0 0 6px; padding: 0; list-style: none; }
+#vip-sso-role-map .vip-sso-sites-chosen li { display: flex; gap: 8px; justify-content: space-between; align-items: center; padding: 2px 0; overflow-wrap: anywhere; }
+#vip-sso-role-map .vip-sso-sites-results li { margin: 0 0 4px; }
+#vip-sso-role-map .vip-sso-sites-results .button { max-width: 100%; height: auto; min-height: 30px; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+#vip-sso-role-map .vip-sso-sites-remove { min-height: 24px; min-width: 24px; }
+#vip-sso-role-map .vip-sso-sites-search-label { display: block; margin: 0 0 2px; }
+#vip-sso-role-map .vip-sso-sites-search { width: 100%; max-width: 20em; }
+#vip-sso-role-map .vip-sso-sites-status { margin: 4px 0; }
+#vip-sso-role-map .vip-sso-sites-readonly { margin: 0; padding: 0; list-style: none; }
+
+/* Narrow screens: one stacked block per row, each cell named by its column. */
+@media screen and (max-width: 782px) {
+	#vip-sso-role-map { max-width: 100% !important; }
+	#vip-sso-role-map thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	#vip-sso-role-map tbody tr { display: block; padding: 8px 0; border-bottom: 1px solid #c3c4c7; }
+	#vip-sso-role-map tbody td { display: block; padding: 4px 10px; box-sizing: border-box; width: 100%; }
+	#vip-sso-role-map tbody td[data-colname]::before { content: attr(data-colname); display: block; font-weight: 600; margin-bottom: 2px; }
+	#vip-sso-role-map tbody td input[type="text"],
+	#vip-sso-role-map tbody td select { width: 100%; max-width: 100%; }
+}
