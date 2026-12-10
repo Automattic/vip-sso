@@ -143,9 +143,9 @@ The identity provider's single logout URL, for the HTTP-Redirect binding, for ex
 
 With a single logout URL, signing out of WordPress also ends the identity provider session. The site accepts sign-out requests from the identity provider at `/sso/sls` whether or not this field is set. Without a single logout URL, a sign-out request from the identity provider still ends the sessions it names, and the browser lands on the site's home page with no sign-out response sent. Read more about [signing out](sign-in-with-sso.md#sign-out).
 
-![The Login screen row with an unchecked option to hide the SSO Login link, and an empty Single logout URL field that shows an example address as a hint.](images/settings-4-login-screen-slo.png)
+![The Login screen row with an unchecked hide-link option, and an empty Identity provider single logout URL field with an example address and help text.](images/settings-4-login-screen-slo.png)
 
-*Example screenshot of the Login screen and single logout URL fields in the VIP SSO section.*
+*Example screenshot of the Login screen and Identity provider single logout URL fields in the VIP SSO section.*
 
 ### Environment overrides
 
