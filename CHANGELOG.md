@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Deleting the plugin removes the rewrite self-heal marker (PA-vip-sso-200).** `uninstall.php` now deletes the per-site option `vip_sso_rewrite_healed` (written by PA-vip-sso-193 since 0.15.2) on the site the delete runs on and on every other site of a network it already walks for the census options, with the same paging and cap. A site that was uninstalled on 0.15.2 keeps the option, which holds only a version string; `wp option delete vip_sso_rewrite_healed` removes it. The 0.15.2 Known issue "Deleting the plugin leaves `vip_sso_rewrite_healed`" is fixed in this release. `docs/guides/install.md` says so.
+
 ## 0.15.2 - 2026-12-10
 
 Fixes from an Okta test of 0.15.1 on a VIP multisite network (findings F1 to F5 and two minor items). No functional bug was found; these make setup work the first time and make the settings screen say what it does.
