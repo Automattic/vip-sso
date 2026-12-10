@@ -157,6 +157,11 @@ function render_idp_metadata_field( $original, $args ) {
 	}
 
 	call_user_func( $original, $args );
+
+	printf(
+		'<p class="description">%s</p>',
+		esc_html__( 'Paste the raw XML file from your identity provider, not the browser\'s rendered view of it.', 'vip-sso' )
+	);
 }
 
 /**
@@ -270,6 +275,7 @@ function idp_metadata_problem( $xml ) {
 	// A broken paste is the expected case here: keep libxml's parse
 	// warnings out of the PHP log, they are reported to the admin instead.
 	$previous = libxml_use_internal_errors( true );
+	libxml_clear_errors();
 
 	try {
 		$parsed = \OneLogin\Saml2\IdPMetadataParser::parseXML( trim( $xml ) );
@@ -277,11 +283,19 @@ function idp_metadata_problem( $xml ) {
 		$parsed = null;
 	}
 
+	// Name the failure class from the document itself (PA-vip-sso-194).
+	// The reasons are fixed sentences: they never repeat the paste.
+	$reason = null === $parsed ? '' : idp_metadata_structure_problem( trim( $xml ) );
+
 	libxml_clear_errors();
 	libxml_use_internal_errors( $previous );
 
 	if ( null === $parsed ) {
 		return __( 'It is not well-formed XML.', 'vip-sso' );
+	}
+
+	if ( '' !== $reason ) {
+		return $reason;
 	}
 
 	$idp = $parsed['idp'] ?? array();
@@ -305,6 +319,75 @@ function idp_metadata_problem( $xml ) {
 			__( 'It describes %d identity providers, and VIP SSO cannot tell which one to use. Paste the metadata of the one you use, or set VIP_SAML_IDP_ENTITY_ID to its entity ID.', 'vip-sso' ),
 			count( $entities )
 		);
+	}
+
+	return '';
+}
+
+/**
+ * Which part of well-formed pasted metadata is missing, as one fixed
+ * sentence, or '' when the structure is there. Runs inside the caller's
+ * libxml internal-errors scope. Never repeats any of the paste.
+ *
+ * The stripped-namespace paste is the common one: a browser's XML viewer
+ * drops the xmlns:md and xmlns:ds declarations, so the prefixes are
+ * undefined and every element reads as having no namespace.
+ *
+ * @param string $xml Trimmed metadata XML that php-saml parsed.
+ * @return string One sentence, or ''.
+ */
+function idp_metadata_structure_problem( $xml ) {
+	$dom = new \DOMDocument();
+
+	if ( ! \OneLogin\Saml2\Utils::loadXML( $dom, $xml ) ) {
+		return __( 'It is not well-formed XML.', 'vip-sso' );
+	}
+
+	// libxml error 201: a namespace prefix is used without a declaration.
+	// Only the two prefixes a metadata file uses are named.
+	$missing = array();
+
+	foreach ( libxml_get_errors() as $error ) {
+		if ( 201 === $error->code && 1 === preg_match( '/^Namespace prefix (md|ds) on /', $error->message, $found ) ) {
+			$missing[ $found[1] ] = 'xmlns:' . $found[1];
+		}
+	}
+
+	if ( $missing ) {
+		$order = array(
+			'md' => 'xmlns:md',
+			'ds' => 'xmlns:ds',
+		);
+
+		$missing = array_values( array_intersect_key( $order, $missing ) );
+
+		return sprintf(
+			/* translators: %s: the missing namespace declarations, for example "xmlns:md, xmlns:ds". */
+			__( 'The XML is missing its namespace declarations (%s). Paste the raw metadata file, not the browser\'s rendered view.', 'vip-sso' ),
+			implode( ', ', $missing )
+		);
+	}
+
+	$xpath = new \DOMXPath( $dom );
+	$xpath->registerNamespace( 'md', 'urn:oasis:names:tc:SAML:2.0:metadata' );
+	$xpath->registerNamespace( 'ds', 'http://www.w3.org/2000/09/xmldsig#' );
+
+	if ( 0 === $xpath->query( '//md:EntityDescriptor' )->length ) {
+		return __( 'It has no EntityDescriptor element, so it is not SAML metadata. Paste the metadata of an identity provider (an IDPSSODescriptor).', 'vip-sso' );
+	}
+
+	if ( 0 === $xpath->query( '//md:EntityDescriptor/md:IDPSSODescriptor' )->length ) {
+		return __( 'It has no IDPSSODescriptor element, so it does not describe an identity provider. It may be the metadata of a service provider.', 'vip-sso' );
+	}
+
+	if ( 0 === $xpath->query( '//md:IDPSSODescriptor/md:SingleSignOnService[string-length(normalize-space(@Location)) > 0]' )->length ) {
+		return __( 'It has no SingleSignOnService with a Location, so there is no sign-in URL.', 'vip-sso' );
+	}
+
+	$certs = '//md:IDPSSODescriptor/md:KeyDescriptor[not(@use) or @use="signing"]/ds:KeyInfo/ds:X509Data/ds:X509Certificate[string-length(normalize-space(.)) > 0]';
+
+	if ( 0 === $xpath->query( $certs )->length ) {
+		return __( 'It has no signing certificate.', 'vip-sso' );
 	}
 
 	return '';
