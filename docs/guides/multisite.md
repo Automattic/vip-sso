@@ -95,3 +95,7 @@ A network administrator must then add each user to the sites they need. `VIP_SAM
 
 > **Note**
 > With role management on, a mapped role that applies to the whole network is set on every network site, which adds the user to every site regardless of this setting. Use `sites` mappings to limit access to specific network sites. Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).
+
+### Site membership in network mode
+
+With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever the **Automatically add SSO users to network sites they visit, using the default role** checkbox says. The checkbox only controls sites where no role is mapped to the user. To scope roles to specific sites, use a `sites` mapping in `VIP_SAML_ROLE_MAP`. Read more about [multisite role mapping](role-mapping.md#multisite-role-mapping).

@@ -94,6 +94,17 @@ function label_upstream_fields() {
 		};
 	}
 
+	// SSO Role Management: a description that points to the role mapping
+	// table (PA-vip-sso-196). Upstream's select is printed unchanged.
+	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_role_management'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['args']['vip_sso_wrapped'] ) ) {
+		$role_management = $wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['callback'];
+
+		$wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['args']['vip_sso_wrapped'] = true;
+		$wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['callback']                = function ( $args = array() ) use ( $role_management ) {
+			render_role_management_field( $role_management, $args );
+		};
+	}
+
 	// Decided when the field renders, not here: this runs on every admin
 	// request, and the check reads the stored snapshot.
 	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_idp_metadata']['args']['vip_sso_wrapped'] ) ) {
@@ -105,6 +116,42 @@ function label_upstream_fields() {
 		};
 	}
 	// phpcs:enable WordPress.WP.GlobalVariablesOverride.Prohibited
+}
+
+/**
+ * Upstream's "SSO Role Management" select, followed by a description that
+ * points to the Role mapping table on the same screen (PA-vip-sso-196).
+ * Upstream's markup is unchanged apart from aria-describedby on the select.
+ *
+ * @param callable $original Upstream's field callback.
+ * @param mixed    $args     The field's arguments, as the Settings API passes them.
+ */
+function render_role_management_field( $original, $args ) {
+	ob_start();
+	call_user_func( $original, $args );
+	$html = (string) ob_get_clean();
+
+	echo preg_replace( '/<select\b/', '<select aria-describedby="sso_role_management-description"', $html, 1 ); // phpcs:ignore WordPress.Security.EscapeOutput -- upstream's own, already escaped markup.
+
+	printf(
+		'<p class="description" id="sso_role_management-description">%s</p>',
+		role_management_description() // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_management_description().
+	);
+}
+
+/**
+ * Where the role mapping table is, as escaped HTML with one in-page link to
+ * the table's id (see field_role_map()).
+ *
+ * @return string
+ */
+function role_management_description() {
+	return sprintf(
+		/* translators: 1: link to the Role mapping table, 2: guide path */
+		esc_html__( 'When on, roles come from the %1$s table in the VIP SSO section of this screen and from the default role. Read "Multisite role mapping" in %2$s.', 'vip-sso' ),
+		'<a href="#vip-sso-role-map">' . esc_html__( 'Role mapping', 'vip-sso' ) . '</a>',
+		'<code>docs/guides/role-mapping.md</code>'
+	);
 }
 
 /**
@@ -966,6 +1013,19 @@ function field_attribute_map() {
 }
 
 /**
+ * What the Multisite access checkbox does not control in network mode
+ * (PA-vip-sso-196). With role management on, a plain mapping row and the
+ * default role are applied to every site of the network by
+ * Users\apply_network_roles(), which adds the user to each site whatever the
+ * checkbox says; only a `sites` mapping scopes roles to named sites.
+ *
+ * @return string
+ */
+function add_users_network_description() {
+	return __( 'With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever this checkbox says. The checkbox only controls sites where no role is mapped to the user. To scope roles to specific sites, set VIP_SAML_ROLE_MAP with a "sites" mapping. Read "Multisite role mapping" in docs/guides/role-mapping.md.', 'vip-sso' );
+}
+
+/**
  * Field: multisite auto-add behavior.
  */
 function field_add_users_to_site() {
@@ -980,6 +1040,9 @@ function field_add_users_to_site() {
 		<?php esc_html_e( 'Automatically add SSO users to network sites they visit, using the default role', 'vip-sso' ); ?>
 	</label>
 	<p class="description" id="vip-sso-add-users-to-site-description"><?php esc_html_e( 'Uncheck on large networks where site membership should be managed explicitly.', 'vip-sso' ); ?></p>
+	<?php if ( is_network_mode() ) : ?>
+	<p class="description" id="vip-sso-add-users-to-site-network"><?php echo esc_html( add_users_network_description() ); ?></p>
+	<?php endif; ?>
 	<?php
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_ADD_USERS_TO_SITE', 'vip-sso-add-users-to-site-locked' );
