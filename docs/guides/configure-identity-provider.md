@@ -305,7 +305,7 @@ In network mode the recorded identity provider follows the new entity ID at each
 
 ## Configure Okta
 
-Use this section when Okta is the identity provider. The steps follow Okta's documentation for a custom SAML 2.0 app integration in the Okta Admin Console. Okta changes its screens from time to time; if a label differs, look for the setting of the same name. A statement that no Okta documentation covers is marked "to be confirmed by the Okta suite": the opt-in suite in [Test VIP SSO locally](test-locally.md#run-the-okta-suite) is what proves it against a real Okta org.
+Use this section when Okta is the identity provider. For a step-by-step walk-through from creating the app to checking the audit log, read [Set up Okta as the identity provider](okta.md). The steps follow Okta's documentation for a custom SAML 2.0 app integration in the Okta Admin Console. Okta changes its screens from time to time; if a label differs, look for the setting of the same name. A statement that no Okta documentation covers is marked "to be confirmed by the Okta suite": the opt-in suite in [Test VIP SSO locally](test-locally.md#run-the-okta-suite) is what proves it against a real Okta org.
 
 > **Each Okta app has its own issuer, SSO URL, and certificate.** Okta does not share one identity provider record across apps. Every SAML app you create gets its own entity ID (the issuer, `http://www.okta.com/` followed by an app ID), its own sign-in URL, and its own signing certificate. Copy these values from the app you created for that site, never from another app, and never from a customer's other site. In [per-site mode](multisite.md#network-mode) each site needs its own app and its own values. A site that is configured with another app's values refuses the sign-in, because the issuer, the audience, or the signature does not match. The Okta suite proves this both ways: a response from another app posted to a site is refused, and a site given another app's issuer and certificate refuses its own app's sign-ins.
 
@@ -346,7 +346,7 @@ Create one SAML 2.0 app for each service provider (SP):
    > **Note**
    > In a field test, Okta's new attribute editor rejected the values `user.email` and `appuser.userName`. Use the legacy editor for these statements. The expressions that the new editor accepts for the same three attributes are to be confirmed, and this guide does not list any until they are tested.
 
-6. Under **Group Attribute Statements**, add one statement with the **Name** `groups` and a **Filter**. Okta sends only the groups the filter matches, so use a filter that matches the groups you map to roles, for example **Starts with** `wp-`, and not a filter that matches every group. The site reads the attribute named in **Group attribute** (`groups` by default). Read more in [Map identity provider groups to roles](role-mapping.md).
+6. Under **Group Attribute Statements**, add one statement with the **Name** `groups` and a **Filter**. Okta sends only the groups the filter matches, and a blank filter sends none. Use **Matches regex** with `.*` to send every group, or a narrower filter that matches the groups you map to roles, for example **Starts with** `wp-`. The site reads the attribute named in **Group attribute** (`groups` by default). Read more in [Map identity provider groups to roles](role-mapping.md).
 7. Open **Show Advanced Settings** and set:
 
    | Okta field | Value |
@@ -387,10 +387,10 @@ Okta can encrypt the assertion for the site. This needs an SP certificate and ke
 ### Set up single logout
 
 1. Add an SP certificate and key to the site, as above. With them, the site signs its logout requests by default (`VIP_SAML_SIGN_REQUESTS`), and Okta's single logout verifies the signature with the SP certificate you upload.
-2. In the Okta app's **SAML Settings**, select **Show Advanced Settings** and select **Enable Single Logout**.
+2. In the Okta app's **SAML Settings**, select **Show Advanced Settings** and select **Allow application to initiate Single Logout**. The checkbox stays disabled until you upload the certificate (item 4).
 3. Set **Single Logout URL** to the site's single logout service URL, `https://example.com/sso/sls`, and **SP Issuer** to the SP entity ID.
-4. Upload the SP certificate as the **Signature Certificate**.
-5. Paste the app's metadata again so the site learns Okta's single logout URL, or set **Single logout URL** in the **VIP SSO** section. Read more in [Single logout URL](settings.md#single-logout-url).
+4. Upload the SP certificate as the **Signature Certificate**. Use the certificate whose `use` is `signing` in the SP metadata.
+5. Paste the app's metadata again so the site learns Okta's single logout URL, or set **Identity provider single logout URL** in the **VIP SSO** section (named **Single logout URL** before 0.15.2). It takes Okta's URL, never the site's own `/sso/sls`. Read more in [Single logout URL](settings.md#single-logout-url).
 
 Okta turns on single logout for an app only when the app has the site's SP signing certificate: Okta refuses to save the setting without it. Without single logout, a sign-out on the site ends the WordPress session and leaves the Okta session in place. With the certificate uploaded, Okta answers the site's logout request by POST: it posts the `LogoutResponse` to `https://example.com/sso/sls`, and the user lands on the site's home page. The site accepts a POSTed logout message from 0.12.0. When Okta's own session has already ended, it can answer with a status other than Success; from 0.12.0 the site still lands the user on the home page and writes `slo_response_warning` with `reason` `logout_not_success`. Earlier versions read only the query string and refused Okta's answer with HTTP 400 and `No logout message received.` Read more in [Single logout over HTTP-POST](audit-log.md#http-post-sign-out-refusals). The Okta suite proved each of these statements.
 

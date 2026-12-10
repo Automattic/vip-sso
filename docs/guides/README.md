@@ -52,6 +52,7 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 - [Migrate from WP Simple SAML](migrate-from-wp-simple-saml.md): Move a site from the standalone WP Simple SAML plugin: what to record first, what carries over, what behaves differently, the order of the deployment, how to roll back, and what to check in the site's own code.
 - [Install VIP SSO](install.md): Add the plugin to the site's repository and activate it.
 - [Configure the identity provider](configure-identity-provider.md): Exchange metadata with the identity provider, choose the NameID, bind accounts to their identity, change the identity provider, and test the first sign-in.
+- [Set up Okta as the identity provider](okta.md): Create the Okta SAML app, send groups, set up single logout, paste the metadata, and check the audit log and Okta System Log.
 - [Identity provider compatibility and setup](identity-provider-compatibility.md): A matrix of every SAML identity provider on the MiniOrange list, with how each was tested, what you change on the identity provider (nothing, where that holds), and a setup section for each.
 - [VIP SSO settings](settings.md): Every field in the **SSO Configuration** and **VIP SSO** sections of the settings screen.
 - [Map identity provider groups to roles](role-mapping.md): Role mapping, the default role, and profile attribute mapping.
