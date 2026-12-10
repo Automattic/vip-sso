@@ -1158,19 +1158,62 @@ function slo_url_is_own( $url ) {
 		return false;
 	}
 
+	return in_array( $target, slo_own_keys(), true );
+}
+
+/**
+ * The comparison keys of this site's own single logout URLs, worked out once
+ * per request (V-01). Each URL read here goes through sp_home_url() or
+ * sp_base_url(), and on a network each of those is a switch_to_blog() to the
+ * main site; the config is built several times a request, so recomputing
+ * them for every check multiplied the switches.
+ *
+ * The memo is keyed on the inputs that are cheap to read (current site, the
+ * network-mode flag, raw-read mode, the stored SSO Base URL and this site's
+ * home URL), so a change to any of them inside one request recomputes. The
+ * main site's own home URL is not in the key: it is constant for a request.
+ *
+ * @param bool $reset Test-only: forget the memo.
+ * @return string[]
+ */
+function slo_own_keys( $reset = false ) {
+	static $memo = null;
+
+	if ( $reset ) {
+		$memo = null;
+
+		return array();
+	}
+
+	$network   = (bool) apply_filters( 'wpsimplesaml_network_activated', false );
+	$signature = array( get_current_blog_id(), $network, sp_base_raw_mode(), stored_sp_base( '' ), home_url( '/' ) );
+
+	if ( is_array( $memo ) && $memo['signature'] === $signature ) {
+		return $memo['keys'];
+	}
+
 	$own = array( sp_home_url( '/sso/sls' ), sp_endpoint_url( 'sls' ) );
 
-	if ( ! apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+	if ( ! $network ) {
 		$own[] = home_url( '/sso/sls' );
 	}
 
+	$keys = array();
+
 	foreach ( $own as $candidate ) {
-		if ( slo_url_key( $candidate ) === $target ) {
-			return true;
+		$key = slo_url_key( $candidate );
+
+		if ( null !== $key ) {
+			$keys[] = $key;
 		}
 	}
 
-	return false;
+	$memo = array(
+		'signature' => $signature,
+		'keys'      => $keys,
+	);
+
+	return $keys;
 }
 
 /**

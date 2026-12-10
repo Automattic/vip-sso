@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SSO\Admin\sanitize_settings;
 use function WPVIP\SSO\Config\idp_metadata;
 use function WPVIP\SSO\Config\idp_slo_url_setting;
+use function WPVIP\SSO\Config\slo_own_keys;
 use function WPVIP\SSO\Config\slo_url_is_own;
 
 // Shares the function stubs AdminSanitizeTest declares; load order is free.
@@ -25,6 +26,8 @@ class IdpSloUrlOwnTest extends TestCase {
 		$GLOBALS['__settings_errors']    = [];
 		$GLOBALS['__vip_env']            = [];
 		unset( $GLOBALS['wp_filter'], $GLOBALS['__wp_home_url'] );
+		$GLOBALS['__wp_get_home_url_calls'] = [];
+		slo_own_keys( true );
 	}
 
 	protected function tearDown(): void {
@@ -97,6 +100,34 @@ class IdpSloUrlOwnTest extends TestCase {
 
 		$this->assertTrue( slo_url_is_own( 'https://sub.example.com/sso/sls' ) );
 		$this->assertFalse( slo_url_is_own( 'https://main.example.com/sso/sls' ) );
+	}
+
+	public function test_repeated_checks_switch_to_the_main_site_once_not_per_call(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_home_url']     = 'https://sub.example.com';
+		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
+
+		$GLOBALS['__wp_get_home_url_calls'] = [];
+		slo_url_is_own( 'https://idp.example.org/slo' );
+		$first = count( $GLOBALS['__wp_get_home_url_calls'] );
+
+		for ( $i = 0; $i < 25; $i++ ) {
+			$this->assertFalse( slo_url_is_own( 'https://idp.example.org/slo' ) );
+			$this->assertTrue( slo_url_is_own( 'https://main.example.com/sso/sls' ) );
+		}
+
+		$this->assertGreaterThan( 0, $first, 'the first check reads the main site' );
+		$this->assertSame( $first, count( $GLOBALS['__wp_get_home_url_calls'] ), 'later checks add no switch_to_blog()' );
+	}
+
+	public function test_the_memo_follows_the_current_site(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_home_url']     = 'https://one.example.com';
+		$this->assertTrue( slo_url_is_own( 'https://one.example.com/sso/sls' ) );
+
+		$GLOBALS['__wp_home_url'] = 'https://two.example.com';
+		$this->assertFalse( slo_url_is_own( 'https://one.example.com/sso/sls' ) );
+		$this->assertTrue( slo_url_is_own( 'https://two.example.com/sso/sls' ) );
 	}
 
 	// --- save path ---------------------------------------------------------

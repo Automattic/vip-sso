@@ -369,7 +369,10 @@ function bootstrap() {
 
 /**
  * Per-site option holding the plugin version that last healed this site's
- * rewrite rules (PA-vip-sso-193). Autoloaded, so the guard costs no query.
+ * rewrite rules (PA-vip-sso-193). The marker exists only once a site has
+ * healed, so a healthy site never has it: without a persistent object cache
+ * the guard costs one option read per request (a cached miss on VIP). It
+ * never writes on a healthy site.
  */
 const REWRITE_HEALED_OPTION = 'vip_sso_rewrite_healed';
 

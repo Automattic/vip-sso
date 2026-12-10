@@ -233,7 +233,7 @@ test.describe( 'names equal visible labels (axe accepts placeholders)', () => {
 		// F2, F3: real <label for>, so not the placeholder "groups" / URL.
 		await expect( page.getByRole( 'textbox', { name: 'Group attribute', exact: true } ) ).toHaveAttribute( 'name', `${ OPTION_NAME }[role_attribute]` );
 		await expect( page.getByRole( 'combobox', { name: 'Default role', exact: true } ) ).toHaveAttribute( 'name', `${ OPTION_NAME }[default_role]` );
-		await expect( page.getByRole( 'textbox', { name: 'Single logout URL', exact: true } ) ).toHaveAttribute( 'name', `${ OPTION_NAME }[idp_slo_url]` );
+		await expect( page.getByRole( 'textbox', { name: 'Identity provider single logout URL', exact: true } ) ).toHaveAttribute( 'name', `${ OPTION_NAME }[idp_slo_url]` );
 		await expect( page.getByRole( 'textbox', { name: 'Email attribute', exact: true } ) ).toBeVisible();
 		// Helper text is read with the control.
 		await expect( page.getByRole( 'combobox', { name: 'Default role', exact: true } ) ).toHaveAccessibleDescription( /Role given to SSO users/ );

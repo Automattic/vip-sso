@@ -770,10 +770,12 @@ function ignored_flag_note( $env_name, $effect, $id ) {
  *                        "{$id}-locked" and "{$id}-ignored".
  * @param bool   $locked  Whether the lock note is rendered.
  * @param bool   $ignored Whether the ignored-value warning is rendered.
+ * @param string $extra   Id suffix of one more rendered note ("own-warning"
+ *                        gives "{$id}-own-warning"); '' for none.
  * @return string Escaped attribute, with a leading space.
  */
-function describedby( $id, $locked, $ignored = false ) {
-	$ids = $id . '-description' . ( $locked ? ' ' . $id . '-locked' : '' ) . ( $ignored ? ' ' . $id . '-ignored' : '' );
+function describedby( $id, $locked, $ignored = false, $extra = '' ) {
+	$ids = $id . '-description' . ( $locked ? ' ' . $id . '-locked' : '' ) . ( $ignored ? ' ' . $id . '-ignored' : '' ) . ( '' !== $extra ? ' ' . $id . '-' . $extra : '' );
 
 	return ' aria-describedby="' . esc_attr( $ids ) . '"';
 }
@@ -1119,7 +1121,7 @@ function field_add_users_to_site() {
 	$value   = $locked ? env_bool( 'VIP_SAML_ADD_USERS_TO_SITE' ) : (bool) setting( 'add_users_to_site', true );
 	?>
 	<label>
-		<input type="checkbox" id="vip-sso-add-users-to-site" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-add-users-to-site', $locked, $ignored ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<input type="checkbox" id="vip-sso-add-users-to-site" name="<?php echo esc_attr( OPTION_NAME ); ?>[add_users_to_site]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-add-users-to-site', $locked, $ignored, is_network_mode() ? 'network' : '' ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 		<?php esc_html_e( 'Automatically add SSO users to network sites they visit, using the default role', 'vip-sso' ); ?>
 	</label>
 	<p class="description" id="vip-sso-add-users-to-site-description"><?php esc_html_e( 'Uncheck on large networks where site membership should be managed explicitly.', 'vip-sso' ); ?></p>
@@ -1201,14 +1203,15 @@ function field_vip_support() {
 function field_idp_slo_url() {
 	$locked = null !== env( 'VIP_SAML_IDP_SLO_URL' );
 	$value  = $locked ? env( 'VIP_SAML_IDP_SLO_URL' ) : setting( 'idp_slo_url', '' );
+	$own    = \WPVIP\SSO\Config\slo_url_is_own( \WPVIP\SSO\Config\idp_slo_url_configured() );
 	?>
 	<input type="url" class="regular-text" id="vip-sso-idp-slo-url" name="<?php echo esc_attr( OPTION_NAME ); ?>[idp_slo_url]"
-		value="<?php echo esc_attr( $value ); ?>" placeholder="https://idp.example.com/slo" <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-idp-slo-url', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		value="<?php echo esc_attr( $value ); ?>" placeholder="https://idp.example.com/slo" <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-idp-slo-url', $locked, false, $own ? 'own-warning' : '' ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
 	<p class="description" id="vip-sso-idp-slo-url-description"><?php esc_html_e( 'The logout endpoint of your identity provider, not this site\'s own /sso/sls. Only needed when the identity provider\'s metadata does not include a SingleLogoutService.', 'vip-sso' ); ?></p>
 	<?php
-	if ( \WPVIP\SSO\Config\slo_url_is_own( \WPVIP\SSO\Config\idp_slo_url_configured() ) ) {
+	if ( $own ) {
 		?>
-		<p class="description" id="vip-sso-idp-slo-url-own-warning"><strong><?php esc_html_e( 'Warning: this is this site\'s own /sso/sls address, so it is ignored and sign-out sends no logout request to the identity provider. Enter the identity provider\'s logout URL instead.', 'vip-sso' ); ?></strong></p>
+		<p class="description" id="vip-sso-idp-slo-url-own-warning"><strong><?php esc_html_e( 'Warning: this is this site\'s own /sso/sls address, so it is ignored. Unless your identity provider\'s metadata supplies its own logout service, sign-out sends no logout request to the identity provider. Enter the identity provider\'s logout URL instead.', 'vip-sso' ); ?></strong></p>
 		<?php
 	}
 

@@ -4006,6 +4006,7 @@ class PreflightTest extends TestCase {
 				$GLOBALS['__wp_switch_count']       = 0;
 				$GLOBALS['__wp_option_reads']       = 0;
 				$GLOBALS['__wp_get_users_calls']    = 0;
+				\WPVIP\SSO\Config\slo_own_keys( true ); // each size is a fresh request
 
 				$report = run();
 
