@@ -104,7 +104,7 @@ Okta's sign-out answer is a POST to `https://<site>/sso/sls`. The site accepts i
 
 The site reads Okta's single logout URL from the metadata. The **Identity provider single logout URL** field in the **VIP SSO** section is needed only when the metadata has no `SingleLogoutService`. It takes Okta's URL, never the site's own `/sso/sls`. Read [VIP SSO settings](settings.md).
 
-If **Valid config** says **No**, the status block gives the reason. Read [Troubleshooting](#troubleshooting).
+If **Valid config** says **No**, the **Errors** line of the status block gives the reason. Read [Troubleshooting](#troubleshooting).
 
 ## 6. Multisite
 
@@ -134,7 +134,7 @@ In per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`), create one Okta app f
 | What you see | Likely cause | What to do |
 |---|---|---|
 | `/sso/verify`, `/sso/metadata` or `/sso/sls` answers 404 | The site's rewrite rules do not include the `/sso/` endpoints. On a multisite network before 0.15.2, this followed network activation. | Update to 0.15.2 or later. On an earlier version, or if a cache serves stale rules, save **Settings** > **Permalinks** or run `wp rewrite flush`. Read [/sso/metadata returns a 404 error](troubleshooting.md#ssometadata-returns-a-404-error). |
-| **Valid config** says **No** after you paste the metadata | The pasted text is not metadata the site can use. The usual cause is the browser's rendered view, which drops the namespace declarations. Others are an empty paste, text cut off before the end, metadata of an app with no signing certificate, or no sign-in URL. | Read the reason in the status block. Paste the raw XML file again, as in step 5. From 0.15.2 the status block names the reason. Read [Troubleshoot SSO sign-in](troubleshoot-sign-in.md). |
+| **Valid config** says **No** after you paste the metadata | The pasted text is not metadata the site can use. The usual cause is the browser's rendered view, which drops the namespace declarations. Others are an empty paste, text cut off before the end, metadata of an app with no signing certificate, or no sign-in URL. | Read the reason on the **Errors** line of the status block. Paste the raw XML file again, as in step 5. From 0.15.2 the status block names the reason. Read [Why pasted metadata is invalid](troubleshooting.md#why-pasted-metadata-is-invalid). |
 | Users sign in but get the default role, or the role mapping does nothing | Okta sent no groups. The **Group Attribute Statements** filter is blank, or the statement's name differs from the **Group attribute** setting. | Set the filter to **Matches regex** `.*`, or a filter that matches your group names, and check the name is `groups`. Read [Map identity provider groups to roles](role-mapping.md). |
 | **Allow application to initiate Single Logout** is greyed out | No signature certificate is uploaded to the app, or the app was made with the **Integration Wizard** app type. | Upload the site's signing certificate, as in step 4. If the app is an **Integration Wizard** app, create a new app with **SAML 2.0**. |
 | Signing out of WordPress leaves the Okta session in place | The site has no Okta single logout URL: single logout was turned on after the metadata was pasted. | Download Okta's metadata again and paste it again, as in step 5. Check with `wp vip-sso preflight`. |
