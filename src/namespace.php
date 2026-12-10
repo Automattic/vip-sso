@@ -355,6 +355,9 @@ function bootstrap() {
 	// above and one ahead of upstream's endpoint() (9), which refuses every
 	// /sso/ request without a config.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\Config\\serve_sp_metadata_without_idp', 8 );
+	// A request to any other /sso/ action with no configuration at all: 400,
+	// not upstream's status-less die (PA-vip-sso-198).
+	add_action( 'template_redirect', __NAMESPACE__ . '\\Security\\refuse_sso_endpoint_when_unconfigured', 8 );
 
 
 	add_action( 'admin_init', __NAMESPACE__ . '\\SettingsFields\\replace_upstream_renders', 90 ); // PA-vip-sso-071: escaped SSO Base URL and config validation renders.

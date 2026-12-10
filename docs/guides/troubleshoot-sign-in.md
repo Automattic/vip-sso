@@ -28,6 +28,12 @@ The site's SSO configuration is missing or invalid. Contact the site administrat
 
 *Example screenshot of the error page shown when the site's SSO configuration is missing or invalid.*
 
+### Single sign-on is not configured.
+
+Since 0.15.2, a request to `/sso/verify`, `/sso/sls`, `/sso/login`, or any other path under `/sso/` except `/sso/metadata` on a site with no SSO configuration answers with HTTP status 400 and this text. Before 0.15.2 the same request answered 500 with "Invalid SSO settings. Contact your administrator.", which monitoring reads as a server fault, even though a stray or probe request causes it. The site has no identity provider (IdP) yet, so no sign-in can work: finish the setup, then the same request is handled as described in the other sections. `/sso/metadata` is not refused, because the IdP administrator imports it to set up the IdP.
+
+A site administrator who sees many of these finds a `sso_endpoint_unconfigured` line in the [audit log](audit-log.md#audit-events), written at most once an hour for each site and action. Turning on the [kill switch](kill-switch.md) is a separate state and answers with 503. A configuration that is present but that the SAML library refuses to load still shows "Invalid SSO settings. Contact your administrator." above.
+
 ### Single sign-on is turned off on this site.
 
 The site administrator has turned off SSO with the kill switch. Sign in with a WordPress username and password, or wait until SSO is turned back on.
