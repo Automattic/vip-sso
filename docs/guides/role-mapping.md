@@ -21,9 +21,9 @@ Role management is on when any of these is true, checked in this order:
 2. A role mapping exists in `VIP_SAML_ROLE_MAP` or in the **Role mapping** table.
 3. **SSO Role Management** in the **SSO Configuration** section is set to either enabled option.
 
-![The SSO Role Management field in the SSO Configuration section, set to Disabled.](images/role-mapping-2-sso-role-management.png)
+![The SSO Role Management field in the SSO Configuration section, set to Disabled, with a description that links to the Role mapping table.](images/role-mapping-2-sso-role-management.png)
 
-*Example screenshot of the SSO Role Management field.*
+*Example screenshot of the SSO Role Management field and its description with the Role mapping link.*
 
 While role management is on, VIP SSO sets roles on **every** SSO sign-in, for new and existing accounts. On each sign-in, VIP SSO resolves the user's roles in this order:
 

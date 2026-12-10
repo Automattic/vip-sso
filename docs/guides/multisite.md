@@ -85,9 +85,9 @@ When a user completes an SSO sign-in on a network site they do not belong to, VI
 2. In the **VIP SSO** section, uncheck **Automatically add SSO users to network sites they visit, using the default role** under **Multisite access**.
 3. Select **Save Changes**.
 
-![The Multisite access row with a checked option to automatically add SSO users to network sites they visit, marked as step 2.](images/multisite-3-multisite-access.png)
+![The Multisite access row with a checked auto-add option, marked as step 2, and a network description of what the option does not control.](images/multisite-3-multisite-access.png)
 
-*Example screenshot of the Multisite access option in the VIP SSO section.*
+*Example screenshot of the Multisite access option and its network description in the VIP SSO section.*
 
 A network administrator must then add each user to the sites they need. `VIP_SAML_ADD_USERS_TO_SITE` overrides this setting.
 
