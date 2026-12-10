@@ -43,6 +43,12 @@ jobs:
       - name: Unit tests
         run: composer test:unit
 
+      # Once in random order: leaked static or global state cannot hide
+      # behind the fixed order. PHPUnit prints the seed; to replay a failure
+      # run `vendor/bin/phpunit --order-by=random --random-order-seed=<seed>`.
+      - name: Unit tests (random order)
+        run: composer test:unit:random
+
   e2e:
     # Real IdP round trip: Keycloak + live WordPress instances running this
     # plugin. One PHP version (8.2, the floor): the SAML exchange and role
