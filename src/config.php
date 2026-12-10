@@ -1112,15 +1112,97 @@ function idp_metadata( $settings ) {
 }
 
 /**
- * The configured IdP single logout URL: env var, falling back to the
- * settings-screen value. Shared by both the fully-env-configured IdP path
- * and the pasted-metadata path so the settings-screen field works either
- * way.
+ * The IdP single logout URL as configured: env var, falling back to the
+ * settings-screen value, before any check (PA-vip-sso-195). Preflight and the
+ * settings screen read this to say what was supplied; sign-out reads
+ * idp_slo_url_setting().
+ *
+ * @return string
+ */
+function idp_slo_url_configured() {
+	$value = env( 'VIP_SAML_IDP_SLO_URL', setting( 'idp_slo_url', '' ) );
+
+	return is_string( $value ) ? $value : '';
+}
+
+/**
+ * The IdP single logout URL that sign-out uses: the configured value, or an
+ * empty string when it points at this site's own /sso/sls (PA-vip-sso-195).
+ * Shared by both the fully-env-configured IdP path and the pasted-metadata
+ * path so the settings-screen field works either way. A URL that names this
+ * site would send the LogoutRequest to the site itself and loop, so it is
+ * never put into the config.
  *
  * @return string
  */
 function idp_slo_url_setting() {
-	return (string) env( 'VIP_SAML_IDP_SLO_URL', setting( 'idp_slo_url', '' ) );
+	$url = idp_slo_url_configured();
+
+	return slo_url_is_own( $url ) ? '' : $url;
+}
+
+/**
+ * Whether a URL names this site's own single logout endpoint: the SP's
+ * /sso/sls (the main site's in network mode, and under a custom SSO Base URL
+ * that base's), or its ?sso=sls form. Scheme, letter case, a trailing slash,
+ * the query string (other than that form) and the fragment do not matter;
+ * the host and path do.
+ *
+ * @param mixed $url A configured URL.
+ * @return bool
+ */
+function slo_url_is_own( $url ) {
+	$target = slo_url_key( $url );
+
+	if ( null === $target ) {
+		return false;
+	}
+
+	$own = array( sp_home_url( '/sso/sls' ), sp_endpoint_url( 'sls' ) );
+
+	if ( ! apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+		$own[] = home_url( '/sso/sls' );
+	}
+
+	foreach ( $own as $candidate ) {
+		if ( slo_url_key( $candidate ) === $target ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * A comparison key for a URL: lowercase host plus the path without trailing
+ * slashes, with the ?sso=sls form folded into /sso/sls. Null for anything
+ * that is not a URL with a host.
+ *
+ * @param mixed $url A URL.
+ * @return string|null
+ */
+function slo_url_key( $url ) {
+	if ( ! is_string( $url ) || '' === trim( $url ) ) {
+		return null;
+	}
+
+	$parts = wp_parse_url( trim( $url ) );
+
+	if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
+		return null;
+	}
+
+	$path = strtolower( rtrim( (string) ( $parts['path'] ?? '' ), '/' ) );
+
+	if ( isset( $parts['query'] ) ) {
+		parse_str( (string) $parts['query'], $query );
+
+		if ( isset( $query['sso'] ) && 'sls' === strtolower( (string) $query['sso'] ) ) {
+			$path .= '/sso/sls';
+		}
+	}
+
+	return strtolower( rtrim( (string) $parts['host'], '.' ) ) . $path;
 }
 
 /**

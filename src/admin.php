@@ -643,7 +643,7 @@ function register_settings() {
 
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_vip_support', __( 'VIP Support access', 'vip-sso' ), __NAMESPACE__ . '\\field_vip_support', $page, 'vip_sso_settings' );
-	add_settings_field( 'vip_sso_idp_slo_url', __( 'Single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-idp-slo-url' ) );
+	add_settings_field( 'vip_sso_idp_slo_url', __( 'Identity provider single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-idp-slo-url' ) );
 	add_settings_field( 'vip_sso_status', __( 'Environment overrides', 'vip-sso' ), __NAMESPACE__ . '\\field_env_status', $page, 'vip_sso_settings' );
 }
 
@@ -1141,8 +1141,14 @@ function field_idp_slo_url() {
 	?>
 	<input type="url" class="regular-text" id="vip-sso-idp-slo-url" name="<?php echo esc_attr( OPTION_NAME ); ?>[idp_slo_url]"
 		value="<?php echo esc_attr( $value ); ?>" placeholder="https://idp.example.com/slo" <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-idp-slo-url', $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
-	<p class="description" id="vip-sso-idp-slo-url-description"><?php esc_html_e( 'Optional. Only needed if your identity provider\'s metadata does not already include a single logout URL.', 'vip-sso' ); ?></p>
+	<p class="description" id="vip-sso-idp-slo-url-description"><?php esc_html_e( 'The logout endpoint of your identity provider, not this site\'s own /sso/sls. Only needed when the identity provider\'s metadata does not include a SingleLogoutService.', 'vip-sso' ); ?></p>
 	<?php
+	if ( \WPVIP\SSO\Config\slo_url_is_own( \WPVIP\SSO\Config\idp_slo_url_configured() ) ) {
+		?>
+		<p class="description" id="vip-sso-idp-slo-url-own-warning"><strong><?php esc_html_e( 'Warning: this is this site\'s own /sso/sls address, so it is ignored and sign-out sends no logout request to the identity provider. Enter the identity provider\'s logout URL instead.', 'vip-sso' ); ?></strong></p>
+		<?php
+	}
+
 	if ( $locked ) {
 		locked_note( 'VIP_SAML_IDP_SLO_URL', 'vip-sso-idp-slo-url-locked' );
 	}
@@ -1268,6 +1274,24 @@ function sanitize_settings( $input ) {
 		'idp_slo_url'       => esc_url_raw( $input['idp_slo_url'] ?? '' ),
 		'role_map'          => array(),
 	);
+
+	// The site's own /sso/sls is not an IdP endpoint: refuse it and keep the
+	// stored value (PA-vip-sso-195). A locked field posts nothing, so it is
+	// skipped here and warned about on the screen and in preflight instead.
+	if ( '' !== $clean['idp_slo_url'] && ! is_field_locked( 'idp_slo_url' ) && \WPVIP\SSO\Config\slo_url_is_own( $clean['idp_slo_url'] ) ) {
+		report_setting_error(
+			'vip_sso_idp_slo_url_own',
+			__( 'The identity provider single logout URL was not saved: it is this site\'s own /sso/sls address. Enter the logout URL of your identity provider instead.', 'vip-sso' )
+		);
+
+		$previous = \WPVIP\SSO\setting( 'idp_slo_url', null );
+
+		if ( is_string( $previous ) ) {
+			$clean['idp_slo_url'] = $previous;
+		} else {
+			unset( $clean['idp_slo_url'] );
+		}
+	}
 
 	// A field the environment locks posts nothing (its control is disabled),
 	// so keep whatever is stored, and store nothing if nothing was stored.

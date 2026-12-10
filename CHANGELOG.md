@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The single logout field asks for the identity provider's URL (PA-vip-sso-195, Okta test report F4).** The field is now labeled "Identity provider single logout URL", and its help text says it is the identity provider's logout endpoint, needed only when the metadata has no SingleLogoutService. A value that is this site's own `/sso/sls` (any case, with or without a trailing slash, http or https; the main site's in network mode) is refused on save with a settings error, and the previous value is kept. When `VIP_SAML_IDP_SLO_URL` or an older stored value supplies it, the field shows a warning, `wp vip-sso preflight` warns in `idp_endpoints`, and sign-out ignores it, so no logout request is sent to the site itself.
+
 ## 0.15.1 - 2026-12-03
 
 Keycloak's default SAML client, with "Client signature required" on, now accepts the site's sign-in requests: import the SP metadata, and add the email mapper (or NameID format email) the Keycloak section of the compatibility guide describes.
