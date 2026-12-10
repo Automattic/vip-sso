@@ -25,7 +25,9 @@ class AdminNetworkMembershipTextTest extends TestCase {
 		$this->assertStringContainsString( 'apply to every site in the network', $text );
 		$this->assertStringContainsString( 'whatever this checkbox says', $text );
 		$this->assertStringContainsString( 'only controls sites where no role is mapped', $text );
-		$this->assertStringContainsString( 'VIP_SAML_ROLE_MAP', $text );
+		// PA-vip-sso-203: the Sites column of the table does it, no constant needed.
+		$this->assertStringNotContainsString( 'VIP_SAML_ROLE_MAP', $text );
+		$this->assertStringContainsString( 'Sites column of the Role mapping table', $text );
 		$this->assertStringContainsString( 'docs/guides/role-mapping.md', $text );
 	}
 

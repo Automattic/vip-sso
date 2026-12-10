@@ -10,7 +10,7 @@
 ## Limitations
 
 - Roles are applied only during an SSO sign-in. A change to a user's groups takes effect the next time that user signs in with SSO. Signed-in sessions keep their current role until then.
-- The **Role mapping** table stores one role per group. Several roles for one group, per-site roles on a multisite network, and the Super Admin role are set in `VIP_SAML_ROLE_MAP` only.
+- The **Role mapping** table stores one role per group. On a multisite network in network mode, a row can be limited to chosen sites with its **Sites** control (since 0.15.3). Several roles for one group, different roles on different sites for one group, and the Super Admin role are set in `VIP_SAML_ROLE_MAP` only.
 - Role mapping matches group names exactly, including capitalization.
 
 ## How roles are applied
@@ -83,9 +83,29 @@ A plain role or list of roles, without a `network` or `sites` key, applies to ev
 
 #### Site membership in network mode
 
-With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever the **Automatically add SSO users to network sites they visit, using the default role** checkbox says. The checkbox only controls sites where no role is mapped to the user. To scope roles to specific sites, use a `sites` mapping in `VIP_SAML_ROLE_MAP`. Read more about [adding users to network sites](multisite.md#add-users-to-network-sites).
+With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever the **Automatically add SSO users to network sites they visit, using the default role** checkbox says. The checkbox only controls sites where no role is mapped to the user. To limit a mapping to specific sites, choose them in the **Sites** column of the **Role mapping** table, or use a `sites` mapping in `VIP_SAML_ROLE_MAP`. Read more about [adding users to network sites](multisite.md#add-users-to-network-sites).
 
 In the settings screen, the **SSO Role Management** description in **SSO Configuration** links to the **Role mapping** table in the **VIP SSO** section.
+
+#### Limit a mapping to sites in the settings screen
+
+In network mode, each row of the **Role mapping** table has a **Sites** column (since 0.15.3). The default is **All sites**, which saves the plain role and behaves as before. To limit a row to some sites:
+
+1. In **Sites**, enter part of a site's address or its site ID in **Search sites to add**. The search shows at most 20 matches and never lists the whole network, so it works on a network of any size. With JavaScript off, type the site IDs in the **Sites** box, separated by commas.
+2. Select a match to add it. Add as many sites as the row needs, up to 100. Select **Remove** next to a chosen site to take it out. A row with no chosen sites is **All sites**.
+3. Select **Save Changes**.
+
+A row with chosen sites is saved as the same `sites` value that `VIP_SAML_ROLE_MAP` takes, for example `{"CMS-Editors":{"sites":{"2":["editor"],"5":["editor"]}}}`, and sign-in applies it through the same code. The group gets the role on those sites only, and the [`sites` rules](#when-a-user-belongs-to-several-groups) below apply, including the removal of the user from sites the mapping does not list.
+
+The screen saves a row with chosen sites only when all of these are true. Otherwise it reports "was not saved" at the top of the screen and keeps what the group had before:
+
+- The save comes from a network administrator (`manage_network_options`) in network mode. On a single site, or a network in per-site mode, there is no **Sites** control and a posted one is refused.
+- Every site ID is a whole number and a site of this network that is not deleted. An ID of a site on another network, or one that does not exist, is refused.
+- The role is one the saver can assign.
+
+The table shows a `sites` value in `VIP_SAML_ROLE_MAP` as a role with its sites when every site gets the same one role, and the table is locked as before: the **Sites** column then shows the scope read-only. A value with different roles per site, several roles, or a `network` key shows **Set in code** and is kept as it is when other rows are saved.
+
+If a site in a saved row is later deleted, sign-in skips that site, writes a `role_map_site_skipped` audit line, and still applies the row's other sites. `wp vip-sso preflight` warns in its `role_map` check and lists the sites in `detail.unavailable_sites`.
 
 ### When a user belongs to several groups
 

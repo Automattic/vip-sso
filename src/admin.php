@@ -31,6 +31,7 @@ use const WPVIP\SSO\OPTION_NAME;
 function admin_bootstrap() {
 	add_action( 'admin_init', __NAMESPACE__ . '\\register_settings' );
 	add_action( 'update_wpmu_options', __NAMESPACE__ . '\\save_network_settings' );
+	add_action( 'wp_ajax_vip_sso_role_map_sites', __NAMESPACE__ . '\\ajax_role_map_sites' );
 	add_action( 'admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
 	add_action( 'network_admin_notices', __NAMESPACE__ . '\\kill_switch_notice' );
 	add_action( 'admin_notices', __NAMESPACE__ . '\\unbound_admins_notice' );
@@ -815,6 +816,11 @@ function field_role_map() {
 	$locked  = ! empty( $env_map );
 	$map     = $locked ? $env_map : (array) setting( 'role_map', array() );
 	$roles   = get_editable_roles_safe();
+	$sites   = role_map_sites_enabled();
+
+	if ( $sites && ! $locked ) {
+		enqueue_role_map_sites_assets();
+	}
 
 	$rows = array();
 	foreach ( $map as $group => $role ) {
@@ -825,27 +831,31 @@ function field_role_map() {
 	}
 
 	printf(
-		'<table class="widefat striped" style="max-width:640px" id="vip-sso-role-map" aria-describedby="%s" data-label-group="%s" data-label-role="%s" data-remove-named="%s" data-remove-row="%s">',
+		'<table class="widefat striped" style="max-width:%dpx" id="vip-sso-role-map" aria-describedby="%s" data-label-group="%s" data-label-role="%s" data-label-sites="%s" data-remove-named="%s" data-remove-row="%s">',
+		$sites ? 960 : 640,
 		esc_attr( 'vip-sso-role-map-description' . ( $locked ? ' vip-sso-role-map-locked' : '' ) ),
 		/* translators: %d: row number in the role mapping table. */
 		esc_attr__( 'IdP group, row %d', 'vip-sso' ),
 		/* translators: %d: row number in the role mapping table. */
 		esc_attr__( 'WordPress role, row %d', 'vip-sso' ),
+		/* translators: %d: row number in the role mapping table. */
+		esc_attr__( 'Sites, row %d (site IDs, blank for all sites)', 'vip-sso' ),
 		/* translators: %s: IdP group name. */
 		esc_attr__( 'Remove mapping for %s', 'vip-sso' ),
 		/* translators: %d: row number in the role mapping table. */
 		esc_attr__( 'Remove row %d', 'vip-sso' )
 	);
 	printf(
-		'<caption class="screen-reader-text">%s</caption><thead><tr><th scope="col">%s</th><th scope="col">%s</th><th scope="col"><span class="screen-reader-text">%s</span></th></tr></thead><tbody>',
+		'<caption class="screen-reader-text">%s</caption><thead><tr><th scope="col">%s</th><th scope="col">%s</th>%s<th scope="col"><span class="screen-reader-text">%s</span></th></tr></thead><tbody>',
 		esc_html__( 'Role mapping', 'vip-sso' ),
 		esc_html__( 'IdP group', 'vip-sso' ),
 		esc_html__( 'WordPress role', 'vip-sso' ),
+		$sites ? sprintf( '<th scope="col">%s</th>', esc_html__( 'Sites', 'vip-sso' ) ) : '',
 		esc_html__( 'Actions', 'vip-sso' )
 	);
 
 	foreach ( $rows as $i => list( $group, $role ) ) {
-		echo role_map_row( $i + 1, $group, $role, $roles, $locked ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
+		echo role_map_row( $i + 1, $group, $role, $roles, $locked, $sites ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
 	}
 
 	echo '</tbody></table>';
@@ -854,7 +864,7 @@ function field_role_map() {
 		// The blank row Add mapping clones. Starts with no role: an admin who
 		// types a group and misses the dropdown must not map it to the first
 		// role in the list, which is Administrator. The script renumbers it.
-		printf( '<template id="vip-sso-role-map-template">%s</template>', role_map_row( 0, '', '', $roles, false ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
+		printf( '<template id="vip-sso-role-map-template">%s</template>', role_map_row( 0, '', '', $roles, false, $sites ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in role_map_row().
 	}
 
 	printf(
@@ -869,6 +879,10 @@ function field_role_map() {
 	}
 
 	printf( '<p class="description" id="vip-sso-role-map-description">%s</p>', esc_html( role_map_description() ) );
+
+	if ( $sites ) {
+		printf( '<p class="description" id="vip-sso-role-map-sites-description">%s</p>', esc_html( role_map_sites_help( $locked ) ) );
+	}
 
 	if ( $locked ) {
 		return;
@@ -898,8 +912,9 @@ function field_role_map() {
 				var n      = i + 1;
 				var group  = row.querySelector( '.vip-sso-role-map-group' );
 				var role   = row.querySelector( '.vip-sso-role-map-role' );
+				var sites  = row.querySelector( '.vip-sso-role-map-sites' );
 				var remove = row.querySelector( '.vip-sso-remove-row' );
-				[ [ group, 'group', strings.labelGroup ], [ role, 'role', strings.labelRole ] ].forEach( function ( item ) {
+				[ [ group, 'group', strings.labelGroup ], [ role, 'role', strings.labelRole ], [ sites, 'sites', strings.labelSites ] ].forEach( function ( item ) {
 					var control = item[0];
 					var label   = row.querySelector( '.vip-sso-role-map-label-' + item[1] );
 					if ( control && label ) {
@@ -944,47 +959,303 @@ function field_role_map() {
 	<?php
 }
 
+/** Sentinel the table posts for a row whose value is code-managed: keep what is stored for that group. */
+const ROLE_MAP_KEEP_STORED = '__stored__';
+
+/** Most sites one mapping row can be limited to from the screen. */
+const ROLE_MAP_ROW_MAX_SITES = 100;
+
+/** Matches one search page of the Sites picker returns. */
+const ROLE_MAP_SITES_PAGE = 20;
+
+/**
+ * Whether the role map table offers the Sites control: a multisite network
+ * in network mode. A `sites` mapping has no meaning anywhere else.
+ *
+ * @return bool
+ */
+function role_map_sites_enabled() {
+	return is_multisite() && is_network_mode();
+}
+
+/**
+ * The table's view of a stored `sites` value, or null when the table cannot
+ * express it (PA-vip-sso-203). The table has one role per row, so it
+ * expresses exactly {"sites":{"2":["editor"],"5":["editor"]}}: only a
+ * `sites` key, every site given the same single role. Anything else (a
+ * `network` key, a different role list per site, a flat list) stays
+ * code-managed and is kept as it is on save.
+ *
+ * @param mixed $value One stored role map value.
+ * @return array|null { role: string, sites: int[] } with sites ascending.
+ */
+function role_map_row_scope( $value ) {
+	if ( ! is_array( $value ) || array( 'sites' ) !== array_keys( $value ) || ! is_array( $value['sites'] ) || empty( $value['sites'] ) ) {
+		return null;
+	}
+
+	$role = null;
+	$ids  = array();
+
+	foreach ( $value['sites'] as $site_id => $list ) {
+		$list = is_string( $list ) ? array( $list ) : $list;
+
+		if ( ! is_int( $site_id ) || $site_id < 1 || ! is_array( $list ) || ! array_is_list( $list ) || 1 !== count( $list ) || ! is_string( $list[0] ) || '' === trim( $list[0] ) ) {
+			return null;
+		}
+
+		if ( null !== $role && $list[0] !== $role ) {
+			return null;
+		}
+
+		$role  = $list[0];
+		$ids[] = $site_id;
+	}
+
+	sort( $ids );
+
+	return array(
+		'role'  => $role,
+		'sites' => $ids,
+	);
+}
+
+/**
+ * Parse the Sites control's value: site IDs separated by commas or spaces.
+ *
+ * @param mixed $raw Posted value.
+ * @return int[]|null IDs, ascending and unique; empty for blank (all sites); null when anything is not a whole positive number.
+ */
+function parse_role_map_site_ids( $raw ) {
+	if ( null === $raw ) {
+		return array();
+	}
+
+	if ( ! is_string( $raw ) ) {
+		return null;
+	}
+
+	$ids = array();
+
+	foreach ( preg_split( '/[\s,]+/', trim( $raw ), -1, PREG_SPLIT_NO_EMPTY ) as $token ) {
+		if ( ! preg_match( '/^[1-9][0-9]{0,9}$/', $token ) ) {
+			return null;
+		}
+
+		$ids[ (int) $token ] = (int) $token;
+	}
+
+	sort( $ids );
+
+	return $ids;
+}
+
+/**
+ * Whether a site ID is a live site of this network: it exists, is on this
+ * network, and is not deleted. One cached read, no blog switch.
+ *
+ * @param int $site_id Site ID.
+ * @return bool
+ */
+function role_map_site_is_live( $site_id ) {
+	return function_exists( 'get_site' ) && \WPVIP\SSO\Users\site_takes_mapped_roles( (int) $site_id );
+}
+
+/**
+ * A site's name for the Sites control: its address. Not its title, which
+ * would switch to the site to read an option.
+ *
+ * @param object $site WP_Site.
+ * @return string
+ */
+function role_map_site_label( $site ) {
+	return rtrim( (string) $site->domain . (string) $site->path, '/' );
+}
+
+/**
+ * Labels for the sites a row already names. Bounded by ROLE_MAP_ROW_MAX_SITES
+ * per row, a stored row only; the rest of the network is reached by search.
+ *
+ * @param int[] $ids Site IDs.
+ * @return array<int,string> Site ID => label; a site that is gone says so.
+ */
+function role_map_site_labels( array $ids ) {
+	$labels = array();
+
+	foreach ( array_slice( $ids, 0, ROLE_MAP_ROW_MAX_SITES ) as $id ) {
+		$site = get_site( (int) $id );
+
+		if ( is_object( $site ) && role_map_site_is_live( $id ) ) {
+			$labels[ $id ] = role_map_site_label( $site );
+		} else {
+			/* translators: %d: site ID. */
+			$labels[ $id ] = sprintf( __( 'site %d (not found)', 'vip-sso' ), $id );
+		}
+	}
+
+	return $labels;
+}
+
+/**
+ * Scripts and styles for the Sites picker. The picker lists nothing up front:
+ * it asks ajax_role_map_sites() for one page of matches as the admin types.
+ */
+function enqueue_role_map_sites_assets() {
+	$file = dirname( __DIR__ ) . '/vip-sso.php';
+	$ver  = \WPVIP\SSO\VERSION;
+
+	wp_enqueue_style( 'vip-sso-role-map-sites', plugins_url( 'assets/role-map-sites.css', $file ), array(), $ver );
+	wp_enqueue_script( 'vip-sso-role-map-sites', plugins_url( 'assets/role-map-sites.js', $file ), array(), $ver, true );
+	wp_localize_script(
+		'vip-sso-role-map-sites',
+		'vipSsoRoleMapSites',
+		array(
+			'url'   => admin_url( 'admin-ajax.php' ),
+			'nonce' => wp_create_nonce( 'vip_sso_role_map_sites' ),
+			'max'   => ROLE_MAP_ROW_MAX_SITES,
+			'i18n'  => array(
+				'all'         => __( 'All sites', 'vip-sso' ),
+				/* translators: %d: number of sites. */
+				'only'        => __( 'Only these sites (%d):', 'vip-sso' ),
+				'search'      => __( 'Search sites to add', 'vip-sso' ),
+				/* translators: 1: site address, 2: site ID. */
+				'siteNamed'   => __( '%1$s (ID %2$s)', 'vip-sso' ),
+				/* translators: %s: site ID. */
+				'siteId'      => __( 'Site ID %s', 'vip-sso' ),
+				'removeShort' => __( 'Remove', 'vip-sso' ),
+				/* translators: %s: site name. */
+				'remove'      => __( 'Remove %s', 'vip-sso' ),
+				/* translators: %s: site name. */
+				'add'         => __( 'Add %s', 'vip-sso' ),
+				/* translators: %s: site name. */
+				'added'       => __( 'Added %s.', 'vip-sso' ),
+				/* translators: %s: site name. */
+				'removed'     => __( 'Removed %s.', 'vip-sso' ),
+				'searching'   => __( 'Searching.', 'vip-sso' ),
+				'none'        => __( 'No more sites match.', 'vip-sso' ),
+				/* translators: %d: number of matches. */
+				'found'       => __( '%d sites found. Choose one to add it.', 'vip-sso' ),
+				/* translators: %d: number of matches shown. */
+				'more'        => __( 'Showing the first %d matches. Type more of the address to narrow them.', 'vip-sso' ),
+				/* translators: %d: most sites one row can have. */
+				'limit'       => __( 'A row can be limited to at most %d sites. Remove one to add another.', 'vip-sso' ),
+				'failed'      => __( 'The site search failed. Reload the page and try again, or type site IDs.', 'vip-sso' ),
+			),
+		)
+	);
+}
+
+/**
+ * Ajax: one page of sites of this network for the Sites picker. Never more
+ * than ROLE_MAP_SITES_PAGE rows, found by address (or ID) with one indexed
+ * query, so a network of any size is searched, not listed. The privilege is
+ * the one that saves the table: manage_network_options, in network mode.
+ *
+ * @action wp_ajax_vip_sso_role_map_sites
+ */
+function ajax_role_map_sites() {
+	check_ajax_referer( 'vip_sso_role_map_sites' );
+
+	if ( ! role_map_sites_enabled() || ! current_user_can( 'manage_network_options' ) ) {
+		wp_send_json_error( null, 403 );
+	}
+
+	$term = isset( $_GET['term'] ) ? substr( sanitize_text_field( wp_unslash( $_GET['term'] ) ), 0, 100 ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- check_ajax_referer() above.
+
+	$args = array(
+		'network_id' => get_current_network_id(),
+		'deleted'    => 0,
+		'number'     => ROLE_MAP_SITES_PAGE + 1,
+		'orderby'    => 'id',
+		'order'      => 'ASC',
+	);
+
+	if ( '' !== $term ) {
+		$args['search'] = $term;
+	}
+
+	$found = array_values( (array) get_sites( $args ) );
+	$more  = count( $found ) > ROLE_MAP_SITES_PAGE;
+	$out   = array();
+
+	foreach ( array_slice( $found, 0, ROLE_MAP_SITES_PAGE ) as $site ) {
+		$out[] = array(
+			'id'    => (int) $site->blog_id,
+			'label' => role_map_site_label( $site ),
+		);
+	}
+
+	wp_send_json_success(
+		array(
+			'sites' => $out,
+			'more'  => $more,
+		)
+	);
+}
+
 /**
  * One role-mapping table row.
  *
- * @param int          $n      1-based row number, for ids and names (0 in the template).
- * @param string       $group  IdP group name.
- * @param string|array $role   Role slug, or a multisite-syntax array (code-managed).
- * @param array        $roles  Assignable roles, slug => label.
- * @param bool         $locked Whether the map is managed by the environment.
+ * @param int          $n             1-based row number, for ids and names (0 in the template).
+ * @param string       $group         IdP group name.
+ * @param string|array $role          Role slug, or a multisite-syntax array.
+ * @param array        $roles         Assignable roles, slug => label.
+ * @param bool         $locked        Whether the map is managed by the environment.
+ * @param bool         $sites_enabled Whether the Sites column is shown (network mode).
  * @return string Escaped HTML.
  */
-function role_map_row( $n, $group, $role, array $roles, $locked ) {
+function role_map_row( $n, $group, $role, array $roles, $locked, $sites_enabled = false ) {
 	$group_id = 'vip-sso-role-map-group-' . $n;
 	$role_id  = 'vip-sso-role-map-role-' . $n;
+	$sites_id = 'vip-sso-role-map-sites-' . $n;
+	$scope    = $sites_enabled ? role_map_row_scope( $role ) : null;
+
+	// A value the table can express as role plus sites is edited like any other row.
+	if ( null !== $scope ) {
+		$role = $scope['role'];
+	}
 
 	$html = sprintf(
-		'<tr><td><label class="screen-reader-text vip-sso-role-map-label-group" for="%1$s">%2$s</label><input type="text" id="%1$s" class="vip-sso-role-map-group" name="%3$s[role_map_groups][]" value="%4$s" %5$s></td>',
+		'<tr><td data-colname="%6$s"><label class="screen-reader-text vip-sso-role-map-label-group" for="%1$s">%2$s</label><input type="text" id="%1$s" class="vip-sso-role-map-group" name="%3$s[role_map_groups][]" value="%4$s" %5$s></td>',
 		esc_attr( $group_id ),
 		/* translators: %d: row number in the role mapping table. */
 		esc_html( sprintf( __( 'IdP group, row %d', 'vip-sso' ), $n ) ),
 		esc_attr( OPTION_NAME ),
 		esc_attr( $group ),
-		disabled( $locked, true, false )
+		disabled( $locked, true, false ),
+		esc_attr__( 'IdP group', 'vip-sso' )
 	);
 
 	if ( is_array( $role ) ) {
-		// Multisite-syntax values (arrays) are code-managed; render read-only.
-		$html .= sprintf( '<td><code>%s</code></td>', esc_html( wp_json_encode( $role ) ) );
+		// Multisite-syntax values (arrays) the table cannot express are
+		// code-managed; render read-only. An editable table still posts a
+		// placeholder so its rows stay in step, and keeps what is stored.
+		$html .= sprintf( '<td data-colname="%s"><code>%s</code>', esc_attr__( 'WordPress role', 'vip-sso' ), esc_html( wp_json_encode( $role ) ) );
+
+		if ( ! $locked ) {
+			$html .= sprintf( '<input type="hidden" name="%s[role_map_roles][]" value="%s">', esc_attr( OPTION_NAME ), esc_attr( ROLE_MAP_KEEP_STORED ) );
+		}
+
+		$html .= '</td>';
 	} else {
 		$html .= sprintf(
-			'<td><label class="screen-reader-text vip-sso-role-map-label-role" for="%1$s">%2$s</label><select id="%1$s" class="vip-sso-role-map-role" name="%3$s[role_map_roles][]" %4$s>',
+			'<td data-colname="%5$s"><label class="screen-reader-text vip-sso-role-map-label-role" for="%1$s">%2$s</label><select id="%1$s" class="vip-sso-role-map-role" name="%3$s[role_map_roles][]" %4$s>',
 			esc_attr( $role_id ),
 			/* translators: %d: row number in the role mapping table. */
 			esc_html( sprintf( __( 'WordPress role, row %d', 'vip-sso' ), $n ) ),
 			esc_attr( OPTION_NAME ),
-			disabled( $locked, true, false )
+			disabled( $locked, true, false ),
+			esc_attr__( 'WordPress role', 'vip-sso' )
 		);
 		$html .= sprintf( '<option value="" %s>%s</option>', selected( $role, '', false ), esc_html__( 'Select a role', 'vip-sso' ) );
 		foreach ( $roles as $slug => $label ) {
 			$html .= sprintf( '<option value="%s" %s>%s</option>', esc_attr( $slug ), selected( $role, $slug, false ), esc_html( $label ) );
 		}
 		$html .= '</select></td>';
+	}
+
+	if ( $sites_enabled ) {
+		$html .= role_map_sites_cell( $n, $sites_id, is_array( $role ), $locked, $scope ? $scope['sites'] : array() );
 	}
 
 	$remove_name = '' !== trim( $group )
@@ -1006,6 +1277,79 @@ function role_map_row( $n, $group, $role, array $roles, $locked ) {
 	);
 
 	return $html;
+}
+
+/**
+ * The Sites cell of a role mapping row (network mode).
+ *
+ * Editable: one text input holding the row's site IDs, comma separated, blank
+ * for all sites. It is the whole control without JavaScript; with it,
+ * assets/role-map-sites.js swaps it for a searchable picker that writes the
+ * same input. Locked: the scope as read-only text. A row the table cannot
+ * express shows that it is set in code.
+ *
+ * @param int   $n        Row number.
+ * @param string $sites_id Input id.
+ * @param bool  $in_code  Whether the row's value is code-managed.
+ * @param bool  $locked   Whether the map is managed by the environment.
+ * @param int[] $ids      Site IDs of the row; empty for all sites.
+ * @return string Escaped HTML.
+ */
+function role_map_sites_cell( $n, $sites_id, $in_code, $locked, array $ids ) {
+	$colname = esc_attr__( 'Sites', 'vip-sso' );
+
+	if ( $in_code ) {
+		$html = sprintf( '<td data-colname="%s">%s', $colname, esc_html__( 'Set in code', 'vip-sso' ) );
+
+		if ( ! $locked ) {
+			$html .= sprintf( '<input type="hidden" name="%s[role_map_sites][]" value="">', esc_attr( OPTION_NAME ) );
+		}
+
+		return $html . '</td>';
+	}
+
+	$labels = role_map_site_labels( $ids );
+
+	if ( $locked ) {
+		if ( empty( $ids ) ) {
+			return sprintf( '<td data-colname="%s">%s</td>', $colname, esc_html__( 'All sites', 'vip-sso' ) );
+		}
+
+		$items = '';
+
+		foreach ( $ids as $id ) {
+			/* translators: 1: site address, 2: site ID. */
+			$items .= sprintf( '<li>%s</li>', esc_html( sprintf( __( '%1$s (ID %2$s)', 'vip-sso' ), $labels[ $id ] ?? '', $id ) ) );
+		}
+
+		return sprintf( '<td data-colname="%s"><ul class="vip-sso-sites-readonly">%s</ul></td>', $colname, $items );
+	}
+
+	return sprintf(
+		'<td data-colname="%1$s" class="vip-sso-role-map-sites-cell"><label class="screen-reader-text vip-sso-role-map-label-sites" for="%2$s">%3$s</label><input type="text" id="%2$s" class="vip-sso-role-map-sites" name="%4$s[role_map_sites][]" value="%5$s" data-labels="%6$s" inputmode="numeric" autocomplete="off" placeholder="%7$s" aria-describedby="vip-sso-role-map-sites-description"></td>',
+		$colname,
+		esc_attr( $sites_id ),
+		/* translators: %d: row number in the role mapping table. */
+		esc_html( sprintf( __( 'Sites, row %d (site IDs, blank for all sites)', 'vip-sso' ), $n ) ),
+		esc_attr( OPTION_NAME ),
+		esc_attr( implode( ',', $ids ) ),
+		esc_attr( wp_json_encode( (object) $labels ) ),
+		esc_attr__( 'All sites', 'vip-sso' )
+	);
+}
+
+/**
+ * Help for the Sites column.
+ *
+ * @param bool $locked Whether the map is managed by the environment.
+ * @return string
+ */
+function role_map_sites_help( $locked ) {
+	if ( $locked ) {
+		return __( 'Sites shows where each mapping applies: all sites, or only the sites listed.', 'vip-sso' );
+	}
+
+	return __( 'Sites limits a mapping to some sites of the network. Leave it as All sites to give the role on every site. With sites chosen, the group gets the role on those sites only and no other. Search for a site by its address or ID and choose it to add it, or type site IDs separated by commas.', 'vip-sso' );
 }
 
 /**
@@ -1107,7 +1451,7 @@ function field_attribute_map() {
  * @return string
  */
 function add_users_network_description() {
-	return __( 'With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever this checkbox says. The checkbox only controls sites where no role is mapped to the user. To scope roles to specific sites, set VIP_SAML_ROLE_MAP with a "sites" mapping. Read "Multisite role mapping" in docs/guides/role-mapping.md.', 'vip-sso' );
+	return __( 'With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever this checkbox says. The checkbox only controls sites where no role is mapped to the user. To limit a mapping to specific sites, choose them in the Sites column of the Role mapping table. Read "Multisite role mapping" in docs/guides/role-mapping.md.', 'vip-sso' );
 }
 
 /**
@@ -1381,6 +1725,16 @@ function sanitize_settings( $input ) {
 	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? array() ) );
 	$map_roles = array_map( 'sanitize_text_field', (array) ( $input['role_map_roles'] ?? array() ) );
 
+	// The Sites column, raw: a value that is not a string must reach the
+	// check below as what it is, never be read as "all sites".
+	$map_sites = array_map(
+		static function ( $value ) {
+			return is_string( $value ) ? trim( $value ) : $value;
+		},
+		(array) ( $input['role_map_sites'] ?? array() )
+	);
+	$stored    = (array) \WPVIP\SSO\setting( 'role_map', array() );
+
 	// WordPress runs this sanitizer twice on an option's first save:
 	// update_option() sanitizes, finds no existing row, and hands the result
 	// to add_option(), which sanitizes it again. The second pass receives
@@ -1389,8 +1743,25 @@ function sanitize_settings( $input ) {
 	// empty map. Re-validate the already-converted shape instead.
 	if ( ! isset( $input['role_map_groups'] ) && ! isset( $input['role_map_roles'] ) && is_array( $input['role_map'] ?? null ) ) {
 		foreach ( $input['role_map'] as $group => $role ) {
-			$groups[]    = sanitize_text_field( (string) $group );
-			$map_roles[] = is_string( $role ) ? sanitize_text_field( $role ) : '';
+			$group = sanitize_text_field( (string) $group );
+			$scope = role_map_row_scope( $role );
+
+			$groups[] = $group;
+
+			if ( null !== $scope ) {
+				// A scoped row: back to role plus site IDs, so it is checked
+				// exactly as a posted one is.
+				$map_roles[] = sanitize_text_field( $scope['role'] );
+				$map_sites[] = implode( ',', $scope['sites'] );
+			} elseif ( is_array( $role ) && isset( $stored[ $group ] ) && $stored[ $group ] === $role ) {
+				// Code-managed shape the table cannot express: kept only
+				// while it is what is already stored.
+				$map_roles[] = ROLE_MAP_KEEP_STORED;
+				$map_sites[] = '';
+			} else {
+				$map_roles[] = is_string( $role ) ? sanitize_text_field( $role ) : '';
+				$map_sites[] = '';
+			}
 		}
 	}
 
@@ -1405,13 +1776,24 @@ function sanitize_settings( $input ) {
 	}
 
 	foreach ( $groups as $i => $group ) {
-		$role = $map_roles[ $i ] ?? '';
+		$role  = $map_roles[ $i ] ?? '';
+		$sites = $map_sites[ $i ] ?? '';
 
 		// A row with no group is an unused row (the table always renders a
 		// blank one), or a mapping the admin removed by clearing its group.
 		// Either way there is nothing to report.
 		if ( '' === trim( $group ) ) {
 			continue;
+		}
+
+		// A row the table shows read-only keeps its stored value.
+		if ( ROLE_MAP_KEEP_STORED === $role ) {
+			if ( is_array( $stored[ $group ] ?? null ) ) {
+				$clean['role_map'][ $group ] = $stored[ $group ];
+				continue;
+			}
+
+			$role = '';
 		}
 
 		// Anything else that is dropped is reported, so a save never says
@@ -1452,10 +1834,129 @@ function sanitize_settings( $input ) {
 			);
 		}
 
+		if ( '' !== $sites && null !== $sites ) {
+			$value = scoped_role_map_value( $group, $role, $sites, $stored[ $group ] ?? null, $i );
+
+			// Refused: never fall back to the plain role, which would give
+			// the role on every site. What the group already has stays, so
+			// a bad edit does not remove a working mapping.
+			if ( null === $value ) {
+				if ( isset( $stored[ $group ] ) && ( is_string( $stored[ $group ] ) || is_array( $stored[ $group ] ) ) ) {
+					$clean['role_map'][ $group ] = $stored[ $group ];
+				}
+
+				continue;
+			}
+
+			$clean['role_map'][ $group ] = $value;
+			continue;
+		}
+
 		$clean['role_map'][ $group ] = $role;
 	}
 
 	return $clean;
+}
+
+/**
+ * The stored value for a mapping row limited to sites, or null when the row
+ * is refused (and the admin told). The privilege boundary of the Sites
+ * control: the row is saved only when
+ *
+ * - the site is a multisite network in network mode, and the saver holds
+ *   manage_network_options (WP-CLI aside, which is trusted);
+ * - every ID is a whole positive number, at most ROLE_MAP_ROW_MAX_SITES of
+ *   them;
+ * - every ID is a live site of this network (get_site(): exists, this
+ *   network, not deleted), except one this very group already stores, so a
+ *   site deleted after the row was saved does not make an unrelated save drop
+ *   the row. Sign-in skips such a site and preflight names it.
+ *
+ * (The role was checked by the caller against the roles the saver may
+ * assign.) Stored shape: {"sites":{"2":["editor"],"5":["editor"]}}, the same
+ * structure VIP_SAML_ROLE_MAP uses, which sign-in applies through the same
+ * code path.
+ *
+ * @param string $group  IdP group.
+ * @param string $role   A valid role slug.
+ * @param string $raw    Posted Sites value.
+ * @param mixed  $stored The group's stored value, if any.
+ * @param int    $i      Row index, for the notice id.
+ * @return array|null
+ */
+function scoped_role_map_value( $group, $role, $raw, $stored, $i ) {
+	$refuse = static function ( $reason ) use ( $group, $i ) {
+		report_setting_error(
+			'vip_sso_role_map_sites_' . $i,
+			sprintf(
+				/* translators: 1: IdP group name, 2: reason. */
+				__( 'The role mapping for IdP group "%1$s" was not saved: %2$s', 'vip-sso' ),
+				$group,
+				$reason
+			)
+		);
+
+		return null;
+	};
+
+	$allowed = role_map_sites_enabled() && ( ( defined( 'WP_CLI' ) && WP_CLI ) || current_user_can( 'manage_network_options' ) );
+
+	if ( ! $allowed ) {
+		\WPVIP\SSO\Security\log_event( 'role_map_sites_refused', array( 'reason' => 'not_allowed' ) );
+
+		return $refuse( __( 'limiting a mapping to sites is available to network administrators, in network mode only.', 'vip-sso' ) );
+	}
+
+	$ids = parse_role_map_site_ids( $raw );
+
+	if ( null === $ids ) {
+		return $refuse( __( 'the Sites value must be site IDs, whole numbers separated by commas.', 'vip-sso' ) );
+	}
+
+	if ( count( $ids ) > ROLE_MAP_ROW_MAX_SITES ) {
+		return $refuse(
+			sprintf(
+				/* translators: %d: most sites one row can have. */
+				__( 'a mapping can be limited to at most %d sites. Use All sites, or split the group across rows.', 'vip-sso' ),
+				ROLE_MAP_ROW_MAX_SITES
+			)
+		);
+	}
+
+	$kept    = array();
+	$scope   = role_map_row_scope( $stored );
+	$already = $scope ? array_flip( $scope['sites'] ) : array();
+	$bad     = array();
+
+	foreach ( $ids as $id ) {
+		if ( role_map_site_is_live( $id ) ) {
+			$kept[] = $id;
+		} elseif ( isset( $already[ $id ] ) ) {
+			$kept[] = $id;
+		} else {
+			$bad[] = $id;
+		}
+	}
+
+	if ( $bad ) {
+		\WPVIP\SSO\Security\log_event( 'role_map_sites_refused', array( 'reason' => 'unknown_site' ) );
+
+		return $refuse(
+			sprintf(
+				/* translators: %s: site IDs. */
+				_n( 'site %s is not a site of this network.', 'sites %s are not sites of this network.', count( $bad ), 'vip-sso' ),
+				implode( ', ', array_slice( $bad, 0, 5 ) )
+			)
+		);
+	}
+
+	$value = array();
+
+	foreach ( $kept as $id ) {
+		$value[ $id ] = array( $role );
+	}
+
+	return array( 'sites' => $value );
 }
 
 /**
@@ -1544,7 +2045,28 @@ function save_network_settings() {
 		return;
 	}
 
-	update_site_option( OPTION_NAME, sanitize_settings( wp_unslash( $_POST[ OPTION_NAME ] ) ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+	$clean = sanitize_settings( wp_unslash( $_POST[ OPTION_NAME ] ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+
+	update_site_option( OPTION_NAME, $clean );
+
+	// A role-granting save is audited: who, and how many rows are limited to sites.
+	$scoped = 0;
+
+	foreach ( (array) ( $clean['role_map'] ?? array() ) as $value ) {
+		if ( null !== role_map_row_scope( $value ) ) {
+			++$scoped;
+		}
+	}
+
+	if ( $scoped ) {
+		\WPVIP\SSO\Security\log_event(
+			'role_map_sites_saved',
+			array(
+				'user_id' => (int) get_current_user_id(),
+				'rows'    => $scoped,
+			)
+		);
+	}
 }
 
 /**

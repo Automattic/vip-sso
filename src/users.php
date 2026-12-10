@@ -1455,9 +1455,25 @@ function apply_mapped_network_roles( \WP_User $user, array $roles, $group_absent
 		foreach ( $network_roles['sites'] as $site_id => $site_roles ) {
 			$site_roles = role_list( $site_roles );
 
-			if ( ! empty( $site_roles ) ) {
-				apply_roles_on_site( $user, (int) $site_id, $site_roles );
+			if ( empty( $site_roles ) ) {
+				continue;
 			}
+
+			// A site deleted since the row was saved, or one of another
+			// network, is skipped, never switched to (PA-vip-sso-203).
+			// Preflight's role_map check names such rows.
+			if ( ! site_takes_mapped_roles( (int) $site_id ) ) {
+				log_event(
+					'role_map_site_skipped',
+					array(
+						'user_id' => (int) $user->ID,
+						'site_id' => (int) $site_id,
+					)
+				);
+				continue;
+			}
+
+			apply_roles_on_site( $user, (int) $site_id, $site_roles );
 		}
 
 		return;
@@ -1735,6 +1751,29 @@ function network_roles_inline_seconds() {
 	 * @param float $seconds Default 3.
 	 */
 	return max( 0.0, (float) apply_filters( 'vip_sso_network_roles_inline_seconds', FANOUT_INLINE_SECONDS ) );
+}
+
+/**
+ * Whether a site of a `sites` mapping exists on this network and is not
+ * deleted (PA-vip-sso-203). One cached site read, no blog switch. The
+ * settings screen only saves such IDs; this covers a site deleted later and
+ * a row written by the constant or a filter.
+ *
+ * @param int $site_id Site ID.
+ * @return bool
+ */
+function site_takes_mapped_roles( $site_id ) {
+	if ( ! function_exists( 'get_site' ) ) {
+		return true;
+	}
+
+	$site = get_site( (int) $site_id );
+
+	if ( ! is_object( $site ) || ! empty( $site->deleted ) ) {
+		return false;
+	}
+
+	return ! function_exists( 'get_current_network_id' ) || (int) get_current_network_id() === (int) $site->network_id;
 }
 
 /**
