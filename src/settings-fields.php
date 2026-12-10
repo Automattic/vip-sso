@@ -180,7 +180,15 @@ function render_config_validate_field() {
 	$instance = instance();
 	$errors   = $instance ? $instance->getErrors() : null;
 
-	config_validate_block( $path, (bool) $xml, $config, (bool) $instance, $errors );
+	// Why the metadata cannot be used, for the Errors line (PA-vip-sso-194).
+	// Only a pasted or filtered document is diagnosed; a file path is not read.
+	$problem = '';
+
+	if ( ! ( $config && $instance ) && ! $path && is_string( $xml ) && '' !== trim( $xml ) && function_exists( 'WPVIP\\SSO\\Admin\\idp_metadata_problem' ) ) {
+		$problem = \WPVIP\SSO\Admin\idp_metadata_problem( $xml );
+	}
+
+	config_validate_block( $path, (bool) $xml, $config, (bool) $instance, $errors, $problem );
 }
 
 /**
@@ -191,8 +199,9 @@ function render_config_validate_field() {
  * @param array|\WP_Error $config  The php-saml configuration, or the error building it.
  * @param bool           $instance Whether a php-saml instance exists.
  * @param mixed          $errors   php-saml's errors, null without an instance.
+ * @param string         $problem  Why the metadata cannot be used, '' when unknown or fine.
  */
-function config_validate_block( $path, $xml, $config, $instance, $errors ) {
+function config_validate_block( $path, $xml, $config, $instance, $errors, $problem = '' ) {
 	// phpcs:disable WordPress.WP.I18n.TextDomainMismatch -- the labels of upstream's own config-validate block, deliberately in upstream's text domain so they stay translated.
 	$yes = esc_html__( 'Yes', 'wp-simple-saml' );
 	$no  = esc_html__( 'No', 'wp-simple-saml' );
@@ -215,7 +224,9 @@ function config_validate_block( $path, $xml, $config, $instance, $errors ) {
 		( ! empty( $config ) && ! is_wp_error( $config ) ) ? $yes : $no // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above.
 	);
 
-	if ( $config && $instance ) {
+	$is_valid = $config && $instance;
+
+	if ( $is_valid ) {
 		$valid = $yes;
 	} elseif ( is_wp_error( $config ) ) {
 		$valid = esc_html( $config->get_error_message() );
@@ -229,10 +240,19 @@ function config_validate_block( $path, $xml, $config, $instance, $errors ) {
 		$valid // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above.
 	);
 
+	if ( $errors ) {
+		$error_line = sprintf( '<br/><code>%s</code>', esc_html( (string) wp_json_encode( $errors ) ) );
+	} elseif ( $is_valid ) {
+		$error_line = $no;
+	} else {
+		// "Valid config: No" never sits beside "Errors: No" (PA-vip-sso-194).
+		$error_line = esc_html( is_string( $problem ) && '' !== $problem ? $problem : fallback_config_problem( $config, $xml ) );
+	}
+
 	printf(
 		'<br/><strong>%s</strong>: %s',
 		esc_html__( 'Errors', 'wp-simple-saml' ),
-		$errors ? sprintf( '<br/><code>%s</code>', esc_html( (string) wp_json_encode( $errors ) ) ) : $no // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above.
+		$error_line // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above.
 	);
 
 	printf(
@@ -242,4 +262,24 @@ function config_validate_block( $path, $xml, $config, $instance, $errors ) {
 		esc_html( home_url( '/sso/metadata' ) )
 	);
 	// phpcs:enable WordPress.WP.I18n.TextDomainMismatch
+}
+
+/**
+ * The Errors line text when the configuration is not valid and nothing more
+ * specific is known: a fixed sentence, never the metadata.
+ *
+ * @param mixed $config The php-saml configuration, or the error building it.
+ * @param bool  $xml    Whether metadata XML is available.
+ * @return string
+ */
+function fallback_config_problem( $config, $xml ) {
+	if ( is_wp_error( $config ) ) {
+		return $config->get_error_message();
+	}
+
+	if ( ! $xml ) {
+		return __( 'No identity provider metadata is available. Paste the metadata XML, or set the VIP_SAML_IDP_* settings.', 'vip-sso' );
+	}
+
+	return __( 'The configuration could not be built from the identity provider settings. Check the metadata and the VIP_SAML_IDP_* settings.', 'vip-sso' );
 }

@@ -64,7 +64,7 @@ On a multisite in per-site mode, only a user with `manage_network_options` can c
 
 ### SSO IdP Metadata
 
-The identity provider's metadata XML, pasted from the identity provider administrator. The metadata supplies the identity provider's entity ID, sign-in URL, signing certificates, and single logout URL.
+The identity provider's metadata XML, pasted from the identity provider administrator. Paste the raw XML file, not the browser's rendered view of it: the rendered view drops the namespace declarations. The metadata supplies the identity provider's entity ID, sign-in URL, signing certificates, and single logout URL.
 
 If the pasted metadata cannot be used, because it is not well-formed XML, describes no identity provider sign-in URL, or has no signing certificate, **Save Changes** shows an error that says so instead of **Settings saved.**. The metadata is still saved. Read more in [Settings screen errors](troubleshooting.md#settings-screen-errors).
 
@@ -100,7 +100,7 @@ A read-only report on the current configuration:
 - **XML**: Whether identity provider metadata is available.
 - **Passed config**: Whether a configuration was built.
 - **Valid config**: **Yes**, or the reason the configuration is not valid.
-- **Errors**: Errors from the most recent SAML operation, or **No**.
+- **Errors**: Errors from the most recent SAML operation, or the reason the metadata cannot be used. **No** appears only when **Valid config** is **Yes**. Read more in [Why pasted metadata is invalid](troubleshooting.md#why-pasted-metadata-is-invalid).
 - **SP Metadata**: A link to the site's SP metadata, printed as `<site>/sso/metadata`.
 
 ## VIP SSO section

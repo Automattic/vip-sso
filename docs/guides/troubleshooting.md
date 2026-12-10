@@ -130,6 +130,21 @@ When **Save Changes** finds a problem, the settings screen shows a red error at 
 | `SSO IdP Metadata was saved, but single sign-on cannot use it. It describes <N> identity providers, and VIP SSO cannot tell which one to use. Paste the metadata of the one you use, or set VIP_SAML_IDP_ENTITY_ID to its entity ID.` | The pasted document is an aggregate with more than one identity provider (the whole InCommon file, for example), since 0.15.0. A document with exactly one identity provider is accepted, also inside an aggregate, and the `shibmd`, `mdui` and `mdrpi` extensions are ignored. | Paste the metadata of the one identity provider you use, or set `VIP_SAML_IDP_ENTITY_ID` to its entity ID, which cuts the document down to that entity. |
 | `SSO IdP Metadata was saved, but single sign-on cannot use it. <reason> Paste the complete metadata XML from your identity provider.` | The pasted **SSO IdP Metadata** is incomplete or is not identity provider metadata. The reason names the problem. The **SSO Config validation** row shows the same state. | Ask the identity provider administrator for the metadata XML again and paste all of it. |
 
+### Why pasted metadata is invalid
+
+When the pasted **SSO IdP Metadata** cannot be used, the **SSO Config validation** row shows the reason on the **Errors** line instead of **No**, and **Save Changes** shows the same reason in the red error. **Errors** never says **No** while **Valid config** says **No**. The reason never repeats the pasted XML or a certificate.
+
+| Reason | Cause | Fix |
+|---|---|---|
+| `It is not well-formed XML.` | The text is cut off, has stray characters, or is not XML. | Paste the whole file again. |
+| `The XML is missing its namespace declarations (xmlns:md, xmlns:ds). Paste the raw metadata file, not the browser's rendered view.` | The paste came from a browser's XML viewer, which drops the `xmlns:md` and `xmlns:ds` declarations. Only the missing ones are named. | Download or copy the raw XML file from the identity provider, and paste that. |
+| `It has no EntityDescriptor element, so it is not SAML metadata. ...` | The text is XML, but not SAML metadata. | Paste the identity provider's metadata. |
+| `It has no IDPSSODescriptor element, so it does not describe an identity provider. ...` | The metadata describes a service provider, for example this site's own SP metadata. | Paste the identity provider's metadata. |
+| `It has no SingleSignOnService with a Location, so there is no sign-in URL.` | The identity provider describes no sign-in URL. | Ask the identity provider administrator for complete metadata. |
+| `It has no signing certificate.` | The metadata has no certificate for signing. | Ask the identity provider administrator for complete metadata. |
+| `No identity provider metadata is available. ...` | Nothing is pasted and no `VIP_SAML_IDP_*` settings supply the identity provider. | Paste the metadata, or set the settings. |
+
+
 ![A red error at the top of General Settings: the role mapping for IdP group CMS-Editors was not saved because no WordPress role was selected.](images/troubleshooting-2-settings-error.png)
 
 *Example screenshot of a settings screen error for a role mapping row with no role.*
