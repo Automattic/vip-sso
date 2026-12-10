@@ -1349,7 +1349,7 @@ function role_map_sites_help( $locked ) {
 		return __( 'Sites shows where each mapping applies: all sites, or only the sites listed.', 'vip-sso' );
 	}
 
-	return __( 'Sites limits a mapping to some sites of the network. Leave it as All sites to give the role on every site. With sites chosen, the group gets the role on those sites only and no other. Search for a site by its address or ID and choose it to add it, or type site IDs separated by commas.', 'vip-sso' );
+	return __( 'Sites limits a mapping to some sites of the network. Leave it as All sites to give the role on every site. With sites chosen, the group gets the role on those sites only and no other. When a user also matches a row limited to sites, the All sites rows and the default role do not apply to them, and they are removed from the sites that row does not list. Search for a site by its address or ID and choose it to add it, or type site IDs separated by commas.', 'vip-sso' );
 }
 
 /**
@@ -1451,7 +1451,7 @@ function field_attribute_map() {
  * @return string
  */
 function add_users_network_description() {
-	return __( 'With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever this checkbox says. The checkbox only controls sites where no role is mapped to the user. To limit a mapping to specific sites, choose them in the Sites column of the Role mapping table. Read "Multisite role mapping" in docs/guides/role-mapping.md.', 'vip-sso' );
+	return __( 'With role management on, a plain role mapping row and the default role apply to every site in the network, and add the user to every site whatever this checkbox says. The checkbox only controls sites where no role is mapped to the user. To limit a mapping to specific sites, choose them in the Sites column of the Role mapping table. When a user also matches a row limited to sites, the All sites rows and the default role do not apply to them, and they are removed from the sites that row does not list. Read "Multisite role mapping" in docs/guides/role-mapping.md.', 'vip-sso' );
 }
 
 /**

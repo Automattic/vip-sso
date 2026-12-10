@@ -514,6 +514,21 @@ if ( ! function_exists( 'switch_to_blog' ) ) {
 	}
 }
 
+if ( ! function_exists( 'get_blog_option' ) ) {
+	/** Core's get_blog_option(): switches to the site unless it is the current one (PA-vip-sso-204). */
+	function get_blog_option( $site_id, $name, $default = false ) {
+		if ( (int) $site_id === (int) $GLOBALS['__wp_current_blog'] ) {
+			return get_option( $name, $default );
+		}
+
+		switch_to_blog( (int) $site_id );
+		$value = get_option( $name, $default );
+		restore_current_blog();
+
+		return $value;
+	}
+}
+
 if ( ! function_exists( 'restore_current_blog' ) ) {
 	function restore_current_blog() {
 		$GLOBALS['__wp_current_blog'] = array_pop( $GLOBALS['__wp_blog_stack'] );

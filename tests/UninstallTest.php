@@ -400,6 +400,14 @@ class UninstallTest extends TestCase {
 		$this->assertStringContainsString( "const UNINSTALL_REWRITE_HEALED_OPTION = '" . \WPVIP\SSO\REWRITE_HEALED_OPTION . "';", $source );
 	}
 
+	/** uninstall.php cannot load src/users.php for the constant, so the name is written out; the two must agree (PA-vip-sso-204). */
+	public function test_the_main_default_role_mirror_name_in_uninstall_is_the_one_src_uses(): void {
+		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
+
+		$this->assertStringContainsString( "const UNINSTALL_MAIN_DEFAULT_ROLE_OPTION = '" . \WPVIP\SSO\Users\MAIN_DEFAULT_ROLE_OPTION . "';", $source );
+		$this->assertStringContainsString( 'delete_site_option( UNINSTALL_MAIN_DEFAULT_ROLE_OPTION );', $source );
+	}
+
 	/** uninstall.php cannot load src/census.php for the constants, so the names are written out; the two must agree. */
 	public function test_the_census_option_names_in_uninstall_are_the_ones_src_uses(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );

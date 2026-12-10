@@ -65,6 +65,7 @@ use function WPVIP\SSO\Store\network_options_to_prime as store_network_options_t
 use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
 use function WPVIP\SSO\Users\effective_role_map;
+use function WPVIP\SSO\Users\default_role_start;
 use function WPVIP\SSO\Users\fallback_role;
 use function WPVIP\SSO\config_key_map;
 use function WPVIP\SSO\config_value;
@@ -2813,7 +2814,7 @@ function check_role_map() {
 
 	$gone_sites = role_map_unavailable_sites( $map );
 
-	$default            = fallback_role( get_option( 'default_role' ) );
+	$default            = fallback_role( default_role_start( false ) );
 	$default_roles      = mapped_roles( $default )['roles'];
 	$default_privileged = grants_admin( $default_roles );
 
