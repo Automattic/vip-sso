@@ -1195,8 +1195,8 @@ function ajax_role_map_sites() {
 		}
 	}
 
-	$more  = count( $found ) > ROLE_MAP_SITES_PAGE;
-	$out   = array();
+	$more = count( $found ) > ROLE_MAP_SITES_PAGE;
+	$out  = array();
 
 	foreach ( array_slice( $found, 0, ROLE_MAP_SITES_PAGE ) as $site ) {
 		$out[] = array(
