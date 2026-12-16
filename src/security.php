@@ -3072,7 +3072,7 @@ function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
 	}
 
 	// Never decrypted on this path, whoever signed it: a presence check, so
-	// nothing here touches the SP private key (the SOAP rule, SECURITY-REVIEW 8).
+	// nothing here touches the SP private key (the SOAP logout rule in docs/SECURITY-REVIEW.md).
 	if ( has_xml_encryption( $dom ) ) {
 		return post_logout_refused( $event, array( 'reason' => 'encrypted_name_id' ), $warnings );
 	}

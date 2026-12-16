@@ -15,7 +15,7 @@ A WordPress VIP integration layer for [WP Simple SAML](https://github.com/humanm
 | [docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md) and the other administrator pages listed in [docs/guides/](docs/guides/README.md) | Site and network administrators: identity provider setup, role mapping, forced SSO, kill switch, configuration reference, WP-CLI, troubleshooting |
 | [docs/INSTALL.md](docs/INSTALL.md) | Developers: original install notes, including local development |
 | [docs/DESIGN.md](docs/DESIGN.md) | Engineers: architecture, update-safety contract, security decisions |
-| [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md), [docs/CVE-RESPONSE-PLAYBOOK.md](docs/CVE-RESPONSE-PLAYBOOK.md), [docs/2FA-INTERPLAY.md](docs/2FA-INTERPLAY.md) | Engineers: internal security notes |
+| [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md), [docs/CVE-RESPONSE-PLAYBOOK.md](docs/CVE-RESPONSE-PLAYBOOK.md), [docs/2FA-INTERPLAY.md](docs/2FA-INTERPLAY.md) | Engineers: security model and accepted risks, the CVE response process, and two-factor interplay |
 | [CHANGELOG.md](CHANGELOG.md) | Everyone: what shipped in each version |
 
 `docs/USER-GUIDE.md` and `docs/CONFIGURATION.md` now point to the pages in `docs/guides/`.
