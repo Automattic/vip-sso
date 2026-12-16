@@ -15,7 +15,6 @@ A WordPress VIP integration layer for [WP Simple SAML](https://github.com/humanm
 | [docs/guides/configure-identity-provider.md](docs/guides/configure-identity-provider.md) and the other administrator pages listed in [docs/guides/](docs/guides/README.md) | Site and network administrators: identity provider setup, role mapping, forced SSO, kill switch, configuration reference, WP-CLI, troubleshooting |
 | [docs/INSTALL.md](docs/INSTALL.md) | Developers: original install notes, including local development |
 | [docs/DESIGN.md](docs/DESIGN.md) | Engineers: architecture, update-safety contract, security decisions |
-| [docs/PHASE-3.md](docs/PHASE-3.md) | Engineers: scope for graduating to a VIP Integration (GOOP-delivered, org-level config) |
 | [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md), [docs/CVE-RESPONSE-PLAYBOOK.md](docs/CVE-RESPONSE-PLAYBOOK.md), [docs/2FA-INTERPLAY.md](docs/2FA-INTERPLAY.md) | Engineers: internal security notes |
 | [CHANGELOG.md](CHANGELOG.md) | Everyone: what shipped in each version |
 

@@ -21,7 +21,7 @@ if ( ! function_exists( 'vip_sso_docs_denylist' ) ) {
 		return [
 			'internal ticket id' => '/\b(VIPFDE|VIPACCT|VIPPLAT|PA-vip-sso)-\d+\b/',
 			'internal URL'       => '/https?:\/\/[^\s)]*(a8c\.com|automattic\.com|\.wordpress\.com\/|linear\.app|slack\.com|github\.a8c)/i',
-			'internal handle'    => '/\ba8csecops\b|\bp2\b|(?<![(\w])#vip-[a-z-]+/i', // a Slack channel, not a Markdown anchor
+			'internal handle'    => '/\ba8c\w*secops\b|\bp2\b|(?<![(\w])#vip-[a-z-]+/i', // a Slack channel, not a Markdown anchor
 		];
 	}
 }

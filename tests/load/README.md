@@ -1,7 +1,6 @@
 # VIP SSO load harness
 
-Runs the scenarios in the VIP SSO performance test plan
-(`~/Obsidian/SecondBrain/Plans/VIP-SSO-Performance-Test-Plan-2026-09-24.md`)
+Runs the VIP SSO performance test scenarios
 against a VIP-shaped local stack. It measures the WordPress side, the SP: the
 IdP is replaced by a test-only minter so the plugin's own ceiling is what
 gets measured, not Keycloak's.

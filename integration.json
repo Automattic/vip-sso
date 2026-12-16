@@ -1,5 +1,5 @@
 {
-    "$comment": "Handoff manifest per the Integration Authoring Specification PRD (Feature 3, v1 spec in progress at vipproductp2 2026-06-23). Field names track the PRD's intent and will be aligned to the final schema when Patisserie publishes it; the validate checker does not exist yet.",
+    "$comment": "Handoff manifest for VIP Integrations Center. Field names follow the draft integration authoring spec and will be aligned to the final schema when it is published.",
     "manifest_version": "0.1",
     "slug": "vip-sso",
     "name": "VIP SSO",

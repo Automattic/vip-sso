@@ -1,6 +1,6 @@
 <?php
 /**
- * The MiniOrange SAML SSO incident (2026-08-26, #vip-breaking-1422) chained
+ * The MiniOrange SAML SSO incident (2026-08-26) chained
  * two signature-verification bugs into unauthenticated sign-in as any user:
  *
  *   - CVE-2026-61979, algorithm confusion: an attacker picks HMAC-SHA1 as the
