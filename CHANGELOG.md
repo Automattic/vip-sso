@@ -4,7 +4,7 @@
 
 Follow-ups from 0.15.2, a **Sites** control for role mapping rows on a network, and the fixes from the 0.15.3 red-team gate, including one Medium that has been in the code since 0.2.0.
 
-Release size: 6 tickets (202 is docs only, 204 is the red-team fix ticket) and two verify fix batches. Product code: 6 files under `src/` (1,011 lines added, 45 removed), `uninstall.php` and two new assets, 1,289 lines added and 46 removed in all against 0.15.2, most of it the **Sites** control (`src/admin.php`, `assets/role-map-sites.js`); 2,003 test lines added and 7 removed (`tests/`); 15 docs files. Six tickets is one over the 5-ticket guide; the line count is under the 1,500-line guide.
+Release size: 6 tickets (one docs only, one the red-team fix) and two verify fix batches. Product code: 6 files under `src/` (1,011 lines added, 45 removed), `uninstall.php` and two new assets, 1,289 lines added and 46 removed in all against 0.15.2, most of it the **Sites** control (`src/admin.php`, `assets/role-map-sites.js`); 2,003 test lines added and 7 removed (`tests/`); 15 docs files. Six tickets is one over the 5-ticket guide; the line count is under the 1,500-line guide.
 
 **Red-team gate.** Run on `775917e` (chain and promises briefs, then a validation pass, 2026-12-10), because the **Sites** control is a role-granting screen: 0 critical, 0 high, 1 medium (CH-01), 1 low (PR-01), 8 info. CH-01 and VAL-01 are fixed below and their proofs of concept are refused on the release head (verify r2, including a live Keycloak sign-in on a sub-site). PR-01 is a copy fix by decision. The infos are listed under Known issues. Last red-team audit: `775917e`.
 
@@ -58,7 +58,7 @@ Release size: 6 tickets (202 is docs only, 204 is the red-team fix ticket) and t
 
 Fixes from an Okta test of 0.15.1 on a VIP multisite network (findings F1 to F5 and two minor items). No functional bug was found; these make setup work the first time and make the settings screen say what it does.
 
-Release size: 6 tickets (197 is docs only) and two verify fix batches. Product code: 7 files under `src/`, 558 lines added and 19 removed against 0.15.1; 874 test lines added and 15 removed (`tests/`); 14 docs files. Six tickets is one over the 5-ticket guide; the line count is well under it.
+Release size: 6 tickets (one docs only) and two verify fix batches. Product code: 7 files under `src/`, 558 lines added and 19 removed against 0.15.1; 874 test lines added and 15 removed (`tests/`); 14 docs files. Six tickets is one over the 5-ticket guide; the line count is well under it.
 
 **Red-team gate.** Not run for this release (a release decision, recorded in the release validation). The trigger was met on the letter, because the own-address check touches the single logout send path and the unconfigured-endpoint answer touches the `/sso/` dispatch. Verify traced both: the own-address check can only remove a URL from the outgoing single logout settings and leaves inbound logout validation unchanged, the unconfigured-endpoint answer refuses on upstream's own "not configured" state one step earlier, and the rewrite self-heal touches no authentication code. Last red-team audit: `c2973d6` (0.15.1).
 
