@@ -1,11 +1,11 @@
 <?php
 /**
  * Four more settings a `vip_simple_saml_config_source` value may only move in
- * the safe direction (PA-vip-sso-104, human review item 6).
+ * the safe direction (human review item 6).
  *
  * VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED and
  * VIP_SAML_WANT_ASSERTIONS_ENCRYPTED: on only. VIP_SAML_ALLOW_VIP_SUPPORT:
- * off only. PA-vip-sso-120 adds VIP_SAML_REQUIRE_AES_GCM: on only. A refused value is ignored, the next source applies, and one
+ * off only. adds VIP_SAML_REQUIRE_AES_GCM: on only. A refused value is ignored, the next source applies, and one
  * `config_value_refused` line is written (name and source, never the value).
  */
 

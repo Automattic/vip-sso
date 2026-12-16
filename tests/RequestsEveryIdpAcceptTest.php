@@ -1,6 +1,6 @@
 <?php
 /**
- * Requests every identity provider accepts (PA-vip-sso-181, plan 3.3, D-N1,
+ * Requests every identity provider accepts (plan 3.3, D-N1,
  * D2, D-R1).
  *
  * Three defaults change so a sign-in works with an identity provider's default

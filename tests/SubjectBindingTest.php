@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-178: a stable subject for transient NameIDs (0.15.0 plan 3.2).
+ * A stable subject for transient NameIDs (0.15.0 plan 3.2).
  *
  * An identity provider whose NameID changes at every sign-in (Shibboleth's
  * default, Georgia Tech's case: duplicate VIP Dashboard users, PLTFRM-2573)

@@ -1,7 +1,7 @@
 <?php
 /**
- * SP metadata before the identity provider is configured (PA-vip-sso-152,
- * src/sp-metadata.php).
+ * SP metadata before the identity provider is configured
+ * (src/sp-metadata.php).
  *
  * The decision function is driven with the query upstream's endpoint()
  * reads, real php-saml builds and schema-checks the document, and the
@@ -128,11 +128,11 @@ class SpMetadataWithoutIdpTest extends TestCase {
 		$this->assertSame( 'https://example.com/sso/verify', self::attr( $xpath, '//md:SPSSODescriptor/md:AssertionConsumerService', 'Location' ) );
 		$this->assertSame( 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST', self::attr( $xpath, '//md:SPSSODescriptor/md:AssertionConsumerService', 'Binding' ) );
 		$this->assertSame( 'https://example.com/sso/sls', self::attr( $xpath, '//md:SPSSODescriptor/md:SingleLogoutService', 'Location' ) );
-		$this->assertSame( 'false', self::attr( $xpath, '//md:SPSSODescriptor', 'WantAssertionsSigned' ), 'the default `covering` mode (PA-vip-sso-177): a signature on the Response or the Assertion' );
+		$this->assertSame( 'false', self::attr( $xpath, '//md:SPSSODescriptor', 'WantAssertionsSigned' ), 'the default `covering` mode: a signature on the Response or the Assertion' );
 		$this->assertSame( 1, $xpath->query( '//md:SPSSODescriptor' )->length );
 		// No SP certificate is configured, so the managed encryption keypair
-		// (PA-vip-sso-180) is published for encryption only, and the separate
-		// managed signing keypair (PA-vip-sso-191) for signing only.
+		// is published for encryption only, and the separate
+		// managed signing keypair for signing only.
 		$this->assertSame( 2, $xpath->query( '//md:KeyDescriptor' )->length, 'the two managed certificates' );
 		$this->assertSame( 1, $xpath->query( '//md:KeyDescriptor[@use="encryption"]' )->length );
 		$this->assertSame( 1, $xpath->query( '//md:KeyDescriptor[@use="signing"]' )->length );
@@ -170,7 +170,7 @@ class SpMetadataWithoutIdpTest extends TestCase {
 		$this->assertSame( 'false', self::attr( $this->served(), '//md:SPSSODescriptor', 'WantAssertionsSigned' ) );
 	}
 
-	/** PA-vip-sso-177: the default covering mode publishes false; the strict mode publishes true. */
+	/** the default covering mode publishes false; the strict mode publishes true. */
 	public function test_want_assertions_signed_follows_the_signature_mode(): void {
 		$this->assertSame( 'false', self::attr( $this->served(), '//md:SPSSODescriptor', 'WantAssertionsSigned' ), 'default: covering' );
 
@@ -398,7 +398,7 @@ class SpMetadataWithoutIdpTest extends TestCase {
 
 		$admin = (string) file_get_contents( $root . '/src/admin.php' );
 
-		// The settings screen prints both URLs from the SSO Base URL, not home_url() (PA-vip-sso-158).
+		// The settings screen prints both URLs from the SSO Base URL, not home_url().
 		$this->assertStringContainsString( "esc_url( \\WPVIP\\SSO\\Config\\sp_endpoint_url( 'verify', \$sp_base ) )", $admin, 'the settings screen' );
 		$this->assertStringNotContainsString( "home_url( '/sso/", $admin, 'no SP URL on the settings screen is built from this site\'s home URL' );
 		$this->assertStringContainsString( "'url'     => sp_home_url( '/sso/verify' ),", (string) file_get_contents( $root . '/src/config.php' ), 'the env builder' );

@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-046 (red-team 0.8.0 V-01): an account's binding records the
+ * (red-team 0.8.0 V-01): an account's binding records the
  * identity provider whose configuration verified the sign-in, and with
  * per-site SSO configs on a multisite (VIP_SAML_NETWORK_MODE=false) a sign-in
  * or a logout message verified by another site's IdP does not reach it.
@@ -80,7 +80,7 @@ class IdentityIdpScopeTest extends TestCase {
 	}
 
 	private function reset_state(): void {
-		$GLOBALS['wpdb']->reset(); // PA-vip-sso-127: NameID claims start empty.
+		$GLOBALS['wpdb']->reset(); // NameID claims start empty.
 		putenv( 'VIP_SAML_IDENTITY_BINDING' );
 		unset( $_ENV['VIP_SAML_IDENTITY_BINDING'], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['__wp_cookie_cleared'] );
 		$GLOBALS['__vip_env']             = [];
@@ -326,7 +326,7 @@ class IdentityIdpScopeTest extends TestCase {
 		$this->assertSame( 400, $code );
 		$this->assertSame( 'idp', self::events( $log, 'identity_refused' )[0]['mismatch'] );
 
-		// PA-vip-sso-167 (red team VAL-01): the account holds a binding, so a transient NameID is refused from its
+		// (red team VAL-01): the account holds a binding, so a transient NameID is refused from its
 		// own IdP too. Before the fix batch it signed in here with no NameID comparison.
 		$this->verified_by( self::IDP_A, '_t-4d5e6f', self::TRANSIENT );
 		[ $code, $log ] = $this->sign_in( 'author@corp.example' );
@@ -591,7 +591,7 @@ class IdentityIdpScopeTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['__wp_sessions'][7], 'the bound IdP ends them' );
 	}
 
-	// --- PA-vip-sso-088 (red-team 0.9.2 C-02): which sessions a verified logout ends ----
+	// --- (red-team 0.9.2 C-02): which sessions a verified logout ends ----
 
 	private const PW_ADMIN = 'superadmin@network.example';
 

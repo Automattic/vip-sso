@@ -17,7 +17,7 @@ const why = skipReason( loaded, { apps: [ 'single' ], users: [ 'editor' ], token
 	|| ( S && S.apps.single.nameAttributes ? '' : 'the Okta app `single` does not send firstName/lastName (state file nameAttributes is not true): run okta.mjs setup again, or add the attribute statements by hand and run okta.mjs refresh' );
 
 /**
- * Name sync at each sign-in (PA-vip-sso-153) against Okta. The Okta user's
+ * Name sync at each sign-in against Okta. The Okta user's
  * firstName and lastName are changed through the Users API and restored in
  * afterAll. The app sends them as the attribute statements firstName
  * (user.firstName) and lastName (user.lastName), the plugin's default map.

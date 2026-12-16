@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-105 (item 7A, PR-05): the per-site session gate also judges a
+ * (item 7A, PR-05): the per-site session gate also judges a
  * cookie session when the current user is set, and for a user resolved before
  * VIP SSO hooked determine_current_user.
  *
@@ -272,7 +272,7 @@ namespace {
 			$this->assertSame( 'not_saml_on_forced_site', $lines[0]['reason'] );
 		}
 
-		/** V1-03 (PA-vip-sso-117): core accepts the AUTH cookie alone on any request type. */
+		/** V1-03: core accepts the AUTH cookie alone on any request type. */
 		public function test_an_auth_cookie_only_request_is_refused_at_init(): void {
 			$GLOBALS['__is_ssl'] = false;
 			$this->set_user( self::USER );

@@ -4,7 +4,7 @@
  * first on vip-workflows (plaintext API keys, #comment-3386). vip-sso's one
  * secret is VIP_SAML_SP_KEY (env-only, no UI). This file proves the leak
  * surfaces are clean: the status payload and the audit-log emitters in src/.
- * (The VIP Dashboard sync token is gone with the sync, PA-vip-sso-137; the
+ * (The VIP Dashboard sync token is gone with the sync; the
  * leftover-setting warning that names it is covered by PreflightTest.)
  */
 
@@ -157,7 +157,7 @@ class SecretHygieneTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-106: the refused VIP Support password line identifies the
+	 * The refused VIP Support password line identifies the
 	 * account by ID only. The login is attacker-chosen or personal data and
 	 * stays out of the audit log on this event.
 	 */

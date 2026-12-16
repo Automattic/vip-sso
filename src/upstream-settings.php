@@ -1,7 +1,7 @@
 <?php
 /**
- * Allow-lists for upstream's two enumerated settings (PA-vip-sso-070,
- * A1 review packet Q8).
+ * Allow-lists for upstream's two enumerated settings
+ * (A1 review packet Q8).
  *
  * Upstream registers `sso_enabled` and `sso_role_management` with the
  * sanitize callback 'sanitize_text', a function that does not exist, so
@@ -22,7 +22,7 @@
  *   get the same result. Upstream's own network save also runs
  *   sanitize_text_field() first; that is harmless ahead of this check.
  *
- * Order against the other gates: the PA-047/058 trust gate
+ * Order against the other gates: the trust gate
  * (src/idp-trust.php, priority 1 on `sanitize_option_*` and
  * `pre_update_option_*`) guards `sso_idp_metadata` and `sso_sp_base` only
  * (IdpTrust\trust_options()); neither of these options is a trust input, so
@@ -36,14 +36,14 @@
  * `config_value_ignored` audit line naming the option (never the value).
  * A value stored before this release is left alone: reads are unchanged.
  *
- * Locked SSO Status (PA-vip-sso-076): while VIP_SAML_FORCE decides forced SSO
+ * Locked SSO Status: while VIP_SAML_FORCE decides forced SSO
  * (Admin\is_field_locked( 'sso_enabled' )), `sso_enabled` is not in effect and the
  * settings screen disables the select. Whatever is submitted then keeps the
  * stored value, checked before the allow-list so a disabled control (which
  * posts nothing, or '' from Network Settings) cannot blank it. A different
  * non-empty string, as from WP-CLI or a crafted post, also shows one settings
  * error and one `config_value_ignored` line naming the option. This is the
- * "field is locked, do not store" rule of PA-vip-sso-074 for an upstream
+ * "field is locked, do not store" rule for an upstream
  * option, which is not in VIP's settings array.
  */
 
@@ -81,7 +81,7 @@ function bootstrap() {
 		add_filter( 'sanitize_option_' . $option, __NAMESPACE__ . '\\sanitize', PRIORITY, 2 );
 	}
 
-	// A stored empty SSO Base URL reads as the default (PA-vip-sso-081).
+	// A stored empty SSO Base URL reads as the default.
 	add_filter( 'option_sso_sp_base', 'WPVIP\\SSO\\Config\\default_blank_sp_base', PRIORITY );
 	add_filter( 'site_option_sso_sp_base', 'WPVIP\\SSO\\Config\\default_blank_sp_base', PRIORITY );
 }

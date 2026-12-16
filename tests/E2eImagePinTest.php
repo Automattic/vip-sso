@@ -54,7 +54,7 @@ class E2eImagePinTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-188: a service that is built (shib-idp, idp-lookalike, wordpress-cache) has no
+	 * A service that is built (shib-idp, idp-lookalike, wordpress-cache) has no
 	 * `image:` line, so its base image is an `x-*-image` anchor passed as a
 	 * build argument. Every such anchor is pinned by digest too, and a
 	 * Dockerfile takes its base from an ARG, never from a literal tag.
@@ -70,7 +70,7 @@ class E2eImagePinTest extends TestCase {
 		}
 		$this->assertContains( 'shib-image', $found, 'the Shibboleth IdP base image anchor is declared' );
 
-		// Whatever its anchor is called (PA-vip-sso-186's &idp-base), every
+		// Whatever its anchor is called (the look-alike stack's &idp-base), every
 		// image a build argument names (BASE: *x, CLI: *x) is pinned by digest.
 		$anchors = $this->anchors( $compose );
 		preg_match_all( '/^\s+[A-Z][A-Z0-9_]*:\s*\*([\w-]+)\s*$/m', $compose, $args );

@@ -1,6 +1,6 @@
 <?php
 /**
- * MiniOrange regression pins (PA-vip-sso-179, 0.15.0 plan section 6).
+ * MiniOrange regression pins (0.15.0 plan section 6).
  *
  * The MiniOrange SAML SSO incident (2026-08-26) chained flaws that VIP SSO
  * closes by construction. This file pins, on every path where this plugin

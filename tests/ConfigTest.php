@@ -43,7 +43,7 @@ class ConfigTest extends TestCase {
 		$this->log_file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-log' );
 		$this->previous_log = ini_set( 'error_log', $this->log_file );
 
-		// PA-vip-sso-177: the default signature mode is `covering`, where
+		// The default signature mode is `covering`, where
 		// php-saml's wantAssertionsSigned is off and nothing is a downgrade.
 		// This class's layer-audit tests are about the strict `assertion`
 		// mode and the code that downgrades it, so they start there; the
@@ -133,7 +133,7 @@ class ConfigTest extends TestCase {
 		$config = finalize( [] );
 
 		$this->assertSame( 'https://idp.example.gov/metadata', $config['idp']['entityId'] );
-		$this->assertSame( 'https://example.com/sso/verify', $config['sp']['assertionConsumerService']['url'], 'no trailing slash (PA-vip-sso-152)' );
+		$this->assertSame( 'https://example.com/sso/verify', $config['sp']['assertionConsumerService']['url'], 'no trailing slash' );
 		$this->assertTrue( $config['strict'] );
 	}
 
@@ -316,7 +316,7 @@ class ConfigTest extends TestCase {
 		$config = finalize( [] );
 
 		$this->assertSame( 'https://main.example.com/', $config['sp']['entityId'] );
-		$this->assertSame( 'https://main.example.com/sso/verify', $config['sp']['assertionConsumerService']['url'], 'no trailing slash (PA-vip-sso-152)' );
+		$this->assertSame( 'https://main.example.com/sso/verify', $config['sp']['assertionConsumerService']['url'], 'no trailing slash' );
 	}
 	public function test_idp_slo_url_from_env_enables_single_logout_and_is_advertised_in_metadata(): void {
 		$this->configure_idp_env();
@@ -423,7 +423,7 @@ class ConfigTest extends TestCase {
 				'logoutResponseSigned'    => false,
 				'wantAssertionsSigned'    => false,
 				'wantMessagesSigned'      => true,
-				// PA-vip-sso-181: the request names no authentication context by default.
+				// The request names no authentication context by default.
 				'requestedAuthnContext'   => false,
 				'wantAssertionsEncrypted' => false,
 			],
@@ -434,7 +434,7 @@ class ConfigTest extends TestCase {
 	/**
 	 * The signature policy every install gets without an SP keypair: only
 	 * the two IdP-signature requirements and the requested authentication
-	 * context (none, PA-vip-sso-181), never a key that needs our own private
+	 * context (none), never a key that needs our own private
 	 * key.
 	 */
 	private function assert_keypairless_default( array $config ): void {
@@ -658,7 +658,7 @@ class ConfigTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-177: `false`, `off` and the other explicit false values pick
+	 * `false`, `off` and the other explicit false values pick
 	 * the `covering` mode. That is the default, not a downgrade: signing off
 	 * in php-saml's terms, and no line at all.
 	 *
@@ -715,7 +715,7 @@ class ConfigTest extends TestCase {
 
 	/**
 	 * The same values from a registered config source are read as the same
-	 * modes (PA-vip-sso-177): a source can pick `assertion`, and a false value
+	 * modes: a source can pick `assertion`, and a false value
 	 * is the default mode, so nothing a source returns lowers a mode a
 	 * constant, VIP_SSO_CONFIG or an environment variable chose (those are
 	 * read first; the source is not asked).
@@ -895,7 +895,7 @@ class ConfigTest extends TestCase {
 		} );
 
 		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
-		$this->assertSame( [], $lines, 'PA-vip-sso-177: false is the covering mode, not a downgrade' );
+		$this->assertSame( [], $lines, 'false is the covering mode, not a downgrade' );
 		$this->assertNull( signing_overridden_by() );
 	}
 
@@ -1111,7 +1111,7 @@ class ConfigTest extends TestCase {
 	}
 
 	/**
-	 * SEC-1 shape C, in the covering mode (PA-vip-sso-177): the setting is
+	 * SEC-1 shape C, in the covering mode: the setting is
 	 * covering, an incoming key turns signing on, and a late filter turns it
 	 * off again. The final value is what the setting decided, so nothing was
 	 * downgraded: no line, and no layer is named.
@@ -1245,7 +1245,7 @@ class ConfigTest extends TestCase {
 	 * The kill switch returns early: the observer writes no signing or
 	 * strict mode line, even when a late filter puts a config with signing
 	 * and strict mode off back. It writes the one line that says a config
-	 * arrived after finalize() declined (PA-vip-sso-018, 008-R2-3).
+	 * arrived after finalize() declined (008-R2-3).
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
@@ -1267,7 +1267,7 @@ class ConfigTest extends TestCase {
 		$this->assertNull( signing_overridden_by() );
 	}
 
-	// --- PA-vip-sso-018: a config supplied after finalize() declined ------
+	// --- a config supplied after finalize() declined ------
 
 	private const LATE_CONFIG_LINE = 'vip-sso audit {"event":"config_supplied_after_finalize","name":"wpsimplesaml_config_late"}';
 
@@ -1557,7 +1557,7 @@ class ConfigTest extends TestCase {
 			$config = apply_filters( 'wpsimplesaml_config', [] );
 		} );
 
-		// PA-vip-sso-177 (changes PA-vip-sso-030 for this one case): the
+		// (changes for this one case): the
 		// covering mode is the default, so a sourced false equals it.
 		$this->assertFalse( $config['security']['wantAssertionsSigned'] );
 		$this->assertSame( [], $lines, 'accepted, no config_value_refused, no assertion_signing_disabled' );
@@ -1675,7 +1675,7 @@ class ConfigTest extends TestCase {
 		return false === $at ? $line : substr( $line, $at );
 	}
 
-	// --- VIP_SAML_IDP_METADATA_XML_PATH is a local file path (PA-vip-sso-010, SEC-15)
+	// --- VIP_SAML_IDP_METADATA_XML_PATH is a local file path (SEC-15)
 
 	/**
 	 * Expected Output 16: every URL scheme or stream wrapper, in any case,
@@ -1875,7 +1875,7 @@ class ConfigTest extends TestCase {
 		$this->assertSame( [], $lines, 'a missing local file is not an ignored value' );
 	}
 
-	// --- E3: encryption and message signing are one-way (PA-vip-sso-099) -----
+	// --- E3: encryption and message signing are one-way -----
 
 	/** VIP's settings turn both requirements on: the SP keypair, and both flags. */
 	private function require_encryption_and_message_signing(): void {

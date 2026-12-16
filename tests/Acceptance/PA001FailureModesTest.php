@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-001 acceptance: every "the check itself could not run" path
+ * Acceptance: every "the check itself could not run" path
  * exits 2 with the ticket's `::error` text, distinguishable from drift (1),
  * and still writes the job summary table. Written from the ticket only.
  */
@@ -212,7 +212,7 @@ class PA001FailureModesTest extends PA001TestCase {
 		$this->assert_summary_table( $r );
 	}
 
-	// PA-vip-sso-006 EO-1: a lock constraint the resolve guard rejects is exit 2, not a fatal (255).
+	// EO-1: a lock constraint the resolve guard rejects is exit 2, not a fatal (255).
 	public function test_pa006_odd_lock_constraint_exits_2_without_a_fatal(): void {
 		$r = $this->run_check( [ 'lock' => PA001Harness::lock( '0.5.5', '^3.8.1 --repository={"type":"path"}' ) ] );
 		$this->assert_check_failed( $r );

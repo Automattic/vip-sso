@@ -109,7 +109,7 @@ class JetpackSsoForcedTest extends TestCase {
 		$this->addToAssertionCount( 1 );
 	}
 
-	// --- The opt-in filter (PA-vip-sso-029) ----------------------------------
+	// --- The opt-in filter ----------------------------------
 
 	public function test_the_opt_in_filter_refuses_it_on_a_site_that_is_not_forced(): void {
 		$GLOBALS['__wp_filters']['vip_sso_refuse_jetpack_sso'][10][] = '__return_true';

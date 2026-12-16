@@ -1,7 +1,7 @@
 <?php
 /**
  * Identity provider trust is a network decision in per-site mode
- * (red-team 0.8.0 V-01, PA-vip-sso-047).
+ * (red-team 0.8.0 V-01).
  *
  * Saves are driven through save_option() and add_option_like(), which call
  * the hooks in core's order (update_option(): `sanitize_option_{$option}`,
@@ -296,7 +296,7 @@ class IdpTrustTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-058, from the never-saved state (verify 0.8.0 r3 V-01): the
+	 * From the never-saved state (verify 0.8.0 r3 V-01): the
 	 * option is absent, upstream renders home_url('/') in the field, and a
 	 * save of Settings > General posts it back. Red on the base commit, where the option is not gated and the default gets stored.
 	 */

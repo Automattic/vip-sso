@@ -250,7 +250,7 @@ test.describe( 'names equal visible labels (axe accepts placeholders)', () => {
 			await expect( page.getByRole( role, { name, exact: true } ), name ).toHaveAttribute( 'id', id );
 		}
 
-		// PA-vip-sso-024: VIP SSO ignores the debug-cookie option, and says so
+		// VIP SSO ignores the debug-cookie option, and says so
 		// in visible text that is also the control's description.
 		const debug = page.getByRole( 'checkbox', { name: 'SSO Debug via Cookies', exact: true } );
 		await expect( debug ).toBeDisabled();
@@ -402,8 +402,8 @@ test.describe( 'save errors instead of a bare "Settings saved." (F5, F6)', () =>
 		await loginLocally( page, NET );
 		await page.goto( `${ NET }/wp-admin/network/settings.php` );
 		try {
-			// The network's IdP is pinned by code, so the textarea is readonly
-			// (PA-vip-sso-076). The server still validates a posted value, so
+			// The network's IdP is pinned by code, so the textarea is readonly.
+			//The server still validates a posted value, so
 			// post one the way a crafted request would.
 			const metadata = page.getByRole( 'textbox', { name: 'SSO IdP Metadata', exact: true } );
 			await expect( metadata, 'readonly under a pinned IdP' ).toHaveAttribute( 'readonly', '' );

@@ -7,7 +7,7 @@ const LOGIN = 'entra-slo-user@example.test';
 const ENTRA_SLO_ISSUER = `https://login.microsoftonline.com/${ L.ENTRA_TENANT }/`;
 
 /**
- * PA-vip-sso-186, for PA-vip-sso-187: the shape of Entra's single logout answer, from the
+ * For the shape of Entra's single logout answer, from the
  * Entra-like IdP (8210; lookalike/web/entra-slo.php). Entra supports SP-initiated logout over
  * HTTP-Redirect only. Its LogoutResponse carries the Issuer
  * https://login.microsoftonline.com/<tenant>/, not the sign-in Issuer

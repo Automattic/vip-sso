@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time network step for the e2e Shibboleth IdP (PA-vip-sso-188): pull the
+# One-time network step for the e2e Shibboleth IdP: pull the
 # pinned InCommon TAP Shibboleth IdP image by digest, prove the digest is what
 # the tag resolves to today, and print the layout facts the image build in
 # tests/e2e/shibboleth/Dockerfile assumes, so a mismatch is read here and not

@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-167, fix batch 1 of 0.13.0: the red team's forced interleavings
+ * Fix batch 1 of 0.13.0: the red team's forced interleavings
  * on the binding lock (reports/redteam-0.13.0-validated.md VAL-02 to VAL-05,
  * validate/poc-10-lock-races.php), written as regressions, plus the same
  * races in the modes the validator read and did not race: per-site SSO
@@ -514,7 +514,7 @@ class BindingFixBatchRaceTest extends TestCase {
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------
-	// PA-vip-sso-169, verify 0.13.0 r3 V3-01: a claim that could not be read decides nothing. For an account a first
+	// Verify 0.13.0 r3 V3-01: a claim that could not be read decides nothing. For an account a first
 	// login may not bind, the row stays and the sign-in is refused `store_unavailable`. (0.13.0 read the error as
 	// "nobody holds it", removed the row and refused `unbound_privileged`.)
 	// ---------------------------------------------------------------------------------------------------------------
@@ -631,7 +631,7 @@ class BindingFixBatchRaceTest extends TestCase {
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------
-	// PA-vip-sso-169, verify 0.13.0 r3 V3-03: the settlement that binds an account says so.
+	// Verify 0.13.0 r3 V3-03: the settlement that binds an account says so.
 	// ---------------------------------------------------------------------------------------------------------------
 
 	/** Red on fa22985: accepted and bound whole with no `identity_bound` line, so nothing showed the unbind undone. */

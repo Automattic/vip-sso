@@ -4,10 +4,10 @@
  * calls (jetpack-connection package, Automattic\Jetpack\Connection\Manager),
  * and core's IXR_Error, for two consumers:
  *
- * - the jetpack_connection preflight check (PA-vip-sso-045): is_connected(),
+ * - the jetpack_connection preflight check: is_connected(),
  *   get_connection_owner_id(), get_tokens()->get_user_tokens(),
  *   get_connected_users();
- * - src/jetpack.php (PA-vip-sso-044): get_connection_owner_id() for the owner
+ * - src/jetpack.php: get_connection_owner_id() for the owner
  *   exemption, and IXR_Error for the jetpack.jsonAPI guard.
  *
  * Jetpack is not loaded in the test harnesses. State is static so a test sets
@@ -24,10 +24,10 @@ namespace Automattic\Jetpack\Connection {
 			/** @var bool What is_connected() returns. */
 			public static $connected = false;
 
-			/** @var int|false Owner for the preflight tests (PA-vip-sso-045). */
+			/** @var int|false Owner for the preflight tests. */
 			public static $owner_id = false;
 
-			/** @var int|false Owner for the token refusal tests (PA-vip-sso-044). */
+			/** @var int|false Owner for the token refusal tests. */
 			public static $vip_sso_test_owner_id = false;
 
 			/** @var array|false The user_tokens option: user ID => token. */

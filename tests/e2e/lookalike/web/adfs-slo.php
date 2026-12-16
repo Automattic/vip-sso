@@ -1,6 +1,6 @@
 <?php
 /**
- * The AD FS-like single logout endpoint (PA-vip-sso-186). AD FS percent-encodes
+ * The AD FS-like single logout endpoint. AD FS percent-encodes
  * HTTP-Redirect messages with lowercase hex (%2f, not %2F) and signs that exact
  * string; a receiver that re-encodes before verifying rejects every message. Three uses:
  *

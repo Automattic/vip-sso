@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-005 acceptance: EncryptedID is refused on SOAP logout, never decrypted.
+ * Acceptance: EncryptedID is refused on SOAP logout, never decrypted.
  *
  * Source: ticket Decision section, Expected Output 8, and the Acceptance
  * Criterion on the EncryptedID refusal (any xmlenc-namespace element, or any

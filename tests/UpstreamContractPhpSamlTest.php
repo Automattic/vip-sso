@@ -1,9 +1,9 @@
 <?php
 /**
  * bin/check-upstream-contract.php pins the php-saml method the VIP layer
- * calls on upstream's Auth instance (PA-vip-sso-158).
+ * calls on upstream's Auth instance.
  *
- * Auth::getLastResponseXML() has been relied on since PA-vip-sso-150: the
+ * Auth::getLastResponseXML() has been relied on since the
  * Recipient check, replay protection, identity binding and the logout
  * handlers read the message php-saml just validated through it. php-saml is
  * upstream's dependency, so an upstream bump can move it; the contract run
@@ -21,8 +21,8 @@ class UpstreamContractPhpSamlTest extends TestCase {
 	private const AUTH_PINNED = 20;
 
 	/**
-	 * How many php-saml members the contract pins in all (PA-vip-sso-170):
-	 * Auth 20 (16, plus the 3 PA-vip-sso-169 added, plus getAttributes for PA-vip-sso-178/182), Settings 13 (12, plus
+	 * How many php-saml members the contract pins in all:
+	 * Auth 20 (16, plus the 3 added, plus getAttributes), Settings 13 (12, plus
 	 * the `$_sp` property Security\use_settings_private_key() sets, verify 0.15.0 r1 F-03), LogoutRequest 6,
 	 * LogoutResponse 8, Utils 9, IdPMetadataParser 2.
 	 */
@@ -219,7 +219,7 @@ class UpstreamContractPhpSamlTest extends TestCase {
 		$this->assertStringContainsString( 'getLastResponseXML()', $out );
 	}
 
-	// --- Settings, LogoutRequest, LogoutResponse, Utils, IdPMetadataParser (PA-vip-sso-170) ---
+	// --- Settings, LogoutRequest, LogoutResponse, Utils, IdPMetadataParser ---
 
 	/** @return string[] src/*.php sources by file name. */
 	private static function src_sources(): array {

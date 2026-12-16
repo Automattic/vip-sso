@@ -273,7 +273,7 @@ function run( array $args = array() ) {
 }
 
 /**
- * IdP classes that `idp_profile` can name (PA-vip-sso-184, G5; plan 0.15.0
+ * IdP classes that `idp_profile` can name (G5; plan 0.15.0
  * section 5), most specific first. Detection reads only the configured IdP
  * entity ID and sign-in URL (from the metadata, constants or screen): the
  * host, compared whole or by dot-boundary suffix, never a substring, so
@@ -509,7 +509,7 @@ function idp_profile_for( $entity_id, $sso_url ) {
 }
 
 /**
- * Add `idp_profile` to the config check's detail (PA-vip-sso-184, G5): the
+ * Add `idp_profile` to the config check's detail (G5): the
  * class of IdP the configured entity ID or sign-in URL names, what VIP SSO
  * works out on its own for that class (`auto_detected`) and what the IdP or
  * the operator still has to do (`needs`). Hints only: the status and message
@@ -564,7 +564,7 @@ function with_idp_profile( array $result, array $config ) {
 
 /**
  * Add `attributes_matched` to a check's detail: which attribute names the last
- * recorded sign-in matched (Users\record_attributes_matched(), PA-vip-sso-182).
+ * recorded sign-in matched (Users\record_attributes_matched()).
  * Names only, never a value and never the response. Absent until a sign-in has
  * been recorded, so a report without one is unchanged.
  *
@@ -601,12 +601,12 @@ function with_attributes_matched( array $result ) {
 /**
  * Network options a network-mode run reads, in the order they are first
  * needed: upstream's get_sso_settings() (six), this plugin's settings, the
- * installer self-test result that Store\status() reads (PA-vip-sso-135,
- * verify 0.11.0 r2 V2-02). prime_network_options() adds the store's own
+ * installer self-test result that Store\status() reads
+ * (verify 0.11.0 r2 V2-02). prime_network_options() adds the store's own
  * (Store\network_options_to_prime()): the managed SP keypair the sp_keypair
  * check reads, which only src/store.php may name.
  *
- * PA-vip-sso-066 (verify 0.8.0 V-05): on a multisite main site each of these
+ * (verify 0.8.0 V-05): on a multisite main site each of these
  * was an uncached sitemeta read, one query apiece (8 queries). Priming them
  * together is one query. Reads still go through get_site_option() and its
  * filters; priming only fills the cache they read from.
@@ -1101,7 +1101,7 @@ function check_config( array $built, ?callable $supplied = null ) {
 	}
 
 	// A document naming several identity providers is refused, not read for
-	// its first (PA-vip-sso-183): say how many and what to do. A count and a
+	// its first: say how many and what to do. A count and a
 	// source name, never an entity ID.
 	$ambiguous = metadata_ambiguous();
 
@@ -1356,7 +1356,7 @@ function missing_idp_settings() {
  * assertions, forced SSO, or the unsolicited-response refusal (warn;
  * detail.refused_source), and, on a multisite in network mode with no
  * configuration built, WP Simple SAML settings stored on this site that the
- * empty network settings hide (warn; detail.site_settings, PA-vip-sso-101).
+ * empty network settings hide (warn; detail.site_settings).
  *
  * @param array         $config   Built config. The site-settings warning applies
  *                                only when it is empty. Default [].
@@ -1414,7 +1414,7 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 	}
 
 	// VIP_SAML_NETWORK_MODE is never taken from a config source: a sourced
-	// false would lift forced SSO (PA-vip-sso-147). Names only.
+	// false would lift forced SSO. Names only.
 	$never_applied = array_values( array_filter( NEVER_APPLIED_SOURCE_SETTINGS, 'WPVIP\\SSO\\source_refused' ) );
 
 	if ( $never_applied ) {
@@ -1443,8 +1443,8 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 	}
 
 	// A network moved from WP Simple SAML activated per site keeps its
-	// settings in each site's options, and network mode reads the network's
-	// (PA-vip-sso-101). Nothing built, nothing supplied in code or a path,
+	// settings in each site's options, and network mode reads the network's.
+	//Nothing built, nothing supplied in code or a path,
 	// and the settings sit on this site: say why SSO is empty.
 	// Only reads options when no config was built, so a working run pays
 	// nothing; only this site, since reading the main site's would switch
@@ -1544,7 +1544,7 @@ function is_https( $url ) {
  * An extra is a signing certificate after the first that
  * VIP_SAML_IDP_CERT_NEW does not name: one that only the configured (pasted)
  * IdP metadata lists. It can verify a response, and an account first bound
- * under it records it alone (Identity\certs_to_record(), PA-vip-sso-164), so
+ * under it records it alone (Identity\certs_to_record()), so
  * that account is refused `idp_cert_mismatch` when the IdP signs with the
  * first certificate again. The warning comes before that:
  * `detail.extra_signing_certs` is their number, never a fingerprint. Read
@@ -1672,13 +1672,13 @@ function check_idp_endpoints( array $config ) {
 		$warns[] = 'The IdP single logout URL does not use https://.';
 	}
 
-	// PA-vip-sso-195: a supplied value that names this site was dropped, so
+	// A supplied value that names this site was dropped, so
 	// sign-out never sends a LogoutRequest to the site itself.
 	if ( slo_url_is_own( idp_slo_url_configured() ) ) {
 		$warns[] = 'The configured single logout URL (VIP_SAML_IDP_SLO_URL or the setting) is this site\'s own /sso/sls address, so it is ignored. Unless the identity provider\'s metadata supplies its own logout service, sign-out sends no logout request to the identity provider. Set the identity provider\'s logout URL instead.';
 	}
 
-	// PA-vip-sso-199: the same for a SingleLogoutService in the identity
+	// The same for a SingleLogoutService in the identity
 	// provider metadata (pasted or from the file). Recorded by the config
 	// build above, so no extra read.
 	if ( metadata_slo_dropped() ) {
@@ -1726,8 +1726,8 @@ function check_sp_endpoints( array $config ) {
 	$shown_acs  = redact_userinfo( $acs );
 	$shown_base = redact_userinfo( $custom_base );
 
-	// Both builders advertise /sso/verify with no trailing slash
-	// (PA-vip-sso-152). A config that still carries the slash (a filter, say)
+	// Both builders advertise /sso/verify with no trailing slash.
+	//A config that still carries the slash (a filter, say)
 	// names the same route, so the slash alone is not a mismatch.
 	if ( null === $acs_text ) {
 		$fails[] = not_text( 'The ACS URL' );
@@ -1781,7 +1781,7 @@ function check_sp_endpoints( array $config ) {
 		$warns[] = 'The site home URL does not use https://, so the IdP posts sign-in responses over plain http.';
 	}
 
-	// What the sign-in request asks the identity provider for (PA-vip-sso-181).
+	// What the sign-in request asks the identity provider for.
 	$request = sign_in_request_profile( $config );
 
 	if ( $request['authn_context_ignored'] ) {
@@ -1817,7 +1817,7 @@ function check_sp_endpoints( array $config ) {
 
 /**
  * The NameIDPolicy Format and the authentication context the sign-in request
- * carries, as the built config says (PA-vip-sso-181). Values are read from
+ * carries, as the built config says. Values are read from
  * the config, so a filter that changed them is shown as it will be sent;
  * sources are setting sources only (a constant, VIP_SSO_CONFIG, an
  * environment variable, a config source) or `default`, never a value.
@@ -1915,7 +1915,7 @@ function redact_userinfo( $url ) {
  * leading zeros or the closing semicolon (&#64;, &#064, &#x40;, &#X0040;),
  * and the non-standard %u0040.
  *
- * And a backslash escape of @ anywhere in the value (PA-vip-sso-019):
+ * And a backslash escape of @ anywhere in the value:
  * \x40, \x040, \x{40}, \u0040, \u{40}, any case. Most languages read
  * \x40 as two hex digits and \u0040 as four, so a digit after one does
  * not change it. The octal escapes \100 (C, PHP, Python) and \0100 (echo -e,
@@ -1979,7 +1979,7 @@ function authority_has_escape( $value ) {
  * option means the default, which is the SP root, so '' is equivalent.
  *
  * The value comes from Config\stored_sp_base(), past the read filter that
- * turns a stored '' into the default (PA-vip-sso-081), so a stored blank is
+ * turns a stored '' into the default, so a stored blank is
  * '' here too.
  *
  * @param string $sp_root The SP's own home URL, Config\sp_home_url( '/' ).
@@ -2082,8 +2082,8 @@ function check_sp_keypair( array $config, $now, $warn_days ) {
 
 /**
  * sp_keypair when no operator keypair is set: the two managed keypairs, the
- * decrypt-only encryption keypair (PA-vip-sso-180) and the sign-only signing
- * keypair (PA-vip-sso-191), both through SpKey. Read-only: it never makes a
+ * decrypt-only encryption keypair and the sign-only signing
+ * keypair, both through SpKey. Read-only: it never makes a
  * keypair (that happens on the first SP metadata request or `wp vip-sso sp-key
  * rotate`) and never prints a key, sealed or not. Fails when either record
  * cannot be used: an identity provider that encrypts would be refused, or
@@ -2265,7 +2265,7 @@ function key_matches_cert( $key, $cert ) {
  * in strict mode, so strict mode off fails the check whatever the signing
  * settings say.
  *
- * The signature mode (PA-vip-sso-177): `assertion` when wantAssertionsSigned
+ * The signature mode: `assertion` when wantAssertionsSigned
  * is on (the Assertion itself must be signed), `covering` when it is off (a
  * verified signature on the Response or the Assertion that covers the one
  * assertion). `covering` is the default and passes. It is a warning only
@@ -2274,7 +2274,7 @@ function key_matches_cert( $key, $cert ) {
  * (Security\require_covering_signature()) runs in both modes, whatever any
  * filter does, and `signature_floor` says so. Config\harden() turns strict on and debug off; only code
  * that runs after it, such as a vip_simple_saml_settings filter, can undo
- * that. Either one fails the check (debug: PA-vip-sso-067).
+ * that. Either one fails the check (debug:).
  *
  * @param \OneLogin\Saml2\Settings|null $settings Validated settings.
  * @param array                         $config   Built config.
@@ -2316,7 +2316,7 @@ function check_signature_policy( $settings, array $config = array() ) {
 		$warns[]                                   = sprintf( 'A %s filter tried to turn off wantMessagesSigned, which VIP_SAML_WANT_MESSAGES_SIGNED requires. VIP SSO kept it on and wrote a config_value_refused audit line. Remove that code.', $refused );
 	}
 
-	// A fail, not a warning (PA-vip-sso-067, PA-036): with debug on, php-saml
+	// A fail, not a warning: with debug on, php-saml
 	// prints its validation text itself while it validates a response, before
 	// any die handler runs, so the uniform sign-in refusal cannot mask it.
 	if ( $detail['debug'] ) {
@@ -2506,8 +2506,8 @@ function reject_unsolicited_split() {
  * refuses every SP-initiated sign-in. With VIP_SAML_REJECT_UNSOLICITED on and
  * no persistent object cache (wp_using_ext_object_cache(), a global read and
  * no query) it warns that the sign-in start cap and the hourly audit-line
- * limits need one (PA-vip-sso-169); the ceiling past which a start is bound
- * by a signed cookie instead of rows (PA-vip-sso-174) is never reached there.
+ * limits need one; the ceiling past which a start is bound
+ * by a signed cookie instead of rows is never reached there.
  * With it on and a `True-Client-IP` or
  * `CF-Connecting-IP` header that differs from REMOTE_ADDR it warns that a
  * reverse proxy without request header verification makes every visitor
@@ -2517,7 +2517,7 @@ function reject_unsolicited_split() {
  * (reject_unsolicited_split(), red team 0.14.0 VAL-I4).
  *
  * `allow_unauthenticated_cbc` reports the escape hatch
- * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC (PA-vip-sso-099, E1) and warns while it
+ * VIP_SAML_ALLOW_UNAUTHENTICATED_CBC (E1) and warns while it
  * is on, with `allow_unauthenticated_cbc_source` naming where it was set
  * (a Dashboard variable lowers this protection without a deploy). See
  * encryption_posture() for it, the settings that are set but not applied
@@ -2623,7 +2623,7 @@ function check_crypto_posture( $settings ) {
 		$warns[] = 'SHA-1 is configured for digests in the final SAML settings, usually by a vip_simple_saml_settings filter. Use SHA-256.';
 	}
 
-	// The floor on what the identity provider sends (PA-vip-sso-037).
+	// The floor on what the identity provider sends.
 	if ( 'sha1' === $detail['inbound_algorithm_floor'] ) {
 		$warns[] = 'VIP_SAML_ALLOW_SHA1 is on, so messages from the identity provider signed with RSA-SHA1 or SHA-1 digests are accepted. Switch the identity provider to SHA-256, then remove it.';
 	}
@@ -2673,7 +2673,7 @@ function proxied_without_header_verification() {
 }
 
 /**
- * The encryption half of crypto_posture (PA-vip-sso-099): adds to $detail
+ * The encryption half of crypto_posture: adds to $detail
  * and returns the warnings.
  *
  * - E1: VIP_SAML_ALLOW_UNAUTHENTICATED_CBC on warns with the fix, and says
@@ -2936,7 +2936,7 @@ const ROLE_MAP_SITES_EXAMINED = 200;
 
 /**
  * Site IDs of `sites` mappings that are not live sites of this network:
- * deleted, never existed, or on another network (PA-vip-sso-203). Reads each
+ * deleted, never existed, or on another network. Reads each
  * with get_site() (cached, no blog switch, so the multisite blog-switch
  * budget is untouched) for at most ROLE_MAP_SITES_EXAMINED distinct IDs.
  *
@@ -2981,7 +2981,7 @@ function role_map_unavailable_sites( array $map ) {
  * slug, a non-empty list of role slugs, or an object with a `network` list
  * and/or a `sites` map of site ID to such a list. Anything else (an unknown
  * object, an empty list, a bare site-ID object, a non-string entry) changes
- * no role at sign-in (PA-vip-sso-103).
+ * no role at sign-in.
  *
  * @param mixed $value One role map value.
  * @return bool
@@ -3003,7 +3003,7 @@ function is_recognized_role_map_value( $value ) {
 		return true;
 	};
 
-	// The same recognizer sign-in uses (PA-vip-sso-118).
+	// The same recognizer sign-in uses.
 	$kind = role_map_value_kind( $value );
 
 	if ( ROLE_MAP_FLAT === $kind || ROLE_MAP_EMPTY === $kind ) {
@@ -3123,7 +3123,7 @@ function mapped_roles( $value ) {
  * DISALLOW_FILE_MODS false, installing or editing a plugin or theme is
  * code execution; on VIP, activate_plugins still switches reviewed code on
  * and off. Also core, update, file, theme-switching, user-deletion and
- * network site capabilities (PA-vip-sso-102): each lets a role take over or
+ * network site capabilities: each lets a role take over or
  * reshape the site. A capability list, not a role name check: a custom role
  * with any of these warns.
  *
@@ -3231,7 +3231,7 @@ function check_force_sso( ?callable $resolve_forced = null ) {
 /**
  * Where VIP_SAML_FORCE comes from, in env()'s precedence: VIP_SSO_CONFIG, a
  * constant, an environment variable (named), a config source (the
- * filter), then the settings screen. PA-vip-sso-112.
+ * filter), then the settings screen..
  *
  * @return string
  */
@@ -3338,7 +3338,7 @@ const JETPACK_LINKED_IDS_CAP = 50;
  * jetpack_connection: WordPress.com signs requests to the site with the
  * Jetpack connection, and a request signed for a user's linked WordPress.com
  * account (a user token) acts as that user over the REST API and Jetpack's
- * XML-RPC methods without the IdP (I-13, PA-vip-sso-043). Warns when users
+ * XML-RPC methods without the IdP (I-13). Warns when users
  * other than the connection owner hold a user token that VIP SSO does not
  * refuse, and when the connection owner is not a VIP machine account, which
  * no SSO setting covers. Report only: pass or warn.
@@ -3363,7 +3363,7 @@ function check_jetpack_connection( ?callable $resolve_forced = null ) {
 	// Null when the connection has no owner user (blog token only).
 	$owner_vip = '' === $owner_login ? null : in_array( $owner_login, JETPACK_VIP_OWNER_LOGINS, true );
 
-	// One definition of the gate, shared with the runtime refusal (PA-vip-sso-067).
+	// One definition of the gate, shared with the runtime refusal.
 	$refusing = refusal_active();
 	$open     = array();
 	$refused  = 0;
@@ -3373,7 +3373,7 @@ function check_jetpack_connection( ?callable $resolve_forced = null ) {
 			continue;
 		}
 
-		// The per-user exemption from the refusal (PA-vip-sso-044).
+		// The per-user exemption from the refusal.
 		if ( $refusing && ! apply_filters( 'vip_sso_allow_jetpack_user_token', false, $user_id ) ) {
 			++$refused;
 			continue;
@@ -3448,7 +3448,7 @@ function jetpack_linked_users_message( $count, $refusing, ?callable $resolve_for
 
 /**
 /**
- * Whether VIP_SAML_REFUSE_JETPACK_USER_TOKENS is on (PA-vip-sso-057). Reads
+ * Whether VIP_SAML_REFUSE_JETPACK_USER_TOKENS is on. Reads
  * the setting only; no query.
  *
  * @return bool
@@ -3722,7 +3722,7 @@ function check_replay_store() {
 
 /**
  * back_channel_logout: whether POST /sso/sls accepts a SOAP (back-channel)
- * logout request, and why (PA-vip-sso-097). It does only when the IdP
+ * logout request, and why. It does only when the IdP
  * metadata the site holds lists a SOAP SingleLogoutService; otherwise the
  * request is refused before its body is parsed. Never a warning or failure:
  * off is the default for a site whose IdP does not use back-channel logout.

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Opt-in Okta e2e suite (PA-vip-sso-141): the real sign-in flows against an Okta
+# Opt-in Okta e2e suite: the real sign-in flows against an Okta
 # org, on local WordPress instances. Never part of composer test, tests/e2e/run.sh
 # or CI. Compose project `e2e-okta`, ports 8190 (single), 8194 (network),
 # 8200 (per-site); no Keycloak.
 #
-# Needs OKTA_ORG_HOST and the PA-vip-sso-140 state file
+# Needs OKTA_ORG_HOST and the state file
 # (tests/e2e-okta/.state/okta.json, from `bin/okta.mjs setup`). OKTA_API_TOKEN is
 # optional: without it the cases that change Okta objects (group moves, key
 # rotation) skip. Fill both with `source tests/e2e-okta/bin/env.sh` first.
@@ -16,7 +16,7 @@
 #               Run it before `okta.mjs setup`: with sp.crt present, setup sends it
 #               to every app (SLO) and asks for assertion encryption on `single`
 #
-# PA-vip-sso-155 specs 10-14 need no extra flag: forced SSO and name sync use the
+# Specs 10-14 need no extra flag: forced SSO and name sync use the
 # env-override fixture and the Okta Users API. Run `okta.mjs setup` again first so
 # the apps send the name attributes and register the canonical ACS (no slash).
 #
@@ -137,7 +137,7 @@ define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "
 
 # Per-site mode: no IdP constants (they would be network-wide); the specs store each site's IdP metadata.
-# Every instance gets the SP keypair (PA-vip-sso-149) so it signs its LogoutRequest.
+# Every instance gets the SP keypair so it signs its LogoutRequest.
 export WORDPRESS_CONFIG_EXTRA_PERSITE="
 ${VIP_CONFIG}
 define( 'WP_ALLOW_MULTISITE', true );

@@ -71,7 +71,7 @@ test( 'a forged, unsigned SOAP logout request is refused with a SOAP fault and e
 } );
 
 /**
- * PA-vip-sso-059: the SHA-1 floor on the SOAP back channel (PA-vip-sso-037),
+ * The SHA-1 floor on the SOAP back channel,
  * against Keycloak's real SOAP client. Keycloak signs the LogoutRequest it
  * POSTs with the client's `saml.signature.algorithm`, so switching the 8096
  * client to RSA_SHA1 makes the IdP itself send an RSA-SHA1 signed request

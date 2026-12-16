@@ -1,6 +1,6 @@
 <?php
 /**
- * SimpleSAMLphp configuration for the look-alike IdP (PA-vip-sso-186).
+ * SimpleSAMLphp configuration for the look-alike IdP.
  *
  * Minimal on purpose: only what a hosted IdP with a static user list needs. The
  * admin module is off, nothing is stored, errors go to the container log. The salt

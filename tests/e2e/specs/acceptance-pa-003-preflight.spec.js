@@ -5,14 +5,14 @@ const { test, expect } = require( '@playwright/test' );
 const { wp, resetUiConfiguredInstance } = require( './helpers' );
 
 /**
- * PA-vip-sso-003 acceptance (PresAux QA): `wp vip-sso preflight` on the real
+ * Acceptance (PresAux QA): `wp vip-sso preflight` on the real
  * e2e stack.
  *
  * Written from the ticket's Expected Output, Acceptance Criteria and NFRs,
  * not from the implementation. It lives in its own file instead of extending
  * cli-and-abilities.spec.js (which the developer extends per AC7) so the two
  * cannot collide at merge; SecUnit may fold them together. Traceability:
- * vault Projects/vip-sso/reports/qa-plan-PA-vip-sso-003.md.
+ * vault Projects/vip-sso/reports/qa-plan-.md.
  *
  * Sidecars: cli (8090, default: Keycloak IdP, no SP keypair, constant role
  * map with CMS-Admins -> administrator), cli-killswitch (8093),
@@ -62,7 +62,7 @@ const check = ( report, id ) => {
  * PHP is double-quote only so it survives the shell's single quotes.
  */
 /*
- * PA-vip-sso-026 (plan 3.2 j): the identity_binding check lists
+ * (plan 3.2 j): the identity_binding check lists
  * administrator-level accounts with one capped role query (users joined to
  * usermeta on the capabilities key) and loads their meta in chunks of 500
  * (usermeta by user_id). Those are the only user-table queries preflight may
@@ -70,7 +70,7 @@ const check = ( report, id ) => {
  * the number of users (the multisite scale test below proves it at +500
  * users).
  *
- * PA-vip-sso-114 (followups 39c): the ceilings are the measured counts, not
+ * (followups 39c): the ceilings are the measured counts, not
  * headroom. verify-0.6.1 V-2 measured them with SAVEQUERIES around
  * Preflight\run(): 2 on a single site (the capped role query plus one usermeta
  * chunk) and 3 on the multisite main site (the same plus the Super Admin login
@@ -79,7 +79,7 @@ const check = ( report, id ) => {
  * A new user-table read in the check fails this spec instead of fitting under
  * a spare allowance. Verify must run it and report the measured value.
  *
- * PA-vip-sso-157 (0.12.1, red-team PR-02) and verify 0.12.1 r3 V3-01, V3-03:
+ * (0.12.1, red-team PR-02) and verify 0.12.1 r3 V3-01, V3-03:
  * in network mode on a multisite the check counts the administrator-level
  * accounts of every site of the network, so its statements there are four,
  * each naming a user or site table (verify r3 measured 4, constant at 2, 10
@@ -92,20 +92,20 @@ const check = ( report, id ) => {
  *      statement since V3-03: no DISTINCT, no ORDER BY, no count statement;
  *   3. the Super Admin logins: WP_User_Query with blog_id 0, `FROM
  *      <prefix>users WHERE 1=1 AND user_login IN (...)`, which has no
- *      capabilities join since PA-157;
+ *      capabilities join;
  *   4. their meta: `FROM <prefix>usermeta WHERE user_id IN (...)`.
  * A single site is unchanged: the capped role query and one usermeta chunk.
  * Developer-derived for statement 2 (the others are verify r3's measured
  * text); verify must run it and report the measured value.
  */
 const BINDING_QUERIES = 2;
-// PA-vip-sso-175 (0.14.0, plan 3.1 and D7): the network count pages sites and puts the main site first. It is one
+// (0.14.0, plan 3.1 and D7): the network count pages sites and puts the main site first. It is one
 // statement more than the four above: Store\role_holders() for the main site alone, get_sites() (a page of 200 other
 // sites), Store\role_holders() for that page, the Super Admin logins, the usermeta read = 5. Developer-derived from the
 // plan (28 queries at the P1 cell, 27 before); verify reports the measured value and tightens these.
 const MULTISITE_BINDING_USER_QUERIES = 5;
 // The restated NFR's total (20 plus the check's own allowance of 4) is unchanged by the tightening above.
-// PA-vip-sso-126 (0.11.0): replay_store runs one query, Store\status() (the oldest expiry and a probe of both claim tables), so the total is 20 + 4 + 1. Verify reports the measured value.
+// (0.11.0): replay_store runs one query, Store\status() (the oldest expiry and a probe of both claim tables), so the total is 20 + 4 + 1. Verify reports the measured value.
 const REPLAY_STORE_QUERIES = 1;
 const SINGLE_SITE_TOTAL_QUERIES = 20 + 4 + REPLAY_STORE_QUERIES;
 // The identity_binding check's own statements, each by what only it runs:
@@ -150,7 +150,7 @@ function metrics( r ) {
 	return JSON.parse( line.slice( 'PA003_METRICS '.length ) );
 }
 
-test.describe( 'PA-003 wp vip-sso preflight', () => {
+test.describe( 'wp vip-sso preflight', () => {
 	test( 'AC1: preflight appears in wp help vip-sso', () => {
 		expect( wp( 'cli', 'help vip-sso' ) ).toMatch( /^\s*preflight\b/m );
 	} );
@@ -186,7 +186,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 		expect( report.plugin_version ).toBe( version );
 	} );
 
-	test( 'PA-045: jetpack_connection passes as jetpack_inactive on the stack, which does not load Jetpack', () => {
+	test( 'jetpack_connection passes as jetpack_inactive on the stack, which does not load Jetpack', () => {
 		const { report } = preflightJson( 'cli' );
 
 		expect( check( report, 'jetpack_connection' ) ).toEqual( {
@@ -327,7 +327,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 * than the main site, query and switch counts constant as sites and users
 	 * grow, and the main-site counts at most the post-trim measured values.
 	 *
-	 * MEASURED by QA r2 on 2026-10-01 at feat/PA-vip-sso-003 9390e40,
+	 * MEASURED by QA r2 on 2026-10-01 at feat/ 9390e40,
 	 * cli-multisite (subdomain, network mode), pinned VIP mu-plugins
 	 * b40595c9: 27 queries (20 x DESCRIBE wp_multi_posts + 7 sitemeta reads)
 	 * and 20 switch_blog events, all 1->1 (5 get_home_url( main ) calls x 4
@@ -335,13 +335,13 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 * get_config(), get_config_from_db() and filter_forced_sso()). Identical
 	 * at 2, 10 and 40 sites and with 1,001 users. QA r1 at 7de4ba9: 43 and 36.
 	 *
-	 * PA-vip-sso-032 (0.7.0) added one read: the dashboard_sync check read the
+	 * (0.7.0) added one read: the dashboard_sync check read the
 	 * stored member role index, an uncached sitemeta miss on the multisite
 	 * main site: 27 + 1 = 28 (verify 0.6.2 r1 measured 28 + 4 binding = 32).
-	 * PA-vip-sso-137 (0.12.0) removed the Dashboard sync and that read; the
+	 * (0.12.0) removed the Dashboard sync and that read; the
 	 * figures below were derived while it existed.
 	 *
-	 * PA-vip-sso-066 (0.9.1, verify 0.8.0 V-05 had no headroom at 32 of 32):
+	 * (0.9.1, verify 0.8.0 V-05 had no headroom at 32 of 32):
 	 * run() primes the 8 sitemeta options it reads (the 6 upstream
 	 * get_sso_settings() options, vip_simple_saml_settings and the stored
 	 * Dashboard role index, the last since removed) with one wp_prime_network_option_caches() query,
@@ -353,7 +353,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 * a single site (0.8.0 measured 32 = 27 + 5). The extra FOUND_ROWS() is not
 	 * chased in 0.9.1 (SecUnit ruling).
 	 */
-	// PA-vip-sso-126 (0.11.0): +1 for replay_store's Store\status() query (21 + 1 = 22; 27 with the 5 binding queries). The 20 switch events are unchanged: the claim tables are network-wide, so the check switches no site.
+	// (0.11.0): +1 for replay_store's Store\status() query (21 + 1 = 22; 27 with the 5 binding queries). The 20 switch events are unchanged: the claim tables are network-wide, so the check switches no site.
 	const MULTISITE_MAIN_MEASURED = { queries: 21 + REPLAY_STORE_QUERIES, switch: 20 };
 	// 0.14.0 (plan D7): 5 + 1, the main site's own role_holders() statement. Verify reports the measured value.
 	const MULTISITE_BINDING_QUERIES = 6;
@@ -443,7 +443,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	} );
 
 	/*
-	 * PA-vip-sso-010 Expected Output 17 (SEC-15), real hooks: the unit
+	 * Expected Output 17 (SEC-15), real hooks: the unit
 	 * bootstrap does not load upstream, so this runs the sign-in config
 	 * build (upstream's Admin\get_config(), through every registered
 	 * wpsimplesaml_* filter) and preflight in one WP-CLI process on the
@@ -454,7 +454,7 @@ test.describe( 'PA-003 wp vip-sso preflight', () => {
 	 * last, so it cannot mask either result, and proves the probe works in
 	 * this container. Before the fix, get_config is true.
 	 */
-	test( 'PA-010 EO17: no outbound connection for a URL metadata path on the sign-in config build or preflight', () => {
+	test( 'EO17: no outbound connection for a URL metadata path on the sign-in config build or preflight', () => {
 		const php = `
 			ini_set( 'default_socket_timeout', '2' );
 			$srv  = stream_socket_server( 'tcp://127.0.0.1:0' );

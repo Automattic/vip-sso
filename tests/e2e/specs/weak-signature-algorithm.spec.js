@@ -7,7 +7,7 @@ const UNIFORM = 'The sign-in response could not be accepted.';
 const USER = 'editor-user';
 
 /**
- * PA-vip-sso-037: SHA-1 signatures are refused by default. The spec switches
+ * SHA-1 signatures are refused by default. The spec switches
  * the 8092 Keycloak client to RSA_SHA1 (Keycloak then signs the response and
  * the assertion with RSA-SHA1 and SHA-1 digests), expects the refusal, then
  * turns the escape hatch on with the WPVIP_SSO_ALLOW_SHA1 Dashboard

@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-193: /sso/* routes work right after network activation.
+ * /sso/* routes work right after network activation.
  *
  * Upstream's rewrites() flushes once per site behind `wpsimplesaml_rr_flushed`
  * and never checks that the rule exists. heal_missing_sso_rewrite() keys on

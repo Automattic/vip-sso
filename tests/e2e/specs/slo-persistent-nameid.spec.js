@@ -5,7 +5,7 @@ const { test, expect } = require( '@playwright/test' );
 const { KC, kcAdminToken, loginViaKeycloak, setUserGroups, setClientAttributes, wp, auditEvents } = require( './helpers' );
 
 /**
- * PA-vip-sso-114 (followups 38, PA-027 dev note): single logout for a user
+ * (followups 38, dev note): single logout for a user
  * whose NameID is persistent. A persistent NameID is an opaque value, not an
  * address or a login, so the email and login fallback cannot find the
  * account: only the NameID index (`_vip_saml_nid_<hash>`, hashed over Format

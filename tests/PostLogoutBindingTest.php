@@ -1,6 +1,6 @@
 <?php
 /**
- * Single logout over the HTTP-POST binding (PA-vip-sso-143, 0.12.0).
+ * Single logout over the HTTP-POST binding (0.12.0).
  *
  * Okta posts the LogoutResponse closing an SP-initiated logout to /sso/sls,
  * and php-saml's processSLO() reads only $_GET, so on ee49fa5 the request
@@ -402,7 +402,7 @@ class PostLogoutBindingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-150 (review Q7, SAML bindings 3.5.5.2): a signed POST
+	 * (review Q7, SAML bindings 3.5.5.2): a signed POST
 	 * LogoutResponse must carry a Destination. Without one it is refused as
 	 * `wrong_destination` before the claim, so the request stays answerable.
 	 * On f1c629c it was accepted.
@@ -419,7 +419,7 @@ class PostLogoutBindingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-150 (Okta run 7): a signed POST LogoutResponse that passes
+	 * (Okta run 7): a signed POST LogoutResponse that passes
 	 * every check but whose status is not Success is claimed once, writes one
 	 * `slo_response_warning` with the top and second-level status codes
 	 * (never the StatusMessage, and `other` for a value that is not a SAML
@@ -457,7 +457,7 @@ class PostLogoutBindingTest extends TestCase {
 		$this->assertSame( [ [ 'event' => 'slo_response_rejected', 'reason' => 'replayed', 'request' => substr( md5( '_sent-150' ), 0, 12 ) ] ], $second['events'] );
 	}
 
-	/** PA-vip-sso-150, V-04: another signed-in user who opens a non-Success POST response stays signed in. */
+	/**, V-04: another signed-in user who opens a non-Success POST response stays signed in. */
 	public function test_a_post_non_success_response_opened_by_another_user_does_not_sign_them_out(): void {
 		record_outgoing_logout_request( '_sent-150-v04', self::JANE_ID );
 		$GLOBALS['__wp_current_user_id'] = 9;
@@ -471,8 +471,8 @@ class PostLogoutBindingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-148 (human review 0.12.0): the response rule runs before
-	 * php-saml's checks, as on the Redirect path (PA-vip-sso-146), so a
+	 * (human review 0.12.0): the response rule runs before
+	 * php-saml's checks, as on the Redirect path, so a
 	 * present but wrong Issuer or Destination is one audit shape on both
 	 * bindings: `slo_response_rejected` with a `reason`, never `slo_rejected`
 	 * with php-saml's `error`. On b0ea2f7 php-saml ran first and logged
@@ -571,7 +571,7 @@ class PostLogoutBindingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-148: the answer page is a titled document with a language, a
+	 * The answer page is a titled document with a language, a
 	 * line saying what is happening, and a visible, named submit button inside
 	 * the form for a browser that runs no script; the only script submits it.
 	 * The e2e spec runs axe and the keyboard on the real page.
@@ -659,7 +659,7 @@ class PostLogoutBindingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-148 (human review 0.12.0, Q on V4-06): a signed POST
+	 * (human review 0.12.0, Q on V4-06): a signed POST
 	 * LogoutRequest with no Destination attribute is accepted. php-saml checks
 	 * Destination only when it is present, as on the Redirect binding; this
 	 * pins that behavior so a change to it is a visible decision.

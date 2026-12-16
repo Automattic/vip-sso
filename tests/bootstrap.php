@@ -52,7 +52,7 @@ function vip_sso_test_record_write( $function ) {
 /**
  * Tell the store shim that a user meta access reached a named point, so a
  * test can interleave another request or stall this one there
- * (VIP_SSO_Test_Store_Wpdb::interleave() and stall(), PA-vip-sso-160). Points:
+ * (VIP_SSO_Test_Store_Wpdb::interleave() and stall()). Points:
  * `meta:read:<key>` (after the read), `meta:add:<key>` (before the insert's
  * unique check), `meta:insert:<key>` (the unique check passed, the row has not
  * landed: inside the insert), `meta:added:<key>` (the row landed),
@@ -133,7 +133,7 @@ if ( ! function_exists( 'get_site_option' ) ) {
 }
 
 if ( ! function_exists( 'wp_prime_network_option_caches' ) ) {
-	/** Core 6.6+: one query for several network options. Calls are recorded (PA-vip-sso-066). */
+	/** Core 6.6+: one query for several network options. Calls are recorded. */
 	function wp_prime_network_option_caches( $network_id, array $options ) {
 		$GLOBALS['__wp_prime_network_calls'][] = [ $network_id, $options ];
 	}
@@ -515,7 +515,7 @@ if ( ! function_exists( 'switch_to_blog' ) ) {
 }
 
 if ( ! function_exists( 'get_blog_option' ) ) {
-	/** Core's get_blog_option(): switches to the site unless it is the current one (PA-vip-sso-204). */
+	/** Core's get_blog_option(): switches to the site unless it is the current one. */
 	function get_blog_option( $site_id, $name, $default = false ) {
 		if ( (int) $site_id === (int) $GLOBALS['__wp_current_blog'] ) {
 			return get_option( $name, $default );
@@ -548,7 +548,7 @@ if ( ! function_exists( 'sanitize_text_field' ) ) {
 }
 
 if ( ! function_exists( 'is_email' ) ) {
-	/** Core's is_email() in outline (PA-vip-sso-182): local@domain.tld, at most 254 bytes, no spaces; returns the address or false. */
+	/** Core's is_email() in outline: local@domain.tld, at most 254 bytes, no spaces; returns the address or false. */
 	function is_email( $email ) {
 		if ( ! is_string( $email ) || strlen( $email ) < 6 || strlen( $email ) > 254 ) {
 			return false;
@@ -649,7 +649,7 @@ if ( ! function_exists( 'get_sites' ) ) {
 			sort( $sites );
 		}
 
-		// Core's `count`: the number of sites, one COUNT query (Census\ uses it, PA-vip-sso-172).
+		// Core's `count`: the number of sites, one COUNT query (Census\ uses it).
 		if ( ! empty( $args['count'] ) ) {
 			$GLOBALS['__wp_site_count_calls'] = ( $GLOBALS['__wp_site_count_calls'] ?? 0 ) + 1;
 			return count( $sites );
@@ -843,7 +843,7 @@ if ( ! function_exists( 'wp_cache_add' ) ) {
 }
 
 if ( ! function_exists( 'wp_cache_set' ) ) {
-	// Set into the shim cache, per blog and group (PA-vip-sso-174, the forwarding window flag). The TTL is not
+	// Set into the shim cache, per blog and group (the forwarding window flag). The TTL is not
 	// applied; every call is recorded as [ blog, group, key, expire ] in $GLOBALS['__wp_cache_sets'].
 	function wp_cache_set( $key, $data, $group = '', $expire = 0 ) {
 		$blog = vip_sso_test_cache_blog( $group );
@@ -858,7 +858,7 @@ if ( ! function_exists( 'wp_cache_set' ) ) {
 
 if ( ! function_exists( 'wp_salt' ) ) {
 	// Core's salt for a scheme: $GLOBALS['__wp_salt'][ $scheme ] when a test sets it (a rotation), a fixed value
-	// otherwise (PA-vip-sso-174, the sign-in token key).
+	// otherwise (the sign-in token key).
 	function wp_salt( $scheme = 'auth' ) {
 		return $GLOBALS['__wp_salt'][ $scheme ] ?? 'unit-test-salt-' . $scheme . '-' . str_repeat( 'k', 48 );
 	}
@@ -874,7 +874,7 @@ if ( ! function_exists( 'wp_using_ext_object_cache' ) ) {
 
 if ( ! function_exists( 'wp_cache_incr' ) ) {
 	// Increment a number in the shim cache, as a persistent cache does: false when the key is absent
-	// (PA-vip-sso-169, the per-site count of sign-in starts). A test sets
+	// (the per-site count of sign-in starts). A test sets
 	// $GLOBALS['__wp_cache_incr_fails'] for a cache that cannot count, and
 	// $GLOBALS['__wp_cache_persistent'] = false for a site with no persistent object cache, where
 	// nothing outlives the request: the entry is dropped once it has been read back.
@@ -935,7 +935,7 @@ function vip_sso_test_meta_values( $user_id, $key, $frozen = false ) {
 
 /**
  * The meta ID of every row of one user meta key, in the order
- * vip_sso_test_meta_values() returns the rows (PA-vip-sso-167). Core gives
+ * vip_sso_test_meta_values() returns the rows. Core gives
  * each row a `umeta_id` and add_user_meta() returns it; the shim keeps the
  * IDs beside the rows. A row a test wrote straight into
  * $GLOBALS['__wp_user_meta'] gets an ID the first time it is asked for, and
@@ -1386,10 +1386,10 @@ $GLOBALS['__wp_expired_purges']   = [];
 
 // The one `$wpdb` stand-in: models the statements src/store.php issues (a "first
 // INSERT IGNORE wins" replay table and NameID claim table) for the store's own
-// tests and for every caller of it (PA-vip-sso-124, 126, 127, 129). Tests call
+// tests and for every caller of it. Tests call
 // $GLOBALS['wpdb']->reset() in setUp().
 require_once __DIR__ . '/shims/wpdb-store.php';
-// The Store namespace's clock, which the shim's stall hook moves (PA-vip-sso-160).
+// The Store namespace's clock, which the shim's stall hook moves.
 require_once __DIR__ . '/shims/store-clock.php';
 
 $GLOBALS['wpdb'] = new VIP_SSO_Test_Store_Wpdb();
@@ -1398,7 +1398,7 @@ if ( ! function_exists( 'add_option' ) ) {
 	/**
 	 * Core's add_option(), as the option records depend on it (the AuthnRequest
 	 * rows and the outgoing LogoutRequest rows; replay claims are table rows
-	 * now, PA-vip-sso-126):
+	 * now):
 	 *
 	 * 1. Pre-check: unless the name is in `notoptions`, an existing option
 	 *    returns false before any write. (Core asks get_option(); this reads
@@ -1602,7 +1602,7 @@ if ( ! function_exists( 'absint' ) ) {
 if ( ! function_exists( 'update_option' ) ) {
 	function update_option( $name, $value, $autoload = null ) {
 		vip_sso_test_record_write( 'update_option' );
-		// The autoload flag each option was last written with (PA-vip-sso-172: the census options are not autoloaded).
+		// The autoload flag each option was last written with (the census options are not autoloaded).
 		$GLOBALS['__wp_option_autoload'][ $name ] = $autoload;
 		$GLOBALS['__wp_option_writes'][]          = $name;
 		// A row add_option() wrote is updated in place, as in the database.
@@ -1619,7 +1619,7 @@ if ( ! function_exists( 'update_option' ) ) {
 if ( ! function_exists( 'update_site_option' ) ) {
 	function update_site_option( $name, $value ) {
 		vip_sso_test_record_write( 'update_site_option' );
-		$GLOBALS['__wp_option_writes'][] = $name; // By name, for the census job's write counts (PA-vip-sso-172).
+		$GLOBALS['__wp_option_writes'][] = $name; // By name, for the census job's write counts.
 
 		// Core's update_network_option() reads the old value first; a name the network `notoptions` entry lists
 		// reads as absent, so core takes add_network_option(), which INSERTs a row (a second one when the row
@@ -1645,20 +1645,20 @@ if ( ! function_exists( 'wp_schedule_event' ) ) {
 	function wp_schedule_event( $timestamp, $recurrence, $hook ) {
 		vip_sso_test_record_write( 'wp_schedule_event' );
 		$GLOBALS['__wp_cron'][ $hook ]      = $timestamp;
-		$GLOBALS['__wp_cron_blog'][ $hook ] = $GLOBALS['__wp_current_blog'] ?? 1; // The site whose cron table took it (PA-vip-sso-119).
+		$GLOBALS['__wp_cron_blog'][ $hook ] = $GLOBALS['__wp_current_blog'] ?? 1; // The site whose cron table took it.
 		return true;
 	}
 }
 
 if ( ! function_exists( 'is_admin' ) ) {
-	/** An administration request, set by a test with $GLOBALS['__wp_is_admin'] (PA-vip-sso-119). */
+	/** An administration request, set by a test with $GLOBALS['__wp_is_admin']. */
 	function is_admin() {
 		return ! empty( $GLOBALS['__wp_is_admin'] );
 	}
 }
 
 if ( ! function_exists( 'wp_doing_cron' ) ) {
-	/** A cron request, set by a test with $GLOBALS['__wp_doing_cron'] (PA-vip-sso-119). */
+	/** A cron request, set by a test with $GLOBALS['__wp_doing_cron']. */
 	function wp_doing_cron() {
 		return ! empty( $GLOBALS['__wp_doing_cron'] );
 	}
@@ -1769,14 +1769,14 @@ if ( ! function_exists( 'delete_option' ) ) {
 	function delete_option( $name ) {
 		vip_sso_test_record_write( 'delete_option' );
 		unset( $GLOBALS['__wp_options'][ $name ] );
-		// A row add_option() wrote goes too (PA-vip-sso-180: the managed SP keypair is added, then deleted).
+		// A row add_option() wrote goes too (the managed SP keypair is added, then deleted).
 		unset( $GLOBALS['__wp_option_rows'][ $GLOBALS['__wp_current_blog'] ][ $name ] );
 		return true;
 	}
 }
 
 if ( ! function_exists( 'add_site_option' ) ) {
-	/** Core's add_network_option(): add-only, false when the network option exists (PA-vip-sso-180). */
+	/** Core's add_network_option(): add-only, false when the network option exists. */
 	function add_site_option( $name, $value ) {
 		vip_sso_test_record_write( 'add_site_option' );
 
@@ -1884,11 +1884,11 @@ require_once dirname( __DIR__ ) . '/src/namespace.php';
 require_once dirname( __DIR__ ) . '/src/config.php';
 require_once dirname( __DIR__ ) . '/src/users.php';
 require_once dirname( __DIR__ ) . '/src/store.php';
-// PA-vip-sso-180: absent on the base commit, where the new tests must fail one by one, not stop the run.
+// Absent on the base commit, where the new tests must fail one by one, not stop the run.
 if ( is_file( dirname( __DIR__ ) . '/src/sp-key.php' ) ) {
 	require_once dirname( __DIR__ ) . '/src/sp-key.php';
 }
-// PA-vip-sso-191: likewise absent on the base commit.
+// Likewise absent on the base commit.
 if ( is_file( dirname( __DIR__ ) . '/src/sp-signing-key.php' ) ) {
 	require_once dirname( __DIR__ ) . '/src/sp-signing-key.php';
 }

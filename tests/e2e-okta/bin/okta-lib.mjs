@@ -1,16 +1,16 @@
-// Pure helpers for okta.mjs (PA-vip-sso-140). Nothing here touches the network,
+// Pure helpers for okta.mjs. Nothing here touches the network,
 // the filesystem or the environment, so `node --test` can exercise it offline.
 import { createHash } from 'node:crypto';
 
 export const PREFIX = 'vip-sso-e2e-';
 export const USER_DOMAIN = 'example.test';
 export const ROLES = [ 'admin', 'editor', 'super' ];
-// PA-vip-sso-149: a fourth user in no group and assigned to no app.
+// A fourth user in no group and assigned to no app.
 export const UNASSIGNED = 'unassigned';
 export const USER_KEYS = [ ...ROLES, UNASSIGNED ];
 export const GROUP_FOR_ROLE = { admin: 'admins', editor: 'editors', super: 'super' };
 export const GROUP_ATTRIBUTE = 'groups';
-// PA-vip-sso-155: the SAML attribute names the plugin maps to first_name and
+// The SAML attribute names the plugin maps to first_name and
 // last_name by default (get_attribute_map() in the upstream plugin), and the
 // Okta expressions that fill them.
 export const NAME_ATTRIBUTES = [
@@ -61,7 +61,7 @@ export const POLICY_NAME = `${ PREFIX }password-only`;
 
 /**
  * SP-side URLs for one local WordPress base URL. These mirror the plugin's
- * canonical form since PA-vip-sso-152: entity ID is the site root with a
+ * canonical form since entity ID is the site root with a
  * trailing slash, ACS is /sso/verify with NO trailing slash, SLO is /sso/sls.
  * The ACS is also registered with a trailing slash on request (the variant the
  * Recipient check must keep accepting).
@@ -74,7 +74,7 @@ export function spUrls( base, opts = {} ) {
 	return { entityId: `${ b }/`, acs: `${ b }/sso/verify${ opts.acsSlash ? '/' : '' }`, slo: `${ b }/sso/sls`, metadata: `${ b }/sso/metadata/` };
 }
 
-/** Attribute statements that send the user's first and last name (PA-vip-sso-153 reads them). */
+/** Attribute statements that send the user's first and last name ( reads them). */
 export const nameAttributeStatements = () =>
 	NAME_ATTRIBUTES.map( ( a ) => ( { type: 'EXPRESSION', name: a.name, namespace: ATTR_NAMESPACE, values: [ a.expression ] } ) );
 
@@ -203,7 +203,7 @@ export function diffSignOn( before, after ) {
  * @param {{ slo?: boolean, spCert?: string, encryption?: boolean, acsSlash?: boolean }} [opts] slo false omits the SLO block.
  *   acsSlash true registers the ACS (and recipient and destination) with a
  *   trailing slash; the default is the canonical form without one.
- *   spCert (bare base64 of the SP certificate, PA-vip-sso-149) is sent as
+ *   spCert (bare base64 of the SP certificate) is sent as
  *   settings.signOn.spCertificate.x5c next to `slo`: Okta refuses SLO without
  *   an SP signing certificate. encryption true also asks for assertion
  *   encryption (settings.signOn.assertionEncryption; see ENCRYPTION_BLOCK).
@@ -231,7 +231,7 @@ export function buildSamlAppBody( key, base, opts = {} ) {
 				filterType: 'STARTS_WITH',
 				filterValue: PREFIX,
 			},
-			// PA-vip-sso-155: the name attributes the plugin syncs at each sign-in.
+			// The name attributes the plugin syncs at each sign-in.
 			...nameAttributeStatements(),
 		],
 	};

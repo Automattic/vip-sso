@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-063: bin/check-e2e-check-ids.php (run by `composer contract`)
+ * Bin/check-e2e-check-ids.php (run by `composer contract`)
  * fails when any e2e spec's copy of the preflight check ids differs from the
  * CHECK_IDS constant in src/preflight.php, naming the spec and the diff.
  *

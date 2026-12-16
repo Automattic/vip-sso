@@ -74,7 +74,7 @@ function mintAppPassword( login ) {
 const basic = ( user, pass ) => 'Basic ' + Buffer.from( `${ user }:${ pass }` ).toString( 'base64' );
 
 /**
- * PA-vip-sso-024 (findings M-1, L-1, I-6 of the 0.6.0 security review). Upstream
+ * (findings M-1, L-1, I-6 of the 0.6.0 security review). Upstream
  * switches forced SSO off for a proxied request and for the sso_debug cookie;
  * VIP SSO now also consults the saved SSO Status, so a site forced from this
  * screen stays forced for them: the VIP Support gate applies, the VIP

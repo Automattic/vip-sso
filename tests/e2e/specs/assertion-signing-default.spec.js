@@ -11,7 +11,7 @@ const LOGIN = `${ USER }@example.test`;
 
 /**
  * The signature policy, on every site, with or without an SP keypair
- * (PA-vip-sso-177, 0.15.0). The default is the `covering` mode: a verified IdP
+ * (0.15.0). The default is the `covering` mode: a verified IdP
  * signature on the Response or on the Assertion is accepted when it covers the
  * one assertion, which is what a Shibboleth IdP sends (it signs the Response
  * and leaves the assertion unsigned). The strict `assertion` mode, which every
@@ -54,7 +54,7 @@ async function signInToAcs( page, base, username ) {
 }
 
 /**
- * PA-vip-sso-036: a refused sign-in shows the uniform message, never
+ * A refused sign-in shows the uniform message, never
  * php-saml's text, and the reason is php-saml's code in the audit line.
  */
 async function expectUniformRefusal( page, container, before, code ) {
@@ -263,7 +263,7 @@ test.describe( 'keypair site (8096), encrypted assertions', () => {
 			await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
 			const refused = auditEvents( 'wordpress-signed' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' );
 			expect( refused.length ).toBeGreaterThan( 0 );
-			// Since PA-007 `error` is php-saml's fixed code, never its text.
+			// Since `error` is php-saml's fixed code, never its text.
 			expect( refused.map( ( e ) => e.error || '' ) ).toContain( 'no_signed_assertion' );
 			expect( JSON.stringify( refused ), 'no php-saml text in the audit line' ).not.toContain( NOT_SIGNED );
 		} finally {

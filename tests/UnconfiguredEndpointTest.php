@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-198: a plain GET to /sso/verify, /sso/sls or /sso/login on a
+ * A plain GET to /sso/verify, /sso/sls or /sso/login on a
  * site with no SSO configuration answers 400, never 500.
  *
  * Root cause: upstream's endpoint() (template_redirect 9) calls wp_die() with

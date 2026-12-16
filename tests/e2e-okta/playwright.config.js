@@ -1,5 +1,5 @@
 // @ts-check
-// Opt-in Okta suite (PA-vip-sso-141). @playwright/test is resolved from
+// Opt-in Okta suite. @playwright/test is resolved from
 // tests/e2e/node_modules so the suite adds no dependency of its own.
 const path = require( 'path' );
 const { defineConfig } = require( require.resolve( '@playwright/test', { paths: [ path.join( __dirname, '..', 'e2e', 'node_modules' ) ] } ) );

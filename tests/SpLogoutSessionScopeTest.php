@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-151: a sign-out on the site that sends the IdP a LogoutRequest
+ * A sign-out on the site that sends the IdP a LogoutRequest
  * (single_logout_at_idp()) ends the same sessions a LogoutRequest from the IdP
  * would (end_logout_sessions()), before the browser leaves for the IdP. Before
  * this, only this browser's session ended here and the LogoutResponse ended

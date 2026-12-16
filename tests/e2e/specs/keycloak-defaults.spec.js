@@ -10,7 +10,7 @@ const EMAIL = 'editor-user@example.test';
 const RSA_SHA256 = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
 
 /**
- * PA-vip-sso-192, for PA-vip-sso-191 (0.15.1): "works with the IdP's defaults", proven for Keycloak, the IdP the
+ * For (0.15.1): "works with the IdP's defaults", proven for Keycloak, the IdP the
  * suite itself uses.
  *
  * The Keycloak client for 8106 is left at Keycloak 26.0.8's defaults for a new SAML client (README, "Keycloak client
@@ -48,12 +48,12 @@ async function startSignIn( page ) {
 	return ( await sent ).url();
 }
 
-test.describe( 'PA-192: a Keycloak client left at its defaults', () => {
+test.describe( 'a Keycloak client left at its defaults', () => {
 	test.describe.configure( { mode: 'serial' } );
 
 	test( 'the client is at Keycloak\'s defaults and holds the certificate the SP metadata publishes', async ( { request } ) => {
 		const metadata = await spMetadata( request );
-		expect( metadata.signing.length, 'SP metadata publishes a KeyDescriptor use="signing" (the managed signing key, PA-vip-sso-191)' ).toBeGreaterThan( 0 );
+		expect( metadata.signing.length, 'SP metadata publishes a KeyDescriptor use="signing" (the managed signing key)' ).toBeGreaterThan( 0 );
 		expect( metadata.signed, 'SP metadata says AuthnRequestsSigned="true"' ).toBe( true );
 
 		const { attributes } = await keycloakClient( request );

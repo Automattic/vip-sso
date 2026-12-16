@@ -1,4 +1,4 @@
-# Opt-in Okta e2e stack (PA-vip-sso-141). Own compose project (`e2e-okta`),
+# Opt-in Okta e2e stack. Own compose project (`e2e-okta`),
 # own ports (8190, 8194, 8200), no Keycloak. Never part of composer test,
 # tests/e2e/run.sh or CI. Images are the same digests as tests/e2e; bump both
 # together (tests/e2e/README.md). Fixtures and the VIP mu-plugins clone are

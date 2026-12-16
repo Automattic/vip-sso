@@ -1,5 +1,5 @@
 #!/bin/sh
-# Look-alike IdP entrypoint (PA-vip-sso-186). Generates one throwaway signing key and
+# Look-alike IdP entrypoint. Generates one throwaway signing key and
 # certificate per hosted IdP at every start, the way Keycloak regenerates its realm
 # keys, so no key is ever committed. run.sh reads the certificates from here. Then
 # serves SimpleSAMLphp and the test-only scripts on 8220 with PHP's built-in server;

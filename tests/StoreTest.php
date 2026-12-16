@@ -1,6 +1,6 @@
 <?php
 /**
- * The store (src/store.php, PA-vip-sso-124): the replay claim, the NameID
+ * The store (src/store.php): the replay claim, the NameID
  * claim, purge, install and status, against the in-memory `$wpdb` stand-in
  * (tests/shims/wpdb-store.php) that models the unique key and recognizes
  * exactly the pinned statements.
@@ -125,7 +125,7 @@ class StoreTest extends TestCase {
 
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, '', $exp ), 'empty ID' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( 0, '_id', $exp ), 'kind 0' );
-		$this->assertSame( Store\UNAVAILABLE, Store\claim( 6, '_id', $exp ), 'unknown kind (5 is the binding lock since PA-vip-sso-136)' );
+		$this->assertSame( Store\UNAVAILABLE, Store\claim( 6, '_id', $exp ), 'unknown kind (5 is the binding lock)' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( 256, '_id', $exp ), 'kind past tinyint' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, '_id', 0 ), 'no expiry' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, '_id', -5 ), 'negative expiry' );
@@ -336,7 +336,7 @@ class StoreTest extends TestCase {
 		$this->assertSame( 0, Store\release_user( 80 ), 'a query error deletes and counts nothing' );
 	}
 
-	// ---- the per-account binding lock (PA-vip-sso-136) ----
+	// ---- the per-account binding lock ----
 
 	public function test_a_binding_lock_is_taken_once_and_expires_after_thirty_seconds(): void {
 		$first = Store\lock_account( 7 );
@@ -594,7 +594,7 @@ class StoreTest extends TestCase {
 
 		Store\status();
 
-		$this->assertCount( 1, $this->db->queries, 'one statement, no SHOW TABLES, no second read (PA-vip-sso-130)' );
+		$this->assertCount( 1, $this->db->queries, 'one statement, no SHOW TABLES, no second read' );
 		$this->assertStringContainsString( 'MIN( expires_at )', $this->db->queries[0] );
 	}
 

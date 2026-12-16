@@ -21,7 +21,7 @@ function registerAcs( form ) {
 }
 
 /**
- * PA-vip-sso-152: one canonical ACS URL without a trailing slash, and a
+ * One canonical ACS URL without a trailing slash, and a
  * Recipient check that accepts the configured URL and the same URL with one
  * trailing slash. The single site builds its config from the environment
  * (VIP_SAML_IDP_* constants), the build that advertised `/sso/verify/` on

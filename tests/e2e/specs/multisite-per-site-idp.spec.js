@@ -22,7 +22,7 @@ const ORIGINAL = '<md:EntityDescriptor entityID="https://idp-a.example.test/"/>'
 const PLANTED = '<md:EntityDescriptor entityID="https://idp-b.example.test/"/>';
 const ERROR_NOTICE = '#setting-error-vip_sso_idp_trust_refused';
 const MESSAGE = 'Only a network administrator can change the identity provider for this site.';
-// The note on the Email attribute control, and the settings error when it is the refused field (PA-vip-sso-067).
+// The note on the Email attribute control, and the settings error when it is the refused field.
 // The email and name attributes render in one settings field, so its note names both
 // (the name attributes are trust fields since red-team 0.12.1 PR-01).
 const MATCH_MESSAGE = 'Only a network administrator can change the identity provider, account-matching or name attribute settings for this site.';
@@ -33,14 +33,14 @@ const SUB_ADMIN = 'idptrustsubadmin';
 const SUB_ADMIN_PASS = 'idp-trust-sub-admin-pass-047';
 
 /**
- * PA-vip-sso-047 (red-team 0.8.0 V-01). With VIP_SAML_NETWORK_MODE=false, each
+ * (red-team 0.8.0 V-01). With VIP_SAML_NETWORK_MODE=false, each
  * network site shows the SSO settings on its own Settings > General screen,
  * where `manage_options` is enough to save. Users and the sign-in cookie are
  * network-wide, so which identity provider a site trusts is a network
  * administrator's decision: a sub-site administrator's change is refused and
  * the controls render read-only; a network administrator's change stands.
  *
- * The SSO Base URL (`sso_sp_base`) is gated the same way (PA-vip-sso-058),
+ * The SSO Base URL (`sso_sp_base`) is gated the same way,
  * against its effective value: from the never-stored state upstream renders
  * home_url( '/' ) and the browser posts it back with every save, which is no
  * change and writes nothing (verify 0.8.0 r3 V-01). The never-stored cases
@@ -194,7 +194,7 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 		await expect( box ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
 
 		const base = page.locator( '#sso_sp_base' );
-		await expect( base, 'the SSO Base URL is read-only too (PA-vip-sso-058)' ).toHaveAttribute( 'readonly', '' );
+		await expect( base, 'the SSO Base URL is read-only too' ).toHaveAttribute( 'readonly', '' );
 		await expect( base, 'it shows the effective value' ).toHaveValue( /^http.+\/$/ );
 		await expect( base ).toHaveAccessibleDescription( new RegExp( MESSAGE.replace( /\./g, '\\.' ) ) );
 		expect( ( await base.getAttribute( 'aria-describedby' ) ) || '', 'the note is tied to the field' ).toContain( 'vip-sso-idp-trust-note-' );
@@ -281,7 +281,7 @@ test.describe( 'Per-site mode: identity provider trust is network-admin only', (
 
 		const box = page.locator( '#sso_idp_metadata' );
 		// The IdP is pinned on this network, so the textarea is readonly for
-		// everyone, a network admin included (PA-vip-sso-076); the SSO Base URL
+		// everyone, a network admin included; the SSO Base URL
 		// is the one the network admin can edit. The save is the thing under
 		// test, so post the metadata as a crafted request would.
 		await expect( box, 'pinned IdP: metadata textarea is readonly' ).toHaveAttribute( 'readonly', '' );

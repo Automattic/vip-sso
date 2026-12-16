@@ -67,7 +67,7 @@ test.describe( 'Okta: per-site multisite logout', () => {
 
 		// Okta answers a LogoutRequest for the editor while the live Okta
 		// session is the admin's with a signed non-Success LogoutResponse (run 7).
-		// From PA-vip-sso-150 the plugin accepts it once with a warning and lands
+		// From the plugin accepts it once with a warning and lands
 		// on site A's home page, as for Success.
 		const before = auditEvents( WEB ).length;
 		const href = await page.locator( '#wp-admin-bar-logout a' ).getAttribute( 'href' );

@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-204 (red-team 0.15.3 CH-01 and VAL-01): the role a user gets when
+ * (red-team 0.15.3 CH-01 and VAL-01): the role a user gets when
  * no group matches. In network mode it comes from the main site, never from
  * the site the sign-in completes on, and a role taken from a `default_role`
  * option or the network Default role field never grants Super Admin.

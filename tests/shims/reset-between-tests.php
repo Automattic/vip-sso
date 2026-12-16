@@ -1,7 +1,7 @@
 <?php
 /**
  * Test-only: forget what one test left behind, after every test
- * (PA-vip-sso-201, verify 0.15.2 V3-01).
+ * (verify 0.15.2 V3-01).
  *
  * The suite passed in its default order and failed under --order-by=random
  * because state leaked from one test to the next. Most classes reset the

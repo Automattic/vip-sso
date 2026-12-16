@@ -1,7 +1,7 @@
 <?php
 /**
  * The settings screen shows what the site does when a boolean setting holds
- * an empty or unrecognized value (PA-vip-sso-157, after the strict parse of
+ * an empty or unrecognized value (after the strict parse of
  * red-team 0.12.1 PR-03 and V-08).
  *
  * Before this the screen showed every such field as "Locked: managed by ..."

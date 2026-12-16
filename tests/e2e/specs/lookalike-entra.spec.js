@@ -10,7 +10,7 @@ const MS = 'http://schemas.microsoft.com/identity/claims/';
 const GROUPS = 'http://schemas.microsoft.com/ws/2008/06/identity/claims/groups';
 
 /**
- * PA-vip-sso-186 (plan 0.15.0 section 8): a look-alike of Microsoft Entra ID's SAML
+ * (plan 0.15.0 section 8): a look-alike of Microsoft Entra ID's SAML
  * defaults on SimpleSAMLphp (8210, IdP at entra.localhost:8220). What it emits is Entra's
  * documented default for an enterprise app: Issuer https://sts.windows.net/<tenant>/,
  * the assertion signed with RSA-SHA256, no encryption, the user principal name as an

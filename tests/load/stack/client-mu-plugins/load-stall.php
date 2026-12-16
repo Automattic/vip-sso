@@ -1,7 +1,7 @@
 <?php
 /**
- * VIP SSO load harness: the stalled lock holder of S10 shape D (PA-vip-sso-165,
- * 0.13.0 plan section 10).
+ * VIP SSO load harness: the stalled lock holder of S10 shape D
+ * (0.13.0 plan section 10).
  *
  * Makes one request sleep inside its binding insert, so the account lock it
  * holds (30 seconds) expires under it and a second request can take the account
@@ -11,7 +11,7 @@
  *
  * Test fixture only - never deployed. It does nothing unless every one of
  * these holds, and each is checked on its own:
- *  - VIP_SSO_LOAD is defined (stack/wp/wp-config.php; PA-vip-sso-109),
+ *  - VIP_SSO_LOAD is defined (stack/wp/wp-config.php),
  *  - the stack was started with LOAD_STALL=1 (bin/run.sh S10 sets it for shape D
  *    and puts it back to 0),
  *  - the request carries X-Load-Stall: <seconds> (k6 sends it on the first

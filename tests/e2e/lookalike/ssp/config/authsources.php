@@ -1,6 +1,6 @@
 <?php
 /**
- * The look-alike IdP's users (PA-vip-sso-186): a static list, one password for all
+ * The look-alike IdP's users: a static list, one password for all
  * (a test value, like the Keycloak realm export's). Attribute NAMES are exactly what
  * the vendor's IdP puts on the wire for the documented default configuration, so
  * nothing is renamed on the way out. Values are made up.

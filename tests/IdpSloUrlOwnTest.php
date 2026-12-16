@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-195: the IdP single logout URL field refuses, and sign-out
+ * The IdP single logout URL field refuses, and sign-out
  * ignores, this site's own /sso/sls.
  */
 
@@ -51,7 +51,7 @@ class IdpSloUrlOwnTest extends TestCase {
 			'fragment'            => [ 'https://example.com/sso/sls#frag' ],
 			'surrounding space'   => [ '  https://example.com/sso/sls  ' ],
 			'query route form'    => [ 'https://example.com/?sso=sls' ],
-			// PA-vip-sso-199: every form WordPress routes to the sls action.
+			// Every form WordPress routes to the sls action.
 			'extra path after the action' => [ 'https://example.com/sso/sls/extra' ],
 			'extra deep path'     => [ 'https://example.com/sso/sls/a/b.php' ],
 			'index.php prefix'    => [ 'https://example.com/index.php/sso/sls' ],

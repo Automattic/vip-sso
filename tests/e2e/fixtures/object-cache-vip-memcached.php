@@ -2,7 +2,7 @@
 /**
  * Plugin Name: e2e persistent object cache (VIP's memcached drop-in)
  *
- * The cache instance (wordpress-cache and cli-cache, port 8103, PA-vip-sso-175)
+ * The cache instance (wordpress-cache and cli-cache, port 8103)
  * mounts this file as wp-content/object-cache.php, so WordPress loads it the
  * way it loads a platform drop-in. It does what VIP's own symlink does and
  * nothing else: it points the drop-in at the stack's memcached service and

@@ -1,7 +1,7 @@
 <?php
 /**
  * Upstream's `sso_enabled` and `sso_role_management` are allow-listed
- * (PA-vip-sso-070, A1 review packet Q8).
+ * (A1 review packet Q8).
  *
  * Saves are driven through save_option() and save_site_option(), which call
  * `sanitize_option_{$option}` in core's order (update_option(): sanitize, read
@@ -229,7 +229,7 @@ class UpstreamSettingsTest extends TestCase {
 	public function test_the_sanitizers_sit_at_priority_20_and_off_the_trust_gate(): void {
 		foreach ( [ 'sso_enabled', 'sso_role_management' ] as $option ) {
 			$this->assertArrayHasKey( 20, $GLOBALS['__wp_filters'][ "sanitize_option_{$option}" ] ?? [] );
-			$this->assertNotContains( $option, \WPVIP\SSO\IdpTrust\trust_options(), 'the PA-047/058 gate does not act on this option' );
+			$this->assertNotContains( $option, \WPVIP\SSO\IdpTrust\trust_options(), 'the gate does not act on this option' );
 		}
 	}
 
@@ -239,7 +239,7 @@ class UpstreamSettingsTest extends TestCase {
 		$this->assertStringContainsString( 'UpstreamSettings\\bootstrap();', $main );
 	}
 
-	// --- Locked SSO Status (PA-vip-sso-076) --------------------------------
+	// --- Locked SSO Status --------------------------------
 
 	public function test_a_locked_sso_status_keeps_the_stored_value_for_a_disabled_control(): void {
 		putenv( 'VIP_SAML_FORCE=true' );

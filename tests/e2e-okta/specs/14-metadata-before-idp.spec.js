@@ -11,7 +11,7 @@ const S = loaded.state;
 const trimSlash = ( u ) => String( u ).replace( /\/+$/, '' );
 
 /**
- * PA-vip-sso-152: with no IdP configured, /sso/metadata/ serves the SP
+ * With no IdP configured, /sso/metadata/ serves the SP
  * EntityDescriptor so the IdP admin can import it first. The per-site
  * instance (8200) is brought up with no IdP constants and no stored metadata,
  * the state this spec needs; it is reset first and last. The URLs are the ones

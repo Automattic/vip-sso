@@ -68,7 +68,7 @@ function effective_role_map() {
 }
 
 /**
- * Attribute names recognized when the operator has named none (PA-vip-sso-182),
+ * Attribute names recognized when the operator has named none,
  * by field, in the order they are tried. A name is taken when this response's
  * validated attributes carry it with a value; the first present wins, so the
  * result never depends on the order the IdP lists attributes. Names are
@@ -118,7 +118,7 @@ const ATTRIBUTE_ALIASES = array(
 
 /**
  * Attributes that say the IdP dropped the group list instead of sending it
- * (PA-vip-sso-184, G2). Entra omits the groups claim for a user in more than
+ * (G2). Entra omits the groups claim for a user in more than
  * 150 groups (SAML) and adds this one, a pointer to the Graph lookup, in its
  * place [Microsoft, "Configure group claims for applications": group overage].
  * Filterable with `vip_sso_group_overage_attributes`.
@@ -208,8 +208,8 @@ function first_alias_present( $field, array $attributes ) {
  * Merge order over upstream defaults: settings-screen fields first, then
  * env JSON (VIP_SAML_ATTRIBUTE_MAP) on top. Then, for each name nobody set
  * (not the screen, not the env map, not another filter), the first alias in
- * ATTRIBUTE_ALIASES this response carries replaces upstream's default
- * (PA-vip-sso-182). A name an operator chose is never replaced, absent or not,
+ * ATTRIBUTE_ALIASES this response carries replaces upstream's default.
+ *A name an operator chose is never replaced, absent or not,
  * and with no response (admin screens, preflight) nothing is replaced.
  * `user_login` follows the email attribute actually present (G4) unless the
  * operator named one. A `display_name` key is set only from an alias or the
@@ -286,8 +286,8 @@ function role_attribute_chosen() {
 /**
  * The attribute that carries IdP groups: `VIP_SAML_ROLE_ATTRIBUTE` or the
  * settings field when an operator chose one (anything but the screen's
- * default, `groups`), else the first group alias this response carries
- * (PA-vip-sso-182), else `groups`.
+ * default, `groups`), else the first group alias this response carries,
+ *else `groups`.
  *
  * @param array $attributes Validated attributes, Name => values.
  * @return string
@@ -309,7 +309,7 @@ function role_attribute_name( array $attributes ) {
  * the VIP Support guard (6), the email check (7) and the early binding check
  * (8), before the deferred binding write (19) and role application (20)):
  * refuse a sign-in whose IdP dropped the group list for overage
- * (PA-vip-sso-184, G2, decision D3).
+ * (G2, decision D3).
  *
  * Roles are managed, the response carries an overage attribute
  * (GROUP_OVERAGE_ATTRIBUTES, filterable) and no group attribute: the user's
@@ -383,7 +383,7 @@ function refuse_group_overage( $user, $email = '', $attributes = array(), $name_
 /**
  * `wpsimplesaml_user_data` callback (priority 20, ahead of the creation
  * window at PHP_INT_MAX): what an alias or the NameID can add to a new
- * account (PA-vip-sso-182).
+ * account.
  *
  * - `user_email`, when upstream found no email attribute, is the NameID
  *   address Identity\name_id_email() allows.
@@ -536,7 +536,7 @@ function map_roles( $fallback, array $attributes, $user_id = 0, $user = null ) {
 		}
 
 		// When no matched group contributes a recognized value, the map is
-		// mistaken, and a mistake must revoke nothing (PA-vip-sso-092, verify
+		// mistaken, and a mistake must revoke nothing (verify
 		// r2 R2-02, R2-03). A non-empty associative value with neither
 		// `network` nor `sites` (a typo such as {"foo":["editor"]}) is returned
 		// untouched, first in role-map order, so the result does not depend on
@@ -616,7 +616,7 @@ const ROLE_MAP_EMPTY        = 'empty';
 const ROLE_MAP_UNRECOGNIZED = 'unrecognized';
 
 /**
- * The one recognizer for the shape of a role map value (PA-vip-sso-118, verify
+ * The one recognizer for the shape of a role map value (verify
  * 0.9.6 r1 V1-04). Sign-in (map_roles(), combine_group_roles(),
  * apply_mapped_roles()) and the preflight `role_map` check both ask it, so
  * they cannot disagree about a shape again.
@@ -655,8 +655,8 @@ function role_map_value_kind( $mapped ) {
 
 /**
  * Whether a role map value is an unrecognized object keyed by bare site IDs,
- * such as {"2":["editor"]} or {"2":"editor"} (PA-vip-sso-093, verify r3 R3-01;
- * PA-vip-sso-118). apply_mapped_network_roles() would read its numeric key as
+ * such as {"2":["editor"]} or {"2":"editor"} (verify r3 R3-01).
+ * apply_mapped_network_roles() would read its numeric key as
  * a flat list or a `sites` map, so map_roles() wraps it. role-mapping.md
  * documents only the `sites` key: no change, nothing revoked.
  *
@@ -669,7 +669,7 @@ function is_bare_site_map( $mapped ) {
 
 /**
  * Combine the roles of every matched group, independent of the order the IdP
- * lists them (PA-vip-sso-087, red-team 0.9.2 PR-01).
+ * lists them (red-team 0.9.2 PR-01).
  *
  * Groups are read in role-map order (the operator's order), not the IdP's:
  *
@@ -750,8 +750,8 @@ function combine_group_roles( array $map, array $matched ) {
 
 /**
  * Network option that mirrors the main site's New User Default Role, so a
- * sign-in that finishes on another site reads it without a blog switch
- * (PA-vip-sso-204). Written only from the main site.
+ * sign-in that finishes on another site reads it without a blog switch.
+ *Written only from the main site.
  */
 const MAIN_DEFAULT_ROLE_OPTION = 'vip_sso_main_default_role';
 
@@ -1014,7 +1014,7 @@ function reapply_roles_on_login( $user, $email, array $attributes, $name_id ) { 
 /**
  * Filter callback for `wpsimplesaml_match_user` (priority 20, registered
  * after reapply_roles_on_login()): update an existing account's first and
- * last name from the assertion at each sign-in (PA-vip-sso-153). Upstream
+ * last name from the assertion at each sign-in. Upstream
  * sets them only when it creates the account, so an account created before
  * the name attributes were configured kept its email as its display name.
  * Like reapply_roles_on_login(), it runs after the identity checks (5 to 19),
@@ -1262,7 +1262,7 @@ function on_user_created( $user, array $attributes = array() ) {
 function apply_mapped_roles( \WP_User $user, array $attributes ) {
 	$roles = (array) apply_filters( 'wpsimplesaml_map_role', default_role_start(), $attributes, $user->ID, $user );
 	// Read before array_filter() and array_unique() drop entries and leave
-	// gaps in the keys of a plain list (PA-vip-sso-118).
+	// gaps in the keys of a plain list.
 	$is_list = array_is_list( $roles );
 	// No array_values(): the multisite branch needs the 'network'/'sites'
 	// string keys. SORT_REGULAR: the default comparison string-casts nested
@@ -1288,7 +1288,7 @@ function apply_mapped_roles( \WP_User $user, array $attributes ) {
 			// An associative value with neither key (a typo such as
 			// {"foo":"editor"}, or bare site IDs such as {"2":"administrator"})
 			// changes no role, the same as on multisite. Its values are not
-			// role slugs (PA-vip-sso-103, PA-vip-sso-118).
+			// role slugs.
 			return;
 		}
 
@@ -1616,7 +1616,7 @@ function apply_mapped_network_roles( \WP_User $user, array $roles, $group_absent
 			}
 
 			// A site deleted since the row was saved, or one of another
-			// network, is skipped, never switched to (PA-vip-sso-203).
+			// network, is skipped, never switched to.
 			// Preflight's role_map check names such rows.
 			if ( ! site_takes_mapped_roles( (int) $site_id ) ) {
 				log_event(
@@ -1911,7 +1911,7 @@ function network_roles_inline_seconds() {
 
 /**
  * Whether a site of a `sites` mapping exists on this network and is not
- * deleted (PA-vip-sso-203). One cached site read, no blog switch. The
+ * deleted. One cached site read, no blog switch. The
  * settings screen only saves such IDs; this covers a site deleted later and
  * a row written by the constant or a filter.
  *

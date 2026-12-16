@@ -49,7 +49,7 @@ use const WPVIP\SSO\Store\KIND_LOGOUT_RESPONSE;
 class SecurityTest extends TestCase {
 
 	protected function tearDown(): void {
-		$GLOBALS['wpdb']->reset(); // PA-vip-sso-127: NameID claims start empty.
+		$GLOBALS['wpdb']->reset(); // NameID claims start empty.
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'], $GLOBALS['vip_sso_sign_in_verify'], $GLOBALS['__saml_target_blog'], $GLOBALS['__saml_redirect_url'], $GLOBALS['__wp_environment_type'] );
 		putenv( 'VIP_SAML_ALLOWED_HOSTS' );
 		putenv( 'VIP_SAML_REQUIRE_AES_GCM' );
@@ -427,7 +427,7 @@ class SecurityTest extends TestCase {
 		}
 	}
 
-	/** PA-vip-sso-126: replay protection that cannot decide refuses, with the replay's status and text. */
+	/** replay protection that cannot decide refuses, with the replay's status and text. */
 	public function test_the_filter_dies_with_the_same_403_when_the_replay_store_is_unavailable(): void {
 		$this->saml_instance( '_never_claimed', time() + 300 );
 		$GLOBALS['wpdb']->set_mode( 'query_failed' );
@@ -802,7 +802,7 @@ class SecurityTest extends TestCase {
 	/**
 	 * saml_response_with(), with the IdP signature on the Response root
 	 * covering the EncryptedAssertion, as an IdP's "sign documents" makes it.
-	 * Since PA-vip-sso-004 an encrypted CBC response reaches decryption only
+	 * Since an encrypted CBC response reaches decryption only
 	 * this way (or under the escape hatch), so tests of checks that run after
 	 * decryption sign the outer Response.
 	 */
@@ -843,7 +843,7 @@ class SecurityTest extends TestCase {
 
 		$this->assertStringNotContainsString( self::XPATH, $encrypted, 'the transform is not visible in the outer XML' );
 
-		// PA-vip-sso-004: the outer Response is signed so the ciphertext is
+		// The outer Response is signed so the ciphertext is
 		// authenticated and decrypted, and the inner check is what refuses.
 		[ $refused, , $reasons ] = $this->screen( self::signed_saml_response_with( '<saml:EncryptedAssertion>' . $encrypted . '</saml:EncryptedAssertion>', $idp_key, $idp_cert ), $idp_cert, $sp_key, $sp_cert );
 
@@ -918,7 +918,7 @@ class SecurityTest extends TestCase {
 		$this->assertSame( [ 'unsafe_key_transport' ], $reasons );
 	}
 
-	// --- Sign-in response base64: the screen reads php-saml's bytes (PA-vip-sso-021) ---
+	// --- Sign-in response base64: the screen reads php-saml's bytes ---
 
 	/**
 	 * A response the screen must refuse once it parses it (an XPath
@@ -1079,7 +1079,7 @@ class SecurityTest extends TestCase {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
 		[ $sp_key, $sp_cert ]   = self::test_keypair();
 		$encrypted_id           = '<saml:EncryptedID>' . self::encrypt( '<saml:NameID xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">victim@example.com</saml:NameID>', $sp_cert, self::RSA15 ) . '</saml:EncryptedID>';
-		// Outer Response signed (PA-vip-sso-004) so the inner check is reached.
+		// Outer Response signed so the inner check is reached.
 		$response               = self::signed_saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion( $encrypted_id ), $sp_cert ) . '</saml:EncryptedAssertion>', $idp_key, $idp_cert );
 
 		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
@@ -1091,7 +1091,7 @@ class SecurityTest extends TestCase {
 	public function test_a_clean_oaep_assertion_passes_the_screen(): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
 		[ $sp_key, $sp_cert ]   = self::test_keypair();
-		// Response-signed (PA-vip-sso-004): unsigned CBC is now refused before decrypting.
+		// Response-signed: unsigned CBC is now refused before decrypting.
 		$response               = self::signed_saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion(), $sp_cert ) . '</saml:EncryptedAssertion>', $idp_key, $idp_cert );
 
 		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
@@ -1124,7 +1124,7 @@ class SecurityTest extends TestCase {
 		unset( $GLOBALS['vip_sso_encrypted_sign_in'] );
 
 		$this->assertTrue( $r1 && $r2 && $r3 );
-		// PA-vip-sso-004: unsigned CBC is refused before decrypting, so the
+		// Unsigned CBC is refused before decrypting, so the
 		// altered ciphertext is never decrypted (was decryption_failed).
 		$this->assertSame( [ 'unauthenticated_ciphertext' ], $why1 );
 		$this->assertSame( [ 'unsafe_key_transport' ], $why2 );
@@ -1145,7 +1145,7 @@ class SecurityTest extends TestCase {
 		[ $sp_key, $sp_cert ] = self::test_keypair();
 		$good                 = self::encrypt( self::plain_assertion(), $sp_cert );
 
-		// PA-vip-sso-004: unsigned CBC is refused before decrypting by
+		// Unsigned CBC is refused before decrypting by
 		// default. The escape hatch restores the legacy decrypt path, which
 		// still needs this ValueError guard.
 		putenv( 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC=true' );
@@ -1210,7 +1210,7 @@ class SecurityTest extends TestCase {
 		[ $refused, , $reasons ] = $this->screen( $raw, $idp_cert, 'not-a-key', $sp_cert );
 
 		$this->assertTrue( $refused, $shape );
-		// Since PA-vip-sso-021 a stray non-alphabet byte is refused before
+		// Since a stray non-alphabet byte is refused before
 		// any parse; the other shapes still reach the key transport check.
 		$this->assertSame( [ 'non-strict base64' === $shape ? 'invalid_base64' : 'unsafe_key_transport' ], $reasons, $shape );
 	}
@@ -1246,7 +1246,7 @@ class SecurityTest extends TestCase {
 			$this->assertSame( 1, $n );
 		}
 
-		// Outer Response signed (PA-vip-sso-004) so the inner check is reached.
+		// Outer Response signed so the inner check is reached.
 		$response = self::signed_saml_response_with( '<saml:EncryptedAssertion>' . self::encrypt( self::plain_assertion( '<saml:EncryptedID>' . $inner . '</saml:EncryptedID>' ), $sp_cert ) . '</saml:EncryptedAssertion>', $idp_key, $idp_cert );
 
 		[ $refused, , $reasons ] = $this->screen( $response, $idp_cert, $sp_key, $sp_cert );
@@ -1265,7 +1265,7 @@ class SecurityTest extends TestCase {
 	/**
 	 * A response being forwarded to another site isn't decrypted here:
 	 * "forwarded" vs "refused" would be an oracle on the ciphertext. The
-	 * target site screens it. Since PA-vip-sso-004 the ciphertext gate runs
+	 * target site screens it. Since the ciphertext gate runs
 	 * before forwarding (it decrypts nothing), so an unsigned CBC response
 	 * is refused here, still with zero decryptions.
 	 */
@@ -1338,7 +1338,7 @@ class SecurityTest extends TestCase {
 
 	/**
 	 * sign_in_response_refused.host (reason implicit_local_forward) comes from the request (RelayState), so it
-	 * is capped at DNS length, 253 characters (PA-012 dev follow-up).
+	 * is capped at DNS length, 253 characters ( dev follow-up).
 	 */
 	public function test_the_refused_forward_host_is_capped_at_253_characters(): void {
 		[ , $idp_cert ] = self::test_keypair();
@@ -1367,14 +1367,14 @@ class SecurityTest extends TestCase {
 
 		$this->assertSame( 400, $status );
 		$this->assertSame( 1, preg_match( '/vip-sso audit (\{"event":"sign_in_response_refused".*\})/', $log, $m ), 'one forward refusal line' );
-		$this->assertStringNotContainsString( 'sign_in_forward_refused', $log, 'the retired event name is gone (PA-vip-sso-067)' );
+		$this->assertStringNotContainsString( 'sign_in_forward_refused', $log, 'the retired event name is gone' );
 		$line = json_decode( $m[1], true );
 		$this->assertSame( 'implicit_local_forward', $line['reason'], 'the verify path uses the same event and reason as the login path' );
 		$this->assertSame( 253, strlen( $line['host'] ) );
 		$this->assertSame( substr( $host, 0, 253 ), $line['host'] );
 	}
 
-	// --- PA-vip-sso-039: a SAMLResponse on /sso/login (review I-2) ---------
+	// --- a SAMLResponse on /sso/login (review I-2) ---------
 
 	/**
 	 * Run refuse_response_at_login() with a POST body, capturing the wp_die
@@ -1485,7 +1485,7 @@ class SecurityTest extends TestCase {
 		}
 	}
 
-	// --- PA-vip-sso-073: forwarding in per-site mode (review A1-7) ----------
+	// --- forwarding in per-site mode (review A1-7) ----------
 
 	/**
 	 * Put the request in one of the three modes. Per-site is a multisite with
@@ -1727,7 +1727,7 @@ class SecurityTest extends TestCase {
 	 * A redirect-binding logout message with a valid IdP signature that
 	 * php-saml then refuses: slo_rejected carries php-saml's constant name,
 	 * never its text, which can quote the issuer or destination the sender
-	 * chose (the sign-in rule from PA-007, applied to logout).
+	 * chose (the sign-in rule, applied to logout).
 	 */
 	public function test_redirect_logout_refusals_log_a_code_never_php_saml_text(): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
@@ -1791,7 +1791,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-072: the signature pre-check reads the raw query string, so
+	 * The signature pre-check reads the raw query string, so
 	 * processSLO() must too (retrieveParametersFromServer = true), or an IdP
 	 * that percent-encodes in lowercase passes one check and fails the other.
 	 */
@@ -1830,7 +1830,7 @@ class SecurityTest extends TestCase {
 		$this->assertTrue( $auth->args[2], 'retrieveParametersFromServer is true' );
 	}
 
-	// --- Front-channel (HTTP-Redirect) logout: single use, responses bound (PA-vip-sso-028) ---
+	// --- Front-channel (HTTP-Redirect) logout: single use, responses bound ---
 
 	private const SLO_SIG_ALG = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
 
@@ -1964,7 +1964,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-096 (ASR-03): with no IdP single logout URL, a verified
+	 * (ASR-03): with no IdP single logout URL, a verified
 	 * LogoutRequest ends the named sessions but is never answered by a
 	 * redirect to RelayState, signed or POSTed. It lands on home and writes
 	 * slo_response_not_sent. With a URL configured, unchanged.
@@ -2022,7 +2022,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-085: AD FS percent-encodes in lowercase (%2b, %2f, %3d). The
+	 * AD FS percent-encodes in lowercase (%2b, %2f, %3d). The
 	 * IdP signs the query string it sends, so the signed bytes are lowercase
 	 * too; the plugin must verify the string as received, not a rebuilt one.
 	 * A message signed with the repo's own test IdP key, encoded both ways,
@@ -2049,7 +2049,7 @@ class SecurityTest extends TestCase {
 		}
 	}
 
-	/** PA-vip-sso-085: the same for the LogoutResponse that closes a logout this site started. */
+	/** the same for the LogoutResponse that closes a logout this site started. */
 	public function test_a_redirect_logout_response_signed_over_lowercase_percent_encoding_is_accepted(): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
 		$session                = [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress', 'vip_saml_session_index' => 'idx-1' ];
@@ -2176,7 +2176,7 @@ class SecurityTest extends TestCase {
 		return $outcome;
 	}
 
-	/** PA-vip-sso-054: both keys are refused first, with or without a Signature, and nothing is ended or recorded. */
+	/** both keys are refused first, with or without a Signature, and nothing is ended or recorded. */
 	public function test_a_redirect_request_carrying_both_messages_is_refused_before_anything_else(): void {
 		[ , $idp_cert ] = self::test_keypair();
 		$message        = base64_encode( gzdeflate( '<unsigned/>' ) );
@@ -2248,7 +2248,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-094 (human review 0.9.2 B-02): the signature is checked over the
+	 * (human review 0.9.2 B-02): the signature is checked over the
 	 * raw first `SAMLRequest=` while PHP parses the LAST occurrence of any name
 	 * that decodes to `SAMLRequest`. One IdP-signed message (the attacker's own)
 	 * must not carry a different, unsigned one. Before the guard this ended the
@@ -2342,7 +2342,7 @@ class SecurityTest extends TestCase {
 		$this->assertLessThan( strpos( $body, 'validateBinarySign(' ), strpos( $body, 'refuse_ambiguous_redirect_parameters(' ) );
 	}
 
-	/** PA-vip-sso-054: each key alone keeps today's refusal for an unsigned message, never the new one. */
+	/** each key alone keeps today's refusal for an unsigned message, never the new one. */
 	public function test_each_redirect_message_alone_is_unchanged(): void {
 		[ , $idp_cert ] = self::test_keypair();
 		$message        = base64_encode( gzdeflate( '<unsigned/>' ) );
@@ -2409,8 +2409,8 @@ class SecurityTest extends TestCase {
 		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-foreign', '_never-sent' ), $idp_key ), 'unknown_request', 'unknown request' );
 		$this->assertSame( $rows, self::option_rows() );
 
-		// The genuine response lands on the home page. It ends no session
-		// (PA-vip-sso-035): the browser that logged out has none left.
+		// The genuine response lands on the home page. It ends no session:
+		//the browser that logged out has none left.
 		$genuine = $this->deliver_front_channel( $idp_cert, 'SAMLResponse', self::front_channel_response( '_resp-1', $sent ), $idp_key );
 		$this->assertNull( $genuine['status'], $genuine['log'] );
 		$this->assertSame( home_url( '/' ), $genuine['redirect'] );
@@ -2435,7 +2435,7 @@ class SecurityTest extends TestCase {
 			. '<samlp:Status><samlp:StatusCode Value="' . $status . '"/></samlp:Status></samlp:LogoutResponse>';
 	}
 
-	/** PA-vip-sso-146: Issuer, Destination, expected reason. */
+	/** Issuer, Destination, expected reason. */
 	public static function redirect_logout_response_mismatches(): array {
 		$sls = 'https://sp.example.com/sso/sls';
 
@@ -2454,7 +2454,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-146 (red team 0.12.0 F-01): a signed HTTP-Redirect
+	 * (red team 0.12.0 F-01): a signed HTTP-Redirect
 	 * LogoutResponse that answers a request this site sent is held to the
 	 * HTTP-POST rule. No Issuer or another Issuer, and a Destination that is
 	 * not byte-equal to the SLS URL, are refused with the Redirect path's
@@ -2488,7 +2488,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-150 (review Q7, SAML bindings 3.4.5.2): a signed Redirect
+	 * (review Q7, SAML bindings 3.4.5.2): a signed Redirect
 	 * LogoutResponse must carry a Destination. Without one it is refused as
 	 * `wrong_destination` before the claim, so the request stays answerable.
 	 * On f1c629c it was accepted and landed on home.
@@ -2523,7 +2523,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-150 (Okta run 7): a signed HTTP-Redirect LogoutResponse that
+	 * (Okta run 7): a signed HTTP-Redirect LogoutResponse that
 	 * passes every check but whose status is not Success is claimed once,
 	 * writes one `slo_response_warning` with the status codes (never the
 	 * StatusMessage), ends the signed-out user's session as a Success one
@@ -2561,7 +2561,7 @@ class SecurityTest extends TestCase {
 		$this->assert_response_refused( $this->deliver_front_channel( $idp_cert, 'SAMLResponse', $xml, $idp_key ), 'replayed', 'replay of the non-Success response' );
 	}
 
-	/** PA-vip-sso-150, V-04: another signed-in user who opens a non-Success response stays signed in. */
+	/**, V-04: another signed-in user who opens a non-Success response stays signed in. */
 	public function test_a_redirect_non_success_response_opened_by_another_user_does_not_sign_them_out(): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
 		$this->assertTrue( record_outgoing_logout_request( '_sent-150-v04', 5 ) );
@@ -2581,7 +2581,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-150: a response with no StatusCode is malformed and still
+	 * A response with no StatusCode is malformed and still
 	 * refused before the claim (`missing_status`).
 	 */
 	public function test_a_redirect_logout_response_without_a_status_code_is_refused_before_the_claim(): void {
@@ -2596,7 +2596,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-146 scope: a Redirect LogoutRequest may still omit Issuer
+	 * Scope: a Redirect LogoutRequest may still omit Issuer
 	 * (php-saml allows it on both bindings); only the response rule changed.
 	 */
 	public function test_a_redirect_logout_request_without_issuer_is_still_accepted(): void {
@@ -2611,7 +2611,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-035 (V-04): user A signs out, keeps the IdP's signed
+	 * (V-04): user A signs out, keeps the IdP's signed
 	 * response instead of following it, and sends it to user B. The response
 	 * is genuine, answers a request this site sent, and is used for the first
 	 * time, so it is accepted; B's session must survive it.
@@ -2676,7 +2676,7 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-035 SecUnit ruling: on a network the response lands on the
+	 * SecUnit ruling: on a network the response lands on the
 	 * main site, where the same browser can hold a separate session of the
 	 * user who signed out on a site on another host. That session still ends.
 	 */
@@ -2736,7 +2736,7 @@ class SecurityTest extends TestCase {
 		}
 
 		$value = (string) self::option_rows()[ '_transient_vip_sso_slo_out_' . md5( '_out-sent' ) ]['value'];
-		$this->assertMatchesRegularExpression( '/^\d+:5$/', $value, 'expiry, then the user (no claim token: a record is not a claim, PA-vip-sso-126)' );
+		$this->assertMatchesRegularExpression( '/^\d+:5$/', $value, 'expiry, then the user (no claim token: a record is not a claim)' );
 		$this->assertTrue( is_outgoing_logout_request( '_out-sent' ), 'the expiry still reads first' );
 		$this->assertSame( 5, outgoing_logout_request_user( '_out-sent' ) );
 		$this->assertSame( 0, outgoing_logout_request_user( '_never-sent' ) );
@@ -2823,7 +2823,7 @@ class SecurityTest extends TestCase {
 	/**
 	 * VIP_SAML_REQUIRE_AES_GCM: with it on, AES-CBC content encryption is
 	 * refused before decrypting (the CBC timing residual); AES-GCM passes.
-	 * Off (the default), Response-signed CBC still works (PA-vip-sso-004:
+	 * Off (the default), Response-signed CBC still works (:
 	 * unsigned CBC no longer does, so the CBC leg is signed).
 	 */
 	public function test_require_aes_gcm_refuses_cbc_and_accepts_gcm(): void {
@@ -2925,7 +2925,7 @@ class SecurityTest extends TestCase {
 		$GLOBALS['vip_sso_sign_in_verify'] = true;
 		$log = self::audit_log_of( static fn() => call_user_func( sign_in_die_handler( $handler ), $message ) );
 
-		$this->assertSame( esc_html( refused_sign_in_message() ), $seen[0], 'upstream text masked on an unencrypted response too (PA-vip-sso-036)' );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $seen[0], 'upstream text masked on an unencrypted response too' );
 		$this->assertSame( '', $seen[1] );
 		$this->assertSame( 400, $seen[2]['response'] );
 		$this->assertStringContainsString( '"event":"sign_in_response_refused","reason":"upstream_refusal"', $log, 'the refusal is audited' );
@@ -3125,7 +3125,7 @@ class SecurityTest extends TestCase {
 		}
 	}
 
-	// --- PA-vip-sso-036 (I-11): unencrypted sign-in failures are masked too ---
+	// --- (I-11): unencrypted sign-in failures are masked too ---
 
 	/**
 	 * A real php-saml Auth in strict mode that has just processed an
@@ -3572,7 +3572,7 @@ class SecurityTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['__wp_sessions'][9] );
 	}
 
-	// --- forced SSO from the settings screen (PA-vip-sso-024) ------------
+	// --- forced SSO from the settings screen ------------
 
 	/** What the chain answers: upstream at 10, VIP SSO at 20. */
 	private function forced(): bool {
@@ -3670,7 +3670,7 @@ class SecurityTest extends TestCase {
 		$this->assertFalse( force_sso( true ), 'the kill switch beats an incoming true' );
 	}
 
-	// --- VIP_SAML_FORCE parsing (PA-vip-sso-050, red-team 0.8.0 V-05) ------
+	// --- VIP_SAML_FORCE parsing (red-team 0.8.0 V-05) ------
 
 	/** @return array<string, array{0: string}> */
 	public static function unreadable_force_values(): array {

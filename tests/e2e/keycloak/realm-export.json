@@ -349,7 +349,7 @@
     {
       "clientId": "http://localhost:8092/vip-sso-shib-default",
       "name": "vip-sso-shib-default",
-      "description": "PA-vip-sso-185: Shibboleth IdP defaults (Response signed, assertion encrypted, transient NameID, OID names, pairwise-id). See shibboleth-defaults.spec.js.",
+      "description": "Shibboleth IdP defaults (Response signed, assertion encrypted, transient NameID, OID names, pairwise-id). See shibboleth-defaults.spec.js.",
       "protocol": "saml",
       "enabled": true,
       "publicClient": false,
@@ -708,7 +708,7 @@
     {
       "clientId": "http://localhost:8106/",
       "name": "vip-sso-keycloak-defaults",
-      "description": "PA-vip-sso-192: a SAML client left at Keycloak 26.0.8's defaults (client signature required on). run.sh registers the SP's signing certificate on it from the SP metadata. See keycloak-defaults.spec.js and the README audit.",
+      "description": "a SAML client left at Keycloak 26.0.8's defaults (client signature required on). run.sh registers the SP's signing certificate on it from the SP metadata. See keycloak-defaults.spec.js and the README audit.",
       "protocol": "saml",
       "enabled": true,
       "publicClient": false,

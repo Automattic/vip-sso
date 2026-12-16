@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-011 acceptance (PresAux QA): the read-only, capability-gated
+ * Acceptance (PresAux QA): the read-only, capability-gated
  * `vip-sso/preflight` ability, the shared permission function, and the
  * REV-11 refactor of CLI::status() and Abilities\status() (output
  * byte-identical to 7e05ba2).
@@ -16,9 +16,9 @@
  * captured on release/0.5.0 at 7e05ba2 for five config shapes (valid,
  * WP_Error, empty, php-saml-invalid, kill switch). To recapture, on the base
  * commit only: PA011_WRITE_GOLDEN=1 vendor/bin/phpunit --filter rev11 tests/Acceptance/PA011PreflightAbilityTest.php
- * One deliberate change since: PA-vip-sso-019 hides metadata_url while the
+ * One deliberate change since: hides metadata_url while the
  * kill switch is on ('' in the ability, a note in the CLI row), so those two
- * kill_switch values were edited by hand; nothing else moved. PA-vip-sso-169
+ * kill_switch values were edited by hand; nothing else moved.
  * reworded the CLI note to say what the endpoint answers:
  * "(answers 503 while the kill switch is on)".
  *
@@ -185,7 +185,7 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertCount( 2, $abilities, 'exactly two abilities, no mutating one' );
 		$status = $abilities['vip-sso/status'];
 		$this->assertSame( 'SAML SSO status', $status['label'] );
-		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'sp_key_source', 'sp_key_expires', 'identity_binding' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus sp_key_source and sp_key_expires (PA-vip-sso-180) and identity_binding (PA-vip-sso-111)' );
+		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'sp_key_source', 'sp_key_expires', 'identity_binding' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus sp_key_source and sp_key_expires and identity_binding' );
 		$this->assertTrue( $status['meta']['show_in_rest'] );
 	}
 
@@ -261,7 +261,7 @@ class PA011PreflightAbilityTest extends TestCase {
 	// ------------------------------------------------------------------
 	// AC1 / Expected Output 2, 3: execute == run()
 	// ------------------------------------------------------------------
-	// Since 0.14.0 (PA-vip-sso-173) the ability's identity_binding reads the
+	// Since 0.14.0 the ability's identity_binding reads the
 	// census snapshot instead of counting: run() is compared with that source.
 
 	/**
@@ -436,7 +436,7 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->boot();
 		$this->apply_fixture( $fixture );
 
-		// PA-vip-sso-111 added the identity_binding key after this golden was
+		// Added the identity_binding key after this golden was
 		// captured: hold every other key to the 7e05ba2 bytes, and assert the
 		// new one on its own (tests/DiagnosticsAbilitiesTest.php covers it).
 		$status = \WPVIP\SSO\Abilities\status();
@@ -445,13 +445,13 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertSame( 'strict (default)', $status['identity_binding'] );
 		unset( $status['identity_binding'] );
 
-		// PA-vip-sso-180 added the managed SP key status (source and expiry,
+		// Added the managed SP key status (source and expiry,
 		// never the key): no fixture sets a keypair or has made one yet.
 		$this->assertSame( 'none', $status['sp_key_source'] );
 		$this->assertSame( '', $status['sp_key_expires'] );
 		unset( $status['sp_key_source'], $status['sp_key_expires'] );
 
-		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
+		// Dropped the trailing slash from the ACS URL the env
 		// builder advertises: assert the new form, then hold the rest to the
 		// 7e05ba2 bytes with the form that commit printed in this one key.
 		if ( 'valid' === $fixture ) {
@@ -459,9 +459,9 @@ class PA011PreflightAbilityTest extends TestCase {
 			$status['acs_url'] = 'https://example.com/sso/verify/';
 		}
 
-		// PA-vip-sso-158 dropped the trailing slash from the metadata URL
+		// Dropped the trailing slash from the metadata URL
 		// the same way: assert the new form, put back the one 7e05ba2 printed.
-		// The kill switch fixture prints no URL at all (PA-vip-sso-019).
+		// The kill switch fixture prints no URL at all.
 		if ( 'kill_switch' !== $fixture ) {
 			$this->assertSame( 'https://example.com/sso/metadata', $status['metadata_url'] );
 			$status['metadata_url'] = 'https://example.com/sso/metadata/';
@@ -483,7 +483,7 @@ class PA011PreflightAbilityTest extends TestCase {
 
 		( new \WPVIP\SSO\CLI() )->status();
 
-		// PA-vip-sso-026 added the identity_binding row after this golden was
+		// Added the identity_binding row after this golden was
 		// captured: hold every other row to the 7e05ba2 bytes, and assert the
 		// new one on its own (tests/IdentityCliTest.php covers its modes).
 		$output = $GLOBALS['__pa011_cli'];
@@ -505,7 +505,7 @@ class PA011PreflightAbilityTest extends TestCase {
 
 		$this->assertTrue( $seen, 'status prints the identity_binding row' );
 
-		// PA-vip-sso-180 added the sp_key_source row the same way; no fixture
+		// Added the sp_key_source row the same way; no fixture
 		// sets a keypair or has made one yet.
 		$sp_key = false;
 
@@ -525,7 +525,7 @@ class PA011PreflightAbilityTest extends TestCase {
 
 		$this->assertTrue( $sp_key, 'status prints the sp_key_source row' );
 
-		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
+		// Dropped the trailing slash from the ACS URL the env
 		// builder advertises: assert the new form in the acs_url row, then
 		// hold the rest to the 7e05ba2 bytes with the form that commit printed.
 		$canonical = false;
@@ -546,7 +546,7 @@ class PA011PreflightAbilityTest extends TestCase {
 
 		$this->assertSame( 'valid' === $fixture, $canonical, 'the env-built config prints the acs_url row' );
 
-		// PA-vip-sso-158 dropped the trailing slash from the metadata_url
+		// Dropped the trailing slash from the metadata_url
 		// row the same way, in every fixture.
 		$metadata = false;
 
@@ -560,7 +560,7 @@ class PA011PreflightAbilityTest extends TestCase {
 			if ( false !== $at ) {
 				$metadata = true;
 
-				// The kill switch fixture prints a note, not a URL (PA-vip-sso-019).
+				// The kill switch fixture prints a note, not a URL.
 				if ( 'kill_switch' !== $fixture ) {
 					$this->assertSame( 'https://example.com/sso/metadata', $entry[2][ $at ]['value'] );
 					$output[ $call ][2][ $at ]['value'] = 'https://example.com/sso/metadata/';

@@ -10,7 +10,7 @@ const SLS = `${ A }/sso/sls`;
 const REFUSED = 'Could not process the logout message.';
 
 /**
- * PA-vip-sso-144: single logout over the HTTP-POST binding (PA-vip-sso-143),
+ * Single logout over the HTTP-POST binding,
  * against Keycloak 26's real client. Keycloak sends its logout messages by
  * POST when the client has a POST logout URL, no Redirect one, and "Force
  * POST binding" on; those are the client attributes switched here and

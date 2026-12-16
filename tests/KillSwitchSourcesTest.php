@@ -6,7 +6,7 @@ use function WPVIP\SSO\kill_switch_on;
 use function WPVIP\SSO\kill_switch_sources;
 
 /**
- * PA-vip-sso-096 (ASR-01): the kill switch is on when any source turns it on
+ * (ASR-01): the kill switch is on when any source turns it on
  * (the VIP_SAML_KILL_SWITCH constant, the WPVIP_SSO_KILL_SWITCH Dashboard
  * variable, a plain VIP_SAML_KILL_SWITCH environment variable), like the
  * one-way rule for VIP_SAML_FORCE. A constant cannot be undefined, so each

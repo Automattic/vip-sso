@@ -1,15 +1,15 @@
 <?php
 /**
- * PA-vip-sso-126 (0.11.0): replay claims are rows in the plugin's replay
+ * (0.11.0): replay claims are rows in the plugin's replay
  * table, decided by one `INSERT IGNORE` (Store\claim()), and fail closed.
  *
- * Supersedes PA-vip-sso-040's tests of the add_option() claim and its
+ * Supersedes the earlier tests of the add_option() claim and its
  * affected-row capture: the decision is the store's CLAIMED / DUPLICATE /
  * UNAVAILABLE, a duplicate reports 0 on every connection flag, and anything
  * that is not exactly 1 or 0 refuses instead of degrading open (I-3).
  *
  * The `$wpdb` stand-in is tests/shims/wpdb-store.php: a table with a
- * unique key behind the real Store functions (src/store.php, PA-vip-sso-124;
+ * unique key behind the real Store functions (src/store.php;
  * its own tests are StoreTest). What this file pins is the CALLERS: which
  * kind and retention each claim uses, that every claim kind refuses a
  * replay and an unavailable store the same way, and that the old machinery
@@ -334,7 +334,7 @@ class ReplayClaimTest extends TestCase {
 		$this->assertSame( [ 'installed', 'oldest_expires_at', 'reason' ], array_keys( $check['detail'] ) );
 		$this->assertTrue( $check['detail']['installed'] );
 		$this->assertSame( [], $GLOBALS['__wp_write_calls'], 'reads; installs and claims nothing' );
-		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'Store\\status() is one statement on the healthy path (PA-vip-sso-130, plan 5.1)' );
+		$this->assertCount( 1, $GLOBALS['wpdb']->queries, 'Store\\status() is one statement on the healthy path (plan 5.1)' );
 		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows( KIND_SELF_TEST ), 'no self-test row: that runs in install(), never in preflight' );
 	}
 

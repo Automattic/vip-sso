@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# PA-vip-sso-025: record what the real database matches.
+# Record what the real database matches.
 #
 # Evidence, not a spec. Against the e2e stack's MariaDB, create one throwaway
 # administrator with WP-CLI, ask get_user_by( 'email', ... ) about a case

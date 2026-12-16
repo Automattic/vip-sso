@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-001 acceptance: how the checker drives Composer and git.
+ * Acceptance: how the checker drives Composer and git.
  * Exact-version probes, the temp probe project, probe N selection, the call
  * budget from the performance NFR, and the security NFR (no fixture or
  * acknowledgement value reaches a shell). Written from the ticket only.

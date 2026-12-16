@@ -1,6 +1,6 @@
 <?php
 /**
- * The four hosted IdPs of the look-alike (PA-vip-sso-186), one per virtual host.
+ * The four hosted IdPs of the look-alike, one per virtual host.
  * SimpleSAMLphp picks the IdP from the request's Host header (without the port), so
  * entra.localhost, adfs.localhost, google.localhost and auth0.localhost are four IdPs
  * with four entity IDs, four signing keys (generated at container start) and one user

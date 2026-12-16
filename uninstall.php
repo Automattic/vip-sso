@@ -4,7 +4,7 @@
  * `client-mu-plugins` copy is never "deleted", so nothing runs there).
  *
  * Drops the replay and NameID claim tables and the schema marker, the managed
- * SP encryption keypair (PA-vip-sso-180), and the
+ * SP encryption keypair, and the
  * stored data of the removed VIP Dashboard sync, and clears the plugin's
  * cron events, the cached administrator count and the census on every site of a network. The plugin
  * is gone, so there is nothing left for the claims to protect. The table
@@ -82,22 +82,22 @@ const UNINSTALL_CENSUS_TRANSIENT = 'vip_sso_unbound_admins';
 const UNINSTALL_CENSUS_OPTIONS = array( 'vip_sso_census', 'vip_sso_census_progress', 'vip_sso_census_generation' );
 
 /**
- * The matched attribute names option (Users\ATTRIBUTES_MATCHED_OPTION,
- * PA-vip-sso-182), an option on each site. tests/UninstallTest.php fails when
+ * The matched attribute names option (Users\ATTRIBUTES_MATCHED_OPTION),
+ * an option on each site. tests/UninstallTest.php fails when
  * the names differ.
  */
 const UNINSTALL_ATTRIBUTES_MATCHED_OPTION = 'vip_sso_attributes_matched';
 
 /**
- * The rewrite self-heal marker (REWRITE_HEALED_OPTION in src/namespace.php,
- * PA-vip-sso-193), an option on each site that healed. tests/UninstallTest.php
+ * The rewrite self-heal marker (REWRITE_HEALED_OPTION in src/namespace.php),
+ * an option on each site that healed. tests/UninstallTest.php
  * fails when the names differ.
  */
 const UNINSTALL_REWRITE_HEALED_OPTION = 'vip_sso_rewrite_healed';
 
 /**
  * The network option mirroring the main site's default role
- * (Users\MAIN_DEFAULT_ROLE_OPTION, PA-vip-sso-204). tests/UninstallTest.php
+ * (Users\MAIN_DEFAULT_ROLE_OPTION). tests/UninstallTest.php
  * fails when the names differ.
  */
 const UNINSTALL_MAIN_DEFAULT_ROLE_OPTION = 'vip_sso_main_default_role';
@@ -119,7 +119,7 @@ function uninstall_clear_cron_events() {
 /**
  * Remove the cached administrator count and the census: the current site's
  * transient and options, and on a network the site transient and site
- * options (PA-vip-sso-169, PA-vip-sso-172). Other sites of a network get
+ * options. Other sites of a network get
  * uninstall_delete_site_census() as their cron events are cleared.
  */
 function uninstall_delete_census_transient() {
@@ -134,15 +134,15 @@ function uninstall_delete_census_transient() {
 
 		delete_site_option( UNINSTALL_MAIN_DEFAULT_ROLE_OPTION );
 
-		// The managed SP keypair of a network in network mode (PA-vip-sso-180).
+		// The managed SP keypair of a network in network mode.
 		Store\sp_keypair_delete_everywhere( true );
 	}
 }
 
 /**
  * Remove the current site's census data: the 0.13.x transient and the census
- * options (PA-vip-sso-172), plus the matched attribute names and the rewrite
- * self-heal marker (PA-vip-sso-200), which every site of a network gets here.
+ * options, plus the matched attribute names and the rewrite
+ * self-heal marker, which every site of a network gets here.
  */
 function uninstall_delete_site_census() {
 	delete_transient( UNINSTALL_CENSUS_TRANSIENT );
@@ -154,7 +154,7 @@ function uninstall_delete_site_census() {
 	delete_option( UNINSTALL_ATTRIBUTES_MATCHED_OPTION );
 	delete_option( UNINSTALL_REWRITE_HEALED_OPTION );
 
-	// The managed SP keypair of this site (per-site mode and single sites; PA-vip-sso-180).
+	// The managed SP keypair of this site (per-site mode and single sites).
 	Store\sp_keypair_delete_everywhere();
 }
 

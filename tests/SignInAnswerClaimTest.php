@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-163 (red team 0.11.0 F-05): with VIP_SAML_REJECT_UNSOLICITED
+ * (red team 0.11.0 F-05): with VIP_SAML_REJECT_UNSOLICITED
  * on, the sign-in answer is claimed after php-saml validated the Response
  * (`wpsimplesaml_match_user` priority 3), not before (the verify action,
  * priority 2).
@@ -331,7 +331,7 @@ class SignInAnswerClaimTest extends TestCase {
 		preg_match_all( '/vip-sso audit (\{.*\})/', $log, $m );
 		$out['events']     = array_map( static fn( $line ) => json_decode( $line, true ), $m[1] );
 		$out['statements'] = array_slice( $GLOBALS['wpdb']->queries, $before );
-		$out['cookies']    = array_slice( $GLOBALS['__wp_cookies_set'] ?? [], $sent ); // every Set-Cookie this request sent (PA-vip-sso-167)
+		$out['cookies']    = array_slice( $GLOBALS['__wp_cookies_set'] ?? [], $sent ); // every Set-Cookie this request sent
 
 		$GLOBALS['__saml_instance'] = $instance;
 		$_POST                      = $post;
@@ -368,7 +368,7 @@ class SignInAnswerClaimTest extends TestCase {
 		$this->assertSame( self::REFUSED, $result['message'], $why . ': the uniform message' );
 		$refusals = array_values( array_filter( $result['events'], static fn( $event ) => 'sign_in_response_refused' === ( $event['event'] ?? '' ) ) );
 		$this->assertSame( [ [ 'event' => 'sign_in_response_refused', 'reason' => $reason, 'request' => substr( md5( $request ), 0, 12 ) ] ], $refusals, $why . ': one audit line, a short hash at most' );
-		// PA-vip-sso-167 (red team 0.13.0 PR-01, vector A): this helper used to require the binding cookie cleared on
+		// (red team 0.13.0 PR-01, vector A): this helper used to require the binding cookie cleared on
 		// every refusal, which is what let a forged Response end the browser's own sign-in. A refusal sends no cookie.
 		$this->assertSame( [], $result['cookies'], $why . ': a refusal leaves the binding cookie as it was' );
 	}
@@ -414,7 +414,7 @@ class SignInAnswerClaimTest extends TestCase {
 		);
 
 		// And the assertion replay claim is the next thing after it, with only
-		// the NameID email lookup (PA-vip-sso-182, read-only) at 4 between.
+		// the NameID email lookup (read-only) at 4 between.
 		$after_claim = array_keys( array_filter( $match, static fn( $priority ) => $priority > 3, ARRAY_FILTER_USE_KEY ) );
 		$this->assertSame( [ 4, 5 ], array_slice( $after_claim, 0, 2 ) );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\match_name_id_email_account' ], $named( $match[4] ) );
@@ -533,7 +533,7 @@ class SignInAnswerClaimTest extends TestCase {
 		$this->assertTrue( sign_in_refused(), 'marked refused: no account for the role and name writers (PR-04)' );
 		$this->assertNull( resolved_account() );
 
-		// Without the cookie it never reaches php-saml (PA-vip-sso-033).
+		// Without the cookie it never reaches php-saml.
 		$this->assert_refused( $this->post( $response, null ), 'verify', 'unbound_request', $started['id'], 'cookie gone' );
 	}
 
@@ -561,7 +561,7 @@ class SignInAnswerClaimTest extends TestCase {
 		$this->assertNotNull( $a, 'copy A ran inside copy B\'s claim' );
 		$this->assertSame( 'signed_in', $a['outcome'], 'copy A wins' );
 		// Copy A ran inside copy B's request here, so the cookies recorded for B include A's: the one clearing cookie
-		// is the winner's (PA-vip-sso-167: the refused copy sends none of its own).
+		// is the winner's (the refused copy sends none of its own).
 		$this->assertSame( $a['cookies'], $b['cookies'], 'every cookie sent while copy B ran was copy A\'s' );
 		$this->assertCount( 1, $a['cookies'], 'the answer clears the cookie, once' );
 		$b['cookies'] = [];
@@ -675,7 +675,7 @@ class SignInAnswerClaimTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-126 at the new step: a store that cannot say refuses like a
+	 * At the new step: a store that cannot say refuses like a
 	 * replay, with the same status, text and reason.
 	 *
 	 * @dataProvider unavailable_modes

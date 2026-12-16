@@ -12,7 +12,7 @@ function instance() {
 
 /**
  * Upstream's get_attribute_map() (inc/namespace.php), same defaults and the
- * same filter (PA-vip-sso-182 reads the map the way a sign-in builds it).
+ * same filter ( reads the map the way a sign-in builds it).
  */
 function get_attribute_map() {
 	$map = [

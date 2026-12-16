@@ -1,6 +1,6 @@
 <?php
 /**
- * VIP_SAML_WANT_ASSERTIONS_SIGNED as a signature mode (PA-vip-sso-177, plan
+ * VIP_SAML_WANT_ASSERTIONS_SIGNED as a signature mode (plan
  * 3.1): every row of the mode table, the default, the audit lines for each
  * code layer, and where the setting can come from.
  *

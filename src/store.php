@@ -1,6 +1,6 @@
 <?php
 /**
- * The plugin's only database access (R13 fence, PA-vip-sso-124).
+ * The plugin's only database access (R13 fence).
  *
  * Two plugin-owned tables, both on `base_prefix` so there is one copy per
  * WordPress install (never per site):
@@ -25,7 +25,7 @@
  *
  * One read reaches outside those two tables: role_holders(), a read-only
  * SELECT on WordPress's own user meta table for the network-wide
- * administrator count (red-team 0.12.1 PR-02, PA-vip-sso-157). WP_User_Query
+ * administrator count (red-team 0.12.1 PR-02). WP_User_Query
  * can match roles on one site only, and matching every site's capabilities
  * row through it needs a pattern on `meta_key`. This statement names the
  * keys exactly, for a bounded list of sites, and reads them through the
@@ -68,7 +68,7 @@ const UNAVAILABLE          = 'unavailable';
 const SELF_TEST_OPTION = 'vip_sso_store_self_test';
 
 /**
- * The managed SP encryption keypair (PA-vip-sso-180, SpKey in src/sp-key.php):
+ * The managed SP encryption keypair (SpKey in src/sp-key.php):
  * one option holding the certificate and the private key sealed at rest. Not
  * autoloaded. A site option when the plugin runs in network mode, a site's own
  * option in per-site mode and on a single site. No statement of its own: the
@@ -80,7 +80,7 @@ const SP_KEYPAIR_OPTION = 'vip_sso_sp_keypair';
 const SP_KEYPAIR_GENERATION_TRANSIENT = 'vip_sso_sp_key_generation';
 
 /**
- * The managed SP signing keypair (PA-vip-sso-191, SpKey with USE_SIGNING and
+ * The managed SP signing keypair (SpKey with USE_SIGNING and
  * SpSigningKey in src/sp-signing-key.php): a second record of the same shape,
  * in its own option, so no key ever serves both jobs. Same scope and autoload
  * rules as SP_KEYPAIR_OPTION.
@@ -209,7 +209,7 @@ function claim( int $kind, string $id, int $expires_at ): string {
 
 /**
  * Take the binding lock of one account: the one try-lock that serializes every
- * write and removal of that account's binding rows (PA-vip-sso-136).
+ * write and removal of that account's binding rows.
  *
  * One `INSERT IGNORE` of a KIND_BINDING_LOCK row keyed by the user ID. It never
  * waits: CLAIMED means this call holds the lock and must release it with the
@@ -368,7 +368,7 @@ function claim_name_id( string $scope, string $hash, int $user_id ): string {
  *
  * Null alone does not say why: no row, invalid input and an error all answer
  * it. A caller that must tell "nobody holds it" from "the store could not
- * say" passes $readable (verify 0.13.0 r3 V3-01, PA-vip-sso-169): it is true
+ * say" passes $readable (verify 0.13.0 r3 V3-01): it is true
  * only when the statement ran without an error and answered either no row
  * or a well-formed one. The statement is the same one.
  *

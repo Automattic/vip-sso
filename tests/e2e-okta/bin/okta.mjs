@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Okta fixtures for the opt-in Okta e2e suite (PA-vip-sso-140).
+// Okta fixtures for the opt-in Okta e2e suite.
 //
 //   okta.mjs setup [--acs-slash]            create or update every vip-sso-e2e-* fixture, write the state file
 //                                           (--acs-slash registers every ACS with a trailing slash)
-//   okta.mjs acs <app> slash|noslash        re-register one app's ACS, recipient and destination (PA-vip-sso-155)
+//   okta.mjs acs <app> slash|noslash        re-register one app's ACS, recipient and destination
 //   okta.mjs teardown                       delete every vip-sso-e2e-* fixture and the state file
 //   okta.mjs status                         list what exists (names and ids only)
 //   okta.mjs refresh                        re-read every app's metadata and launch link (read-only)
@@ -11,7 +11,7 @@
 //   okta.mjs rotate <app> generate|activate|restore
 //                                           signing certificate rotation for one app
 //
-// PA-vip-sso-149: when tests/e2e-okta/.state/sp.crt exists, setup sends it as
+// When tests/e2e-okta/.state/sp.crt exists, setup sends it as
 // settings.signOn.spCertificate.x5c next to settings.signOn.slo, so every app
 // gets single logout (Okta refuses SLO without an SP signing certificate), and
 // asks for assertion encryption on `single` only (settings.signOn.assertionEncryption,
@@ -19,9 +19,9 @@
 // group and assigned to no app. The first app link (_links.appLinks[0].href)
 // is stored as launchUrl for the IdP-initiated sign-in spec.
 //
-// PA-vip-sso-155: every app also sends the user's first and last name as the
+// Every app also sends the user's first and last name as the
 // attribute statements firstName (user.firstName) and lastName (user.lastName),
-// and registers the canonical ACS without a trailing slash (PA-vip-sso-152).
+// and registers the canonical ACS without a trailing slash.
 // `acs` flips one app between the two forms for the ACS-slash spec.
 //
 // Needs OKTA_ORG_HOST and OKTA_API_TOKEN in the environment (bin/env.sh fills
@@ -74,7 +74,7 @@ import {
 } from './okta-lib.mjs';
 
 /*
- * Local WordPress instances each Okta SAML app signs in to. PA-141 (the
+ * Local WordPress instances each Okta SAML app signs in to. (the
  * Playwright suite and its run.sh / compose project `e2e-okta`) must publish
  * these exact base URLs, or change them here. The Okta suite has its own ports
  * so it never collides with the Keycloak stack (8090-8102).
@@ -87,9 +87,9 @@ import {
  *   site-b   per-site multisite, subsite        http://sub.localhost:8200/sso/verify
  *
  * Per app: audience / SP entity ID = <base>/, ACS = <base>/sso/verify (no
- * trailing slash since PA-vip-sso-152), SLO = <base>/sso/sls. These are the
+ * trailing slash), SLO = <base>/sso/sls. These are the
  * plugin defaults (build_from_env() in src/config.php). The values are also written into the state file (spEntityId,
- * spAcs, spSlo), so PA-141 can read them from there instead of repeating them.
+ * spAcs, spSlo), so can read them from there instead of repeating them.
  */
 export const SITES = {
 	single: { base: 'http://localhost:8190' },
@@ -462,7 +462,7 @@ async function cmdSetup( c, host, acsSlash = false ) {
 			launchUrl: launchLink( app, c.host ),
 			spCertificate: hasSpCert( app, spCert ),
 			assertionEncryption: encryptionEnabled( app ),
-			// PA-vip-sso-155: what Okta kept of the name attributes and the ACS form.
+			// What Okta kept of the name attributes and the ACS form.
 			nameAttributes: hasNameAttributes( app ),
 			acsSlash: acsForm( app, SITES[ key ].base ) === 'slash',
 			spBase: SITES[ key ].base,

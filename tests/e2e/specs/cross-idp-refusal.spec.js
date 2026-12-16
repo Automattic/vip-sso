@@ -6,7 +6,7 @@ const { test, expect } = require( '@playwright/test' );
 const { KC, kcAdminToken, setUserGroups, wp, wpResult, auditEvents } = require( './helpers' );
 
 /**
- * PA-vip-sso-062 (follow-up to PA-vip-sso-046): the cross-identity-provider
+ * (follow-up): the cross-identity-provider
  * refusal, proven end to end with two real Keycloak realms.
  *
  * `wordpress-persite` (8100) is a subdomain multisite in per-site mode
@@ -32,7 +32,7 @@ const { KC, kcAdminToken, setUserGroups, wp, wpResult, auditEvents } = require( 
  * Realm 1 users and the two site clients are created here through the admin
  * API and removed afterwards, so keycloak/realm-export.json is untouched.
  *
- * The last describe block is PA-vip-sso-055 (the binding also records the
+ * The last describe block is (the binding also records the
  * IdP signing certificate's fingerprint): a different certificate under the
  * same entityId is refused `idp_cert_mismatch`. It is skipped while src/ has
  * no such reason, so the spec runs on a head without 055 and the 055 case
@@ -58,7 +58,7 @@ const USER_1 = 'xidp-user'; // realm 1 only, created by this spec
 const USER_2 = 'xidp-user-b'; // realm 2, same email as USER_1
 const USER_2_ONLY = 'xidp-b-only'; // realm 2, an address realm 1 does not know
 const USER_2_ONLY_EMAIL = 'xidp-b-only@example.test';
-const ROTATION_USER = 'xidp-rot-user'; // realm 1 only, PA-vip-sso-055
+const ROTATION_USER = 'xidp-rot-user'; // realm 1 only,
 const ROTATION_EMAIL = 'xidp-rot-user@example.test';
 const PASSWORD = 'editor-pass';
 
@@ -279,7 +279,7 @@ async function expectRefused( page, response ) {
 	expect( await loggedIn( page.context() ), 'no auth cookie' ).toBe( false );
 }
 
-test.describe( 'Per-site mode: a binding made through one realm refuses the other realm (PA-vip-sso-062)', () => {
+test.describe( 'Per-site mode: a binding made through one realm refuses the other realm', () => {
 	/** @type {import('@playwright/test').BrowserContext} */
 	let ctxA;
 	/** @type {import('@playwright/test').Page} */
@@ -425,7 +425,7 @@ test.describe( 'Per-site mode: a binding made through one realm refuses the othe
 } );
 
 /**
- * PA-vip-sso-055: a binding also records the fingerprint of the IdP signing
+ * A binding also records the fingerprint of the IdP signing
  * certificate that verified the sign-in. Realm 1's second key (staged by
  * run.sh as `e2e-rotation`) is promoted to active, and site A is given a
  * descriptor that carries only that key: the same entityId, a different
@@ -436,10 +436,10 @@ test.describe( 'Per-site mode: a binding made through one realm refuses the othe
  */
 const HAS_055 = fs.readdirSync( SRC ).filter( ( f ) => f.endsWith( '.php' ) ).some( ( f ) => fs.readFileSync( path.join( SRC, f ), 'utf8' ).includes( 'idp_cert_mismatch' ) );
 
-test.describe( 'PA-vip-sso-055: a different certificate under the same entityId is refused', () => {
-	test.skip( ! HAS_055, 'PA-vip-sso-055 (certificate fingerprint binding) is not in src/ yet; this case runs once it is merged.' );
+test.describe( 'a different certificate under the same entityId is refused', () => {
+	test.skip( ! HAS_055, '(certificate fingerprint binding) is not in src/ yet; this case runs once it is merged.' );
 
-	test( 'PA-vip-sso-055 cert mismatch: a binding made with one realm-1 key refuses a sign-in verified by the other key', async ( { browser, request } ) => {
+	test( 'cert mismatch: a binding made with one realm-1 key refuses a sign-in verified by the other key', async ( { browser, request } ) => {
 		const rotation = ( await ( await kc( request, 'GET', REALM_1, '/components?type=org.keycloak.keys.KeyProvider' ) ).json() ).find( ( c ) => 'e2e-rotation' === c.name );
 		expect( rotation, 'run.sh staged the e2e-rotation key' ).toBeTruthy();
 		const originalCert = await activeCert( request, REALM_1 );

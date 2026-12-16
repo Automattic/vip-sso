@@ -3,7 +3,7 @@ const zlib = require( 'zlib' );
 const { expect } = require( '@playwright/test' );
 
 /**
- * Shared pieces of the Shibboleth IdP specs (PA-vip-sso-188): the instance's
+ * Shared pieces of the Shibboleth IdP specs: the instance's
  * addresses, the static users the IdP's htpasswd file holds, and what a spec
  * needs to drive and read a sign-in through the TAP Shibboleth IdP image.
  * The instance is described in tests/e2e/shibboleth-instance.sh and the

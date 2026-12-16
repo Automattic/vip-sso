@@ -1,13 +1,13 @@
 <?php
 /**
- * PA-vip-sso-183 (plan 0.15.0 section 3.6, decisions D-M1 and D-M2): IdP
+ * (plan 0.15.0 section 3.6, decisions D-M1 and D-M2): IdP
  * metadata accepted as published.
  *
  *   1. Every signing certificate in operator-supplied metadata (the
  *      settings-screen paste, the file VIP_SAML_IDP_METADATA_XML_PATH names)
  *      joins the configured set for verification and binding records, up to
  *      CERT_SET_MAX. Filter-supplied metadata stays `metadata_extra`, recorded
- *      alone (0.13.0, PA-vip-sso-164).
+ *      alone (0.13.0).
  *   2. An EntitiesDescriptor holding exactly one IdP entity is read like a
  *      single EntityDescriptor, with its extensions ignored. One holding
  *      several is refused with the count, unless VIP_SAML_IDP_ENTITY_ID names
@@ -386,7 +386,7 @@ class IdpMetadataPublishedTest extends TestCase {
 		$stored   = [ 'hash' => 'h', 'certs' => $this->fps( 'a' ), 'idp' => self::IDP, 'indexed' => true ];
 		$decision = refresh_decision( $stored, self::IDP, verified_certs() );
 
-		$this->assertSame( '', $decision['refuse'], 'network mode has one IdP: the PA-vip-sso-183 rotation case' );
+		$this->assertSame( '', $decision['refuse'], 'network mode has one IdP: the rotation case' );
 		$this->assertSame( 'rotation', $decision['cert_source'] );
 		$this->assertSame( $this->fps( 'a', 'b' ), $decision['certs'] );
 	}
@@ -430,7 +430,7 @@ class IdpMetadataPublishedTest extends TestCase {
 		$this->assertSame( $this->fps( 'a' ), $certs['configured'] );
 		$this->assertSame( [], $certs['rotation'] );
 		$this->assertSame( 'metadata_extra', cert_source( $certs ) );
-		$this->assertSame( $this->fps( 'b' ), certs_to_record( $certs ), 'PA-vip-sso-164 rule 2 still holds' );
+		$this->assertSame( $this->fps( 'b' ), certs_to_record( $certs ), 'rule 2 still holds' );
 		$this->assertSame( [], operator_metadata_signing_certs() );
 	}
 

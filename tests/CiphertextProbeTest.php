@@ -1,6 +1,6 @@
 <?php
 /**
- * The decryption counter behind PA-vip-sso-004's structural proof
+ * The decryption counter behind's structural proof
  * (tests/shims/xmlseclibs-crypto-probe.php) must actually see decryptions.
  *
  * CiphertextAuthenticationTest asserts zero decryptions on every refused

@@ -67,7 +67,7 @@ test.describe( 'Okta: single site', () => {
 		const xml = decodedResponse( posts );
 		const encrypted = /<(?:\w+:)?EncryptedAssertion\b/.test( xml );
 		const assertion = ( xml.match( /<(?:\w+:)?Assertion\b[\s\S]*<\/(?:\w+:)?Assertion>/ ) || [ '' ] )[ 0 ];
-		// Everything outside the plain Assertion: a Signature there is on the Response (PA-vip-sso-177, 0.15.0).
+		// Everything outside the plain Assertion: a Signature there is on the Response (0.15.0).
 		const responseSigned = /<(?:\w+:)?Signature\b/.test( xml.replace( assertion, '' ) );
 		if ( encrypted ) {
 			// The sign-in above was accepted, which is the proof: the plugin refuses an encrypted assertion that no
@@ -141,7 +141,7 @@ test.describe( 'Okta: single site', () => {
 	}
 
 	/**
-	 * 0.15.0 default (PA-vip-sso-181, D-R1): `vip_sso_reuse_sign_in_start` is false, so a second click starts a new
+	 * 0.15.0 default (D-R1): `vip_sso_reuse_sign_in_start` is false, so a second click starts a new
 	 * AuthnRequest. Okta answers the second one and the sign-in completes.
 	 */
 	test( 'a second click on the login link sends a new request by default, and the Okta sign-in then completes', async ( { browser } ) => {
@@ -151,7 +151,7 @@ test.describe( 'Okta: single site', () => {
 	} );
 
 	/**
-	 * 0.13.1 (PA-vip-sso-169), now opt-in: with the reuse filter on (the env-override fixture's
+	 * 0.13.1, now opt-in: with the reuse filter on (the env-override fixture's
 	 * `e2e_reuse_sign_in_start` option), a second click while the first request is outstanding sends that same
 	 * AuthnRequest to Okta again. The sign-in must then complete: an IdP that refuses a repeated AuthnRequest ID
 	 * would fail here.

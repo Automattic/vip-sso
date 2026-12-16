@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-102: ADMIN_LEVEL_CAPS grew by eight capabilities. Default roles
+ * ADMIN_LEVEL_CAPS grew by eight capabilities. Default roles
  * must not change: only Administrator (and Super Admin) hold them.
  *
  * @package WPVIP\SSO

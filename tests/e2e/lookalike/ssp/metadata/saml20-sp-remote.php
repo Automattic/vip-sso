@@ -1,6 +1,6 @@
 <?php
 /**
- * The relying parties of the look-alike IdPs (PA-vip-sso-186): the four WordPress
+ * The relying parties of the look-alike IdPs: the four WordPress
  * instances, one per vendor, each configured the way that vendor's IdP is configured
  * by default for a relying party (the vendor's documented default, cited per entry).
  * The file is evaluated on every request, so a spec switching a mode (see

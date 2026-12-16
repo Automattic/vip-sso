@@ -9,7 +9,7 @@ const {
 } = require( './cache-instance' );
 
 /**
- * PA-vip-sso-175 for PA-vip-sso-174 (0.14.0, plan 3.3 and 11): the signed-cookie binding past the
+ * For (0.14.0, plan 3.3 and 11): the signed-cookie binding past the
  * sign-in start ceiling, end to end against a real Keycloak.
  *
  * Runs on the cache instance (8103: a subdirectory multisite in per-site mode, memcached through VIP's
@@ -122,7 +122,7 @@ async function startPastCeiling( browser ) {
 	return { context, page, captured: /** @type {Record<string, string>} */ ( captured ), acs, token: cookie.value };
 }
 
-test.describe( 'PA-175 (0.14.0): the signed-cookie binding past the sign-in start ceiling', () => {
+test.describe( '(0.14.0): the signed-cookie binding past the sign-in start ceiling', () => {
 	/** @type {any} */
 	let sites;
 

@@ -6,7 +6,7 @@ const FORCED = 'http://localhost:8092';     // VIP_SAML_FORCE=true
 const OPTIONAL = 'http://localhost:8090';   // SSO configured but not forced
 
 /**
- * PA-vip-sso-061 (follow-up to PA-vip-sso-044, I-13): the Jetpack user-token
+ * (follow-up, I-13): the Jetpack user-token
  * refusal on Jetpack's XML-RPC endpoint (`xmlrpc.php?for=jetpack`) and on
  * `jetpack.jsonAPI`, which forced-alt-auth.spec.js covers for REST only.
  *
@@ -165,15 +165,15 @@ test.describe( 'optional SSO: Jetpack XML-RPC controls', () => {
 } );
 
 /**
- * PA-vip-sso-049 (red-team 0.8.0 V-02): forcing that only a theme adds, after
+ * (red-team 0.8.0 V-02): forcing that only a theme adds, after
  * plugins_loaded 2 has made Jetpack's first verification on an unforced site.
  * `e2e_late_force=1` makes the stub add `wpsimplesaml_force` on
  * `after_setup_theme`, as such a theme would. The refusal then has to happen
  * at dispatch, with the same audit line. The jsonAPI case already holds on the
  * 0.8.0 guard (it decides when the call is served); the XML-RPC and REST
- * user-token cases are red until PA-vip-sso-049.
+ * user-token cases are red until.
  */
-test.describe( 'forcing added late by a theme (PA-vip-sso-049)', () => {
+test.describe( 'forcing added late by a theme', () => {
 	const LATE = '&e2e_late_force=1';
 
 	test( 'a user-token XML-RPC request is refused at dispatch and audited', async ( { request } ) => {

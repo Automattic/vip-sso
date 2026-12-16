@@ -13,7 +13,7 @@
  * reach through WordPress.com for as long as the link exists.
  *
  * While SSO is forced, or while the opt-in `VIP_SAML_REFUSE_JETPACK_USER_TOKENS`
- * is on (PA-vip-sso-057), this refuses, for every user except the Jetpack
+ * is on, this refuses, for every user except the Jetpack
  * connection owner:
  *
  * - a user-token verification, on `jetpack_signature_check_token`, the one
@@ -46,7 +46,7 @@
  * so a site that sets them must do so from a plugin or client-mu-plugin, not
  * a theme.
  *
- * Dispatch re-check (PA-vip-sso-049, red-team 0.8.0 V-02): forcing a theme adds
+ * Dispatch re-check (red-team 0.8.0 V-02): forcing a theme adds
  * on `wpsimplesaml_force` after `plugins_loaded` is not seen by that first,
  * memoized verification, so a user token that passed it is checked again where
  * the request is dispatched, when every plugin and the theme have loaded:
@@ -75,7 +75,7 @@ function bootstrap() {
 	add_filter( 'jetpack_signature_check_token', __NAMESPACE__ . '\\refuse_user_token', PHP_INT_MAX );
 	// Last, after Jetpack (10) has added jetpack.jsonAPI.
 	add_filter( 'jetpack_xmlrpc_unauthenticated_methods', __NAMESPACE__ . '\\guard_json_api', PHP_INT_MAX );
-	// Dispatch re-check (PA-vip-sso-049): after guard_json_api, so the refusal is the last word.
+	// Dispatch re-check: after guard_json_api, so the refusal is the last word.
 	add_filter( 'jetpack_xmlrpc_unauthenticated_methods', __NAMESPACE__ . '\\refuse_methods_at_dispatch', PHP_INT_MAX, 3 );
 	// First, so no earlier short-circuit can serve a refused user.
 	add_filter( 'rest_pre_dispatch', __NAMESPACE__ . '\\refuse_rest_at_dispatch', 1, 1 );
@@ -85,7 +85,7 @@ function bootstrap() {
  * Whether Jetpack user-token requests are refused at all right now: SSO
  * forced, kill switch off, alternative sign-in not reopened; or, on a site
  * that is not forced, the opt-in VIP_SAML_REFUSE_JETPACK_USER_TOKENS is on
- * (PA-vip-sso-057) and the kill switch is off. The per-user
+ * and the kill switch is off. The per-user
  * `vip_sso_allow_jetpack_user_token` filter applies either way.
  *
  * @return bool

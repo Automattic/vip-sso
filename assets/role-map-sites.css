@@ -1,4 +1,4 @@
-/* Role mapping table: Sites column and picker (PA-vip-sso-203). Core admin colors and focus styles only. */
+/* Role mapping table: Sites column and picker. Core admin colors and focus styles only. */
 #vip-sso-role-map .vip-sso-role-map-sites-cell { min-width: 14em; }
 #vip-sso-role-map .vip-sso-sites-summary { margin: 0 0 4px; font-weight: 600; }
 #vip-sso-role-map .vip-sso-sites-chosen,

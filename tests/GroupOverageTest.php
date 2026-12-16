@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-184, G2 (plan 0.15.0 section 3.7, decision D3): a sign-in whose
+ * G2 (plan 0.15.0 section 3.7, decision D3): a sign-in whose
  * IdP dropped the group list for overage (Entra, more than 150 groups, sends
  * `http://schemas.microsoft.com/claims/groups.link` and no groups claim) is
  * refused, not demoted to the default role. Uniform 400, audit

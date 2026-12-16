@@ -5,7 +5,7 @@ const { test, expect } = require( '@playwright/test' );
 const { sh } = require( './helpers' );
 
 /**
- * PA-vip-sso-009 acceptance (PresAux QA): `wp vip-sso preflight` on the real
+ * Acceptance (PresAux QA): `wp vip-sso preflight` on the real
  * WP-CLI runner survives a bad vip_simple_saml_settings value (exit 1, not
  * 255; one JSON object on stdout; nothing on stderr but WP-CLI's own
  * "Error: Not ready" line in table mode) and never prints a password or a
@@ -49,7 +49,7 @@ function removeFile( file ) {
 
 const byId = ( report, id ) => report.checks.find( ( c ) => c.id === id );
 
-test.describe( 'PA-009 preflight robustness on the real runner', () => {
+test.describe( 'preflight robustness on the real runner', () => {
 	test( 'EO1: an object ACS URL exits 1 with one JSON object and every check', () => {
 		const file = requireFile( 'pa009-acs-object', "['sp']['assertionConsumerService']['url']", 'new stdClass()' );
 

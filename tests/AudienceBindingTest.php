@@ -1,7 +1,7 @@
 <?php
 /**
  * Every accepted sign-in assertion is bound to this SP and this ACS
- * (PA-vip-sso-038, review item I-8; src/audience-binding.php).
+ * (review item I-8; src/audience-binding.php).
  *
  * The fixtures are genuine assertions, signed (and for the encrypted cases
  * encrypted) with throwaway keys this test generates, that simply leave out
@@ -344,7 +344,7 @@ class AudienceBindingTest extends TestCase {
 		$this->assertSame( '', $log );
 	}
 
-	/** PA-vip-sso-051: php-saml accepts a Recipient that merely contains the ACS URL; the exact check refuses it. */
+	/** php-saml accepts a Recipient that merely contains the ACS URL; the exact check refuses it. */
 	public function test_a_recipient_that_only_contains_the_acs_url_is_refused(): void {
 		foreach ( [
 			'suffix added' => self::ACS . '?next=elsewhere',

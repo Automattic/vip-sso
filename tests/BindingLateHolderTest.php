@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-161: a lock holder that outlives its lock yields, and `unbind`
+ * A lock holder that outlives its lock yields, and `unbind`
  * frees a stuck NameID (plan 0.13.0 section 3.2, decisions D3 and D4).
  *
  * The binding lock expires after Store\BINDING_LOCK_TTL (30) seconds. On
@@ -192,7 +192,7 @@ class BindingLateHolderTest extends TestCase {
 
 		// H1 after it resumed. Its insert was already under way when it stalled, and that row lands; the only
 		// statements after it are the reconcile's, under a fresh lock.
-		// PA-vip-sso-167: the late row goes by its meta ID (the exact row this request added), where it went by value.
+		// The late row goes by its meta ID (the exact row this request added), where it went by value.
 		$this->assertSame( [ 'delete_metadata_by_mid' ], $this->race_writes(), 'the reconcile deletes the late row, the exact one, and H1 writes nothing else' );
 		$this->assertSame( [ 'unlock', 'lock', 'release', 'unlock' ], $this->race_statements(), 'a release that deletes nothing, a second lock, the claim given back, the release' );
 		$this->assert_whole( self::y(), 'H2\'s binding stays' );
@@ -389,7 +389,7 @@ class BindingLateHolderTest extends TestCase {
 		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id' );
 
 		$this->race_assert_passed( $error, $log );
-		// PA-vip-sso-167 (verify r1 V1-07): the reconcile reads who holds the claim and never takes it again, so the
+		// (verify r1 V1-07): the reconcile reads who holds the claim and never takes it again, so the
 		// second section is one statement shorter (no second claim insert).
 		$this->assertSame( [ 'lock', 'claim', 'unlock', 'lock', 'owner', 'unlock' ], $this->race_statements(), 'the first section stops after the row it stalled in; the second makes the rows whole' );
 		$this->assert_whole( self::x(), 'bound' );
@@ -403,7 +403,7 @@ class BindingLateHolderTest extends TestCase {
 		$second = null;
 
 		// The refresh has the IdP, the certificate set and the index row to write; it stalls in the first. Since
-		// PA-vip-sso-167 an IdP row that does not exist yet is added, not written with update_user_meta(), so the
+		// An IdP row that does not exist yet is added, not written with update_user_meta(), so the
 		// stall is inside that insert.
 		$GLOBALS['wpdb']->stall(
 			'meta:insert:' . self::IDP_META,
@@ -418,7 +418,7 @@ class BindingLateHolderTest extends TestCase {
 
 		$this->assertNull( $second[0], 'H2 bound: ' . $second[1] );
 		$this->race_assert_refused( $error, $log, 7, 'binding_busy' );
-		// PA-vip-sso-167 (red team VAL-04): the one row that landed late is taken back, by meta ID, under a fresh
+		// (red team VAL-04): the one row that landed late is taken back, by meta ID, under a fresh
 		// lock. 0.13.0 before the fix batch issued no write here and left the row on the takeover's binding.
 		$this->assertSame( [ 'delete_metadata_by_mid' ], $this->race_writes(), 'after the one write it was stalled in, the late request only takes that row back' );
 		$this->assertSame( [ self::race_idp() ], $this->race_rows( 7, self::IDP_META ), 'the takeover\'s IdP row, once' );

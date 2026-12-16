@@ -2,7 +2,7 @@
 /**
  * Removes what the VIP Dashboard organization sync left behind.
  *
- * The sync was removed in 0.12.0 (PA-vip-sso-137): it needed an Organization
+ * The sync was removed in 0.12.0: it needed an Organization
  * Admin token and stored every member's email and roles. Nothing reads or
  * writes these any more, so activation and uninstall delete them. Options go
  * through the options API; this file holds no database access of its own

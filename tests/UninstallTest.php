@@ -1,7 +1,7 @@
 <?php
 /**
  * uninstall.php with two copies of the plugin loaded, and on a network
- * (PA-vip-sso-158, red-team 0.11.0 F-09).
+ * (red-team 0.11.0 F-09).
  *
  * WordPress runs uninstall.php when an inactive `plugins/` copy is deleted.
  * With a second copy running (a `client-mu-plugins` one), the plugin's
@@ -28,7 +28,7 @@ class UninstallTest extends TestCase {
 		'vip_sso_census',
 	];
 
-	/** Hooks no `*_HOOK` constant in src/ defines any more; uninstall still clears a leftover event (PA-vip-sso-162). */
+	/** Hooks no `*_HOOK` constant in src/ defines any more; uninstall still clears a leftover event. */
 	private const REMOVED_HOOKS = [
 		'vip_sso_index_name_ids',
 	];
@@ -207,7 +207,7 @@ class UninstallTest extends TestCase {
 		$this->assertSame( 0, $GLOBALS['__wp_switch_count'] );
 	}
 
-	// --- the cached administrator count (PA-vip-sso-169) -------------------------
+	// --- the cached administrator count -------------------------
 
 	/**
 	 * Red on fa22985: the transient behind the Network Settings notice outlived the plugin.
@@ -268,7 +268,7 @@ class UninstallTest extends TestCase {
 	}
 
 	/**
-	 * The census options (PA-vip-sso-172): each site's options and the
+	 * The census options: each site's options and the
 	 * network's site options go, with the job's events.
 	 *
 	 * @runInSeparateProcess
@@ -297,7 +297,7 @@ class UninstallTest extends TestCase {
 	}
 
 	/**
-	 * The managed SP encryption keypair (PA-vip-sso-180): the option goes with the plugin, on a single site...
+	 * The managed SP encryption keypair: the option goes with the plugin, on a single site...
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
@@ -348,7 +348,7 @@ class UninstallTest extends TestCase {
 	}
 
 	/**
-	 * The rewrite self-heal marker (PA-vip-sso-200): a single site's option goes.
+	 * The rewrite self-heal marker: a single site's option goes.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
@@ -400,7 +400,7 @@ class UninstallTest extends TestCase {
 		$this->assertStringContainsString( "const UNINSTALL_REWRITE_HEALED_OPTION = '" . \WPVIP\SSO\REWRITE_HEALED_OPTION . "';", $source );
 	}
 
-	/** uninstall.php cannot load src/users.php for the constant, so the name is written out; the two must agree (PA-vip-sso-204). */
+	/** uninstall.php cannot load src/users.php for the constant, so the name is written out; the two must agree. */
 	public function test_the_main_default_role_mirror_name_in_uninstall_is_the_one_src_uses(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
 

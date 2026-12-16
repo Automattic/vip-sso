@@ -107,7 +107,7 @@ if ( ! function_exists( 'get_site' ) ) {
 require_once dirname( __DIR__ ) . '/src/admin.php';
 
 /**
- * PA-vip-sso-203: a role mapping row limited to chosen sites, from the
+ * A role mapping row limited to chosen sites, from the
  * settings table. The sanitizer is a privilege boundary (it writes role
  * grants), so the refusals are the point of most of these tests.
  */

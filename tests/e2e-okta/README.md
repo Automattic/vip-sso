@@ -102,7 +102,7 @@ Switch an app's ACS form by hand with `node tests/e2e-okta/bin/okta.mjs acs <app
 
 Run order for an org that already has fixtures: `source tests/e2e-okta/bin/env.sh`, `bash tests/e2e-okta/run.sh --gen-sp` (a no-op when the key pair exists), `node tests/e2e-okta/bin/okta.mjs setup` (adds the name attributes and moves the ACS to the canonical form), then `bash tests/e2e-okta/run.sh`. Spec 10 to 14 run after 01 to 09 and each leaves its instance as it found it.
 
-These specs were written while the 0.12.1 code (PA-vip-sso-152, 153, 154) was still on its own branches. They assume, and a failure in these places means the assumption or the code is wrong:
+These specs were written while the 0.12.1 code was still on its own branches. They assume, and a failure in these places means the assumption or the code is wrong:
 
 - 152: `/sso/metadata/` answers 200 `text/xml` with an SP descriptor and no IdP descriptor before any IdP is stored; the ACS it advertises is `<base>/sso/verify`; the Recipient check accepts the configured ACS with or without one trailing slash.
 - 153: first and last name are read from the attributes `firstName` and `lastName`; `display_name` follows only while it equals `user_login`, the email, the NameID, or the previous "First Last"; the audit event is `profile_updated` with `user_id` and the changed field names (spelled `first_name`, `last_name`, `display_name`), never the values.

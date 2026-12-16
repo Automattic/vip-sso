@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-004: decrypt only authenticated ciphertext (policy D).
+ * Decrypt only authenticated ciphertext (policy D).
  *
  * xmlseclibs 3.1 strips AES-CBC padding without checking it, and php-saml
  * decrypts before it verifies any signature, so how long a refusal of
@@ -19,7 +19,7 @@
  * outside what the signature covers); no test alters ciphertext bytes.
  */
 
-// Loaded here so the file runs alone (PA-vip-sso-067); the full suite has it already.
+// Loaded here so the file runs alone; the full suite has it already.
 require_once dirname( __DIR__ ) . '/src/delegation.php';
 
 use PHPUnit\Framework\TestCase;

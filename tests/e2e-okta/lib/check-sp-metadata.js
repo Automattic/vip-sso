@@ -1,5 +1,5 @@
 // @ts-check
-// Fails when a local instance's SP metadata disagrees with what PA-140 told Okta
+// Fails when a local instance's SP metadata disagrees with what told Okta
 // (entity ID and ACS). Local requests only.
 //   node check-sp-metadata.js <app> <base-url>
 const { loadState } = require( './state' );

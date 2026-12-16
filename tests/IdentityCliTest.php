@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-026, lane B: the account-binding commands (`wp vip-sso bind`,
+ * Lane B: the account-binding commands (`wp vip-sso bind`,
  * `unbind`, `bindings`) and the `identity_binding` row of `wp vip-sso status`
  * (src/class-cli.php).
  *
@@ -68,7 +68,7 @@ class IdentityCliTest extends TestCase {
 		self::$default_roles = $GLOBALS['__wp_roles'];
 	}
 
-	/** @var mixed The `$wpdb` before the test; the store's stand-in is installed for its length (PA-vip-sso-127). */
+	/** @var mixed The `$wpdb` before the test; the store's stand-in is installed for its length. */
 	private $saved_wpdb;
 
 	protected function setUp(): void {
@@ -398,7 +398,7 @@ class IdentityCliTest extends TestCase {
 
 		$run = $this->bind( [ '12' ], [ 'name-id' => 'racing' ] );
 
-		// PA-vip-sso-161: the message names the account the claim table says holds the NameID, and the remedy.
+		// The message names the account the claim table says holds the NameID, and the remedy.
 		$this->assertStringContainsString( 'User 13 holds the claim on that NameID and format', (string) $run['error'] );
 		$this->assertStringContainsString( 'run wp vip-sso unbind 13 to free the NameID at once', (string) $run['error'] );
 		$this->assertSame( 'none', stored_binding( 12 )['state'] );
@@ -1095,7 +1095,7 @@ class IdentityCliTest extends TestCase {
 
 		$run = $this->bindings( [ 'status' => 'all' ] );
 
-		// 0.14.0 (PA-vip-sso-172): the walk stops at the failed page, with no fallback count.
+		// 0.14.0: the walk stops at the failed page, with no fallback count.
 		$this->assertNull( $run['error'] );
 		$this->assertSame( 'The network\'s administrator-level accounts could not be read in full (0 of 1 sites examined); the list is incomplete. Run the command again.', self::last( $run, 'warning' ) );
 		$this->assertStringNotContainsString( 'second budget', $run['text'], 'a failed read is not a budget that ran out' );
@@ -1118,7 +1118,7 @@ class IdentityCliTest extends TestCase {
 		$queries = $GLOBALS['__wp_user_queries'];
 		$this->assertSame( $calls, $GLOBALS['__wp_get_users_calls'], 'no get_users() call' );
 
-		// 0.14.0 (PA-vip-sso-172): one capped Store\role_holders() statement, no WP_User_Query.
+		// 0.14.0: one capped Store\role_holders() statement, no WP_User_Query.
 		$this->assertSame( [], $queries, 'no WP_User_Query on a single site' );
 		$roles = array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'FORCE INDEX (meta_key)' ) ) );
 		$this->assertCount( 1, $roles, 'one role statement on a single site' );
@@ -1221,7 +1221,7 @@ class IdentityCliTest extends TestCase {
 			$this->assertContains( $command, $public );
 		}
 
-		// sp_key is `wp vip-sso sp-key` (PA-vip-sso-180).
+		// sp_key is `wp vip-sso sp-key`.
 		$this->assertSame(
 			[ 'bind', 'bindings', 'install_tables', 'preflight', 'sp_key', 'status', 'unbind' ],
 			array_values( array_diff( $this->sorted( $public ), [ '__construct' ] ) ),

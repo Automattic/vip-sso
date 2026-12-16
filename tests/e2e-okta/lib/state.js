@@ -1,5 +1,5 @@
 // @ts-check
-// Reads the PA-vip-sso-140 state file (tests/e2e-okta/.state/okta.json). Passwords
+// Reads the state file (tests/e2e-okta/.state/okta.json). Passwords
 // stay inside the returned object; nothing here prints one.
 const fs = require( 'fs' );
 const path = require( 'path' );

@@ -44,7 +44,7 @@ class KillSwitchTest extends TestCase {
 		$GLOBALS['__wp_filters']         = [];
 		$GLOBALS['__wp_removed_actions'] = [];
 		$GLOBALS['__saml_instance']      = false;
-		$GLOBALS['__wp_object_cache']    = []; // The hourly limit on the anonymous line (PA-vip-sso-169) is an object cache entry.
+		$GLOBALS['__wp_object_cache']    = []; // The hourly limit on the anonymous line is an object cache entry.
 		$GLOBALS['__wp_cache_adds']      = [];
 		$GLOBALS['__wp_write_calls']     = [];
 		$GLOBALS['__wp_current_user_id'] = 0;
@@ -153,7 +153,7 @@ class KillSwitchTest extends TestCase {
 		$this->assertSame( [ [ 'event' => 'kill_switch_blocked', 'action' => $logged ] ], $this->audit(), 'the action name only' );
 	}
 
-	// --- PA-vip-sso-169: the line of a request with no signed-in user, once an hour ---------------------
+	// --- the line of a request with no signed-in user, once an hour ---------------------
 
 	/**
 	 * Anyone can request /sso/login while the kill switch is on, as often as they like, and each request wrote a
@@ -276,7 +276,7 @@ class KillSwitchTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-018 Expected Output 2: with the kill switch on, a filter at
+	 * Expected Output 2: with the kill switch on, a filter at
 	 * PHP_INT_MAX - 1 that supplies a full config is audited once, by hook
 	 * name only, and every SSO action is still refused (0.5.0 unchanged).
 	 *

@@ -5,7 +5,7 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SSO\Preflight\run;
 
 /**
- * PA-vip-sso-101: on a multisite in network mode, WP Simple SAML settings
+ * On a multisite in network mode, WP Simple SAML settings
  * stored on the site (a network moved from the plugin activated per site) are
  * invisible to SSO, which reads the empty network settings. Preflight warns in
  * config_sources; a failing /sso/* request writes one audit line. Neither

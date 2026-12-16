@@ -1,7 +1,7 @@
 <?php
 /**
  * Preflight primes the store self-test option with its other network options
- * (PA-vip-sso-135, verify 0.11.0 r2 V2-02).
+ * (verify 0.11.0 r2 V2-02).
  *
  * Store\status() reads vip_sso_store_self_test with get_site_option(). It was
  * not in the primed set, so on a multisite main site without a persistent
@@ -13,7 +13,7 @@ use PHPUnit\Framework\TestCase;
 
 class PreflightPrimesStoreSelfTestTest extends TestCase {
 
-	/** PA-vip-sso-201: these cases turn multisite and network mode on and left both on for the next class. */
+	/** these cases turn multisite and network mode on and left both on for the next class. */
 	protected function tearDown(): void {
 		$GLOBALS['__wp_is_multisite']        = false;
 		$GLOBALS['__wp_filters']             = [];

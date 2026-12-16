@@ -1,9 +1,9 @@
 <?php
 /**
- * PA-vip-sso-002 acceptance tests: the signature policy is the same on every
+ * Acceptance tests: the signature policy is the same on every
  * install, with or without an SP keypair.
  *
- * PA-vip-sso-177 (0.15.0) changed the default from "the assertion itself must
+ * (0.15.0) changed the default from "the assertion itself must
  * be signed" to the `covering` mode (a signature on the Response or the
  * Assertion that covers the one assertion). The strict mode is now
  * VIP_SAML_WANT_ASSERTIONS_SIGNED=true or `assertion`; the tests below that
@@ -13,7 +13,7 @@
  * Written by PresAux QA from the ticket's Expected Output and Acceptance
  * Criteria only (not from the implementation). Test names quote the
  * criterion they cover; the traceability table is in the vault at
- * Projects/vip-sso/reports/qa-plan-PA-vip-sso-002.md.
+ * Projects/vip-sso/reports/qa-plan-.md.
  *
  * Config is driven through the same surfaces production uses: process env
  * (VIP_SAML_*), the shimmed VIP Dashboard env var store ($GLOBALS['__vip_env'],
@@ -450,7 +450,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertFalse( $this->built_config()['security']['wantAssertionsSigned'] ?? null );
-		$this->assertSame( [], $this->disabled_events(), 'PA-vip-sso-177: false is the covering mode, not a downgrade, so no line' );
+		$this->assertSame( [], $this->disabled_events(), 'false is the covering mode, not a downgrade, so no line' );
 	}
 
 	/**
@@ -462,7 +462,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertFalse( $this->built_config()['security']['wantAssertionsSigned'] ?? null );
-		$this->assertSame( [], $this->disabled_events(), 'PA-vip-sso-177: false is the covering mode, not a downgrade, so no line' );
+		$this->assertSame( [], $this->disabled_events(), 'false is the covering mode, not a downgrade, so no line' );
 	}
 
 	/**
@@ -475,7 +475,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->configure_idp_env();
 
 		$this->assertFalse( $this->built_config()['security']['wantAssertionsSigned'] ?? null, 'precedence: VIP_SSO_CONFIG > constant > Dashboard > env' );
-		$this->assertSame( [], $this->disabled_events(), 'PA-vip-sso-177: false is the covering mode, not a downgrade, so no line' );
+		$this->assertSame( [], $this->disabled_events(), 'false is the covering mode, not a downgrade, so no line' );
 	}
 
 	/**
@@ -622,7 +622,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$security = $this->built_config()['security'] ?? [];
 
 		$this->assertTrue( $security['wantMessagesSigned'] ?? null, 'the override is no longer silently ignored' );
-		$this->assertFalse( $security['wantAssertionsSigned'] ?? null, 'covering default (PA-vip-sso-177); the message signature covers the assertion' );
+		$this->assertFalse( $security['wantAssertionsSigned'] ?? null, 'covering default; the message signature covers the assertion' );
 		$this->assert_keypair_less_shape( $security );
 	}
 
@@ -663,7 +663,7 @@ class PA002SignedAssertionDefaultTest extends TestCase {
 		$this->assertTrue( $security['logoutRequestSigned'] );
 		$this->assertTrue( $security['logoutResponseSigned'] );
 		$this->assertFalse( $security['wantAssertionsEncrypted'] );
-		$this->assertFalse( $security['wantAssertionsSigned'], 'covering is the default (PA-vip-sso-177)' );
+		$this->assertFalse( $security['wantAssertionsSigned'], 'covering is the default' );
 		$this->assertFalse( $security['wantMessagesSigned'] );
 	}
 

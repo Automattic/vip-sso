@@ -1,5 +1,5 @@
 // @ts-check
-// Reads the SP metadata a site serves at /sso/metadata/ (PA-vip-sso-155).
+// Reads the SP metadata a site serves at /sso/metadata/.
 // Regex based, namespace-prefix tolerant, no XML library, like bin/okta-lib.mjs.
 const fs = require( 'fs' );
 const path = require( 'path' );

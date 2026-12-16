@@ -93,7 +93,7 @@ test.describe( 'Audit log', () => {
 		const id = Number( wp( 'cli', `user get ${ LOGIN } --field=ID` ).trim() );
 
 		expect( mine.map( ( e ) => e.event ) ).toEqual( [ 'user_provisioned', 'login' ] );
-		// PA-vip-sso-026: an account SSO creates is bound at creation. The line carries the user ID and a source, never the NameID or the address.
+		// An account SSO creates is bound at creation. The line carries the user ID and a source, never the NameID or the address.
 		expect( first.filter( ( e ) => e.user_id === id && 'identity_bound' === e.event ), 'bound at creation' ).toEqual( [ { event: 'identity_bound', user_id: id, source: 'created', cert_source: 'primary' } ] );
 		expect( mine[ 0 ] ).toEqual( { event: 'user_provisioned', user_id: id, user_login: LOGIN } );
 		expect( mine[ 1 ] ).toEqual( { event: 'login', user_id: id, user_login: LOGIN, forced_sso: false } );
@@ -126,7 +126,7 @@ test.describe( 'Audit log', () => {
 		const id = Number( wp( 'cli-multisite', `user get ${ LOGIN } --field=ID` ).trim() );
 		expect( wp( 'cli-multisite', 'super-admin list' ) ).toContain( LOGIN );
 		events = events.filter( ( e ) => e.user_id === id );
-		// identity_bound (PA-vip-sso-026) follows role mapping and the creation line, and precedes the login line.
+		// identity_bound follows role mapping and the creation line, and precedes the login line.
 		expect( events.map( ( e ) => e.event ) ).toEqual( [ 'superadmin_granted', 'user_provisioned', 'identity_bound', 'login' ] );
 
 		await setUserGroups( request, 'audit-super-user', [ 'CMS-Editors' ] );
@@ -139,7 +139,7 @@ test.describe( 'Audit log', () => {
 
 		await setUserGroups( request, 'audit-super-user', [ 'CMS-Super' ] ); // leave the realm as the fixture defines it
 	} );
-	// PA-vip-sso-153: names follow the IdP at each sign-in; a hand-edited display name is kept.
+	// Names follow the IdP at each sign-in; a hand-edited display name is kept.
 	test( 'names added at the IdP show on the next sign-in; a hand-edited display name is kept', async ( { page, request } ) => {
 		const BASE = 'http://localhost:8090';
 		const LOGIN = 'profile-sync-user@example.test';

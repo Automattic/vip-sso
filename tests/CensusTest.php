@@ -1,6 +1,6 @@
 <?php
 /**
- * The administrator census (src/census.php, PA-vip-sso-172; 0.14.0 plan
+ * The administrator census (src/census.php; 0.14.0 plan
  * sections 3.1 and 11): a snapshot written by a cron job, a generation token
  * that makes it stale, the pager with the main site first and direct grants,
  * the confirm helper, the 20-second job with its cursor, the bumps on the

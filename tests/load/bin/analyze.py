@@ -141,7 +141,7 @@ if binds:
           "Each group is posted at once. Shape B: exactly one response per group may bind. Shape A: the bar is one NameID binds one "
           "account, every bound account holds exactly its claim, and no account keeps an index, IdP or certificate row without a "
           "binding; groups without exactly one accepted are reported, not a fail (binding writes are one at a time per account since "
-          "PA-vip-sso-136).\n")
+          ").\n")
     print("| Run | accepted | groups without exactly one accepted | groups with two or more | refused 400 | refused other | verdict |")
     print("|---|---|---|---|---|---|---|")
     for r in binds:

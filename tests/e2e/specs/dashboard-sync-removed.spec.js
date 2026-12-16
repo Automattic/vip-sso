@@ -4,7 +4,7 @@ const { spawnSync } = require( 'child_process' );
 const { test, expect } = require( '@playwright/test' );
 
 /**
- * PA-vip-sso-138: the VIP Dashboard organization sync is gone (0.12.0), and a
+ * The VIP Dashboard organization sync is gone (0.12.0), and a
  * site that still has a VIP_SAML_DASHBOARD_* setting is told so.
  *
  * cli-dashboard (8097) carries VIP_SAML_DASHBOARD_SYNC and

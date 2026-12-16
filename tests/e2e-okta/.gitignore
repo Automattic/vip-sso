@@ -1,3 +1,3 @@
-# Okta e2e output (the state dir is also ignored from the repo root by PA-140)
+# Okta e2e output (the state dir is also ignored from the repo root)
 .state/
 test-results/

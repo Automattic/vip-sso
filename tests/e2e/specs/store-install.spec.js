@@ -3,7 +3,7 @@ const { test, expect } = require( '@playwright/test' );
 const { loginViaKeycloak, wp, wpResult, auditEvents } = require( './helpers' );
 
 /**
- * PA-vip-sso-125: the replay and NameID claim tables install and heal
+ * The replay and NameID claim tables install and heal
  * outside the sign-in request.
  *
  * Runs on its own instance (8102, wordpress-store / cli-store, table prefix
@@ -18,7 +18,7 @@ const { loginViaKeycloak, wp, wpResult, auditEvents } = require( './helpers' );
  * same person signs in. A second `wp vip-sso install-tables` sends the
  * database no CREATE or ALTER.
  *
- * Needs the replay claims on the table (PA-vip-sso-126), which writes
+ * Needs the replay claims on the table, which writes
  * `replay_store_unavailable` and schedules the event.
  */
 const BASE = 'http://localhost:8102';

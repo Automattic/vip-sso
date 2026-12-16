@@ -20,8 +20,8 @@
  * sign-in-start-cap-and-audit-lines.spec.js can do the same on its two
  * subdirectory sites. `e2e_reuse_sign_in_start` (an option; any truthy value)
  * turns the reuse of an outstanding sign-in request on through its filter,
- * `vip_sso_reuse_sign_in_start`, which defaults to false since 0.15.0
- * (PA-vip-sso-181): the specs that exercise the reuse set it for their run
+ * `vip_sso_reuse_sign_in_start`, which defaults to false since 0.15.0:
+ *the specs that exercise the reuse set it for their run
  * and delete it after, so the rest of the suite sees the default. Acts only when VIP_SSO_E2E is defined (run.sh sets it on every
  * instance), because an override can turn SSO off. Test fixture only -
  * never deployed.

@@ -28,13 +28,13 @@
 
 // Test fixture only - never deployed. A CLI script for the load stack: it does
 // nothing under a web server, or without VIP_SSO_LOAD=1 in its environment
-// (the stack's php service sets it; PA-vip-sso-109, redteam PR-07).
+// (the stack's php service sets it, redteam PR-07).
 if ( 'cli' !== PHP_SAPI || '1' !== getenv( 'VIP_SSO_LOAD' ) ) {
 	exit;
 }
 
 /*
- * Extra login inputs (S10, the two-principal races; PA-vip-sso-128):
+ * Extra login inputs (S10, the two-principal races):
  *   php /minter/mint.php --kind=login --site=single --out=/pools/bind-B.txt \
  *       --pairs=/seed/out/pairs-B.tsv --name-id-format=persistent
  * --pairs=FILE   one response per line of FILE, "<email><TAB><NameID>", in file order

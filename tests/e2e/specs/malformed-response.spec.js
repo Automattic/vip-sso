@@ -87,7 +87,7 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 		expect( verifyResponse.status(), 'a refused sign-in is a client error, not a 5xx' ).toBe( 400 );
 		const body = await verifyResponse.text();
 		expect( body, 'must render a real wp_die() error page' ).toContain( 'wp-die-message' );
-		// PA-vip-sso-036: the browser gets the uniform message; the reason,
+		// The browser gets the uniform message; the reason,
 		// php-saml's code, is only in the audit line.
 		expect( wpDieMessage( body ) ).toContain( UNIFORM );
 		expect( body, 'no php-saml text in the browser' ).not.toMatch( /Could not parse|Signature validation|SAML Response/i );
@@ -107,11 +107,11 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 		const body = await response.text();
 		expect( body, 'garbage input must produce a handled wp_die() page, not a crash' ).toContain( 'wp-die-message' );
 		expect( body, 'must not leak a raw PHP stack trace' ).not.toContain( 'Fatal error' );
-		expect( wpDieMessage( body ), 'PA-vip-sso-036: the uniform message' ).toContain( UNIFORM );
+		expect( wpDieMessage( body ), 'the uniform message' ).toContain( UNIFORM );
 		expect( body, 'no php-saml text' ).not.toContain( 'Could not parse' );
 	} );
 
-	test( 'an XML request for a refused response gets the uniform message too (PA-vip-sso-036)', async ( { request } ) => {
+	test( 'an XML request for a refused response gets the uniform message too', async ( { request } ) => {
 		const response = await request.post( `${ BASE }/sso/verify/`, {
 			form: { SAMLResponse: Buffer.from( 'this is not a saml response' ).toString( 'base64' ) },
 			headers: { accept: 'text/xml' },
@@ -185,7 +185,7 @@ test.describe( 'Malformed / tampered SAML responses are rejected', () => {
 
 			expect( response.status(), 'the JSON die handler answers 400 too' ).toBe( 400 );
 			const json = await response.json();
-			expect( json.message, 'PA-vip-sso-036: the uniform message' ).toContain( UNIFORM );
+			expect( json.message, 'the uniform message' ).toContain( UNIFORM );
 			expect( JSON.stringify( json ), 'no php-saml text in the JSON body' ).not.toContain( NOT_SIGNED );
 			expect( json.data && json.data.status ).toBe( 400 );
 			const cookies = await page.context().cookies();

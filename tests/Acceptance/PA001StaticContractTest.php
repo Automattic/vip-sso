@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-001 acceptance: static deliverables. The workflow file, the
+ * Acceptance: static deliverables. The workflow file, the
  * acknowledgement file, the composer script, docs pointers, files that must
  * stay unchanged, and the "pure functions are namespaced and loadable without
  * running the CLI" amendment. Written from the ticket only.
@@ -18,7 +18,7 @@ class PA001StaticContractTest extends TestCase {
 
 	private const DEPENDABOT = '.github/dependabot.yml';
 
-	/** The composer entry of .github/dependabot.yml as of 0.4.2; PA-vip-sso-006 keeps it verbatim. */
+	/** The composer entry of .github/dependabot.yml as of 0.4.2; keeps it verbatim. */
 	private const DEPENDABOT_COMPOSER = <<<'YAML'
   - package-ecosystem: composer
     directory: "/"
@@ -175,7 +175,7 @@ YAML;
 		return array_map( static fn( $f ) => substr( $f, strlen( self::root() ) + 1 ), $files );
 	}
 
-	// PA-vip-sso-006 EO-6: every uses: is a full commit SHA plus a comment naming the tag; checkouts do not persist the token.
+	// EO-6: every uses: is a full commit SHA plus a comment naming the tag; checkouts do not persist the token.
 	public function test_pa006_actions_are_pinned_to_commits_and_checkouts_drop_the_token(): void {
 		$files = self::workflow_files();
 		$this->assertContains( self::CI, $files );
@@ -212,7 +212,7 @@ YAML;
 		$this->assertSame( 4, $checkouts, 'three checkouts in ci.yml, one in upstream-drift.yml' );
 	}
 
-	// PA-vip-sso-006 EO-7: the composer entry is unchanged and a weekly github-actions entry covers /.
+	// EO-7: the composer entry is unchanged and a weekly github-actions entry covers /.
 	public function test_pa006_dependabot_keeps_composer_and_adds_github_actions(): void {
 		$raw = (string) file_get_contents( self::root() . '/' . self::DEPENDABOT );
 		$this->assertStringContainsString( self::DEPENDABOT_COMPOSER, $raw, 'the composer entry changed' );
@@ -229,7 +229,7 @@ YAML;
 		}
 	}
 
-	// PA-vip-sso-006 EO-8: ci.yml grants contents: read at the top level and no job widens it.
+	// EO-8: ci.yml grants contents: read at the top level and no job widens it.
 	public function test_pa006_ci_permissions_are_contents_read(): void {
 		$wf = $this->workflow( self::CI );
 		$this->assertSame( [ 'contents' => 'read' ], $wf['permissions'] ?? null, 'ci.yml top-level permissions must be exactly contents: read' );
@@ -238,7 +238,7 @@ YAML;
 		}
 	}
 
-	// PA-vip-sso-006 EO-9: upstream-drift.yml has no line over 100 characters.
+	// EO-9: upstream-drift.yml has no line over 100 characters.
 	public function test_pa006_upstream_drift_workflow_lines_fit_100_columns(): void {
 		foreach ( explode( "\n", (string) file_get_contents( self::root() . '/' . self::WORKFLOW ) ) as $i => $line ) {
 			$this->assertLessThanOrEqual( 100, strlen( $line ), self::WORKFLOW . ':' . ( $i + 1 ) . ' is longer than 100 characters' );

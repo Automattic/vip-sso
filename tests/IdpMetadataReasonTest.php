@@ -16,7 +16,7 @@ require_once dirname( __DIR__ ) . '/src/admin.php';
 require_once dirname( __DIR__ ) . '/src/settings-fields.php';
 
 /**
- * PA-vip-sso-194: pasted IdP metadata that cannot be used is explained on
+ * Pasted IdP metadata that cannot be used is explained on
  * the settings screen, by class, without echoing the paste.
  */
 class IdpMetadataReasonTest extends TestCase {

@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-037: refuse SHA-1 signatures and digests on every SAML binding.
+ * Refuse SHA-1 signatures and digests on every SAML binding.
  *
  * php-saml accepts RSA-SHA1 signatures and SHA-1 digests on sign-in, SOAP
  * logout and front-channel logout. The plugin now judges the algorithm
@@ -528,7 +528,7 @@ class WeakAlgorithmTest extends TestCase {
 
 	/**
 	 * A second SigAlg in the raw query string cannot sit behind the parsed one.
-	 * Since PA-vip-sso-094 the parameter parity guard refuses a second spelling
+	 * Since the parameter parity guard refuses a second spelling
 	 * first (`ambiguous_message`); the per-copy judgment in
 	 * refuse_weak_redirect_signature_algorithm() stays as a second line.
 	 */

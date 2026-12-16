@@ -1,7 +1,7 @@
 <?php
 /**
- * Test stand-in for `$wpdb` as the store (src/store.php) uses it
- * (PA-vip-sso-124): two in-memory tables with a unique key, and exactly the
+ * Test stand-in for `$wpdb` as the store (src/store.php) uses it:
+ *two in-memory tables with a unique key, and exactly the
  * statements StaticGuardsTest pins. A prepared statement it does not
  * recognize throws, so a new or edited query in the store cannot slip past a
  * unit test unnoticed; so does a key that is not 64 lowercase hex.
@@ -22,7 +22,7 @@
  *    writer between a caller's check and its claim.
  *
  * Interleave and stall hooks, for the race matrix of the binding lock
- * (PA-vip-sso-160 and 161, plan 0.13.0 section 3.2):
+ * (plan 0.13.0 section 3.2):
  *
  *  - interleave( $point, $run, $skip = 0 ): one shot. When the request under
  *    test reaches $point, $run runs first: another request's whole sign-in or
@@ -53,7 +53,7 @@
  * instance installs it and restores the old one in tearDown(). Test-only,
  * never shipped.
  *
- * Caller-level helpers (PA-vip-sso-129, folded in from the PA-vip-sso-126
+ * Caller-level helpers (folded in from the
  * stand-in): set_mode( 'ok'|'table_missing'|'query_failed'|'non_int'|'odd_count' ),
  * replay_rows( $kind ), replay_row( $kind, $id ), seed_replay( $kind, $id, $expires_at )
  * and $purged.
@@ -434,7 +434,7 @@ class VIP_SSO_Test_Store_Wpdb {
 		$this->queries[] = $sql;
 		$result          = $this->run( $sql, 'get_row' );
 
-		// Like wpdb::get_row(): null for no row and for an error, which last_error tells apart (PA-vip-sso-169).
+		// Like wpdb::get_row(): null for no row and for an error, which last_error tells apart.
 		$this->last_error = false === $result ? 'query failed' : '';
 
 		return false === $result ? null : $result;

@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-180: the managed SP encryption keypair (src/sp-key.php, plan
+ * The managed SP encryption keypair (src/sp-key.php, plan
  * 0.15.0 section 3.5, security model section 6).
  *
  * Real crypto throughout: generated keys, a real sealed row, real RSA-OAEP
@@ -233,7 +233,7 @@ class SpKeyTest extends TestCase {
 		return $out;
 	}
 
-	/** PA-vip-sso-191: no encryption certificate is ever published for signing, and the reverse. */
+	/** no encryption certificate is ever published for signing, and the reverse. */
 	private static function assert_one_job_per_certificate( DOMXPath $xpath ): void {
 		self::assertSame( [], array_intersect( self::certs_for( $xpath, 'encryption' ), self::certs_for( $xpath, 'signing' ) ), 'no certificate in both roles' );
 		self::assertSame( 0, $xpath->query( '//md:KeyDescriptor[not(@use)]' )->length, 'never published with use unset' );
@@ -392,7 +392,7 @@ class SpKeyTest extends TestCase {
 		$xpath  = $this->served();
 		$record = Store\sp_keypair_read();
 
-		// PA-vip-sso-191: the managed signing key is published beside it, as its own KeyDescriptor.
+		// The managed signing key is published beside it, as its own KeyDescriptor.
 		$this->assertSame( 2, $xpath->query( '//md:SPSSODescriptor/md:KeyDescriptor' )->length );
 		$this->assertNotContains( $record['cert'], self::certs_for( $xpath, 'signing' ), 'never published for signing' );
 		self::assert_one_job_per_certificate( $xpath );
@@ -409,7 +409,7 @@ class SpKeyTest extends TestCase {
 		$this->assertSame( SpKey\ENCRYPTION_METHODS, $methods );
 		$this->assertSame( 'http://www.w3.org/2009/xmlenc11#aes256-gcm', $methods[0], 'GCM first' );
 		$this->assertLessThan( array_search( 'http://www.w3.org/2001/04/xmlenc#aes256-cbc', $methods, true ), array_search( 'http://www.w3.org/2009/xmlenc11#aes128-gcm', $methods, true ), 'both GCM entries before any CBC one' );
-		// PA-vip-sso-191: requests are signed, by the separate signing key; the encryption key still decrypts only.
+		// Requests are signed, by the separate signing key; the encryption key still decrypts only.
 		$this->assertSame( 'true', $xpath->query( '//md:SPSSODescriptor' )->item( 0 )->getAttribute( 'AuthnRequestsSigned' ) );
 		$this->assertSame( [ Store\sp_keypair_read( false, 'signing' )['cert'] ], self::certs_for( $xpath, 'signing' ) );
 	}
@@ -459,7 +459,7 @@ class SpKeyTest extends TestCase {
 		$xpath->registerNamespace( 'ds', self::DS );
 
 		$this->assertSame( 1, $xpath->query( '//md:KeyDescriptor[@use="encryption"]' )->length );
-		// PA-vip-sso-191: one signing KeyDescriptor, the managed signing key's, never the encryption key's.
+		// One signing KeyDescriptor, the managed signing key's, never the encryption key's.
 		$this->assertSame( [ Store\sp_keypair_read( false, 'signing' )['cert'] ], self::certs_for( $xpath, 'signing' ) );
 		self::assert_one_job_per_certificate( $xpath );
 		$this->assertSame( SpKey\ENCRYPTION_METHODS[0], $xpath->query( '//md:KeyDescriptor/md:EncryptionMethod' )->item( 0 )->getAttribute( 'Algorithm' ) );
@@ -654,7 +654,7 @@ class SpKeyTest extends TestCase {
 		$this->assertSame( 2, $certs->length );
 		$this->assertSame( $record['cert'], preg_replace( '/\s+/', '', $certs->item( 0 )->textContent ) );
 		$this->assertSame( $old['cert'], preg_replace( '/\s+/', '', $certs->item( 1 )->textContent ) );
-		// PA-vip-sso-191: neither encryption certificate is published for signing; the signing key was not rotated.
+		// Neither encryption certificate is published for signing; the signing key was not rotated.
 		$this->assertSame( [ Store\sp_keypair_read( false, 'signing' )['cert'] ], self::certs_for( $xpath, 'signing' ) );
 		self::assert_one_job_per_certificate( $xpath );
 	}
@@ -949,7 +949,7 @@ class SpKeyTest extends TestCase {
 		$xpath = $this->served();
 
 		$this->assertSame( 0, $xpath->query( '//md:KeyDescriptor[@use="encryption"]' )->length, 'no encryption key is published, as before 0.15.0' );
-		// PA-vip-sso-191: the separate signing key does not depend on the encryption record.
+		// The separate signing key does not depend on the encryption record.
 		$this->assertSame( [ Store\sp_keypair_read( false, 'signing' )['cert'] ], self::certs_for( $xpath, 'signing' ) );
 	}
 

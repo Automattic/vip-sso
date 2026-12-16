@@ -2,7 +2,7 @@
 /**
  * e2e stand-in for Jetpack's signed REST authentication (the harness sets
  * VIP_JETPACK_SKIP_LOAD). Mirrors the shape that makes the real one a
- * forced-SSO bypass (PA-vip-sso-044, I-13):
+ * forced-SSO bypass (I-13):
  *
  * - on `plugins_loaded` priority 2, where Connection Manager::configure()
  *   makes and memoizes the request's first signature verification, it
@@ -13,7 +13,7 @@
  *   `rest_authentication_errors` it answers as Jetpack does: true, or a 400
  *   `rest_invalid_signature` when the result is false.
  *
- * PA-vip-sso-061 adds the XML-RPC side, still without a signature:
+ * Adds the XML-RPC side, still without a signature:
  *
  * - `e2e_jetpack_token=blog` stands for a request signed with the site's blog
  *   token (the default is a user token; a user token needs `e2e_jetpack_user`);
@@ -24,7 +24,7 @@
  *   unsigned request to a Jetpack method does;
  * - `e2e_late_force=1` adds `wpsimplesaml_force` => true on
  *   `after_setup_theme`, as a theme that forces SSO would: after
- *   `plugins_loaded` 2 has already made the verification (PA-vip-sso-049).
+ *   `plugins_loaded` 2 has already made the verification.
  *
  * No signature is made or checked: `?_for=jetpack&e2e_jetpack_user=<login>`
  * stands for "WordPress.com signed this with that user's token". There is no

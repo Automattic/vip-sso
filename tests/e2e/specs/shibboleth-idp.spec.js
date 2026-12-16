@@ -8,7 +8,7 @@ const {
 } = require( './shibboleth-instance' );
 
 /**
- * PA-vip-sso-188: "works with the identity provider's defaults", proven by a
+ * "works with the identity provider's defaults", proven by a
  * real sign-in through the InCommon TAP Shibboleth IdP image on 8105, with
  * Shibboleth's out-of-the-box relying-party defaults (signed responses,
  * unsigned assertions, assertions encrypted to the SP's key, transient
@@ -59,7 +59,7 @@ const removeUser = ( email ) => {
 test.use( { ignoreHTTPSErrors: true } ); // the IdP's own certificate (page and request fixtures)
 test.describe.configure( { mode: 'serial' } );
 
-test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults', () => {
+test.describe( 'the TAP Shibboleth IdP with its out-of-the-box defaults', () => {
 	const USERS = [ 'shibuser1', 'shibuser2', 'shibuser3', 'shibadmin', 'shibreplay' ];
 
 	test.beforeAll( () => {
@@ -80,7 +80,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		const sp = await ( await request.get( `${ WP }/sso/metadata/` ) ).text();
 		expect( sp, 'the managed keypair is published as an encryption key' ).toMatch( /KeyDescriptor[^>]*use="encryption"/ );
 		expect( sp, 'it names the algorithms it accepts' ).toContain( 'EncryptionMethod' );
-		// PA-vip-sso-191: a separate managed signing key is published for signing; the encryption certificate never is.
+		// A separate managed signing key is published for signing; the encryption certificate never is.
 		const encryptionCert = ( ( sp.match( /<md:KeyDescriptor\b[^>]*use="encryption"[\s\S]*?<\/md:KeyDescriptor>/ ) || [ '' ] )[ 0 ].match( /<ds:X509Certificate>([\s\S]*?)<\/ds:X509Certificate>/ ) || [ '', '' ] )[ 1 ].replace( /\s+/g, '' );
 		const signingBlocks  = sp.match( /<md:KeyDescriptor\b[^>]*use="signing"[\s\S]*?<\/md:KeyDescriptor>/g ) || [];
 		expect( encryptionCert.length, 'an encryption certificate' ).toBeGreaterThan( 200 );
@@ -103,14 +103,14 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		expect( await loggedIn( page.context() ), 'signed in' ).toBe( true );
 		fact( `IdP pages the browser saw: ${ seen.join( ', ' ) }; the attribute release consent page was ${ seen.includes( 'consent' ) ? 'shown' : 'not shown' } by default` );
 
-		// The request (PA-vip-sso-181).
+		// The request.
 		const [ request ] = messages.requests();
 		expect( request, 'one AuthnRequest reached the IdP' ).toBeTruthy();
 		expect( request, 'the NameIDPolicy leaves the format to the IdP' ).toMatch( /NameIDPolicy[^>]*Format="urn:oasis:names:tc:SAML:1\.1:nameid-format:unspecified"/ );
 		expect( request, 'no emailAddress format is requested' ).not.toContain( 'emailAddress' );
 		expect( request, 'no RequestedAuthnContext (default: none)' ).not.toContain( 'RequestedAuthnContext' );
 
-		// The response (PA-vip-sso-177, 180): what Shibboleth sends by default.
+		// The response: what Shibboleth sends by default.
 		const [ response ] = messages.responses();
 		expect( response, 'one Response reached the ACS' ).toBeTruthy();
 		expect( response, 'the Response carries its own signature (signResponses default)' ).toMatch( /<\/\w+:Issuer>\s*<ds:Signature/ );
@@ -118,7 +118,7 @@ test.describe( 'PA-188 the TAP Shibboleth IdP with its out-of-the-box defaults',
 		expect( response, 'and there is no clear-text assertion beside it' ).not.toMatch( /<\w+:Assertion[\s>]/ );
 		fact( `Shibboleth with no SP-published algorithm choice used these algorithms (response signature, then data and key encryption): ${ algorithms( response ).join( ' | ' ) }` );
 
-		// The account (PA-vip-sso-178, 182): created from the OID-named attributes, bound on the stable subject.
+		// The account: created from the OID-named attributes, bound on the stable subject.
 		const id = idOf( mailOf( 'shibuser1' ) );
 		expect( id, 'the account was created from the mail attribute (urn:oid:0.9.2342.19200300.100.1.3)' ).toBeGreaterThan( 0 );
 		expect( last( wp( SERVICE, `user meta get ${ id } first_name` ) ), 'givenName (urn:oid:2.5.4.42)' ).toBe( 'Shib-shibuser1' );

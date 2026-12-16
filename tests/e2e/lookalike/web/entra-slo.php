@@ -1,6 +1,6 @@
 <?php
 /**
- * The Entra-like single logout endpoint (PA-vip-sso-186; shape for PA-vip-sso-187).
+ * The Entra-like single logout endpoint (shape).
  *
  * The SP's LogoutRequest arrives over HTTP-Redirect; the answer is a LogoutResponse
  * over HTTP-Redirect whose Issuer is https://login.microsoftonline.com/<tenant>/ (not

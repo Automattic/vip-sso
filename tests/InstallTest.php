@@ -1,7 +1,7 @@
 <?php
 /**
- * PA-vip-sso-125: the install path of the replay and NameID claim tables
- * (src/store.php, PA-vip-sso-124).
+ * The install path of the replay and NameID claim tables
+ * (src/store.php).
  *
  * Four triggers create the tables, none of them in a sign-in request:
  * activation, `wp vip-sso install-tables`, the main site's `init`, and the
@@ -227,7 +227,7 @@ class InstallTest extends TestCase {
 		schedule_store_install_when_missing();
 
 		$this->assertArrayNotHasKey( INSTALL_HOOK, $GLOBALS['__wp_cron'] );
-		$this->assertSame( [ \WPVIP\SSO\Security\REPLAY_PURGE_HOOK ], array_keys( $GLOBALS['__wp_cron'] ), 'PA-vip-sso-133: the purge, once' );
+		$this->assertSame( [ \WPVIP\SSO\Security\REPLAY_PURGE_HOOK ], array_keys( $GLOBALS['__wp_cron'] ), 'the purge, once' );
 		$this->assertSame( [ 'wp_schedule_event' ], $GLOBALS['__wp_write_calls'], 'one cron write, then the scheduled event is left alone' );
 	}
 

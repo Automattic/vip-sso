@@ -1,7 +1,7 @@
 <?php
 /**
  * A faithful model of core's WP_Hook registry for the tests that need hook
- * order, not just hook membership (PA-vip-sso-098).
+ * order, not just hook membership.
  *
  * The bootstrap's default hook shim keeps a flat priority => list array, which
  * cannot show where a callback sits inside its priority or what key it has.

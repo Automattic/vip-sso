@@ -1,9 +1,9 @@
 <?php
 /**
- * PA-vip-sso-007 acceptance (PresAux QA): every refused sign-in during the
+ * Acceptance (PresAux QA): every refused sign-in during the
  * /sso/verify action answers 400, not core's default 500, while explicit
  * statuses (403 for a replay or a VIP Support account) stay as they are.
- * Message text: since PA-vip-sso-036 (I-11) every refusal but the plugin's
+ * Message text: (I-11) every refusal but the plugin's
  * and upstream's fixed, value-free ones shows the uniform refusal on
  * unencrypted responses too; the tests below that asserted the original
  * text were updated to that contract.
@@ -242,7 +242,7 @@ class PA007SignInStatusTest extends TestCase {
 
 		$seen = $this->last();
 		$this->assertSame( 400, $seen['status'], 'refused sign-in answers 400, not 500' );
-		$this->assertSame( esc_html( refused_sign_in_message() ), $seen['message'], 'upstream text masked on unencrypted responses too (PA-vip-sso-036)' );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $seen['message'], 'upstream text masked on unencrypted responses too' );
 		$this->assertSame( '', $seen['title'], 'title unchanged' );
 	}
 
@@ -273,7 +273,7 @@ class PA007SignInStatusTest extends TestCase {
 
 		$seen = $this->last();
 		$this->assertSame( 400, $seen['status'] );
-		$this->assertSame( '', $seen['title'], 'the title of a masked refusal is dropped with its text (PA-vip-sso-036)' );
+		$this->assertSame( '', $seen['title'], 'the title of a masked refusal is dropped with its text' );
 		$this->assertIsArray( $seen['args'] );
 		$this->assertTrue( $seen['args']['back_link'] ?? null, 'existing args are kept' );
 		$this->assertSame( 'https://example.com/', $seen['args']['link_url'] ?? null, 'existing args are kept' );
@@ -309,7 +309,7 @@ class PA007SignInStatusTest extends TestCase {
 		$seen = $this->last();
 		$this->assertSame( 400, $seen['status'] );
 		$text = $seen['message'] instanceof WP_Error ? $seen['message']->get_error_message() : (string) $seen['message'];
-		$this->assertSame( esc_html( refused_sign_in_message() ), $text, 'WP_Error text masked (PA-vip-sso-036)' );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $text, 'WP_Error text masked' );
 	}
 
 	/** @dataProvider provide_non_array_args */
@@ -320,7 +320,7 @@ class PA007SignInStatusTest extends TestCase {
 		call_user_func( $this->wrap( $handler ), 'Unparseable response', '', $args );
 
 		$this->assertSame( 400, $this->last()['status'], 'AC: "or $args is not an array" sets 400' );
-		$this->assertSame( esc_html( refused_sign_in_message() ), $this->last()['message'], 'free text masked (PA-vip-sso-036)' );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $this->last()['message'], 'free text masked' );
 	}
 
 	public static function provide_non_array_args(): array {
@@ -355,7 +355,7 @@ class PA007SignInStatusTest extends TestCase {
 
 		call_user_func( $this->wrap( $handler ), $message, 'Custom title' );
 
-		$this->assertSame( esc_html( refused_sign_in_message() ), $this->last()['message'], 'PA-vip-sso-036: no caller text reaches the client' );
+		$this->assertSame( esc_html( refused_sign_in_message() ), $this->last()['message'], 'no caller text reaches the client' );
 		$this->assertSame( '', $this->last()['title'] );
 	}
 

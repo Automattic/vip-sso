@@ -84,7 +84,7 @@ function label_upstream_fields() {
 		$wp_settings_fields[ $page ]['sso_settings']['sso_debug']['callback'] = __NAMESPACE__ . '\\render_ignored_sso_debug_field';
 	}
 
-	// SSO Status: disabled with a note while VIP_SAML_FORCE decides (PA-vip-sso-076).
+	// SSO Status: disabled with a note while VIP_SAML_FORCE decides.
 	// Decided when the field renders, like the metadata box below.
 	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_enabled'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['args']['vip_sso_wrapped'] ) ) {
 		$status = $wp_settings_fields[ $page ]['sso_settings']['sso_enabled']['callback'];
@@ -96,7 +96,7 @@ function label_upstream_fields() {
 	}
 
 	// SSO Role Management: a description that points to the role mapping
-	// table (PA-vip-sso-196). Upstream's select is printed unchanged.
+	// table. Upstream's select is printed unchanged.
 	if ( isset( $wp_settings_fields[ $page ]['sso_settings']['sso_role_management'] ) && empty( $wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['args']['vip_sso_wrapped'] ) ) {
 		$role_management = $wp_settings_fields[ $page ]['sso_settings']['sso_role_management']['callback'];
 
@@ -121,7 +121,7 @@ function label_upstream_fields() {
 
 /**
  * Upstream's "SSO Role Management" select, followed by a description that
- * points to the Role mapping table on the same screen (PA-vip-sso-196).
+ * points to the Role mapping table on the same screen.
  * Upstream's markup is unchanged apart from aria-describedby on the select.
  *
  * @param callable $original Upstream's field callback.
@@ -214,7 +214,7 @@ function render_idp_metadata_field( $original, $args ) {
 
 /**
  * The metadata control when code or the environment pins the identity
- * provider (PA-vip-sso-076): the pinned provider is in effect and pasted
+ * provider: the pinned provider is in effect and pasted
  * metadata is ignored, so the textarea is readonly (not disabled: it stays
  * focusable and still posts the stored value, which the save keeps). The note
  * names the sources, never the values, and is the textarea's accessible
@@ -273,7 +273,7 @@ function render_ignored_sso_debug_field() {
  * leaves the metadata as it was (or that the IdP trust gate, which runs at
  * priority 1 and hands back the stored value, refused) arrives here equal
  * to $old_value and says nothing: nothing was saved, and the gate's own
- * refusal message stands (PA-vip-sso-075).
+ * refusal message stands.
  *
  * @filter pre_update_option_sso_idp_metadata
  * @filter pre_update_site_option_sso_idp_metadata
@@ -331,7 +331,7 @@ function idp_metadata_problem( $xml ) {
 		$parsed = null;
 	}
 
-	// Name the failure class from the document itself (PA-vip-sso-194).
+	// Name the failure class from the document itself.
 	// The reasons are fixed sentences: they never repeat the paste.
 	$reason = null === $parsed ? '' : idp_metadata_structure_problem( trim( $xml ) );
 
@@ -357,7 +357,7 @@ function idp_metadata_problem( $xml ) {
 	}
 
 	// An aggregate with several identity providers: refused unless the
-	// operator names one with VIP_SAML_IDP_ENTITY_ID (PA-vip-sso-183). With
+	// operator names one with VIP_SAML_IDP_ENTITY_ID. With
 	// the complete VIP_SAML_IDP_* settings the document is not used at all.
 	$entities = \WPVIP\SSO\Config\metadata_idp_entities( $xml );
 
@@ -980,7 +980,7 @@ function role_map_sites_enabled() {
 
 /**
  * The table's view of a stored `sites` value, or null when the table cannot
- * express it (PA-vip-sso-203). The table has one role per row, so it
+ * express it. The table has one role per row, so it
  * expresses exactly {"sites":{"2":["editor"],"5":["editor"]}}: only a
  * `sites` key, every site given the same single role. Anything else (a
  * `network` key, a different role list per site, a flat list) stays
@@ -1462,8 +1462,8 @@ function field_attribute_map() {
 }
 
 /**
- * What the Multisite access checkbox does not control in network mode
- * (PA-vip-sso-196). With role management on, a plain mapping row and the
+ * What the Multisite access checkbox does not control in network mode.
+ *With role management on, a plain mapping row and the
  * default role are applied to every site of the network by
  * Users\apply_network_roles(), which adds the user to each site whatever the
  * checkbox says; only a `sites` mapping scopes roles to named sites.
@@ -1594,7 +1594,7 @@ function field_env_status() {
 	$overrides = array_filter(
 		array_merge( array( 'VIP_SAML_KILL_SWITCH' ), array_keys( \WPVIP\SSO\config_key_map() ) ),
 		function ( $name ) {
-			// The kill switch is on if any source says so (PA-vip-sso-096).
+			// The kill switch is on if any source says so.
 			return 'VIP_SAML_KILL_SWITCH' === $name ? \WPVIP\SSO\kill_switch_on() : null !== env( $name );
 		}
 	);
@@ -1621,8 +1621,8 @@ function field_env_status() {
 
 	// From the SSO Base URL the config and the SP metadata are built from,
 	// not this site's home URL: right with a custom SSO Base URL and on a
-	// subsite of a network in network mode, where the main site is the SP
-	// (PA-vip-sso-158). Read once; in network mode the read switches sites.
+	// subsite of a network in network mode, where the main site is the SP.
+	//Read once; in network mode the read switches sites.
 	$sp_base = \WPVIP\SSO\Config\sp_base_url();
 
 	printf(
@@ -1671,7 +1671,7 @@ function is_field_locked( $field ) {
 		case 'role_map':
 			return ! empty( \WPVIP\SSO\env_json( 'VIP_SAML_ROLE_MAP' ) );
 		case 'sso_enabled':
-			// Upstream's option, not in the settings array (PA-vip-sso-076):
+			// Upstream's option, not in the settings array:
 			// VIP_SAML_FORCE decides, so the SSO Status select is disabled.
 			return \WPVIP\SSO\Config\force_decided_by_setting();
 	}
@@ -1706,7 +1706,7 @@ function sanitize_settings( $input ) {
 	);
 
 	// The site's own /sso/sls is not an IdP endpoint: refuse it and keep the
-	// stored value (PA-vip-sso-195). A locked field posts nothing, so it is
+	// stored value. A locked field posts nothing, so it is
 	// skipped here and warned about on the screen and in preflight instead.
 	if ( '' !== $clean['idp_slo_url'] && ! is_field_locked( 'idp_slo_url' ) && \WPVIP\SSO\Config\slo_url_is_own( $clean['idp_slo_url'] ) ) {
 		report_setting_error(

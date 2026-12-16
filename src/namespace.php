@@ -218,7 +218,7 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding_early', 8, 4 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\enforce_binding', 19, 4 );
 	// A group list the IdP dropped for overage (Entra, over 150 groups) is not "no groups":
-	// refuse before any role is applied or account created (PA-vip-sso-184, G2, D3).
+	// refuse before any role is applied or account created (G2, D3).
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\refuse_group_overage', 9, 4 );
 
 	// User provisioning and role mapping.
@@ -236,7 +236,7 @@ function bootstrap() {
 	// Replay protection first (priority 5): a consumed assertion must be
 	// refused before roles are touched or a user is matched/created.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\reject_replayed_assertion', 5, 4 );
-	// The covering floor (src/covering-signature.php, PA-vip-sso-177), first at
+	// The covering floor (src/covering-signature.php), first at
 	// priority 2 and not configurable: exactly one assertion, covered by a
 	// verified IdP signature on the Response or the Assertion, whatever mode
 	// or filter php-saml's settings went through.
@@ -248,11 +248,11 @@ function bootstrap() {
 	// document, and before it matches or creates an account.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\require_assertion_binding', 2, 4 );
 	// With VIP_SAML_REJECT_UNSOLICITED on: the one-time claim of the sign-in
-	// answer, on the validated document (PA-vip-sso-163). The checks stay on
+	// answer, on the validated document. The checks stay on
 	// the verify action at 2; nothing is claimed before validation.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\claim_sign_in_answer', 3, 4 );
 	// No email attribute under any name: an emailAddress or unspecified NameID
-	// that is a valid address stands in for it (PA-vip-sso-182, D-E1). Before
+	// that is a valid address stands in for it (D-E1). Before
 	// replay protection and the support, collation and binding checks, which
 	// then judge the account it names like any other.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\match_name_id_email_account', 4, 4 );
@@ -268,12 +268,12 @@ function bootstrap() {
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\note_saml_authentication', 1 );
 	add_filter( 'attach_session_information', __NAMESPACE__ . '\\Security\\attach_saml_session_flag' );
 	// Per-site mode: a forced site refuses a session SAML did not start on
-	// that site (PA-vip-sso-077). Late, after core's cookie check at 20.
+	// that site. Late, after core's cookie check at 20.
 	add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\Security\\record_authenticating_cookie', 10, 2 );
 	add_filter( 'determine_current_user', __NAMESPACE__ . '\\Security\\refuse_non_saml_session_on_forced_site', 99 );
 	add_action( 'auth_redirect', __NAMESPACE__ . '\\Security\\redirect_refused_session_to_sign_in', 1 );
 	// And again whenever the current user is set, and once at init for a user
-	// resolved before this plugin hooked determine_current_user (PA-vip-sso-105).
+	// resolved before this plugin hooked determine_current_user.
 	add_action( 'set_current_user', __NAMESPACE__ . '\\Security\\refuse_non_saml_session_when_user_set', 99 );
 	add_action( 'init', __NAMESPACE__ . '\\Security\\judge_user_resolved_before_hooks', 0 );
 	add_filter( 'wpcom_vip_use_custom_sso', __NAMESPACE__ . '\\Security\\custom_sso_for_platform_2fa' );
@@ -294,17 +294,17 @@ function bootstrap() {
 	// The replay and NameID claim tables (src/store.php) are created out of
 	// band: activation, `wp vip-sso install-tables`, and this cron event, which
 	// the main site's init and a claim that finds a table missing schedule.
-	// No request that handles a sign-in runs DDL (PA-vip-sso-125).
+	// No request that handles a sign-in runs DDL.
 	add_action( Store\INSTALL_HOOK, __NAMESPACE__ . '\\run_scheduled_store_install' );
 	add_action( 'init', __NAMESPACE__ . '\\schedule_store_install_when_missing' );
-	// Self-heal the /sso/* rewrite rule (PA-vip-sso-193). After upstream's own
+	// Self-heal the /sso/* rewrite rule. After upstream's own
 	// rewrites() (init, 10), so the endpoint is registered and its one-shot
 	// flush has had its turn.
 	add_action( 'init', __NAMESPACE__ . '\\heal_missing_sso_rewrite', 20 );
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\reapply_roles_on_login', 20, 4 );
-	// Names follow the IdP at each sign-in (PA-vip-sso-153), after the roles.
+	// Names follow the IdP at each sign-in, after the roles.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\sync_profile_names_on_login', 20, 4 );
-	// Which attribute names matched, for preflight (PA-vip-sso-182): after every writer.
+	// Which attribute names matched, for preflight: after every writer.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Users\\record_attributes_matched', 21, 3 );
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Users\\on_user_created', 10, 2 );
 	// An account SSO creates is bound to the NameID that created it, once the
@@ -359,11 +359,11 @@ function bootstrap() {
 	// /sso/ request without a config.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\Config\\serve_sp_metadata_without_idp', 8 );
 	// A request to any other /sso/ action with no configuration at all: 400,
-	// not upstream's status-less die (PA-vip-sso-198).
+	// not upstream's status-less die.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\Security\\refuse_sso_endpoint_when_unconfigured', 8 );
 
 
-	add_action( 'admin_init', __NAMESPACE__ . '\\SettingsFields\\replace_upstream_renders', 90 ); // PA-vip-sso-071: escaped SSO Base URL and config validation renders.
+	add_action( 'admin_init', __NAMESPACE__ . '\\SettingsFields\\replace_upstream_renders', 90 ); // escaped SSO Base URL and config validation renders.
 
 	// Audit trail (PubSec accountability requirement).
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\audit_user_created', 10, 2 );
@@ -372,7 +372,7 @@ function bootstrap() {
 
 /**
  * Per-site option holding the plugin version that last healed this site's
- * rewrite rules (PA-vip-sso-193). The marker exists only once a site has
+ * rewrite rules. The marker exists only once a site has
  * healed, so a healthy site never has it: without a persistent object cache
  * the guard costs one option read per request (a cached miss on VIP). It
  * never writes on a healthy site.
@@ -487,7 +487,7 @@ function schedule_store_install() {
  * - Marker not current: start the install, as a client-mu-plugins deploy
  *   never fires the activation hook.
  * - Marker current: the tables exist, so keep the hourly replay purge
- *   booked, whichever site wins the claims (PA-vip-sso-133, verify 0.11.0
+ *   booked, whichever site wins the claims (verify 0.11.0
  *   V1-04). A sub-site claim books nothing, and a per-site network whose
  *   main site never wins one would otherwise never purge. The cost is the
  *   marker read and one cron-option read, both autoloaded: no query, and a
@@ -545,7 +545,7 @@ function install_store( $trigger, $force = false, $installer = null ) {
 
 		// The tables exist, so book the purge on the main site, where the
 		// cron event lives, even when this runs on a sub-site (activation
-		// there) or no claim has been won yet (PA-vip-sso-133).
+		// there) or no claim has been won yet.
 		Store\on_main_site( __NAMESPACE__ . '\\Security\\schedule_replay_purge' );
 	}
 
@@ -696,7 +696,7 @@ function env( $name, $fallback = null ) {
  * filter is never asked for these: only a constant, VIP_SSO_CONFIG, or an
  * environment variable (including a VIP Dashboard one) may turn one on.
  *
- * - VIP_SAML_ALLOW_SHA1 (PA-vip-sso-037): lets RSA-SHA1 signatures and
+ * - VIP_SAML_ALLOW_SHA1: lets RSA-SHA1 signatures and
  *   SHA-1 digests through to signature verification.
  *
  * @param string $name Setting name.
@@ -732,7 +732,7 @@ function config_source_value( $name ) {
 	// account binding (src/identity.php). Nor is
 	// VIP_SAML_ALLOW_MISSING_AUDIENCE: it accepts assertions not bound to
 	// this SP or ACS (src/audience-binding.php). Nor is
-	// VIP_SAML_SUBJECT_ATTRIBUTE (PA-vip-sso-178): it names the attribute an
+	// VIP_SAML_SUBJECT_ATTRIBUTE: it names the attribute an
 	// account is bound to when the NameID is transient, and a source could
 	// name one an institution reassigns.
 	if ( in_array( $name, array( 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE', 'VIP_SAML_SUBJECT_ATTRIBUTE' ), true ) || ! function_exists( 'apply_filters' ) ) {
@@ -784,27 +784,27 @@ function config_source_value( $name ) {
  * Kept explicit on purpose: adding a name changes what a config source may
  * do, so each one needs its own ticket.
  *
- * - VIP_SAML_WANT_ASSERTIONS_SIGNED (PA-vip-sso-030; a signature mode since
- *   PA-vip-sso-177). Stays on the list because a source can still only
+ * - VIP_SAML_WANT_ASSERTIONS_SIGNED (a signature mode).
+ *   Stays on the list because a source can still only
  *   tighten it (`assertion`); refuses_source_value() has nothing to refuse,
  *   because the lowest mode, `covering`, is the default.
- * - VIP_SAML_FORCE (PA-vip-sso-034): a false value from a source would lift
+ * - VIP_SAML_FORCE: a false value from a source would lift
  *   forcing chosen on the settings screen, and Security\force_sso() promises
  *   that a site can only add forcing, never remove it.
- * - VIP_SAML_REJECT_UNSOLICITED (PA-vip-sso-034): off is the default, so a
+ * - VIP_SAML_REJECT_UNSOLICITED: off is the default, so a
  *   sourced off changes nothing today; refusing it keeps the rule uniform
  *   and visible (audit line, preflight).
- * - VIP_SAML_REFUSE_JETPACK_USER_TOKENS (PA-vip-sso-057): opt-in refusal of
+ * - VIP_SAML_REFUSE_JETPACK_USER_TOKENS: opt-in refusal of
  *   Jetpack user-token requests on a site that is not forced; a sourced off
  *   would lift a protection the site chose.
  * - VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED and
- *   VIP_SAML_WANT_ASSERTIONS_ENCRYPTED (PA-vip-sso-104): on only, like the
+ *   VIP_SAML_WANT_ASSERTIONS_ENCRYPTED: on only, like the
  *   others; a sourced off would drop request signing or a message or
  *   encryption requirement.
- * - VIP_SAML_ALLOW_VIP_SUPPORT (PA-vip-sso-104): the other direction. Its
+ * - VIP_SAML_ALLOW_VIP_SUPPORT: the other direction. Its
  *   safe state is off (the VIP Support password path closed), so a source
  *   may turn it off but never on; a sourced on is refused.
- * - VIP_SAML_REQUIRE_AES_GCM (PA-vip-sso-120): on only. A sourced off would
+ * - VIP_SAML_REQUIRE_AES_GCM: on only. A sourced off would
  *   re-admit AES-CBC content encryption once the site required AES-GCM.
  */
 const ONE_WAY_SOURCE_SETTINGS = array(
@@ -821,7 +821,7 @@ const ONE_WAY_SOURCE_SETTINGS = array(
 
 /**
  * Settings a `vip_simple_saml_config_source` value is never applied for, in
- * either direction (PA-vip-sso-147). Like the kill switch and the API
+ * either direction. Like the kill switch and the API
  * credentials, only a constant, VIP_SSO_CONFIG, or an environment variable
  * (including a VIP Dashboard one) may set them.
  *
@@ -842,7 +842,7 @@ const NEVER_APPLIED_SOURCE_SETTINGS = array(
  * downgrade security. Names in NEVER_APPLIED_SOURCE_SETTINGS are always
  * refused; otherwise only names in ONE_WAY_SOURCE_SETTINGS are.
  *
- * VIP_SAML_WANT_ASSERTIONS_SIGNED (a signature mode since PA-vip-sso-177):
+ * VIP_SAML_WANT_ASSERTIONS_SIGNED (a signature mode):
  * never refused. `covering`, the lowest mode, is the default, so a sourced
  * `false` or `covering` equals it, and a source can only move the setting to
  * `assertion`. A value Config\parse_want_assertions_signed() does not
@@ -850,7 +850,7 @@ const NEVER_APPLIED_SOURCE_SETTINGS = array(
  * `config_value_ignored`, as from any other layer.
  *
  * VIP_SAML_ALLOW_VIP_SUPPORT is the reverse: only a value that reads as off
- * applies, and a value that reads as true is refused (PA-vip-sso-104).
+ * applies, and a value that reads as true is refused.
  *
  * The other settings are read with env_bool(),
  * where every value other than `true`, `1`, `yes`, `on` (any case) or
@@ -867,7 +867,7 @@ const NEVER_APPLIED_SOURCE_SETTINGS = array(
  * @return bool
  */
 function refuses_source_value( $name, $value ) {
-	// Never applied, in either direction (PA-vip-sso-147).
+	// Never applied, in either direction.
 	if ( in_array( $name, NEVER_APPLIED_SOURCE_SETTINGS, true ) ) {
 		return true;
 	}
@@ -876,7 +876,7 @@ function refuses_source_value( $name, $value ) {
 		return false;
 	}
 
-	// PA-vip-sso-177: the setting is a mode, and the lowest mode (`covering`)
+	// The setting is a mode, and the lowest mode (`covering`)
 	// is the default, so no sourced value can lower it: `false`, `covering`
 	// and an empty value equal the default, `true` and `assertion` tighten,
 	// and a value the parse does not understand keeps the stricter mode. A
@@ -1006,7 +1006,7 @@ function kill_switch_value_is_on( $value ) {
  * VIP_SAML_KILL_SWITCH constant, the WPVIP_SSO_KILL_SWITCH Dashboard
  * variable, then a bare VIP_SAML_KILL_SWITCH environment variable.
  *
- * The switch is one-way on across sources, like VIP_SAML_FORCE (PA-vip-sso-096):
+ * The switch is one-way on across sources, like VIP_SAML_FORCE:
  * a constant defined false or '' (a legacy vip-config.php bridge writes one
  * whatever the variable holds) must not shadow the Dashboard variable an
  * operator flips during an incident. VIP_SSO_CONFIG and the settings screen

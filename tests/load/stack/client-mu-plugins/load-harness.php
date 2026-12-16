@@ -16,8 +16,7 @@
  * bin/analyze.py can join the probe to latency.
  *
  * Test fixture only - never deployed. It lifts VIP's login limiter, so it acts
- * only on the load stack (VIP_SSO_LOAD, defined by stack/wp/wp-config.php;
- * PA-vip-sso-109).
+ * only on the load stack (VIP_SSO_LOAD, defined by stack/wp/wp-config.php).
  */
 
 if ( ! defined( 'VIP_SSO_LOAD' ) || true !== VIP_SSO_LOAD ) {

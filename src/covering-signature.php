@@ -1,7 +1,7 @@
 <?php
 /**
  * The covering floor: an accepted sign-in response carries one assertion,
- * and an identity provider signature covers it (PA-vip-sso-177, plan 3.1).
+ * and an identity provider signature covers it (plan 3.1).
  *
  * WHY. VIP_SAML_WANT_ASSERTIONS_SIGNED now has two modes. The default,
  * `covering`, accepts the IdP signature on the Response root or on the

@@ -1,5 +1,5 @@
 // @ts-check
-// The SP URLs each Okta app is registered with (PA-vip-sso-155). A CommonJS copy
+// The SP URLs each Okta app is registered with. A CommonJS copy
 // of SITES in bin/okta.mjs and spUrls() in bin/okta-lib.mjs, because the specs
 // are CommonJS; bin/okta-lib.test.mjs fails when the two drift apart.
 const SITES = {

@@ -37,7 +37,7 @@ test( 'logging out of WordPress also ends the IdP session, and lands on the home
 } );
 
 /**
- * PA-vip-sso-035 (red-team V-04). The IdP's signed LogoutResponse answers a
+ * (red-team V-04). The IdP's signed LogoutResponse answers a
  * request this site sent, not a browser. User A signs out but never follows
  * the response (its URL is held at the IdP's redirect); user B, signed in
  * in another browser, opens it. It is accepted (genuine, answers a request
@@ -94,13 +94,13 @@ test( 'a logout response kept by one user does not sign out another user who ope
 } );
 
 /**
- * PA-vip-sso-035, SecUnit ruling. On the subdomain multisite (8094, plugin
+ * SecUnit ruling. On the subdomain multisite (8094, plugin
  * network-activated) the main site is the network's only SP, so the IdP
  * answers a sign-out started on sub.localhost at the main site's /sso/sls.
  * Host-only cookies (COOKIE_DOMAIN '') let the same browser hold a separate
  * main-site session of the same user; it ends with every other session of
- * that user when the subsite sends the LogoutRequest, as an IdP logout would
- * (PA-vip-sso-151), so the response lands signed out. Keycloak's 8094 client has no logout
+ * that user when the subsite sends the LogoutRequest, as an IdP logout would,
+ *so the response lands signed out. Keycloak's 8094 client has no logout
  * URL in the realm export, so it is set for this test and restored.
  */
 test( 'signing out on a subsite on another host also ends the same user\'s main-site session in that browser', async ( { page, request } ) => {
@@ -144,11 +144,11 @@ test( 'signing out on a subsite on another host also ends the same user\'s main-
 } );
 
 /**
- * PA-vip-sso-158 (0.12.0 follow-up): the other direction over the default
+ * (0.12.0 follow-up): the other direction over the default
  * HTTP-Redirect binding, mirroring the POST case in
  * slo-post-binding-multisite.spec.js. A sign-out started on the MAIN site of
  * the 8094 network ends the same user's subsite session too, before the
- * browser leaves for the IdP (PA-vip-sso-151), the IdP answers at the main
+ * browser leaves for the IdP, the IdP answers at the main
  * site's /sso/sls with the LogoutResponse in the query string (Redirect, not
  * POST), and the Keycloak session is gone. The Keycloak client's logout URL
  * is set for this test and restored, as above.
@@ -192,7 +192,7 @@ test( 'signing out on the main site over the Redirect binding also ends the same
 
 		await page.goto( `${ MAIN }/wp-admin/` );
 		await expect( page, 'signed out of the main site' ).toHaveURL( /wp-login\.php/ );
-		// Ended before the browser left for the IdP, as an IdP logout would (PA-vip-sso-151).
+		// Ended before the browser left for the IdP, as an IdP logout would.
 		await page.goto( `${ SUB }/wp-admin/` );
 		await expect( page, 'and of the subsite' ).toHaveURL( /wp-login\.php/ );
 

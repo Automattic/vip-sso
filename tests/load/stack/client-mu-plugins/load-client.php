@@ -1,6 +1,6 @@
 <?php
 /**
- * VIP SSO load harness: many client keys from one machine (S11, PA-vip-sso-175,
+ * VIP SSO load harness: many client keys from one machine (S11,
  * 0.14.0 plan section 7).
  *
  * The plugin's per-client sign-in start budget keys on REMOTE_ADDR, and k6 runs
@@ -12,7 +12,7 @@
  *
  * Test fixture only - never deployed. It does nothing unless every one of
  * these holds, each checked on its own:
- *  - VIP_SSO_LOAD is defined (stack/wp/wp-config.php; PA-vip-sso-109),
+ *  - VIP_SSO_LOAD is defined (stack/wp/wp-config.php),
  *  - the stack was started with LOAD_CLIENT_HEADER=1 (bin/run.sh S11 sets it
  *    and puts it back to 0),
  *  - the request is a web request carrying a one to three digit X-Load-Client.

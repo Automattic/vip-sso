@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fill OKTA_ORG_HOST and OKTA_API_TOKEN from Bitwarden Secrets (bw-secret) for
-# the opt-in Okta e2e suite (PA-vip-sso-140). Values already set in the
+# the opt-in Okta e2e suite. Values already set in the
 # environment win. Nothing is printed, traced or written to disk.
 #
 #   source tests/e2e-okta/bin/env.sh && node tests/e2e-okta/bin/okta.mjs setup

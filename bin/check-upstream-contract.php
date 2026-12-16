@@ -217,7 +217,7 @@ if ( ! preg_match( '/WP_CLI::add_command\(\s*\'simple-saml response\',\s*\'Human
 }
 
 // php-saml members the VIP layer uses: every `$auth->method()` in src/ on the
-// Auth instance upstream builds, and (PA-vip-sso-170) what src/ calls or reads
+// Auth instance upstream builds, and what src/ calls or reads
 // on Settings, LogoutRequest, LogoutResponse, and the static Utils and
 // IdPMetadataParser. php-saml is upstream's dependency, not ours: a bump of
 // wp-simple-saml can move it to a release that renames one, and a call to a
@@ -227,7 +227,7 @@ if ( ! preg_match( '/WP_CLI::add_command\(\s*\'simple-saml response\',\s*\'Human
 // classes that is not listed here.
 $required_php_saml_methods = [
 	'src/Saml2/Auth.php' => [
-		// The message php-saml just validated, relied on since PA-vip-sso-150:
+		// The message php-saml just validated, relied on:
 		// without it the checks would read nothing and refuse (or, for
 		// logout, skip) every message.
 		'public function getLastResponseXML('           => 'OneLogin\\Saml2\\Auth::getLastResponseXML() (the validated Response the Recipient, replay, identity and logout checks read)',
@@ -244,7 +244,7 @@ $required_php_saml_methods = [
 		'public function getSessionIndex('              => 'OneLogin\\Saml2\\Auth::getSessionIndex() (the IdP session a single logout names, src/security.php)',
 		'public function getSLOurl('                    => 'OneLogin\\Saml2\\Auth::getSLOurl() (whether the IdP has a logout service, src/security.php)',
 		'public function login('                        => 'OneLogin\\Saml2\\Auth::login() (the bound sign-in start, src/sign-in-binding.php)',
-		// Sending a browser's outstanding AuthnRequest again (PA-vip-sso-169) builds the redirect the way login() does.
+		// Sending a browser's outstanding AuthnRequest again builds the redirect the way login() does.
 		'public function getSSOurl('                    => 'OneLogin\\Saml2\\Auth::getSSOurl() (where an outstanding AuthnRequest is sent again, Security\\reusable_sign_in_url())',
 		'public function buildRequestSignature('        => 'OneLogin\\Saml2\\Auth::buildRequestSignature() (the signature of an AuthnRequest sent again on a site that signs its requests, Security\\reusable_sign_in_url())',
 		'public function redirectTo('                   => 'OneLogin\\Saml2\\Auth::redirectTo() (the redirect URL of an AuthnRequest sent again, Security\\reusable_sign_in_url())',
@@ -307,7 +307,7 @@ $required_php_saml_methods = [
 // clone. Beside comes first: wp-simple-saml 0.5.5 ships a dead php-saml 3.0.2
 // under its own vendor/ (bin/build.sh strips it), which lacks members the
 // plugin calls (Settings::getIdPSLOResponseUrl()) and must not be the one
-// pinned (PA-vip-sso-170).
+// pinned.
 $php_saml = null;
 
 foreach ( [ dirname( rtrim( $upstream, '/' ), 2 ) . '/onelogin/php-saml', rtrim( $upstream, '/' ) . '/vendor/onelogin/php-saml', dirname( __DIR__ ) . '/vendor/onelogin/php-saml' ] as $candidate ) {

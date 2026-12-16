@@ -1,6 +1,6 @@
 <?php
 /**
- * Shared definitions for the look-alike IdP (PA-vip-sso-186): the four IdPs, the
+ * Shared definitions for the look-alike IdP: the four IdPs, the
  * service providers that may use them, and the per-IdP "mode" a spec can switch.
  *
  * Test fixture only, never deployed. It runs inside the look-alike IdP container,

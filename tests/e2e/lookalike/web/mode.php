@@ -1,6 +1,6 @@
 <?php
 /**
- * Look-alike IdP: switch what one IdP does on the next sign-in (PA-vip-sso-186).
+ * Look-alike IdP: switch what one IdP does on the next sign-in.
  *
  *   POST /lookalike/mode.php?idp=adfs   body {"set":{"sign":"both"}}   merge into the mode
  *   POST /lookalike/mode.php?idp=adfs   body {"reset":true}            back to the vendor's defaults

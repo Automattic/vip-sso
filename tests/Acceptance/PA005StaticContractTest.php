@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-005 acceptance: static contract checks on src/security.php.
+ * Acceptance: static contract checks on src/security.php.
  *
  * Source: Acceptance Criteria "grep -n validateSign src/security.php shows
  * no call with a null fifth argument" and the verified_root_signature()

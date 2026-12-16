@@ -18,7 +18,7 @@
 #                                     Bar: one NameID binds one account, every bound account holds exactly its
 #                                     claim, and no orphan index, IdP or certificate row. Shape B also needs exactly
 #                                     one accepted per group. Shape A reports, and does not fail, how many were accepted.
-#                                     Shapes C and D (PA-vip-sso-165, 0.13.0) are listed in S10_SHAPES to run:
+#                                     Shapes C and D (0.13.0) are listed in S10_SHAPES to run:
 #                                     S10_SHAPES="B A C D" bin/run.sh S10 (the default stays "B A").
 #                                       C  refresh contention: one operator-bound account per group, four identical sign-ins at once.
 #                                          Bar: at least one accepted per group, every refusal a binding_busy one, each account ends
@@ -27,12 +27,12 @@
 #                                          sleeps 36 s inside its binding insert (tests/load/stack/client-mu-plugins/load-stall.php,
 #                                          LOAD_STALL=1), a second one with another NameID arrives at 33 s. Bar: the second is accepted
 #                                          and stays bound with exactly its claim, the first is refused binding_busy, no orphan.
-#   bin/run.sh S11                    sign-in start flood past the ceiling (PA-vip-sso-175, 0.14.0): CLIENTS=100 client keys
+#   bin/run.sh S11                    sign-in start flood past the ceiling (0.14.0): CLIENTS=100 client keys
 #                                     (S11_CLIENTS) start sign-ins cookie-less at S11_RATE=150/s for S11_SECONDS=50 inside one 60 s
 #                                     window, with VIP_SAML_REJECT_UNSOLICITED on. Bar: no 429, exactly 6,000 starts write rows
 #                                     (4 each), every later start gets a signed `v1.` cookie and writes none, 0 deadlocks, start
 #                                     p95 reported; then one client key over 120 starts a minute still gets 429.
-#   bin/run.sh P1C [admin counts...]  census cell (PA-vip-sso-175, 0.14.0; default 50 25000): 1M users, 1,000-site network,
+#   bin/run.sh P1C [admin counts...]  census cell (0.14.0; default 50 25000): 1M users, 1,000-site network,
 #                                     about 10M capability rows, 100 direct manage_options grants, unbound administrators.
 #                                     The census job to a complete snapshot (each run within 20 s + one statement), counts equal a
 #                                     reference SQL count, page loads under 0.1 s with no role_holders() statement, the preflight
@@ -208,7 +208,7 @@ s10_db_state() {
 	S10_DB_FACTS="bound_accounts=$bound accounts_with_two_bindings=$rebound nid_index_rows=$nid_rows nid_index_keys_on_two_accounts=$nid_shared orphan_binding_rows=$orphans name_id_claims=$claims accounts_with_two_claims=$claim_over claims_matching_binding=$claim_match lock_rows_left=$locks"
 }
 
-# S10 shape C, refresh contention (PA-vip-sso-165, 0.13.0 plan section 10). 100 operator-bound accounts (a binding row,
+# S10 shape C, refresh contention (0.13.0 plan section 10). 100 operator-bound accounts (a binding row,
 # its index row and claim; no IdP or certificate row, which is what `bind --name-id` leaves on a site with no IdP
 # configured yet: on a configured site it records the IdP row too), the same sign-in presented four times at once. Whoever
 # takes the account lock records the IdP and the certificate set; a request that finds the lock held is refused
@@ -244,7 +244,7 @@ s10_shape_c() {
 		accounts_with_the_idp_row="$idp_rows" $S10_DB_FACTS $(lock_delta "$lock0" "$lock1") verdict="$([ "$ok" = yes ] && echo PASS || echo FAIL)"
 }
 
-# S10 shape D, stalled holder (PA-vip-sso-165; verify 0.11.0 r4 live case 4 made repeatable). 20 unbound accounts. The
+# S10 shape D, stalled holder (verify 0.11.0 r4 live case 4 made repeatable). 20 unbound accounts. The
 # first sign-in of each sleeps 36 s inside its binding insert (the lock lives 30 s); a second sign-in, another NameID,
 # arrives at 33 s and takes the account over. When the first resumes, its late write must not undo the takeover.
 # Waves of S10_D_WAVE groups keep the stalled workers below the FPM pool (24). Pass: the second accepted and bound with
@@ -326,7 +326,7 @@ S4)
 S5)
 	RATE="${RATE:-20}"
 	ensure_users single "$USERS"
-	# 0.13.0 (PA-vip-sso-165): a bound sign-in with nothing to record takes no account lock. The seeded users are bound
+	# 0.13.0: a bound sign-in with nothing to record takes no account lock. The seeded users are bound
 	# but hold no IdP, certificate or index row, so their first sign-in would record them (and rightly lock); give them
 	# the rows so every S5 sign-in is an ordinary one. P1 reseeds when it finds this (state-single.env bound_rows).
 	"$B/seed.sh" complete single --users "$USERS" >/dev/null
@@ -335,7 +335,7 @@ S5)
 			cache) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
 			small-cache) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB="${EVICT_MB:-8}" LOAD_FOUND_ROWS=0 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
 			no-cache) "$B/set.sh" LOAD_OBJECT_CACHE=0 LOAD_FOUND_ROWS=0 >/dev/null ;;
-			# A connection that reports a duplicate insert as a found row (PA-vip-sso-040). INSERT IGNORE counts 0 or 1 whatever the flag says.
+			# A connection that reports a duplicate insert as a found row. INSERT IGNORE counts 0 or 1 whatever the flag says.
 			found-rows) "$B/set.sh" LOAD_OBJECT_CACHE=1 MEMCACHED_MB=256 LOAD_FOUND_ROWS=1 >/dev/null; "$B/dc" up -d --force-recreate memcached >/dev/null ;;
 		esac
 		# Start from an empty table, then give the purge expired rows to remove: filler of its own kind
@@ -422,7 +422,7 @@ S9)
 	;;
 
 S10)
-	# Two principals, one binding (PA-vip-sso-127, V1-10). A "principal" is an IdP subject, a NameID.
+	# Two principals, one binding (V1-10). A "principal" is an IdP subject, a NameID.
 	# Shape B: one NameID presented for several accounts. Shape A: several NameIDs presented for one account.
 	# Every group is posted at once; the groups run one after another.
 	n_groups="${S10_GROUPS:-100}"; n_copies="${S10_COPIES:-4}"
@@ -437,7 +437,7 @@ S10)
 		"$B/dc" up -d --force-recreate memcached >/dev/null
 		for shape in ${S10_SHAPES:-B A}; do
 			tag="S10-$mode-$shape"
-			# PA-vip-sso-165: shapes C and D have bars of their own.
+			# Shapes C and D have bars of their own.
 			case "$shape" in
 				C) s10_shape_c; continue ;;
 				D) s10_shape_d; continue ;;
@@ -450,7 +450,7 @@ S10)
 			not_one=$(k6_metric "$tag" sso_bind_groups_not_one); doubles=$(k6_metric "$tag" sso_bind_double_accept)
 			duplicate_lines=$(php_log_since "$log0" | grep '"event":"identity_refused"' | grep -c 'binding_duplicate' || true)
 			ok=yes
-			# The bar (PA-vip-sso-132, plan 7.4 shape A restated; PA-vip-sso-136 adds the account lock). Shape B: exactly one
+			# The bar (plan 7.4 shape A restated; adds the account lock). Shape B: exactly one
 			# response accepted per group, one bound account per group. Shape A: the property is that one NameID binds one
 			# account, every bound account holds exactly its claim, and no account is left with an index, IdP or certificate
 			# row it has no binding for (orphan_binding_rows). The account lock serializes the binding writes and cleanups
@@ -493,7 +493,7 @@ S10)
 	;;
 
 S11)
-	# The ceiling flood (PA-vip-sso-175, 0.14.0 plan section 7). Past 6,000 row-writing starts a minute on an options table a
+	# The ceiling flood (0.14.0 plan section 7). Past 6,000 row-writing starts a minute on an options table a
 	# start must not get the 429 of 0.13.1: it binds with a signed cookie and writes nothing. 100 client keys (X-Load-Client,
 	# stack/client-mu-plugins/load-client.php) keep every key under its own 120 a minute, so the ceiling is what bites.
 	p=wps_; site=single; tag=S11-flood
@@ -541,7 +541,7 @@ S11)
 	;;
 
 P1C | P1-C)
-	# The census cell (PA-vip-sso-175, 0.14.0 plan section 7). Network mode, so the multisite install (wpm_).
+	# The census cell (0.14.0 plan section 7). Network mode, so the multisite install (wpm_).
 	CPS=("${@:-50 25000}"); CPS=(${CPS[*]})
 	users="${P1C_USERS:-1000000}"; sites="${P1C_SITES:-1000}"; site_caps="${P1C_SITE_CAPS:-10}"; direct="${P1C_DIRECT:-100}"
 	creates="${P1C_CREATES:-10000}"; slack="${P1C_STATEMENT_SLACK:-5}"; max_examined="${P1C_MAX_EXAMINED:-20000}"

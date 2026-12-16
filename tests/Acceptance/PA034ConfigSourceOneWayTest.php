@@ -1,8 +1,8 @@
 <?php
 /**
- * PA-vip-sso-034 acceptance tests: a `vip_simple_saml_config_source` value can
+ * Acceptance tests: a `vip_simple_saml_config_source` value can
  * turn VIP_SAML_FORCE and VIP_SAML_REJECT_UNSOLICITED on, never off (red-team
- * gate 0.6.2, V-03). PA-vip-sso-030's one-way rule, extended to both names.
+ * gate 0.6.2, V-03).'s one-way rule, extended to both names.
  *
  * Written from the ticket's Expected Output and Acceptance Criteria. Each
  * test name quotes the criterion it covers. Audit-line assertions run in a
@@ -133,12 +133,12 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 				'VIP_SAML_FORCE',
 				'VIP_SAML_REJECT_UNSOLICITED',
 				'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
-				// PA-vip-sso-104 added the next four.
+				// Added the next four.
 				'VIP_SAML_SIGN_REQUESTS',
 				'VIP_SAML_WANT_MESSAGES_SIGNED',
 				'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 				'VIP_SAML_ALLOW_VIP_SUPPORT',
-				// PA-vip-sso-120 added the ninth.
+				// Added the ninth.
 				'VIP_SAML_REQUIRE_AES_GCM',
 			],
 			ONE_WAY_SOURCE_SETTINGS
@@ -246,7 +246,7 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-057: the opt-in Jetpack refusal is one way too. A sourced off
+	 * The opt-in Jetpack refusal is one way too. A sourced off
 	 * value is ignored and logged once; a sourced on value applies.
 	 *
 	 * @dataProvider off_values
@@ -436,10 +436,10 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 		$log = (string) file_get_contents( dirname( __DIR__, 2 ) . '/CHANGELOG.md' );
 		preg_match( '/^## 0\.7\.0 .*?(?=^## |\z)/ms', $log, $m ); // Unreleased until the 0.7.0 release.
 		$section = $m[0] ?? '';
-		preg_match( '/^- [^\n]*PA-vip-sso-030[^\n]*$/m', $section, $entry );
+		preg_match( '/^- \*\*A config source can turn three settings on, never off[^\n]*$/m', $section, $entry );
 		$entry = $entry[0] ?? '';
 
-		$this->assertStringContainsString( 'PA-vip-sso-034', $entry, 'one entry, not a second bullet' );
+		$this->assertStringContainsString( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $entry, 'one entry, not a second bullet' );
 		$this->assertStringContainsString( self::FORCE, $entry );
 		$this->assertStringContainsString( self::REJECT, $entry );
 		$this->assertStringNotContainsString( "\u{2014}", $section, 'no em dashes' );

@@ -1,7 +1,7 @@
 #!/usr/bin/env php
 <?php
 /**
- * PA-vip-sso-001 acceptance stub for `git`.
+ * Acceptance stub for `git`.
  *
  * Answers `git ls-remote --tags --refs <url>` from the fixture scenario's
  * `tags` list (or fails like an unreachable GitHub when `git.exit` is set).

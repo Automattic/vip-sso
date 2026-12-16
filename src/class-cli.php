@@ -81,7 +81,7 @@ class CLI {
 				'key'   => 'sp_cert_configured',
 				'value' => is_array( $config['sp'] ?? null ) && ! empty( $config['sp']['x509cert'] ) ? 'yes' : 'no',
 			),
-			// Public facts only: which keypair decrypts, never the key (PA-vip-sso-180).
+			// Public facts only: which keypair decrypts, never the key.
 			array(
 				'key'   => 'sp_key_source',
 				'value' => SpKey\inspect( $config, time() )['source'],
@@ -95,7 +95,7 @@ class CLI {
 				'value' => Abilities\identity_binding_label(),
 			),
 			// The metadata endpoint answers 503 while the kill switch is on. The row says so in place of the URL
-			// (QA-050-5, PA-vip-sso-169): "(kill switch on)" did not say what a request to it gets.
+			// (QA-050-5): "(kill switch on)" did not say what a request to it gets.
 			array(
 				'key'   => 'metadata_url',
 				'value' => $kill ? '(answers 503 while the kill switch is on)' : Abilities\metadata_url(),

@@ -1,6 +1,6 @@
 <?php
 /**
- * The covering floor (PA-vip-sso-177, src/covering-signature.php): an accepted
+ * The covering floor (src/covering-signature.php): an accepted
  * sign-in response carries exactly one assertion, and a verified IdP signature
  * on the Response or on the Assertion covers it.
  *

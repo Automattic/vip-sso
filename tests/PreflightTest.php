@@ -417,7 +417,7 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-010 Expected Output 10 changes this case from pass to warn
+	 * Expected Output 10 changes this case from pass to warn
 	 * (REV-17 follow-up): SSO works, but the operator believes the file is
 	 * in use.
 	 */
@@ -503,9 +503,9 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'VIP_SSO_CONFIG is defined but is not an array; every setting in it is ignored.', $check['message'] );
 	}
 
-	// --- config_sources: a refused config-source downgrade (PA-vip-sso-030)
+	// --- config_sources: a refused config-source downgrade
 
-	/** PA-vip-sso-177: `off` is the default covering mode, so a source supplying it lowers nothing and is not warned about. */
+	/** `off` is the default covering mode, so a source supplying it lowers nothing and is not warned about. */
 	public function test_config_sources_does_not_warn_when_a_config_source_supplies_the_covering_mode(): void {
 		$this->capture_error_log();
 		$this->configure_idp_env();
@@ -538,7 +538,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $check['detail']['sources']['VIP_SAML_WANT_ASSERTIONS_SIGNED'] );
 	}
 
-	// --- config_sources: forced SSO and the unsolicited refusal (PA-vip-sso-034)
+	// --- config_sources: forced SSO and the unsolicited refusal
 
 	public function test_config_sources_lists_every_refused_one_way_setting(): void {
 		$this->capture_error_log();
@@ -554,7 +554,7 @@ class PreflightTest extends TestCase {
 		$check  = $this->check( $report, 'config_sources' );
 
 		$this->assertSame( 'warn', $check['status'] );
-		$this->assertSame( [ 'VIP_SAML_FORCE', 'VIP_SAML_REJECT_UNSOLICITED' ], $check['detail']['refused_source'], 'the signature mode has no value below the default to refuse (PA-vip-sso-177)' );
+		$this->assertSame( [ 'VIP_SAML_FORCE', 'VIP_SAML_REJECT_UNSOLICITED' ], $check['detail']['refused_source'], 'the signature mode has no value below the default to refuse' );
 		$this->assertStringContainsString( 'VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED', $check['message'] );
 		$this->assertStringContainsString( 'vip_simple_saml_config_source', $check['message'] );
 		$this->assertStringNotContainsString( '"off"', json_encode( $check ), 'names only, never values' );
@@ -780,7 +780,7 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'fingerprint only', $check['message'] );
 	}
 
-	// --- idp_certificate: extra signing certificates (PA-vip-sso-164, plan 0.13.0 section 3.4 rule 6) ---
+	// --- idp_certificate: extra signing certificates (plan 0.13.0 section 3.4 rule 6) ---
 
 	/** A config from pasted metadata listing the long-lived certificate first, then $extras more. */
 	private function metadata_with_extras( array $extras ): array {
@@ -879,7 +879,7 @@ class PreflightTest extends TestCase {
 	}
 
 	public function test_an_idp_slo_url_that_is_the_sites_own_sls_warns_and_is_not_used(): void {
-		// PA-vip-sso-195: the value is dropped from the config (no LogoutRequest
+		// The value is dropped from the config (no LogoutRequest
 		// to the site itself) and preflight says so.
 		$this->configure_idp_env( null, false );
 		putenv( 'VIP_SAML_IDP_SLO_URL=HTTP://Example.COM/sso/sls/' );
@@ -901,7 +901,7 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'single logout URL is not configured', $check['message'] );
 	}
 
-	// --- back_channel_logout (PA-vip-sso-097) ----------------------------
+	// --- back_channel_logout ----------------------------
 
 	private static function soap_metadata( bool $soap ): string {
 		return '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://ui-idp.example.org/metadata"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">'
@@ -982,14 +982,14 @@ class PreflightTest extends TestCase {
 		$check = $this->check( run(), 'sp_endpoints' );
 
 		$this->assertSame( 'pass', $check['status'], 'env-built: /sso/verify' );
-		$this->assertSame( 'https://example.com/sso/verify', $check['detail']['acs_url'], 'the env builder advertises no trailing slash (PA-vip-sso-152)' );
+		$this->assertSame( 'https://example.com/sso/verify', $check['detail']['acs_url'], 'the env builder advertises no trailing slash' );
 
 		$this->clear_env();
 		$GLOBALS['__upstream_config'] = $this->ui_config();
 		$check                        = $this->check( run(), 'sp_endpoints' );
 
 		$this->assertSame( 'pass', $check['status'], 'UI-built: /sso/verify' );
-		$this->assertSame( 'https://example.com/sso/verify', $check['detail']['expected_acs_url'], 'one canonical form, no trailing slash (PA-vip-sso-152)' );
+		$this->assertSame( 'https://example.com/sso/verify', $check['detail']['expected_acs_url'], 'one canonical form, no trailing slash' );
 
 		// A config that still carries the slash (a filter, say) names the same route.
 		$GLOBALS['__upstream_config'] = $this->ui_config( [], [ 'assertionConsumerService' => [ 'url' => 'https://example.com/sso/verify/' ] ] );
@@ -998,7 +998,7 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-181: sp_endpoints reports the request the site sends, as built: the NameIDPolicy Format and the
+	 * Sp_endpoints reports the request the site sends, as built: the NameIDPolicy Format and the
 	 * authentication context, each with its source (a setting name, never a value) or `default`.
 	 */
 	public function test_sp_endpoints_reports_the_effective_request_defaults(): void {
@@ -1219,7 +1219,7 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * SEC-P3 (PA-vip-sso-015): a %, &, or \ in the authority redacts the
+	 * SEC-P3: a %, &, or \ in the authority redacts the
 	 * whole value, so the five escaped @ shapes no list covered never print
 	 * the password. The same characters in a path, query, or fragment, and
 	 * plain ports and IPv6 hosts, are left alone.
@@ -1270,7 +1270,7 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-019: a backslash escape of @ (\x40, \u0040, \x{40},
+	 * A backslash escape of @ (\x40, \u0040, \x{40},
 	 * \u{0040}) reads as an @ anywhere in the value, not only in the
 	 * authority. With a raw / in the password the authority ends early
 	 * (https://u:12345/\x40h/ has the authority u:12345), which printed
@@ -1284,7 +1284,7 @@ class PreflightTest extends TestCase {
 
 	public static function provide_backslash_escaped_at(): array {
 		return [
-			// The PA-015 residual and its siblings.
+			// The residual and its siblings.
 			'raw / then \x40'           => [ 'https://u:12345/\\x40h/', 'https://[redacted]' ],
 			'raw / then \X40'           => [ 'https://u:12345/\\X40h/', 'https://[redacted]' ],
 			'raw / then \u0040'         => [ 'https://u:12345/\\u0040h/', 'https://[redacted]' ],
@@ -1504,12 +1504,12 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * The rule (PA-vip-sso-009 fix round 1): any @ anywhere prints the
+	 * The rule ( fix round 1): any @ anywhere prints the
 	 * http:// or https:// scheme, if the value starts with one, and
 	 * [redacted] for the rest, never a host. With no @, a query string or
 	 * fragment becomes ?[redacted] or #[redacted] and the rest is unchanged.
 	 * Cases: every shape from security r1 to r3, the integration report
-	 * (SEC-I1), security-PA-vip-sso-009-r1 (SEC-009-3 to 6), and REV-009-1.
+	 * (SEC-I1), security--r1 (SEC-009-3 to 6), and REV-009-1.
 	 */
 	public static function provide_redaction_shapes(): array {
 		return [
@@ -1598,7 +1598,7 @@ class PreflightTest extends TestCase {
 			'path @'                      => [ '/srv/a@b/idp.xml', '[redacted]' ],
 			'windows path @'              => [ 'C:\\srv\\a@b\\idp.xml', '[redacted]' ],
 			// No @: the query and fragment go, the rest is unchanged
-			// (security-PA-vip-sso-011-r1 leak c, a ?token= in the base).
+			// (security--r1 leak c, a ?token= in the base).
 			'query token'                 => [ 'https://www.customer.example/?token=abc', 'https://www.customer.example/?[redacted]' ],
 			'fragment'                    => [ 'https://h/p#frag', 'https://h/p#[redacted]' ],
 			'query and fragment'          => [ 'https://h/p?q=1#f', 'https://h/p?[redacted]#[redacted]' ],
@@ -1811,7 +1811,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'assertion', $check['detail']['signature_mode'] );
 		$this->assertSame( 'VIP_SAML_WANT_ASSERTIONS_SIGNED', $check['detail']['source'] );
 
-		// PA-vip-sso-177: false is the covering mode, which passes.
+		// False is the covering mode, which passes.
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
 
 		$check = $this->check( run(), 'signature_policy' );
@@ -1822,9 +1822,9 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * QA-003-5, on the merged PA-002 + PA-003 state: harden() requires signed
+	 * QA-003-5, on the merged state: harden() requires signed
 	 * assertions on every site, so signature_policy passes with no SP keypair,
-	 * whichever way the IdP is configured. Before PA-002 it warned here with
+	 * whichever way the IdP is configured. Before it warned here with
 	 * source "php-saml default".
 	 *
 	 * @dataProvider provide_keypair_less_sites
@@ -1847,7 +1847,7 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( 'skip', $this->check( $report, 'sp_keypair' )['status'], 'no SP keypair' );
 		$this->assertSame( 'pass', $check['status'], $check['message'] );
-		$this->assertFalse( $check['detail']['want_assertions_signed'], 'the default mode is covering (PA-vip-sso-177)' );
+		$this->assertFalse( $check['detail']['want_assertions_signed'], 'the default mode is covering' );
 		$this->assertSame( 'covering', $check['detail']['signature_mode'] );
 		$this->assertSame( 'default', $check['detail']['source'] );
 		$this->assertStringStartsWith( 'Signature mode is covering', $check['message'] );
@@ -1912,7 +1912,7 @@ class PreflightTest extends TestCase {
 		$report = run();
 		$check  = $this->check( $report, 'signature_policy' );
 
-		$this->assertSame( 'fail', $check['status'], 'php-saml prints validation text before any die handler (PA-vip-sso-067)' );
+		$this->assertSame( 'fail', $check['status'], 'php-saml prints validation text before any die handler' );
 		$this->assertStringStartsWith( 'php-saml debug mode is on', $check['message'] );
 		$this->assertStringContainsString( 'before VIP SSO can replace them', $check['message'] );
 		$this->assertTrue( $check['detail']['debug'] );
@@ -1965,7 +1965,7 @@ class PreflightTest extends TestCase {
 		$source = 'WPVIP\\SSO\\Preflight\\want_assertions_signed_source';
 
 		$this->assertSame( 'php-saml default', $source( [], false ), 'harden() set nothing, and no layer is recorded (SEC-4)' );
-		$this->assertSame( 'code (filter)', $source( [ 'security' => [ 'wantAssertionsSigned' => true ] ], true ), 'true with no env can only be code: the default is covering (PA-vip-sso-177)' );
+		$this->assertSame( 'code (filter)', $source( [ 'security' => [ 'wantAssertionsSigned' => true ] ], true ), 'true with no env can only be code: the default is covering' );
 		$this->assertSame( 'default', $source( [ 'security' => [ 'wantAssertionsSigned' => false ] ], false ) );
 
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
@@ -2190,7 +2190,7 @@ class PreflightTest extends TestCase {
 	/** F-1 control: a late filter that leaves the key alone is not named. */
 	public function test_signature_policy_keeps_the_earlier_layer_when_the_key_stays(): void {
 		$this->capture_error_log();
-		// Since PA-vip-sso-177 a layer setting false is a downgrade only in the strict mode.
+		// Since a layer setting false is a downgrade only in the strict mode.
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=true' );
 		$GLOBALS['__upstream_config'] = $this->ui_config();
 		add_filter( 'wpsimplesaml_config', function ( $config ) {
@@ -2214,7 +2214,7 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-018 Expected Output 1: nothing configured, a late filter
+	 * Expected Output 1: nothing configured, a late filter
 	 * supplies a full config. SSO works from it, so config is not a fail,
 	 * but it warns that the config did not pass VIP SSO's hardening.
 	 */
@@ -2341,7 +2341,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'code (vip_simple_saml_config_source filter)', $check['detail']['source'] );
 	}
 
-	/** PA-vip-sso-177: a sourced false is the default covering mode, accepted, and the label names the filter. */
+	/** a sourced false is the default covering mode, accepted, and the label names the filter. */
 	public function test_signature_policy_reports_a_sourced_false_as_the_covering_mode(): void {
 		$this->capture_error_log();
 		$GLOBALS['__upstream_config'] = $this->ui_config();
@@ -2381,7 +2381,7 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * REV-18, on the merged PA-002 + PA-003 state: the label follows the
+	 * REV-18, on the merged state: the label follows the
 	 * strict parse harden() uses, through the whole pipeline.
 	 *
 	 * @dataProvider provide_ignored_signing_values
@@ -2882,7 +2882,7 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'SSO Debug via Cookies is on', $message );
 	}
 
-	// --- jetpack_sso (PA-vip-sso-029) -----------------------------------
+	// --- jetpack_sso -----------------------------------
 
 	/** Load the Jetpack stand-in and switch its Log in with WordPress.com module on. */
 	private function activate_jetpack_sso(): void {
@@ -3002,7 +3002,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'skip', $this->check( run(), 'jetpack_sso' )['status'] );
 	}
 
-	// --- jetpack_connection (PA-vip-sso-045) ----------------------------
+	// --- jetpack_connection ----------------------------
 
 	private const JETPACK_OWNER_ID = 2;
 
@@ -3185,7 +3185,7 @@ class PreflightTest extends TestCase {
 		}
 	}
 
-	/** With PA-vip-sso-044's refusal on, linked users are refused and the check passes. */
+	/** With's refusal on, linked users are refused and the check passes. */
 	public function test_jetpack_connection_passes_when_forced_sso_refuses_the_linked_users(): void {
 		$this->connect_jetpack( [ 5, 6, 7 ] );
 		putenv( 'VIP_SAML_FORCE=true' );
@@ -3250,7 +3250,7 @@ class PreflightTest extends TestCase {
 	}
 
 	public function test_jetpack_user_token_refusal_follows_the_opt_in_and_the_kill_switch(): void {
-		$active = '\\WPVIP\\SSO\\Jetpack\\refusal_active'; // One gate since PA-vip-sso-067.
+		$active = '\\WPVIP\\SSO\\Jetpack\\refusal_active'; // One gate.
 
 		$this->assertFalse( $active(), 'not forced, not opted in' );
 		putenv( 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS=true' );
@@ -3467,7 +3467,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['__wp_http_requests'] );
 	}
 
-	// --- identity_binding (PA-vip-sso-026) -------------------------------
+	// --- identity_binding -------------------------------
 
 	private const NAMEID_EMAIL = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress';
 
@@ -3504,7 +3504,7 @@ class PreflightTest extends TestCase {
 
 		$this->assertSame( 'pass', $check['status'] );
 		$this->assertSame( 'Every administrator-level account is bound (2 checked).', $check['message'] );
-		$this->assertSame( 'live', $check['detail']['census_source'], 'the CLI counts now (PA-vip-sso-173)' );
+		$this->assertSame( 'live', $check['detail']['census_source'], 'the CLI counts now' );
 		$this->assertIsInt( $check['detail']['computed_at'] );
 		unset( $check['detail']['census_source'], $check['detail']['computed_at'] );
 		$this->assertSame( [
@@ -3707,7 +3707,7 @@ class PreflightTest extends TestCase {
 
 		$check = \WPVIP\SSO\Preflight\check_identity_binding( \WPVIP\SSO\Preflight\build_config()['config'], 3 );
 
-		// 0.14.0 (PA-vip-sso-172): every scope reads through Store\role_holders(), which
+		// 0.14.0: every scope reads through Store\role_holders(), which
 		// says "more" past its cap and does not count the rest (no FOUND_ROWS()).
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertTrue( $check['detail']['truncated'] );
@@ -3756,7 +3756,7 @@ class PreflightTest extends TestCase {
 
 		run();
 
-		// 0.14.0 (PA-vip-sso-172): one Store\role_holders() statement on the current site's capabilities row.
+		// 0.14.0: one Store\role_holders() statement on the current site's capabilities row.
 		$this->assertSame( [], $GLOBALS['__wp_user_queries'], 'no WP_User_Query on a single site' );
 		$roles = array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'FORCE INDEX (meta_key)' ) ) );
 		$this->assertCount( 1, $roles, 'one role statement on a single site' );
@@ -3819,7 +3819,7 @@ class PreflightTest extends TestCase {
 	}
 
 	public function test_identity_binding_is_last_of_the_config_checks_and_skips_without_a_config(): void {
-		$this->assertSame( 'identity_binding', CHECK_IDS[ count( CHECK_IDS ) - 3 ], 'only replay_store (PA-vip-sso-040) and back_channel_logout (PA-vip-sso-097) follow it' );
+		$this->assertSame( 'identity_binding', CHECK_IDS[ count( CHECK_IDS ) - 3 ], 'only replay_store and back_channel_logout follow it' );
 		$this->assertSame( 'dashboard_sync_removed', CHECK_IDS[ count( CHECK_IDS ) - 4 ], 'existing checks keep their order' );
 
 		$check = $this->check( run(), 'identity_binding' );
@@ -4033,7 +4033,7 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-066 (verify 0.8.0 V-05): a network-mode run primes the
+	 * (verify 0.8.0 V-05): a network-mode run primes the
 	 * network options it reads with one call, and a single site or a
 	 * per-site run does not prime.
 	 */
@@ -4066,7 +4066,7 @@ class PreflightTest extends TestCase {
 		}
 	}
 
-	// --- output stability (PA-vip-sso-009) -----------------------------
+	// --- output stability -----------------------------
 
 	/** Fixed clock for the golden report: the certificate's dates and day counts never move. */
 	private const GOLDEN_NOW = 1790900000;
@@ -4103,28 +4103,28 @@ class PreflightTest extends TestCase {
 	public function test_a_healthy_report_is_byte_identical_to_the_one_before_the_refactors(): void {
 		$golden = $this->golden_report();
 
-		// PA-vip-sso-010 added crypto_posture after the fixture was captured
+		// Added crypto_posture after the fixture was captured
 		// (Chris's ruling, option a): take it out, with the pass it added to
 		// the summary, so the other fourteen checks are still held to the
 		// pre-refactor bytes. It gets its own assertions below.
 		$crypto = $this->take_check( $golden, 'crypto_posture' );
 
-		// PA-vip-sso-045 added jetpack_connection the same way, after jetpack_sso.
+		// Added jetpack_connection the same way, after jetpack_sso.
 		$connection = $this->take_check( $golden, 'jetpack_connection' );
 
-		// PA-vip-sso-029 added jetpack_sso the same way.
+		// Added jetpack_sso the same way.
 		$jetpack = $this->take_check( $golden, 'jetpack_sso' );
 
-		// PA-vip-sso-097 added back_channel_logout the same way, at the end.
+		// Added back_channel_logout the same way, at the end.
 		$back_channel = $this->take_check( $golden, 'back_channel_logout' );
 
-		// PA-vip-sso-040 added replay_store the same way, after identity_binding.
+		// Added replay_store the same way, after identity_binding.
 		$replay = $this->take_check( $golden, 'replay_store' );
 
-		// PA-vip-sso-026 added identity_binding the same way, at the end.
+		// Added identity_binding the same way, at the end.
 		$identity = $this->take_check( $golden, 'identity_binding' );
 
-		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
+		// Dropped the trailing slash from the ACS URL the env
 		// builder advertises and preflight expects. Assert the new form here,
 		// then hold the rest of the report to the 7e05ba2 bytes by putting
 		// back the form that commit printed in these two fields only.
@@ -4135,11 +4135,11 @@ class PreflightTest extends TestCase {
 		$golden['report']['checks'][ $sp_index ]['detail']['acs_url']          = 'https://example.com/sso/verify/';
 		$golden['report']['checks'][ $sp_index ]['detail']['expected_acs_url'] = 'https://example.com/sso/verify/';
 
-		// PA-vip-sso-158 dropped the trailing slash from the metadata URL the same way.
+		// Dropped the trailing slash from the metadata URL the same way.
 		$this->assertSame( 'https://example.com/sso/metadata', $golden['report']['checks'][ $sp_index ]['detail']['metadata_url'] );
 		$golden['report']['checks'][ $sp_index ]['detail']['metadata_url'] = 'https://example.com/sso/metadata/';
 
-		// PA-vip-sso-177 made `covering` the default signature mode, which
+		// Made `covering` the default signature mode, which
 		// changes this check's message and adds two detail keys. Assert the
 		// new form, then hold the rest of the report to the 7e05ba2 bytes by
 		// putting back the form that commit printed for this one check.
@@ -4167,7 +4167,7 @@ class PreflightTest extends TestCase {
 		];
 		$golden['table'][ $policy_index ]['message'] = 'Signed assertions are required (wantAssertionsSigned is true) and strict mode is on.';
 
-		// PA-vip-sso-181 added the request the site sends (NameIDPolicy Format, authentication context, and their
+		// Added the request the site sends (NameIDPolicy Format, authentication context, and their
 		// sources) to the sp_endpoints detail. Assert the defaults here, then take the keys out so the rest of the
 		// report is still held to the 7e05ba2 bytes.
 		$detail = $golden['report']['checks'][ $sp_index ]['detail'];
@@ -4182,7 +4182,7 @@ class PreflightTest extends TestCase {
 			$golden['report']['checks'][ $sp_index ]['detail']['requested_authn_context_source']
 		);
 
-		// PA-vip-sso-180: with no SP keypair set, sp_keypair now says the
+		// With no SP keypair set, sp_keypair now says the
 		// managed encryption keypair is made on the first SP metadata request,
 		// and reports its source. Assert the new form, then put back the
 		// message 7e05ba2 printed and drop the detail.
@@ -4191,7 +4191,7 @@ class PreflightTest extends TestCase {
 		$key_check = $golden['report']['checks'][ $key_index ];
 		$this->assertSame( 'skip', $key_check['status'] );
 		$this->assertStringStartsWith( 'No SP certificate and key are set. VIP SSO makes an encryption keypair the first time the SP metadata is requested', $key_check['message'] );
-		// PA-vip-sso-191: the managed signing keypair is reported beside it.
+		// The managed signing keypair is reported beside it.
 		$this->assertSame( [ 'sp_key' => [ 'source' => 'none' ], 'sp_signing_key' => [ 'source' => 'none' ] ], $key_check['detail'] );
 		$golden['report']['checks'][ $key_index ] = [
 			'id'      => 'sp_keypair',
@@ -4200,7 +4200,7 @@ class PreflightTest extends TestCase {
 		];
 		$golden['table'][ $key_index ]['message'] = 'No SP certificate and key are set, so sign-in requests are not signed and assertions cannot be encrypted.';
 
-		// PA-vip-sso-184 added idp_profile to the config check's detail (hints
+		// Added idp_profile to the config check's detail (hints
 		// only; the check's status and message are unchanged). The fixture's
 		// IdP matches no known profile. Assert it, then take it out.
 		$config_index = array_search( 'config', array_column( $golden['report']['checks'], 'id' ), true );
@@ -4228,10 +4228,10 @@ class PreflightTest extends TestCase {
 			'reject_unsolicited_responses' => false,
 			'reject_unsolicited_sign_in'   => false,
 			'allow_missing_audience'       => false,
-			// PA-vip-sso-099 (E1) added the CBC escape hatch after it.
+			// (E1) added the CBC escape hatch after it.
 			'allow_unauthenticated_cbc'    => false,
 			'idp_trust'                    => 'certificate',
-			// PA-vip-sso-037 added the inbound floor at the end.
+			// Added the inbound floor at the end.
 			'inbound_algorithm_floor'      => 'sha256',
 		], $crypto['check']['detail'] );
 		$this->assertSame( [ 'id' => 'crypto_posture', 'status' => 'pass', 'message' => 'Signature and digest algorithms are SHA-256 or stronger.' ], $crypto['row'] );
@@ -4251,7 +4251,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'dashboard_sync_removed', $golden['report']['checks'][ $identity['index'] - 1 ]['id'], 'placed directly after dashboard_sync_removed' );
 		$this->assertSame( count( $golden['report']['checks'] ), $identity['index'], 'and last' );
 
-		// PA-vip-sso-126 (0.11.0) rewrote it: the claim tables are installed (the stand-in's default), and the table is empty.
+		// (0.11.0) rewrote it: the claim tables are installed (the stand-in's default), and the table is empty.
 		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection is on: the replay and NameID claim tables are installed.', 'detail' => [ 'installed' => true, 'oldest_expires_at' => null, 'reason' => '' ] ], $replay['check'] );
 		$this->assertSame( [ 'id' => 'replay_store', 'status' => 'pass', 'message' => 'Replay protection is on: the replay and NameID claim tables are installed.' ], $replay['row'] );
 		$this->assertSame( $identity['index'] + 1, $replay['index'], 'placed directly after identity_binding' );
@@ -4282,7 +4282,7 @@ class PreflightTest extends TestCase {
 		return [ 'check' => $check, 'row' => $row, 'index' => $index ];
 	}
 
-	// --- robustness (PA-vip-sso-009) ----------------------------------
+	// --- robustness ----------------------------------
 
 	private const GUARD_MESSAGE = 'This check could not run: it stopped with an error. The usual cause is a custom vip_simple_saml_settings, wpsimplesaml_config, or other SSO filter that sets a value of an unexpected type or throws; review that code. If there is none, report this to VIP Support.';
 
@@ -4668,7 +4668,7 @@ class PreflightTest extends TestCase {
 	}
 
 	/**
-	 * security-PA-vip-sso-011-r1 leak (c): a query token in the custom SSO
+	 * security--r1 leak (c): a query token in the custom SSO
 	 * Base URL reaches the entity ID, the ACS URL, and the base itself.
 	 * None of them may print it.
 	 */
@@ -4860,7 +4860,7 @@ class PreflightTest extends TestCase {
 		}
 	}
 
-	// --- crypto_posture (PA-vip-sso-010, SEC-8) ---------------------------
+	// --- crypto_posture (SEC-8) ---------------------------
 
 	private const SHA1_SIGNING = 'http://www.w3.org/2000/09/xmldsig#rsa-sha1';
 	private const SHA1_DIGEST  = 'http://www.w3.org/2000/09/xmldsig#sha1';
@@ -4887,7 +4887,7 @@ class PreflightTest extends TestCase {
 			'reject_unsolicited_responses' => false,
 			'reject_unsolicited_sign_in'   => false,
 			'allow_missing_audience'       => false,
-			// PA-vip-sso-099 (E1) added the CBC escape hatch after it.
+			// (E1) added the CBC escape hatch after it.
 			'allow_unauthenticated_cbc'    => false,
 			'idp_trust'                    => 'certificate',
 			'inbound_algorithm_floor'      => 'sha256',
@@ -4982,7 +4982,7 @@ class PreflightTest extends TestCase {
 		$this->assertArrayNotHasKey( 'fingerprint_algorithm', $check['detail'] );
 	}
 
-	/** Expected Output 4: no AES-CBC policy here (PA-vip-sso-004 owns it). */
+	/** Expected Output 4: no AES-CBC policy here ( owns it). */
 	public function test_crypto_posture_reports_encryption_without_judging_aes_cbc(): void {
 		$this->configure_idp_env();
 		$sp = self::long_pair();
@@ -4996,7 +4996,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'Signature and digest algorithms are SHA-256 or stronger.', $check['message'] );
 		$this->assertTrue( $check['detail']['want_assertions_encrypted'] );
 		$this->assertFalse( $check['detail']['require_aes_gcm'] );
-		// PA-vip-sso-099 (E1) added the escape hatch's own detail key, so the
+		// (E1) added the escape hatch's own detail key, so the
 		// message is what carries no AES-CBC policy.
 		$this->assertStringNotContainsStringIgnoringCase( 'cbc', $check['message'] );
 
@@ -5004,7 +5004,7 @@ class PreflightTest extends TestCase {
 		$this->assertTrue( $this->check( run(), 'crypto_posture' )['detail']['require_aes_gcm'] );
 	}
 
-	// --- PA-vip-sso-099: encryption x signing review (E1, E2, E3) ---------
+	// --- encryption x signing review (E1, E2, E3) ---------
 
 	private function set_sp_keypair_env(): void {
 		$sp = self::long_pair();
@@ -5230,7 +5230,7 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $check['detail']['want_name_id_encrypted'] );
 	}
 
-	/** PA-vip-sso-031: the opt-in setting is reported, report-only. */
+	/** the opt-in setting is reported, report-only. */
 	public function test_crypto_posture_reports_reject_unsolicited_sign_in(): void {
 		$this->configure_idp_env();
 		$this->assertFalse( $this->check( run(), 'crypto_posture' )['detail']['reject_unsolicited_sign_in'], 'off by default' );
@@ -5436,7 +5436,7 @@ class PreflightTest extends TestCase {
 		}
 	}
 
-	/** PA-vip-sso-031: php-saml's flag refuses every SP-initiated sign-in under upstream, so it warns. */
+	/** php-saml's flag refuses every SP-initiated sign-in under upstream, so it warns. */
 	public function test_crypto_posture_warns_when_php_saml_rejects_unsolicited_responses(): void {
 		$this->configure_idp_env();
 		$this->set_final_setting( 'security.rejectUnsolicitedResponsesWithInResponseTo', true );
@@ -5506,7 +5506,7 @@ class PreflightTest extends TestCase {
 			'edit_plugins'           => [ 'edit_plugins' ],
 			'install_themes'         => [ 'install_themes' ],
 			'edit_themes'            => [ 'edit_themes' ],
-			// PA-vip-sso-102: core, file, theme-switching, user-deletion and network site capabilities.
+			// Core, file, theme-switching, user-deletion and network site capabilities.
 			'edit_files'             => [ 'edit_files' ],
 			'update_core'            => [ 'update_core' ],
 			'delete_plugins'         => [ 'delete_plugins' ],
@@ -5530,7 +5530,7 @@ class PreflightTest extends TestCase {
 		$this->assertStringContainsString( 'net-ops', $check['message'] );
 	}
 
-	/** PA-vip-sso-102 control: unfiltered_html stays out (Editors hold it on single sites). */
+	/** control: unfiltered_html stays out (Editors hold it on single sites). */
 	public function test_unfiltered_html_alone_is_not_administrator_level(): void {
 		$GLOBALS['__wp_roles']['designer'] = [ 'unfiltered_html' => true, 'upload_files' => true, 'read' => true ];
 		putenv( 'VIP_SAML_ROLE_MAP=' . json_encode( [ 'design' => 'designer' ] ) );
@@ -5538,7 +5538,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( [], $this->check( run(), 'role_map' )['detail']['privileged_groups'] );
 	}
 
-	// --- config: metadata path (PA-vip-sso-010, REV-17 follow-up, SEC-15) --
+	// --- config: metadata path (REV-17 follow-up, SEC-15) --
 
 	/** The plugin's own metadata filters, at the priorities bootstrap() registers them. */
 	private function wire_metadata_filters(): void {
@@ -5604,7 +5604,7 @@ class PreflightTest extends TestCase {
 
 	/**
 	 * Expected Output 12. The setting carries a user name and password, so
-	 * the whole value prints as [redacted] (PA-vip-sso-009's final
+	 * the whole value prints as [redacted] (the redaction rule's final
 	 * redaction rule: any @ redacts everything after an http(s) scheme).
 	 */
 	public function test_a_url_metadata_path_warns_without_a_connection_while_the_idp_settings_build_a_config(): void {

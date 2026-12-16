@@ -9,7 +9,7 @@ use function WPVIP\SSO\Users\role_map_value_kind;
 
 /**
  * Sign-in and the preflight `role_map` check agree about every role map value
- * shape, on a single site and on a multisite (PA-vip-sso-118, verify 0.9.6 r1
+ * shape, on a single site and on a multisite (verify 0.9.6 r1
  * V1-04). One provider drives both sides: a value the preflight calls
  * unrecognized changes no role at sign-in, and a value it accepts does.
  */
@@ -139,8 +139,8 @@ class RoleMapShapeAgreementTest extends TestCase {
 	}
 
 	/**
-	 * map_roles() hands a lone unrecognized object back untouched (PA-vip-sso-092,
-	 * 093), so its values are still in the return value. The contract is the
+	 * map_roles() hands a lone unrecognized object back untouched
+	 * (093), so its values are still in the return value. The contract is the
 	 * outcome after the apply step: no role changes, on a multisite as well as a
 	 * single site.
 	 *

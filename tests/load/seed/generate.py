@@ -11,7 +11,7 @@ Bulk data for the VIP SSO load harness, written as TSVs for LOAD DATA.
                     the plugin writes it (sha256 of "<format>|<nameid>",
                     src/security.php), so the back-channel logout lookup (H2)
                     scans a realistic table.
-      0.14.0 census cell (P1-C, PA-vip-sso-175; all optional):
+      0.14.0 census cell (P1-C; all optional):
         --direct-grants N   the N users after the administrators hold `manage_options` as a direct
                             grant on the main site and no administrator role (a subscriber with a cap)
         --site-caps K --sites S   K more `<prefix><site>_capabilities` rows per user (subscriber) on sites
@@ -26,9 +26,9 @@ Bulk data for the VIP SSO load harness, written as TSVs for LOAD DATA.
       unbound-users.tsv, unbound-usermeta.tsv   subscriber accounts with NO binding rows,
                     IDs from UNBOUND_FIRST_ID (5,000,001), user names race<g>-<k>
       pairs-<shape>.tsv   "<email><TAB><NameID>" per sign-in response to mint, group by group
-                    (minter --pairs). Shape B (PA-vip-sso-127, V1-10): one NameID in each group,
+                    (minter --pairs). Shape B (V1-10): one NameID in each group,
                     <copies> accounts. Shape A: one account in each group, <copies> NameIDs.
-      Shapes C and D (PA-vip-sso-165, 0.13.0; --shape C|D):
+      Shapes C and D (0.13.0; --shape C|D):
         C  refresh contention: one account in each group, bound the way `wp vip-sso bind --name-id`
            binds it on a site with no IdP configured yet (binding row, logout index row, NameID
            claim; no IdP row and no certificate rows; on a configured site the command records the

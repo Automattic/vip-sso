@@ -1,4 +1,4 @@
-# Look-alike IdPs (PA-vip-sso-186)
+# Look-alike IdPs
 
 One SimpleSAMLphp container, four identity providers that behave the way Microsoft Entra ID,
 AD FS, Google Workspace and Auth0 behave **by default**, and one WordPress instance per

@@ -1,7 +1,7 @@
 <?php
 /**
  * A settings field the environment locks is never stored from a save
- * (PA-vip-sso-074, A1 review packet Q10).
+ * (A1 review packet Q10).
  */
 
 use PHPUnit\Framework\TestCase;

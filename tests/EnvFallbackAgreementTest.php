@@ -2,7 +2,7 @@
 /**
  * The two ends of a sign-in build from the same configuration when a
  * metadata document cannot be parsed and a complete set of VIP_SAML_IDP_*
- * settings names the identity provider (PA-vip-sso-158, verify 0.12.1 r2
+ * settings names the identity provider (verify 0.12.1 r2
  * V2-04).
  *
  * THE TRACE. /sso/login builds its php-saml instance through the
@@ -199,7 +199,7 @@ class EnvFallbackAgreementTest extends TestCase {
 
 		$this->assertTrue( $login['strict'] );
 		$this->assertFalse( $login['debug'] );
-		$this->assertFalse( $login['security']['wantAssertionsSigned'], 'the covering default (PA-vip-sso-177)' );
+		$this->assertFalse( $login['security']['wantAssertionsSigned'], 'the covering default' );
 	}
 
 	/**

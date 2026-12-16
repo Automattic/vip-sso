@@ -104,7 +104,7 @@ group, `--copies` accounts. Shape A: one account per group, `--copies` NameIDs.
 Every run uses new NameIDs. The race accounts sit above every seeded user, so a
 1M-user seed never reaches them, and `users` leaves them alone.
 
-Shapes C and D (0.13.0, PA-vip-sso-165) are seeded the same way, one account per group:
+Shapes C and D (0.13.0) are seeded the same way, one account per group:
 
 - **C, operator-bound.** The account has a binding row, its logout index row (source `operator`) and
   its NameID claim, and no IdP and no certificate row, so its first sign-in has both to record. That is
@@ -155,8 +155,8 @@ the WP-CLI scripts (`cookies.php`, `replay-survivors.php`,
 `preflight-metrics.php`). A new script added to `seed/` needs the same guard in its
 first 40 lines; `tests/StaticGuardsTest.php` fails by file name if it is missing.
 
-Every other PHP file under `tests/load/` is guarded the same way
-(PA-vip-sso-109): `stack/wp/wp-config.php` and `minter/mint.php` exit unless the
+Every other PHP file under `tests/load/` is guarded the same way:
+`stack/wp/wp-config.php` and `minter/mint.php` exit unless the
 environment carries `VIP_SSO_LOAD=1` (the `php` service in
 `stack/docker-compose.yml` sets it, so `bin/mint.sh` and `bin/wp` need nothing
 extra; `mint.php` also exits outside the CLI), and `stack/wp/object-cache.php`
@@ -298,8 +298,8 @@ binding.** `bound_accounts` is the groups in shape B and at most the groups in s
 | every loser refused 400, and told `binding_duplicate` | shape B only: k6 check; `binding_duplicate_refusals` = groups x (copies - 1) |
 
 Shape A does not fail on how many of an account's four sign-ins were accepted (the plan 7.4
-wording that PA-vip-sso-132 restated). Every binding write and removal of one account runs under that
-account's lock (PA-vip-sso-136), so the writes are one at a time and the first to take the lock wins;
+wording that restated). Every binding write and removal of one account runs under that
+account's lock, so the writes are one at a time and the first to take the lock wins;
 a request that finds the lock held is refused `binding_busy`, which is a legitimate loser here. The
 count is reported in `groups_not_exactly_one_accepted` and `double_binds` and is expected to be 0 by
 design; the bars above are what must hold in every interleaving. Before the lock, one account

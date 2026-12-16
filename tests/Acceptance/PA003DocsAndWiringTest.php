@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-003 acceptance: command wiring and docs (AC1, AC2 loading,
+ * Acceptance: command wiring and docs (AC1, AC2 loading,
  * AC8 runbook, AC9 wp-cli.md and the guides index, AC10 publishable docs).
  *
  * Text checks pin the facts and the order the ticket requires, not the

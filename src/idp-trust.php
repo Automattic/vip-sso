@@ -1,7 +1,7 @@
 <?php
 /**
  * Identity provider trust is a network decision in per-site mode
- * (red-team 0.8.0 V-01, PA-vip-sso-047).
+ * (red-team 0.8.0 V-01).
  *
  * With VIP_SAML_NETWORK_MODE set to false on a multisite, each site has its
  * own identity provider settings: upstream's SSO IdP Metadata field on the
@@ -54,7 +54,7 @@
  * For a refused user the trust controls render read-only, with a note that
  * names who can change them, tied to each control with aria-describedby.
  *
- * The SSO Base URL (`sso_sp_base`, PA-vip-sso-058) is guarded the same way,
+ * The SSO Base URL (`sso_sp_base`) is guarded the same way,
  * against its effective value. Upstream renders the field with home_url('/')
  * when the option was never stored, and the browser posts that default back
  * with every save of Settings > General. A gate that compared the post with
@@ -139,7 +139,7 @@ const MATCH_FIELDS = array( 'attr_email' );
 
 /**
  * Settings keys that decide which assertion attribute is copied into an
- * account's profile. Since name sync (PA-vip-sso-153) the first and last
+ * account's profile. Since name sync the first and last
  * name attributes rewrite first_name, last_name and a default display_name
  * of an EXISTING account at every sign-in, and those fields are stored once
  * for the whole network. A site administrator who points one at another
@@ -154,7 +154,7 @@ const PROFILE_FIELDS = array( 'attr_first_name', 'attr_last_name' );
  * What a blank trust field resolves to, where one does. A blank `attr_email`
  * is dropped by Users\attribute_mapping() and upstream's own default,
  * `email`, applies, so '' and 'email' are the same setting and saving either
- * for the other is not a change (verify 0.8.0 r3 V-04, PA-vip-sso-067). The
+ * for the other is not a change (verify 0.8.0 r3 V-04). The
  * name attributes fall back to upstream's `firstName` and `lastName` the
  * same way.
  */
@@ -339,7 +339,7 @@ function effective_sp_base( $stored ) {
  * @return mixed The value to store.
  */
 function gate_sp_base( $value, $old_value, $sanitize ) {
-	// The stored value as saved: the read filter (PA-vip-sso-081) shows a stored '' as the default, which would make a blank save over it look like a change.
+	// The stored value as saved: the read filter shows a stored '' as the default, which would make a blank save over it look like a change.
 	$old_value = \WPVIP\SSO\Config\stored_sp_base( false );
 	$effective = effective_sp_base( $old_value );
 	$same      = normalize_url( $value ) === normalize_url( $effective );
@@ -364,7 +364,7 @@ function gate_sp_base( $value, $old_value, $sanitize ) {
 
 /**
  * A blank SSO Base URL means "use the default", for every user and mode that
- * saves the per-site option (PA-vip-sso-058): a stored '' breaks the settings
+ * saves the per-site option: a stored '' breaks the settings
  * screen, /sso/metadata and /sso/login. Upstream's field renders the default
  * for an absent option, so blank is the same as no value.
  *

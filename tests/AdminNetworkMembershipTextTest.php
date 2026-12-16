@@ -8,7 +8,7 @@ use function WPVIP\SSO\Admin\role_management_description;
 require_once dirname( __DIR__ ) . '/src/admin.php';
 
 /**
- * PA-vip-sso-196: in network mode the Multisite access checkbox does not
+ * In network mode the Multisite access checkbox does not
  * limit a plain role mapping or the default role, which apply to every site
  * (src/users.php apply_network_roles()). The Multisite access and SSO Role
  * Management descriptions say so and point to the Role mapping table.
@@ -25,7 +25,7 @@ class AdminNetworkMembershipTextTest extends TestCase {
 		$this->assertStringContainsString( 'apply to every site in the network', $text );
 		$this->assertStringContainsString( 'whatever this checkbox says', $text );
 		$this->assertStringContainsString( 'only controls sites where no role is mapped', $text );
-		// PA-vip-sso-203: the Sites column of the table does it, no constant needed.
+		// The Sites column of the table does it, no constant needed.
 		$this->assertStringNotContainsString( 'VIP_SAML_ROLE_MAP', $text );
 		$this->assertStringContainsString( 'Sites column of the Role mapping table', $text );
 		$this->assertStringContainsString( 'docs/guides/role-mapping.md', $text );

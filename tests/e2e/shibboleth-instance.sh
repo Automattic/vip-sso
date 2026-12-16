@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Shibboleth instance (wordpress-shib / cli-shib on 8104, shib-idp on 8105),
-# PA-vip-sso-188. Kept out of run.sh, like cache-instance.sh. Sourced by run.sh
+# Kept out of run.sh, like cache-instance.sh. Sourced by run.sh
 # after VIP_CONFIG, wait_for_wp and wpcli are defined; it defines
 # WORDPRESS_CONFIG_EXTRA_SHIB, prepare_shibboleth() and start_shibboleth_idp()
 # and runs nothing itself.
@@ -121,7 +121,7 @@ start_shibboleth_idp() {
 	curl -sf "http://localhost:8104/sso/metadata/" > "$SHIB_GEN/sp-metadata.xml"
 	grep -q 'EntityDescriptor' "$SHIB_GEN/sp-metadata.xml" \
 		|| { echo "wordpress-shib did not publish SP metadata" >&2; return 1; }
-	# The managed keypair (PA-vip-sso-180) is made by that first request and
+	# The managed keypair is made by that first request and
 	# published as an encryption key: the IdP encrypts only because of it.
 	grep -q 'use="encryption"' "$SHIB_GEN/sp-metadata.xml" \
 		|| { echo "the SP metadata carries no encryption key (managed SP keypair)" >&2; return 1; }

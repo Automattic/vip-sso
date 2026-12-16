@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-184, G5 (plan 0.15.0 sections 3.7 and 5): `wp vip-sso preflight`
+ * G5 (plan 0.15.0 sections 3.7 and 5): `wp vip-sso preflight`
  * names the class of the configured IdP and says what VIP SSO detects for it
  * and what the class still needs, as `detail.idp_profile` of the `config`
  * check. Hints only: status and message never change, nothing secret or

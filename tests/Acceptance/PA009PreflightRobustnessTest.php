@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-009 acceptance (PresAux QA): `wp vip-sso preflight` survives
+ * Acceptance (PresAux QA): `wp vip-sso preflight` survives
  * bad filter values, prints safely, and redacts the two remaining userinfo
  * shapes, with no output change on a healthy site.
  *
@@ -24,7 +24,7 @@
  * table output shows invisible characters as <U+XXXX>; new guard wording.
  *
  * Traceability: vault Projects/vip-sso/reports/qa-plan-followups.md and
- * reports/qa-PA-vip-sso-009-r1-update.md.
+ * reports/qa--r1-update.md.
  */
 
 use PHPUnit\Framework\TestCase;
@@ -42,7 +42,7 @@ class PA009SentinelException extends \RuntimeException {}
 class PA009PreflightRobustnessTest extends TestCase {
 
 	private const NOT_TEXT_SUFFIX = ' in the final SAML settings is not a text value, usually set by a vip_simple_saml_settings filter.';
-	// Wording per SecUnit's "009 redaction FINAL" ruling, taken from feat/PA-vip-sso-009 e7508db src/preflight.php.
+	// Wording per SecUnit's "009 redaction FINAL" ruling, taken from feat/ e7508db src/preflight.php.
 	private const GUARD_MESSAGE    = 'This check could not run: it stopped with an error. The usual cause is a custom vip_simple_saml_settings, wpsimplesaml_config, or other SSO filter that sets a value of an unexpected type or throws; review that code. If there is none, report this to VIP Support.';
 	private const INTERNAL_MESSAGE = 'This check could not run because of an internal error in VIP SSO, not because of the site\'s settings. Report this to VIP Support.';
 	/** Everything an @-bearing value may print: an optional http(s):// scheme, then [redacted], nothing else. */
@@ -674,7 +674,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 	private function normalized( array $report ): array {
 		$report['plugin_version'] = '<VERSION>';
 
-		// PA-vip-sso-010 added crypto_posture after this golden was captured
+		// Added crypto_posture after this golden was captured
 		// (Chris's ruling, option a): compare the other checks byte for byte
 		// without it, and assert it on its own in the test below.
 		$index = array_search( 'crypto_posture', array_column( $report['checks'], 'id' ), true );
@@ -684,7 +684,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
-		// Likewise jetpack_sso (PA-vip-sso-029).
+		// Likewise jetpack_sso.
 		$index = array_search( 'jetpack_sso', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index ) {
 			$this->jetpack_sso[] = $report['checks'][ $index ];
@@ -692,7 +692,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
-		// And jetpack_connection (PA-vip-sso-045).
+		// And jetpack_connection.
 		$index = array_search( 'jetpack_connection', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index ) {
 			$this->jetpack_connection[] = $report['checks'][ $index ];
@@ -700,7 +700,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
-		// And identity_binding (PA-vip-sso-026).
+		// And identity_binding.
 		$index = array_search( 'identity_binding', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index ) {
 			$this->identity_binding[] = $report['checks'][ $index ];
@@ -708,7 +708,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
-		// And replay_store (PA-vip-sso-040).
+		// And replay_store.
 		$index = array_search( 'replay_store', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index ) {
 			$this->replay_store[] = $report['checks'][ $index ];
@@ -716,7 +716,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
-		// And back_channel_logout (PA-vip-sso-097).
+		// And back_channel_logout.
 		$index = array_search( 'back_channel_logout', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index ) {
 			$this->back_channel_logout[] = $report['checks'][ $index ];
@@ -724,7 +724,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
-		// PA-vip-sso-152 dropped the trailing slash from the ACS URL the env
+		// Dropped the trailing slash from the ACS URL the env
 		// builder advertises and preflight expects. The new form is kept
 		// here for the test to assert, and the form 7e05ba2 printed is put
 		// back in those two detail fields only, so every other byte is
@@ -739,14 +739,14 @@ class PA009PreflightRobustnessTest extends TestCase {
 				}
 			}
 
-			// PA-vip-sso-158 dropped the trailing slash from metadata_url
+			// Dropped the trailing slash from metadata_url
 			// the same way (asserted through $this->sp_endpoints).
 			if ( 'https://example.com/sso/metadata' === $report['checks'][ $index ]['detail']['metadata_url'] ) {
 				$report['checks'][ $index ]['detail']['metadata_url'] = 'https://example.com/sso/metadata/';
 			}
 		}
 
-		// PA-vip-sso-177 made `covering` the default signature mode, which
+		// Made `covering` the default signature mode, which
 		// changes this check's message and adds two detail keys. The new form
 		// is kept for the test to assert, and the 7e05ba2 form put back, so
 		// every other byte is still held to the golden.
@@ -756,9 +756,9 @@ class PA009PreflightRobustnessTest extends TestCase {
 			$report['checks'][ $index ] = self::SIGNATURE_POLICY_7E05BA2;
 		}
 
-		// PA-vip-sso-181 added the request the site sends to sp_endpoints;
-		// PA-vip-sso-180 the managed SP key status to sp_keypair;
-		// PA-vip-sso-184 idp_profile hints to config. Each new form is
+		// Added the request the site sends to sp_endpoints;
+		// The managed SP key status to sp_keypair;
+		// Idp_profile hints to config. Each new form is
 		// asserted, then the 7e05ba2 form put back, so every other byte is
 		// still held to the golden.
 		$index = array_search( 'sp_endpoints', array_column( $report['checks'], 'id' ), true );
@@ -777,7 +777,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 		$index = array_search( 'sp_keypair', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index && 'skip' === $report['checks'][ $index ]['status'] ) {
 			$this->assertStringStartsWith( 'No SP certificate and key are set. VIP SSO makes an encryption keypair', $report['checks'][ $index ]['message'] );
-			// PA-vip-sso-191: the managed signing keypair is reported beside it.
+			// The managed signing keypair is reported beside it.
 			$this->assertSame( [ 'sp_key' => [ 'source' => 'none' ], 'sp_signing_key' => [ 'source' => 'none' ] ], $report['checks'][ $index ]['detail'] );
 			$report['checks'][ $index ] = [
 				'id'      => 'sp_keypair',
@@ -814,7 +814,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 			$this->assertSame( $golden[ $case ]['table'], $actual[ $case ]['table'], "{$case}: table rows unchanged" );
 		}
 
-		// PA-vip-sso-177: the default signature mode is covering, in both cases.
+		// The default signature mode is covering, in both cases.
 		$this->assertCount( 2, $this->signature_policy, 'signature_policy present in both golden cases' );
 		foreach ( $this->signature_policy as $policy ) {
 			$this->assertSame( 'pass', $policy['status'] );
@@ -825,14 +825,14 @@ class PA009PreflightRobustnessTest extends TestCase {
 			$this->assertSame( 'default', $policy['detail']['source'] );
 		}
 
-		// PA-vip-sso-152: the ACS URL has no trailing slash, from the env
+		// The ACS URL has no trailing slash, from the env
 		// builder (healthy) and in what preflight expects (both cases).
 		$this->assertCount( 2, $this->sp_endpoints, 'sp_endpoints present in both golden cases' );
 		$this->assertSame( 'https://example.com/sso/verify', $this->sp_endpoints[0]['acs_url'], 'healthy: env-built ACS URL' );
 		$this->assertSame( 'https://example.com/sso/verify', $this->sp_endpoints[0]['expected_acs_url'] );
 		$this->assertSame( 'https://sso.customer.example/sso/verify', $this->sp_endpoints[1]['acs_url'], 'custom base: unchanged' );
 		$this->assertSame( 'https://example.com/sso/verify', $this->sp_endpoints[1]['expected_acs_url'] );
-		$this->assertSame( 'https://example.com/sso/metadata', $this->sp_endpoints[0]['metadata_url'], 'one printed form, no trailing slash (PA-vip-sso-158)' );
+		$this->assertSame( 'https://example.com/sso/metadata', $this->sp_endpoints[0]['metadata_url'], 'one printed form, no trailing slash' );
 		$this->assertSame( 'https://example.com/sso/metadata', $this->sp_endpoints[1]['metadata_url'] );
 
 		$this->assertCount( 2, $this->jetpack_sso, 'jetpack_sso present in both golden cases' );
@@ -859,7 +859,7 @@ class PA009PreflightRobustnessTest extends TestCase {
 
 		$this->assertCount( 2, $this->identity_binding, 'identity_binding present in both golden cases' );
 		foreach ( $this->identity_binding as $check ) {
-			// 0.14.0 (PA-vip-sso-173): the CLI's live count says so and when it ran.
+			// 0.14.0: the CLI's live count says so and when it ran.
 			$this->assertSame( 'live', $check['detail']['census_source'] );
 			$this->assertIsInt( $check['detail']['computed_at'] );
 			unset( $check['detail']['census_source'], $check['detail']['computed_at'] );

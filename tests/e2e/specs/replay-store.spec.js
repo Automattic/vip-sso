@@ -6,13 +6,13 @@ const BASE = 'http://localhost:8090';
 const MULTISITE_BASE = 'http://localhost:8094';
 
 /**
- * PA-vip-sso-126 (0.11.0): replay claims live in the plugin's replay table,
+ * (0.11.0): replay claims live in the plugin's replay table,
  * not in option rows.
  *
  * A real sign-in through Keycloak writes exactly one row of kind 1 (an
  * assertion) to {base_prefix}vip_sso_replay and no `_transient_vip_sso_seen_`
- * (or timeout) option row. The tables exist because activation created them
- * (PA-vip-sso-125). The replay_store preflight check reports `installed`,
+ * (or timeout) option row. The tables exist because activation created them.
+ *The replay_store preflight check reports `installed`,
  * `oldest_expires_at` and `reason`. The race itself (eight copies, one
  * winner) is replay-race.spec.js, unchanged: it must pass on the table.
  *

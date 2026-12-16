@@ -10,7 +10,7 @@ const REFUSED = 'The sign-in response could not be accepted.';
 const COOKIE = '__Host-vip_sso_sign_in';
 
 /**
- * VIP_SAML_REJECT_UNSOLICITED (PA-vip-sso-031) against a real Keycloak.
+ * VIP_SAML_REJECT_UNSOLICITED against a real Keycloak.
  * The setting is turned on per instance through the e2e env-override
  * fixture (an option the fixture puts into the process environment), and
  * off again at the end, so the rest of the suite sees the default.
@@ -20,11 +20,11 @@ const COOKIE = '__Host-vip_sso_sign_in';
  * IdP-initiated Response is refused with it on and accepted with it off;
  * and a Response minted in one browser context and POSTed from another (the
  * login CSRF) is refused while the browser that started it can still use it.
- * PA-vip-sso-033: the binding cookie is __Host- prefixed (Path=/, no
+ * The binding cookie is __Host- prefixed (Path=/, no
  * Domain), a planted unprefixed cookie with the right nonce does not bind,
  * and the Path=/ cookie still reaches the sub-site across the multisite
  * forward.
- * PA-vip-sso-163: the answer is claimed after php-saml validated the
+ * The answer is claimed after php-saml validated the
  * Response. An unsigned Response naming the browser's own outstanding
  * request writes no row to the replay table and does not use the request
  * up; the genuine Response then signs in and writes one row; the genuine
@@ -62,7 +62,7 @@ function setReject( cli, on, url = '' ) {
 	}
 }
 
-/** Turn the reuse of an outstanding sign-in request on or off (off is the default since 0.15.0, PA-vip-sso-181). */
+/** Turn the reuse of an outstanding sign-in request on or off (off is the default since 0.15.0). */
 function setReuse( cli, on, url = '' ) {
 	const site = url ? `--url=${ url } ` : '';
 	if ( on ) {
@@ -240,7 +240,7 @@ test( 'setting on: a Response minted in one browser and posted from another is r
 	}
 } );
 
-test( 'setting on: an unsigned Response for the browser\'s own request writes no replay row; the genuine one then signs in once (PA-vip-sso-163)', async ( { browser } ) => {
+test( 'setting on: an unsigned Response for the browser\'s own request writes no replay row; the genuine one then signs in once', async ( { browser } ) => {
 	setReject( 'cli', true );
 	const starter = await browser.newContext();
 	const second = await browser.newContext();
@@ -353,7 +353,7 @@ test( 'setting on, subdomain multisite: a sub-site sign-in is forwarded by the m
 	expect( auditEvents( 'wordpress-multisite' ).slice( before ).filter( ( e ) => e.event === 'sign_in_response_refused' ) ).toEqual( [] );
 } );
 
-test( 'setting on, subdomain multisite: the main site refuses a Response for no live sign-in instead of forwarding it (PA-vip-sso-095)', async ( { browser } ) => {
+test( 'setting on, subdomain multisite: the main site refuses a Response for no live sign-in instead of forwarding it', async ( { browser } ) => {
 	// A real Response for a sign-in this network never recorded: start it with
 	// the setting off (no record is written), keep the Response, then turn the
 	// setting on and post it to the main-site ACS, with the RelayState that
@@ -403,7 +403,7 @@ test( 'setting on, subdomain multisite: the main site refuses a Response for no 
 } );
 
 /**
- * PA-vip-sso-163 (0.13.0, plan 3.3, red-team 0.11.0 F-05): the sign-in answer is
+ * (0.13.0, plan 3.3, red-team 0.11.0 F-05): the sign-in answer is
  * claimed after php-saml has validated the response, not before. With the setting
  * on, an anonymous client that started a sign-in used to be able to write a row
  * of kind 4 (KIND_SIGN_IN_ANSWER) into the replay table with an unsigned or forged
@@ -467,7 +467,7 @@ async function startAndHold( browser ) {
 	return { context, page, captured, acs };
 }
 
-test( 'PA-163, setting on: an invalid response for a live sign-in writes no answer row, and the genuine response then signs in', async ( { browser } ) => {
+test( 'setting on: an invalid response for a live sign-in writes no answer row, and the genuine response then signs in', async ( { browser } ) => {
 	setReject( 'cli', true );
 	const { context, page, captured, acs } = await startAndHold( browser );
 	let stranger = null;
@@ -509,11 +509,11 @@ test( 'PA-163, setting on: an invalid response for a live sign-in writes no answ
 } );
 
 /**
- * PA-vip-sso-167, item 8 (red team 0.13.0 PR-01 / VAL-07): another site cannot end a sign-in in progress.
+ * Item 8 (red team 0.13.0 PR-01 / VAL-07): another site cannot end a sign-in in progress.
  * Vector A: a forged Response that names some other request. 0.13.0 before the fix batch cleared the binding
  * cookie on that refusal, and the genuine Response was then refused.
  */
-test( 'PA-167, setting on: a forged response naming another request leaves the cookie, and the genuine response then signs in', async ( { browser } ) => {
+test( 'setting on: a forged response naming another request leaves the cookie, and the genuine response then signs in', async ( { browser } ) => {
 	setReject( 'cli', true );
 	const { context, page, captured, acs } = await startAndHold( browser );
 
@@ -552,7 +552,7 @@ test( 'PA-167, setting on: a forged response naming another request leaves the c
  * outstanding request, and the genuine Response was then refused. The request is sent from the browser context's
  * own request API so it carries the context's cookies; the Sec-Fetch-Site header is what a browser adds itself.
  */
-test( 'PA-167, setting on: a cross-site GET of /sso/login starts nothing while a sign-in is outstanding, and the genuine response then signs in', async ( { browser } ) => {
+test( 'setting on: a cross-site GET of /sso/login starts nothing while a sign-in is outstanding, and the genuine response then signs in', async ( { browser } ) => {
 	setReject( 'cli', true );
 	const { context, page, captured, acs } = await startAndHold( browser );
 
@@ -575,11 +575,11 @@ test( 'PA-167, setting on: a cross-site GET of /sso/login starts nothing while a
 } );
 
 /**
- * Since 0.13.1 (PA-vip-sso-169, VAL-06) the user's own start with a request still outstanding and time to spare
+ * Since 0.13.1 (VAL-06) the user's own start with a request still outstanding and time to spare
  * sends that same request again instead of replacing it, so the Response the identity provider already sent for it
  * still signs in. Before 0.13.1 the newer start won and that Response was refused as `unbound_request`.
  */
-test( 'PA-167 and PA-169, setting on and the reuse filter on: the user\'s own navigation to /sso/login sends the outstanding request again, and its response then signs in', async ( { browser } ) => {
+test( 'setting on and the reuse filter on: the user\'s own navigation to /sso/login sends the outstanding request again, and its response then signs in', async ( { browser } ) => {
 	setReject( 'cli', true );
 	setReuse( 'cli', true );
 	const { context, page, captured, acs } = await startAndHold( browser );
@@ -617,7 +617,7 @@ test( 'PA-167 and PA-169, setting on and the reuse filter on: the user\'s own na
  * outcomes. Read before the first copy has set the session, it is refused by the claim (`replayed`). Sent after,
  * the browser is already signed in and is redirected with a 302 before the response is read.
  */
-test( 'PA-163, setting on: two copies of a genuine response posted at once sign in exactly once and write exactly one answer row', async ( { browser } ) => {
+test( 'setting on: two copies of a genuine response posted at once sign in exactly once and write exactly one answer row', async ( { browser } ) => {
 	setReject( 'cli', true );
 	const { context, page, captured, acs } = await startAndHold( browser );
 

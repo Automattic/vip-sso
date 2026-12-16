@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-003 acceptance tests: WordPress shims the preflight needs that
+ * Acceptance tests: WordPress shims the preflight needs that
  * tests/bootstrap.php does not have on main (screening r1 lists them: role
  * lookups, delete_option, set_transient, wp_remote_get/request).
  *

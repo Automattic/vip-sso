@@ -3,7 +3,7 @@
 use PHPUnit\Framework\TestCase;
 
 /**
- * PA-vip-sso-099 (E3 to E7): the guides say what the code does for the
+ * (E3 to E7): the guides say what the code does for the
  * encryption and signing settings. Phrase checks, so a reworded guide that
  * drops a rule fails here.
  */

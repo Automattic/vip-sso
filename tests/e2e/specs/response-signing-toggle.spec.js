@@ -3,7 +3,7 @@ const { test, expect } = require( '@playwright/test' );
 const { setClientAttributes, wp, wpResult, auditEvents } = require( './helpers' );
 
 /**
- * PA-vip-sso-114 (followups 17, verify-0.6.0 L-2, plan 13.4): the Keycloak
+ * (followups 17, verify-0.6.0 L-2, plan 13.4): the Keycloak
  * client's response signing switched off, then on, on the encrypted
  * instance (8096).
  *
@@ -16,7 +16,7 @@ const { setClientAttributes, wp, wpResult, auditEvents } = require( './helpers' 
  *    `unauthenticated_ciphertext`. `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` lifts
  *    only this gate and audits every use (docs/guides/certificates.md).
  *  - Some signature must cover the assertion: the Response's or the
- *    assertion's own (the `covering` default since PA-vip-sso-177, 0.15.0;
+ *    assertion's own (the `covering` default, 0.15.0;
  *    before it, only the assertion's own counted). Lifting the first gate must
  *    not lift this one: with nothing signed the sign-in is refused as
  *    `no_signature_found`, and with `VIP_SAML_WANT_ASSERTIONS_SIGNED=true`

@@ -5,7 +5,7 @@
  * Keycloak exits before any e2e spec runs. Every client in every realm export
  * the e2e stack imports stays within the column.
  *
- * PA-vip-sso-192: the one client left at Keycloak's defaults keeps requiring
+ * The one client left at Keycloak's defaults keeps requiring
  * client signatures, and keeps nothing else off, so "works with the IdP's
  * defaults" stays proven for Keycloak (README, "Keycloak client audit").
  */

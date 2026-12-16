@@ -6,7 +6,7 @@ const inst = L.INSTANCES.google;
 const EMAIL = 'google-user@example.test';
 
 /**
- * PA-vip-sso-186 (plan 0.15.0 section 5, class B): a look-alike of Google Workspace's
+ * (plan 0.15.0 section 5, class B): a look-alike of Google Workspace's
  * custom SAML app defaults (8212, IdP at google.localhost:8220). Google's NameID is the
  * primary email, format unspecified; with no attribute mapping it sends no attributes at
  * all, so no names and no groups; "Signed response" is unchecked by default, so only the

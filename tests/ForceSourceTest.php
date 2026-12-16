@@ -5,7 +5,7 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SSO\Preflight\force_source;
 
 /**
- * PA-vip-sso-112: the force_sso preflight check names the source that set
+ * The force_sso preflight check names the source that set
  * forced SSO. A constant and VIP_SSO_CONFIG cannot be undefined, so each runs
  * in its own process.
  */

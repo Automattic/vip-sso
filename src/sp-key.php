@@ -1,6 +1,6 @@
 <?php
 /**
- * The managed SP encryption keypair (PA-vip-sso-180, 0.15.0 plan section 3.5).
+ * The managed SP encryption keypair (0.15.0 plan section 3.5).
  *
  * THE PROBLEM. An identity provider with default settings encrypts assertions
  * (Shibboleth does) and can only do so to a key published in the SP metadata.
@@ -54,7 +54,7 @@
  * audit line, status field, ability output, preflight detail or metadata
  * carries it, or the sealed form of it. Audit lines carry fixed codes.
  *
- * THE SIGNING KEYPAIR (PA-vip-sso-191). Keycloak's default client requires
+ * THE SIGNING KEYPAIR. Keycloak's default client requires
  * signed requests, so VIP SSO also manages a second keypair that only signs.
  * This module stores both, by the same rules: generation (USE_SIGNING), a
  * sealed record in its own option (Store\SP_SIGNING_KEYPAIR_OPTION), its own

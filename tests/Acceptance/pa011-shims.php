@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-011 acceptance shims (PresAux QA). Loaded ONLY inside
+ * Acceptance shims (PresAux QA). Loaded ONLY inside
  * @runInSeparateProcess children of PA011PreflightAbilityTest, never by the
  * parent process, so the global function and class definitions here cannot
  * leak into other tests (src/abilities.php checks function_exists(), and

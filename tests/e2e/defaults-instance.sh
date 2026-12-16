@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Keycloak-defaults instance (wordpress-defaults / cli-defaults on 8106),
-# PA-vip-sso-192. Kept out of run.sh, like shibboleth-instance.sh. Sourced by
+# Kept out of run.sh, like shibboleth-instance.sh. Sourced by
 # run.sh after VIP_CONFIG, IDP_CONFIG and WORK are defined; it defines
 # WORDPRESS_CONFIG_EXTRA_DEFAULTS and register_defaults_client_cert() and runs
 # nothing itself.
@@ -11,7 +11,7 @@
 # on, as Keycloak 26.0.8 creates a SAML client. WordPress has the IdP
 # constants and nothing else: no SP certificate or key, no role map, no
 # signature or reuse setting, so the plugin signs requests with the key it
-# manages (PA-vip-sso-191).
+# manages.
 #
 # The SP signing certificate is generated per stack (the plugin makes the
 # managed key on the first SP metadata request), so it cannot be in
@@ -52,7 +52,7 @@ certs = [
     for c in kd.iter(DS + 'X509Certificate')
 ]
 if not certs:
-    # Not an error here: without the managed signing key (PA-vip-sso-191) there is nothing to register,
+    # Not an error here: without the managed signing key there is nothing to register,
     # and the other specs still run. keycloak-defaults.spec.js fails on this with its own message.
     sys.exit(3)
 open(sys.argv[2], 'w').write(certs[0])

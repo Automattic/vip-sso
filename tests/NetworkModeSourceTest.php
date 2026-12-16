@@ -1,7 +1,7 @@
 <?php
 /**
  * A vip_simple_saml_config_source value never sets VIP_SAML_NETWORK_MODE
- * (PA-vip-sso-147, red team 0.12.0 F-02). A sourced false on a network-mode
+ * (red team 0.12.0 F-02). A sourced false on a network-mode
  * multisite would move every read to the per-site options and lift forced SSO.
  */
 
@@ -26,7 +26,7 @@ class NetworkModeSourceTest extends TestCase {
 		$GLOBALS['__wp_options']      = [];
 		$GLOBALS['__vip_env']         = [];
 		$GLOBALS['__wp_filters']      = [];
-		// PA-vip-sso-201: config_audit() logs an event once per request, so an earlier case's line hid this one's.
+		// Config_audit() logs an event once per request, so an earlier case's line hid this one's.
 		$GLOBALS['vip_sso_config_audit_logged'] = [];
 		putenv( 'VIP_SAML_NETWORK_MODE' );
 		$this->log_file = (string) tempnam( sys_get_temp_dir(), 'vipsso147' );

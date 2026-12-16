@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pin the SimpleSAMLphp release for the look-alike IdP image (PA-vip-sso-186).
+# Pin the SimpleSAMLphp release for the look-alike IdP image.
 #
 # NEEDS NETWORK, ONCE, and is run by a person: it downloads the official release
 # tarball from GitHub, computes its SHA-256 and writes ssp.pin. Compare the printed

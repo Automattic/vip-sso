@@ -1,6 +1,6 @@
 <?php
 /**
- * Look-alike IdP: single logout messages the vendor's IdP sends (PA-vip-sso-186),
+ * Look-alike IdP: single logout messages the vendor's IdP sends,
  * hand-built because SimpleSAMLphp cannot be told to send them wrong in the exact
  * ways Entra and AD FS do. Test fixture only: 404 unless VIP_SSO_E2E=1.
  *

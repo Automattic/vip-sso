@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-052 (red-team 0.8.0 V-07): the build zip must not carry
+ * (red-team 0.8.0 V-07): the build zip must not carry
  * upstream's nested vendor/ (php-saml 3.0.2, xmlseclibs 3.0.0, CVE-2019-3465).
  * It is dead code, because upstream only loads it when the root autoloader did
  * not already provide \OneLogin\Saml2\Auth, but scanners flag it.

@@ -328,7 +328,7 @@ class DocsDriftTest extends TestCase {
 
 		foreach ( $files as $path ) {
 			// composer.lock holds third-party package metadata, author names included
-			// (PA-vip-sso-108: a PHPCS author's name collides with a denylist hash);
+			// (a PHPCS author's name collides with a denylist hash);
 			// the packages this plugin requires are named in composer.json, which is scanned.
 			if ( 'composer.lock' === $path ) {
 				continue;

@@ -56,7 +56,7 @@ test( 'a forwarding target outside the allowlist is refused at the main site', a
 		form: { SAMLResponse: captured.samlResponse, RelayState: 'http://evil.localhost:8094/wp-admin/' },
 	} );
 	const body = await res.text();
-	// PA-vip-sso-036: the uniform message, without the host; the reason is
+	// The uniform message, without the host; the reason is
 	// in the audit line.
 	expect( res.status() ).toBe( 400 );
 	expect( body ).toContain( 'The sign-in response could not be accepted.' );
@@ -71,7 +71,7 @@ test( 'a forwarding target outside the allowlist is refused at the main site', a
 } );
 
 /**
- * PA-vip-sso-039 (review I-2): upstream's cross_site_sso() runs on the login
+ * (review I-2): upstream's cross_site_sso() runs on the login
  * action too, so a response POSTed to /sso/login with a redirect_to on
  * another host was forwarded from there, `.local` included, while the
  * `.local` refusal ran only on /sso/verify. No documented flow posts a

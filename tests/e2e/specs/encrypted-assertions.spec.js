@@ -48,7 +48,7 @@ test( 'with encryption required, a plaintext assertion from the same IdP is refu
 			await page.locator( '#kc-login' ).click();
 		}
 		await page.waitForURL( /localhost:8096\/sso\/verify/, { timeout: 15000 } );
-		// PA-vip-sso-036: the uniform message; php-saml's code in the audit line.
+		// The uniform message; php-saml's code in the audit line.
 		await expect( page.locator( '.wp-die-message' ) ).toContainText( 'The sign-in response could not be accepted.' );
 		await expect( page.locator( 'body' ), 'no php-saml text' ).not.toContainText( /not encrypted/i );
 		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up

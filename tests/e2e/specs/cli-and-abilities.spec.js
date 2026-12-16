@@ -90,7 +90,7 @@ test.describe( 'Diagnostics: WP-CLI and Abilities API', () => {
 		return JSON.parse( line.slice( 'JSON:'.length ) );
 	}
 
-	test( 'a REST run of the status ability with no request body succeeds (PA-011 fix round 1)', () => {
+	test( 'a REST run of the status ability with no request body succeeds (fix round 1)', () => {
 		// Core applies the input schema's top-level default to null input;
 		// without one, a body-less run fails "input is not of type object".
 		const r = statusOverRest();
@@ -177,7 +177,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 		expect( byId( r, 'sp_endpoints' ).status ).toBe( 'pass' );
 		expect( byId( r, 'two_factor' ).status ).toBe( 'pass' );
 
-		// PA-vip-sso-126: both claim tables are installed (activation created
+		// Both claim tables are installed (activation created
 		// them) and the purge keeps up. oldest_expires_at is null on an empty
 		// table and a Unix time once a sign-in has been claimed.
 		const replay = byId( r, 'replay_store' );
@@ -215,7 +215,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	} );
 
 	/*
-	 * PA-vip-sso-026 (plan 3.2 j): the identity_binding check lists
+	 * (plan 3.2 j): the identity_binding check lists
 	 * administrator-level accounts with one capped role query (users joined to
 	 * usermeta on the capabilities key) and loads their meta in chunks of 500
 	 * (usermeta by user_id). Those are the only user-table queries preflight
@@ -225,11 +225,11 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * tighten it to the measured count after the first full run.
 	 */
 	const BINDING_QUERIES = 4;
-	// PA-vip-sso-126 (0.11.0): replay_store runs one query, Store\status(). Verify reports the measured value.
+	// (0.11.0): replay_store runs one query, Store\status(). Verify reports the measured value.
 	const REPLAY_STORE_QUERIES = 1;
 	// Kept in step with acceptance-pa-003-preflight.spec.js (verify 0.12.1 r3
 	// V3-01): besides the single-site role query and the usermeta chunk, the
-	// network-wide count (PA-vip-sso-157) runs the store's exact-key statement
+	// network-wide count runs the store's exact-key statement
 	// on the meta_key index, get_sites() for the network's sites and the
 	// Super Admin login query. This test runs on the single-site instance,
 	// where only the first two alternatives ever match.
@@ -274,12 +274,12 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * get_config_from_db() and filter_forced_sso()). Identical at 2, 10 and
 	 * 40 sites and with 1,001 users.
 	 *
-	 * PA-vip-sso-032 (0.7.0) added one query: the dashboard_sync check read
+	 * (0.7.0) added one query: the dashboard_sync check read
 	 * the stored member role index, an uncached sitemeta miss on the main
-	 * site: 27 + 1 = 28. PA-vip-sso-137 (0.12.0) removed the Dashboard sync and
+	 * site: 27 + 1 = 28. (0.12.0) removed the Dashboard sync and
 	 * that read with it; the figures below were derived while it existed.
 	 *
-	 * PA-vip-sso-066 (0.9.1, verify 0.8.0 V-05: 32 measured of a 32 ceiling):
+	 * (0.9.1, verify 0.8.0 V-05: 32 measured of a 32 ceiling):
 	 * run() primes the 8 sitemeta options it reads with one
 	 * wp_prime_network_option_caches() query instead of 8 single-row reads,
 	 * 7 fewer: 28 - 7 = 21. The 20 DESCRIBE queries (one per switch_blog
@@ -289,8 +289,8 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * single-site allowance. The extra FOUND_ROWS() is not chased in 0.9.1.
 	 */
 	const MULTISITE_MAIN_SWITCH_EVENTS = 20;
-	const MULTISITE_MAIN_QUERIES = 21 + REPLAY_STORE_QUERIES; // PA-vip-sso-126: + replay_store's Store\status() query.
-	// PA-vip-sso-175 (0.14.0, plan D7): 5 + 1, the main site's own Store\role_holders() statement (28 queries at the P1 cell, 27 before). Verify reports the measured value.
+	const MULTISITE_MAIN_QUERIES = 21 + REPLAY_STORE_QUERIES; // + replay_store's Store\status() query.
+	// (0.14.0, plan D7): 5 + 1, the main site's own Store\role_holders() statement (28 queries at the P1 cell, 27 before). Verify reports the measured value.
 	const MULTISITE_BINDING_QUERIES = 6;
 
 	// Counts, for the command alone: queries, switch_blog events, and events
@@ -430,7 +430,7 @@ test.describe( 'Diagnostics: the vip-sso/preflight ability', () => {
 	}
 
 	/**
-	 * 0.14.0 (PA-vip-sso-175 for PA-vip-sso-173): the ability's identity_binding check reads the census snapshot,
+	 * 0.14.0: the ability's identity_binding check reads the census snapshot,
 	 * which holds counts and no account IDs, and the CLI counts live, so the two differ in that check's message and
 	 * detail by design (`census_source`, `computed_at`, `unbound_ids`). Everything else must still be identical, and
 	 * the check's status must agree, which is why the comparison keeps its id and status and nothing else.

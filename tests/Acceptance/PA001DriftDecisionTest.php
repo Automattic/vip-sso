@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-001 acceptance: drift decisions, one test per Expected Output
+ * Acceptance: drift decisions, one test per Expected Output
  * Given/When/Then, plus the SecUnit r2 amendments on `v` prefixes and
  * three-part padding. Written from the ticket only.
  */

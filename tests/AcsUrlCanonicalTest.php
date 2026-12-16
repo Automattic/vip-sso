@@ -2,7 +2,7 @@
 /**
  * One canonical ACS URL, `<site>/sso/verify` with no trailing slash, from
  * both config builders, and a Recipient check that accepts that URL with or
- * without one trailing slash and nothing else (PA-vip-sso-152).
+ * without one trailing slash and nothing else.
  *
  * The matrix is config source (UI-built, env-built) x Recipient (no slash,
  * one slash). The Recipient is judged by assertion_binding_findings()

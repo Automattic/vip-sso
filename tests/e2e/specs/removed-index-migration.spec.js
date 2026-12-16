@@ -3,7 +3,7 @@ const { test, expect } = require( '@playwright/test' );
 const { loginLocally, wp, wpResult } = require( './helpers' );
 
 /**
- * PA-vip-sso-162 (0.13.0, plan 3.5, decision D6): the NameID index migration is
+ * (0.13.0, plan 3.5, decision D6): the NameID index migration is
  * removed, with its cron event, its WP-CLI command, its preflight check and its
  * network option. An all-new install has no binding written before the indexed
  * key existed, so nothing is migrated and nothing writes outside the account lock.
@@ -47,7 +47,7 @@ function optionState( service ) {
 	return line.slice( 'STATE:'.length ).trim();
 }
 
-test.describe( 'PA-162: the NameID index migration is gone', () => {
+test.describe( 'the NameID index migration is gone', () => {
 	test( 'wp vip-sso index-name-ids is not a command, and help does not list it', () => {
 		const run = wpResult( 'cli', `vip-sso ${ REMOVED_COMMAND }` );
 

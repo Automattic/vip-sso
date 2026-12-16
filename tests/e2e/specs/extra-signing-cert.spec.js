@@ -16,11 +16,11 @@ const {
 } = require( './keycloak-objects' );
 
 /**
- * PA-vip-sso-164 (0.13.0, plan 3.4, decision D8 option P1): a signing certificate
+ * (0.13.0, plan 3.4, decision D8 option P1): a signing certificate
  * that only filter-supplied IdP metadata lists (a "metadata extra") is recorded
  * alone when it is the one that signs a first bind, and never widens a set.
  *
- * Repointed by PA-vip-sso-185 for 0.15.0 (plan 3.6, PA-vip-sso-183): the signing
+ * Repointed for 0.15.0 (plan 3.6): the signing
  * certificates of operator-supplied metadata (the settings-screen paste and
  * VIP_SAML_IDP_METADATA_XML_PATH) now join the configured set, so a paste can no
  * longer make an extra. What still makes one is metadata that code supplies
@@ -92,7 +92,7 @@ const setFilterMetadata = ( xml ) => setOption( METADATA_OPTION, xml );
 
 function writeMetadataFixture() {
 	const php = `<?php
-// e2e fixture (extra-signing-cert.spec.js, PA-vip-sso-185): supplies IdP metadata through the filter, as a customer's code does.
+// e2e fixture (extra-signing-cert.spec.js): supplies IdP metadata through the filter, as a customer's code does.
 if ( ! defined( 'VIP_SSO_E2E' ) || ! VIP_SSO_E2E ) {
 	return;
 }
@@ -155,7 +155,7 @@ async function expectAccepted( page, username ) {
 	await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
 }
 
-test.describe( 'PA-164 (repointed by PA-185): a filter-supplied metadata extra certificate is recorded alone and never widens a set', () => {
+test.describe( '(repointed): a filter-supplied metadata extra certificate is recorded alone and never widens a set', () => {
 	/** @type {import('@playwright/test').APIRequestContext} */
 	let api;
 	let certA = '';
@@ -302,7 +302,7 @@ test.describe( 'PA-164 (repointed by PA-185): a filter-supplied metadata extra c
 	} );
 
 	/**
-	 * PA-vip-sso-167 (review 0.13.0 Q3, red team VAL-08): the rotation certificate does not open a set made under
+	 * (review 0.13.0 Q3, red team VAL-08): the rotation certificate does not open a set made under
 	 * an extra either. 0.13.0 before the fix batch accepted it and the set became [extra, primary, rotation].
 	 *
 	 * The realm has two signing keys, so the configuration is rearranged for this one test: the pasted metadata
@@ -325,7 +325,7 @@ test.describe( 'PA-164 (repointed by PA-185): a filter-supplied metadata extra c
 		expect( ( three.match( /<md:KeyDescriptor\b/g ) || [] ).length ).toBe( 3 );
 
 		const FIXTURE = '/var/www/html/wp-content/client-mu-plugins/e2e-rotation-cert.php';
-		const php = `<?php\n// e2e fixture (extra-signing-cert.spec.js, PA-vip-sso-167): names the rotation certificate.\ndefine( 'VIP_SAML_IDP_CERT_NEW', '${ certA }' );\n`;
+		const php = `<?php\n// e2e fixture (extra-signing-cert.spec.js): names the rotation certificate.\ndefine( 'VIP_SAML_IDP_CERT_NEW', '${ certA }' );\n`;
 		const id = userId( EMAIL );
 		const context = await browser.newContext();
 

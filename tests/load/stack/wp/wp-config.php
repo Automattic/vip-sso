@@ -17,7 +17,7 @@
  * which WordPress checks).
  *
  * Test fixture only - never deployed. Exits unless the stack's php service
- * environment carries VIP_SSO_LOAD=1 (PA-vip-sso-109, redteam PR-07).
+ * environment carries VIP_SSO_LOAD=1 (redteam PR-07).
  */
 
 if ( '1' !== getenv( 'VIP_SSO_LOAD' ) ) {
@@ -31,7 +31,7 @@ define( 'DB_HOST', 'mysql' );
 define( 'DB_CHARSET', 'utf8mb4' );
 define( 'DB_COLLATE', '' );
 
-// S5 with LOAD_FOUND_ROWS=1 (PA-vip-sso-040): connect with CLIENT_FOUND_ROWS,
+// S5 with LOAD_FOUND_ROWS=1: connect with CLIENT_FOUND_ROWS,
 // the driver setting under which add_option() reports a duplicate insert as
 // a success. Core's wpdb passes MYSQL_CLIENT_FLAGS to mysqli_real_connect().
 if ( '1' === getenv( 'LOAD_FOUND_ROWS' ) ) {
@@ -117,7 +117,7 @@ if ( is_file( '/keys/idp-metadata.xml' ) ) {
 }
 define( 'VIP_SAML_IDP_CERT', $vipsso_load_pem( '/keys/idp.crt' ) );
 define( 'VIP_SAML_FORCE', true );
-// S11 (PA-vip-sso-175): every /sso/login start writes rows (or, past the ceiling, takes the signed-cookie path).
+// S11: every /sso/login start writes rows (or, past the ceiling, takes the signed-cookie path).
 if ( '1' === getenv( 'LOAD_REJECT_UNSOLICITED' ) ) {
 	define( 'VIP_SAML_REJECT_UNSOLICITED', true );
 }

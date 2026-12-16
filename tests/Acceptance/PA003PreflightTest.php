@@ -1,12 +1,12 @@
 <?php
 /**
- * PA-vip-sso-003 acceptance tests: `wp vip-sso preflight`'s WP-CLI-free
+ * Acceptance tests: `wp vip-sso preflight`'s WP-CLI-free
  * check function.
  *
  * Written by PresAux QA from the ticket's Expected Output and Acceptance
  * Criteria only (not from the implementation). Test names lead with the
  * check id and the path (pass / warn / fail / skip). Traceability: vault
- * Projects/vip-sso/reports/qa-plan-PA-vip-sso-003.md.
+ * Projects/vip-sso/reports/qa-plan-.md.
  *
  * Assumptions taken from the ticket text, flagged for SecUnit at merge:
  *  - The function is WPVIP\SSO\Preflight\run( array $args ): array in
@@ -801,12 +801,12 @@ class PA003PreflightTest extends TestCase {
 	// ------------------------------------------------------------------
 
 	public function test_signature_policy_pass_when_signed_assertions_are_required(): void {
-		$this->sp_keypair(); // keypair site: the default covering mode (PA-vip-sso-177) passes
+		$this->sp_keypair(); // keypair site: the default covering mode passes
 
 		$this->assert_status( 'pass', $this->preflight(), 'signature_policy' );
 	}
 
-	/** PA-vip-sso-177: false is the covering mode, not a relaxed one. */
+	/** false is the covering mode, not a relaxed one. */
 	public function test_signature_policy_passes_when_want_assertions_signed_is_false(): void {
 		$this->sp_keypair();
 		putenv( 'VIP_SAML_WANT_ASSERTIONS_SIGNED=false' );
@@ -828,7 +828,7 @@ class PA003PreflightTest extends TestCase {
 	/**
 	 * Added at verify r1. Security SEC-1 (routed by SecUnit in fix round 1)
 	 * extends the ticket table: strict mode off in the final settings fails,
-	 * php-saml debug on fails (PA-067, SecUnit ruling). The "never fails" test below still holds for
+	 * php-saml debug on fails (SecUnit ruling). The "never fails" test below still holds for
 	 * the ticket's own condition, wantAssertionsSigned false.
 	 */
 	public function test_signature_policy_fail_when_a_later_filter_turns_strict_mode_off_sec_1(): void {
@@ -1011,7 +1011,7 @@ class PA003PreflightTest extends TestCase {
 	}
 
 	// ------------------------------------------------------------------
-	// jetpack_sso (PA-vip-sso-029): pass or warn, never fail
+	// jetpack_sso: pass or warn, never fail
 	// ------------------------------------------------------------------
 
 	public function test_jetpack_sso_never_fails_and_passes_on_a_site_without_the_module(): void {

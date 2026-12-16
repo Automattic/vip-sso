@@ -184,7 +184,7 @@ namespace {
 			$this->assertSame( $user, refuse_saml_into_support_account( $user, $user->user_email ) );
 		}
 
-		// --- a site forced from the settings screen (PA-vip-sso-024) -------
+		// --- a site forced from the settings screen -------
 
 		/** A password account that is not VIP Support, findable by login and email. */
 		private function ordinary_user( $id, $login ): WP_User {

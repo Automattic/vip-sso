@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-160: every write to a binding or approval row happens under that
+ * Every write to a binding or approval row happens under that
  * account's lock (plan 0.13.0 section 3.1, decision D2).
  *
  * 0.12.1 wrote four kinds of row outside the lock: the certificate set and
@@ -240,7 +240,7 @@ class BindingLockCoverageTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-167 split this test in two. Its fixture was a binding with no index row, and such a binding now has
+	 * Split this test in two. Its fixture was a binding with no index row, and such a binding now has
 	 * the NameID's claim settled before it is made whole (the test after this one), which is two store statements
 	 * more on that path only. The pin this test exists for is kept on a binding that has its index row: a bound
 	 * sign-in that records the IdP and the certificate set costs the lock insert and its release, and nothing else.
@@ -258,7 +258,7 @@ class BindingLockCoverageTest extends TestCase {
 		$this->assertSame( [ self::race_idp() ], $this->race_rows( 7, self::IDP_META ), 'the IdP is recorded' );
 		$this->assertSame( [ self::race_fp() ], $this->race_rows( 7, self::CERT_META ), 'the certificate set is recorded' );
 		$this->assertSame( $index, $this->race_rows( 7, '_vip_saml_nid_' . $hash ), 'the index row is as it was' );
-		// PA-vip-sso-167: an IdP row that does not exist yet is added (and can be taken back), not written with update_user_meta().
+		// An IdP row that does not exist yet is added (and can be taken back), not written with update_user_meta().
 		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->race_writes(), 'the IdP row, then the certificate' );
 		$this->assertSame( [], $this->race_lock_rows(), 'released' );
 
@@ -298,7 +298,7 @@ class BindingLockCoverageTest extends TestCase {
 		$hash = $this->race_bind_raw( 7, self::EMAIL, false );
 		$held = [];
 
-		// PA-vip-sso-167: the IdP row is added where none is recorded, so its point is `meta:add`.
+		// The IdP row is added where none is recorded, so its point is `meta:add`.
 		foreach ( [ 'meta:add:' . self::IDP_META, 'meta:add:' . self::CERT_META, 'meta:add:_vip_saml_nid_' . $hash ] as $point ) {
 			$GLOBALS['wpdb']->interleave(
 				$point,
@@ -524,7 +524,7 @@ class BindingLockCoverageTest extends TestCase {
 		$new     = self::race_hash( 'new-id' );
 		$unbound = null;
 
-		// The unbind arrives when the sign-in is about to write the new index row (added since PA-vip-sso-167, as
+		// The unbind arrives when the sign-in is about to write the new index row (added, as
 		// there is none yet).
 		$GLOBALS['wpdb']->interleave(
 			'meta:add:_vip_saml_nid_' . $new,
@@ -546,7 +546,7 @@ class BindingLockCoverageTest extends TestCase {
 		$this->race_user( 7, self::EMAIL, [ 'administrator' ] );
 		$held = [];
 
-		// PA-vip-sso-167: every delete names a value read under the lock, so an IdP row that does not exist costs no
+		// Every delete names a value read under the lock, so an IdP row that does not exist costs no
 		// statement, and the approval row is added where there is none.
 		foreach ( [ 'meta:delete:_vip_saml_bind_next_idp', 'meta:add:_vip_saml_bind_next' ] as $point ) {
 			$GLOBALS['wpdb']->interleave(

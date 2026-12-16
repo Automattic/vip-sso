@@ -59,7 +59,7 @@ test.describe( 'Multisite network mode', () => {
 } );
 
 /**
- * PA-vip-sso-046 (red-team 0.8.0 V-01): a binding records the entityId of the
+ * (red-team 0.8.0 V-01): a binding records the entityId of the
  * IdP configuration that verified the sign-in, and with per-site SSO configs
  * the logout lookup only finds an account bound under the verifying IdP.
  *
@@ -72,7 +72,7 @@ test.describe( 'Multisite network mode', () => {
  * entityIds that differ in case. The lookup runs in one WP-CLI process with
  * per-site mode forced by a filter, on throwaway accounts it deletes.
  */
-test.describe( 'Multisite: bindings record their identity provider (PA-vip-sso-046)', () => {
+test.describe( 'Multisite: bindings record their identity provider', () => {
 	const IDP_ENTITY_ID = 'http://localhost:8091/realms/vip-e2e';
 
 	/** Run PHP in `wp eval` and parse the one line it prints after "JSON:". */

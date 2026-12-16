@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-005 acceptance fixtures (QA, written from the ticket only).
+ * Acceptance fixtures (QA, written from the ticket only).
  *
  * Shared by tests/Acceptance/PA005*Test.php. Not a test case itself (no
  * "Test" suffix, so PHPUnit does not collect it).
@@ -63,7 +63,7 @@ trait PA005Fixtures {
 		PA005CountingSettings::$sp_key_reads = 0;
 		$GLOBALS['__wp_users']       = [];
 		$GLOBALS['__wp_sessions']    = [];
-		// Logout replay claims (PA-vip-sso-012): no request ID carries over.
+		// Logout replay claims: no request ID carries over.
 		$GLOBALS['__wp_option_rows'] = [];
 		$GLOBALS['wpdb']->reset();
 	}

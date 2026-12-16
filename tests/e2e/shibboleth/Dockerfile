@@ -1,4 +1,4 @@
-# The e2e Shibboleth IdP (wordpress-shib's identity provider, PA-vip-sso-188).
+# The e2e Shibboleth IdP (wordpress-shib's identity provider).
 #
 # BASE is the InCommon Trusted Access Platform (TAP) Shibboleth IdP image,
 # published by Internet2 as i2incommon/shib-idp, pinned by digest in

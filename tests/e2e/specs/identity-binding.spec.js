@@ -6,7 +6,7 @@ const { test, expect } = require( '@playwright/test' );
 const { loginViaKeycloak, setUserGroups, wp, wpResult, auditEvents } = require( './helpers' );
 
 /**
- * PA-vip-sso-026: an account is bound to the NameID of the identity provider
+ * An account is bound to the NameID of the identity provider
  * identity that signs in to it, and in the default strict mode an existing
  * administrator-level account is bound only by an operator.
  *
@@ -106,7 +106,7 @@ async function expectRefused( page, response ) {
 
 test.describe.configure( { mode: 'serial' } );
 
-test.describe( 'PA-026 account binding: a pre-existing local administrator', () => {
+test.describe( 'account binding: a pre-existing local administrator', () => {
 	/** @type {number} */
 	let id;
 	/** @type {string} */

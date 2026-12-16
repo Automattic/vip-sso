@@ -1,7 +1,7 @@
 <?php
 /**
- * The signature policy at the library boundary (PA-vip-sso-002, amended by
- * PA-vip-sso-177). These run real php-saml Response::isValid() against the
+ * The signature policy at the library boundary (amended).
+ * These run real php-saml Response::isValid() against the
  * settings Config\harden() actually builds for a site with no SP keypair, so
  * they prove the policy at the library boundary, not only the shape of the
  * config array:

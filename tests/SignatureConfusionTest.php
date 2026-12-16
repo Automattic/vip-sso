@@ -22,8 +22,7 @@
  *
  * The same techniques, driven through each of the plugin's own signature
  * paths (sign-in Response and Assertion, Redirect, POST and SOAP logout), with
- * the zero-writes-on-refusal assertion, are in MiniOrangeRegressionPinsTest
- * (PA-vip-sso-179).
+ * the zero-writes-on-refusal assertion, are in MiniOrangeRegressionPinsTest.
  */
 
 use OneLogin\Saml2\Utils;

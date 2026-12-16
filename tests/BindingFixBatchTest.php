@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-167, fix batch 1 of 0.13.0, the parts that are not races:
+ * Fix batch 1 of 0.13.0, the parts that are not races:
  *
  *  - item 1 (red team VAL-01): a transient-format NameID never signs in to an
  *    account that holds a binding;

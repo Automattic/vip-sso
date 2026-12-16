@@ -23,7 +23,7 @@ NO_TESTS=0
 [ "${1:-}" = "--keep" ] && KEEP=1
 if [ "${1:-}" = "--no-tests" ]; then KEEP=1; NO_TESTS=1; fi
 
-# The look-alike IdP image (PA-vip-sso-186) builds only from a pinned SimpleSAMLphp release. Fail
+# The look-alike IdP image builds only from a pinned SimpleSAMLphp release. Fail
 # before anything starts, not halfway through the stack, when the pin has not been made.
 if grep -q '^SSP_SHA256=UNPINNED' "$SCRIPT_DIR/lookalike/ssp.pin"; then
 	echo "SimpleSAMLphp is not pinned: run tests/e2e/lookalike/pin-simplesamlphp.sh once, online, and commit lookalike/ssp.pin" >&2
@@ -229,7 +229,7 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 define( 'VIP_SAML_ALLOWED_HOSTS', 'sub.localhost' );
 "
 
-# Table install instance (port 8102, PA-vip-sso-125): the spec drops the claim
+# Table install instance (port 8102): the spec drops the claim
 # tables and heals them through cron, so cron is off and runs only when told.
 export WORDPRESS_CONFIG_EXTRA_STORE="
 ${VIP_CONFIG}
@@ -248,13 +248,13 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 # Cache instance (port 8103, memcached through VIP's drop-in), a subdirectory network; see the file.
 . "$SCRIPT_DIR/cache-instance.sh"
 
-# Keycloak-defaults instance (port 8106, PA-vip-sso-192; its client keeps Keycloak's defaults); see the file.
+# Keycloak-defaults instance (port 8106; its client keeps Keycloak's defaults); see the file.
 . "$SCRIPT_DIR/defaults-instance.sh"
 
 # Shibboleth instance (port 8104, IdP on 8105: the InCommon TAP Shibboleth IdP image); see the file.
 . "$SCRIPT_DIR/shibboleth-instance.sh"
 
-# Look-alike IdPs (8220) and their four WordPress instances (8210 to 8213), PA-vip-sso-186; see the file.
+# Look-alike IdPs (8220) and their four WordPress instances (8210 to 8213); see the file.
 . "$SCRIPT_DIR/lookalike-instance.sh"
 
 # The same test-only header stands in for the edge here, so ui-force-redirect.spec.js
@@ -264,7 +264,7 @@ ${VIP_CONFIG}
 define( 'A8C_PROXIED_REQUEST', ! empty( \$_SERVER['HTTP_X_E2E_A8C_PROXIED'] ) );
 "
 
-# PA-vip-sso-097: SOAP back-channel logout (slo-backchannel.spec.js) needs IdP
+# SOAP back-channel logout (slo-backchannel.spec.js) needs IdP
 # metadata that lists a SOAP SingleLogoutService. The IdP itself stays the
 # VIP_SAML_IDP_* constants (idp_metadata() replaces the parsed IdP section
 # with them); the metadata file only carries the SOAP advertisement.

@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-055: an account's binding records the SHA-256 fingerprint of the
+ * An account's binding records the SHA-256 fingerprint of the
  * IdP signing certificate that verified the sign-in, and a sign-in verified by
  * a different certificate under the same entityId is refused
  * `idp_cert_mismatch`, unless it is the rotation certificate
@@ -81,7 +81,7 @@ class IdentityIdpCertTest extends TestCase {
 	}
 
 	private function reset_state(): void {
-		$GLOBALS['wpdb']->reset(); // PA-vip-sso-127: NameID claims start empty.
+		$GLOBALS['wpdb']->reset(); // NameID claims start empty.
 		putenv( 'VIP_SAML_IDENTITY_BINDING' );
 		putenv( 'VIP_SAML_IDP_CERT_NEW' );
 		unset( $_ENV['VIP_SAML_IDENTITY_BINDING'], $_ENV['VIP_SAML_IDP_CERT_NEW'], $GLOBALS['__meta_race'], $GLOBALS['__after_add_user_meta'], $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['__wp_cookie_cleared'] );
@@ -500,7 +500,7 @@ class IdentityIdpCertTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-167 (red team VAL-01). This test used to pin that a transient NameID on a bound account was held
+	 * (red team VAL-01). This test used to pin that a transient NameID on a bound account was held
 	 * to the binding's certificate only: refused `idp_cert_mismatch` under another certificate, accepted under its
 	 * own with no NameID comparison. That acceptance is the finding. A bound account is now refused for a transient
 	 * NameID whatever certificate verified it, before the certificate is looked at, and still nothing is written.
@@ -671,7 +671,7 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( [ self::fp( 'a' ), self::fp( 'b' ) ], $certs['configured'], 'the third cert is a metadata extra' );
 	}
 
-	// --- PA-vip-sso-164 (plan 0.13.0 section 3.4, decision D8): a metadata extra is recorded alone ---
+	// --- (plan 0.13.0 section 3.4, decision D8): a metadata extra is recorded alone ---
 
 	/** The three shapes a site has: one IdP (single site, network mode) or one per site. */
 	public static function site_modes(): array {
@@ -1129,7 +1129,7 @@ class IdentityIdpCertTest extends TestCase {
 	}
 
 	/**
-	 * A lost race for the certificate row fails the write. PA-vip-sso-167 changed how the foreign row gets there:
+	 * A lost race for the certificate row fails the write. changed how the foreign row gets there:
 	 * it used to be planted on the unbound account before the write, and a certificate row on an account with no
 	 * binding is now removed before a binding is written (the next test; red team VAL-04). So the other request's
 	 * row lands where a race puts it, after this request's binding row.
@@ -1147,7 +1147,7 @@ class IdentityIdpCertTest extends TestCase {
 		$this->assertSame( self::fp( 'b' ), bound_cert( 7 ), 'the winner of the row keeps it' );
 	}
 
-	/** PA-vip-sso-167 (red team VAL-04, V-05b): a certificate or IdP row left on an account with no binding joins no binding. */
+	/** (red team VAL-04, V-05b): a certificate or IdP row left on an account with no binding joins no binding. */
 	public function test_a_certificate_row_left_on_an_unbound_account_is_removed_before_a_binding_is_written(): void {
 		$this->user( 7, self::USER );
 		$GLOBALS['__wp_user_meta'][7][ self::CERT_META ]         = self::fp( 'b' );

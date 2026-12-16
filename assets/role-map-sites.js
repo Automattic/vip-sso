@@ -1,5 +1,5 @@
 /**
- * Role mapping table: the Sites picker (PA-vip-sso-203).
+ * Role mapping table: the Sites picker.
  *
  * Each row carries a plain text input (class vip-sso-role-map-sites) holding
  * the row's site IDs, comma separated, blank for all sites. That input works

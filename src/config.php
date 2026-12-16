@@ -53,7 +53,7 @@ function idp_metadata_xml_path( $path ) {
 
 	if ( '' !== $env_path && file_exists( $env_path ) && ! metadata_replaced_by_idp_settings( 'file', $env_path ) ) {
 		// A file that describes several identity providers is refused, not
-		// read for its first one (PA-vip-sso-183). Not offered, so upstream
+		// read for its first one. Not offered, so upstream
 		// builds from the XML chain instead (its WP_Error when that is
 		// empty), and preflight names the count.
 		if ( null === idp_from_env() && metadata_file_is_ambiguous( $env_path ) ) {
@@ -360,7 +360,7 @@ function idp_metadata_xml( $xml ) {
 
 /**
  * Filter callback for `wpsimplesaml_idp_metadata_xml` at
- * IDP_METADATA_XML_LAST_PRIORITY (decision D7, PA-vip-sso-168).
+ * IDP_METADATA_XML_LAST_PRIORITY (decision D7).
  *
  * A site callback after idp_metadata_xml() (priority 12 or higher) that
  * returned XML upstream's parser cannot read left the two ends of a sign-in
@@ -426,7 +426,7 @@ function idp_metadata_xml_last( $xml ) {
 
 /**
  * The identity provider entities a metadata document describes
- * (PA-vip-sso-183, plan 0.15.0 section 3.6): the `entityID` of every
+ * (plan 0.15.0 section 3.6): the `entityID` of every
  * `md:EntityDescriptor` that has an `md:IDPSSODescriptor`, in document order.
  *
  * A single `EntityDescriptor`, an `EntitiesDescriptor` aggregate (InCommon
@@ -496,7 +496,7 @@ function metadata_idp_entity_nodes( $xml ) {
 
 /**
  * The metadata document to use when it describes more than one identity
- * provider (PA-vip-sso-183, plan 0.15.0 section 3.6).
+ * provider (plan 0.15.0 section 3.6).
  *
  * One entity or none: the document, untouched. Several: the operator must
  * name the one they use with `VIP_SAML_IDP_ENTITY_ID`; when that names exactly
@@ -662,7 +662,7 @@ function metadata_ambiguous( $reset = false ) {
 
 /**
  * The IdP metadata text the operator supplied, as upstream parses it, or ''
- * when there is none or a filter supplied it (PA-vip-sso-183, decision D-M1).
+ * when there is none or a filter supplied it (decision D-M1).
  *
  * Operator sources are exactly two: the file VIP_SAML_IDP_METADATA_XML_PATH
  * names (constant, environment or VIP_SSO_CONFIG), and the metadata pasted on
@@ -820,7 +820,7 @@ const MAX_METADATA_BYTES = 5242880;
 
 /**
  * Whether the IdP uses back-channel (SOAP) logout, read from the IdP
- * metadata the plugin already holds (PA-vip-sso-097, ASR-02).
+ * metadata the plugin already holds (ASR-02).
  *
  * php-saml settings keep one singleLogoutService (IdPMetadataParser prefers
  * HTTP-Redirect), so the SOAP binding is not in the built config. It is read
@@ -1096,7 +1096,7 @@ function idp_metadata( $settings ) {
 	}
 
 	// A SingleLogoutService in the metadata that names this site is never
-	// used (PA-vip-sso-199), so a genuine one from env or the settings screen
+	// used, so a genuine one from env or the settings screen
 	// can still fill the gap below.
 	$settings = drop_own_metadata_slo( $settings );
 
@@ -1119,7 +1119,7 @@ function idp_metadata( $settings ) {
 
 /**
  * Drop a SingleLogoutService from parsed IdP metadata when its Location is
- * this site's own single logout address (PA-vip-sso-199). Pasted metadata
+ * this site's own single logout address. Pasted metadata
  * and VIP_SAML_IDP_METADATA_XML_PATH both reach the config through the
  * `wpsimplesaml_idp_metadata` filter, so this one place covers both. A
  * LogoutRequest sent to the site itself would loop. Remembers, for this
@@ -1145,8 +1145,8 @@ function drop_own_metadata_slo( $settings ) {
 
 /**
  * Whether the latest config build for the current site dropped a
- * SingleLogoutService from the IdP metadata because it named this site
- * (PA-vip-sso-199). The settings status block and preflight read it after a
+ * SingleLogoutService from the IdP metadata because it named this site.
+ *The settings status block and preflight read it after a
  * build; it adds no read of its own.
  *
  * @param bool|null $set True or false to record a build's result; null to read it.
@@ -1166,7 +1166,7 @@ function metadata_slo_dropped( $set = null ) {
 
 /**
  * The IdP single logout URL as configured: env var, falling back to the
- * settings-screen value, before any check (PA-vip-sso-195). Preflight and the
+ * settings-screen value, before any check. Preflight and the
  * settings screen read this to say what was supplied; sign-out reads
  * idp_slo_url_setting().
  *
@@ -1180,7 +1180,7 @@ function idp_slo_url_configured() {
 
 /**
  * The IdP single logout URL that sign-out uses: the configured value, or an
- * empty string when it points at this site's own /sso/sls (PA-vip-sso-195).
+ * empty string when it points at this site's own /sso/sls.
  * Shared by both the fully-env-configured IdP path and the pasted-metadata
  * path so the settings-screen field works either way. A URL that names this
  * site would send the LogoutRequest to the site itself and loop, so it is
@@ -1196,7 +1196,7 @@ function idp_slo_url_setting() {
 
 /**
  * Whether a URL names this site's own single logout endpoint: any address
- * that WordPress routes to the `sls` action (PA-vip-sso-199). Upstream
+ * that WordPress routes to the `sls` action. Upstream
  * registers `add_rewrite_endpoint( 'sso', EP_ROOT )`, so the rule matches
  * `sso` as the first path segment and the action is the first segment after
  * it; `index.php` before the path, repeated slashes, percent-encoded
@@ -1325,7 +1325,7 @@ function slo_url_key( $url ) {
 }
 
 /**
- * How a URL reaches the site's `sls` action, if it can (PA-vip-sso-199).
+ * How a URL reaches the site's `sls` action, if it can.
  *
  * @param mixed $url A URL.
  * @return array|null { key: string, path_route: bool, query_route: bool }, or null when it is not a URL with a host.
@@ -1419,8 +1419,7 @@ function finalize( $config ) {
 	// strict `assertion` mode, read with the side-effect-free parse so this
 	// adds no audit line of its own. A value the parse does not understand
 	// keeps the stricter mode. Only the strict mode can be downgraded: the
-	// `covering` default turns php-saml's wantAssertionsSigned off by design
-	// (PA-vip-sso-177).
+	// `covering` default turns php-saml's wantAssertionsSigned off by design.
 	$decided  = SIGNATURE_MODE_COVERING !== parse_want_assertions_signed( env( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ) );
 	$incoming = isset( $config['security'] ) && is_array( $config['security'] )
 		&& array_key_exists( 'wantAssertionsSigned', $config['security'] );
@@ -1478,7 +1477,7 @@ function finalize( $config ) {
 
 	// The managed SP encryption key, for a request that decrypts, unless the
 	// operator's keypair (environment or filter) is already there. After the
-	// filter on purpose: an operator keypair always wins (PA-vip-sso-180).
+	// filter on purpose: an operator keypair always wins.
 	$final = \WPVIP\SSO\SpKey\apply_to_config( $final, time() );
 
 	set_signing_override( $layer );
@@ -1619,7 +1618,7 @@ function option_filled( $value ): bool {
 
 /**
  * The WP Simple SAML settings stored on the current site that network mode
- * ignores (PA-vip-sso-101). On a multisite in network mode SSO reads the
+ * ignores. On a multisite in network mode SSO reads the
  * network (sitemeta) settings; a network moved from WP Simple SAML
  * activated per site, or as an mu-plugin, keeps `sso_idp_metadata` and
  * `sso_enabled` in each site's own options, so the network settings are
@@ -1659,7 +1658,7 @@ function ignored_site_settings(): array {
 
 /**
  * Audit a sign-in that cannot work because the settings are on the site and
- * the network reads the network (PA-vip-sso-101). Called by observe_final()
+ * the network reads the network. Called by observe_final()
  * when no config was built; writes one `sign_in_response_refused` line per
  * site and request, reason `network_settings_empty_site_settings_present`,
  * naming the option names (never values). Upstream answers these requests
@@ -1931,7 +1930,7 @@ function refused_security_holder( bool $write = false, array $refused = array() 
 }
 
 /**
- * Signature modes of VIP_SAML_WANT_ASSERTIONS_SIGNED (PA-vip-sso-177).
+ * Signature modes of VIP_SAML_WANT_ASSERTIONS_SIGNED.
  * `covering`: a verified IdP signature on the Response or the Assertion that
  * covers the one assertion. `assertion`: the Assertion itself is signed.
  */
@@ -2060,7 +2059,7 @@ function harden( array $config ) {
 		// The explicit override: whatever the operator names is requested.
 		$config['sp']['NameIDFormat'] = $nameid;
 	} else {
-		// No override: ask for no particular Format (PA-vip-sso-181), which
+		// No override: ask for no particular Format, which
 		// every identity provider answers with its own default. Upstream's
 		// builder always names emailAddress, so that value (or none) is the
 		// "not chosen" state; any other value a filter between upstream's
@@ -2080,7 +2079,7 @@ function harden( array $config ) {
 	$security = array(
 		'wantAssertionsSigned'  => $want_signed,
 		'wantMessagesSigned'    => env_bool( 'VIP_SAML_WANT_MESSAGES_SIGNED', false ),
-		// None by default (PA-vip-sso-181): a RequestedAuthnContext the
+		// None by default: a RequestedAuthnContext the
 		// identity provider cannot satisfy is refused (Entra AADSTS75011).
 		'requestedAuthnContext' => requested_authn_context(),
 	);
@@ -2129,7 +2128,7 @@ function harden( array $config ) {
 
 /**
  * The NameIDPolicy Format a request carries when VIP_SAML_NAMEID_FORMAT is
- * not set (PA-vip-sso-181): `unspecified`, which php-saml sends as
+ * not set: `unspecified`, which php-saml sends as
  * `Format="...unspecified"`, meaning "your choice", so every identity
  * provider answers with its own default instead of refusing a Format it is
  * not configured for.
@@ -2213,8 +2212,8 @@ function parse_requested_authn_context( $value ) {
 }
 
 /**
- * What the AuthnRequest asks for as the authentication context
- * (PA-vip-sso-181): `requestedAuthnContext` of php-saml's `security` array.
+ * What the AuthnRequest asks for as the authentication context:
+ *`requestedAuthnContext` of php-saml's `security` array.
  * False (none: the request carries no RequestedAuthnContext) unless
  * VIP_SAML_REQUESTED_AUTHN_CONTEXT says `default` or a list of class URIs.
  * An empty value counts as not set; a value that is not understood is
@@ -2255,7 +2254,7 @@ function want_assertions_signed() {
 
 /**
  * The signature mode VIP_SAML_WANT_ASSERTIONS_SIGNED decides
- * (PA-vip-sso-177, plan 3.1): `covering` or `assertion`.
+ * (plan 3.1): `covering` or `assertion`.
  *
  * - `covering` (the default, when unset or empty): the IdP signature on the
  *   Response root or on the Assertion is accepted, provided it covers the
@@ -2381,7 +2380,7 @@ function parse_force( $value ) {
 
 /**
  * Whether `VIP_SAML_FORCE` decides forced SSO, so the SSO Status on the
- * settings screen is not in effect (PA-vip-sso-076). True only for a value
+ * settings screen is not in effect. True only for a value
  * Security\force_sso() acts on: a recognized one, from VIP_SSO_CONFIG, code, the
  * environment or a vip_simple_saml_config_source filter. An empty or unrecognized value
  * decides nothing, so the screen still does.
@@ -2395,8 +2394,8 @@ function force_decided_by_setting() {
 }
 
 /**
- * The names that pin the whole identity provider in code or the environment
- * (PA-vip-sso-076): the entity ID, sign-in URL and certificate settings,
+ * The names that pin the whole identity provider in code or the environment:
+ *the entity ID, sign-in URL and certificate settings,
  * each with the source that supplies it (VIP_SSO_CONFIG key, constant, or
  * WPVIP_SSO_* variable). Empty unless all three are set and idp_from_env()
  * builds an identity provider from them.
@@ -2502,7 +2501,7 @@ function build_from_env() {
 			),
 			'assertionConsumerService' => array(
 				// No trailing slash: the one form upstream's UI builder, SP
-				// metadata and the settings screen use (PA-vip-sso-152).
+				// metadata and the settings screen use.
 				'url'     => sp_home_url( '/sso/verify' ),
 				'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST',
 			),
@@ -2582,7 +2581,7 @@ function sp_base_raw_mode( $set = null ) {
 
 /**
  * Read filter for upstream's SSO Base URL (`option_sso_sp_base` per site,
- * `site_option_sso_sp_base` in network mode), PA-vip-sso-081.
+ * `site_option_sso_sp_base` in network mode).
  *
  * Version 0.8.0 could store '' in `sso_sp_base`. Upstream's get_sso_settings()
  * passes its default (the home URL) as the get_option() default, which only

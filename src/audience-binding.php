@@ -1,7 +1,7 @@
 <?php
 /**
  * Every accepted sign-in assertion must be bound to this service provider
- * and this ACS (PA-vip-sso-038, review item I-8).
+ * and this ACS (review item I-8).
  *
  * THE GAP. php-saml checks an assertion's AudienceRestriction and its bearer
  * SubjectConfirmationData Recipient only when they are present. With
@@ -29,8 +29,8 @@
  *   assertionConsumerService url of the php-saml instance that processed the
  *   response), or to that URL with exactly one trailing slash added or, when
  *   the configured URL ends in one, taken away (some IdPs normalize the ACS
- *   URL either way; same endpoint, verify r2 G-02, PA-vip-sso-152), is
- *   `recipient_mismatch` (PA-vip-sso-051, red-team 0.8.0 V-10). So exactly
+ *   URL either way; same endpoint, verify r2 G-02), is
+ *   `recipient_mismatch` (red-team 0.8.0 V-10). So exactly
  *   two strings are ever accepted (acceptable_recipients()): for the
  *   canonical `<site>/sso/verify`, that and `<site>/sso/verify/`.
  *   php-saml's own comparison is a substring test (`strpos( $recipient,
@@ -107,7 +107,7 @@ function require_assertion_binding( $user, $email = '', $attributes = array(), $
 	}
 
 	// With VIP_SAML_REJECT_UNSOLICITED on, the signed assertion itself must
-	// name the request it answers (src/sign-in-binding.php, PA-vip-sso-095).
+	// name the request it answers (src/sign-in-binding.php).
 	// Last, so every audience and recipient refusal keeps its own reason.
 	if ( rejects_unsolicited() && ! assertion_is_bound_to_request( $xml ) ) {
 		refuse_sign_in( 'unbound_assertion' );
@@ -197,7 +197,7 @@ function assertion_binding_findings( $xml, $entity_id, $acs_url = null ) {
 				// php-saml only tests that the Recipient contains the address.
 				// The exact ACS URL, or that URL with or without its one
 				// trailing slash (the same endpoint), is accepted; nothing
-				// else (G-02, PA-vip-sso-152).
+				// else (G-02).
 				$findings[] = 'recipient_mismatch';
 			}
 		}

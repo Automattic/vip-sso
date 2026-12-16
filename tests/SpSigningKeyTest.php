@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-191: the managed SP signing key (src/sp-signing-key.php, with the
+ * The managed SP signing key (src/sp-signing-key.php, with the
  * storage in src/sp-key.php as USE_SIGNING).
  *
  * Real crypto throughout: generated keys, real sealed rows, php-saml building
@@ -1452,7 +1452,7 @@ class SpSigningKeyTest extends TestCase {
 		$this->assertSame( 200, $status );
 		$this->assertSame( 0, $answer->getElementsByTagNameNS( self::DS, 'Signature' )->length );
 
-		// The control: with signing on, the operator's key signs it, as in 0.15.0 (PA-005).
+		// The control: with signing on, the operator's key signs it, as in 0.15.0.
 		putenv( 'VIP_SAML_SIGN_REQUESTS' );
 		$this->seed_jane();
 		[ , $answer ] = self::soap_answer( ( new \OneLogin\Saml2\Auth( $config ) )->getSettings() );

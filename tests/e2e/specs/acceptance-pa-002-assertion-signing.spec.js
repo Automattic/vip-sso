@@ -3,10 +3,10 @@ const { test, expect } = require( '@playwright/test' );
 const { setClientAttributes, wp, auditEvents, withDashboardEnv, STRICT_SIGNATURE } = require( './helpers' );
 
 /**
- * PA-vip-sso-002 acceptance (PresAux QA): the signature policy on a site with
+ * Acceptance (PresAux QA): the signature policy on a site with
  * no SP keypair and on one with a keypair.
  *
- * PA-vip-sso-177 (0.15.0) changed the default from "the Assertion itself must
+ * (0.15.0) changed the default from "the Assertion itself must
  * be signed" to the `covering` mode (a verified signature on the Response or
  * the Assertion that covers the one assertion). The strict mode is now an
  * explicit choice (`WPVIP_SSO_WANT_ASSERTIONS_SIGNED=true`, per request through
@@ -16,7 +16,7 @@ const { setClientAttributes, wp, auditEvents, withDashboardEnv, STRICT_SIGNATURE
  *
  * Written from the ticket's Expected Output and Acceptance Criteria, not
  * from the implementation. Traceability: vault
- * Projects/vip-sso/reports/qa-plan-PA-vip-sso-002.md.
+ * Projects/vip-sso/reports/qa-plan-.md.
  *
  * Instances:
  *  - 8092 (wordpress-forced): IdP from constants, NO SP keypair, forced SSO,
@@ -72,7 +72,7 @@ async function signInUntilVerify( page, base, username = KC_USER ) {
 const loggedIn = async ( context ) => ( await context.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) );
 
 /**
- * PA-vip-sso-036: the refusal body is the uniform message, never php-saml's
+ * The refusal body is the uniform message, never php-saml's
  * text, and php-saml's code is in a sign_in_response_refused audit line.
  */
 async function expectUniformRefusal( verify, seen ) {
@@ -87,7 +87,7 @@ async function expectUniformRefusal( verify, seen ) {
 	expect( JSON.stringify( refused ), 'never php-saml\'s text' ).not.toContain( NOT_SIGNED );
 }
 
-test.describe( 'PA-002 signature policy (no SP keypair, 8092)', () => {
+test.describe( 'signature policy (no SP keypair, 8092)', () => {
 	test( 'EO2: anonymous /sso/metadata/ advertises WantAssertionsSigned="false" in the covering default and "true" in the strict mode', async ( { request } ) => {
 		const res = await request.get( `${ FORCED }/sso/metadata/` );
 
@@ -109,7 +109,7 @@ test.describe( 'PA-002 signature policy (no SP keypair, 8092)', () => {
 		expect( await loggedIn( page.context() ) ).toBe( true );
 	} );
 
-	test( 'EO4: IdP signs only the Response, strict mode: refused with the uniform 400 (PA-036), no auth cookie, no user created or updated', async ( { page, request } ) => {
+	test( 'EO4: IdP signs only the Response, strict mode: refused with the uniform 400, no auth cookie, no user created or updated', async ( { page, request } ) => {
 		const before = userSnapshot();
 		const previous = await setClientAttributes( request, FORCED_CLIENT, { 'saml.assertion.signature': 'false', 'saml.server.signature': 'true' } );
 		const seen = auditEvents( 'wordpress-forced' ).length;
@@ -208,7 +208,7 @@ test.describe( 'PA-002 signature policy (no SP keypair, 8092)', () => {
 	} );
 } );
 
-test.describe( 'PA-002 keypair site (8096, encrypted assertions)', () => {
+test.describe( 'keypair site (8096, encrypted assertions)', () => {
 	test( 'EO8: encrypted, response-only-signed sign-in is refused in the strict mode with the uniform 400 and the php-saml code is audited', async ( { page, request } ) => {
 		const previous = await setClientAttributes( request, SIGNED_CLIENT, { 'saml.assertion.signature': 'false', 'saml.server.signature': 'true' } );
 		const seen = auditEvents( 'wordpress-signed' ).length;
@@ -225,7 +225,7 @@ test.describe( 'PA-002 keypair site (8096, encrypted assertions)', () => {
 
 			const refused = auditEvents( 'wordpress-signed' ).slice( seen ).filter( ( e ) => e.event === 'sign_in_response_refused' );
 			expect( refused.length, 'sign_in_response_refused recorded' ).toBeGreaterThan( 0 );
-			expect( refused.map( ( e ) => e.error ), 'audit carries php-saml\'s fixed code (PA-007)' ).toContain( 'no_signed_assertion' );
+			expect( refused.map( ( e ) => e.error ), 'audit carries php-saml\'s fixed code' ).toContain( 'no_signed_assertion' );
 			expect( JSON.stringify( refused ), 'never php-saml\'s text' ).not.toContain( NOT_SIGNED );
 		} finally {
 			await setClientAttributes( request, SIGNED_CLIENT, previous );

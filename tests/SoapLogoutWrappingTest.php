@@ -1,7 +1,7 @@
 <?php
 /**
  * SOAP back-channel logout: the IdP signature must be bound to the
- * LogoutRequest root (PA-vip-sso-005, 0.5.0).
+ * LogoutRequest root (0.5.0).
  *
  * Root cause (0.2.0 to 0.4.2). process_soap_logout() checked the embedded
  * signature with `Utils::validateSign( $xml, $cert, null, 'sha1', null, ... )`:
@@ -65,8 +65,8 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->previous_log  = ini_set( 'error_log', $this->log_file );
 		$this->server_backup = $_SERVER;
 		unset( $_GET['Signature'] );
-		// Logout replay claims (PA-vip-sso-012) persist in the replay-table
-		// stand-in (PA-vip-sso-126); start every test with none.
+		// Logout replay claims persist in the replay-table
+		// stand-in; start every test with none.
 		$GLOBALS['__wp_option_rows'] = [];
 		$GLOBALS['wpdb']->reset();
 		self::$current_pair          = null;
@@ -577,11 +577,11 @@ class SoapLogoutWrappingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-002 Security PoC b1 (sec/PA-002, d02c700), flipped into a
+	 * Security PoC b1 (sec/, d02c700), flipped into a
 	 * regression: settings built by the real harden(), VIP_SAML_WANT_MESSAGES_SIGNED
 	 * on, a validly signed SOAP logout. It was refused with "not signed and the SP
 	 * require it" and the sessions survived. The PoC ran without an SP keypair,
-	 * which PA-002 made reachable (harden() applies the flag on every site);
+	 * which made reachable (harden() applies the flag on every site);
 	 * the keypair case is the 0.4.2 shape. Both are covered.
 	 *
 	 * @dataProvider provide_b1_keypair
@@ -761,7 +761,7 @@ class SoapLogoutWrappingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-012 REV-1 (Expected Output 1): a root signature whose
+	 * REV-1 (Expected Output 1): a root signature whose
 	 * Reference is `URI=""` or has no URI covers the whole document, which
 	 * xmlseclibs and php-saml both accept. Step 3 of verified_root_signature()
 	 * skips the fragment check for both; this pins that a genuine request
@@ -783,7 +783,7 @@ class SoapLogoutWrappingTest extends TestCase {
 		$this->assertSame( [], $this->audit_events( 'slo_request_rejected' ) );
 	}
 
-	/** PA-vip-sso-012 REV-1 (Expected Output 2): the whole document is still covered. */
+	/** REV-1 (Expected Output 2): the whole document is still covered. */
 	public function test_a_whole_document_reference_still_covers_the_name_id(): void {
 		[ $idp_key, $idp_cert ] = self::test_keypair();
 		$this->seed_victim();
@@ -802,7 +802,7 @@ class SoapLogoutWrappingTest extends TestCase {
 	}
 
 	// ----------------------------------------------------------------------
-	// The helper itself (PA-vip-sso-004 reuses it for the sign-in Response)
+	// The helper itself ( reuses it for the sign-in Response)
 	// ----------------------------------------------------------------------
 
 	public function test_verified_root_signature_returns_the_root_signature_for_any_named_root(): void {
@@ -942,7 +942,7 @@ class SoapLogoutWrappingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-012 I-1: an empty or whitespace-only envelope is the uniform
+	 * I-1: an empty or whitespace-only envelope is the uniform
 	 * fault too. DOMDocument::loadXML( '' ) throws a ValueError, which used to
 	 * escape process_soap_logout() for a direct caller.
 	 */
@@ -965,7 +965,7 @@ class SoapLogoutWrappingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-012 I-2: a message that does not parse once extracted is
+	 * I-2: a message that does not parse once extracted is
 	 * audited as malformed_xml, not as a transform refusal. The envelope is the
 	 * internal-entity shape from XxeSoapTest::test_internal_entity_in_the_body_is_not_substituted():
 	 * the envelope parses, but the extracted LogoutRequest references an
@@ -1048,7 +1048,7 @@ XML;
 	}
 
 	// ----------------------------------------------------------------------
-	// Each genuine request ID is accepted once (PA-vip-sso-012 I-4)
+	// Each genuine request ID is accepted once ( I-4)
 	// ----------------------------------------------------------------------
 
 	/** A NotOnOrAfter attribute $seconds from now. */
@@ -1174,7 +1174,7 @@ XML;
 	}
 
 	/**
-	 * PA-vip-sso-012 REV-4 (Expected Output 4): php-saml must act on exactly the
+	 * REV-4 (Expected Output 4): php-saml must act on exactly the
 	 * verified bytes. Its constructor inflates whatever is a valid raw DEFLATE
 	 * stream, so a LogoutRequest built from gzdeflate() bytes holds a different
 	 * document than those bytes: the check refuses it.
@@ -1214,7 +1214,7 @@ XML;
 	}
 
 	/**
-	 * PA-vip-sso-012 REV-012-2: decide_soap_logout() itself calls the
+	 * REV-012-2: decide_soap_logout() itself calls the
 	 * processed-bytes check, and calls it before php-saml's isValid() (so
 	 * php-saml never parses bytes whose signature was not checked) and before
 	 * anything acts on the request. A genuine request cannot reach a mismatch,
@@ -1249,7 +1249,7 @@ XML;
 
 	// ----------------------------------------------------------------------
 	// A request with no NotOnOrAfter is bounded by its IssueInstant
-	// (PA-vip-sso-012 security I-2)
+	// ( security I-2)
 	// ----------------------------------------------------------------------
 
 	/** A genuine, IdP-signed LogoutRequest whose IssueInstant is $offset seconds from now. */

@@ -1,6 +1,6 @@
-# Okta e2e suite: contract with PA-vip-sso-140 (PA-vip-sso-141)
+# Okta e2e suite: contract with
 
-Opt-in. Not part of `composer test`, `tests/e2e/run.sh` or CI. Docs are PA-142.
+Opt-in. Not part of `composer test`, `tests/e2e/run.sh` or CI. Docs are.
 
 ## Run
 

@@ -14,7 +14,7 @@ const USER_EMAIL = 'editor-user@example.test';
 const TAGS = [ 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa' ];
 
 /**
- * PA-vip-sso-203: a role mapping row limited to chosen sites, from the
+ * A role mapping row limited to chosen sites, from the
  * Network Settings table, on the multisite instance (8094, network mode).
  *
  * The instance defines VIP_SAML_ROLE_MAP as a constant, which locks the
@@ -36,7 +36,7 @@ const TAGS = [ 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa' ];
  * refused with the stored row untouched; the control passes axe (WCAG 2.2
  * AA) at 320px; a locked table shows the scope read-only.
  */
-test.describe.serial( 'Role mapping row scoped to sites (PA-vip-sso-203)', () => {
+test.describe.serial( 'Role mapping row scoped to sites', () => {
 	let originalOption = null;
 	let subId = 0;
 

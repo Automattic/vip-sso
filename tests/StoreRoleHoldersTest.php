@@ -1,7 +1,7 @@
 <?php
 /**
  * Store\role_holders(): the one read outside the plugin's own tables
- * (red-team 0.12.1 PR-02, PA-vip-sso-157).
+ * (red-team 0.12.1 PR-02).
  *
  * The network-wide administrator count needs the accounts that hold an
  * administrator-level role on any site. Matching every site's capabilities
@@ -260,7 +260,7 @@ class StoreRoleHoldersTest extends TestCase {
 
 	/**
 	 * The census passes the administrator-level capability names with the
-	 * role names (PA-vip-sso-172), so a direct grant (WP_User::add_cap()) is
+	 * role names, so a direct grant (WP_User::add_cap()) is
 	 * found by the same statement: only the REGEXP argument changes.
 	 */
 	public function test_capability_names_in_the_pattern_find_a_direct_grant_with_the_same_statement(): void {

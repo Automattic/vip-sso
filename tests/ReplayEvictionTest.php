@@ -11,8 +11,8 @@
  * were accepted again, and posting one response 8 times at once was accepted
  * more than once for 62 to 97 of 100 responses (read-then-write race).
  *
- * The store is now a row in the plugin's replay table (PA-vip-sso-126,
- * 0.11.0), claimed by one `INSERT IGNORE`: durable (the object cache holds
+ * The store is now a row in the plugin's replay table
+ * (0.11.0), claimed by one `INSERT IGNORE`: durable (the object cache holds
  * nothing the check depends on) and atomic (the primary key decides which
  * concurrent call inserted). The AuthnRequest and outgoing LogoutRequest
  * records are not claims and stay in the main site's options; they and the
@@ -156,7 +156,7 @@ class ReplayEvictionTest extends TestCase {
 		$this->assertArrayHasKey( REPLAY_PURGE_HOOK, $GLOBALS['__wp_cron'] );
 	}
 
-	// PA-vip-sso-113 (ASR-04), reworked by PA-vip-sso-119 (red-team V96-01, verify V1-05).
+	// (ASR-04), reworked (red-team V96-01, verify V1-05).
 
 	public function test_nothing_is_scheduled_until_a_record_is_written(): void {
 		$GLOBALS['__wp_option_reads'] = 0;
@@ -221,7 +221,7 @@ class ReplayEvictionTest extends TestCase {
 		$this->assertSame( 0, $GLOBALS['__wp_option_reads'], 'and no configuration read: a scheduled site pays nothing' );
 	}
 
-	// PA-vip-sso-119 (V96-01): per-site mode, the IdP is configured on a sub-site only.
+	// (V96-01): per-site mode, the IdP is configured on a sub-site only.
 
 	private function per_site_network_with_idp_on_blog_two(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
@@ -283,7 +283,7 @@ class ReplayEvictionTest extends TestCase {
 		putenv( 'VIP_SAML_NETWORK_MODE' );
 	}
 
-	// PA-vip-sso-133 (verify 0.11.0 V1-04, red-team F-01): the purge is booked whenever the
+	// (verify 0.11.0 V1-04, red-team F-01): the purge is booked whenever the
 	// tables exist, whichever site wins claims. Three shapes, one rule.
 
 	/** Claims won on a sub-site only: sign-ins consumed there, no option record (reject-unsolicited off). */

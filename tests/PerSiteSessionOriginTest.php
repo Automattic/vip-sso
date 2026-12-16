@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-077 (red-team 0.9.1 P-01): in per-site multisite mode a forced
+ * (red-team 0.9.1 P-01): in per-site multisite mode a forced
  * site refuses a session that no SAML sign-in on that site started.
  *
  * Models the validator's PoC (poc-01-persite-session-origin.php): site A

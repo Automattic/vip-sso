@@ -139,14 +139,14 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	}
 
 	/**
-	 * The status ability output minus the identity_binding key
-	 * (PA-vip-sso-111), the one addition since 7e05ba2; the key is checked on
+	 * The status ability output minus the identity_binding key,
+	 *the one addition since 7e05ba2; the key is checked on
 	 * its own below.
 	 */
 	private static function status_without_binding(): array {
 		$status = \WPVIP\SSO\Abilities\status();
 		unset( $status['identity_binding'] );
-		// PA-vip-sso-180: the SP key source and expiry, checked on their own in tests/SpKeyTest.php.
+		// The SP key source and expiry, checked on their own in tests/SpKeyTest.php.
 		unset( $status['sp_key_source'], $status['sp_key_expires'] );
 
 		return $status;
@@ -196,8 +196,8 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$expected = \WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2();
 
 		// Deliberate changes since 7e05ba2 in this one key: '' while the kill
-		// switch is on (PA-vip-sso-019), and otherwise the one printed form,
-		// no trailing slash (PA-vip-sso-158).
+		// switch is on, and otherwise the one printed form,
+		// no trailing slash.
 		$this->assertSame( home_url( '/sso/metadata/' ), $expected['metadata_url'] );
 		$expected['metadata_url'] = 'kill' === $state ? '' : home_url( '/sso/metadata' );
 
@@ -215,8 +215,8 @@ class DiagnosticsAbilitiesTest extends TestCase {
 
 		$this->assertNotEmpty( $before, 'the reference printed something' );
 
-		// The one deliberate addition since 7e05ba2 besides the kill-switch URL
-		// (PA-vip-sso-026): the identity_binding row, checked on its own in
+		// The one deliberate addition since 7e05ba2 besides the kill-switch URL:
+		//the identity_binding row, checked on its own in
 		// tests/IdentityCliTest.php. The rest of the output must still match.
 		$keys = array_column( $after[0][2], 'key' );
 		$row  = array_search( 'identity_binding', $keys, true );
@@ -224,15 +224,15 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertSame( 'strict (default)', $after[0][2][ $row ]['value'] );
 		array_splice( $after[0][2], $row, 1 );
 
-		// And the sp_key_source row (PA-vip-sso-180), checked in tests/SpKeyTest.php: 'none' here, nothing is configured.
+		// And the sp_key_source row, checked in tests/SpKeyTest.php: 'none' here, nothing is configured.
 		$key_row = array_search( 'sp_key_source', array_column( $after[0][2], 'key' ), true );
 		$this->assertNotFalse( $key_row, 'status prints the sp_key_source row' );
 		$this->assertContains( $after[0][2][ $key_row ]['value'], [ 'none', 'env', 'filter', 'managed' ] );
 		array_splice( $after[0][2], $key_row, 1 );
 
 		// Deliberate changes since 7e05ba2 in the metadata_url row: the kill
-		// switch note (PA-vip-sso-019), and otherwise the one printed form,
-		// no trailing slash (PA-vip-sso-158).
+		// switch note, and otherwise the one printed form,
+		// no trailing slash.
 		$at = array_search( 'metadata_url', array_column( $before[0][2], 'key' ), true );
 		$this->assertSame( home_url( '/sso/metadata/' ), $before[0][2][ $at ]['value'] );
 		$before[0][2][ $at ]['value'] = 'kill' === $state ? '(answers 503 while the kill switch is on)' : home_url( '/sso/metadata' );
@@ -240,7 +240,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertSame( $before, $after );
 	}
 
-	// --- identity_binding (PA-vip-sso-111) ---------------------------------
+	// --- identity_binding ---------------------------------
 
 	public function test_status_ability_reports_identity_binding_like_the_cli_row(): void {
 		foreach ( [ null, '', 'strict', 'first-login', 'off', ' OFF ', 'lenient' ] as $setting ) {
@@ -332,7 +332,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-019: under the kill switch the metadata endpoint answers
+	 * Under the kill switch the metadata endpoint answers
 	 * 503, so neither status surface points at it. The ability returns ''
 	 * and the CLI row says why; with the switch off both show the URL.
 	 */
@@ -345,7 +345,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertSame( '(answers 503 while the kill switch is on)', $rows['metadata_url'] );
 
 		putenv( 'VIP_SAML_KILL_SWITCH' );
-		$this->assertSame( 'https://example.com/sso/metadata', \WPVIP\SSO\Abilities\status()['metadata_url'], 'the one printed form, no trailing slash (PA-vip-sso-158)' );
+		$this->assertSame( 'https://example.com/sso/metadata', \WPVIP\SSO\Abilities\status()['metadata_url'], 'the one printed form, no trailing slash' );
 		$rows = array_column( self::cli_output( [ new \WPVIP\SSO\CLI(), 'status' ] )[0][2], 'value', 'key' );
 		$this->assertSame( 'https://example.com/sso/metadata', $rows['metadata_url'] );
 	}
@@ -361,7 +361,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 
 	/**
 	 * The settings screen prints the SP metadata URL from the SSO Base URL
-	 * (Config\sp_endpoint_url(), PA-vip-sso-158). Status printed home_url()
+	 * (Config\sp_endpoint_url()). Status printed home_url()
 	 * of the current site, so with a custom base the two disagreed and status
 	 * named a URL the identity provider does not know.
 	 */
@@ -479,7 +479,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	public function test_an_empty_non_array_config_is_still_plain_no_config( $value ): void {
 		add_filter( 'wpsimplesaml_config', fn() => $value, 10 );
 
-		// 7e05ba2 printed the metadata URL with a trailing slash (PA-vip-sso-158 dropped it).
+		// 7e05ba2 printed the metadata URL with a trailing slash ( dropped it).
 		$expected                 = \WPVIP\SSO\Tests\Legacy\ability_status_7e05ba2();
 		$expected['metadata_url'] = home_url( '/sso/metadata' );
 
@@ -499,7 +499,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 			'user:pass@'        => [ 'https://admin:SENTPW@idp.example.gov/metadata' ],
 			'NBSP before scheme' => [ "\xC2\xA0https://admin:SENTPW@idp.example.gov/metadata" ],
 			'scheme-relative'   => [ '//admin:SENTPW@idp.example.gov/metadata' ],
-			// SEC-P3 (PA-vip-sso-015): an escaped @ in the authority.
+			// SEC-P3: an escaped @ in the authority.
 			'&commat;'          => [ 'https://admin:SENTPW&commat;idp.example.gov/metadata' ],
 			'%25%34%30'         => [ 'https://admin:SENTPW%25%34%30idp.example.gov/metadata' ],
 			'\\u0040'           => [ 'https://admin:SENTPW\\u0040idp.example.gov/metadata' ],
@@ -529,7 +529,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$status   = \WPVIP\SSO\Abilities\status();
 		$expected = \WPVIP\SSO\Preflight\redact_userinfo( $url );
 
-		// The redacted form is preflight's to define (PA-009 redesigns it);
+		// The redacted form is preflight's to define ( redesigns it);
 		// only require that preflight treats this shape as a credential.
 		$this->assertStringNotContainsString( 'SENTPW', $expected, 'preflight redacts this shape' );
 		$this->assertStringContainsString( '[redacted]', $expected );
@@ -587,7 +587,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 
 	/**
 	 * Both surfaces call preflight's helper rather than a copy of it, so the
-	 * PA-009 redesign of redact_userinfo() reaches them unchanged.
+	 * Redesign of redact_userinfo() reaches them unchanged.
 	 */
 	public function test_status_redaction_is_preflights_helper_not_a_copy(): void {
 		$root = dirname( __DIR__ );
@@ -814,7 +814,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	public function test_preflight_returns_exactly_the_cli_report( string $state ): void {
 		$this->arrange( $state );
 
-		// The ability reads the census snapshot where the CLI counts (PA-vip-sso-173),
+		// The ability reads the census snapshot where the CLI counts,
 		// so the reports are identical but for the identity_binding check and the
 		// summary that counts it; that check is compared in CensusReadersTest.
 		$snapshot = [ 'census' => 'snapshot' ];
@@ -856,7 +856,7 @@ class DiagnosticsAbilitiesTest extends TestCase {
 	public function test_preflight_with_no_input_uses_the_default_window(): void {
 		$this->arrange( 'valid' );
 
-		// The ability's identity_binding reads the census snapshot (PA-vip-sso-173).
+		// The ability's identity_binding reads the census snapshot.
 		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'census' => 'snapshot' ] ), \WPVIP\SSO\Abilities\preflight() );
 		$this->assertSameReport( \WPVIP\SSO\Preflight\run( [ 'census' => 'snapshot' ] ), \WPVIP\SSO\Abilities\preflight( null ) );
 	}

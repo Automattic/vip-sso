@@ -6,7 +6,7 @@ const { KC, wp, wpResult } = require( './helpers' );
 const { REALM, kc, siteClient } = require( './keycloak-objects' );
 
 /**
- * The cache instance (PA-vip-sso-175): `wordpress-cache` and `cli-cache` on port 8103, a subdirectory
+ * The cache instance: `wordpress-cache` and `cli-cache` on port 8103, a subdirectory
  * multisite in per-site mode with a persistent object cache (memcached through VIP's drop-in) and
  * VIP_SAML_REJECT_UNSOLICITED on. See tests/e2e/cache-instance.sh. Not a spec file.
  *

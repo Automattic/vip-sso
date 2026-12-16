@@ -1,7 +1,7 @@
 <?php
 /**
  * Escaped replacements for two of upstream's settings fields
- * (PA-vip-sso-071, A1 review packet Q9 and Q15).
+ * (A1 review packet Q9 and Q15).
  *
  * Upstream's "SSO Config validation" field prints php-saml's errors as
  * unescaped JSON and the config WP_Error message as it is, and its "SSO Base
@@ -13,15 +13,15 @@
  * The callbacks are replaced in $wp_settings_fields after upstream's
  * settings_fields() (admin_init 10), the same technique Admin\label_upstream_fields()
  * uses, and before IdpTrust\render_read_only() (admin_init 100), which wraps
- * whatever callback is registered then. So PA-vip-sso-058's read-only render
+ * whatever callback is registered then. So's read-only render
  * for a refused sub-site administrator applies to the replaced input
  * unchanged: the input keeps upstream's id and name. The field set, titles
  * and labels are untouched. Nothing under vendor/ is edited.
  *
  * Upstream's IdP Metadata field keeps its markup; its render is wrapped so
  * the metadata callback order it changes is put back (red team 0.13.1
- * VAL-I3), and the validation field swaps the paste box in place
- * (PA-vip-sso-168). Together the "Valid config" line describes the chain a
+ * VAL-I3), and the validation field swaps the paste box in place.
+ *Together the "Valid config" line describes the chain a
  * sign-in uses, whichever field renders first.
  */
 
@@ -180,7 +180,7 @@ function render_config_validate_field() {
 	$instance = instance();
 	$errors   = $instance ? $instance->getErrors() : null;
 
-	// Why the metadata cannot be used, for the Errors line (PA-vip-sso-194).
+	// Why the metadata cannot be used, for the Errors line.
 	// Only a pasted or filtered document is diagnosed; a file path is not read.
 	$problem = '';
 
@@ -245,7 +245,7 @@ function config_validate_block( $path, $xml, $config, $instance, $errors, $probl
 	} elseif ( $is_valid ) {
 		$error_line = $no;
 	} else {
-		// "Valid config: No" never sits beside "Errors: No" (PA-vip-sso-194).
+		// "Valid config: No" never sits beside "Errors: No".
 		$error_line = esc_html( is_string( $problem ) && '' !== $problem ? $problem : fallback_config_problem( $config, $xml ) );
 	}
 
@@ -263,7 +263,7 @@ function config_validate_block( $path, $xml, $config, $instance, $errors, $probl
 	);
 	// phpcs:enable WordPress.WP.I18n.TextDomainMismatch
 
-	// PA-vip-sso-199: set by the config build that ran just before this block.
+	// Set by the config build that ran just before this block.
 	if ( \WPVIP\SSO\Config\metadata_slo_dropped() ) {
 		printf(
 			'<br/><strong id="vip-sso-metadata-slo-own-warning">%s</strong>',

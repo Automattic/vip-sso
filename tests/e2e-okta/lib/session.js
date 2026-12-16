@@ -1,5 +1,5 @@
 // @ts-check
-// Small helpers shared by the PA-vip-sso-155 specs: a fresh browser context per
+// Small helpers shared by the specs: a fresh browser context per
 // sign-in (so Okta shows its form), the local administrator login, and axe.
 const path = require( 'path' );
 const { expect } = require( './pw' );

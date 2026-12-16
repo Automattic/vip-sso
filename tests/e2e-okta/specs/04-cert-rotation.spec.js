@@ -14,7 +14,7 @@ const OKTA_CLI = path.join( __dirname, '..', 'bin', 'okta.mjs' );
 const UNIFORM = 'The sign-in response could not be accepted.';
 
 const loaded = loadState();
-const why = skipReason( loaded, { apps: [ 'single' ], users: [ 'editor' ], token: true } ) || ( fs.existsSync( OKTA_CLI ) ? '' : 'tests/e2e-okta/bin/okta.mjs (PA-vip-sso-140) is not in this tree' );
+const why = skipReason( loaded, { apps: [ 'single' ], users: [ 'editor' ], token: true } ) || ( fs.existsSync( OKTA_CLI ) ? '' : 'tests/e2e-okta/bin/okta.mjs is not in this tree' );
 
 /** `okta.mjs rotate single <action>`; its output is not forwarded (it names ids, never secrets, but the suite prints nothing from Okta). */
 function rotate( action ) {
@@ -36,7 +36,7 @@ async function atAppVersionError( page ) {
 }
 
 /**
- * loginViaOkta(), once more on that page after a key switch (PA-vip-sso-170).
+ * loginViaOkta(), once more on that page after a key switch.
  * Any other failure, and a second sight of the page, fails the test as before.
  */
 async function loginViaOktaRetryingAppVersion( page, user ) {

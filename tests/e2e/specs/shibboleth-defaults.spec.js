@@ -5,7 +5,7 @@ const { KC, setClientAttributes, wp, wpResult, auditEvents, withDashboardEnv, ST
 const { REALM, createKcUser, deleteKcUser, kc } = require( './keycloak-objects' );
 
 /**
- * PA-vip-sso-185 (0.15.0, plan section 8): a Keycloak client that behaves like
+ * (0.15.0, plan section 8): a Keycloak client that behaves like
  * a Shibboleth IdP's defaults, and the specs that prove "works with the IdP's
  * defaults" with a real sign-in and no network.
  *
@@ -15,7 +15,7 @@ const { REALM, createKcUser, deleteKcUser, kc } = require( './keycloak-objects' 
  *    `saml.assertion.signature` off): what Shibboleth does out of the box;
  *  - encrypts the assertion to the SP's key from the SP metadata (the realm
  *    export carries a placeholder certificate; beforeAll swaps in the managed
- *    key the SP publishes, PA-vip-sso-180). Keycloak 26.0 always encrypts with
+ *    key the SP publishes). Keycloak 26.0 always encrypts with
  *    AES-128-CBC (no client setting; see encrypted-key-transport.spec.js), so
  *    the plan's "GCM" cannot be produced here: the Response signature covers
  *    the CBC ciphertext, which is what the plugin requires for CBC;
@@ -23,7 +23,7 @@ const { REALM, createKcUser, deleteKcUser, kc } = require( './keycloak-objects' 
  *    `urn:oasis:names:tc:SAML:attribute:pairwise-id` attribute. The pairwise-id
  *    is the Keycloak username, so a user named `unique@scope` carries a valid
  *    value and one named without an `@` carries a value the plugin treats as
- *    absent (PA-vip-sso-178: the subject profile's `unique@scope` syntax).
+ *    absent (the subject profile's `unique@scope` syntax).
  *
  * Instance: 8092 (forced SSO, no SP keypair, so the managed encryption key is
  * the one in play). Its SP entity ID is set to the client's ID for this file
@@ -125,7 +125,7 @@ async function expectRefused( page, context, who, message ) {
 
 const refusals = ( events ) => events.filter( ( e ) => 'sign_in_response_refused' === e.event );
 
-test.describe( 'PA-185: a client that behaves like Shibboleth IdP defaults', () => {
+test.describe( 'a client that behaves like Shibboleth IdP defaults', () => {
 	/** @type {import('@playwright/test').APIRequestContext} */
 	let api;
 	let encryptionCert = '';
@@ -137,7 +137,7 @@ test.describe( 'PA-185: a client that behaves like Shibboleth IdP defaults', () 
 		// This file's SP entity ID, so the realm's shib client is the one Keycloak finds.
 		wp( CLI, `option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_SP_ENTITY_ID: ENTITY } ) }' --format=json` );
 
-		// The managed encryption key the SP publishes (PA-vip-sso-180), registered as the client's encryption certificate.
+		// The managed encryption key the SP publishes, registered as the client's encryption certificate.
 		const metadata = await ( await api.get( `${ BASE }/sso/metadata/` ) ).text();
 		const block = ( metadata.match( /<md:KeyDescriptor\b[^>]*use="encryption"[\s\S]*?<\/md:KeyDescriptor>/ ) || [ '' ] )[ 0 ];
 		const cert = ( block.match( /<ds:X509Certificate>([\s\S]*?)<\/ds:X509Certificate>/ ) || [ '', '' ] )[ 1 ].replace( /\s+/g, '' );
@@ -173,7 +173,7 @@ test.describe( 'PA-185: a client that behaves like Shibboleth IdP defaults', () 
 		const block = ( xml.match( /<md:KeyDescriptor\b[^>]*use="encryption"[\s\S]*?<\/md:KeyDescriptor>/ ) || [ '' ] )[ 0 ];
 		expect( block, 'an encryption KeyDescriptor' ).toContain( 'X509Certificate' );
 		expect( block, 'with its EncryptionMethod list, GCM among them' ).toMatch( /EncryptionMethod\s+Algorithm="[^"]*gcm/i );
-		// PA-vip-sso-191: the encryption key decrypts only; a separate managed key signs the requests.
+		// The encryption key decrypts only; a separate managed key signs the requests.
 		const signing = xml.match( /<md:KeyDescriptor\b[^>]*use="signing"[\s\S]*?<\/md:KeyDescriptor>/g ) || [];
 		expect( signing.length, 'one signing KeyDescriptor, the managed signing key' ).toBe( 1 );
 		expect( signing[ 0 ].replace( /\s+/g, '' ), 'the encryption key is never published for signing' ).not.toContain( encryptionCert );
@@ -228,7 +228,7 @@ test.describe( 'PA-185: a client that behaves like Shibboleth IdP defaults', () 
 	test( 'a sign-in with those defaults works: unspecified NameIDPolicy, a signed Response around an encrypted assertion, the account made from OID attributes', async ( { page, context } ) => {
 		const { result: seen, events } = await eventsDuring( () => expectSignedIn( page, MEMBER ) );
 
-		// What the SP asked (PA-vip-sso-181).
+		// What the SP asked.
 		expect( seen.authnRequest, 'the AuthnRequest names this client' ).toContain( ENTITY );
 		expect( seen.authnRequest, 'NameIDPolicy unspecified: the IdP chooses' ).toMatch( /<(?:\w+:)?NameIDPolicy\b[^>]*Format="urn:oasis:names:tc:SAML:1\.1:nameid-format:unspecified"/ );
 		expect( seen.authnRequest, 'no RequestedAuthnContext by default' ).not.toContain( 'RequestedAuthnContext' );
@@ -295,7 +295,7 @@ test.describe( 'PA-185: a client that behaves like Shibboleth IdP defaults', () 
 		const total = userCount();
 
 		// The response is encrypted, so the page shows only the uniform refusal (sign_in_die_handler(), as the
-		// PA-vip-sso-188 spec found in 20587df); the reason is the audit line below.
+		// Spec found in 20587df); the reason is the audit line below.
 		const { events } = await eventsDuring( () => expectRefused( page, context, NO_SUBJECT, UNIFORM ) );
 
 		const refused = events.filter( ( e ) => 'identity_refused' === e.event );

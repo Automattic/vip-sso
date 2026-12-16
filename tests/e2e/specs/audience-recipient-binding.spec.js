@@ -8,7 +8,7 @@ const SP_ENTITY_ID = `${ BASE }/`;
 const ACS_URL = `${ BASE }/sso/verify`; // no trailing slash: it is php-saml's ACS URL byte for byte
 
 /**
- * PA-vip-sso-060 (PA-038 follow-up): Audience and Recipient binding against
+ * ( follow-up): Audience and Recipient binding against
  * the real IdP.
  *
  * What cannot be tested here, and why. The ticket asks for a Keycloak client
@@ -94,7 +94,7 @@ test( 'the real IdP sends an Audience naming this SP and a Recipient equal to th
 } );
 
 /**
- * PA-vip-sso-152: the canonical ACS URL has no trailing slash, and that is
+ * The canonical ACS URL has no trailing slash, and that is
  * what an IdP administrator registers. The realm export registers 8090's
  * client without the slash (0.12.1); this test registers it that way
  * explicitly (and puts the export's value back), then signs in both ways on

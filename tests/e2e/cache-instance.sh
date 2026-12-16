@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The cache instance (wordpress-cache / cli-cache, port 8103), PA-vip-sso-175.
+# The cache instance (wordpress-cache / cli-cache, port 8103).
 # Kept out of run.sh, like persite-instance.sh and sharedcookie-instance.sh.
 # Sourced by run.sh after VIP_CONFIG, wait_for_wp and wpcli are defined; it
 # defines WORDPRESS_CONFIG_EXTRA_CACHE and setup_cache() and runs nothing itself.
@@ -59,7 +59,7 @@ setup_cache() {
 	fi
 	wpcli cli-cache --url=http://localhost:8103/second/ rewrite flush --hard
 	# The standard WordPress subdirectory multisite rules, written last so no
-	# flush overwrites them (see setup_sharedcookie(), PA-vip-sso-090).
+	# flush overwrites them (see setup_sharedcookie()).
 	docker compose exec -T -u root cli-cache sh -c 'cat > /var/www/html/.htaccess && chmod 644 /var/www/html/.htaccess' <<'HTACCESS'
 # BEGIN WordPress
 RewriteEngine On

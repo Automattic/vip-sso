@@ -1,5 +1,5 @@
 // @ts-check
-// Group membership changes for the role re-sync cases. PA-140's okta.mjs does
+// Group membership changes for the role re-sync cases.'s okta.mjs does
 // not move users between groups. Only https://$OKTA_ORG_HOST is ever called, with
 // OKTA_API_TOKEN from the environment; neither the token nor a response body
 // is logged or put in an error.
@@ -7,7 +7,7 @@
 //   GET    /api/v1/users/{login}                  resolve a user id (when the state has none)
 //   PUT    /api/v1/groups/{gid}/users/{uid}       add a member
 //   DELETE /api/v1/groups/{gid}/users/{uid}       remove a member
-//   GET    /api/v1/users/{id}                     read profile.firstName / profile.lastName (PA-vip-sso-155)
+//   GET    /api/v1/users/{id}                     read profile.firstName / profile.lastName
 //   POST   /api/v1/users/{id}                     partial update of profile.firstName / profile.lastName
 const { sleep } = require( './stack' );
 const { GROUP_KEYS } = require( './state' );

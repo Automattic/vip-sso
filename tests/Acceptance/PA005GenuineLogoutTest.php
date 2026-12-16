@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-005 acceptance: genuine root-signed SOAP logout keeps working.
+ * Acceptance: genuine root-signed SOAP logout keeps working.
  *
  * Source: ticket Expected Output 1 and 2; Acceptance Criteria on certificate
  * arguments (rotation cert), the wantMessagesSigned settings copy (original

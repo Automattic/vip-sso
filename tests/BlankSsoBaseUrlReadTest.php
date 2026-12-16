@@ -1,6 +1,6 @@
 <?php
 /**
- * A stored empty SSO Base URL reads as the default (PA-vip-sso-081).
+ * A stored empty SSO Base URL reads as the default.
  *
  * 0.8.0 could store '' in `sso_sp_base` (site option, or network option in
  * network mode). Upstream's get_sso_settings() only applies its default when

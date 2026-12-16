@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-001 acceptance harness (QA, written from the ticket only).
+ * Acceptance harness (QA, written from the ticket only).
  *
  * Runs the real `bin/check-upstream-drift.php` CLI as a black box against
  * fixture inputs, with no network:
@@ -140,7 +140,7 @@ final class PA001Harness {
 		];
 		return json_encode(
 			[
-				'_readme'          => [ 'fixture for PA-vip-sso-001 acceptance tests' ],
+				'_readme'          => [ 'fixture acceptance tests' ],
 				'content-hash'     => str_repeat( '0', 32 ),
 				'packages'         => $packages,
 				'packages-dev'     => [],
@@ -154,7 +154,7 @@ final class PA001Harness {
 	public function __construct() {
 		Assert::assertFileExists(
 			self::repo_root() . '/' . self::SCRIPT_REL,
-			'PA-vip-sso-001: ' . self::SCRIPT_REL . ' does not exist yet.'
+			'' . self::SCRIPT_REL . ' does not exist yet.'
 		);
 
 		$base       = realpath( sys_get_temp_dir() );

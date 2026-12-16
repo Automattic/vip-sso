@@ -3,7 +3,7 @@
  * No refusal inside the `wpsimplesaml_match_user` chain leaves an account
  * for the priority-20 writers (red-team 0.12.1 PR-04 follow-up).
  *
- * PA-vip-sso-157 made Identity\refuse() mark the sign-in refused, so role
+ * Made Identity\refuse() mark the sign-in refused, so role
  * re-application and name sync at priority 20 write nothing even when a site
  * `wp_die_handler` returns instead of ending the request. Three other
  * refusals run in the same chain, ahead of priority 20, and did not:
@@ -103,7 +103,7 @@ class RefusedSignInWritersTest extends TestCase {
 				},
 				403,
 			],
-			'identity, priorities 7 to 19 (control: PA-vip-sso-157)' => [
+			'identity, priorities 7 to 19 (control:)' => [
 				static fn( WP_User $user ) => \WPVIP\SSO\Identity\refuse( 'identity_mismatch', $user->ID ),
 				400,
 			],

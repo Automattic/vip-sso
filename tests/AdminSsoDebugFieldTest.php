@@ -98,7 +98,7 @@ class AdminSsoDebugFieldTest extends TestCase {
 		$fields = $GLOBALS['wp_settings_fields']['general']['sso_settings'];
 
 		$this->assertSame( 'upstream_callback', $fields['sso_sp_base']['callback'], 'a field VIP SSO only labels keeps upstream renderer' );
-		// PA-076 wraps SSO Status (and the IdP metadata box) to decide at render time.
+		// The settings screen wraps SSO Status (and the IdP metadata box) to decide at render time.
 		$this->assertInstanceOf( \Closure::class, $fields['sso_enabled']['callback'] );
 	}
 

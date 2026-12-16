@@ -1,7 +1,7 @@
 <?php
 /**
- * Jetpack connection requests under forced SSO (PA-vip-sso-044, review item
- * I-13, design M1 in the PA-043 research).
+ * Jetpack connection requests under forced SSO (review item
+ * I-13, design M1 in the research).
  *
  * A request WordPress.com signs with a user's Jetpack token authenticates as
  * that user on REST and on Jetpack's XML-RPC methods without reaching the
@@ -258,7 +258,7 @@ class JetpackTokenTest extends TestCase {
 		$this->assertSame( [ self::USER, 6 ], $seen, 'the filter is handed the user ID' );
 	}
 
-	// --- opt-in refusal on a site that is not forced (PA-vip-sso-057) -----------
+	// --- opt-in refusal on a site that is not forced -----------
 
 	/** Link mode: VIP SSO's own force callback is on the chain but nothing forces. */
 	private function not_forced(): void {
@@ -472,7 +472,7 @@ class JetpackTokenTest extends TestCase {
 		$this->assertNotSame( [ $inner, 'json_api' ], $methods['jetpack.jsonAPI'], 'jsonAPI is guarded' );
 	}
 
-	// --- dispatch re-check (PA-vip-sso-049, red-team 0.8.0 V-02) ---------------
+	// --- dispatch re-check (red-team 0.8.0 V-02) ---------------
 
 	/** A theme adds forcing after plugins_loaded, the way README.md and DESIGN.md describe. */
 	private function theme_forces(): void {

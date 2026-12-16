@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-002 AC7: the admin and user docs match the new default.
+ * AC7: the admin and user docs match the new default.
  *
  * Text checks only, kept loose on wording: they pin the facts the ticket
  * requires each page to state, not the prose. Written by PresAux QA from the
@@ -34,7 +34,7 @@ class PA002DocsContractTest extends TestCase {
 			$row = self::row( $doc, $setting );
 			$this->assertDoesNotMatchRegularExpression( '/applies only with an SP certificate/i', $row, "$setting row" );
 		}
-		$this->assertMatchesRegularExpression( '/\|\s*`covering`\s*\|/', self::row( $doc, 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ), 'default covering (PA-vip-sso-177)' );
+		$this->assertMatchesRegularExpression( '/\|\s*`covering`\s*\|/', self::row( $doc, 'VIP_SAML_WANT_ASSERTIONS_SIGNED' ), 'default covering' );
 		$this->assertMatchesRegularExpression( '/\|\s*`false`\s*\|/', self::row( $doc, 'VIP_SAML_WANT_MESSAGES_SIGNED' ), 'default stays false' );
 	}
 

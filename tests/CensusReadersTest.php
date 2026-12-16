@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-173: the readers of the administrator census (0.14.0 plan 3.2).
+ * The readers of the administrator census (0.14.0 plan 3.2).
  *
  * `wp vip-sso preflight` counts live with a budget; the `vip-sso/preflight`
  * ability reads the snapshot and counts nothing; the wording says what

@@ -5,7 +5,7 @@ use PHPUnit\Framework\TestCase;
 use function WPVIP\SSO\Users\sync_profile_names_on_login;
 
 /**
- * PA-vip-sso-153: first and last name follow the IdP at each sign-in, and the
+ * First and last name follow the IdP at each sign-in, and the
  * display name follows them only while it is still a default.
  */
 class ProfileNameSyncTest extends TestCase {

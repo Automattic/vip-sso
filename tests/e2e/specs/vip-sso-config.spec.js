@@ -45,7 +45,7 @@ test.describe( 'VIP_SSO_CONFIG on a real instance', () => {
 		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
 
 		// The email comes from the array's mapped "mail" attribute. The array names no login attribute, so the
-		// login follows that email attribute (G4, PA-vip-sso-182, plan 3.4; new installs assumed), not the
+		// login follows that email attribute (G4, plan 3.4; new installs assumed), not the
 		// username NameID upstream used through 0.14.0.
 		const user = JSON.parse( wp( CLI, `user get ${ email } --format=json --fields=user_login,user_email,roles` ) );
 		expect( user.user_login, 'G4: the login follows the email attribute' ).toBe( email );

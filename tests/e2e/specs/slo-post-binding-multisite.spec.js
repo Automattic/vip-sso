@@ -6,7 +6,7 @@ const AxeBuilder = require( '@axe-core/playwright' ).default;
 const { KC, kcAdminToken, loginViaKeycloak, setUserGroups, wp, wpResult, auditEvents } = require( './helpers' );
 
 /**
- * PA-vip-sso-148: single logout over the HTTP-POST binding (PA-vip-sso-143)
+ * Single logout over the HTTP-POST binding
  * on both multisite modes, and the page that answers an IdP over POST.
  *
  * Keycloak sends its logout messages by POST when a client has a POST logout
@@ -280,7 +280,7 @@ test.describe( 'Network mode (8094): POST-binding logout from the main site, the
 			await expectPostedAnswerAndHome( page, seen );
 
 			await expectSignedOut( page, MAIN, 'signed out of the main site' );
-			// Ended before the browser left for the IdP, as an IdP logout would (PA-vip-sso-151).
+			// Ended before the browser left for the IdP, as an IdP logout would.
 			await expectSignedOut( page, SUB, 'and of the subsite' );
 			await expectIdpSessionGone( page );
 		} );

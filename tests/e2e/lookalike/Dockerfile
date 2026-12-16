@@ -1,4 +1,4 @@
-# The look-alike IdP image (PA-vip-sso-186): one SimpleSAMLphp, four hosted IdPs.
+# The look-alike IdP image: one SimpleSAMLphp, four hosted IdPs.
 #
 # Base: the pinned WP-CLI image already in the stack's cache (build argument BASE, the
 # x-idp-base anchor in docker-compose.yml): PHP 8.4 CLI on Alpine with dom, openssl,

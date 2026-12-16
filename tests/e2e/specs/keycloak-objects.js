@@ -4,7 +4,7 @@ const { expect } = require( '@playwright/test' );
 const { KC, kcAdminToken, setUserGroups } = require( './helpers' );
 
 /**
- * Keycloak objects the 0.13.0 specs make for themselves (PA-vip-sso-165): users in
+ * Keycloak objects the 0.13.0 specs make for themselves: users in
  * realm `vip-e2e`, a client for a WordPress site the realm export does not know,
  * the realm's signing certificates and the IdP descriptor. Not a spec file.
  *

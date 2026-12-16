@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-109 (redteam 0.9.2 PR-07): no PHP file under tests/e2e/fixtures or
+ * (redteam 0.9.2 PR-07): no PHP file under tests/e2e/fixtures or
  * tests/load can run unless its own test stack asked for it.
  *
  * A git clone of the plugin brings tests/ along. If that copy is committed and

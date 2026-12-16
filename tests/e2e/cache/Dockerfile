@@ -1,4 +1,4 @@
-# The e2e cache instance's image (wordpress-cache and cli-cache, PA-vip-sso-175).
+# The e2e cache instance's image (wordpress-cache and cli-cache).
 #
 # Why a build and not an image: VIP's object-cache drop-in uses the memcached
 # PHP extension, which neither pinned WordPress image carries. An extension

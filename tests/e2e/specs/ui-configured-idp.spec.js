@@ -12,7 +12,7 @@ const BASE = 'http://localhost:8095';
  * paste-box path was untested territory until this file.
  */
 test.describe( 'UI-configured IdP (no env config)', () => {
-	// PA-vip-sso-152: the IdP administrator imports the SP metadata first, so
+	// The IdP administrator imports the SP metadata first, so
 	// it is served before any IdP metadata is saved (src/sp-metadata.php).
 	test( 'unconfigured, the SP metadata endpoint serves the SP half and nothing else answers', async ( { page, request } ) => {
 		resetUiConfiguredInstance(); // idempotent against a stack a prior run configured
@@ -27,16 +27,16 @@ test.describe( 'UI-configured IdP (no env config)', () => {
 			expect( xml ).toMatch( /<md:EntityDescriptor\b[^>]*\bentityID="http:\/\/localhost:8095\/"/ );
 			expect( xml, 'the ACS URL has no trailing slash' ).toMatch( /<md:AssertionConsumerService\b[^>]*\bLocation="http:\/\/localhost:8095\/sso\/verify"/ );
 			expect( xml ).toMatch( /<md:SingleLogoutService\b[^>]*\bLocation="http:\/\/localhost:8095\/sso\/sls"/ );
-			expect( xml, 'the covering signature mode is the default (PA-vip-sso-177)' ).toMatch( /<md:SPSSODescriptor\b[^>]*\bWantAssertionsSigned="false"/ );
+			expect( xml, 'the covering signature mode is the default' ).toMatch( /<md:SPSSODescriptor\b[^>]*\bWantAssertionsSigned="false"/ );
 			expect( xml, 'no IdP data' ).not.toContain( 'IDPSSODescriptor' );
-			// PA-vip-sso-180: with no operator keypair the managed encryption certificate is published, for encryption only.
+			// With no operator keypair the managed encryption certificate is published, for encryption only.
 			expect( xml, 'the managed encryption key is published' ).toMatch( /<md:KeyDescriptor\b[^>]*use="encryption"/ );
-			// PA-vip-sso-191: no operator keypair, so the separate managed signing key is published for signing only.
+			// No operator keypair, so the separate managed signing key is published for signing only.
 			expect( ( xml.match( /<md:KeyDescriptor\b[^>]*use="signing"/g ) || [] ).length, 'the managed signing key is published for signing' ).toBe( 1 );
 			expect( xml, 'requests are signed' ).toMatch( /<md:SPSSODescriptor\b[^>]*\bAuthnRequestsSigned="true"/ );
 		}
 
-		// Sign-in still has nothing to work with: the not-configured answer (400 since PA-vip-sso-198).
+		// Sign-in still has nothing to work with: the not-configured answer (400).
 		const login = await request.get( `${ BASE }/sso/login/`, { maxRedirects: 0 } );
 		expect( login.ok(), '/sso/login without an IdP' ).toBe( false );
 		expect( login.status() ).toBe( 400 );
@@ -72,7 +72,7 @@ test.describe( 'UI-configured IdP (no env config)', () => {
 		expect( metadata.ok(), 'SP metadata now builds from the pasted IdP config' ).toBe( true );
 		const configured = await metadata.text();
 		expect( configured ).toContain( 'EntityDescriptor' );
-		// PA-vip-sso-152: the same entity ID and ACS URL the SP-only document gave the IdP.
+		// The same entity ID and ACS URL the SP-only document gave the IdP.
 		expect( configured ).toMatch( /<md:EntityDescriptor\b[^>]*\bentityID="http:\/\/localhost:8095\/"/ );
 		expect( configured ).toMatch( /<md:AssertionConsumerService\b[^>]*\bLocation="http:\/\/localhost:8095\/sso\/verify"/ );
 

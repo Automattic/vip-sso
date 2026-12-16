@@ -5,7 +5,7 @@ const { test, expect } = require( '@playwright/test' );
 const { KC, kcAdminToken, loginLocally, loginViaKeycloak, wp, wpResult, auditEvents } = require( './helpers' );
 
 /**
- * PA-vip-sso-082 (e2e for PA-vip-sso-077, red-team 0.9.1 P-01). In per-site
+ * (e2e, red-team 0.9.1 P-01). In per-site
  * mode (VIP_SAML_NETWORK_MODE=false) forced SSO used to be enforced only at
  * login, and sibling sites that share the sign-in cookie accepted a password
  * session started on a site that is not forced.

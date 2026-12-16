@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-064 (verify 0.8.0 V-03 and V-04), PA-vip-sso-128 (0.11.0): the
+ * (verify 0.8.0 V-03 and V-04), (0.11.0): the
  * load harness stays in step with the plugin. Static reads of tests/load and
  * of the plugin source; nothing is executed.
  *
@@ -194,8 +194,8 @@ class LoadHarnessTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-132: S10 shape A is judged on the claim invariant, not on one accepted sign-in per group.
-	 * PA-vip-sso-136: with the account lock the index bar holds by design, and orphan rows are a bar of their own.
+	 * S10 shape A is judged on the claim invariant, not on one accepted sign-in per group.
+	 * With the account lock the index bar holds by design, and orphan rows are a bar of their own.
 	 */
 	public function test_s10_shape_a_bar_is_the_claim_invariant_not_one_accepted_per_group(): void {
 		$run    = $this->run_sh();

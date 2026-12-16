@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-041 (review item I-5): VIP SSO removes upstream's
+ * (review item I-5): VIP SSO removes upstream's
  * `wp simple-saml response` WP-CLI command, whose `decode` subcommand loads
  * pasted XML with a bare DOMDocument::loadXML() (src/upstream-cli.php).
  *

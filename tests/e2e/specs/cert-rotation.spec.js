@@ -59,7 +59,7 @@ test( 'rotating the IdP key to a pre-staged cert keeps logins working; an unstag
 			await other.locator( '#kc-login' ).click();
 		}
 		await other.waitForURL( /localhost:8092\/sso\/verify/, { timeout: 15000 } );
-		// PA-vip-sso-036: the browser sees the uniform message; php-saml's
+		// The browser sees the uniform message; php-saml's
 		// code in the audit line says it was the signature.
 		await expect( other.locator( '.wp-die-message' ), 'instance without the new cert rejects the rotated signature' ).toContainText( 'The sign-in response could not be accepted.' );
 		await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) ); // let the log driver catch up

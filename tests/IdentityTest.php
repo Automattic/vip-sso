@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-025: an assertion's email must be the matched account's address,
+ * An assertion's email must be the matched account's address,
  * not merely collate equal to it (src/identity.php).
  *
  * The unit harness get_user_by() compares emails the way the database
@@ -117,7 +117,7 @@ class IdentityTest extends TestCase {
 		$this->assertTrue( has_non_ascii( 'admin@corp.exämple' ) );
 	}
 
-	// --- PA-vip-sso-080: a site matcher at priority 10 is re-checked at 18 ----
+	// --- a site matcher at priority 10 is re-checked at 18 ----
 
 	private function support_account(): WP_User {
 		$user                                          = new WP_User( 11, 'vip-support+u11@automattic.com' );
@@ -215,7 +215,7 @@ class IdentityTest extends TestCase {
 		$this->assertSame( $matched, recheck_swapped_account( $matched, self::ADMIN, [], 'name-id' ) );
 	}
 
-	// --- PA-vip-sso-091 (verify 0.9.2 r1 V-02): matcher order cannot skip the re-check ---
+	// --- (verify 0.9.2 r1 V-02): matcher order cannot skip the re-check ---
 
 	/** The real 6, 7 and 18 callbacks, keyed by priority, each a list as registered. */
 	private function vip_support_chain(): array {

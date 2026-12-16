@@ -1,5 +1,5 @@
 // @ts-check
-// Prints PHP `define()` lines for run.sh, from the PA-140 state file. Values are
+// Prints PHP `define()` lines for run.sh, from the state file. Values are
 // IdP public data (issuer, URLs, signing certificate) and the group names.
 //   node config-fragment.js idp <single|network>
 //   node config-fragment.js rolemap <single|network|persite>

@@ -88,7 +88,7 @@ test( 'optional SSO: the same request signs in, proving the stub is a real bypas
 } );
 
 /**
- * PA-vip-sso-044 (I-13): a request WordPress.com signs with a user's Jetpack
+ * (I-13): a request WordPress.com signs with a user's Jetpack
  * token authenticates as that user on any REST route, never reaching the
  * IdP. Jetpack isn't loaded here, so fixtures/client-mu-jetpack-connection-stub.php
  * plays its REST authentication: it runs `jetpack_signature_check_token` on

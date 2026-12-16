@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The look-alike IdP and its four WordPress instances, PA-vip-sso-186. Kept out of
+# The look-alike IdP and its four WordPress instances. Kept out of
 # run.sh, like cache-instance.sh. Sourced by run.sh after VIP_CONFIG and WORK are
 # defined; it defines functions and runs nothing itself. wait_for_wp, wpcli and
 # setup_single_site come from run.sh and are only called later.

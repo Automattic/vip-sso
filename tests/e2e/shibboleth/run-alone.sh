@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs only the Shibboleth instance and its spec on a stack of its own
-# (PA-vip-sso-188): mysql, wordpress-shib, cli-shib and shib-idp, under its own
+# Runs only the Shibboleth instance and its spec on a stack of its own:
+#mysql, wordpress-shib, cli-shib and shib-idp, under its own
 # compose project name, then specs/shibboleth-idp.spec.js. For a throwaway
 # worktree, before the full run.sh: the lessons say a new instance's specs run
 # alone as soon as their target is committed.

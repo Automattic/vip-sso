@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-154 and PA-vip-sso-173: the settings screen says when
+ * The settings screen says when
  * administrator-level accounts are not bound and so cannot sign in with SSO.
  *
  * The notice reads the census snapshot (Census\snapshot()) and counts nothing:
@@ -370,7 +370,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertSame( '', $this->notice() );
 	}
 
-	// --- PA-vip-sso-173: the notice reads the snapshot and counts nothing -------
+	// --- the notice reads the snapshot and counts nothing -------
 
 	/**
 	 * Red on faa6940: the notice there ran one role_holders() statement (or
@@ -443,7 +443,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 	}
 
 	/**
-	 * A snapshot whose read failed (PA-vip-sso-172's `read_error`) is stale, and
+	 * A snapshot whose read failed (the census snapshot's `read_error`) is stale, and
 	 * the job does not book itself again after it: the screen books the retry
 	 * for a transient failure and says so; a permanent one under the current
 	 * token books nothing (it would fail the same way). Either way the notice
@@ -758,7 +758,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 		$this->assertSame( [ 9, 21 ], $census['unbound'], 'a Super Admin with no role anywhere is counted too' );
 
 		$statements = $GLOBALS['wpdb']->queries;
-		// 0.14.0 (PA-vip-sso-172): the main site alone first (V4-02), then one statement per page of up to 200 other sites.
+		// 0.14.0: the main site alone first (V4-02), then one statement per page of up to 200 other sites.
 		$this->assertCount( 2, $statements, 'one statement for the main site, one for the page of the other sites' );
 		$this->assertStringStartsWith( "SELECT user_id FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key IN ('wp_capabilities', 'wp_capabilities', ", $statements[0], 'the main site alone, read through the meta_key index, which the statement names' );
 		$this->assertStringStartsWith( "SELECT user_id FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key IN ('wp_5_capabilities', ", $statements[1], 'exact capabilities keys of the other sites' );
@@ -788,7 +788,7 @@ class AdminUnboundAdminsNoticeTest extends TestCase {
 
 		$census = $this->live();
 
-		// 0.14.0 (PA-vip-sso-172): the walk stops at the failed page; there is no fallback count.
+		// 0.14.0: the walk stops at the failed page; there is no fallback count.
 		$this->assertSame( 'network', $census['accounts']['scope'] );
 		$this->assertFalse( $census['accounts']['complete'], 'the count says it is incomplete' );
 		$this->assertTrue( $census['accounts']['truncated'] );

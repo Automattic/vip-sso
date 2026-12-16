@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-097 (ASR-02): the unauthenticated SOAP logout parser is reachable
+ * (ASR-02): the unauthenticated SOAP logout parser is reachable
  * only on a site whose identity provider advertises a SOAP SingleLogoutService.
  *
  * Config\soap_logout_advertisement() reads the IdP metadata document the

@@ -6,7 +6,7 @@
  *   R13 - no raw `$wpdb` in the VIP layer outside `src/store.php`. That file
  *         is the plugin's only database access: prepared statements on its
  *         two tables, nothing else. Approved by Chris 2026-10-28 (open-items
- *         item 8) to replace the PA-vip-sso-040 property exception. The pins
+ *         item 8) to replace the property exception. The pins
  *         below are the fence: the allowlisted `$wpdb` members, every
  *         statement prepared from one string literal, the exact statement
  *         list, the exact schema, no DDL reachable from a request handler,
@@ -56,7 +56,7 @@ class StaticGuardsTest extends TestCase {
 
 	/**
 	 * The one read outside the plugin's own tables (red-team 0.12.1 PR-02,
-	 * PA-vip-sso-157, SecUnit ruling 2026-11-17): Store\role_holders() reads
+	 * SecUnit ruling 2026-11-17): Store\role_holders() reads
 	 * the capabilities rows of WordPress's user meta table, read-only, through
 	 * an exact `meta_key IN (...)` list of 200 keys (Store\ROLE_HOLDER_SITES)
 	 * and the table's `meta_key` index, which the statement names: without
@@ -71,7 +71,7 @@ class StaticGuardsTest extends TestCase {
 	/**
 	 * The statements the store may prepare (plan 5.3 item 4), verbatim. The two
 	 * `kind = %d AND expires_at` deletes are the per-account binding lock's reap
-	 * of an expired row and its exact-row release (PA-vip-sso-136).
+	 * of an expired row and its exact-row release.
 	 */
 	private const STORE_STATEMENTS = array(
 		'INSERT IGNORE INTO %i (claim_key, kind, expires_at) VALUES (UNHEX(%s), %d, %d)',
@@ -314,7 +314,7 @@ class StaticGuardsTest extends TestCase {
 		$body = $status[0] ?? '';
 
 		$this->assertNotSame( '', $body, 'status() is in src/store.php' );
-		$this->assertSame( 1, preg_match_all( '/->(?:get_var|get_row|get_results|query)\(/', $body ), 'status() issues one statement (PA-vip-sso-130, plan 5.1)' );
+		$this->assertSame( 1, preg_match_all( '/->(?:get_var|get_row|get_results|query)\(/', $body ), 'status() issues one statement (plan 5.1)' );
 		$this->assertSame( 0, substr_count( $body, 'table_exists(' ), 'no SHOW TABLES on the healthy path' );
 		$this->assertSame( 1, substr_count( $body, 'unavailable_reason(' ), 'a failed statement is named by the failure-path helper only' );
 	}
@@ -420,7 +420,7 @@ class StaticGuardsTest extends TestCase {
 		}
 	}
 
-	// ---- PA-vip-sso-160: every binding row is written under the account lock ----
+	// ---- every binding row is written under the account lock ----
 
 	/** The constants that name a binding or approval user meta key, and the literal prefixes behind them. */
 	private const BINDING_META_KEYS     = array( 'NAME_ID_META_KEY', 'NAME_ID_KEY_PREFIX', 'NAME_ID_IDP_META_KEY', 'NAME_ID_CERT_META_KEY', 'APPROVAL_META', 'APPROVAL_IDP_META' );
@@ -443,7 +443,7 @@ class StaticGuardsTest extends TestCase {
 		'write_binding_locked',
 		'remove_binding_rows',
 		'claim_approval',
-		// PA-vip-sso-167: the row helpers every value-scoped or tracked write goes through, and the reconcile's accept path.
+		// The row helpers every value-scoped or tracked write goes through, and the reconcile's accept path.
 		'add_binding_row',
 		'take_back_rows',
 		'delete_rows_read',
@@ -453,7 +453,7 @@ class StaticGuardsTest extends TestCase {
 	);
 
 	/**
-	 * The census (src/census.php, PA-vip-sso-172) reads the user meta table
+	 * The census (src/census.php) reads the user meta table
 	 * through Store\role_holders() only: it is in the R13 scan, holds no
 	 * `$wpdb`, and the store's statement list is unchanged by it.
 	 */
@@ -472,12 +472,12 @@ class StaticGuardsTest extends TestCase {
 	/**
 	 * Core functions that change a user meta row named by its meta ID. The
 	 * call carries no key, so every call counts as a binding write and must be
-	 * under the lock (PA-vip-sso-167: Identity\take_back_rows() deletes the
+	 * under the lock (Identity\take_back_rows() deletes the
 	 * rows a late request added by meta ID).
 	 */
 	private const META_ID_WRITERS = array( 'delete_metadata_by_mid', 'update_metadata_by_mid' );
 
-	/** Every shipped PHP file the writer pin reads: src/, and since PA-vip-sso-167 the uninstaller, the platform class and the plugin file. */
+	/** Every shipped PHP file the writer pin reads: src/, and the uninstaller, the platform class and the plugin file. */
 	private function binding_writer_files(): array {
 		$root  = dirname( __DIR__ );
 		$files = array();
@@ -529,7 +529,7 @@ class StaticGuardsTest extends TestCase {
 		$parens    = 0;
 		$locks     = array(); // Paren depths at which a with_binding_lock() argument list closes.
 		$count     = count( $tokens );
-		// Core's generic forms too (PA-vip-sso-167): add_metadata( 'user', $id, <key>, ... ) writes the same row.
+		// Core's generic forms too: add_metadata( 'user', $id, <key>, ... ) writes the same row.
 		$meta_call = array( 'add_user_meta', 'update_user_meta', 'delete_user_meta', 'add_metadata', 'update_metadata', 'delete_metadata' );
 
 		for ( $i = 0; $i < $count; $i++ ) {
@@ -662,10 +662,10 @@ class StaticGuardsTest extends TestCase {
 			$found = array_merge( $found, $this->binding_writer_violations( (string) file_get_contents( $file ), $label ) );
 		}
 
-		$this->assertSame( array(), $found, 'a binding or approval row is written, or a locked-only function is called, outside Identity\\with_binding_lock() (PA-vip-sso-160)' );
+		$this->assertSame( array(), $found, 'a binding or approval row is written, or a locked-only function is called, outside Identity\\with_binding_lock()' );
 	}
 
-	/** Review 0.13.0 Q4 (PA-vip-sso-167): the pin reads every shipped PHP file, not only src/. */
+	/** Review 0.13.0 Q4: the pin reads every shipped PHP file, not only src/. */
 	public function test_the_binding_writer_pin_reads_the_uninstaller_the_platform_class_and_the_plugin_file(): void {
 		$files = $this->binding_writer_files();
 
@@ -744,7 +744,7 @@ class StaticGuardsTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-178: reading a binding subject from the assertion writes
+	 * Reading a binding subject from the assertion writes
 	 * nothing. The subject only decides which hash the existing, locked
 	 * writers (write_binding(), the approval claim, the CLI) are handed, so
 	 * every binding write keeps its per-account lock.
@@ -908,7 +908,7 @@ class StaticGuardsTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-137: the token-based VIP Dashboard organization sync is gone
+	 * The token-based VIP Dashboard organization sync is gone
 	 * and must stay gone. No file in the loaded layer names the VIP Public API
 	 * or declares or uses a Dashboard namespace, src/dashboard.php does not
 	 * exist, and nothing in the layer can send an HTTP request, so no code path
@@ -953,7 +953,7 @@ class StaticGuardsTest extends TestCase {
 		}
 	}
 
-	/** PA-vip-sso-162: the NameID index migration is gone; only uninstall.php still names its cron hook, to clear a leftover event. */
+	/** the NameID index migration is gone; only uninstall.php still names its cron hook, to clear a leftover event. */
 	public function test_nothing_in_src_schedules_or_registers_the_removed_name_id_index_event(): void {
 		foreach ( $this->layer_files() as $file ) {
 			if ( 'uninstall.php' === basename( $file ) ) {
@@ -970,7 +970,7 @@ class StaticGuardsTest extends TestCase {
 		$this->assertStringContainsString( "'vip_sso_index_name_ids'", $uninstall, 'uninstall still clears a leftover event' );
 	}
 
-	// ---- R13 for the managed SP encryption keypair (PA-vip-sso-180) ----
+	// ---- R13 for the managed SP encryption keypair ----
 
 	/** The options API functions that read or write a stored option. */
 	private const OPTION_FUNCTIONS = '/\b(get_option|add_option|update_option|delete_option|get_site_option|add_site_option|update_site_option|delete_site_option|get_network_option|add_network_option|update_network_option|delete_network_option)\s*\(/';
@@ -980,7 +980,7 @@ class StaticGuardsTest extends TestCase {
 		$store = $this->source_without_comments( dirname( __DIR__ ) . '/src/store.php' );
 
 		$this->assertSame( 1, substr_count( $store, "'vip_sso_sp_keypair'" ), 'one definition' );
-		$this->assertSame( 1, substr_count( $store, "'vip_sso_sp_signing_keypair'" ), 'one definition of the signing keypair option (PA-vip-sso-191)' );
+		$this->assertSame( 1, substr_count( $store, "'vip_sso_sp_signing_keypair'" ), 'one definition of the signing keypair option' );
 
 		foreach ( $this->layer_files() as $file ) {
 			$code = $this->source_without_comments( $file );
@@ -1028,7 +1028,7 @@ class StaticGuardsTest extends TestCase {
 		);
 
 		// Added without autoload (a site option has none), and updated without it too.
-		// PA-vip-sso-191: the option is the one sp_key_option() names for the keypair's purpose.
+		// The option is the one sp_key_option() names for the keypair's purpose.
 		$this->assertStringContainsString( "add_option( sp_key_option( \$purpose ), \$record, '', false )", $block[0] );
 		$this->assertStringContainsString( 'update_option( $option, $record, false )', $block[0] );
 		$this->assertStringContainsString( '$option = sp_key_option( $purpose );', $block[0] );

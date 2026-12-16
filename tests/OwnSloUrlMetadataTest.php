@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-199: a SingleLogoutService Location in IdP metadata (pasted or
+ * A SingleLogoutService Location in IdP metadata (pasted or
  * from VIP_SAML_IDP_METADATA_XML_PATH) that names this site is dropped from
  * the config, warned about in the settings status block and preflight, and
  * costs no extra main-site read.

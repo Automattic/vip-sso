@@ -378,7 +378,7 @@ class NetworkRoleFanoutTest extends TestCase {
 	}
 
 	/**
-	 * Deliberate (PA-vip-sso-022): a role map of a shape VIP SSO does not
+	 * Deliberate: a role map of a shape VIP SSO does not
 	 * recognize is a configuration mistake. Revoking on it would strip Super
 	 * Admin from every administrator who signs in after a typo, a lockout, so
 	 * Super Admin is retained. The queued network-role target is still

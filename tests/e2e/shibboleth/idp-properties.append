@@ -1,5 +1,5 @@
 
-# --- e2e overrides (PA-vip-sso-188), appended to the image's idp.properties ---
+# --- e2e overrides, appended to the image's idp.properties ---
 # The IdP answers over HTTPS at localhost:8105 with the image's own
 # self-signed certificate (the browser contexts ignore HTTPS errors); the SP
 # under test never calls it server to server, only the browser does.

@@ -192,7 +192,7 @@ add_filter( 'wpsimplesaml_force', function ( $force ) {
 } );
 
 /**
- * SEC-P2 (PA-vip-sso-014): the kill switch revokes the platform 2FA
+ * SEC-P2: the kill switch revokes the platform 2FA
  * exemption for SSO sessions that were already open when it was flipped.
  * The kill-switch instance (8093) has the switch on from boot, so it can
  * never hold an SSO session; this runs on the default instance, where

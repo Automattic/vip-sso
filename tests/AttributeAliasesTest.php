@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-182: attribute names recognized automatically (plan 0.15.0
+ * Attribute names recognized automatically (plan 0.15.0
  * section 3.4), the NameID standing in for a missing email (D-E1), the login
  * following the email attribute (G4), and the matched names preflight shows.
  *

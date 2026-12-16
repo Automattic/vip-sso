@@ -378,18 +378,18 @@ function decrypt_assertion_for_screening( \DOMDocument $dom, $pem ) {
  * - Key transport other than RSA-OAEP, at both layers: an EncryptedID
  *   inside an assertion the attacker encrypted with OAEP can still carry a
  *   victim's RSA-1.5 key.
- * - A SAMLResponse that is not strict base64 (PA-vip-sso-021): the screen
+ * - A SAMLResponse that is not strict base64: the screen
  *   reads the same slashed bytes php-saml reads and refuses anything a
  *   lenient decoder could read differently, so the checks below cannot be
  *   skipped with one crafted byte.
- * - Ciphertext decrypted only when authenticated first (PA-vip-sso-004):
+ * - Ciphertext decrypted only when authenticated first:
  *   covered by a verified IdP signature on the Response root, or AES-GCM
  *   throughout (ciphertext_authentication()). Anything else is refused
  *   before any private-key or symmetric operation, so altered AES-CBC
  *   ciphertext never becomes plaintext and no refusal's timing can depend
  *   on it. Escape hatch: VIP_SAML_ALLOW_UNAUTHENTICATED_CBC.
  * - Signature and digest algorithms outside SAFE_SIGNATURE_METHODS and
- *   SAFE_DIGEST_METHODS (PA-vip-sso-037), by identifier only, before any
+ *   SAFE_DIGEST_METHODS, by identifier only, before any
  *   signature is verified, in the response and inside an encrypted
  *   assertion. Escape hatch for SHA-1: VIP_SAML_ALLOW_SHA1.
  * - One uniform refusal for every decryption failure, whatever the cause
@@ -576,8 +576,8 @@ function is_per_site_mode() {
 
 /**
  * In per-site mode, refuse a sign-in response that upstream's cross-site
- * delegation is about to forward to another host or blog (PA-vip-sso-073,
- * review A1-7).
+ * delegation is about to forward to another host or blog
+ * (review A1-7).
  *
  * Each site is its own service provider in this mode, so a response is
  * addressed to the site it was posted to and forwarding has no legitimate
@@ -620,7 +620,7 @@ function refuse_implicit_local_forward() {
 	if ( '' !== $host ) {
 		// The host comes from the request (RelayState): cap it at DNS length.
 		// One event for both paths (verify here, login in refuse_response_at_login()),
-		// told apart by reason, as every other sign-in refusal is (PA-vip-sso-067).
+		// told apart by reason, as every other sign-in refusal is.
 		refuse_sign_in( 'implicit_local_forward', array( 'host' => substr( $host, 0, 253 ) ) );
 	}
 }
@@ -1004,7 +1004,7 @@ function clear_sign_in_flags() {
 }
 
 /**
- * Open the account-creation window (PA-vip-sso-067, PA-036 follow-up).
+ * Open the account-creation window (a forced SSO follow-up).
  * Upstream creates an account with wp_insert_user(), returns its WP_Error,
  * and then dies with the error's message text alone, so the error code is
  * gone by the time sign_in_refusal_code() sees the refusal. Between this
@@ -1402,7 +1402,7 @@ function block_sso_login_redirect_when_killed( $username = '', $password = '' ) 
  * The line is written for every refusal of a signed-in user. A request with
  * no signed-in user is anonymous and repeatable (anyone can request
  * /sso/login or /sso/metadata), so its line is written at most once an hour
- * for each site and action (PA-vip-sso-169): one object cache add, never an
+ * for each site and action: one object cache add, never an
  * option or transient write, and without a persistent object cache one line
  * per request as before (audit_line_recently_written()). The refusal itself
  * is the same either way.
@@ -1431,7 +1431,7 @@ const UNCONFIGURED_ACTIONS = array( 'login', 'verify', 'sls' );
 
 /**
  * Answer a request to an /sso/ action on a site with no SSO configuration
- * with a 400 instead of upstream's 500 (PA-vip-sso-198).
+ * with a 400 instead of upstream's 500.
  *
  * ROOT CAUSE. Upstream's endpoint() (`template_redirect` 9) calls
  * `instance()` before it dispatches any action. With no identity provider
@@ -1946,8 +1946,8 @@ function purge_expired_replay_records() {
 /**
  * Keep purge_expired_replay_records() scheduled, on the main site only (the
  * option records live there, and the claims are purged by the same job).
- * The booking does not depend on which site wins claims (PA-vip-sso-133,
- * verify 0.11.0 V1-04, red-team F-01; third attempt after PA-vip-sso-119).
+ * The booking does not depend on which site wins claims
+ * (verify 0.11.0 V1-04, red-team F-01; third attempt).
  * It is made from three places, all on the main site:
  *
  * - the table installer, once the tables exist (install_store(), switched to
@@ -1962,8 +1962,8 @@ function purge_expired_replay_records() {
  * nothing and reads nothing for it: the sub-site returns at is_main_site(),
  * and the main site pays one read of the autoloaded cron option, no query.
  * Asking "is an identity provider configured here" instead missed a per-site
- * network whose main site has none while a sub-site does (PA-vip-sso-119,
- * red-team V96-01), and cost a settings read on every request of a site
+ * network whose main site has none while a sub-site does
+ * (red-team V96-01), and cost a settings read on every request of a site
  * without a persistent object cache (verify V1-05). An event that is already
  * scheduled is left alone.
  */
@@ -2083,8 +2083,8 @@ function record_authenticating_cookie( $cookie_elements, $user ) {
 /**
  * Whether the session behind the cookie that authenticated this request must
  * be refused on this site: per-site multisite mode, this site forces SSO, and the
- * session was not started by a SAML sign-in on this site (PA-vip-sso-077,
- * red-team 0.9.1 P-01).
+ * session was not started by a SAML sign-in on this site
+ * (red-team 0.9.1 P-01).
  *
  * Forced SSO is otherwise enforced only at login, and the LOGGED_IN cookie
  * is shared by sibling sites on a subdirectory network and on a subdomain
@@ -2217,7 +2217,7 @@ function refuse_non_saml_session_on_forced_site( $user_id ) {
 }
 
 /**
- * Action callback for `set_current_user` (PA-vip-sso-105, item 7A): judge a
+ * Action callback for `set_current_user` (item 7A): judge a
  * cookie session again whenever the current user is set, so a user set by
  * code that never ran `determine_current_user` at priority 99 (a later
  * wp_set_current_user() for a session cookie) is refused exactly as there.
@@ -2255,7 +2255,7 @@ function refuse_non_saml_session_when_user_set() {
 
 /**
  * Re-validate, for a user resolved before VIP SSO hooked, the cookie core
- * accepts on `determine_current_user` (PA-vip-sso-117, verify 0.9.6 V1-03).
+ * accepts on `determine_current_user` (verify 0.9.6 V1-03).
  * Core tries the auth cookie first (priority 10, wp_validate_auth_cookie()
  * with the default scheme: SECURE_AUTH_COOKIE over HTTPS, AUTH_COOKIE
  * otherwise, on any request type), then, at priority 20 and outside the
@@ -2305,7 +2305,7 @@ function revalidate_early_resolved_cookie( $user_id ) {
 }
 
 /**
- * Action callback for `init` at priority 0 (PA-vip-sso-105, item 7A): the
+ * Action callback for `init` at priority 0 (item 7A): the
  * catch-up for a request whose current user was resolved before VIP SSO
  * hooked `determine_current_user` (an earlier mu-plugin called
  * wp_get_current_user()). Neither the gate nor the cookie recorder saw that
@@ -2418,7 +2418,7 @@ function remember_saml_session_for_logout() {
  * scoped by the IdP this site's configuration names): every session on a
  * single site or in network mode, so a subsite on another host does not
  * stay signed in; with per-site SSO configs, only this site's SAML sessions
- * unless the account is bound under that IdP (PA-vip-sso-151). The
+ * unless the account is bound under that IdP. The
  * LogoutResponse would otherwise end only the session on the host it lands
  * on.
  *
@@ -2473,7 +2473,7 @@ function idp_logout_url( $session, $user_id = 0 ) {
 
 	try {
 		// Signed with the managed signing key unless an operator keypair
-		// signs, or request signing is off (PA-vip-sso-191).
+		// signs, or request signing is off.
 		\WPVIP\SSO\SpSigningKey\sign_with( $auth );
 
 		$url = (string) $auth->logout(
@@ -2504,7 +2504,7 @@ function idp_logout_url( $session, $user_id = 0 ) {
  *
  * Routing: a SOAP envelope goes to action_sls_soap(); a POST whose form
  * body carries SAMLRequest or SAMLResponse goes to action_sls_post() (the
- * HTTP-POST binding, PA-vip-sso-143); everything else to
+ * HTTP-POST binding); everything else to
  * action_sls_redirect(). php-saml itself supports only HTTP-Redirect for
  * SLO. Each handles:
  * - a LogoutRequest from the IdP: must carry a Signature (fail closed;
@@ -2516,8 +2516,8 @@ function idp_logout_url( $session, $user_id = 0 ) {
  * This is an unauthenticated endpoint that terminates sessions, which is
  * why an unsigned request is refused before php-saml sees it. A SOAP
  * (back-channel) POST is further limited to a site whose identity provider
- * metadata lists a SOAP SingleLogoutService (dispatch_soap_logout(),
- * PA-vip-sso-097); the cheap ':Envelope' marker below only routes.
+ * metadata lists a SOAP SingleLogoutService (dispatch_soap_logout());
+ * the cheap ':Envelope' marker below only routes.
  */
 function action_sls() {
 	$auth = saml_auth();
@@ -2552,8 +2552,8 @@ function action_sls_redirect( $auth ) {
 	// phpcs:disable WordPress.Security.NonceVerification.Recommended -- SAML messages are authenticated by their XML signature, not a nonce.
 	// A request that carries both messages is neither a LogoutRequest nor a
 	// LogoutResponse, and the plugin and the SAML library would pick different
-	// ones. Refuse it first, on key presence alone, whether or not it is signed
-	// (PA-vip-sso-054). No session is ended and nothing is recorded as used.
+	// ones. Refuse it first, on key presence alone, whether or not it is signed.
+	//No session is ended and nothing is recorded as used.
 	if ( isset( $_GET['SAMLRequest'] ) && isset( $_GET['SAMLResponse'] ) ) {
 		log_event( 'slo_rejected', array( 'reason' => 'ambiguous_message' ) );
 		wp_die( esc_html__( 'Could not process the logout message.', 'vip-sso' ), '', array( 'response' => 400 ) );
@@ -2582,7 +2582,7 @@ function action_sls_redirect( $auth ) {
 
 	// The signature is checked over the raw query string and the message is
 	// parsed from $_GET. Refuse any query where those two can differ, before
-	// either is read (PA-vip-sso-094).
+	// either is read.
 	refuse_ambiguous_redirect_parameters();
 
 	// Algorithm identifier (SigAlg) only, before the signature is verified.
@@ -2626,7 +2626,7 @@ function action_sls_redirect( $auth ) {
 	// when that URL is empty, and a POST value overrides the signed GET one,
 	// so with no URL configured the redirect target would be attacker
 	// chosen. Hide RelayState from it for the call and fail closed after
-	// (PA-vip-sso-096, ASR-03). The sessions the request names still end.
+	// (ASR-03). The sessions the request names still end.
 	$no_response_url = isset( $_GET['SAMLRequest'] ) && '' === trim( (string) $auth->getSettings()->getIdPSLOResponseUrl() ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 	$had_relay_state = array_key_exists( 'RelayState', $_REQUEST ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only saved and restored around php-saml's call; the signed SAML message is what authenticates.
 	$saved_relay     = $had_relay_state ? $_REQUEST['RelayState'] : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- saved and restored verbatim, never used.
@@ -2648,7 +2648,7 @@ function action_sls_redirect( $auth ) {
 
 				// The NameID is read: the encryption key's job is done. php-saml
 				// signs the LogoutResponse next, with the managed signing key in
-				// its place (PA-vip-sso-191), or unsigned, never with that key.
+				// its place, or unsigned, never with that key.
 				if ( 'SAMLRequest' === $type ) {
 					\WPVIP\SSO\SpSigningKey\sign_with( $auth );
 				}
@@ -2674,8 +2674,8 @@ function action_sls_redirect( $auth ) {
 
 	// php-saml refuses a valid response whose status is not Success with this
 	// one error, after every check, ours and its own, has passed and the
-	// response is claimed. Land it like a Success one, with a warning
-	// (PA-vip-sso-150): the site session already ended at sign-out.
+	// response is claimed. Land it like a Success one, with a warning:
+	//the site session already ended at sign-out.
 	$not_success = ( 'SAMLResponse' === $type && array( 'logout_not_success' ) === $auth->getErrors() )
 		? logout_response_not_success_fields( (string) $auth->getLastResponseXML() )
 		: null;
@@ -2735,7 +2735,7 @@ function action_sls_redirect( $auth ) {
  *   post_logout_response_refusal(), as on the HTTP-POST binding: an Issuer
  *   equal to the IdP entity ID, a Destination equal to the SLS URL, and a
  *   status code. A status other than Success is not refused
- *   (action_sls_redirect() lands it with a warning, PA-vip-sso-150).
+ *   (action_sls_redirect() lands it with a warning).
  *
  * The message is parsed by php-saml's own constructors from the same
  * `$_GET` bytes processSLO() will read, without wp_unslash(): WordPress
@@ -2767,7 +2767,7 @@ function claim_redirect_logout_message( $auth, $type ) {
 	}
 
 	// The HTTP-POST path's Issuer, exact Destination and status code rule, so a
-	// response is judged the same on both bindings (PA-vip-sso-146). Before
+	// response is judged the same on both bindings. Before
 	// the claim, so a refused response leaves the outgoing request unanswered.
 	if ( ! $is_request ) {
 		$refusal = post_logout_response_refusal( $message, $dom, $settings );
@@ -2888,7 +2888,7 @@ function is_post_logout_message() {
 }
 
 /**
- * SLS over the HTTP-POST binding (PA-vip-sso-143): an IdP that answers a
+ * SLS over the HTTP-POST binding: an IdP that answers a
  * logout, or starts one, by posting the message from the browser (Okta, for
  * one). Emits the outcome and exits; process_post_logout() holds the
  * decision logic and is what is unit tested.
@@ -2975,7 +2975,7 @@ function process_post_logout( $auth, $raw_body ) {
  *
  * A LogoutResponse that passes all of them lands on home whatever its
  * status; one that is not Success also writes `slo_response_warning`
- * `logout_not_success` (PA-vip-sso-150).
+ * `logout_not_success`.
  *
  * Events: `slo_rejected` for 1, 2, 6 and 8 (as on the Redirect path),
  * otherwise `slo_request_rejected` or `slo_response_rejected`.
@@ -3120,7 +3120,7 @@ function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
 		}
 
 		// A response's Issuer, Destination and Status rule before php-saml's
-		// own checks, as on the Redirect path (PA-vip-sso-146), so a fault
+		// own checks, as on the Redirect path, so a fault
 		// has one audit shape on both bindings: `slo_response_rejected`
 		// `wrong_issuer`, never `slo_rejected` `error` `wrong_issuer`.
 		$refusal = $is_request ? '' : post_logout_response_refusal( $message, $dom, $settings );
@@ -3150,7 +3150,7 @@ function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
 
 	if ( ! $is_request ) {
 		// Every check passed and the claim is made: a status other than
-		// Success lands the same way, with a warning (PA-vip-sso-150).
+		// Success lands the same way, with a warning.
 		$not_success = logout_response_not_success_fields( $xml );
 
 		if ( $not_success ) {
@@ -3166,7 +3166,7 @@ function decide_post_logout( $auth, string $raw_body, int &$warnings ): array {
 	end_sessions_named_in_front_channel_request( $xml, $auth );
 
 	// As the Redirect path: the LogoutResponse is signed with the managed
-	// signing key, after the NameID was read (PA-vip-sso-191).
+	// signing key, after the NameID was read.
 	\WPVIP\SSO\SpSigningKey\sign_with( $auth );
 
 	return post_logout_answer( $auth, (string) $message->id, $post['RelayState'] ?? null );
@@ -3187,7 +3187,7 @@ function post_logout_reference_uri( \DOMElement $signature ): string {
 }
 
 /**
- * The parameter parity rule for an HTTP-POST logout message: PA-vip-sso-094's
+ * The parameter parity rule for an HTTP-POST logout message:'s
  * rule (saml_parameters_agree()) applied to the body, and stricter. True,
  * so refused, when:
  *
@@ -3244,7 +3244,7 @@ function post_logout_parameters_ambiguous( string $raw_body, array $post, string
  * for both bindings: process_post_logout() and
  * claim_redirect_logout_message() call it before the claim.
  *
- * A status other than Success is not refused here (PA-vip-sso-150): the
+ * A status other than Success is not refused here: the
  * site session already ended at sign-out, so such a response is claimed
  * and landed like a Success one, with a warning
  * (logout_response_not_success_fields()). Only a response with no status
@@ -3268,7 +3268,7 @@ function post_logout_response_refusal( $response, \DOMDocument $dom, $settings )
 
 	// Required, not only matched when present: a signed LogoutResponse over
 	// HTTP-Redirect or HTTP-POST MUST carry Destination (SAML bindings
-	// 3.4.5.2, 3.5.5.2; PA-vip-sso-150). php-saml checks it only when present.
+	// 3.4.5.2, 3.5.5.2). php-saml checks it only when present.
 	if ( ! $root->hasAttribute( 'Destination' ) || (string) ( $sp['singleLogoutService']['url'] ?? '' ) !== $root->getAttribute( 'Destination' ) ) {
 		return 'wrong_destination';
 	}
@@ -3284,7 +3284,7 @@ function post_logout_response_refusal( $response, \DOMDocument $dom, $settings )
 
 /**
  * The `slo_response_warning` fields for a LogoutResponse whose top-level
- * status is not Success (PA-vip-sso-150), for a response that has passed
+ * status is not Success, for a response that has passed
  * every check and been claimed: Okta, for one, answers with a non-Success
  * status when its own session has already ended. The site session ended at
  * sign-out, so the response lands like a Success one.
@@ -3500,7 +3500,7 @@ function action_sls_soap( $auth, $envelope ) {
 /**
  * The SOAP branch's policy gate, then its decision logic. The gate runs
  * first and reads only the IdP metadata the site already holds (policy
- * before parsing, PA-vip-sso-097 / ASR-02): a site whose identity provider
+ * before parsing, / ASR-02): a site whose identity provider
  * does not list a SOAP SingleLogoutService never reaches the envelope parse,
  * the transform screen or the signature check. It answers with the same
  * SOAP fault as every other refusal, so the reply tells a caller nothing
@@ -3559,7 +3559,7 @@ const ROOT_SIGNATURE_NAMESPACES = array(
  * assertion) wrapped inside a message the attacker wrote passes. This
  * accepts only a signature that is a direct child of the expected root and
  * whose single Reference resolves, the way xmlseclibs resolves it, to that
- * root. Steps, in order (PA-vip-sso-004 plan, section 6.2):
+ * root. Steps, in order ( plan, section 6.2):
  *
  * 1. The root is the element `$root_xpath` names and has a non-empty `ID`.
  * 2. Exactly one `ds:Signature` is a direct child of the root.
@@ -3580,7 +3580,7 @@ const ROOT_SIGNATURE_NAMESPACES = array(
  * endpoint (has_unsafe_signature_transform()). Callers refuse those earlier
  * too; the helper no longer relies on it. No filter can relax any step.
  *
- * Reused by PA-vip-sso-004 for the sign-in Response, so the root XPath is a
+ * Reused for the sign-in Response, so the root XPath is a
  * parameter: `/samlp:LogoutRequest/ds:Signature`, `/samlp:Response/ds:Signature`.
  *
  * @param \DOMDocument $dom        Parsed message.
@@ -3745,7 +3745,7 @@ function configured_signing_certs( array $idp_data ): array {
 
 /**
  * Which configured IdP certificate verified a sign-in response, without
- * touching php-saml's verification (PA-vip-sso-055).
+ * touching php-saml's verification.
  *
  * php-saml has already accepted the response; this only labels it. Each
  * configured certificate is tried alone, through the public
@@ -3887,8 +3887,8 @@ const XMLENC_NAMESPACES = array(
 
 /**
  * How an encrypted sign-in response's ciphertext is authenticated, decided
- * before anything is decrypted, or null when it is not (PA-vip-sso-004,
- * policy D).
+ * before anything is decrypted, or null when it is not
+ * (policy D).
  *
  * xmlseclibs 3.1 strips AES-CBC padding without checking it, and CBC has no
  * integrity of its own, so decrypting attacker-altered CBC ciphertext and
@@ -4012,7 +4012,7 @@ function allows_unauthenticated_cbc() {
 }
 
 /**
- * Signature algorithms accepted on an inbound SAML message (PA-vip-sso-037):
+ * Signature algorithms accepted on an inbound SAML message:
  * RSA and ECDSA with SHA-256, SHA-384 or SHA-512. php-saml accepts RSA-SHA1
  * on every binding (and resolves some unrelated URIs to it), so anything
  * else is refused by its identifier, before php-saml verifies anything.
@@ -4231,7 +4231,7 @@ function refuse_ambiguous_redirect_parameters() {
 	}
 }
 
-/** The SAML binding parameter names the logout parity checks judge (PA-vip-sso-094). */
+/** The SAML binding parameter names the logout parity checks judge. */
 const SAML_BINDING_PARAMETERS = array( 'SAMLRequest', 'SAMLResponse', 'RelayState', 'SigAlg', 'Signature' );
 
 /**
@@ -4662,7 +4662,7 @@ function decide_soap_logout( $auth, $envelope, &$warnings ) {
 	end_sessions_named_in_request( $request->getXML(), \WPVIP\SSO\Identity\verified_idp( $settings ) );
 
 	// The answer is signed whenever the settings hold a key and a
-	// certificate (the managed signing pair, or the operator's, PA-005) and
+	// certificate (the managed signing pair, or the operator's) and
 	// VIP_SAML_SIGN_REQUESTS is not false: with it false, unsigned, with any
 	// key (red team 0.15.1 CH-03). Never with a managed encryption key,
 	// whatever certificate php-saml finds beside it (CH-02, PR-05). Never a
@@ -4839,14 +4839,14 @@ function end_sessions_named_in_request( $request_xml, $idp = '' ) {
 
 /**
  * Which of an account's sessions a verified LogoutRequest ends, and ending
- * them (PA-vip-sso-088, red-team 0.9.2 C-02).
+ * them (red-team 0.9.2 C-02).
  *
  * Every session, unless per-site SSO configs are in play (Identity\idp_scoped())
  * and the account is not bound under the IdP that verified the message. That
  * IdP's operator can name any account by email or login, so for an account
  * bound under no IdP (a password-only Super Admin, say) or recorded under no
  * IdP yet, the message ends only the sessions a SAML sign-in on this site
- * started (the `vip_saml_site` flag, PA-vip-sso-077): password sessions and
+ * started (the `vip_saml_site` flag): password sessions and
  * sessions from other sites survive. A session flagged before 0.9.1 has no
  * site and is left alone. An unknown IdP ('') narrows too. Network mode and
  * single sites, and an account bound under the verifying IdP, are unchanged.
@@ -5112,11 +5112,11 @@ function end_sessions_named_in_front_channel_request( string $xml, $auth ) {
  * session only when it belongs to the user who signed out. wp_logout()
  * destroyed the session that started the logout, and single_logout_at_idp()
  * already ended the sessions an IdP logout would end before it sent the
- * browser to the IdP (PA-vip-sso-151): on a single site and in network mode
+ * browser to the IdP: on a single site and in network mode
  * every session of the user, the main site's (sp_home_url()) included. So
  * the response usually ends nothing; this stays as a backstop for a session
  * of that same user that is still open in this browser. The response
- * answers a request this site sent (PA-vip-sso-028), but not a browser, so
+ * answers a request this site sent, but not a browser, so
  * it is matched to the user recorded with the request: someone else who
  * opens a response kept by the user who signed out stays signed in (V-04).
  * A record without a user (written by 0.7.0) ends nothing.
@@ -5175,7 +5175,7 @@ const NAME_ID_IDP_META_KEY = '_vip_saml_name_id_idp';
 /**
  * SHA-256 fingerprints (lowercase hex of the DER) of the IdP signing
  * certificates the site configured for the entityId an account's binding was
- * made under (PA-vip-sso-055), one row each, at most four, oldest dropped. A
+ * made under, one row each, at most four, oldest dropped. A
  * 0.9.0 binding's single row is a set of one. Written beside the IdP row,
  * cleared with the binding. A sign-in verified by a certificate outside the
  * set is refused unless it is the rotation certificate (VIP_SAML_IDP_CERT_NEW),
@@ -5198,7 +5198,7 @@ function name_id_hash( $name_id, $name_id_format ) {
 }
 
 /**
- * The binding hash of a subject attribute value (PA-vip-sso-178): the stand-in
+ * The binding hash of a subject attribute value: the stand-in
  * for a transient or absent NameID. Its own namespace: the preimage starts
  * with a NUL byte, which XML 1.0 forbids in any NameID value or Format and
  * which `wp vip-sso bind` refuses, so name_id_hash() can never produce the
@@ -5231,7 +5231,7 @@ function subject_hash( $attribute, $value ) {
  * VIP_SAML_IDENTITY_BINDING=off this writes nothing: the index row is written
  * with the binding, and a bound account whose index row is missing gets it
  * back from the sign-in check itself, under the account lock
- * (Identity\refresh_bound_account(), PA-vip-sso-160). With `off` it is the
+ * (Identity\refresh_bound_account()). With `off` it is the
  * 0.6.0 behavior: the stored hash follows every sign-in, and so does the IdP
  * it was verified by (NAME_ID_IDP_META_KEY), through
  * Identity\follow_sign_in(), which takes the account lock when a row would

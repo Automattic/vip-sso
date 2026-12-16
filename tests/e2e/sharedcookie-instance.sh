@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The shared-cookie per-site multisite instance (wordpress-sharedcookie /
-# cli-sharedcookie, port 8101), PA-vip-sso-082. Kept out of run.sh, like
+# cli-sharedcookie, port 8101). Kept out of run.sh, like
 # persite-instance.sh. Sourced by run.sh after VIP_CONFIG, wait_for_wp and
 # wpcli are defined; it defines WORDPRESS_CONFIG_EXTRA_SHAREDCOOKIE and
 # setup_sharedcookie() and runs nothing itself.
@@ -46,7 +46,7 @@ setup_sharedcookie() {
 	# WP-CLI's `rewrite flush --hard` only ever writes the single-site
 	# .htaccess block, so /forced/wp-admin/ would fall through to index.php and
 	# redirect to itself. Write the standard WordPress subdirectory multisite
-	# rules last, after both flushes, so nothing overwrites them (PA-vip-sso-090).
+	# rules last, after both flushes, so nothing overwrites them.
 	docker compose exec -T -u root cli-sharedcookie sh -c 'cat > /var/www/html/.htaccess && chmod 644 /var/www/html/.htaccess' <<'HTACCESS'
 # BEGIN WordPress
 RewriteEngine On

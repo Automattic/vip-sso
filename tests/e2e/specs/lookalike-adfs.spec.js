@@ -12,7 +12,7 @@ const LOWER_ESCAPE = /%(?:[0-9][a-f]|[a-f][0-9a-f])/;
 const UPPER_ESCAPE = /%(?:[0-9][A-F]|[A-F][0-9A-F])/;
 
 /**
- * PA-vip-sso-186 (plan 0.15.0 section 5, class D): a look-alike of AD FS (8211, IdP at
+ * (plan 0.15.0 section 5, class D): a look-alike of AD FS (8211, IdP at
  * adfs.localhost:8220). AD FS sends nothing until the relying party's issuance transform
  * rules say so, so the look-alike sends what the documented rules send: the email claim as
  * the NameID (format emailAddress), and the email, given name, surname and role claims

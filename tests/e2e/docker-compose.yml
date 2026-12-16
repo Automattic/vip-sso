@@ -6,12 +6,12 @@
 # tag is a label only; the digest is what Docker pulls. Bump both on
 # purpose, after a green run, as with VIP_MU_PLUGINS_REF in run.sh.
 x-wp-image: &wp-image wordpress:7.1.0-php8.2-apache@sha256:75c755113d8644a08519270d77e0c8bd14b7bea23910e3d165056870093869a2
-# The look-alike IdP's base (PA-vip-sso-186): the WP-CLI image on PHP 8.4, because SimpleSAMLphp 2.5
+# The look-alike IdP's base: the WP-CLI image on PHP 8.4, because SimpleSAMLphp 2.5
 # needs PHP 8.3 or newer and the WordPress images above are on 8.2. Pinned by digest like the rest.
 x-idp-base: &idp-base wordpress:cli-php8.4@sha256:37b7e3ed9b537788756f9b5c6dd8ec7c3f3053ee707abc67c776e453ba8f9e55
 x-cli-image: &cli-image wordpress:cli-2.12.0-php8.2@sha256:837d55d02196b5f4c92d236317c6d089ab1471348b31d1708888d444a0390979
 
-# The Shibboleth instance's identity provider (PA-vip-sso-188): the InCommon
+# The Shibboleth instance's identity provider: the InCommon
 # Trusted Access Platform (Internet2) Shibboleth IdP image, IdP 5.2.3 on Rocky
 # Linux 9, pinned by the index digest of its multi-arch tag as read from Docker
 # Hub on 2026-12-03. The tag is a label only. It is the one image pulled once
@@ -51,7 +51,7 @@ x-plugin-volume: &plugin-volume ../../:/var/www/html/wp-content/plugins/vip-sso:
 # meet in production: forced 2FA, Telemetry, security helpers. Test fixtures
 # load through the platform's own client-mu-plugins loader.
 x-mu-volume: &mu-volume ./.vip-mu-plugins:/var/www/html/wp-content/mu-plugins:ro
-# The cache instance (PA-vip-sso-175) is the one image that is built, not
+# The cache instance is the one image that is built, not
 # pulled: VIP's object-cache drop-in needs the memcached PHP extension, and an
 # extension compiled on another PHP patch release does not load (verify 0.13.1
 # r3 V3-07). The build starts from the same two pinned images as every other
@@ -397,7 +397,7 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
-  # --- Shared-cookie per-site instance (PA-vip-sso-082): a SUBDIRECTORY
+  # --- Shared-cookie per-site instance: a SUBDIRECTORY
   # multisite in per-site mode (VIP_SAML_NETWORK_MODE=false). The main site
   # (localhost:8101/) is never forced; the site at localhost:8101/forced/
   # is. WordPress does not set COOKIE_DOMAIN on a subdirectory network and
@@ -477,7 +477,7 @@ services:
       - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
-  # --- Table install instance (PA-vip-sso-125): a plain single site whose
+  # --- Table install instance: a plain single site whose
   # claim tables the spec drops and heals (store-install.spec.js). Its own
   # table prefix and database volume keep that away from every other
   # instance. WP-Cron is off so the spec decides when the install event runs.
@@ -509,7 +509,7 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
-  # --- Keycloak-defaults instance (PA-vip-sso-192, port 8106): IdP constants and
+  # --- Keycloak-defaults instance (port 8106): IdP constants and
   # nothing else (no SP keypair, role map or signature setting), against the one
   # Keycloak client left at Keycloak 26.0.8's defaults, which requires signed
   # AuthnRequests. keycloak-defaults.spec.js; defaults-instance.sh.
@@ -541,7 +541,7 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
-  # --- Cache instance (PA-vip-sso-175, port 8103): a SUBDIRECTORY multisite in
+  # --- Cache instance (port 8103): a SUBDIRECTORY multisite in
   # per-site mode (main site localhost:8103/, second site localhost:8103/second/;
   # the two share the host-wide binding cookie, as on 8101) with a PERSISTENT
   # object cache: memcached through VIP's own drop-in, mounted as
@@ -597,7 +597,7 @@ services:
       - ./fixtures/object-cache-vip-memcached.php:/var/www/html/wp-content/object-cache.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
-  # --- Shibboleth instance (PA-vip-sso-188, tests/e2e/shibboleth-instance.sh):
+  # --- Shibboleth instance (tests/e2e/shibboleth-instance.sh):
   # wordpress-shib (8104) has no IdP constants, no SP keypair and no role map:
   # only the IdP's published metadata, so the sign-in runs on the plugin's own
   # defaults. shib-idp (8105 -> 443) is the TAP Shibboleth IdP with
@@ -647,7 +647,7 @@ services:
       - ./fixtures/client-mu-env-override.php:/var/www/html/wp-content/client-mu-plugins/e2e-env-override.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
-  # --- Look-alike IdPs (PA-vip-sso-186, ports 8210 to 8213 and 8220): one SimpleSAMLphp
+  # --- Look-alike IdPs (ports 8210 to 8213 and 8220): one SimpleSAMLphp
   # container hosting four IdPs (Entra, AD FS, Google, Auth0), each configured with its
   # vendor's documented defaults, and one WordPress instance per IdP. Built, not pulled,
   # on a pinned PHP 8.4 image (x-idp-base; lookalike/Dockerfile);

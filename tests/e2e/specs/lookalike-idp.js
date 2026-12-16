@@ -1,5 +1,5 @@
 // @ts-check
-// Shared helpers for the look-alike IdP specs (PA-vip-sso-186). Not a spec: the
+// Shared helpers for the look-alike IdP specs. Not a spec: the
 // lookalike-*.spec.js files require it, as keycloak-objects.js is required elsewhere.
 //
 // One SimpleSAMLphp container (idp-lookalike, host port 8220) hosts four IdPs on four
@@ -184,7 +184,7 @@ function preflight( inst ) {
 	return report;
 }
 
-/** The `idp_profile` the config check reports (plan 0.15.0 section 5, PA-vip-sso-184). */
+/** The `idp_profile` the config check reports (plan 0.15.0 section 5). */
 function idpProfile( inst ) {
 	const config = preflight( inst ).checks.filter( ( c ) => c.id === 'config' );
 	expect( config, 'the config check is present once' ).toHaveLength( 1 );

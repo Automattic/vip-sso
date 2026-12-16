@@ -5,7 +5,7 @@ const AxeBuilder = require( '@axe-core/playwright' ).default;
 const { KC, kcAdminToken, loginViaKeycloak, loginLocally, setUserGroups, wp, wpResult } = require( './helpers' );
 
 /**
- * PA-vip-sso-154, reworked for 0.14.0 (PA-vip-sso-175 for PA-vip-sso-172 and 173, plan 3.1 and 3.2): on the
+ * Reworked for 0.14.0 (plan 3.1 and 3.2): on the
  * default instance (8090: SSO configured, binding strict by default) an existing administrator that no
  * operator has bound cannot sign in with SSO, and the settings screen says so. The notice is a count, the
  * two bind commands and a plain-text reference to the roll-out guide (the plugin has no published docs URL,
@@ -202,7 +202,7 @@ async function createKeycloakUser( request ) {
 
 test.describe.configure( { mode: 'serial' } );
 
-test.describe( 'PA-154 unbound administrator notice on the settings screen, from the census snapshot (0.14.0)', () => {
+test.describe( 'unbound administrator notice on the settings screen, from the census snapshot (0.14.0)', () => {
 	/** @type {string} */
 	let id;
 	/** @type {string[]} */

@@ -1,7 +1,7 @@
 <?php
 /**
  * Shared harness for the binding lock's forced-interleaving tests
- * (PA-vip-sso-160 and 161, plan 0.13.0 sections 3.1 and 3.2).
+ * (plan 0.13.0 sections 3.1 and 3.2).
  *
  * A test drives one request (a sign-in through VIP SSO's own
  * `wpsimplesaml_match_user` callbacks as bootstrap() registers them, or a
@@ -53,7 +53,7 @@ trait BindingRaceHarness {
 	/** @var int How many requests of this harness are running: above zero, the next one is another request landing inside it. */
 	private $race_depth = 0;
 
-	/** @var string[] Keypair labels the site lists as extra signing certificates, as pasted IdP metadata does (PA-vip-sso-167). */
+	/** @var string[] Keypair labels the site lists as extra signing certificates, as pasted IdP metadata does. */
 	private array $race_extras = [];
 
 	/** @var string The NameID Format php-saml reports for the next sign-ins; '' is the email format. */
@@ -237,7 +237,7 @@ trait BindingRaceHarness {
 			'x509cert'            => self::$race_keys['a'][1],
 		];
 
-		// Extra signing certificates, as pasted IdP metadata lists them (race_extras; PA-vip-sso-167).
+		// Extra signing certificates, as pasted IdP metadata lists them (race_extras).
 		if ( $this->race_extras ) {
 			$idp['x509certMulti'] = [ 'signing' => array_map( static fn( $label ) => self::$race_keys[ $label ][1], $this->race_extras ) ];
 		}

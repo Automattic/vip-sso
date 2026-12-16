@@ -178,7 +178,7 @@ verdict = {
 }
 problems = []
 if a.report_only:
-    # PA-vip-sso-175 (P1-C): the 1,000-site preflight is reported, not judged.
+    # (P1-C): the 1,000-site preflight is reported, not judged.
     verdict["report_only"] = True
     if verdict["metrics_missing"]:
         problems.append("the metrics hook did not report on " + ", ".join(verdict["metrics_missing"]))

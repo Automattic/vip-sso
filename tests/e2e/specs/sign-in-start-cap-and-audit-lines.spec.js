@@ -8,7 +8,7 @@ const cache = require( './cache-instance' );
 const { WEB, CLI, COOKIE, TOKEN_FORM, NONCE_FORM, PER_CLIENT, WINDOW, startRows, clearStartState, hasPersistentCache, spendCeiling, samlRequestOf, configureCacheSites, restoreCacheSites } = cache;
 
 /**
- * PA-vip-sso-170 for PA-vip-sso-169 (0.13.1): the sign-in path's small fixes, and PA-vip-sso-175 (0.14.0):
+ * For (0.13.1): the sign-in path's small fixes, and (0.14.0):
  * the same blocks on the cache instance, and the ceiling as the signed-cookie path.
  *
  *  1. VAL-06. With VIP_SAML_REJECT_UNSOLICITED on (the setting that makes a
@@ -134,14 +134,14 @@ const bindingCookie = async ( context ) => ( await context.cookies( BASE ) ).fin
 
 // --- 1. VAL-06: reuse of an outstanding request, the cap ----------------------
 
-test.describe( 'PA-169 VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/login starts with VIP_SAML_REJECT_UNSOLICITED on', () => {
+test.describe( 'VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/login starts with VIP_SAML_REJECT_UNSOLICITED on', () => {
 	/** @type {any} */
 	let sites;
 
 	test.beforeAll( async ( { request } ) => {
 		expect( hasPersistentCache(), 'the cache instance has a persistent object cache: wp_using_ext_object_cache() is false, so the memcached extension or VIP\'s drop-in did not load (tests/e2e/cache/Dockerfile, fixtures/object-cache-vip-memcached.php)' ).toBe( true );
 		sites = await configureCacheSites( request );
-		// The reuse of an outstanding request is off by default since 0.15.0 (PA-vip-sso-181); these specs exercise it.
+		// The reuse of an outstanding request is off by default since 0.15.0; these specs exercise it.
 		wp( CLI, `--url=${ BASE }/ option update e2e_reuse_sign_in_start 1` );
 		clearStartState();
 	} );
@@ -538,7 +538,7 @@ test.describe( '0.13.1 CH-02: on a shared-cookie subdirectory network, a start o
 			expect( descriptor, `${ site.realm } descriptor` ).toContain( 'EntityDescriptor' );
 			setSiteOption( site.url, 'sso_idp_metadata', descriptor );
 			wp( SHARED_CLI, `--url=${ site.url } option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_REJECT_UNSOLICITED: 'true' } ) }' --format=json` );
-			// The same site may reuse its own request: the reuse is off by default since 0.15.0 (PA-vip-sso-181).
+			// The same site may reuse its own request: the reuse is off by default since 0.15.0.
 			wp( SHARED_CLI, `--url=${ site.url } option update e2e_reuse_sign_in_start 1` );
 		}
 		clearStartState( SHARED_CLI );
@@ -599,7 +599,7 @@ test.describe( '0.13.1 CH-02: on a shared-cookie subdirectory network, a start o
 
 // --- 2. The settled rebind line ----------------------------------------------
 
-test.describe( 'PA-169: an index-less claim settled by a sign-in writes identity_bound with settled true', () => {
+test.describe( 'an index-less claim settled by a sign-in writes identity_bound with settled true', () => {
 	const KEY = 'settled' + crypto.randomBytes( 3 ).toString( 'hex' );
 	const USER = KEY; // no hyphen: multisite refuses one
 	const EMAIL = `${ USER }@example.test`;
@@ -698,7 +698,7 @@ test.describe( 'PA-169: an index-less claim settled by a sign-in writes identity
 
 // --- 3. Kill switch line limit -------------------------------------------------
 
-test.describe( 'PA-169: kill_switch_blocked is limited for anonymous requests, not for a signed-in user', () => {
+test.describe( 'kill_switch_blocked is limited for anonymous requests, not for a signed-in user', () => {
 	const blocked = ( events ) => events.filter( ( e ) => 'kill_switch_blocked' === e.event && 'login' === e.action );
 
 	test( 'anonymous /sso/login requests are all refused with 503 and write exactly one line an hour (cache instance, the switch set per request)', async () => {
@@ -744,7 +744,7 @@ test.describe( 'PA-169: kill_switch_blocked is limited for anonymous requests, n
 
 // --- 4. status wording ---------------------------------------------------------
 
-test.describe( 'PA-169: wp vip-sso status and the metadata URL', () => {
+test.describe( 'wp vip-sso status and the metadata URL', () => {
 	test( 'with the kill switch on, the metadata_url row says the URL answers 503', () => {
 		const out = wp( 'cli-killswitch', 'vip-sso status' );
 

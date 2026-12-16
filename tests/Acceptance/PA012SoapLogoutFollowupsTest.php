@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-012 acceptance (PresAux QA): SOAP back-channel logout
+ * Acceptance (PresAux QA): SOAP back-channel logout
  * follow-ups, NON-ADVERSARIAL SCOPE ONLY.
  *
  * Scope (SecUnit, 2026-10-01, under Chris's stop-on-first-block rule): the
@@ -12,7 +12,7 @@
  * wrapping, tampering, transform, or parse-differential cases: Expected
  * Output 1 to 4 and the XPath-transform half of 6 belong to the developer's
  * existing fixtures (tests/SoapLogoutWrappingTest.php) and the Security
- * lane's PA-005 probe re-run.
+ * lane's probe re-run.
  *
  * Written from the ticket's Expected Output and Acceptance Criteria only,
  * not from the implementation. Genuine requests come from the existing
@@ -77,7 +77,7 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 		return $d->documentElement->getAttribute( 'ID' );
 	}
 
-	/** The logout-request claims in the replay table (PA-vip-sso-126): hex key => [ kind, expires_at ]. */
+	/** The logout-request claims in the replay table: hex key => [ kind, expires_at ]. */
 	private function rows(): array {
 		return $GLOBALS['wpdb']->replay_rows( KIND_LOGOUT_REQUEST );
 	}
@@ -325,7 +325,7 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 	// ------------------------------------------------------------------
 
 	public function test_ac_the_option_prefix_is_gone_and_the_claim_has_its_own_kind(): void {
-		$this->assertFalse( defined( 'WPVIP\\SSO\\Security\\SLO_REPLAY_PREFIX' ), 'logout claims are table rows now (PA-vip-sso-126)' );
+		$this->assertFalse( defined( 'WPVIP\\SSO\\Security\\SLO_REPLAY_PREFIX' ), 'logout claims are table rows now' );
 		$this->assertNotSame( KIND_ASSERTION, KIND_LOGOUT_REQUEST );
 	}
 
@@ -379,26 +379,26 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 	}
 
 	public function test_ac_replay_helpers_of_the_sign_in_path_are_repinned_for_the_table(): void {
-		// Re-pinned on purpose by PA-vip-sso-126 (0.11.0), which moved the claims
+		// Re-pinned on purpose (0.11.0), which moved the claims
 		// from add_option() rows to the replay table. History of the pins:
 		// 7e05ba2: is_replayed_assertion f6723a12..., add_replay_row 33c2c4a0...,
 		//   purge_expired_replay_records d801bdfc...
-		// PA-vip-sso-040: is_replayed_assertion 6d6e1c26..., add_replay_row 1c90a7e6...
+		// Is_replayed_assertion 6d6e1c26..., add_replay_row 1c90a7e6...
 		//   (a per-claim value and the INSERT's affected-row count decided a claim).
-		// PA-vip-sso-126, now:
+		// Now:
 		// - is_replayed_assertion(): the legacy site-transient read and the timeout/claim
 		//   option rows are gone; empty ID and unbounded refusals are unchanged; the
 		//   claim is claim_replay( KIND_ASSERTION, ... ) with the same retention.
 		// - add_replay_row() is deleted; its job is claim_replay(), pinned here in its
 		//   place: the store's CLAIMED wins, UNAVAILABLE writes one audit line, and
 		//   only a win books the purge and the NameID index.
-		// PA-vip-sso-162 (0.13.0): claim_replay() no longer books the NameID index
+		// (0.13.0): claim_replay() no longer books the NameID index
 		//   migration after a win (it is deleted); only the purge is booked.
 		// - purge_expired_replay_records(): Store\purge() before the same
 		//   delete_expired_transients( true ) call.
-		$this->assertSame( 'f4a1477b3bdc809e3237ae5d2c624bdf62fe3954eca4cc4cf15b629d257093dd', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() claims on the replay table (PA-vip-sso-126)' );
-		$this->assertSame( 'c4748393adbd67f0f88cfad38eeb6ba4fe6f7deee0bf5c44669da4f34e6cff0d', self::fingerprint( 'claim_replay' ), 'claim_replay() is the one place a claim is decided (PA-vip-sso-126)' );
-		$this->assertSame( '93d816e2ac63515900779e43a8152fd77c3a2301f0f91b7769ee6a7255c1e511', self::fingerprint( 'purge_expired_replay_records' ), 'purge_expired_replay_records() runs Store\\purge() first (PA-vip-sso-126)' );
+		$this->assertSame( 'f4a1477b3bdc809e3237ae5d2c624bdf62fe3954eca4cc4cf15b629d257093dd', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() claims on the replay table' );
+		$this->assertSame( 'c4748393adbd67f0f88cfad38eeb6ba4fe6f7deee0bf5c44669da4f34e6cff0d', self::fingerprint( 'claim_replay' ), 'claim_replay() is the one place a claim is decided' );
+		$this->assertSame( '93d816e2ac63515900779e43a8152fd77c3a2301f0f91b7769ee6a7255c1e511', self::fingerprint( 'purge_expired_replay_records' ), 'purge_expired_replay_records() runs Store\\purge() first' );
 		$this->assertNull( self::fingerprint( 'add_replay_row' ), 'add_replay_row() is deleted' );
 	}
 
@@ -472,7 +472,7 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 
 	public function test_eo11_a_request_processed_on_a_subsite_is_claimed_network_wide_and_refused_on_every_site(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
-		// Network mode: the victim is unbound, and per-site mode (PA-vip-sso-088) leaves an unbound account's non-site sessions alone (verify r2 R2-01).
+		// Network mode: the victim is unbound, and per-site mode leaves an unbound account's non-site sessions alone (verify r2 R2-01).
 		add_filter( 'wpsimplesaml_network_activated', '__return_true' );
 		$request = self::genuine( time() + 300 );
 
@@ -519,7 +519,7 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 				if ( preg_match( '/^\s*function\s/', $line ) ) {
 					continue; // the definition line, not a call site
 				}
-				// The managed SP key's audit event names (PA-vip-sso-180) are
+				// The managed SP key's audit event names are
 				// fixed string literals, not values: only those exact quoted
 				// names are set aside; `$sp_key` or any other use still fails.
 				$line = preg_replace( "/'sp_key_(created|rotated|deleted|unavailable)'/", "''", $line );

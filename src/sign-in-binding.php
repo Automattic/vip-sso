@@ -1,7 +1,7 @@
 <?php
 /**
  * Opt-in refusal of unsolicited sign-in responses, bound to the browser that
- * asked for them (VIP_SAML_REJECT_UNSOLICITED, PA-vip-sso-031).
+ * asked for them (VIP_SAML_REJECT_UNSOLICITED).
  *
  * THE ATTACK. Login CSRF: anyone with an account at the identity provider
  * gets a valid, IdP-signed Response for their own identity and makes a
@@ -21,7 +21,7 @@
  *    redirect, which never runs the action): VIP builds the AuthnRequest
  *    itself with php-saml's Auth::login( ..., $stay = true ), records
  *    SHA-256 of the request ID under SHA-256 of the browser's random nonce
- *    on the main site (the PA-vip-sso-028 row layout, SIGN_IN_REQUEST_TTL;
+ *    on the main site (the row layout, SIGN_IN_REQUEST_TTL;
  *    one outstanding sign-in per nonce, sent again by the browser's next
  *    start while it has time left and overwritten once it has not),
  *    sets the nonce in a __Host- cookie (HttpOnly, Secure, SameSite=None,
@@ -38,12 +38,12 @@
  *    InResponseTo. Nothing is written here: the Response is still only
  *    bytes anyone could have posted.
  *  - After php-saml validated the Response (`wpsimplesaml_match_user`
- *    priority 3, PA-vip-sso-163): the validated document must answer the
+ *    priority 3): the validated document must answer the
  *    request the check above accepted, and the answer is claimed
  *    atomically, once. Every refusal, at either step, is the uniform 400
  *    (refuse_sign_in()).
  *
- * WHAT ANOTHER SITE CANNOT END (PA-vip-sso-167, red team 0.13.0 PR-01). The
+ * WHAT ANOTHER SITE CANNOT END (red team 0.13.0 PR-01). The
  * cookie is SameSite=None, so a page on any site can make the browser send
  * it. A refusal therefore changes nothing: not the cookie, not the record. A
  * forged Response naming some other request is refused and the browser's own
@@ -55,7 +55,7 @@
  * (keep_outstanding_sign_in()). A browser that sends no Sec-Fetch-Site
  * header is treated as before.
  *
- * WHAT A START MAY WRITE (PA-vip-sso-169, red team 0.13.0 VAL-06). A start
+ * WHAT A START MAY WRITE (red team 0.13.0 VAL-06). A start
  * used to write four option rows whoever asked, as often as they asked. Two
  * rules bound that. (1) A browser whose cookie names a request that can
  * still be answered is sent to the identity provider with that same request
@@ -80,7 +80,7 @@
  * forced site a credential POST to wp-login.php starts nothing and is not
  * counted.
  *
- * PAST THE CEILING (PA-vip-sso-174). Through 0.13.1 a start past the
+ * PAST THE CEILING. Through 0.13.1 a start past the
  * ceiling got the 429 page, so a flood from many addresses refused every
  * new sign-in on the site or network. Now such a start builds its request
  * and puts a token in the same __Host- cookie instead of writing rows:
@@ -100,7 +100,7 @@
  * site does not refuse a Response only because it has no index row
  * (cookie_bound_window_open()); the consuming site still requires its token.
  *
- * WHY __Host- (PA-vip-sso-033). A cookie without the prefix can be written
+ * WHY __Host-. A cookie without the prefix can be written
  * for this host by any host under the same registrable domain (Domain=), so
  * a sibling subdomain could plant a nonce the site issued to the attacker
  * and bind the victim's browser to the attacker's sign-in. Browsers accept a
@@ -122,7 +122,7 @@
  * record lives on the main site so every site sees it. The full check
  * (cookie, record, claim) runs on the site that consumes the Response, the
  * one that started the sign-in and holds the cookie. The main site, while it
- * only forwards, runs a lighter one first (PA-vip-sso-095): RelayState
+ * only forwards, runs a lighter one first: RelayState
  * chooses forwarding and the sender controls it, so a Response with no
  * InResponseTo, or one that names no live, unanswered sign-in, is refused
  * there and never forwarded. That check needs no cookie (the forwarding host
@@ -132,7 +132,7 @@
  * (10, hooked ahead of action_verify() on the same action) prints the
  * forwarding form and exits, or wp_die()s on a host that is not allowed.
  *
- * THE ASSERTION MUST NAME THE REQUEST TOO (PA-vip-sso-095). The root
+ * THE ASSERTION MUST NAME THE REQUEST TOO. The root
  * InResponseTo is outside the signature when only the assertion is signed
  * (the default), so alone it binds nothing: anyone holding a signed
  * assertion could wrap it in a Response that names an outstanding request.
@@ -171,7 +171,7 @@ const SIGN_IN_REQUEST_PREFIX = 'vip_sso_authn_req_';
 /**
  * Record prefix for the by-request-ID index of an outstanding AuthnRequest,
  * read by the multisite forwarding site, which holds no cookie for the
- * browser (PA-vip-sso-095).
+ * browser.
  */
 const SIGN_IN_INDEX_PREFIX = 'vip_sso_authn_id_';
 
@@ -191,7 +191,7 @@ const SIGN_IN_SEALED_PATTERN = '/\\A[A-Za-z0-9+\\/]{40,8192}={0,2}\\z/';
 
 /**
  * Seconds an outstanding request must still have for a new start from the
- * same browser to send it again (PA-vip-sso-169). With less left, the person
+ * same browser to send it again. With less left, the person
  * could not finish at the identity provider in time, so that start makes a
  * new request with its own SIGN_IN_REQUEST_TTL, as every start did before.
  * Sending a request again never moves its expiry. With SIGN_IN_REUSE_MAX_AGE
@@ -205,7 +205,7 @@ const SIGN_IN_REUSE_MIN_LEFT = 120;
  * Most seconds since an outstanding request was issued for a new start from
  * the same browser to send it again (0.13.1, red team 0.13.1 CH-02). Older,
  * and still live, the start makes a new request, as every start did before
- * PA-vip-sso-169.
+ * 
  *
  * Why 180. Identity providers commonly check an AuthnRequest's IssueInstant
  * against their clock with a few minutes' allowance for skew, and some apply
@@ -258,11 +258,11 @@ const SIGN_IN_STARTS_PER_CLIENT = 120;
 
 /**
  * The ceiling: most sign-in starts that write rows per options table and
- * window, 6,000 a minute (PA-vip-sso-169, red team 0.13.0 VAL-06 and 0.13.1
+ * window, 6,000 a minute (red team 0.13.0 VAL-06 and 0.13.1
  * VAL-02, VAL-I7). The row guard.
  *
  * Past it a new start writes no row: it is bound by a signed cookie
- * (start_cookie_bound_sign_in(), PA-vip-sso-174; through 0.13.1 it got the
+ * (start_cookie_bound_sign_in(); through 0.13.1 it got the
  * 429 page), so no row is ever written past the ceiling. A browser
  * whose request can be sent again writes nothing and passes, and a signed-in
  * user never starts one. The per-client budget comes first, so filling the
@@ -291,13 +291,13 @@ const SIGN_IN_RATE_GROUP = 'vip_sso_sign_in_rate';
 
 /**
  * The browser-binding cookie. The __Host- prefix makes browsers refuse it
- * from any other host (PA-vip-sso-033); an unprefixed cookie of any name is
+ * from any other host; an unprefixed cookie of any name is
  * never read.
  */
 const SIGN_IN_BINDING_COOKIE = '__Host-vip_sso_sign_in';
 
 /**
- * A cookie-bound start's token as the cookie holds it (PA-vip-sso-174):
+ * A cookie-bound start's token as the cookie holds it:
  * `v1.`, the base64url payload (8 bytes of times, a 32-byte context tag and
  * the 32-byte SHA-256 of the request ID, red team 0.14.0 VAL-I1: 72 bytes,
  * 96 characters), `.`, and the base64url HMAC-SHA-256 (43 characters).
@@ -559,7 +559,7 @@ function end_forced_credential_attempt( $user ) {
  *    Every other response of a start carries start_response_headers(), so no
  *    cache in front stores one.
  * 1. A request another site caused never replaces a sign-in this browser
- *    still has outstanding (keep_outstanding_sign_in(), PA-vip-sso-167).
+ *    still has outstanding (keep_outstanding_sign_in()).
  *    Nor does one that is not a top-level navigation start anything: an
  *    image, a frame, a script's fetch or any other subresource request,
  *    from another site or from this origin (a sibling site of a
@@ -569,7 +569,7 @@ function end_forced_credential_attempt( $user ) {
  * 2. A browser with a request outstanding that this site made for the
  *    identity provider it uses now, issued at most SIGN_IN_REUSE_MAX_AGE
  *    seconds ago, is sent to the identity provider with that request again
- *    (reusable_sign_in_url(), PA-vip-sso-169): no row, no cookie, no new
+ *    (reusable_sign_in_url()): no row, no cookie, no new
  *    expiry, only when `vip_sso_reuse_sign_in_start` is true, which is not
  *    the default since 0.15.0 (reuses_sign_in_start()). Any other
  *    outstanding request is replaced by step 3.
@@ -577,7 +577,7 @@ function end_forced_credential_attempt( $user ) {
  *    red team 0.13.1 VAL-02): past its client's budget it is refused with the
  *    429 page and counted nowhere; past the ceiling of the options table it
  *    writes nothing and is bound by a signed cookie instead
- *    (start_cookie_bound_sign_in(), PA-vip-sso-174); otherwise it writes its
+ *    (start_cookie_bound_sign_in()); otherwise it writes its
  *    rows, is counted once for its client and once for the ceiling, and
  *    replaces whatever the browser had outstanding (the 0.13.0 rule).
  *
@@ -605,7 +605,7 @@ function start_bound_sign_in( $redirect ) {
 	$held = held_binding_nonce();
 	$live = '' !== $held ? outstanding_sign_in( $held ) : null;
 
-	// A live token is kept like a live record (PA-vip-sso-174). Never a read.
+	// A live token is kept like a live record. Never a read.
 	$token = '' === $held ? held_sign_in_token() : null;
 
 	if ( ( null !== $live || ( null !== $token && $token['expires'] > time() ) ) && request_is_cross_site() ) {
@@ -632,7 +632,7 @@ function start_bound_sign_in( $redirect ) {
 			refuse_capped_sign_in_start( $redirect, 'client' );
 		}
 
-		// The managed signing key signs the request sent again (PA-vip-sso-191),
+		// The managed signing key signs the request sent again,
 		// unless an operator keypair does, or request signing is off.
 		\WPVIP\SSO\SpSigningKey\sign_with( $auth );
 
@@ -683,8 +683,8 @@ function start_bound_sign_in( $redirect ) {
 
 /**
  * Whether a start from a browser with a young outstanding request sends that
- * request again (PA-vip-sso-169), `vip_sso_reuse_sign_in_start`, default
- * false since 0.15.0 (PA-vip-sso-181, D-R1).
+ * request again, `vip_sso_reuse_sign_in_start`, default
+ * false since 0.15.0 (D-R1).
  *
  * An identity provider with a replay cache (Shibboleth IdP's default) refuses
  * an AuthnRequest ID it has already seen, so with reuse on a second click
@@ -709,12 +709,12 @@ function reuses_sign_in_start() {
 
 /**
  * Which budget a start that would write rows falls in, counted only when it
- * writes them (red team 0.13.1 VAL-02; PA-vip-sso-169 before it):
+ * writes them (red team 0.13.1 VAL-02; before it):
  *
  * - `client`: its client already started SIGN_IN_STARTS_PER_CLIENT in this
  *   window (sign_in_start_client_budget()). Refused (429); counted nowhere.
  * - `ceiling`: the options table already took SIGN_IN_STARTS_PER_WINDOW in
- *   this window. Bound by a signed cookie, no row (PA-vip-sso-174); counted
+ *   this window. Bound by a signed cookie, no row; counted
  *   for its client, since it still builds and may sign a request, and not for
  *   the ceiling.
  * - `row`: it writes its rows, counted once for its client and once for the
@@ -1014,7 +1014,7 @@ function refuse_capped_sign_in_start( $redirect, $cap = 'client' ) {
 }
 
 /**
- * A start past the ceiling (PA-vip-sso-174): build the AuthnRequest, put a
+ * A start past the ceiling: build the AuthnRequest, put a
  * signed token for it in the binding cookie (issue_sign_in_token()), and
  * send the browser to the identity provider. No row is written and none is
  * read. Writes the hourly `sign_in_start_cookie_bound` line and opens the
@@ -1250,7 +1250,7 @@ function held_sign_in_token() {
 
 /**
  * Why a token does not bind a Response, in the order checked, or '' when it
- * does (PA-vip-sso-174): no token that parses and whose MAC matches
+ * does: no token that parses and whose MAC matches
  * (`unbound_request`, as for no well-formed cookie); expired
  * (`unknown_request`); made for another context, another site of a
  * subdirectory network or the site before its SP or identity provider
@@ -1358,13 +1358,13 @@ function sign_in_reuse_context( $auth ) {
 
 	// Whether requests are signed, and with what (red team 0.13.1 VAL-01).
 	// With the managed signing key the state is read the same way on the
-	// start and on /sso/verify, where the settings carry no signing flag
-	// (PA-vip-sso-191); otherwise from php-saml's flags, as before.
+	// start and on /sso/verify, where the settings carry no signing flag;
+	//otherwise from php-saml's flags, as before.
 	$managed = \WPVIP\SSO\SpSigningKey\label( $settings );
 	$signing = '' !== $managed ? $managed : ( empty( $security['authnRequestsSigned'] ) ? 'unsigned' : 'signed ' . (string) ( $security['signatureAlgorithm'] ?? '' ) );
 
 	// The NameIDPolicy format and the requested authentication context the
-	// request carries (verify 0.13.1 r2 V2-06, PA-vip-sso-174).
+	// request carries (verify 0.13.1 r2 V2-06).
 	$name_id = 'nameid ' . (string) ( $sp['NameIDFormat'] ?? '' );
 	$authn   = $security['requestedAuthnContext'] ?? true;
 	$authn   = 'authn ' . (string) ( $security['requestedAuthnContextComparison'] ?? 'exact' ) . ' ' . ( is_array( $authn ) ? implode( ' ', array_map( 'strval', $authn ) ) : ( false === $authn ? 'none' : 'default' ) );
@@ -1408,7 +1408,7 @@ function sign_in_seal_aad( $id_hash, $tag ) {
 }
 
 /**
- * Seal the AuthnRequest a start sent, for the record (PA-vip-sso-169):
+ * Seal the AuthnRequest a start sent, for the record:
  * AES-256-GCM under sign_in_seal_key(), with sign_in_seal_aad() as the
  * associated data. The sealed bytes are the context tag (32), the IV (12),
  * the GCM tag (16) and the cipher text. The plain text is the SAMLRequest
@@ -1490,7 +1490,7 @@ function open_sign_in_request( $nonce, array $live, $context ) {
 
 /**
  * The identity provider URL that sends a browser's outstanding AuthnRequest
- * again, or '' when this start must make a new one (PA-vip-sso-169).
+ * again, or '' when this start must make a new one.
  *
  * Only for a record issued at most SIGN_IN_REUSE_MAX_AGE seconds ago, with at
  * least SIGN_IN_REUSE_MIN_LEFT seconds left, whose sealed request was made
@@ -1672,11 +1672,11 @@ function send_start_response_headers() {
  * Whether the browser says another site caused this request: the
  * Sec-Fetch-Site request header is `cross-site`, or `same-site` (another
  * host under the same registrable domain, such as a sibling subdomain, red
- * team 0.13.1 info, PA-vip-sso-174). Browsers set the header themselves and
+ * team 0.13.1 info). Browsers set the header themselves and
  * a page cannot change it (a forbidden header name), so an image, frame, form
  * or navigation from another host carries it. `same-origin` is the user's own
  * navigation here. `none` is treated the same as a request with no header
- * (a browser that does not send one is treated as before PA-vip-sso-167):
+ * (a browser that does not send one is treated as before):
  * the browser sends it for an address typed or a bookmark, which is the
  * person's own top-level navigation only when the request carries no
  * Sec-Purpose. A speculative request with `none` (Chromium's cross-site
@@ -1755,7 +1755,7 @@ function refuse_subresource_start( $redirect ) {
  * sign-in outstanding: nothing is built, recorded or sent to the identity
  * provider, and the cookie is left alone, so the response the identity
  * provider is about to send for the outstanding request is still accepted
- * (PA-vip-sso-167, red team 0.13.0 PR-01 vector B: an image or link on any
+ * (red team 0.13.0 PR-01 vector B: an image or link on any
  * site that requests /sso/login used to replace the record).
  *
  * The person who really followed a link from another site gets a page with
@@ -1825,7 +1825,7 @@ function held_binding_nonce() {
  * The browser's nonce: the one it already holds when well formed, or a
  * fresh 256-bit one. Reusing it keeps one outstanding sign-in per browser:
  * a start in a second tab sends the first tab's request again while it has
- * time left (PA-vip-sso-169), and replaces it once it has not.
+ * time left, and replaces it once it has not.
  *
  * @return string 64 hexadecimal characters.
  */
@@ -1837,12 +1837,12 @@ function binding_nonce() {
 
 /**
  * Remember an AuthnRequest this site sent, bound to a browser: one record
- * per nonce, keyed by its hash and overwritten by the browser's next start
- * (PA-vip-sso-033), so repeated starts from one browser keep two rows, not
- * two per start. The PA-vip-sso-028 layout on the main site (timeout row
+ * per nonce, keyed by its hash and overwritten by the browser's next start,
+ *so repeated starts from one browser keep two rows, not
+ * two per start. The layout on the main site (timeout row
  * first, autoload off, purged hourly with the replay rows); the value is
  * "<expiry>:<sha256 of the request ID>", followed by ":<sealed request>"
- * when the start sealed one (seal_sign_in_request(), PA-vip-sso-169).
+ * when the start sealed one (seal_sign_in_request()).
  * Neither the request ID nor the nonce is stored in the clear: the sealed
  * request opens only with the nonce.
  *
@@ -1927,7 +1927,7 @@ function forwardable_sign_in_problem( $in_response_to ) {
 
 	// No index row: a cookie-bound start writes none, so while one happened in
 	// the last SIGN_IN_REQUEST_TTL seconds a missing row is not a refusal
-	// (PA-vip-sso-174, decision D3). The consuming site still requires its
+	// (decision D3). The consuming site still requires its
 	// token. An index row that is there but expired is always refused.
 	if ( null === $index ) {
 		if ( ! cookie_bound_window_open() ) {
@@ -1952,7 +1952,7 @@ function forwardable_sign_in_problem( $in_response_to ) {
  * without caching a miss. Core's get_option() records every name it finds
  * no row for in the site's single `notoptions` cache entry; the name here
  * comes from a cookie anyone can make up, so a miss must not be cached
- * (PA-vip-sso-033, red-team V-05).
+ * (red-team V-05).
  *
  * The persistent object cache is asked first. add_option() and
  * update_option() put a non-autoloaded value in the `options` group, so a
@@ -2046,7 +2046,7 @@ function send_binding_cookie( $value, $max_age ) {
  * `replayed` apply, from the by-request-ID index and the answered claim, with
  * no cookie read and nothing claimed (refuse_unanswerable_forward()).
  *
- * Nothing is claimed here (PA-vip-sso-163, red team 0.11.0 F-05): php-saml
+ * Nothing is claimed here (red team 0.11.0 F-05): php-saml
  * has validated nothing yet, so a claim at this point let anyone who started
  * a sign-in write a replay row with an unsigned Response, and let a forged
  * Response naming a victim's request use up the victim's sign-in. The
@@ -2054,8 +2054,8 @@ function send_binding_cookie( $value, $max_age ) {
  * (accepted_sign_in_request()), and claim_sign_in_answer() claims it once
  * php-saml has validated the document. Each refusal returns, so a site
  * `wp_die_handler` that comes back leaves nothing remembered and the claim
- * step refuses. A refusal leaves the cookie and the record as they were
- * (PA-vip-sso-167): the Response is bytes anyone could have made the browser
+ * step refuses. A refusal leaves the cookie and the record as they were:
+ *the Response is bytes anyone could have made the browser
  * post, so it must not be able to end the browser's own sign-in. Nothing
  * here runs while the setting is off.
  */
@@ -2068,7 +2068,7 @@ function refuse_unsolicited_response() {
 	}
 
 	// Deliberately not wp_unslash()ed: the bytes php-saml reads (see
-	// screen_sign_in_response() and PA-vip-sso-021).
+	// screen_sign_in_response() and).
 	// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- SAML POST binding; bound by the record and the cookie below.
 	$raw = isset( $_POST['SAMLResponse'] ) ? (string) $_POST['SAMLResponse'] : '';
 
@@ -2100,8 +2100,8 @@ function refuse_unsolicited_response() {
 	$fields = array( 'request' => substr( md5( $in_response_to ), 0, 12 ) );
 	$held   = held_binding_nonce();
 
-	// Not a nonce: a token from a start past the ceiling, or nothing
-	// (PA-vip-sso-174). MAC, expiry, context, request ID, in that order, and
+	// Not a nonce: a token from a start past the ceiling, or nothing.
+	//MAC, expiry, context, request ID, in that order, and
 	// no read: a cookie that is neither is `unbound_request`, as before.
 	if ( '' === $held ) {
 		$problem = sign_in_token_problem( held_sign_in_token(), $in_response_to );
@@ -2159,8 +2159,8 @@ function accepted_sign_in_request( $set = null ) {
 
 /**
  * `wpsimplesaml_match_user` at priority 3: claim the answer to the sign-in
- * request, once, now that php-saml has validated the Response
- * (PA-vip-sso-163). Upstream applies this filter only after
+ * request, once, now that php-saml has validated the Response.
+ *Upstream applies this filter only after
  * processResponse() succeeded (bin/check-upstream-contract.php pins the
  * order), after require_assertion_binding() (2) has required the signed
  * assertion to name the same request, and ahead of the assertion replay
@@ -2183,7 +2183,7 @@ function accepted_sign_in_request( $set = null ) {
  * which marks the sign-in refused (Identity\sign_in_refused()), so a lost
  * claim leaves no account for the role and name writers even when a site
  * `wp_die_handler` returns. The cookie is cleared on the answer, and only
- * then: a refusal leaves it and the record as they were (PA-vip-sso-167).
+ * then: a refusal leaves it and the record as they were.
  * Nothing here runs while the setting is off.
  *
  * @param \WP_User|null|false $user       User resolved by an earlier callback, passed through.
@@ -2334,7 +2334,7 @@ function assertion_is_bound_to_request( $xml ) {
 
 /**
  * End the sign-in with the uniform refusal. The binding cookie and the
- * outstanding request are left as they were (PA-vip-sso-167, red team 0.13.0
+ * outstanding request are left as they were (red team 0.13.0
  * PR-01 vector A): 0.13.0 before the fix batch cleared the cookie here, so a
  * forged Response that any site made the browser post ended the browser's
  * own sign-in. Only claim_sign_in_answer() clears the cookie, for the answer

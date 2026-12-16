@@ -16,7 +16,7 @@ require_once dirname( __DIR__ ) . '/src/settings-fields.php';
 
 /**
  * The SSO Config validation block and the SSO Base URL input print escaped
- * output (PA-vip-sso-071, A1 review packet Q9 and Q15). Upstream printed
+ * output (A1 review packet Q9 and Q15). Upstream printed
  * php-saml's errors as raw JSON and put esc_url_raw() output in an attribute.
  */
 class SettingsFieldsEscapingTest extends TestCase {

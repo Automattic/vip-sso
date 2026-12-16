@@ -17,7 +17,7 @@ const {
 } = require( './keycloak-objects' );
 
 /**
- * PA-vip-sso-160 and PA-vip-sso-161 (0.13.0, plan 3.1 and 3.2, decisions D2 and D4):
+ * (0.13.0, plan 3.1 and 3.2, decisions D2 and D4):
  * every write to a binding row happens under that account's lock, and `unbind`
  * frees a NameID that a dead request left claimed.
  *
@@ -150,7 +150,7 @@ async function eventsDuring( web, fn ) {
 const loggedIn = async ( context ) => ( await context.cookies() ).some( ( c ) => c.name.startsWith( 'wordpress_logged_in_' ) );
 
 for ( const inst of INSTANCES ) {
-	test.describe( `PA-160 ${ inst.key }: a sign-in that has to record something takes the account lock`, () => {
+	test.describe( `${ inst.key }: a sign-in that has to record something takes the account lock`, () => {
 		// No hyphen: multisite refuses a username that is not lowercase letters and numbers (verify 0.13.0 r1 V1-01).
 		const USER = `refresh${ inst.key }`;
 		const EMAIL = `${ USER }@example.test`;
@@ -285,7 +285,7 @@ for ( const inst of INSTANCES ) {
 	} );
 }
 
-test.describe( 'PA-161: unbind frees a NameID that a dead request left claimed', () => {
+test.describe( 'unbind frees a NameID that a dead request left claimed', () => {
 	const CLI = 'cli';
 	const HOLDER = 'orphan-holder';
 	const WANTER = 'orphan-wanter';

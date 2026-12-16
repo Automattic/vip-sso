@@ -1,7 +1,7 @@
 <?php
 /**
- * Drift test for the Jetpack names src/jetpack.php relies on (PA-vip-sso-065,
- * research PA-vip-sso-043 R7).
+ * Drift test for the Jetpack names src/jetpack.php relies on
+ * (research R7).
  *
  * VIP SSO refuses Jetpack user-token requests by hooking Jetpack internals by
  * name. If Jetpack renames or drops one, the hook silently never fires and

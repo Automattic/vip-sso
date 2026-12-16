@@ -1,5 +1,5 @@
 // @ts-check
-// SP-initiated logout against Okta, shared by the logout specs (PA-vip-sso-149).
+// SP-initiated logout against Okta, shared by the logout specs.
 // Same flow as the single-site logout case in 01-single-site.spec.js:
 // admin bar Log Out -> LogoutRequest to the app's Okta SLO URL (redirect) ->
 // Okta POSTs a LogoutResponse to <sls origin>/sso/sls -> the site's home page.

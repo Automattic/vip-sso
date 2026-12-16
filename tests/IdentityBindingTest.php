@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-026: an account is bound to the NameID that signed in to it
+ * An account is bound to the NameID that signed in to it
  * (src/identity.php), strict by default.
  *
  * The VIP_SAML_IDENTITY_BINDING setting and its mode parsing, then the
@@ -17,7 +17,7 @@ use PHPUnit\Framework\TestCase;
 
 // The static guard below reflects on SecretHygieneTest; load it so this file runs alone.
 require_once __DIR__ . '/SecretHygieneTest.php';
-// An Identity-namespace clock, so a claim can be aged past its grace without sleeping (PA-vip-sso-127).
+// An Identity-namespace clock, so a claim can be aged past its grace without sleeping.
 require_once __DIR__ . '/shims/identity-clock.php';
 
 use function WPVIP\SSO\config_key_map;
@@ -74,7 +74,7 @@ class IdentityBindingTest extends TestCase {
 		self::$default_roles = $GLOBALS['__wp_roles'];
 	}
 
-	/** @var mixed The `$wpdb` before the test; the store's stand-in is installed for its length (PA-vip-sso-127). */
+	/** @var mixed The `$wpdb` before the test; the store's stand-in is installed for its length. */
 	private $saved_wpdb;
 
 	protected function setUp(): void {
@@ -146,7 +146,7 @@ class IdentityBindingTest extends TestCase {
 			return false;
 		}
 
-		// Since PA-vip-sso-161 a writer stops when it does not hold a lock inside its deadline, so the stale holder
+		// Since a writer stops when it does not hold a lock inside its deadline, so the stale holder
 		// is one whose own token still looks live to it (its row was reaped early): the token is all it has.
 		$held = \WPVIP\SSO\Identity\held_binding_locks()[ $user_id ] ?? 0;
 		\WPVIP\SSO\Identity\held_binding_locks( $user_id, time() + 30 );
@@ -647,7 +647,7 @@ class IdentityBindingTest extends TestCase {
 
 	// --- writing a binding ------------------------------------------------------
 
-	// PA-vip-sso-167: the logout index row of a new binding is added (Identity\set_row()), where 0.13.0 before the
+	// The logout index row of a new binding is added (Identity\set_row()), where 0.13.0 before the
 	// fix batch wrote it with update_user_meta(). Still two writes, the same two rows; the add answers with the row's
 	// meta ID, so a request that turns out to be late can take back exactly that row. The write lists in this file
 	// that read `add, update` now read `add, add` for that reason alone.
@@ -1433,16 +1433,16 @@ class IdentityBindingTest extends TestCase {
 	public function test_the_priorities_are_1_2_3_4_5_6_7_8_9_18_19_20_21(): void {
 		$registered = self::registered( 'wpsimplesaml_match_user' );
 
-		// 2: the Audience and Recipient requirement (PA-vip-sso-038), ahead of replay protection.
-		// 3: the one-time claim of the sign-in answer (PA-vip-sso-163), between the two.
-		// 4: the NameID email fallback (PA-vip-sso-182), before the checks that judge the account it names.
-		// 9: the group overage refusal (PA-vip-sso-184), after the binding at 8 and before roles at 18.
-		// 21: the attributes-matched record (PA-vip-sso-182), after every writer.
+		// 2: the Audience and Recipient requirement, ahead of replay protection.
+		// 3: the one-time claim of the sign-in answer, between the two.
+		// 4: the NameID email fallback, before the checks that judge the account it names.
+		// 9: the group overage refusal, after the binding at 8 and before roles at 18.
+		// 21: the attributes-matched record, after every writer.
 		$this->assertSame( [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 18, 19, 20, 21 ], array_keys( $registered ) );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\match_name_id_email_account' ], $registered[4] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Users\\refuse_group_overage' ], $registered[9] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Users\\record_attributes_matched' ], $registered[21] );
-		// The covering floor (PA-vip-sso-177) runs first at 2, then the binding.
+		// The covering floor runs first at 2, then the binding.
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_covering_signature', 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\claim_sign_in_answer' ], $registered[3] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] );
@@ -1794,7 +1794,7 @@ class IdentityBindingTest extends TestCase {
 		$registered = self::registered( 'wpsimplesaml_user_created' );
 
 		$this->assertSame( [ 1, 10, 11 ], array_keys( $registered ) );
-		$this->assertSame( [ 'WPVIP\\SSO\\Security\\close_account_creation_window' ], $registered[1], 'PA-067 closes the account-creation window first' );
+		$this->assertSame( [ 'WPVIP\\SSO\\Security\\close_account_creation_window' ], $registered[1], 'the account-creation window is closed first' );
 		$this->assertSame( [ 'WPVIP\\SSO\\Users\\on_user_created', 'WPVIP\\SSO\\Security\\audit_user_created' ], $registered[10] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\bind_created_account' ], $registered[11], 'after role mapping' );
 	}
@@ -2010,7 +2010,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( '1', $GLOBALS['__wp_user_meta'][3][ '_vip_saml_nid_' . $hash ] );
 	}
 
-	// 14. PA-vip-sso-110: the first-login write is at 19; one identity, one account
+	// 14. the first-login write is at 19; one identity, one account
 
 	public function test_the_early_pass_judges_but_writes_no_first_login_binding(): void {
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
@@ -2173,7 +2173,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertNull( $this->bound_to( 6 ) );
 	}
 
-	// --- PA-vip-sso-127: the NameID claim (V1-10) -------------------------------
+	// --- the NameID claim (V1-10) -------------------------------
 
 	/** The account a NameID claim names, or null. */
 	private function claim_owner( string $hash, string $scope = '' ): ?int {
@@ -2287,7 +2287,7 @@ class IdentityBindingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-132 (verify 0.11.0 V1-03). The loser's request cannot see the winner's user meta (its cache was primed
+	 * (verify 0.11.0 V1-03). The loser's request cannot see the winner's user meta (its cache was primed
 	 * before the winner wrote), so it reads no binding rows. The old release deleted every claim the account held,
 	 * the winner's included. Red on b9b6ab1: the winner's claim is gone.
 	 */
@@ -2332,7 +2332,7 @@ class IdentityBindingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-134 (verify 0.11.0 r2 V2-01 a), the verify probe VerifySameHashLostClaimProbeTest. Same account, same
+	 * (verify 0.11.0 r2 V2-01 a), the verify probe VerifySameHashLostClaimProbeTest. Same account, same
 	 * NameID, two requests: the second one's claim finds the row already its account's, so it inserted nothing and has
 	 * nothing to give back. Red on e3dad02: the second claim says CLAIMED and the release deletes the winner's row.
 	 */
@@ -2353,7 +2353,7 @@ class IdentityBindingTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-134 (V2-01 b), the verify probe VerifyConflictClearProbeTest. The binding_conflict cleanup of two
+	 * (V2-01 b), the verify probe VerifyConflictClearProbeTest. The binding_conflict cleanup of two
 	 * rows frees those two NameIDs and no more: a third concurrent sign-in of the account holds its claim and has not
 	 * written its row. Red on e3dad02: the cleanup released every claim of the account.
 	 */
@@ -2371,7 +2371,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertNull( $this->claim_owner( $h1 ), 'a removed row frees its claim' );
 		$this->assertNull( $this->claim_owner( $h2 ), 'and so does the other' );
 
-		// The shim answers with the new row's meta ID, as core's add_user_meta() does (PA-vip-sso-167).
+		// The shim answers with the new row's meta ID, as core's add_user_meta() does.
 		$this->assertGreaterThan( 0, add_user_meta( 88, self::KEY, $h3, true ), 'request 3 now wins its unique insert' );
 		$this->assertSame( 88, $this->claim_owner( $h3 ), 'request 3 is bound to H3 and keeps its claim' );
 		$this->assertSame( DUPLICATE, claim_name_id( '', $h3, 5 ), 'another account cannot take it' );
@@ -2791,7 +2791,7 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( 5, $this->claim_owner( $hash, $b ) );
 	}
 
-	// --- one binding write at a time per account (PA-vip-sso-136, verify 0.11.0 r3 V3-01, V3-02) ---------------------
+	// --- one binding write at a time per account (verify 0.11.0 r3 V3-01, V3-02) ---------------------
 
 	/** Statements issued against the replay table since the last reset (the account lock lives there). */
 	private function replay_statements(): array {

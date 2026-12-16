@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-174: a sign-in start past the ceiling is bound by a signed token
+ * A sign-in start past the ceiling is bound by a signed token
  * in the binding cookie instead of option rows (src/sign-in-binding.php,
  * start_cookie_bound_sign_in(), open_sign_in_token(), sign_in_token_problem()).
  *
@@ -65,7 +65,7 @@ class SignInCookieBindingTest extends TestCase {
 		$_SERVER['REMOTE_ADDR']            = '192.0.2.10';
 		putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
 
-		// The reuse of an outstanding request is off by default since 0.15.0 (PA-vip-sso-181, D-R1). This class's
+		// The reuse of an outstanding request is off by default since 0.15.0 (D-R1). This class's
 		// cookie-bound starts were written with it on (the row path's reuse comes first); keep that, as an
 		// operator's opt-in. The default itself is pinned in RequestsEveryIdpAcceptTest.
 		add_filter( 'vip_sso_reuse_sign_in_start', '__return_true' );

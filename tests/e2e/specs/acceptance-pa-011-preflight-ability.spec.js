@@ -6,7 +6,7 @@ const { test, expect } = require( '@playwright/test' );
 const { wp, wpResult, loginLocally, resetUiConfiguredInstance } = require( './helpers' );
 
 /**
- * PA-vip-sso-011 acceptance (PresAux QA): the `vip-sso/preflight` ability in
+ * Acceptance (PresAux QA): the `vip-sso/preflight` ability in
  * core's Abilities API on the real stack: registration, equality with
  * `wp vip-sso preflight --format=json`, core input validation, the
  * capability gate (single site, REST, network mode), the kill switch, and
@@ -97,7 +97,7 @@ function runCensusJob() {
 	throw new Error( 'the census job did not complete in 12 runs' );
 }
 
-test.describe( 'PA-011 vip-sso/preflight ability', () => {
+test.describe( 'vip-sso/preflight ability', () => {
 	test.beforeAll( () => {
 		runCensusJob();
 	} );

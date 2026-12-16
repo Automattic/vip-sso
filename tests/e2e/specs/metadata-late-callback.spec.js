@@ -5,7 +5,7 @@ const { test, expect } = require( '@playwright/test' );
 const { KC, loginViaKeycloak, setUserGroups, configureUiInstance, resetUiConfiguredInstance, wp, wpResult, sh, auditEvents } = require( './helpers' );
 
 /**
- * PA-vip-sso-170 for PA-vip-sso-168 (0.13.1, plan 3.7, decision D7): a site
+ * For (0.13.1, plan 3.7, decision D7): a site
  * callback on `wpsimplesaml_idp_metadata_xml` that runs after the plugin's
  * own (priority 12 or higher) and returns text php-saml cannot read.
  *
@@ -42,7 +42,7 @@ const STORED_BROKEN = 'stored text, not IdP metadata and not XML either';
  * the document through.
  */
 const PHP = `<?php
-// e2e fixture (metadata-late-callback.spec.js, PA-vip-sso-170): a callback
+// e2e fixture (metadata-late-callback.spec.js): a callback
 // on wpsimplesaml_idp_metadata_xml that runs after VIP SSO's (priority 12).
 add_filter( 'wpsimplesaml_idp_metadata_xml', function ( $xml ) {
 	$mode = get_option( 'e2e_late_metadata' );
@@ -108,7 +108,7 @@ function restoreOption( cli, name, before ) {
 	}
 }
 
-test.describe( '8090: complete VIP_SAML_IDP_* settings (PA-vip-sso-168 D7)', () => {
+test.describe( '8090: complete VIP_SAML_IDP_* settings (D7)', () => {
 	let storedBefore = { code: 1, out: '' };
 	let descriptor = '';
 
@@ -241,7 +241,7 @@ test.describe( '8090: complete VIP_SAML_IDP_* settings (PA-vip-sso-168 D7)', () 
 	} );
 } );
 
-test.describe( '8095: no VIP_SAML_IDP_* settings, so the set-aside does not apply (PA-vip-sso-168 D7)', () => {
+test.describe( '8095: no VIP_SAML_IDP_* settings, so the set-aside does not apply (D7)', () => {
 	test.beforeAll( async ( { request } ) => {
 		resetUiConfiguredInstance();
 		await configureUiInstance( request );

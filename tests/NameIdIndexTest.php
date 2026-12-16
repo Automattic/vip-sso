@@ -6,7 +6,7 @@
  * usermeta.meta_value: every logout read every indexed user's row (0.92 s at
  * 1M users; load test S4 collapsed at 5 logouts/s). The hash is now also the
  * meta key of its own row, which the meta_key index finds directly. There is
- * no migration and no by-value fallback (PA-vip-sso-162): every binding is
+ * no migration and no by-value fallback: every binding is
  * written with its indexed row.
  */
 
@@ -25,7 +25,7 @@ class NameIdIndexTest extends TestCase {
 	private const UNSPECIFIED_FORMAT = 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified';
 
 	protected function setUp(): void {
-		$GLOBALS['wpdb']->reset(); // PA-vip-sso-127: NameID claims start empty.
+		$GLOBALS['wpdb']->reset(); // NameID claims start empty.
 		$GLOBALS['__wp_users']            = [];
 		$GLOBALS['__wp_user_meta']        = [];
 		$GLOBALS['__wp_site_options']     = [];
@@ -135,7 +135,7 @@ class NameIdIndexTest extends TestCase {
 	}
 
 	/**
-	 * PA-vip-sso-160: the missing index row is no longer written at
+	 * The missing index row is no longer written at
 	 * `set_logged_in_cookie`, outside the account lock. The sign-in check
 	 * itself adds it (Identity\refresh_bound_account()), under the lock.
 	 */
@@ -154,7 +154,7 @@ class NameIdIndexTest extends TestCase {
 		$this->assertSame( '1', get_user_meta( 7, '_vip_saml_nid_' . $hash, true ), 'read back as legacy' );
 		$this->assertSame( [ 'add_user_meta' ], $this->meta_writes() );
 		$this->assertSame( [], $GLOBALS['wpdb']->replay_rows( \WPVIP\SSO\Store\KIND_BINDING_LOCK ), 'written under the account lock, which is given back' );
-		// PA-vip-sso-167: a binding row with no index row may have no claim behind it, so the claim is taken (one
+		// A binding row with no index row may have no claim behind it, so the claim is taken (one
 		// existing store statement) before the index row is written. It was two statements: the lock and its release.
 		$this->assertCount( 3, $GLOBALS['wpdb']->queries, 'one lock insert, the claim, one release' );
 		$this->assertSame( 7, (int) ( \WPVIP\SSO\Store\name_id_owner( '', $hash )['user_id'] ?? 0 ), 'and the NameID is now claimed for the account' );
@@ -229,7 +229,7 @@ class NameIdIndexTest extends TestCase {
 		$this->assertSame( '1', get_user_meta( 7, '_vip_saml_nid_' . $new, true ), 'with the 0.6.0 row value' );
 	}
 
-	// --- logout lookup under the Format the LogoutRequest names (PA-vip-sso-027) ---
+	// --- logout lookup under the Format the LogoutRequest names ---
 
 	/** An account the sign-in check bound (operator, created, first login: all write the same index row). */
 	private function bound_user( int $id, string $email, string $name_id, string $format, string $source = 'first_login' ): WP_User {

@@ -1,6 +1,6 @@
 <?php
 /**
- * SP metadata before the identity provider is configured (PA-vip-sso-152).
+ * SP metadata before the identity provider is configured.
  *
  * THE GAP. Setting up SAML starts at the IdP: its administrator imports this
  * site's SP metadata (entity ID, ACS URL, SLS URL, SP certificate) and only
@@ -31,8 +31,8 @@
  * settings screen, the environment, or a filter) this returns without
  * output and upstream serves its own document, unchanged. /sso/login,
  * /sso/verify and /sso/sls are never answered here: without an IdP they are
- * refused with 400 by Security\refuse_sso_endpoint_when_unconfigured()
- * (PA-vip-sso-198). With the kill switch on the request was
+ * refused with 400 by Security\refuse_sso_endpoint_when_unconfigured().
+ *With the kill switch on the request was
  * already refused at parse_request (503); the same refusal is repeated here
  * for a request that reached this hook another way.
  *
@@ -125,7 +125,7 @@ function sp_only_metadata() {
 		$metadata = $settings->getSPMetadata();
 
 		// No operator keypair: publish the managed encryption key, made now
-		// when this is the first request for it (PA-vip-sso-180). An SP
+		// when this is the first request for it. An SP
 		// certificate in $config is the operator's, and php-saml published it.
 		if ( ! \WPVIP\SSO\SpKey\config_has_keypair( $config ) ) {
 			$metadata = \WPVIP\SSO\SpKey\publish_in_metadata( $metadata, time() );
@@ -198,7 +198,7 @@ function sp_base_url(): string {
 /**
  * The URL of one SSO endpoint of the service provider, in the one form the
  * plugin prints and advertises: the SSO Base URL, then `/sso/<action>`,
- * with no trailing slash (PA-vip-sso-158). `verify` gives the ACS URL the
+ * with no trailing slash. `verify` gives the ACS URL the
  * config and the SP metadata advertise, `metadata` the SP metadata URL.
  *
  * Built from sp_base_url(), not home_url(): with a custom SSO Base URL, and

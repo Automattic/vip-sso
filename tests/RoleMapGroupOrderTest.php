@@ -7,8 +7,8 @@ use function WPVIP\SSO\Users\reapply_roles_on_login;
 
 /**
  * Role mapping combines the roles of every matched IdP group, so the result
- * does not depend on the order the IdP lists the groups (PA-vip-sso-087,
- * red-team 0.9.2 PR-01). Models reports/redteam-0.9.2-poc/promises/poc-04.
+ * does not depend on the order the IdP lists the groups
+ * (red-team 0.9.2 PR-01). Models reports/redteam-0.9.2-poc/promises/poc-04.
  */
 class RoleMapGroupOrderTest extends TestCase {
 

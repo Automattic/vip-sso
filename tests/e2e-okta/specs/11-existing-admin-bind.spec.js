@@ -23,7 +23,7 @@ const why = skipReason( loaded, { apps: [ 'single' ], users: [ 'admin' ] } );
 
 /**
  * An existing local administrator whose email is an Okta test user's address
- * (PA-vip-sso-026 strict binding, PA-vip-sso-154 notice). Modeled on
+ * ( strict binding, notice). Modeled on
  * identity-binding.spec.js in tests/e2e. The single site (8190) runs the
  * default binding mode, strict.
  *

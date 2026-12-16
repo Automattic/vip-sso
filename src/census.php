@@ -2,7 +2,7 @@
 /**
  * Administrator census: how many administrator-level accounts are not bound,
  * counted by a cron job and kept as a snapshot, so no page load counts
- * (PA-vip-sso-172, 0.14.0 plan section 3.1).
+ * (0.14.0 plan section 3.1).
  *
  * THE SNAPSHOT. One value per scope, numbers only (no account ID, login or
  * email): `{v, unbound, total, scope, sites_examined, sites_total, complete,
@@ -272,7 +272,7 @@ function book( $delay = BUMP_DELAY ) {
 
 /**
  * Book the job if none is booked, with no token write: for a settings screen
- * that finds no snapshot or a stale one (PA-vip-sso-173). The caller checks
+ * that finds no snapshot or a stale one. The caller checks
  * the capability.
  *
  * @return bool

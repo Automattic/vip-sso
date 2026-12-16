@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-001 acceptance, verify round 1: regression tests for the design
+ * Acceptance, verify round 1: regression tests for the design
  * changes made in fix round 1 and accepted by SecUnit (SEC-1, SEC-2, REV-1,
  * REV-2), plus the annotation-stream requirement (A4 in the QA plan).
  *

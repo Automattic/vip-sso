@@ -1,6 +1,6 @@
 <?php
 /**
- * The SP URLs the plugin prints (PA-vip-sso-158).
+ * The SP URLs the plugin prints.
  *
  * - The settings screen's "Give these to your identity provider
  *   administrator" block printed home_url() of the current site. With a
@@ -126,7 +126,7 @@ class SpUrlsPrintedTest extends TestCase {
 		$this->assertSame( [ 'https://sub.example.com/sso/metadata', 'https://sub.example.com/sso/verify' ], self::printed() );
 	}
 
-	/** A stored blank base reads as the default (PA-vip-sso-081), here too. */
+	/** A stored blank base reads as the default, here too. */
 	public function test_a_blank_stored_base_prints_the_default(): void {
 		$GLOBALS['__wp_options']['sso_sp_base'] = '  ';
 
@@ -190,7 +190,7 @@ class SpUrlsPrintedTest extends TestCase {
 		$this->assertStringContainsString( "\$kill ? '(answers 503 while the kill switch is on)' : Abilities\\metadata_url()", (string) file_get_contents( $root . '/src/class-cli.php' ), 'wp vip-sso status' );
 		$this->assertStringNotContainsString( "home_url( '/sso/metadata", (string) file_get_contents( $root . '/src/abilities.php' ) . file_get_contents( $root . '/src/class-cli.php' ), 'not this site\'s home URL' );
 		$this->assertSame( 'https://example.com/sso/metadata', \WPVIP\SSO\Abilities\metadata_url() );
-		// Any alignment: PA-vip-sso-181 added longer keys to the same array.
+		// Any alignment: added longer keys to the same array.
 		$this->assertMatchesRegularExpression( "/'metadata_url'\\s+=> \\\$base \\. 'sso\\/metadata',/", (string) file_get_contents( $root . '/src/preflight.php' ), 'preflight sp_endpoints' );
 	}
 

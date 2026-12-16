@@ -1,7 +1,7 @@
 <?php
 /**
  * Boolean settings are parsed strictly (red-team 0.12.1 PR-03, validated as
- * V-03 and V-08, PA-vip-sso-157).
+ * V-03 and V-08).
  *
  * Before this, every boolean setting but VIP_SAML_FORCE and
  * VIP_SAML_WANT_ASSERTIONS_SIGNED was read with a parse where anything other
@@ -125,7 +125,7 @@ class BooleanSettingParseTest extends TestCase {
 	/** @dataProvider parsed_values */
 	public function test_only_the_eight_spellings_and_real_booleans_are_recognized( $raw, ?bool $expected ): void {
 		$this->assertSame( $expected, parse_flag( $raw ) );
-		$this->assertSame( $expected, \WPVIP\SSO\Config\parse_force( $raw ), 'the same rule VIP_SAML_FORCE has had since PA-050' );
+		$this->assertSame( $expected, \WPVIP\SSO\Config\parse_force( $raw ), 'the same rule VIP_SAML_FORCE has had' );
 	}
 
 	public static function parsed_values(): array {

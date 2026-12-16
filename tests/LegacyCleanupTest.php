@@ -1,6 +1,6 @@
 <?php
 /**
- * PA-vip-sso-137: the removed VIP Dashboard sync leaves nothing behind.
+ * The removed VIP Dashboard sync leaves nothing behind.
  * Activation and uninstall delete its two options (site and network) and
  * unschedule its cron event, and nothing in the plugin schedules it again.
  */

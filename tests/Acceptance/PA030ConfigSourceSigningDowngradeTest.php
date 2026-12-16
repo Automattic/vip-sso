@@ -1,16 +1,16 @@
 <?php
 /**
- * PA-vip-sso-030 acceptance tests: a `vip_simple_saml_config_source` value can
- * never lower VIP_SAML_WANT_ASSERTIONS_SIGNED, as amended by PA-vip-sso-177.
+ * Acceptance tests: a `vip_simple_saml_config_source` value can
+ * never lower VIP_SAML_WANT_ASSERTIONS_SIGNED, as amended.
  *
- * PA-030 made a sourced false value refused so a plugin could not turn the
- * signed-assertion requirement off. PA-177 (0.15.0) made the setting a mode:
+ * Made a sourced false value refused so a plugin could not turn the
+ * signed-assertion requirement off. (0.15.0) made the setting a mode:
  * `covering` is the default, `assertion` is the strict one. The lowest mode
  * is now the default, so a sourced false (or `covering`) equals it and is
  * accepted with no audit line, a source can still choose `assertion`, and a
  * mode pinned by a constant, VIP_SSO_CONFIG or an environment variable is
  * never lowered because the source is not asked. That one changed case is
- * recorded in the CHANGELOG; everything else of PA-030 holds.
+ * recorded in the CHANGELOG; everything else holds.
  *
  * Audit-line assertions run in a separate process: Config\log_once() dedupes
  * per process, so an earlier in-process test could hide a line. Constants
@@ -180,7 +180,7 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 	public function test_ac1_other_settings_still_take_a_sourced_false_value(): void {
 		add_filter( 'vip_simple_saml_config_source', fn( $sourced, $name ) => 'false', 10, 2 );
 
-		// VIP_SAML_WANT_MESSAGES_SIGNED was the example here until PA-vip-sso-104
+		// VIP_SAML_WANT_MESSAGES_SIGNED was the example here until
 		// made it one-way; this setting is still not on ONE_WAY_SOURCE_SETTINGS.
 		$this->assertSame( 'false', env( 'VIP_SAML_HIDE_LOGIN_LINK' ) );
 		$this->assertFalse( source_refused( 'VIP_SAML_HIDE_LOGIN_LINK' ) );
@@ -333,7 +333,7 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 	/**
 	 * The env() docblock itself (not another docblock in the file) states the
 	 * one-way rule and names every setting in ONE_WAY_SOURCE_SETTINGS
-	 * (PA-vip-sso-034 widened it from one name to three; release 0.7.0 item 4).
+	 * ( widened it from one name to three; release 0.7.0 item 4).
 	 */
 	public function test_ac4_env_docblock_states_the_rule(): void {
 		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/src/namespace.php' );
@@ -372,7 +372,7 @@ class PA030ConfigSourceSigningDowngradeTest extends TestCase {
 		$section = $m[0] ?? '';
 
 		$this->assertMatchesRegularExpression( '/^### Security$/m', $section );
-		$this->assertStringContainsString( 'PA-vip-sso-030', $section );
+		$this->assertStringContainsString( 'A config source can keep signed assertions required, never turn them off', $section );
 		$this->assertStringNotContainsString( "\u{2014}", $section, 'no em dashes' );
 	}
 }

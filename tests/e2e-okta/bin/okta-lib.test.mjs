@@ -1,4 +1,4 @@
-// Offline checks for the pure helpers (PA-vip-sso-140). Run with:
+// Offline checks for the pure helpers. Run with:
 //   node --test tests/e2e-okta/bin/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

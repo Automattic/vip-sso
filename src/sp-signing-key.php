@@ -1,6 +1,6 @@
 <?php
 /**
- * The managed SP signing key at work (PA-vip-sso-191): signing AuthnRequests,
+ * The managed SP signing key at work: signing AuthnRequests,
  * SP-initiated LogoutRequests and LogoutResponses with a key VIP SSO manages.
  *
  * THE PROBLEM. Keycloak's default SAML client has "Client signature required"
@@ -470,7 +470,7 @@ function force_unsigned( \OneLogin\Saml2\Settings $settings ): void {
  * current one, or the previous one the overlap retry swapped in) and no flag.
  * It names the request-signing mode, not whether the key opened on this
  * request, so it reads nothing from the database itself and adds no read
- * keyed by the request to the cookie-bound /sso/verify (PA-vip-sso-174; the
+ * keyed by the request to the cookie-bound /sso/verify (the
  * configuration build that runs on every sign-in reads the managed key option,
  * as since 0.15.0). Turning signing on or off, or setting an
  * operator keypair, still changes it; a request sent again is signed afresh

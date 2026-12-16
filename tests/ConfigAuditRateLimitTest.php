@@ -1,7 +1,7 @@
 <?php
 /**
  * Config audit lines that report a standing condition are written at most
- * once per hour per site (PA-vip-sso-158, verify 0.12.1 r1 V1-05).
+ * once per hour per site (verify 0.12.1 r1 V1-05).
  *
  * The config is built on every anonymous /sso/* request, so a line such as
  * `assertion_signing_disabled` was written at request rate (20 requests, 20
@@ -101,7 +101,7 @@ class ConfigAuditRateLimitTest extends TestCase {
 	// --- V1-05: assertion_signing_disabled -----------------------------------
 
 	/**
-	 * The downgrade the line reports (PA-vip-sso-177): the setting chose the
+	 * The downgrade the line reports: the setting chose the
 	 * strict `assertion` mode and a vip_simple_saml_settings filter leaves
 	 * php-saml's wantAssertionsSigned off. The setting alone (`false`) is the
 	 * covering default and writes nothing.
@@ -329,7 +329,7 @@ class ConfigAuditRateLimitTest extends TestCase {
 
 	/**
 	 * The one line of the kind that does not go through log_once(): site
-	 * settings present while the network reads the network's (PA-101), on
+	 * settings present while the network reads the network's, on
 	 * every anonymous /sso/* request to that site.
 	 *
 	 * @runInSeparateProcess

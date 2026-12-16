@@ -1,7 +1,7 @@
 #!/usr/bin/env php
 <?php
 /**
- * PA-vip-sso-001 acceptance stub for `composer`.
+ * Acceptance stub for `composer`.
  *
  * Replays the resolver behavior recorded in the ticket ("Resolver evidence",
  * Composer 2.10.2, 2026-10-01) from a fixture scenario instead of contacting

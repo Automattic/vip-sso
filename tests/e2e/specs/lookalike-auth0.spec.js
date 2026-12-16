@@ -8,7 +8,7 @@ const RSA_SHA1 = 'http://www.w3.org/2000/09/xmldsig#rsa-sha1';
 const CLAIM = 'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/';
 
 /**
- * PA-vip-sso-186 (plan 0.15.0 section 5, class E): a look-alike of Auth0's SAML defaults
+ * (plan 0.15.0 section 5, class E): a look-alike of Auth0's SAML defaults
  * (8213, IdP at auth0.localhost:8220). Auth0 signs with RSA-SHA1 and SHA-1 digests unless
  * the SAML2 add-on is changed, and signs the assertion, not the response (Auth0 docs,
  * "Customize SAML Assertions": signatureAlgorithm rsa-sha1, digestAlgorithm sha1,
