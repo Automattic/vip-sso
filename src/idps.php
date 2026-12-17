@@ -259,6 +259,23 @@ function build( array $raw_list, $source ) {
 }
 
 /**
+ * Delete the stored list: this site's option and, with `$network`, the
+ * network's site option. Called by uninstall.php (which cannot name the
+ * option itself: only this file does).
+ *
+ * @param bool $network Also delete the network option.
+ */
+function delete_everywhere( bool $network = false ): void {
+	delete_option( OPTION );
+
+	if ( $network ) {
+		delete_site_option( OPTION );
+	}
+
+	reset_request_state();
+}
+
+/**
  * The stored entries that passed validation, enabled or not, in source order
  * (the admin list). Not what signs anyone in: that is all().
  *

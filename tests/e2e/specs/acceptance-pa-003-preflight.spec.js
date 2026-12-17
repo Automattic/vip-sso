@@ -3,6 +3,7 @@ const path = require( 'path' );
 const { spawnSync } = require( 'child_process' );
 const { test, expect } = require( '@playwright/test' );
 const { wp, resetUiConfiguredInstance } = require( './helpers' );
+const { CLI: MULTIIDP_CLI, entryB, setIdps, clearIdps } = require( './multi-idp' );
 
 /**
  * Acceptance (PresAux QA): `wp vip-sso preflight` on the real
@@ -107,7 +108,12 @@ const MULTISITE_BINDING_USER_QUERIES = 5;
 // The restated NFR's total (20 plus the check's own allowance of 4) is unchanged by the tightening above.
 // (0.11.0): replay_store runs one query, Store\status() (the oldest expiry and a probe of both claim tables), so the total is 20 + 4 + 1. Verify reports the measured value.
 const REPLAY_STORE_QUERIES = 1;
-const SINGLE_SITE_TOTAL_QUERIES = 20 + 4 + REPLAY_STORE_QUERIES;
+// (0.18.0, plan 0.17.0 section 8 and the PA-003 spec): reading the additional identity provider list is one option
+// read, which is a query when there is no persistent object cache (the CLI sidecar has none). It is the most the list
+// may add to a single site, with no additional IdP stored or with the maximum; the multi-IdP test below pins it.
+// On a network the list is primed with the other network options, so the multisite budget does not move.
+const IDPS_LIST_QUERIES = 1;
+const SINGLE_SITE_TOTAL_QUERIES = 20 + 4 + REPLAY_STORE_QUERIES + IDPS_LIST_QUERIES;
 // The identity_binding check's own statements, each by what only it runs:
 // the single-site role query (a join on the capabilities key) and the store's
 // exact-key list both name a `...capabilities'` key; the usermeta chunk reads
@@ -279,6 +285,32 @@ test.describe( 'wp vip-sso preflight', () => {
 		expect( m.user_or_site_table_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );
 		expect( m.http, 'no IdP metadata fetch, no VIP API call' ).toEqual( [] );
 		expect( m.switch ).toBe( 0 );
+	} );
+
+	test( 'NFR (0.18.0): a single site with additional IdPs stored costs at most one query more than the same site with none, and no blog switch', async ( { request } ) => {
+		const run = () => {
+			const r = wpSplit( MULTIIDP_CLI, `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
+			expect( r.code, r.stderr ).toBeLessThanOrEqual( 1 );
+			return metrics( r );
+		};
+
+		clearIdps();
+		const none = run();
+
+		setIdps( [ await entryB( request ) ] );
+
+		try {
+			const several = run();
+
+			expect( several.queries - none.queries, 'the list read is at most one query' ).toBeLessThanOrEqual( IDPS_LIST_QUERIES );
+			expect( several.queries ).toBeLessThanOrEqual( SINGLE_SITE_TOTAL_QUERIES );
+			expect( otherUserTableQueries( several ), 'no user/usermeta/site table query beyond the identity_binding check' ).toEqual( [] );
+			expect( several.user_or_site_table_queries.length, 'the user queries do not grow with an additional IdP' ).toBeLessThanOrEqual( none.user_or_site_table_queries.length );
+			expect( several.http, 'no outbound HTTP' ).toEqual( [] );
+			expect( several.switch ).toBe( 0 );
+		} finally {
+			clearIdps();
+		}
 	} );
 
 	test( 'NFR: leftover-Dashboard-settings instance: no outbound HTTP and the Dashboard token never printed', () => {

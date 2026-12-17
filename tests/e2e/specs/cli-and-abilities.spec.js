@@ -227,6 +227,8 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	const BINDING_QUERIES = 4;
 	// (0.11.0): replay_store runs one query, Store\status(). Verify reports the measured value.
 	const REPLAY_STORE_QUERIES = 1;
+	// (0.18.0): the additional identity provider list is one option read on a cold single site.
+	const IDPS_LIST_QUERIES = 1;
 	// Kept in step with acceptance-pa-003-preflight.spec.js (verify 0.12.1 r3
 	// V3-01): besides the single-site role query and the usermeta chunk, the
 	// network-wide count runs the store's exact-key statement
@@ -245,7 +247,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	test( 'stays inside the query and time budget and never queries users or sites, except the identity_binding check', () => {
 		const out = wp( 'cli', `eval 'define( "SAVEQUERIES", true ); global $wpdb; $n = count( (array) $wpdb->queries ); $t = microtime( true ); WPVIP\\SSO\\Preflight\\run(); $q = array_slice( (array) $wpdb->queries, $n ); echo wp_json_encode( [ "queries" => count( $q ), "seconds" => microtime( true ) - $t, "user_or_site_queries" => array_values( array_filter( array_column( $q, 0 ), function ( $sql ) { return preg_match( "/(users|usermeta|blogs|site)\\b/", $sql ); } ) ) ] );'` );
 		const m = report( out );
-		expect( m.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES + REPLAY_STORE_QUERIES );
+		expect( m.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES + REPLAY_STORE_QUERIES + IDPS_LIST_QUERIES );
 		expect( m.seconds ).toBeLessThan( 2 );
 		expect( m.user_or_site_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) ), 'user or site queries other than the identity_binding check' ).toEqual( [] );
 		expect( m.user_or_site_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );

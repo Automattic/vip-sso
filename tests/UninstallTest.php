@@ -61,7 +61,7 @@ class UninstallTest extends TestCase {
 		@unlink( $this->log ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 
 		foreach ( $this->copies as $dir ) {
-			foreach ( [ '/src/store.php', '/src/legacy-cleanup.php', '/uninstall.php' ] as $file ) {
+			foreach ( [ '/src/store.php', '/src/legacy-cleanup.php', '/src/idps.php', '/uninstall.php' ] as $file ) {
 				@unlink( $dir . $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			}
 
@@ -78,7 +78,7 @@ class UninstallTest extends TestCase {
 		mkdir( $dir . '/src', 0777, true );
 		$this->copies[] = $dir;
 
-		foreach ( [ '/uninstall.php', '/src/store.php', '/src/legacy-cleanup.php' ] as $file ) {
+		foreach ( [ '/uninstall.php', '/src/store.php', '/src/legacy-cleanup.php', '/src/idps.php' ] as $file ) {
 			copy( $root . $file, $dir . $file );
 		}
 
@@ -403,6 +403,59 @@ class UninstallTest extends TestCase {
 				$this->assertStringContainsString( "'" . $key . "'", (string) file_get_contents( $path ), "{$file} writes {$key}" );
 			}
 		}
+	}
+
+	/**
+	 * The additional identity provider list (0.18.0): a single site's option goes, through the Idps helper.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_single_site_uninstall_deletes_the_idps_option(): void {
+		$GLOBALS['__wp_option_rows'] = [ 1 => [ 'vip_sso_idps' => [ 'value' => [ 'version' => 1, 'idps' => [] ], 'autoload' => false ] ] ];
+		$GLOBALS['__wp_options']     = [ 'someone_elses' => 1 ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertArrayNotHasKey( 'vip_sso_idps', $GLOBALS['__wp_option_rows'][1] ?? [] );
+		$this->assertArrayNotHasKey( 'vip_sso_idps', $GLOBALS['__wp_options'] );
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_options'] );
+	}
+
+	/**
+	 * ...and on a network: the network's site option (network mode) and every site's own option (per-site mode).
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_network_uninstall_deletes_the_idps_option_everywhere(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = [ 1, 2, 3 ];
+		$GLOBALS['__wp_current_blog'] = 2;
+		$GLOBALS['__wp_option_rows']  = [
+			1 => [ 'vip_sso_idps' => [ 'value' => [ 'version' => 1 ], 'autoload' => false ] ],
+			2 => [ 'vip_sso_idps' => [ 'value' => [ 'version' => 1 ], 'autoload' => false ] ],
+			3 => [ 'vip_sso_idps' => [ 'value' => [ 'version' => 1 ], 'autoload' => false ] ],
+		];
+		$GLOBALS['__wp_site_options'] = [ 'vip_sso_idps' => [ 'version' => 1 ], 'someone_elses' => 1 ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		foreach ( [ 1, 2, 3 ] as $site ) {
+			$this->assertArrayNotHasKey( 'vip_sso_idps', $GLOBALS['__wp_option_rows'][ $site ] ?? [], 'site ' . $site );
+		}
+
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_site_options'] );
+	}
+
+	/** uninstall.php names no option itself: the one source is the registry's constant (the static guard allows the literal only in src/idps.php). */
+	public function test_uninstall_names_the_idps_option_only_through_the_registry(): void {
+		$this->assertSame( 'vip_sso_idps', \WPVIP\SSO\Idps\OPTION );
+		$this->assertStringNotContainsString( 'vip_sso_idps', (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' ) );
 	}
 
 	/** The option name in the store is the one this test and uninstall mean. */

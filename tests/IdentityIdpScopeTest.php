@@ -830,6 +830,79 @@ class IdentityIdpScopeTest extends TestCase {
 		$this->assertArrayNotHasKey( 'idp_unrecorded_count', $check['detail'] );
 	}
 
+	/** Store one additional IdP (brand-b) for the current site, and forget what the registry memoized. */
+	private function with_additional_idp(): string {
+		VIP_SSO_Test_Idps::store( [ VIP_SSO_Test_Idps::entry( 'brand-b' ) ] );
+		\WPVIP\SSO\Idps\reset_request_state();
+
+		return VIP_SSO_Test_Idps::entity_id( 'brand-b' );
+	}
+
+	private function without_additional_idp(): void {
+		unset( $GLOBALS['__wp_options']['vip_sso_idps'] );
+		\WPVIP\SSO\Idps\reset_request_state();
+	}
+
+	/** Item 2 of the 0.18.0 fix batch: a second IdP on one config does not make an unrecorded binding "no IdP": it is the primary's. */
+	public function test_preflight_does_not_warn_about_an_unrecorded_binding_when_a_second_idp_shares_the_config(): void {
+		try {
+			$this->with_additional_idp();
+			$this->user( 7, self::VICTIM, [ 'administrator' ] );
+			write_binding( 7, name_id_hash( self::VICTIM, self::EMAIL_FORMAT ), 'operator' );
+
+			$check = check_identity_binding( [] );
+
+			$this->assertArrayNotHasKey( 'idp_unrecorded_count', $check['detail'] );
+			$this->assertStringNotContainsString( 'record no identity provider', $check['message'] );
+			$this->assertSame( 0, $check['detail']['idp_unloaded_count'] );
+		} finally {
+			$this->without_additional_idp();
+		}
+	}
+
+	/** The idp_unloaded_count path: accounts bound to an IdP this site no longer loads. */
+	public function test_preflight_counts_and_names_administrators_bound_to_an_idp_that_is_not_loaded(): void {
+		try {
+			$loaded = $this->with_additional_idp();
+
+			$this->user( 7, self::VICTIM, [ 'administrator' ] );
+			$this->user( 8, 'admin2@corp.example', [ 'administrator' ] );
+			$this->user( 9, 'admin3@corp.example', [ 'administrator' ] );
+			$this->user( 10, 'admin4@corp.example', [ 'administrator' ] );
+			write_binding( 7, name_id_hash( self::VICTIM, self::EMAIL_FORMAT ), 'operator', false, self::IDP_B ); // Not loaded.
+			write_binding( 8, name_id_hash( 'admin2@corp.example', self::EMAIL_FORMAT ), 'operator', false, $loaded ); // Loaded additional IdP.
+			write_binding( 9, name_id_hash( 'admin3@corp.example', self::EMAIL_FORMAT ), 'operator' ); // The primary's (none recorded).
+			write_binding( 10, name_id_hash( 'admin4@corp.example', self::EMAIL_FORMAT ), 'operator', false, 'https://removed.example/entity' ); // Not loaded.
+
+			$check = check_identity_binding( [] );
+
+			$this->assertSame( 'warn', $check['status'] );
+			$this->assertSame( 2, $check['detail']['idp_unloaded_count'] );
+			$this->assertStringContainsString( '2 administrator-level account(s) are bound to an identity provider this site no longer loads', $check['message'] );
+			$this->assertStringContainsString( 'IDs: 7, 10.', $check['message'] );
+			$this->assertStringNotContainsString( self::IDP_B, $check['message'], 'IDs only, never an entity ID' );
+		} finally {
+			$this->without_additional_idp();
+		}
+	}
+
+	/** A rejected stored entry also turns the count on, and a site with no additional IdP at all adds nothing. */
+	public function test_the_unloaded_count_is_reported_for_a_rejected_entry_and_absent_without_any_idp_list(): void {
+		try {
+			$this->user( 7, self::VICTIM, [ 'administrator' ] );
+			write_binding( 7, name_id_hash( self::VICTIM, self::EMAIL_FORMAT ), 'operator' );
+
+			$this->assertArrayNotHasKey( 'idp_unloaded_count', check_identity_binding( [] )['detail'], 'no list: the report is unchanged' );
+
+			VIP_SSO_Test_Idps::store( [ array( 'key' => 'NOPE' ) ] );
+			\WPVIP\SSO\Idps\reset_request_state();
+
+			$this->assertSame( 0, check_identity_binding( [] )['detail']['idp_unloaded_count'] );
+		} finally {
+			$this->without_additional_idp();
+		}
+	}
+
 	// --- CLI ---------------------------------------------------------------------------
 
 	/** Run a CLI command; return what it printed and whether it ended in error(). */

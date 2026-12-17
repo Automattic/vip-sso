@@ -4,7 +4,8 @@
  * `client-mu-plugins` copy is never "deleted", so nothing runs there).
  *
  * Drops the replay and NameID claim tables and the schema marker, the managed
- * SP encryption keypair, and the
+ * SP encryption keypair, the additional identity provider list (src/idps.php,
+ * the only file that names its option), and the
  * stored data of the removed VIP Dashboard sync, and clears the plugin's
  * cron events, the cached administrator count and the census on every site of a network. The plugin
  * is gone, so there is nothing left for the claims to protect. The table
@@ -31,6 +32,7 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 $vip_sso_files = array(
 	__DIR__ . '/src/store.php'          => __NAMESPACE__ . '\\Store\\uninstall',
 	__DIR__ . '/src/legacy-cleanup.php' => __NAMESPACE__ . '\\LegacyCleanup\\remove_dashboard_sync_data',
+	__DIR__ . '/src/idps.php'           => __NAMESPACE__ . '\\Idps\\delete_everywhere',
 );
 
 foreach ( $vip_sso_files as $vip_sso_file => $vip_sso_function ) {
@@ -49,6 +51,7 @@ foreach ( $vip_sso_files as $vip_sso_file => $vip_sso_function ) {
 
 require_once __DIR__ . '/src/store.php';
 require_once __DIR__ . '/src/legacy-cleanup.php';
+require_once __DIR__ . '/src/idps.php';
 
 /**
  * Every cron hook the plugin schedules, by name: the files that define the
@@ -155,6 +158,9 @@ function uninstall_delete_census_transient() {
 
 		// The managed SP keypair of a network in network mode.
 		Store\sp_keypair_delete_everywhere( true );
+
+		// The additional identity providers of a network in network mode.
+		Idps\delete_everywhere( true );
 	}
 }
 
@@ -175,6 +181,9 @@ function uninstall_delete_site_census() {
 
 	// The managed SP keypair of this site (per-site mode and single sites).
 	Store\sp_keypair_delete_everywhere();
+
+	// The additional identity providers of this site (per-site mode and single sites).
+	Idps\delete_everywhere();
 }
 
 Store\uninstall();

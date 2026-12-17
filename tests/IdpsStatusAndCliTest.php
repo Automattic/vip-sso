@@ -128,6 +128,50 @@ class IdpsStatusAndCliTest extends TestCase {
 		$this->assertSame( 'integer', $properties['idps_rejected']['type'] );
 	}
 
+	// --- wp vip-sso status ----------------------------------------------------------
+
+	private function status_rows(): array {
+		$GLOBALS['__wp_cli_output'] = array();
+
+		try {
+			( new \WPVIP\SSO\CLI() )->status();
+		} catch ( WP_CLI_Recorder_Exit $e ) {
+			unset( $e );
+		}
+
+		foreach ( $GLOBALS['__wp_cli_output'] as $call ) {
+			if ( isset( $call[2] ) && is_array( $call[2] ) ) {
+				return array_column( $call[2], 'value', 'key' );
+			}
+		}
+
+		$this->fail( 'the status printed no table' );
+	}
+
+	public function test_the_cli_status_adds_no_idp_row_on_a_single_idp_site(): void {
+		$rows = $this->status_rows();
+
+		$this->assertArrayNotHasKey( 'idps_loaded', $rows );
+		$this->assertArrayNotHasKey( 'idps_rejected', $rows );
+	}
+
+	public function test_the_cli_status_reports_the_loaded_count_and_each_rejected_entry_with_its_reason(): void {
+		$this->store(
+			array(
+				VIP_SSO_Test_Idps::entry( 'brand-b' ),
+				VIP_SSO_Test_Idps::entry( 'brand-b' ),
+				array( 'key' => 'NOPE' ),
+			)
+		);
+
+		$rows = $this->status_rows();
+
+		$this->assertSame( '1', $rows['idps_loaded'], 'the primary alone: both brand-b entries share a key and neither loads' );
+		$this->assertStringStartsWith( '2 (', $rows['idps_rejected'] );
+		$this->assertStringContainsString( 'brand-b: key_duplicate', $rows['idps_rejected'] );
+		$this->assertStringNotContainsString( 'BEGIN CERTIFICATE', implode( ' ', $rows ) );
+	}
+
 	// --- wp vip-sso idp list --------------------------------------------------------
 
 	public function test_the_list_prints_the_primary_first_then_each_additional_idp_and_why_the_rest_did_not_load(): void {

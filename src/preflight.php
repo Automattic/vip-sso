@@ -50,9 +50,9 @@ use function WPVIP\SSO\Census\is_stale;
 use function WPVIP\SSO\Census\needs_recount;
 use function WPVIP\SSO\Census\snapshot;
 use function WPVIP\SSO\Identity\binding_mode;
-use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Identity\operator_named_certs;
+use function WPVIP\SSO\Identity\per_site_mode;
 use function WPVIP\SSO\Idps\all as idps_all;
 use function WPVIP\SSO\Idps\rejected as idps_rejected;
 use function WPVIP\SSO\Idps\source as idps_source;
@@ -4207,7 +4207,7 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = '
 	$pending  = 0;
 	$legacy   = 0;
 	$no_idp   = array();
-	$scoped   = idp_scoped();
+	$scoped   = per_site_mode(); // Per-site configs only: with several IdPs on one config an unrecorded binding is the primary's.
 
 	foreach ( $overview as $id => $row ) {
 		if ( 'pending' === $row['status'] ) {

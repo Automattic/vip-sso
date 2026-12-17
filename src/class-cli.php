@@ -102,6 +102,27 @@ class CLI {
 			),
 		);
 
+		// Additional identity providers: the count loaded and the entries that
+		// were not, with the reason, as preflight's `idps` check says it. Rows
+		// appear only when the registry holds something, so a single-IdP
+		// report is what it was.
+		if ( array() !== Idps\stored() || array() !== Idps\rejected() ) {
+			$rejected = array();
+
+			foreach ( Idps\rejected() as $name => $reason ) {
+				$rejected[] = $name . ': ' . $reason;
+			}
+
+			$rows[] = array(
+				'key'   => 'idps_loaded',
+				'value' => (string) count( Idps\all() ),
+			);
+			$rows[] = array(
+				'key'   => 'idps_rejected',
+				'value' => array() === $rejected ? '0' : count( $rejected ) . ' (' . implode( ', ', $rejected ) . ')',
+			);
+		}
+
 		// Values can carry text a filter supplied (an
 		// entity ID, an error message): no terminal escapes or
 		// invisible characters reach the table, as in preflight.
@@ -652,7 +673,7 @@ class CLI {
 		// The IdP configured for this site, as a sign-in here would verify it: the primary's, or the named additional IdP's.
 		$idp = Idps\PRIMARY === $idp_key ? Identity\verified_idp() : (string) Idps\all()[ $idp_key ]['entity_id'];
 
-		if ( '' === $idp && Identity\idp_scoped() ) {
+		if ( '' === $idp && Identity\per_site_mode() ) {
 			WP_CLI::error( 'This site has no identity provider configured, so the binding cannot record which one it belongs to. Run the command with --url for the site whose identity provider the person signs in through.' );
 		}
 
