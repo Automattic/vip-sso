@@ -131,5 +131,7 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 
 		\WPVIP\SSO\Config\slo_own_keys( true );
 		\WPVIP\SSO\Identity\reset_request_state();
+		\WPVIP\SSO\Idps\reset_request_state();
+		VIP_SSO_Test_Idps::reset_request();
 	}
 }
