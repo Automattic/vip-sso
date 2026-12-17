@@ -1,6 +1,6 @@
 # VIP SSO WP-CLI commands
 
-VIP SSO adds the **`wp vip-sso`** WP-CLI command. Its subcommands include `status`, which reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, `preflight`, which checks whether that configuration is ready for users, `install-tables`, which creates the tables replay protection and first-login bindings need, and `bind`, `unbind`, and `bindings`, which tie accounts to the identity provider identity that signs in to them. None of them prints secrets, and the account commands never print a NameID or an email address.
+VIP SSO adds the **`wp vip-sso`** WP-CLI command. Its subcommands include `status`, which reports the Security Assertion Markup Language (SAML) single sign-on (SSO) configuration of a site, `preflight`, which checks whether that configuration is ready for users, `install-tables`, which creates the tables replay protection and first-login bindings need, and `bind`, `unbind`, and `bindings`, which tie accounts to the identity provider identity that signs in to them. The `two-factor` command group (since 0.17.0) has `status`, `unenrolled`, `allow-setup`, and `revoke-setup`, for the optional WordPress two-factor step after SSO sign-in. None of them prints secrets, and the account commands never print a NameID or an email address.
 
 On the VIP Platform, run WP-CLI commands [through VIP-CLI](https://docs.wpvip.com/vip-cli/wp-cli-with-vip-cli/). For demonstration purposes, the `<app-name>` value `example-app` and the `<env>` value `develop` are used in the VIP-CLI command examples below. Read more about [how to target environments in VIP-CLI commands](https://docs.wpvip.com/vip-cli/target-environments/).
 
@@ -112,7 +112,7 @@ The checks run in this order. While the kill switch is on, every check after `ki
 | `jetpack_sso` | Never. | The Jetpack **Log in with WordPress.com** module is active, Jetpack matches WordPress.com accounts to users by email address, and VIP SSO does not refuse that sign-in because SSO is not forced and the `vip_sso_refuse_jetpack_sso` filter does not return `true`. A WordPress.com account with a user's email address can then sign in as that user without the identity provider. Passes when Jetpack or the module is not active, when email matching is off, or when VIP SSO refuses the sign-in. `detail.module_active`, and when the module is active `detail.match_by_email` and `detail.refused`, show which. |
 | `jetpack_connection` | Never. | Jetpack is connected to WordPress.com and one or more users other than the connection owner have linked a WordPress.com account through Jetpack, and VIP SSO does not refuse requests that WordPress.com signs for those accounts: SSO is not forced and `VIP_SAML_REFUSE_JETPACK_USER_TOKENS` is off, the `vip_sso_allow_alt_auth_when_forced` filter returns `true`, or the `vip_sso_allow_jetpack_user_token` filter returns `true` for that user. WordPress.com can then act as each of those users through the REST API and Jetpack's XML-RPC methods without the identity provider. Also warns, whatever the SSO setting, when the connection owner is not a VIP connection owner account (`wpvip-jetpack-connection-owner`, or the legacy `wpcomvip`), and names that account. Passes when Jetpack is not active or not connected (`detail.reason` is `jetpack_inactive`), and when every linked user is refused. `detail` holds `owner_id`, `owner_is_vip`, `refusing`, `linked_users` (users whose link is not refused), `user_ids` (their IDs, at most 50), and `refused_users`, plus `opt_in` (`true`, only while `VIP_SAML_REFUSE_JETPACK_USER_TOKENS` is on) and `owner_login` when the owner is not a VIP account. Other users are listed by ID only. |
 | `vip_support` | Never. | Never. Reports whether VIP Support access is on and where that comes from. |
-| `two_factor` | Never. | A callback other than VIP SSO's own is attached to the platform's `wpcom_vip_use_custom_sso` filter, which can restore the site-wide [two-factor exemption](two-factor.md), or VIP SSO's own callback is missing. |
+| `two_factor` | Since 0.17.0: [two-factor after SSO](two-factor.md#two-factor-after-sso) is on and the Two Factor plugin, or a method VIP SSO calls on it, is not available, so every SSO sign-in is refused. `detail.missing_api` names what is missing. Restore Two Factor, or set `WPVIP_SSO_REQUIRE_2FA` to `false`. | A callback other than VIP SSO's own is attached to the platform's `wpcom_vip_use_custom_sso` filter, which can restore the site-wide [two-factor exemption](two-factor.md), or VIP SSO's own callback is missing. With two-factor after SSO on, the message adds its scope and what happens to users who have no second factor. `detail` reports `require_2fa`, `scope`, `unenrolled`, `two_factor_api`, and `missing_api`, and lists the callbacks on the `vip_sso_two_factor_accepted_providers` and `vip_sso_two_factor_user_in_scope` filters, which can change who is asked for a code, in `detail.site_filters`. |
 | `dashboard_sync_removed` | Never. | A setting of the removed VIP Dashboard sync is still set, as a `VIP_SAML_DASHBOARD_*` constant, a `VIP_SSO_CONFIG` key, a `WPVIP_SSO_DASHBOARD_*` VIP Dashboard environment variable, or a `VIP_SAML_DASHBOARD_*` server environment variable. VIP SSO 0.12.0 ignores them. `detail.removed_settings` lists the constant names, never the values. Delete the settings. The message tells you to revoke the token in the VIP Dashboard only when a token setting is left over, and says SSO is no longer forced only when nothing else forces SSO on the site. Passes when none is set. |
 | `identity_binding` | Never. | `VIP_SAML_IDENTITY_BINDING` is `off`, so a sign-in whose email matches an account signs in to it whatever identity provider identity it came from. Or one or more administrator-level accounts are not [bound](configure-identity-provider.md#bind-accounts-to-the-identity-provider): with `strict` (the default) they cannot sign in with SSO until an operator binds them, and with `first-login` whoever signs in to one first becomes bound to it. The message prints the count and the first ten user IDs, and names the fix, `wp vip-sso bind <user> --next-sign-in` or `--name-id`. Also warns, unless the setting is `off`, when the service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO (`detail.requested_nameid_transient`), and when the count reached its limit, so more administrator-level accounts may exist than were examined (more than 20,000 on a site; in network mode, more than 20,000 role rows, one for each site an account is an administrator of, in which case `detail.more_accounts` is `true` and the message says more "may exist", because that limit can be reached with every account already read), when the live count ran out of its 120-second budget before the last site of a network ("The count reached its 120-second budget with N of M sites examined, so administrator-level accounts of the other sites are not counted."; `detail.census_complete` is `false`, with `detail.sites_examined` and `detail.sites_total`), and when a read of the accounts failed. A failed read stops the count where it failed, and the message says that the count is incomplete (on a network, with how many sites were examined). It adds "run the check again" only for a failure that can pass, such as a database error; for a missing `meta_key` index on the user meta table it says so and does not suggest running the check again, because that does not clear it. An account with an unexpired `--next-sign-in` approval counts as pending, not as unbound. The check lists accounts that hold a role with an administrator-level capability on the site the command runs on, plus Super Admins on a multisite network. In network mode it also counts the administrators of every other network site, the accounts a sign-in refuses, so one run covers the network. With `VIP_SAML_NETWORK_MODE` set to `false`, each site decides for itself, so run it on each network site. An account that is administrator-level only through a capability granted to that user directly (an administrator-level capability such as `manage_options`, stored as granted in the account's capabilities for the site) is counted and listed since 0.14.0, because a sign-in refuses it until it is bound; a look-alike, such as a text value that merely contains the capability name, is not counted. `skip` when no SSO configuration can be built. `detail` holds `mode`, `total_admin_level` (the true count, except with `more_accounts`, where it is the number read), `examined`, `truncated`, `unbound_count`, `unbound_ids` (at most 1,000), `pending_count`, and `legacy_count`. Since 0.12.1, `scope` is `network` when the accounts of the network's sites were counted (a multisite in network mode) and is absent otherwise. `more_accounts` is `true` when a count stopped at 20,000 role rows and is absent otherwise; whether more accounts exist, and how many, is then not counted. `truncated` is `true` whenever the count may be incomplete: more than 20,000 accounts or role rows, a network the budget did not finish, or a read that failed. Since 0.14.0, `census_source` is `live` for the command (`snapshot` for the [preflight ability](preflight-ability.md), which reads the stored census and has no `unbound_ids`, `examined`, `pending_count` or `legacy_count`) and `computed_at` is the time of the count as a Unix time; `census_complete`, `sites_examined` and `sites_total` appear only when the budget ran out, and `sites_truncated` is gone, because the count has no site limit. The command always counts live, with the census pager and a budget of 120 seconds, and writes nothing: no snapshot and no scheduled event. It never reads the stored count the settings screen shows. On a multisite network of 200 sites a run stays within 28 queries and 20 site switches (27 queries before 0.14.0: the main site's accounts are one statement of their own). Passes when every administrator-level account is bound or approved, and when there are none. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso). |
 | `replay_store` | A table that holds replay protection and first-login NameID claims is missing (`detail.reason` `table_missing`), cannot be queried (`query_failed`), or the last install's self-test failed (`self_test_failed`). Every sign-in response and logout request is refused until it passes, and first sign-ins cannot be bound. Run [`wp vip-sso install-tables`](#wp-vip-sso-install-tables), with `--force` after a failed self-test. | The oldest replay claim expired more than a day ago, so the hourly purge (`vip_sso_purge_replay_records`) is not running. `detail.installed` is whether both tables are usable, `detail.oldest_expires_at` the oldest claim's expiry as a Unix time (`null` when the table is empty), and `detail.reason` empty on a pass. The check runs one query and never creates or changes a table. |
@@ -177,7 +177,7 @@ Example output, formatted here across several lines, with some `detail` fields l
     { "id": "vip_support", "status": "pass", "message": "VIP Support access is on.",
       "detail": { "enabled": true, "source": "settings screen" } },
     { "id": "two_factor", "status": "pass", "message": "The platform two-factor exemption applies to SSO sessions only.",
-      "detail": { "narrowing_callback": true, "other_callbacks": [] } },
+      "detail": { "narrowing_callback": true, "other_callbacks": [], "require_2fa": false, "scope": "all", "unenrolled": "refuse", "two_factor_api": true, "missing_api": [], "site_filters": [] } },
     { "id": "dashboard_sync_removed", "status": "pass", "message": "No settings from the removed VIP Dashboard sync are set." },
     { "id": "identity_binding", "status": "warn", "message": "1 administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. IDs: 12.",
       "detail": { "mode": "strict", "total_admin_level": 3, "examined": 3, "truncated": false, "unbound_count": 1, "unbound_ids": [ 12 ], "pending_count": 0, "legacy_count": 1 } },
@@ -357,6 +357,87 @@ wp vip-sso sp-key <status|rotate|delete> [--use=<encryption|signing>] [--overlap
 | `--yes` | Answers the confirmation prompt of `rotate` and `delete`. Without a terminal the command refuses and changes nothing. |
 
 In network mode the keypairs are the network's. With per-site SSO configs on a multisite (`VIP_SAML_NETWORK_MODE=false`) each site has its own: run the command with `--url`.
+
+## wp vip-sso two-factor
+
+Read the optional WordPress two-factor requirement after SSO sign-in, list the users it would refuse, and allow or take back one user's setup. Read more in [SSO and two-factor authentication](two-factor.md#two-factor-after-sso). These commands act on the environment's own authority, like the binding commands, so they work with SSO forced and with nobody able to sign in to WP Admin. Their output is user IDs, roles and dates, never a login name, an email address, or a code. On a multisite network, add `--url=<site-url>` to name the site: the users listed and the setup pass belong to one site.
+
+### Usage
+
+```
+wp vip-sso two-factor status
+wp vip-sso two-factor unenrolled [--format=<format>]
+wp vip-sso two-factor allow-setup <user> [--hours=<hours>]
+wp vip-sso two-factor revoke-setup <user>
+```
+
+`<user>` is a user ID, an email address, or a login name.
+
+### wp vip-sso two-factor status
+
+Shows a table of `key` and `value` rows, then, when the requirement is off, the line `The requirement is off: SSO sign-in does not ask for a second factor.`
+
+| Key | Value |
+|---|---|
+| `require_2fa` | `on` or `off`. |
+| `require_2fa_source` | `settings screen`, or `configuration (constant, config or environment)` when `VIP_SAML_REQUIRE_2FA`, the `VIP_SSO_CONFIG` key `require_2fa`, `WPVIP_SSO_REQUIRE_2FA`, or a `vip_simple_saml_config_source` filter supplies it. |
+| `scope` | `all` or `admins`, followed by `(configuration)` when it comes from code, `VIP_SSO_CONFIG`, or an environment variable rather than the settings screen. |
+| `unenrolled_mode` | `refuse` or `enroll`, with `(configuration)` in the same way. |
+| `two_factor_available` | `yes`, or `NO (sign-in is refused while the requirement is on)` when the Two Factor plugin, or a method VIP SSO calls on it, is missing. |
+| `provider_types_counted` | The Two Factor provider types that count as a second factor, less Email and Dummy, or `n/a` when Two Factor is not available. The [`vip_sso_two_factor_accepted_providers`](hooks.md#vip_sso_two_factor_accepted_providers) filter can change the list for a user. |
+| `setup_pass_hours` | How long a setup pass lasts by default, from 1 to 168, after the [`vip_sso_two_factor_setup_pass_hours`](hooks.md#vip_sso_two_factor_setup_pass_hours) filter. |
+
+```
+- Show the two-factor requirement of a site.
+$ vip @example-app.production -- wp vip-sso two-factor status
+```
+
+### wp vip-sso two-factor unenrolled
+
+Lists the users of the site who have no second factor that counts and whom the scope puts under the requirement. These are the users who would be refused, or sent to setup in mode `enroll`, at their next SSO sign-in. Run it before you turn the requirement on, and again as people set up. It reads users in pages and the accounts' meta in bulk, and writes nothing.
+
+| Option | Description |
+|---|---|
+| `--format=<format>` | `table` (default), `json`, `csv`, `ids`, or `count`. `ids` prints the IDs on one line separated by spaces. |
+
+The columns are `user_id`, `roles` (the account's roles on the site, separated by commas), and `pass`: the end of an active setup pass for this site as a date in UTC, or `none`. The command fails with `Two Factor is not available on this site, so no user has an accepted factor.` when Two Factor is missing, and with `Invalid --format. Use table, json, csv, ids or count.` for any other format.
+
+```
+- List the users who would be refused.
+$ vip @example-app.production -- wp vip-sso two-factor unenrolled
+
+- Count them.
+$ vip @example-app.production -- wp vip-sso two-factor unenrolled --format=count
+```
+
+### wp vip-sso two-factor allow-setup
+
+Allows a user with no second factor to sign in once, on this site, to set one up. It stores a setup pass, which the user spends by starting a one-hour setup session at the next SSO sign-in, and which ends after the hours given. It is needed only in the default mode, `refuse`. Read more in [Allow setup for one user](two-factor.md#allow-setup-for-one-user).
+
+| Option | Description |
+|---|---|
+| `--hours=<hours>` | How long the pass lasts: a whole number from 1 to 168. Default: 72, or the value of the [`vip_sso_two_factor_setup_pass_hours`](hooks.md#vip_sso_two_factor_setup_pass_hours) filter. Any other value is refused with `Invalid --hours. Use a whole number from 1 to 168.` |
+
+```
+- Allow user 12 to sign in once to set up two-factor authentication, for 72 hours.
+$ vip @example-app.production -- wp vip-sso two-factor allow-setup 12
+
+- Allow it for 24 hours.
+$ vip @example-app.production -- wp vip-sso two-factor allow-setup 12 --hours=24
+```
+
+The command prints `Success: User 12 may sign in once to set up two-factor authentication on this site for the next 24 hours.` and writes a `two_factor_setup_pass_granted` [audit log](audit-log.md) line with `by` set to `0`. It grants a new pass in place of an existing one. It warns, and still stores the pass, when the requirement is off (`The two-factor requirement is off on this site: the pass is stored but nothing asks for it.`) and when the mode is `enroll` (`Mode is enroll: users without two-factor can already sign in to set it up, so the pass changes nothing.`). It refuses with `No user matches that ID, email address or login.` for an unknown user, and with `Give exactly one user: allow-setup <user>.` for none or several.
+
+### wp vip-sso two-factor revoke-setup
+
+Takes back a user's setup pass.
+
+```
+- Take back the pass of user 12.
+$ vip @example-app.production -- wp vip-sso two-factor revoke-setup 12
+```
+
+The command prints `Success: Setup pass for user 12 revoked.` and writes a `two_factor_setup_pass_revoked` audit line. It fails with `User 12 has no setup pass.` when there is none.
 
 ## Related commands
 

@@ -47,7 +47,7 @@ While the kill switch is on:
 - SSO is not forced, the SSO button is hidden, and the WordPress login form is shown. A filter that tries to force SSO does not send the login form to the identity provider.
 - Signing out does not send a logout request to the identity provider. The WordPress session still ends.
 - Application passwords and XML-RPC are no longer closed by VIP SSO.
-- The VIP Platform's [two-factor authentication](https://docs.wpvip.com/security-controls/wordpress/enforce-2fa/) enforcement applies to administrators again, on every session, including SSO sessions that started before the kill switch was turned on. Read more in [SSO and two-factor authentication](two-factor.md).
+- The VIP Platform's [two-factor authentication](https://docs.wpvip.com/security-controls/wordpress/enforce-2fa/) enforcement applies to administrators again, on every session, including SSO sessions that started before the kill switch was turned on. Read more in [SSO and two-factor authentication](two-factor.md). The kill switch is also a way out of a [two-factor lockout](two-factor.md#recover-from-a-lockout): while it is on, the challenge page of two-factor after SSO answers `503` and SSO sign-in does not run.
 - Every WP Admin screen shows the notice **VIP SSO kill switch is ON.** to users with the `manage_options` capability.
 
 ![A red notice at the top of the WP Admin dashboard reads: VIP SSO kill switch is ON. All SAML SSO behavior is disabled and local login is active.](images/kill-switch-1-banner.png)

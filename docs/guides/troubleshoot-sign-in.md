@@ -217,6 +217,18 @@ The user's identity provider groups do not map to the expected WordPress role, o
 
 This notice appears in WP Admin, with most menus missing, after a user signs in with a WordPress password instead of SSO. The WordPress VIP Platform requires two-factor authentication for administrators who do not sign in through SSO. Either set up two-factor authentication from the user's WordPress profile, or sign in with SSO instead. If the notice appears after an SSO sign-in, contact the site administrator.
 
+### Two-factor authentication is required on this site
+
+When the site requires WordPress two-factor authentication after SSO sign-in, a user can see one of these messages. Read more in [SSO and two-factor authentication](two-factor.md#two-factor-after-sso).
+
+- **Two-factor authentication is required on this site and your account has none set up. Ask a site administrator to allow setup.** Your account has no second factor that counts, and the site does not let users set one up on their own. A site administrator can allow setup for you with a setup pass. You then sign in with SSO once, set up an authenticator on your profile, sign out, and sign in again.
+- **Two-factor authentication is required on this site but is not available. Contact the site administrator.** The Two Factor plugin is not available on the site, so every SSO sign-in is refused until it is restored or the requirement is turned off.
+- **This sign-in has expired. Sign in again.** The challenge lasted longer than 10 minutes, was already used, or the browser did not keep its cookie. Start the sign-in again from the login page. A browser that blocks cookies cannot finish the challenge.
+- **Single sign-on is turned off on this site.** The kill switch is on. Read [Kill switch](kill-switch.md).
+- **Set up two-factor authentication to continue.** You can set up a second factor. Select **Continue to set up**. The session lasts one hour, can only change your own two-factor options, and cannot change your password or email address. Sign out and sign in again afterward.
+
+An SSO session that began before the requirement was turned on ends, and the next request starts a new sign-in. That is expected once, when the requirement is turned on.
+
 ### The normal login form appears where SSO used to be
 
 SSO is turned off on the site for maintenance or during an incident. Use the access that the site administrator provides until SSO is turned back on.

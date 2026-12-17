@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+VIP SSO can now require WordPress two-factor authentication after an SSO sign-in. It is off by default and nothing changes for a site that does not turn it on. Start with MFA at your identity provider: it is the first answer, and this is a second control for what the identity provider's MFA does not cover. Read [SSO and two-factor authentication](docs/guides/two-factor.md).
+
+### Added
+
+- **Opt-in WordPress two-factor after SSO sign-in.** With `VIP_SAML_REQUIRE_2FA` on (or **Two-factor after SSO** on the settings screen), no WordPress session exists until the user passes a second factor from the Two Factor plugin. The session that the SSO sign-in creates is destroyed before its cookies are sent, a challenge page asks for the code, and only a passed code creates the session, with the same single logout data. Users who have a second factor are always asked for it.
+- **Settings.** `VIP_SAML_REQUIRE_2FA` (Boolean), `VIP_SAML_2FA_SCOPE` (`all` or `admins`, default `all`) and `VIP_SAML_2FA_UNENROLLED` (`refuse` or `enroll`, default `refuse`), each also as a `WPVIP_SSO_*` VIP Dashboard environment variable and a `VIP_SSO_CONFIG` key (`require_2fa`, `two_factor_scope`, `two_factor_unenrolled`). A `vip_simple_saml_config_source` filter can turn the requirement on and supply only `all` and `refuse`, never the other direction.
+- **Users with no second factor.** By default they are refused until an administrator allows setup. A setup pass, granted from the user's edit screen or with WP-CLI, lets one user sign in once, on one site, to a one-hour setup session that can only set up a second factor. It cannot change the password or the email address and cannot create application passwords. `enroll` mode skips the pass.
+- **`wp vip-sso two-factor`** with `status`, `unenrolled`, `allow-setup` and `revoke-setup`. Read [VIP SSO WP-CLI commands](docs/guides/wp-cli.md#wp-vip-sso-two-factor).
+- **Settings screen field "Two-factor after SSO"**, with the Two Factor availability status, and a "SSO two-factor setup" row on the user edit screen.
+- **Hooks.** Filters `vip_sso_two_factor_accepted_providers`, `vip_sso_two_factor_user_in_scope` and `vip_sso_two_factor_setup_pass_hours`, and the first actions VIP SSO adds, `vip_sso_two_factor_passed` and `vip_sso_two_factor_refused`. VIP SSO also fires Two Factor's own `two_factor_user_authenticated` action when a code passes.
+- **Audit log lines** `two_factor_challenge_issued`, `two_factor_passed`, `two_factor_failed`, `two_factor_refused`, `two_factor_session_refused`, `two_factor_setup_session`, `two_factor_setup_pass_granted`, `two_factor_setup_pass_revoked`, `two_factor_setup_pass_refused` and `two_factor_setup_restricted`. The `login` line has `two_factor` set to `true` after a passed code.
+- **`vip-sso/status` ability** reports `require_2fa`, `two_factor_scope`, `two_factor_unenrolled` and `two_factor_available`. The `two_factor` check of `wp vip-sso preflight` fails when the requirement is on and Two Factor is not available.
+- `uninstall.php` removes the challenge and setup pass user meta.
+
+### Changed
+
+- With the requirement on, no session is exempt from the platform's two-factor enforcement (`wpcom_vip_use_custom_sso`), because every SSO session has passed a second factor or is a restricted setup session. With it off, nothing changes.
+- Turning the requirement on ends every current SSO session that did not pass a second factor: the next request is treated as signed out and the user signs in again. Password sessions are not affected.
+- `VIP_SAML_REQUIRE_2FA` joins the settings that a config source can only turn on, and `VIP_SAML_2FA_SCOPE` and `VIP_SAML_2FA_UNENROLLED` the ones it can only set to `all` and `refuse`. Twelve settings now read as Boolean values.
+
+### Security notes
+
+- **Provisioning happens before the challenge.** A valid response creates the account, applies role mapping and profile sync, adds the user to the site and binds the identity before the second factor is asked for. No session exists until the code passes.
+- **`enroll` mode is trust on first use.** Whoever holds the identity provider account at that moment can enroll their own authenticator. `refuse` is the default.
+- **Existing application passwords are not affected.** Force SSO, which closes application passwords, and revoke the ones that exist.
+- **A TOTP code is not phishing resistant.** A real-time proxy can relay it. Use phishing-resistant MFA at the identity provider.
+- **The Email provider does not count as a second factor**, because the code goes to a mailbox that is often the same account an attacker holds. A `vip_sso_two_factor_accepted_providers` callback can add it back.
+- **Two Factor missing refuses every SSO sign-in** while the requirement is on. Recover with `WPVIP_SSO_REQUIRE_2FA` set to `false` (a `VIP_SSO_CONFIG` key or constant is read first, so turn it off there if it sets the value), the kill switch, or `wp vip-sso two-factor allow-setup <user>` for a single user.
+- TODO(SecUnit): red-team gate result for 0.17.0 (commit, date, counts).
+
 ## 0.16.0 - 2026-12-16
 
 VIP SSO can now be turned on and configured from the VIP Dashboard, through the VIP Platform's generic integration loader. No change to sign-in behavior.
