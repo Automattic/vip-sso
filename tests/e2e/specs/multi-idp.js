@@ -63,7 +63,7 @@ const HAS = {
 	domain: srcContains( NAMES.idpDomain, [ 'idps.php' ] ),
 	bindIdp: srcContains( "'idp'", [ 'idps.php' ] ) && /--idp=<key>/.test( fs.readFileSync( path.join( SRC, 'class-cli.php' ), 'utf8' ) ),
 	admin: fs.existsSync( path.join( SRC, 'admin-idps.php' ) ),
-	idpList: /@subcommand idp-list|idp list/.test( fs.readFileSync( path.join( SRC, 'class-cli.php' ), 'utf8' ) ),
+	idpList: fs.existsSync( path.join( SRC, 'class-cli-idp.php' ) ),
 };
 
 const sleep = ( ms ) => new Promise( ( resolve ) => setTimeout( resolve, ms ) );

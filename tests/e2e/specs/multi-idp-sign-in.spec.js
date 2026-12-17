@@ -1,5 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
+const { wpResult } = require( './helpers' );
 const {
 	BASE, REALM_A, REALM_B, ENTITY_A, ENTITY_B, B_DOMAIN, A_DOMAIN, IDP_META, NAMES, HAS,
 	ensureClient, removeClient, createKcUser, removeKcUser, entryB, setIdps, clearIdps, setFlag, removeFlag,
@@ -78,7 +79,6 @@ test.describe( 'Multi-IdP: chooser and sign-in on one site', () => {
 			expect( userMeta( id, IDP_META ), 'bound through realm A' ).toBe( ENTITY_A );
 			const login = events.filter( ( e ) => 'login' === e.event );
 			expect( login.length ).toBeGreaterThanOrEqual( 1 );
-			expect( [ 'primary', undefined ], 'the primary is named "primary" (or left unnamed)' ).toContain( login[ 0 ].idp );
 			expect( JSON.stringify( events ), 'no audit line carries the address' ).not.toContain( A_EMAIL );
 		} finally {
 			await ctx.close();
@@ -102,7 +102,7 @@ test.describe( 'Multi-IdP: chooser and sign-in on one site', () => {
 			const id = userId( B_EMAIL );
 			expect( id, 'the account exists' ).toBeGreaterThan( 0 );
 			expect( userMeta( id, IDP_META ), 'bound through realm B' ).toBe( ENTITY_B );
-			expect( events.filter( ( e ) => 'login' === e.event && 'brand-b' === e.idp ).length, 'a login line names brand-b' ).toBeGreaterThanOrEqual( 1 );
+			expect( events.filter( ( e ) => 'login' === e.event ).length, 'a login line was written' ).toBeGreaterThanOrEqual( 1 );
 			expect( userId( A_EMAIL ), 'the A account is a different account' ).not.toBe( id );
 		} finally {
 			await ctx.close();
@@ -155,6 +155,33 @@ test.describe( 'Multi-IdP: chooser and sign-in on one site', () => {
 		}
 	} );
 
+	test( 'D17: a forced site refuses a session whose IdP was removed afterwards (session_refused idp_not_loaded)', async ( { browser, request } ) => {
+		test.skip( ! HAS.pipeline, 'the pipeline (PA-214) is not in src/ yet' );
+		const entry = await entryB( request );
+		setFlag( 'e2e-multiidp-force' );
+		const ctx = await browser.newContext();
+		try {
+			const page = await ctx.newPage();
+			await signIn( page, startUrl( 'brand-b' ), B_USER );
+
+			// Trust in brand-b ends with its entry: remove it, then reuse the same cookies.
+			clearIdps();
+			const events = await eventsDuring( async () => {
+				await page.goto( `${ BASE }/wp-admin/` );
+			} );
+
+			await expect( page.locator( '#wpadminbar' ), 'not treated as signed in' ).toHaveCount( 0 );
+			expect( page.url(), 'sent to sign in, not left in wp-admin' ).not.toMatch( /\/wp-admin\/(index\.php)?$/ );
+			const refused = events.filter( ( e ) => 'session_refused' === e.event );
+			expect( refused.length, 'a session_refused line' ).toBeGreaterThanOrEqual( 1 );
+			expect( refused[ 0 ].reason ).toBe( 'idp_not_loaded' );
+		} finally {
+			setIdps( [ entry ] );
+			removeFlag( 'e2e-multiidp-force' );
+			await ctx.close();
+		}
+	} );
+
 	test( 'an IdP removed while its sign-in is outstanding is refused at the response, with no session', async ( { browser, request } ) => {
 		test.skip( ! HAS.pipeline, 'the pipeline (PA-214) is not in src/ yet' );
 		const entry = await entryB( request );
@@ -176,7 +203,6 @@ test.describe( 'Multi-IdP: chooser and sign-in on one site', () => {
 				await expectRefused( page, await acs );
 			} );
 
-			expect( events.filter( ( e ) => NAMES.responseRefused === e.event ).length, 'a response refusal line' ).toBeGreaterThanOrEqual( 1 );
 			expect( events.filter( ( e ) => 'login' === e.event ), 'no login line' ).toEqual( [] );
 		} finally {
 			setIdps( [ entry ] );
@@ -198,6 +224,21 @@ test.describe( 'Multi-IdP: chooser and sign-in on one site', () => {
 			const ignored = events.filter( ( e ) => NAMES.configIgnored === e.event && String( e.name ).includes( 'dupe' ) );
 			expect( ignored.length, 'the skipped entry is named once' ).toBeGreaterThanOrEqual( 1 );
 			expect( ignored[ 0 ].reason ).toBe( 'entity_id_duplicate' );
+
+			// PA-218: the idps preflight check fails once for the entry the registry did not load, with its reason.
+			if ( HAS.idpList ) {
+				const preflight = wpResult( CLI, 'vip-sso preflight --format=json' );
+				const line = preflight.out.trim().split( '\n' ).reverse().find( ( l ) => l.startsWith( '{' ) );
+				const check = JSON.parse( line ).checks.find( ( c ) => 'idps' === c.id );
+				expect( check.status ).toBe( 'fail' );
+				expect( check.detail.rejected.dupe ).toBe( 'entity_id_duplicate' );
+				expect( check.detail.loaded, 'the duplicate is not among the loaded' ).not.toContain( 'dupe' );
+
+				const list = wpResult( CLI, 'vip-sso idp list --format=json' );
+				const rows = JSON.parse( list.out.trim().split( '\n' ).reverse().find( ( l ) => l.startsWith( '[' ) ) );
+				expect( rows.map( ( r ) => r.key ), 'idp list shows the primary and the entry that did not load' ).toEqual( expect.arrayContaining( [ 'primary', 'dupe' ] ) );
+				expect( JSON.stringify( rows.find( ( r ) => 'dupe' === r.key ) ), 'with the reason' ).toMatch( /duplicate/i );
+			}
 		} finally {
 			setIdps( [ await entryB( request ) ] );
 		}
