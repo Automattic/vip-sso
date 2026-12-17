@@ -2049,19 +2049,124 @@ function attach_saml_session_flag( $session, $user_id = 0 ) {
 }
 
 /**
+ * The session tokens of the cookies core accepted for this request's user,
+ * in the order core validated them (recorded by record_authenticating_cookie()
+ * on `auth_cookie_valid`). This is the one source of "which session is this
+ * request": `wp_get_session_token()` only parses the LOGGED_IN cookie and
+ * validates nothing, and wp-admin authenticates by the AUTH or SECURE_AUTH
+ * cookie alone, so a browser can drop or forge the LOGGED_IN cookie and keep
+ * the session that really authenticated it (red-team 0.17.0 RT-P-01).
+ *
+ * @param int $user_id User ID, the current user when 0.
+ * @return string[] Non-empty tokens; empty when no cookie authenticated the request.
+ */
+function authenticating_tokens( $user_id = 0 ) {
+	$user_id = (int) $user_id ? (int) $user_id : (int) get_current_user_id();
+	$tokens  = array();
+
+	foreach ( array_keys( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array() ) as $token ) {
+		if ( '' !== (string) $token ) {
+			$tokens[] = (string) $token;
+		}
+	}
+
+	return $tokens;
+}
+
+/**
+ * The one session token to read this request's session data from: the token
+ * of a cookie core validated, the LOGGED_IN cookie's when that is one of them,
+ * else the first validated. Never a token no cookie validation accepted.
+ *
+ * @param int $user_id User ID, the current user when 0.
+ * @return string The token, or '' when it cannot be established.
+ */
+function authenticating_token( $user_id = 0 ) {
+	$tokens = authenticating_tokens( $user_id );
+
+	if ( ! $tokens ) {
+		return '';
+	}
+
+	$logged_in = function_exists( 'wp_get_session_token' ) ? (string) wp_get_session_token() : '';
+
+	return ( '' !== $logged_in && in_array( $logged_in, $tokens, true ) ) ? $logged_in : $tokens[0];
+}
+
+/**
+ * Whether this request is the live setup session of a user (a session that may
+ * only enroll a factor), judged on the session behind the cookie that
+ * authenticated it.
+ *
+ * Fails closed: when any validated token is a live setup session the request
+ * is one; when a user is signed in and no validated token can be established
+ * (token auth, a revalidation that recorded none) it is one when the user
+ * holds any live setup session. A sign-in in progress is not a signed-in
+ * request and is left alone.
+ *
+ * @return bool
+ */
+function request_is_setup_session() {
+	$user_id = (int) get_current_user_id();
+
+	if ( ! $user_id || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return false;
+	}
+
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
+	$tokens  = authenticating_tokens( $user_id );
+
+	if ( $tokens ) {
+		foreach ( $tokens as $token ) {
+			if ( is_live_setup_session( $manager->get( $token ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	if ( ! empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
+		return false;
+	}
+
+	foreach ( (array) $manager->get_all() as $session ) {
+		if ( is_live_setup_session( $session ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Whether a session array is a setup session that has not ended.
+ *
+ * @param mixed $session Session data, or null.
+ * @return bool
+ */
+function is_live_setup_session( $session ) {
+	$until = is_array( $session ) ? (int) ( $session[ \WPVIP\SSO\TwoFactor\SESSION_SETUP ] ?? 0 ) : 0;
+
+	return $until > 0 && $until >= time();
+}
+
+/**
  * The current request's session data when it is a SAML session, else null.
+ * Read from the validated token (authenticating_token()), never from the
+ * unvalidated LOGGED_IN cookie.
  *
  * @return array|null
  */
 function current_saml_session() {
-	if ( ! function_exists( 'wp_get_session_token' ) || ! class_exists( 'WP_Session_Tokens' ) ) {
+	if ( ! class_exists( 'WP_Session_Tokens' ) ) {
 		return null;
 	}
 
-	$user_id = get_current_user_id();
-	$token   = wp_get_session_token();
+	$user_id = (int) get_current_user_id();
+	$token   = $user_id ? authenticating_token( $user_id ) : '';
 
-	if ( ! $user_id || ! $token ) {
+	if ( ! $user_id || '' === $token ) {
 		return null;
 	}
 
@@ -5134,7 +5239,7 @@ function end_sessions_named_in_front_channel_request( string $xml, $auth ) {
 	// and its own session was one the request could end (a password session
 	// the narrowed per-site logout left alone keeps its cookie).
 	$named_is_current = $user && (int) get_current_user_id() === (int) $user->ID
-		&& null === \WP_Session_Tokens::get_instance( (int) $user->ID )->get( wp_get_session_token() );
+		&& null === \WP_Session_Tokens::get_instance( (int) $user->ID )->get( authenticating_token( (int) $user->ID ) );
 
 	if ( is_user_logged_in() && $named_is_current ) {
 		wp_destroy_current_session();

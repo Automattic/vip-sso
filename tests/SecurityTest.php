@@ -91,6 +91,7 @@ class SecurityTest extends TestCase {
 	public function test_platform_2fa_is_enforced_for_a_password_session(): void {
 		$GLOBALS['__wp_current_user_id'] = 5;
 		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'login' => time() ];
 
 		$this->assertFalse( is_saml_session() );
@@ -100,6 +101,7 @@ class SecurityTest extends TestCase {
 	public function test_platform_2fa_is_exempt_for_a_saml_session(): void {
 		$GLOBALS['__wp_current_user_id'] = 5;
 		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'login' => time(), 'vip_saml' => true ];
 
 		$this->assertTrue( is_saml_session() );
@@ -130,6 +132,7 @@ class SecurityTest extends TestCase {
 		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo' );
 		$GLOBALS['__wp_current_user_id'] = 5;
 		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'vip_saml' => true, 'vip_saml_name_id' => 'jane@example.com', 'vip_saml_name_id_format' => 'fmt', 'vip_saml_session_index' => 'idx-1' ];
 
 		remember_saml_session_for_logout();
@@ -191,6 +194,7 @@ class SecurityTest extends TestCase {
 		// This browser belongs to someone else.
 		$GLOBALS['__wp_current_user_id'] = 9;
 		$GLOBALS['__wp_session_token']   = 'other';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['other'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][9]['other'] = [ 'login' => 1 ];
 		unset( $GLOBALS['__wp_cookie_cleared'] );
 
@@ -212,6 +216,7 @@ class SecurityTest extends TestCase {
 		// This browser belongs to someone else.
 		$GLOBALS['__wp_current_user_id'] = 9;
 		$GLOBALS['__wp_session_token']   = 'other';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['other'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][9]['other'] = [ 'login' => 1 ];
 		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo', self::logout_request_xml( 'opaque-p5', self::PERSISTENT_FORMAT ) );
 
@@ -243,6 +248,7 @@ class SecurityTest extends TestCase {
 		$GLOBALS['__wp_users']['jane@example.com'] = new WP_User( 5, 'jane@example.com' );
 		$GLOBALS['__wp_current_user_id']           = 5;
 		$GLOBALS['__wp_session_token']             = 'tok';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][5]['tok']        = [ 'vip_saml' => true, 'vip_saml_name_id' => 'opaque-p5', 'vip_saml_name_id_format' => self::PERSISTENT_FORMAT ];
 
 		$auth = $this->saml_instance( '_x', time() + 300, 'https://idp.example.com/slo', self::logout_request_xml( 'opaque-p5', 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress' ) );
@@ -263,6 +269,7 @@ class SecurityTest extends TestCase {
 	public function test_the_kill_switch_revokes_the_2fa_exemption_of_an_existing_saml_session(): void {
 		$GLOBALS['__wp_current_user_id'] = 5;
 		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'login' => time(), 'vip_saml' => true ];
 
 		$this->assertTrue( custom_sso_for_platform_2fa( null ), 'kill switch off: the SSO session is exempt' );
@@ -289,6 +296,7 @@ class SecurityTest extends TestCase {
 
 		$GLOBALS['__wp_current_user_id'] = 5;
 		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][5]['tok'] = [ 'login' => time() ];
 		unset( $GLOBALS['vip_simple_saml_authenticating'] );
 		$this->assertFalse( custom_sso_for_platform_2fa( null ), 'a password session' );
@@ -2360,6 +2368,7 @@ class SecurityTest extends TestCase {
 	private function signed_in_browser(): void {
 		$GLOBALS['__wp_current_user_id'] = 5;
 		$GLOBALS['__wp_session_token']   = 'tok';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][5]     = [ 'tok' => [ 'login' => 1 ] ];
 		unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
 	}
@@ -2567,6 +2576,7 @@ class SecurityTest extends TestCase {
 		$this->assertTrue( record_outgoing_logout_request( '_sent-150-v04', 5 ) );
 		$GLOBALS['__wp_current_user_id'] = 9;
 		$GLOBALS['__wp_session_token']   = 'b-tok';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['b-tok'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][9]     = [ 'b-tok' => [ 'login' => 1 ] ];
 		unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
 		$xml = self::front_channel_response_from( '_resp-150-v04', '_sent-150-v04', 'https://idp.example.com', 'https://sp.example.com/sso/sls', 'urn:oasis:names:tc:SAML:2.0:status:Requester' );
@@ -2628,6 +2638,7 @@ class SecurityTest extends TestCase {
 		$this->seed_jane();
 		$GLOBALS['__wp_current_user_id']      = 9;
 		$GLOBALS['__wp_session_token']        = 'b-tok';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['b-tok'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][9]          = [ 'b-tok' => [ 'vip_saml' => true, 'vip_saml_name_id' => 'bob@example.com' ] ];
 		unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
 
@@ -2660,6 +2671,7 @@ class SecurityTest extends TestCase {
 		] as $label => $session ) {
 			$GLOBALS['__wp_current_user_id'] = 5;
 			$GLOBALS['__wp_session_token']   = 'tok-c';
+			$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok-c'] = true; // The cookie core validated for this request (RT-P-01).
 			$GLOBALS['__wp_sessions'][5]     = [ 'tok-a' => [ 'vip_saml' => true ], 'tok-c' => $session ];
 			unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
 
@@ -2689,6 +2701,7 @@ class SecurityTest extends TestCase {
 		// This browser's main-site session of Jane (user 5), and one on another device.
 		$GLOBALS['__wp_current_user_id'] = 5;
 		$GLOBALS['__wp_session_token']   = 'main';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['main'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][5]     = [ 'main' => [ 'vip_saml' => true ], 'phone' => [ 'login' => 1 ] ];
 		unset( $GLOBALS['__wp_cookie_cleared'], $GLOBALS['__wp_current_session_destroyed'] );
 

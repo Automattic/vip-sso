@@ -98,7 +98,7 @@ From WP Admin:
 1. Open the user's edit screen (**Users**, then the user).
 2. In **SSO two-factor setup**, select **Allow setup for 72 hours**. Select **Revoke** to take it back.
 
-The row appears only while two-factor after SSO is on, on another user's edit screen, for a user who can edit that user. The button appears only when your own session passed a second factor, with VIP SSO's challenge or with Two Factor on a password sign-in. A session without one sees "Your session did not use two-factor authentication, so you cannot allow setup. Sign in again with a code to do it." You cannot allow setup for yourself. On a network, use the user's edit screen on the site, not in Network Admin.
+The row appears only while two-factor after SSO is on, on another user's edit screen, for a user who can edit that user. The button appears only when your own session passed a second factor, with VIP SSO's challenge or with Two Factor on a password sign-in. A session without one sees "Your session did not use two-factor authentication, so you cannot allow setup. Sign in again with a code to do it." You cannot allow setup for yourself. The server refuses a grant the button would not offer: for a user who already has a second factor, and while the site is in `enroll` mode. Revoking needs only permission to edit the user, not a session that used a code. WP-CLI is not held to these two rules, and warns instead. On a network, use the user's edit screen on the site, not in Network Admin.
 
 With WP-CLI:
 
@@ -122,7 +122,9 @@ A user who signs in to set up a second factor sees "Set up two-factor authentica
 The session lasts one hour and can only set up a second factor:
 
 - It has the `read` and `level_0` capabilities and the right to edit the user's own profile, and no other capability. That includes creating an application password, editing other users, and every other capability, whatever role the user has.
-- It cannot change the password or the email address, on the profile screen or through the REST API. A refusal writes a [`two_factor_setup_restricted`](audit-log.md#audit-events) line.
+- It cannot change the password or the email address, on the profile screen or through the REST API, including through a batch request or a method override header. An address that differs only in letter case counts as a change. A refusal writes a [`two_factor_setup_restricted`](audit-log.md#audit-events) line.
+- The limits follow the session that authenticated the request, not the logged-in cookie, which WordPress does not validate. A browser that sends only the setup session's authentication cookie, or a forged logged-in cookie, is still in the setup session. A signed-in request whose session cannot be established is treated as a setup session while its user holds a live one.
+- It is valid on the site that started it only. On another site of a network that shares the sign-in cookie it is treated as signed out.
 - Application passwords are turned off for it.
 - The user lands on their profile with a notice that says how many minutes are left, sets up an authenticator app or backup codes there, signs out, and signs in again. The second sign-in is a challenge.
 - It is never upgraded. After an hour it ends, and a session that outlives its hour is treated as signed out.

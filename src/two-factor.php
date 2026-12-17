@@ -1057,7 +1057,7 @@ function should_refuse_session( $user_id ) {
  *
  * @param array $session  The session array.
  * @param int   $user_id  The user.
- * @return string|null `pending`, `unchallenged`, `setup_expired` or `exempt_in_scope`.
+ * @return string|null `pending`, `unchallenged`, `setup_site`, `setup_expired` or `exempt_in_scope`.
  */
 function session_refusal( array $session, $user_id ) {
 	if ( ! empty( $session[ SESSION_PENDING ] ) ) {
@@ -1069,6 +1069,12 @@ function session_refusal( array $session, $user_id ) {
 	}
 
 	if ( ! empty( $session[ SESSION_SETUP ] ) ) {
+		// Valid only on the site that granted it (RT-P-07): the auth cookie is shared by
+		// sibling sites on a subdirectory network. A session with no site fails closed.
+		if ( (int) ( $session['vip_saml_site'] ?? 0 ) !== (int) get_current_blog_id() ) {
+			return 'setup_site';
+		}
+
 		return ( (int) $session[ SESSION_SETUP ] >= time() ) ? null : 'setup_expired';
 	}
 
@@ -1122,7 +1128,5 @@ function note_refused_session( $user_id, $token, $reason ) {
  * @return bool
  */
 function is_setup_session() {
-	$session = \WPVIP\SSO\Security\current_saml_session();
-
-	return is_array( $session ) && ! empty( $session[ SESSION_SETUP ] ) && (int) $session[ SESSION_SETUP ] >= time();
+	return \WPVIP\SSO\Security\request_is_setup_session();
 }

@@ -366,7 +366,7 @@ function refuse_rest_user_change( $response, $handler = array(), $request = null
 
 	$own = (int) get_current_user_id();
 
-	if ( ! preg_match( '#^/wp/v2/users/(me|\d+)/?$#', (string) $request->get_route(), $match ) ) {
+	if ( ! preg_match( '#^/wp/v2/users/(me|\d+)/?$#i', (string) $request->get_route(), $match ) ) {
 		return $response;
 	}
 
@@ -413,7 +413,7 @@ function restricted_change( $user ) {
 	if ( isset( $user->user_email ) && '' !== (string) $user->user_email ) {
 		$current = get_userdata( (int) get_current_user_id() );
 
-		if ( ! $current || 0 !== strcasecmp( (string) $user->user_email, (string) $current->user_email ) ) {
+		if ( ! $current || 0 !== strcmp( (string) $user->user_email, (string) $current->user_email ) ) {
 			return 'email';
 		}
 	}
@@ -560,30 +560,44 @@ function pass_active( $user_id, $site_id ) {
 function session_is_two_factor( $user_id ) {
 	$current = (int) get_current_user_id();
 
-	if ( ! $user_id || (int) $user_id !== $current || ! function_exists( 'wp_get_session_token' ) || ! class_exists( 'WP_Session_Tokens' ) ) {
+	if ( ! $user_id || (int) $user_id !== $current || ! class_exists( 'WP_Session_Tokens' ) ) {
 		return false;
 	}
 
-	$token = wp_get_session_token();
+	// The sessions behind the cookies core validated for this request, never
+	// the unvalidated LOGGED_IN cookie (RT-P-01). Every one of them must be a
+	// two-factor session: a request that also carries a setup session is not.
+	$tokens = \WPVIP\SSO\Security\authenticating_tokens( (int) $user_id );
 
-	if ( ! $token ) {
+	if ( ! $tokens ) {
 		return false;
 	}
 
-	$session = \WP_Session_Tokens::get_instance( (int) $user_id )->get( $token );
+	$manager = \WP_Session_Tokens::get_instance( (int) $user_id );
 
-	return is_array( $session ) && ( ! empty( $session[ TwoFactor\SESSION_COMPLETE ] ) || ! empty( $session['two-factor-login'] ) );
+	foreach ( $tokens as $token ) {
+		$session = $manager->get( $token );
+
+		if ( ! is_array( $session ) || ( empty( $session[ TwoFactor\SESSION_COMPLETE ] ) && empty( $session['two-factor-login'] ) ) ) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 /**
  * Why a grant is refused, or null when allowed. `$by` below 1 is the
- * environment's own authority (WP-CLI, site code); a user must hold
+ * environment's own authority (WP-CLI, site code): it may grant what a person
+ * could not (the CLI warns about enroll mode instead). A user must hold
  * `edit_user` on the target, not be the target, and be signed in with a
- * two-factor session.
+ * two-factor session; and, as the user-edit row only offers a pass in these
+ * cases, the target must have no accepted factor and the site must not be in
+ * `enroll` mode (a pass would sit unused, or never be spent).
  *
  * @param int $user_id The user the pass is for.
  * @param int $by      Granting user ID, 0 for the environment.
- * @return string|null `invalid_user`, `self`, `session`, `capability` or null.
+ * @return string|null `invalid_user`, `self`, `session`, `capability`, `has_factor`, `enroll_mode` or null.
  */
 function grant_refusal( $user_id, $by ) {
 	if ( $user_id < 1 || ! get_userdata( $user_id ) ) {
@@ -602,7 +616,15 @@ function grant_refusal( $user_id, $by ) {
 		return 'session';
 	}
 
-	return user_can( get_userdata( $by ), 'edit_user', $user_id ) ? null : 'capability';
+	if ( ! user_can( get_userdata( $by ), 'edit_user', $user_id ) ) {
+		return 'capability';
+	}
+
+	if ( TwoFactor\accepted_providers( get_userdata( $user_id ) ) ) {
+		return 'has_factor';
+	}
+
+	return 'enroll' === TwoFactor\unenrolled_mode() ? 'enroll_mode' : null;
 }
 
 /**
@@ -612,7 +634,7 @@ function grant_refusal( $user_id, $by ) {
  * @param int $site_id Blog ID the pass is honored on.
  * @param int $hours   Life in hours (clamped 1 through 168).
  * @param int $by      Granting user ID, 0 for WP-CLI.
- * @return bool False when refused (self, a session without two-factor, no capability, no such user).
+ * @return bool False when refused (self, a session without two-factor, no capability, no such user, a user with a factor, enroll mode for a person granting).
  */
 function grant_pass( $user_id, $site_id, $hours, $by ) {
 	$user_id = (int) $user_id;
