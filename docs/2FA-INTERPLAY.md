@@ -98,14 +98,14 @@ Not the control, a second layer. `Security\should_refuse_session()` is one funct
 
 ### Failure cases
 
-- **Two Factor missing or its API changed** with the option on: every SSO sign-in is refused (403, "Two-factor authentication is required on this site but is not available. Contact the site administrator."), `two_factor_refused` reason `unavailable` (once per site per hour), the settings field shows an error, preflight `two_factor` fails. Recovery: `WPVIP_SSO_REQUIRE_2FA` set to `false`, or the kill switch.
+- **Two Factor missing or its API changed** with the option on: every SSO sign-in is refused (403, "Two-factor authentication is required on this site but is not available. Contact the site administrator."), `two_factor_refused` reason `unavailable` (once per site per hour), the settings field shows an error, preflight `two_factor` fails. Recovery: the kill switch always works; `WPVIP_SSO_REQUIRE_2FA` set to `false` works only when no config key or constant decides (the preflight message names which applies, using `env_source()`).
 - **Provider error**, such as the only factors being unavailable now: the user counts as having no accepted factor.
 - **Expired, wrong cookie, wrong site, replayed or missing form token**: the record is deleted for an expired or replayed case, and the page says "This sign-in has expired. Sign in again." (400). A wrong cookie secret or site deletes nothing, so an anonymous request cannot void someone else's challenge.
 - **Lockout by failing codes on purpose**: Two Factor's own protections apply, as for a password sign-in.
 
 ### Recovery
 
-All three work without a WordPress sign-in.
+All three work without a WordPress sign-in. The kill switch is the one that works whatever sets the requirement.
 
 1. `WPVIP_SSO_REQUIRE_2FA=false` as a VIP Dashboard environment variable. A recognized value decides either way and locks the checkbox. **Precedence caveat:** `env()` reads `VIP_SSO_CONFIG` first, then the constant, then the environment variable, so a `require_2fa` key (which the Dashboard integration form delivers) or a `VIP_SAML_REQUIRE_2FA` constant beats the variable. Turn it off in whichever of those sets it.
 2. The kill switch (`WPVIP_SSO_KILL_SWITCH`): SSO off, local login, challenge 503.

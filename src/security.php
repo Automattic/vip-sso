@@ -1317,9 +1317,11 @@ function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) { // phpcs:ignor
 /**
  * The /sso/ actions the kill switch names in its audit line. Anything else
  * under /sso/ is logged as `other`: the path is request input, and only a
- * fixed name reaches the log.
+ * fixed name reaches the log. `two_factor` is the one name that is not a
+ * path: the two-factor challenge page (TwoFactor\serve_challenge()) refuses
+ * under it while the kill switch is on.
  */
-const KILL_SWITCH_ACTIONS = array( 'login', 'verify', 'sls', 'metadata' );
+const KILL_SWITCH_ACTIONS = array( 'login', 'verify', 'sls', 'metadata', 'two_factor' );
 
 /**
  * The kill switch is absolute (QA-050-1). While it is on, every SSO action

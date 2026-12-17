@@ -3574,6 +3574,30 @@ function two_factor_state() {
 }
 
 /**
+ * The recovery steps for a site whose two-factor requirement refuses every
+ * sign-in. The kill switch always works. The environment variable works only
+ * when the requirement does not come from a VIP_SSO_CONFIG key or a
+ * VIP_SAML_REQUIRE_2FA constant, because env() reads those first.
+ *
+ * @return string
+ */
+function two_factor_recovery_text() {
+	$source = \WPVIP\SSO\env_source( 'VIP_SAML_REQUIRE_2FA' );
+
+	$kill = 'turn on the kill switch (WPVIP_SSO_KILL_SWITCH set to true in the VIP Dashboard), which always works.';
+
+	if ( null !== $source && ( 0 === strpos( $source, 'VIP_SSO_CONFIG[' ) || defined( 'VIP_SAML_REQUIRE_2FA' ) ) ) {
+		return sprintf(
+			'turn it off in %s, which decides the setting (the WPVIP_SSO_REQUIRE_2FA environment variable cannot override it), or %s',
+			$source,
+			$kill
+		);
+	}
+
+	return 'set WPVIP_SSO_REQUIRE_2FA to false in the VIP Dashboard, or ' . $kill;
+}
+
+/**
  * two_factor: our callback on the platform's wpcom_vip_use_custom_sso narrows
  * its 2FA exemption to SAML sessions, but passes through any decision an
  * earlier callback made. Any other callback there may give the whole site
@@ -3631,8 +3655,9 @@ function check_two_factor() {
 			'two_factor',
 			'fail',
 			sprintf(
-				'WordPress two-factor is required after SSO sign-in, but Two Factor is not available%s, so every SSO sign-in is refused. Restore Two Factor, or set WPVIP_SSO_REQUIRE_2FA to false in the VIP Dashboard.',
-				$state['missing'] ? ' (missing: ' . implode( ', ', $state['missing'] ) . ')' : ''
+				'WordPress two-factor is required after SSO sign-in, but Two Factor is not available%s, so every SSO sign-in is refused. Restore Two Factor, or %s',
+				$state['missing'] ? ' (missing: ' . implode( ', ', $state['missing'] ) . ')' : '',
+				two_factor_recovery_text()
 			),
 			$detail
 		);

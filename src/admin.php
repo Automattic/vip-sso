@@ -1557,9 +1557,8 @@ function field_vip_support() {
 
 /**
  * Whether WordPress two-factor is available on this site, for the settings
- * screen. TwoFactor\available() (PA-vip-sso-207) is the answer; until that
- * file is assembled this falls back to the plugin's class being loaded.
- * PA-vip-sso-209 STUB: assembly drops the fallback branch.
+ * screen: the answer of TwoFactor\available(), which is true only when the
+ * Two Factor plugin and every method VIP SSO calls on it exist.
  *
  * @return bool
  */
