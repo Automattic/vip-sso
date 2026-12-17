@@ -626,20 +626,12 @@ function request_inputs() {
  *                an Assertion Issuer that differs from the Response's.
  */
 function response_issuer( $encoded ) {
-	$xml = strlen( $encoded ) <= \WPVIP\SSO\Config\MAX_METADATA_BYTES * 4 / 3 ? base64_decode( $encoded, true ) : false;
+	// The one memoized parse of the posted document (Security\parsed_response()),
+	// which php-saml's loader refuses a DOCTYPE in; strict base64 only, as the
+	// sign-in screen requires.
+	$doc = strlen( $encoded ) <= \WPVIP\SSO\Config\MAX_METADATA_BYTES * 4 / 3 && false !== base64_decode( $encoded, true ) ? \WPVIP\SSO\Security\parsed_response( $encoded ) : null; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML POST binding; the screen refuses anything not strict base64.
 
-	if ( false === $xml || '' === $xml || false !== stripos( $xml, '<!DOCTYPE' ) ) {
-		return '';
-	}
-
-	$previous = libxml_use_internal_errors( true );
-	$doc      = new \DOMDocument();
-	$parsed   = $doc->loadXML( $xml, LIBXML_NONET | LIBXML_NOWARNING | LIBXML_NOERROR );
-
-	libxml_clear_errors();
-	libxml_use_internal_errors( $previous );
-
-	if ( ! $parsed || 'Response' !== $doc->documentElement->localName || 'urn:oasis:names:tc:SAML:2.0:protocol' !== $doc->documentElement->namespaceURI ) {
+	if ( null === $doc || 'Response' !== $doc->documentElement->localName || 'urn:oasis:names:tc:SAML:2.0:protocol' !== $doc->documentElement->namespaceURI ) {
 		return '';
 	}
 

@@ -25,7 +25,7 @@ const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
 
 const IDS = [
 	'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair',
-	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor', 'dashboard_sync_removed', 'identity_binding', 'replay_store', 'back_channel_logout',
+	'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor', 'idps', 'idp_credentials', 'idp_roles', 'dashboard_sync_removed', 'identity_binding', 'replay_store', 'back_channel_logout',
 ];
 const CONFIG_DEPENDENT = [ 'config', 'idp_certificate', 'idp_endpoints', 'sp_endpoints', 'sp_keypair', 'signature_policy' ];
 

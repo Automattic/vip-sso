@@ -67,6 +67,7 @@ require_once __DIR__ . '/src/idps.php';
 require_once __DIR__ . '/src/census.php';
 require_once __DIR__ . '/src/admin.php';
 require_once __DIR__ . '/src/idp-trust.php';
+require_once __DIR__ . '/src/admin-idps.php';
 require_once __DIR__ . '/src/settings-fields.php';
 require_once __DIR__ . '/src/upstream-settings.php';
 require_once __DIR__ . '/src/telemetry.php';
@@ -78,6 +79,8 @@ require_once __DIR__ . '/src/jetpack.php';
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	require_once __DIR__ . '/src/class-cli.php';
 	\WP_CLI::add_command( 'vip-sso', __NAMESPACE__ . '\\CLI' );
+	require_once __DIR__ . '/src/class-cli-idp.php';
+	\WP_CLI::add_command( 'vip-sso idp', __NAMESPACE__ . '\\CLI_Idp' );
 }
 
 // Creates the replay and NameID claim tables (src/store.php). Not enough on
@@ -88,6 +91,7 @@ register_activation_hook( __FILE__, __NAMESPACE__ . '\\activate' );
 bootstrap();
 Admin\admin_bootstrap();
 IdpTrust\bootstrap();
+AdminIdps\bootstrap();
 UpstreamSettings\bootstrap();
 Delegation\bootstrap();
 Telemetry\bootstrap();

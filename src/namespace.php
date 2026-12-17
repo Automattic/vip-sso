@@ -150,6 +150,10 @@ function bootstrap() {
 		);
 	}
 	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\block_sso_login_redirect_when_killed', 1, 2 );
+	// More than one IdP: a start that names an unknown or not-offered IdP is
+	// refused here, before any start (bound at 9, upstream at 10) builds a
+	// config; the same refusal runs at template_redirect 8 for /sso/*.
+	add_action( 'wp_authenticate', __NAMESPACE__ . '\\Security\\refuse_unavailable_idp_at_login', 2, 2 );
 	// Empty config while the kill switch is on, whatever a filter at a lower
 	// priority returned. Best effort: a PHP_INT_MAX filter added later runs
 	// after it. The refusals above are the control (SEC-P1).
@@ -210,6 +214,10 @@ function bootstrap() {
 	// be the matched account's address, not merely collate equal to it
 	// (src/identity.php).
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\refuse_email_lookalike', 7, 4 );
+	// With several identity providers, the asserted address must be in the
+	// domains of the one that verified it. Registered after the lookalike
+	// check, same priority (src/identity.php).
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\refuse_email_outside_idp', 7, 4 );
 	// A customer matcher at the default priority (10) can return another
 	// account: re-run the VIP Support guard (not the email check) for it, at 18.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\recheck_swapped_account', 18, 4 );
@@ -363,6 +371,10 @@ function bootstrap() {
 	// above and one ahead of upstream's endpoint() (9), which refuses every
 	// /sso/ request without a config.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\Config\\serve_sp_metadata_without_idp', 8 );
+	// More than one IdP: a start naming an unknown or not-offered IdP, and a
+	// response from an Issuer no IdP has, end here with a 400, before any
+	// config is built. Registered ahead of the unconfigured refusal below, which builds one.
+	add_action( 'template_redirect', __NAMESPACE__ . '\\Security\\refuse_unavailable_idp', 8 );
 	// A request to any other /sso/ action with no configuration at all: 400,
 	// not upstream's status-less die.
 	add_action( 'template_redirect', __NAMESPACE__ . '\\Security\\refuse_sso_endpoint_when_unconfigured', 8 );
@@ -372,7 +384,7 @@ function bootstrap() {
 
 	// Audit trail (PubSec accountability requirement).
 	add_action( 'wpsimplesaml_user_created', __NAMESPACE__ . '\\Security\\audit_user_created', 10, 2 );
-	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\audit_login', 10, 4 );
+	add_action( 'set_logged_in_cookie', __NAMESPACE__ . '\\Security\\audit_login', 10, 6 );
 }
 
 /**
@@ -652,6 +664,15 @@ function no_cache_sso_endpoint() {
  * @return mixed
  */
 function env( $name, $fallback = null ) {
+	// An additional IdP answers the IdP-scoped names from its own entry and
+	// never from the primary's settings, constants or sources: a name its
+	// entry leaves unset gets the caller's default (src/idps.php, SCOPED).
+	if ( Idps\scopes( $name ) ) {
+		$scoped = Idps\scoped_value( $name );
+
+		return null === $scoped ? $fallback : $scoped;
+	}
+
 	$from_config = config_value( $name );
 
 	if ( null !== $from_config ) {
@@ -739,8 +760,9 @@ function config_source_value( $name ) {
 	// this SP or ACS (src/audience-binding.php). Nor is
 	// VIP_SAML_SUBJECT_ATTRIBUTE: it names the attribute an
 	// account is bound to when the NameID is transient, and a source could
-	// name one an institution reassigns.
-	if ( in_array( $name, array( 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE', 'VIP_SAML_SUBJECT_ATTRIBUTE' ), true ) || ! function_exists( 'apply_filters' ) ) {
+	// name one an institution reassigns. Nor is VIP_SAML_IDPS: the list of
+	// additional identity providers is a trust expansion (src/idps.php).
+	if ( in_array( $name, array( 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_MISSING_AUDIENCE', 'VIP_SAML_SUBJECT_ATTRIBUTE', 'VIP_SAML_IDPS' ), true ) || ! function_exists( 'apply_filters' ) ) {
 		return null;
 	}
 
@@ -754,7 +776,7 @@ function config_source_value( $name ) {
 	 * env() resolves before it and above everything resolved after it.
 	 *
 	 * Never asked for VIP_SAML_KILL_SWITCH, VIP_SAML_ALLOW_UNAUTHENTICATED_CBC,
-	 * VIP_SAML_IDENTITY_BINDING, VIP_SAML_ALLOW_MISSING_AUDIENCE or VIP_SAML_SUBJECT_ATTRIBUTE. One way only for the names in
+	 * VIP_SAML_IDENTITY_BINDING, VIP_SAML_ALLOW_MISSING_AUDIENCE, VIP_SAML_SUBJECT_ATTRIBUTE or VIP_SAML_IDPS. One way only for the names in
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
 	 * VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED and
 	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS, VIP_SAML_SIGN_REQUESTS,
@@ -1079,6 +1101,10 @@ function kill_switch_on() {
  * @return string|null
  */
 function env_source( $name ) {
+	if ( Idps\scopes( $name ) ) {
+		return null === Idps\scoped_value( $name ) ? null : 'idp:' . Idps\active()['key'];
+	}
+
 	if ( null !== config_value( $name ) ) {
 		return 'VIP_SSO_CONFIG[' . ( config_key_map()[ $name ] ?? $name ) . ']';
 	}
@@ -1254,6 +1280,13 @@ function env_json( $name ) {
  * @return mixed
  */
 function setting( $key, $fallback = null ) {
+	// Same rule as env(): the IdP-scoped keys never read the primary's saved settings.
+	if ( Idps\scopes( $key ) ) {
+		$scoped = Idps\scoped_value( $key );
+
+		return null === $scoped ? $fallback : $scoped;
+	}
+
 	$options = apply_filters( 'wpsimplesaml_network_activated', false )
 		? get_site_option( OPTION_NAME, array() )
 		: get_option( OPTION_NAME, array() );

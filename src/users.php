@@ -26,6 +26,8 @@ use function WPVIP\SSO\env_json;
 use function WPVIP\SSO\setting;
 use function WPVIP\SSO\Security\log_event;
 
+use const WPVIP\SSO\Idps\PRIMARY as PRIMARY_IDP;
+
 /** Longest first or last name, in characters, taken from an assertion. */
 const PROFILE_NAME_MAX_LENGTH = 100;
 
@@ -51,11 +53,36 @@ const FANOUT_INLINE_SECONDS = 3.0;
 const FANOUT_JOB_SECONDS = 20.0;
 
 /**
- * Effective role map: env JSON wins, else the settings-screen table.
+ * The additional IdP this request is signing in through, or null for the
+ * primary (and for a request with no selection, which finishes no sign-in).
+ *
+ * Every per-IdP value in this file asks here first. An additional IdP answers
+ * only from its own entry: an empty role map is "default role only" and an
+ * unset attribute name is the built-in default, never the primary's setting
+ * (plan 0.17.0 D8). Inside `Idps\with_idp()` it answers for that IdP, which is
+ * how preflight reads what a sign-in through it would do.
+ *
+ * @return array|null The registry entry, or null.
+ */
+function additional_idp() {
+	$entry = \WPVIP\SSO\Idps\active();
+
+	return is_array( $entry ) && PRIMARY_IDP !== ( $entry['key'] ?? PRIMARY_IDP ) ? $entry : null;
+}
+
+/**
+ * Effective role map: env JSON wins, else the settings-screen table. An
+ * additional IdP's is its own entry's map and nothing else.
  *
  * @return array IdP group => WP role(s).
  */
 function effective_role_map() {
+	$idp = additional_idp();
+
+	if ( null !== $idp ) {
+		return is_array( $idp['role_map'] ?? null ) ? $idp['role_map'] : array();
+	}
+
 	$map = env_json( 'VIP_SAML_ROLE_MAP' );
 
 	if ( ! empty( $map ) ) {
@@ -65,6 +92,23 @@ function effective_role_map() {
 	$map = setting( 'role_map', array() );
 
 	return is_array( $map ) ? $map : array();
+}
+
+/**
+ * The operator's attribute-name map (field => SAML attribute name):
+ * `VIP_SAML_ATTRIBUTE_MAP`, or the additional IdP's own `attribute_map`
+ * (names only; anything else in it is dropped).
+ *
+ * @return array
+ */
+function operator_attribute_map() {
+	$idp = additional_idp();
+
+	if ( null === $idp ) {
+		return env_json( 'VIP_SAML_ATTRIBUTE_MAP' );
+	}
+
+	return array_filter( (array) ( $idp['attribute_map'] ?? array() ), 'is_string' );
 }
 
 /**
@@ -173,10 +217,11 @@ const ATTRIBUTE_NAME_RECORD_MAX = 512;
  * @return string
  */
 function operator_attribute_name( $field, ?array $env = null ) {
-	$env  = $env ?? env_json( 'VIP_SAML_ATTRIBUTE_MAP' );
+	$env  = $env ?? operator_attribute_map();
 	$name = $env[ $field ] ?? '';
 
-	if ( ( ! is_string( $name ) || '' === $name ) && isset( ATTRIBUTE_SETTING_KEYS[ $field ] ) ) {
+	// The settings screen names the primary's attributes; an additional IdP has no screen fields.
+	if ( ( ! is_string( $name ) || '' === $name ) && isset( ATTRIBUTE_SETTING_KEYS[ $field ] ) && null === additional_idp() ) {
 		$name = setting( ATTRIBUTE_SETTING_KEYS[ $field ] );
 	}
 
@@ -219,7 +264,7 @@ function first_alias_present( $field, array $attributes ) {
  * @return array
  */
 function attribute_mapping( $map ) {
-	$ui = array_filter(
+	$ui = null !== additional_idp() ? array() : array_filter(
 		array(
 			'user_email' => setting( 'attr_email' ),
 			'first_name' => setting( 'attr_first_name' ),
@@ -227,7 +272,7 @@ function attribute_mapping( $map ) {
 		)
 	);
 
-	$env    = env_json( 'VIP_SAML_ATTRIBUTE_MAP' );
+	$env    = operator_attribute_map();
 	$merged = array_merge( (array) $map, $ui, $env );
 
 	$attributes = \WPVIP\SSO\Identity\asserted_attributes();
@@ -278,6 +323,14 @@ function attribute_mapping( $map ) {
  * @return bool
  */
 function role_attribute_chosen() {
+	$idp = additional_idp();
+
+	// An additional IdP names its group attribute or it does not: no screen
+	// default to tell apart, and the primary's setting is never read.
+	if ( null !== $idp ) {
+		return '' !== (string) ( $idp['role_attribute'] ?? '' );
+	}
+
 	$name = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
 
 	return null !== \WPVIP\SSO\env_source( 'VIP_SAML_ROLE_ATTRIBUTE' ) || ( is_string( $name ) && '' !== $name && 'groups' !== $name );
@@ -293,7 +346,8 @@ function role_attribute_chosen() {
  * @return string
  */
 function role_attribute_name( array $attributes ) {
-	$name = env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
+	$idp  = additional_idp();
+	$name = null !== $idp ? (string) ( $idp['role_attribute'] ?? '' ) : env( 'VIP_SAML_ROLE_ATTRIBUTE', setting( 'role_attribute', 'groups' ) );
 
 	if ( role_attribute_chosen() ) {
 		return is_string( $name ) ? $name : 'groups';
@@ -438,6 +492,12 @@ function complete_new_user_data( $user_data, $attributes = array() ) {
  * @return \WP_User|null|false Unchanged from $user.
  */
 function record_attributes_matched( $user, $upstream_email = '', $attributes = array() ) {
+	// One site-wide summary of the primary's attribute names: an additional
+	// IdP's sign-in would overwrite it with another IdP's names.
+	if ( null !== additional_idp() ) {
+		return $user;
+	}
+
 	$attributes = is_array( $attributes ) ? $attributes : array();
 	$map        = function_exists( '\\HumanMade\\SimpleSaml\\get_attribute_map' ) ? \HumanMade\SimpleSaml\get_attribute_map() : array();
 	$present    = static function ( $field ) use ( $map, $attributes ) {
@@ -498,7 +558,10 @@ function manage_roles( $manage, $user = null ) { // phpcs:ignore Generic.CodeAna
 		return true;
 	}
 
-	return $manage;
+	// The incoming value is the primary's settings-screen choice. An additional
+	// IdP with no role map of its own manages nothing: its users keep the
+	// default role they were created with (D8).
+	return null !== additional_idp() ? false : $manage;
 }
 
 /**
@@ -895,11 +958,46 @@ function without_superadmin_keyword( $value ) {
 }
 
 /**
+ * The same, at any depth: a `network` or `sites` list in a role value is
+ * searched too. For an additional IdP, whose fallback may never be Super Admin.
+ *
+ * @param mixed $value Role slug, list, or a network/sites shape.
+ * @return mixed Same shape, keyword removed.
+ */
+function without_superadmin_deep( $value ) {
+	if ( is_string( $value ) ) {
+		return without_superadmin_keyword( $value );
+	}
+
+	if ( ! is_array( $value ) ) {
+		return $value;
+	}
+
+	$out = array();
+
+	foreach ( $value as $key => $item ) {
+		if ( is_string( $item ) && 'superadmin' === strtolower( trim( $item ) ) ) {
+			continue;
+		}
+
+		$out[ $key ] = without_superadmin_deep( $item );
+	}
+
+	return array_is_list( $value ) ? array_values( $out ) : $out;
+}
+
+/**
  * Role for users whose IdP groups match nothing in the map.
  *
  * The role may come from `VIP_SAML_DEFAULT_ROLE` (operator, may name
  * `superadmin`), the network Default role field, or the New User Default Role
  * option. Only the first can grant Super Admin; the other two lose the keyword.
+ *
+ * An additional IdP never gets the keyword, from any source: the operator's
+ * `VIP_SAML_DEFAULT_ROLE` may name `superadmin` for the primary, and it must
+ * not make every user of another IdP whose groups match nothing a Super Admin
+ * (plan 0.17.0 D8). The role itself is read as it always was, from the main
+ * site's default in network mode, never from the completing site (CH-01).
  *
  * @param string|array $fallback Upstream-provided default.
  * @return string|array
@@ -910,7 +1008,7 @@ function fallback_role( $fallback ) {
 
 	// The operator's own setting wins, as before, and may name the keyword.
 	if ( null !== $operator ) {
-		return $operator;
+		return null !== additional_idp() ? without_superadmin_deep( $operator ) : $operator;
 	}
 
 	return without_superadmin_keyword( $configured ? $configured : $fallback );

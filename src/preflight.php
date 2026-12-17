@@ -24,6 +24,8 @@
 namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\kill_switch_on;
+use function WPVIP\SSO\Users\role_attribute_chosen;
+use function WPVIP\SSO\Users\role_attribute_name;
 use function WPVIP\SSO\Users\role_map_value_kind;
 use function WPVIP\SSO\Users\site_takes_mapped_roles;
 use function WPVIP\SSO\kill_switch_sources;
@@ -51,6 +53,11 @@ use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Identity\operator_named_certs;
+use function WPVIP\SSO\Idps\all as idps_all;
+use function WPVIP\SSO\Idps\rejected as idps_rejected;
+use function WPVIP\SSO\Idps\source as idps_source;
+use function WPVIP\SSO\Idps\stored as idps_stored;
+use function WPVIP\SSO\Idps\with_idp;
 use function WPVIP\SSO\Jetpack\refusal_active;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
@@ -73,6 +80,7 @@ use function WPVIP\SSO\config_value;
 use function WPVIP\SSO\dashboard_env_var;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\env_flag;
 use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\ignored_boolean_settings;
 use function WPVIP\SSO\env_var_name;
@@ -89,6 +97,8 @@ use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
+use const WPVIP\SSO\Idps\OPTION as IDPS_OPTION;
+use const WPVIP\SSO\Idps\PRIMARY as PRIMARY_IDP;
 use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\VERSION;
@@ -117,6 +127,9 @@ const CHECK_IDS = array(
 	'jetpack_connection',
 	'vip_support',
 	'two_factor',
+	'idps',
+	'idp_credentials',
+	'idp_roles',
 	'dashboard_sync_removed',
 	'identity_binding',
 	'replay_store',
@@ -263,6 +276,9 @@ function run( array $args = array() ) {
 	$checks[] = guarded( 'jetpack_connection', fn() => check_jetpack_connection( $forced ) );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
+	$checks[] = guarded( 'idps', fn() => check_idps() );
+	$checks[] = guarded( 'idp_credentials', fn() => check_idp_credentials( $now, $warn_days ) );
+	$checks[] = guarded( 'idp_roles', fn() => check_idp_roles() );
 	$checks[] = guarded( 'dashboard_sync_removed', fn() => check_dashboard_sync_removed( $forced ) );
 	$census   = isset( $args['census'] ) && 'snapshot' === $args['census'] ? 'snapshot' : 'live';
 	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config, MAX_EXAMINED, $census ) );
@@ -639,7 +655,9 @@ const NETWORK_OPTIONS_READ = array(
 function network_options_to_prime(): array {
 	$store = function_exists( '\\WPVIP\\SSO\\Store\\network_options_to_prime' ) ? store_network_options_to_prime() : array();
 
-	return array_values( array_unique( array_merge( NETWORK_OPTIONS_READ, $store ) ) );
+	// The additional IdP list (the registry names its own option), so the
+	// checks that read it add no query to the run's one priming read.
+	return array_values( array_unique( array_merge( NETWORK_OPTIONS_READ, $store, array( IDPS_OPTION ) ) ) );
 }
 
 /**
@@ -3654,6 +3672,280 @@ function check_two_factor() {
 }
 
 /**
+ * Why the registry did not load an entry, as one operator sentence each
+ * (Idps\rejected() reasons).
+ */
+const IDP_REJECTION_REASONS = array(
+	'key_duplicate'       => 'its key is used by more than one entry',
+	'entity_id_duplicate' => 'its entity ID is the primary identity provider\'s or another entry\'s',
+	'domain_overlap'      => 'an email domain it lists is also listed by another identity provider',
+	'binding_off'         => 'identity binding is off (VIP_SAML_IDENTITY_BINDING), and without binding nothing keeps one identity provider from taking over an account another one made',
+	'cap'                 => 'the list is over the limit of nine additional identity providers',
+	'shape'               => 'it is not an object',
+	'key'                 => 'its key is not 1 to 32 lowercase letters, digits or hyphens, or it is "primary"',
+	'label'               => 'its label is empty or longer than 64 characters',
+	'entity_id'           => 'its entity ID is missing or not a plain string',
+	'sso_url'             => 'its sign-in URL is not https',
+	'slo_url'             => 'its logout URL is not https',
+	'certs'               => 'its signing certificates are missing, more than two, or do not parse',
+	'domains'             => 'its email domains are missing or not plain lowercase domain names',
+	'sites'               => 'its site list is not a list of site IDs',
+	'field'               => 'a text field is too long or has control characters',
+	'map'                 => 'its role map or attribute map is not a map of text values or lists',
+);
+
+/**
+ * The additional IdPs that loaded, by key.
+ *
+ * @return array<string,array>
+ */
+function loaded_additional_idps() {
+	return array_diff_key( idps_all(), array( PRIMARY_IDP => true ) );
+}
+
+/**
+ * idps: the additional identity provider list as a whole. An entry the
+ * registry refused is a failure with its reason (the entry is not loaded, so
+ * nobody can sign in through it); with several identity providers loaded, the
+ * security downgrades that are site-wide say so (plan 0.17.0 D9). Skipped when
+ * no additional identity provider is configured, so a single-IdP site's
+ * report is the 0.16.0 one plus this skipped row. In memory: the registry's
+ * list is read once and primed with the other network options.
+ *
+ * @return array
+ */
+function check_idps() {
+	$stored   = idps_stored();
+	$rejected = idps_rejected();
+
+	if ( array() === $stored && array() === $rejected ) {
+		return check( 'idps', 'skip', 'No additional identity providers are configured.' );
+	}
+
+	$loaded   = loaded_additional_idps();
+	$disabled = array_keys( array_filter( $stored, static fn( $entry ) => empty( $entry['enabled'] ) ) );
+	$fails    = array();
+	$warns    = array();
+
+	foreach ( $rejected as $name => $reason ) {
+		$fails[] = sprintf(
+			'Identity provider %s was not loaded: %s.',
+			$name,
+			IDP_REJECTION_REASONS[ $reason ] ?? $reason
+		);
+	}
+
+	if ( $loaded ) {
+		$downgrades = array_keys(
+			array_filter(
+				array(
+					'VIP_SAML_ALLOW_SHA1'                => allows_sha1(),
+					'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => allows_unauthenticated_cbc(),
+					'VIP_SAML_ALLOW_MISSING_AUDIENCE'    => allows_missing_audience(),
+				)
+			)
+		);
+
+		if ( $downgrades ) {
+			$warns[] = sprintf( '%s is on, and a security downgrade applies to every identity provider, not only the one that needed it: %d additional identity provider(s) are trusted on these terms too.', implode( ', ', $downgrades ), count( $loaded ) );
+		}
+	}
+
+	$detail = array(
+		'source'   => idps_source(),
+		'loaded'   => array_keys( $loaded ),
+		'disabled' => $disabled,
+		'rejected' => $rejected,
+	);
+
+	return resolve(
+		'idps',
+		$fails,
+		$warns,
+		sprintf( '%d additional identity provider(s) loaded: %s.', count( $loaded ), implode( ', ', array_keys( $loaded ) ) ),
+		$detail
+	);
+}
+
+/**
+ * idp_credentials: each loaded additional identity provider's signing
+ * certificates parse and are in date, and the class of IdP its entity ID and
+ * sign-in URL name. Read from the registry's parsed entry: no configuration
+ * build, no query, no blog switch. The sign-in and logout URLs were checked
+ * (https outside a local environment) when the entry loaded; single logout
+ * for an additional identity provider is local only in this release (D11).
+ *
+ * @param int $now       Current Unix time.
+ * @param int $warn_days Expiry warning window.
+ * @return array
+ */
+function check_idp_credentials( $now, $warn_days ) {
+	$loaded = loaded_additional_idps();
+
+	if ( array() === $loaded ) {
+		return check( 'idp_credentials', 'skip', 'No additional identity providers are loaded.' );
+	}
+
+	$fails  = array();
+	$warns  = array();
+	$detail = array();
+
+	foreach ( $loaded as $key => $entry ) {
+		$infos = array();
+
+		foreach ( array_values( $entry['certs'] ) as $n => $cert ) {
+			$info = cert_info( $cert, $now );
+			$name = sprintf( 'Identity provider %s: signing certificate %d of %d', $key, $n + 1, count( $entry['certs'] ) );
+
+			if ( null === $info ) {
+				$fails[] = $name . ' does not parse.';
+			} elseif ( $info['expired'] ) {
+				$infos[] = $info;
+				$fails[] = sprintf( '%s expired on %s.', $name, $info['expires_on'] );
+			} else {
+				$infos[] = $info;
+
+				if ( $info['days_left'] <= $warn_days ) {
+					$warns[] = sprintf( '%s expires on %s (%s).', $name, $info['expires_on'], days( $info['days_left'] ) );
+				}
+			}
+		}
+
+		usort( $infos, static fn( $a, $b ) => $a['not_after_ts'] <=> $b['not_after_ts'] );
+
+		$detail[ $key ] = array(
+			'label'        => $entry['label'],
+			'entity_id'    => redact_userinfo( $entry['entity_id'] ),
+			'sso_url'      => redact_userinfo( $entry['sso_url'] ),
+			'profile'      => idp_profile_for( $entry['entity_id'], $entry['sso_url'] )[0],
+			'certificates' => count( $entry['certs'] ),
+			'expires_on'   => $infos ? $infos[0]['expires_on'] : '',
+			'days_left'    => $infos ? $infos[0]['days_left'] : null,
+			'logout'       => 'local',
+		);
+	}
+
+	return resolve( 'idp_credentials', $fails, $warns, sprintf( 'The signing certificates of %d additional identity provider(s) are valid.', count( $loaded ) ), array( 'idps' => $detail ) );
+}
+
+/**
+ * idp_roles: each loaded additional identity provider's own role map (plan
+ * 0.17.0 D8). An empty map is fine and the default: its users get the default
+ * role only. A map is judged as the primary's is (roles that exist, shapes
+ * that apply), and one that grants an administrator-level role or Super
+ * Admin warns by name, because an additional identity provider is usually
+ * another brand's directory. Read through the same functions a sign-in
+ * uses, under `Idps\with_idp()`, so it reports what a sign-in through that
+ * identity provider would do and never the primary's map.
+ *
+ * @return array
+ */
+function check_idp_roles() {
+	$loaded = loaded_additional_idps();
+
+	if ( array() === $loaded ) {
+		return check( 'idp_roles', 'skip', 'No additional identity providers are loaded.' );
+	}
+
+	$fails   = array();
+	$warns   = array();
+	$detail  = array();
+	$network = is_network_mode();
+	$manage  = env_flag( 'VIP_SAML_MANAGE_ROLES', false );
+
+	foreach ( array_keys( $loaded ) as $key ) {
+		$view   = with_idp(
+			$key,
+			static fn() => array(
+				'map'       => effective_role_map(),
+				'attribute' => role_attribute_chosen() ? role_attribute_name( array() ) : '',
+			)
+		);
+		$found  = idp_role_map_findings( $view['map'], $network );
+		$prefix = sprintf( 'Identity provider %s:', $key );
+
+		if ( $found['missing'] ) {
+			$fails[] = sprintf( '%s the role map names roles that do not exist on this site: %s.', $prefix, implode( ', ', $found['missing'] ) );
+		}
+
+		if ( $found['privileged'] ) {
+			$warns[] = sprintf( '%s groups mapped to an administrator-level role (one with manage_options, or a user, network, plugin, or theme management capability) or to Super Admin: %s. An additional identity provider should map to the least privilege its users need.', $prefix, implode( ', ', $found['privileged'] ) );
+		}
+
+		if ( $found['superadmin_ignored'] ) {
+			$warns[] = sprintf( '%s groups mapped to superadmin are ignored outside network mode: %s.', $prefix, implode( ', ', $found['superadmin_ignored'] ) );
+		}
+
+		if ( $found['unrecognized'] ) {
+			$warns[] = sprintf( '%s groups mapped to a value VIP SSO does not recognize, so signing in with them changes no role: %s.', $prefix, implode( ', ', $found['unrecognized'] ) );
+		}
+
+		if ( array() !== $view['map'] && false === $manage ) {
+			$warns[] = sprintf( '%s VIP_SAML_MANAGE_ROLES is off, so its role map is not applied.', $prefix );
+		}
+
+		if ( array() === $view['map'] && '' !== $view['attribute'] ) {
+			$warns[] = sprintf( '%s a group attribute (%s) is set but the role map is empty, so every user gets the default role.', $prefix, $view['attribute'] );
+		}
+
+		$detail[ $key ] = array(
+			'groups'            => count( $view['map'] ),
+			'group_attribute'   => $view['attribute'],
+			'missing_roles'     => $found['missing'],
+			'privileged_groups' => $found['privileged'],
+			'default_role_only' => array() === $view['map'],
+		);
+	}
+
+	return resolve( 'idp_roles', $fails, $warns, sprintf( 'The role maps of %d additional identity provider(s) name roles that exist and none is administrator-level.', count( $loaded ) ), array( 'idps' => $detail ) );
+}
+
+/**
+ * What is wrong with one role map, by group, as check_role_map() judges the
+ * primary's: roles that do not exist here, groups that reach an
+ * administrator-level role (or Super Admin in network mode), `superadmin`
+ * entries that do nothing outside network mode, and values that change no role.
+ *
+ * @param array $map          Role map, group => value.
+ * @param bool  $network_mode Whether SSO runs network-wide.
+ * @return array { missing: string[], privileged: string[], superadmin_ignored: string[], unrecognized: string[] }
+ */
+function idp_role_map_findings( array $map, $network_mode ) {
+	$found = array(
+		'missing'            => array(),
+		'privileged'         => array(),
+		'superadmin_ignored' => array(),
+		'unrecognized'       => array(),
+	);
+
+	foreach ( $map as $group => $value ) {
+		$parsed = mapped_roles( $value );
+
+		foreach ( $parsed['roles'] as $role ) {
+			if ( null === get_role( $role ) ) {
+				$found['missing'][ $role ] = $role;
+			}
+		}
+
+		if ( $parsed['superadmin'] && ! $network_mode ) {
+			$found['superadmin_ignored'][] = (string) $group;
+		}
+
+		if ( ( $parsed['superadmin'] && $network_mode ) || grants_admin( $parsed['roles'] ) ) {
+			$found['privileged'][] = (string) $group;
+		}
+
+		if ( ! is_recognized_role_map_value( $value ) ) {
+			$found['unrecognized'][] = (string) $group;
+		}
+	}
+
+	$found['missing'] = array_values( $found['missing'] );
+
+	return $found;
+}
+
+/**
  * Callbacks on a hook, by priority, read from core's registry without
  * running them.
  *
@@ -3960,6 +4252,27 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = '
 	// Per-site configs only, so a single-site or network-mode report is unchanged.
 	if ( $scoped ) {
 		$detail['idp_unrecorded_count'] = count( $no_idp );
+	}
+
+	// Additional identity providers configured: administrator-level accounts
+	// bound to an identity provider nothing serves now (a removed or skipped
+	// entry) cannot sign in until an operator rebinds them (plan 0.17.0 6.1,
+	// control 8). In memory, from the census rows already read. Nothing is
+	// added to a report without one, so a single-IdP report is unchanged.
+	if ( array() !== idps_stored() || array() !== idps_rejected() ) {
+		$served   = array_filter( array_merge( array( (string) ( $config['idp']['entityId'] ?? '' ) ), array_column( idps_all(), 'entity_id' ) ), 'strlen' );
+		$unserved = array_keys( array_filter( $overview, static fn( $row ) => in_array( $row['status'], array( 'bound', 'legacy' ), true ) && '' !== (string) $row['idp'] && ! in_array( $row['idp'], $served, true ) ) );
+
+		$detail['idp_unloaded_count'] = count( $unserved );
+
+		if ( $unserved ) {
+			$warns[] = sprintf(
+				'%d administrator-level account(s) are bound to an identity provider this site no longer loads, so they cannot sign in with SSO until an operator moves them: wp vip-sso bind <user> --replace --next-sign-in. IDs: %s%s.',
+				count( $unserved ),
+				implode( ', ', array_slice( $unserved, 0, 10 ) ),
+				count( $unserved ) > 10 ? sprintf( ' and %d more', count( $unserved ) - 10 ) : ''
+			);
+		}
 	}
 
 	if ( $no_idp ) {
