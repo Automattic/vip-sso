@@ -913,7 +913,7 @@ class IdentityCliTest extends TestCase {
 
 		$this->assertNull( $run['error'] );
 		$this->assertSame( [ 10, 16 ], self::ids_of( $run ) );
-		$this->assertSame( [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'cert' ], $run['out'][0][3] );
+		$this->assertSame( [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'entity_id', 'cert' ], $run['out'][0][3] );
 		$this->assertSame( 'table', $run['out'][0][1] );
 	}
 
@@ -927,18 +927,20 @@ class IdentityCliTest extends TestCase {
 		$this->assertSame( [ 10, 11, 12, 13, 14, 16 ], self::ids_of( $this->bindings( [ 'status' => 'all' ] ) ), 'administrator-level only: the editor is never listed' );
 	}
 
-	public function test_bindings_idp_column_is_redacted_and_terminal_safe(): void {
+	public function test_bindings_entity_id_column_is_redacted_and_terminal_safe(): void {
 		$this->populate();
 		update_user_meta( 11, '_vip_saml_name_id_idp', "https://user:secret@idp.corp.example/realm\x1b[31m\u{202E}evil" );
 
 		$rows = array_column( self::items( $this->bindings( [ 'status' => 'all' ] ) ), null, 'ID' );
-		$idp  = $rows[11]['idp'];
+		$idp  = $rows[11]['entity_id'];
 
 		$this->assertStringNotContainsString( 'secret', $idp, 'userinfo is redacted' );
 		$this->assertStringNotContainsString( "\x1b", $idp, 'no terminal escape reaches the table' );
 		$this->assertStringNotContainsString( "\u{202E}", $idp, 'no bidi override reaches the table' );
 		$this->assertSame( \WPVIP\SSO\Preflight\terminal_safe( $idp ), $idp, 'already safe: the same step bind uses' );
+		$this->assertSame( '-', $rows[10]['entity_id'] );
 		$this->assertSame( '-', $rows[10]['idp'] );
+		$this->assertStringNotContainsString( 'secret', $rows[11]['idp'], 'the idp column is a key, never the entity ID' );
 	}
 
 	public function test_bindings_rows_carry_status_source_and_dates_only(): void {

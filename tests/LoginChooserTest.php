@@ -14,6 +14,7 @@ use function WPVIP\SSO\Login\chooser_markup;
 use function WPVIP\SSO\Login\chooser_url;
 use function WPVIP\SSO\Login\link_url;
 use function WPVIP\SSO\Login\redirect_to_chooser;
+use function WPVIP\SSO\Login\render_chooser;
 use function WPVIP\SSO\Login\render_link;
 use function WPVIP\SSO\Login\replace_upstream_link;
 
@@ -248,6 +249,112 @@ class LoginChooserTest extends TestCase {
 			$GLOBALS['__wp_current_user_id'] = 0;
 			unset( $_REQUEST['reauth'] );
 		}
+	}
+
+	// ---- hostile redirect_to (review Q5) ----
+	// Upstream's get_redirection_url() accepts any value FILTER_VALIDATE_URL
+	// passes; the shim returns whatever the test sets, the worst case. Our own
+	// redirects go to wp_login_url() only, and the final landing is core's
+	// wp_safe_redirect() / wp_validate_redirect() host check.
+
+	/** @dataProvider hostile_redirects */
+	public function test_a_hostile_redirect_to_never_becomes_our_redirect_target_or_a_landing_off_site( string $hostile ): void {
+		$this->two_idps();
+		VIP_SSO_Test_Idps::request( 'login' );
+		$GLOBALS['__saml_redirect_url'] = $hostile;
+		$_REQUEST['redirect_to']        = $hostile;
+
+		try {
+			$from_gate = $this->redirect_of( static fn() => redirect_to_chooser( $hostile ) );
+			$from_req  = $this->redirect_of( static fn() => redirect_to_chooser() );
+			$back      = $this->redirect_of(
+				static function () {
+					VIP_SSO_Test_Idps::store( array() );
+					Idps\reset_request_state();
+					render_chooser();
+				}
+			);
+		} finally {
+			unset( $GLOBALS['__saml_redirect_url'], $_REQUEST['redirect_to'] );
+		}
+
+		$landing_fallback = 'https://example.com/wp-admin/';
+
+		foreach ( array( 'the gate\'s value' => $from_gate, 'the request\'s value' => $from_req ) as $which => $location ) {
+			$this->assertNotNull( $location, $which );
+			$this->assertSame( 0, strpos( $location, wp_login_url() . '?action=vip-sso-choose&redirect_to=' ), $which . ': our redirect is the login URL and nothing else.' );
+			$this->assertSame( 'example.com', wp_parse_url( $location, PHP_URL_HOST ), $which );
+			$this->assertSame( 1, substr_count( $location, '?' ), $which . ': the hostile text stays encoded inside one value.' );
+
+			parse_str( (string) wp_parse_url( $location, PHP_URL_QUERY ), $query );
+			$this->assertSame( $landing_fallback, wp_validate_redirect( rawurldecode( (string) $query['redirect_to'] ), $landing_fallback ), $which . ': core would not land there.' );
+		}
+
+		$this->assertSame( 0, strpos( (string) $back, wp_login_url() ), 'The one-IdP fallback also goes to the login URL.' );
+		$this->assertSame( 'example.com', wp_parse_url( (string) $back, PHP_URL_HOST ) );
+	}
+
+	public function test_a_hostile_redirect_to_is_encoded_in_every_chooser_link(): void {
+		$GLOBALS['__saml_redirect_url'] = 'https://evil.example.net/phish?a="><script>alert(1)</script>';
+
+		try {
+			$html = chooser_markup( array( 'primary' => 'Brand A', 'brand-b' => 'Brand B' ) );
+		} finally {
+			unset( $GLOBALS['__saml_redirect_url'] );
+		}
+
+		$this->assertStringNotContainsString( '<script>', $html );
+		$this->assertStringNotContainsString( 'https://evil.example.net', $html, 'Only the encoded form is in a link.' );
+		preg_match_all( '/href="([^"]+)"/', $html, $links );
+		$this->assertCount( 2, $links[1] );
+
+		foreach ( $links[1] as $href ) {
+			$this->assertSame( 0, strpos( $href, 'https://example.com/sso/login/?' ) );
+		}
+	}
+
+	public static function hostile_redirects(): array {
+		return array(
+			'off-site absolute URL' => array( 'https://evil.example.net/steal' ),
+			'protocol-relative URL' => array( '//evil.example.net/steal' ),
+			'javascript: URL'       => array( 'javascript:alert(document.cookie)' ),
+		);
+	}
+
+	// ---- the chooser page honors the switches (review Q6) ----
+
+	public function test_the_chooser_page_goes_back_to_the_login_url_when_the_link_is_hidden(): void {
+		$this->two_idps();
+		VIP_SSO_Test_Idps::request( '', array(), null, 'wp-login.php' );
+		add_filter( 'wpsimplesaml_log_in_link', '__return_false' );
+		unset( $GLOBALS['__wp_nocache_headers'] );
+
+		$this->assertSame( wp_login_url( 'https://example.com/wp-admin/' ), $this->redirect_of( static fn() => render_chooser() ) );
+		$this->assertArrayNotHasKey( '__wp_nocache_headers', $GLOBALS, 'No chooser page was started.' );
+	}
+
+	public function test_the_chooser_page_answers_the_kill_switch_with_the_usual_503(): void {
+		$this->two_idps();
+		VIP_SSO_Test_Idps::request( '', array(), null, 'wp-login.php' );
+		putenv( 'VIP_SAML_KILL_SWITCH=1' );
+
+		try {
+			render_chooser();
+			$this->fail( 'The kill switch must end the request.' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 503, $e->getCode() );
+			$this->assertSame( 'Single sign-on is turned off on this site.', $e->getMessage() );
+		} finally {
+			putenv( 'VIP_SAML_KILL_SWITCH' );
+		}
+	}
+
+	public function test_the_chooser_page_renders_when_the_link_shows_and_the_switch_is_off(): void {
+		$this->two_idps();
+		VIP_SSO_Test_Idps::request( '', array(), null, 'wp-login.php' );
+
+		$this->assertTrue( \WPVIP\SSO\Login\should_render() );
+		$this->assertSame( 2, count( \WPVIP\SSO\Login\offered_idps() ) );
 	}
 
 	// ---- hook registration ----

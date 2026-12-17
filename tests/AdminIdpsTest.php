@@ -375,6 +375,27 @@ class AdminIdpsTest extends TestCase {
 		);
 	}
 
+	public function test_a_private_key_in_two_fields_is_blanked_in_both_before_anything_is_kept(): void {
+		$key_a = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7firstkey\n-----END PRIVATE KEY-----";
+		$key_b = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecondkeybody\n-----END RSA PRIVATE KEY-----";
+		$url   = $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_cert' => $key_a, 'vip_sso_idp_cert_new' => $key_b, 'vip_sso_idp_label' => 'Typed label' ) ) );
+
+		$this->assertStringContainsString( 'vip_sso_idp_reason=private_key', $url );
+		$this->assertSame( array(), $this->stored_keys() );
+
+		$kept = json_encode( $GLOBALS['__wp_site_transients'] );
+		$this->assertStringContainsString( 'Typed label', (string) $kept, 'The rest of the form is still kept.' );
+
+		$_GET = array( 'vip_sso_idp_result' => 'refused', 'vip_sso_idp_reason' => 'private_key' );
+		$html = $this->page();
+
+		foreach ( array( $html, (string) file_get_contents( $this->log ), (string) $kept, (string) json_encode( $GLOBALS['__wp_options'] ) ) as $haystack ) {
+			$this->assertStringNotContainsString( 'firstkey', $haystack );
+			$this->assertStringNotContainsString( 'secondkeybody', $haystack );
+			$this->assertStringNotContainsString( 'PRIVATE KEY-----', $haystack );
+		}
+	}
+
 	// ---- conflicts ----
 
 	public function test_conflicts_the_loader_would_skip_both_entries_for_are_refused_and_the_list_is_untouched(): void {
@@ -394,6 +415,20 @@ class AdminIdpsTest extends TestCase {
 		$this->assertSame( $before, $GLOBALS['__wp_options'][ Idps\OPTION ] );
 		Idps\reset_request_state();
 		$this->assertSame( array( 'primary', 'brand-b' ), array_keys( Idps\all() ), 'brand-b still loads.' );
+	}
+
+	/** Review Q8: the save check sees a metadata-only primary's entity ID. */
+	public function test_an_additional_idp_with_the_entity_id_of_a_metadata_only_primary_is_refused_at_save(): void {
+		$entity                                      = 'https://meta-primary.example.test/entity';
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="' . $entity . '"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"/></md:EntityDescriptor>';
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+		Idps\reset_request_state();
+
+		$url = $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_entity_id' => $entity ) ) );
+
+		$this->assertStringContainsString( 'vip_sso_idp_reason=entity_id_duplicate', $url );
+		$this->assertSame( array(), $this->stored_keys() );
+		$this->assertSame( 'entity_id_duplicate', $this->events( 'idp_list_change_refused' )[0]['reason'] );
 	}
 
 	public function test_a_disabled_entry_does_not_conflict_on_entity_id_or_domain(): void {
@@ -604,6 +639,58 @@ class AdminIdpsTest extends TestCase {
 		$this->assertStringContainsString( 'Confirm removal</button>', $html );
 		$this->assertStringContainsString( 'value="good-vip_sso_idp_remove"', $html );
 		$this->assertStringNotContainsString( 'Add an identity provider', $html );
+	}
+
+	/** PB-2: the browser must not block "paste metadata to fill the empty fields". */
+	public function test_the_fields_pasted_metadata_fills_carry_no_required_attribute(): void {
+		$html = $this->page();
+
+		foreach ( array( 'vip_sso_idp_entity_id', 'vip_sso_idp_sso_url', 'vip_sso_idp_cert' ) as $id ) {
+			preg_match( '/<(?:input|textarea)\b[^>]*\bid="' . $id . '"[^>]*>/', $html, $control );
+
+			$this->assertNotEmpty( $control, $id );
+			$this->assertDoesNotMatchRegularExpression( '/\srequired[\s>=]/', $control[0], $id . ' has no required attribute.' );
+		}
+
+		preg_match( '/<input[^>]*\bid="vip_sso_idp_key"[^>]*>/', $html, $key );
+		$this->assertMatchesRegularExpression( '/\srequired[\s>=]/', $key[0], 'Fields the metadata cannot fill still carry it.' );
+	}
+
+	/** Review Q10: warn-only, plan D8. */
+	public function test_saving_a_role_map_that_grants_superadmin_saves_it_and_shows_a_warning(): void {
+		$url = $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_role_map' => '{"staff":"editor","owners":["superadmin"]}' ) ) );
+
+		$this->assertStringContainsString( 'vip_sso_idp_result=saved', $url );
+		$this->assertStringContainsString( 'vip_sso_idp_notice=superadmin', $url );
+		$this->assertSame( array( 'brand-b' ), $this->stored_keys(), 'Warn-only: the entry is stored.' );
+
+		$_GET = array( 'vip_sso_idp_result' => 'saved', 'vip_sso_idp_notice' => 'superadmin' );
+		$html = $this->page();
+
+		$this->assertStringContainsString( 'notice-warning', $html );
+		$this->assertStringContainsString( 'grants Super Admin', $html );
+		$this->assertStringNotContainsString( 'owners', $html, 'The notice names no submitted value.' );
+	}
+
+	public function test_a_role_map_without_superadmin_saves_with_no_warning(): void {
+		foreach ( array( '', '{"staff":"editor"}', '{"superadmin":"editor"}' ) as $map ) {
+			Idps\reset_request_state();
+			$GLOBALS['__wp_options'] = array();
+			$url                     = $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_role_map' => $map ) ) );
+
+			$this->assertStringContainsString( 'vip_sso_idp_result=saved', $url, $map );
+			$this->assertStringNotContainsString( 'vip_sso_idp_notice', $url, 'A group named superadmin grants nothing: ' . $map );
+		}
+
+		$_GET = array( 'vip_sso_idp_result' => 'saved' );
+		$this->assertStringNotContainsString( 'notice-warning', $this->page() );
+	}
+
+	public function test_the_superadmin_notice_shows_in_the_multisite_role_map_shape(): void {
+		$this->assertTrue( AdminIdps\role_map_names_superadmin( '{"g":{"network":["superadmin"],"sites":{"2":["editor"]}}}' ) );
+		$this->assertTrue( AdminIdps\role_map_names_superadmin( '{"g":" superadmin "}' ) );
+		$this->assertFalse( AdminIdps\role_map_names_superadmin( '{"g":{"network":["editor"]}}' ) );
+		$this->assertFalse( AdminIdps\role_map_names_superadmin( 'not json' ) );
 	}
 
 	public function test_labels_and_entity_ids_are_escaped_everywhere_they_are_printed(): void {

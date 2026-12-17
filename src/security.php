@@ -2235,7 +2235,8 @@ function should_refuse_session_of_unloaded_idp( $user_id ) {
 	foreach ( array_keys( $tokens ) as $token ) {
 		$idp = session_idp( $user_id, (string) $token );
 
-		if ( '' === $idp || isset( \WPVIP\SSO\Idps\all()[ $idp ] ) ) {
+		// Loads no primary(): its label may translate, and translation resolves the user (PB-1).
+		if ( '' === $idp || \WPVIP\SSO\Idps\PRIMARY === $idp || isset( \WPVIP\SSO\Idps\load()['loaded'][ $idp ] ) ) {
 			continue;
 		}
 
@@ -5722,7 +5723,7 @@ function audit_line_recently_written( $key ) {
  * The audit events that name the identity provider (`idp`, its key) once more
  * than one is loaded.
  */
-const IDP_AUDITED_EVENTS = array( 'sign_in_response_refused', 'sign_in_start_refused', 'identity_refused', 'login', 'user_created' );
+const IDP_AUDITED_EVENTS = array( 'sign_in_response_refused', 'sign_in_start_refused', 'identity_refused', 'login', 'user_provisioned' );
 
 /**
  * Emit one structured audit line.

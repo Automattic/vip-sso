@@ -860,10 +860,13 @@ class CLI {
 	 * could re-point a binding: review these), or pending (an unexpired
 	 * `bind --next-sign-in` approval). Prints the account ID, roles, status,
 	 * source and dates, never an email address, login or NameID, and always the
-	 * true count. The idp column is the entityId of the identity provider the
-	 * binding was made under, or - when none is recorded (a binding written
-	 * before 0.8.0: with per-site SSO configs an administrator-level account
-	 * with none cannot sign in until it is bound again). The cert column is the
+	 * true count. The idp column is the key of the identity provider the
+	 * binding was made under (`primary`, or an additional provider's key, the
+	 * value --idp takes), `not loaded` when that provider is no longer loaded,
+	 * or - when none is recorded (a binding written before 0.8.0: with per-site
+	 * SSO configs an administrator-level account with none cannot sign in until
+	 * it is bound again). The entity_id column is that provider's entity ID,
+	 * redacted, or - when none is recorded. The cert column is the
 	 * first 12 characters of the SHA-256 fingerprint of the identity provider
 	 * signing certificate the binding was made under, or - when none is
 	 * recorded yet (the person's next sign-in records it).
@@ -985,13 +988,14 @@ class CLI {
 					'source'        => '' === $row['source'] ? '-' : $row['source'],
 					'bound_at'      => $row['at'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['at'] ) : '-',
 					'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
-					'idp'           => '' === $row['idp'] ? '-' : $this->idp_label( $row['idp'] ),
+					'idp'           => '' === $row['idp'] ? '-' : $this->idp_column( $row['idp'] ),
+					'entity_id'     => '' === $row['idp'] ? '-' : $this->idp_label( $row['idp'] ),
 					'cert'          => '' === $row['cert'] ? '-' : substr( $row['cert'], 0, Identity\CERT_SHORT_LENGTH ) . ( $row['cert_count'] > 1 ? ' (+' . ( $row['cert_count'] - 1 ) . ')' : '' ),
 				)
 			);
 		}
 
-		WP_CLI\Utils\format_items( $format, $items, array( 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'cert' ) );
+		WP_CLI\Utils\format_items( $format, $items, array( 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'entity_id', 'cert' ) );
 
 		if ( 'table' === $format ) {
 			WP_CLI::log(
@@ -1004,6 +1008,19 @@ class CLI {
 				)
 			);
 		}
+	}
+
+	/**
+	 * The `idp` column of `bindings`: the key --idp filters by, for the entity
+	 * ID a binding recorded.
+	 *
+	 * @param string $idp entityId.
+	 * @return string The key, or `not loaded` when no loaded identity provider has it.
+	 */
+	private function idp_column( $idp ) {
+		$key = Identity\idp_key_for( $idp );
+
+		return '' === $key ? 'not loaded' : Preflight\terminal_safe( $key );
 	}
 
 	/**

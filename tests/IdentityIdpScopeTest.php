@@ -880,6 +880,8 @@ class IdentityIdpScopeTest extends TestCase {
 			$this->assertSame( 2, $check['detail']['idp_unloaded_count'] );
 			$this->assertStringContainsString( '2 administrator-level account(s) are bound to an identity provider this site no longer loads', $check['message'] );
 			$this->assertStringContainsString( 'IDs: 7, 10.', $check['message'] );
+			$this->assertStringContainsString( 'wp vip-sso bind <user> --replace --next-sign-in --idp=<key>', $check['message'], 'Docs bug 4: without --idp the bind targets the primary.' );
+			$this->assertMatchesRegularExpression( '/Loaded keys: primary, [a-z0-9-]+\./', $check['message'] );
 			$this->assertStringNotContainsString( self::IDP_B, $check['message'], 'IDs only, never an entity ID' );
 		} finally {
 			$this->without_additional_idp();
@@ -988,8 +990,10 @@ class IdentityIdpScopeTest extends TestCase {
 		} );
 
 		$rows = array_column( $run['out'][0][2], null, 'ID' );
-		$this->assertSame( 'https://[redacted]', $rows[10]['idp'], 'userinfo never printed' );
+		$this->assertSame( 'https://[redacted]', $rows[10]['entity_id'], 'userinfo never printed' );
+		$this->assertSame( '-', $rows[11]['entity_id'], 'none recorded' );
 		$this->assertSame( '-', $rows[11]['idp'], 'none recorded' );
+		$this->assertSame( 'primary', $rows[10]['idp'], 'the key --idp filters by, not the entity ID' );
 		$this->assertStringNotContainsString( 'secret', $run['text'] );
 
 		$this->run_command( static function () {

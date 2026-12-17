@@ -128,10 +128,41 @@ function handle_save() {
 		'vip_sso_idp_result' => $result['ok'] ? 'saved' : 'refused',
 		'vip_sso_idp_reason' => $result['reason'],
 		'vip_sso_idp_key'    => $result['key'],
+		// Warn-only (plan D8): a saved role map that grants Super Admin gets a notice, nothing is refused.
+		'vip_sso_idp_notice' => $result['ok'] && role_map_names_superadmin( (string) ( $post[ PREFIX . 'role_map' ] ?? '' ) ) ? 'superadmin' : '',
 	);
 
 	wp_safe_redirect( page_url( array_filter( $args ) ) );
 	exit;
+}
+
+/**
+ * Whether a role map's JSON text maps any group to `superadmin`, in any shape
+ * (a slug, a list, or the multisite network/sites form), at any depth. Values
+ * only: a group named "superadmin" grants nothing by its name.
+ *
+ * @param string $json Role map text as submitted.
+ * @return bool
+ */
+function role_map_names_superadmin( $json ) {
+	$map = json_decode( $json, true );
+
+	if ( ! is_array( $map ) ) {
+		return false;
+	}
+
+	$found = false;
+	$scan  = static function ( $value ) use ( &$scan, &$found ) {
+		if ( is_array( $value ) ) {
+			array_walk( $value, $scan );
+		} elseif ( is_string( $value ) && 'superadmin' === trim( $value ) ) {
+			$found = true;
+		}
+	};
+
+	array_walk( $map, $scan );
+
+	return $found;
 }
 
 /**
@@ -192,12 +223,17 @@ function save( array $post ) {
 		return refuse_save( 'save', $values, $original, 'code_source', '' );
 	}
 
+	$key_field = '';
+
 	foreach ( $values as $field => $text ) {
 		if ( 1 === preg_match( '/PRIVATE KEY/i', $text ) ) {
-			$values[ $field ] = '';
-
-			return refuse_save( 'save', $values, $original, 'private_key', $field );
+			$key_field = '' === $key_field ? $field : $key_field;
 		}
+	}
+
+	if ( '' !== $key_field ) {
+		// refuse_save() blanks every field that holds private-key text, not only the first.
+		return refuse_save( 'save', $values, $original, 'private_key', $key_field );
 	}
 
 	$built = build_entry( $values, $original );
@@ -288,6 +324,13 @@ function refuse_save( $verb, array $values, $original, $reason, $field, $detail 
 	log_refused( $verb, '' !== $original ? $original : $values['key'], $reason, $field );
 
 	$values['metadata'] = strlen( $values['metadata'] ) > 65536 ? '' : $values['metadata'];
+
+	// Private-key text is never kept, in any field, whatever the reason for the refusal.
+	foreach ( $values as $name => $text ) {
+		if ( 1 === preg_match( '/PRIVATE KEY/i', $text ) ) {
+			$values[ $name ] = '';
+		}
+	}
 
 	set_site_transient(
 		'vip_sso_idp_form_' . (int) get_current_user_id(),
@@ -489,7 +532,7 @@ function conflict( array $entry, array $others, $adding ) {
 	}
 
 	$claimed = array_diff( $primary['email_domains'], array( '*' ) );
-	$ids     = array( $primary['entity_id'] );
+	$ids     = $primary['entity_ids'];
 
 	foreach ( array_filter( $others, static fn( $item ) => $item['enabled'] ) as $item ) {
 		$ids[]   = $item['entity_id'];
@@ -675,6 +718,14 @@ function render_notice( $result, $reason, array $stash ) {
 			'<div class="notice notice-success is-dismissible" role="status"><p>%s</p></div>',
 			esc_html( 'saved' === $result ? __( 'Identity provider saved.', 'vip-sso' ) : __( 'Identity provider removed.', 'vip-sso' ) )
 		);
+
+		if ( 'saved' === $result && 'superadmin' === query_arg( 'vip_sso_idp_notice' ) ) {
+			printf(
+				'<div class="notice notice-warning" role="status"><p><strong>%1$s</strong> %2$s</p></div>',
+				esc_html__( 'Warning:', 'vip-sso' ),
+				esc_html__( 'This identity provider\'s role map grants Super Admin. People it signs in with those groups become Super Admins on this network, and this identity provider is run by another organization. It was saved as entered; remove the entry from the role map if that is not intended.', 'vip-sso' )
+			);
+		}
 	} elseif ( 'refused' === $result ) {
 		$field = isset( $stash['field'] ) && '' !== $stash['field'] ? '#' . PREFIX . $stash['field'] : '';
 
@@ -776,10 +827,10 @@ function render_form( array $stash, $entry, $count ) {
 			array( 'metadata', __( 'Metadata (optional)', 'vip-sso' ), 'area', __( 'Paste the identity provider\'s metadata XML to fill the empty fields below. Only the parsed fields are stored. With several providers in one document, enter the entity ID below.', 'vip-sso' ), false ),
 		),
 		__( 'Sign-in', 'vip-sso' )           => array(
-			array( 'entity_id', __( 'Entity ID', 'vip-sso' ), 'text', '', true ),
-			array( 'sso_url', __( 'Sign-in URL', 'vip-sso' ), 'text', __( 'The single sign-on service URL (https).', 'vip-sso' ), true ),
+			array( 'entity_id', __( 'Entity ID', 'vip-sso' ), 'text', '', 'server' ),
+			array( 'sso_url', __( 'Sign-in URL', 'vip-sso' ), 'text', __( 'The single sign-on service URL (https).', 'vip-sso' ), 'server' ),
 			array( 'slo_url', __( 'Sign-out URL (optional)', 'vip-sso' ), 'text', __( 'Stored for later; sign-out through this provider is not used yet.', 'vip-sso' ), false ),
-			array( 'cert', __( 'Signing certificate', 'vip-sso' ), 'area', __( 'The public certificate (PEM or base64). Never paste a private key.', 'vip-sso' ), true ),
+			array( 'cert', __( 'Signing certificate', 'vip-sso' ), 'area', __( 'The public certificate (PEM or base64). Never paste a private key.', 'vip-sso' ), 'server' ),
 			array( 'cert_new', __( 'Next signing certificate (optional)', 'vip-sso' ), 'area', __( 'For a certificate rotation: a second certificate trusted alongside the first.', 'vip-sso' ), false ),
 		),
 		__( 'Accounts', 'vip-sso' )          => array(
@@ -827,7 +878,7 @@ function render_form( array $stash, $entry, $count ) {
 /**
  * One form row: label, control, help and error tied to the control.
  *
- * @param array  $row      { field, label, type, help, required }.
+ * @param array  $row      { field, label, type, help, required: true, false, or 'server' for a field the server needs but the browser may leave empty }.
  * @param string $value    Current value.
  * @param string $error    Error sentence for this field, or ''.
  * @param bool   $locked Whether the control is read-only.
@@ -840,7 +891,8 @@ function render_row( array $row, $value, $error, $locked ) {
 	$attrs = sprintf(
 		' id="%1$s" name="%1$s"%2$s%3$s%4$s%5$s',
 		esc_attr( $id ),
-		$required ? ' required aria-required="true"' : '',
+		// `server`: needed, but the browser must not block the submit, because pasted metadata fills the field on the server.
+		true === $required ? ' required aria-required="true"' : ( $required ? ' aria-required="true"' : '' ),
 		$locked ? ' readonly' : '',
 		'' !== $error ? ' aria-invalid="true"' : '',
 		array() !== $notes ? ' aria-describedby="' . esc_attr( implode( ' ', $notes ) ) . '"' : ''

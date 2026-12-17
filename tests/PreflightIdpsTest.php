@@ -90,6 +90,28 @@ class PreflightIdpsTest extends TestCase {
 		Idps\reset_request_state();
 	}
 
+	public function test_an_entry_that_reuses_a_metadata_only_primarys_entity_id_is_named_and_fails_as_not_loaded(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+		$entity                                      = 'https://meta-primary.example.test/entity';
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="' . $entity . '"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"/></md:EntityDescriptor>';
+		$this->store(
+			array(
+				VIP_SSO_Test_Idps::entry( 'brand-b', array( 'entity_id' => $entity ) ),
+				VIP_SSO_Test_Idps::entry( 'brand-c', array( 'entity_id' => $entity, 'enabled' => false, 'email_domains' => array( 'c.example.test' ) ) ),
+			)
+		);
+
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertSame( 'entity_id_duplicate', $check['detail']['rejected']['brand-b'] );
+		$this->assertStringContainsString( 'Identity provider brand-b was not loaded', $check['message'] );
+
+		$text = json_encode( $check );
+		$this->assertStringContainsString( 'Identity provider brand-b uses the same entity ID as the primary identity provider', (string) $text );
+		$this->assertStringContainsString( 'Identity provider brand-c uses the same entity ID as the primary identity provider (it is disabled', (string) $text );
+	}
+
 	// --- one IdP: the checks skip ---------------------------------------------------
 
 	public function test_the_three_checks_follow_two_factor_in_order_and_skip_with_no_additional_idp(): void {

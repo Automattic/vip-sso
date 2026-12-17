@@ -278,6 +278,47 @@ class IdpsRegistryTest extends TestCase {
 		$this->assertSame( self::PRIMARY_ID, Idps\primary()['entity_id'] );
 	}
 
+
+	private const META_ENTITY = 'https://meta-primary.example.test/entity';
+
+	/** A metadata document for an IdP with this entity ID, as the primary's pasted metadata. */
+	private function primary_metadata( string $entity ): string {
+		return '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="' . $entity . '"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://meta-primary.example.test/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>';
+	}
+
+	/** Review Q8: a metadata-only primary still owns its entity ID. */
+	public function test_an_additional_idp_cannot_reuse_the_entity_id_in_a_metadata_only_primarys_document(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = $this->primary_metadata( self::META_ENTITY );
+		Idps\reset_request_state();
+
+		try {
+			VIP_SSO_Test_Idps::store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'entity_id' => self::META_ENTITY ) ), VIP_SSO_Test_Idps::entry( 'brand-c' ) ) );
+			Idps\reset_request_state();
+
+			$this->assertSame( array( 'primary', 'brand-c' ), array_keys( Idps\all() ) );
+			$this->assertSame( 'entity_id_duplicate', Idps\rejected()['brand-b'] );
+			$this->assertSame( array( self::META_ENTITY ), Idps\primary()['entity_ids'] );
+			$this->assertSame( '', Idps\primary()['entity_id'], 'Selection still treats the primary as unknown.' );
+		} finally {
+			unset( $GLOBALS['__wp_options']['sso_idp_metadata'] );
+			Idps\reset_request_state();
+		}
+	}
+
+	public function test_a_primary_with_an_entity_id_constant_answers_to_that_id_alone(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=' . self::PRIMARY_ID );
+		$GLOBALS['__wp_options']['sso_idp_metadata'] = $this->primary_metadata( self::META_ENTITY );
+		Idps\reset_request_state();
+
+		try {
+			$this->assertSame( array( self::PRIMARY_ID ), Idps\primary()['entity_ids'] );
+		} finally {
+			unset( $GLOBALS['__wp_options']['sso_idp_metadata'] );
+			Idps\reset_request_state();
+		}
+	}
+
 	public function test_an_email_domain_two_entries_share_loads_neither(): void {
 		VIP_SSO_Test_Idps::store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'email_domains' => array( 'one.example.test', 'both.example.test' ) ) ), VIP_SSO_Test_Idps::entry( 'brand-c', array( 'email_domains' => array( 'both.example.test' ) ) ), VIP_SSO_Test_Idps::entry( 'brand-d' ) ) );
 

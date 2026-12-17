@@ -236,6 +236,72 @@ class IdpPipelineSeamsTest extends TestCase {
 		$this->assertFalse( \WPVIP\SSO\Security\should_refuse_session_of_unloaded_idp( 7 ), 'A site that does not force SSO keeps it.' );
 	}
 
+	/**
+	 * PB-1: in wp-admin, translating the primary's default label resolves the
+	 * current user, which runs the session check, which used to read the
+	 * registry again from inside primary(): unbounded recursion and a 500 on
+	 * every wp-admin request after an SSO sign-in. The `wpsimplesaml_log_in_text`
+	 * filter runs at the same point as the translation, so a callback that runs
+	 * the session check stands in for it.
+	 */
+	public function test_a_session_check_from_inside_the_primarys_label_lookup_does_not_recurse(): void {
+		putenv( 'VIP_SAML_IDP_LABEL' );
+		add_filter( 'wpsimplesaml_force', '__return_true' );
+		$this->session_of( 7, 'tok-b', array( 'vip_saml_idp' => 'brand-b' ) );
+		$this->session_of( 7, 'tok-gone', array( 'vip_saml_idp' => 'brand-gone' ) );
+
+		$depth   = 0;
+		$deepest = 0;
+		$seen    = array();
+
+		add_filter(
+			'wpsimplesaml_log_in_text',
+			function ( $text ) use ( &$depth, &$deepest, &$seen ) {
+				++$depth;
+				$deepest = max( $deepest, $depth );
+
+				if ( $depth > 3 ) {
+					$this->fail( 'The session check re-entered the primary lookup: unbounded recursion.' );
+				}
+
+				$GLOBALS['vip_sso_cookie_tokens'][7] = array( 'tok-b' => true );
+				$seen['loaded']                      = \WPVIP\SSO\Security\should_refuse_session_of_unloaded_idp( 7 );
+				$GLOBALS['vip_sso_cookie_tokens'][7] = array( 'tok-gone' => true );
+				$seen['gone']                        = \WPVIP\SSO\Security\should_refuse_session_of_unloaded_idp( 7 );
+				--$depth;
+
+				return $text;
+			}
+		);
+
+		$all = Idps\all();
+
+		$this->assertSame( 1, $deepest, 'One level: the check ran inside the lookup and found the registry finished.' );
+		$this->assertFalse( $seen['loaded'], 'A loaded additional IdP keeps its session even when checked from inside the lookup.' );
+		$this->assertTrue( $seen['gone'], 'An IdP that is not loaded is still refused.' );
+		$this->assertSame( array( 'primary', 'brand-b' ), array_keys( $all ) );
+		$this->assertSame( 'SSO Login', $all['primary']['label'] );
+	}
+
+	public function test_the_registry_load_warms_the_primary_once_for_the_session_check(): void {
+		add_filter( 'wpsimplesaml_force', '__return_true' );
+		$this->session_of( 7, 'tok-b', array( 'vip_saml_idp' => 'brand-b' ) );
+		$GLOBALS['vip_sso_cookie_tokens'][7] = array( 'tok-b' => true );
+		putenv( 'VIP_SAML_IDP_LABEL' );
+		$calls = 0;
+		add_filter(
+			'wpsimplesaml_log_in_text',
+			static function ( $text ) use ( &$calls ) {
+				++$calls;
+				return $text;
+			}
+		);
+		Idps\reset_request_state();
+
+		$this->assertFalse( \WPVIP\SSO\Security\should_refuse_session_of_unloaded_idp( 7 ) );
+		$this->assertSame( 1, $calls, 'Only the registry load warms the primary, once, before it builds the list.' );
+	}
+
 	public function test_the_attached_session_carries_the_idp_only_when_several_are_loaded(): void {
 		$GLOBALS['vip_simple_saml_authenticating'] = true;
 		$session = Idps\with_idp( 'brand-b', static fn() => \WPVIP\SSO\Security\attach_saml_session_flag( array() ) );
@@ -265,5 +331,34 @@ class IdpPipelineSeamsTest extends TestCase {
 		$this->assertMatchesRegularExpression( '/"reason":"x".*"idp":"[^"]+"|"idp":"[^"]+".*"reason":"x"/', $text );
 		preg_match_all( '/vip-sso audit (\{.*\})/', $text, $m );
 		$this->assertArrayNotHasKey( 'idp', json_decode( $m[1][1], true ) );
+	}
+
+	/** The event audit_user_created() emits is `user_provisioned`; the list named `user_created`, which no line carries. */
+	public function test_the_provisioning_line_names_the_idp_only_when_several_are_loaded(): void {
+		$user        = new stdClass();
+		$user->ID    = 12;
+		$user->user_login = 'new.person';
+		$log         = (string) tempnam( sys_get_temp_dir(), 'vipsso' );
+		$previous    = ini_set( 'error_log', $log );
+
+		Idps\with_idp( 'brand-b', static fn() => \WPVIP\SSO\Security\audit_user_created( $user ) );
+		VIP_SSO_Test_Idps::store( array() );
+		Idps\reset_request_state();
+		\WPVIP\SSO\Security\audit_user_created( $user );
+
+		ini_set( 'error_log', (string) $previous );
+		$text = (string) file_get_contents( $log );
+		unlink( $log );
+
+		preg_match_all( '/vip-sso audit (\{.*\})/', $text, $m );
+		$first  = json_decode( $m[1][0], true );
+		$second = json_decode( $m[1][1], true );
+
+		$this->assertSame( 'user_provisioned', $first['event'] );
+		$this->assertSame( 'brand-b', $first['idp'] );
+		$this->assertSame( 'user_provisioned', $second['event'] );
+		$this->assertArrayNotHasKey( 'idp', $second, 'One IdP loaded: the line is what it always was.' );
+		$this->assertContains( 'user_provisioned', \WPVIP\SSO\Security\IDP_AUDITED_EVENTS );
+		$this->assertNotContains( 'user_created', \WPVIP\SSO\Security\IDP_AUDITED_EVENTS );
 	}
 }

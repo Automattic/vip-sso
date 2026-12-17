@@ -938,4 +938,34 @@ class IdentityMultiIdpTest extends TestCase {
 		$this->assertSame( [ 11, 12, 13 ], self::ids_of( $this->bindings( [ 'status' => 'all' ] ) ), 'no filter, no change' );
 		$this->assertSame( 'Invalid --idp. Use one of: primary, brand-b.', $this->bindings( [ 'idp' => 'nope' ] )['error'] );
 	}
+
+	/** Docs bug 5: --idp filters by key, so the idp column prints the key. */
+	public function test_the_bindings_idp_column_prints_the_key_and_the_entity_id_has_its_own_column(): void {
+		$this->with_b();
+		$this->user( 11, 'recorded@corp.example', [ 'administrator' ] );
+		$this->user( 12, 'second@brand-b.example.test', [ 'administrator' ] );
+		$this->user( 13, 'older@corp.example', [ 'administrator' ] );
+		$this->user( 14, 'gone@corp.example', [ 'administrator' ] );
+		write_binding( 11, name_id_hash( 'a', self::PERSISTENT ), 'operator', false, self::IDP_A );
+		write_binding( 12, name_id_hash( 'b', self::PERSISTENT ), 'operator', false, self::entity_b() );
+		write_binding( 13, name_id_hash( 'c', self::PERSISTENT ), 'operator' );
+		write_binding( 14, name_id_hash( 'd', self::PERSISTENT ), 'operator', false, 'https://gone.example.test/entity' );
+
+		$run = $this->bindings( [ 'status' => 'all', 'format' => 'json' ] );
+		$rows = [];
+
+		foreach ( $run['out'] as $line ) {
+			if ( 'items' === $line[0] ) {
+				$rows = array_column( $line[2], null, 'ID' );
+			}
+		}
+
+		$this->assertSame( 'primary', $rows[11]['idp'] );
+		$this->assertSame( self::KEY_B, $rows[12]['idp'], 'the key, so it can be passed back to --idp' );
+		$this->assertSame( '-', $rows[13]['idp'] );
+		$this->assertSame( '-', $rows[13]['entity_id'] );
+		$this->assertSame( 'not loaded', $rows[14]['idp'] );
+		$this->assertSame( \WPVIP\SSO\Preflight\redact_userinfo( self::entity_b() ), $rows[12]['entity_id'] );
+		$this->assertSame( \WPVIP\SSO\Preflight\redact_userinfo( 'https://gone.example.test/entity' ), $rows[14]['entity_id'] );
+	}
 }

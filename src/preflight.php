@@ -3735,6 +3735,22 @@ function check_idps() {
 		);
 	}
 
+	// Q8: an entry that reuses the primary's entity ID (the constant, or the IdP
+	// in its metadata) takes the primary's responses by Issuer and fails them on
+	// signature. The registry refuses it at load when enabled; a disabled one
+	// would collide the moment it is enabled, so it is named here too.
+	$primary_ids = (array) ( \WPVIP\SSO\Idps\primary()['entity_ids'] ?? array() );
+
+	foreach ( $stored as $entry ) {
+		if ( in_array( $entry['entity_id'], $primary_ids, true ) ) {
+			$warns[] = sprintf(
+				'Identity provider %s uses the same entity ID as the primary identity provider%s. Responses from the primary name that entity ID, so this entry would take them and fail them on signature. Give it its own entity ID, or remove it.',
+				$entry['key'],
+				empty( $entry['enabled'] ) ? ' (it is disabled; enabled, the registry would refuse it)' : ''
+			);
+		}
+	}
+
 	if ( $loaded ) {
 		$downgrades = array_keys(
 			array_filter(
@@ -4267,8 +4283,9 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = '
 
 		if ( $unserved ) {
 			$warns[] = sprintf(
-				'%d administrator-level account(s) are bound to an identity provider this site no longer loads, so they cannot sign in with SSO until an operator moves them: wp vip-sso bind <user> --replace --next-sign-in. IDs: %s%s.',
+				'%d administrator-level account(s) are bound to an identity provider this site no longer loads, so they cannot sign in with SSO until an operator moves them to one that is loaded: wp vip-sso bind <user> --replace --next-sign-in --idp=<key> (without --idp the bind targets the primary). Loaded keys: %s. IDs: %s%s.',
 				count( $unserved ),
+				implode( ', ', array_map( 'strval', array_keys( idps_all() ) ) ),
 				implode( ', ', array_slice( $unserved, 0, 10 ) ),
 				count( $unserved ) > 10 ? sprintf( ' and %d more', count( $unserved ) - 10 ) : ''
 			);

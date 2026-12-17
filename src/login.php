@@ -252,15 +252,23 @@ function chooser_markup( array $offered ): string {
  * `login_form_vip-sso-choose`: the chooser page, core's own login screen with
  * a list of the offered IdPs instead of the password form. One `h1` (core's),
  * an `h2`, a list of links named "Sign in with <label>". Fewer than two IdPs
- * offered, or a signed-in user, go back to the ordinary login URL, where the
- * existing flow decides.
+ * offered, a signed-in user, or a hidden login link (`wpsimplesaml_log_in_link`)
+ * go back to the ordinary login URL, where the existing flow decides. The kill
+ * switch ends the request with the plugin's usual 503.
  *
  * @return void
  */
 function render_chooser(): void {
+	// The kill switch is absolute: the usual 503 and one audit line, before anything else.
+	if ( \WPVIP\SSO\kill_switch_on() ) {
+		\WPVIP\SSO\Security\refuse_sso_while_killed( 'choose' );
+		return;
+	}
+
 	$offered = offered_idps();
 
-	if ( count( $offered ) < 2 || ( is_user_logged_in() && empty( $_REQUEST['reauth'] ) ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- core's own wp-login.php flag, presence check.
+	// A hidden login link means no chooser either: the same switch the form answers to.
+	if ( ! should_render() || count( $offered ) < 2 || ( is_user_logged_in() && empty( $_REQUEST['reauth'] ) ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- core's own wp-login.php flag, presence check.
 		wp_safe_redirect( wp_login_url( \HumanMade\SimpleSaml\get_redirection_url() ) );
 		exit;
 	}

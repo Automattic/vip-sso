@@ -155,6 +155,11 @@ function load() {
 		return $memo['load'][ $blog ];
 	}
 
+	// The primary may translate, which in wp-admin resolves the current user and
+	// reads this registry again. Warm it first, outside the build window below,
+	// so that re-entrant read gets a finished list, not the fail-closed empty one (PB-1).
+	primary();
+
 	$list   = code_list();
 	$source = null === $list ? 'none' : 'code';
 
@@ -237,7 +242,7 @@ function build( array $raw_list, $source ) {
 
 		if ( $seen[ 'key:' . $entry['key'] ] > 1 ) {
 			$reason = 'key_duplicate';
-		} elseif ( $seen[ 'id:' . $entry['entity_id'] ] > 1 || ( '' !== $primary['entity_id'] && $primary['entity_id'] === $entry['entity_id'] ) ) {
+		} elseif ( $seen[ 'id:' . $entry['entity_id'] ] > 1 || in_array( $entry['entity_id'], $primary['entity_ids'], true ) ) {
 			$reason = 'entity_id_duplicate';
 		} elseif ( array() !== array_filter( $entry['email_domains'], $shared ) ) {
 			$reason = 'domain_overlap';
@@ -332,17 +337,75 @@ function primary() {
 
 	$label   = primary_value( 'VIP_SAML_IDP_LABEL', 'idp_label' );
 	$domains = domain_list( primary_value( 'VIP_SAML_IDP_EMAIL_DOMAINS', 'idp_email_domains' ), true );
+	$named   = is_string( $label ) && '' !== trim( $label );
+	$id      = is_string( $id ) ? trim( $id ) : '';
 
+	// Cache the record BEFORE anything translates or runs a filter. In wp-admin
+	// translation resolves the current user, which runs the session check, which
+	// reads the registry again: a read in that window must find this record, not
+	// build another (PB-1, unbounded recursion). The default label is filled in below.
 	$memo['primary'][ $blog ] = array(
 		'key'           => PRIMARY,
-		'label'         => is_string( $label ) && '' !== trim( $label ) ? mb_substr( sanitize_text_field( $label ), 0, MAX_LABEL ) : sanitize_text_field( (string) apply_filters( 'wpsimplesaml_log_in_text', __( 'SSO Login', 'vip-sso' ) ) ),
-		'entity_id'     => is_string( $id ) ? trim( $id ) : '',
+		'label'         => $named ? mb_substr( sanitize_text_field( $label ), 0, MAX_LABEL ) : 'SSO Login',
+		'entity_id'     => $id,
+		'entity_ids'    => primary_entity_ids( $id ),
 		'email_domains' => is_array( $domains ) && array() !== $domains ? $domains : array( '*' ),
 		'sites'         => array(),
 		'enabled'       => true,
 	);
 
+	if ( ! $named ) {
+		$default = sanitize_text_field( (string) apply_filters( 'wpsimplesaml_log_in_text', __( 'SSO Login', 'vip-sso' ) ) );
+
+		$memo['primary'][ $blog ]['label'] = $default;
+	}
+
 	return $memo['primary'][ $blog ];
+}
+
+/**
+ * Every entity ID the primary may answer to, for the places the registry
+ * compares entity IDs (the duplicate checks at load and at save, preflight).
+ * The constant or environment value when set. Otherwise the IdP entities of
+ * the metadata the primary is configured from: the local file
+ * (`VIP_SAML_IDP_METADATA_XML_PATH`) and the pasted document, both read as the
+ * configuration build reads them, without running it. A document with several
+ * IdPs gives every one of them, so none can be reused. `primary()['entity_id']`
+ * stays '' for a metadata-only primary: response selection and binding still
+ * treat it as unknown, as before. Metadata another plugin supplies through the
+ * `wpsimplesaml_idp_metadata_xml` filter is not visible here.
+ *
+ * @param string $configured The constant or environment entity ID ('' when unset).
+ * @return string[]
+ */
+function primary_entity_ids( $configured ) {
+	if ( '' !== $configured ) {
+		return array( $configured );
+	}
+
+	$memo = &memo();
+	$ids  = array();
+
+	$memo['reading_primary'] = true;
+
+	try {
+		$docs = array(
+			\WPVIP\SSO\Config\read_metadata_file( \WPVIP\SSO\Config\metadata_xml_path_setting() ),
+			\WPVIP\SSO\Config\stored_idp_metadata(),
+		);
+	} finally {
+		$memo['reading_primary'] = false;
+	}
+
+	foreach ( $docs as $doc ) {
+		foreach ( is_string( $doc ) && '' !== trim( $doc ) ? (array) \WPVIP\SSO\Config\metadata_idp_entities( $doc ) : array() as $entity ) {
+			if ( is_string( $entity ) && '' !== trim( $entity ) ) {
+				$ids[] = trim( $entity );
+			}
+		}
+	}
+
+	return array_values( array_unique( $ids ) );
 }
 
 /**
