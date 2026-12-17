@@ -40,7 +40,7 @@ A table of `key` and `value` rows:
 | `sp_cert_configured` | `yes` when an SP certificate is set, otherwise `no`. |
 | `sp_key_source` | Where the SP encryption keypair comes from (since 0.15.0): `env`, `filter`, `managed` or `none`. Never key material. |
 | `role_map_entries` | The number of entries in `VIP_SAML_ROLE_MAP`. Rows in the **Role mapping** table on the settings screen are not counted, so this shows `0` for a site that maps roles only on the settings screen. |
-| `identity_binding` | How accounts are tied to the identity provider identity that signs in to them: `strict (default)` when nothing sets `VIP_SAML_IDENTITY_BINDING`, or `strict`, `first-login`, or `off` when it is set. A value VIP SSO does not understand shows `strict (setting not recognized)`, because strict is what applies. Read more about [`VIP_SAML_IDENTITY_BINDING`](configuration-reference.md#sign-in-behavior). |
+| `identity_binding` | How accounts are tied to the identity provider identity that signs in to them: `strict (default)` when nothing sets `VIP_SAML_IDENTITY_BINDING`, or `strict`, `first-login`, or `off` when it is set. A value VIP SSO does not understand shows `strict (setting not recognized)`, because strict is what applies. Read more about [`VIP_SAML_IDENTITY_BINDING`](configuration-reference.md#sign-in-behavior). With additional identity providers configured, it also warns when administrator-level accounts are bound to an identity provider that is no longer loaded, and `detail.idp_unloaded_count` counts them. |
 | `metadata_url` | The SP metadata URL, `<SSO Base URL>/sso/metadata`, or `(answers 503 while the kill switch is on)` while the kill switch is on, because the metadata endpoint is disabled then and a request to the URL gets `503`. Through 0.13.0 the row read `(kill switch on)`. Since 0.12.1 it is built from the **SSO Base URL** like the URL the settings screen prints, not from the home URL of the site the command runs on: with a custom **SSO Base URL** it is that URL, and on a subsite in network mode it is the main site's. A user name or password in the base is redacted like the other URLs. |
 
 The `sp_entity_id`, `acs_url`, `idp_entity_id`, and `idp_sso_url` rows follow the same redaction rule as [`wp vip-sso preflight`](#wp-vip-sso-preflight), described under `detail` there: a user name or password, or any `@`, and a query string or fragment are never shown. As in the preflight table, control characters and terminal escape sequences are removed from every value, and invisible characters are shown as a code point such as `<U+200B>`.
@@ -113,6 +113,9 @@ The checks run in this order. While the kill switch is on, every check after `ki
 | `jetpack_connection` | Never. | Jetpack is connected to WordPress.com and one or more users other than the connection owner have linked a WordPress.com account through Jetpack, and VIP SSO does not refuse requests that WordPress.com signs for those accounts: SSO is not forced and `VIP_SAML_REFUSE_JETPACK_USER_TOKENS` is off, the `vip_sso_allow_alt_auth_when_forced` filter returns `true`, or the `vip_sso_allow_jetpack_user_token` filter returns `true` for that user. WordPress.com can then act as each of those users through the REST API and Jetpack's XML-RPC methods without the identity provider. Also warns, whatever the SSO setting, when the connection owner is not a VIP connection owner account (`wpvip-jetpack-connection-owner`, or the legacy `wpcomvip`), and names that account. Passes when Jetpack is not active or not connected (`detail.reason` is `jetpack_inactive`), and when every linked user is refused. `detail` holds `owner_id`, `owner_is_vip`, `refusing`, `linked_users` (users whose link is not refused), `user_ids` (their IDs, at most 50), and `refused_users`, plus `opt_in` (`true`, only while `VIP_SAML_REFUSE_JETPACK_USER_TOKENS` is on) and `owner_login` when the owner is not a VIP account. Other users are listed by ID only. |
 | `vip_support` | Never. | Never. Reports whether VIP Support access is on and where that comes from. |
 | `two_factor` | Never. | A callback other than VIP SSO's own is attached to the platform's `wpcom_vip_use_custom_sso` filter, which can restore the site-wide [two-factor exemption](two-factor.md), or VIP SSO's own callback is missing. |
+| `idps` | One or more additional identity providers were stored or listed in code and did not load: a duplicate key, entity ID or email domain, an invalid value, the cap of 9, or identity binding being `off`. The message names the entry and the reason. | An additional identity provider is loaded while `VIP_SAML_ALLOW_SHA1`, `VIP_SAML_ALLOW_UNAUTHENTICATED_CBC` or `VIP_SAML_ALLOW_MISSING_AUDIENCE` is on, because each applies to every identity provider. Skipped when no additional identity provider is stored or listed. `detail` has `source`, `loaded`, `disabled` and `rejected`. |
+| `idp_credentials` | A signing certificate of a loaded additional identity provider does not parse or has expired. | A certificate expires within the warning window. Skipped when no additional identity provider is loaded. `detail` has, for each key, `label`, `entity_id`, `sso_url`, `profile`, `certificates`, `expires_on`, `days_left` and `logout` (`local`: sign-out ends the session on the site only). |
+| `idp_roles` | The role map or the default role of an additional identity provider names a role that does not exist. | A group maps to an administrator-level role or to Super Admin, `superadmin` is mapped outside network mode, a mapped value is not recognized, `VIP_SAML_MANAGE_ROLES` is off while an additional identity provider has a role map, or a group attribute is set with an empty role map. Skipped when no additional identity provider is loaded. `detail` has, for each key, `groups`, `group_attribute`, `missing_roles`, `privileged_groups` and `default_role_only`. |
 | `dashboard_sync_removed` | Never. | A setting of the removed VIP Dashboard sync is still set, as a `VIP_SAML_DASHBOARD_*` constant, a `VIP_SSO_CONFIG` key, a `WPVIP_SSO_DASHBOARD_*` VIP Dashboard environment variable, or a `VIP_SAML_DASHBOARD_*` server environment variable. VIP SSO 0.12.0 ignores them. `detail.removed_settings` lists the constant names, never the values. Delete the settings. The message tells you to revoke the token in the VIP Dashboard only when a token setting is left over, and says SSO is no longer forced only when nothing else forces SSO on the site. Passes when none is set. |
 | `identity_binding` | Never. | `VIP_SAML_IDENTITY_BINDING` is `off`, so a sign-in whose email matches an account signs in to it whatever identity provider identity it came from. Or one or more administrator-level accounts are not [bound](configure-identity-provider.md#bind-accounts-to-the-identity-provider): with `strict` (the default) they cannot sign in with SSO until an operator binds them, and with `first-login` whoever signs in to one first becomes bound to it. The message prints the count and the first ten user IDs, and names the fix, `wp vip-sso bind <user> --next-sign-in` or `--name-id`. Also warns, unless the setting is `off`, when the service provider requests a transient NameID, which cannot be bound, so administrator-level accounts cannot sign in with SSO (`detail.requested_nameid_transient`), and when the count reached its limit, so more administrator-level accounts may exist than were examined (more than 20,000 on a site; in network mode, more than 20,000 role rows, one for each site an account is an administrator of, in which case `detail.more_accounts` is `true` and the message says more "may exist", because that limit can be reached with every account already read), when the live count ran out of its 120-second budget before the last site of a network ("The count reached its 120-second budget with N of M sites examined, so administrator-level accounts of the other sites are not counted."; `detail.census_complete` is `false`, with `detail.sites_examined` and `detail.sites_total`), and when a read of the accounts failed. A failed read stops the count where it failed, and the message says that the count is incomplete (on a network, with how many sites were examined). It adds "run the check again" only for a failure that can pass, such as a database error; for a missing `meta_key` index on the user meta table it says so and does not suggest running the check again, because that does not clear it. An account with an unexpired `--next-sign-in` approval counts as pending, not as unbound. The check lists accounts that hold a role with an administrator-level capability on the site the command runs on, plus Super Admins on a multisite network. In network mode it also counts the administrators of every other network site, the accounts a sign-in refuses, so one run covers the network. With `VIP_SAML_NETWORK_MODE` set to `false`, each site decides for itself, so run it on each network site. An account that is administrator-level only through a capability granted to that user directly (an administrator-level capability such as `manage_options`, stored as granted in the account's capabilities for the site) is counted and listed since 0.14.0, because a sign-in refuses it until it is bound; a look-alike, such as a text value that merely contains the capability name, is not counted. `skip` when no SSO configuration can be built. `detail` holds `mode`, `total_admin_level` (the true count, except with `more_accounts`, where it is the number read), `examined`, `truncated`, `unbound_count`, `unbound_ids` (at most 1,000), `pending_count`, and `legacy_count`. Since 0.12.1, `scope` is `network` when the accounts of the network's sites were counted (a multisite in network mode) and is absent otherwise. `more_accounts` is `true` when a count stopped at 20,000 role rows and is absent otherwise; whether more accounts exist, and how many, is then not counted. `truncated` is `true` whenever the count may be incomplete: more than 20,000 accounts or role rows, a network the budget did not finish, or a read that failed. Since 0.14.0, `census_source` is `live` for the command (`snapshot` for the [preflight ability](preflight-ability.md), which reads the stored census and has no `unbound_ids`, `examined`, `pending_count` or `legacy_count`) and `computed_at` is the time of the count as a Unix time; `census_complete`, `sites_examined` and `sites_total` appear only when the budget ran out, and `sites_truncated` is gone, because the count has no site limit. The command always counts live, with the census pager and a budget of 120 seconds, and writes nothing: no snapshot and no scheduled event. It never reads the stored count the settings screen shows. On a multisite network of 200 sites a run stays within 28 queries and 20 site switches (27 queries before 0.14.0: the main site's accounts are one statement of their own). Passes when every administrator-level account is bound or approved, and when there are none. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso). |
 | `replay_store` | A table that holds replay protection and first-login NameID claims is missing (`detail.reason` `table_missing`), cannot be queried (`query_failed`), or the last install's self-test failed (`self_test_failed`). Every sign-in response and logout request is refused until it passes, and first sign-ins cannot be bound. Run [`wp vip-sso install-tables`](#wp-vip-sso-install-tables), with `--force` after a failed self-test. | The oldest replay claim expired more than a day ago, so the hourly purge (`vip_sso_purge_replay_records`) is not running. `detail.installed` is whether both tables are usable, `detail.oldest_expires_at` the oldest claim's expiry as a Unix time (`null` when the table is empty), and `detail.reason` empty on a pass. The check runs one query and never creates or changes a table. |
@@ -147,7 +150,7 @@ Example output, formatted here across several lines, with some `detail` fields l
   "site": "https://example.com",
   "network_mode": false,
   "ready": true,
-  "summary": { "pass": 17, "warn": 2, "fail": 0, "skip": 0 },
+  "summary": { "pass": 17, "warn": 2, "fail": 0, "skip": 3 },
   "checks": [
     { "id": "kill_switch", "status": "pass", "message": "Kill switch is off." },
     { "id": "config", "status": "pass", "message": "The SSO configuration is structurally valid.",
@@ -178,6 +181,9 @@ Example output, formatted here across several lines, with some `detail` fields l
       "detail": { "enabled": true, "source": "settings screen" } },
     { "id": "two_factor", "status": "pass", "message": "The platform two-factor exemption applies to SSO sessions only.",
       "detail": { "narrowing_callback": true, "other_callbacks": [] } },
+    { "id": "idps", "status": "skip", "message": "No additional identity providers are configured." },
+    { "id": "idp_credentials", "status": "skip", "message": "No additional identity providers are loaded." },
+    { "id": "idp_roles", "status": "skip", "message": "No additional identity providers are loaded." },
     { "id": "dashboard_sync_removed", "status": "pass", "message": "No settings from the removed VIP Dashboard sync are set." },
     { "id": "identity_binding", "status": "warn", "message": "1 administrator-level account(s) are not bound to an SSO identity and cannot sign in with SSO until an operator binds them: wp vip-sso bind <user> --next-sign-in or --name-id. IDs: 12.",
       "detail": { "mode": "strict", "total_admin_level": 3, "examined": 3, "truncated": false, "unbound_count": 1, "unbound_ids": [ 12 ], "pending_count": 0, "legacy_count": 1 } },
@@ -226,7 +232,7 @@ Tie an account to the identity provider identity that signs in to it, or approve
 ### Usage
 
 ```
-wp vip-sso bind <user> [--name-id=<value>] [--format=<uri>] [--subject-attribute=<name>] [--next-sign-in] [--window=<minutes>] [--replace]
+wp vip-sso bind <user> [--name-id=<value>] [--format=<uri>] [--subject-attribute=<name>] [--next-sign-in] [--window=<minutes>] [--replace] [--idp=<key>]
 ```
 
 `<user>` is a user ID, an email address, or a login name. The command prints the user ID only, never the email address, the login name, or the NameID. Give exactly one of `--name-id` and `--next-sign-in`; giving neither or both is an error. `--format` is allowed only with `--name-id`, and `--window` only with `--next-sign-in`.
@@ -241,6 +247,7 @@ wp vip-sso bind <user> [--name-id=<value>] [--format=<uri>] [--subject-attribute
 | `--next-sign-in` | Approve the account's next matching sign-in: the NameID that arrives is bound, whatever it is. The approval ends when it is used, when the window passes, or on `unbind`. Anyone whose sign-in response matches this account can use the approval, so ask the person to sign in right away. |
 | `--window=<minutes>` | With `--next-sign-in`, how long the approval lasts. From 1 to 1,440 minutes. Default: `15`. |
 | `--replace` | Replace an existing binding. Without it, `bind` refuses to change an account that is already bound, so a mistaken command cannot move a good binding. `bind --next-sign-in --replace` re-binds an account at its next sign-in. It clears the recorded identity provider and signing certificate fingerprint with the old binding, and the next sign-in records them again. |
+| `--idp=<key>` | With more than one identity provider on the site or network (since 0.18.0), the one the binding or approval belongs to: `primary` (the default), or the key of an additional identity provider. The NameID format default and the subject attribute are that identity provider's, the binding records its entity ID, only a sign-in verified by it can use a `--next-sign-in` approval, and the success message names it. An unknown key is an error that lists the valid keys. |
 | `--url=<url>` | The WP-CLI global option. On a multisite network with `VIP_SAML_NETWORK_MODE` set to `false`, the site whose identity provider the person signs in through: the binding records that site's identity provider, and only a sign-in through it can use a `--next-sign-in` approval. |
 
 ### Examples
@@ -257,12 +264,16 @@ $ vip @example-app.production -- wp vip-sso bind 12 --name-id=7f3c9e2a-41d0 --fo
 
 - Move user 12 to a new identity after an identity provider change.
 $ vip @example-app.production -- wp vip-sso bind 12 --replace --next-sign-in
+
+- Move user 12 to the additional identity provider with the key partner.
+$ vip @example-app.production -- wp vip-sso bind 12 --replace --next-sign-in --idp=partner
 ```
 
 A successful `--name-id` bind prints `Success: Bound user 12. The next sign-in must present this NameID and format exactly, byte for byte. Identity provider: https://idp.example.com/realm.`, naming the entity ID of the identity provider configured on the site, with a query or fragment shown as `?[redacted]` or `#[redacted]`, and an entity ID that carries a user name or password shown as `https://[redacted]`. On a site with no identity provider configured, outside per-site mode, the `Identity provider:` sentence is left out. A successful `--next-sign-in` approval prints `Success: Approved the next sign-in for user 12 until 2026-10-08T14:30:00Z. Ask the person to sign in now; anyone whose assertion matches this account can use the approval.`
 
 ### Notes
 
+- With more than one identity provider loaded, an account is bound through one at a time, and a binding that records none counts as the primary's. To move an account to another identity provider, run `bind <user> --replace --next-sign-in --idp=<key>`. The person's email domain must be one of that identity provider's domains. Read [Use more than one identity provider](multiple-idps.md#accounts-and-binding).
 - The binding records the identity provider configured on the site the command runs on (`--url`), in the `_vip_saml_name_id_idp` user meta. With `VIP_SAML_NETWORK_MODE` set to `false`, a sign-in or a single logout request through another site's identity provider does not reach the account, and the command refuses to run on a site with no identity provider configured. Read more in [Multisite](configure-identity-provider.md#multisite).
 - A VIP Support account and an unknown user are refused. `bind --name-id` also removes an approval left over from an earlier `--next-sign-in`, in the same locked step and after the binding is written, so a stale approval cannot rebind the account at its next sign-in. A command that ran past its lock's deadline stops before it removes the approval: run `bind <user> --replace --name-id=<value>` again to remove it.
 - Both forms write an [audit log](audit-log.md) line: `identity_bound` with `source` `operator`, or `identity_bind_approved`. At the sign-in that uses an approval, VIP SSO writes `identity_bound` with `source` `approved`.
@@ -311,7 +322,7 @@ List administrator-level accounts and whether each one is bound. The list never 
 ### Usage
 
 ```
-wp vip-sso bindings [--status=<status>] [--limit=<n>] [--format=<format>]
+wp vip-sso bindings [--status=<status>] [--idp=<key>] [--limit=<n>] [--format=<format>]
 ```
 
 ### Options
@@ -319,10 +330,11 @@ wp vip-sso bindings [--status=<status>] [--limit=<n>] [--format=<format>]
 | Option | Description |
 |---|---|
 | `--status=<status>` | `unbound` (default), `bound`, `legacy`, `pending`, or `all`. `legacy` lists accounts bound by an earlier version of VIP SSO, before bindings were checked. `pending` lists accounts with an unexpired `--next-sign-in` approval. |
+| `--idp=<key>` | Only accounts bound through this identity provider (since 0.18.0): `primary`, or the key of an additional one. An account with no identity provider recorded counts as the primary's. |
 | `--limit=<n>` | The most rows to list. From 1 to 1,000. Default: `100`. The `count` and `ids` formats ignore it. |
 | `--format=<format>` | `table` (default), `json`, `csv`, `ids`, or `count`. |
 
-The columns are `ID`, `roles`, `status`, `source`, `bound_at`, `pending_until`, `idp`, and `cert`. `roles` lists the account's roles on this site, with `super-admin` added on a multisite network. `status` is `unbound` (no binding and no approval), `bound`, `legacy`, or `pending` (no binding, and an unexpired approval). An account that is bound and also has an approval waiting to replace its binding keeps its `bound` or `legacy` status, and shows when the approval ends in `pending_until`, so `--status=pending` lists it too. `source` is `created` (the account was created by an SSO sign-in), `first_login`, `operator`, `approved`, or `legacy`. `idp` is the entity ID of the identity provider the binding was made under, redacted as in the `bind` message, or `-` when none is recorded (a binding written before VIP SSO 0.8.0; with `VIP_SAML_NETWORK_MODE` set to `false`, an administrator-level account with none cannot sign in until it is bound again). `cert` is the first 12 characters of the SHA-256 fingerprint of the identity provider signing certificate the binding was made under, or `-` when none is recorded yet; the person's next sign-in records it. The table ends with a line that gives the number of matching accounts and the number of administrator-level accounts in all, and the command warns when the count is incomplete. When the count stopped at 20,000 role rows the warning reads "More administrator-level accounts may exist than the N that were examined." and the last line says "At least N administrator-level account(s) in all". When the 120-second budget ran out it reads "The count reached its 120-second budget with N of M sites examined; administrator-level accounts of the other sites are not counted." When a read failed it says the list is incomplete ("The network's administrator-level accounts could not be read in full (N of M sites examined); the list is incomplete" on a network, "This site's administrator-level accounts could not be read; the list is incomplete" otherwise), and adds "Run the command again." for an error that can pass or ": the user meta table has no index named meta_key." when that is the cause. Like the preflight check, it lists accounts that hold an administrator-level role on this site, plus Super Admins on a multisite network, and in network mode the administrators of the other network sites too. `roles` still shows this site's roles, so an account that is an administrator only on another site shows `-`, or `super-admin`. An account that is administrator-level only through a capability granted to that user directly is listed since 0.14.0.
+The columns are `ID`, `roles`, `status`, `source`, `bound_at`, `pending_until`, `idp` and `cert`. With `--idp` the filter takes the key, and the `idp` column still shows the entity ID of the identity provider (redacted like the other output), not its key. `roles` lists the account's roles on this site, with `super-admin` added on a multisite network. `status` is `unbound` (no binding and no approval), `bound`, `legacy`, or `pending` (no binding, and an unexpired approval). An account that is bound and also has an approval waiting to replace its binding keeps its `bound` or `legacy` status, and shows when the approval ends in `pending_until`, so `--status=pending` lists it too. `source` is `created` (the account was created by an SSO sign-in), `first_login`, `operator`, `approved`, or `legacy`. `idp` is the entity ID of the identity provider the binding was made under, redacted as in the `bind` message, or `-` when none is recorded (a binding written before VIP SSO 0.8.0; with `VIP_SAML_NETWORK_MODE` set to `false`, an administrator-level account with none cannot sign in until it is bound again). `cert` is the first 12 characters of the SHA-256 fingerprint of the identity provider signing certificate the binding was made under, or `-` when none is recorded yet; the person's next sign-in records it. The table ends with a line that gives the number of matching accounts and the number of administrator-level accounts in all, and the command warns when the count is incomplete. When the count stopped at 20,000 role rows the warning reads "More administrator-level accounts may exist than the N that were examined." and the last line says "At least N administrator-level account(s) in all". When the 120-second budget ran out it reads "The count reached its 120-second budget with N of M sites examined; administrator-level accounts of the other sites are not counted." When a read failed it says the list is incomplete ("The network's administrator-level accounts could not be read in full (N of M sites examined); the list is incomplete" on a network, "This site's administrator-level accounts could not be read; the list is incomplete" otherwise), and adds "Run the command again." for an error that can pass or ": the user meta table has no index named meta_key." when that is the cause. Like the preflight check, it lists accounts that hold an administrator-level role on this site, plus Super Admins on a multisite network, and in network mode the administrators of the other network sites too. `roles` still shows this site's roles, so an account that is an administrator only on another site shows `-`, or `super-admin`. An account that is administrator-level only through a capability granted to that user directly is listed since 0.14.0.
 
 ### Examples
 
@@ -335,6 +347,46 @@ $ vip @example-app.production -- wp vip-sso bindings --status=legacy
 ```
 
 An account bound by VIP SSO 0.6.0 or earlier is `legacy`. Those versions replaced a stored identity at every sign-in, so a `legacy` binding may be the identity of the last person who signed in, not of the account's owner. On a site that suspects a look-alike sign-in, unbind or `bind --replace` the administrators this lists.
+
+## wp vip-sso idp list
+
+List the identity providers a site or network trusts (since 0.18.0). Read-only. It never prints a certificate, a URL with credentials, or the contents of a role map.
+
+### Usage
+
+```
+wp vip-sso idp list [--format=<format>]
+```
+
+### Options
+
+| Option | Description |
+|---|---|
+| `--format=<format>` | `table` (default), `json`, `csv` or `yaml`. |
+
+### Output
+
+One row for each identity provider. The primary identity provider is first, then stored entries that are not loaded, then entries in a code list that did not validate (their key shows as `#` and the position in the list).
+
+| Column | Value |
+|---|---|
+| `key` | The key. `primary` for the primary identity provider. |
+| `label` | The label shown on the login screen. |
+| `entity_id` | The entity ID, with any user name or password redacted. |
+| `status` | `loaded`, or `not loaded: ` and the reason, such as `domain_overlap`. |
+| `offered` | `yes` when the site offers it on the login screen and the chooser, otherwise `no`. |
+| `email_domains` | The email domains it serves. |
+| `sites` | `all`, or the site IDs that offer it (network mode). |
+| `role_map` | `default role only`, or the number of groups in its role map. |
+
+### Examples
+
+```
+- List the identity providers of a site.
+$ vip @example-app.production -- wp vip-sso idp list
+```
+
+Read [Use more than one identity provider](multiple-idps.md#an-idp-is-not-loaded) for what each reason means.
 
 ## wp vip-sso sp-key
 

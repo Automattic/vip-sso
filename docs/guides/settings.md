@@ -157,6 +157,70 @@ The row also lists the **SP metadata** and **ACS URL** values to give to the ide
 
 *Example screenshot of fields locked by code and the Environment overrides row on a site with settings pinned in code.*
 
+## SSO identity providers
+
+Since 0.18.0, the **SSO identity providers** screen lists the primary identity provider (IdP) and up to 9 additional ones, and adds, changes and removes the additional ones. The primary IdP is still configured in the sections above. Read [Use more than one identity provider](multiple-idps.md) first.
+
+> **Prerequisites**
+> - To use the screen, a user must have the `manage_network_options` capability (Super Admin) on any multisite, or the `manage_options` capability (Administrator) on a single site.
+
+### Open the screen
+
+- On a single site, and on a multisite in per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`): in WP Admin, select **Settings**, then **SSO identity providers**. In per-site mode only a Super Admin can open it.
+- On a multisite network in network mode: in the Network Admin dashboard, select **Settings**, then **SSO identity providers**.
+
+### The list
+
+The table has one row for the primary IdP, with a link to the settings above, and one row for each additional IdP:
+
+| Column | Shows |
+|---|---|
+| **Label** | The label shown on the login screen and the chooser. |
+| **Key** | The key, used in sign-in links as `vip_sso_idp=<key>`. |
+| **Entity ID** | The IdP's entity ID. |
+| **Email domains** | The domains the IdP serves. The primary IdP shows **Every other domain** unless you set `VIP_SAML_IDP_EMAIL_DOMAINS`. |
+| **Offered on sites** | Network mode only. **All sites**, or the site IDs. |
+| **Status** | **Primary**, **Active**, **Disabled**, or **Not loaded:** and the reason. |
+| **Actions** | **Edit** and **Remove**. |
+
+An entry in a list set in code that did not validate is listed under the table with its position in the list and the reason.
+
+### Add or edit an identity provider
+
+The form has these fields. A field marked required shows **(required)**.
+
+| Section | Field | Notes |
+|---|---|---|
+| **Identity provider** | **Key** (required) | Lowercase letters, digits and hyphens, up to 32 characters. It cannot change once saved, and `primary` is reserved. |
+| | **Label** (required) | 1 to 64 characters. |
+| | **Enabled** | A disabled IdP is kept and never offered or trusted. |
+| | **Metadata (optional)** | Paste the IdP's metadata XML to fill the empty fields. Metadata never replaces a value you typed. A document that describes several IdPs is cut down to the one named in **Entity ID**; without one, it is refused. |
+| **Sign-in** | **Entity ID** (required) | Must differ from every other IdP's and from the primary's. |
+| | **Sign-in URL** (required) | An `https` address with no user name or password. |
+| | **Sign-out URL (optional)** | Stored for later. Sign-out through an additional IdP is not used yet. |
+| | **Signing certificate** (required) | The public certificate, as PEM or base64. A value that holds a private key is refused and is never kept. |
+| | **Next signing certificate (optional)** | A second certificate, trusted alongside the first during a rotation. |
+| **Accounts** | **Email domains** (required) | Separated by spaces or commas. An email address in any other domain is refused. Read [Email domains](multiple-idps.md#email-domains). |
+| | **NameID format (optional)**, **Requested authentication context (optional)**, **Subject attribute (optional)** | As for the primary IdP. |
+| | **Attribute map (optional JSON)** | For example `{"user_email":"mail"}`. Attribute names only. |
+| **Roles** | **Group attribute (optional)** | The attribute that carries the groups. |
+| | **Role map (optional JSON)** | For example `{"Editors":"editor"}`. Empty means the default role only. |
+| **Sites** | **Offered on sites (optional)** | Network mode only. Site IDs separated by commas. Empty means every site. |
+
+Select **Add identity provider** (or **Save identity provider** when editing). A saved change shows **Identity provider saved.** A refused save shows the reason next to the field and keeps what you typed, except any private key text, for 5 minutes for the same user. A save is refused when it would make two entries conflict, because the site would then skip both: the same key, the same entity ID, or an email domain that is already claimed.
+
+### Remove an identity provider
+
+Select **Remove**, then **Confirm removal**. The screen shows **Identity provider removed.** Read [Remove an IdP](multiple-idps.md#remove-an-idp) for what happens to sessions and accounts.
+
+### When the list is set in code
+
+When `VIP_SAML_IDPS`, `WPVIP_SSO_IDPS` or the `idps` key of `VIP_SSO_CONFIG` sets the list, the screen is read-only and shows "The list is set in code (VIP_SAML_IDPS or VIP_SSO_CONFIG), so this screen cannot change it." The stored list is not used and not merged.
+
+### Every change is logged
+
+A saved change is written to the audit log as `idp_list_changed`, and a refused one as `idp_list_change_refused`, with the reason. Neither holds a submitted value. Read [Audit log](audit-log.md). In per-site mode, a change by anyone without `manage_network_options` is also refused as `idp_trust_change_refused`.
+
 ## Unbound administrator warning
 
 While identity binding is `strict` (the default) and SSO is configured, the screen shows a warning when administrator-level accounts are not bound, because those accounts cannot sign in with SSO until an operator binds them. It shows on **Settings** > **General** on a single site and in per-site mode, and on **Network Settings** in network mode, and nowhere else. It names the two `wp vip-sso bind` commands and the roll-out guide, and never an account.
