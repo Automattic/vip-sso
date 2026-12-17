@@ -153,6 +153,19 @@ class KillSwitchTest extends TestCase {
 		$this->assertSame( [ [ 'event' => 'kill_switch_blocked', 'action' => $logged ] ], $this->audit(), 'the action name only' );
 	}
 
+	/**
+	 * The two-factor challenge page refuses under the kill switch with refuse_sso_while_killed( 'two_factor' ).
+	 * The name is on the list, so its line says `two_factor`, not `other`.
+	 */
+	public function test_the_two_factor_challenge_refusal_is_logged_as_two_factor(): void {
+		$this->assertContains( 'two_factor', \WPVIP\SSO\Security\KILL_SWITCH_ACTIONS );
+
+		$status = $this->refusal_status( fn() => \WPVIP\SSO\Security\refuse_sso_while_killed( 'two_factor' ) );
+
+		$this->assertSame( 503, $status );
+		$this->assertSame( [ [ 'event' => 'kill_switch_blocked', 'action' => 'two_factor' ] ], $this->audit() );
+	}
+
 	// --- the line of a request with no signed-in user, once an hour ---------------------
 
 	/**

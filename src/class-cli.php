@@ -42,6 +42,7 @@ class CLI {
 		$config = $built['config'];
 		$valid  = null !== $built['settings'];
 		$error  = $built['error'];
+		$two    = Preflight\two_factor_state();
 
 		$rows = array(
 			array(
@@ -94,6 +95,24 @@ class CLI {
 			array(
 				'key'   => 'identity_binding',
 				'value' => Abilities\identity_binding_label(),
+			),
+			// The opt-in two-factor step after SAML sign-in, from the same
+			// builder the status ability reads (Preflight\two_factor_state()).
+			array(
+				'key'   => 'require_2fa',
+				'value' => $two['required'] ? 'yes' : 'no',
+			),
+			array(
+				'key'   => 'two_factor_scope',
+				'value' => $two['scope'],
+			),
+			array(
+				'key'   => 'two_factor_unenrolled',
+				'value' => $two['unenrolled'],
+			),
+			array(
+				'key'   => 'two_factor_available',
+				'value' => $two['available'] ? 'yes' : 'no',
 			),
 			// The metadata endpoint answers 503 while the kill switch is on. The row says so in place of the URL
 			// (QA-050-5): "(kill switch on)" did not say what a request to it gets.
