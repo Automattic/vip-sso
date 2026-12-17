@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  The only service provider this IdP knows is the WordPress instance under
-  test: its SP metadata exactly as /sso/metadata published it (written to
+  The service providers this IdP knows are the WordPress instance under
+  test (wordpress-shib) and the multi-IdP instance (wordpress-multiidp): its SP metadata exactly as /sso/metadata published it (written to
   metadata/sp-metadata.xml by tests/e2e/shibboleth-instance.sh). No federation
   metadata, no network.
 -->
@@ -17,5 +17,8 @@
                         urn:oasis:names:tc:SAML:2.0:metadata http://docs.oasis-open.org/security/saml/v2.0/saml-schema-metadata-2.0.xsd">
 
     <MetadataProvider id="WordPressSP" xsi:type="FilesystemMetadataProvider" metadataFile="%{idp.home}/metadata/sp-metadata.xml" />
+
+    <!-- The multi-IdP instance (8107): a second relying party, so this IdP can be an additional IdP there. -->
+    <MetadataProvider id="WordPressMultiIdpSP" xsi:type="FilesystemMetadataProvider" metadataFile="%{idp.home}/metadata/sp-metadata-multiidp.xml" />
 
 </MetadataProvider>

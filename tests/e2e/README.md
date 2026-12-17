@@ -371,3 +371,18 @@ includes it. First run result: S1 to S7, 7 passed.
 
 **Ports and teardown.** 8104 WordPress, 8105 the IdP; clear of 8090 to 8103 and Keycloak's 8091. `docker compose down -v` (the end of `run.sh`
 without `--keep`) removes both, their volume and `shibboleth/generated/`.
+
+## The multi-IdP instance (8107), 0.18.0
+
+`wordpress-multiidp` / `cli-multiidp` (`multiidp-instance.sh`) is a single site whose primary IdP is Keycloak realm `vip-e2e` (A) by the usual `VIP_SAML_IDP_*` constants. Additional IdPs are never constants: the `multi-idp-*.spec.js` specs store them in the `vip_sso_idps` option through WP-CLI (`specs/multi-idp.js`), except the one case that proves the code source. Two flag files in `wp-content`, made and removed by the specs, switch constants on for a run (the `role-map-sites` pattern): `e2e-multiidp-idps.json` (its content is the whole `VIP_SAML_IDPS` list) and `e2e-multiidp-force` (`VIP_SAML_FORCE`).
+
+| Spec | Proves |
+|---|---|
+| `multi-idp-sign-in.spec.js` | chooser and per-IdP buttons, sign-in through A and B (binding records the IdP), unknown key, forced site, IdP removed mid-sign-in, duplicate entity ID, unparseable entry, code source wins whole |
+| `multi-idp-takeover.spec.js` | `idp_domain` for B on A's domain (bound and pre-created accounts), the domain moving to B (A refused, B `identity_mismatch` `idp`), `bind --next-sign-in --idp` |
+| `multi-idp-wrong-issuer.spec.js` | the look-alike `spoof` IdP (A's entity ID, its own key) answering the site's own request: refused, no session |
+| `multi-idp-network.spec.js` | network mode on 8094: B offered on the subsite only, forwarded sign-in, `idp_not_offered` on the main site |
+| `multi-idp-shibboleth.spec.js` | Shibboleth as an additional IdP: encrypted assertion selected by the Response Issuer, transient NameID bound through the subject attribute |
+| `multi-idp-admin.spec.js` | customer-style add through the screen by pasting realm B's descriptor; axe on the chooser and the admin page |
+
+Clients and users at Keycloak are made through the admin API by each spec and removed afterwards; both realm exports are untouched. Each spec skips, saying why, until the ticket it exercises is in `src/` (`HAS` in `specs/multi-idp.js`). The Shibboleth IdP carries 8107 as a second service provider (`shibboleth/metadata-providers.xml`), and the look-alike container hosts a fifth IdP, `spoof` (`lookalike/`), whose relying party is 8107.

@@ -340,6 +340,129 @@ if ( null === $php_saml && isset( $argv[1] ) ) {
 	}
 }
 
+// Multi-IdP selection (0.18.0, plan 0.17.0 sections 3.2 and 10.3). The registry (src/idps.php) picks
+// ONE IdP per request, from request data, before upstream builds its one Auth. That is only sound while:
+//  - instance() builds once from wpsimplesaml_config and caches in a static (selection per request);
+//  - endpoint() calls instance() before it dispatches wpsimplesaml_action_* (so the IdP is chosen first);
+//  - process_response() reads Admin\get_config() and calls processResponse() with no request ID;
+//  - Admin\get_config() reads the metadata path, then the XML, then the array filter, in that order
+//    (the seams an additional IdP answers through);
+//  - cross_site_sso_redirect() rebuilds /sso/verify itself, so no per-IdP path segment survives the
+//    forward (why the response's Issuer, not a path, selects the IdP);
+//  - php-saml's strict issuer loop and getIssuers() order (Response, then Assertion) are what make an
+//    assertion signed by another key under this IdP's issuer a refusal, not a sign-in.
+// tests/UpstreamContractIdpSelectionTest.php breaks each of these in a copy and expects this script red.
+$idp_checks = 0;
+
+/**
+ * The body of a named function, braces matched. '' when it cannot be found.
+ *
+ * @param string $code Source.
+ * @param string $name Function name.
+ * @return string
+ */
+$function_body = static function ( $code, $name ) {
+	if ( ! preg_match( '/function\s+' . preg_quote( $name, '/' ) . '\s*\([^)]*\)\s*\{/', $code, $m, PREG_OFFSET_CAPTURE ) ) {
+		return '';
+	}
+
+	$start = $m[0][1] + strlen( $m[0][0] );
+	$depth = 1;
+
+	for ( $i = $start, $n = strlen( $code ); $i < $n; $i++ ) {
+		if ( '{' === $code[ $i ] ) {
+			++$depth;
+		} elseif ( '}' === $code[ $i ] && 0 === --$depth ) {
+			return substr( $code, $start, $i - $start );
+		}
+	}
+
+	return '';
+};
+
+$admin_flow_file = rtrim( $upstream, '/' ) . '/inc/admin/namespace.php';
+$admin_flow      = is_file( $admin_flow_file ) ? (string) file_get_contents( $admin_flow_file ) : '';
+
+$instance_body = $function_body( $flow, 'instance' );
+$idp_checks   += 3;
+
+foreach ( [
+	'static $instance;'                    => 'a static $instance',
+	"apply_filters( 'wpsimplesaml_config'" => 'its configuration from the wpsimplesaml_config filter',
+	'new Auth( $config )'                  => 'one php-saml Auth built from that configuration',
+] as $needle => $what ) {
+	if ( false === strpos( $instance_body, $needle ) ) {
+		$missing[] = "idp-selection: upstream instance() no longer has {$what} - src/idps.php picks one IdP per request on the assumption that Auth is built once, from wpsimplesaml_config, and cached";
+	}
+}
+
+++$idp_checks;
+$endpoint_body = $function_body( $flow, 'endpoint' );
+$instance_call = strpos( $endpoint_body, 'instance()' );
+$dispatch_call = strpos( $endpoint_body, "do_action( 'wpsimplesaml_action_' . \$action )" );
+
+if ( '' === $endpoint_body || false === $instance_call || false === $dispatch_call || $instance_call > $dispatch_call ) {
+	$missing[] = 'idp-selection: upstream endpoint() no longer calls instance() before it dispatches wpsimplesaml_action_* - the IdP selection (template_redirect 8, before upstream at 9) assumes the Auth is built first and from the selection';
+}
+
+++$idp_checks;
+$process_body = $function_body( $flow, 'process_response' );
+$config_call  = strpos( $process_body, '$config = Admin\\get_config();' );
+$process_at   = strpos( $process_body, '$saml->processResponse();' );
+
+if ( '' === $process_body || false === $config_call || false === $process_at || $config_call > $process_at ) {
+	$missing[] = 'idp-selection: upstream process_response() no longer reads Admin\\get_config() and then calls $saml->processResponse() with no request ID - an additional IdP answers Admin\\get_config() through the metadata seams';
+}
+
+++$idp_checks;
+$get_config = $function_body( $admin_flow, 'get_config' );
+$positions  = [
+	strpos( $get_config, "'wpsimplesaml_idp_metadata_xml_path'" ),
+	strpos( $get_config, "'wpsimplesaml_idp_metadata_xml'" ),
+	strpos( $get_config, "'wpsimplesaml_idp_metadata'" ),
+];
+
+if ( '' === $get_config || in_array( false, $positions, true ) || $positions[0] > $positions[1] || $positions[1] > $positions[2] ) {
+	$missing[] = 'idp-selection: upstream Admin\\get_config() no longer reads wpsimplesaml_idp_metadata_xml_path, then wpsimplesaml_idp_metadata_xml, then wpsimplesaml_idp_metadata - the seams an additional IdP\'s entry reaches the config through (Idps, Config\\idp_metadata_xml_last())';
+}
+
+$idp_checks  += 3;
+$forward_body = $function_body( $flow, 'cross_site_sso_redirect' );
+
+foreach ( [
+	"preg_replace( '#/wp-admin/?.*#', '/sso/verify', \$url )" => 'the admin-URL form of the /sso/verify rebuild',
+	"trailingslashit( \$url ) . 'sso/verify'"                 => 'the site-root form of the /sso/verify rebuild',
+	"get_site_url( get_blog_id( \$url ), '/sso/verify' )"     => 'the subsite form of the /sso/verify rebuild',
+] as $needle => $what ) {
+	if ( false === strpos( $forward_body, $needle ) ) {
+		$missing[] = "idp-selection: upstream cross_site_sso_redirect() no longer has {$what} - the forward posts to a path upstream builds, so an IdP cannot ride in the path; the Issuer selects it (plan 0.17.0 D1). Re-read the selection before changing this pin";
+	}
+}
+
+if ( null !== $php_saml ) {
+	$response_file = $php_saml . '/src/Saml2/Response.php';
+	$response_code = is_file( $response_file ) ? (string) file_get_contents( $response_file ) : '';
+	$idp_checks   += 3;
+
+	$loop = strpos( $response_code, '$issuers = $this->getIssuers();' );
+
+	if ( false === $loop || false === strpos( (string) substr( $response_code, (int) $loop, 400 ), '$trimmedIssuer !== $idPEntityId' ) ) {
+		$missing[] = "idp-selection: php-saml Response::isValid() no longer refuses every issuer that is not the IdP's entity ID, trimmed - an assertion signed by another key under this IdP's issuer is refused by the signature check against THIS IdP's certificates, and this loop is the second line ({$response_file})";
+	}
+
+	$issuers_body   = $function_body( $response_code, 'getIssuers' );
+	$from_response  = strpos( $issuers_body, "'/samlp:Response/saml:Issuer'" );
+	$from_assertion = strpos( $issuers_body, "_queryAssertion('/saml:Issuer')" );
+
+	if ( '' === $issuers_body || false === $from_response || false === $from_assertion || $from_response > $from_assertion ) {
+		$missing[] = "idp-selection: php-saml Response::getIssuers() no longer reads the Response's Issuer before the Assertion's - Idps\\response_issuer() reads them in that order, so the Issuer that selects the IdP is the one php-saml checks ({$response_file})";
+	}
+
+	if ( false === strpos( $issuers_body, 'ISSUER_MULTIPLE_IN_RESPONSE' ) ) {
+		$missing[] = "idp-selection: php-saml Response::getIssuers() no longer refuses two Response Issuers - Idps\\issuer_of() answers '' for them and relies on that refusal ({$response_file})";
+	}
+}
+
 // The e2e specs keep their own copies of the preflight check ids; a check
 // added to src/preflight.php must reach them. The sibling script reads the
 // list from src/preflight.php, so nothing here needs updating with a new check.
@@ -357,5 +480,5 @@ if ( $missing ) {
 	exit( 1 );
 }
 
-echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 3 login call checks, 2 CLI removal checks, {$php_saml_checked} php-saml method checks, e2e check ids in sync).\n";
+echo 'Upstream contract OK (' . count( $required_hooks ) . ' hooks, ' . count( $required_strings ) . " structural checks, 2 ordering checks, 3 login call checks, 2 CLI removal checks, {$php_saml_checked} php-saml method checks, {$idp_checks} idp-selection checks, e2e check ids in sync).\n";
 exit( 0 );
