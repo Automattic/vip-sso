@@ -253,6 +253,122 @@ function refuse_email_lookalike( $user, $email = '', $attributes = array(), $nam
 }
 
 /**
+ * The lowercase ASCII host name of an email address's domain, for the authority
+ * check (idp_for_domain()): the text after the last `@`, trimmed (the
+ * collation ignores trailing spaces) and without trailing dots; a non-ASCII
+ * domain as its IDNA 2008/UTS 46 ASCII form, so a look-alike in other
+ * characters never equals a listed name unless it maps to it, and then it is
+ * that name's. Without the intl extension, or for a name it cannot convert, ''.
+ *
+ * @param string $email Asserted address.
+ * @return string '' when no domain can be read.
+ */
+function email_domain( $email ) {
+	$at     = is_string( $email ) ? strrpos( $email, '@' ) : false;
+	$domain = false === $at ? '' : strtolower( rtrim( trim( substr( $email, $at + 1 ) ), '.' ) );
+
+	if ( 1 === preg_match( '/[^\x00-\x7F]/', $domain ) ) {
+		$domain = ( function_exists( 'idn_to_ascii' ) && defined( 'INTL_IDNA_VARIANT_UTS46' ) ) ? idn_to_ascii( $domain, IDNA_NONTRANSITIONAL_TO_ASCII | IDNA_CHECK_BIDI | IDNA_CHECK_CONTEXTJ, INTL_IDNA_VARIANT_UTS46 ) : '';
+		$domain = is_string( $domain ) ? $domain : '';
+	}
+
+	$checked = \WPVIP\SSO\Idps\domain_list( $domain, false );
+
+	return ( is_array( $checked ) && 1 === count( $checked ) ) ? $checked[0] : '';
+}
+
+/**
+ * The IdP that is authoritative for an email domain: the additional IdP that
+ * lists it, else the primary when it lists it or lists `*` (every domain no
+ * other IdP lists), else none. The registry refuses overlaps at load, so at
+ * most one additional IdP lists a domain.
+ *
+ * @param string $domain email_domain().
+ * @return string IdP key; '' when none is.
+ */
+function idp_for_domain( $domain ) {
+	if ( '' === $domain ) {
+		return '';
+	}
+
+	$all = \WPVIP\SSO\Idps\all();
+
+	foreach ( $all as $key => $entry ) {
+		if ( \WPVIP\SSO\Idps\PRIMARY !== $key && in_array( $domain, $entry['email_domains'], true ) ) {
+			return (string) $key;
+		}
+	}
+
+	$listed = $all[ \WPVIP\SSO\Idps\PRIMARY ]['email_domains'];
+
+	return ( in_array( $domain, $listed, true ) || in_array( '*', $listed, true ) ) ? \WPVIP\SSO\Idps\PRIMARY : '';
+}
+
+/**
+ * Whether the IdP that verified this request is authoritative for an address.
+ * With one IdP always (it is authoritative for every address, as before).
+ * With several, only when the address's domain belongs to that IdP; an
+ * address with no readable domain belongs to none, so an additional IdP never
+ * vouches for it (the primary's `*` still does for an empty one: upstream
+ * refuses a sign-in with no address at all).
+ *
+ * @param string $email Address.
+ * @return bool
+ */
+function email_in_idp_domains( $email ) {
+	if ( count( \WPVIP\SSO\Idps\all() ) < 2 ) {
+		return true;
+	}
+
+	$key = verifying_idp_key();
+
+	if ( '' === $key ) {
+		return false;
+	}
+
+	if ( '' === $email ) {
+		return \WPVIP\SSO\Idps\PRIMARY === $key;
+	}
+
+	return idp_for_domain( email_domain( $email ) ) === $key;
+}
+
+/**
+ * `wpsimplesaml_match_user` callback at priority 7, registered after
+ * refuse_email_lookalike(): with several IdPs a sign-in is refused unless the
+ * asserted address's domain belongs to the IdP that verified it
+ * (email_in_idp_domains()). This is what protects an account no binding
+ * covers: one created in wp-admin, or any account while it is unbound, would
+ * otherwise be taken by whichever IdP asserts its address first. It runs
+ * whatever an earlier callback matched, so the account creation, the email
+ * match and the NameID-as-email match (4) all pass through it, and the
+ * swapped-account recheck (18) tests the account it returns.
+ *
+ * The address is the one upstream resolved, else the NameID standing in for
+ * it (name_id_email()). Refused `identity_refused` `idp_domain`, never with
+ * the address in the line.
+ *
+ * @param \WP_User|null|false $user       User resolved by an earlier callback.
+ * @param string              $email      Email from the assertion.
+ * @param array               $attributes Unused.
+ * @param string              $name_id    Unused.
+ * @return \WP_User|null|false Unchanged from $user.
+ */
+function refuse_email_outside_idp( $user, $email = '', $attributes = array(), $name_id = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	if ( count( \WPVIP\SSO\Idps\all() ) < 2 ) {
+		return $user;
+	}
+
+	$address = ( is_string( $email ) && '' !== $email ) ? $email : name_id_email();
+
+	if ( ! email_in_idp_domains( $address ) ) {
+		refuse( 'idp_domain', $user instanceof \WP_User ? (int) $user->ID : 0 );
+	}
+
+	return $user;
+}
+
+/**
  * The address a NameID can stand in for when the response carries no email
  * attribute (D-E1: Okta and Google send the address as an
  * unspecified-format NameID).
@@ -436,7 +552,9 @@ function approved_accounts( $mark = 0, $reset = false ) {
  *
  * The email check (7) is not re-run. It guards the collation of upstream's
  * own email lookup; a site matcher that selects by another key (an employee
- * ID, a NameID) may return an account whose email differs.
+ * ID, a NameID) may return an account whose email differs. With several IdPs
+ * the account's own address must be in the verifying IdP's domains
+ * (email_in_idp_domains()), refused `idp_domain`.
  *
  * @param \WP_User|null|false $user       User resolved by an earlier callback.
  * @param string              $email      Email from the assertion.
@@ -450,6 +568,12 @@ function recheck_swapped_account( $user, $email = '', $attributes = array(), $na
 	}
 
 	\WPVIP\SSO\Support\refuse_saml_into_support_account( $user, $email, $attributes, $name_id );
+
+	// With several IdPs the account a site matcher chose must itself be in the verifying IdP's domains: the
+	// asserted address was checked at 7, but a matcher by employee ID or NameID can name another domain's account.
+	if ( ! email_in_idp_domains( (string) $user->user_email ) ) {
+		refuse( 'idp_domain', (int) $user->ID );
+	}
 
 	approved_accounts( (int) $user->ID );
 
@@ -926,16 +1050,130 @@ function asserted_subject() {
 }
 
 /**
- * Whether an account's binding is scoped to the IdP it was made under: a
- * multisite with per-site SSO configs (upstream's
+ * Whether each site of a multisite trusts its own IdP (upstream's
  * `wpsimplesaml_network_activated` false, which VIP_SAML_NETWORK_MODE=false
- * gives), where each site can trust a different IdP. Single site and network
- * mode have one IdP, so there is nothing to tell apart.
+ * gives). The reason a site administrator controls the IdP configuration, so
+ * callers that must not trust what a site administrator can paste (the
+ * rotation certificates of operator_named_certs()) ask this, never
+ * idp_scoped(): adding a second IdP must not change those rules.
+ *
+ * @return bool
+ */
+function per_site_mode() {
+	return is_multisite() && ! apply_filters( 'wpsimplesaml_network_activated', false );
+}
+
+/**
+ * Whether an account's binding is scoped to the IdP it was made under: per-site
+ * SSO configs (per_site_mode()), or more than one IdP loaded in this scope
+ * (Idps\all(): the primary and at least one additional IdP). With one IdP
+ * there is nothing to tell apart. For the binding, claim, approval, logout and
+ * lookup callers; a caller whose reason is "a site administrator controls the
+ * configuration" uses per_site_mode().
  *
  * @return bool
  */
 function idp_scoped() {
-	return is_multisite() && ! apply_filters( 'wpsimplesaml_network_activated', false );
+	return per_site_mode() || count( \WPVIP\SSO\Idps\all() ) > 1;
+}
+
+/**
+ * The key of the IdP an entityId names, by this scope's registry: an
+ * additional IdP's key, `primary` for the primary's entityId, for an
+ * unrecorded one ('') and, while the primary is configured by a metadata
+ * document (its entityId is not known here), for any entityId no additional
+ * IdP has. '' when the primary's entityId is known and this is neither it nor
+ * an additional IdP's: an IdP that is no longer loaded.
+ *
+ * @param string $entity entityId, '' for none recorded.
+ * @return string
+ */
+function idp_key_for( $entity ) {
+	$entity = is_string( $entity ) ? $entity : '';
+
+	if ( '' === $entity ) {
+		return \WPVIP\SSO\Idps\PRIMARY;
+	}
+
+	$all = \WPVIP\SSO\Idps\all();
+
+	foreach ( $all as $key => $entry ) {
+		if ( \WPVIP\SSO\Idps\PRIMARY !== $key && hash_equals( (string) $entry['entity_id'], $entity ) ) {
+			return (string) $key;
+		}
+	}
+
+	$known = (string) $all[ \WPVIP\SSO\Idps\PRIMARY ]['entity_id'];
+
+	return ( '' === $known || hash_equals( $known, $entity ) ) ? \WPVIP\SSO\Idps\PRIMARY : '';
+}
+
+/**
+ * Whether a binding that records no IdP is read as this IdP's: always with
+ * per-site SSO configs (as before 0.17.0), and with several IdPs on one scope
+ * only for the primary (a binding made before the second IdP existed was made
+ * through it, D4), never for an additional IdP.
+ *
+ * @param string $idp entityId of the verifying IdP configuration.
+ * @return bool
+ */
+function unrecorded_binding_is_for( $idp ) {
+	return per_site_mode() || \WPVIP\SSO\Idps\PRIMARY === idp_key_for( $idp );
+}
+
+/**
+ * Whether a recorded IdP is another IdP than the verifying one, where
+ * bindings are per IdP (idp_scoped()). An unrecorded binding is the primary's
+ * with several IdPs, and nobody's in per-site mode (unrecorded_binding_is_for()).
+ *
+ * @param string $recorded The binding's recorded entityId, '' for none.
+ * @param string $idp      entityId of the verifying IdP configuration.
+ * @return bool
+ */
+function idp_differs( $recorded, $idp ) {
+	if ( ! idp_scoped() ) {
+		return false;
+	}
+
+	return '' !== $recorded ? ! hash_equals( $recorded, (string) $idp ) : ! unrecorded_binding_is_for( (string) $idp );
+}
+
+/**
+ * Whether an account's binding was made under $idp, an unrecorded one counting
+ * as the primary's where that applies (unrecorded_binding_is_for()).
+ *
+ * @param int    $user_id Account.
+ * @param string $idp     entityId of the IdP configuration that verified the message.
+ * @return bool
+ */
+function bound_under_idp( $user_id, $idp ) {
+	$idp   = (string) $idp;
+	$bound = bound_idp( $user_id );
+
+	if ( '' !== $bound ) {
+		return '' !== $idp && hash_equals( $bound, $idp );
+	}
+
+	return '' !== $idp && ! per_site_mode() && unrecorded_binding_is_for( $idp );
+}
+
+/**
+ * The key of the IdP that verified this request (the entityId php-saml read
+ * from its configuration), else the request's locked selection: `primary`
+ * when it is neither.
+ *
+ * @return string '' for an entityId no loaded IdP has.
+ */
+function verifying_idp_key() {
+	$entity = verified_idp();
+
+	if ( '' !== $entity ) {
+		return idp_key_for( $entity );
+	}
+
+	$active = \WPVIP\SSO\Idps\active();
+
+	return is_array( $active ) ? (string) $active['key'] : \WPVIP\SSO\Idps\PRIMARY;
 }
 
 /**
@@ -974,22 +1212,18 @@ function bound_idp( $user_id ) {
 
 /**
  * Whether an account's binding was made under an IdP other than $idp, where
- * that matters (idp_scoped()). An account with no IdP recorded is not bound
- * elsewhere: the logout lookups still find it, and enforce_binding() decides
- * its sign-in.
+ * that matters (idp_scoped()). Per-site: an account with no IdP recorded is
+ * not bound elsewhere (the logout lookups still find it, and enforce_binding()
+ * decides its sign-in). With several IdPs on one scope an account with none
+ * recorded is the primary's, so it is bound elsewhere for every additional
+ * IdP (idp_differs()).
  *
  * @param int    $user_id Account.
  * @param string $idp     entityId of the IdP configuration that verified the message.
  * @return bool
  */
 function bound_to_other_idp( $user_id, $idp ) {
-	if ( ! idp_scoped() ) {
-		return false;
-	}
-
-	$bound = bound_idp( $user_id );
-
-	return '' !== $bound && ! hash_equals( $bound, (string) $idp );
+	return idp_differs( bound_idp( $user_id ), (string) $idp );
 }
 
 /**
@@ -1095,7 +1329,8 @@ function verified_certs( $auth = null ): array {
  * is `rotation`, whether VIP_SAML_IDP_CERT_NEW or a metadata certificate
  * named it).
  *
- * Per-site SSO configs (idp_scoped()): metadata certificates are never named,
+ * Per-site SSO configs (per_site_mode(), not idp_scoped(): a second IdP changes
+ * nothing here): metadata certificates are never named,
  * only VIP_SAML_IDP_CERT_NEW is. Each site's paste is its own, and a binding's
  * set records no site, so a second IdP whose pasted metadata copies the first
  * IdP's entityId and lists the first IdP's public certificate ahead of its own
@@ -1112,7 +1347,7 @@ function operator_named_certs( array $idp_data ): array {
 	$operator = signing_cert_fingerprint( normalize_pem( env( 'VIP_SAML_IDP_CERT_NEW' ) ) );
 	$named    = ( '' !== $operator && $operator !== $primary && in_array( $operator, $all, true ) ) ? array( $operator ) : array();
 
-	foreach ( idp_scoped() ? array() : array_intersect( $all, operator_metadata_signing_certs() ) as $fingerprint ) {
+	foreach ( per_site_mode() ? array() : array_intersect( $all, operator_metadata_signing_certs() ) as $fingerprint ) {
 		if ( $fingerprint !== $primary && ! in_array( $fingerprint, $named, true ) ) {
 			$named[] = $fingerprint;
 		}
@@ -1367,7 +1602,7 @@ function refresh_decision( array $stored, string $idp, array $certs ): array {
 	$was      = (string) ( $stored['idp'] ?? '' );
 	$scoped   = idp_scoped();
 
-	if ( $scoped && '' !== $was && ! hash_equals( $was, $idp ) ) {
+	if ( idp_differs( $was, $idp ) ) {
 		$decision['refuse'] = 'identity_mismatch';
 		$decision['extra']  = array( 'mismatch' => 'idp' );
 
@@ -2091,9 +2326,9 @@ function binding_held_by_other( $user_id, $hash, $idp = '' ) {
 			return $holder;
 		}
 
-		$bound = bound_idp( $holder );
-
-		if ( '' === $bound || hash_equals( $bound, (string) $idp ) ) {
+		// One identity is one NameID under one IdP: a holder bound under another IdP is another identity. A holder
+		// that records none is the primary's with several IdPs on one scope, and everyone's per site.
+		if ( ! idp_differs( bound_idp( $holder ), (string) $idp ) ) {
 			return $holder;
 		}
 	}
@@ -2884,7 +3119,7 @@ function accept_late_binding( $user_id, $hash, $source, $idp, $cert, $cert_sourc
 	}
 
 	// The checks a bound sign-in gets: not a binding another IdP's request made, not another certificate's.
-	if ( idp_scoped() && '' !== $fresh['idp'] && ! hash_equals( $fresh['idp'], $idp ) ) {
+	if ( '' !== $fresh['idp'] && idp_differs( $fresh['idp'], $idp ) ) {
 		return false;
 	}
 
@@ -3077,14 +3312,20 @@ function last_write_failure( $set = null ) {
 
 /**
  * The scope a NameID claim is keyed under: the verifying IdP's entityId when
- * bindings are per IdP (idp_scoped()), else none, as binding_held_by_other()
- * tells identities apart.
+ * bindings are per IdP (idp_scoped()), '' for the primary when several IdPs
+ * share one scope, else none, as binding_held_by_other() tells identities apart.
  *
  * @param string $idp entityId of the IdP configuration; '' for none.
  * @return string
  */
 function claim_scope( $idp ) {
-	return ( idp_scoped() && is_string( $idp ) ) ? $idp : '';
+	if ( ! is_string( $idp ) || ! idp_scoped() ) {
+		return '';
+	}
+
+	// Per-site: always the entityId. Several IdPs on one scope: '' for the primary, so every claim made before the
+	// second IdP was added is still the primary's, and the entityId for any other.
+	return ( per_site_mode() || \WPVIP\SSO\Idps\PRIMARY !== idp_key_for( $idp ) ) ? $idp : '';
 }
 
 /**
@@ -3528,7 +3769,7 @@ function approve_next_sign_in( $user_id, $minutes, $idp = '' ) {
  * Never put a NameID, hash, email, login or entityId in $extra: only
  * `detail` from REFUSAL_DETAILS and `mismatch` from MISMATCH_CLASSES are kept.
  *
- * @param string $reason  `email_mismatch`, `unbound_privileged`, `identity_mismatch`, `identity_unbindable`, or `idp_cert_mismatch`.
+ * @param string $reason  `email_mismatch`, `unbound_privileged`, `identity_mismatch`, `identity_unbindable`, `idp_cert_mismatch`, or `idp_domain`.
  * @param int    $user_id The account the sign-in matched.
  * @param array  $extra   Optional `detail` and `mismatch`.
  */
@@ -3538,6 +3779,11 @@ function refuse( $reason, $user_id, array $extra = array() ) {
 		'user_id' => (int) $user_id,
 		'mode'    => binding_mode(),
 	);
+
+	// Which IdP, once there is more than one to tell apart; a one-IdP line is unchanged.
+	if ( count( \WPVIP\SSO\Idps\all() ) > 1 ) {
+		$data['idp'] = verifying_idp_key();
+	}
 
 	if ( isset( $extra['detail'] ) && in_array( $extra['detail'], REFUSAL_DETAILS, true ) ) {
 		$data['detail'] = $extra['detail'];
@@ -3590,7 +3836,7 @@ function settle_failed_write( $user_id, $hash, $idp = '', array $certs = array()
 	$now = stored_binding( $user_id );
 
 	if ( 'bound' === $now['state'] && hash_equals( $now['hash'], $hash ) ) {
-		if ( idp_scoped() && ! hash_equals( $now['idp'], (string) $idp ) ) {
+		if ( idp_scoped() && ( per_site_mode() ? ! hash_equals( $now['idp'], (string) $idp ) : idp_differs( $now['idp'], (string) $idp ) ) ) {
 			refuse( 'identity_mismatch', $user_id, array( 'mismatch' => 'idp' ) );
 		}
 
@@ -3624,10 +3870,11 @@ function settle_failed_write( $user_id, $hash, $idp = '', array $certs = array()
 
 /**
  * Whether this sign-in may claim the account's approval: always with one IdP;
- * with per-site SSO configs only when it was verified by the IdP the
- * approval was given for. An approval that names no IdP (given before 0.8.0)
- * fails closed there, like a binding that records none: the operator gives
- * it again with --url. An approval for another IdP stays in place for its own
+ * with per-site SSO configs or several IdPs only when it was verified by the
+ * IdP the approval was given for. An approval that names no IdP (given before
+ * 0.8.0) fails closed per site, like a binding that records none: the operator
+ * gives it again with --url. With several IdPs on one scope it is the
+ * primary's, as an unrecorded binding is. An approval for another IdP stays in place for its own
  * sign-in, and this one is decided as if there were none.
  *
  * @param int    $user_id Account.
@@ -3641,7 +3888,12 @@ function claimable_approval( $user_id, $idp ) {
 
 	$for = get_user_meta( (int) $user_id, APPROVAL_IDP_META, true );
 
-	return is_string( $for ) && '' !== $for && hash_equals( $for, (string) $idp );
+	if ( ! is_string( $for ) ) {
+		return false;
+	}
+
+	// One that names no IdP was given before the second IdP existed: the primary's, and nobody's per site.
+	return '' !== $for ? hash_equals( $for, (string) $idp ) : ( ! per_site_mode() && unrecorded_binding_is_for( (string) $idp ) );
 }
 
 /**
@@ -3956,7 +4208,7 @@ function evaluate_binding( $user, $email, $write, array $attributes = array() ) 
 
 	if ( 'bound' === $stored['state'] ) {
 		if ( idp_scoped() ) {
-			if ( '' === $stored['idp'] && $privileged ) {
+			if ( '' === $stored['idp'] && $privileged && per_site_mode() ) {
 				refuse(
 					'identity_mismatch',
 					$id,
@@ -3967,7 +4219,7 @@ function evaluate_binding( $user, $email, $write, array $attributes = array() ) 
 				);
 			}
 
-			if ( '' !== $stored['idp'] && ! hash_equals( $stored['idp'], $idp ) ) {
+			if ( idp_differs( $stored['idp'], $idp ) ) {
 				refuse( 'identity_mismatch', $id, array( 'mismatch' => 'idp' ) );
 			}
 		}

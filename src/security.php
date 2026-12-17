@@ -4892,7 +4892,7 @@ function end_logout_sessions( $user, $idp ) {
 	$idp     = (string) $idp;
 	$manager = \WP_Session_Tokens::get_instance( $user_id );
 
-	if ( ! \WPVIP\SSO\Identity\idp_scoped() || ( '' !== $idp && hash_equals( \WPVIP\SSO\Identity\bound_idp( $user_id ), $idp ) ) ) {
+	if ( ! \WPVIP\SSO\Identity\idp_scoped() || \WPVIP\SSO\Identity\bound_under_idp( $user_id, $idp ) ) {
 		$manager->destroy_all();
 		\WPVIP\SSO\TwoFactor\end_challenge( $user_id );
 		log_event( 'slo_sessions_ended', array( 'user_id' => $user_id ) );
@@ -5398,7 +5398,8 @@ function find_user_by_name_id( $name_id, $format = null, $idp = null ) {
 
 /**
  * The meta query for one NameID index key, limited to accounts bound under
- * $idp or with no IdP recorded. The index key drives the query (one row), so
+ * $idp or, where an unrecorded binding is read as this IdP's
+ * (Identity\unrecorded_binding_is_for()), with no IdP recorded. The index key drives the query (one row), so
  * it costs what the unscoped lookup costs: one query. The IdP is compared as
  * bytes (BINARY): the usermeta collation would otherwise treat two entityIds
  * that differ only in case, accents or trailing spaces as one.
@@ -5408,25 +5409,33 @@ function find_user_by_name_id( $name_id, $format = null, $idp = null ) {
  * @return array
  */
 function name_id_idp_scope_query( $key, $idp ) {
+	$under_idp = array(
+		'key'     => NAME_ID_IDP_META_KEY,
+		'value'   => (string) $idp,
+		'compare' => '=',
+		'type'    => 'BINARY',
+	);
+
+	// An account with no IdP recorded is found by the IdP it is read as: every IdP per site, only the primary when
+	// several IdPs share a scope (an additional IdP finds only what was recorded under it).
+	if ( \WPVIP\SSO\Identity\unrecorded_binding_is_for( (string) $idp ) ) {
+		$under_idp = array(
+			'relation' => 'OR',
+			$under_idp,
+			array(
+				'key'     => NAME_ID_IDP_META_KEY,
+				'compare' => 'NOT EXISTS',
+			),
+		);
+	}
+
 	return array(
 		'relation' => 'AND',
 		array(
 			'key'     => $key,
 			'compare' => 'EXISTS',
 		),
-		array(
-			'relation' => 'OR',
-			array(
-				'key'     => NAME_ID_IDP_META_KEY,
-				'value'   => (string) $idp,
-				'compare' => '=',
-				'type'    => 'BINARY',
-			),
-			array(
-				'key'     => NAME_ID_IDP_META_KEY,
-				'compare' => 'NOT EXISTS',
-			),
-		),
+		$under_idp,
 	);
 }
 
