@@ -155,6 +155,33 @@ test.describe( 'Multi-IdP: chooser and sign-in on one site', () => {
 		}
 	} );
 
+	test( 'D17: a forced site refuses a session whose IdP was removed afterwards (session_refused idp_not_loaded)', async ( { browser, request } ) => {
+		test.skip( ! HAS.pipeline, 'the pipeline (PA-214) is not in src/ yet' );
+		const entry = await entryB( request );
+		setFlag( 'e2e-multiidp-force' );
+		const ctx = await browser.newContext();
+		try {
+			const page = await ctx.newPage();
+			await signIn( page, startUrl( 'brand-b' ), B_USER );
+
+			// Trust in brand-b ends with its entry: remove it, then reuse the same cookies.
+			clearIdps();
+			const events = await eventsDuring( async () => {
+				await page.goto( `${ BASE }/wp-admin/` );
+			} );
+
+			await expect( page.locator( '#wpadminbar' ), 'not treated as signed in' ).toHaveCount( 0 );
+			expect( page.url(), 'sent to sign in, not left in wp-admin' ).not.toMatch( /\/wp-admin\/(index\.php)?$/ );
+			const refused = events.filter( ( e ) => 'session_refused' === e.event );
+			expect( refused.length, 'a session_refused line' ).toBeGreaterThanOrEqual( 1 );
+			expect( refused[ 0 ].reason ).toBe( 'idp_not_loaded' );
+		} finally {
+			setIdps( [ entry ] );
+			removeFlag( 'e2e-multiidp-force' );
+			await ctx.close();
+		}
+	} );
+
 	test( 'an IdP removed while its sign-in is outstanding is refused at the response, with no session', async ( { browser, request } ) => {
 		test.skip( ! HAS.pipeline, 'the pipeline (PA-214) is not in src/ yet' );
 		const entry = await entryB( request );
