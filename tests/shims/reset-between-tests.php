@@ -39,6 +39,7 @@
  *
  * - The in-memory option, filter, user, session, cron and write-call stores.
  * - The stand-in SAML auth object (`__saml_instance`) and the sign-in-in-progress flag.
+ * - The role definitions (`__wp_roles`), back to the bootstrap's.
  * - The plugin's process environment (`VIP_SAML_*`, `WPVIP_SSO_*`) and the
  *   Dashboard env-var shim (`__vip_env`).
  *
@@ -101,6 +102,13 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 		// had no getSessionIndex(), seed 42).
 		$GLOBALS['__saml_instance'] = false;
 		unset( $GLOBALS['vip_simple_saml_authenticating'] );
+
+		// The role definitions. PreflightTest's throwing-role-lookup case sets
+		// one to an object and several classes add roles without putting the
+		// table back; a class that snapshots the table in setUpBeforeClass()
+		// then restored the broken copy before every test (124 errors under
+		// seed 1797515732, 4 under 1797515714).
+		$GLOBALS['__wp_roles'] = VIP_SSO_TEST_DEFAULT_ROLES;
 
 		\WPVIP\SSO\Config\slo_own_keys( true );
 		\WPVIP\SSO\Identity\reset_request_state();
