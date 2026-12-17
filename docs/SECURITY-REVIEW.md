@@ -57,7 +57,7 @@ The vendored `humanmade/wp-simple-saml` and `onelogin/php-saml` code is never ed
 | Medium | XXE in `decryptNode()` on PHP before 8 | Not reachable: the plugin requires PHP 8.2, and a DOCTYPE is refused. |
 | Low | Entity reference skips an XPath hash | A DOCTYPE or entity declaration is refused; SOAP envelopes load without entity substitution. |
 
-`composer audit --locked` runs on every push and weekly. A new advisory against xmlseclibs 3.x gets a row here.
+`composer audit --locked` runs on every push and weekly. The seven advisories above are listed by ID under `config.audit.ignore` in `composer.json`, each with its mitigation as the reason, so the audit still prints them and any other advisory fails the build. A new advisory against xmlseclibs 3.x gets a row here and an entry there only once its mitigation is in place.
 
 ## Accepted risks
 
